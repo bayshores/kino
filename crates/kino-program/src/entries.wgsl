@@ -74,6 +74,20 @@ fn k_rest(i: u32) -> Dot {
     d.image = select(1.0, 0.0, K_INK);
     return d;
 }
+// A round dot thinner than a pixel is drawn a pixel wide and that much fainter, or it is missed. Too
+// faint for the canvas to add up, only some of them are drawn, so a small copy of the picture (a
+// thumbnail, a preview) is as bright as the full one.
+fn k_no_thinner(d0: Dot, i: u32) -> Dot {
+    var d = d0;
+    let wide = max(abs(d.stretch) * k_u.misc.y / max(k_project(d.pos).w, 0.02), vec2f(1e-4));
+    let drawn = max(wide, vec2f(1.0));
+    let share = wide.x * wide.y / (drawn.x * drawn.y);
+    if (share >= 1.0) { return d; }
+    d.stretch *= drawn / wide;
+    let faint = share * d.fade * 24.0;
+    d.fade = select(share * d.fade, step(k_hash(vec2f(f32(i), copy + 0.5)), faint) / 24.0, faint < 1.0);
+    return d;
+}
 @vertex
 fn vs_dots(@builtin(vertex_index) v: u32, @builtin(instance_index) n: u32) -> KDotOut {
     return k_dot_vertex(v, n);
@@ -91,6 +105,7 @@ fn k_dot_vertex(v: u32, n: u32) -> KDotOut {
     let widest = 2.0 * max(k_u.res.x, k_u.res.y) / k_u.misc.y;
     d.stretch = clamp(d.size * d.stretch, vec2f(-widest), vec2f(widest));
     d.size = 1.0;
+    if (d.round > 0.0) { d = k_no_thinner(d, i); }
     let ball = d.round >= 0.5 && d.round <= 1.5; //+ball
     if (ball) { d.stretch = vec2f(min(abs(d.stretch.x), abs(d.stretch.y))); d.turn = vec3f(0.0); } //+ball
     var out: KDotOut;

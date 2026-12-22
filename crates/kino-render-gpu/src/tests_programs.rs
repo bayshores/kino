@@ -58,9 +58,19 @@ pub(crate) fn draw(
     doc: &Document,
     time: f64,
 ) -> Result<Vec<u8>, RenderError> {
+    draw_sized(comp, doc, time, W, H)
+}
+
+fn draw_sized(
+    comp: &mut GpuCompositor,
+    doc: &Document,
+    time: f64,
+    w: u32,
+    h: u32,
+) -> Result<Vec<u8>, RenderError> {
     let opts = RenderFrameOptions {
-        width: Some(W),
-        height: Some(H),
+        width: Some(w),
+        height: Some(h),
         ..RenderFrameOptions::default()
     };
     comp.render_frame_rgba(doc, "s", time, &opts, None)
@@ -158,6 +168,29 @@ fn every_dot_of_a_dense_picture_has_a_place_of_its_own() {
         let lit = frame.as_chunks::<4>().0.iter().filter(|p| p[0] > 200);
         let share = lit.count() as f64 / f64::from(W * H);
         assert!(share > 0.97, "{place}: {share}");
+    }
+}
+
+#[test]
+fn a_small_copy_of_fine_dots_is_as_bright_as_the_picture() {
+    let mut comp = GpuCompositor::new().expect("a GPU");
+    for (dots, size) in [(20_000, 1.0), (9_000, 2.2)] {
+        let code = format!(
+            "//! dots {dots}\n//! blend add\nfn scatter(d0: Dot) -> Dot {{ var d = d0; d.pos = vec3f((d.pick.xy - 0.5) * size, 0.0); d.size = {size:.1}; d.stretch = vec2f(1.0); d.round = 1.0; d.image = 0.0; d.color = vec4f(1.0); return d; }}"
+        );
+        let doc = stage(&code, &[]);
+        let mut light = |w: u32, h: u32| {
+            let frame = draw_sized(&mut comp, &doc, 1.0, w, h).expect("draws");
+            let sum: f64 = frame
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|p| f64::from(p[1]))
+                .sum();
+            sum / f64::from(w * h) / 255.0
+        };
+        let (full, small) = (light(1280, 720), light(64, 36));
+        assert!((small / full - 1.0).abs() < 0.15, "{size}: {full} {small}");
     }
 }
 

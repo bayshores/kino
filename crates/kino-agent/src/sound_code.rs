@@ -163,7 +163,10 @@ pub(crate) async fn apply(
     }
     let watch = given("watch").filter(|w| *w != json!(false));
     let picture = match &watch {
-        Some(watch) => Some(watched(svc, doc, scene, watch, at, dur).await?),
+        Some(watch) => {
+            let own = old.map(|l| l.id.as_str());
+            Some(watched(svc, doc, scene, watch, own, at, dur).await?)
+        }
         None => None,
     };
     let (script, first_line) = script(doc, &code, &params, &tapes, picture.as_deref(), at, dur);
@@ -187,6 +190,9 @@ pub(crate) async fn apply(
                 && svc.media().media_path(&r.id).is_file()
         });
     let mut notes = Vec::new();
+    if let Some(picture) = &picture {
+        notes.push(shown(picture, at));
+    }
     let record = match known {
         Some(record) => record,
         None => {
@@ -376,6 +382,7 @@ async fn watched(
     doc: &Document,
     scene: &Scene,
     watch: &Value,
+    own: Option<&str>,
     at: f64,
     dur: f64,
 ) -> Result<Vec<Seen>, String> {
@@ -390,7 +397,8 @@ async fn watched(
     };
     let mut doc = doc.clone();
     let mut scene = scene.clone();
-    scene.layers.retain(|l| l.layer_type != LayerType::Audio);
+    // Programs hear the other sounds; this one must not drive the picture that drives it.
+    scene.layers.retain(|l| Some(l.id.as_str()) != own);
     let hide: Vec<String> = match only {
         Some(only) => (scene.layers.iter())
             .filter(|l| l.id != only.id && !is_above(&scene, only, &l.id))
@@ -717,6 +725,19 @@ async fn heard(svc: &AgentService, file: PathBuf, at: f64, dur: f64) -> String {
         parts.push(course);
     }
     parts.join(" | ")
+}
+
+/// What `pic(t)` gave the code, so a sound that stays silent can be told from a still picture.
+fn shown(picture: &[Seen], at: f64) -> String {
+    let part = picture.len().div_ceil(8).max(1);
+    let along: Vec<String> = (picture.chunks(part).enumerate())
+        .map(|(i, seen)| {
+            let of = |k: usize| seen.iter().map(|s| s[k]).sum::<f32>() / seen.len() as f32;
+            let from = round(at + (i * part) as f64 / WATCH_FPS);
+            format!("{from}: {:.2} {:.2}", of(1), of(0))
+        })
+        .collect();
+    format!("pic motion and light: {}", along.join(", "))
 }
 
 fn course(samples: &[f32], at: f64) -> String {
