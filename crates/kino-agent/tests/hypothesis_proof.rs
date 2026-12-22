@@ -2007,7 +2007,9 @@ async fn hypothesis_b_dna_transfer_on_identical_saas_b_roll() {
 // HYPOTHESIS C: 10 Consecutive SaaS Startup Trailers Diversity & First-Try-Right
 // =========================================================================
 
+/// A sweep over ten films, minutes long: `cargo test -p kino-agent --test hypothesis_proof -- --ignored`.
 #[tokio::test]
+#[ignore = "a sweep, run by hand"]
 async fn hypothesis_c_ten_consecutive_saas_trailers_diversity_and_first_try_right() {
     let tmp = TempDataDir::new("hyp-c");
     let (store, svc) = open_offline_service(tmp.path());
