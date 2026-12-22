@@ -13,6 +13,7 @@ use serde_json::json;
 use crate::AgentService;
 use crate::board_ask::Stepped;
 use crate::stop_answer::Answered;
+use crate::types::CallerContext;
 
 /// The agent state's key: `{words, id, at}`.
 const KEY: &str = "nobody";
@@ -67,13 +68,18 @@ pub(crate) fn answer_for(
 
 /// The rough, color and sound stops a final render still waits for, recorded as not seen: one line
 /// for each. The storyboard is asked through its own checkpoint, which reads the board first.
+/// A render from the app is the person's own: they are there, so nothing is recorded.
 pub(crate) async fn pass_open_stops(
     svc: &AgentService,
     project_id: &str,
     settings: &DashboardSettings,
     (rev, doc): (u64, &Document),
-    client: Option<&str>,
+    caller: &CallerContext,
 ) -> Result<Vec<String>, kino_store::StoreError> {
+    if caller.channel == "desktop" {
+        return Ok(Vec::new());
+    }
+    let client = caller.client.as_deref();
     let state = svc.agent_state().read(project_id).await?;
     let open = |state: &AgentState| -> Vec<&'static str> {
         let open = crate::order::open_stops(state, settings, doc);
@@ -108,15 +114,30 @@ pub(crate) async fn pass_open_stops(
         .await
 }
 
-/// The approval records of this project that went on with nobody there, newest last: "Q2".
-pub(crate) fn unseen_approval(svc: &AgentService, project_id: &str, rev: u64) -> Option<String> {
+/// The approval this very call went on with when nobody was there to give it: "Q2". None once a
+/// person allowed it or renders it from the app.
+pub(crate) async fn unseen_approval(
+    svc: &AgentService,
+    project_id: &str,
+    rev: u64,
+    caller: &CallerContext,
+) -> Result<Option<String>, kino_store::StoreError> {
+    if let Some(approved) = &caller.approved {
+        let known = svc.dashboard_state().get_approval(&approved.id);
+        let unseen = known.filter(|a| a.status == kino_store::NOT_SEEN);
+        return Ok(unseen.map(|a| a.id));
+    }
+    let state = svc.agent_state().read(project_id).await?;
+    if caller.channel == "desktop" || words(&state).is_none() {
+        return Ok(None);
+    }
     let known = svc.dashboard_state().approvals(Some(project_id));
     let newest = known
         .into_iter()
         .filter(|a| a.status == kino_store::NOT_SEEN && a.rev == Some(rev));
-    newest
+    Ok(newest
         .max_by_key(|a| a.id[1..].parse::<u64>().unwrap_or(0))
-        .map(|a| a.id)
+        .map(|a| a.id))
 }
 
 /// What a final render's answer says of its approval when nobody was there to give it.

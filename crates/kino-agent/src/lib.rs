@@ -7843,6 +7843,24 @@ done
         assert!(note.ok, "{}", note.text);
         let sound = checkpoint("sound").await.expect("sound");
         assert_eq!(sound.data["status"], "waiting_for_you", "{}", sound.text);
+        // A final passes the stops nobody can answer, but not the person's own from the app.
+        svc.agent_state()
+            .update(&pid, |draft| {
+                draft.stops.retain(|stop| stop["kind"] != "sound");
+                crate::nobody::remember(draft, "nobody can answer during this run", "C1");
+            })
+            .await
+            .expect("away");
+        let film = svc.store().get_project(&pid).await.expect("get");
+        let film = film.expect("film");
+        let mut settings = svc.dashboard_state().settings();
+        settings.limits.skip_board_under = 60;
+        for (channel, passed) in [("desktop", 0), ("mcp", 1)] {
+            let caller = CallerContext::for_channel(channel);
+            let on = (film.revision, &film.document);
+            let lines = crate::nobody::pass_open_stops(&svc, &pid, &settings, on, &caller).await;
+            assert_eq!(lines.expect("stops").len(), passed, "{channel}");
+        }
     }
 
     /// A long final asks before any check, its answer starts the job and returns, a second start
@@ -7891,8 +7909,30 @@ done
             return;
         }
         let asked = start().await.expect("ask again");
-        let answer = json!({ "project": pid, "action": "answer", "id": asked.data["id"],
-            "words": "nobody can answer during this run", "read_as": "no_person" });
+        let on_approval = |action: &str, id: &Value| {
+            let input = json!({ "project": pid, "action": action, "job": id });
+            svc.call(ToolVerb::Render, input, agent.clone())
+        };
+        // `wait` and `cancel` take the approval's id: it still waits, then it is withdrawn.
+        let waiting = on_approval("wait", &asked.data["id"]).await.expect("wait");
+        assert_eq!(waiting.data["status"], "pending", "{}", waiting.text);
+        let gone = on_approval("cancel", &asked.data["id"])
+            .await
+            .expect("cancel");
+        assert_eq!(gone.data["status"], "canceled", "{}", gone.text);
+        let answer = |id: &Value| {
+            json!({ "project": pid, "action": "answer", "id": id,
+                "words": "nobody can answer during this run", "read_as": "no_person" })
+        };
+        // An approval that no longer waits does not record that nobody is there.
+        let late = svc
+            .call(ToolVerb::Notes, answer(&asked.data["id"]), agent.clone())
+            .await
+            .expect("late answer");
+        assert!(!late.ok, "{}", late.text);
+        let asked = start().await.expect("ask a third time");
+        assert_eq!(asked.data["status"], "awaiting_approval", "{}", asked.text);
+        let answer = answer(&asked.data["id"]);
         let going = svc
             .call(ToolVerb::Notes, answer, agent.clone())
             .await
@@ -7921,6 +7961,29 @@ done
         );
         let known = svc.dashboard_state().approvals(Some(&pid));
         assert!(known.iter().all(|a| a.status != "approved"), "{known:?}");
+        // The approval's id finds the job it started.
+        let same = on_approval("wait", &asked.data["id"]).await.expect("wait");
+        assert_eq!(same.data["job"]["id"], job, "{}", same.text);
+        // The person is back and allows the same revision again: that film was seen.
+        let state = svc.agent_state();
+        state
+            .update(&pid, crate::nobody::person_is_here)
+            .await
+            .expect("back");
+        let again = start().await.expect("ask the person");
+        let allow = json!({ "project": pid, "action": "approve", "id": again.data["id"] });
+        let person = CallerContext::for_channel("desktop");
+        let allowed = svc
+            .call(ToolVerb::Notes, allow, person)
+            .await
+            .expect("allow");
+        assert!(allowed.ok, "{}", allowed.text);
+        let seen = on_approval("wait", &again.data["id"]).await.expect("wait");
+        assert!(
+            seen.ok && !seen.text.contains("the final approval (Q"),
+            "{}",
+            seen.text
+        );
         // The answer names the picture from disk nobody credited, with the call that does it.
         assert!(
             done.text
@@ -8013,6 +8076,17 @@ done
         let (same_rev, unknown, text) = credits().await;
         assert_eq!((same_rev, unknown.len()), (rev, 0), "{}", added.text);
         assert!(text.contains("\"Mark\" by B. Person"), "{text}");
+        // The same edit may delete the layer it credits: the file keeps the credit.
+        let own = json!({ "op": "credit", "layer": "Logo", "credit": "own" });
+        let gone = json!({ "op": "delete_layer", "layer": "Logo" });
+        let both = edit_call(&svc, json!({ "project": pid, "ops": [own, gone] })).await;
+        assert!(both.ok, "{}", both.text);
+        let media = svc.media().read_all_records().expect("media");
+        let kept = media.iter().find(|m| m.name.as_deref() == Some("logo.svg"));
+        assert_eq!(
+            kept.expect("logo").extra["credit"]["license"],
+            crate::publish::OWN_WORK
+        );
     }
 
     #[tokio::test]

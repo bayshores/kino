@@ -1296,11 +1296,39 @@ async fn action_wait(svc: &AgentService, input: &Value) -> Result<ToolResponse, 
         .filter(|s| !s.is_empty())
         .ok_or_else(|| AgentError::InvalidInput("wait requires a job id.".to_string()))?;
 
+    let asked = svc.dashboard_state().get_approval(job_id);
+    let started = asked.as_ref().and_then(|a| a.result.as_ref()?.job.clone());
+    if let (Some(asked), None) = (asked, &started) {
+        return Ok(approval_response(svc, &asked));
+    }
+    let job_id = started.as_deref().unwrap_or(job_id);
+
     let timeout_secs = parse_wait_timeout_secs(input);
     match wait_for_render_job(svc, job_id, timeout_secs).await? {
         Ok(job) => Ok(ended_job_response(job_id, job)),
         Err((job, status)) => Ok(still_running_response(job_id, job, &status)),
     }
+}
+
+/// `wait` on an approval (Q1) that started no job: whether the person answered, and what its call
+/// said. A share link's URL is given here once.
+fn approval_response(svc: &AgentService, asked: &kino_store::ApprovalRecord) -> ToolResponse {
+    let (id, status) = (&asked.id, &asked.status);
+    let mut data = json!({ "approval": id, "status": status });
+    if status == "pending" {
+        let text = format!("{id} still waits for the person: {}", asked.summary);
+        return ToolResponse::ok(data, text)
+            .with_next("Go on with other work, or ask the person again in one line.");
+    }
+    let mut text = format!("{id} {status}: {}", asked.summary);
+    if let Some(result) = &asked.result {
+        text.push_str(&format!("\n{}", result.text));
+    }
+    if let Some(link) = svc.dashboard_state().take_share_link(id) {
+        text.push_str(&format!("\n{}", link.url));
+        data["url"] = json!(link.url);
+    }
+    ToolResponse::ok(data, text)
 }
 
 async fn action_cancel(svc: &AgentService, input: &Value) -> Result<ToolResponse, AgentError> {
@@ -1312,6 +1340,18 @@ async fn action_cancel(svc: &AgentService, input: &Value) -> Result<ToolResponse
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| AgentError::InvalidInput("cancel requires a job id.".to_string()))?;
+
+    // An approval (Q1): withdrawn while it waits; once it started a job, that job is canceled.
+    if let Some(withdrawn) = svc.dashboard_state().cancel_approval(job_id).await? {
+        let text = format!("Withdrew {}: {}", withdrawn.id, withdrawn.summary);
+        let event = json!({ "type": "approval_withdrawn", "projectId": withdrawn.project_id, "id": withdrawn.id });
+        svc.emit_event(event.clone());
+        let data = json!({ "approval": withdrawn.id, "status": withdrawn.status });
+        return Ok(ToolResponse::ok(data, text).with_events(vec![event]));
+    }
+    let asked = svc.dashboard_state().get_approval(job_id);
+    let started = asked.and_then(|a| a.result?.job);
+    let job_id = started.as_deref().unwrap_or(job_id);
 
     let cancelled_active = if let Ok(map) = active_jobs().lock()
         && let Some(ctrl) = map.get(job_id)
@@ -1497,7 +1537,8 @@ async fn action_queue(
     }
     if plan.is_final {
         // Nobody could answer: the receipt says which of this project's stops no person saw.
-        plan.unseen_approval = crate::nobody::unseen_approval(svc, &plan.project_id, plan.rev);
+        plan.unseen_approval =
+            crate::nobody::unseen_approval(svc, &plan.project_id, plan.rev, caller).await?;
     }
 
     let (job_id, record) = (plan.job_id.clone(), plan.record());
@@ -1828,9 +1869,8 @@ async fn plan_render(
         let state = svc.agent_state().read(&project_id).await?;
         let settings = svc.dashboard_state().settings();
         // With nobody there, the stops this film was never asked about go on as not seen.
-        let client = caller.client.as_deref();
         let passed =
-            crate::nobody::pass_open_stops(svc, &project_id, &settings, (rev, &doc), client)
+            crate::nobody::pass_open_stops(svc, &project_id, &settings, (rev, &doc), caller)
                 .await?;
         let state = if passed.is_empty() {
             state
@@ -2098,7 +2138,7 @@ async fn plan_render(
         false,
     );
 
-    let unseen_approval = crate::nobody::unseen_approval(svc, &project_id, rev);
+    let unseen_approval = crate::nobody::unseen_approval(svc, &project_id, rev, caller).await?;
     Ok(Ok(Plan {
         key: same_film_key(input, &project_id, rev, &scene.id, format_label, is_final),
         job_id,

@@ -294,6 +294,11 @@ async fn answer_approval(
         if let Some(refused) = refuse_no_person(&state, words) {
             return Ok(crate::notes::refusal_response(refused));
         }
+        // Answered already, perhaps by a person in the app just now: they are there.
+        if approval.status != "pending" {
+            let why = format!("{id} was already answered ({}).", approval.status);
+            return Ok(ToolResponse::error("answered", why));
+        }
         svc.agent_state()
             .update(project_id, |state| {
                 crate::nobody::remember(state, words, &id);
