@@ -2,6 +2,7 @@
 //! `usvg` + `resvg`, `kino-text`, `image`), and pluggable `ExternalLayerSource` trait for
 //! `AVFoundation` video frames and `kino-script-host` Three.js/`.riv` raw RGBA frames.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -19,7 +20,7 @@ use kino_geom::shapes::{
     EllipseSpec, RectangleSpec, StarSpec, ellipse_contours, rectangle_contours, star_contours,
 };
 use kino_schema::{FillRule, Gradient, GradientType, Paint, StrokeAlign, StrokeCap, StrokeJoin};
-use kino_text::{ColorGlyphData, FontRegistry, FontSpec, TextLayoutInput};
+use kino_text::{ColorGlyphData, FontRegistry, FontSpec, ShapedText, TextLayoutInput};
 use lru::LruCache;
 use serde_json::Value;
 use tiny_skia::{
@@ -797,6 +798,19 @@ fn compute_layer_padding(node: &RenderNode) -> (f32, f32) {
     (pad_x, pad_y)
 }
 
+/// The empty edge around a layer's box (in its own units) and the pixels per unit it is drawn at.
+pub(crate) fn raster_grid(node: &RenderNode, raster_scale: f32) -> (f32, f32, f32) {
+    let (pad_x, pad_y) = compute_layer_padding(node);
+    let total_w = node.transform.width.max(1.0) as f32 + 2.0 * pad_x;
+    let total_h = node.transform.height.max(1.0) as f32 + 2.0 * pad_y;
+    // The texture never exceeds MAX_LAYER_TEXTURE_DIM.
+    let scale = raster_scale
+        .clamp(0.1, 4.0)
+        .min(MAX_LAYER_TEXTURE_DIM as f32 / total_w.max(1.0))
+        .min(MAX_LAYER_TEXTURE_DIM as f32 / total_h.max(1.0));
+    (pad_x, pad_y, scale)
+}
+
 fn rasterize_node(
     node: &RenderNode,
     raster_scale: f32,
@@ -805,18 +819,9 @@ fn rasterize_node(
 ) -> Result<RasterizedLayer, RenderError> {
     let local_w = node.transform.width.max(1.0) as f32;
     let local_h = node.transform.height.max(1.0) as f32;
-    let (pad_x, pad_y) = compute_layer_padding(node);
-
-    // Clamp raster scale so the texture never exceeds MAX_LAYER_TEXTURE_DIM.
+    let (pad_x, pad_y, scale) = raster_grid(node, raster_scale);
     let total_w = local_w + 2.0 * pad_x;
     let total_h = local_h + 2.0 * pad_y;
-    let max_scale_x = MAX_LAYER_TEXTURE_DIM as f32 / total_w.max(1.0);
-    let max_scale_y = MAX_LAYER_TEXTURE_DIM as f32 / total_h.max(1.0);
-    let scale = raster_scale
-        .clamp(0.1, 4.0)
-        .min(max_scale_x)
-        .min(max_scale_y);
-
     let px_w = (total_w * scale)
         .ceil()
         .clamp(1.0, MAX_LAYER_TEXTURE_DIM as f32) as u32;
@@ -1649,7 +1654,7 @@ fn build_unit_clip_mask(
     combined
 }
 
-fn draw_text_units(
+pub(crate) fn draw_text_units(
     pixmap: &mut Pixmap,
     units: &[kino_anim::RenderTextUnit],
     xf: Transform,
@@ -1790,6 +1795,38 @@ fn draw_text_units(
     }
 }
 
+/// Where a text layer's glyphs sit: the layout it came with, or a new one.
+pub(crate) fn text_layout<'a>(
+    text_data: &'a kino_anim::RenderTextData,
+    node: &RenderNode,
+    fonts: Option<&FontRegistry>,
+) -> Option<Cow<'a, ShapedText>> {
+    if let Some(shaped) = &text_data.shaped {
+        return Some(Cow::Borrowed(shaped));
+    }
+    let input = text_data
+        .layout_input
+        .clone()
+        .unwrap_or_else(|| TextLayoutInput {
+            text: text_data.text.clone(),
+            font: FontSpec {
+                family: text_data.font_family.clone(),
+                source: (!text_data.font_source.is_empty()).then(|| text_data.font_source.clone()),
+                weight: text_data.font_weight,
+                ..Default::default()
+            },
+            font_size: text_data.font_size,
+            width: node.transform.width,
+            height: node.transform.height,
+            letter_spacing: text_data.letter_spacing,
+            line_height: Some(text_data.line_height),
+            ..Default::default()
+        });
+    kino_text::layout_text_with_path(&input, text_data.text_path.as_ref(), fonts?)
+        .ok()
+        .map(Cow::Owned)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_text_layer(
     pixmap: &mut Pixmap,
@@ -1806,38 +1843,7 @@ fn draw_text_layer(
         return;
     }
 
-    let owned_shaped;
-    let shaped = if let Some(s) = &text_data.shaped {
-        s
-    } else if let Some(reg) = fonts {
-        let input = if let Some(full) = &text_data.layout_input {
-            full.clone()
-        } else {
-            TextLayoutInput {
-                text: text_data.text.clone(),
-                font: FontSpec {
-                    family: text_data.font_family.clone(),
-                    source: (!text_data.font_source.is_empty())
-                        .then(|| text_data.font_source.clone()),
-                    weight: text_data.font_weight,
-                    ..Default::default()
-                },
-                font_size: text_data.font_size,
-                width: node.transform.width,
-                height: node.transform.height,
-                letter_spacing: text_data.letter_spacing,
-                line_height: Some(text_data.line_height),
-                ..Default::default()
-            }
-        };
-        match kino_text::layout_text_with_path(&input, text_data.text_path.as_ref(), reg) {
-            Ok(s) => {
-                owned_shaped = s;
-                &owned_shaped
-            }
-            Err(_) => return,
-        }
-    } else {
+    let Some(shaped) = text_layout(text_data, node, fonts) else {
         return;
     };
 
@@ -1861,6 +1867,23 @@ fn draw_text_layer(
 
 /// Renders drop shadows behind `content` using fast separable box blur approximation on alpha.
 fn apply_drop_shadows(content: &Pixmap, node: &RenderNode, scale: f32) -> Pixmap {
+    let Some(mut out) = drop_shadows(content, node, scale) else {
+        return content.clone();
+    };
+    // Composite sharp content over shadows (premultiplied source-over).
+    out.draw_pixmap(
+        0,
+        0,
+        content.as_ref(),
+        &tiny_skia::PixmapPaint::default(),
+        Transform::identity(),
+        None,
+    );
+    out
+}
+
+/// Only the shadows `content` casts, or nothing when the layer has none.
+pub(crate) fn drop_shadows(content: &Pixmap, node: &RenderNode, scale: f32) -> Option<Pixmap> {
     let mut shadow_specs: Vec<(String, f32, f32, f32, f32)> = Vec::new();
     if let Some(sh) = &node.shadow {
         shadow_specs.push((
@@ -1881,7 +1904,7 @@ fn apply_drop_shadows(content: &Pixmap, node: &RenderNode, scale: f32) -> Pixmap
         ));
     }
     if shadow_specs.is_empty() {
-        return content.clone();
+        return None;
     }
 
     let w = content.width() as usize;
@@ -1892,7 +1915,7 @@ fn apply_drop_shadows(content: &Pixmap, node: &RenderNode, scale: f32) -> Pixmap
         alpha_buf[i] = src[i * 4 + 3] as f32 / 255.0;
     }
 
-    let mut out = Pixmap::new(content.width(), content.height()).expect("shadow pixmap");
+    let mut out = Pixmap::new(content.width(), content.height())?;
     let out_data = out.data_mut();
 
     for (color_str, dx, dy, blur, opacity) in shadow_specs {
@@ -1941,16 +1964,7 @@ fn apply_drop_shadows(content: &Pixmap, node: &RenderNode, scale: f32) -> Pixmap
         }
     }
 
-    // Composite sharp content over shadows (premultiplied source-over).
-    out.draw_pixmap(
-        0,
-        0,
-        content.as_ref(),
-        &tiny_skia::PixmapPaint::default(),
-        Transform::identity(),
-        None,
-    );
-    out
+    Some(out)
 }
 
 fn box_blur_alpha(buf: &mut [f32], w: usize, h: usize, radius: usize) {

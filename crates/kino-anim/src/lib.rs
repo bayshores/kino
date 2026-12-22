@@ -107,6 +107,6 @@ pub use presets::{
 pub use render_tree::{
     RenderAudioTrack, RenderCamera, RenderLineArt, RenderMask, RenderMediaState, RenderNode,
     RenderNodeKind, RenderReveal, RenderTextData, RenderTextUnit, RenderTransform, RenderTree,
-    RenderTreeOptions, build_render_tree, build_render_tree_for_scene,
+    RenderTreeOptions, TextPartOf, build_render_tree, build_render_tree_for_scene,
     build_render_tree_for_scene_with_reduced_motion, build_render_tree_with_reduced_motion,
 };

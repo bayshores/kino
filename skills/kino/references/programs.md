@@ -26,6 +26,8 @@ picture does in this film; do not start from a named effect.
   `if (was(uv).a == 0.0) { ... }` and return a = 1. Seeds planted on every step burn out and leave it blank.
 - `fn scatter(d: Dot) -> Dot`: the layer broken into dots in 3D. `//! dots 40000` even tiles, or
   `//! dots 40000 ink` only where it is solid. Returned unchanged, they rebuild the layer exactly.
+  On a text layer, `//! dots letters`, `words` or `lines` makes each one a dot (see below).
+  `//! copies 40` runs it again for every `copy` 0..39: depth, echoes, walls.
 - `fn bend(uv: vec2f) -> vec3f`: the layer as a 3D surface: give each point's place. `flat_at(uv)`
   is at rest. `//! grid 200` detail, `//! copies 7` draws it again with `copy` 0..6. An added
   `paint` colors it, with `normal`, `place` and `front`.
@@ -35,7 +37,18 @@ picture does in this film; do not start from a named effect.
 
 A Dot has: `home` (uv), `index`, `id` 0..1, `pick` (3 random numbers), `color`, `pos` (scene units
 from the layer's middle, z toward the viewer), `size`, `stretch`, `turn` (radians), `round`
-(0 square, 1 round, 2 glow), `image` (1 its piece of the picture, 0 its flat color), `fade`.
+(0 square, 1 round, 2 glow), `image` (1 its piece of the picture, 0 its flat color), `fade`, and
+`total` (how many dots). Letters, words and lines also have `word`, `line` (numbers from 0) and
+`wide` (width and height of the ink in scene units).
+
+## Letters in 3D
+
+- Each letter carries only its own ink, at the place, stroke, shadow and animation the text has. It
+  is drawn again with more pixels when it comes close, so it stays sharp. `d.size` is its ink width:
+  scale it with `d.size *= 0.5`. `d.image = 0.0` paints its shape in `d.color`. Spaces are no dots.
+- For thick letters, move each copy along the turned letter (the fragment below), 1 to 3 units apart:
+  wider gaps show as slices from the side. Only copy 0 has the layer's shadow.
+- At most 65,536 letters times copies. Not on a repeater. Put glow and blur effects after the program.
 
 ## Header lines
 
@@ -120,6 +133,26 @@ fn scatter(d0: Dot) -> Dot {
   let goal = vec3f((next_spot(d.id) - 0.5) * size, 0.0);
   let mid = vec3f(curl(d.home * 3.0 + time * 0.2) * 260.0, (d.pick.y - 0.5) * 900.0);
   d.pos = mix(d.pos, goal, t) + mid * sin(t * PI);
+  return d;
+}
+```
+
+Thick letters that tumble in one after another (text layer):
+
+```wgsl
+//! dots letters
+//! copies 40
+//! param side color = #e0432a
+fn scatter(d0: Dot) -> Dot {
+  var d = d0;
+  let away = 1.0 - ease_both(time * 0.8 - d.index * 0.18);
+  d.turn = vec3f(0.35, -0.55, 0.0) + away * (d.pick - 0.5) * 9.0;
+  d.pos += vec3f((d.pick.x - 0.5) * 900.0, -500.0, -900.0) * away;
+  d.pos += turn(vec3f(0.0, 0.0, (copies * 0.5 - copy) * 2.0), d.turn);
+  if (copy > 0.0) {
+    d.image = 0.0;
+    d.color = vec4f(side.rgb * mix(1.0, 0.25, copy / copies), 1.0);
+  }
   return d;
 }
 ```

@@ -8,8 +8,8 @@ use kino_anim::{
     PROGRAM_EFFECT, background_layer, create_program_animation, definition_of,
     normalize_parameters_of, relink_inputs,
 };
-use kino_program::Header;
-use kino_schema::{Animation, Document, EffectAnimation, Layer, Scene};
+use kino_program::{Header, MAX_LETTERS, Units};
+use kino_schema::{Animation, Document, EffectAnimation, Layer, LayerType, Scene};
 use serde_json::{Map, Value};
 
 use crate::OpsError;
@@ -78,10 +78,37 @@ fn compiles(code: &str, layer: &Layer) -> Result<Arc<Header>, OpsError> {
     kino_program::check(code).map_err(|e| problem(format!("The program on {}: {e}", layer.name)))
 }
 
+/// Letters, words and lines come from a text layer, and there is a most of them to draw.
+fn check_text(units: Units, copies: u32, layer: &Layer) -> Result<(), OpsError> {
+    if layer.layer_type != LayerType::Text {
+        return Err(problem(format!(
+            "`//! dots {}` takes a text layer apart, and {} is not text. Put the program on a text layer, or use `//! dots 40000` (even tiles) or `//! dots 40000 ink` here.",
+            units.name(),
+            layer.name
+        )));
+    }
+    let count = match units {
+        Units::Letters => layer.text.chars().filter(|c| !c.is_whitespace()).count(),
+        Units::Words => layer.text.split_whitespace().count(),
+        Units::Lines => layer.text.lines().count(),
+    };
+    if count as u64 * u64::from(copies) > u64::from(MAX_LETTERS) {
+        return Err(problem(format!(
+            "{count} {} times {copies} copies on {}; a program draws at most {MAX_LETTERS}. Use fewer copies, or words instead of letters.",
+            units.name(),
+            layer.name
+        )));
+    }
+    Ok(())
+}
+
 /// Whether the program compiles and every layer it reads is there.
 fn check(effect: &EffectAnimation, layer: &Layer, layers: &[Layer]) -> Result<(), OpsError> {
     let code = effect.code.as_deref().unwrap_or_default();
     let header = compiles(code, layer)?;
+    if let Some(units) = header.units {
+        check_text(units, header.copies, layer)?;
+    }
     for input in &header.inputs {
         let Some(id) = effect.inputs.get(&input.name) else {
             return Err(problem(format!(

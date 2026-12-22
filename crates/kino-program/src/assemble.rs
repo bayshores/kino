@@ -7,7 +7,7 @@ use naga::valid::{Capabilities, ModuleInfo, ValidationFlags, Validator};
 
 use crate::guard::limit_loops;
 use crate::header::{Header, ParamKind, read_header};
-use crate::{MAX_CODE, ProgramError};
+use crate::{MAX_CODE, MAX_DOTS, ProgramError};
 
 const PRELUDE: &str = include_str!("prelude.wgsl");
 const ENTRIES: &str = include_str!("entries.wgsl");
@@ -73,7 +73,10 @@ fn reads(module: &naga::Module, info: &ModuleInfo, wanted: impl Fn(&str) -> bool
             }
             let name = global.name.as_deref().unwrap_or_default();
             if let Some(bound) = &global.binding {
-                bits |= 1 << bound.binding;
+                // Group 1 holds a text program's own letters, which are always there.
+                if bound.group == 0 {
+                    bits |= 1 << bound.binding;
+                }
             } else if let Some(Ok(n)) = name.strip_prefix("k_moves").map(str::parse::<u32>) {
                 moves |= 1 << n;
             }
@@ -291,6 +294,18 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
             "`force` keeps the liquid's motion where `step2` would keep its state: use one of them",
         ));
     }
+    if header.units.is_some() && !has_scatter {
+        return Err(ProgramError::new(
+            "`//! dots letters`, `words` and `lines` move with `fn scatter(d: Dot) -> Dot`: write one",
+        ));
+    }
+    if has_scatter && header.units.is_none() && header.dots.saturating_mul(header.copies) > MAX_DOTS
+    {
+        return Err(ProgramError::new(format!(
+            "{} dots times {} copies; a program draws at most {MAX_DOTS} dots",
+            header.dots, header.copies
+        )));
+    }
     if has_step2 && !has_step {
         return Err(ProgramError::new(
             "`step2` runs after `step`: write `step` too",
@@ -380,6 +395,8 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
             "step2" => has_step2,
             "force" => has_force,
             "dots" => has_scatter,
+            "tiles" => has_scatter && header.units.is_none(),
+            "letters" => has_scatter && header.units.is_some(),
             _ => has_bend,
         };
         if wanted {

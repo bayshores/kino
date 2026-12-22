@@ -37,7 +37,7 @@ fn fs_step_force(@builtin(position) at: vec4f) -> @location(0) vec4f {
     if (!(dot(v, v) < 1e9)) { v = vec2f(0.0); }
     return vec4f(v, 0.0, clamp(wall(uv), 0.0, 1.0));
 }
-//@ dots
+//@ tiles
 struct KDotOut {
     @builtin(position) at: vec4f,
     @location(0) q: vec2f,
@@ -51,23 +51,20 @@ fn vs_dots(@builtin(vertex_index) v: u32, @builtin(instance_index) n: u32) -> KD
     var corners = array<vec2f, 6>(vec2f(-0.5, -0.5), vec2f(0.5, -0.5), vec2f(-0.5, 0.5),
                                   vec2f(-0.5, 0.5), vec2f(0.5, -0.5), vec2f(0.5, 0.5));
     let q = corners[v];
-    let shade = vec2f(f32(n % 4096u) + 0.5, f32(n / 4096u) + 17.0 + seed);
+    let i = n % u32(k_u.shape.w);
+    copy = f32(n / u32(k_u.shape.w));
     let columns = u32(k_u.shape.x);
     let grid = k_u.shape.xy;
-    var d: Dot;
-    d.index = f32(n);
-    d.id = k_hash(shade);
-    d.pick = k_hash3(shade + vec2f(3.7, 51.3));
-    d.home = (vec2f(f32(n % columns), f32(n / columns)) + 0.5) / grid;
-    if (K_INK) { d.home = k_spot(fract(d.id + f32(n) * 0.61803399)); }
+    var d = k_new_dot(i);
+    d.home = (vec2f(f32(i % columns), f32(i / columns)) + 0.5) / grid;
+    if (K_INK) { d.home = k_spot(fract(d.id + f32(i) * 0.61803399)); }
     d.color = k_get(k_layer, k_canvas(d.home));
     d.pos = k_flat(d.home);
     d.size = size.x / grid.x;
     d.stretch = vec2f(1.0, (size.y / grid.y) / d.size);
-    d.turn = vec3f(0.0);
+    d.wide = d.size * d.stretch;
     d.round = select(0.0, 1.0, K_INK);
     d.image = select(1.0, 0.0, K_INK);
-    d.fade = 1.0;
     d = scatter(d);
     // A dot larger than the canvas shows nothing more and costs the GPU its whole area.
     let widest = 2.0 * max(k_u.res.x, k_u.res.y) / k_u.misc.y;
@@ -90,15 +87,177 @@ fn k_dot_color(in: KDotOut) -> vec4f {
         c = k_get(k_layer, k_canvas(in.home + in.q / k_u.shape.xy));
         c.a *= in.look.z;
     }
-    let r = length(in.q) * 2.0;
-    if (in.look.x > 1.5) {
-        c.a *= exp(-4.5 * r * r) * smoothstep(1.0, 0.8, r);
-    } else if (in.look.x > 0.0) {
-        let edge_at = mix(1.4143, 1.0, clamp(in.look.x, 0.0, 1.0));
-        let soft_by = clamp(in.look.w, 0.02, 0.9);
-        c.a *= 1.0 - smoothstep(edge_at - soft_by, edge_at, r);
-    }
+    c.a *= k_dot_shape(in.q, in.look.x, in.look.w);
     return c;
+}
+//@ letters
+struct KUnit {
+    // its ink in the layer's own units: middle (from the layer's middle), width, height
+    ink: vec4f,
+    // the part that is drawn, in shares of the ink box from its middle: corner, size
+    cell: vec4f,
+    // that part in the atlas (0..1): corner, size
+    spot: vec4f,
+    shadow_cell: vec4f,
+    shadow_spot: vec4f,
+    // its average color
+    shade: vec4f,
+    // word, line, 1 when its color comes from the layer's picture, 0 when nothing of it is drawn
+    who: vec4f,
+}
+@group(1) @binding(0) var<storage, read> k_units: array<KUnit>;
+// far to near: letter + copies * letters, and the top bit for its shadow
+@group(1) @binding(1) var<storage, read> k_order: array<u32>;
+@group(1) @binding(2) var k_atlas: texture_2d<f32>;
+struct KDotOut {
+    @builtin(position) at: vec4f,
+    @location(0) q: vec2f,
+    @location(1) @interpolate(flat) color: vec4f,
+    @location(2) home: vec2f,
+    @location(3) @interpolate(flat) look: vec4f,
+    @location(4) uv: vec2f,
+    @location(5) @interpolate(flat) spot: vec4f,
+    // 1 for its shadow, 1 when its color comes from the layer's picture, how much of it shows
+    @location(6) @interpolate(flat) kind: vec3f,
+}
+fn k_letter(n: u32) -> Dot {
+    let total = u32(k_u.shape.w);
+    let u = k_units[n % total];
+    copy = f32(n / total);
+    var d = k_new_dot(n % total);
+    d.home = u.ink.xy / size + 0.5;
+    d.color = u.shade;
+    d.pos = vec3f(u.ink.xy, 0.0);
+    d.size = u.ink.z;
+    d.stretch = vec2f(1.0, u.ink.w / u.ink.z);
+    d.wide = u.ink.zw;
+    d.word = u.who.x;
+    d.line = u.who.y;
+    d = scatter(d);
+    // As for tiles: nothing larger than the canvas shows more.
+    let widest = 2.0 * max(k_u.res.x, k_u.res.y) / k_u.misc.y;
+    d.size = clamp(d.size, -widest, widest);
+    return d;
+}
+fn k_letter_at(d: Dot, q: vec2f) -> vec4f {
+    return k_project(d.pos + k_turn(vec3f(q * d.size * d.stretch, 0.0), d.turn));
+}
+// Where each letter ends up: its distance, the pixels one unit of its text covers, whether any
+// of it is on screen. The renderer sorts and picks each letter's sharpness from it.
+@fragment
+fn fs_place(@builtin(position) at: vec4f) -> @location(0) vec4f {
+    k_begin();
+    let n = u32(at.y) * 256u + u32(at.x);
+    let total = u32(k_u.shape.w);
+    if (n >= total * u32(copies)) { return vec4f(0.0); }
+    let d = k_letter(n);
+    let u = k_units[n % total];
+    if (!(d.fade > 0.002) || d.size == 0.0 || u.who.w < 0.5) { return vec4f(0.0); }
+    var nearest = 1e9;
+    var low = vec2f(1e9);
+    var high = vec2f(-1e9);
+    var crosses = false;
+    for (var i = 0u; i < 4u; i++) {
+        let c = vec2f(f32(i & 1u), f32(i >> 1u));
+        for (var s = 0; s < 2; s++) {
+            let cell = select(u.shadow_cell, u.cell, s == 0);
+            let p = k_letter_at(d, cell.xy + cell.zw * c);
+            if (p.w <= 0.02) { crosses = true; } else {
+                low = min(low, p.xy / p.w);
+                high = max(high, p.xy / p.w);
+            }
+            if (s == 0) { nearest = min(nearest, p.w); }
+        }
+    }
+    let seen = low.x < 1.0 && low.y < 1.0 && high.x > -1.0 && high.y > -1.0;
+    let unit = max(length(k_u.axes.xy * k_u.res.xy) / size.x, length(k_u.axes.zw * k_u.res.xy) / size.y);
+    let grown = abs(d.size * d.stretch) / u.ink.zw;
+    return vec4f(k_letter_at(d, vec2f(0.0)).w, unit * max(grown.x, grown.y) / max(nearest, 0.05),
+                 select(0.0, 1.0, seen || crosses), 1.0);
+}
+@vertex
+fn vs_dots(@builtin(vertex_index) v: u32, @builtin(instance_index) n: u32) -> KDotOut {
+    k_begin();
+    let slot = k_order[n];
+    let shadow = (slot >> 31u) == 1u;
+    let i = slot & 0x7fffffffu;
+    let u = k_units[i % u32(k_u.shape.w)];
+    let d = k_letter(i);
+    var corners = array<vec2f, 6>(vec2f(0.0, 0.0), vec2f(1.0, 0.0), vec2f(0.0, 1.0),
+                                  vec2f(0.0, 1.0), vec2f(1.0, 0.0), vec2f(1.0, 1.0));
+    let c = corners[v];
+    let cell = select(u.cell, u.shadow_cell, shadow);
+    let spot = select(u.spot, u.shadow_spot, shadow);
+    var out: KDotOut;
+    out.q = cell.xy + cell.zw * c;
+    out.at = k_letter_at(d, out.q);
+    // A shadow lies a hair behind its letter, so no letter beside it is darkened.
+    if (shadow) { out.at.z += out.at.w * 2e-5; }
+    // Letters at one depth cover each other in reading order, as flat text does.
+    let above = arrayLength(&k_order) - 1u - n;
+    out.at.z += out.at.w * f32(above) * min(2.4e-7, 2e-4 / f32(arrayLength(&k_order)));
+    out.color = d.color;
+    out.home = (u.ink.xy + out.q * u.ink.zw) / size + 0.5;
+    out.look = vec4f(d.round, d.image, 0.0, 3.0 / max(abs(d.size) * k_u.misc.y, 0.5));
+    out.uv = spot.xy + spot.zw * c;
+    out.spot = spot;
+    out.kind = vec3f(select(0.0, 1.0, shadow), u.who.z, clamp(d.fade, 0.0, 1.0));
+    return out;
+}
+// The letter's own ink. A tilted letter is read several times along its long side, so it stays
+// sharp across; every read stays inside its own part of the atlas.
+fn k_ink(uv: vec2f, spot: vec4f) -> vec4f {
+    let grid = vec2f(textureDimensions(k_atlas));
+    let across = dpdx(uv) * grid;
+    let down = dpdy(uv) * grid;
+    let a = length(across);
+    let b = length(down);
+    let taps = clamp(ceil(max(a, b) / max(min(a, b), 1.0) - 0.05), 1.0, 8.0);
+    let along = select(down, across, a > b) / grid;
+    let lod = clamp(log2(max(max(a, b) / taps, 1.0)) - 0.02, 0.0, 3.0);
+    let low = spot.xy + 0.5 / grid;
+    let high = spot.xy + spot.zw - 0.5 / grid;
+    var sum = vec4f(0.0);
+    for (var i = 0.0; i < taps; i += 1.0) {
+        let at = uv + along * ((i + 0.5) / taps - 0.5);
+        sum += textureSampleLevel(k_atlas, k_samp, clamp(at, low, high), lod);
+    }
+    sum /= taps;
+    if (sum.a <= 0.0001) { return vec4f(0.0); }
+    return vec4f(sum.rgb / sum.a, sum.a);
+}
+fn k_dot_color(in: KDotOut) -> vec4f {
+    var c = k_ink(in.uv, in.spot);
+    if (in.kind.x < 0.5) {
+        if (in.kind.y > 0.5) {
+            let seen = k_get(k_layer, k_canvas(in.home));
+            c = vec4f(seen.rgb, min(c.a, seen.a));
+        }
+        let own = clamp(in.look.y, 0.0, 1.0);
+        c = vec4f(mix(in.color.rgb, c.rgb, own), c.a * mix(clamp(in.color.a, 0.0, 1.0), 1.0, own));
+    }
+    c.a *= in.kind.z * k_dot_shape(in.q, in.look.x, in.look.w);
+    return c;
+}
+//@ dots
+fn k_new_dot(i: u32) -> Dot {
+    let shade = vec2f(f32(i % 4096u) + 0.5, f32(i / 4096u) + 17.0 + seed);
+    var d: Dot;
+    d.index = f32(i);
+    d.total = k_u.shape.w;
+    d.id = k_hash(shade);
+    d.pick = k_hash3(shade + vec2f(3.7, 51.3));
+    d.image = 1.0;
+    d.fade = 1.0;
+    return d;
+}
+// How much of a dot covers `q` (-0.5..0.5 across it): square, round or a glow.
+fn k_dot_shape(q: vec2f, round: f32, soft_by: f32) -> f32 {
+    let r = length(q) * 2.0;
+    if (round > 1.5) { return exp(-4.5 * r * r) * smoothstep(1.0, 0.8, r); }
+    if (round <= 0.0) { return 1.0; }
+    let edge_at = mix(1.4143, 1.0, clamp(round, 0.0, 1.0));
+    return 1.0 - smoothstep(edge_at - clamp(soft_by, 0.02, 0.9), edge_at, r);
 }
 @fragment
 fn fs_dots_solid(in: KDotOut) -> @location(0) vec4f {

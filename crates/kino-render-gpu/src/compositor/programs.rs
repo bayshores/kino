@@ -14,8 +14,9 @@ use kino_program::{Header, ParamKind, binding};
 use super::*;
 use crate::flow_gpu::FLOW_RATE;
 use crate::program_gpu::{
-    ProgramFrame, ProgramStore, ProgramViews, ReadyProgram, draw_full, draw_solid,
+    LetterJob, ProgramFrame, ProgramStore, ProgramViews, ReadyProgram, draw_full, draw_solid,
 };
+use crate::raster_cache::raster_grid;
 
 /// How deep programs may read layers that run programs themselves.
 const MAX_NESTING: u8 = 3;
@@ -200,6 +201,7 @@ fn input_layer<'t>(
 }
 
 /// The other layers a program reads, drawn at the tree's time, and where they sit.
+#[allow(clippy::too_many_arguments)]
 fn read_inputs(
     p: &mut NodePassCtx<'_>,
     enc: &mut wgpu::CommandEncoder,
@@ -642,21 +644,57 @@ pub(super) fn run(
         draw_full(enc, paint, &bind, &out.view);
         return Ok(());
     }
-    let draw = if program.has_scatter {
+    frame.misc[3] = header.copies as f32;
+    let mut letters = None;
+    let draw = if let Some(units) = header.units {
+        let RenderNodeKind::Text(text) = &node.kind else {
+            return Err(problem(
+                node,
+                "only a text layer has letters, words and lines",
+            ));
+        };
+        if repeater_for_node(node).is_some() {
+            return Err(problem(
+                node,
+                "text dots do not follow a repeater: use `//! copies` instead",
+            ));
+        }
+        let earlier = node
+            .effects
+            .iter()
+            .position(|e| e.operation_id == fx.operation_id);
+        let job = LetterJob {
+            node,
+            text,
+            fonts: p.fonts,
+            grid: raster_grid(node, p.raster_scale),
+            blur: node.blur + dof_blur_for_node(p, node),
+            from_picture: earlier.is_some_and(|i| i > 0)
+                || node.material.is_some()
+                || node.procedural.is_some(),
+            units,
+        };
+        letters = store(p)
+            .letters(ctx, enc, &ready, &mut frame, &views, &job)
+            .map_err(|e| problem(node, e))?;
+        (6, letters.as_ref().map_or(0, |l| l.1))
+    } else if program.has_scatter {
         let grid = (frame.shape[0] * frame.shape[1]) as u32;
-        (6, if header.ink { header.dots } else { grid })
+        let dots = if header.ink { header.dots } else { grid };
+        frame.shape[3] = dots as f32;
+        (6, dots * header.copies)
     } else {
         views.layer = Some(store(p).with_mips(device, queue, enc, cur, format));
         (6 * header.grid * header.grid, header.copies)
     };
-    frame.misc[3] = draw.1 as f32;
     let bind = store(p).bind(device, queue, &frame, &views);
+    let letters = letters.as_ref().map(|l| &l.0);
     if !header.keep {
-        draw_solid(device, enc, &ready, &bind, out, format, draw);
+        draw_solid(device, enc, &ready, &bind, letters, out, format, draw);
         return Ok(());
     }
     let top = RenderTarget::new(device, p.out_w, p.out_h, format, "program-top");
-    draw_solid(device, enc, &ready, &bind, &top, format, draw);
+    draw_solid(device, enc, &ready, &bind, letters, &top, format, draw);
     copy_rt(enc, cur, out);
     composite_quad(
         ctx,
