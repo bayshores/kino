@@ -55,6 +55,7 @@
 ,{"op":"make_template","scene":"Scene 1","intro":1,"outro":1,"fields":[{"name":"headline","layer":"title","property":"text"}]}
 ,{"op":"mark_subject","layer":"clip","t":1.5,"box":[40,20,20,60]}
 ,{"op":"match_color","layers":["clip"],"to":"photo"}
+,{"op":"match_cut","from":{"clip":"wheel.mp4"},"to":{"clip":"moon.mp4","t":3.5},"at":2}
 ,{"op":"match_references","layer":"clip"}
 ,{"op":"move","name":"light-sweep","layer":"title","at":1}
 ,{"op":"move_layers","layers":["title"],"position":"top","parent":"heading"}

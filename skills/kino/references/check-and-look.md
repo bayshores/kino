@@ -70,6 +70,7 @@ Contents: Check · Looking · Review before final · Building in order
 - `source {layer, t?}`: a video layer's whole source frame (default: mid-screen-time), a 10%
   grid, the crop dashed, subject boxes (`agent`: from `mark_subject`; `vision`: Mac only), the
   result. Cropping: framing reference.
+- `source {pairs:true}`: up to 6 matching cuts between the project's videos, as a picture with codes for `match_cut` ([match-cuts](match-cuts.md)).
 - `board {page?}`: the storyboard, 4 shots a page (storyboard reference).
 - `heroes`: candidate moments; pick 3 by eye with `pick:[n,n,n]`.
 - `try {option?, round?, t?, from?, to?, times?, every?}`: frames of a `notes try` or sketch clip (no `option`: all ready options in rows; `option:"A"`: 12-frame sheet, single `t`, stretch, or `times`/`every`; CLI: `kino look try A`).

@@ -1555,7 +1555,16 @@ impl<'a> LookAt<'a> {
         }
         let files: Vec<Value> = clips.iter().map(Clip::json).collect();
         let extra = json!({ "files": files, "page": page, "pageCount": pages });
-        self.answer("source", &[canvas.into_rgba()], text, extra)
+        // Two or more videos may hold a matching cut.
+        let pairs = clips.iter().filter(|clip| clip.video).count() >= 2;
+        if pairs {
+            text.push_str("\nMatching cuts between these clips (the same outline, place or movement): pairs:true.");
+        }
+        let answer = self.answer("source", &[canvas.into_rgba()], text, extra)?;
+        Ok(match pairs {
+            true => answer.with_next(r#"look {"mode":"source","pairs":true}"#),
+            false => answer,
+        })
     }
 
     /// A layer's whole file at that moment with the part the video shows outlined, beside the

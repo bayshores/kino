@@ -31,6 +31,10 @@
 //                   picture's pixels in the mask. It finds drawn figures the body detector
 //                   misses (backend/footage-finder/score.mjs). Asked with 32, it runs only on
 //                   pictures where the body detector found nobody.
+//  128  shape       the largest of those subjects as a coarse outline, for matching cuts:
+//                   {"cols", "rows", "box", "cover", "bits"}, one bit a cell (1: the subject fills
+//                   at least half of it), row by row, 4 cells a hex digit; null when no subject
+//                   stands out
 // (Apple's image aesthetics score is left out on purpose: measured on kino's references, it called
 // 24 of 30 good screen-recording frames "utility" pictures, so it says nothing about design.)
 // For each picture, standard output gets one JSON line: {"i": n, "flow": …, "text": […], …}.
@@ -46,9 +50,11 @@ import Foundation
 import SoundAnalysis
 import Vision
 
-let version = "6"
+let version = "7"
 let gridColumns = 16
 let gridRows = 9
+let shapeColumns = 48
+let shapeRows = 27
 
 func fail(_ message: String, code: Int32 = 1) -> Never {
     FileHandle.standardError.write(Data("kino-measure: \(message)\n".utf8))
@@ -73,7 +79,7 @@ if arguments == ["--abilities"] {
     var foreground = false
     if #available(macOS 14.0, *) { foreground = true }
     // Apple's sound classifier (SoundAnalysis, macOS 12+) for --sounds.
-    print("{\"version\":\"\(version)\",\"macOS\":\"\(osVersion())\",\"flow\":\(flow),\"text\":true,\"print\":true,\"saliency\":true,\"faces\":true,\"people\":\(people),\"foreground\":\(foreground),\"sounds\":\(people)}")
+    print("{\"version\":\"\(version)\",\"macOS\":\"\(osVersion())\",\"flow\":\(flow),\"text\":true,\"print\":true,\"saliency\":true,\"faces\":true,\"people\":\(people),\"foreground\":\(foreground),\"shape\":\(foreground),\"sounds\":\(people)}")
     exit(0)
 }
 
@@ -251,6 +257,40 @@ func instanceBoxes(_ mask: CVPixelBuffer) -> (boxes: [[Double]], cover: Double) 
     return (sorted, r3(Double(covered) / Double(max(1, w * h))))
 }
 
+/// The largest instance of a foreground instance mask as a coarse grid of filled cells, its box
+/// and the share of the picture it covers; nil when the mask is empty.
+func largestShape(_ mask: CVPixelBuffer) -> [String: Any]? {
+    CVPixelBufferLockBaseAddress(mask, .readOnly)
+    defer { CVPixelBufferUnlockBaseAddress(mask, .readOnly) }
+    let w = CVPixelBufferGetWidth(mask), h = CVPixelBufferGetHeight(mask)
+    let stride = CVPixelBufferGetBytesPerRow(mask)
+    let base = CVPixelBufferGetBaseAddress(mask)!.assumingMemoryBound(to: UInt8.self)
+    var sizes = [Int](repeating: 0, count: 256)
+    for y in 0..<h { for x in 0..<w { sizes[Int(base[y * stride + x])] += 1 } }
+    guard let label = (1..<256).max(by: { sizes[$0] < sizes[$1] }), sizes[label] > 0 else { return nil }
+    var filled = [Int](repeating: 0, count: shapeColumns * shapeRows)
+    var seen = filled
+    var (left, top, right, bottom) = (w, h, -1, -1)
+    for y in 0..<h {
+        for x in 0..<w {
+            let cell = min(shapeRows - 1, y * shapeRows / h) * shapeColumns + min(shapeColumns - 1, x * shapeColumns / w)
+            seen[cell] += 1
+            if Int(base[y * stride + x]) != label { continue }
+            filled[cell] += 1
+            (left, top, right, bottom) = (min(left, x), min(top, y), max(right, x), max(bottom, y))
+        }
+    }
+    var bits = ""
+    for start in Swift.stride(from: 0, to: filled.count, by: 4) {
+        var digit = 0
+        for cell in start..<start + 4 { digit = digit * 2 + (seen[cell] > 0 && filled[cell] * 2 >= seen[cell] ? 1 : 0) }
+        bits += String(digit, radix: 16)
+    }
+    let box = [r3(Double(left) / Double(w)), r3(Double(top) / Double(h)),
+               r3(Double(right + 1 - left) / Double(w)), r3(Double(bottom + 1 - top) / Double(h))]
+    return ["cols": shapeColumns, "rows": shapeRows, "box": box, "cover": r3(Double(sizes[label]) / Double(w * h)), "bits": bits]
+}
+
 let picture = UnsafeMutablePointer<UInt8>.allocate(capacity: pictureBytes)
 var jobs: UInt8 = 0
 var index = 0
@@ -379,16 +419,22 @@ while fread(&jobs, 1, 1, stdin) == 1 {
         // With people (32) asked too, the mask runs only where the body detector found nobody: a
         // found body is the figure, and the mask cost about 50% more measuring time.
         let bodyFound = jobs & 32 != 0 && ((line["people"] as? [Any])?.isEmpty == false)
-        if jobs & 64 != 0 && !bodyFound {
+        let boxesAsked = jobs & 64 != 0 && !bodyFound, shapeAsked = jobs & 128 != 0
+        if boxesAsked || shapeAsked {
+            let asked = shapeAsked ? "shape" : "foreground"
             if #available(macOS 14.0, *) {
                 let request = VNGenerateForegroundInstanceMaskRequest()
                 do {
                     try handler.perform([request])
-                    let found = request.results?.first.map { instanceBoxes($0.instanceMask) }
-                    line["foreground"] = found?.boxes ?? []
-                    line["cover"] = found?.cover ?? 0
-                } catch { errors["foreground"] = error.localizedDescription }
-            } else { errors["foreground"] = "the subject mask needs macOS 14 or later" }
+                    let mask = request.results?.first?.instanceMask
+                    if boxesAsked {
+                        let found = mask.map { instanceBoxes($0) }
+                        line["foreground"] = found?.boxes ?? []
+                        line["cover"] = found?.cover ?? 0
+                    }
+                    if shapeAsked { line["shape"] = mask.flatMap { largestShape($0) } ?? NSNull() }
+                } catch { errors[asked] = error.localizedDescription }
+            } else { errors[asked] = "the subject mask needs macOS 14 or later" }
         }
 
         if !errors.isEmpty { line["errors"] = errors }

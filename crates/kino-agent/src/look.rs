@@ -810,6 +810,18 @@ pub async fn handle_look(
 
     let asked = input["scene"].is_string() || input["sceneId"].is_string();
     let stretch = !input["from"].is_null() || !input["to"].is_null();
+    if mode == "source" && input["pairs"].as_bool() == Some(true) {
+        let mut answer = Box::pin(crate::match_cuts::look_pairs(
+            svc,
+            &project_id,
+            rev,
+            &doc,
+            &scene,
+        ))
+        .await?;
+        attach_pictures(&mut answer, input)?;
+        return Ok(answer);
+    }
     if mode == "source"
         && let Some(mut answer) = Box::pin(try_source_inspire(
             svc,

@@ -36,10 +36,10 @@ const SIDE: f64 = 480.0;
 /// the next run so its flow has the frame before.
 const HELPER_RUN: usize = 24;
 
-static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(crate) static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// The size a clip is measured at: at most `side` on the long side, even, at least 16.
-fn measure_size(width: f64, height: f64, side: f64) -> (usize, usize) {
+pub(crate) fn measure_size(width: f64, height: f64, side: f64) -> (usize, usize) {
     let scale = (side / width.max(height)).min(1.0);
     let even = |value: f64| (2.0 * js_round(value * scale / 2.0)).max(16.0) as usize;
     (even(width), even(height))
@@ -49,7 +49,7 @@ fn measure_size(width: f64, height: f64, side: f64) -> (usize, usize) {
 const MAX_DECODE_SIDE: f64 = 1920.0;
 
 /// Why a clip of this size is not measured, or None when it may be decoded.
-fn too_big(file: &Path, (width, height): (f64, f64)) -> Option<String> {
+pub(crate) fn too_big(file: &Path, (width, height): (f64, f64)) -> Option<String> {
     (width.max(height) > MAX_DECODE_SIDE).then(|| {
         let name = file.file_name().map_or_else(
             || file.display().to_string(),
@@ -97,7 +97,7 @@ pub(crate) async fn footage(
 }
 
 /// The measure helper and what it can do, when it can read flow or text.
-async fn measure_helper(
+pub(crate) async fn measure_helper(
     repo_root: Option<PathBuf>,
 ) -> Option<(MeasureHelper, kino_platform::helpers::MeasureAbilities)> {
     let path = HelperDiscovery::for_current_process(repo_root).resolve(HelperKind::Measure)?;
@@ -181,12 +181,12 @@ fn measure_loudness(file: &Path) -> Result<Value, String> {
     Ok(json!({ "version": LOUDNESS_VERSION, "loud": js_round(loud * 10.0) / 10.0, "curve": curve }))
 }
 
-fn ffmpeg() -> PathBuf {
+pub(crate) fn ffmpeg() -> PathBuf {
     kino_render_gpu::FfmpegPipeConfig::default().ffmpeg_path
 }
 
 /// Reads exactly one frame; false at the end of the stream.
-fn read_frame(from: &mut impl Read, frame: &mut [u8]) -> bool {
+pub(crate) fn read_frame(from: &mut impl Read, frame: &mut [u8]) -> bool {
     let mut filled = 0;
     while filled < frame.len() {
         match from.read(&mut frame[filled..]) {
@@ -198,7 +198,7 @@ fn read_frame(from: &mut impl Read, frame: &mut [u8]) -> bool {
 }
 
 /// The last line FFmpeg wrote on its error stream, read on a thread of its own.
-fn error_tail(child: &mut std::process::Child) -> std::thread::JoinHandle<String> {
+pub(crate) fn error_tail(child: &mut std::process::Child) -> std::thread::JoinHandle<String> {
     let stderr = child.stderr.take();
     std::thread::spawn(move || {
         let mut text = String::new();
@@ -233,25 +233,42 @@ fn flow_speeds(flow: &Value, width: f64) -> Option<(f64, f64)> {
     Some((mean / width * FPS, median / width * FPS))
 }
 
-struct HelperRuns<'a> {
+/// Frames handed to the helper a few dozen at a time; one answer a frame, in order.
+pub(crate) struct HelperRuns<'a> {
     helper: &'a MeasureHelper,
     handle: &'a tokio::runtime::Handle,
     size: (usize, usize),
     pending: Vec<(u8, Vec<u8>)>,
     last: Option<Vec<u8>>,
-    answers: Vec<Value>,
-    error: Option<String>,
+    pub(crate) answers: Vec<Value>,
+    pub(crate) error: Option<String>,
 }
 
-impl HelperRuns<'_> {
-    fn send(&mut self, jobs: u8, frame: Vec<u8>) {
+impl<'a> HelperRuns<'a> {
+    pub(crate) fn new(
+        helper: &'a MeasureHelper,
+        handle: &'a tokio::runtime::Handle,
+        size: (usize, usize),
+    ) -> Self {
+        Self {
+            helper,
+            handle,
+            size,
+            pending: Vec::new(),
+            last: None,
+            answers: Vec::new(),
+            error: None,
+        }
+    }
+
+    pub(crate) fn send(&mut self, jobs: u8, frame: Vec<u8>) {
         self.pending.push((jobs, frame));
         if self.pending.len() >= HELPER_RUN {
             self.flush();
         }
     }
 
-    fn flush(&mut self) {
+    pub(crate) fn flush(&mut self) {
         if self.pending.is_empty() {
             return;
         }
@@ -324,15 +341,9 @@ fn measure_video(
         .map_err(|e| format!("FFmpeg did not start: {e}"))?;
     let tail = error_tail(&mut child);
     let mut stdout = child.stdout.take().ok_or("FFmpeg gave no picture")?;
-    let mut runs = helper.as_ref().map(|helper| HelperRuns {
-        helper,
-        handle,
-        size: (w, h),
-        pending: Vec::new(),
-        last: None,
-        answers: Vec::new(),
-        error: None,
-    });
+    let mut runs = helper
+        .as_ref()
+        .map(|helper| HelperRuns::new(helper, handle, (w, h)));
     let mut samples: Vec<Value> = Vec::new();
     let mut previous: Option<Vec<f64>> = None;
     let mut frame = vec![0u8; w * h * 4];
