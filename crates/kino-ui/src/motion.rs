@@ -3648,6 +3648,7 @@ pub struct GrowClip {
     progress: f32,
     bleed: f32,
     fill: Option<Hsla>,
+    wash: Option<gpui::Background>,
     rim: Option<Hsla>,
     radius: f32,
     element: Option<AnyElement>,
@@ -3660,6 +3661,7 @@ pub fn grow_clip(from: Bounds<Pixels>, progress: f32, element: impl IntoElement)
         progress,
         bleed: 0.0,
         fill: None,
+        wash: None,
         rim: None,
         radius: 0.0,
         element: Some(element.into_any_element()),
@@ -3676,6 +3678,12 @@ impl GrowClip {
     /// Paints this color inside the window first, so whatever is under the page stays hidden.
     pub fn fill(mut self, color: Hsla) -> Self {
         self.fill = Some(color);
+        self
+    }
+
+    /// Paints this light over the fill; it grows with the window.
+    pub fn wash(mut self, light: impl Into<gpui::Background>) -> Self {
+        self.wash = Some(light.into());
         self
     }
 
@@ -3748,7 +3756,8 @@ impl Element for GrowClip {
         };
         let radius = gpui::Corners::all(gpui::px(self.radius));
         window.with_content_mask(Some(gpui::ContentMask { bounds: mask }), |window| {
-            if let Some(fill) = self.fill {
+            let fill = self.fill.map(gpui::Background::from);
+            for fill in fill.into_iter().chain(self.wash) {
                 window.paint_quad(gpui::quad(
                     frame,
                     radius,

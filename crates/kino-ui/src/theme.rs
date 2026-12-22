@@ -284,7 +284,7 @@ impl BoxFills {
                     0xffffffff, 0xffffffff, 0xf5faf8ff, 0xcfe4dcff, 0xffffffff, 0xffffffff,
                 ],
                 (false, false, true) => [
-                    0xffffffd9, 0xffffffe6, 0xffffffcc, 0xffffffff, 0xffffffe6, 0xfffffffc,
+                    0xffffffd9, 0xffffffe6, 0xffffffcc, 0xcfe4dcff, 0xffffffe6, 0xfffffffc,
                 ],
                 (false, false, false) => [
                     0xffffff8c, 0xffffff99, 0xffffff73, 0xffffffd9, 0xffffff94, 0xf7fbf9f5,

@@ -1178,12 +1178,16 @@ mod tests {
                 for (solid, strong) in [(false, false), (false, true), (true, false)] {
                     let theme = KinoTheme::for_mode(mode, solid).with_contrast(strong);
                     let boxes = theme.boxes;
+                    let marker = crate::cinema::marker_fill(
+                        gpui::rgb(crate::cinema::REST_GLOW).into(),
+                        &theme,
+                    );
                     let stacks: [(&str, &[gpui::Hsla]); 7] = [
                         ("field", &[]),
                         ("soft", &[boxes.soft]),
                         ("shade", &[boxes.shade]),
                         ("veil", &[boxes.veil]),
-                        ("marker", &[boxes.shade, boxes.marker]),
+                        ("marker", &[boxes.shade, marker]),
                         ("bubble", &[boxes.bubble]),
                         ("sheet", &[boxes.sheet]),
                     ];
