@@ -136,7 +136,7 @@ fn check_text(units: Units, header: &Header, layer: &Layer) -> Result<(), OpsErr
     }
     let count = match units {
         Units::Letters => layer.text.chars().filter(|c| !c.is_whitespace()).count(),
-        Units::Words => layer.text.split_whitespace().count(),
+        Units::Words => kino_text::word_count(&layer.text),
         Units::Lines => layer.text.lines().count(),
         Units::Text => 1,
     };

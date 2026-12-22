@@ -14,7 +14,9 @@ use crate::metrics::{
     layout_font_size, letter_jitter_at, letter_spacing_pixels, line_height_pixels,
 };
 use crate::outline::{extract_glyph_outline_unscaled, missing_glyph_outline};
-use crate::registry::{FontRegistry, ResolvedFace, is_formatting_only, is_whitespace_or_ignorable};
+use crate::registry::{
+    FontRegistry, ResolvedFace, is_formatting_only, is_whitespace_or_ignorable, is_word_space,
+};
 use crate::utf16::{
     GraphemeSpan, TextSourceMap, grapheme_spans, nfc_normalize, slice_text_style_ranges,
     utf8_to_utf16_offset, utf16_len,
@@ -553,7 +555,7 @@ fn shape_line_runs(
 fn is_break_opportunity(grapheme: &str) -> bool {
     grapheme.chars().any(|ch| {
         let cp = ch as u32;
-        ch.is_whitespace()
+        is_word_space(ch)
             || ch == '-'
             || ch == '\u{2010}'
             || ch == '\u{2013}'
@@ -897,18 +899,18 @@ fn word_ranges_utf16(line_text: &str) -> Vec<(String, usize, usize)> {
     let mut u16_pos = 0usize;
 
     while i < n {
-        if bytes[i].1.is_whitespace() {
+        if is_word_space(bytes[i].1) {
             u16_pos += bytes[i].1.len_utf16();
             i += 1;
             continue;
         }
         let b_start = bytes[i].0;
         let u16_start = u16_pos;
-        while i < n && !bytes[i].1.is_whitespace() {
+        while i < n && !is_word_space(bytes[i].1) {
             u16_pos += bytes[i].1.len_utf16();
             i += 1;
         }
-        while i < n && bytes[i].1.is_whitespace() {
+        while i < n && is_word_space(bytes[i].1) {
             u16_pos += bytes[i].1.len_utf16();
             i += 1;
         }

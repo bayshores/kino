@@ -51,7 +51,7 @@ pub use outline::{
 pub use registry::{
     AxisRange, FaceRun, FontAxes, FontEntry, FontRegistrationMetadata, FontRegistry, FontSpec,
     RegisteredFace, ResolvedFace, STANDARD_AXIS_TAGS, VariationInstance, axes_problem,
-    interpolate_axes, merge_axes, normalize_axes, variation_settings,
+    interpolate_axes, is_word_space, merge_axes, normalize_axes, variation_settings, word_count,
 };
 pub use text_change::{
     ActiveTextDrawing, ActiveTextUnitDrawing, CounterOp, DEFAULT_SLIDE_DISTANCE,
@@ -764,6 +764,43 @@ mod tests {
         for ub in &word_boxes {
             assert!(ub.bounds.width > 0.0 && ub.bounds.height > 0.0);
             assert!(!ub.glyph_indices.is_empty());
+        }
+
+        // A no-break space keeps its two words on one line and in one word unit.
+        let words = |text: &str| {
+            let input = TextLayoutInput {
+                text: text.to_string(),
+                font_size: 32.0,
+                width: 170.0,
+                text_resize: TextResize::Height,
+                ..Default::default()
+            };
+            let layout = layout_text(&input, &reg).unwrap();
+            let lines: Vec<String> = layout.lines.iter().map(|l| l.text.clone()).collect();
+            (lines, text_units(&layout, TextUnitMode::Words).len())
+        };
+        let (lines, units) = words("Meet at 10 AM");
+        assert_eq!((lines.len(), units), (2, 4), "{lines:?}");
+        assert!(lines[0].trim_end().ends_with("10"), "{lines:?}");
+        let (lines, units) = words("Meet at 10\u{a0}AM");
+        assert_eq!((lines.len(), units), (2, 3), "{lines:?}");
+        assert_eq!(lines[1], "10\u{a0}AM", "{lines:?}");
+        assert_eq!(word_count("Meet at 10\u{a0}AM"), 3);
+
+        // A blank character no font has takes room and draws nothing: no box.
+        let blank = layout_text(
+            &TextLayoutInput {
+                text: "A\u{2800}\u{a0}B".to_string(),
+                ..Default::default()
+            },
+            &reg,
+        )
+        .unwrap();
+        let glyphs = &blank.lines[0].glyphs;
+        assert_eq!(glyphs.len(), 4);
+        for blank in &glyphs[1..3] {
+            assert!(!blank.missing && blank.outline.svg_path.is_empty());
+            assert!(blank.advance > 0.0);
         }
 
         // 5. TextCase::Upper and TextCase::Capitalize

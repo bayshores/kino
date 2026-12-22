@@ -137,13 +137,14 @@ pub(crate) fn treatments_problem(
                 LABELS.join(", ")
             ));
         }
+        let mut found: Vec<String> = Vec::new();
         let quote = sent.get("quote");
         if let Some(quote) = quote
             && !quote
                 .as_str()
                 .is_some_and(|q| !q.trim().is_empty() && length(q.trim()) <= limit("quote"))
         {
-            return Some(format!(
+            found.push(format!(
                 "quote is the person's words that picked it, 1 to {} characters; leave it out when it is your pick.",
                 limit("quote")
             ));
@@ -154,12 +155,12 @@ pub(crate) fn treatments_problem(
                 .and_then(Value::as_str)
                 .is_some_and(|w| !w.trim().is_empty() && length(w.trim()) <= limit("why"))
         {
-            return Some(format!(
+            found.push(format!(
                 "why is 1 to {} characters, required on your own pick: why a viewer would retell it tomorrow and this material can carry it.",
                 limit("why")
             ));
         }
-        return None;
+        return (!found.is_empty()).then(|| found.join(" "));
     }
     let Some(list) = value.as_array().filter(|l| l.len() == TREATMENT_COUNT) else {
         return Some(format!(

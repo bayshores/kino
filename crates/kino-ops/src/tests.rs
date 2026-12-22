@@ -2233,6 +2233,55 @@ fn frame_shot_accepts_image_and_video_with_focus_and_no_blur_card() {
 }
 
 #[test]
+fn a_number_that_counts_keeps_its_digits_in_place() {
+    let count = |id: &str| {
+        json!({ "id": id, "name": "Count", "kind": "counter", "from": 0,
+        "to": 888, "start": 0, "duration": 1, "easing": "smooth" })
+    };
+    let add = |id: &str, properties: Value| {
+        json!({ "type": "add_layer", "sceneId": "s1", "layerType": "text",
+            "properties": properties.as_object().map(|own| {
+                let mut all = own.clone();
+                all.insert("id".into(), json!(id));
+                all.insert("text".into(), json!("888"));
+                all
+            }) })
+    };
+    let ops = [
+        add("later", json!({})),
+        json!({ "type": "add_animation", "sceneId": "s1", "layerId": "later", "animation": count("a") }),
+        add("inline", json!({ "animations": [count("b")] })),
+        add(
+            "own",
+            json!({ "tabularNumbers": false, "animations": [count("c")] }),
+        ),
+        add("still", json!({})),
+    ];
+    let fonts = test_fonts();
+    let ctx = OperationContext {
+        fonts: Some(&fonts),
+        ..Default::default()
+    };
+    let made = apply_operations(&doc_with_scene("s1"), &ops, &ctx).expect("counters");
+    let width = |layer: &Layer, text: &str| {
+        let mut input = crate::helpers::schema_to_text_input(layer);
+        input.text = text.to_string();
+        kino_text::layout_text(&input, &fonts)
+            .unwrap()
+            .natural_width
+    };
+    for layer in &made.document.scenes[0].layers {
+        let steady = (width(layer, "111") - width(layer, "888")).abs() < 0.01;
+        assert_eq!(
+            steady,
+            ["later", "inline"].contains(&layer.id.as_str()),
+            "{}",
+            layer.id
+        );
+    }
+}
+
+#[test]
 fn an_animation_without_a_start_begins_when_its_layer_comes_on() {
     let mut doc = create_document();
     let mut scene = create_scene_with_id("s1");

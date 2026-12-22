@@ -835,7 +835,7 @@ fn compute_face_coverage(resolved: &ResolvedFace, text: &str) -> bool {
     };
 
     for ch in text.chars() {
-        if is_ignorable_char(ch) {
+        if ch == '\u{2800}' || is_ignorable_char(ch) {
             continue;
         }
         let Some(gid) = charmap.map(ch) else {
@@ -859,10 +859,22 @@ fn compute_face_coverage(resolved: &ResolvedFace, text: &str) -> bool {
     true
 }
 
-/// True if every character in `text` is whitespace, control, or a Unicode Default_Ignorable code point.
+/// True if every character in `text` is whitespace, blank (U+2800, a braille cell without dots),
+/// control, or a Unicode Default_Ignorable code point: nothing is drawn for it.
 pub fn is_whitespace_or_ignorable(text: &str) -> bool {
     text.chars()
-        .all(|c| c.is_whitespace() || is_ignorable_char(c))
+        .all(|c| c.is_whitespace() || c == '\u{2800}' || is_ignorable_char(c))
+}
+
+/// True for a space that ends a word. The non-breaking ones (U+00A0, U+2007, U+202F) keep the two
+/// sides together as one word on one line.
+pub fn is_word_space(ch: char) -> bool {
+    ch.is_whitespace() && !matches!(ch, '\u{a0}' | '\u{2007}' | '\u{202f}')
+}
+
+/// How many words `text` has.
+pub fn word_count(text: &str) -> usize {
+    text.split(is_word_space).filter(|w| !w.is_empty()).count()
 }
 
 /// True if `text` is non-empty and consists solely of control / Default_Ignorable formatting code points.
