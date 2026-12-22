@@ -47,14 +47,41 @@ from the layer's middle, z toward the viewer), `size`, `stretch`, `turn` (radian
   (layer, scene units), `aspect`, `cell` (one pixel in uv), `copy`, `copies`.
 - This layer: `layer(uv)`, `layer_mirror`, `layer_wrap`, `layer_hold`, `soft(uv, radius)` blurred,
   `edge(uv)` distance to its outline in scene units (negative inside), `depth(uv)` 0 near to 1 far
-  (needs a depth map), `before(seconds, uv)` the layer as it was.
+  (needs a depth map), `before(seconds, uv)` the layer as it was, `flow(uv)` how its picture moves.
 - Others: `behind(uv)` and `soft_behind(uv, r)` the picture under it; an input `clip` gives
-  `clip(uv)` lined up on the canvas, `clip_fit(uv)` filling this box, `clip_spot(id)` a solid place in it.
+  `clip(uv)` lined up on the canvas, `clip_fit(uv)` filling this box, `clip_spot(id)` a solid place in it,
+  `clip_flow(uv)` its motion where `clip(uv)` is, `clip_fit_flow(uv)` its motion where `clip_fit(uv)` is.
 - Math: `noise fbm curl cells hash hash2 hash3 noise3 fbm3`, `rot(a)`, `turn(v, angles)`,
   `palette hsv oklch lum over remap smin`, `ease_in ease_out ease_both spring`,
   `circle rect line` (distances), `lit(color, normal, light)`. A name you define replaces kino's.
 
+## Motion: `flow(uv)`
+
+How far the picture at `uv` moved since the last 1/30 s, as a share of this layer's box: x right,
+y down (`flow(uv) * size` is scene units). What is at `uv` now was at `uv - flow(uv)` then, so
+`was(uv - flow(uv))` in a `step` drags the state along.
+
+- With `//! rate 30` push by the whole `flow`; at the usual 60 ticks push by `flow(uv) * 0.5`.
+- It is measured from pixels, so it counts the layer's own move on the canvas as well as the motion
+  inside it. Flat areas follow the detail near them. A layer's first 1/30 s reads zero.
+- Good up to about 7% of the canvas width per 1/30 s; faster motion reads wrong or as zero. It
+  is rough at the edge of a moving shape and on the first tick after a cut: `smoothstep` the length.
+- A 24 fps clip repeats some frames: those ticks read zero and the next one the whole move.
+
 ## Fragments
+
+Datamosh, the last shot dragged in blocks by this one's motion (`inputs:{"old":"L2"}`):
+
+```wgsl
+//! input old
+//! scale 1
+//! rate 30
+fn step(uv: vec2f) -> vec4f {
+  if (time < 0.02) { return old(uv); }
+  let block = (floor(uv * size / 24.0) + 0.5) * 24.0 / size;
+  return was(uv - flow(block));
+}
+```
 
 Glass that bends what is behind the letters:
 
@@ -107,7 +134,7 @@ fn paint(uv: vec2f) -> vec4f { return vec4f(vec3f(state(uv).y * 3.0), 1.0); }
 
 - Decide what the thing is made of (wax, tape, smoke, paper, wire, light, water) and what forces
   act on it. Code the forces; the look follows. Tie them to the story and the cut points.
-- Read real pixels: color from the clip, motion from `before`, outline from `edge`. A program that
+- Read real pixels: color from the clip, motion from `flow`, outline from `edge`. A program that
   ignores its layer looks pasted on.
 - Combine forms: `step` drives a `bend`, dots take their targets from footage, `behind` through dots.
 - Finish it: it needs a start, a peak on a cut or a hit, and an end. Text stays readable long enough.

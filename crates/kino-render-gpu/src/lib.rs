@@ -13,6 +13,7 @@ pub mod effects_gpu;
 pub mod export;
 pub mod ffmpeg_pipe;
 pub mod fit;
+mod flow_gpu;
 pub mod gif_codec;
 pub mod gpu_context;
 pub mod look;

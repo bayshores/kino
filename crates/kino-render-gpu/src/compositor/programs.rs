@@ -12,6 +12,7 @@ use kino_anim::ProgramCall;
 use kino_program::{Header, ParamKind, binding};
 
 use super::*;
+use crate::flow_gpu::FLOW_RATE;
 use crate::program_gpu::{
     ProgramFrame, ProgramStore, ProgramViews, ReadyProgram, draw_full, draw_solid,
 };
@@ -158,41 +159,46 @@ fn draw_layer(
     drawn.map(|()| target)
 }
 
+fn input_layer<'t>(
+    node: &RenderNode,
+    call: &ProgramCall,
+    name: &str,
+    tree: Option<&'t RenderTree>,
+) -> Result<&'t RenderNode, RenderError> {
+    let id = call
+        .inputs
+        .get(name)
+        .ok_or_else(|| problem(node, format!("no layer is given for its input `{name}`")))?;
+    let tree = tree.ok_or_else(|| problem(node, "its other layers need the whole document"))?;
+    find_node_by_id(&tree.nodes, id)
+        .ok_or_else(|| problem(node, format!("the layer for its input `{name}` is gone")))
+}
+
 /// The other layers a program reads, drawn at the tree's time, and where they sit.
 fn read_inputs(
     p: &mut NodePassCtx<'_>,
     enc: &mut wgpu::CommandEncoder,
     node: &RenderNode,
     call: &ProgramCall,
-    header: &Header,
-    reads: u32,
+    (header, reads, moves): (&Header, u32, u32),
     tree: Option<&RenderTree>,
     (views, frame): (&mut ProgramViews, &mut ProgramFrame),
 ) -> Result<(), RenderError> {
     for (i, input) in header.inputs.iter().enumerate() {
-        if reads & (1 << (binding::INPUTS + i as u32)) == 0 {
+        let shown = reads & (1 << (binding::INPUTS + i as u32)) != 0;
+        if !shown && moves & (2 << i) == 0 {
             continue;
         }
-        let id = call.inputs.get(&input.name).ok_or_else(|| {
-            problem(
-                node,
-                format!("no layer is given for its input `{}`", input.name),
-            )
-        })?;
-        let tree = tree.ok_or_else(|| problem(node, "its other layers need the whole document"))?;
-        let found = find_node_by_id(&tree.nodes, id).ok_or_else(|| {
-            problem(
-                node,
-                format!("the layer for its input `{}` is gone", input.name),
-            )
-        })?;
+        let found = input_layer(node, call, &input.name, tree)?;
         let kept = p.camera;
-        p.camera = tree.camera.as_ref().map(|c| c.state);
+        p.camera = tree.and_then(|t| t.camera.as_ref()).map(|c| c.state);
         let at = place(found, p);
         p.camera = kept;
         frame.in_corner[i] = [at.corner[0], at.corner[1], 0.0, 0.0];
         frame.in_axes[i] = at.axes;
-        views.inputs[i] = Some(draw_layer(p, enc, tree, found, None)?.view);
+        if let Some(tree) = tree.filter(|_| shown) {
+            views.inputs[i] = Some(draw_layer(p, enc, tree, found, None)?.view);
+        }
     }
     Ok(())
 }
@@ -314,6 +320,72 @@ fn read_shape(
     Ok(())
 }
 
+/// Measures how the pictures in `moves` (bit 0 this layer, then its inputs) moved over the flow
+/// tick at `time`. A layer that was not on screen yet has not moved.
+fn read_moves(
+    p: &mut NodePassCtx<'_>,
+    enc: &mut wgpu::CommandEncoder,
+    node: &RenderNode,
+    (fx, call): (&EvaluatedEffect, &ProgramCall),
+    header: &Header,
+    moves: u32,
+    time: f64,
+) -> Result<Option<wgpu::TextureView>, RenderError> {
+    if moves == 0 {
+        return Ok(None);
+    }
+    let tick = (time * FLOW_RATE + 1e-6).floor() as i64;
+    let sources = header.inputs.len() as u32 + 1;
+    let (scene, linear) = (
+        [p.scene_w, p.scene_h],
+        p.color_space == ColorSpace::LinearHdr,
+    );
+    let device = &p.ctx.device;
+    let key = state_key(p, node, fx, 2);
+    let mut kept = store(p).flows(device).take(key);
+    let missing = moves & !kept.have(tick);
+    for at in [tick - 1, tick] {
+        let mut tree = None;
+        for source in (0..sources).filter(|s| missing & (1 << s) != 0) {
+            if kept.has_picture(source, at) {
+                continue;
+            }
+            if tree.is_none() && at >= 0 {
+                tree = tree_at(p, at as f64 / FLOW_RATE)?;
+            }
+            let found = match (&tree, source) {
+                (None, _) if at >= 0 => {
+                    return Err(problem(node, "`flow` needs the whole document"));
+                }
+                (None, _) => None,
+                (Some(tree), 0) => find_node_by_id(&tree.nodes, &node.id)
+                    .filter(|then| then.visible)
+                    .map(|then| (tree, then, Some(fx.operation_id.as_str()))),
+                (Some(tree), _) => {
+                    let name = &header.inputs[source as usize - 1].name;
+                    Some((tree, input_layer(node, call, name, Some(tree))?, None))
+                }
+            };
+            let picture = match found {
+                Some((tree, then, upto)) => {
+                    let layer = draw_layer(p, enc, tree, then, upto)?;
+                    let flows = store(p).flows(device);
+                    Some(flows.shrink(device, enc, &layer, scene, linear))
+                }
+                None => None,
+            };
+            kept.keep(source, at, picture);
+        }
+    }
+    let flows = store(p).flows(device);
+    for source in (0..sources).filter(|s| missing & (1 << s) != 0) {
+        flows.measure(device, enc, &mut kept, (source, sources), tick, scene);
+    }
+    let view = kept.view(tick);
+    flows.put(key, kept);
+    Ok(view)
+}
+
 /// Moves the program's state on to `target`, one step of its own clock at a time.
 fn run_steps(
     p: &mut NodePassCtx<'_>,
@@ -333,7 +405,7 @@ fn run_steps(
     let ctx = p.ctx;
     let two = ready.step2.is_some();
     let mut sim = store(p).take_sim(&ctx.device, enc, key, state, two, target);
-    let reads = ready.program.step_reads;
+    let (reads, moves) = (ready.program.step_reads, ready.program.step_moves);
     let first = sim.tick + 1;
     for tick in first..=target {
         let seconds = tick as f64 / rate;
@@ -358,8 +430,17 @@ fn run_steps(
             views.layer = Some(layer.view);
         }
         let into = (&mut views, &mut frame);
-        read_inputs(p, enc, node, call, header, reads, Some(&tree), into)?;
+        read_inputs(
+            p,
+            enc,
+            node,
+            call,
+            (header, reads, moves),
+            Some(&tree),
+            into,
+        )?;
         (p.time, p.camera) = kept;
+        views.flow = read_moves(p, enc, node, (fx, call), header, moves, tree.time)?;
         for _ in 0..header.steps.max(1) {
             views.was = Some(sim.now.view.clone());
             views.now = views.was.clone();
@@ -462,7 +543,7 @@ pub(super) fn run(
         .map_err(|e| problem(node, e))?;
     let program = &ready.program;
     let header = &program.header;
-    let reads = program.draw_reads;
+    let (reads, moves) = (program.draw_reads, program.draw_moves);
 
     // The state's size comes from the scene, so a preview and a final render hold the same one.
     let long = p.scene_w.max(p.scene_h);
@@ -499,8 +580,18 @@ pub(super) fn run(
     if !header.inputs.is_empty() {
         let tree = tree_at(p, p.time)?;
         let into = (&mut views, &mut frame);
-        read_inputs(p, enc, node, call, header, reads, tree.as_deref(), into)?;
+        read_inputs(
+            p,
+            enc,
+            node,
+            call,
+            (header, reads, moves),
+            tree.as_deref(),
+            into,
+        )?;
     }
+
+    views.flow = read_moves(p, enc, node, (fx, call), header, moves, p.time)?;
 
     if let Some(paint) = &ready.paint {
         let bind = store(p).bind(device, queue, &frame, &views);

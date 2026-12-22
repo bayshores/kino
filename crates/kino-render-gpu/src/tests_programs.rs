@@ -9,6 +9,7 @@ use kino_schema::{create_layer_with_id, create_scene_with_id};
 
 use crate::RenderError;
 use crate::compositor::{GpuCompositor, RenderFrameOptions};
+use crate::raster_cache::{ExternalRgbaFrame, MemoryLayerSource};
 
 const W: u32 = 320;
 const H: u32 = 180;
@@ -208,4 +209,119 @@ fn a_broken_program_names_its_layer_and_line() {
         error.contains("line 2") && error.contains("the program on"),
         "{error}"
     );
+}
+
+/// A 320 by 180 clip of soft random spots that moves by `step` pixels each frame.
+fn sliding_clip(step: [f32; 2], frames: u32) -> MemoryLayerSource {
+    let spot = |x: i32, y: i32| {
+        let n = (x.wrapping_mul(73_856_093) ^ y.wrapping_mul(19_349_663)) as u32;
+        (n.wrapping_mul(2_654_435_761) >> 24) as f32
+    };
+    let value = |x: f32, y: f32| {
+        let (i, j) = (x.floor(), y.floor());
+        let (u, v) = (x - i, y - j);
+        let row = |dy: i32| {
+            let (a, b) = (
+                spot(i as i32, j as i32 + dy),
+                spot(i as i32 + 1, j as i32 + dy),
+            );
+            a + (b - a) * u
+        };
+        row(0) + (row(1) - row(0)) * v
+    };
+    let frame = |n: u32| {
+        let mut rgba = Vec::with_capacity((W * H * 4) as usize);
+        for y in 0..H {
+            for x in 0..W {
+                let at = [x as f32 - step[0] * n as f32, y as f32 - step[1] * n as f32];
+                let c = (value(at[0] / 12.0, at[1] / 12.0) * 0.7
+                    + value(at[0] / 5.0, at[1] / 5.0) * 0.3) as u8;
+                rgba.extend([c, c, c, 255]);
+            }
+        }
+        ExternalRgbaFrame {
+            width: W,
+            height: H,
+            rgba: rgba.into(),
+            premultiplied: true,
+            content_hash: u64::from(n) + 1,
+        }
+    };
+    let mut source = MemoryLayerSource::new();
+    source.insert_video_sequence("clip.mp4", (0..frames).map(frame).collect());
+    source
+}
+
+/// The stage with a clip filling its canvas under the card.
+fn stage_with_clip(code: &str) -> Document {
+    let mut doc = stage(code, &[("clip", "clip")]);
+    let mut clip = create_layer_with_id(LayerType::Video, "clip");
+    clip.src = "clip.mp4".to_string();
+    (clip.x, clip.y) = (0.0, 0.0);
+    (clip.width, clip.height) = (f64::from(W), f64::from(H));
+    doc.scenes[0].layers.insert(0, clip);
+    doc
+}
+
+#[test]
+fn flow_measures_which_way_and_how_far_a_picture_moved() {
+    // The program shows the clip's motion in its pixels as gray + 10 levels for each. The left half
+    // reads it in place under the 120 by 80 card, the right half with the clip fitted to the card.
+    let code = "//! input clip\nfn paint(uv: vec2f) -> vec4f { let d = select(clip_flow(uv) * size, clip_fit_flow(uv) * vec2f(320.0, 180.0), uv.x > 0.5); return vec4f(0.5 + d * 10.0 / 255.0, 0.0, 1.0); }";
+    let opts = RenderFrameOptions {
+        width: Some(W),
+        height: Some(H),
+        ..RenderFrameOptions::default()
+    };
+    for step in [[3.0, -2.0], [-9.0, 5.0], [0.4, 0.0], [0.0, 0.0]] {
+        let mut comp = GpuCompositor::new().expect("a GPU");
+        let source = sliding_clip(step, 12);
+        let frame = comp
+            .render_frame_rgba(&stage_with_clip(code), "s", 0.3, &opts, Some(&source))
+            .expect("draws");
+        for (x, y) in [(60, 60), (90, 80), (140, 100)] {
+            let seen = at(&frame, x, y);
+            let moved = [0, 1].map(|i| (f32::from(seen[i]) - 127.5) / 10.0);
+            assert!(
+                (0..2).all(|i| (moved[i] - step[i]).abs() < 0.35),
+                "{step:?} measured as {moved:?} at {x},{y}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_state_driven_by_flow_is_the_same_however_a_frame_is_reached() {
+    // The state adds up the layer's motion. An effect before it slides spots across the card at
+    // 60 pixels a second to the right.
+    let mut doc = stage(
+        "fn step(uv: vec2f) -> vec4f { return vec4f(was(uv).xy + flow(uv) * 30.0 / 60.0, 0.0, 1.0); }\n\
+         fn paint(uv: vec2f) -> vec4f { return vec4f(state(uv).xy, 0.0, 1.0); }",
+        &[],
+    );
+    let card = &mut doc.scenes[0].layers[1];
+    let slide = create_program_animation(
+        "fn paint(uv: vec2f) -> vec4f { return vec4f(vec3f(noise((uv * size - vec2f(60.0 * time, 0.0)) / 9.0)), 1.0); }",
+        BTreeMap::new(),
+        card,
+        4.0,
+        "slide",
+        &BTreeMap::new(),
+    );
+    card.animations
+        .insert(0, Animation::Effect(slide.expect("reads")));
+    let mut comp = GpuCompositor::new().expect("a GPU");
+    let mut played = Vec::new();
+    for i in 0..=30 {
+        played = draw(&mut comp, &doc, f64::from(i) / 30.0).expect("draws");
+    }
+    draw(&mut comp, &doc, 0.4).expect("draws");
+    let again = draw(&mut comp, &doc, 1.0).expect("draws");
+    let mut fresh = GpuCompositor::new().expect("a GPU");
+    let jumped = draw(&mut fresh, &doc, 1.0).expect("draws");
+    assert!(played == jumped, "playing to 1 s equals jumping there");
+    assert!(again == jumped, "so does going back first");
+    // 60 of the card's 120 pixels in one second.
+    let [across, down, _] = at(&jumped, 110, 80);
+    assert!(across.abs_diff(127) <= 6 && down <= 3, "{across} {down}");
 }
