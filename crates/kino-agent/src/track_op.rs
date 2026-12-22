@@ -28,7 +28,8 @@ use crate::AgentService;
 use crate::reach_ops::Reached;
 
 /// The footage ops that run on the kino-cutout helper (and pin, which follows a track).
-pub const FOOTAGE_OP_TYPES: &[&str] = &["track", "pin", "stabilize", "cut_out", "depth"];
+pub const FOOTAGE_OP_TYPES: &[&str] =
+    &["track", "pin", "stabilize", "cut_out", "depth", "lip_sync"];
 
 /// Frames under this confidence hold the last good place.
 pub const LOW_CONFIDENCE: f64 = 0.5;
@@ -56,16 +57,17 @@ pub fn help(op_type: &str) -> Option<&'static str> {
         "stabilize" => crate::stabilize_op::help(),
         "cut_out" => crate::cutout_op::help(),
         "depth" => crate::depth_op::help(),
+        "lip_sync" => crate::lip_sync_op::HELP,
         _ => return None,
     })
 }
 
-fn round(value: f64, places: i32) -> f64 {
+pub(crate) fn round(value: f64, places: i32) -> f64 {
     let scale = 10f64.powi(places);
     (value * scale).round() / scale
 }
 
-fn label(layer: &Layer) -> &str {
+pub(crate) fn label(layer: &Layer) -> &str {
     if layer.name.is_empty() {
         &layer.id
     } else {
@@ -158,7 +160,7 @@ fn pin_of(track: &SceneTrack, offset: [f64; 2], scale: bool) -> LayerPin {
     }
 }
 
-fn scene_of<'a>(doc: &'a mut Document, op: &Value) -> Result<&'a mut Scene, String> {
+pub(crate) fn scene_of<'a>(doc: &'a mut Document, op: &Value) -> Result<&'a mut Scene, String> {
     let scene_id = op.get("sceneId").and_then(Value::as_str).unwrap_or("");
     doc.scenes
         .iter_mut()
@@ -166,7 +168,7 @@ fn scene_of<'a>(doc: &'a mut Document, op: &Value) -> Result<&'a mut Scene, Stri
         .ok_or_else(|| format!("No scene \"{scene_id}\"."))
 }
 
-fn layer_index(scene: &Scene, op: &Value, what: &str) -> Result<usize, String> {
+pub(crate) fn layer_index(scene: &Scene, op: &Value, what: &str) -> Result<usize, String> {
     let id = op
         .get("layerId")
         .and_then(Value::as_str)
@@ -247,7 +249,7 @@ pub fn pin(doc: &Document, op: &Value) -> Result<Reached, String> {
 }
 
 /// The file box at file second `time`: straight between the track's frames.
-fn file_box_at(frames: &[[f64; 6]], time: f64) -> [f64; 6] {
+pub(crate) fn file_box_at(frames: &[[f64; 6]], time: f64) -> [f64; 6] {
     let first = frames[0];
     let last = frames[frames.len() - 1];
     if time <= first[0] {
@@ -429,13 +431,13 @@ pub(crate) fn probe_video(path: &Path) -> Result<(u32, u32, f64), String> {
     }
 }
 
-fn track_size(width: u32, height: u32) -> (u32, u32) {
+pub(crate) fn track_size(width: u32, height: u32) -> (u32, u32) {
     let scale = (TRACK_SIDE / f64::from(width.max(height))).min(1.0);
     let even = |v: u32| (2.0 * (f64::from(v) * scale / 2.0).round()).max(2.0) as u32;
     (even(width), even(height))
 }
 
-fn decode_command(
+pub(crate) fn decode_command(
     source: &Path,
     seconds: f64,
     frames: usize,
@@ -607,9 +609,9 @@ fn backward(
         .collect())
 }
 
-struct MadeTrack {
+pub(crate) struct MadeTrack {
     fps: f64,
-    frames: Vec<[f64; 6]>,
+    pub(crate) frames: Vec<[f64; 6]>,
     seconds: f64,
     cached: bool,
 }
@@ -618,7 +620,7 @@ struct MadeTrack {
 /// `at`) from file second `from` to `to`, kept on disk by the file's size and modified time, the
 /// helper, the Mac and the request (`makeTrack`).
 #[allow(clippy::too_many_arguments)]
-fn make_track(
+pub(crate) fn make_track(
     helper: &Path,
     info: &CutoutEnginesInfo,
     source: &Path,
@@ -703,7 +705,7 @@ fn make_track(
     })
 }
 
-fn number_list(op: &Value, key: &str, len: usize) -> Option<Vec<f64>> {
+pub(crate) fn number_list(op: &Value, key: &str, len: usize) -> Option<Vec<f64>> {
     let items = op.get(key)?.as_array()?;
     let values: Vec<f64> = items.iter().filter_map(Value::as_f64).collect();
     (values.len() == len && items.len() == len && values.iter().all(|v| v.is_finite()))

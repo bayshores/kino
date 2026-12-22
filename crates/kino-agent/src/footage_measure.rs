@@ -238,7 +238,7 @@ pub(crate) struct HelperRuns<'a> {
     helper: &'a MeasureHelper,
     handle: &'a tokio::runtime::Handle,
     size: (usize, usize),
-    pending: Vec<(u8, Vec<u8>)>,
+    pending: Vec<(u16, Vec<u8>)>,
     last: Option<Vec<u8>>,
     pub(crate) answers: Vec<Value>,
     pub(crate) error: Option<String>,
@@ -261,7 +261,7 @@ impl<'a> HelperRuns<'a> {
         }
     }
 
-    pub(crate) fn send(&mut self, jobs: u8, frame: Vec<u8>) {
+    pub(crate) fn send(&mut self, jobs: u16, frame: Vec<u8>) {
         self.pending.push((jobs, frame));
         if self.pending.len() >= HELPER_RUN {
             self.flush();
@@ -315,7 +315,7 @@ fn measure_video(
     file: &Path,
     (width, height, duration): (f64, f64, f64),
     helper: Option<MeasureHelper>,
-    subjects: u8,
+    subjects: u16,
     events: bool,
     handle: &tokio::runtime::Handle,
 ) -> Result<Value, String> {

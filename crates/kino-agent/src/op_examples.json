@@ -52,6 +52,7 @@
 ,{"op":"isolate_voice","layer":"clip","keep":"voice"}
 ,{"op":"keep_line","layer":"clip","from":5.5,"to":7.2,"dropout":true}
 ,{"op":"lift_dark","layer":"clip"}
+,{"op":"lip_sync","layer":"clip","voice":"voice","character":true}
 ,{"op":"make_sound","name":"door","at":0.5,"dur":2,"code":"const body = modes([[62, 1.8, 1], [104, 1.2, 0.7], [181, 0.7, 0.5], [463, 0.2, 0.4]]); const skin = noise(4); function sample(t) { return tanh(body(skin() * hit(t, 0, 0.001, 0.02)) * 2); }"}
 ,{"op":"make_template","scene":"Scene 1","intro":1,"outro":1,"fields":[{"name":"headline","layer":"title","property":"text"}]}
 ,{"op":"mark_subject","layer":"clip","t":1.5,"box":[40,20,20,60]}

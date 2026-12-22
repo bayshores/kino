@@ -270,6 +270,47 @@ fn playback_speed_integral_reverse_and_framerate_match_node_oracle() {
         assert_eq!(clock.sound_time(time), media_sound_time(&vid, time));
         assert_eq!(clock.scene_time(time), media_scene_time(&vid, time));
     }
+
+    // The kept speed map is not read for a clip whose speed changed.
+    if let Animation::Custom(ramp) = &mut vid.animations[0] {
+        ramp.from.insert("speed".into(), json!(1.0));
+        ramp.to.insert("speed".into(), json!(1.0));
+    }
+    approx(file_seconds_played(&vid, 1.5), 1.5, 1e-9);
+}
+
+#[test]
+fn clip_time_keys_choose_the_shown_file_second_and_leave_the_sound_alone() {
+    let mut clip = create_layer_with_id(LayerType::Video, "v1");
+    clip.media_start = 1.0;
+    clip.media_offset = 2.0;
+    clip.media_duration = 4.0;
+    clip.media_source_duration = 5.0;
+    clip.media_freeze = MediaFreeze::None;
+    let mut keys = timed(
+        "ct",
+        1.0,
+        2.0,
+        "linear",
+        BTreeMap::from([("clipTime".into(), json!(2.0))]),
+        BTreeMap::from([("clipTime".into(), json!(2.5))]),
+    );
+    keys.keys = serde_json::from_value(json!([
+        {"t": 0.0, "value": {"clipTime": 2.0}},
+        {"t": 0.5, "value": {"clipTime": 3.0}},
+        {"t": 1.0, "value": {"clipTime": 2.5}},
+    ]))
+    .unwrap();
+    clip.animations.push(Animation::Custom(keys));
+    // Forward to 3 s of the file, a step back to 2.5 s, and the last key holds after its end.
+    for (time, second) in [(1.0, 2.0), (1.5, 2.5), (2.0, 3.0), (2.5, 2.75), (3.5, 2.5)] {
+        let state = media_frame_state(&clip, time);
+        assert!(state.visible && state.playing);
+        approx(state.source_time, second, 1e-9);
+    }
+    // The file would run out after 3 s; the keys hold a frame, so the picture stays to its end.
+    assert!(media_frame_state(&clip, 4.9).visible);
+    approx(media_sound_time(&clip, 2.5), 3.5, 1e-9);
 }
 
 #[test]

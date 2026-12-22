@@ -773,6 +773,20 @@ pub async fn handle_look(
         ))
         .await;
     }
+    if mode == "motion" && asked_ref == Some("lips") {
+        let mut answer = Box::pin(crate::lip_look::look_lips(
+            svc,
+            &project_id,
+            rev,
+            &doc,
+            &scene,
+            &codes,
+            input,
+        ))
+        .await?;
+        attach_pictures(&mut answer, input)?;
+        return Ok(answer);
+    }
     if mode == "sound" || (mode == "motion" && asked_ref == Some("sound")) {
         let mut answer = Box::pin(crate::sound_map::look_sound(
             svc,
@@ -930,6 +944,7 @@ pub async fn handle_look(
 
     // What a video's own sound says (clipSoundLine), read before drawing: its `sound:` line and
     // the lines heard, for one layer or one file.
+    let mut lips = None;
     let source_sound = match source_clip(
         &doc,
         &codes,
@@ -940,6 +955,8 @@ pub async fn handle_look(
         input,
     ) {
         Some((src, muted)) => {
+            let asked = input["layer"].as_str().unwrap_or_default();
+            lips = Box::pin(crate::lip_look::lip_hint(svc, &doc, &codes, &src, asked)).await;
             let sound = sound_in_time(svc, &doc, state.brief.as_ref(), src).await;
             Some((sound, muted))
         }
@@ -1005,6 +1022,11 @@ pub async fn handle_look(
     }
     if let Some(((said, text), muted)) = source_sound {
         with_clip_sound(&mut answer, &said, &text, muted);
+    }
+    if let Some((line, call)) = lips {
+        answer.text.push('\n');
+        answer.text.push_str(&line);
+        answer.next = call.or(answer.next);
     }
     if !heard_shown.is_empty()
         && !input["ref"].is_string()

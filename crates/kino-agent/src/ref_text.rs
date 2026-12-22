@@ -702,7 +702,7 @@ impl kino_quality::flow::FlowSession for HelperFlowSession {
             return false;
         };
         // The helper reads BGRA: the first frame with no job, the second with the flow from it.
-        for (jobs, rgba) in [(0u8, first), (MeasureJobs::FLOW, second)] {
+        for (jobs, rgba) in [(0u16, first), (MeasureJobs::FLOW, second)] {
             self.frame.clear();
             self.frame.extend(
                 rgba.as_chunks::<4>()
@@ -710,7 +710,9 @@ impl kino_quality::flow::FlowSession for HelperFlowSession {
                     .iter()
                     .flat_map(|&[r, g, b, a]| [b, g, r, a]),
             );
-            if input.write_all(&[jobs]).is_err() || input.write_all(&self.frame).is_err() {
+            if input.write_all(&jobs.to_le_bytes()).is_err()
+                || input.write_all(&self.frame).is_err()
+            {
                 self.input = None;
                 return false;
             }
@@ -1287,7 +1289,7 @@ fn read_samples(
                 jobs |= MeasureJobs::PRINT;
             }
             frames += 1;
-            if input.write_all(&[jobs]).is_err() || input.write_all(&frame).is_err() {
+            if input.write_all(&jobs.to_le_bytes()).is_err() || input.write_all(&frame).is_err() {
                 break;
             }
         }

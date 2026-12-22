@@ -1476,6 +1476,7 @@ pub fn is_animation_compatible(layer: &Layer, animation: &Animation) -> bool {
                     {
                         return false;
                     }
+                    "clipTime" if layer.layer_type != LayerType::Video => return false,
                     _ => {}
                 }
             }
@@ -4081,7 +4082,19 @@ pub fn speed_animations(layer: &Layer) -> Vec<Animation> {
 }
 
 pub fn animates_speed(layer: &Layer) -> bool {
-    !speed_animations(layer).is_empty()
+    names_key(&layer.animations, "speed") && !speed_animations(layer).is_empty()
+}
+
+/// Whether any animation here names `key`, read in place: most clips have none, and copying a
+/// layer's animations (with the code of its programs) to find that out is the slow part.
+fn names_key(animations: &[Animation], key: &str) -> bool {
+    animations.iter().any(|a| match a {
+        Animation::In(t) | Animation::Out(t) | Animation::Custom(t) => {
+            t.from.contains_key(key) || t.to.contains_key(key)
+        }
+        Animation::Composed(group) => names_key(&group.animations, key),
+        _ => false,
+    })
 }
 
 /// Evaluates clip speed in `0.0..=MAX_MEDIA_SPEED` at layer clock `time`.
@@ -4140,6 +4153,43 @@ impl SpeedCurve {
             .unwrap_or(rest)
             .clamp(0.0, MAX_MEDIA_SPEED)
     }
+}
+
+// ---- Clip time ----
+
+/// True when keys on a video layer say which second of its file shows (`"clipTime"`). They move
+/// the picture only: the clip's own sound keeps playing as it did.
+pub fn animates_clip_time(layer: &Layer) -> bool {
+    layer.layer_type == LayerType::Video
+        && names_key(&layer.animations, "clipTime")
+        && animates_sound_key(layer, "clipTime")
+}
+
+/// The file second a `clipTime` animation shows at layer clock `time`; `plain` is what the clip
+/// would show without one, and still shows before the first key.
+pub(crate) fn clip_time_at(layer: &Layer, time: f64, plain: f64) -> f64 {
+    let Ok(enabled) = enabled_animations(&layer.animations) else {
+        return plain;
+    };
+    let ordered = ordered_animations(enabled);
+    let mut state = Map::new();
+    state.insert("clipTime".to_string(), json!(plain));
+    let layer_map = state.clone();
+    apply_operations(
+        &mut state,
+        layer,
+        &layer_map,
+        &ordered,
+        time,
+        &EvalContext::layer_default(),
+        Some(&["clipTime"]),
+        true,
+        &mut HashMap::new(),
+        None,
+        None,
+    );
+    let shown = state.get("clipTime").and_then(Value::as_f64);
+    shown.filter(|v| v.is_finite()).unwrap_or(plain).max(0.0)
 }
 
 // ---- Stagger planning ----

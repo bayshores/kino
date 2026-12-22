@@ -1879,7 +1879,7 @@ fn run_vision_on_frames_with_env(
     if let Some(mut stdin) = child.stdin.take() {
         for frame in frames {
             let bgra = rgba_to_bgra(&frame.pixels);
-            if stdin.write_all(&[jobs]).is_err() || stdin.write_all(&bgra).is_err() {
+            if stdin.write_all(&jobs.to_le_bytes()).is_err() || stdin.write_all(&bgra).is_err() {
                 break;
             }
         }

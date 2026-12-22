@@ -10,8 +10,8 @@
 //                     Apple's built-in sound classifier, labels at 0.1 or more, at most 5)
 //        kino-measure --version
 //
-// Standard input gets the pictures one after another. Each picture is one byte of jobs, then
-// w × h × 4 bytes of BGRA (kino decodes the video with FFmpeg). The jobs byte adds up:
+// Standard input gets the pictures one after another. Each picture is two bytes of jobs (low byte first), then
+// w × h × 4 bytes of BGRA (kino decodes the video with FFmpeg). The jobs add up:
 //    1  flow        optical flow from the previous picture to this one (VNGenerateOpticalFlowRequest,
 //                   macOS 11+), averaged into a 16 × 9 grid of arrows, in pixels of this picture
 //    2  text        text recognition, fast level (VNRecognizeTextRequest): each line's box and words
@@ -35,6 +35,10 @@
 //                   {"cols", "rows", "box", "cover", "bits"}, one bit a cell (1: the subject fills
 //                   at least half of it), row by row, 4 cells a hex digit; null when no subject
 //                   stands out
+//  256  lips        each face's mouth (VNDetectFaceLandmarksRequest): "box" the face, "mouth" a box
+//                   around the outer lips, "open" the gap between the inner lips as a share of
+//                   the face's height, "c" how sure Vision is, for lip sync
+//                   (crates/kino-agent/src/mouth_curve.rs)
 // (Apple's image aesthetics score is left out on purpose: measured on kino's references, it called
 // 24 of 30 good screen-recording frames "utility" pictures, so it says nothing about design.)
 // For each picture, standard output gets one JSON line: {"i": n, "flow": …, "text": […], …}.
@@ -79,7 +83,7 @@ if arguments == ["--abilities"] {
     var foreground = false
     if #available(macOS 14.0, *) { foreground = true }
     // Apple's sound classifier (SoundAnalysis, macOS 12+) for --sounds.
-    print("{\"version\":\"\(version)\",\"macOS\":\"\(osVersion())\",\"flow\":\(flow),\"text\":true,\"print\":true,\"saliency\":true,\"faces\":true,\"people\":\(people),\"foreground\":\(foreground),\"shape\":\(foreground),\"sounds\":\(people)}")
+    print("{\"version\":\"\(version)\",\"macOS\":\"\(osVersion())\",\"flow\":\(flow),\"text\":true,\"print\":true,\"saliency\":true,\"faces\":true,\"people\":\(people),\"foreground\":\(foreground),\"shape\":\(foreground),\"lips\":true,\"sounds\":\(people)}")
     exit(0)
 }
 
@@ -291,13 +295,31 @@ func largestShape(_ mask: CVPixelBuffer) -> [String: Any]? {
     return ["cols": shapeColumns, "rows": shapeRows, "box": box, "cover": r3(Double(sizes[label]) / Double(w * h)), "bits": bits]
 }
 
+/// One face's mouth: how far its inner lips are apart, measured across the line of the mouth so a
+/// tilted head counts the same.
+func lips(_ face: VNFaceObservation) -> [String: Any]? {
+    guard let marks = face.landmarks, let inner = marks.innerLips, let outer = marks.outerLips,
+          inner.pointCount >= 4, outer.pointCount >= 4 else { return nil }
+    let size = CGSize(width: width, height: height)
+    let gap = inner.pointsInImage(imageSize: size), edge = outer.pointsInImage(imageSize: size)
+    // The mouth's own line runs between the two outer points furthest apart.
+    guard let left = edge.min(by: { $0.x < $1.x }), let right = edge.max(by: { $0.x < $1.x }) else { return nil }
+    let along = CGVector(dx: right.x - left.x, dy: right.y - left.y)
+    let length = max(0.001, (along.dx * along.dx + along.dy * along.dy).squareRoot())
+    let across = gap.map { Double((-along.dy * $0.x + along.dx * $0.y) / length) }
+    let open = (across.max()! - across.min()!) / max(1, Double(face.boundingBox.height) * Double(height))
+    let xs = edge.map { Double($0.x) / Double(width) }, ys = edge.map { 1 - Double($0.y) / Double(height) }
+    let box = [r3(xs.min()!), r3(ys.min()!), r3(xs.max()! - xs.min()!), r3(ys.max()! - ys.min()!)]
+    return ["box": topLeftBox(face.boundingBox), "mouth": box, "open": (open * 10000).rounded() / 10000, "c": r3(Double(marks.confidence))]
+}
+
 let picture = UnsafeMutablePointer<UInt8>.allocate(capacity: pictureBytes)
-var jobs: UInt8 = 0
+var jobs: UInt16 = 0
 var index = 0
 var previous: CVPixelBuffer?
 
-while fread(&jobs, 1, 1, stdin) == 1 {
-    guard readExactly(picture, pictureBytes) else { fail("the input ended after a jobs byte, before its picture") }
+while fread(&jobs, 2, 1, stdin) == 1 {
+    guard readExactly(picture, pictureBytes) else { fail("the input ended after the jobs, before its picture") }
     autoreleasepool {
         let buffer = pixelBuffer(from: picture)
         var line: [String: Any] = ["i": index]
@@ -435,6 +457,14 @@ while fread(&jobs, 1, 1, stdin) == 1 {
                     if shapeAsked { line["shape"] = mask.flatMap { largestShape($0) } ?? NSNull() }
                 } catch { errors[asked] = error.localizedDescription }
             } else { errors[asked] = "the subject mask needs macOS 14 or later" }
+        }
+
+        if jobs & 256 != 0 {
+            let request = VNDetectFaceLandmarksRequest()
+            do {
+                try handler.perform([request])
+                line["lips"] = (request.results ?? []).compactMap(lips)
+            } catch { errors["lips"] = error.localizedDescription }
         }
 
         if !errors.isEmpty { line["errors"] = errors }
