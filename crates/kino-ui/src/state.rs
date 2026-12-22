@@ -121,7 +121,6 @@ pub enum NewVideoPopover {
     #[default]
     None,
     Format,
-    Fps,
     Agent,
 }
 
@@ -1692,7 +1691,6 @@ pub struct AppState {
     pub new_video_aspect: String,
     pub new_video_resolution: String,
     pub new_video_fps: u32,
-    pub new_video_selected_starter: Option<usize>,
     pub new_video_popover: NewVideoPopover,
     /// Each agent app's own models with their effort levels, asked from the app
     /// (`provider_models`).
@@ -2127,7 +2125,6 @@ impl AppState {
             new_video_aspect: "16:9".to_string(),
             new_video_resolution: "1080p".to_string(),
             new_video_fps: 30,
-            new_video_selected_starter: None,
             new_video_popover: NewVideoPopover::None,
             agent_model_lists: std::collections::BTreeMap::new(),
             new_video_model_app: None,

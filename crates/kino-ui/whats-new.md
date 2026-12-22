@@ -8,6 +8,7 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 ## 2026-12-21
 
 - The side panel says what goes on in big letters
+- Home: your projects float; click them for a row.
 - The film fills the window, with one panel beside it
 - Press Play and the film grows to the whole window.
 - One soft light behind every page follows the work.

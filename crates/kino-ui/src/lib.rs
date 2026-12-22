@@ -12,6 +12,8 @@ mod desk_view;
 pub mod drawer;
 pub mod drive;
 pub mod fixtures;
+mod home_shelf;
+mod home_tools;
 pub mod input;
 pub mod lanes;
 pub mod lettering;
@@ -95,15 +97,15 @@ pub use live_bridge::{
     read_whats_new_seen, save_panel_sizes, save_permissions_prefs, save_whats_new_seen,
 };
 pub use new_video::{
-    NEW_VIDEO_STARTERS, PromptFocusHandler, clear_stage_theme_asset_cache,
-    load_stage_theme_assets_by_id, locate_stage_theme_loop_path, render_new_video,
-    render_new_video_interactive, render_new_video_with_surface,
+    HOME_TOOLS, PromptFocusHandler, clear_stage_theme_asset_cache, load_stage_theme_assets_by_id,
+    locate_stage_theme_loop_path, render_new_video, render_new_video_interactive,
+    render_new_video_with_surface,
 };
 pub use overlays::{
     OverlayEvent, PaletteCommand, filter_palette_commands, palette_commands, render_overlay,
     render_overlay_interactive, render_overlay_with,
 };
-pub use projects::{ProjectsEvent, render_home_vault_sheet, render_projects, render_projects_with};
+pub use projects::{ProjectsEvent, render_projects, render_projects_with};
 pub use reference::render_reference;
 pub use settings::{SettingsEvent, render_settings, render_settings_with};
 pub use shell::{

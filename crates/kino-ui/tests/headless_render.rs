@@ -1453,17 +1453,13 @@ fn steady_menus() {
     }
     for fps in [24, 25, 30, 50, 60] {
         let mut s = base.clone();
-        s.new_video_popover = NewVideoPopover::Fps;
+        s.new_video_popover = NewVideoPopover::Format;
         s.new_video_fps = fps;
-        cases.push((NewVideoPopover::Fps, format!("{fps} fps"), s));
+        cases.push((NewVideoPopover::Format, format!("{fps} fps"), s));
     }
 
     let started = std::time::Instant::now();
-    for menu in [
-        NewVideoPopover::Agent,
-        NewVideoPopover::Format,
-        NewVideoPopover::Fps,
-    ] {
+    for menu in [NewVideoPopover::Agent, NewVideoPopover::Format] {
         let key = format!("steady:{menu:?}");
         let (names, states): (Vec<_>, Vec<_>) = cases
             .iter()
@@ -1489,7 +1485,7 @@ fn steady_menus() {
     assert_one_place("steady:Palette", &names, states);
 
     println!(
-        "headless_render [steady menus]: agent, format, frame rate and command palette hold still ({:.1} s)",
+        "headless_render [steady menus]: agent, shape and command palette hold still ({:.1} s)",
         started.elapsed().as_secs_f32()
     );
 }

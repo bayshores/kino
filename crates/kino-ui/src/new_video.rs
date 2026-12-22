@@ -1,5 +1,5 @@
-//! Home: the first screen. One prompt card, a Start button, starter chips and the videos pill,
-//! over the chosen Home stage backdrop.
+//! Home: the first screen. The drawn title, the prompt box with START, a few tools to
+//! pick and the project pictures (`home_shelf`), over the chosen Home stage backdrop.
 //!
 //! Loads `manifest.json`, `poster.webp`, and `hero.svg` (rasterized once at HiDPI via GPUI's
 //! `SvgRenderer` and cached in a bounded map) from bundled `assets/stage-themes/<id>/` or
@@ -18,76 +18,41 @@ use gpui::{
 use kino_schema::strip_banned_cta_glyphs;
 use serde::Deserialize;
 
+use crate::cinema::{self, ButtonSize, SlabTone};
 use crate::components::{
-    CrystalTone, OpticalMaterial, agent_app_mark, aspect_icon_mark, chevron_down_mark,
-    chevron_up_mark, optical_surface_backdrop, picked_weight, steady_weight, steady_words,
+    CrystalTone, OpticalMaterial, agent_app_mark, aspect_icon_mark, optical_surface_backdrop,
+    picked_weight, steady_weight, steady_words,
 };
-use crate::input::render_editable_multiline;
-use crate::motion::{
-    MotionSpec, Spark, entrance, key_fade, mix, presence, presence_keep, spark_canvas, text_swap,
-    tween, tween_on, wipe,
-};
+use crate::input::render_editable_multiline_sized;
+use crate::lettering;
+use crate::motion::{MotionSpec, entrance, key_fade, lerp, mix, presence_keep, tween, tween_on};
 use crate::stage::{StageEvent, StageEventHandler};
 use crate::state::{
     AgentModelChoice, AppState, NewVideoPopover, StageBackgroundMode, StageMotionMode,
     stage_theme_by_id,
 };
 use crate::theme::{BundledFonts, Geometry, KinoTheme, hex, hexa};
+use crate::tool_browser;
 
-/// Five curated starter chips for Unified Home, named like the tools in the tool browser.
-pub const NEW_VIDEO_STARTERS: [&str; 5] = [
-    "3D scene",
-    "Hand-drawn",
-    "Screen recording",
-    "Cut-out",
-    "Vector animation",
-];
-
-/// The prompt after a starter chip is clicked. A starter fills an empty prompt or swaps another
-/// starter's text; words the person typed themselves are kept, with the starter added after.
-pub fn prompt_with_starter(prompt: &str, starter: &str) -> String {
-    let starter_text = starter_prompt_text(starter);
-    let typed = prompt.trim();
-    let typed_is_starter = NEW_VIDEO_STARTERS
-        .iter()
-        .any(|s| starter_prompt_text(s) == typed);
-    if typed.is_empty() || typed_is_starter {
-        starter_text.to_string()
-    } else if typed.contains(starter_text) {
-        typed.to_string()
-    } else {
-        format!("{typed} {starter_text}")
-    }
-}
-
-/// Crafted prompt starters applied when clicking a starter chip (preserving user draft text).
-pub fn starter_prompt_text(label: &str) -> &'static str {
-    match label {
-        "3D scene" => "3D product reveal with smooth camera orbit and soft studio lighting",
-        "Hand-drawn" => "Hand-drawn ink frame-by-frame motion piece with organic paper texture",
-        "Screen recording" => {
-            "Clean product walkthrough from a screen recording with tight zooms and callouts"
-        }
-        "Cut-out" => "Cut out the foreground subject and layer bold kinetic type behind it",
-        "Vector animation" => {
-            "Crisp animated vector sequence with spring-driven motion and clean timing"
-        }
-        _ => "Crisp motion design sequence with intentional pacing and clear typography",
-    }
-}
+/// The tools offered right under the prompt, by their id in the tool browser.
+pub const HOME_TOOLS: [&str; 5] = ["3d", "hand-drawn", "screen", "cutout", "vector"];
 
 const MAX_CACHED_STAGE_THEMES: usize = 24;
-/// Height of every chip inside the prompt card.
-const DOCK_CTRL_H: f32 = 32.0;
-/// Prompt card size at full width.
-const CARD_MAX_W: f32 = 760.0;
-const CARD_H: f32 = 126.0;
-/// One line of the prompt's 16 px text.
-const PROMPT_LINE_H: f32 = 22.5;
+/// The prompt box at full width.
+const CARD_MAX_W: f32 = 840.0;
+const CARD_H: f32 = 156.0;
+/// The file row, when there are files.
+const FILES_H: f32 = 36.0;
+/// Space around the words of the prompt box, both sides together.
+const PROMPT_PAD: f32 = 48.0;
+/// One line of the prompt's 20 px text.
+const PROMPT_LINE_H: f32 = 28.0;
 /// The prompt box shows this many lines before its words scroll.
 const PROMPT_MAX_LINES: usize = 6;
-/// A little wider than the average letter of the 16 px prompt type, so the guess never falls short.
-const PROMPT_CHAR_W: f32 = 7.4;
+/// A little wider than the average letter of the 20 px prompt type, so the guess never falls short.
+const PROMPT_CHAR_W: f32 = 9.25;
+/// Most picked tools shown by name in the prompt box; more are counted.
+const TOOLS_NAMED: usize = 3;
 
 thread_local! {
     /// The prompt box's scroll position and the prompt length it last showed.
@@ -144,9 +109,6 @@ fn prompt_extra_height(text: &str, line_w: f32, spare: f32) -> f32 {
     extra.min((spare / PROMPT_LINE_H).floor() * PROMPT_LINE_H)
 }
 
-/// The Start button's width in the card's control row: the word alone, no icon.
-const START_W: f32 = 62.0;
-
 /// Adaptive ink & pill palette for Home floating surfaces:
 /// Over dark Blender stage footage (`over_stage = true`), surfaces stay smoked translucent
 /// crystal with crisp luminous ink in both Dark and Light modes (never opaque white bricks).
@@ -158,9 +120,10 @@ struct DockPalette {
     dark_surface: bool,
     ink: Hsla,
     ink_mid: Hsla,
+    /// The words an empty prompt box shows.
+    hint: Hsla,
     ink_muted: Hsla,
     pill_bg: Hsla,
-    pill_hover: Hsla,
     pill_border: Hsla,
 }
 
@@ -172,9 +135,9 @@ impl DockPalette {
                 dark_surface: true,
                 ink: hex(0xf3f5f9),
                 ink_mid: hexa(0xeef2f8d4),
+                hint: hex(0xb9cbf2),
                 ink_muted: hexa(0xd6deeb99),
                 pill_bg: hexa(0xffffff12),
-                pill_hover: hexa(0xffffff22),
                 pill_border: hexa(0xffffff26),
             }
         } else {
@@ -183,9 +146,9 @@ impl DockPalette {
                 dark_surface: theme.mode == crate::theme::ThemeMode::Dark,
                 ink: theme.dock_ink,
                 ink_mid: theme.dock_ink_mid,
+                hint: theme.dock_ink_mid,
                 ink_muted: theme.dock_ink_muted,
                 pill_bg: theme.dock_pill_bg,
-                pill_hover: theme.dock_pill_hover,
                 pill_border: theme.glass_border,
             }
         }
@@ -250,9 +213,12 @@ fn faded(poster: &Arc<RenderImage>) -> Option<Arc<RenderImage>> {
     let size = poster.size(0);
     let (width, height) = (size.width.0 as u32, size.height.0 as u32);
     let mut bgra = poster.as_bytes(0)?.to_vec();
-    let edge = height as f32 * 0.55;
-    let (w, h) = (width as usize, height as usize);
-    crate::light_field::melt_edges(&mut bgra, w, h, false, true, 0.0, edge);
+    for (y, row) in bgra.chunks_exact_mut(width as usize * 4).enumerate() {
+        let left = 1.0 - crate::light_field::veil_at((y as f32 + 0.5) / height as f32);
+        for pixel in row.as_chunks_mut::<4>().0 {
+            pixel[3] = (f32::from(pixel[3]) * left).round() as u8;
+        }
+    }
     let image = crate::shell::bgra_to_render_image(width, height, bgra)?;
     *kept = Some((poster.id, image.clone()));
     Some(image)
@@ -336,7 +302,27 @@ pub(crate) fn decode_poster_image(path: &Path) -> Option<Arc<RenderImage>> {
 fn rasterize_hero_svg(path: &Path) -> Option<Arc<RenderImage>> {
     let bytes = fs::read(path).ok()?;
     let renderer = SvgRenderer::new(Arc::new(()));
-    renderer.render_single_frame(&bytes, 2.0).ok()
+    let image = renderer.render_single_frame(&bytes, 2.0).ok()?;
+    trimmed(&image)
+}
+
+/// The lettering without the clear margin of its file, so its size on Home is the size of what
+/// is seen.
+fn trimmed(image: &RenderImage) -> Option<Arc<RenderImage>> {
+    let size = image.size(0);
+    let (w, h) = (size.width.0 as usize, size.height.0 as usize);
+    let bgra = image.as_bytes(0)?;
+    let seen = |x: usize, y: usize| bgra[(y * w + x) * 4 + 3] > 12;
+    let top = (0..h).find(|y| (0..w).any(|x| seen(x, *y)))?;
+    let bottom = (0..h).rfind(|y| (0..w).any(|x| seen(x, *y)))?;
+    let left = (0..w).find(|x| (top..=bottom).any(|y| seen(*x, y)))?;
+    let right = (0..w).rfind(|x| (top..=bottom).any(|y| seen(*x, y)))?;
+    let cut: Vec<u8> = (top..=bottom)
+        .flat_map(|y| &bgra[(y * w + left) * 4..(y * w + right + 1) * 4])
+        .copied()
+        .collect();
+    let (w, h) = (right + 1 - left, bottom + 1 - top);
+    crate::shell::bgra_to_render_image(w as u32, h as u32, cut)
 }
 
 /// Loads (and caches) `manifest.json`, `poster.webp`, and `hero.svg` for `theme_id`.
@@ -491,17 +477,102 @@ pub fn render_new_video_with_motion(
     on_focus_prompt: Option<&PromptFocusHandler>,
     on_event: Option<&StageEventHandler>,
 ) -> AnyElement {
+    let parts = HomeParts {
+        ambient: ambient_surface,
+        line: if state.home_vault_open { 1.0 } else { 0.0 },
+        tools: if state.tools_open { 1.0 } else { 0.0 },
+        ..HomeParts::default()
+    };
+    render_home_page(
+        state,
+        theme,
+        fonts,
+        (width, height),
+        parts,
+        prompt_focused,
+        popover_t,
+        on_focus_prompt,
+        on_event,
+    )
+}
+
+/// What the workspace adds to Home, and how far Home is on its way to its two other layouts.
+#[derive(Default)]
+pub(crate) struct HomeParts {
+    /// The moving backdrop, and the light drawn again over its lower part.
+    pub(crate) ambient: Option<AnyElement>,
+    pub(crate) veil: Option<AnyElement>,
+    /// The project pictures (`home_shelf`).
+    pub(crate) shelf: Option<AnyElement>,
+    /// The tools page (`home_tools`).
+    pub(crate) tools_page: Option<AnyElement>,
+    /// 0 to 1: the projects are lined up.
+    pub(crate) line: f32,
+    /// 0 to 1: the tools page is open.
+    pub(crate) tools: f32,
+    /// A tool on its way into the prompt box: its chip there shows when it lands.
+    pub(crate) flying: Option<String>,
+}
+
+/// Where Home's title and prompt box stand in a window, for how far it is on its way to the row
+/// of projects (`line`) and to the tools page (`tools`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct HomeLayout {
+    pub(crate) title_top: f32,
+    pub(crate) title_h: f32,
+    pub(crate) prompt_top: f32,
+    pub(crate) prompt_w: f32,
+}
+
+pub(crate) fn home_layout(width: f32, height: f32, line: f32, tools: f32) -> HomeLayout {
+    let s = crate::home_shelf::home_scale(width, height);
+    let k = height / 940.0;
+    let pad_x = if width < 680.0 { 16.0 } else { 32.0 };
+    let prompt = lerp(366.0 * k, 232.0 * k, line);
+    HomeLayout {
+        title_top: lerp(113.0 * k, 73.0 * k, line),
+        title_h: lerp(210.0, 125.0, line) * s,
+        prompt_top: lerp(prompt, height - 188.0, tools),
+        prompt_w: (width - pad_x * 2.0).clamp(300.0, CARD_MAX_W),
+    }
+}
+
+/// Home, with everything that can stand on it.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_home_page(
+    state: &AppState,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    (width, height): (f32, f32),
+    parts: HomeParts,
+    prompt_focused: bool,
+    popover_t: f32,
+    on_focus_prompt: Option<&PromptFocusHandler>,
+    on_event: Option<&StageEventHandler>,
+) -> AnyElement {
+    let HomeParts {
+        ambient,
+        veil,
+        shelf,
+        tools_page,
+        line,
+        tools,
+        flying,
+    } = parts;
     let is_plain = state.settings.stage_mode == StageBackgroundMode::Plain;
     let allow_motion = !is_plain
         && !state.settings.reduce_motion
         && state.settings.stage_motion == StageMotionMode::Ambient;
     let assets = load_stage_theme_assets_by_id(&state.settings.stage_theme_id);
     let has_backdrop =
-        !is_plain && (assets.poster.is_some() || (allow_motion && ambient_surface.is_some()));
-    let ambient_shows = allow_motion && ambient_surface.is_some();
+        !is_plain && (assets.poster.is_some() || (allow_motion && ambient.is_some()));
     let palette = DockPalette::for_stage(has_backdrop, theme);
-
-    let pad_x = if width < 680.0 { 16.0 } else { 32.0 };
+    // Words and buttons over a picture are light on dark in both themes.
+    let over = if has_backdrop {
+        KinoTheme::dark()
+    } else {
+        *theme
+    };
 
     // No fill of its own: the light behind the window is Home's background.
     let mut root = div()
@@ -524,19 +595,18 @@ pub fn render_new_video_with_motion(
                 .absolute()
                 .inset_0()
                 .overflow_hidden()
+                // The light comes up through all of it while the projects stand in a row.
+                .opacity(if dark { 1.0 - 0.68 * line } else { 1.0 })
                 .child(img(poster).size_full().object_fit(ObjectFit::Cover)),
         );
     }
 
-    // Backdrop layer 2: live ambient Blender loop when motion is enabled.
-    if allow_motion && let Some(surface_el) = ambient_surface {
-        root = root.child(
-            div()
-                .absolute()
-                .inset_0()
-                .overflow_hidden()
-                .child(surface_el),
-        );
+    // Backdrop layer 2: the moving loop when motion is on. Its frames have no see-through part,
+    // so the light is drawn again over it.
+    if allow_motion && let Some(surface) = ambient {
+        root = root
+            .child(div().absolute().inset_0().overflow_hidden().child(surface))
+            .children(veil.filter(|_| dark));
     }
 
     // Dark layer scrim (0..=70% user-controlled in Settings -> Appearance) plus smooth vertical
@@ -559,14 +629,14 @@ pub fn render_new_video_with_motion(
                 ),
             ))
             // Over the light nothing darkens the bottom; a whole picture needs it for the words.
-            .when(!dark || ambient_shows, |el| {
+            .when(!dark, |el| {
                 el.child(
                     div()
                         .absolute()
                         .bottom_0()
                         .left_0()
                         .right_0()
-                        .h(px(240.0))
+                        .h(px(420.0))
                         .bg(linear_gradient(
                             180.0,
                             linear_color_stop(hexa(0x04060a00), 0.0),
@@ -576,189 +646,134 @@ pub fn render_new_video_with_motion(
             });
     }
 
-    let avail_w = (width - pad_x * 2.0).max(300.0);
-    let small_h = height < 620.0;
-    let vault_h = if small_h { 48.0 } else { 60.0 };
-    let vault_bottom = if small_h { 16.0 } else { 34.0 };
+    let at = home_layout(width, height, line, tools);
+    let card_w = at.prompt_w;
 
-    let card_w = avail_w.min(CARD_MAX_W);
-    let card_h = CARD_H
-        + if state.new_video_attachments.is_empty() {
-            0.0
-        } else {
-            36.0
-        };
-    // The group is placed for the card without its files row. The card eases to `card_h` on its
-    // own (`nv-card-h`), so adding a file grows it downward and nothing above it jumps.
-    let composer_h = CARD_H;
-    let chips_h = if avail_w < 660.0 { 76.0 } else { 34.0 };
-    let chips_gap = if small_h { 16.0 } else { 30.0 };
-
-    let tagline_chars = assets.tagline.chars().count().max(1) as f32;
-    let hero_size = (width * 0.054)
-        .min(avail_w / (tagline_chars * 0.58))
-        .clamp(30.0, 78.0);
-
-    // Vertical placement: the group sits a little above the middle of the free area.
-    let top_limit = Geometry::TOPBAR_H + 16.0;
-    let bottom_limit = height - vault_bottom - vault_h - 20.0;
-    let room = bottom_limit - top_limit;
-    let show_chips = room >= composer_h + chips_gap + chips_h;
-    let below_h = composer_h + if show_chips { chips_gap + chips_h } else { 0.0 };
-
-    // The theme's drawn lettering, when it has one and a backdrop to sit on (its ink is
-    // light). It takes the height the window can spare; too little room falls back to type.
-    let lettering = assets
-        .hero
-        .clone()
-        .filter(|_| has_backdrop)
-        .and_then(|image| {
-            let size = image.size(0);
-            let (w, h) = lettering_size(
-                size.width.0 as f32,
-                size.height.0 as f32,
-                height,
-                room - below_h - 20.0,
-                avail_w,
-            )?;
-            Some((image, w, h))
-        });
-    let hero_h = match &lettering {
-        Some((_, _, h)) => *h,
-        None => hero_size * 1.3,
-    };
-    let show_hero = room >= below_h + hero_h + 20.0;
-    let hero_gap = if room >= below_h + hero_h + 62.0 {
-        (height * 0.069).clamp(20.0, 62.0)
-    } else {
-        20.0
-    };
-    let group_h = below_h + if show_hero { hero_h + hero_gap } else { 0.0 };
-    let group_top = top_limit + ((room - group_h) * 0.4).max(0.0);
-    let composer_top = group_top + if show_hero { hero_h + hero_gap } else { 0.0 };
-
-    // A long prompt grows the card downward, a line at a time, so nothing above it moves.
-    // Past the lines that fit, the words scroll inside the box.
-    let below_card = if show_chips { chips_gap + chips_h } else { 0.0 };
-    let spare = (bottom_limit - composer_top - card_h - below_card).max(0.0);
-    let card_h = card_h + prompt_extra_height(&state.new_video_prompt, card_w - 44.0, spare);
-
-    // A soft dark band behind the prompt and the starters: bright streaks in a photo must
-    // not cross the words. It fades to nothing above and below, so it has no edge.
-    if has_backdrop {
-        let band_top = composer_top - 70.0;
-        let band_h = below_h + 140.0;
-        let dark = hexa(0x05070c8c);
-        let clear = hexa(0x05070c00);
-        let half = |top: f32, from: Hsla, to: Hsla| {
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .top(px(top))
-                .h(px(band_h * 0.5))
-                .bg(linear_gradient(
-                    180.0,
-                    linear_color_stop(from, 0.0),
-                    linear_color_stop(to, 1.0),
-                ))
-        };
-        root = root.child(half(band_top, clear, dark)).child(half(
-            band_top + band_h * 0.5,
-            dark,
-            clear,
-        ));
-    }
-
-    let mut group = div()
-        .absolute()
-        .left(px(pad_x))
-        .right(px(pad_x))
-        .top(px(group_top))
-        .flex()
-        .flex_col()
-        .items_center();
-
-    if show_hero {
-        let hero_el = match lettering {
+    // The theme's drawn lettering, when it has one and a backdrop to sit on (its ink is light).
+    // Too little room falls back to type, and then to nothing.
+    let title_room = at.prompt_top - at.title_top - 16.0;
+    let title_a = (1.0 - tools * 1.8).clamp(0.0, 1.0);
+    if title_a > 0.0 && title_room > 34.0 {
+        let lettering = assets
+            .hero
+            .clone()
+            .filter(|_| has_backdrop)
+            .and_then(|image| {
+                let size = image.size(0);
+                let (w, h) = lettering_size(
+                    size.width.0 as f32,
+                    size.height.0 as f32,
+                    at.title_h.min(title_room),
+                    card_w,
+                )?;
+                Some((image, w, h))
+            });
+        let chars = assets.tagline.chars().count().max(1) as f32;
+        let type_size = (at.title_h * 0.37)
+            .min(card_w / (chars * 0.58))
+            .clamp(26.0, 78.0);
+        let title = match lettering {
             Some((image, w, h)) => div()
                 .w(px(w))
                 .h(px(h))
                 .child(img(image).size_full().object_fit(ObjectFit::Contain)),
             None => render_hero_wording(
                 &assets.tagline,
-                hero_size,
-                hero_h,
+                type_size,
+                at.title_h.min(title_room),
                 has_backdrop,
                 theme,
                 fonts,
             ),
-        };
-        group = group.child(hero_el.mb(px(hero_gap)));
-    }
-
-    let card = render_prompt_card(
-        state,
-        &assets.placeholder,
-        card_w,
-        card_h,
-        popover_t,
-        palette,
-        theme,
-        fonts,
-        prompt_focused,
-        on_focus_prompt,
-        on_event,
-    );
-    group = group.child(card);
-
-    if show_chips {
-        group = group.child(
-            render_starters_rail(state, palette, theme, fonts, on_event)
-                .mt(px(chips_gap))
-                .max_w(px(avail_w.min(CARD_MAX_W + 80.0))),
-        );
-    }
-    root = root.child(group);
-
-    // Easter-egg unlock confirmation chip
-    if let Some(banner) = &state.stage_unlock_banner {
-        let cb = on_event.cloned();
-        let chip_mat = OpticalMaterial::LiquidGlass {
-            sheet: false,
-            over_stage: has_backdrop,
         };
         root = root.child(
             div()
                 .absolute()
                 .left_0()
                 .right_0()
-                .top(px(top_limit))
+                .top(px(at.title_top))
+                .flex()
+                .justify_center()
+                .opacity(title_a)
+                .child(title),
+        );
+    }
+
+    root = root.children(tools_page);
+    root = root.children(shelf);
+
+    let files_h = if state.new_video_attachments.is_empty() {
+        0.0
+    } else {
+        FILES_H
+    };
+    // A long prompt grows the card downward, a line at a time, so nothing above it moves.
+    // Past the lines that fit, the words scroll inside the box.
+    let spare = (height * 0.8 - at.prompt_top - CARD_H - files_h - 56.0).max(0.0);
+    let card_h =
+        CARD_H + files_h + prompt_extra_height(&state.new_video_prompt, card_w - PROMPT_PAD, spare);
+    // On the tools page the box stands at the bottom, so its files push it up.
+    let card_top = at.prompt_top - files_h * tools;
+    let card = render_prompt_card(
+        state,
+        &assets.placeholder,
+        card_w,
+        card_h,
+        popover_t,
+        tools,
+        flying.as_deref(),
+        palette,
+        has_backdrop,
+        &over,
+        fonts,
+        prompt_focused,
+        on_focus_prompt,
+        on_event,
+    );
+    let chips_a = (1.0 - line * 2.5).min(1.0 - tools * 2.5);
+    root = root.child(
+        div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .top(px(card_top))
+            .flex()
+            .flex_col()
+            .items_center()
+            .child(card)
+            .when(chips_a > 0.0, |el| {
+                el.child(
+                    render_tool_chips(state, &over, on_event)
+                        .mt(px(18.0))
+                        .max_w(px(card_w))
+                        .opacity(chips_a),
+                )
+            }),
+    );
+
+    // Easter-egg unlock confirmation chip
+    if let Some(banner) = &state.stage_unlock_banner {
+        let cb = on_event.cloned();
+        root = root.child(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(px(Geometry::TOPBAR_H + 16.0))
                 .flex()
                 .justify_center()
                 .child(
                     entrance(
                         "nv-unlock-in",
-                        div()
-                            .id("nv-unlock-banner")
-                            .relative()
-                            .h(px(32.0))
-                            .px(px(14.0))
-                            .rounded(px(999.0))
-                            .flex()
-                            .items_center()
-                            .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(palette.ink)
-                            .cursor_pointer()
-                            .on_click(move |_, _, _| {
-                                if let Some(h) = &cb {
-                                    h(StageEvent::DismissUnlockBanner);
-                                }
-                            })
-                            .child(optical_surface_backdrop(chip_mat, 999.0, theme))
-                            .child(crate::components::control_wash(999.0, true, theme))
-                            .child(banner.clone()),
+                        div().child(
+                            cinema::button("nv-unlock-banner", banner.clone(), &over)
+                                .size(ButtonSize::Small)
+                                .on_click(move |_, _, _| {
+                                    if let Some(h) = &cb {
+                                        h(StageEvent::DismissUnlockBanner);
+                                    }
+                                }),
+                        ),
                     )
                     .duration(MotionSpec::ITEM_ENTER)
                     .rise(MotionSpec::ITEM_RISE_PX),
@@ -766,47 +781,26 @@ pub fn render_new_video_with_motion(
         );
     }
 
-    // The videos pill rests at the bottom; it fades away while the videos panel is open.
-    let pill = render_vault_pull_pill(
-        state,
-        (avail_w).min(332.0),
-        vault_h,
-        palette,
-        theme,
-        fonts,
-        on_event,
-    );
-    root = root.child(presence(
-        "home-vault-pill",
-        !state.home_vault_open,
-        move |t| {
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .bottom(px(vault_bottom))
-                .flex()
-                .justify_center()
-                .when(t < 1.0, |el| el.opacity(t))
-                .child(pill)
-        },
-    ));
-
-    // Format, frame rate and agent pickers drop from the prompt card's control row, under the
-    // control that opened them. On a window too short for that they open above the card.
-    let card_left = ((width - card_w) * 0.5).max(pad_x);
-    let menu_top = composer_top + card_h + 8.0;
-    // The agent menu is taller than the others; it needs its whole height below the card.
+    // The shape and agent menus drop from the prompt box, under the control that opened them. On
+    // a window too short for that they open above it, or over its words when that is too short too.
+    let card_left = (width - card_w) * 0.5;
+    let menu_top = card_top + card_h + 8.0;
     let menu_h = match state.new_video_popover {
         NewVideoPopover::Agent => AGENT_MENU_H,
-        _ => 190.0,
+        _ => 200.0,
     };
     let place = if menu_top + menu_h <= height {
         PopoverPlace::Below(menu_top)
     } else {
-        PopoverPlace::Above((height - composer_top + 12.0).max(16.0))
+        let foot = if menu_h + 12.0 <= card_top {
+            card_top - 12.0
+        } else {
+            // The row of buttons (44 and the box's 12 of padding) stays in sight.
+            card_top + card_h - 56.0 - 8.0
+        };
+        PopoverPlace::Above(height - foot.max(menu_h))
     };
-    if let Some(popover_layer) = render_floating_popover_layer(
+    root.children(render_floating_popover_layer(
         state,
         width,
         place,
@@ -816,32 +810,19 @@ pub fn render_new_video_with_motion(
         theme,
         fonts,
         on_event,
-    ) {
-        root = root.child(popover_layer);
-    }
-
-    root.into_any_element()
+    ))
+    .into_any_element()
 }
 
-/// Width and height to draw a theme's lettering at: a quarter of the window's height, never
-/// more than the free height or the free width allow. `None` when it would be too small to
-/// read, so plain type is used instead.
-fn lettering_size(
-    image_w: f32,
-    image_h: f32,
-    window_h: f32,
-    free_h: f32,
-    free_w: f32,
-) -> Option<(f32, f32)> {
+/// Width and height to draw a theme's lettering at: as high as asked, less in a narrow window.
+/// `None` when it would be too small to read, so plain type is used instead.
+fn lettering_size(image_w: f32, image_h: f32, height: f32, free_w: f32) -> Option<(f32, f32)> {
     if image_w < 1.0 || image_h < 1.0 {
         return None;
     }
     let aspect = image_w / image_h;
-    let h = (window_h * 0.25)
-        .clamp(110.0, 210.0)
-        .min(free_h)
-        .min(free_w / aspect);
-    (h >= 84.0).then_some((h * aspect, h))
+    let h = height.min(free_w / aspect);
+    (h >= 72.0).then_some((h * aspect, h))
 }
 
 fn render_hero_wording(
@@ -868,158 +849,6 @@ fn render_hero_wording(
         .text_color(ink)
         .whitespace_nowrap()
         .child(tagline.to_string())
-}
-
-/// The pill at the bottom of Home that opens the videos panel: three stacked frames, the
-/// count, and an up chevron.
-fn render_vault_pull_pill(
-    state: &AppState,
-    pill_w: f32,
-    pill_h: f32,
-    palette: DockPalette,
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
-    on_event: Option<&StageEventHandler>,
-) -> Stateful<Div> {
-    let active_count = state.projects.iter().filter(|p| !p.trashed).count();
-    if !state.home_vault_open {
-        crate::ui_rules::claim_control(
-            crate::ui_rules::ControlRole::ProjectPicker,
-            "home-vault-pill",
-        );
-    }
-    let label = match active_count {
-        0 => "Your videos".to_string(),
-        1 => "Your video".to_string(),
-        n => format!("Your {n} videos"),
-    };
-    let cb = on_event.cloned();
-    let mat = OpticalMaterial::LiquidGlass {
-        sheet: false,
-        over_stage: palette.over_stage,
-    };
-
-    let matte = crate::theme::matte_look();
-    let (back_fill, mid_fill, front_top, front_bot) = if matte {
-        (
-            palette.ink.opacity(0.10),
-            palette.ink.opacity(0.18),
-            palette.ink.opacity(0.34),
-            palette.ink.opacity(0.34),
-        )
-    } else if palette.over_stage {
-        (
-            hexa(0x131926e0),
-            hexa(0x1b2436eb),
-            hexa(0x2a3a55f0),
-            hexa(0x101828f0),
-        )
-    } else {
-        (
-            theme.metal_bottom,
-            theme.metal_top,
-            theme.auro_sapphire_top,
-            theme.auro_sapphire_bottom,
-        )
-    };
-    let (rim_back, rim_mid, rim_front) = if matte {
-        let clear = gpui::transparent_black();
-        (clear, clear, clear)
-    } else if palette.over_stage {
-        (hexa(0xffffff44), hexa(0xffffff66), hexa(0xffffff99))
-    } else {
-        (
-            theme.glass_rim.opacity(0.65),
-            theme.glass_rim.opacity(0.85),
-            theme.auro_sapphire_rim,
-        )
-    };
-
-    let fh = (pill_h - 24.0).clamp(22.0, 36.0);
-    // The three frames show the newest videos' real pictures (front: the newest). A frame
-    // with no picture yet, or no video behind it, stays a plain block.
-    let newest = crate::projects::newest_videos(state, 3);
-    let frame = |left: f32, inset: f32, fill: Hsla, rim: Hsla, slot: usize| {
-        let (w, h) = ((fh - inset * 2.0) * 1.5, fh - inset * 2.0);
-        let radius = if matte { 4.0 } else { 7.0 };
-        let picture = newest
-            .get(slot)
-            .and_then(|video| crate::projects::poster_on_screen(video));
-        div()
-            .absolute()
-            .left(px(left))
-            .top(px(inset))
-            .w(px(w))
-            .h(px(h))
-            .rounded(px(radius))
-            .bg(fill)
-            .border_1()
-            .border_color(rim)
-            .when_some(picture, |el, image| {
-                el.bg(hex(0x0c0c0d)).child(
-                    img(image)
-                        .size_full()
-                        .rounded(px(radius))
-                        .object_fit(ObjectFit::Cover),
-                )
-            })
-    };
-    let stepped_frames = div()
-        .w(px(fh * 1.5 + 40.0))
-        .h(px(fh))
-        .relative()
-        .flex_shrink_0()
-        .child(frame(0.0, 4.0, back_fill, rim_back, 2))
-        .child(frame(18.0, 2.0, mid_fill, rim_mid, 1))
-        .child(
-            frame(40.0, 0.0, front_bot, rim_front, 0).when(newest.is_empty(), |el| {
-                el.bg(linear_gradient(
-                    160.0,
-                    linear_color_stop(front_top, 0.0),
-                    linear_color_stop(front_bot, 1.0),
-                ))
-            }),
-        );
-
-    div()
-        .id("home-vault-pull-pill")
-        .relative()
-        .w(px(pill_w))
-        .h(px(pill_h))
-        .pl(px(12.0))
-        .pr(px(22.0))
-        .rounded(px(999.0))
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(12.0))
-        .cursor_pointer()
-        .on_click(move |_, _, _| {
-            if let Some(handler) = &cb {
-                handler(StageEvent::ToggleHomeVault);
-            }
-        })
-        .child(optical_surface_backdrop(mat, 999.0, theme))
-        .child(palette.wash(999.0))
-        .child(stepped_frames)
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .font_family(fonts.display.clone())
-                        .text_size(px(14.5))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(palette.ink)
-                        .whitespace_nowrap()
-                        .child(label),
-                )
-                .child(chevron_up_mark(palette.ink_mid)),
-        )
 }
 
 /// Optical Tahoe Liquid Glass surface shell for Home composer docks and popovers.
@@ -1049,86 +878,60 @@ fn menu_shell(theme: &KinoTheme, palette: DockPalette, radius: f32) -> Div {
     glass_shell(theme, true, palette.over_stage, radius).bg(base)
 }
 
-/// Starter chips under the prompt card. Clicking one fills the prompt with a starting idea.
-fn render_starters_rail(
+/// The tools right under the prompt. A click puts one into the prompt box; its place here stays
+/// empty until it is taken out again, so the others do not move.
+fn render_tool_chips(
     state: &AppState,
-    palette: DockPalette,
     theme: &KinoTheme,
-    fonts: &BundledFonts,
     on_event: Option<&StageEventHandler>,
 ) -> Div {
     let mut rail = div()
-        .w_full()
         .flex()
-        .flex_row()
         .flex_wrap()
         .items_center()
         .justify_center()
-        .gap(px(if crate::theme::matte_look() { 4.0 } else { 8.0 }));
-
-    for (idx, label) in NEW_VIDEO_STARTERS.iter().enumerate() {
-        let active = state.new_video_selected_starter == Some(idx);
+        .gap(px(8.0));
+    for tool in HOME_TOOLS
+        .iter()
+        .filter_map(|id| tool_browser::find_tool(id))
+    {
+        let picked = state.chat_tools.iter().any(|id| id == tool.id);
         let cb = on_event.cloned();
-        let chosen = (*label).to_string();
-        let matte = crate::theme::matte_look();
-        let look = |active: bool| match (palette.over_stage, active) {
-            _ if matte => (
-                if active {
-                    palette.ink.opacity(0.14)
-                } else {
-                    palette.ink.opacity(0.0)
-                },
-                gpui::transparent_black(),
-                if active { palette.ink } else { palette.ink_mid },
-            ),
-            (true, true) => (hexa(0xffffff1e), hexa(0xffffff66), hex(0xffffff)),
-            (true, false) => (hexa(0x090d1678), hexa(0xffffff24), hex(0xc5d2e6)),
-            (false, true) => (palette.pill_hover, theme.fg2, theme.fg0),
-            (false, false) => (palette.pill_bg, palette.pill_border, palette.ink_mid),
-        };
-        let (off, on) = (look(false), look(true));
-        let ui_sans = fonts.ui_sans.clone();
-        let words: &'static str = label;
-
-        // The picked chip's fill, rim and ink ease between the two looks.
-        rail = rail.child(tween_on(
-            SharedString::from(format!("nv-starter-tone-{label}")),
-            active,
-            move |t| {
-                div()
-                    .id(ElementId::Name(SharedString::from(format!(
-                        "nv-starter-{idx}"
-                    ))))
-                    .h(px(if matte { 30.0 } else { 34.0 }))
-                    .px(px(if matte { 11.0 } else { 15.0 }))
-                    .rounded(px(if matte { 7.0 } else { 999.0 }))
-                    .bg(mix(off.0, on.0, t))
-                    .border_1()
-                    .border_color(mix(off.1, on.1, t))
-                    .text_color(mix(off.2, on.2, t))
-                    .font_family(ui_sans)
-                    .text_size(px(12.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .whitespace_nowrap()
-                    .flex()
-                    .items_center()
-                    .cursor_pointer()
-                    .child(palette.wash(999.0))
-                    .on_click(move |_, _, _| {
-                        if let Some(handler) = &cb {
-                            handler(StageEvent::SelectStarter(chosen.clone()));
-                        }
-                    })
-                    .child(steady_words(
-                        words,
-                        picked_weight(t, (FontWeight::MEDIUM, FontWeight::SEMIBOLD)),
-                        FontWeight::SEMIBOLD,
-                    ))
-            },
-        ));
+        let id = tool.id.to_string();
+        let button = cinema::button(
+            ElementId::Name(format!("nv-offer-{}", tool.id).into()),
+            tool.title,
+            theme,
+        )
+        .disabled(picked)
+        .spoken(format!("Use {}", tool.title))
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            if let Some(h) = &cb {
+                h(StageEvent::ToggleHomeTool(id.clone()));
+            }
+        });
+        rail = rail.child(
+            div()
+                .relative()
+                .child(crate::motion::remember_place(tool_offer_place(tool.id)))
+                .child(tween_on(
+                    SharedString::from(format!("nv-offer-in-{}", tool.id)),
+                    !picked,
+                    move |t| div().opacity(if picked { 0.0 } else { t }).child(button),
+                )),
+        );
     }
-
     rail
+}
+
+/// The `motion::remember_place` keys of a tool's chip under the prompt and inside the box.
+pub(crate) fn tool_offer_place(id: &str) -> String {
+    format!("home-tool-offer:{id}")
+}
+
+pub(crate) fn tool_chip_place(id: &str) -> String {
+    format!("home-tool-chip:{id}")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1141,12 +944,12 @@ fn render_prompt_input_box(
     on_focus_prompt: Option<&PromptFocusHandler>,
 ) -> Stateful<Div> {
     let focus_cb = on_focus_prompt.cloned();
-    let content = render_editable_multiline(
+    let content = render_editable_multiline_sized(
         &state.new_video_prompt,
         placeholder,
         prompt_focused,
-        palette.ink_mid,
-        palette.ink,
+        20.0,
+        (palette.hint, palette.ink),
         theme,
     );
 
@@ -1165,10 +968,11 @@ fn render_prompt_input_box(
         .w_full()
         .flex_1()
         .min_h(px(40.0))
-        .px(px(10.0))
-        .py(px(8.0))
+        .px(px(12.0))
+        .py(px(11.0))
         .text_color(palette.ink)
-        .text_size(px(16.0))
+        .text_size(px(20.0))
+        .line_height(px(PROMPT_LINE_H))
         .overflow_y_scroll()
         .track_scroll(&scroll)
         .flex()
@@ -1265,260 +1069,131 @@ fn picked_ink(
     .text_color(mix(ink.0, ink.1, t))
 }
 
-/// A chip's lit amount: it rises with its menu's own fade (`lit` is the menu's open amount while
-/// the menu is this chip's) and falls over `STATE_TONE` once the menu is closing or gone.
-fn chip_glide<E: IntoElement>(
-    id: &'static str,
-    lit: f32,
-    build: impl FnOnce(f32) -> E + 'static,
-) -> crate::motion::Tween {
-    tween(id, lit, build).durations(std::time::Duration::ZERO, MotionSpec::STATE_TONE)
-}
-
-/// One chip in the prompt card's bottom row. A chip whose picker is open lights up: `lit` is how
-/// open that picker is (0 when it is another chip's or none), and the chip eases with it.
-/// `content` builds the chip's words and marks from the eased amount.
-fn card_chip(
-    id: &'static str,
-    active: bool,
-    lit: f32,
-    palette: DockPalette,
-    theme: &KinoTheme,
-    content: impl Fn(f32) -> Vec<AnyElement> + 'static,
-) -> Stateful<Div> {
-    let matte = crate::theme::matte_look();
-    let theme = *theme;
-    let target = if active { lit } else { 0.0 };
-    let fill = chip_glide("chip-fill", target, move |t| {
-        picked_fill(
-            t,
-            active,
-            Some((palette.pill_bg, palette.pill_border)),
-            if matte { 7.0 } else { 999.0 },
-            palette,
-            theme,
-        )
-    });
-    let (ink, weight) = if matte {
-        (
-            (palette.ink_mid, palette.ink),
-            (FontWeight::MEDIUM, FontWeight::MEDIUM),
-        )
-    } else {
-        (
-            (palette.ink, theme.sapphire_ink),
-            (FontWeight::MEDIUM, FontWeight::SEMIBOLD),
-        )
-    };
-    let words = chip_glide("chip-ink", target, move |t| {
-        picked_ink(t, 6.0, ink, weight, content)
-    });
-    if matte {
-        // No pill: the words are the control. An open picker's chip gets a quiet fill.
-        return div()
-            .id(id)
-            .relative()
-            .h(px(DOCK_CTRL_H))
-            .px(px(9.0))
-            .rounded(px(7.0))
-            .text_color(if active { palette.ink } else { palette.ink_mid })
-            .text_size(px(12.5))
-            .font_weight(FontWeight::MEDIUM)
-            .whitespace_nowrap()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(6.0))
-            .flex_shrink_0()
-            .cursor_pointer()
-            .child(fill)
-            .child(palette.wash(7.0))
-            .child(words);
+/// The word for a frame's shape.
+fn shape_word(aspect: &str) -> &str {
+    match aspect {
+        "16:9" => "Wide",
+        "9:16" => "Tall",
+        "1:1" => "Square",
+        "4:5" => "Portrait",
+        other => other,
     }
-    let mut chip = div()
-        .id(id)
-        .relative()
-        .h(px(DOCK_CTRL_H))
-        .px(px(12.0))
-        .rounded(px(999.0))
-        .text_color(if active {
-            theme.sapphire_ink
-        } else {
-            palette.ink
-        })
-        .text_size(px(12.5))
-        .font_weight(FontWeight::MEDIUM)
-        .whitespace_nowrap()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(6.0))
-        .flex_shrink_0()
-        .cursor_pointer();
-    if active {
-        chip = chip.child(fill);
-    } else {
-        chip = chip
-            .bg(palette.pill_bg)
-            .border_1()
-            .border_color(palette.pill_border)
-            .child(fill)
-            .child(palette.wash(999.0));
-    }
-    chip.child(words)
 }
 
-fn attach_button(
-    compact: bool,
-    palette: DockPalette,
-    theme: &KinoTheme,
-    on_event: Option<&StageEventHandler>,
-) -> Stateful<Div> {
-    let cb = on_event.cloned();
-    card_chip("nv-attach", false, 0.0, palette, theme, move |_| {
-        let mut parts = vec![
-            div()
-                .text_size(px(15.0))
-                .text_color(palette.ink_mid)
-                .child("+")
-                .into_any_element(),
-        ];
-        if !compact {
-            parts.push("Footage".into_any_element());
-        }
-        parts
-    })
-    .on_click(move |_, _, _| {
-        if let Some(handler) = &cb {
-            handler(StageEvent::AttachFile);
-        }
-    })
-}
-
-fn format_pill(
-    state: &AppState,
-    popover_t: f32,
-    palette: DockPalette,
-    theme: &KinoTheme,
-    on_event: Option<&StageEventHandler>,
-) -> Stateful<Div> {
-    let cb = on_event.cloned();
-    let active = state.new_video_popover == NewVideoPopover::Format;
-    let (quiet_fg, lit_fg) = (palette.ink_mid, theme.sapphire_ink);
-    let aspect = state.new_video_aspect.clone();
-    let words = format!("{} {}", state.new_video_aspect, state.new_video_resolution);
-    card_chip(
-        "nv-format-pill",
-        active,
-        popover_t,
-        palette,
-        theme,
-        move |t| {
-            vec![
-                aspect_icon_mark(&aspect, mix(quiet_fg, lit_fg, t)).into_any_element(),
-                text_swap("nv-format-words", words.clone()).into_any_element(),
-            ]
-        },
-    )
-    .on_click(move |_, _, _| {
-        if let Some(h) = &cb {
-            h(StageEvent::ToggleNewVideoPopover(NewVideoPopover::Format));
-        }
-    })
-}
-
-fn fps_pill(
-    state: &AppState,
-    popover_t: f32,
-    palette: DockPalette,
-    theme: &KinoTheme,
-    on_event: Option<&StageEventHandler>,
-) -> Stateful<Div> {
-    let cb = on_event.cloned();
-    let active = state.new_video_popover == NewVideoPopover::Fps;
-    let words = format!("{} fps", state.new_video_fps);
-    card_chip(
-        "nv-fps-pill",
-        active,
-        popover_t,
-        palette,
-        theme,
-        move |_| vec![text_swap("nv-fps-words", words.clone()).into_any_element()],
-    )
-    .on_click(move |_, _, _| {
-        if let Some(h) = &cb {
-            h(StageEvent::ToggleNewVideoPopover(NewVideoPopover::Fps));
-        }
-    })
-}
-
-fn agent_pill(
-    state: &AppState,
-    popover_t: f32,
-    palette: DockPalette,
-    theme: &KinoTheme,
-    on_event: Option<&StageEventHandler>,
-) -> Stateful<Div> {
-    let cb = on_event.cloned();
-    let active = state.new_video_popover == NewVideoPopover::Agent;
-    let agent_name = if state.swarm_mode {
-        "Swarm".to_string()
-    } else if state
-        .settings
-        .selected_agent_app
-        .eq_ignore_ascii_case("auto")
-    {
-        "Claude Code".to_string()
-    } else {
-        state.settings.selected_agent_app.clone()
-    };
-    let (quiet_fg, lit_fg) = (palette.ink_muted, theme.sapphire_ink.opacity(0.85));
-    // The chosen model and level, muted after the app's name; nothing when the app uses its own.
-    let model = if state.swarm_mode {
+/// The agent a new video starts with, and its model and level when one is picked.
+fn agent_words(state: &AppState) -> String {
+    let app = &state.settings.selected_agent_app;
+    if state.swarm_mode {
         let count = state.swarm_slots.len().clamp(
             crate::swarm_sheet::MIN_SWARM_SLOTS,
             crate::swarm_sheet::MAX_SWARM_SLOTS,
         );
-        Some(format!("{count} agents"))
+        return format!("Swarm of {count}");
+    }
+    let name = if app.eq_ignore_ascii_case("auto") {
+        "Claude Code"
     } else {
-        let app = &state.settings.selected_agent_app;
-        let model = chosen_model(state, app).map(|m| m.name);
-        let effort = chosen_effort(state, app).map(|e| effort_label(&e));
-        match (model, effort) {
-            (Some(name), Some(level)) => Some(format!("{name} {level}")),
-            (name, level) => name.or(level),
-        }
+        app
     };
-    // Always there (empty when the app uses its own), so a new pick cross-fades and the pill's
-    // width glides. An en space stands in for the row's gap before the muted words.
-    let model = model.map(|m| format!("\u{2002}{m}")).unwrap_or_default();
-    card_chip(
-        "nv-agent-pill",
-        active,
-        popover_t,
-        palette,
-        theme,
-        move |t| {
-            vec![
-                div()
-                    .flex()
-                    .flex_row()
-                    .child(text_swap("nv-agent-words", agent_name.clone()))
-                    .child(
-                        div()
-                            .text_color(quiet_fg)
-                            .child(text_swap("nv-agent-model", model.clone())),
-                    )
-                    .into_any_element(),
-                chevron_down_mark(mix(quiet_fg, lit_fg, t)).into_any_element(),
-            ]
-        },
-    )
-    .on_click(move |_, _, _| {
-        if let Some(h) = &cb {
-            h(StageEvent::ToggleNewVideoPopover(NewVideoPopover::Agent));
-        }
-    })
+    let model = chosen_model(state, app).map(|m| m.name);
+    let effort = chosen_effort(state, app).map(|e| effort_label(&e));
+    match (model, effort) {
+        (Some(model), Some(level)) => format!("{name}, {model} {level}"),
+        (Some(one), None) | (None, Some(one)) => format!("{name}, {one}"),
+        (None, None) => name.to_string(),
+    }
+}
+
+/// A button of the prompt box that opens a menu; it stays lit while its menu is open.
+#[allow(clippy::too_many_arguments)]
+fn menu_button(
+    id: &'static str,
+    label: String,
+    spoken: String,
+    menu: NewVideoPopover,
+    state: &AppState,
+    popover_t: f32,
+    theme: &KinoTheme,
+    on_event: Option<&StageEventHandler>,
+) -> cinema::Button {
+    let cb = on_event.cloned();
+    let lit = if state.new_video_popover == menu {
+        popover_t
+    } else {
+        0.0
+    };
+    cinema::button(id, label, theme)
+        .spoken(spoken)
+        .lit(lit)
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            if let Some(h) = &cb {
+                h(StageEvent::ToggleNewVideoPopover(menu));
+            }
+        })
+}
+
+/// The picked tools in the prompt box. A click on one takes it out.
+fn picked_tools(
+    state: &AppState,
+    named: usize,
+    flying: Option<&str>,
+    theme: &KinoTheme,
+    on_event: Option<&StageEventHandler>,
+) -> Vec<AnyElement> {
+    let picked = &state.chat_tools;
+    let mut out: Vec<AnyElement> = picked
+        .iter()
+        .take(named)
+        .filter_map(|id| tool_browser::find_tool(id))
+        .map(|tool| {
+            let cb = on_event.cloned();
+            let id = tool.id.to_string();
+            div()
+                .relative()
+                .child(crate::motion::remember_place(tool_chip_place(tool.id)))
+                .child(
+                    div()
+                        .when(flying == Some(tool.id), |el| el.opacity(0.0))
+                        .child(
+                            cinema::button(
+                                ElementId::Name(format!("nv-tool-{}", tool.id).into()),
+                                tool.title,
+                                theme,
+                            )
+                            .spoken(format!("Take {} out", tool.title))
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                if let Some(h) = &cb {
+                                    h(StageEvent::ToggleHomeTool(id.clone()));
+                                }
+                            }),
+                        ),
+                )
+                .into_any_element()
+        })
+        .collect();
+    if picked.len() > named {
+        let cb = on_event.cloned();
+        let more = picked.len() - named;
+        let words = if named == 0 {
+            format!("{more} tools")
+        } else {
+            format!("{more} more")
+        };
+        out.push(
+            cinema::button("nv-tools-more", words, theme)
+                .spoken("Show the picked tools")
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    if let Some(h) = &cb {
+                        h(StageEvent::OpenHomeTools);
+                    }
+                })
+                .into_any_element(),
+        );
+    }
+    out
 }
 
 /// The settings key of an agent menu app (Auto starts Claude Code).
@@ -1971,8 +1646,8 @@ fn agent_model_column(
     column
 }
 
-/// The prompt card: the text box on top, the footage, format, frame rate and agent chips below.
-/// Its height eases when the footage row comes or goes.
+/// The prompt box: the words on top, then footage, tools, shape, agent and START.
+/// Its height eases when the file row comes or goes.
 #[allow(clippy::too_many_arguments)]
 fn render_prompt_card(
     state: &AppState,
@@ -1980,22 +1655,101 @@ fn render_prompt_card(
     card_w: f32,
     card_h: f32,
     popover_t: f32,
+    tools: f32,
+    flying: Option<&str>,
     palette: DockPalette,
+    over_picture: bool,
     theme: &KinoTheme,
     fonts: &BundledFonts,
     prompt_focused: bool,
     on_focus_prompt: Option<&PromptFocusHandler>,
     on_event: Option<&StageEventHandler>,
 ) -> crate::motion::Tween {
-    let mut card = glass_shell(theme, true, palette.over_stage, 26.0)
+    let roomy = card_w >= 700.0;
+    let (attach, open_tools) = (on_event.cloned(), on_event.cloned());
+    let named = if roomy {
+        TOOLS_NAMED
+    } else if card_w >= 520.0 {
+        1
+    } else {
+        0
+    };
+    let mut left = div()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .child(
+            cinema::button(
+                "nv-attach",
+                if card_w < 480.0 { "Add" } else { "Add footage" },
+                theme,
+            )
+            .spoken("Add footage")
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                if let Some(h) = &attach {
+                    h(StageEvent::AttachFile);
+                }
+            }),
+        )
+        .children(picked_tools(state, named, flying, theme, on_event));
+    // On the tools page the picked tools stand where this button was.
+    if tools < 0.5 || state.chat_tools.is_empty() {
+        left = left.child(
+            cinema::button("nv-tools", "Tools", theme)
+                .lit(tools)
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    if let Some(h) = &open_tools {
+                        h(StageEvent::OpenHomeTools);
+                    }
+                }),
+        );
+    }
+    let left = left.child(menu_button(
+        "nv-format-pill",
+        shape_word(&state.new_video_aspect).to_string(),
+        format!(
+            "Shape: {} {}, {} frames a second",
+            state.new_video_aspect, state.new_video_resolution, state.new_video_fps
+        ),
+        NewVideoPopover::Format,
+        state,
+        popover_t,
+        theme,
+        on_event,
+    ));
+    let agent = agent_words(state);
+    let right = div()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(12.0))
+        .child(menu_button(
+            "nv-agent-pill",
+            agent.clone(),
+            format!("Agent: {agent}"),
+            NewVideoPopover::Agent,
+            state,
+            popover_t,
+            theme,
+            on_event,
+        ))
+        .child(start_video_button(state, theme, on_event));
+
+    let card = cinema::slab(SlabTone::Shade, theme)
+        .id("nv-card")
+        .relative()
+        .rounded(px(20.0))
         .w(px(card_w))
-        .px(px(12.0))
-        .pt(px(10.0))
-        .pb(px(16.0))
+        // Over the picture the box is a deep blue, so its words never stand on raindrops.
+        .when(over_picture, |el| el.bg(hexa(0x0a1633d0)))
+        .p(px(12.0))
         .font_family(fonts.ui_sans.clone())
         .flex()
         .flex_col()
-        .gap(px(6.0))
+        // A click in the box is not a click on the background behind it.
+        .on_click(|_, _, cx| cx.stop_propagation())
         // Notes where the prompt box is: a new video grows out of it (`shell.rs`).
         .child(crate::motion::remember_place(
             crate::shell::HOME_PROMPT_PLACE,
@@ -2007,345 +1761,50 @@ fn render_prompt_card(
             theme,
             prompt_focused,
             on_focus_prompt,
-        ));
-
-    card = card.child(attachments_row(state, palette, on_event));
-
-    let mut chips = div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(8.0))
-        .child(attach_button(card_w < 440.0, palette, theme, on_event))
-        .child(format_pill(state, popover_t, palette, theme, on_event));
-    if card_w >= 500.0 {
-        chips = chips.child(fps_pill(state, popover_t, palette, theme, on_event));
-    }
-
-    let card = card.child(
-        div()
-            .w_full()
-            .px(px(10.0))
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap(px(8.0))
-            .child(chips)
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(agent_pill(state, popover_t, palette, theme, on_event))
-                    .child(start_video_button(state, palette, theme, fonts, on_event)),
-            ),
-    );
+        ))
+        .child(attachments_row(state, theme, on_event))
+        .child(
+            div()
+                .w_full()
+                .h(px(44.0))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(left)
+                .child(right),
+        );
     tween("nv-card-h", card_h, move |h| card.h(px(h)))
 }
 
-/// The Start button at the end of the prompt card's control row: the word "Start" alone (no
-/// arrow or icon inside). It does nothing until there is a prompt or footage. When it can
-/// start, the filled look wipes in from the left, a band of light crosses it and a glow
-/// blooms around it; while the pointer is over it a light circles its edge and the glow
-/// breathes; a press sends a ring out from it. All of it rests when nothing happens.
+/// The drawn START. It is dim and does nothing until there is a prompt or footage.
 fn start_video_button(
     state: &AppState,
-    palette: DockPalette,
     theme: &KinoTheme,
-    fonts: &BundledFonts,
     on_event: Option<&StageEventHandler>,
-) -> Stateful<Div> {
+) -> impl IntoElement + use<> {
     let cb = on_event.cloned();
-    if !state.home_vault_open {
-        crate::ui_rules::claim_control(crate::ui_rules::ControlRole::NewVideoAction, "nv-submit");
-    }
+    crate::ui_rules::claim_control(crate::ui_rules::ControlRole::NewVideoAction, "nv-submit");
     let enabled = start_ready(state);
-    let matte = crate::theme::matte_look();
-    let radius = if matte { 7.0 } else { 999.0 };
-    let theme = *theme;
-
-    // One look of the button: `ready` is the filled one, the other the quiet one.
-    let look = move |ready: bool| {
-        let ink = match (matte, ready) {
-            (_, false) => palette.ink_muted,
-            (true, true) if palette.dark_surface => hex(0x0c0c0d),
-            (true, true) => hex(0xffffff),
-            (false, true) => hex(0xffffff),
-        };
-        let mut layer = div()
-            .absolute()
-            .inset_0()
-            .rounded(px(radius))
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_center()
-            .text_color(ink);
-        layer = match (ready, matte) {
-            (false, _) => layer
-                .bg(palette.pill_bg)
-                .border_1()
-                .border_color(palette.pill_border),
-            (true, true) => layer.bg(palette.ink),
-            (true, false) => layer.child(optical_surface_backdrop(
-                OpticalMaterial::AuroFlow(CrystalTone::Sapphire),
-                radius,
-                &theme,
-            )),
-        };
-        if ready {
-            // The band of light crosses the fill under the word.
-            layer = layer.child(spark_canvas(
-                "nv-start-band",
-                enabled,
-                START_SHEEN_SECS,
-                move |bounds, spark, window| paint_start_band(bounds, spark, radius, window),
-            ));
-        }
-        // The word sits above the glass backdrop, so it goes in last.
-        layer.child(div().relative().child("Start"))
-    };
-
-    let mut btn = div()
-        .id("nv-submit")
-        .relative()
-        .flex_none()
-        .w(px(START_W))
-        .h(px(DOCK_CTRL_H))
-        .rounded(px(radius))
-        .font_family(fonts.ui_sans.clone())
-        .text_size(px(13.0))
-        .font_weight(FontWeight::SEMIBOLD)
-        .whitespace_nowrap()
-        // The glow goes first so the button's fill sits on top of it.
-        .child(spark_canvas(
-            "nv-start-glow",
-            enabled,
-            START_SHEEN_SECS,
-            move |bounds, spark, window| paint_start_glow(bounds, spark, radius, window),
-        ))
-        .child(wipe("nv-submit-arm", enabled, move |_| {
-            (look(false), look(true))
-        }));
-    if enabled {
-        btn = btn
-            .cursor_pointer()
-            .child(crate::components::control_wash(radius, true, &theme));
-    }
-    btn = btn.child(spark_canvas(
-        "nv-start-spark",
-        enabled,
-        START_SHEEN_SECS,
-        move |bounds, spark, window| paint_start_spark(bounds, spark, radius, window),
-    ));
-    btn.on_click(move |_, _, _| {
-        // Guard blank submissions at click time so an empty prompt never starts a project.
-        if enabled && let Some(handler) = &cb {
-            handler(StageEvent::SubmitNewVideo);
-        }
-    })
-}
-
-/// How long the band of light takes to cross Start once it can start.
-const START_SHEEN_SECS: f32 = 1.3;
-/// The band waits this long for the filled look to wipe in first.
-const START_SHEEN_DELAY: f32 = 0.25;
-/// Seconds for the light to go once around Start's edge while hovered.
-const START_ORBIT_SECS: f32 = 1.7;
-
-/// The two colors of Start's light: cyan into violet.
-fn start_light(t: f32, alpha: f32) -> Hsla {
-    let cyan = gpui::hsla(188.0 / 360.0, 0.92, 0.66, alpha);
-    let violet = gpui::hsla(262.0 / 360.0, 0.88, 0.72, alpha);
-    mix(cyan, violet, t.clamp(0.0, 1.0))
-}
-
-fn smooth(t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
-/// The glow around Start: it blooms when Start can start, grows and breathes while hovered.
-fn paint_start_glow(
-    bounds: gpui::Bounds<gpui::Pixels>,
-    spark: Spark,
-    radius: f32,
-    window: &mut gpui::Window,
-) {
-    let Some(age) = spark.age else { return };
-    let bloom = smooth(age / 0.5);
-    let breathe = if spark.still {
-        0.0
+    let ink = if theme.mode.is_dark() {
+        lettering::CutInk::on_dark(hex(0xf5f8ff), hex(0xa9c5ff), hex(0x5688ee))
     } else {
-        0.5 + 0.5 * (age * std::f32::consts::TAU / 1.8).sin()
+        lettering::CutInk::on_light(hex(0x2f62d8), hex(0x5688ee))
     };
-    let strength = bloom * (0.5 + 0.35 * spark.hover + 0.15 * spark.hover * breathe);
-    let shadows = [
-        gpui::BoxShadow {
-            color: start_light(0.0, 0.8 * strength),
-            offset: gpui::point(px(-2.0), px(0.0)),
-            blur_radius: px(12.0 + 6.0 * spark.hover),
-            spread_radius: px(spark.hover * 1.5),
-            inset: false,
-        },
-        gpui::BoxShadow {
-            color: start_light(1.0, 0.8 * strength),
-            offset: gpui::point(px(3.0), px(2.0)),
-            blur_radius: px(16.0 + 8.0 * spark.hover),
-            spread_radius: px(spark.hover * 1.5),
-            inset: false,
-        },
-    ];
-    window.paint_drop_shadows(bounds, gpui::Corners::all(px(radius)), &shadows);
-}
-
-/// The band of light that crosses Start's fill once it can start: thin slices whose light
-/// falls off from the middle, so its edges stay clean on any fill.
-fn paint_start_band(
-    bounds: gpui::Bounds<gpui::Pixels>,
-    spark: Spark,
-    radius: f32,
-    window: &mut gpui::Window,
-) {
-    let Some(age) = spark.age else { return };
-    if spark.still || age < START_SHEEN_DELAY || age >= START_SHEEN_SECS {
-        return;
-    }
-    let x0 = f32::from(bounds.origin.x);
-    let y0 = f32::from(bounds.origin.y);
-    let w = f32::from(bounds.size.width);
-    let h = f32::from(bounds.size.height);
-    let radius = radius.min(h * 0.5);
-    let p = smooth((age - START_SHEEN_DELAY) / (START_SHEEN_SECS - START_SHEEN_DELAY));
-    let half = 22.0;
-    let mid = x0 - half + (w + 2.0 * half) * p;
-    let fade = (std::f32::consts::PI * p).sin();
-    let slice = 2.0;
-    let mut at = (mid - half).max(x0);
-    let end = (mid + half).min(x0 + w);
-    while at < end {
-        let next = (at + slice).min(end);
-        let d = ((at + next) * 0.5 - mid) / half;
-        let alpha = 0.85 * fade * (1.0 - d * d).max(0.0).powf(1.5);
-        // Inside a rounded corner the slice is shorter, so it follows the button's shape.
-        let from_edge = ((at + next) * 0.5 - x0).min(x0 + w - (at + next) * 0.5);
-        let inset = if from_edge < radius {
-            let dx = radius - from_edge;
-            radius - (radius * radius - dx * dx).max(0.0).sqrt()
-        } else {
-            0.0
-        };
-        window.paint_quad(gpui::fill(
-            gpui::Bounds::new(
-                gpui::point(px(at), px(y0 + inset)),
-                gpui::size(px(next - at), px(h - 2.0 * inset)),
-            ),
-            start_light(0.5 + 0.5 * d, alpha),
-        ));
-        at = next;
-    }
-}
-
-/// What travels around Start: the light circling its edge while hovered, and the ring a press
-/// sends out.
-fn paint_start_spark(
-    bounds: gpui::Bounds<gpui::Pixels>,
-    spark: Spark,
-    radius: f32,
-    window: &mut gpui::Window,
-) {
-    let Some(age) = spark.age else { return };
-    let x0 = f32::from(bounds.origin.x);
-    let y0 = f32::from(bounds.origin.y);
-    let w = f32::from(bounds.size.width);
-    let h = f32::from(bounds.size.height);
-    let radius = radius.min(h * 0.5);
-
-    // The light circling the edge, a head with a fading tail.
-    if !spark.still && spark.hover > 0.0 {
-        let lap = (age / START_ORBIT_SECS).fract();
-        let trail = 36;
-        for k in 0..trail {
-            let f = k as f32 / trail as f32;
-            let at = (lap - f * 0.22).rem_euclid(1.0);
-            let (x, y) = edge_point(x0 - 1.0, y0 - 1.0, w + 2.0, h + 2.0, radius + 1.0, at);
-            let size = 3.2 * (1.0 - 0.55 * f);
-            let alpha = spark.hover * (1.0 - f).powf(1.4) * 0.9;
-            window.paint_quad(
-                gpui::fill(
-                    gpui::Bounds::new(
-                        gpui::point(px(x - size * 0.5), px(y - size * 0.5)),
-                        gpui::size(px(size), px(size)),
-                    ),
-                    start_light(f, alpha),
-                )
-                .corner_radii(px(size * 0.5)),
-            );
-        }
-    }
-
-    // The ring a press sends out.
-    if spark.press > 0.0 {
-        let grow = if spark.still { 0.0 } else { 7.0 * spark.press };
-        let ring = bounds.dilate(px(grow));
-        window.paint_quad(
-            gpui::outline(
-                ring,
-                start_light(0.5, 0.75 * (1.0 - 0.6 * spark.press)),
-                gpui::BorderStyle::Solid,
-            )
-            .corner_radii(px(radius + grow))
-            .border_widths(px(1.5)),
-        );
-    }
-}
-
-/// The point `at` (0 to 1, clockwise from the top left straight) along the edge of a rounded
-/// box at `x`, `y`, `w` wide, `h` tall, with corners `r`.
-fn edge_point(x: f32, y: f32, w: f32, h: f32, r: f32, at: f32) -> (f32, f32) {
-    use std::f32::consts::FRAC_PI_2;
-    let r = r.min(w * 0.5).min(h * 0.5);
-    let top = w - 2.0 * r;
-    let side = h - 2.0 * r;
-    let arc = FRAC_PI_2 * r;
-    let total = 2.0 * top + 2.0 * side + 4.0 * arc;
-    let mut d = at.rem_euclid(1.0) * total;
-    let corner = |cx: f32, cy: f32, start: f32, d: f32| {
-        let angle = start + d / r.max(0.001);
-        (cx + r * angle.cos(), cy + r * angle.sin())
-    };
-    // Each stretch: its length and where a point a distance `d` into it lies.
-    if d < top {
-        return (x + r + d, y);
-    }
-    d -= top;
-    if d < arc {
-        return corner(x + w - r, y + r, -FRAC_PI_2, d);
-    }
-    d -= arc;
-    if d < side {
-        return (x + w, y + r + d);
-    }
-    d -= side;
-    if d < arc {
-        return corner(x + w - r, y + h - r, 0.0, d);
-    }
-    d -= arc;
-    if d < top {
-        return (x + w - r - d, y + h);
-    }
-    d -= top;
-    if d < arc {
-        return corner(x + r, y + h - r, FRAC_PI_2, d);
-    }
-    d -= arc;
-    if d < side {
-        return (x, y + h - r - d);
-    }
-    d -= side;
-    corner(x + r, y + r, std::f32::consts::PI, d.min(arc))
+    let hover = (!enabled).then_some(0.0);
+    tween_on("nv-start-ready", enabled, move |t| {
+        lettering::render_start_cut("nv-submit", 44.0, ink, hover)
+            .opacity(lerp(0.55, 1.0, t))
+            .when(enabled, |el| el.cursor_pointer())
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                // An empty prompt never starts a project.
+                if enabled && let Some(handler) = &cb {
+                    handler(StageEvent::SubmitNewVideo);
+                }
+            })
+    })
 }
 
 /// A new video can start once there is a prompt or footage.
@@ -2357,62 +1816,53 @@ fn start_ready(state: &AppState) -> bool {
 /// (keeping the names it showed), while the card eases its height.
 fn attachments_row(
     state: &AppState,
-    palette: DockPalette,
+    theme: &KinoTheme,
     on_event: Option<&StageEventHandler>,
 ) -> crate::motion::PresenceKeep<Vec<String>> {
     let names =
         (!state.new_video_attachments.is_empty()).then(|| state.new_video_attachments.clone());
     let on_event = on_event.cloned();
+    let theme = *theme;
     presence_keep("nv-attachments", names, move |names, t| {
-        attachment_chips(&names, palette, on_event)
-            .px(px(10.0))
-            .opacity(t)
+        attachment_chips(&names, &theme, on_event).opacity(t)
     })
 }
 
+/// The added files by name. A click on one takes it out.
 fn attachment_chips(
     names: &[String],
-    palette: DockPalette,
+    theme: &KinoTheme,
     on_event: Option<StageEventHandler>,
 ) -> Div {
     let mut row = div()
         .w_full()
+        .h(px(FILES_H))
+        .flex_shrink_0()
+        .overflow_hidden()
         .flex()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
+        .items_start()
         .gap(px(6.0));
-
     for (idx, name) in names.iter().enumerate() {
         let cb = on_event.clone();
         // Each chip fades and rises in once, when its file is added.
-        let arrival = ElementId::Name(SharedString::from(format!("nv-att-in-{name}")));
         row = row.child(
             entrance(
-                arrival,
-                div()
-                    .id(ElementId::Name(SharedString::from(format!("nv-att-{idx}"))))
-                    .h(px(28.0))
-                    .px(px(10.0))
-                    .rounded(px(999.0))
-                    .bg(palette.pill_bg)
-                    .border_1()
-                    .border_color(palette.pill_border)
-                    .text_color(palette.ink)
-                    .text_size(px(11.5))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(6.0))
-                    .cursor_pointer()
-                    .child(palette.wash(999.0))
-                    .on_click(move |_, _, _| {
+                ElementId::Name(format!("nv-att-in-{name}").into()),
+                div().child(
+                    cinema::button(
+                        ElementId::Name(format!("nv-att-{idx}").into()),
+                        name.clone(),
+                        theme,
+                    )
+                    .size(ButtonSize::Small)
+                    .spoken(format!("Take {name} out"))
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
                         if let Some(h) = &cb {
                             h(StageEvent::RemoveAttachment(idx));
                         }
-                    })
-                    .child(name.clone())
-                    .child(div().text_color(palette.ink_muted).child("×")),
+                    }),
+                ),
             )
             .duration(MotionSpec::ITEM_ENTER)
             .rise(MotionSpec::ITEM_RISE_PX),
@@ -2666,44 +2116,8 @@ fn render_active_popover(
                 )));
             }
 
-            Some(
-                menu_shell(theme, palette, 18.0)
-                    .p(px(14.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.0))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(12.0))
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(palette.ink)
-                                    .child("Frame size"),
-                            )
-                            .child(
-                                div()
-                                    .font_family(fonts.display.clone())
-                                    .text_size(px(11.0))
-                                    .text_color(palette.ink_muted)
-                                    .child(format!(
-                                        "{} {}",
-                                        state.new_video_aspect, state.new_video_resolution
-                                    )),
-                            ),
-                    )
-                    .child(aspect_row)
-                    .child(res_row),
-            )
-        }
-        NewVideoPopover::Fps => {
             let rates: [u32; 5] = [24, 25, 30, 50, 60];
-            let mut row = div().flex().flex_row().flex_wrap().gap(px(6.0));
+            let mut fps_row = div().flex().flex_row().flex_wrap().gap(px(6.0));
             for fps in rates {
                 let active = state.new_video_fps == fps;
                 let cb = on_event.cloned();
@@ -2732,13 +2146,25 @@ fn render_active_popover(
                         }
                     });
                 item = picked_option(item, active, true, palette, theme);
-                row = row.child(
-                    item.child(option_words(active, 0.0, palette, theme, move |_| {
-                        vec![format!("{fps} fps").into_any_element()]
-                    })),
-                );
+                fps_row = fps_row.child(item.child(option_words(
+                    active,
+                    0.0,
+                    palette,
+                    theme,
+                    move |_| vec![format!("{fps} fps").into_any_element()],
+                )));
             }
-            Some(menu_shell(theme, palette, 18.0).p(px(12.0)).child(row))
+
+            Some(
+                menu_shell(theme, palette, 18.0)
+                    .p(px(14.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(aspect_row)
+                    .child(res_row)
+                    .child(fps_row),
+            )
         }
         NewVideoPopover::Agent => {
             let apps = ["Auto", "Claude Code", "Codex", "Antigravity"];
@@ -2977,21 +2403,22 @@ mod tests {
     #[test]
     fn prompt_card_grows_a_line_at_a_time_up_to_its_cap() {
         let short = "a short idea";
-        assert_eq!(prompt_extra_height(short, 716.0, 500.0), 0.0);
+        assert_eq!(prompt_extra_height(short, 895.0, 500.0), 0.0);
         // The owner's three-line prompt, with a link that wraps after `/`.
         let three = "make a 30 second trailer for my project kino (this editor). record b-roll. \
             use https://www.youtube.com/watch?v=KLCxwlMBoOE&list=RDKLCxwlMBoOE&start_radio=1&t=1026s \
             (scorned-rawthang) for the trailer music. make sure it is hella well edited and cool as shit";
-        assert_eq!(prompt_wrapped_lines(three, 716.0), 3);
-        assert_eq!(prompt_extra_height(three, 716.0, 500.0), PROMPT_LINE_H);
+        assert_eq!(prompt_wrapped_lines(three, 895.0), 3);
+        assert_eq!(prompt_extra_height(three, 895.0, 500.0), PROMPT_LINE_H);
         // Long prompts stop at the cap, and never past the room below the card.
         let long = three.repeat(4);
         assert_eq!(
-            prompt_extra_height(&long, 716.0, 500.0),
+            prompt_extra_height(&long, 895.0, 500.0),
             4.0 * PROMPT_LINE_H
         );
-        assert_eq!(prompt_extra_height(&long, 716.0, 50.0), 2.0 * PROMPT_LINE_H);
-        assert_eq!(prompt_wrapped_lines("one\ntwo\n", 716.0), 3);
+        let room = 2.5 * PROMPT_LINE_H;
+        assert_eq!(prompt_extra_height(&long, 895.0, room), 2.0 * PROMPT_LINE_H);
+        assert_eq!(prompt_wrapped_lines("one\ntwo\n", 895.0), 3);
     }
 
     #[test]
@@ -3011,63 +2438,30 @@ mod tests {
     }
 
     #[test]
-    fn starts_light_circles_the_rounded_edge_without_jumps() {
-        let close =
-            |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 0.01 && (a.1 - b.1).abs() < 0.01;
-        // A 60 by 30 box with 6 px corners: it starts on the top straight and comes back.
-        assert!(close(
-            edge_point(0.0, 0.0, 60.0, 30.0, 6.0, 0.0),
-            (6.0, 0.0)
-        ));
-        assert!(close(
-            edge_point(0.0, 0.0, 60.0, 30.0, 6.0, 1.0),
-            (6.0, 0.0)
-        ));
-        let mut last = edge_point(0.0, 0.0, 60.0, 30.0, 6.0, 0.0);
-        for step in 1..=400 {
-            let at = step as f32 / 400.0;
-            let next = edge_point(0.0, 0.0, 60.0, 30.0, 6.0, at);
-            let gap = ((next.0 - last.0).powi(2) + (next.1 - last.1).powi(2)).sqrt();
-            assert!(gap < 0.6, "jump of {gap} at {at}");
-            assert!((-0.01..=60.01).contains(&next.0) && (-0.01..=30.01).contains(&next.1));
-            last = next;
-        }
-    }
-
-    #[test]
     fn lettering_fits_the_free_room_or_gives_way_to_type() {
-        // A roomy window: a quarter of its height, the picture's shape kept.
-        let (w, h) = lettering_size(1880.0, 520.0, 800.0, 400.0, 1200.0).unwrap();
+        let (w, h) = lettering_size(1880.0, 520.0, 200.0, 840.0).unwrap();
         assert_eq!(h, 200.0);
         assert!((w / h - 1880.0 / 520.0).abs() < 0.001);
-        // Little free height: it shrinks to what is left.
-        let (_, h) = lettering_size(1880.0, 520.0, 800.0, 120.0, 1200.0).unwrap();
-        assert_eq!(h, 120.0);
-        // A narrow window limits it by width; too small to read means plain type.
-        assert_eq!(lettering_size(1880.0, 520.0, 800.0, 400.0, 280.0), None);
-        assert_eq!(lettering_size(1880.0, 520.0, 800.0, 60.0, 1200.0), None);
+        // Too small to read, by width or by height, means plain type.
+        assert_eq!(lettering_size(1880.0, 520.0, 200.0, 240.0), None);
+        assert_eq!(lettering_size(1880.0, 520.0, 60.0, 840.0), None);
     }
 
     #[test]
-    fn a_starter_keeps_typed_words_and_swaps_another_starter() {
-        let (first, second) = (NEW_VIDEO_STARTERS[0], NEW_VIDEO_STARTERS[1]);
-        let first_text = starter_prompt_text(first);
-        assert_eq!(prompt_with_starter("", first), first_text);
-        assert_eq!(
-            prompt_with_starter(first_text, second),
-            starter_prompt_text(second)
+    fn home_offers_real_tools_and_keeps_its_prompt_in_the_window() {
+        assert!(
+            HOME_TOOLS
+                .iter()
+                .all(|id| tool_browser::find_tool(id).is_some())
         );
-        let mixed = prompt_with_starter("moody night drive ", first);
-        assert_eq!(mixed, format!("moody night drive {first_text}"));
-        assert_eq!(prompt_with_starter(&mixed, first), mixed);
-        // Home and the tool browser call a tool by the same name.
-        for starter in NEW_VIDEO_STARTERS {
-            assert!(
-                crate::tool_browser::STUDIO_TOOLS
-                    .iter()
-                    .any(|tool| tool.title == starter),
-                "{starter}"
-            );
+        for (w, h) in [(1440.0, 940.0), (1280.0, 800.0), (800.0, 600.0)] {
+            for (line, tools) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)] {
+                let at = home_layout(w, h, line, tools);
+                assert!(
+                    at.prompt_top + CARD_H <= h && at.prompt_w <= w,
+                    "{w}x{h} {at:?}"
+                );
+            }
         }
     }
 

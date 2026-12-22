@@ -174,6 +174,7 @@ impl KinoWorkspaceView {
             ambient_surface: None,
             frame_size: self.stage_frame_size.clone(),
             frame_place: self.stage_frame_place.clone(),
+            picture_flies: self.picture_flies(),
             on_event: Some(self.stage_event_handler()),
         }
     }

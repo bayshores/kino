@@ -93,6 +93,9 @@ impl KinoWorkspaceView {
                         && !self.state.settings.reduce_motion
                         && self.page_grow_left.is_some() =>
                 {
+                    self.page_grow_flies = self.state.stage_shows_video()
+                        && matches!(&from, PageGrowFrom::Place(key) if key != HOME_PROMPT_PLACE
+                            && crate::motion::remembered_place(key).is_some());
                     self.page_grow_from = Some(page_grow_rect(
                         &from,
                         window.mouse_position(),
@@ -129,7 +132,8 @@ impl KinoWorkspaceView {
             if drawer_changed {
                 self.drawer_reveal.trigger();
             }
-            if page_sub_changed {
+            // On Home the row of projects follows the filter by itself.
+            if page_sub_changed && self.state.screen == AppScreen::Projects {
                 self.page_reveal.trigger();
             }
         }
@@ -189,11 +193,20 @@ impl KinoWorkspaceView {
                     .opacity((1.0 - t * 1.4).max(0.0))
                     .child(left_el),
             )
-            .child(
+            .child(if self.page_grow_flies {
+                // The picture itself flies over this (`home_flights`); the rest fades in.
+                body.opacity(((t - 0.15) / 0.6).clamp(0.0, 1.0))
+                    .into_any_element()
+            } else {
                 // No fill or rim: the page grows out of the light, which stays one for both.
-                crate::motion::grow_clip(from, t, body),
-            )
+                crate::motion::grow_clip(from, t, body).into_any_element()
+            })
             .into_any_element()
+    }
+
+    /// Whether the opened video's picture is on its way from its card to the stage.
+    pub(super) fn picture_flies(&self) -> bool {
+        self.page_grow_flies && self.page_grow_from.is_some()
     }
 
     /// While an opened video's editor grows, how far panel number `order` (1 = the timeline,
