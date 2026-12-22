@@ -11308,6 +11308,39 @@ done
     }
 
     #[tokio::test]
+    async fn outline_text_reads_a_bundled_face() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("outline-bundled");
+        let svc = ws.service();
+        let pid = create_sample_project(&svc, "Outline").await;
+        let edit = svc
+            .call(
+                ToolVerb::Edit,
+                json!({ "project": pid, "ops": [
+                    { "op": "add_text", "id": "word", "name": "word", "text": "HEAVY" },
+                    { "op": "set_font", "layers": ["word"], "family": "Montserrat" },
+                    { "op": "outline_text", "layer": "word" }
+                ] }),
+                CallerContext::for_channel("test"),
+            )
+            .await
+            .expect("edit");
+        assert!(edit.ok, "{}", edit.text);
+        let entry = svc
+            .store()
+            .get_project_readonly(&pid)
+            .await
+            .unwrap()
+            .unwrap();
+        let layers = &entry.document.scenes[0].layers;
+        assert!(
+            layers.iter().any(|layer| layer.name == "word outlines"),
+            "{}",
+            edit.text
+        );
+    }
+
+    #[tokio::test]
     async fn refs_short_codes_layer_job_and_gone_tracking() {
         let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("refs");

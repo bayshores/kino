@@ -1226,7 +1226,19 @@ pub(crate) async fn apply_agent_ops_all(
                 .flatten();
             // keep_line measures the line it leveled in the mix after (`capKeptLinePeak`).
             let kept_before = (op_type == "keep_line").then(|| working_doc.clone());
-            match apply_operations(&working_doc, std::slice::from_ref(op), &op_ctx) {
+            // Outlining reads the letters' shapes, so it gets the faces the renderer draws with.
+            let applied = if op_type == "outline_text" {
+                let mut fonts = svc.base_fonts();
+                StageMedia::new(svc.media()).register_fonts(&mut fonts, &working_doc);
+                let context = OperationContext {
+                    fonts: Some(&fonts),
+                    ..Default::default()
+                };
+                apply_operations(&working_doc, std::slice::from_ref(op), &context)
+            } else {
+                apply_operations(&working_doc, std::slice::from_ref(op), &op_ctx)
+            };
+            match applied {
                 Ok(applied) => {
                     working_doc = applied.document;
                     engine_ops_applied.push(op.clone());
