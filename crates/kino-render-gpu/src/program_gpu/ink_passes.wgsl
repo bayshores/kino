@@ -138,7 +138,7 @@ fn way_out(gap: vec2f, least: f32, deep: f32, between: vec2f, i: u32, j: u32) ->
     let a = f32(min(i, j)) * 2.399963;
     let any = select(vec2f(cos(a), sin(a)), vec2f(-cos(a), -sin(a)), i > j);
     let apart = select(any, between / max(length(between), 1e-6), length(between) > 1e-4);
-    let n = gap / max(length(gap), 1e-6) + apart * clamp(deep / least - 1.0, 0.0, 1.0);
+    let n = gap / max(length(gap), 1e-6) + apart * 4.0 * clamp(deep / least - 0.6, 0.0, 1.0);
     return select(apart, n / max(length(n), 1e-6), length(n) > 1e-4);
 }
 
@@ -206,6 +206,7 @@ fn cs_letters_solve(@builtin(global_invocation_id) id: vec3u) {
                 let close = those_near(op.xy, it.at.w, circles);
                 if (close == 0u) { continue; }
                 let t = turn_of(op.z);
+                let below = between.y / max(length(between), 1e-6);
                 var push = vec3f(0.0);
                 var weight = 0.0;
                 var away = vec2f(0.0);
@@ -221,8 +222,8 @@ fn cs_letters_solve(@builtin(global_invocation_id) id: vec3u) {
                         if (dot(gap, gap) >= both * both) { continue; }
                         let deep = both - length(gap);
                         let out = way_out(gap, min(mine[a].z, c.z), deep, between, i, j);
-                        let p = there + out * (c.z - deep * 0.5);
-                        push += answer_by(vec3f(p, deep), out, me.mass.xy, pose, me.old,
+                        let p = there + gap * ((c.z - deep * 0.5) / max(length(gap), 1e-6));
+                        push += answer_by(vec3f(p, deep), out, below, me.mass.xy, pose, me.old,
                                           it.mass.xy, op, it.old) * deep;
                         away += out * deep;
                         weight += deep;
@@ -249,7 +250,7 @@ fn cs_letters_solve(@builtin(global_invocation_id) id: vec3u) {
             if (hit.z <= 0.0) { continue; }
             let its = rock_move(mine[a].xy) * rock.now.z;
             let p = mine[a].xy - hit.xy * (mine[a].z - hit.z);
-            push += answer_by(vec3f(p, hit.z), hit.xy, me.mass.xy, pose, me.old,
+            push += answer_by(vec3f(p, hit.z), hit.xy, 0.0, me.mass.xy, pose, me.old,
                               vec2f(0.0), vec4f(its, 0.0, 0.0), vec4f(0.0)) * hit.z;
             weight += hit.z;
             pose.w = max(pose.w, dot(its / s.dt - me.going.xy, hit.xy));
@@ -275,7 +276,7 @@ fn cs_letters_solve(@builtin(global_invocation_id) id: vec3u) {
         for (var a = 0u; a < circles; a++) {
             let deep = at + mine[a].z - dot(mine[a].xy, n);
             if (deep <= 0.0) { continue; }
-            push += answer_by(vec3f(mine[a].xy - n * mine[a].z, deep), n, me.mass.xy, pose, me.old,
+            push += answer_by(vec3f(mine[a].xy - n * mine[a].z, deep), n, 0.0, me.mass.xy, pose, me.old,
                               vec2f(0.0), vec4f(0.0), vec4f(0.0)) * deep;
             weight += deep;
         }
@@ -377,7 +378,7 @@ fn cs_letters_done(@builtin(global_invocation_id) id: vec3u) {
                         if (dot(gap, gap) >= both * both) { continue; }
                         let deep = both - length(gap);
                         let out = way_out(gap, min(mine[a].z, c.z), deep, between, i, j);
-                        p += (there + out * (c.z - deep * 0.5)) * deep;
+                        p += (there + gap * ((c.z - deep * 0.5) / max(length(gap), 1e-6))) * deep;
                         away += out * deep;
                         weight += deep;
                     }

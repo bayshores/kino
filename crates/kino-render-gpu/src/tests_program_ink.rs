@@ -88,3 +88,20 @@ fn letters_land_on_another_layer_and_a_jump_shows_the_same_frame() {
         "others fall past: {now:?}"
     );
 }
+
+#[test]
+fn letters_that_start_inside_each_other_part_and_are_not_thrown_away() {
+    let code = "//! dots letters\n//! steps 4\n//! solid 1\n//! floor 400\n//! walls open\n\
+        fn fly(d0: Dot) -> Dot { var d = d0; if (d.age == 0.0) { \
+        d.pos = vec3f((d.pick.xy - 0.5) * 10.0, 0.0); d.turn.z = (d.pick.z - 0.5) * 3.0; } return d; }";
+    for text in ["GO", "COOK"] {
+        let (_, now) = after(&text_stage(text, Some(code)), 0.5);
+        for (i, a) in now.iter().enumerate() {
+            assert!(a[0].hypot(a[1]) < 60.0, "{text}: thrown away: {now:?}");
+            for b in &now[..i] {
+                let apart = (a[0] - b[0]).hypot(a[1] - b[1]);
+                assert!(apart > 20.0, "{text}: still crossed: {now:?}");
+            }
+        }
+    }
+}

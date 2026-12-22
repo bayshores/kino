@@ -317,10 +317,12 @@ fn answer(p: vec3f, n: vec2f, shape: vec4f, pose: vec4f, old: vec4f,
           other: vec4f, other_pose: vec4f, other_old: vec4f) -> vec3f {
     var tj = 0.0;
     if (other.w > 0.0) { tj = ease_of(other); }
-    return answer_by(p, n, vec2f(shape.w, ease_of(shape)), pose, old, vec2f(other.w, tj), other_pose, other_old);
+    return answer_by(p, n, n.y, vec2f(shape.w, ease_of(shape)), pose, old, vec2f(other.w, tj), other_pose, other_old);
 }
-// The same from 1 / the mass and 1 / how hard it is to turn of each.
-fn answer_by(p: vec3f, n: vec2f, own: vec2f, pose: vec4f, old: vec4f,
+// The same from 1 / the mass and 1 / how hard it is to turn of each. `below` is 1 when this one is
+// right under the other and -1 when it is on top: one number for all spots where the two touch, or
+// a pair that hooks into each other lifts itself.
+fn answer_by(p: vec3f, n: vec2f, below: f32, own: vec2f, pose: vec4f, old: vec4f,
              other: vec2f, other_pose: vec4f, other_old: vec4f) -> vec3f {
     let ri = p.xy - pose.xy;
     let rj = p.xy - other_pose.xy;
@@ -330,8 +332,8 @@ fn answer_by(p: vec3f, n: vec2f, own: vec2f, pose: vec4f, old: vec4f,
     var mine = 1.0;
     var its = 1.0;
     if (s.piles == 1u) {
-        its = mix(1.0, 0.2, max(-n.y, 0.0));
-        mine = mix(1.0, 0.2, max(n.y, 0.0));
+        its = mix(1.0, 0.2, max(-below, 0.0));
+        mine = mix(1.0, 0.2, max(below, 0.0));
     }
     let ci = cross2(ri, n);
     let cj = cross2(rj, n);
