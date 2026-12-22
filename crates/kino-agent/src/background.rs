@@ -5,13 +5,15 @@
 //! it says so first, so calls wait for their own work, and it ends once the rest is done.
 
 use std::future::Future;
-use std::sync::LazyLock;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{LazyLock, OnceLock};
 use std::time::Duration;
 
 use tokio::sync::watch;
 
 static ENDS_WITH_CALL: AtomicBool = AtomicBool::new(false);
+static WORKER: OnceLock<PathBuf> = OnceLock::new();
 static LEFT: LazyLock<watch::Sender<usize>> = LazyLock::new(|| watch::channel(0).0);
 
 /// The longest one command waits for its own work.
@@ -20,6 +22,18 @@ const LONGEST: Duration = Duration::from_secs(3_600);
 /// This process answers one call and ends.
 pub fn ends_with_the_call() {
     ENDS_WITH_CALL.store(true, Ordering::Relaxed);
+}
+
+/// The kino program itself, which goes on with a render after this command has ended (`kino
+/// render-job`, render_jobs.rs). Only the real `kino` command names it: tests have none.
+pub fn set_worker(program: PathBuf) {
+    let _ = WORKER.set(program);
+}
+
+/// The program to hand a render to, when this process ends with its call.
+pub(crate) fn worker() -> Option<&'static Path> {
+    let ends = ENDS_WITH_CALL.load(Ordering::Relaxed);
+    WORKER.get().filter(|_| ends).map(PathBuf::as_path)
 }
 
 /// How long a call waits for its work before it answers "still being made".

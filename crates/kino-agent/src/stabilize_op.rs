@@ -395,6 +395,7 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
                 doc,
                 &helper_path,
                 &file,
+                &media_id,
                 &file_name,
                 (width, height, fps),
                 smooth,
@@ -472,6 +473,7 @@ async fn steady_copy(
     doc: &Document,
     helper_path: &Path,
     file: &Path,
+    media_id: &str,
     file_name: &str,
     video: (u32, u32, f64),
     smooth: f64,
@@ -524,7 +526,7 @@ async fn steady_copy(
             return Ok((facts, None));
         }
         let name = format!("{} (steady).mp4", base_name(file_name));
-        let made = crate::media_import::import_for_project(svc, &output, Some(&name), Some(doc.id.clone()))
+        let made = crate::media_import::import_made_from(svc, &output, &name, &doc.id, media_id)
             .await
             .map_err(|e| e.to_string())?;
         facts["mediaId"] = json!(made.record.id);

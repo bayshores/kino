@@ -35,8 +35,8 @@ pub struct Sources {
     pub other_fonts: Vec<String>,
     /// The media src each source plays from, at the same index as `sources`.
     pub srcs: Vec<String>,
-    /// Played files with no recorded credit, as (id, name): whose they are and their license are
-    /// not known.
+    /// Played files from outside with no recorded credit, as (id, name): whose they are and their
+    /// license are not known.
     pub unknown: Vec<(String, String)>,
 }
 
@@ -71,6 +71,59 @@ fn src_of(item: &MediaRecord) -> String {
 fn has_word(text: &str, word: &str) -> bool {
     text.split(|c: char| !c.is_ascii_alphanumeric())
         .any(|w| w.eq_ignore_ascii_case(word))
+}
+
+/// The library file a copy was made from.
+pub(crate) fn source_file(item: &MediaRecord) -> Option<String> {
+    let from = item.extra.get(crate::media_import::MADE_FROM)?;
+    from.as_str().map(str::to_string)
+}
+
+/// The record that knows who made `item`: a copy kino made of another file (a cut-out, a steadied
+/// clip, a voice out of its sound) is that file's.
+fn credited_record<'a>(item: &'a MediaRecord, media: &'a [MediaRecord]) -> &'a MediaRecord {
+    let mut at = item;
+    // A cut-out of a steadied clip is two steps. The limit only guards against a loop.
+    for _ in 0..8 {
+        if at.extra.contains_key("credit") {
+            break;
+        }
+        let Some(from) = source_file(at) else { break };
+        let Some(source) = media.iter().find(|other| other.id == from) else {
+            break;
+        };
+        at = source;
+    }
+    at
+}
+
+/// True for the person's own recording: kino's screen recorder made it, or the file names the
+/// camera or phone it was filmed with.
+fn is_recording(item: &MediaRecord) -> bool {
+    ["recording", "camera"]
+        .iter()
+        .any(|key| item.extra.get(*key).is_some_and(|value| !value.is_null()))
+}
+
+/// "No credit: ...": what a final render's answer says about the files in it that came from
+/// outside and name no maker. Files kino made, own work and own recordings are not listed.
+pub(crate) fn no_credit_line(files: &[(String, String)]) -> Option<String> {
+    files.first()?;
+    let shown: Vec<String> = (files.iter().take(8))
+        .map(|(_, name)| format!("\"{name}\""))
+        .collect();
+    let more = match files.len() - shown.len() {
+        0 => String::new(),
+        n => format!(" (+{n} more)"),
+    };
+    let op = serde_json::json!({ "op": "credit", "media": files[0].0,
+        "credit": { "title": "...", "maker": "...", "license": "...", "link": "..." } });
+    Some(format!(
+        "No credit: {}{more} came from outside and the credits file cannot say who made {}. Add it, then render again: {} (media takes a list when several share one maker; credit:\"own\" for the person's or your own work).",
+        shown.join(", "),
+        if files.len() == 1 { "it" } else { "them" },
+        crate::footage_finder::call_text("edit", &[("ops", serde_json::json!([op]))]),
+    ))
 }
 
 /// One media record's kind and detail, from its stored credit. No credit: the person's own file.
@@ -279,6 +332,7 @@ pub fn sources_of(
         let Some(&used) = uses.get(&src) else {
             continue;
         };
+        let item = credited_record(item, media);
         // A kino render imported here: the credits it carried.
         if let Some(list) = item
             .extra
@@ -299,9 +353,12 @@ pub fn sources_of(
             }
         }
         let (kind, detail) = classify(item);
-        if kind == "own" && !item.extra.contains_key("renderCredits") {
+        if kind == "own" && !item.extra.contains_key("renderCredits") && !is_recording(item) {
             let name = item.name.clone().unwrap_or_else(|| item.id.clone());
-            unknown.push((item.id.clone(), name));
+            let file = (item.id.clone(), name);
+            if !unknown.contains(&file) {
+                unknown.push(file);
+            }
         }
         if kind == "own" || kind == "made" {
             continue;
@@ -1329,6 +1386,19 @@ mod tests {
             .map(|s| (s.kind.as_str(), s.seconds))
             .collect();
         assert_eq!(kinds, [("song", 30.0), ("ccby", 7.0)]);
+        // Only a file from outside is named: not a camera's or the screen recorder's own file. A
+        // copy kino made of a file (a cut-out) goes by that file.
+        let mine = |extra: Value| {
+            let mut media = media.to_vec();
+            media[2] = record("mine", "video/mp4", extra);
+            let facts = sources_of(&doc, &media, &catalog, &[doc.scenes[0].id.as_str()], None);
+            (facts.unknown.len(), facts.sources.len())
+        };
+        assert_eq!(mine(json!({})), (1, 2));
+        assert_eq!(mine(json!({ "camera": "Apple iPhone 15" })), (0, 2));
+        assert_eq!(mine(json!({ "recording": { "fps": 60 } })), (0, 2));
+        assert_eq!(mine(json!({ "madeFrom": "photo" })), (0, 2));
+        assert_eq!(mine(json!({ "madeFrom": "gone" })), (1, 2));
         assert_eq!(
             credits_text(&facts),
             "Song: \"Night Drive\" (Some Band - Topic) https://example.com/v\n\

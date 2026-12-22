@@ -340,11 +340,12 @@ pub async fn dispatch_verb(
         }
     }
 
-    // With no kino running, the render runs in this process and would end with it: wait for it.
+    // A render typed in a terminal waits for its file, unless the call says wait:false: the job
+    // then goes on in its own process.
     if verb == ToolVerb::Render
         && let Value::Object(ref mut map) = input
     {
-        map.insert("wait".to_string(), Value::Bool(true));
+        map.entry("wait").or_insert(Value::Bool(true));
     }
     let data_dir = data_dir_opt
         .map(Path::to_path_buf)

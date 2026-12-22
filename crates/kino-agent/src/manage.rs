@@ -632,10 +632,16 @@ fn credit_from_fields(fields: &Map<String, Value>, was: Option<&Value>) -> Value
         out.trim().chars().take(size).collect()
     };
     let mut given = fields.clone();
-    if let Some(author) = given.get("author").cloned()
-        && !given.contains_key("creator")
-    {
-        given.insert("creator".into(), author);
+    for (word, field) in [
+        ("maker", "creator"),
+        ("author", "creator"),
+        ("link", "page"),
+    ] {
+        if let Some(value) = given.get(word).cloned()
+            && !given.contains_key(field)
+        {
+            given.insert(field.into(), value);
+        }
     }
     if let Some(source) = given.get("source").and_then(Value::as_str)
         && !given.contains_key("page")
@@ -690,6 +696,112 @@ fn credit_from_fields(fields: &Map<String, Value>, was: Option<&Value>) -> Value
     Value::Object(credit)
 }
 
+/// A credit as a call gives it: {title, maker, license, link}, "own" (made by the person or their
+/// agent), or either as the command line's text. None when none was given.
+pub(crate) fn given_credit(
+    credit: &Value,
+    was: Option<&Value>,
+) -> Result<Option<Value>, AgentError> {
+    let parsed: Option<Value> = credit.as_str().and_then(|s| serde_json::from_str(s).ok());
+    match parsed.as_ref().unwrap_or(credit) {
+        Value::Null => Ok(None),
+        Value::String(word) if ["own", crate::publish::OWN_WORK].contains(&word.trim()) => {
+            Ok(Some(own_work()))
+        }
+        Value::Object(fields)
+            if ["title", "maker", "creator", "author", "license", "line"]
+                .iter()
+                .any(|field| fields.get(*field).is_some_and(Value::is_string)) =>
+        {
+            Ok(Some(credit_from_fields(fields, was)))
+        }
+        _ => Err(bad(
+            "credit is {title, maker, license, link} for a file somebody else made, or \"own\".",
+        )),
+    }
+}
+
+fn own_work() -> Value {
+    json!({ "license": crate::publish::OWN_WORK, "source": "set by hand", "line": "own work" })
+}
+
+/// The files a `credit` op names: what its layers play, or `media` (one or a list, by id, src or
+/// file name).
+pub(crate) fn credited_files(
+    svc: &AgentService,
+    doc: &kino_schema::Document,
+    op: &Value,
+) -> Result<Vec<String>, AgentError> {
+    let words = |key: &str| -> Vec<&str> {
+        let one = op[key].as_str();
+        let list = op[key].as_array().into_iter().flatten();
+        one.into_iter()
+            .chain(list.filter_map(Value::as_str))
+            .collect()
+    };
+    let mut files = Vec::new();
+    for id in words("layerId").into_iter().chain(words("layerIds")) {
+        let mut layers = doc.scenes.iter().flat_map(|scene| &scene.layers);
+        let layer = layers.find(|layer| layer.id == id);
+        let file = layer.and_then(|layer| kino_ops::media_id_from_source(&layer.src));
+        files.push(file.ok_or_else(|| {
+            let name = layer.map_or(id, |layer| layer.name.as_str());
+            bad(format!(
+                "credit: \"{name}\" plays no file of the media library."
+            ))
+        })?);
+    }
+    let by_name = words("media");
+    if !by_name.is_empty() {
+        let all = svc.media().read_all_records()?;
+        for word in by_name {
+            let word = word.trim().trim_start_matches("/api/media/");
+            let found = named(&all, word, "media", |m| &m.id, |m| m.name.as_deref())?;
+            files.push(found.id.clone());
+        }
+    }
+    files.sort();
+    files.dedup();
+    if files.is_empty() {
+        return Err(bad(
+            "credit needs layer, layers or media: whose credit it is.",
+        ));
+    }
+    Ok(files)
+}
+
+/// Writes a `credit` op's credit into its files' records.
+pub(crate) async fn keep_credit(
+    svc: &AgentService,
+    doc: &kino_schema::Document,
+    op: &Value,
+) -> Result<(), AgentError> {
+    for mut id in credited_files(svc, doc, op)? {
+        // A copy kino made (a cut-out) has its source's credit, so the source gets it.
+        while let Some(from) = (svc.media().read_record(&id)?).and_then(|r| {
+            let from = crate::publish::source_file(&r)?;
+            (from != id && svc.media().read_record(&from).ok()?.is_some()).then_some(from)
+        }) {
+            id = from;
+        }
+        let was = svc.media().read_record(&id)?;
+        let was = was.as_ref().and_then(|record| record.extra.get("credit"));
+        let Some(credit) = given_credit(&op["credit"], was)? else {
+            continue;
+        };
+        svc.media()
+            .update_record(&id, |was| {
+                let mut record = was.clone();
+                record.extra.insert("credit".into(), credit.clone());
+                Some(record)
+            })
+            .await?;
+    }
+    Ok(())
+}
+
+pub(crate) const CREDIT_HELP: &str = "credit {layer | layers | media, credit:{title, maker, license, link} | \"own\"}: who made a file already in the project (a clip, picture or song imported from disk). The credits file beside every render that plays it lists it; \"own\" is work by the person or you. The video does not change.";
+
 /// media credit {id: one or a list, credit: "own"}: files the person or their agent made need no
 /// credit, marked in one call.
 async fn media_own_work(svc: &AgentService, options: &Value) -> Result<ToolResponse, AgentError> {
@@ -717,8 +829,7 @@ async fn media_own_work(svc: &AgentService, options: &Value) -> Result<ToolRespo
             |m| m.name.as_deref(),
         )?);
     }
-    let own =
-        json!({ "license": crate::publish::OWN_WORK, "source": "set by hand", "line": "own work" });
+    let own = own_work();
     for file in &files {
         svc.media()
             .update_record(&file.id, |was| {

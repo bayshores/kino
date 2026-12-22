@@ -37,6 +37,7 @@ pub const REACH_OP_TYPES: &[&str] = &[
     "shift",
     "borrow_rhythm",
     "make_sound",
+    "credit",
     crate::footage_compose::OP,
 ];
 
@@ -80,6 +81,7 @@ pub fn help(op_type: &str) -> Option<&'static str> {
             "import_svg {svg, name?, x?, y?}: editable SVG import into the scene. name names the top-level layers: \"<name>\", \"<name> 2\". Warnings report unsupported fidelity. External resources and scripts are refused."
         }
         "make_sound" => crate::sound_code::HELP,
+        "credit" => crate::manage::CREDIT_HELP,
         "trace_image" => {
             "trace_image {layer|media, time?, region?, colors?:4, smooth?:1, minArea?:16, background?, as?, name?}: region [x,y,w,h]; colors 2-12; smooth 0-2; background \"auto\"|\"none\"|\"#rrggbb\"; as \"fill\"|\"outline\". A region of a frame becomes a group of flat-color vector paths (\"<name> 1\" largest first) at the region's place; then stroke, roughen, trim-path or animate them. From a layer the region is in scene pixels and time is scene time; from media (an imported src) it is in the file's pixels and seconds into the file."
         }
@@ -571,6 +573,21 @@ pub async fn apply(
             Box::pin(crate::trace_op::apply(&svc.media().media_path(""), doc, op)).await
         }
         "make_sound" => Box::pin(crate::sound_code::apply(svc, doc, op, fonts)).await,
+        // Checked here; `edit` writes it to the media library once the whole edit is good.
+        "credit" => {
+            let given = crate::manage::given_credit(&op["credit"], None);
+            let given = given.map_err(|e| e.to_string())?;
+            let line = given.as_ref().and_then(|credit| credit["line"].as_str());
+            let line =
+                line.ok_or("credit needs credit: {title, maker, license, link}, or \"own\".")?;
+            let files = crate::manage::credited_files(svc, doc, op).map_err(|e| e.to_string())?;
+            let plural = if files.len() == 1 { "file" } else { "files" };
+            let note = format!("credit kept with {} {plural}: {line}", files.len());
+            Ok(Reached {
+                document: doc.clone(),
+                notes: vec![note],
+            })
+        }
         "frame" => Box::pin(crate::frame_op::apply(svc, doc, op, fonts)).await,
         "mark_subject" => crate::subject_op::apply(doc, op),
         "frame_shot" => crate::frame_shot_op::apply(svc, doc, op),

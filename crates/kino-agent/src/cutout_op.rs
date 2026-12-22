@@ -2112,6 +2112,7 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
     let source = Source {
         name: name.clone(),
         file: file.clone(),
+        media_id: media_id.clone(),
         project: doc.id.clone(),
         video,
         size,
@@ -2478,6 +2479,8 @@ struct Source {
     /// The layer's name, for the answers.
     name: String,
     file: PathBuf,
+    /// The library file it is cut from.
+    media_id: String,
     project: String,
     video: bool,
     size: (usize, usize),
@@ -2594,6 +2597,7 @@ async fn cut(
         },
         check_drawn: edge == "auto" && source.video,
         project: source.project.clone(),
+        media_id: source.media_id.clone(),
         name: source.name.clone(),
         made_name: made_name.unwrap_or("cut-out").to_string(),
         saved_path: cache_dir.join(format!("{key}.json")),
@@ -2750,6 +2754,7 @@ async fn cut_longer(
     let source = Source {
         name: label(layer).to_string(),
         file,
+        media_id: settings["file"][0].as_str().unwrap_or("").to_string(),
         project: doc.id.clone(),
         video: true,
         size: analysis_size(width, height),
@@ -2805,6 +2810,8 @@ struct Plan {
     /// edge "auto" on a clip: crisp when the clip looks drawn (measured only when made).
     check_drawn: bool,
     project: String,
+    /// The library file it is cut from.
+    media_id: String,
     name: String,
     made_name: String,
     cache_dir: PathBuf,
@@ -2987,6 +2994,7 @@ async fn make_kept(plan: Plan) -> Result<Outcome, String> {
         mut job,
         check_drawn,
         project,
+        media_id,
         name,
         made_name,
         cache_dir,
@@ -3024,11 +3032,12 @@ async fn make_kept(plan: Plan) -> Result<Outcome, String> {
         None
     } else {
         Some(
-            crate::media_import::import_for_project(
+            crate::media_import::import_made_from(
                 &svc,
                 &job.target,
-                Some(&made_name),
-                Some(project),
+                &made_name,
+                &project,
+                &media_id,
             )
             .await,
         )

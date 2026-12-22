@@ -105,6 +105,7 @@ mod move_cutout;
 mod move_picks;
 mod music_maps;
 pub mod needs;
+pub mod nobody;
 pub mod notes;
 mod op_fields;
 mod order;
@@ -131,6 +132,7 @@ pub mod references;
 pub mod refs;
 pub mod render;
 pub mod render_checks;
+mod render_jobs;
 mod returns;
 mod review;
 mod scene_cues;
@@ -6464,13 +6466,13 @@ done
         let agent = CallerContext::for_channel("mcp");
         let approve = |id: String| {
             let svc = &svc;
-            let caller = caller.clone();
+            let person = CallerContext::for_channel("desktop");
             let pid = pid.clone();
             async move {
                 svc.call(
                     ToolVerb::Notes,
                     json!({ "action": "approve", "project": pid, "id": id }),
-                    caller,
+                    person,
                 )
                 .await
                 .expect("approve")
@@ -6750,8 +6752,7 @@ done
             saved.revision,
             &saved.document,
             &scene,
-            false,
-            None,
+            &Default::default(),
         )
         .await
         .expect("gate");
@@ -6787,8 +6788,7 @@ done
             saved_bad.revision,
             &saved_bad.document,
             &bad_scene,
-            false,
-            None,
+            &Default::default(),
         )
         .await
         .expect("contrast gate");
@@ -6824,7 +6824,12 @@ done
             // A revision no check kept: the gate draws the scene itself.
             let rev = saved_bad.revision + 1000 + u64::from(holds);
             let gate = crate::check::final_render_blockers(
-                &svc, &pid, rev, &document, &scene, false, None,
+                &svc,
+                &pid,
+                rev,
+                &document,
+                &scene,
+                &Default::default(),
             )
             .await
             .expect("program gate");
@@ -7805,6 +7810,7 @@ done
         let pending = svc
             .dashboard_state()
             .request_approval(kino_store::ApprovalRequest {
+                nobody: None,
                 kinds: vec![kino_store::ApprovalKindSpec {
                     kind: "test-kind".to_string(),
                     summary: "a test call".to_string(),
@@ -7918,6 +7924,276 @@ done
         );
         // No storyboard is saved, so status does not say to ask about one.
         assert!(!status.text.contains("\"id\":\"board\""), "{}", status.text);
+        // The next stop is recorded by itself, until the person writes in the app.
+        svc.agent_state()
+            .update(&pid, |draft| {
+                draft.brief = Some(json!({ "rev": 1, "fields": {} }));
+                draft.next_stop = 2;
+            })
+            .await
+            .expect("brief");
+        let checkpoint = |kind: &str| {
+            let input = json!({ "project": pid, "action": "checkpoint", "id": kind });
+            svc.call(ToolVerb::Notes, input, caller.clone())
+        };
+        let color = checkpoint("color").await.expect("color");
+        assert!(
+            color.ok && color.text.contains("not seen by a person"),
+            "{}",
+            color.text
+        );
+        let state = svc.agent_state().read(&pid).await.expect("state");
+        assert_eq!(crate::stops::unseen_stops(&state).len(), 2);
+        let note = json!({ "project": pid, "action": "add", "text": "I am back" });
+        let person = CallerContext::for_channel("desktop");
+        let note = svc.call(ToolVerb::Notes, note, person).await.expect("note");
+        assert!(note.ok, "{}", note.text);
+        let sound = checkpoint("sound").await.expect("sound");
+        assert_eq!(sound.data["status"], "waiting_for_you", "{}", sound.text);
+        // A final passes the stops nobody can answer, but not the person's own from the app.
+        svc.agent_state()
+            .update(&pid, |draft| {
+                draft.stops.retain(|stop| stop["kind"] != "sound");
+                crate::nobody::remember(draft, "nobody can answer during this run", "C1");
+            })
+            .await
+            .expect("away");
+        let film = svc.store().get_project(&pid).await.expect("get");
+        let film = film.expect("film");
+        let mut settings = svc.dashboard_state().settings();
+        settings.limits.skip_board_under = 60;
+        for (channel, passed) in [("desktop", 0), ("mcp", 1)] {
+            let caller = CallerContext::for_channel(channel);
+            let on = (film.revision, &film.document);
+            let lines = crate::nobody::pass_open_stops(&svc, &pid, &settings, on, &caller).await;
+            assert_eq!(lines.expect("stops").len(), passed, "{channel}");
+        }
+    }
+
+    /// A long final asks before any check, its answer starts the job and returns, a second start
+    /// joins it, and with nobody there the next one goes on by itself.
+    #[tokio::test]
+    async fn a_long_final_asks_first_and_its_answer_starts_one_job() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("long-final");
+        let svc = ws.service();
+        let mut settings = svc.dashboard_state().settings();
+        settings.limits.final_render_frames = 10;
+        svc.dashboard_state()
+            .replace_settings(settings)
+            .await
+            .expect("settings");
+        let agent = CallerContext::for_channel("mcp");
+        let pid = create_sample_project(&svc, "Long").await;
+        let logo = place_logo(&ws, &svc, &pid).await;
+        let set_up = json!({ "project": pid, "ops": [
+            { "op": "update_scene", "properties": { "duration": 1.0, "width": 320, "height": 180, "background": "#203040" } },
+            { "op": "add_layer", "layerType": "text", "name": "Line", "properties": {
+                "text": "Hello there", "fontFamily": "Inter", "fontSize": 24, "color": "#ffffff" } },
+            { "op": "add_layer", "layerType": "text", "name": "Fine", "properties": {
+                "text": "Fine print", "fontFamily": "Inter", "fontSize": 3, "x": 40, "y": 140 } },
+        ] });
+        assert!(edit_call(&svc, set_up).await.ok);
+        let out = ws.dir.join("long.mp4");
+        let render = json!({ "project": pid, "quality": "final", "out": out });
+        let start = || svc.call(ToolVerb::Render, render.clone(), agent.clone());
+        // A finding the check would refuse is open: the approval is still asked first.
+        let asked = start().await.expect("ask");
+        assert_eq!(asked.data["status"], "awaiting_approval", "{}", asked.text);
+        let next = asked.next.as_deref().unwrap_or_default();
+        assert!(next.contains("no_person"), "{next}");
+        let fix = json!({ "project": pid, "ops": [
+            { "op": "delete_layer", "layer": "Fine" },
+            { "op": "waive_check", "code": "default_font", "target": "*", "reason": "the brand font is Inter" },
+        ] });
+        assert!(edit_call(&svc, fix).await.ok);
+        if std::process::Command::new("ffmpeg")
+            .arg("-version")
+            .output()
+            .is_err()
+        {
+            eprintln!("skipping the render half: no ffmpeg on PATH");
+            return;
+        }
+        let asked = start().await.expect("ask again");
+        let on_approval = |action: &str, id: &Value| {
+            let input = json!({ "project": pid, "action": action, "job": id });
+            svc.call(ToolVerb::Render, input, agent.clone())
+        };
+        // `wait` and `cancel` take the approval's id: it still waits, then it is withdrawn.
+        let waiting = on_approval("wait", &asked.data["id"]).await.expect("wait");
+        assert_eq!(waiting.data["status"], "pending", "{}", waiting.text);
+        let gone = on_approval("cancel", &asked.data["id"])
+            .await
+            .expect("cancel");
+        assert_eq!(gone.data["status"], "canceled", "{}", gone.text);
+        let answer = |id: &Value| {
+            json!({ "project": pid, "action": "answer", "id": id,
+                "words": "nobody can answer during this run", "read_as": "no_person" })
+        };
+        // An approval that no longer waits does not record that nobody is there.
+        let late = svc
+            .call(ToolVerb::Notes, answer(&asked.data["id"]), agent.clone())
+            .await
+            .expect("late answer");
+        assert!(!late.ok, "{}", late.text);
+        let asked = start().await.expect("ask a third time");
+        assert_eq!(asked.data["status"], "awaiting_approval", "{}", asked.text);
+        let answer = answer(&asked.data["id"]);
+        let going = svc
+            .call(ToolVerb::Notes, answer, agent.clone())
+            .await
+            .expect("answer");
+        assert!(
+            going.ok && going.text.contains("not seen by a person"),
+            "{}",
+            going.text
+        );
+        let (_, job) = (going.text)
+            .split_once(r#"render {action:"wait", job:""#)
+            .expect("the job's call");
+        let (job, _) = job.split_once('"').expect("its id");
+        let joined = start().await.expect("join");
+        assert!(joined.text.contains(job), "{job}: {}", joined.text);
+        let wait = json!({ "project": pid, "action": "wait", "job": job });
+        let done = svc
+            .call(ToolVerb::Render, wait, agent.clone())
+            .await
+            .expect("wait");
+        assert!(done.ok && done.text.contains(", 1.0 s, "), "{}", done.text);
+        assert!(
+            done.text.contains("No person saw: ") && done.text.contains("the final approval (Q"),
+            "{}",
+            done.text
+        );
+        let known = svc.dashboard_state().approvals(Some(&pid));
+        assert!(known.iter().all(|a| a.status != "approved"), "{known:?}");
+        // The approval's id finds the job it started.
+        let same = on_approval("wait", &asked.data["id"]).await.expect("wait");
+        assert_eq!(same.data["job"]["id"], job, "{}", same.text);
+        // The person is back and allows the same revision again: that film was seen.
+        let state = svc.agent_state();
+        state
+            .update(&pid, crate::nobody::person_is_here)
+            .await
+            .expect("back");
+        let again = start().await.expect("ask the person");
+        let allow = json!({ "project": pid, "action": "approve", "id": again.data["id"] });
+        let person = CallerContext::for_channel("desktop");
+        let allowed = svc
+            .call(ToolVerb::Notes, allow, person)
+            .await
+            .expect("allow");
+        assert!(allowed.ok, "{}", allowed.text);
+        let seen = on_approval("wait", &again.data["id"]).await.expect("wait");
+        assert!(
+            seen.ok && !seen.text.contains("the final approval (Q"),
+            "{}",
+            seen.text
+        );
+        // The answer names the picture from disk nobody credited, with the call that does it.
+        assert!(
+            done.text
+                .contains(r#"No credit: "logo.svg" came from outside"#)
+                && done.text.contains(&logo),
+            "{}",
+            done.text
+        );
+    }
+
+    /// Imports a picture from disk with no credit and puts it in the video: its media id.
+    async fn place_logo(ws: &TempWorkspace, svc: &AgentService, pid: &str) -> String {
+        let file = ws.dir.join("logo.svg");
+        let square = r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" fill="#fff"/></svg>"##;
+        std::fs::write(&file, square).expect("svg");
+        let made = crate::media_import::import_for_project(svc, &file, None, Some(pid.to_string()))
+            .await
+            .expect("import");
+        let place = json!({ "op": "add_layer", "layerType": "image", "name": "Logo", "properties":
+            { "src": made.record.src, "x": 250, "y": 20, "width": 40, "height": 40 } });
+        let placed = edit_call(svc, json!({ "project": pid, "ops": [place] })).await;
+        assert!(placed.ok, "{}", placed.text);
+        made.record.id
+    }
+
+    #[tokio::test]
+    async fn a_file_from_disk_takes_its_credit_at_import_or_in_an_edit() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("disk-credit");
+        let svc = ws.service();
+        let pid = create_sample_project(&svc, "Credit").await;
+        let logo = place_logo(&ws, &svc, &pid).await;
+        let song = ws.dir.join("song.wav");
+        let quiet = vec![0.1; 4_800];
+        let audio = kino_audio::StereoAudio::new(quiet.clone(), quiet, 48_000, 4_800, 2);
+        kino_audio::write_wav_file(&song, &audio, kino_audio::WavSampleFormat::Pcm16).expect("wav");
+        let who = json!({ "title": "Night Drive", "maker": "A. Person", "license": "CC BY 4.0",
+            "link": "https://example.com/v" });
+        let import = json!({ "project": pid, "action": "import", "file": song, "credit": who });
+        let agent = CallerContext::for_channel("mcp");
+        let made = svc
+            .call(ToolVerb::Project, import, agent)
+            .await
+            .expect("import");
+        assert!(
+            made.text.contains("credit kept with the file: "),
+            "{}",
+            made.text
+        );
+        let place = json!({ "op": "add_layer", "layerType": "audio", "name": "Song",
+            "properties": { "src": made.data["media"]["src"] } });
+        assert!(
+            edit_call(&svc, json!({ "project": pid, "ops": [place] }))
+                .await
+                .ok
+        );
+
+        let credits = || async {
+            let saved = svc
+                .store()
+                .get_project(&pid)
+                .await
+                .expect("get")
+                .expect("p");
+            let media = svc.media().read_all_records().expect("media");
+            let scene = saved.document.scenes[0].id.as_str();
+            let facts = crate::publish::sources_of(&saved.document, &media, &[], &[scene], None);
+            let unknown: Vec<String> = facts.unknown.iter().map(|(id, _)| id.clone()).collect();
+            (
+                saved.revision,
+                unknown,
+                crate::publish::credits_text(&facts),
+            )
+        };
+        let (rev, unknown, text) = credits().await;
+        assert_eq!(unknown, [logo]);
+        assert!(
+            text.contains("\"Night Drive\" by A. Person, CC BY 4.0")
+                && text.contains("https://example.com/v"),
+            "{text}"
+        );
+        // An edit credits what a layer plays. The video did not change, so its revision stays.
+        let add = json!({ "op": "credit", "layer": "Logo",
+            "credit": { "title": "Mark", "maker": "B. Person", "license": "CC BY 4.0" } });
+        let dry = json!({ "project": pid, "dry_run": true, "ops": [add] });
+        assert!(edit_call(&svc, dry).await.ok);
+        assert_eq!(credits().await.1.len(), 1);
+        let added = edit_call(&svc, json!({ "project": pid, "ops": [add] })).await;
+        assert!(added.ok, "{}", added.text);
+        let (same_rev, unknown, text) = credits().await;
+        assert_eq!((same_rev, unknown.len()), (rev, 0), "{}", added.text);
+        assert!(text.contains("\"Mark\" by B. Person"), "{text}");
+        // The same edit may delete the layer it credits: the file keeps the credit.
+        let own = json!({ "op": "credit", "layer": "Logo", "credit": "own" });
+        let gone = json!({ "op": "delete_layer", "layer": "Logo" });
+        let both = edit_call(&svc, json!({ "project": pid, "ops": [own, gone] })).await;
+        assert!(both.ok, "{}", both.text);
+        let media = svc.media().read_all_records().expect("media");
+        let kept = media.iter().find(|m| m.name.as_deref() == Some("logo.svg"));
+        assert_eq!(
+            kept.expect("logo").extra["credit"]["license"],
+            crate::publish::OWN_WORK
+        );
     }
 
     #[tokio::test]

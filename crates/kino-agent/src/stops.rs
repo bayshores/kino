@@ -549,6 +549,7 @@ pub fn dashboard_answer(
     decision: StopDecision,
     words: Option<&str>,
 ) -> Result<StopRecord, String> {
+    crate::nobody::person_is_here(state);
     settle_waiting(state, settings, on.doc, on.rev, on.work);
     let Some(index) = state.stops.iter().position(|round| {
         round["id"]

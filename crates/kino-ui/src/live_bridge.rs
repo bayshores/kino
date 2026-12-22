@@ -4659,6 +4659,7 @@ async fn send_chat_message_live(
     let _ = service
         .agent_state()
         .update(project_id, |st| {
+            kino_agent::nobody::person_is_here(st);
             let id = format!("M{}", st.inbox.len() + 1);
             // noteId lets the agent's next call mark the note as being worked on.
             let mut entry = json!({

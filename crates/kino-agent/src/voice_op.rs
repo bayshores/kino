@@ -979,11 +979,8 @@ pub async fn apply(
         };
         made_any = true;
         let label = format!("{base} ({stem}).{form}");
-        let imported = Box::pin(crate::media_import::import_for_project(
-            svc,
-            &path,
-            Some(&label),
-            Some(doc.id.clone()),
+        let imported = Box::pin(crate::media_import::import_made_from(
+            svc, &path, &label, &doc.id, &parsed.id,
         ))
         .await;
         match imported {

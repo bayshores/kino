@@ -30,7 +30,10 @@ use uuid::Uuid;
 
 use crate::AgentService;
 use crate::check::final_render_blockers;
-use crate::publish::{Sources, credits_text, plays_on_words, publish_line, sources_of};
+use crate::publish::{
+    Sources, credits_text, no_credit_line, plays_on_words, publish_line, sources_of,
+};
+use crate::render_jobs;
 use crate::stage_media::{StageMedia, scene_sound_with_config};
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
@@ -1127,7 +1130,7 @@ async fn open_gates(
 }
 
 async fn action_list(svc: &AgentService) -> Result<ToolResponse, AgentError> {
-    let jobs: Vec<Value> = svc.render_jobs().read().await.values().cloned().collect();
+    let jobs = render_jobs::all(svc).await;
     Ok(ToolResponse::ok(
         json!({ "count": jobs.len(), "jobs": jobs }),
         format!("{} render job(s).", jobs.len()),
@@ -1144,12 +1147,8 @@ async fn action_status(svc: &AgentService, input: &Value) -> Result<ToolResponse
         .filter(|s| !s.is_empty())
         .ok_or_else(|| AgentError::InvalidInput("status requires a job id.".to_string()))?;
 
-    let job = svc
-        .render_jobs()
-        .read()
+    let job = render_jobs::find(svc, job_id)
         .await
-        .get(job_id)
-        .cloned()
         .ok_or_else(|| AgentError::NotFound(format!("Render job \"{job_id}\" not found.")))?;
 
     let status = job
@@ -1244,15 +1243,13 @@ async fn wait_for_render_job(
         Instant::now() + Duration::from_secs(timeout_secs.clamp(1, MAX_WAIT_TIMEOUT_SECS));
 
     loop {
-        if let Some(job) = svc.render_jobs().read().await.get(job_id).cloned() {
-            let status = job.get("status").and_then(Value::as_str).unwrap_or("");
-            if matches!(status, "completed" | "failed" | "cancelled") {
-                return Ok(Ok(job));
-            }
-        } else {
+        let Some(job) = render_jobs::find(svc, job_id).await else {
             return Err(AgentError::NotFound(format!(
                 "Render job \"{job_id}\" not found."
             )));
+        };
+        if !render_jobs::is_active(&job) {
+            return Ok(Ok(job));
         }
 
         let notify = active_jobs()
@@ -1262,18 +1259,8 @@ async fn wait_for_render_job(
 
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            let job = svc
-                .render_jobs()
-                .read()
-                .await
-                .get(job_id)
-                .cloned()
-                .unwrap_or(Value::Null);
-            let status = job
-                .get("status")
-                .and_then(Value::as_str)
-                .unwrap_or("running")
-                .to_string();
+            let doing = job["step"].as_str().or_else(|| job["status"].as_str());
+            let status = doing.unwrap_or("running").to_string();
             return Ok(Err((job, status)));
         }
 
@@ -1309,11 +1296,39 @@ async fn action_wait(svc: &AgentService, input: &Value) -> Result<ToolResponse, 
         .filter(|s| !s.is_empty())
         .ok_or_else(|| AgentError::InvalidInput("wait requires a job id.".to_string()))?;
 
+    let asked = svc.dashboard_state().get_approval(job_id);
+    let started = asked.as_ref().and_then(|a| a.result.as_ref()?.job.clone());
+    if let (Some(asked), None) = (asked, &started) {
+        return Ok(approval_response(svc, &asked));
+    }
+    let job_id = started.as_deref().unwrap_or(job_id);
+
     let timeout_secs = parse_wait_timeout_secs(input);
     match wait_for_render_job(svc, job_id, timeout_secs).await? {
         Ok(job) => Ok(ended_job_response(job_id, job)),
         Err((job, status)) => Ok(still_running_response(job_id, job, &status)),
     }
+}
+
+/// `wait` on an approval (Q1) that started no job: whether the person answered, and what its call
+/// said. A share link's URL is given here once.
+fn approval_response(svc: &AgentService, asked: &kino_store::ApprovalRecord) -> ToolResponse {
+    let (id, status) = (&asked.id, &asked.status);
+    let mut data = json!({ "approval": id, "status": status });
+    if status == "pending" {
+        let text = format!("{id} still waits for the person: {}", asked.summary);
+        return ToolResponse::ok(data, text)
+            .with_next("Go on with other work, or ask the person again in one line.");
+    }
+    let mut text = format!("{id} {status}: {}", asked.summary);
+    if let Some(result) = &asked.result {
+        text.push_str(&format!("\n{}", result.text));
+    }
+    if let Some(link) = svc.dashboard_state().take_share_link(id) {
+        text.push_str(&format!("\n{}", link.url));
+        data["url"] = json!(link.url);
+    }
+    ToolResponse::ok(data, text)
 }
 
 async fn action_cancel(svc: &AgentService, input: &Value) -> Result<ToolResponse, AgentError> {
@@ -1326,6 +1341,18 @@ async fn action_cancel(svc: &AgentService, input: &Value) -> Result<ToolResponse
         .filter(|s| !s.is_empty())
         .ok_or_else(|| AgentError::InvalidInput("cancel requires a job id.".to_string()))?;
 
+    // An approval (Q1): withdrawn while it waits; once it started a job, that job is canceled.
+    if let Some(withdrawn) = svc.dashboard_state().cancel_approval(job_id).await? {
+        let text = format!("Withdrew {}: {}", withdrawn.id, withdrawn.summary);
+        let event = json!({ "type": "approval_withdrawn", "projectId": withdrawn.project_id, "id": withdrawn.id });
+        svc.emit_event(event.clone());
+        let data = json!({ "approval": withdrawn.id, "status": withdrawn.status });
+        return Ok(ToolResponse::ok(data, text).with_events(vec![event]));
+    }
+    let asked = svc.dashboard_state().get_approval(job_id);
+    let started = asked.and_then(|a| a.result?.job);
+    let job_id = started.as_deref().unwrap_or(job_id);
+
     let cancelled_active = if let Ok(map) = active_jobs().lock()
         && let Some(ctrl) = map.get(job_id)
     {
@@ -1336,18 +1363,12 @@ async fn action_cancel(svc: &AgentService, input: &Value) -> Result<ToolResponse
         false
     };
 
-    let mut jobs = svc.render_jobs().write().await;
-    let Some(entry) = jobs.get_mut(job_id) else {
-        return Err(AgentError::NotFound(format!(
-            "Render job \"{job_id}\" not found."
-        )));
-    };
-    if let Some(map) = entry.as_object_mut() {
-        map.insert("status".to_string(), json!("cancelled"));
-        map.insert("cancelledAt".to_string(), json!(Utc::now().to_rfc3339()));
-    }
-    let snapshot = entry.clone();
-    drop(jobs);
+    let snapshot = render_jobs::change(svc, job_id, |job| {
+        job.insert("status".to_string(), json!("cancelled"));
+        job.insert("cancelledAt".to_string(), json!(Utc::now().to_rfc3339()));
+    })
+    .await
+    .ok_or_else(|| AgentError::NotFound(format!("Render job \"{job_id}\" not found.")))?;
 
     let event = json!({ "type": "render_cancelled", "jobId": job_id });
     svc.emit_event(event.clone());
@@ -1377,16 +1398,31 @@ fn with_options_lifted(input: &Value) -> Value {
 
 /// How an mp4 is encoded: the call's `videoQuality` and `videoEncoder`, else the person's export
 /// settings. A final is "high" (twice the bitrate, for grain) unless they chose small files.
+/// `videoQuality` is a word, or the bitrate itself in Mbit/s (the middle value).
 fn encoding(
     input: &Value,
     is_final: bool,
     settings: &kino_schema::ExportSettings,
-) -> Result<(VideoQuality, VideoEncoder), AgentError> {
+) -> Result<(VideoQuality, Option<f64>, VideoEncoder), AgentError> {
     let given = |key: &str| input.get(key).filter(|v| !v.is_null()).cloned();
-    let quality = match given("videoQuality") {
-        Some(value) => serde_json::from_value(value).map_err(|_| {
-            AgentError::InvalidInput("videoQuality is \"small\", \"standard\" or \"high\".".into())
-        })?,
+    let wrong = || {
+        AgentError::InvalidInput(
+            "videoQuality is \"small\", \"standard\" or \"high\", or a bitrate in Mbit/s from 1 to 200 (videoQuality:40).".into(),
+        )
+    };
+    // The command line sends a number as text.
+    let asked = given("videoQuality");
+    let mbps = asked.as_ref().and_then(|value| {
+        value
+            .as_f64()
+            .or_else(|| value.as_str()?.trim().parse().ok())
+    });
+    if mbps.is_some_and(|mbps| !(1.0..=200.0).contains(&mbps)) {
+        return Err(wrong());
+    }
+    let quality = match asked {
+        Some(_) if mbps.is_some() => VideoQuality::High,
+        Some(value) => serde_json::from_value(value).map_err(|_| wrong())?,
         None if is_final && settings.video_quality == VideoQuality::Standard => VideoQuality::High,
         None => settings.video_quality,
     };
@@ -1398,7 +1434,7 @@ fn encoding(
         })?,
         None => settings.video_encoder,
     };
-    Ok((quality, encoder))
+    Ok((quality, mbps, encoder))
 }
 
 /// The files this project's renders wrote, newest last: path, size and modified time.
@@ -1444,6 +1480,33 @@ fn free_name(path: &Path) -> PathBuf {
         .unwrap_or_else(|| path.to_path_buf())
 }
 
+/// The call that waits for a job and answers with its file.
+fn wait_call(job_id: &str) -> String {
+    format!("render {}", json!({ "action": "wait", "job": job_id }))
+}
+
+/// Waits for a job as long as the call allows: its end, or "still running".
+async fn answer_of(
+    svc: &AgentService,
+    job_id: &str,
+    input: &Value,
+) -> Result<ToolResponse, AgentError> {
+    let timeout_secs = parse_wait_timeout_secs(input);
+    match wait_for_render_job(svc, job_id, timeout_secs).await? {
+        Ok(job) => Ok(ended_job_response(job_id, job)),
+        Err((job, doing)) => {
+            let notes = job["openNotes"].as_str().unwrap_or("").to_string();
+            let mut reply = still_running_response(job_id, job, &doing);
+            reply.text.push_str(&notes);
+            Ok(reply)
+        }
+    }
+}
+
+/// `render start`. What can refuse the call and is known at once comes first (`plan_render`), then
+/// a render of the same film that already runs, then the person's approval, and only then the
+/// slow work (`slow_gates`, `draw`). A call the person allowed answers at once: nobody waits in
+/// that call for the whole film.
 async fn action_queue(
     svc: &AgentService,
     input: &Value,
@@ -1451,6 +1514,309 @@ async fn action_queue(
 ) -> Result<ToolResponse, AgentError> {
     let sent = input;
     let input = &with_options_lifted(input);
+    let mut plan = match plan_render(svc, input, caller, None).await? {
+        Ok(plan) => plan,
+        Err(refused) => return Ok(refused),
+    };
+    let allowed = caller.approved.is_some();
+    let wait = !allowed && input["wait"] == true;
+    if let Some(job) = render_jobs::being_made(svc, &plan.key).await {
+        let id = job["id"].as_str().unwrap_or("").to_string();
+        let joined =
+            format!("Job {id} is already making this film with these settings: no second render.");
+        if !wait {
+            let reply = ToolResponse::ok(json!({ "job": job, "joined": true }), joined);
+            return Ok(reply.with_next(wait_call(&id)));
+        }
+        let mut reply = answer_of(svc, &id, input).await?;
+        reply.text = format!("{joined} {}", reply.text);
+        return Ok(reply);
+    }
+    if let Some(waiting) = ask_the_person(svc, &plan, sent, caller).await? {
+        return Ok(waiting);
+    }
+    if plan.is_final {
+        // Nobody could answer: the receipt says which of this project's stops no person saw.
+        plan.unseen_approval =
+            crate::nobody::unseen_approval(svc, &plan.project_id, plan.rev, caller).await?;
+    }
+
+    let (job_id, record) = (plan.job_id.clone(), plan.record());
+    let about = format!(
+        "{}, {}, eta ~{}",
+        plan.format_label,
+        if plan.preview_fast {
+            "preview=fast 640px/15fps"
+        } else {
+            plan.quality()
+        },
+        plan.eta.1
+    );
+    let queued_event = json!({
+        "type": "render_queued",
+        "jobId": job_id,
+        "projectId": plan.project_id,
+        "format": plan.format_label,
+    });
+    let started = |record: Value| {
+        let text = format!(
+            "Started render job {job_id} ({about}). It checks the film, then draws it, and goes on by itself."
+        );
+        ToolResponse::ok(json!({ "job": record }), text).with_next(wait_call(&job_id))
+    };
+    if let Some(exe) = crate::background::worker() {
+        render_jobs::hand_off(svc, exe, record.clone(), sent, caller).await?;
+        return if wait {
+            answer_of(svc, &job_id, input).await
+        } else {
+            Ok(started(record))
+        };
+    }
+
+    svc.render_jobs()
+        .write()
+        .await
+        .insert(job_id.clone(), record.clone());
+    if allowed {
+        svc.emit_event(queued_event.clone());
+        let (svc, caller) = (svc.clone(), caller.clone());
+        crate::background::spawn(async move { check_and_draw(&svc, plan, &caller).await });
+        return Ok(started(record).with_events(vec![queued_event]));
+    }
+    // An agent's own call reads a refusal in its own answer; a refused render leaves no job.
+    let gates = slow_gates(svc, &plan, caller).await;
+    if !matches!(gates, Ok(Ok(_))) {
+        svc.render_jobs().write().await.remove(&job_id);
+    }
+    let notes = match gates? {
+        Ok(notes) => notes,
+        Err(refusal) => return Ok(refusal),
+    };
+    let publish = plan.publish.clone();
+    let record = keep_notes(svc, &job_id, &notes).await.unwrap_or(record);
+    svc.emit_event(queued_event.clone());
+    {
+        let svc = svc.clone();
+        crate::background::spawn(async move { draw(&svc, plan).await });
+    }
+    if wait {
+        let reply = answer_of(svc, &job_id, input).await?;
+        return Ok(reply.with_events(vec![queued_event]));
+    }
+    let publish = if publish.is_empty() {
+        publish
+    } else {
+        format!(" {publish}")
+    };
+    Ok(ToolResponse::ok(
+        json!({ "job": record }),
+        format!("Queued render job {job_id} ({about}).{publish}{notes}"),
+    )
+    .with_next(wait_call(&job_id))
+    .with_events(vec![queued_event]))
+}
+
+/// Keeps what the final answer says beside the file: the notes still open, unseen stops.
+async fn keep_notes(svc: &AgentService, job_id: &str, notes: &str) -> Option<Value> {
+    render_jobs::change(svc, job_id, |job| {
+        job.remove("step");
+        job.insert("openNotes".to_string(), json!(notes));
+    })
+    .await
+}
+
+/// A job that ended without a file: a refusal keeps its own answer for whoever waits for the job.
+async fn end_without_file(svc: &AgentService, plan_id: (&str, &str), refusal: ToolResponse) {
+    let (job_id, project_id) = plan_id;
+    let words = refusal.text.clone();
+    render_jobs::change(svc, job_id, |job| {
+        job.remove("step");
+        job.insert("status".to_string(), json!("failed"));
+        job.insert("error".to_string(), json!(words));
+        job.insert("refused".to_string(), json!(refusal));
+        job.insert("finishedAt".to_string(), json!(Utc::now().to_rfc3339()));
+    })
+    .await;
+    svc.emit_event(json!({
+        "type": "render_failed", "jobId": job_id, "projectId": project_id, "error": words,
+    }));
+}
+
+/// The slow half of a job nobody waits for in its call: the check, then the film.
+async fn check_and_draw(svc: &AgentService, plan: Plan, caller: &CallerContext) {
+    let (job_id, project_id) = (plan.job_id.clone(), plan.project_id.clone());
+    render_jobs::change(svc, &job_id, |job| {
+        job.insert(
+            "step".to_string(),
+            json!("checking the film before it is drawn"),
+        );
+    })
+    .await;
+    let ended = match slow_gates(svc, &plan, caller).await {
+        Ok(Ok(notes)) => {
+            keep_notes(svc, &job_id, &notes).await;
+            draw(svc, plan).await;
+            return;
+        }
+        Ok(Err(refusal)) => refusal,
+        Err(error) => error.into_response(),
+    };
+    end_without_file(svc, (&job_id, &project_id), ended).await;
+}
+
+/// `kino render-job <id>`: makes a video another kino command handed over (`render_jobs.rs`).
+pub async fn run_handed_over(svc: &AgentService, job_id: &str) -> Result<(), AgentError> {
+    let (sent, caller) = render_jobs::take(svc, job_id).await?;
+    let watched = tokio::spawn({
+        let canceled =
+            render_jobs::canceled_elsewhere(svc.config().data_dir.clone(), job_id.to_string());
+        let job_id = job_id.to_string();
+        async move {
+            canceled.await;
+            if let Ok(map) = active_jobs().lock()
+                && let Some(ctrl) = map.get(&job_id)
+            {
+                ctrl.cancellation.cancel();
+            }
+        }
+    });
+    let key = render_jobs::find(svc, job_id)
+        .await
+        .map(|job| job["key"].clone());
+    let input = with_options_lifted(&sent);
+    let refusal = match Box::pin(plan_render(svc, &input, &caller, Some(job_id))).await {
+        Ok(Ok(plan)) if key.as_ref().is_some_and(|key| *key == plan.key) => {
+            Box::pin(check_and_draw(svc, plan, &caller)).await;
+            None
+        }
+        Ok(Ok(_)) => Some(ToolResponse::error(
+            "stale_rev",
+            "The project changed before the render began. Start the render again.",
+        )),
+        Ok(Err(refusal)) => Some(refusal),
+        Err(error) => Some(error.into_response()),
+    };
+    if let Some(refusal) = refusal {
+        end_without_file(svc, (job_id, ""), refusal).await;
+    }
+    watched.abort();
+    Ok(())
+}
+
+/// Everything one render needs, worked out from its call before anything slow runs.
+struct Plan {
+    job_id: String,
+    /// The same film with the same settings has the same key (`same_film_key`).
+    key: String,
+    project_id: String,
+    doc: Arc<Document>,
+    rev: u64,
+    scene: Scene,
+    format: ExportOutputFormat,
+    format_label: &'static str,
+    preview_fast: bool,
+    is_final: bool,
+    /// The call's own frame rate, when it is not the project's.
+    gate_fps: Option<f64>,
+    /// The call's own length in seconds.
+    duration: Option<f64>,
+    options: ExportOptions,
+    loudness_choice: crate::loudness::Choice,
+    reference_loudness: Vec<crate::loudness::RefLoudness>,
+    /// Motion blur or dither was asked for a Lottie file, which holds neither.
+    lottie_quality: bool,
+    credits_txt: Option<(PathBuf, String)>,
+    /// What the answer says about the film's sources, or "".
+    publish: String,
+    /// What a draft's answer says about the stops still open, or "".
+    draft_note: String,
+    /// The approval (Q2) this film went on with when nobody was there to give it.
+    unseen_approval: Option<String>,
+    /// The file is there already and no render of this project wrote it as it is now.
+    taken: bool,
+    eta: (u64, String),
+}
+
+impl Plan {
+    fn quality(&self) -> &'static str {
+        if self.is_final { "final" } else { "draft" }
+    }
+
+    /// The job as status, wait and list show it.
+    fn record(&self) -> Value {
+        let mut record = json!({
+            "id": self.job_id,
+            "key": self.key,
+            "projectId": self.project_id,
+            "sceneId": self.scene.id,
+            "revision": self.rev,
+            "format": self.format_label,
+            "quality": self.quality(),
+            "previewFast": self.preview_fast,
+            "status": "queued",
+            "outputPath": self.options.output_path,
+            "etaSeconds": self.eta.0,
+            "etaWords": self.eta.1,
+            "queuedAt": Utc::now().to_rfc3339(),
+        });
+        // The finished job says the publish line with its credits file (renderText).
+        if !self.publish.is_empty() {
+            record["publish"] = json!({ "line": self.publish });
+        }
+        if !self.draft_note.is_empty() {
+            record["openNotes"] = json!(self.draft_note);
+        }
+        record
+    }
+}
+
+/// The same project, revision, scene and settings give the same key, however the call wrote them.
+fn same_film_key(
+    input: &Value,
+    project_id: &str,
+    rev: u64,
+    scene: &str,
+    format: &str,
+    is_final: bool,
+) -> String {
+    const NOT_SETTINGS: [&str; 16] = [
+        "action",
+        "project",
+        "projectId",
+        "scene",
+        "sceneId",
+        "format",
+        "quality",
+        "wait",
+        "timeout",
+        "timeoutSeconds",
+        "why",
+        "next",
+        "inline",
+        "json",
+        "rev",
+        "options",
+    ];
+    let mut settings: std::collections::BTreeMap<&str, &Value> = input
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(name, value)| !NOT_SETTINGS.contains(&name.as_str()) && !value.is_null())
+        .map(|(name, value)| (name.as_str(), value))
+        .collect();
+    // Every other option was lifted beside quality (`with_options_lifted`).
+    settings.insert("pictureQuality", &input["options"]["quality"]);
+    json!([project_id, rev, scene, format, is_final, settings]).to_string()
+}
+
+/// Reads the call and asks everything that can refuse it and is known at once: its fields, the
+/// stops still open and what the person was asked for. Nothing here draws, listens or measures.
+async fn plan_render(
+    svc: &AgentService,
+    input: &Value,
+    caller: &CallerContext,
+    job_id: Option<&str>,
+) -> Result<Result<Plan, ToolResponse>, AgentError> {
     let project_id = resolve_project_id(svc, input, caller)?;
     let entry = svc
         .store()
@@ -1494,7 +1860,7 @@ async fn action_queue(
         if let Some(refused) =
             crate::order::refuse_draft_before_board(&state, &settings, caller, &doc)
         {
-            return Ok(refused);
+            return Ok(Err(refused));
         }
     }
     // A final render waits for the video's open stops (board, rough, color, sound): never asked,
@@ -1502,11 +1868,22 @@ async fn action_queue(
     if quality_tier == RenderQualityTier::Final {
         let state = svc.agent_state().read(&project_id).await?;
         let settings = svc.dashboard_state().settings();
+        // With nobody there, the stops this film was never asked about go on as not seen.
+        let passed =
+            crate::nobody::pass_open_stops(svc, &project_id, &settings, (rev, &doc), caller)
+                .await?;
+        let state = if passed.is_empty() {
+            state
+        } else {
+            svc.agent_state().read(&project_id).await?
+        };
         if let Some(refused) =
             crate::order::refuse_final_while_stops_open(&state, &settings, caller, &doc)
         {
             let still = format.is_still();
-            return open_gates(svc, &project_id, rev, &doc, caller, still, refused).await;
+            return open_gates(svc, &project_id, rev, &doc, caller, still, refused)
+                .await
+                .map(Err);
         }
     }
     // The gate judges at the render's own rate when it asks one other than the project's.
@@ -1515,116 +1892,6 @@ async fn action_queue(
         .get("fps")
         .and_then(Value::as_f64)
         .filter(|fps| (fps - project_fps).abs() > 1e-6);
-    if quality_tier == RenderQualityTier::Final
-        && let Some(words) = final_render_blockers(
-            svc,
-            &project_id,
-            rev,
-            &doc,
-            &scene,
-            format.is_still(),
-            gate_fps,
-        )
-        .await?
-    {
-        let refused = ToolResponse::error("check_failed", words).with_next(
-            "check {fix:\"auto\"} applies the safe fixes; fix the rest with edit. A draft render is allowed now.",
-        );
-        let still = format.is_still();
-        return open_gates(svc, &project_id, rev, &doc, caller, still, refused).await;
-    }
-
-    // Tier-3 local rendered-frame perception before final video export (cached per (project, rev, scene)).
-    // Note on audio: mix_scene_audio always routes through AudioMixer's 4x oversampled TruePeakLimiter
-    // at -1.0 dBTP (loudness.rs), so apply_true_peak_guard is intentionally not duplicated here.
-    let mut perception_notes = String::new();
-    if quality_tier == RenderQualityTier::Final && format.is_video() {
-        let media = std::sync::Arc::new(StageMedia::new(svc.media()));
-        let mut fonts = FontRegistry::with_bundled();
-        media.register_fonts(&mut fonts, &doc);
-        let cached = {
-            let svc_p = svc.clone();
-            let pid = project_id.clone();
-            let doc_p = std::sync::Arc::clone(&doc);
-            let scene_p = scene.clone();
-            tokio::task::spawn_blocking(move || {
-                crate::check_facts::measure_and_cache_perception(
-                    &svc_p, &pid, rev, &doc_p, &scene_p, &fonts, &media,
-                )
-            })
-            .await
-            .ok()
-            .flatten()
-        };
-        if let Some(cached) = cached {
-            let findings = kino_quality::rules::perception::check_perception(&cached.facts);
-            let blocking: Vec<_> = findings
-                .iter()
-                .filter(|f| matches!(f.severity, kino_quality::Severity::Error))
-                .collect();
-            if !blocking.is_empty() {
-                let mut lines = vec![format!(
-                    "{} rendered-frame perception error(s) block final render:",
-                    blocking.len()
-                )];
-                for f in blocking.iter().take(6) {
-                    lines.push(format!("  error {}: {}", f.rule, f.message));
-                }
-                let refused = ToolResponse::error("check_failed", lines.join("\n"))
-                    .with_next(r#"check {"deep":true}"#);
-                let still = format.is_still();
-                return open_gates(svc, &project_id, rev, &doc, caller, still, refused).await;
-            }
-            let warns: Vec<_> = findings
-                .iter()
-                .filter(|f| matches!(f.severity, kino_quality::Severity::Warn))
-                .collect();
-            if !warns.is_empty() {
-                perception_notes = format!(
-                    "\nperception: {}",
-                    warns
-                        .iter()
-                        .take(4)
-                        .map(|f| f.message.as_str())
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                );
-            }
-        }
-    }
-
-    // What a final render no longer waits on, said on its receipt: the review, viewer and critic passes
-    // still open, and critic lines about something deleted since (render's fold, run 8).
-    let mut open_notes = if quality_tier == RenderQualityTier::Final {
-        let mut notes = final_open_notes(
-            svc,
-            caller,
-            &project_id,
-            rev,
-            &doc,
-            &scene,
-            format.is_still(),
-            input.get("duration").and_then(Value::as_f64),
-        )
-        .await?;
-        notes.push_str(&perception_notes);
-        notes
-    } else {
-        String::new()
-    };
-    // A final render's receipt says how many findings the agent called fine (waivedNote).
-    if quality_tier == RenderQualityTier::Final {
-        let state = svc.agent_state().read(&project_id).await?;
-        let waived = crate::final_gates::waived_note_for(svc, &project_id, rev, &doc, &state);
-        open_notes.insert_str(0, &waived);
-        let unseen = crate::stops::unseen_stops(&state);
-        if !unseen.is_empty() {
-            open_notes.push_str(&format!(
-                "\nNo person saw: {}. Say so in your last message.",
-                unseen.join(", ")
-            ));
-        }
-    }
     // The needs gate runs before the reference gate: checks what the user was asked
     // for and not answered, sent or made yet.
     if quality_tier == RenderQualityTier::Final {
@@ -1639,33 +1906,45 @@ async fn action_queue(
             || crate::needs::has_speech(svc, &doc, state.brief.as_ref(), &scene),
         ) {
             let still = format.is_still();
-            return open_gates(svc, &project_id, rev, &doc, caller, still, refusal).await;
+            return open_gates(svc, &project_id, rev, &doc, caller, still, refusal)
+                .await
+                .map(Err);
         }
     }
-    // The reference gate runs last: emits a refusal or the lines
-    // of the look versus it ran for this revision.
+    // The reference gate's own rules, and a check of this revision that already found errors.
     if quality_tier == RenderQualityTier::Final {
-        let gate = Box::pin(crate::references::reference_gate(
-            svc,
-            caller,
-            &project_id,
-            rev,
-            &doc,
-            &scene,
-            format.is_still(),
-            input.get("duration").and_then(Value::as_f64),
-        ))
-        .await?;
-        match gate {
-            Ok(versus) => open_notes.push_str(&versus),
-            Err(refusal) => {
-                let still = format.is_still();
-                return open_gates(svc, &project_id, rev, &doc, caller, still, refusal).await;
-            }
+        let state = svc.agent_state().read(&project_id).await?;
+        let still = format.is_still();
+        let duration = input.get("duration").and_then(Value::as_f64);
+        let mut refusal =
+            crate::references::reference_refusal(&state, caller, &doc, &scene, still, duration);
+        if refusal.is_none() {
+            refusal = final_render_blockers(
+                svc,
+                &project_id,
+                rev,
+                &doc,
+                &scene,
+                &crate::check::FinalGate {
+                    still,
+                    fps: gate_fps,
+                    only_known: true,
+                },
+            )
+            .await?
+            .map(check_failed);
+        }
+        if let Some(refusal) = refusal {
+            return open_gates(svc, &project_id, rev, &doc, caller, still, refusal)
+                .await
+                .map(Err);
         }
     }
-
-    let job_id = format!("R-{}", &Uuid::new_v4().simple().to_string()[..10]);
+    let job_id = job_id.map_or_else(
+        || format!("R-{}", &Uuid::new_v4().simple().to_string()[..10]),
+        str::to_string,
+    );
+    let mut open_notes = String::new();
     let pruner = CachePruner::new(&svc.config().data_dir);
     let renders_dir = pruner.renders_dir();
     fs::create_dir_all(&renders_dir)?;
@@ -1792,14 +2071,23 @@ async fn action_queue(
                 .and_then(|(path, _)| path.file_name())
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            publish_line(facts, &plays_on_words(&state), &credits_name)
+            let sources = publish_line(facts, &plays_on_words(&state), &credits_name);
+            let missing = no_credit_line(&facts.unknown).unwrap_or_default();
+            let said = [sources, missing]
+                .into_iter()
+                .filter(|line| !line.is_empty());
+            said.collect::<Vec<_>>().join("\n")
         }
         None => String::new(),
     };
     options.project_name = Some(doc.name.clone());
     options.revision = Some(rev);
     options.segment_cache_dir = Some(seg_cache_dir);
-    (options.video_quality, options.video_encoder) = encoding(
+    (
+        options.video_quality,
+        options.video_mbps,
+        options.video_encoder,
+    ) = encoding(
         input,
         quality_tier == RenderQualityTier::Final,
         &svc.dashboard_state().settings().exports,
@@ -1814,80 +2102,9 @@ async fn action_queue(
         };
     }
 
-    // The person's approval (D3): a final render over the frame limit, or one over a file.
-    let mut asks = Vec::new();
-    if quality_tier == RenderQualityTier::Final {
-        let fps = options.fps.unwrap_or(30.0).max(1.0);
-        let shown = match (options.from_secs, options.to_secs) {
-            (from, Some(to)) => to - from.unwrap_or(0.0),
-            (Some(from), None) => scene.duration - from,
-            (None, None) => scene.duration,
-        };
-        let mut seconds = options.duration.unwrap_or(shown).max(0.0);
-        if options.playback_direction == PlaybackDirection::PingPong {
-            seconds *= 2.0;
-        }
-        let frames = if format.is_still() {
-            1
-        } else {
-            (seconds * fps).ceil() as u64
-        };
-        let limit = svc.dashboard_state().settings().limits.final_render_frames;
-        if frames > limit {
-            let mut final_ask = crate::approvals::ask(
-                "final-render",
-                format!(
-                    "a final {format_label} of {} at rev {rev} ({frames} frames, over {limit})",
-                    scene.name
-                ),
-                None,
-            );
-            final_ask.spec = Some(json!({
-                "seconds": (frames as f64 / fps * 100.0).round() / 100.0, "frames": frames, "fps": fps,
-                "format": format_label, "width": scene.width, "height": scene.height, "scenes": 1,
-            }));
-            asks.push(final_ask);
-        }
-    }
     // A file this project's own render wrote, unchanged since, is simply replaced.
     let taken = output_path.exists()
         && !own_unchanged(&svc.agent_state().read(&project_id).await?, &output_path);
-    if taken {
-        asks.push(crate::approvals::ask(
-            "overwrite-export",
-            format!("overwriting {} with rev {rev}", output_path.display()),
-            None,
-        ));
-    }
-    if !asks.is_empty()
-        && let Some(mut waiting) = crate::approvals::approval_for(
-            svc,
-            caller,
-            asks,
-            Some(&project_id),
-            crate::types::ToolVerb::Render,
-            sent,
-            Some(rev),
-        )
-        .await?
-    {
-        let old = if taken {
-            "; the file there is the old one"
-        } else {
-            ""
-        };
-        waiting.text = format!("Nothing was rendered{old}. {}", waiting.text);
-        if taken {
-            let free = free_name(&output_path);
-            waiting.text.push_str(&format!(
-                "\nTo render now without asking, use a free name: out:\"{}\".",
-                free.display()
-            ));
-            waiting.data["freeName"] = json!(free);
-        }
-        return Ok(waiting.with_exit_code(1));
-    }
-
     // Compute ETA estimate from recent finished samples.
     let est_w = if preview_fast {
         640
@@ -1921,262 +2138,443 @@ async fn action_queue(
         false,
     );
 
-    let now_iso = Utc::now().to_rfc3339();
-    let mut initial_record = json!({
-        "id": job_id,
-        "projectId": project_id,
-        "sceneId": scene.id,
-        "revision": rev,
-        "format": format_label,
-        "quality": quality_str,
-        "previewFast": preview_fast,
-        "status": "queued",
-        "outputPath": output_path,
-        "etaSeconds": estimate.seconds,
-        "etaWords": estimate_words(estimate.seconds),
-        "queuedAt": now_iso,
-    });
-    // The finished job says the publish line again with its credits file (renderText).
-    if !publish.is_empty() {
-        initial_record["publish"] = json!({ "line": publish });
-    }
-    svc.render_jobs()
-        .write()
-        .await
-        .insert(job_id.clone(), initial_record.clone());
+    let unseen_approval = crate::nobody::unseen_approval(svc, &project_id, rev, caller).await?;
+    Ok(Ok(Plan {
+        key: same_film_key(input, &project_id, rev, &scene.id, format_label, is_final),
+        job_id,
+        project_id,
+        doc,
+        rev,
+        format,
+        format_label,
+        preview_fast,
+        is_final,
+        gate_fps,
+        duration: input.get("duration").and_then(Value::as_f64),
+        options,
+        loudness_choice,
+        reference_loudness,
+        lottie_quality: matches!(format, ExportOutputFormat::Lottie)
+            && (frame_quality.motion_blur > 0.0 || frame_quality.dither),
+        credits_txt,
+        publish,
+        draft_note: open_notes,
+        unseen_approval,
+        taken,
+        eta: (estimate.seconds, estimate_words(estimate.seconds)),
+        scene,
+    }))
+}
 
-    let queued_event = json!({
-        "type": "render_queued",
-        "jobId": job_id,
-        "projectId": project_id,
-        "format": format_label,
-    });
-    svc.emit_event(queued_event.clone());
-
-    // A folder that does not exist yet is made now, after any approval.
-    if let Some(folder) = options.output_path.parent() {
-        fs::create_dir_all(folder)?;
+/// What the person is asked before this render (D3): a final over the frame limit, or a file that
+/// is there already. None when it may go ahead, else the answer to give.
+async fn ask_the_person(
+    svc: &AgentService,
+    plan: &Plan,
+    sent: &Value,
+    caller: &CallerContext,
+) -> Result<Option<ToolResponse>, AgentError> {
+    let (options, scene, rev) = (&plan.options, &plan.scene, plan.rev);
+    let (format, format_label, taken) = (plan.format, plan.format_label, plan.taken);
+    let output_path = &options.output_path;
+    // The person's approval (D3): a final render over the frame limit, or one over a file.
+    let mut asks = Vec::new();
+    if plan.is_final {
+        let fps = options.fps.unwrap_or(30.0).max(1.0);
+        let shown = match (options.from_secs, options.to_secs) {
+            (from, Some(to)) => to - from.unwrap_or(0.0),
+            (Some(from), None) => scene.duration - from,
+            (None, None) => scene.duration,
+        };
+        let mut seconds = options.duration.unwrap_or(shown).max(0.0);
+        if options.playback_direction == PlaybackDirection::PingPong {
+            seconds *= 2.0;
+        }
+        let frames = if format.is_still() {
+            1
+        } else {
+            (seconds * fps).ceil() as u64
+        };
+        let limit = svc.dashboard_state().settings().limits.final_render_frames;
+        if frames > limit {
+            let mut final_ask = crate::approvals::ask(
+                "final-render",
+                format!(
+                    "a final {format_label} of {} at rev {rev} ({frames} frames, over {limit})",
+                    scene.name
+                ),
+                None,
+            );
+            final_ask.spec = Some(json!({
+                "seconds": (frames as f64 / fps * 100.0).round() / 100.0, "frames": frames, "fps": fps,
+                "format": format_label, "width": scene.width, "height": scene.height, "scenes": 1,
+            }));
+            asks.push(final_ask);
+        }
     }
-    let export_job = ExportJob::new(job_id.clone(), Arc::clone(&doc), scene.id.clone(), options);
-    let cancel_handle = export_job.cancellation.clone();
+    if taken {
+        asks.push(crate::approvals::ask(
+            "overwrite-export",
+            format!("overwriting {} with rev {rev}", output_path.display()),
+            None,
+        ));
+    }
+    if !asks.is_empty()
+        && let Some(mut waiting) = crate::approvals::approval_for(
+            svc,
+            caller,
+            asks,
+            Some(&plan.project_id),
+            crate::types::ToolVerb::Render,
+            sent,
+            Some(rev),
+        )
+        .await?
+    {
+        let old = if taken {
+            "; the file there is the old one"
+        } else {
+            ""
+        };
+        waiting.text = format!("Nothing was rendered{old}. {}", waiting.text);
+        if taken {
+            let free = free_name(output_path);
+            waiting.text.push_str(&format!(
+                "\nTo render now without asking, use a free name: out:\"{}\".",
+                free.display()
+            ));
+            waiting.data["freeName"] = json!(free);
+        }
+        return Ok(Some(waiting.with_exit_code(1)));
+    }
+    Ok(None)
+}
+
+fn check_failed(words: String) -> ToolResponse {
+    ToolResponse::error("check_failed", words).with_next(
+        "check {fix:\"auto\"} applies the safe fixes; fix the rest with edit. A draft render is allowed now.",
+    )
+}
+
+/// What a final render waits for that takes time: the check, the drawn frames and the look beside
+/// the references. `Err` holds the refusal, `Ok` the notes its answer ends with.
+async fn slow_gates(
+    svc: &AgentService,
+    plan: &Plan,
+    caller: &CallerContext,
+) -> Result<Result<String, ToolResponse>, AgentError> {
+    let Plan {
+        project_id,
+        doc,
+        rev,
+        scene,
+        format,
+        gate_fps,
+        duration,
+        ..
+    } = plan;
+    let (rev, format, gate_fps, duration) = (*rev, *format, *gate_fps, *duration);
+    if !plan.is_final {
+        return Ok(Ok(plan.draft_note.clone()));
+    }
+    let still = format.is_still();
+    if let Some(words) = final_render_blockers(
+        svc,
+        project_id,
+        rev,
+        doc,
+        scene,
+        &crate::check::FinalGate {
+            still,
+            fps: gate_fps,
+            only_known: false,
+        },
+    )
+    .await?
+    {
+        let refused = check_failed(words);
+        return open_gates(svc, project_id, rev, doc, caller, still, refused)
+            .await
+            .map(Err);
+    }
+
+    // Tier-3 local rendered-frame perception before final video export (cached per (project, rev, scene)).
+    // Note on audio: mix_scene_audio always routes through AudioMixer's 4x oversampled TruePeakLimiter
+    // at -1.0 dBTP (loudness.rs), so apply_true_peak_guard is intentionally not duplicated here.
+    let mut perception_notes = String::new();
+    if format.is_video() {
+        let media = std::sync::Arc::new(StageMedia::new(svc.media()));
+        let mut fonts = FontRegistry::with_bundled();
+        media.register_fonts(&mut fonts, doc);
+        let cached = {
+            let svc_p = svc.clone();
+            let pid = project_id.clone();
+            let doc_p = std::sync::Arc::clone(doc);
+            let scene_p = scene.clone();
+            tokio::task::spawn_blocking(move || {
+                crate::check_facts::measure_and_cache_perception(
+                    &svc_p, &pid, rev, &doc_p, &scene_p, &fonts, &media,
+                )
+            })
+            .await
+            .ok()
+            .flatten()
+        };
+        if let Some(cached) = cached {
+            let findings = kino_quality::rules::perception::check_perception(&cached.facts);
+            let blocking: Vec<_> = findings
+                .iter()
+                .filter(|f| matches!(f.severity, kino_quality::Severity::Error))
+                .collect();
+            if !blocking.is_empty() {
+                let mut lines = vec![format!(
+                    "{} rendered-frame perception error(s) block final render:",
+                    blocking.len()
+                )];
+                for f in blocking.iter().take(6) {
+                    lines.push(format!("  error {}: {}", f.rule, f.message));
+                }
+                let refused = ToolResponse::error("check_failed", lines.join("\n"))
+                    .with_next(r#"check {"deep":true}"#);
+                return open_gates(svc, project_id, rev, doc, caller, still, refused)
+                    .await
+                    .map(Err);
+            }
+            let warns: Vec<_> = findings
+                .iter()
+                .filter(|f| matches!(f.severity, kino_quality::Severity::Warn))
+                .collect();
+            if !warns.is_empty() {
+                perception_notes = format!(
+                    "\nperception: {}",
+                    warns
+                        .iter()
+                        .take(4)
+                        .map(|f| f.message.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                );
+            }
+        }
+    }
+
+    // What a final render no longer waits on, said on its receipt: the review, viewer and critic passes
+    // still open, and critic lines about something deleted since (render's fold, run 8).
+    let mut open_notes =
+        final_open_notes(svc, caller, project_id, rev, doc, scene, still, duration).await?;
+    open_notes.push_str(&perception_notes);
+    // A final render's receipt says how many findings the agent called fine (waivedNote).
+    let state = svc.agent_state().read(project_id).await?;
+    let waived = crate::final_gates::waived_note_for(svc, project_id, rev, doc, &state);
+    open_notes.insert_str(0, &waived);
+    let mut unseen = crate::stops::unseen_stops(&state);
+    unseen.extend((plan.unseen_approval.as_ref()).map(|id| format!("the final approval ({id})")));
+    if !unseen.is_empty() {
+        open_notes.push_str(&format!(
+            "\nNo person saw: {}. None of these is approved: say so in your last message.",
+            unseen.join(", ")
+        ));
+    }
+    // The reference gate runs last: emits a refusal or the lines
+    // of the look versus it ran for this revision.
+    let gate = Box::pin(crate::references::reference_gate(
+        svc, caller, project_id, rev, doc, scene, still, duration,
+    ))
+    .await?;
+    match gate {
+        Ok(versus) => {
+            open_notes.push_str(&versus);
+            Ok(Ok(open_notes))
+        }
+        Err(refusal) => open_gates(svc, project_id, rev, doc, caller, still, refusal)
+            .await
+            .map(Err),
+    }
+}
+
+/// Draws the video and writes its files. The job's record says how it goes and how it ended.
+async fn draw(svc: &AgentService, plan: Plan) {
+    let quality = plan.quality().to_string();
+    let Plan {
+        job_id,
+        project_id,
+        doc,
+        rev,
+        scene,
+        is_final,
+        options,
+        loudness_choice,
+        reference_loudness,
+        lottie_quality,
+        credits_txt,
+        ..
+    } = plan;
+    let record_house = should_record_house_memory(is_final, options.format);
+    let mut job = ExportJob::new(job_id.clone(), Arc::clone(&doc), scene.id.clone(), options);
     let notify = Arc::new(tokio::sync::Notify::new());
     if let Ok(mut map) = active_jobs().lock() {
         map.insert(
             job_id.clone(),
             ActiveJobControl {
-                cancellation: cancel_handle,
+                cancellation: job.cancellation.clone(),
                 notify: Arc::clone(&notify),
             },
         );
     }
-
-    let svc_bg = svc.clone();
-    let job_id_bg = job_id.clone();
-    let project_id_bg = project_id.clone();
-    let quality_owned = quality_str.to_string();
-    let lottie_quality = matches!(format, ExportOutputFormat::Lottie)
-        && (frame_quality.motion_blur > 0.0 || frame_quality.dither);
-    let scene_clone = scene.clone();
-    let record_house = should_record_house_memory(is_final, format);
-    let doc_for_house = Arc::clone(&doc);
-    let scene_id_bg = scene.id.clone();
-
-    let wait_now = input.get("wait").and_then(Value::as_bool).unwrap_or(false);
-    let handle = tokio::spawn(async move {
-        let started_ms = Utc::now().timestamp_millis().max(0) as u64;
-        if let Some(entry) = svc_bg.render_jobs().write().await.get_mut(&job_id_bg)
-            && let Some(map) = entry.as_object_mut()
-        {
-            map.insert("status".to_string(), json!("running"));
-            map.insert("startedAt".to_string(), json!(Utc::now().to_rfc3339()));
-        }
-
-        let mut job = export_job;
-        let wav_path = svc_bg
-            .config()
-            .data_dir
-            .join("cache")
-            .join(format!("mix-{job_id_bg}.wav"));
-        let wav_for_job = wav_path.clone();
-        let svc_job = svc_bg.clone();
-        let result = tokio::task::spawn_blocking(move || {
-            let media = StageMedia::new(svc_job.media());
-            let mut loudness = None;
-            if job.options.format.is_video()
-                && let Some(leveled) = mix_scene_audio(
-                    &svc_job,
-                    &scene_clone,
-                    &wav_for_job,
-                    &loudness_choice,
-                    &reference_loudness,
-                    None,
-                    job.options.format,
-                )
-                .map_err(|e| RenderError::Render(e.to_string()))?
-            {
-                loudness = leveled;
-                job.options.audio = Some(AudioMuxInput {
-                    path: wav_for_job,
-                    bitrate_kbps: 192,
-                    start_secs: job.options.from_secs.unwrap_or(0.0).max(0.0),
-                });
-            }
-            let mut artifact = execute_export_job(&job, &media)?;
-            let mut validation = crate::render_checks::check_and_fit_sound(
-                &mut artifact,
-                job.options.audio.as_ref(),
-                loudness.as_ref(),
-            );
-            if let (Some(v), Some(l)) = (validation.as_mut(), loudness) {
-                v["facts"]["loudness"] = l;
-            }
-            Ok((artifact, validation))
-        })
-        .await
-        .map_err(|e| RenderError::Render(format!("render worker panicked: {e}")))
-        .and_then(|r| r);
-        let _ = fs::remove_file(wav_path);
-        let finished_ms = Utc::now().timestamp_millis().max(0) as u64;
-        match result {
-            Ok((mut artifact, validation)) => {
-                if lottie_quality {
-                    artifact.warnings.push(
-                        "Lottie keeps editable vector animation; motion blur and dither apply to raster formats only."
-                            .to_string(),
-                    );
-                }
-                if let Some((path, text)) = credits_txt {
-                    match write_private(&path, &text) {
-                        Ok(()) => artifact.sidecars.push(path),
-                        Err(e) => artifact
-                            .warnings
-                            .push(format!("credits file not written: {e}")),
-                    }
-                }
-                if let Some(mark) = file_mark(&artifact.output_path) {
-                    let kept = svc_bg
-                        .agent_state()
-                        .update(&project_id_bg, |state| remember_written(state, mark))
-                        .await;
-                    if let Err(e) = kept {
-                        artifact.warnings.push(format!(
-                            "kino will ask before it renders over this file: {e}"
-                        ));
-                    }
-                }
-                if record_house
-                    && let Err(e) =
-                        record_house_memory(&svc_bg, &doc_for_house, &scene_id_bg, rev).await
-                {
-                    artifact
-                        .warnings
-                        .push(format!("house memory not saved: {e}"));
-                }
-                if let Ok(mut hist) = finished_samples().lock() {
-                    hist.push(FinishedJobSample {
-                        project_id: project_id_bg.clone(),
-                        quality: quality_owned,
-                        width: artifact.width,
-                        height: artifact.height,
-                        fps: artifact.fps,
-                        drawn_seconds: artifact.duration_secs.max(0.1),
-                        started_at_ms: started_ms,
-                        finished_at_ms: finished_ms.max(started_ms + 1),
-                        gpu_effects: false,
-                        done: true,
-                    });
-                    if hist.len() > 64 {
-                        hist.remove(0);
-                    }
-                }
-                if let Some(entry) = svc_bg.render_jobs().write().await.get_mut(&job_id_bg)
-                    && let Some(map) = entry.as_object_mut()
-                {
-                    map.insert("status".to_string(), json!("completed"));
-                    map.insert("finishedAt".to_string(), json!(Utc::now().to_rfc3339()));
-                    map.insert("artifact".to_string(), json!(artifact));
-                    if let Some(validation) = validation {
-                        map.insert("validation".to_string(), validation);
-                    }
-                }
-                let pruner = CachePruner::new(&svc_bg.config().data_dir);
-                let _ = pruner
-                    .prune_renders_throttled(&DraftRenderPruneOptions::default(), finished_ms);
-                svc_bg.emit_event(json!({
-                    "type": "render_completed",
-                    "jobId": job_id_bg,
-                    "projectId": project_id_bg,
-                    "outputPath": artifact.output_path,
-                    // The file's size and length, for the card the app shows when it is done.
-                    "bytes": artifact.size_bytes,
-                    "durationSecs": artifact.duration_secs,
-                }));
-            }
-            Err(err) => {
-                let is_cancelled = err.to_string().contains("cancelled");
-                let status_str = if is_cancelled { "cancelled" } else { "failed" };
-                if let Some(entry) = svc_bg.render_jobs().write().await.get_mut(&job_id_bg)
-                    && let Some(map) = entry.as_object_mut()
-                {
-                    map.insert("status".to_string(), json!(status_str));
-                    map.insert("error".to_string(), json!(err.to_string()));
-                    map.insert("finishedAt".to_string(), json!(Utc::now().to_rfc3339()));
-                }
-                svc_bg.emit_event(json!({
-                    "type": if is_cancelled { "render_cancelled" } else { "render_failed" },
-                    "jobId": job_id_bg,
-                    "projectId": project_id_bg,
-                    "error": err.to_string(),
-                }));
-            }
-        }
-
-        if let Ok(mut map) = active_jobs().lock() {
-            map.remove(&job_id_bg);
-        }
-        notify.notify_waiters();
-    });
-
-    if wait_now {
-        let timeout_secs = parse_wait_timeout_secs(input);
-        drop(handle);
-        return match wait_for_render_job(svc, &job_id, timeout_secs).await? {
-            Ok(final_job) => {
-                let mut reply = ended_job_response(&job_id, final_job);
-                // Said once: a finished job's answer already carries the publish line.
-                if !publish.is_empty() && !reply.text.contains(&publish) {
-                    reply.text.push(' ');
-                    reply.text.push_str(&publish);
-                }
-                reply.text.push_str(&open_notes);
-                Ok(reply.with_events(vec![queued_event]))
-            }
-            Err((job, status)) => {
-                let mut reply = still_running_response(&job_id, job, &status);
-                reply.text.push_str(&open_notes);
-                Ok(reply.with_events(vec![queued_event]))
-            }
-        };
+    let started_ms = Utc::now().timestamp_millis().max(0) as u64;
+    let begun = render_jobs::change(svc, &job_id, |job| {
+        job.insert("status".to_string(), json!("running"));
+        job.insert("startedAt".to_string(), json!(Utc::now().to_rfc3339()));
+    })
+    .await;
+    // Canceled while the film was still being checked: nothing is drawn.
+    if begun.is_some_and(|job| job["status"] == "cancelled") {
+        job.cancellation.cancel();
     }
 
-    Ok(ToolResponse::ok(
-        json!({ "job": initial_record }),
-        format!(
-            "Queued render job {job_id} ({format_label}, {}, eta ~{}).{}{open_notes}",
-            if preview_fast {
-                "preview=fast 640px/15fps"
-            } else {
-                quality_str
-            },
-            estimate_words(estimate.seconds),
-            if publish.is_empty() {
-                String::new()
-            } else {
-                format!(" {publish}")
+    let wav_path = svc
+        .config()
+        .data_dir
+        .join("cache")
+        .join(format!("mix-{job_id}.wav"));
+    let wav_for_job = wav_path.clone();
+    let svc_job = svc.clone();
+    let scene_id = scene.id.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        // A folder that does not exist yet is made now, after any approval.
+        if let Some(folder) = job.options.output_path.parent() {
+            fs::create_dir_all(folder)?;
+        }
+        let media = StageMedia::new(svc_job.media());
+        let mut loudness = None;
+        if job.options.format.is_video()
+            && let Some(leveled) = mix_scene_audio(
+                &svc_job,
+                &scene,
+                &wav_for_job,
+                &loudness_choice,
+                &reference_loudness,
+                None,
+                job.options.format,
+            )
+            .map_err(|e| RenderError::Render(e.to_string()))?
+        {
+            loudness = leveled;
+            job.options.audio = Some(AudioMuxInput {
+                path: wav_for_job,
+                bitrate_kbps: 192,
+                start_secs: job.options.from_secs.unwrap_or(0.0).max(0.0),
+            });
+        }
+        let mut artifact = execute_export_job(&job, &media)?;
+        let mut validation = crate::render_checks::check_and_fit_sound(
+            &mut artifact,
+            job.options.audio.as_ref(),
+            loudness.as_ref(),
+        );
+        if let (Some(v), Some(l)) = (validation.as_mut(), loudness) {
+            v["facts"]["loudness"] = l;
+        }
+        Ok((artifact, validation))
+    })
+    .await
+    .map_err(|e| RenderError::Render(format!("render worker panicked: {e}")))
+    .and_then(|r| r);
+    let _ = fs::remove_file(wav_path);
+    let finished_ms = Utc::now().timestamp_millis().max(0) as u64;
+    match result {
+        Ok((mut artifact, validation)) => {
+            if lottie_quality {
+                artifact.warnings.push(
+                    "Lottie keeps editable vector animation; motion blur and dither apply to raster formats only."
+                        .to_string(),
+                );
             }
-        ),
-    )
-    .with_events(vec![queued_event]))
+            if let Some((path, text)) = credits_txt {
+                match write_private(&path, &text) {
+                    Ok(()) => artifact.sidecars.push(path),
+                    Err(e) => artifact
+                        .warnings
+                        .push(format!("credits file not written: {e}")),
+                }
+            }
+            if let Some(mark) = file_mark(&artifact.output_path) {
+                let kept = svc
+                    .agent_state()
+                    .update(&project_id, |state| remember_written(state, mark))
+                    .await;
+                if let Err(e) = kept {
+                    artifact.warnings.push(format!(
+                        "kino will ask before it renders over this file: {e}"
+                    ));
+                }
+            }
+            if record_house && let Err(e) = record_house_memory(svc, &doc, &scene_id, rev).await {
+                artifact
+                    .warnings
+                    .push(format!("house memory not saved: {e}"));
+            }
+            if let Ok(mut hist) = finished_samples().lock() {
+                hist.push(FinishedJobSample {
+                    project_id: project_id.clone(),
+                    quality,
+                    width: artifact.width,
+                    height: artifact.height,
+                    fps: artifact.fps,
+                    drawn_seconds: artifact.duration_secs.max(0.1),
+                    started_at_ms: started_ms,
+                    finished_at_ms: finished_ms.max(started_ms + 1),
+                    gpu_effects: false,
+                    done: true,
+                });
+                if hist.len() > 64 {
+                    hist.remove(0);
+                }
+            }
+            render_jobs::change(svc, &job_id, |job| {
+                job.insert("status".to_string(), json!("completed"));
+                job.insert("finishedAt".to_string(), json!(Utc::now().to_rfc3339()));
+                job.insert("artifact".to_string(), json!(artifact));
+                if let Some(validation) = validation {
+                    job.insert("validation".to_string(), validation);
+                }
+            })
+            .await;
+            let pruner = CachePruner::new(&svc.config().data_dir);
+            let _ =
+                pruner.prune_renders_throttled(&DraftRenderPruneOptions::default(), finished_ms);
+            svc.emit_event(json!({
+                "type": "render_completed",
+                "jobId": job_id,
+                "projectId": project_id,
+                "outputPath": artifact.output_path,
+                // The file's size and length, for the card the app shows when it is done.
+                "bytes": artifact.size_bytes,
+                "durationSecs": artifact.duration_secs,
+            }));
+        }
+        Err(err) => {
+            let is_cancelled = err.to_string().contains("cancelled");
+            let status_str = if is_cancelled { "cancelled" } else { "failed" };
+            render_jobs::change(svc, &job_id, |job| {
+                job.insert("status".to_string(), json!(status_str));
+                job.insert("error".to_string(), json!(err.to_string()));
+                job.insert("finishedAt".to_string(), json!(Utc::now().to_rfc3339()));
+            })
+            .await;
+            svc.emit_event(json!({
+                "type": if is_cancelled { "render_cancelled" } else { "render_failed" },
+                "jobId": job_id,
+                "projectId": project_id,
+                "error": err.to_string(),
+            }));
+        }
+    }
+
+    if let Ok(mut map) = active_jobs().lock() {
+        map.remove(&job_id);
+    }
+    notify.notify_waiters();
 }
 
 /// A gate's words as its open note: the first sentence, without its period, at most 200 letters.
@@ -2212,7 +2610,7 @@ pub(crate) async fn final_open_notes(
     still: bool,
     duration: Option<f64>,
 ) -> Result<String, AgentError> {
-    if caller.channel == "desktop" || caller.approved.is_some() {
+    if caller.channel == "desktop" {
         return Ok(String::new());
     }
     let state = svc.agent_state().read(project_id).await?;
@@ -2320,6 +2718,25 @@ fn execute_export_job(
     run_export_job(job, &runtime, &mut renderer)
 }
 
+/// ", 42.1 MB, 14.0 s, 24.0 Mbit/s": what the finished file weighs, or "" when nobody measured it.
+fn size_words(artifact: &Value) -> String {
+    let Some(bytes) = artifact["sizeBytes"].as_f64().filter(|bytes| *bytes > 0.0) else {
+        return String::new();
+    };
+    let size = if bytes < 1e6 {
+        format!("{:.0} KB", (bytes / 1e3).max(1.0))
+    } else {
+        format!("{:.1} MB", bytes / 1e6)
+    };
+    match artifact["durationSecs"].as_f64().filter(|s| *s > 0.0) {
+        Some(seconds) => format!(
+            ", {size}, {seconds:.1} s, {:.1} Mbit/s",
+            bytes * 8.0 / seconds / 1e6
+        ),
+        None => format!(", {size}"),
+    }
+}
+
 /// The answer for a job that has ended: where the file is, or why there is none.
 fn ended_job_response(job_id: &str, job: Value) -> ToolResponse {
     let field = |key: &str| job.get(key).and_then(Value::as_str).unwrap_or("");
@@ -2330,7 +2747,10 @@ fn ended_job_response(job_id: &str, job: Value) -> ToolResponse {
                 .as_array()
                 .map(|list| list.iter().filter_map(Value::as_str).collect())
                 .unwrap_or_default();
-            let mut text = format!("Rendered {path} (job {job_id}).");
+            let mut text = format!(
+                "Rendered {path} (job {job_id}{}).",
+                size_words(&job["artifact"])
+            );
             if job["validation"].is_object() {
                 text.push_str(&format!(
                     " {}.",
@@ -2353,7 +2773,16 @@ fn ended_job_response(job_id: &str, job: Value) -> ToolResponse {
                     text.push_str(&format!(" Credits file: {}.", credits.join(", ")));
                 }
             }
+            text.push_str(field("openNotes"));
             ToolResponse::ok(json!({ "job": job }), text)
+        }
+        // A gate refused it before the first frame: the refusal's own answer.
+        "failed" if job["refused"].is_object() => {
+            let refused = serde_json::from_value::<ToolResponse>(job["refused"].clone());
+            let mut reply =
+                refused.unwrap_or_else(|_| ToolResponse::error("render_failed", field("error")));
+            reply.text = format!("Render {job_id} did not start: {}", reply.text);
+            reply
         }
         "failed" => {
             let text = format!("Render {job_id} failed: {}", field("error"));
@@ -2639,24 +3068,28 @@ mod tests {
         // A final keeps twice the bitrate (grain needs it); a draft is standard.
         assert_eq!(
             of(json!({}), true, &settings),
-            Ok((VideoQuality::High, auto))
+            Ok((VideoQuality::High, None, auto))
         );
         assert_eq!(
             of(json!({}), false, &settings),
-            Ok((VideoQuality::Standard, auto))
+            Ok((VideoQuality::Standard, None, auto))
         );
         let asked =
             json!({ "options": { "videoQuality": "standard", "videoEncoder": "software" } });
         assert_eq!(
             of(asked, true, &settings),
-            Ok((VideoQuality::Standard, VideoEncoder::Software))
+            Ok((VideoQuality::Standard, None, VideoEncoder::Software))
+        );
+        assert_eq!(
+            of(json!({ "videoQuality": 40 }), true, &settings),
+            Ok((VideoQuality::High, Some(40.0), auto))
         );
         let wrong = of(json!({ "videoQuality": "best" }), true, &settings);
         assert!(wrong.unwrap_err().contains("small"));
         settings.video_quality = VideoQuality::Small;
         assert_eq!(
             of(json!({}), true, &settings),
-            Ok((VideoQuality::Small, auto))
+            Ok((VideoQuality::Small, None, auto))
         );
         // Every option reaches the render; one beside quality wins, and a picture's own quality
         // is not the render's.
