@@ -31,7 +31,11 @@ pub fn luma_from_bgra(bgra: &[u8]) -> Vec<u8> {
 }
 
 /// The subject's bounding box: (left, top, right, bottom) of nonzero pixels, or None.
-fn nonzero_box(matte: &[u8], width: usize, height: usize) -> Option<(usize, usize, usize, usize)> {
+pub fn nonzero_box(
+    matte: &[u8],
+    width: usize,
+    height: usize,
+) -> Option<(usize, usize, usize, usize)> {
     let (mut left, mut right, mut top, mut bottom) = (width, 0, height, 0);
     let mut any = false;
     for y in 0..height {
@@ -1169,10 +1173,56 @@ impl EdgeRefiner {
         }
     }
 
-    /// Cleans one frame in place: `yuv` is its planar YUV (yuv_from_bgra), `picture` its BGRA and
-    /// `matte` its matte. `gate` (a matte of a frame next to this one) stands in when Vision lost
-    /// the subject in this frame: with a plate the subject is keyed against it inside and around
-    /// the gate; without one the gate itself is used.
+    /// How far a pixel is from the empty background: the least gap to the plate's 3x3 samples
+    /// there (the plate is coarse, so an edge in it is a sample off). None where it is not known.
+    pub fn gap(&self, yuv: &[u8], i: usize) -> Option<i32> {
+        self.gap_within(yuv, i, 1)
+    }
+
+    fn gap_within(&self, yuv: &[u8], i: usize, r: usize) -> Option<i32> {
+        let plate = self.plate.as_ref()?;
+        let (size, plate_size) = (self.width * self.height, plate.width * plate.height);
+        let (x, y) = (self.plate_x[i % self.width], self.plate_y[i / self.width]);
+        let mut least = None;
+        for py in y.saturating_sub(r)..=(y + r).min(plate.height - 1) {
+            for px in x.saturating_sub(r)..=(x + r).min(plate.width - 1) {
+                let p = py * plate.width + px;
+                if plate.known[p] == 0 {
+                    continue;
+                }
+                let gap = (0..3)
+                    .map(|c| i32::from(yuv[c * size + i].abs_diff(plate.plate[c * plate_size + p])))
+                    .max();
+                least = match (least, gap) {
+                    (Some(a), Some(b)) => Some(i32::min(a, b)),
+                    (a, b) => a.or(b),
+                };
+            }
+        }
+        least
+    }
+
+    /// The share of these pixels that have the color of the background somewhere just beside them
+    /// (3% of the picture's width around).
+    pub fn beside(&self, yuv: &[u8], pixels: &[u32]) -> f64 {
+        let Some(plate) = &self.plate else {
+            return 0.0;
+        };
+        let reach = 2.max(plate.width * 3 / 100);
+        let every = (pixels.len() / 64).max(1);
+        let sampled = pixels.iter().step_by(every);
+        let all = sampled.len();
+        let like = sampled
+            .filter(|i| {
+                self.gap_within(yuv, **i as usize, reach)
+                    .is_some_and(|gap| gap <= DEEP_NEAR)
+            })
+            .count();
+        like as f64 / all.max(1) as f64
+    }
+
+    /// Cleans one frame in place, its edge keyed (`key`) and then recolored (`color`).
+    #[cfg(test)]
     pub fn refine(
         &mut self,
         yuv: &[u8],
@@ -1180,6 +1230,15 @@ impl EdgeRefiner {
         matte: &mut [u8],
         gate: Option<&[u8]>,
     ) {
+        self.key(yuv, matte, gate);
+        self.color(picture, matte);
+    }
+
+    /// Keys one frame's matte in place: `yuv` is its planar YUV (yuv_from_bgra). `gate` (a matte
+    /// of a frame next to this one) stands in when Vision lost the subject in this frame: with a
+    /// plate the subject is keyed against it inside and around the gate; without one the gate
+    /// itself is used.
+    pub fn key(&mut self, yuv: &[u8], matte: &mut [u8], gate: Option<&[u8]>) {
         let (width, height) = (self.width, self.height);
         let size = width * height;
         let gate = match gate {
@@ -1218,7 +1277,7 @@ impl EdgeRefiner {
             self.box_distance(x0, y0, x1, y1, true);
         }
         let limit = (band * band) as f64;
-        // 1. Where the plate shows through, the matte drops: near the edge where a pixel is close
+        // Where the plate shows through, the matte drops: near the edge where a pixel is close
         // to the plate, and deep inside only where it is the plate itself. A stand-in gate is keyed
         // all through, and a part far from the plate around it is added.
         if let Some(plate) = &self.plate {
@@ -1286,8 +1345,17 @@ impl EdgeRefiner {
                 }
             }
         }
-        // 2. Partly see-through edge pixels take the solid subject's color next to them (box
-        // sums of the solid pixels' channels).
+    }
+
+    /// Partly see-through edge pixels take the solid subject's color next to them (box sums of
+    /// the solid pixels' channels).
+    pub fn color(&mut self, picture: &mut [u8], matte: &[u8]) {
+        let (width, height) = (self.width, self.height);
+        let Some((left, top, right, bottom)) = nonzero_box(matte, width, height) else {
+            return;
+        };
+        let (x0, y0) = (left, top);
+        let (w, h) = (right - left + 1, bottom - top + 1);
         let tw = w + 1;
         for table in self.tables.iter_mut() {
             table[..tw].fill(0.0);

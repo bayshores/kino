@@ -102,7 +102,7 @@ An `easing` is a name (CSS `ease-in-out`, `easeOutCubic`, `backOut`), `cubic-bez
 - `lip_sync {scene?, layer, voice, words?, from?, to?, character?:true, mouth?: {point:[x, y] | box:[x, y, w, h], at?, shut?, open?}}` (`character:true` only for a drawn, animated or puppet character: [lip-sync](lip-sync.md))
 - `duck_audio {scene?, layer, under, to?, fade?, fadeUp?, replace?}`
 - `isolate_voice {scene?, layer, keep?, engine?, amount?}`
-- `cut_out {scene?, layer, output?, engine?, grow?, feather?, color?, invert?, points?, exclude?, time?, above?, behind?, name?, refine?, fillHoles?, openEdges?, edge?, width?, step?, detail?, keepInside?}`
+- `cut_out {scene?, layer, output?, engine?, grow?, feather?, color?, invert?, points?, exclude?, time?, keep?, drop?, above?, behind?, name?, refine?, fillHoles?, openEdges?, edge?, width?, step?, detail?, keepInside?}`
 - `add_captions {scene?, text | file | words | speech | song, fix?, replace?, from?, to?, offset? | layer?, timing?, name?, start?, end?, fontSize?, fontFamily?, fontWeight?, fill?, box?, position?, appear?, look?, accent?, keywords?, hook?, reduced?}`
 - `detect_beats {scene?, layer, onsets?, rhythm?}`
 - `set_cues {cues?, replace?, remove?}`

@@ -6,7 +6,8 @@
 //! `behind` names) plays it. One cut-out runs at a time; the finished file is kept, keyed by the
 //! source file's size and modified time and the settings, then the frames it holds when it is a
 //! part of the clip (`<key>.json`, `<key>-<first>-<end>.json`), so the same cut-out answers at
-//! once. Only the part of the clip the copy plays is cut out; an edit that makes the copy play
+//! once. Vision's own mattes are kept too (`cache/cutout-mattes`), so `keep` and `drop` mend a
+//! cut-out without asking it again. Only the part of the clip the copy plays is cut out; an edit that makes the copy play
 //! more of it cuts out the longer part (`grow`).
 //! An edit waits up to 50 s for a cut-out being made (30 s more when it is that close to done);
 //! past that it answers that the cut-out is still being made, which goes on in the background.
@@ -28,11 +29,12 @@ use tokio::sync::Mutex;
 
 use crate::AgentService;
 use crate::cutout_matte::{
-    DEFAULT_OPEN_EDGES, EdgeRefiner, HOLE_SHARE, Holder, PLATE_FRAMES, PLATE_SIDE, Plate,
-    PlateBuilder, REFINE_RADIUS, Steadier, clean_matte, crispen, finish_matte, finish_subject,
-    is_empty, luma_from_bgra, matte_box, matte_shape, refine_edges, shape_size, soft_counts,
-    yuv_from_bgra,
+    DEFAULT_OPEN_EDGES, EdgeRefiner, HOLE_SHARE, HeldFrame, Holder, PLATE_FRAMES, PLATE_SIDE,
+    Plate, PlateBuilder, REFINE_RADIUS, Steadier, clean_matte, crispen, fill_holes, finish_matte,
+    finish_subject, is_empty, luma_from_bgra, matte_box, matte_shape, refine_edges, shape_size,
+    soft_counts, yuv_from_bgra,
 };
+use crate::cutout_mend::{Area, Keyed, Mark, Mender, SLIP, Seen};
 use crate::cutout_outline::{OUTLINE_POINTS, OUTLINE_STEP, outline_path_data, points_box};
 use crate::reach_ops::Reached;
 use crate::refs::{RefKind, RefResolver};
@@ -40,8 +42,9 @@ use crate::track_op::{cache_key, cutout_helper, file_stamp, library_file, probe_
 
 /// Bumped when the cut-out's look changes, so old kept files are not reused (4: a subject clip's
 /// edge is cleaned against the plate and takes the solid subject's color; 5: a lost subject is held
-/// over a gap of any length).
-const CUTOUT_FORMAT: u32 = 5;
+/// over a gap of any length; 6: what the plate key opened in the figure is closed again and loose
+/// scraps are dropped).
+const CUTOUT_FORMAT: u32 = 6;
 /// Vision is given the picture at most this long on its long side (`ANALYSIS_SIDE`).
 const ANALYSIS_SIDE: f64 = 1920.0;
 /// Every this many frames the subject's box is read for the receipt (`OUTLINE_DEFAULTS.step`).
@@ -50,6 +53,11 @@ const BOX_STEP: usize = 4;
 const PATH_SAMPLES: usize = 24;
 /// The most kept cut-out records; the oldest go first.
 const MAX_CACHED_CUTOUTS: usize = 200;
+/// The mattes Vision found are kept packed (about 90 KB a 1080p frame) so a cut-out made again
+/// with other settings does not ask it again: this many bytes in all, the oldest go first.
+const MAX_KEPT_MATTES: u64 = 512 << 20;
+/// The most marks in one keep or drop.
+const MAX_MARKS: usize = 24;
 /// A person cut-out softer than this share is called see-through (`PERSON_SOFT`).
 const PERSON_SOFT: f64 = 0.35;
 const MAX_FPS: f64 = 60.0;
@@ -76,6 +84,8 @@ const FIELDS: &[&str] = &[
     "points",
     "exclude",
     "time",
+    "keep",
+    "drop",
     "above",
     "behind",
     "name",
@@ -97,7 +107,7 @@ const FIELDS: &[&str] = &[
 ];
 
 pub fn help() -> &'static str {
-    "cut_out {layer, output?:\"subject\"|\"silhouette\"|\"matte\"|\"outline\", engine?:\"auto\"|\"subject\"|\"person\"|\"color\", grow?, feather?, color?, invert?, points?, exclude?, time?, openEdges?:\"extend\"|\"fade\"|\"keep\"|px, edge?:\"auto\"|\"crisp\"|\"soft\", refine?, fillHoles?, above?, behind?, name?, at?, dur?, until?, width?, step?, detail?}: Apple Vision finds the subject of a video or image layer on this computer (no download) and a copy of the layer named \"<layer>-<output>\" (or name) plays it right above the layer: subject keeps its own pixels around a clear background, silhouette fills it with color (default #ffffff), matte is white on black (invert: black on white) for create_mask, outline is a path layer of the subject's edge that morphs with it (stroke color, width px, a shape every step frames of up to detail points). grow and feather are layer pixels. above puts the copy above that layer; behind names a text layer that goes behind the subject (the text moves right above the clip, the copy above the text). points [[x%,y%],...] keep only the objects under them (exclude drops some; time: file seconds where they were pointed), followed through the clip. at, dur and until (scene seconds or \"cue:<name>\") give the copy its own span. engine \"color\" {layer, color?:\"auto\"|hex, keepInside?} clears the flat background of an image layer in place (the border's most common color, or color; keepInside clears only what joins the edge). Videos up to 1080p; the finished file is kept, so the same cut-out answers at once."
+    "cut_out {layer, output?:\"subject\"|\"silhouette\"|\"matte\"|\"outline\", engine?:\"auto\"|\"subject\"|\"person\"|\"color\", grow?, feather?, color?, invert?, points?, exclude?, time?, keep?, drop?, openEdges?:\"extend\"|\"fade\"|\"keep\"|px, edge?:\"auto\"|\"crisp\"|\"soft\", refine?, fillHoles?, above?, behind?, name?, at?, dur?, until?, width?, step?, detail?}: Apple Vision finds the subject of a video or image layer on this computer (no download) and a copy of the layer named \"<layer>-<output>\" (or name) plays it right above the layer: subject keeps its own pixels around a clear background, silhouette fills it with color (default #ffffff), matte is white on black (invert: black on white) for create_mask, outline is a path layer of the subject's edge that morphs with it (stroke color, width px, a shape every step frames of up to detail points). grow and feather are layer pixels. above puts the copy above that layer; behind names a text layer that goes behind the subject (the text moves right above the clip, the copy above the text). points [[x%,y%],...] keep only the objects under them (exclude drops some; time: file seconds where they were pointed), followed through the clip. keep and drop mend the cut-out by hand: lists of [x%,y%], [x%,y%,w%,h%] or {point|box, from?, to?} (scene seconds); sent again on the same layer they replace its cut-out, and Vision is not asked again. at, dur and until (scene seconds or \"cue:<name>\") give the copy its own span. engine \"color\" {layer, color?:\"auto\"|hex, keepInside?} clears the flat background of an image layer in place (the border's most common color, or color; keepInside clears only what joins the edge). Videos up to 1080p; the finished file is kept, so the same cut-out answers at once."
 }
 
 /// at, until (scene seconds or "cue:<name>", resolved in apply) and dur (`cutOutSpan`).
@@ -228,15 +238,8 @@ fn requested_span(
 /// and held-shape passes, and for blends that read a neighbor frame.
 const RANGE_MARGIN: f64 = 0.5;
 
-/// The frames [first, end) of the clip's file (at `fps`, `total` in all) that the layer plays
-/// during the scene span, with `margin` seconds before and after.
-fn played_frames(
-    layer: &Layer,
-    span: [f64; 2],
-    fps: f64,
-    total: usize,
-    margin: f64,
-) -> (usize, usize) {
+/// The earliest and latest second of the clip's file that the layer plays during the scene span.
+fn played_seconds(layer: &Layer, span: [f64; 2]) -> (f64, f64) {
     let steps = ((span[1] - span[0]) * 60.0).ceil().max(1.0) as usize;
     let (mut low, mut high) = (f64::INFINITY, 0.0f64);
     for step in 0..=steps {
@@ -246,6 +249,27 @@ fn played_frames(
         low = low.min(source);
         high = high.max(source);
     }
+    (low, high)
+}
+
+/// The frames [first, end) a mark is on, its last moment too. A time from a receipt has two
+/// decimals, so a frame counts from half a hundredth before it starts.
+fn marked_frames(layer: &Layer, span: [f64; 2], fps: f64) -> (usize, usize) {
+    let (low, high) = played_seconds(layer, span);
+    let at = |second: f64| ((second + 0.0051) * fps).floor().max(0.0) as usize;
+    (at(low), at(high) + 1)
+}
+
+/// The frames [first, end) of the clip's file (at `fps`, `total` in all) that the layer plays
+/// during the scene span, with `margin` seconds before and after.
+fn played_frames(
+    layer: &Layer,
+    span: [f64; 2],
+    fps: f64,
+    total: usize,
+    margin: f64,
+) -> (usize, usize) {
+    let (low, high) = played_seconds(layer, span);
     let first = (((low - margin) * fps).floor().max(0.0) as usize).min(total - 1);
     let end = ((((high + margin) * fps).ceil() as usize) + 1).min(total);
     (first, end.max(first + 1))
@@ -294,13 +318,16 @@ fn with_span(doc: &mut Document, scene_id: &str, layer_id: &str, span: [f64; 2])
     }
 }
 
-/// An older cut-out of the layer that this one replaces (`replacedCutOut`): engine given (not
-/// "auto"), not an outline, and a copy of the same layer and output, not made for a move, made
-/// with another engine, under the same parent.
+/// An older cut-out of the layer that this one replaces (`replacedCutOut`): a copy of the same
+/// layer and output, not made for a move, under the same parent, and either keep or drop are
+/// given (that cut-out mended) or an engine is (not "auto") and it was made with another one.
+/// Never an outline.
 struct Replaced {
     id: String,
     name: String,
     engine: String,
+    /// keep or drop was given: the layer stays as it is and only plays the mended file.
+    mended: bool,
 }
 
 fn replaced_cut_out(
@@ -309,8 +336,12 @@ fn replaced_cut_out(
     layer: &Layer,
     output: Output,
 ) -> Option<Replaced> {
-    let engine = op.get("engine").and_then(Value::as_str)?;
-    if engine == "auto" || output == Output::Outline {
+    let engine = op
+        .get("engine")
+        .and_then(Value::as_str)
+        .filter(|e| *e != "auto");
+    let mended = op.get("keep").is_some() || op.get("drop").is_some();
+    if (engine.is_none() && !mended) || output == Output::Outline {
         return None;
     }
     let text = |l: &Layer, key: &str| l.extra.get(key).and_then(Value::as_str).map(str::to_string);
@@ -322,12 +353,13 @@ fn replaced_cut_out(
         (text(old, "cutoutOf").as_deref() == Some(layer.id.as_str())
             && !made_for
             && text(old, "cutoutOutput").as_deref().unwrap_or("subject") == output.name()
-            && made_with != engine
+            && (mended || Some(made_with.as_str()) != engine)
             && old.parent_id == layer.parent_id)
             .then(|| Replaced {
                 id: old.id.clone(),
                 name: old.name.clone(),
                 engine: made_with,
+                mended,
             })
     })
 }
@@ -347,13 +379,15 @@ fn visibility_points(layer: &Layer) -> Vec<(bool, f64)> {
 
 /// The new copy takes the replaced cut-out's place in the stack and its ID; with no span given it
 /// shows when the old one did (its own Show and Hide). Returns whether that timing was kept, or
-/// None when either layer is missing (nothing moved).
+/// None when either layer is missing (nothing moved). A `mended` cut-out keeps all of its own
+/// layer: its place, look and moves.
 fn take_place(
     doc: &mut Document,
     scene_id: &str,
     copy_id: &str,
     old_id: &str,
     span: bool,
+    mended: bool,
 ) -> Option<bool> {
     let scene = doc.scenes.iter_mut().find(|s| s.id == scene_id)?;
     let at = scene.layers.iter().position(|l| l.id == copy_id)?;
@@ -362,6 +396,9 @@ fn take_place(
         scene.layers.insert(at, copy);
         return None;
     };
+    if mended {
+        return Some(false);
+    }
     let old = &scene.layers[old_at];
     let kept = !span && visibility_points(old) != visibility_points(&copy);
     if kept {
@@ -421,6 +458,58 @@ fn check_points(name: &str, value: &Value) -> Result<Vec<[f64; 2]>, String> {
     })
 }
 
+/// A place and the scene seconds [from, to] it is for (None: all of them).
+type TimedArea = (Area, Option<[f64; 2]>);
+
+/// keep and drop: what belongs to the subject and what does not, each a point [x, y] or a box
+/// [x, y, w, h] in % of the clip's own picture, alone or as {point|box, from?, to?} with scene
+/// seconds.
+fn read_marks(name: &str, value: &Value) -> Result<Vec<TimedArea>, String> {
+    let area = |v: &Value| -> Option<Area> {
+        let part = |v: &Value| v.as_f64().filter(|n| (0.0..=100.0).contains(n));
+        let n: Vec<f64> = v.as_array()?.iter().map(part).collect::<Option<_>>()?;
+        match n[..] {
+            [x, y] => Some(Area::Point([x, y])),
+            [x, y, w, h] if w > 0.0 && h > 0.0 && x + w <= 100.5 && y + h <= 100.5 => {
+                Some(Area::Box([x, y, w, h]))
+            }
+            _ => None,
+        }
+    };
+    let read = |item: &Value| -> Option<TimedArea> {
+        let Some(obj) = item.as_object() else {
+            return Some((area(item)?, None));
+        };
+        if obj
+            .keys()
+            .any(|k| !["point", "box", "from", "to"].contains(&k.as_str()))
+        {
+            return None;
+        }
+        let place = match (obj.get("point"), obj.get("box")) {
+            (Some(p), None) => area(p).filter(|a| matches!(a, Area::Point(_)))?,
+            (None, Some(b)) => area(b).filter(|a| matches!(a, Area::Box(_)))?,
+            _ => return None,
+        };
+        let second = |key: &str, other: f64| match obj.get(key) {
+            Some(v) => v.as_f64().filter(|n| (0.0..=86400.0).contains(n)),
+            None => Some(other),
+        };
+        let (from, to) = (second("from", 0.0)?, second("to", 86400.0)?);
+        let timed = obj.contains_key("from") || obj.contains_key("to");
+        (from <= to).then_some((place, timed.then_some([from, to])))
+    };
+    value
+        .as_array()
+        .filter(|items| items.len() <= MAX_MARKS)
+        .and_then(|items| items.iter().map(read).collect())
+        .ok_or_else(|| {
+            format!(
+                "{name} must be a list of up to {MAX_MARKS} places in % of the clip's own picture (look mode:\"source\" shows the grid): a point [x, y], a box [x, y, w, h], or {{\"box\": [x, y, w, h], \"from\": 1.2, \"to\": 1.6}} (point works too; scene seconds), not {value}."
+            )
+        })
+}
+
 fn number_in(obj: &Map<String, Value>, key: &str, low: f64, high: f64) -> Option<bool> {
     obj.get(key)
         .map(|v| v.as_f64().is_some_and(|n| n >= low && n <= high))
@@ -440,7 +529,7 @@ pub fn prepare(obj: &mut Map<String, Value>, resolver: &mut RefResolver) -> Resu
         .collect();
     if let Some(first) = unknown.first() {
         return Err(format!(
-            "cut_out has no field \"{first}\". It takes layer, output, engine, grow, feather, color, invert, points, exclude, time, above, behind, name, refine, fillHoles, openEdges, edge, at, dur, until, for output \"outline\" width, step and detail, and for engine \"color\" keepInside."
+            "cut_out has no field \"{first}\". It takes layer, output, engine, grow, feather, color, invert, points, exclude, time, keep, drop, above, behind, name, refine, fillHoles, openEdges, edge, at, dur, until, for output \"outline\" width, step and detail, and for engine \"color\" keepInside."
         ));
     }
     if obj.get("engine").and_then(Value::as_str) == Some("color") {
@@ -484,6 +573,17 @@ pub fn prepare(obj: &mut Map<String, Value>, resolver: &mut RefResolver) -> Resu
             "time must be seconds into the clip's file (0 or more) where points are measured, not {}.",
             obj["time"]
         ));
+    }
+    for field in ["keep", "drop"] {
+        let Some(marks) = obj.get(field) else {
+            continue;
+        };
+        read_marks(field, marks)?;
+        if output == "outline" {
+            return Err(format!(
+                "{field} does not apply to output \"outline\": it traces only the largest shape."
+            ));
+        }
     }
     check_span(obj)?;
     // outline: a path layer of the matte's own edge: width is its stroke in px, step the frames
@@ -749,6 +849,10 @@ struct Job {
     points: usize,
     /// points: keep only the objects pointed at.
     pick: Option<Pick>,
+    /// keep and drop, in the clip's frames.
+    marks: Vec<Mark>,
+    /// Where Vision's mattes of this clip are kept.
+    kept_mattes: Option<KeptMattes>,
     /// Frames Vision has given back so far (the still-running answer's share done).
     progress: Arc<AtomicUsize>,
 }
@@ -766,6 +870,8 @@ struct Made {
     blank: usize,
     /// points: what was picked (`picked`: frame, objects, lost and weak spans in file seconds).
     picked: Option<Value>,
+    /// What was mended and what may still look wrong (`repairs_facts`).
+    repairs: Value,
     soft: f64,
     /// Every 4th frame of the file: its index, the subject's box and its shape [cover, straight].
     boxes: Vec<BoxRow>,
@@ -929,16 +1035,171 @@ fn vision(job: &Job, instances: bool) -> Result<Child, String> {
         .map_err(|e| format!("The kino-cutout helper did not start: {e}"))
 }
 
-/// The packed matte and labels of every frame a pick read, and what to keep in each.
+/// The file that keeps the mattes Vision found for a part of a clip:
+/// `cache/cutout-mattes/<key>-<first>-<end>.mattes`, the key made from the clip's file, the
+/// helper, the engine, the size and the pick. It holds a line of JSON (the pick's report) and then
+/// each frame's packed matte with its length in front.
+struct KeptMattes {
+    dir: PathBuf,
+    key: String,
+    range: (usize, usize),
+}
+
+impl KeptMattes {
+    fn new(
+        svc: &AgentService,
+        settings: &Value,
+        source: &Source,
+        range: Option<(usize, usize)>,
+    ) -> Self {
+        Self {
+            dir: svc.config().data_dir.join("cache").join("cutout-mattes"),
+            key: cache_key(&json!([
+                1,
+                settings["file"],
+                settings["helper"],
+                settings["macOS"],
+                settings["engine"],
+                settings["pick"],
+                source.size,
+                source.fps,
+            ])),
+            range: range.unwrap_or((0, source.frames)),
+        }
+    }
+
+    /// The kept mattes that hold this part, read as a pick's second pass reads them.
+    fn read(&self) -> Option<Picked> {
+        let (first, end) = self.range;
+        let path = std::fs::read_dir(&self.dir)
+            .ok()?
+            .flatten()
+            .find_map(|entry| {
+                let file = entry.file_name().into_string().ok()?;
+                let part = file.strip_suffix(".mattes")?.strip_prefix(&self.key)?;
+                let (a, b) = part.strip_prefix('-')?.split_once('-')?;
+                let (a, b) = (a.parse::<usize>().ok()?, b.parse::<usize>().ok()?);
+                (a <= first && b >= end).then(|| (entry.path(), first - a))
+            });
+        let (path, skip) = path?;
+        let bytes = std::fs::read(&path).ok()?;
+        let line = bytes.iter().position(|b| *b == b'\n')?;
+        let report: Value = serde_json::from_slice(&bytes[..line]).ok()?;
+        let (mut frames, mut at) = (Vec::new(), line + 1);
+        while at < bytes.len() {
+            let size = u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?) as usize;
+            frames.push(bytes.get(at + 4..at + 4 + size)?.to_vec());
+            at += 4 + size;
+        }
+        if frames.len() <= skip {
+            return None;
+        }
+        frames.drain(..skip);
+        frames.truncate(end - first);
+        // Used again: it is the last to go.
+        let _ =
+            std::fs::File::open(&path).and_then(|f| f.set_modified(std::time::SystemTime::now()));
+        Some(Picked {
+            first,
+            frames,
+            report: Some(report),
+            ..Default::default()
+        })
+    }
+
+    fn write(&self, frames: &[Vec<u8>], report: &Value) {
+        let mut bytes = format!("{report}\n").into_bytes();
+        for frame in frames {
+            bytes.extend((frame.len() as u32).to_le_bytes());
+            bytes.extend(frame);
+        }
+        let (first, end) = self.range;
+        let name = format!("{}-{first}-{end}.mattes", self.key);
+        let temp = self.dir.join(format!(".{name}.tmp"));
+        let written = std::fs::create_dir_all(&self.dir)
+            .and_then(|()| std::fs::write(&temp, bytes))
+            .and_then(|()| std::fs::rename(&temp, self.dir.join(&name)));
+        if written.is_err() {
+            let _ = std::fs::remove_file(&temp);
+        }
+        prune_bytes(&self.dir, MAX_KEPT_MATTES);
+    }
+}
+
+/// Deletes the oldest files of `dir` past `most` bytes.
+fn prune_bytes(dir: &Path, most: u64) {
+    let mut files: Vec<(std::time::SystemTime, u64, PathBuf)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let meta = e.metadata().ok()?;
+            Some((meta.modified().ok()?, meta.len(), e.path()))
+        })
+        .collect();
+    files.sort();
+    let mut left = most;
+    for (_, size, path) in files.iter().rev() {
+        match left.checked_sub(*size) {
+            Some(rest) => left = rest,
+            None => {
+                left = 0;
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+}
+
+/// The packed matte of every frame of a pass over the clip: with every object's labels and what
+/// to keep in each (a pick), or the kept mattes alone (`KeptMattes`, no `keeps`).
+#[derive(Default)]
 struct Picked {
     /// The clip's frame that `frames` starts at.
     first: usize,
     frames: Vec<Vec<u8>>,
+    /// The pick's words, kept with the mattes.
+    report: Option<Value>,
     keeps: Vec<crate::cutout_pick::Keep>,
     at: usize,
     objects: usize,
     lost: Vec<[usize; 2]>,
     weak: Vec<[usize; 2]>,
+}
+
+impl Picked {
+    /// The matte of one frame, or None past the last.
+    fn matte(&self, index: usize, pixels: usize, unpacked: &mut Vec<u8>) -> Option<Vec<u8>> {
+        crate::cutout_pick::unpack(self.frames.get(index)?, unpacked);
+        Some(match self.keeps.get(index) {
+            Some(keep) => {
+                crate::cutout_pick::keep_labels(&unpacked[..pixels], &unpacked[pixels..], keep)
+            }
+            None => unpacked[..pixels].to_vec(),
+        })
+    }
+
+    /// What the receipt says of a pick: the frame, the objects, and the lost and weak spans in
+    /// file seconds.
+    fn report(&self, fps: f64) -> Value {
+        if let Some(report) = &self.report {
+            return report.clone();
+        }
+        let seconds = |runs: &[[usize; 2]]| -> Vec<[f64; 2]> {
+            runs.iter()
+                .take(MAX_SPANS)
+                .map(|run| run.map(|frame| round((self.first + frame) as f64 / fps, 3)))
+                .collect()
+        };
+        let more =
+            self.lost.len().saturating_sub(MAX_SPANS) + self.weak.len().saturating_sub(MAX_SPANS);
+        let mut report = json!({
+            "frame": self.first + self.at, "objects": self.objects, "lost": seconds(&self.lost), "weak": seconds(&self.weak),
+        });
+        if more > 0 {
+            report["moreSpans"] = json!(more);
+        }
+        report
+    }
 }
 
 /// The most bytes a pick keeps of its packed frames between its two passes.
@@ -1078,6 +1339,7 @@ fn find_instances(job: &Job, pick: &Pick) -> Result<Picked, String> {
     Ok(Picked {
         first,
         frames,
+        report: None,
         keeps,
         at,
         objects: keep.len(),
@@ -1204,15 +1466,9 @@ fn build_plate(job: &Job, picked: Option<&Picked>) -> Result<Option<Plate>, Stri
                     break;
                 }
             }
-            let Some(packed) = picked.frames.get(index) else {
+            let Some(matte) = picked.matte(index, w * h, &mut unpacked) else {
                 break;
             };
-            crate::cutout_pick::unpack(packed, &mut unpacked);
-            let matte = crate::cutout_pick::keep_labels(
-                &unpacked[..w * h],
-                &unpacked[w * h..],
-                &picked.keeps[index],
-            );
             add(&picture, &matte);
             index += every;
         }
@@ -1349,6 +1605,7 @@ fn run_cutout(job: &Job, picked: Option<&Picked>) -> Result<Made, String> {
         held: 0,
         blank: 0,
         picked: None,
+        repairs: Value::Null,
         soft: 0.0,
         boxes: Vec::new(),
         outline: Vec::new(),
@@ -1390,14 +1647,60 @@ fn run_cutout(job: &Job, picked: Option<&Picked>) -> Result<Made, String> {
     let mut frame_out = Vec::with_capacity(w * h * 4);
     let mut emitted = 0usize;
     let mut yuv = Vec::new();
+    // Holes and loose pieces are mended once the edge was keyed, a few frames later than it.
+    let marks = job.marks.iter().map(|mark| Mark {
+        frames: (
+            mark.frames.0.saturating_sub(first),
+            mark.frames.1.saturating_sub(first),
+        ),
+        ..mark.clone()
+    });
+    let mut mender = Mender::new(w, h, job.fps, job.holes > 0.0, marks.collect());
+    let mut mend = |frame: Option<HeldFrame<Vec<u8>>>, refiner: &mut Option<EdgeRefiner>| {
+        if job.output == Output::Outline {
+            return Vec::new();
+        }
+        let Some((matte, picture, own)) = frame else {
+            return mender.finish();
+        };
+        let Some(refiner) = refiner.as_mut() else {
+            let before = matte.clone();
+            let keyed = Keyed {
+                before,
+                after: matte,
+                plate: None,
+            };
+            return mender.push(keyed, picture);
+        };
+        // A subject clip's edge is keyed against the empty background (a held frame's own matte in
+        // and around its neighbor's when there is a plate).
+        let grown = |m: &[u8]| finish_matte(m, w, h, job.grow, 0.0, 0.0);
+        let before = grown(&matte);
+        yuv_from_bgra(&picture, &mut yuv);
+        let after = match own.filter(|_| refiner.has_plate()) {
+            Some(own) => {
+                let mut own = grown(&own);
+                refiner.key(&yuv, &mut own, Some(&before));
+                own
+            }
+            None => {
+                let mut own = before.clone();
+                refiner.key(&yuv, &mut own, None);
+                own
+            }
+        };
+        let keyed = Keyed {
+            before,
+            after,
+            plate: refiner.has_plate().then_some((&*refiner, &yuv[..])),
+        };
+        mender.push(keyed, picture)
+    };
     let mut emit = |matte: Vec<u8>,
                     mut picture: Vec<u8>,
-                    own: Option<Vec<u8>>,
+                    refiner: &mut Option<EdgeRefiner>,
                     made: &mut Made|
      -> Result<(), String> {
-        if job.output == Output::Outline {
-            return Ok(());
-        }
         if is_empty(&matte) {
             made.blank += 1;
         }
@@ -1408,24 +1711,19 @@ fn run_cutout(job: &Job, picked: Option<&Picked>) -> Result<Made, String> {
         }
         emitted += 1;
         let finished = match refiner.as_mut() {
-            // A subject clip (writeSubjectVideo): grown, its edge cleaned (a held frame's own
-            // matte keyed in and around its neighbor's when there is a plate), smoothed against
-            // the picture when there is a plate, then made crisp, feathered and its open edges
-            // finished.
+            // A subject clip (writeSubjectVideo): grown and keyed before (`mend`), its edge pixels
+            // recolored, smoothed against the picture when there is a plate, then made crisp,
+            // feathered and its open edges finished.
             Some(refiner) => {
-                let grown = |m: &[u8]| finish_matte(m, w, h, job.grow, 0.0, 0.0);
-                let mut matte = grown(&matte);
-                yuv_from_bgra(&picture, &mut yuv);
-                match own.filter(|_| refiner.has_plate()) {
-                    Some(own) => {
-                        let mut own = grown(&own);
-                        refiner.refine(&yuv, &mut picture, &mut own, Some(&matte));
-                        matte = own;
-                    }
-                    None => refiner.refine(&yuv, &mut picture, &mut matte, None),
-                }
+                let mut matte = matte;
+                refiner.color(&mut picture, &matte);
                 if job.refine > 0.0 && refiner.has_plate() {
-                    matte = refine_edges(&matte, &luma_from_bgra(&picture), w, h, job.refine);
+                    let luma = luma_from_bgra(&picture);
+                    matte = refine_edges(&matte, &luma, w, h, job.refine);
+                    // The smoothing closes the way into a notch of the key: what stays is a slip.
+                    if job.holes > 0.0 {
+                        matte = fill_holes(&matte, w, h, SLIP);
+                    }
                 }
                 if job.crisp {
                     crispen(&mut matte);
@@ -1471,10 +1769,23 @@ fn run_cutout(job: &Job, picked: Option<&Picked>) -> Result<Made, String> {
     let mut failure: Option<String> = None;
     let mut unpacked = Vec::with_capacity(w * h * 2);
     let mut index = 0;
+    // What Vision found is kept for the next cut-out of this part (`KeptMattes`).
+    let keep_mattes = job
+        .kept_mattes
+        .as_ref()
+        .filter(|_| job.video && picked.is_none_or(|p| p.report.is_none()));
+    let (mut raw, mut raw_bytes) = (Vec::new(), 0u64);
+    // Without a plate a hole is judged once every frame around it is known (`Mender`), so it is
+    // not closed here.
+    let holes = match &refiner {
+        Some(refiner) if refiner.has_plate() => job.holes,
+        _ if job.output == Output::Outline => job.holes,
+        _ => 0.0,
+    };
     loop {
         let picture = if let (Some(picked), Some(decoded)) = (picked, decoded_here.as_mut()) {
             // The kept objects of this frame's matte, and its picture decoded again.
-            let Some(packed) = picked.frames.get(index) else {
+            let Some(found) = picked.matte(index, w * h, &mut unpacked) else {
                 break;
             };
             let mut picture = vec![0u8; w * h * 4];
@@ -1489,12 +1800,7 @@ fn run_cutout(job: &Job, picked: Option<&Picked>) -> Result<Made, String> {
                     break;
                 }
             }
-            crate::cutout_pick::unpack(packed, &mut unpacked);
-            matte = crate::cutout_pick::keep_labels(
-                &unpacked[..w * h],
-                &unpacked[w * h..],
-                &picked.keeps[index],
-            );
+            matte = found;
             index += 1;
             picture
         } else {
@@ -1516,33 +1822,41 @@ fn run_cutout(job: &Job, picked: Option<&Picked>) -> Result<Made, String> {
             picture
         };
         let guide = luma_from_bgra(&picture);
-        let cleaned = clean_matte(&matte, &guide, w, h, job.refine, job.holes);
+        if keep_mattes.is_some() && raw_bytes <= MAX_KEPT_MATTES / 2 {
+            let packed = crate::cutout_pick::pack(&matte);
+            raw_bytes += packed.len() as u64;
+            raw.push(packed);
+        }
+        let cleaned = clean_matte(&matte, &guide, w, h, job.refine, holes);
         for (m, p) in steadier.push(cleaned, picture) {
             account(&m, &mut made);
-            for (m, p, own) in holder.push(m, p) {
-                if let Err(e) = emit(m, p, own, &mut made) {
-                    failure.get_or_insert(e);
+            for held in holder.push(m, p) {
+                for (m, p) in mend(Some(held), &mut refiner) {
+                    if let Err(e) = emit(m, p, &mut refiner, &mut made) {
+                        failure.get_or_insert(e);
+                    }
                 }
             }
         }
     }
     if failure.is_none() {
+        let mut rest = Vec::new();
         for (m, p) in steadier.finish() {
             account(&m, &mut made);
-            for (m, p, own) in holder.push(m, p) {
-                if let Err(e) = emit(m, p, own, &mut made) {
+            rest.extend(holder.push(m, p));
+        }
+        rest.extend(holder.finish());
+        for held in rest.into_iter().map(Some).chain([None]) {
+            for (m, p) in mend(held, &mut refiner) {
+                if let Err(e) = emit(m, p, &mut refiner, &mut made) {
                     failure.get_or_insert(e);
                 }
-            }
-        }
-        for (m, p, own) in holder.finish() {
-            if let Err(e) = emit(m, p, own, &mut made) {
-                failure.get_or_insert(e);
             }
         }
     }
     made.held = holder.held;
     drop(emit);
+    made.repairs = repairs_facts(&mut mender, first, job.fps);
     drop(to_encoder);
     drop(pictures);
     drop(from_helper);
@@ -1605,12 +1919,160 @@ fn run_cutout(job: &Job, picked: Option<&Picked>) -> Result<Made, String> {
             tail(&encode_text)
         ));
     }
+    if let Some(kept) = keep_mattes.filter(|_| raw.len() == made.frames) {
+        let report = picked.map_or(Value::Null, |p| p.report(job.fps));
+        kept.write(&raw, &report);
+    }
     made.soft = if seen > 0 {
         (1000.0 * soft as f64 / seen as f64).round() / 1000.0
     } else {
         0.0
     };
     Ok(made)
+}
+
+/// The most dropped, kept and open places the facts list each.
+const MAX_REPAIRS: usize = 40;
+const MAX_REPAIRS_SAID: usize = 4;
+
+/// What was mended, for the receipt (`repairs_note`): [from, to] in file seconds and [x, y] in %
+/// of the clip for each piece, and the marks that did nothing.
+fn repairs_facts(mender: &mut Mender, first: usize, fps: f64) -> Value {
+    let repairs = mender.report();
+    let list = |seen: &[Seen]| {
+        let rows: Vec<Value> = seen
+            .iter()
+            .take(MAX_REPAIRS)
+            .map(|s| {
+                let second = |frame: usize| round((first + frame) as f64 / fps, 3);
+                json!([second(s.first), second(s.last), s.at.map(f64::round)])
+            })
+            .collect();
+        json!([seen.len(), rows])
+    };
+    let unused: Vec<Value> = mender
+        .marks
+        .iter()
+        .filter(|m| !m.used)
+        .map(|m| {
+            let place = match m.area {
+                Area::Point(p) => json!(p),
+                Area::Box(b) => json!(b),
+            };
+            json!([m.keep, place])
+        })
+        .collect();
+    json!({
+        "filled": repairs.filled, "filledFrames": repairs.filled_frames,
+        "dropped": list(&repairs.dropped), "kept": list(&repairs.kept), "open": list(&repairs.open),
+        "unused": unused,
+    })
+}
+
+/// The receipt's words for what was mended and what may still look wrong, at the scene seconds
+/// the copy shows them.
+fn repairs_note(repairs: &Value, copy: Option<&Layer>) -> String {
+    let places = |key: &str| -> Option<(u64, String)> {
+        let count = repairs[key][0].as_u64().filter(|n| *n > 0)?;
+        let scene = |second: f64| match copy.filter(|l| l.layer_type.as_str() == "video") {
+            Some(l) => kino_anim::playback::media_scene_time(l, second).map(|t| round(t, 2)),
+            None => Some(0.0),
+        };
+        // (from, to, how large: 0 is the largest, where), only what the copy shows.
+        let rows = repairs[key][1].as_array()?;
+        let mut shown: Vec<(f64, f64, usize, &Value)> = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(k, row)| {
+                let (from, to) = (scene(row[0].as_f64()?)?, scene(row[1].as_f64()?)?);
+                Some((from.min(to), from.max(to), k, &row[2]))
+            })
+            .collect();
+        let n = shown.len() as u64 + count.saturating_sub(rows.len() as u64);
+        shown.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // What is there at the same time is said once, at the largest one's place.
+        let mut groups: Vec<(f64, f64, usize, &Value, usize)> = Vec::new();
+        for (from, to, k, at) in shown {
+            match groups.last_mut().filter(|g| from <= g.1 + 0.1) {
+                Some(g) => {
+                    g.1 = g.1.max(to);
+                    g.4 += 1;
+                    if k < g.2 {
+                        (g.2, g.3) = (k, at);
+                    }
+                }
+                None => groups.push((from, to, k, at, 1)),
+            }
+        }
+        groups.sort_by_key(|g| g.2);
+        groups.truncate(MAX_REPAIRS_SAID);
+        groups.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let said: Vec<String> = groups
+            .iter()
+            .map(|(from, to, _, at, _)| {
+                let place = |k: usize| at[k].as_f64().unwrap_or(0.0);
+                let time = if from == to {
+                    format!("{from} s")
+                } else {
+                    format!("{from}-{to} s")
+                };
+                format!("at {time} near [{:.0}, {:.0}]", place(0), place(1))
+            })
+            .collect();
+        if said.is_empty() {
+            return None;
+        }
+        let rest = n.saturating_sub(groups.iter().map(|g| g.4 as u64).sum());
+        let more = if rest > 0 {
+            format!(", and {rest} more")
+        } else {
+            String::new()
+        };
+        Some((n, format!("{}{more}", said.join(", "))))
+    };
+    let some = |n: u64, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
+    let mut done = Vec::new();
+    if let Some(frames) = repairs["filledFrames"].as_u64().filter(|n| *n > 0) {
+        done.push(format!(
+            "holes in the subject filled in {}",
+            some(frames, "frame")
+        ));
+    }
+    if let Some((n, at)) = places("dropped") {
+        done.push(format!("{} dropped {at}", some(n, "loose piece")));
+    }
+    let mut doubt = Vec::new();
+    if let Some((n, at)) = places("kept") {
+        doubt.push(format!("{} kept {at}", some(n, "loose piece")));
+    }
+    if let Some((n, at)) = places("open") {
+        doubt.push(format!("{} left open {at}", some(n, "hole")));
+    }
+    let mut note = String::new();
+    if !done.is_empty() {
+        note.push_str(&format!("; mended: {}", done.join(", ")));
+    }
+    if !doubt.is_empty() {
+        note.push_str(&format!(
+            "; may look wrong: {} (% of the clip). Look there; cut_out again with keep or drop [{{point:[x, y], from, to}}] mends it in place",
+            doubt.join(", ")
+        ));
+    }
+    for mark in repairs["unused"].as_array().into_iter().flatten() {
+        let place: Vec<String> = mark[1]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| Some(v.as_f64()?.to_string()))
+            .collect();
+        let place = place.join(", ");
+        note.push_str(&if mark[0] == true {
+            format!("; keep [{place}] found nothing more to keep")
+        } else {
+            format!("; drop [{place}] found no loose piece or hole there (a part of the subject itself needs a box)")
+        });
+    }
+    note
 }
 
 /// The filter that puts a part's frames at their own times in a file as long as the clip, how many
@@ -1952,6 +2414,15 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
     }
     let video = kind == "video";
     let output = Output::named(op.get("output").and_then(Value::as_str));
+    if (op.get("keep").is_some() || op.get("drop").is_some())
+        && let Some(clip) = layer.extra.get("cutoutOf").and_then(Value::as_str)
+        && let Some(clip) = scene.layers.iter().find(|l| l.id == clip)
+    {
+        return Err(format!(
+            "\"{name}\" is the cut-out: send keep and drop on its clip, layer:\"{}\". The cut-out is then mended in place.",
+            label(clip)
+        ));
+    }
     // engine given and an older cut-out of this layer made with the other engine: this one takes
     // its place, ID and (unless name is given) name, so every layer that points at it keeps working.
     let replaced = replaced_cut_out(op, scene, layer, output);
@@ -2136,6 +2607,24 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
             }
             None => (first, end),
         });
+    // keep and drop, kept as [keep, place, the clip's frames [first, end) or null].
+    let mut marks: Vec<Value> = Vec::new();
+    for field in ["keep", "drop"] {
+        let Some(value) = op.get(field) else {
+            continue;
+        };
+        for (area, span) in read_marks(field, value)? {
+            let place = match area {
+                Area::Point(p) => json!(p),
+                Area::Box(b) => json!(b),
+            };
+            let frames = span.filter(|_| video).map(|[from, to]| {
+                let to = to.min(scene.duration).max(from);
+                marked_frames(layer, [from, to], job_fps)
+            });
+            marks.push(json!([field == "keep", place, frames]));
+        }
+    }
     let source = Source {
         name: name.clone(),
         file: file.clone(),
@@ -2188,6 +2677,9 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
         }
         if let Some(pick) = &pick {
             settings["pick"] = json!([pick.points, pick.exclude, pick.time]);
+        }
+        if !marks.is_empty() {
+            settings["marks"] = json!(marks);
         }
         let (facts, copy_record, cached) =
             match cut(svc, &source, helper_path, &settings, range).await {
@@ -2303,9 +2795,17 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
         .ok_or("The layer could not be copied.")?;
     // A cut-out made with the other engine gives way to this one: the new copy takes its place in
     // the stack and its ID, so what points at it keeps working.
+    let mended = replaced.as_ref().is_some_and(|old| old.mended);
     let mut kept_span = false;
     if let Some(old) = &replaced
-        && let Some(kept) = take_place(&mut next, scene_id, &copy_id, &old.id, span.is_some())
+        && let Some(kept) = take_place(
+            &mut next,
+            scene_id,
+            &copy_id,
+            &old.id,
+            span.is_some(),
+            old.mended,
+        )
     {
         kept_span = kept;
         copy_id = old.id.clone();
@@ -2341,6 +2841,7 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
         }
         let for_move = op.get("forMove").filter(|v| !v.is_null()).cloned();
         let drops: Vec<&str> = match (&for_move, output) {
+            _ if mended => Vec::new(),
             (Some(_), _) => MOVE_DROPS.to_vec(),
             (None, Output::Subject) => vec!["glow"],
             _ => Vec::new(),
@@ -2358,14 +2859,16 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
         *copy = serde_json::from_value(value).map_err(|e| e.to_string())?;
     }
     let mut properties = json!({ "name": cutout_name, "blur": 0, "shadow": null, "isMask": false });
-    if output == Output::Subject {
+    if mended {
+        properties = json!({ "name": cutout_name });
+    } else if output == Output::Subject {
         if let Some(log) = &layer.log {
             properties["log"] = json!(log);
         }
     } else if layer.log.is_some() {
         properties["log"] = Value::Null;
     }
-    if output != Output::Matte {
+    if output != Output::Matte && !mended {
         properties["allowOverlap"] = json!(true);
     }
     let mut steps = vec![
@@ -2421,13 +2924,18 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
     }
     if let Some(old) = &replaced {
         note.push_str(&format!(
-            "; replaced the cut-out \"{}\" made with the {} engine by this {engine} one (same place, ID and name{})",
+            "; replaced the cut-out \"{}\" made with the {} engine by this {engine} one (same place, ID and name{}){}",
             old.name,
             old.engine,
             if kept_span {
                 ", and its own Show and Hide"
             } else {
                 ""
+            },
+            if marks.is_empty() {
+                ""
+            } else {
+                "; keep and drop start from Vision's own shape each time, so send every mark again with a new one"
             }
         ));
     }
@@ -2495,14 +3003,15 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
             "; the glow on \"{name}\" now sits behind the subject (the cut-out has none); add a glow to \"{cutout_name}\" to bloom the subject too"
         ));
     }
+    let copy = next
+        .scenes
+        .iter()
+        .find(|s| s.id == scene_id)
+        .and_then(|s| s.layers.iter().find(|l| l.id == copy_id));
     if let Some(picked) = facts.get("picked") {
-        let copy = next
-            .scenes
-            .iter()
-            .find(|s| s.id == scene_id)
-            .and_then(|s| s.layers.iter().find(|l| l.id == copy_id));
         note.push_str(&picked_note(picked, copy));
     }
+    note.push_str(&repairs_note(&facts["repairs"], copy));
     Ok(Reached {
         document: next,
         notes: vec![note],
@@ -2628,6 +3137,8 @@ async fn cut(
                 exclude: points(&settings["pick"][1]),
                 time: settings["pick"][2].as_f64().unwrap_or(0.0),
             }),
+            marks: kept_marks(&settings["marks"]),
+            kept_mattes: Some(KeptMattes::new(svc, settings, source, range)),
             progress: Arc::new(AtomicUsize::new(0)),
         },
         check_drawn: edge == "auto" && source.video,
@@ -2647,6 +3158,26 @@ async fn cut(
             Cut::Failed(still_running(&source.name, fraction, seconds))
         }
     }
+}
+
+/// The settings' marks: keep or drop, where, and the clip's frames.
+fn kept_marks(marks: &Value) -> Vec<Mark> {
+    let read = |mark: &Value| -> Option<Mark> {
+        let area = match serde_json::from_value::<Vec<f64>>(mark[1].clone()).ok()?[..] {
+            [x, y] => Area::Point([x, y]),
+            [x, y, w, h] => Area::Box([x, y, w, h]),
+            _ => return None,
+        };
+        Some(Mark {
+            keep: mark[0] == true,
+            area,
+            frames: serde_json::from_value(mark[2].clone()).unwrap_or((0, usize::MAX)),
+            used: false,
+        })
+    };
+    (marks.as_array().into_iter().flatten())
+        .filter_map(read)
+        .collect()
 }
 
 /// The field of a copy that plays a cut-out of a part of its clip: the file, the frames it
@@ -3092,6 +3623,9 @@ async fn make_kept(plan: Plan) -> Result<Outcome, String> {
     if let Some(picked) = &made.picked {
         facts["picked"] = picked.clone();
     }
+    if output != Output::Outline {
+        facts["repairs"] = made.repairs.clone();
+    }
     if let Some((first, end)) = job.range {
         facts["range"] = json!([first, end]);
     }
@@ -3422,27 +3956,19 @@ fn fall_back(doc: &Document, op: &Value, name: &str, error: String) -> Result<Re
 async fn on_blocking(job: Job) -> Result<(Made, Job), String> {
     tokio::task::spawn_blocking(move || {
         // points: the first pass finds and follows the objects, the second keeps only them.
-        let picked = match &job.pick {
-            Some(pick) => Some(find_instances(&job, pick)?),
-            None => None,
+        // Mattes kept from an earlier run of this clip stand in for both.
+        let picked = match (
+            job.kept_mattes.as_ref().and_then(KeptMattes::read),
+            &job.pick,
+        ) {
+            (Some(kept), _) => Some(kept),
+            (None, Some(pick)) => Some(find_instances(&job, pick)?),
+            (None, None) => None,
         };
         let mut made = run_cutout(&job, picked.as_ref())?;
-        made.picked = picked.map(|p| {
-            let seconds = |runs: &[[usize; 2]]| -> Vec<[f64; 2]> {
-                runs.iter()
-                    .take(MAX_SPANS)
-                    .map(|run| run.map(|frame| round((p.first + frame) as f64 / job.fps, 3)))
-                    .collect()
-            };
-            let more = p.lost.len().saturating_sub(MAX_SPANS) + p.weak.len().saturating_sub(MAX_SPANS);
-            let mut report = json!({
-                "frame": p.first + p.at, "objects": p.objects, "lost": seconds(&p.lost), "weak": seconds(&p.weak),
-            });
-            if more > 0 {
-                report["moreSpans"] = json!(more);
-            }
-            report
-        });
+        made.picked = picked
+            .filter(|_| job.pick.is_some())
+            .map(|p| p.report(job.fps));
         Ok((made, job))
     })
     .await
@@ -3725,6 +4251,10 @@ mod tests {
         let range = source_frames(&layer, [0.2, 0.4], 10.0, 30).expect("a part");
         assert_eq!(range, (7, 20));
         assert_eq!(source_frames(&layer, [0.0, 2.0], 10.0, 30), Some((5, 30)));
+        // A mark is on the frames of its own times only; frame 43 at 24 fps starts at 1.7917 s,
+        // which a receipt rounds down to 0.79 s of the scene.
+        assert_eq!(marked_frames(&layer, [0.2, 0.21], 10.0), (12, 13));
+        assert_eq!(marked_frames(&layer, [0.79, 0.95], 24.0), (43, 47));
 
         let progress = Arc::new(AtomicUsize::new(0));
         let job = Job {
@@ -3750,6 +4280,8 @@ mod tests {
             step: 1,
             points: 8,
             pick: None,
+            marks: Vec::new(),
+            kept_mattes: None,
             progress: progress.clone(),
         };
         let made = run_cutout(&job, None).expect("run");
