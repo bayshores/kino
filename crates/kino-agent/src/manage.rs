@@ -820,18 +820,19 @@ async fn media_credits(svc: &AgentService, project_id: &str) -> Result<ToolRespo
             line
         })
         .collect();
+    let unknown = crate::publish::unknown_words(&facts.unknown);
     let words = if lines.is_empty() {
-        "No third-party sources in this project.".to_string()
+        unknown.unwrap_or_else(|| "No third-party sources in this project.".to_string())
     } else {
         format!(
             "{} credit{} in {project_id}:\n{}\nFix one: project {{action:\"manage\", options:{{resource:\"media\", action:\"credit\", id:\"<media id>\", credit:{{title, creator, license, url}}}}}}.",
             lines.len(),
             if lines.len() == 1 { "" } else { "s" },
             lines.join("\n")
-        )
+        ) + &unknown.map(|line| format!("\n{line}")).unwrap_or_default()
     };
     answer(
-        json!({ "credits": facts.sources, "fonts": facts.fonts }),
+        json!({ "credits": facts.sources, "fonts": facts.fonts, "unknown": facts.unknown }),
         words,
     )
 }
