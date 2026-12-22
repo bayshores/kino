@@ -24,7 +24,6 @@ use crate::components::{
     picked_weight, steady_weight, steady_words,
 };
 use crate::input::render_editable_multiline_sized;
-use crate::lettering;
 use crate::motion::{MotionSpec, entrance, key_fade, lerp, mix, presence_keep, tween, tween_on};
 use crate::stage::{StageEvent, StageEventHandler};
 use crate::state::{
@@ -1792,7 +1791,7 @@ fn render_prompt_card(
     tween("nv-card-h", card_h, move |h| card.h(px(h)))
 }
 
-/// The drawn START. It is dim and does nothing until there is a prompt or footage.
+/// Start. It is dim and does nothing until there is a prompt or footage; then its light comes up.
 fn start_video_button(
     state: &AppState,
     theme: &KinoTheme,
@@ -1800,25 +1799,16 @@ fn start_video_button(
 ) -> impl IntoElement + use<> {
     let cb = on_event.cloned();
     crate::ui_rules::claim_control(crate::ui_rules::ControlRole::NewVideoAction, "nv-submit");
-    let enabled = start_ready(state);
-    let ink = if theme.mode.is_dark() {
-        lettering::CutInk::on_dark(hex(0xf5f8ff), hex(0xa9c5ff), hex(0x5688ee))
-    } else {
-        lettering::CutInk::on_light(hex(0x2f62d8), hex(0x5688ee))
-    };
-    let hover = (!enabled).then_some(0.0);
-    tween_on("nv-start-ready", enabled, move |t| {
-        lettering::render_start_cut("nv-submit", 44.0, ink, hover)
-            .opacity(lerp(0.55, 1.0, t))
-            .when(enabled, |el| el.cursor_pointer())
-            .on_click(move |_, _, cx| {
-                cx.stop_propagation();
-                // An empty prompt never starts a project.
-                if enabled && let Some(handler) = &cb {
-                    handler(StageEvent::SubmitNewVideo);
-                }
-            })
-    })
+    cinema::button("nv-submit", "Start", theme)
+        .size(ButtonSize::Large)
+        .width(108.0)
+        .lit(0.85)
+        .disabled(!start_ready(state))
+        .on_click(move |_, _, _| {
+            if let Some(handler) = &cb {
+                handler(StageEvent::SubmitNewVideo);
+            }
+        })
 }
 
 /// A new video can start once there is a prompt or footage.

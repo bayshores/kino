@@ -1235,33 +1235,38 @@ fn render_crafting_stage(
                             .line_height(relative(1.4))
                             .text_color(status_color)
                             .line_clamp(1)
-                            .child(crate::motion::key_fade(
-                                "desk-crafting-subtitle",
-                                status_line,
-                                move |prev, next, t| {
-                                    let mut box_el = div().w_full().relative();
-                                    if let Some(old) = prev.filter(|_| t < 0.999) {
-                                        box_el = box_el.child(
+                            .child(
+                                crate::motion::key_fade(
+                                    "desk-crafting-subtitle",
+                                    status_line,
+                                    move |prev, next, t| {
+                                        // The old words leave before the new ones come.
+                                        let (out, _, t, _) = crate::motion::text_swap_phases(t);
+                                        let mut box_el = div().w_full().relative();
+                                        if let Some(old) = prev.filter(|_| out > 0.0) {
+                                            box_el = box_el.child(
+                                                div()
+                                                    .absolute()
+                                                    .inset_0()
+                                                    .opacity(out)
+                                                    .whitespace_nowrap()
+                                                    .overflow_hidden()
+                                                    .text_ellipsis()
+                                                    .child(old),
+                                            );
+                                        }
+                                        box_el.child(
                                             div()
-                                                .absolute()
-                                                .inset_0()
-                                                .opacity(1.0 - t)
+                                                .opacity(t)
                                                 .whitespace_nowrap()
                                                 .overflow_hidden()
                                                 .text_ellipsis()
-                                                .child(old),
-                                        );
-                                    }
-                                    box_el.child(
-                                        div()
-                                            .opacity(t)
-                                            .whitespace_nowrap()
-                                            .overflow_hidden()
-                                            .text_ellipsis()
-                                            .child(next),
-                                    )
-                                },
-                            )),
+                                                .child(next),
+                                        )
+                                    },
+                                )
+                                .duration(std::time::Duration::from_millis(700)),
+                            ),
                     );
                 }
 

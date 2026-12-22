@@ -15,8 +15,8 @@ use crate::components::{
     optical_drop_shadows, optical_surface_backdrop, primary_button,
 };
 use crate::input::render_editable_multiline;
-use crate::lettering::{Ink, Word, render_word};
-use crate::light_field::{Mood, mood_of};
+use crate::lettering::{Ink, Word};
+use crate::light_field::{Mood, shown_mood};
 use crate::live_bridge::NoteActionKind;
 use crate::motion::presence_keep_h;
 use crate::state::{
@@ -42,9 +42,6 @@ pub struct DrawerInputState<'a> {
     /// The caret is in the Activity log's filter (`/`).
     pub activity_filter_focused: bool,
 }
-
-/// The panel, for what shows while the pointer is anywhere over it.
-const PANEL_GROUP: &str = "side-panel";
 
 thread_local! {
     /// Where the Notes feed is scrolled to.
@@ -269,6 +266,7 @@ pub fn render_drawer(
         fonts,
         width,
         DrawerInputState::default(),
+        None,
         |event, window, cx| match event {
             DrawerEvent::ExpandRail => window.dispatch_action(Box::new(ToggleDrawer), cx),
             DrawerEvent::UndoTurn => window.dispatch_action(Box::new(UndoTurn), cx),
@@ -278,7 +276,7 @@ pub fn render_drawer(
 }
 
 /// Renders the consolidated chat + live activity drawer or its slim `36px` idle-folded edge rail,
-/// routing every click through `on_event`. No tab bar is shown because chat and activity share one
+/// routing every click through `on_event`. `status` stands between the stream and the note box. No tab bar is shown because chat and activity share one
 /// unified stream.
 pub fn render_drawer_with<F>(
     state: &AppState,
@@ -286,6 +284,7 @@ pub fn render_drawer_with<F>(
     fonts: &BundledFonts,
     width: f32,
     input: DrawerInputState<'_>,
+    status: Option<AnyElement>,
     on_event: F,
 ) -> AnyElement
 where
@@ -295,7 +294,7 @@ where
         return render_drawer_rail_with(state, theme, fonts, on_event);
     }
 
-    let body = render_chat_view(state, theme, fonts, width, input, on_event.clone());
+    let body = render_chat_view(state, theme, fonts, width, input, status, on_event.clone());
 
     // No box of its own: the panel's column (`shell_side.rs`) stands on the light.
     let mut shell = div()
@@ -503,11 +502,11 @@ fn note_chip(tone: u8, theme: &KinoTheme, fonts: &BundledFonts) -> Div {
 }
 
 /// The lettering for what goes on: the word and its colors.
-fn status_word(state: &AppState) -> (Word, Ink) {
+pub(crate) fn status_word(state: &AppState) -> (Word, Ink) {
     if state.held {
         return (Word::HoldOn, Ink::wait());
     }
-    match mood_of(state) {
+    match shown_mood(state) {
         Mood::Mix => (Word::MixingItUp, Ink::mix()),
         Mood::Team => (Word::InTheKitchen, Ink::cut()),
         Mood::Draft => (Word::GettingToWork, Ink::cut()),
@@ -529,7 +528,7 @@ pub(crate) fn state_ink(state: &AppState) -> Ink {
 
 /// Whether an agent works, or is held: then Pause and Stop have something to act on.
 pub fn agent_can_pause(state: &AppState) -> bool {
-    state.held || state.voice.working || state.crew.iter().any(|c| c.working)
+    state.held || state.voice.working || state.just_worked || state.crew.iter().any(|c| c.working)
 }
 
 /// The step the plan is at and how many there are, while it is being carried out.
@@ -540,17 +539,6 @@ fn plan_place(state: &AppState) -> Option<(usize, usize)> {
         .filter(|plan| plan.total > 0 && !plan.awaiting_approval)
         .filter(|plan| agent_can_pause(state) || plan.done < plan.total)
         .map(|plan| ((plan.done + 1).min(plan.total), plan.total))
-}
-
-/// How much of the lettering is lit: the share the panel also says in words, else all of it.
-fn word_share(state: &AppState) -> f32 {
-    if let Some(render) = &state.voice.active_render {
-        return f32::from(render.progress_pct.min(100)) / 100.0;
-    }
-    match (mood_of(state), plan_place(state)) {
-        (Mood::Cut | Mood::Mix, Some((step, total))) => step as f32 / total as f32,
-        _ => 1.0,
-    }
 }
 
 /// What the state line says: the words, and at its right how far it is.
@@ -610,6 +598,11 @@ fn just_saved(state: &AppState) -> bool {
     state.render_done.is_some() && state.voice.active_render.is_none() && state.stage_shows_video()
 }
 
+/// The film that is being saved, or was just saved, has the stage and its words.
+pub(crate) fn film_has_stage(state: &AppState) -> bool {
+    saves_on_stage(state) || just_saved(state)
+}
+
 /// The state in words, or `None` while a question or a problem says it.
 fn status_line(state: &AppState) -> Option<StatusLine> {
     if matches!(state.stage_mode, StageMode::Decision(_)) || state.asks_in_panel() {
@@ -651,7 +644,7 @@ fn status_line(state: &AppState) -> Option<StatusLine> {
             ..StatusLine::default()
         });
     }
-    if state.voice.working || state.crew.iter().any(|c| c.working) {
+    if agent_can_pause(state) {
         let mut line = plain(&live_header_phase(state));
         if line.far.is_none() {
             line.far = format_live_elapsed(state.voice.work_started_at_ms);
@@ -699,15 +692,30 @@ thread_local! {
     static TEAM_SCROLL: gpui::ScrollHandle = gpui::ScrollHandle::new();
 }
 
-/// The panel's part under the title: the big lettering, then the state in words with Pause and
-/// Stop while an agent works, or what went wrong with its fixes. `compact` leaves the lettering
-/// out, for a panel with little height; `team_h` is the most the team takes; `show_controls` is false while Pause and Stop stand
-/// elsewhere.
+/// What went wrong and its fixes, under the title.
+pub fn render_panel_problem<F>(state: &AppState, theme: &KinoTheme, on_event: F) -> impl IntoElement
+where
+    F: Fn(PanelEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let theme = *theme;
+    let problem = crate::panel_problem::problem_of(state);
+    presence_keep_h("panel-problem-room", problem, move |problem, t| {
+        div()
+            .w_full()
+            .pb(px(PART_GAP))
+            .opacity(t)
+            .child(crate::panel_problem::render_problem(
+                problem, &theme, on_event,
+            ))
+    })
+}
+
+/// What goes on, right over the note box: the team, then the state in words with Pause and Stop
+/// while an agent works. `team_h` is the most the team takes; `show_controls` is false while
+/// Pause and Stop stand elsewhere.
 pub fn render_panel_status<F>(
     state: &AppState,
     theme: &KinoTheme,
-    width: f32,
-    compact: bool,
     team_h: f32,
     show_controls: bool,
     on_event: F,
@@ -726,21 +734,17 @@ where
     let plan_open = state.open_steps.contains(crate::state::PLAN_STEPS_ID);
     // Every part keeps its last words while it leaves, and eases its room in and out.
     let part = |t: f32| div().w_full().pt(px(PART_GAP)).opacity(t);
-    let line = status_line(state);
-    let on_plan = on_event.clone();
     // An open question takes the place of Pause and Stop.
-    let asks_or_saves = state.asks_in_panel() || saves_on_stage(state) || just_saved(state);
+    let asks_or_saves = state.asks_in_panel() || film_has_stage(state);
     let controls = (show_controls && agent_can_pause(state) && !asks_or_saves)
         .then(|| crate::topbar::AgentControls::of(state));
-    let on_controls = on_event.clone();
     let team = crate::panel_team::team_view(state);
     let on_team = on_event.clone();
     let team = presence_keep_h("panel-team-room", team, move |team, t| {
-        let on_team = on_team.clone();
         let rows = crate::panel_team::render_team(team, &theme, move |event, window, cx| {
             on_team(PanelEvent::Drawer(event), window, cx);
         });
-        // A low window scrolls the team; rows that go on past the edge fade into the light.
+        // A long team scrolls; rows that go on past the edge fade into the light.
         let scroll = TEAM_SCROLL.with(Clone::clone);
         let below = f32::from(scroll.max_offset().y + scroll.offset().y);
         let more = (below / 24.0).clamp(0.0, 1.0);
@@ -763,85 +767,58 @@ where
                 )),
         )
     });
-    let problem = crate::panel_problem::problem_of(state);
-    let problem = presence_keep_h("panel-problem-room", problem, move |problem, t| {
-        part(t).child(crate::panel_problem::render_problem(
-            problem,
-            &theme,
-            on_event.clone(),
-        ))
-    });
-    let render_controls = move |controls, wide| {
-        let on_controls = on_controls.clone();
-        crate::topbar::render_agent_controls(controls, &theme, wide, move |event, window, cx| {
-            on_controls(PanelEvent::Topbar(event), window, cx);
-        })
-    };
-    let head = div().w_full().flex_shrink_0().flex().flex_col();
-    if compact {
-        return head
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(12.0))
-                    .child(div().flex_1().min_w(px(0.0)).children(
-                        line.map(|line| render_status_line(line, plan_open, &theme, on_plan)),
-                    ))
-                    .children(controls.map(|controls| render_controls(controls, false))),
+    let line = status_line(state);
+    let row = (line.is_some() || controls.is_some()).then_some((line, controls));
+    let row = presence_keep_h("panel-state-room", row, move |(line, controls), t| {
+        let (on_line, on_controls) = (on_event.clone(), on_event);
+        let beside = controls.is_some();
+        let controls = crate::motion::presence_keep("panel-controls", controls, move |held, t| {
+            let buttons =
+                crate::topbar::render_agent_controls(held, &theme, move |event, window, cx| {
+                    on_controls(PanelEvent::Topbar(event), window, cx);
+                });
+            crate::motion::ease_size(
+                "panel-controls-room",
+                crate::motion::SizeAxis::Width,
+                t,
+                div().pl(px(10.0)).opacity(t).child(buttons),
             )
-            .child(team)
-            .child(problem);
-    }
-    let line = presence_keep_h("panel-line-room", line, move |line, t| {
-        part(t).child(render_status_line(line, plan_open, &theme, on_plan.clone()))
+        })
+        .durations(
+            crate::motion::MotionSpec::HOVER,
+            crate::motion::MotionSpec::LEAVE,
+        );
+        let words = line.map(|line| render_status_line(line, beside, plan_open, &theme, on_line));
+        part(t)
+            .min_h(px(40.0 + PART_GAP))
+            .flex()
+            .flex_row()
+            .items_center()
+            .child(div().flex_1().min_w(px(0.0)).children(words))
+            .child(controls)
     });
-    let controls = presence_keep_h("panel-controls-room", controls, move |controls, t| {
-        part(t).child(render_controls(controls, true))
-    });
-    let (word, tone) = status_word(state);
-    let tone = if theme.mode == ThemeMode::Dark {
-        tone
-    } else {
-        tone.on_light()
-    };
-    let share = word_share(state);
-    // The two tall words are drawn narrower, so every word takes about the same height.
-    let word_w = match word {
-        Word::InTheKitchen | Word::GettingToWork => width * 0.83,
-        _ => width,
-    };
-    let travel = crate::motion::MotionSpec::TRAVEL;
-    // The room glides to the new word's size, so what stands under it never jumps.
-    head.child(
-        crate::motion::tween(
-            "panel-word-room",
-            crate::lettering::word_height(word, word_w),
-            move |height| {
-                let room = div().w_full().h(px(height + 4.0)).flex().justify_center();
-                room.child(
-                    crate::motion::tween("panel-word-width", word_w, move |word_w| {
-                        render_word("panel-word", word, word_w, tone, share)
-                    })
-                    .duration(travel),
-                )
-            },
-        )
-        .duration(travel),
-    )
-    .child(line)
-    .child(team)
-    .child(controls)
-    .child(problem)
+    div()
+        .w_full()
+        .flex_shrink_0()
+        .px(px(Geometry::PANEL_PAD))
+        .flex()
+        .flex_col()
+        .child(team)
+        .child(row)
 }
 
-/// Room over each part of the panel's top.
-const PART_GAP: f32 = 14.0;
+/// Room between the parts of the panel.
+const PART_GAP: f32 = 12.0;
 
-/// The state in words, how far it is at the right, and the facts under them.
-fn render_status_line<F>(line: StatusLine, plan_open: bool, theme: &KinoTheme, on_event: F) -> Div
+/// The state in words and how far it is: at the right, or `beside` buttons under the words. The
+/// facts stand under the words.
+fn render_status_line<F>(
+    line: StatusLine,
+    beside: bool,
+    plan_open: bool,
+    theme: &KinoTheme,
+    on_event: F,
+) -> Div
 where
     F: Fn(PanelEvent, &mut Window, &mut App) + Clone + 'static,
 {
@@ -851,7 +828,6 @@ where
             .id("chat-status-far")
             .relative()
             .flex_shrink_0()
-            .px(px(4.0))
             .child(far);
         if !line.opens_plan {
             return far;
@@ -869,13 +845,24 @@ where
                 on_event(PanelEvent::Drawer(event), window, cx);
             })
     });
+    let (at_right, under) = if beside { (None, far) } else { (far, None) };
+    let facts = line.facts.filter(|_| !beside);
+    let words = if line.wraps {
+        div().child(line.words)
+    } else {
+        div()
+            .truncate()
+            .child(crate::motion::text_swap("chat-status-words", line.words))
+    };
     div()
         .w_full()
         .pl(px(4.0))
         .flex()
         .flex_col()
-        .gap(px(4.0))
         .text_color(crate::cinema::ink(theme))
+        .text_size(px(16.0))
+        .line_height(px(21.0))
+        .font_weight(FontWeight::MEDIUM)
         .child(
             div()
                 .w_full()
@@ -884,31 +871,14 @@ where
                 .items_center()
                 .justify_between()
                 .gap(px(8.0))
-                .text_size(px(20.0))
-                .line_height(px(26.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(
-                    div()
-                        .min_w(px(0.0))
-                        .when(!line.wraps, |words| words.truncate())
-                        .map(|words| {
-                            if line.wraps {
-                                words.child(line.words)
-                            } else {
-                                words.child(crate::motion::text_swap(
-                                    "chat-status-words",
-                                    line.words,
-                                ))
-                            }
-                        }),
-                )
-                .children(far),
+                .child(words.min_w(px(0.0)))
+                .children(at_right),
         )
-        .children(line.facts.map(|facts| {
+        .children(under.map(|far| div().flex().child(far)))
+        .children(facts.map(|facts| {
             div()
                 .w_full()
-                .text_size(px(16.0))
-                .line_height(px(22.0))
                 .child(crate::motion::text_swap("chat-status-facts", facts))
         }))
 }
@@ -954,6 +924,7 @@ fn render_chat_view<F>(
     fonts: &BundledFonts,
     width: f32,
     input: DrawerInputState<'_>,
+    status: Option<AnyElement>,
     on_event: F,
 ) -> Div
 where
@@ -1008,27 +979,32 @@ where
         .child(format!("Edits {turn_count}"));
     let header_has_content = show_filter || show_edits_toggle;
     let header_on = notes_only || edits_open;
-    // They show while the pointer is in the panel, while one is on, and when Tab reaches one.
-    let at_rest_hidden = |chip: Stateful<Div>| {
-        chip.when(!header_on, |d| {
-            d.opacity(0.0)
-                .group_hover(PANEL_GROUP, |s| s.opacity(1.0))
-                .focus_visible(|s| s.opacity(1.0).underline())
+    // They fade in while the pointer is in the panel, while one is on, and when Tab reaches one.
+    // Their row has its room at the top all the time; they stand in a layer over the whole panel,
+    // which is what the pointer has to be over.
+    let header = header_has_content.then(|| div().w_full().flex_shrink_0().h(px(38.0)));
+    let chips = header_has_content.then(|| {
+        crate::motion::hover_tween("chat-chips", move |over| {
+            let seen = move |chip: Stateful<Div>| {
+                chip.when(!header_on, |d| {
+                    d.opacity(over)
+                        .focus_visible(|s| s.opacity(1.0).underline())
+                })
+            };
+            div().absolute().inset_0().child(
+                div()
+                    .w_full()
+                    .h(px(38.0))
+                    .px(px(Geometry::PANEL_PAD))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(6.0))
+                    .children(show_filter.then(|| seen(filter_chip)))
+                    .children(show_edits_toggle.then(|| seen(edits_chip))),
+            )
         })
-    };
-    let header = header_has_content.then(|| {
-        div()
-            .w_full()
-            .flex_shrink_0()
-            .h(px(38.0))
-            .px(px(Geometry::PANEL_PAD))
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_end()
-            .gap(px(6.0))
-            .children(show_filter.then(|| at_rest_hidden(filter_chip)))
-            .children(show_edits_toggle.then(|| at_rest_hidden(edits_chip)))
     });
 
     // Filter line (`/`) eases in when focused or populated.
@@ -1322,7 +1298,7 @@ where
         .flex_1()
         .min_h(px(0.0))
         .w_full()
-        .group(PANEL_GROUP)
+        .relative()
         .flex()
         .flex_col()
         .children(header);
@@ -1340,7 +1316,11 @@ where
             40.0,
             if hidden_above { 1.0 } else { 0.0 },
         ));
-    root = root.child(filter_slot).child(list);
+    root = root
+        .child(filter_slot)
+        .child(list)
+        .children(chips)
+        .children(status);
     root.child(
         if let OverlayState::Rewind {
             target_message_id,
@@ -2264,6 +2244,9 @@ where
     block
 }
 
+/// How long a new step takes to come in.
+const STEP_ENTER: std::time::Duration = std::time::Duration::from_millis(420);
+
 /// A grouped, smoothly animated list of work steps: consecutive finished commands fold into
 /// calm expandable summary rows, duplicates are stripped, and keys stay anchored across updates.
 #[allow(clippy::too_many_arguments)]
@@ -2291,7 +2274,8 @@ where
     };
     let dark = theme.mode == ThemeMode::Dark;
     let mut rows = div().w_full().flex().flex_col().gap(px(3.0));
-    if hidden > 0 || (open && entries.len() > shown) {
+    let more_shown = hidden > 0 || (open && entries.len() > shown);
+    {
         let id = list_id.to_string();
         let on_more = on_event.clone();
         let hidden_calls: usize = entries
@@ -2307,17 +2291,21 @@ where
         } else {
             format!("+{hidden_calls} earlier")
         };
+        let chip = note_chip(0, theme, fonts)
+            .id(SharedString::from(format!("steps-more-{list_id}")))
+            .cursor_pointer()
+            .child(crate::components::control_wash(6.0, false, theme))
+            .on_click(move |_, window, cx| {
+                on_more(DrawerEvent::ToggleWorkSteps(id.clone()), window, cx);
+            })
+            .child(crate::motion::text_swap("words", words));
         rows = rows.child(
-            div().pb(px(2.0)).flex().child(
-                note_chip(0, theme, fonts)
-                    .id(SharedString::from(format!("steps-more-{list_id}")))
-                    .cursor_pointer()
-                    .child(crate::components::control_wash(6.0, false, theme))
-                    .on_click(move |_, window, cx| {
-                        on_more(DrawerEvent::ToggleWorkSteps(id.clone()), window, cx);
-                    })
-                    .child(words),
-            ),
+            crate::motion::presence_h(
+                SharedString::from(format!("steps-more-room-{list_id}")),
+                more_shown,
+                move |t| div().pb(px(5.0)).flex().opacity(t).child(chip),
+            )
+            .duration(STEP_ENTER),
         );
     }
 
@@ -2339,10 +2327,18 @@ where
                     on_event.clone(),
                 );
                 if !entry_is_done && animate_running {
+                    // Its room opens as it fades in, so the rows over it glide up.
                     rows = rows.child(
-                        crate::motion::entrance(entry_id, block)
-                            .duration(std::time::Duration::from_millis(160))
-                            .rise(4.0),
+                        crate::motion::tween(entry_id, 1.0, move |t| {
+                            crate::motion::ease_size(
+                                "room",
+                                crate::motion::SizeAxis::Height,
+                                t,
+                                block.opacity(t),
+                            )
+                        })
+                        .from(0.0)
+                        .duration(STEP_ENTER),
                     );
                 } else {
                     rows = rows.child(block.id(entry_id));
@@ -3143,6 +3139,9 @@ fn composer_hint(state: &AppState, on_frame: bool, steered: Option<&str>) -> Str
     "What should change?".to_string()
 }
 
+/// How long the note box takes to make room for a second way to send.
+const COMPOSER_SWAP: std::time::Duration = std::time::Duration::from_millis(480);
+
 /// The note box: the words on top; under them the agent, the tools, the moment the note is about,
 /// and Send. What is attached to the note stands over its words.
 fn render_chat_composer<F>(
@@ -3217,6 +3216,8 @@ where
                     on_comment(DrawerEvent::ToggleCommentOnFrame, window, cx);
                 }),
         );
+    // While an agent works a note can wait or go at once: Queue slides in beside the button that
+    // sends, whose word changes.
     let send = |id: &'static str, label: &'static str, spoken: &'static str, event: DrawerEvent| {
         let on_send = on_event.clone();
         crate::cinema::button(id, label, theme)
@@ -3225,35 +3226,41 @@ where
             .glow(glow)
             .on_click(move |_, window, cx| on_send(event.clone(), window, cx))
     };
-    let right = div().flex().flex_row().items_center().gap(px(6.0));
-    let right = if two_ways {
-        right
-            .child(send(
-                "chat-queue",
-                "Queue",
-                "Queue for after this turn",
-                DrawerEvent::QueueChat,
-            ))
-            .child(
-                send(
-                    "chat-steer",
-                    "Steer",
-                    "Steer agent now",
-                    DrawerEvent::SteerChat,
-                )
-                .lit(0.6),
-            )
+    let queue = send(
+        "chat-queue",
+        "Queue",
+        "Queue for after this turn",
+        DrawerEvent::QueueChat,
+    );
+    let (label, spoken, event) = if two_ways {
+        ("Steer", "Steer agent now", DrawerEvent::SteerChat)
     } else {
-        right.child(
-            send("chat-send", "Send", "Send", DrawerEvent::SendChat).lit(
-                if input.composer_text.trim().is_empty() {
-                    0.0
-                } else {
-                    0.6
-                },
-            ),
-        )
+        ("Send", "Send", DrawerEvent::SendChat)
     };
+    let empty = input.composer_text.trim().is_empty();
+    let right = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .child(
+            // The same clock as the agent's name, so the row never gets wider than its box.
+            crate::motion::tween_on("chat-queue-room", two_ways, move |t| {
+                let room = div()
+                    .pr(px(6.0))
+                    .opacity(((t - 0.4) / 0.6).clamp(0.0, 1.0))
+                    .child(queue);
+                div().when(t > 0.0, |el| {
+                    el.child(crate::motion::ease_size(
+                        "queue-width",
+                        crate::motion::SizeAxis::Width,
+                        t,
+                        room,
+                    ))
+                })
+            })
+            .duration(COMPOSER_SWAP),
+        )
+        .child(send("chat-send", label, spoken, event).lit(if empty { 0.0 } else { 0.6 }));
 
     // What is attached to the note: who it is for, the picked clips, the tools.
     let steered = (crate::swarm_sheet::active_swarm_count(state) > 0)

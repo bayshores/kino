@@ -5,8 +5,9 @@ use std::sync::Arc;
 use gpui::{AnyElement, Context, ImageId, RenderImage, Window, div, prelude::*};
 
 use super::KinoWorkspaceView;
-use crate::light_field::{Melt, StageFade, StageRect, mood_of};
+use crate::light_field::{Melt, MoodHold, StageFade, StageRect, mood_of, shown_mood};
 use crate::stage_frames::melted_picture;
+use crate::stage_word::{WORD_STAYS, WordsSaid};
 use crate::theme::KinoTheme;
 
 /// The stage's picture with melted edges, kept until another picture takes its place.
@@ -127,6 +128,43 @@ impl KinoWorkspaceView {
         }
     }
 
+    /// Settles the mood on screen, and plays its word over the stage when it is a new one.
+    pub(super) fn settle_mood(&mut self, cx: &mut Context<Self>) {
+        let now = crate::motion::now();
+        let working = self.state.voice.working || self.state.crew.iter().any(|c| c.working);
+        if working {
+            self.last_worked = Some(now);
+        }
+        let rest = self
+            .last_worked
+            .and_then(|at| MoodHold::WAIT.checked_sub(now.saturating_duration_since(at)));
+        self.state.just_worked = rest.is_some_and(|rest| !rest.is_zero());
+        let (mood, wait) = self
+            .mood_hold
+            .step(&self.state.project.id, mood_of(&self.state), now);
+        self.state.shown_mood = Some(mood);
+        // Nothing else may draw the window when the wait is over.
+        let wait = wait.or(rest.filter(|rest| !working && !rest.is_zero()));
+        self.mood_task = wait.map(|wait| {
+            cx.spawn(async move |weak, cx| {
+                cx.background_executor().timer(wait).await;
+                let _ = weak.update(cx, |_, cx| cx.notify());
+            })
+        });
+        if let Some(word) = self.words_said.step(&self.state, now) {
+            self.stage_word = Some((word, crate::drawer::state_ink(&self.state)));
+            self.word_task = Some(cx.spawn(async move |weak, cx| {
+                cx.background_executor().timer(WORD_STAYS).await;
+                let _ = weak.update(cx, |this, cx| {
+                    this.stage_word = None;
+                    cx.notify();
+                });
+            }));
+        } else if !WordsSaid::may_show(&self.state) {
+            self.stage_word = None;
+        }
+    }
+
     /// The light for what kino does now, over the full window: the root's first child. Call it
     /// after the body is laid out, which says where the video is.
     pub(super) fn light_layer(
@@ -139,7 +177,7 @@ impl KinoWorkspaceView {
         let film_shows = self.video_on_screen()
             && self.state.stage_shows_video()
             && !self.state.stage_awaiting_visuals();
-        self.light.set_mood(mood_of(&self.state));
+        self.light.set_mood(shown_mood(&self.state));
         self.light.set_spill(
             self.melted
                 .as_ref()

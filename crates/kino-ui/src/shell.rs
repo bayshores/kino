@@ -252,6 +252,14 @@ pub struct KinoWorkspaceView {
     retired_images: Vec<Arc<RenderImage>>,
     /// The soft light behind everything (see `shell_light.rs`).
     light: crate::light_field::LightField,
+    /// Keeps the mood and the agent's controls steady between two steps of an agent.
+    mood_hold: crate::light_field::MoodHold,
+    mood_task: Option<Task<()>>,
+    last_worked: Option<std::time::Instant>,
+    /// The word playing over the stage, and the ones that played.
+    stage_word: Option<(crate::lettering::Word, crate::lettering::Ink)>,
+    words_said: crate::stage_word::WordsSaid,
+    word_task: Option<Task<()>>,
     /// The stage's picture with its edges melted into the light.
     melted: Option<light::Melted>,
     /// Where the layout puts the stage's top left corner in the window, and where the picture
@@ -526,6 +534,12 @@ impl KinoWorkspaceView {
             last_ask: None,
             retired_images: Vec::new(),
             light: crate::light_field::LightField::new(),
+            mood_hold: Default::default(),
+            mood_task: None,
+            last_worked: None,
+            stage_word: None,
+            words_said: Default::default(),
+            word_task: None,
             melted: None,
             stage_origin: (0.0, 0.0),
             stage_frame_place: Rc::default(),
@@ -7254,6 +7268,7 @@ impl Render for KinoWorkspaceView {
             self.follow_mac_accessibility();
         }
         self.schedule_viewing_send(cx);
+        self.settle_mood(cx);
         self.refresh_desk_sounds();
         self.refresh_sound_waves();
         self.request_sound_peaks();
@@ -8279,9 +8294,9 @@ mod tests {
                 keystroke: gpui::Keystroke::parse("enter").expect("enter"),
             });
         };
-        // Tab passes the four buttons under the film, then the title, Export, Pause, Stop, Frame
-        // notes and Edits, then reaches Use, and Return presses it; the next Tab reaches No.
-        press("tab tab tab tab tab tab tab tab tab tab tab enter", cx);
+        // Tab passes the four buttons under the film, then the title and Export, then reaches Use,
+        // and Return presses it; the next Tab reaches No.
+        press("tab tab tab tab tab tab tab enter", cx);
         view.read_with(cx, |v, _| assert_eq!(taste(v), Some(true)));
         press("tab enter", cx);
         view.read_with(cx, |v, _| assert_eq!(taste(v), Some(false)));

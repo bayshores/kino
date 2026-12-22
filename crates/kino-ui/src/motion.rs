@@ -2755,7 +2755,7 @@ struct TextSwapState {
 
 impl MotionSpec {
     /// Words replacing other words in a label.
-    pub const TEXT_SWAP: Duration = Duration::from_millis(200);
+    pub const TEXT_SWAP: Duration = Duration::from_millis(420);
     pub const TEXT_SWAP_PX: f32 = 5.0;
 }
 

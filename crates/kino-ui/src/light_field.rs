@@ -166,6 +166,60 @@ pub fn mood_of(state: &AppState) -> Mood {
     }
 }
 
+/// The mood on screen: `mood_of`, without the short changes between two steps of an agent.
+pub fn shown_mood(state: &AppState) -> Mood {
+    state.shown_mood.unwrap_or_else(|| mood_of(state))
+}
+
+/// Keeps the mood on screen steady. An agent goes from step to step with short gaps, in which
+/// the video looks finished or empty for a moment; a mood that comes from the agent has to last
+/// `MoodHold::WAIT` before it shows. What the person does shows at once.
+#[derive(Default)]
+pub struct MoodHold {
+    /// The project and the mood on screen.
+    shown: Option<(String, Mood)>,
+    next: Option<(Mood, Instant)>,
+}
+
+impl MoodHold {
+    pub const WAIT: Duration = Duration::from_millis(900);
+
+    /// The mood to show now, and how long until the next one may show.
+    pub fn step(&mut self, project: &str, mood: Mood, now: Instant) -> (Mood, Option<Duration>) {
+        let by_agent = |mood: Mood| {
+            matches!(
+                mood,
+                Mood::Draft | Mood::Cut | Mood::Team | Mood::Mix | Mood::Wait | Mood::Done
+            )
+        };
+        if let Some((of, shown)) = &self.shown
+            && of == project
+            && *shown != mood
+            && by_agent(*shown)
+            && by_agent(mood)
+        {
+            let since = match self.next {
+                Some((next, since)) if next == mood => since,
+                _ => now,
+            };
+            self.next = Some((mood, since));
+            let waited = now.saturating_duration_since(since);
+            if waited < Self::WAIT {
+                return (*shown, Some(Self::WAIT - waited));
+            }
+        }
+        self.next = None;
+        if self
+            .shown
+            .as_ref()
+            .is_none_or(|(of, was)| of != project || *was != mood)
+        {
+            self.shown = Some((project.to_string(), mood));
+        }
+        (mood, None)
+    }
+}
+
 fn has_problem(state: &AppState) -> bool {
     let render_failed =
         state.status_flash.as_deref().is_some_and(|t| {
@@ -1548,6 +1602,22 @@ mod tests {
             change(&mut state);
             assert_eq!(mood_of(&state), mood, "{name}");
         }
+    }
+
+    #[test]
+    fn a_mood_from_the_agent_has_to_last_before_it_shows() {
+        let start = crate::motion::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut hold = MoodHold::default();
+        assert_eq!(hold.step("a", Mood::Draft, at(0)), (Mood::Draft, None));
+        // A gap between two steps never shows.
+        assert_eq!(hold.step("a", Mood::Done, at(100)).0, Mood::Draft);
+        assert_eq!(hold.step("a", Mood::Draft, at(400)), (Mood::Draft, None));
+        assert_eq!(hold.step("a", Mood::Done, at(1100)).0, Mood::Draft);
+        assert_eq!(hold.step("a", Mood::Done, at(2100)), (Mood::Done, None));
+        // A question, and another project, show at once.
+        assert_eq!(hold.step("a", Mood::Pick, at(2110)), (Mood::Pick, None));
+        assert_eq!(hold.step("b", Mood::Cut, at(2120)), (Mood::Cut, None));
     }
 
     fn swarm(status: SwarmWorkerStatus) -> SwarmSession {

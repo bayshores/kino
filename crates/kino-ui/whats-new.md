@@ -5,6 +5,14 @@ changes reached main (YYYY-MM-DD). The app shows the newest day once on Home aft
 and every day in Settings > Updates. One line per change, under 54 characters (one line on the card), about something
 people can see or do. Programmers' notes go in CHANGELOG.md.
 
+## 2026-12-22
+
+- Buttons are dark glass that lights where you point.
+- Start and Export use the same new button.
+- Big words play once on the picture, then leave.
+- What the agent does now sits above your note.
+- Buttons and words change smoothly, never in a jump.
+
 ## 2026-12-21
 
 - The timeline shows a picture for each second.
@@ -12,7 +20,6 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 - Settings tiles open in place; a new recorder page.
 - Home: your projects float; click them for a row.
 - Home's Tools button opens a page of moving examples.
-- The side panel says what goes on in big letters.
 - Questions and fixes are big buttons in the panel.
 - Point at a choice and it plays on the big picture.
 - The song's beats are marked over its sound wave.

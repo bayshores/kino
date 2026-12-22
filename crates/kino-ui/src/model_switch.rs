@@ -364,22 +364,13 @@ where
         let full = format!("Agent: {}", active_model_pill_label(state));
         (provider.to_string(), full)
     };
-    let button = crate::cinema::button(
-        "chat-model-pill",
-        if narrow { String::new() } else { words },
-        theme,
-    )
-    .size(crate::cinema::ButtonSize::Small)
-    .spoken(spoken)
-    .lit(if state.model_switch_open { 0.7 } else { 0.0 })
-    .on_click(move |_, window, cx| on_event(ModelSwitchEvent::TogglePopover, window, cx));
-    if narrow {
-        button
-            .width(34.0)
-            .mark(agent_app_mark(provider, crate::cinema::ink(theme)))
-    } else {
-        button
-    }
+    crate::cinema::button("chat-model-pill", words, theme)
+        .size(crate::cinema::ButtonSize::Small)
+        .spoken(spoken)
+        .mark(agent_app_mark(provider, crate::cinema::ink(theme)))
+        .folded(narrow)
+        .lit(if state.model_switch_open { 0.7 } else { 0.0 })
+        .on_click(move |_, window, cx| on_event(ModelSwitchEvent::TogglePopover, window, cx))
 }
 
 /// Anchored Model & Provider Switcher popover painted cleanly above the composer.

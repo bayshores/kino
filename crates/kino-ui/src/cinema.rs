@@ -21,7 +21,10 @@ use gpui::{
     canvas, div, point, prelude::*, px, size, transparent_black,
 };
 
-use crate::motion::{MotionSpec, SoftColor, SoftValue, motion_reduced, slide_probe, sliding_thumb};
+use crate::motion::{
+    MotionSpec, SizeAxis, SoftColor, SoftValue, ease_size, motion_reduced, slide_probe,
+    sliding_thumb, tween_on,
+};
 use crate::theme::{KinoTheme, hex, hexa};
 
 pub use kino_platform::Tap;
@@ -30,6 +33,8 @@ pub use kino_platform::Tap;
 pub(crate) const REST_GLOW: u32 = 0x5688ee;
 /// Where a light waits before the pointer comes: below the lower left corner (fractions).
 const LIGHT_HOME: (f32, f32) = (0.12, 1.1);
+/// How long the wave of a press runs.
+const PRESS_WAVE: std::time::Duration = std::time::Duration::from_millis(900);
 /// Room kept inside every control for the keyboard focus ring.
 const RING: f32 = 2.0;
 
@@ -141,6 +146,22 @@ fn light_picture(color: Hsla, window: &mut Window, cx: &mut App) -> Option<Arc<R
     Some(picture)
 }
 
+/// A soft round tone that is solid in the middle and gone at the edges of the box it fills. It
+/// darkens what lies behind words, with no border to see.
+pub(crate) fn soft_shade(color: Hsla, strength: f32) -> impl IntoElement + use<> {
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, cx| {
+            if let Some(shade) = light_picture(color, window, cx) {
+                let _ = window.paint_image(bounds, bounds, Corners::default(), shade, 0, false);
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+    .opacity(strength)
+}
+
 /// The light of one control between frames.
 struct Lit {
     /// 0 = dark, 1 = fully lit.
@@ -155,6 +176,11 @@ struct Lit {
     pointer: Option<Point<Pixels>>,
     /// Where the control was drawn last.
     bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// Where the light waits.
+    home: (f32, f32),
+    /// When and where (fractions) the last press hit.
+    hit: Option<(Instant, [f32; 2])>,
+    passing: Rc<RefCell<crate::lens::Passing>>,
 }
 
 /// What to draw of a `Lit` in one frame.
@@ -162,23 +188,40 @@ struct LitFrame {
     strength: f32,
     middle: (f32, f32),
     press: f32,
+    /// How far the wave of the last press has run, 0 to 1.
+    wave: ([f32; 2], f32),
     color: Hsla,
     moving: bool,
 }
 
 impl Lit {
-    fn new(rest: f32, color: Hsla) -> Self {
+    fn new(rest: f32, color: Hsla, home: (f32, f32)) -> Self {
         Self {
             strength: SoftValue::fade(rest, MotionSpec::HOVER),
-            x: SoftValue::new(LIGHT_HOME.0, MotionSpec::HOVER),
-            y: SoftValue::new(LIGHT_HOME.1, MotionSpec::HOVER),
+            x: SoftValue::new(home.0, MotionSpec::HOVER),
+            y: SoftValue::new(home.1, MotionSpec::HOVER),
             press: SoftValue::fade(0.0, MotionSpec::PRESS_OUT),
             color: SoftColor::new(color, MotionSpec::LIGHT),
             hovered: false,
             pressed: false,
             pointer: None,
             bounds: Rc::new(Cell::new(Bounds::default())),
+            home,
+            hit: None,
+            passing: Rc::default(),
         }
+    }
+
+    /// `at` as fractions of the control.
+    fn place_of(&self, at: Point<Pixels>) -> [f32; 2] {
+        let bounds = self.bounds.get();
+        let part = |at: Pixels, from: Pixels, len: Pixels| {
+            (f32::from(at - from) / f32::from(len).max(1.0)).clamp(0.0, 1.0)
+        };
+        [
+            part(at.x, bounds.origin.x, bounds.size.width),
+            part(at.y, bounds.origin.y, bounds.size.height),
+        ]
     }
 
     /// Where the light wants to be: under the pointer, a little low, or back home.
@@ -190,7 +233,7 @@ impl Lit {
                 let y = (at.y - bounds.origin.y) / bounds.size.height;
                 (x.clamp(0.0, 1.0), 0.45 + 0.55 * y.clamp(0.0, 1.0))
             }
-            _ => LIGHT_HOME,
+            _ => self.home,
         }
     }
 
@@ -202,11 +245,7 @@ impl Lit {
         };
         self.strength.set_over(strength, pace, now);
         // Under Reduce Motion the light stays home and only fades.
-        let (x, y) = if reduce_motion {
-            LIGHT_HOME
-        } else {
-            self.aim()
-        };
+        let (x, y) = if reduce_motion { self.home } else { self.aim() };
         self.x.set_over(x, pace, now);
         self.y.set_over(y, pace, now);
         let (press, pace) = if self.pressed && self.hovered {
@@ -225,12 +264,23 @@ impl Lit {
         let (y, c) = self.y.step(now, reduce_motion);
         let (press, d) = self.press.step(now, reduce_motion);
         let (color, e) = self.color.step(now, reduce_motion);
+        let wave = match self.hit.filter(|_| !reduce_motion) {
+            Some((since, at)) => {
+                let age = now.saturating_duration_since(since).as_secs_f32();
+                (at, (age / PRESS_WAVE.as_secs_f32()).min(1.0))
+            }
+            None => ([0.5; 2], 1.0),
+        };
+        if wave.1 >= 1.0 {
+            self.hit = None;
+        }
         LitFrame {
+            wave,
             strength: strength.clamp(0.0, 1.0),
             middle: (x, y),
             press: press.clamp(0.0, 1.0),
             color,
-            moving: a || b || c || d || e,
+            moving: a || b || c || d || e || wave.1 < 1.0,
         }
     }
 }
@@ -248,6 +298,88 @@ fn light_bounds(bounds: Bounds<Pixels>, middle: (f32, f32)) -> Bounds<Pixels> {
     }
 }
 
+/// The light's state for this frame, with the box it was drawn in.
+fn step_light(
+    rest: f32,
+    glow: Hsla,
+    home: (f32, f32),
+    window: &mut Window,
+    cx: &mut App,
+) -> (gpui::Entity<Lit>, LitFrame) {
+    let state = window.use_keyed_state("light", cx, |_, _| Lit::new(rest, glow, home));
+    let reduce_motion = motion_reduced(cx);
+    let frame = state.update(cx, |lit, _| {
+        lit.step(rest, glow, crate::motion::now(), reduce_motion)
+    });
+    if frame.moving {
+        window.request_animation_frame();
+    }
+    (state, frame)
+}
+
+/// Gives `el` a body of dark glass whose rim holds the light (`lens.rs`). The light runs to the
+/// pointer and a press sends a wave out from where it hit. `body` is how much of the glass shows
+/// at rest. Add the words after this, so they are drawn on top.
+#[allow(clippy::too_many_arguments)]
+fn glass(
+    el: Stateful<Div>,
+    radius: f32,
+    glow: Hsla,
+    (rest, body): (f32, f32),
+    live: bool,
+    theme: &KinoTheme,
+    window: &mut Window,
+    cx: &mut App,
+) -> Stateful<Div> {
+    let home = (crate::lens::HOME, 1.0);
+    let (state, frame) = step_light(rest, glow, home, window, cx);
+    if !live {
+        state.update(cx, |lit, _| lit.hovered = false);
+    }
+    let (place, passing) = {
+        let lit = state.read(cx);
+        (lit.bounds.clone(), lit.passing.clone())
+    };
+    let look = crate::lens::Look {
+        color: frame.color,
+        light: (frame.strength + frame.press * 0.12).min(1.0),
+        middle: frame.middle.0,
+        press: frame.wave,
+        dark: theme.mode.is_dark(),
+        body: body + (1.0 - body) * frame.strength,
+    };
+    let moving = frame.moving;
+    // Lit, it throws some of its light on what lies around it.
+    let spill = gpui::BoxShadow {
+        color: frame.color.opacity(0.34 * frame.strength.powi(2)),
+        offset: point(px(0.0), px(3.0)),
+        blur_radius: px(20.0),
+        spread_radius: px(-3.0),
+        inset: false,
+    };
+    let el = el
+        .when(frame.strength > 0.05 && theme.mode.is_dark(), |el| {
+            el.shadow(vec![spill])
+        })
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, (), window, cx| {
+                    place.set(bounds);
+                    let mut passing = passing.borrow_mut();
+                    crate::lens::paint(&look, bounds, radius, moving, &mut passing, window, cx);
+                },
+            )
+            .absolute()
+            .inset(px(-RING)),
+        );
+    if live {
+        follow_pointer(el, &state, cx)
+    } else {
+        el
+    }
+}
+
 /// Gives `el` a light that comes up under the pointer from the lower left. `el` needs `relative()`
 /// and a `RING` border; add its words after this, so they are drawn on top.
 fn lit(
@@ -259,55 +391,56 @@ fn lit(
     window: &mut Window,
     cx: &mut App,
 ) -> Stateful<Div> {
-    let state = window.use_keyed_state("light", cx, |_, _| Lit::new(rest, glow));
-    let reduce_motion = motion_reduced(cx);
-    let (frame, place) = state.update(cx, |lit, _| {
-        let frame = lit.step(rest, glow, crate::motion::now(), reduce_motion);
-        (frame, lit.bounds.clone())
-    });
-    if frame.moving {
-        window.request_animation_frame();
-    }
+    let (state, frame) = step_light(rest, glow, LIGHT_HOME, window, cx);
+    let place = state.read(cx).bounds.clone();
     let picture = (frame.strength > 0.004)
         .then(|| light_picture(frame.color, window, cx))
         .flatten();
     let middle = frame.middle;
     let fill = div().absolute().inset(px(-RING));
-    el.child(
-        fill.opacity(frame.strength * light_strength(theme)).child(
-            canvas(
-                |_, _, _| (),
-                move |bounds, (), window, _| {
-                    place.set(bounds);
-                    if let Some(picture) = picture {
-                        let corners = Corners::all(px(radius));
-                        let light = light_bounds(bounds, middle);
-                        // Leave out the picture's clear rim: at its very edge the graphics card
-                        // would mix in the picture stored next to it.
-                        let rim = 2.0 / LIGHT_SIDE as f32;
-                        let inner = Bounds {
-                            origin: point(
-                                light.origin.x + light.size.width * rim,
-                                light.origin.y + light.size.height * rim,
-                            ),
-                            size: light.size.map(|side| side * (1.0 - 2.0 * rim)),
-                        };
-                        let shown = bounds.intersect(&inner);
-                        let _ = window.paint_image(shown, light, corners, picture, 0, false);
-                    }
-                },
-            )
-            .size_full(),
-        ),
-    )
-    .child(
-        div()
-            .absolute()
-            .inset(px(-RING))
-            .rounded(px(radius))
-            .bg(hexa(0xffffff1f).opacity(frame.press)),
-    )
-    .on_hover({
+    let el = el
+        .child(
+            fill.opacity(frame.strength * light_strength(theme)).child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, (), window, _| {
+                        place.set(bounds);
+                        if let Some(picture) = picture {
+                            let corners = Corners::all(px(radius));
+                            let light = light_bounds(bounds, middle);
+                            // Leave out the picture's clear rim: at its very edge the graphics card
+                            // would mix in the picture stored next to it.
+                            let rim = 2.0 / LIGHT_SIDE as f32;
+                            let inner = Bounds {
+                                origin: point(
+                                    light.origin.x + light.size.width * rim,
+                                    light.origin.y + light.size.height * rim,
+                                ),
+                                size: light.size.map(|side| side * (1.0 - 2.0 * rim)),
+                            };
+                            let shown = bounds.intersect(&inner);
+                            let _ = window.paint_image(shown, light, corners, picture, 0, false);
+                        }
+                    },
+                )
+                .size_full(),
+            ),
+        )
+        .child(
+            div()
+                .absolute()
+                .inset(px(-RING))
+                .rounded(px(radius))
+                .bg(hexa(0xffffff1f).opacity(frame.press)),
+        );
+    follow_pointer(el, &state, cx)
+}
+
+/// Tells the light of `el` where the pointer is and when it presses.
+fn follow_pointer(el: Stateful<Div>, state: &gpui::Entity<Lit>, cx: &App) -> Stateful<Div> {
+    let reduce_motion = motion_reduced(cx);
+    let state = state.clone();
+    el.on_hover({
         let state = state.clone();
         move |over, window, cx| {
             let at = window.mouse_position();
@@ -333,7 +466,13 @@ fn lit(
     })
     .on_mouse_down(MouseButton::Left, {
         let state = state.clone();
-        move |_, _, cx| press(&state, true, cx)
+        move |event, _, cx| {
+            let at = event.position;
+            state.update(cx, |lit, _| {
+                lit.hit = Some((crate::motion::now(), lit.place_of(at)));
+            });
+            press(&state, true, cx);
+        }
     })
     .on_mouse_up(MouseButton::Left, {
         let state = state.clone();
@@ -372,10 +511,10 @@ impl ButtonSize {
     /// Height, side padding, words, corner radius.
     fn numbers(self) -> (f32, f32, f32, f32) {
         match self {
-            Self::Small => (34.0, 12.0, 14.0, 10.0),
-            Self::Medium => (38.0, 16.0, 14.0, 12.0),
-            Self::Large => (44.0, 20.0, 16.0, 12.0),
-            Self::Answer => (56.0, 18.0, 18.0, 14.0),
+            Self::Small => (34.0, 13.0, 14.0, 17.0),
+            Self::Medium => (38.0, 18.0, 14.0, 19.0),
+            Self::Large => (44.0, 24.0, 16.0, 22.0),
+            Self::Answer => (56.0, 20.0, 18.0, 20.0),
         }
     }
 }
@@ -397,6 +536,10 @@ pub struct Button {
     width: Option<f32>,
     quiet: bool,
     disabled: bool,
+    /// Folded to its mark: the words are away.
+    folded: Option<bool>,
+    /// A title with a menu under it, and whether that is open.
+    menu: Option<bool>,
     spoken: Option<SharedString>,
     on_click: Option<Click>,
 }
@@ -421,6 +564,8 @@ pub fn button(
         width: None,
         quiet: false,
         disabled: false,
+        folded: None,
+        menu: None,
         spoken: None,
         on_click: None,
     }
@@ -488,6 +633,18 @@ impl Button {
         self
     }
 
+    /// Swaps between its words and its mark: the words fold away while the mark opens.
+    pub fn folded(mut self, folded: bool) -> Self {
+        self.folded = Some(folded);
+        self
+    }
+
+    /// A title that opens a menu: words on the left, cut when they are too long.
+    pub fn menu(mut self, open: bool) -> Self {
+        self.menu = Some(open);
+        self
+    }
+
     /// What a screen reader says, when the words on the button are not enough.
     pub fn spoken(mut self, label: impl Into<SharedString>) -> Self {
         self.spoken = Some(label.into());
@@ -503,17 +660,127 @@ impl Button {
     }
 }
 
+/// The words of one button between frames.
+struct Words {
+    label: SharedString,
+    /// The words before these, while they leave.
+    old: Option<SharedString>,
+    /// 0 = the old words, 1 = these.
+    swap: SoftValue,
+    width: SoftValue,
+    /// 0 = cannot be pressed, 1 = ready.
+    ready: SoftValue,
+}
+
+/// How long new words take to come in, with the button's new width.
+const WORDS_SWAP: std::time::Duration = std::time::Duration::from_millis(480);
+
+/// Two labels that differ only in their numbers: a time or a percentage that counts.
+fn same_but_numbers(a: &str, b: &str) -> bool {
+    let rest = |s: &str| -> String { s.chars().filter(|c| !c.is_ascii_digit()).collect() };
+    a.len().abs_diff(b.len()) <= 2 && rest(a) == rest(b)
+}
+
+/// How wide `label` is in a button's type.
+fn label_width(label: &SharedString, size: f32, window: &Window) -> f32 {
+    let mut font = window.text_style().font();
+    font.weight = FontWeight::SEMIBOLD;
+    let run = gpui::TextRun {
+        len: label.len(),
+        font,
+        color: transparent_black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = window
+        .text_system()
+        .shape_line(label.clone(), px(size), &[run], None);
+    f32::from(line.width)
+}
+
+/// The words of a button on one line. New words fade in as the old ones leave, and with `eases`
+/// the room they take glides to its new width.
+fn swapping_words(state: &mut Words, still: bool, eases: bool, window: &mut Window) -> Div {
+    let now = crate::motion::now();
+    let (swap, a) = state.swap.step(now, still);
+    let (width, b) = state.width.step(now, still);
+    if a || b {
+        window.request_animation_frame();
+    }
+    if !a {
+        state.old = None;
+    }
+    let (out, out_y, within, in_y) = crate::motion::text_swap_phases(swap);
+    let new = div()
+        .relative()
+        .whitespace_nowrap()
+        .when(a, |new| new.opacity(within).top(px(in_y)))
+        .child(state.label.clone());
+    let old = state.old.clone().map(|old| {
+        div().absolute().inset_0().flex().justify_center().child(
+            div()
+                .flex_shrink_0()
+                .relative()
+                .whitespace_nowrap()
+                .opacity(out)
+                .top(px(out_y))
+                .child(old),
+        )
+    });
+    div()
+        .relative()
+        .flex()
+        .justify_center()
+        .when(b && eases, |room| room.w(px(width)))
+        .children(old)
+        .child(new.flex_shrink_0())
+}
+
 impl RenderOnce for Button {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = self.theme;
         let (height, pad, words, radius) = self.size.numbers();
         let answer = self.size == ButtonSize::Answer;
-        let ink = ink(&theme).opacity(if self.disabled { 0.5 } else { 1.0 });
-        let fill = match (self.quiet, self.disabled) {
-            (true, _) => transparent_black(),
-            (_, true) => soft_fill(&theme).opacity(0.5),
-            _ => soft_fill(&theme),
-        };
+        let still = motion_reduced(cx);
+        let titled = self.menu.is_some();
+        let (label, ready) = window.with_element_namespace(self.id.clone(), |window| {
+            let on = if self.disabled { 0.0 } else { 1.0 };
+            let state = window.use_keyed_state("words", cx, |_, _| Words {
+                label: self.label.clone(),
+                old: None,
+                swap: SoftValue::fade(1.0, WORDS_SWAP),
+                width: SoftValue::new(0.0, WORDS_SWAP),
+                ready: SoftValue::fade(on, MotionSpec::REVEAL),
+            });
+            let eases = !self.wide && self.width.is_none() && !answer;
+            state.update(cx, |state, _| {
+                let now = crate::motion::now();
+                if state.label != self.label {
+                    if !same_but_numbers(&state.label, &self.label) {
+                        if eases && !state.width.is_moving() {
+                            state.width.snap(label_width(&state.label, words, window));
+                        }
+                        state
+                            .width
+                            .set(label_width(&self.label, words, window), now);
+                        state.old = Some(state.label.clone());
+                        state.swap.snap(0.0);
+                        state.swap.set(1.0, now);
+                    }
+                    state.label = self.label.clone();
+                }
+                state.ready.set(on, now);
+                let ready = state.ready.sample(window, still);
+                let label = if answer || titled {
+                    div().child(self.label.clone())
+                } else {
+                    swapping_words(state, still, eases, window)
+                };
+                (label, ready)
+            })
+        });
+        let ink = ink(&theme).opacity(0.5 + 0.5 * ready);
         let mark = self.mark.or_else(|| {
             self.icon
                 .map(|d| path_mark(d, words + 2.0, ink).into_any_element())
@@ -530,7 +797,6 @@ impl RenderOnce for Button {
             .rounded(px(radius))
             .border_2()
             .border_color(outline(&theme))
-            .bg(fill)
             .text_color(ink)
             .text_size(px(words))
             .line_height(gpui::relative(1.3))
@@ -539,6 +805,8 @@ impl RenderOnce for Button {
             .aria_label(self.spoken.unwrap_or_else(|| self.label.clone()));
         let el = if answer {
             el.justify_start().py(px(10.0))
+        } else if let Some(open) = self.menu {
+            el.justify_start().min_w_0().aria_expanded(open)
         } else {
             el.justify_center().whitespace_nowrap()
         };
@@ -547,25 +815,56 @@ impl RenderOnce for Button {
             None if self.wide => el.w_full(),
             None => el.flex_shrink_0(),
         };
-        if self.disabled {
-            return el.children(mark).child(self.label);
-        }
-
-        let el = el
-            .cursor_pointer()
-            .tab_index(0)
-            .focus_visible(move |s| s.border_color(ink));
+        let live = !self.disabled;
+        let el = el.when(live, |el| {
+            el.cursor_pointer()
+                .tab_index(0)
+                .focus_visible(move |s| s.border_color(ink))
+        });
+        let rest = if live { self.lit } else { 0.0 };
         let el = window.with_element_namespace(self.id, |window| {
-            lit(el, radius, self.glow, self.lit, &theme, window, cx)
+            let body = if self.quiet { 0.0 } else { 1.0 };
+            glass(
+                el,
+                radius,
+                self.glow,
+                (rest, body),
+                live,
+                &theme,
+                window,
+                cx,
+            )
         });
         // An answer takes the lines it needs; the words of the others stay on one.
         let words = if answer {
-            div().flex_1().min_w_0()
+            div().relative().flex_1().min_w_0().child(label)
+        } else if titled {
+            let title = crate::motion::text_swap("title", self.label.clone());
+            div().relative().flex_1().min_w_0().truncate().child(title)
         } else {
-            div()
+            div().relative().child(label)
         };
-        let el = el.children(mark).child(words.child(self.label));
-        match self.on_click {
+        let el = match self.folded {
+            Some(folded) => el.gap(px(0.0)).child(
+                tween_on("fold", folded, move |t| {
+                    let part = |from: f32| ((t - from) * 2.0).clamp(0.0, 1.0);
+                    let words = words.opacity(1.0 - part(0.0));
+                    let mark = div().opacity(part(0.5)).children(mark);
+                    div()
+                        .flex()
+                        .items_center()
+                        .when(t < 1.0, |el| {
+                            el.child(ease_size("words-room", SizeAxis::Width, 1.0 - t, words))
+                        })
+                        .when(t > 0.0, |el| {
+                            el.child(ease_size("mark-room", SizeAxis::Width, t, mark))
+                        })
+                })
+                .duration(WORDS_SWAP),
+            ),
+            None => el.children(mark).child(words),
+        };
+        match self.on_click.filter(|_| live) {
             Some(click) => el.on_click(move |event, window, cx| {
                 cx.stop_propagation();
                 click(event, window, cx);
@@ -988,7 +1287,7 @@ mod tests {
 
     #[test]
     fn a_light_comes_from_the_lower_left_to_the_pointer_and_goes_home() {
-        let mut lit = Lit::new(0.0, hex(REST_GLOW));
+        let mut lit = Lit::new(0.0, hex(REST_GLOW), LIGHT_HOME);
         lit.bounds.set(Bounds {
             origin: point(px(100.0), px(100.0)),
             size: size(px(200.0), px(40.0)),

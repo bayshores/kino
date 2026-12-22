@@ -945,6 +945,23 @@ mod tests {
         bad
     }
 
+    /// Letters drawn by hand look childish on a control: the lettering plays over the stage only.
+    #[test]
+    fn drawn_lettering_stays_off_buttons_and_panels() {
+        let mut bad = Vec::new();
+        for source in sources() {
+            let on_stage = ["lettering.rs", "stage_word.rs", "stage_film.rs"]
+                .iter()
+                .any(|file| source.file.ends_with(file));
+            for (ix, line) in source.lines.iter().enumerate() {
+                if !on_stage && line.contains("render_word(") {
+                    bad.push(format!("  {}:{}", source.file, ix + 1));
+                }
+            }
+        }
+        assert_none("R10: drawn lettering outside the stage.", bad);
+    }
+
     #[test]
     fn no_corner_frame_brackets() {
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));

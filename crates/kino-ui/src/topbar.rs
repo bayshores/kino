@@ -10,12 +10,9 @@
 use gpui::{AnyElement, App, Div, Hsla, Window, div, prelude::*, px, relative};
 
 use crate::cinema::{ButtonSize, button};
-use crate::lettering::{CutInk, render_export_cut};
-use crate::motion::{
-    MotionSpec, SoftColor, hover_tween, mix, motion_reduced, presence_keep, presence_w, tween,
-};
+use crate::motion::{presence_keep, presence_w, tween};
 use crate::state::{ActiveRender, AppScreen, AppState, OverlayState, StageMode};
-use crate::theme::{Geometry, KinoTheme, hex, hexa};
+use crate::theme::{Geometry, KinoTheme};
 use crate::ui_rules::{ControlRole, claim_control};
 
 /// Events of the title, its menu, Export and the page strip.
@@ -71,9 +68,11 @@ where
             .child(presence_w("topbar-needs-in", needs > 0, move |t| {
                 div().opacity(t).child(pill)
             }))
-            .children(crate::drawer::agent_can_pause(state).then(|| {
-                render_agent_controls(AgentControls::of(state), theme, false, on_event.clone())
-            }));
+            .children(
+                crate::drawer::agent_can_pause(state).then(|| {
+                    render_agent_controls(AgentControls::of(state), theme, on_event.clone())
+                }),
+            );
     }
 
     let recording = state.recorder_snapshot.active || state.recording;
@@ -87,7 +86,6 @@ where
     }
 
     claim_control(ControlRole::ExportVideo, "topbar-render");
-    let running = state.voice.active_render.as_ref();
     row.child(
         div()
             .min_w(px(0.0))
@@ -95,13 +93,9 @@ where
             .flex()
             .flex_row()
             .items_center()
+            .gap(px(8.0))
             .child(render_title_box(state, theme, alone, on_event.clone()))
-            .child(ExportCut {
-                accent: crate::drawer::state_ink(state).accent,
-                dark: theme.mode.is_dark(),
-                running: running.map(|render| render.progress_pct.min(100)),
-                on_event,
-            }),
+            .child(export_button(state, theme, on_event)),
     )
 }
 
@@ -114,116 +108,55 @@ fn needs_count(state: &AppState) -> usize {
     }
 }
 
-/// Room EXPORT and the title share, so their slants run side by side.
-const CUT_OVERLAP: f32 = 14.0;
-
-/// The project's title, in the slanted shape beside EXPORT. A click opens the menu with
-/// everything the top bar used to hold.
+/// The project's title. A click opens the menu with everything the top bar used to hold.
 fn render_title_box<F>(state: &AppState, theme: &KinoTheme, alone: bool, on_event: F) -> Div
 where
     F: Fn(TopbarEvent, &mut Window, &mut App) + Clone + 'static,
 {
     claim_control(ControlRole::ProjectPicker, "topbar-project-switcher");
     let open = matches!(state.overlay, OverlayState::ProjectSwitcher);
-    let ink = crate::cinema::ink(theme);
-    let shape = if theme.mode.is_dark() {
-        hexa(0x00000052)
-    } else {
-        hexa(0xffffff99)
-    };
+    let title = button(
+        "topbar-project-switcher",
+        state.project.title.clone(),
+        theme,
+    )
+    .size(ButtonSize::Large)
+    .menu(open)
+    .wide()
+    .glow(crate::drawer::state_ink(state).accent)
+    .spoken(format!("{}, video menu", state.project.title))
+    .on_click(move |_, window, cx| on_event(TopbarEvent::ToggleProjectSwitcher, window, cx));
     div()
         .min_w(px(0.0))
         .map(|d| if alone { d.w(px(186.0)) } else { d.flex_1() })
-        .child(
-            div()
-                .id("topbar-project-switcher")
-                .role(gpui::Role::Button)
-                .aria_label(format!("{}, video menu", state.project.title))
-                .aria_expanded(open)
-                .tab_index(0)
-                .relative()
-                .h(px(44.0))
-                .w_full()
-                .pl(px(16.0))
-                .pr(px(26.0))
-                .flex()
-                .items_center()
-                .cursor_pointer()
-                .text_size(px(14.0))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(ink)
-                .focus_visible(|s| s.underline())
-                .child(hover_tween("title-shape", move |t| {
-                    let lift = mix(shape, ink.opacity(shape.a), t * 0.16);
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .child(crate::lettering::title_cut_shape(lift))
-                }))
-                .child(
-                    div()
-                        .relative()
-                        .min_w(px(0.0))
-                        .truncate()
-                        .child(crate::motion::text_swap(
-                            "switcher-words",
-                            state.project.title.clone(),
-                        )),
-                )
-                .on_click(move |_, window, cx| {
-                    on_event(TopbarEvent::ToggleProjectSwitcher, window, cx);
-                }),
-        )
+        .child(title)
 }
 
-/// EXPORT in drawn letters, lit in the color of what goes on. A click opens the export menu, or
-/// the exports while one runs.
-#[derive(IntoElement)]
-struct ExportCut<F: Fn(TopbarEvent, &mut Window, &mut App) + 'static> {
-    accent: Hsla,
-    dark: bool,
-    /// How far a running export is, in percent.
-    running: Option<u8>,
-    on_event: F,
-}
-
-impl<F: Fn(TopbarEvent, &mut Window, &mut App) + 'static> RenderOnce for ExportCut<F> {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let still = motion_reduced(cx);
-        let color = window.use_keyed_state("export-light", cx, |_, _| {
-            SoftColor::new(self.accent, MotionSpec::LIGHT)
-        });
-        let accent = color.update(cx, |color, _| {
-            color.set(self.accent, crate::motion::now());
-            color.sample(window, still)
-        });
-        let ink = if self.dark {
-            let letters = mix(hex(0xffffff), accent, 0.06);
-            CutInk::on_dark(letters, mix(accent, hex(0xffffff), 0.22), accent)
-        } else {
-            CutInk::on_light(accent, accent)
-        };
-        let spoken = match self.running {
-            Some(pct) => format!("Export, {pct}% saved"),
-            None => "Export".to_string(),
-        };
-        let (busy, on_event) = (self.running.is_some(), self.on_event);
-        render_export_cut("topbar-render", 44.0, ink, None)
-            .aria_label(spoken)
-            .tab_index(0)
-            .cursor_pointer()
-            .ml(px(-CUT_OVERLAP))
-            .rounded(px(12.0))
-            .focus_visible(move |s| s.bg(accent.opacity(0.3)))
-            .on_click(move |_, window, cx| {
-                let event = if busy {
-                    TopbarEvent::OpenRenders
-                } else {
-                    TopbarEvent::ToggleRenderMenu
-                };
-                on_event(event, window, cx);
-            })
-    }
+/// Export, lit in the color of what goes on. A click opens the export menu, or the exports while
+/// one runs.
+fn export_button<F>(state: &AppState, theme: &KinoTheme, on_event: F) -> crate::cinema::Button
+where
+    F: Fn(TopbarEvent, &mut Window, &mut App) + 'static,
+{
+    let running = state.voice.active_render.as_ref();
+    let spoken = match running {
+        Some(render) => format!("Export, {}% saved", render.progress_pct.min(100)),
+        None => "Export".to_string(),
+    };
+    let busy = running.is_some();
+    button("topbar-render", "Export", theme)
+        .size(ButtonSize::Large)
+        .glow(crate::drawer::state_ink(state).accent)
+        .lit(0.62)
+        .spoken(spoken)
+        .on_click(move |_, window, cx| {
+            let event = if busy {
+                TopbarEvent::OpenRenders
+            } else {
+                TopbarEvent::ToggleRenderMenu
+            };
+            on_event(event, window, cx);
+        })
 }
 
 /// How far a running export is, on Home, Settings and the videos page. Its click opens the
@@ -237,7 +170,7 @@ where
     div()
         .relative()
         .flex_shrink_0()
-        .rounded(px(12.0))
+        .rounded(px(22.0))
         .overflow_hidden()
         .child(
             button("topbar-render", format!("Export {pct}%"), theme)
@@ -283,26 +216,16 @@ impl AgentControls {
 
 /// Pause (or Resume) and Stop. They are on screen once: under the agent's state in the side
 /// panel, or in the floating row while the panel is shut. With a team they act on everyone.
-pub fn render_agent_controls<F>(
-    controls: AgentControls,
-    theme: &KinoTheme,
-    wide: bool,
-    on_event: F,
-) -> Div
+pub fn render_agent_controls<F>(controls: AgentControls, theme: &KinoTheme, on_event: F) -> Div
 where
     F: Fn(TopbarEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    let ink = crate::cinema::ink(theme);
     let AgentControls { held, team, glow } = controls;
-    let (word, mark, spoken) = match (held, team) {
-        (true, false) => ("Resume", "M4 2 L22 12 L4 22 Z", "Resume agent"),
-        (true, true) => ("Resume all", "", "Resume all agents"),
-        (false, true) => ("Pause all", "", "Pause all agents"),
-        (false, false) => (
-            "Pause",
-            "M4 2 L9 2 L9 22 L4 22 Z M15 2 L20 2 L20 22 L15 22 Z",
-            "Pause agent",
-        ),
+    let (word, spoken) = match (held, team) {
+        (true, false) => ("Resume", "Resume agent"),
+        (true, true) => ("Resume all", "Resume all agents"),
+        (false, true) => ("Pause all", "Pause all agents"),
+        (false, false) => ("Pause", "Pause agent"),
     };
     let (stop_word, stop_spoken) = if team {
         ("Stop all", "Stop all agents")
@@ -310,39 +233,23 @@ where
         ("Stop", "Stop agent")
     };
     let on_stop = on_event.clone();
-    let shaped = |b: crate::cinema::Button, mark: &'static str| {
-        let b = if wide { b.wide() } else { b };
-        let b = b.glow(glow);
-        if mark.is_empty() {
-            b
-        } else {
-            b.mark(crate::cinema::path_mark(mark, 12.0, ink))
-        }
-    };
-    let cell = |el: crate::cinema::Button| div().when(wide, |d| d.flex_1()).child(el);
+    let small = |b: crate::cinema::Button| b.size(ButtonSize::Small).glow(glow);
     div()
         .flex()
         .flex_row()
         .flex_shrink_0()
-        .gap(px(8.0))
-        .when(wide, |d| d.w_full())
-        .child(cell(
-            shaped(button("topbar-hold", word, theme), mark)
+        .gap(px(6.0))
+        .child(
+            small(button("topbar-hold", word, theme))
+                .lit(if held { 0.6 } else { 0.0 })
                 .spoken(spoken)
                 .on_click(move |_, window, cx| on_event(TopbarEvent::ToggleHold, window, cx)),
-        ))
-        .child(cell(
-            shaped(
-                button("topbar-stop", stop_word, theme),
-                if team {
-                    ""
-                } else {
-                    "M3 3 L21 3 L21 21 L3 21 Z"
-                },
-            )
-            .spoken(stop_spoken)
-            .on_click(move |_, window, cx| on_stop(TopbarEvent::StopAgent, window, cx)),
-        ))
+        )
+        .child(
+            small(button("topbar-stop", stop_word, theme))
+                .spoken(stop_spoken)
+                .on_click(move |_, window, cx| on_stop(TopbarEvent::StopAgent, window, cx)),
+        )
 }
 
 /// The strip over Home, Settings and the videos page: a way Home at the left (not on Home

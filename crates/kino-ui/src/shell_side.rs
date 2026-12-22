@@ -5,7 +5,9 @@ use gpui::{AnyElement, Context, PathPromptOptions, Window, div, prelude::*, px};
 
 use super::{KinoWorkspaceView, PanelResizeKind};
 use crate::decision::render_panel_question;
-use crate::drawer::{DrawerInputState, PanelEvent, render_drawer_with, render_panel_status};
+use crate::drawer::{
+    DrawerInputState, PanelEvent, render_drawer_with, render_panel_problem, render_panel_status,
+};
 use crate::input::ActiveTextField;
 use crate::live_bridge::UiCommand;
 use crate::motion::{MotionSpec, entrance};
@@ -14,10 +16,8 @@ use crate::theme::{Geometry, KinoTheme};
 use crate::tool_browser::{BrowserView, ToolClip};
 use crate::topbar::render_panel_head;
 
-/// A panel lower than this has no lettering: only the state in one line.
-const PANEL_WORD_MIN_H: f32 = 520.0;
-/// From this height the lettering is as wide as the panel.
-const PANEL_WORD_FULL_H: f32 = 800.0;
+/// How far the light of a button reaches under it.
+const GLOW_ROOM: f32 = 30.0;
 
 /// How the side panel is drawn while its box is `shown_w` wide: the width to lay it out at
 /// and its opacity. The rail keeps the box's own width; the full panel keeps `full_w` and
@@ -125,57 +125,42 @@ impl KinoWorkspaceView {
     ) -> AnyElement {
         let rail = (self.state.drawer_idle_rail && !self.state.drawer_pinned)
             || width <= Geometry::DRAWER_RAIL_W + 4.0;
-        let chat = self.render_chat_panel(theme, width, body_reveal, window, cx);
+        let entity = cx.entity().clone();
+        let on_event = move |event, window: &mut Window, cx: &mut gpui::App| {
+            entity.update(cx, |view: &mut Self, cx| {
+                view.handle_panel_event(event, window, cx);
+                cx.notify();
+            });
+        };
+        let status = (!rail).then(|| {
+            // However many agents there are, the conversation keeps its room.
+            let team_h = (room.height * 0.34).clamp(110.0, 330.0);
+            let on_event = on_event.clone();
+            render_panel_status(&self.state, theme, team_h, room.controls, on_event)
+                .into_any_element()
+        });
+        let chat = self.render_chat_panel(theme, width, status, body_reveal, window, cx);
         if rail {
             return chat;
         }
-        let compact = room.height < PANEL_WORD_MIN_H;
-        let inner_w = width - 2.0 * Geometry::PANEL_PAD;
-        // A low window keeps its room for the conversation, and for the team when there is one.
-        let low = room.height < PANEL_WORD_FULL_H;
-        let low_team = low && crate::panel_team::team_size(&self.state) > 1;
-        let word_w = match (low, low_team) {
-            (true, true) => inner_w * 0.45,
-            (true, false) => inner_w * 0.62,
-            _ => inner_w,
-        };
-        // So does it for the composer, however many agents there are.
-        let team_h = if compact {
-            130.0
-        } else if low {
-            (room.height - 500.0).max(130.0)
-        } else {
-            f32::INFINITY
-        };
-        let entity = cx.entity().clone();
-        let mut top = div()
+        let top = div()
             .id("panel-top")
             .w_full()
             // Whatever stands in it, the conversation and the composer keep their room.
             .flex_shrink(1.0)
             .min_h(px(0.0))
             .overflow_y_scroll()
-            .p(px(Geometry::PANEL_PAD))
+            .px(px(Geometry::PANEL_PAD))
+            // Room for the glow under Export, which this box would cut; it takes none from below.
+            .pb(px(GLOW_ROOM))
+            .mb(px(-GLOW_ROOM))
+            .when(room.head, |top| {
+                top.pt(px(Geometry::PANEL_PAD))
+                    .child(self.panel_head(theme, false, cx).mb(px(14.0)))
+            })
             .flex()
             .flex_col()
-            .gap(px(14.0));
-        if room.head {
-            top = top.child(self.panel_head(theme, false, cx));
-        }
-        top = top.child(render_panel_status(
-            &self.state,
-            theme,
-            word_w,
-            compact,
-            team_h,
-            room.controls,
-            move |event, window, cx| {
-                entity.update(cx, |view, cx| {
-                    view.handle_panel_event(event, window, cx);
-                    cx.notify();
-                });
-            },
-        ));
+            .child(render_panel_problem(&self.state, theme, on_event));
         // A question about pictures or takes is answered on the stage; the panel asks it.
         let on_stage = matches!(self.state.stage_mode, StageMode::Decision(_));
         let question = self
@@ -215,11 +200,7 @@ impl KinoWorkspaceView {
                     .w_full()
                     .flex_1()
                     .flex_basis(px(0.0))
-                    .min_h(px((room.height * 0.4).min(if low_team {
-                        196.0
-                    } else {
-                        240.0
-                    })))
+                    .min_h(px((room.height * 0.5).min(330.0)))
                     .flex()
                     .flex_col()
                     .child(chat),
@@ -298,6 +279,7 @@ impl KinoWorkspaceView {
         &self,
         theme: &KinoTheme,
         width: f32,
+        status: Option<AnyElement>,
         body_reveal: (f32, f32),
         window: (f32, f32),
         cx: &mut Context<Self>,
@@ -325,6 +307,7 @@ impl KinoWorkspaceView {
                 body_reveal: Some(body_reveal),
                 activity_filter_focused: self.active_field == ActiveTextField::ActivityFilter,
             },
+            status,
             move |event, window, cx| {
                 entity.update(cx, |view, cx| {
                     view.handle_drawer_event(event, window, cx);

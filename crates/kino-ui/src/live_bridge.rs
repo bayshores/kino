@@ -1903,6 +1903,8 @@ pub fn build_clean_empty_state(
         agent_missing: None,
         recording: false,
         chat_notes_only: false,
+        shown_mood: None,
+        just_worked: false,
         activity_raw_calls: false,
         projects_trash_tab: false,
         overlay: OverlayState::None,

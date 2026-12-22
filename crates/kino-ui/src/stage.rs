@@ -159,6 +159,8 @@ pub struct StageOptions {
     pub picture_away: bool,
     /// The picture shown before this one and how much of it is left, while it dissolves.
     pub leaving: Option<(Arc<RenderImage>, f32)>,
+    /// The word that plays over the stage while something new begins (`stage_word.rs`).
+    pub word: Option<(crate::lettering::Word, crate::lettering::Ink)>,
     pub on_event: Option<StageEventHandler>,
 }
 
@@ -467,6 +469,9 @@ pub fn render_live_stage(
     let prep = crate::desk_view::render_desk(state, theme, fonts, stage_w, desk_h);
     let show_prep = prep.is_some();
 
+    let stage_word = options.word;
+    let word_on_dark = theme.mode.is_dark() || !show_prep;
+
     let mut panel = div()
         .w(px(stage_w))
         .h(px(stage_h))
@@ -495,16 +500,28 @@ pub fn render_live_stage(
             "stage-material",
             show_prep,
             move |t| {
-                prep.unwrap_or_else(div)
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .w(px(stage_w))
-                    .h(px(desk_h))
-                    .overflow_hidden()
-                    .when(t < 1.0, |el| el.opacity(t))
+                let desk = prep.unwrap_or_else(div);
+                // What stands on the desk steps back while a word plays over it.
+                crate::motion::tween_on("stage-word-dims", stage_word.is_some(), move |word| {
+                    let left = t * (1.0 - 0.94 * word);
+                    desk.absolute()
+                        .top_0()
+                        .left_0()
+                        .w(px(stage_w))
+                        .h(px(desk_h))
+                        .overflow_hidden()
+                        .when(left < 1.0, |el| el.opacity(left))
+                })
+                .durations(crate::stage_word::WORD_IN, crate::stage_word::WORD_OUT)
             },
-        ));
+        ))
+        .child(
+            crate::motion::presence_keep("stage-word-moment", stage_word, move |(word, ink), t| {
+                let room = (stage_w, desk_h);
+                crate::stage_word::render_stage_word(word, ink, room, word_on_dark, t)
+            })
+            .durations(crate::stage_word::WORD_IN, crate::stage_word::WORD_OUT),
+        );
 
     // Kept in the tree while hidden so the caption can ease in and out. The desk already shows
     // what the agent is doing, so the caption stays out of its way.

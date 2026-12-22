@@ -577,7 +577,7 @@ pub fn saved_screen(
 /// A slab for a group of quiet buttons.
 pub fn button_group(theme: &KinoTheme) -> Div {
     cinema::slab(SlabTone::Shade, theme)
-        .rounded(px(12.0))
+        .rounded(px(22.0))
         .flex()
         .flex_shrink_0()
         .items_center()

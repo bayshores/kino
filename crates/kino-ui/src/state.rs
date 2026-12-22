@@ -1645,6 +1645,13 @@ pub struct AppState {
     pub agent_missing: Option<String>,
     pub recording: bool,
     pub chat_notes_only: bool,
+    /// The mood on screen, which waits out short changes (`light_field::MoodHold`). `None` = the
+    /// one the rest of the state says.
+    #[serde(skip)]
+    pub shown_mood: Option<crate::light_field::Mood>,
+    /// An agent worked a moment ago: Pause and Stop stay through the gaps between its steps.
+    #[serde(skip)]
+    pub just_worked: bool,
     pub activity_raw_calls: bool,
     pub projects_trash_tab: bool,
     pub overlay: OverlayState,
@@ -2180,6 +2187,8 @@ impl AppState {
             agent_missing: None,
             recording: false,
             chat_notes_only: false,
+            shown_mood: None,
+            just_worked: false,
             activity_raw_calls: false,
             projects_trash_tab: false,
             overlay: OverlayState::None,
