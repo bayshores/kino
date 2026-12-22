@@ -172,8 +172,8 @@ fn make_timed_anim(
 // ---------------------------------------------------------------- 1. Catalog parity & counts
 
 #[test]
-fn catalog_matches_exact_155_rule_counts_and_flags() {
-    assert_eq!(RULES.len(), 159, "must register all 159 quality rules");
+fn catalog_matches_exact_161_rule_counts_and_flags() {
+    assert_eq!(RULES.len(), 161, "must register all 161 quality rules");
 
     let mut seen = HashSet::new();
     let mut errors = 0usize;
@@ -214,10 +214,10 @@ fn catalog_matches_exact_155_rule_counts_and_flags() {
         }
     }
 
-    assert_eq!(errors, 29, "exact error gate count");
-    assert_eq!(warns, 84, "exact warn rule count");
+    assert_eq!(errors, 30, "exact error gate count");
+    assert_eq!(warns, 85, "exact warn rule count");
     assert_eq!(infos, 46, "exact info rule count");
-    assert_eq!(pixels, 13, "exact pixel rule count");
+    assert_eq!(pixels, 15, "exact pixel rule count");
     assert_eq!(finals, 1, "exact final_only gate count");
     assert_eq!(ask_only, 1, "exact ask_only count");
     assert_eq!(unlisted, 1, "exact unlisted count");
@@ -233,11 +233,13 @@ fn catalog_matches_exact_155_rule_counts_and_flags() {
         "luma_jump",
         "frozen_picture",
         "script_layer_error",
+        "program_error",
         "source_jump",
         "dark_under_title",
         "text_on_busy",
         "small_on_empty",
         "script_layer_empty",
+        "program_no_effect",
         "render_artifact",
         "reference_drift",
         "reference_range",
@@ -409,6 +411,7 @@ fn taste_notes_and_blocks_final_behave_like_js() {
         "luma_jump",
         "frozen_picture",
         "script_layer_error",
+        "program_error",
         "font_fallback",
         "text_collision",
         "text_ghost",
@@ -442,6 +445,7 @@ fn taste_notes_and_blocks_final_behave_like_js() {
     for code in [
         "damaged_clip",
         "script_layer_empty",
+        "program_no_effect",
         "render_artifact",
         "head_cut_off",
         "mute_word",
@@ -1922,11 +1926,11 @@ fn out_of_sync_and_spine_drift_and_silenced_by_work() {
 fn house_memory_signatures_and_techniques_detector() {
     assert_eq!(
         TECHNIQUES.len(),
-        58,
-        "all 58 techniques from engine/techniques.js"
+        59,
+        "the 58 techniques of engine/techniques.js and gpu-program"
     );
     let detectable = TECHNIQUES.iter().filter(|t| t.detect).count();
-    assert_eq!(detectable, 55, "55 detectable techniques");
+    assert_eq!(detectable, 56, "56 detectable techniques");
 
     let (mut doc, mut scene) = make_doc_and_scene(6.0);
     let mut h1 = make_text_layer("h1", "LAUNCH DAY", 300.0, 260.0, 96.0, 0.0, 6.0, 6.0);
@@ -4552,4 +4556,120 @@ fn monotone_caption_layout_blocks_static_corner_treadmill_and_allows_varied_titl
         "12-line transcript subtitle track must be ignored by monotone_caption_layout: {:?}",
         rep_sub.findings
     );
+}
+
+// ---------------------------------------------------------------- GPU programs
+
+/// Draws a gray of `level(time, program on)`, or fails as a broken program does; counts the frames.
+struct GrayStage<F: Fn(f64, bool) -> Option<u8> + Send + Sync> {
+    level: F,
+    drawn: std::sync::atomic::AtomicUsize,
+}
+
+impl<F: Fn(f64, bool) -> Option<u8> + Send + Sync> FrameProvider for GrayStage<F> {
+    fn render_rgba(&self, _: &str, _: f64, _: u32, _: u32) -> Result<RgbaFrame, QualityError> {
+        unreachable!("the rules pass options")
+    }
+
+    fn render_rgba_with_options(
+        &self,
+        _: &str,
+        time: f64,
+        req: &crate::pixels::RenderFrameRequest,
+    ) -> Result<RgbaFrame, QualityError> {
+        self.drawn
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let level = (self.level)(time, !req.skip_effects.contains(&"fx".to_string()));
+        let v = level.ok_or_else(|| QualityError::Program {
+            layer: "card".to_string(),
+            effect: "fx".to_string(),
+            message: "it has no picture".to_string(),
+        })?;
+        Ok(solid_frame(req.width, req.height, v, v, v, 255))
+    }
+}
+
+/// A still full-frame card with one program on it.
+fn program_stage() -> Document {
+    let (mut doc, mut scene) = make_doc_and_scene(4.0);
+    let mut card = create_layer(LayerType::Rectangle);
+    (card.id, card.name) = ("card".to_string(), "card".to_string());
+    (card.width, card.height) = (1920.0, 1080.0);
+    let code = "fn paint(uv: vec2f) -> vec4f { return layer(uv); }";
+    let made = kino_anim::create_program_animation(
+        code,
+        BTreeMap::new(),
+        &card,
+        4.0,
+        "fx",
+        &BTreeMap::new(),
+    );
+    card.animations = vec![Animation::Effect(made.expect("a program"))];
+    scene.layers = vec![card];
+    doc.scenes = vec![scene];
+    doc
+}
+
+/// The codes among `codes` that a check of the stage finds, and the frames it drew.
+fn program_findings(
+    doc: &Document,
+    level: impl Fn(f64, bool) -> Option<u8> + Send + Sync,
+    store: Option<&crate::ProbeStore>,
+) -> (Vec<String>, usize) {
+    let provider = GrayStage {
+        level,
+        drawn: Default::default(),
+    };
+    let mut ctx = CheckContext::new().with_frame_provider(&provider);
+    ctx.program_store = store;
+    let codes = ["program_error", "program_no_effect", "flashing"];
+    let options = CheckOptions {
+        codes: Some(codes.map(String::from).to_vec()),
+        ..CheckOptions::full()
+    };
+    let report = check_scene(doc, &doc.scenes[0], &options, &ctx).expect("checks");
+    let found = report.findings.into_iter().map(|f| f.rule).collect();
+    (found, provider.drawn.into_inner())
+}
+
+#[test]
+fn a_program_is_judged_by_its_pictures() {
+    let doc = program_stage();
+    let found = |level: fn(f64, bool) -> Option<u8>| program_findings(&doc, level, None).0;
+    let blink = |time: f64| {
+        if (time * 10.0) as i64 % 2 == 0 {
+            0
+        } else {
+            255
+        }
+    };
+    assert_eq!(found(|_, on| (!on).then_some(9)), ["program_error"]);
+    assert_eq!(found(|_, _| Some(9)), ["program_no_effect"]);
+    assert!(found(|_, on| Some(if on { 200 } else { 9 })).is_empty());
+    // It shows only at the very end, where the picture changes: found there, not called dead.
+    assert!(found(|t, on| Some(if on && t > 3.3 { 200 } else { 9 })).is_empty());
+    let strobe = program_findings(&doc, move |t, on| Some(if on { blink(t) } else { 9 }), None).0;
+    assert_eq!(strobe, ["flashing"]);
+    // Footage under it that flashes by itself is not the program's doing.
+    let under = program_findings(
+        &doc,
+        move |t, on| Some(blink(t).max(if on { 60 } else { 0 })),
+        None,
+    );
+    assert!(under.0.is_empty(), "{:?}", under.0);
+}
+
+#[test]
+fn a_programs_answers_are_kept_and_a_check_without_pixels_says_it_did_not_look() {
+    let (doc, store) = (program_stage(), crate::ProbeStore::new());
+    let (first, drawn) = program_findings(&doc, |_, _| Some(9), Some(&store));
+    let (again, more) = program_findings(&doc, |_, _| Some(9), Some(&store));
+    assert_eq!(first, again);
+    assert!(drawn > 100 && more == 0, "drew {drawn}, then {more}");
+
+    let ctx = CheckContext::new();
+    let report = check_scene(&doc, &doc.scenes[0], &CheckOptions::data_only(), &ctx).unwrap();
+    assert!(report.notes.iter().any(|n| n.contains("were not drawn")));
+    assert!(crate::has_program(&doc, &doc.scenes[0]));
+    assert!(report.findings.iter().all(|f| f.rule != "held_static"));
 }

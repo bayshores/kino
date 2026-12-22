@@ -1255,6 +1255,10 @@ fn motion_at(view: &CheckView, idx: usize, creep: bool) -> bool {
 /// a playing video, a moving mark, an effect animating, a fade of 0.08 or travel fast enough
 /// over the last half second.
 fn layer_moving_at(view: &CheckView, item: &ViewItem, index: usize, creep: bool) -> bool {
+    // A program's motion is seen in the finished picture, so nothing covers it.
+    if crate::programs::moves_at(view, item, index) {
+        return true;
+    }
     // A covered layer never counts: asked last, as it is the costly test.
     moves_if_shown(view, item, index, creep) && !crate::techniques::covered_at(view, item, index)
 }
@@ -1299,7 +1303,10 @@ fn moves_if_shown(view: &CheckView, item: &ViewItem, index: usize, creep: bool) 
     }
     if opacity >= 0.05
         && view.tweens_of(&item.id).iter().any(|tween| {
-            tween.keys.iter().any(|key| key.starts_with("effect."))
+            tween
+                .keys
+                .iter()
+                .any(|key| key.starts_with("effect.") && !key.starts_with("effect.program."))
                 && time > tween.start
                 && time < tween.end
         })

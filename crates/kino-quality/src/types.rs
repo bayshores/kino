@@ -29,6 +29,14 @@ pub enum QualityError {
     #[error("frame render error: {0}")]
     Render(String),
 
+    /// A GPU program (`effect`, an animation id) on `layer` did not run.
+    #[error("the program on layer {layer} did not run: {message}")]
+    Program {
+        layer: String,
+        effect: String,
+        message: String,
+    },
+
     #[error("quality check error: {0}")]
     Check(String),
 }
@@ -1407,6 +1415,8 @@ pub struct CheckContext<'a> {
     pub notes_text: Vec<String>,
     pub waivers: Vec<CheckWaiver>,
     pub frame_provider: Option<&'a dyn crate::pixels::FrameProvider>,
+    /// Keeps what a scene's programs were measured to do, so an unchanged scene is not drawn again.
+    pub program_store: Option<&'a crate::programs::ProbeStore>,
     pub fonts: Option<&'a kino_text::FontRegistry>,
     /// Draws script layers where nothing else moves, so `held_static` sees their pictures change
     /// (`script_motion.rs`). Without it a script layer counts as still.

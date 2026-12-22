@@ -1,0 +1,634 @@
+//! What a scene's GPU programs do, measured on rendered pictures. A program can be anything, so its
+//! name and code say nothing: small frames are drawn with it on and off, and a run of tiny frames
+//! at the output rate shows whether the picture moves or flashes.
+//!
+//! Only a scene with a program pays. The answers ([`ProgramReport`]) go on the check view, where
+//! the program rules, `flashing`, `held_static` and `void_text_monologue` read them.
+
+use std::collections::BTreeSet;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::{Arc, Mutex};
+
+use kino_anim::{PROGRAM_EFFECT, animation_tree_entries};
+use kino_schema::{Animation, Document, LayerType, Scene};
+
+use crate::check_view::{CheckView, ViewItem};
+use crate::pixels::{
+    FLASH_AREA, FLASH_WIDTH, FrameProvider, MAX_FLASHES, RenderFrameRequest, RgbaFrame,
+    measure_flashes, scaled_dims,
+};
+use crate::rules::motion::still_motion_at;
+use crate::types::{QualityError, ViewEffect};
+
+/// Width of the pictures compared with a program on and off.
+const COMPARE_WIDTH: u32 = 320;
+/// A channel has to differ by more than this many levels (of 255) to count as changed: drawing a
+/// layer through a program that returns it untouched stays within 4.
+const CHANGED_LEVELS: u8 = 12;
+/// Changed pixels that count as a changed picture.
+const CHANGED_PIXELS: usize = 4;
+/// Moments tried after the first three before a program is said to change nothing.
+const MORE_MOMENTS: usize = 9;
+/// Tiny frames drawn at the output rate: 20 s at 30 fps. A longer span is read in windows.
+const MOST_FRAMES: usize = 600;
+/// Seconds in one of those windows: a second to count flashes in, and room for its edges.
+const WINDOW_SECONDS: f64 = 1.2;
+/// Seconds between two frames compared for motion (`script_motion.rs` says why 0.45).
+const MOTION_STEP: f64 = 0.45;
+/// `script_frames`' bar for a changed picture: 0.5% of the pixels, moved over 24 levels.
+const MOVED_LEVELS: u8 = 24;
+const MOVED_SHARE: f64 = 0.005;
+
+/// One program, as measured.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ProgramFacts {
+    pub item_id: String,
+    pub animation_id: String,
+    pub name: String,
+    /// The first moment it did not run, and why.
+    pub error: Option<(f64, String)>,
+    /// Per compared moment: the time, the share of the picture it changes, and the share it fills
+    /// with something other than one flat color.
+    pub moments: Vec<(f64, f64, f64)>,
+}
+
+impl ProgramFacts {
+    pub fn changes_picture(&self) -> bool {
+        self.moments.iter().any(|moment| moment.1 > 0.0)
+    }
+}
+
+/// More flashes a second than allowed, gone when the program is off.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProgramFlash {
+    pub item_id: String,
+    pub from: f64,
+    pub to: f64,
+    pub worst: usize,
+    pub share: f64,
+}
+
+/// Every answer about one scene's programs.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ProgramReport {
+    pub programs: Vec<ProgramFacts>,
+    /// Stretches where the picture moved while nothing but a program could be moving it.
+    pub moving: Vec<(f64, f64)>,
+    pub flash: Option<ProgramFlash>,
+    /// Why some pictures could not be drawn, for a reason other than a program's own error.
+    pub unchecked: Option<String>,
+    /// Seconds a program is on, and how many of them were read at the output rate.
+    pub seconds: (f64, f64),
+}
+
+/// Kept reports: the newest [`ProbeStore::MOST`], the oldest out first.
+#[derive(Default)]
+pub struct ProbeStore {
+    kept: Mutex<Vec<(u64, Arc<ProgramReport>)>>,
+}
+
+impl ProbeStore {
+    pub const MOST: usize = 32;
+
+    pub const fn new() -> Self {
+        Self {
+            kept: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn get(&self, key: u64) -> Option<Arc<ProgramReport>> {
+        let kept = self.kept.lock().ok()?;
+        kept.iter()
+            .find(|(at, _)| *at == key)
+            .map(|(_, report)| Arc::clone(report))
+    }
+
+    fn keep(&self, key: u64, report: &Arc<ProgramReport>) {
+        if let Ok(mut kept) = self.kept.lock() {
+            kept.retain(|(at, _)| *at != key);
+            kept.push((key, Arc::clone(report)));
+            let over = kept.len().saturating_sub(Self::MOST);
+            kept.drain(..over);
+        }
+    }
+}
+
+fn effects_of(view: &CheckView) -> impl Iterator<Item = &ViewEffect> {
+    view.effects
+        .iter()
+        .filter(|effect| effect.effect == PROGRAM_EFFECT)
+}
+
+/// Whether a scene draws any program, its components' scenes included.
+pub fn has_program(document: &Document, scene: &Scene) -> bool {
+    let runs = |scene: &Scene| {
+        scene
+            .layers
+            .iter()
+            .map(|layer| &layer.animations)
+            .chain(std::iter::once(&scene.background_animations))
+            .filter_map(|list| animation_tree_entries(list, true, false).ok())
+            .flatten()
+            .any(|entry| {
+                matches!(&entry.animation, Animation::Effect(e) if e.effect == PROGRAM_EFFECT)
+            })
+    };
+    let parts = scene
+        .layers
+        .iter()
+        .any(|layer| layer.layer_type == LayerType::Component);
+    runs(scene) || (parts && document.scenes.iter().any(runs))
+}
+
+/// Whether the program is on the picture at a time (its first and last frames may hold).
+fn on_at(effect: &ViewEffect, time: f64) -> bool {
+    (effect.hold_before || time >= effect.start) && (effect.hold_after || time < effect.end)
+}
+
+/// Whether a program on `item` itself is on at a sample.
+fn on_item(view: &CheckView, item: &ViewItem, index: usize) -> bool {
+    effects_of(view).any(|effect| effect.item_id == item.id && on_at(effect, view.times[index]))
+}
+
+/// Whether a program moves the picture through `item` at a sample. Undrawn programs count as
+/// moving: a check without pixels cannot say they stand still.
+pub fn moves_at(view: &CheckView, item: &ViewItem, index: usize) -> bool {
+    if item.samples.opacity[index] < 0.05 || !on_item(view, item, index) {
+        return false;
+    }
+    let time = view.times[index];
+    match &view.programs {
+        Some(report) => report
+            .moving
+            .iter()
+            .any(|(from, to)| time > *from && time <= *to),
+        None => true,
+    }
+}
+
+/// Whether a program fills at least `share` of the picture with more than a flat color at a
+/// sample. Undrawn programs count, as in [`moves_at`].
+pub fn fills_at(view: &CheckView, index: usize, share: f64) -> bool {
+    let time = view.times[index];
+    effects_of(view).any(|effect| {
+        let shown = view
+            .item_by_id(&effect.item_id)
+            .is_some_and(|item| item.samples.opacity[index] >= 0.45);
+        if !shown || !on_at(effect, time) {
+            return false;
+        }
+        let Some(report) = &view.programs else {
+            return true;
+        };
+        report
+            .programs
+            .iter()
+            .filter(|facts| Some(&facts.animation_id) == effect.animation_id.as_ref())
+            .flat_map(|facts| &facts.moments)
+            .min_by(|a, b| (a.0 - time).abs().total_cmp(&(b.0 - time).abs()))
+            .is_some_and(|moment| moment.2 >= share)
+    })
+}
+
+/// Ids of the programs that can change how a text looks at a sample: on the text, on a group it is
+/// in, or on a layer above it.
+pub(crate) fn touching(view: &CheckView, text: &ViewItem, index: usize) -> bool {
+    let chain = view.chain_of(text);
+    effects_of(view).any(|effect| {
+        on_at(effect, view.times[index])
+            && view.item_by_id(&effect.item_id).is_some_and(|item| {
+                chain.iter().any(|up| up.id == item.id)
+                    || (item.z > text.z && item.samples.opacity[index] >= 0.05)
+            })
+    })
+}
+
+/// Animation ids of every program in the scene.
+pub(crate) fn ids(view: &CheckView) -> Vec<String> {
+    let found: BTreeSet<String> = effects_of(view)
+        .filter_map(|effect| effect.animation_id.clone())
+        .collect();
+    found.into_iter().collect()
+}
+
+/// The note a check without pixels carries for a scene with programs.
+pub(crate) fn note(view: &CheckView) -> Option<String> {
+    effects_of(view).next()?;
+    match &view.programs {
+        None => Some(
+            "programs were not drawn: whether they run, show, move or flash is unknown until a check with pixels."
+                .to_string(),
+        ),
+        Some(report) if report.seconds.1 + 0.05 < report.seconds.0 => Some(format!(
+            "programs were read for flashing in {:.1} of their {:.1} s, in windows spread evenly.",
+            report.seconds.1, report.seconds.0
+        )),
+        Some(_) => None,
+    }
+}
+
+/// Draws the scene, leaving out each program that turns out broken and noting it.
+struct Probe<'a> {
+    view: &'a CheckView,
+    provider: &'a dyn FrameProvider,
+    programs: Vec<ProgramFacts>,
+    broken: Vec<String>,
+    unchecked: Option<String>,
+}
+
+impl Probe<'_> {
+    fn draw(&mut self, time: f64, width: u32, without: &[String]) -> Option<RgbaFrame> {
+        let (width, height) = scaled_dims(self.view, width);
+        // Each turn leaves out one more program, so this ends.
+        for _ in 0..=self.programs.len() {
+            let request = RenderFrameRequest {
+                width,
+                height,
+                no_grain: true,
+                skip_effects: without.iter().chain(&self.broken).cloned().collect(),
+                ..RenderFrameRequest::default()
+            };
+            let why =
+                match self
+                    .provider
+                    .render_rgba_with_options(&self.view.scene_id, time, &request)
+                {
+                    Ok(frame) => return Some(frame),
+                    Err(why) => why,
+                };
+            if let QualityError::Program {
+                effect, message, ..
+            } = &why
+                && !self.broken.contains(effect)
+            {
+                let mut known = false;
+                for facts in &mut self.programs {
+                    if facts.animation_id == *effect {
+                        facts
+                            .error
+                            .get_or_insert_with(|| (time, message.trim().to_string()));
+                        known = true;
+                    }
+                }
+                if known {
+                    self.broken.push(effect.clone());
+                    continue;
+                }
+            }
+            self.unchecked
+                .get_or_insert_with(|| format!("at {time:.2} s: {why}"));
+            return None;
+        }
+        None
+    }
+}
+
+fn apart(a: &RgbaFrame, b: &RgbaFrame, levels: u8) -> Vec<usize> {
+    a.pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.pixels.as_chunks::<4>().0)
+        .enumerate()
+        .filter(|(_, (p, q))| (0..3).any(|c| p[c].abs_diff(q[c]) > levels))
+        .map(|(at, _)| at)
+        .collect()
+}
+
+/// How much of the whole picture a program fills with more than a flat color: the smaller of what
+/// it changes, and what differs from its own most common color in the box around that.
+fn filled(frame: &RgbaFrame, changed: &[usize]) -> f64 {
+    let width = frame.width as usize;
+    let color = |at: usize| [0, 1, 2].map(|c| frame.pixels[at * 4 + c]);
+    let mut counts = std::collections::HashMap::new();
+    let (mut left, mut right) = (width, 0);
+    for &at in changed {
+        *counts.entry(color(at).map(|c| c >> 4)).or_insert(0usize) += 1;
+        (left, right) = (left.min(at % width), right.max(at % width));
+    }
+    // Ties go to the smaller color, so the answer never depends on the map's order.
+    let Some((flat, _)) = counts
+        .into_iter()
+        .max_by_key(|&(key, count)| (count, std::cmp::Reverse(key)))
+    else {
+        return 0.0;
+    };
+    let (top, bottom) = (changed[0] / width, changed[changed.len() - 1] / width);
+    let other = (top..=bottom)
+        .flat_map(|y| (left..=right).map(move |x| y * width + x))
+        .filter(|&at| {
+            let color = color(at);
+            (0..3).any(|c| (flat[c] * 16 + 8).abs_diff(color[c]) > 20)
+        })
+        .count();
+    other.min(changed.len()) as f64 * 4.0 / frame.pixels.len().max(4) as f64
+}
+
+/// The output frames to draw between `spans`: all of them when they fit, else windows spread over
+/// the whole and one frame each [`MOTION_STEP`] between.
+fn ticks_of(on: &[usize], rate: f64) -> (BTreeSet<usize>, usize) {
+    if on.len() <= MOST_FRAMES {
+        return (on.iter().copied().collect(), on.len());
+    }
+    let step = ((MOTION_STEP * rate).round() as usize).max(1);
+    let sparse: Vec<usize> = on.iter().copied().step_by(step).collect();
+    // A very long span keeps half the frames for the windows, its steps further apart.
+    let thin = sparse.len().div_ceil(MOST_FRAMES / 2).max(1);
+    let mut ticks: BTreeSet<usize> = sparse.into_iter().step_by(thin).collect();
+    let window = ((WINDOW_SECONDS * rate).ceil() as usize).max(2);
+    let windows = ((MOST_FRAMES - ticks.len()) / window).max(1);
+    let mut read = 0;
+    for turn in 0..windows {
+        let first = (on.len() - window) * turn / windows.saturating_sub(1).max(1);
+        ticks.extend(&on[first..first + window]);
+        read += window;
+    }
+    (ticks, read.min(on.len()))
+}
+
+/// Measures the programs of `view`, or `None` when it has none. `rate` is the output's frame rate.
+fn measure(view: &CheckView, provider: &dyn FrameProvider, rate: f64) -> ProgramReport {
+    let effects: Vec<&ViewEffect> = effects_of(view).collect();
+    let mut probe = Probe {
+        view,
+        provider,
+        programs: effects
+            .iter()
+            .map(|effect| ProgramFacts {
+                item_id: effect.item_id.clone(),
+                animation_id: effect.animation_id.clone().unwrap_or_default(),
+                name: effect.name.clone().unwrap_or_default(),
+                ..ProgramFacts::default()
+            })
+            .collect(),
+        broken: Vec::new(),
+        unchecked: None,
+    };
+    // A hidden layer's program still counts while another program reads it, so a program with no
+    // visible moment is tried whenever it is on.
+    let shown = |effect: &ViewEffect, index: usize| {
+        on_at(effect, view.times[index])
+            && view
+                .item_by_id(&effect.item_id)
+                .is_some_and(|item| item.samples.opacity[index] > 0.02)
+    };
+    let spans: Vec<Vec<usize>> = effects
+        .iter()
+        .map(|effect| {
+            let all = 0..view.times.len();
+            let seen: Vec<usize> = all.clone().filter(|&i| shown(effect, i)).collect();
+            if seen.is_empty() {
+                all.filter(|&i| on_at(effect, view.times[i])).collect()
+            } else {
+                seen
+            }
+        })
+        .collect();
+
+    // 1. Tiny frames at the output rate.
+    let count = (view.duration * rate).round().max(1.0) as usize;
+    let mut wanted = vec![false; view.times.len()];
+    for &index in spans.iter().flatten() {
+        wanted[index] = true;
+    }
+    let on: Vec<usize> = (0..count)
+        .filter(|&tick| wanted[view.frame_at(tick as f64 / rate)])
+        .collect();
+    let (ticks, read) = ticks_of(&on, rate);
+    let mut frames: Vec<(usize, RgbaFrame)> = Vec::with_capacity(ticks.len());
+    for tick in ticks {
+        if probe.unchecked.is_some() {
+            break;
+        }
+        if let Some(frame) = probe.draw(tick as f64 / rate, FLASH_WIDTH, &[]) {
+            frames.push((tick, frame));
+        }
+    }
+
+    // 2. Each program on and off.
+    for (at, span) in spans.iter().enumerate() {
+        compare(&mut probe, at, span, &frames, rate);
+    }
+
+    // 3. Motion, only where nothing else moves, so it is the program's.
+    let mut moving = Vec::new();
+    let step = (MOTION_STEP * rate).round() as usize;
+    let mut last: Option<(usize, &RgbaFrame)> = None;
+    for (tick, frame) in &frames {
+        let Some((from, before)) = last else {
+            last = Some((*tick, frame));
+            continue;
+        };
+        if tick - from < step.max(1) {
+            continue;
+        }
+        last = Some((*tick, frame));
+        let (start, end) = (from as f64 / rate, *tick as f64 / rate);
+        let least = (MOVED_SHARE * (frame.width * frame.height) as f64).max(1.0);
+        if !still_motion_at(view, view.frame_at(end))
+            && apart(before, frame, MOVED_LEVELS).len() as f64 >= least
+        {
+            moving.push((start, end));
+        }
+    }
+
+    let flash = flash_of(&mut probe, &effects, &frames, rate);
+    ProgramReport {
+        programs: probe.programs,
+        moving,
+        flash,
+        unchecked: probe.unchecked,
+        seconds: (on.len() as f64 / rate, read as f64 / rate),
+    }
+}
+
+/// Fills in the moments of program `at`: three spread over its span, then the moments the picture
+/// changed most and some more, until one shows a difference.
+fn compare(
+    probe: &mut Probe<'_>,
+    at: usize,
+    span: &[usize],
+    frames: &[(usize, RgbaFrame)],
+    rate: f64,
+) {
+    if span.is_empty() {
+        return;
+    }
+    let view = probe.view;
+    let id = probe.programs[at].animation_id.clone();
+    let spread = |share: f64| view.times[span[((span.len() - 1) as f64 * share).round() as usize]];
+    let mut pulses: Vec<(usize, f64)> = frames
+        .windows(2)
+        .filter(|pair| span.contains(&view.frame_at(pair[1].0 as f64 / rate)))
+        .map(|pair| {
+            let changed = apart(&pair[0].1, &pair[1].1, CHANGED_LEVELS).len();
+            (changed, pair[1].0 as f64 / rate)
+        })
+        .filter(|pulse| pulse.0 > 0)
+        .collect();
+    pulses.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.total_cmp(&b.1)));
+    let more = pulses
+        .into_iter()
+        .take(MORE_MOMENTS - 4)
+        .map(|pulse| pulse.1)
+        .chain([0.0, 0.1, 0.9, 1.0].map(spread));
+    let times: Vec<f64> = [0.25, 0.5, 0.75]
+        .map(spread)
+        .into_iter()
+        .chain(more)
+        .collect();
+    for (turn, time) in times.into_iter().enumerate() {
+        if turn >= 3 && probe.programs[at].changes_picture() {
+            break;
+        }
+        let Some(with) = probe.draw(time, COMPARE_WIDTH, &[]) else {
+            return;
+        };
+        if probe.programs[at].error.is_some() {
+            return;
+        }
+        let Some(without) = probe.draw(time, COMPARE_WIDTH, std::slice::from_ref(&id)) else {
+            return;
+        };
+        let changed = apart(&with, &without, CHANGED_LEVELS);
+        let share = if changed.len() < CHANGED_PIXELS {
+            0.0
+        } else {
+            changed.len() as f64 * 4.0 / with.pixels.len().max(4) as f64
+        };
+        let fill = filled(&with, &changed);
+        probe.programs[at].moments.push((time, share, fill));
+    }
+}
+
+/// The worst flashing in the tiny frames, when it stops with the programs off.
+fn flash_of(
+    probe: &mut Probe<'_>,
+    effects: &[&ViewEffect],
+    frames: &[(usize, RgbaFrame)],
+    rate: f64,
+) -> Option<ProgramFlash> {
+    // Two seconds at a time, a second apart: long enough to hold any one second whole.
+    let second = (rate.round() as usize).max(1);
+    let (first, last) = (frames.first()?.0, frames.last()?.0);
+    let mut worst: Option<(usize, f64, usize, usize)> = None;
+    let mut from = first;
+    while from <= last {
+        let part = part_of(frames, from, from + 2 * second);
+        let (flashes, share) = measure_flashes(&part, rate);
+        if flashes > MAX_FLASHES
+            && share >= FLASH_AREA
+            && worst.is_none_or(|w| (share, flashes) > (w.1, w.0))
+        {
+            worst = Some((flashes, share, from, from + 2 * second));
+        }
+        from += second;
+    }
+    let (worst, share, from, to) = worst?;
+    let ticks: Vec<usize> = part_of(frames, from, to).iter().map(|(t, _)| *t).collect();
+    let (start, end) = (*ticks.first()? as f64 / rate, *ticks.last()? as f64 / rate);
+    let mut calm = |without: &[String]| {
+        let mut drawn = Vec::with_capacity(ticks.len());
+        for &tick in &ticks {
+            drawn.push((tick, probe.draw(tick as f64 / rate, FLASH_WIDTH, without)?));
+        }
+        let part: Vec<(usize, &RgbaFrame)> = drawn.iter().map(|(t, f)| (*t, f)).collect();
+        let (flashes, share) = measure_flashes(&part, rate);
+        Some(flashes <= MAX_FLASHES || share < FLASH_AREA)
+    };
+    let here: Vec<&ViewEffect> = effects
+        .iter()
+        .copied()
+        .filter(|effect| on_at(effect, start) || on_at(effect, end))
+        .collect();
+    let id = |effect: &ViewEffect| effect.animation_id.clone().unwrap_or_default();
+    let every: Vec<String> = here.iter().map(|effect| id(effect)).collect();
+    // Footage or a fade that flashes by itself is not the program's doing.
+    if calm(&every) == Some(false) {
+        return None;
+    }
+    let mut cause = here.first().copied()?;
+    if here.len() > 1 {
+        for &effect in &here {
+            if calm(&[id(effect)]) == Some(true) {
+                cause = effect;
+                break;
+            }
+        }
+    }
+    Some(ProgramFlash {
+        item_id: cause.item_id.clone(),
+        from: start,
+        to: end,
+        worst,
+        share,
+    })
+}
+
+fn part_of(frames: &[(usize, RgbaFrame)], from: usize, to: usize) -> Vec<(usize, &RgbaFrame)> {
+    frames
+        .iter()
+        .filter(|(tick, _)| (from..to).contains(tick))
+        .map(|(tick, frame)| (*tick, frame))
+        .collect()
+}
+
+/// Names a report by all that decides it: the scene (its programs' code is in it), the other
+/// scenes when components may draw them, the document's other fields, and both frame rates.
+fn key_of(document: &Document, view: &CheckView, rate: f64) -> u64 {
+    let mut hash = DefaultHasher::new();
+    for scene in &document.scenes {
+        if scene.id == view.scene_id || !document.extra.is_empty() {
+            serde_json::to_string(scene)
+                .unwrap_or_default()
+                .hash(&mut hash);
+        }
+    }
+    serde_json::to_string(&document.extra)
+        .unwrap_or_default()
+        .hash(&mut hash);
+    (view.scene_id.as_str(), rate.to_bits(), view.fps.to_bits()).hash(&mut hash);
+    hash.finish()
+}
+
+/// Measures the scene's programs, or takes the answers kept for the same scene, and puts them on
+/// the view. Nothing happens in a scene without a program.
+pub fn probe_programs(
+    document: &Document,
+    view: &mut CheckView,
+    provider: &dyn FrameProvider,
+    rate: f64,
+    store: Option<&ProbeStore>,
+) {
+    if effects_of(view).next().is_none() || view.times.is_empty() {
+        return;
+    }
+    // Drawn from here on: motion no longer assumes that an undrawn program moves.
+    view.programs = Some(Arc::default());
+    let key = key_of(document, view, rate);
+    let report = store.and_then(|store| store.get(key)).unwrap_or_else(|| {
+        let report = Arc::new(measure(view, provider, rate));
+        // A failure may come from something outside the scene (a depth map not made yet), so it is
+        // asked again.
+        let failed =
+            report.unchecked.is_some() || report.programs.iter().any(|p| p.error.is_some());
+        if let Some(store) = store
+            && !failed
+        {
+            store.keep(key, &report);
+        }
+        report
+    });
+    view.programs = Some(report);
+    let count = view.times.len();
+    let moving: Vec<Vec<usize>> = view
+        .items
+        .iter()
+        .map(|item| (0..count).filter(|&i| moves_at(view, item, i)).collect())
+        .collect();
+    for (item, indexes) in view.items.iter_mut().zip(moving) {
+        for index in indexes {
+            item.samples.moving.get_or_insert_with(|| vec![0u8; count])[index] = 1;
+        }
+    }
+}

@@ -26,8 +26,32 @@ const STATE_SIDES: (f32, f32) = (64.0, 2_048.0);
 
 type Tree = Rc<RenderTree>;
 
+/// `with_effect` names the effect.
 fn problem(node: &RenderNode, what: impl std::fmt::Display) -> RenderError {
-    RenderError::Render(format!("the program on \"{}\": {what}", node.name))
+    RenderError::Program {
+        layer: node.id.clone(),
+        name: node.name.clone(),
+        effect: String::new(),
+        message: what.to_string(),
+    }
+}
+
+/// Names the effect that failed, unless a program it reads failed first.
+pub(super) fn with_effect(err: RenderError, fx: &EvaluatedEffect) -> RenderError {
+    match err {
+        RenderError::Program {
+            layer,
+            name,
+            effect,
+            message,
+        } if effect.is_empty() => RenderError::Program {
+            layer,
+            name,
+            effect: fx.operation_id.clone(),
+            message,
+        },
+        other => other,
+    }
 }
 
 fn no_ids() -> &'static HashSet<&'static str> {
@@ -95,6 +119,7 @@ fn state_key(p: &mut NodePassCtx<'_>, node: &RenderNode, fx: &EvaluatedEffect, k
                     .hash(&mut hash);
             }
             p.opts.design.hash(&mut hash);
+            p.opts.skip_effects.hash(&mut hash);
             (p.out_w, p.out_h).hash(&mut hash);
             let known = hash.finish();
             p.scene_hash = Some(known);

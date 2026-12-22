@@ -72,8 +72,19 @@ fn sample_tree(
         fonts: Some(fonts),
         shape_text,
     };
-    build_render_tree(doc, scene_id, time, &tree_opts)
-        .map_err(|e| RenderError::Render(e.to_string()))
+    let mut tree = build_render_tree(doc, scene_id, time, &tree_opts)
+        .map_err(|e| RenderError::Render(e.to_string()))?;
+    if !opts.skip_effects.is_empty() {
+        drop_effects(&mut tree.nodes, &opts.skip_effects);
+    }
+    Ok(tree)
+}
+
+fn drop_effects(nodes: &mut [RenderNode], skip: &[String]) {
+    for node in nodes {
+        node.effects.retain(|fx| !skip.contains(&fx.operation_id));
+        drop_effects(&mut node.children, skip);
+    }
 }
 
 /// How far (scene pixels) the fastest corner of any shown layer moves between two trees of the
@@ -168,6 +179,8 @@ pub struct RenderFrameOptions {
     pub solo: Option<Vec<String>>,
     /// Optional CSS solid color overriding the scene background.
     pub background_override: Option<String>,
+    /// Animation ids of effects left out of the picture (a check draws a program on and off).
+    pub skip_effects: Vec<String>,
     /// Clear the canvas to transparent `(0, 0, 0, 0)` instead of drawing the scene background.
     pub transparent_background: bool,
 }
@@ -188,6 +201,7 @@ impl Default for RenderFrameOptions {
             hide: Vec::new(),
             solo: None,
             background_override: None,
+            skip_effects: Vec::new(),
             transparent_background: false,
         }
     }
@@ -494,16 +508,7 @@ impl GpuCompositor {
         opts: &RenderFrameOptions,
         external: Option<&dyn ExternalLayerSource>,
     ) -> Result<(u32, u32, bool), RenderError> {
-        let base_tree = {
-            let tree_opts = RenderTreeOptions {
-                design: opts.design,
-                include_finish: opts.include_finish,
-                fonts: Some(&self.fonts),
-                shape_text: true,
-            };
-            build_render_tree(doc, scene_id, time, &tree_opts)
-                .map_err(|e| RenderError::Render(e.to_string()))?
-        };
+        let base_tree = sample_tree(doc, scene_id, time, opts, &self.fonts, true)?;
         let color_space = doc
             .scenes
             .iter()
@@ -2296,7 +2301,8 @@ fn apply_post_stack(
 
     for fx in &all_fx {
         if let Some(call) = &fx.program {
-            programs::run(p, enc, node, (fx, call), &cur, backdrop_dest, &nxt)?;
+            programs::run(p, enc, node, (fx, call), &cur, backdrop_dest, &nxt)
+                .map_err(|e| programs::with_effect(e, fx))?;
             std::mem::swap(&mut cur, &mut nxt);
             continue;
         }

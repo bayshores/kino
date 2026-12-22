@@ -143,6 +143,19 @@ fn step(uv: vec2f) -> vec4f {
 fn paint(uv: vec2f) -> vec4f { return vec4f(vec3f(state(uv).y * 3.0), 1.0); }
 ```
 
+## What check says
+
+`check` draws each program on and off and reads its pictures, never its name.
+
+- `program_error`: it does not run at a checked time (the reason and the second are given), or the
+  scene could not be drawn. A final render is refused until it does.
+- `program_no_effect`: the picture is the same with it on and off. Change it until it shows, or remove it.
+- `flashing`: more than 3 flashes a second over 2.8% of the frame that stop when the program is off.
+- Motion, a filled frame and recolored text count as drawn: a moving program ends `held_static`,
+  one that fills 20% of the frame with more than a flat color ends `void_text_monologue`, and
+  `contrast` measures the letters the program draws.
+- `check {pixels:false}` draws nothing, so it says programs were not judged.
+
 ## Getting past the obvious one
 
 - Decide what the thing is made of (wax, tape, smoke, paper, wire, light, water) and what forces

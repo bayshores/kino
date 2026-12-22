@@ -1,0 +1,234 @@
+//! Checks of GPU programs on the pictures they really draw.
+
+use std::collections::BTreeMap;
+
+use kino_anim::create_program_animation;
+use kino_quality::{CheckContext, CheckOptions, Finding, ProbeStore, check_scene};
+use kino_schema::{Animation, Document, Layer, LayerType, Paint, TextAlign, create_document};
+use kino_schema::{create_layer_with_id, create_scene_with_id};
+
+use crate::quality_bridge::GpuFrameProvider;
+
+const W: f64 = 640.0;
+const H: f64 = 360.0;
+
+fn shape(kind: LayerType, id: &str, at: [f64; 4], fill: &str) -> Layer {
+    let mut layer = create_layer_with_id(kind, id);
+    layer.name = id.to_string();
+    [layer.x, layer.y, layer.width, layer.height] = at;
+    layer.fill = Paint::solid(fill);
+    layer
+}
+
+fn backdrop(fill: &str) -> Layer {
+    shape(LayerType::Rectangle, "back", [0.0, 0.0, W, H], fill)
+}
+
+fn text(id: &str, words: &str, y: f64, size: f64, fill: &str) -> Layer {
+    let mut layer = shape(LayerType::Text, id, [40.0, y, W - 80.0, size * 1.4], fill);
+    layer.text = words.to_string();
+    layer.font_size = size;
+    layer.font_family = "Inter".to_string();
+    layer.font_weight = 700.0;
+    layer.text_align = TextAlign::Center;
+    layer
+}
+
+fn with_program(mut layer: Layer, seconds: f64, code: &str) -> Layer {
+    let id = format!("{}-fx", layer.id);
+    let made =
+        create_program_animation(code, BTreeMap::new(), &layer, seconds, id, &BTreeMap::new());
+    let made = made.expect("the program's settings read");
+    layer.animations.push(Animation::Effect(made));
+    layer
+}
+
+fn film(layers: Vec<Layer>, seconds: f64) -> Document {
+    let mut scene = create_scene_with_id("s");
+    (scene.width, scene.height, scene.duration) = (W, H, seconds);
+    scene.background = Paint::solid("#000000");
+    scene.layers = layers;
+    let mut doc = create_document();
+    doc.scenes = vec![scene];
+    doc
+}
+
+fn findings(doc: &Document, codes: &[&str]) -> Vec<Finding> {
+    findings_at(doc, codes, 30.0)
+}
+
+fn findings_at(doc: &Document, codes: &[&str], fps: f64) -> Vec<Finding> {
+    let provider = GpuFrameProvider::new(doc.clone()).expect("a GPU");
+    let mut ctx = CheckContext::new().with_frame_provider(&provider);
+    ctx.output_fps = fps;
+    let options = CheckOptions {
+        codes: Some(codes.iter().map(ToString::to_string).collect()),
+        ..CheckOptions::full()
+    };
+    let report = check_scene(doc, &doc.scenes[0], &options, &ctx).expect("checks");
+    report.findings
+}
+
+const RULES: &[&str] = &["program_error", "program_no_effect", "flashing"];
+
+const DRIFT: &str = "fn paint(uv: vec2f) -> vec4f { return vec4f(vec3f(step(0.5, fract(uv.x * 4.0 + time * 0.3))), 1.0); }";
+
+#[test]
+fn a_broken_a_dead_and_a_strobing_program_are_each_found() {
+    let one = |code: &str| {
+        let doc = film(vec![with_program(backdrop("#803020"), 2.0, code)], 2.0);
+        findings(&doc, RULES)
+    };
+    let dead = one("fn paint(uv: vec2f) -> vec4f { return layer(uv); }");
+    assert_eq!(dead.len(), 1, "{dead:?}");
+    assert_eq!(dead[0].rule, "program_no_effect");
+    assert_eq!(dead[0].item_id.as_deref(), Some("back"));
+
+    let strobe = one(
+        "fn paint(uv: vec2f) -> vec4f { return vec4f(vec3f(step(0.5, fract(time * 6.0))), 1.0); }",
+    );
+    assert_eq!(strobe.len(), 1, "{strobe:?}");
+    assert_eq!(strobe[0].rule, "flashing");
+
+    // No depth map is made for a plain shape: the program compiles and then cannot run.
+    let broken = one("fn paint(uv: vec2f) -> vec4f { return vec4f(vec3f(depth(uv)), 1.0); }");
+    assert_eq!(broken.len(), 1, "{broken:?}");
+    assert_eq!(broken[0].rule, "program_error");
+    assert!(broken[0].message.contains("depth"), "{}", broken[0].message);
+
+    assert!(one(DRIFT).is_empty());
+}
+
+#[test]
+fn one_broken_program_does_not_hide_what_the_others_do() {
+    let broken = "fn paint(uv: vec2f) -> vec4f { return vec4f(vec3f(depth(uv)), 1.0); }";
+    let dead = "fn paint(uv: vec2f) -> vec4f { return layer(uv); }";
+    let card = shape(
+        LayerType::Rectangle,
+        "card",
+        [60.0, 60.0, 200.0, 120.0],
+        "#ffffff",
+    );
+    let doc = film(
+        vec![
+            with_program(backdrop("#803020"), 2.0, broken),
+            with_program(card, 2.0, dead),
+        ],
+        2.0,
+    );
+    let found: Vec<(String, Option<String>)> = findings(&doc, RULES)
+        .into_iter()
+        .map(|f| (f.rule, f.item_id))
+        .collect();
+    assert!(found.contains(&("program_error".into(), Some("back".into()))));
+    assert!(found.contains(&("program_no_effect".into(), Some("card".into()))));
+}
+
+#[test]
+fn an_end_card_a_program_moves_is_not_held_and_a_still_program_is() {
+    let one = |code: &str| {
+        let words = text("end", "Out now", 140.0, 60.0, "#ffffff");
+        let doc = film(
+            vec![with_program(backdrop("#102030"), 8.0, code), words],
+            8.0,
+        );
+        findings(&doc, &["held_static"])
+    };
+    assert!(one(DRIFT).is_empty(), "{:?}", one(DRIFT));
+    let still =
+        one("fn paint(uv: vec2f) -> vec4f { return vec4f(uv.x * 0.2, uv.y * 0.2, 0.3, 1.0); }");
+    assert_eq!(
+        still.len(),
+        1,
+        "a program that never moves holds nothing up"
+    );
+}
+
+#[test]
+fn text_a_program_recolors_is_measured_as_drawn() {
+    // Its fill is a readable white, or an unreadable near-black; the program says otherwise.
+    let one = |fill: &str, code: &str| {
+        let words = text("words", "Made by hand", 130.0, 64.0, fill);
+        let doc = film(
+            vec![backdrop("#101010"), with_program(words, 3.0, code)],
+            3.0,
+        );
+        findings(&doc, &["contrast"])
+    };
+    let dim = one(
+        "#ffffff",
+        "fn paint(uv: vec2f) -> vec4f { return vec4f(0.12, 0.12, 0.12, layer(uv).a); }",
+    );
+    assert_eq!(dim.len(), 1, "{dim:?}");
+    assert_eq!(dim[0].item_id.as_deref(), Some("words"));
+    let lit = one(
+        "#141414",
+        "fn paint(uv: vec2f) -> vec4f { return vec4f(1.0, 0.9, 0.6, layer(uv).a); }",
+    );
+    assert!(lit.is_empty(), "{lit:?}");
+}
+
+#[test]
+fn text_over_a_picture_a_program_draws_is_no_void() {
+    let one = |code: &str| {
+        let mut layers = vec![with_program(backdrop("#000000"), 12.0, code)];
+        for (i, words) in ["It starts small", "Then it grows", "Now it is yours"]
+            .into_iter()
+            .enumerate()
+        {
+            let mut line = text(&format!("t{i}"), words, 160.0, 28.0, "#ffffff");
+            let from = i as f64 * 3.4;
+            for (at, kind) in [(0.0, "hide"), (from, "show"), (from + 3.2, "hide")] {
+                let made = serde_json::json!({
+                    "kind": kind, "id": format!("t{i}-{at}-{kind}"), "name": "", "start": at,
+                    "enabled": true
+                });
+                if at > 0.0 || kind == "show" || from > 0.0 {
+                    line.animations
+                        .push(serde_json::from_value(made).expect("reads"));
+                }
+            }
+            layers.push(line);
+        }
+        // Few frames: this rule reads the compared moments, not the fast ones.
+        findings_at(&film(layers, 12.0), &["void_text_monologue"], 6.0)
+    };
+    assert_eq!(
+        one("fn paint(uv: vec2f) -> vec4f { return vec4f(0.05, 0.06, 0.1, 1.0); }").len(),
+        1,
+        "one flat color is still a void"
+    );
+    assert!(one(DRIFT).is_empty());
+}
+
+/// Hand-run: the time a full check of a small film takes with and without a program.
+#[test]
+#[ignore = "prints timings"]
+fn time_of_a_check() {
+    let film_of = |program: bool| {
+        let back = backdrop("#203040");
+        let back = if program {
+            with_program(back, 12.0, DRIFT)
+        } else {
+            back
+        };
+        let mut layers = vec![back];
+        for i in 0..8 {
+            let y = 30.0 + 38.0 * f64::from(i);
+            layers.push(text(&format!("t{i}"), "A few words", y, 24.0, "#ffffff"));
+        }
+        film(layers, 12.0)
+    };
+    for program in [false, true] {
+        let doc = film_of(program);
+        let provider = GpuFrameProvider::new(doc.clone()).expect("a GPU");
+        let store = ProbeStore::new();
+        let mut ctx = CheckContext::new().with_frame_provider(&provider);
+        ctx.program_store = Some(&store);
+        for turn in ["first", "again"] {
+            let began = std::time::Instant::now();
+            check_scene(&doc, &doc.scenes[0], &CheckOptions::full(), &ctx).expect("checks");
+            println!("program {program}, {turn}: {:?}", began.elapsed());
+        }
+    }
+}

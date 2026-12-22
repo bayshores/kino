@@ -1,8 +1,8 @@
-//! Complete 159-rule quality catalog and execution runner.
+//! Complete 161-rule quality catalog and execution runner.
 //!
 //! Objective-gate catalog:
-//! - 159 rules total: 29 `Error`, 84 `Warn`, 46 `Info`
-//! - 13 pixel rules (`needs_pixels: true`)
+//! - 161 rules total: 30 `Error`, 85 `Warn`, 46 `Info`
+//! - 15 pixel rules (`needs_pixels: true`)
 //! - 1 `final_only` gate (`effect_fit`)
 //! - 1 `ask_only` rule (`source_jump`)
 //! - 1 `unlisted` rule (`script_layer_error`)
@@ -18,9 +18,9 @@ use crate::auto_fix::{fix_ops_for, keep_layouts};
 use crate::check_view::{CheckView, CheckViewOptions, create_check_view};
 use crate::pixels::{
     CachedFrameProvider, check_contrast, check_dark_under_title, check_flashing,
-    check_frozen_picture, check_luma_jump, check_reference_drift, check_reference_range,
-    check_render_artifact, check_script_layer_empty, check_script_layer_error,
-    check_small_on_empty, check_source_jump, check_text_on_busy,
+    check_frozen_picture, check_luma_jump, check_program_error, check_program_no_effect,
+    check_reference_drift, check_reference_range, check_render_artifact, check_script_layer_empty,
+    check_script_layer_error, check_small_on_empty, check_source_jump, check_text_on_busy,
 };
 use crate::rules::{
     audio, direction, footage, layout, motion, style, tells, typography, voice_bed,
@@ -34,7 +34,7 @@ use crate::waivers::{stale_waivers, waivers_for};
 /// Evaluator signature for all 146 non-pixel rules.
 pub type DataRuleFn = fn(&CheckView, &CheckContext<'_>) -> Vec<Finding>;
 
-/// Evaluator signature for all 13 pixel rules.
+/// Evaluator signature for all 15 pixel rules.
 pub type PixelRuleFn = fn(&CheckView, &CheckContext<'_>, &CachedFrameProvider<'_>) -> Vec<Finding>;
 
 /// Rule execution kind.
@@ -44,7 +44,7 @@ pub enum RuleEvaluator {
     Pixel(PixelRuleFn),
 }
 
-/// Static catalog entry for one of the 159 quality rules.
+/// Static catalog entry for one of the 161 quality rules.
 #[derive(Clone, Copy)]
 pub struct RuleSpec {
     pub code: &'static str,
@@ -143,6 +143,7 @@ pub const FINAL_GATES: &[&str] = &["effect_fit"];
 pub const TECHNICAL_WARN_GATES: &[&str] = &[
     "damaged_clip",
     "script_layer_empty",
+    "program_no_effect",
     "render_artifact",
     "frozen_screen",
     "screen_unreadable",
@@ -170,7 +171,7 @@ pub const SILENCED_BY: &[(&str, &[&str])] = &[
     ("text_slides", &["hold"]),
 ];
 
-/// Canonical 159-rule quality catalog in evaluation order.
+/// Canonical 161-rule quality catalog in evaluation order.
 pub static RULES: &[RuleSpec] = &[
     // 1..28: Error gates
     data_rule(
@@ -256,6 +257,15 @@ pub static RULES: &[RuleSpec] = &[
         "a script layer's module draws its first, middle and last visible frame without error",
         false,
         true,
+        false,
+    ),
+    pixel_rule(
+        "program_error",
+        Severity::Error,
+        check_program_error,
+        "every GPU program runs, and a scene with one can be drawn to check it",
+        false,
+        false,
         false,
     ),
     data_rule(
@@ -620,6 +630,15 @@ pub static RULES: &[RuleSpec] = &[
         Severity::Warn,
         check_script_layer_empty,
         "a script layer draws something at its first, middle or last visible frame",
+        false,
+        false,
+        false,
+    ),
+    pixel_rule(
+        "program_no_effect",
+        Severity::Warn,
+        check_program_no_effect,
+        "a GPU program changes the picture: frames with it on and off differ",
         false,
         false,
         false,
@@ -1671,6 +1690,8 @@ pub fn run_quality(
         ));
     }
 
+    notes.extend(crate::programs::note(view));
+
     let use_pixels = options.pixels && ctx.frame_provider.is_some();
     let chosen: Vec<&RuleSpec> = RULES
         .iter()
@@ -1856,6 +1877,16 @@ pub fn run_data_quality(
     run_quality(view, &options, ctx, document_waivers)
 }
 
+/// The rules that read what programs do; a check of others alone does not draw them.
+const PROGRAM_RULES: &[&str] = &[
+    "program_error",
+    "program_no_effect",
+    "flashing",
+    "contrast",
+    "held_static",
+    "void_text_monologue",
+];
+
 /// Build a `CheckView` for a scene and execute quality checks.
 pub fn check_scene(
     document: &Document,
@@ -1871,6 +1902,22 @@ pub fn check_scene(
     let mut view = create_check_view(document, &scene.id, &view_opts)?;
     if let Some(pictures) = ctx.script_pictures {
         crate::script_motion::apply_script_motion(&mut view, pictures);
+    }
+    if options.pixels
+        && let Some(provider) = ctx.frame_provider
+        && (options.codes.as_ref()).is_none_or(|codes| {
+            codes
+                .iter()
+                .any(|code| PROGRAM_RULES.contains(&code.as_str()))
+        })
+    {
+        let rate = options.sample_fps.filter(|fps| *fps >= 20.0);
+        let rate = rate.unwrap_or(if ctx.output_fps > 0.0 {
+            ctx.output_fps
+        } else {
+            30.0
+        });
+        crate::programs::probe_programs(document, &mut view, provider, rate, ctx.program_store);
     }
     let doc_waivers = document.check_waivers.as_deref().unwrap_or(&[]);
     Ok(run_quality(&view, options, ctx, doc_waivers))
