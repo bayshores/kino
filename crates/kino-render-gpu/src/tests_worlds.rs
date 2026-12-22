@@ -2,13 +2,14 @@
 
 use std::collections::BTreeMap;
 
-use kino_anim::create_program_animation;
+use kino_anim::{RenderTreeOptions, build_render_tree, create_program_animation};
 use kino_schema::{
     Animation, CameraSpec, Document, Layer, LayerType, Paint, StandSpec, create_document,
     create_layer_with_id, create_scene_with_id,
 };
 
 use crate::compositor::GpuCompositor;
+use crate::compositor::shutter::shutter_reach;
 use crate::tests_programs::{at, draw};
 
 fn card(id: &str, fill: &str, [x, y, z, width, height]: [f64; 5]) -> Layer {
@@ -225,6 +226,20 @@ fn a_camera_that_flies_smears_a_layer_and_a_place_while_the_shutter_is_open() {
         let smeared = soft(&doc);
         assert!(smeared > 10, "{smeared} half-lit pixels on the row");
     }
+}
+
+#[test]
+fn a_floor_counts_for_the_shutter_by_what_the_camera_sees_of_it() {
+    // The camera runs low over a floor whose corners are behind it or far beside the frame.
+    let mut floor = card("floor", "#c7c7c7", [-3840.0, -3880.0, 0.0, 8000.0, 8000.0]);
+    floor.rotate_x = Some(90.0);
+    let far = |z: f64| {
+        let doc = room([0.0, 0.0, z, 0.0, 0.0], vec![floor.clone()]);
+        build_render_tree(&doc, "s", 0.5, &RenderTreeOptions::default()).expect("a tree")
+    };
+    let reach = shutter_reach(&far(0.0), &far(60.0));
+    assert!(reach > 40.0, "only {reach} px");
+    assert!(shutter_reach(&far(0.0), &far(0.0)) < 0.001);
 }
 
 #[test]

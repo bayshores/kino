@@ -41,9 +41,10 @@ render wrote, unchanged since, is replaced. Any other file there asks the person
   ask them in order, or the person allows them in settings; drafts still render). Saved
   reduced-motion choices stay in effect.
 - Motion blur comes from how layers move while the shutter is open. By default each frame
-  draws as many samples as its fastest move needs for the copies to sit at most 8 px apart
-  (2 to 16), so a fast move smears evenly; `motionSamples:2..16` fixes the count (2 shows a
-  fast move as two copies). 8 samples take about 8 times the render time of a moving frame. Footage keeps the picture of the frame's own time, as `look` shows it. The dashboard, its cached
+  draws as many samples as the fastest move in the picture (a floor under a camera too) needs
+  for the copies to sit at most 8 px apart (2 to 32), so a fast move smears evenly;
+  `motionSamples:2..16` fixes the count (2 shows a fast move as two copies). Each sample is one
+  more draw of the frame: where a fly-over takes 32, `motionSamples:8` takes a quarter of the time. Footage keeps the picture of the frame's own time, as `look` shows it. The dashboard, its cached
   playback and `look` show a preview of the blur; a final png shows the real one:
 
 ```json

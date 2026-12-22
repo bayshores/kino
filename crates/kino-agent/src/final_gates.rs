@@ -300,7 +300,8 @@ fn check_gate(
     let mut rules: Vec<String> = Vec::new();
     let mut fixable: Option<Vec<Value>> = None;
     for scene in &whole {
-        let report = match svc.cached_full_check(project_id, revision, &scene.id, None, facts) {
+        let report = match svc.cached_full_check(project_id, revision, doc, &scene.id, None, facts)
+        {
             Some(report) => report,
             None => svc.cached_data_check(project_id, revision, doc, scene, None, facts)?,
         };
@@ -382,7 +383,7 @@ pub(crate) fn waivers_in_use(
     let reports: Vec<kino_quality::CheckReport> = whole_scenes(doc)
         .into_iter()
         .filter_map(|scene| {
-            svc.cached_full_check(project_id, revision, &scene.id, None, facts)
+            svc.cached_full_check(project_id, revision, doc, &scene.id, None, facts)
                 .or_else(|| {
                     svc.cached_data_check(project_id, revision, doc, scene, None, facts)
                         .ok()
@@ -826,7 +827,8 @@ pub(crate) fn with_open_gates(
     // Where the style bible's fonts and the screen differ, from the reports this revision kept.
     let mut findings: Vec<Finding> = Vec::new();
     for scene in whole_scenes(doc) {
-        let report = match svc.cached_full_check(project_id, revision, &scene.id, None, &facts) {
+        let report = match svc.cached_full_check(project_id, revision, doc, &scene.id, None, &facts)
+        {
             Some(report) => report,
             None => match svc.cached_data_check(project_id, revision, doc, scene, None, &facts) {
                 Ok(report) => report,

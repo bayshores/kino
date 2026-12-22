@@ -36,6 +36,9 @@ use crate::text_hash::{hash_json, hash_text};
 pub const DEFAULT_CACHE_MAX_ENTRIES: usize = 256;
 /// Default maximum GPU texture byte budget (128 MiB).
 pub const DEFAULT_CACHE_MAX_BYTES: usize = 128 * 1024 * 1024;
+/// How many times that limit the drawings of the last two frames may take: a place made of large
+/// panels needs more for one frame, and drops nothing it is about to draw again.
+const FRAME_LIMITS: usize = 4;
 /// Maximum single rasterized layer texture side in pixels.
 pub const MAX_LAYER_TEXTURE_DIM: u32 = 4096;
 
@@ -378,20 +381,17 @@ pub struct CachedLayerTexture {
     pub scale: f32,
     pub premultiplied: bool,
     pub bytes: usize,
+    /// The frame that drew it last.
+    frame: u64,
 }
 
-/// Key for bounded LRU layer texture caching: `(layer_id, eval_hash)`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct LayerCacheKey {
-    pub layer_id: String,
-    pub eval_hash: u64,
-}
-
-/// Bounded LRU GPU texture cache keyed by `(layer_id, eval_hash)`.
+/// Bounded LRU GPU texture cache keyed by what is drawn (`compute_eval_hash`), so equal layers
+/// share one drawing.
 pub struct RasterCache {
-    entries: LruCache<LayerCacheKey, CachedLayerTexture>,
+    entries: LruCache<u64, CachedLayerTexture>,
     current_bytes: usize,
     max_bytes: usize,
+    frame: u64,
     pub hits: u64,
     pub misses: u64,
     /// Clips, pictures and scripts that had no frame to give when they were drawn.
@@ -405,10 +405,16 @@ impl RasterCache {
             entries: LruCache::new(cap),
             current_bytes: 0,
             max_bytes: max_bytes.max(1024 * 1024),
+            frame: 0,
             hits: 0,
             misses: 0,
             missing: 0,
         }
+    }
+
+    /// A new frame begins: what the one before it drew stays for this one.
+    pub fn start_frame(&mut self) {
+        self.frame += 1;
     }
 
     pub fn current_bytes(&self) -> usize {
@@ -432,7 +438,6 @@ impl RasterCache {
     /// rasterized texture (shape geometry, fill, stroke, shadows, text, media frame, scale).
     pub fn compute_eval_hash(node: &RenderNode, raster_scale: f32, external_hash: u64) -> u64 {
         let mut h = DefaultHasher::new();
-        node.id.hash(&mut h);
         (raster_scale * 100.0).round().to_bits().hash(&mut h);
         node.transform.width.to_bits().hash(&mut h);
         node.transform.height.to_bits().hash(&mut h);
@@ -489,13 +494,11 @@ impl RasterCache {
             .map(|f| f.content_hash)
             .or(drawing.as_ref().map(|d| d.content_hash))
             .unwrap_or(0);
-        let key = LayerCacheKey {
-            layer_id: node.id.clone(),
-            eval_hash: Self::compute_eval_hash(node, raster_scale, ext_hash),
-        };
+        let key = Self::compute_eval_hash(node, raster_scale, ext_hash);
 
-        if self.entries.contains(&key) {
+        if let Some(entry) = self.entries.get_mut(&key) {
             self.hits += 1;
+            entry.frame = self.frame;
             return Ok(self.entries.get(&key).expect("present"));
         }
 
@@ -509,15 +512,21 @@ impl RasterCache {
             None => node,
         };
         let raster = rasterize_node(node, raster_scale, fonts, ext_frame)?;
-        let entry = upload_raster_to_gpu(device, queue, &node.id, raster);
+        let entry = upload_raster_to_gpu(device, queue, &node.id, raster, self.frame);
         let entry_bytes = entry.bytes;
 
-        while self.current_bytes + entry_bytes > self.max_bytes && !self.entries.is_empty() {
+        while let Some((_, oldest)) = self.entries.peek_lru() {
+            let needed = self.current_bytes + entry_bytes;
+            let in_use = oldest.frame + 1 >= self.frame;
+            let most = self.max_bytes * if in_use { FRAME_LIMITS } else { 1 };
+            if needed <= most {
+                break;
+            }
             if let Some((_, evicted)) = self.entries.pop_lru() {
                 self.current_bytes = self.current_bytes.saturating_sub(evicted.bytes);
             }
         }
-        if let Some((_, replaced)) = self.entries.push(key.clone(), entry) {
+        if let Some((_, replaced)) = self.entries.push(key, entry) {
             self.current_bytes = self.current_bytes.saturating_sub(replaced.bytes);
         }
         self.current_bytes += entry_bytes;
@@ -612,6 +621,7 @@ fn upload_raster_to_gpu(
     queue: &wgpu::Queue,
     label: &str,
     raster: RasterizedLayer,
+    frame: u64,
 ) -> CachedLayerTexture {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
@@ -659,6 +669,7 @@ fn upload_raster_to_gpu(
         scale: raster.scale,
         premultiplied: raster.premultiplied,
         bytes,
+        frame,
     }
 }
 
@@ -1081,7 +1092,7 @@ fn rasterize_node(
     }
 
     // Apply single & stacked drop shadows behind the rasterized content.
-    let final_pixmap = apply_drop_shadows(&content, node, scale);
+    let final_pixmap = apply_drop_shadows(content, node, scale);
 
     Ok(RasterizedLayer {
         width: px_w,
@@ -1160,7 +1171,7 @@ fn rasterize_media_with_decorations(
         );
     }
 
-    let final_pixmap = apply_drop_shadows(&canvas, node, scale);
+    let final_pixmap = apply_drop_shadows(canvas, node, scale);
     Ok(RasterizedLayer {
         width: px_w,
         height: px_h,
@@ -1940,9 +1951,9 @@ fn draw_text_layer(
 }
 
 /// Renders drop shadows behind `content` using fast separable box blur approximation on alpha.
-fn apply_drop_shadows(content: &Pixmap, node: &RenderNode, scale: f32) -> Pixmap {
-    let Some(mut out) = drop_shadows(content, node, scale) else {
-        return content.clone();
+fn apply_drop_shadows(content: Pixmap, node: &RenderNode, scale: f32) -> Pixmap {
+    let Some(mut out) = drop_shadows(&content, node, scale) else {
+        return content;
     };
     // Composite sharp content over shadows (premultiplied source-over).
     out.draw_pixmap(
