@@ -1466,7 +1466,7 @@ pub(crate) async fn import(
             let svc = svc.clone();
             let candidate = candidate.clone();
             let project = project_id.clone();
-            tokio::spawn(async move {
+            crate::background::spawn(async move {
                 let result = {
                     let _one = TAKING.lock().await;
                     running.running.store(true, Ordering::Relaxed);
@@ -1483,11 +1483,14 @@ pub(crate) async fn import(
         }
     };
     let mut done = job.done.subscribe();
-    let waited = tokio::time::timeout(IMPORT_WAIT, done.wait_for(Option::is_some))
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .and_then(|r| r.clone());
+    let waited = tokio::time::timeout(
+        crate::background::patience(IMPORT_WAIT),
+        done.wait_for(Option::is_some),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .and_then(|r| r.clone());
     let Some(waited) = waited else {
         // Not a refusal: the import keeps going by itself, and this same call reads its result.
         let mut repeat: Vec<(&str, Value)> =

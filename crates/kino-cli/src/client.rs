@@ -349,9 +349,12 @@ pub async fn dispatch_verb(
     let data_dir = data_dir_opt
         .map(Path::to_path_buf)
         .unwrap_or_else(default_data_dir);
+    kino_agent::background::ends_with_the_call();
     let service = AgentService::open(ServiceConfig::new(data_dir))?;
     let caller = build_caller_context(project, by_you, session_id);
-    Ok(dispatch_in_process(&service, verb, input, caller).await)
+    let answer = dispatch_in_process(&service, verb, input, caller).await;
+    kino_agent::background::settled().await;
+    Ok(answer)
 }
 
 /// Checks whether a live server responds to `/api/health`.

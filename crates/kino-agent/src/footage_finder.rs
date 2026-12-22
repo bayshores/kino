@@ -3135,7 +3135,7 @@ async fn scan(
                     keep,
                 };
                 let running = Arc::clone(&job);
-                tokio::spawn(async move {
+                crate::background::spawn(async move {
                     let result = scan_video(ask, Arc::clone(&running)).await;
                     *running.finished.lock().unwrap_or_else(|e| e.into_inner()) =
                         Some(Instant::now());
@@ -3145,11 +3145,14 @@ async fn scan(
             }
         };
         let mut done = job.done.subscribe();
-        let waited = tokio::time::timeout(FOOTAGE_WAIT, done.wait_for(Option::is_some))
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .and_then(|r| r.clone());
+        let waited = tokio::time::timeout(
+            crate::background::patience(FOOTAGE_WAIT),
+            done.wait_for(Option::is_some),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .and_then(|r| r.clone());
         let Some(waited) = waited else {
             let progress = job
                 .progress
@@ -3205,7 +3208,14 @@ async fn scan(
                 .flatten()
                 .filter_map(|w| Some((number(w.get("start"))?, number(w.get("end"))?)))
                 .collect();
-            match crate::footage_spoken::spoken(svc, &candidate, &windows, FOOTAGE_WAIT).await {
+            match crate::footage_spoken::spoken(
+                svc,
+                &candidate,
+                &windows,
+                crate::background::patience(FOOTAGE_WAIT),
+            )
+            .await
+            {
                 None => {
                     if let Some(entry) = joined.clone() {
                         save_joined(svc, project_id, entry).await?;

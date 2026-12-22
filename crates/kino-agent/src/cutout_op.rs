@@ -2463,7 +2463,8 @@ fn wait_limits() -> (f64, f64) {
     if NO_WAIT.with(std::cell::Cell::get) {
         return (0.0, 0.0);
     }
-    (WAIT_SECONDS, GRACE_SECONDS)
+    let wait = crate::background::patience(Duration::from_secs_f64(WAIT_SECONDS));
+    (wait.as_secs_f64(), GRACE_SECONDS)
 }
 
 /// Starts the run in the background, or joins the one already making these settings.
@@ -2481,7 +2482,7 @@ fn start_or_join(total: usize, plan: Plan) -> Arc<Running> {
     });
     running.insert(plan.key.clone(), run.clone());
     let started = run.clone();
-    tokio::spawn(async move {
+    crate::background::spawn(async move {
         let _turn = ONE_AT_A_TIME.lock().await;
         let _ = started.began.set(Instant::now());
         let key = plan.key.clone();

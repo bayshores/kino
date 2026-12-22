@@ -373,7 +373,7 @@ pub(crate) async fn spoken(
                 windows: windows.to_vec(),
             };
             let running = Arc::clone(&job);
-            tokio::spawn(async move {
+            crate::background::spawn(async move {
                 let heard = listen_to_video(ask).await;
                 *running.finished.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
                 running.done.send_replace(Some(heard));

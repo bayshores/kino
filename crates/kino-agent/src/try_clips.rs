@@ -304,7 +304,7 @@ pub(crate) fn spawn_render(
     prepared: PreparedRound,
 ) -> tokio::task::JoinHandle<()> {
     let svc = svc.clone();
-    tokio::spawn(async move {
+    crate::background::spawn(async move {
         if !svc.config().data_dir.is_dir() {
             return;
         }
