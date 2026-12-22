@@ -3336,6 +3336,13 @@ fn a_program_is_added_changed_copied_and_checked() {
             "Card is not text",
         ),
         (
+            add(
+                "//! param heat 0..4 = 2\nfn paint(uv: vec2f) -> vec4f { return vec4f(layer_word(0).half, heat, 1.0); }",
+                json!({}),
+            ),
+            "`layer_word` is the box of one word of a text layer, and Card is not text",
+        ),
+        (
             json!({"type": "delete_layer", "sceneId": "s1", "layerId": "b"}),
             "not in this scene",
         ),

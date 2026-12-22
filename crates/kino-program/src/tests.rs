@@ -479,6 +479,38 @@ fn a_painted_picture_opens_its_shutter_and_a_simulation_does_not() {
 }
 
 #[test]
+fn a_program_asks_for_the_boxes_of_words_and_letters() {
+    use crate::Units::{Letters, Lines, Words};
+    let paint = |body: &str| {
+        compile(&format!(
+            "//! input note\n//! data bites\nfn paint(uv: vec2f) -> vec4f {{ {body} }}"
+        ))
+    };
+    let both = paint(
+        "var on = bites(0); for (var i = 0; i < note_words(); i++) { let b = note_word(i); on += vec4f(b.mid, b.half) * b.shown; } return on + layer_letter(0).line + f32(note_lines());",
+    )
+    .unwrap();
+    let boxes = [(None, Letters), (Some(0), Words), (Some(0), Lines)];
+    assert_eq!(both.header.boxes, boxes);
+    assert_ne!(both.draw_reads & (1 << binding::ROWS), 0);
+    // Reading words alone needs no picture of the text.
+    assert_eq!(both.draw_reads & (1 << binding::INPUTS), 0);
+    assert!(paint("return note(uv);").unwrap().header.boxes.is_empty());
+    // A function or a `Box` of the program's own stays its own.
+    let own = "struct Box { a: f32 }\nfn layer_word(i: i32) -> f32 { return 1.0; }\nfn paint(uv: vec2f) -> vec4f { return vec4f(layer_word(0)); }";
+    assert!(compile(own).unwrap().header.boxes.is_empty());
+    let clash = own
+        .replace("fn layer_word", "fn other")
+        .replace("(0));", "(0).mid.x);");
+    let told = compile(&clash).unwrap_err();
+    assert!(
+        told.line == Some(1) && told.message.contains("`Box`"),
+        "{}",
+        told.message
+    );
+}
+
+#[test]
 fn a_program_reads_a_list_by_row_and_by_time() {
     let code = "//! data bites\nfn paint(uv: vec2f) -> vec4f {\n  var sum = vec4f(0.0);\n  for (var i = 0; i < bites_len(); i++) { sum += bites(i) * f32(i); }\n  return sum + bites_at(AT + time);\n}";
     let program = compile(code).unwrap();

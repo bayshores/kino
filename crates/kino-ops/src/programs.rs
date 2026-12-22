@@ -165,6 +165,24 @@ fn check(effect: &EffectAnimation, layer: &Layer, layers: &[Layer]) -> Result<()
     if let Some(units) = header.units {
         check_text(units, &header, layer)?;
     }
+    for (from, units) in &header.boxes {
+        let input = from.map(|i| header.inputs[i].name.as_str());
+        let id = input.and_then(|name| effect.inputs.get(name));
+        let text = match input {
+            Some(_) => layers.iter().find(|l| Some(&l.id) == id),
+            None => Some(layer),
+        };
+        // An input that is not there is named below.
+        if let Some(other) = text.filter(|l| l.layer_type != LayerType::Text) {
+            return Err(problem(format!(
+                "`{}_{}` is the box of one {} of a text layer, and {} is not text.",
+                input.unwrap_or("layer"),
+                units.one(),
+                units.one(),
+                other.name
+            )));
+        }
+    }
     if header.depth && !matches!(layer.layer_type, LayerType::Video | LayerType::Image) {
         return Err(problem(format!(
             "depth(uv) is how far away things in a clip or a picture are, and {} is neither; put the program on the clip, or leave depth out.",

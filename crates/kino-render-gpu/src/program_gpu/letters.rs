@@ -513,7 +513,36 @@ impl ProgramStore {
         Ok((bind, count, covers))
     }
 
-    fn taken(&mut self, copies: u32, job: &LetterJob<'_>) -> Result<Taken, RenderError> {
+    /// The boxes around a text's pieces as `k_box` in kino-program reads them, two rows each, in
+    /// shares of the layer.
+    pub(crate) fn letter_boxes(
+        &mut self,
+        job: &LetterJob<'_>,
+    ) -> Result<Vec<[f32; 4]>, RenderError> {
+        let (_, pieces) = self.pieces(1, job)?;
+        let [w, h] = [job.node.transform.width, job.node.transform.height].map(|s| s.max(1.0));
+        Ok((pieces.iter())
+            .flat_map(|piece| {
+                let [x0, y0, x1, y1] = piece.ink;
+                [
+                    [x0 / w, y0 / h, x1 / w, y1 / h].map(|v| v as f32),
+                    [
+                        piece.part_of.word as f32,
+                        piece.part_of.line as f32,
+                        f32::from(u8::from(piece.shown)),
+                        0.0,
+                    ],
+                ]
+            })
+            .collect())
+    }
+
+    /// A text taken apart, kept by all that decides it.
+    fn pieces(
+        &mut self,
+        copies: u32,
+        job: &LetterJob<'_>,
+    ) -> Result<(u64, Arc<Vec<Piece>>), RenderError> {
         let mut name = DefaultHasher::new();
         RasterCache::compute_eval_hash(job.node, 1.0, 0).hash(&mut name);
         (job.units, job.blur.to_bits(), job.grid.2.to_bits()).hash(&mut name);
@@ -533,6 +562,11 @@ impl ProgramStore {
                 job.units.name()
             )));
         }
+        Ok((name, pieces))
+    }
+
+    fn taken(&mut self, copies: u32, job: &LetterJob<'_>) -> Result<Taken, RenderError> {
+        let (name, pieces) = self.pieces(copies, job)?;
         let has_shadow = shadows_of(job.node).next().is_some();
         let mut units = Vec::with_capacity(pieces.len());
         for (i, piece) in pieces.iter().enumerate() {

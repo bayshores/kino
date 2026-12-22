@@ -34,6 +34,15 @@ pub enum Units {
 }
 
 impl Units {
+    /// One of them, as the functions that read their boxes call it (`note_word`).
+    pub fn one(self) -> &'static str {
+        match self {
+            Self::Letters => "letter",
+            Self::Words => "word",
+            Self::Lines => "line",
+        }
+    }
+
     fn named(text: &str) -> Option<Self> {
         match text {
             "letters" => Some(Self::Letters),
@@ -90,6 +99,9 @@ pub struct Header {
     pub inputs: Vec<Input>,
     /// The lists of numbers it reads (`//! data bites`).
     pub data: Vec<String>,
+    /// The texts whose letters, words or lines the code asks the boxes of (`note_word(i)`): the
+    /// number of the input, or nothing for the layer itself. Their rows follow those of `data`.
+    pub boxes: Vec<(Option<usize>, Units)>,
     /// How many dots `scatter` moves.
     pub dots: u32,
     /// Dots start only where the layer is solid, not on an even grid.
@@ -161,6 +173,7 @@ impl Default for Header {
             params: Vec::new(),
             inputs: Vec::new(),
             data: Vec::new(),
+            boxes: Vec::new(),
             dots: 40_000,
             ink: false,
             units: None,

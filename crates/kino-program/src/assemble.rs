@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use naga::valid::{Capabilities, GlobalUse, ModuleInfo, ValidationFlags, Validator};
 
 use crate::guard::limit_loops;
-use crate::header::{Header, ParamKind, read_header};
+use crate::header::{Header, ParamKind, Units, read_header};
 use crate::light::Light;
 use crate::still::{ONLY_STILL, STILL_SHAPE, still_code};
 use crate::times::Times;
@@ -465,6 +465,50 @@ fn k_row_body(n: i32, p: vec2f, start: f32, end: f32) -> Body {
 const K_BODY: i32 = 96;
 ";
 
+/// The boxes around the ink of a text's pieces, two rows each: its corners in the text layer's own
+/// uv, then its word, its line and whether it shows. `source` is the input it is, -1 for the layer.
+const BOXES: &str = "struct Box { mid: vec2f, half: vec2f, word: f32, line: f32, shown: f32 }
+fn k_box(n: i32, i: i32, source: i32) -> Box {
+    if (i < 0 || i * 2 >= i32(k_rows[n].y)) { return Box(vec2f(-1e3), vec2f(0.0), -1.0, -1.0, 0.0); }
+    let ink = k_row(n, i * 2);
+    let who = k_row(n, i * 2 + 1);
+    var low = ink.xy;
+    var high = ink.zw;
+    if (source >= 0) {
+        let a = k_local(k_canvas_in(source, ink.xy));
+        let b = k_local(k_canvas_in(source, ink.zy));
+        let c = k_local(k_canvas_in(source, ink.zw));
+        let d = k_local(k_canvas_in(source, ink.xw));
+        low = min(min(a, b), min(c, d));
+        high = max(max(a, b), max(c, d));
+    }
+    return Box((low + high) * 0.5, (high - low) * 0.5, who.x, who.y, who.z);
+}
+";
+
+/// The texts whose pieces the code asks the boxes of, by calling `<layer>_word(i)` or
+/// `<layer>_words()`. A function of the program's own by that name is not kino's.
+fn boxes_read(
+    header: &Header,
+    words: &BTreeSet<&str>,
+    has: &dyn Fn(&str) -> bool,
+) -> Vec<(Option<usize>, Units)> {
+    let inputs = header.inputs.iter().enumerate();
+    let sources = inputs.map(|(i, input)| (Some(i), input.name.as_str()));
+    let mut out = Vec::new();
+    for (from, name) in std::iter::once((None, "layer")).chain(sources) {
+        for units in [Units::Letters, Units::Words, Units::Lines] {
+            let one = format!("{name}_{}", units.one());
+            let all = format!("{one}s");
+            let asks = |named: &str| words.contains(named) && !has(named);
+            if asks(&one) || asks(&all) {
+                out.push((from, units));
+            }
+        }
+    }
+    out
+}
+
 /// Gives the program's own `var<private>`s their first values again, so what one moment of the
 /// shutter summed up in them does not reach the next.
 fn fresh(bare: &str) -> String {
@@ -637,6 +681,20 @@ fn whole(code: &str) -> Result<Program, ProgramError> {
                 "`{name}` is already a name in this program; call the setting, input or list something else"
             )));
         }
+    }
+    header.boxes = boxes_read(&header, &words, &|name: &str| {
+        has(name)
+            || header.params.iter().any(|p| p.name == name)
+            || header.inputs.iter().any(|i| i.name == name)
+            || header.data.iter().any(|d| d == name)
+    });
+    if !header.boxes.is_empty()
+        && let Some((line, _)) = names.iter().find(|(_, name)| *name == "Box")
+    {
+        return Err(ProgramError::at(
+            *line,
+            "`Box` is what kino's boxes of letters, words and lines are; pick another name",
+        ));
     }
     header.draws_still = has("still");
     // The reduced motion version of a program with a `fn still` runs nothing but that.
@@ -812,8 +870,29 @@ fn whole(code: &str) -> Result<Program, ProgramError> {
             }
         }
     }
-    if !header.data.is_empty() {
+    if !header.data.is_empty() || !header.boxes.is_empty() {
         source.push_str(ROWS);
+    }
+    if !header.boxes.is_empty() {
+        source.push_str(BOXES);
+    }
+    for (i, (from, units)) in header.boxes.iter().enumerate() {
+        let n = header.data.len() + i;
+        let name = from.map_or("layer", |from| &header.inputs[from].name);
+        let one = format!("{name}_{}", units.one());
+        let from = from.map_or(-1, |from| from as i32);
+        if !taken(&one) {
+            let _ = writeln!(
+                source,
+                "fn {one}(i: i32) -> Box {{ return k_box({n}, i, {from}); }}"
+            );
+        }
+        if !taken(&format!("{one}s")) {
+            let _ = writeln!(
+                source,
+                "fn {one}s() -> i32 {{ return i32(k_rows[{n}].y) / 2; }}"
+            );
+        }
     }
     // Only for a program that asks: it may have a `Body` of its own.
     let curves = (header.data.iter()).any(|name| {

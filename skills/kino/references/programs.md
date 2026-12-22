@@ -72,6 +72,9 @@ between two shots (`from_shot`, `to_shot`); [programs-examples](programs-example
 - Others: `behind(uv)` and `soft_behind(uv, r)` the picture under it; an input `clip` gives
   `clip(uv)` lined up on the canvas, `clip_fit(uv)` filling this box, `clip_spot(d.id)` a solid place in it (all dots together cover its shape evenly),
   `clip_flow(uv)` its motion where `clip(uv)` is, `clip_fit_flow(uv)` its motion where `clip_fit(uv)` is.
+- Where words are: for a text input `note`, `note_words()` is how many and `note_word(i)` the box around one's
+  ink: `.mid` and `.half` (this layer's uv), `.word`, `.line`, `.shown`. Also `note_letter(i)`, `note_line(i)`, and
+  `layer_word(i)` for a text layer itself. Paper, ink or creatures then fit the words; never guess widths.
 - **To feed words, masks or maps to a program, give it a `visible:false` layer or group as input.** It is never
   drawn or judged by `check`, and the program reads it whole, with its animations. (`opacity:0` is not needed.)
 - A picture shrunk or seen at a steep angle (perspective words, a tunnel) turns to stripes: with your own

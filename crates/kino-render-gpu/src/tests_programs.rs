@@ -686,6 +686,51 @@ fn text_dots_at_rest_are_the_text_and_carry_only_their_own_ink() {
 }
 
 #[test]
+fn a_program_knows_the_box_around_each_word_of_another_text() {
+    let mut comp = GpuCompositor::new().expect("a GPU");
+    // Red: the text's ink. Green: inside a word's box. Blue: inside the second word's box.
+    let code = "//! input note\n//! spill\nfn paint(uv: vec2f) -> vec4f {
+        var on = vec4f(note(uv).a, 0.0, 0.0, 1.0);
+        for (var i = 0; i < note_words(); i++) {
+            let b = note_word(i);
+            if (all(abs(uv - b.mid) < b.half)) { on.y = 1.0; on.z = f32(i) * f32(note_letters() == 6); }
+        }
+        return on;
+    }";
+    let mut doc = stage(code, &[("note", "title")]);
+    let mut title = text_stage("Ii WAVY", None).scenes[0].layers.remove(0);
+    title.id = "title".into();
+    (title.visible, title.font_size) = (false, 28.0);
+    [title.x, title.y, title.width, title.height] = [80.0, 60.0, 160.0, 60.0];
+    let scene = &mut doc.scenes[0];
+    [scene.layers[1].x, scene.layers[1].y] = [0.0, 0.0];
+    [scene.layers[1].width, scene.layers[1].height] = [f64::from(W), f64::from(H)];
+    scene.layers.push(title);
+    for turn in [0.0, 90.0] {
+        doc.scenes[0].layers[2].rotation = turn;
+        let frame = draw(&mut comp, &doc, 1.0).expect("draws");
+        let spots = (0..H).flat_map(|y| (0..W).map(move |x| (x, y)));
+        let mut hulls = [[[u32::MAX, u32::MAX, 0, 0]; 2]; 2];
+        for (x, y) in spots {
+            let [ink, boxed, word] = at(&frame, x, y);
+            assert!(ink < 128 || boxed > 128, "ink outside every box at {x} {y}");
+            let word = usize::from(word > 128);
+            for (kind, on) in [ink.min(boxed) > 60, boxed > 128].into_iter().enumerate() {
+                if on {
+                    let h = &mut hulls[word][kind];
+                    *h = [h[0].min(x), h[1].min(y), h[2].max(x), h[3].max(y)];
+                }
+            }
+        }
+        for [ink, boxed] in hulls {
+            assert!(ink[2] > ink[0], "each word shows: {hulls:?}, turned {turn}");
+            let off = ink.iter().zip(boxed).map(|(a, b)| a.abs_diff(b)).max();
+            assert!(off <= Some(1), "turned {turn}: {ink:?} in {boxed:?}");
+        }
+    }
+}
+
+#[test]
 fn a_program_keeps_the_letters_that_stick_out_of_their_box() {
     let mut comp = GpuCompositor::new().expect("a GPU");
     let tight = |code: Option<&str>| {

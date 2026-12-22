@@ -586,7 +586,8 @@ fn read_inputs(
 ) -> Result<(), RenderError> {
     for (i, input) in header.inputs.iter().enumerate() {
         let shown = reads & (1 << (binding::INPUTS + i as u32)) != 0;
-        if !shown && moves & (2 << i) == 0 {
+        let boxed = header.boxes.iter().any(|(from, _)| *from == Some(i));
+        if !shown && !boxed && moves & (2 << i) == 0 {
             continue;
         }
         let found = input_layer(node, call, &input.name, tree, &p.copies)?;
@@ -859,7 +860,7 @@ fn send(
 fn letter_job<'a, 'c: 'a>(
     p: &NodePassCtx<'c>,
     node: &'a RenderNode,
-    fx: &'a EvaluatedEffect,
+    effect: &'a str,
     units: Units,
 ) -> Result<LetterJob<'a>, RenderError> {
     let RenderNodeKind::Text(text) = &node.kind else {
@@ -871,13 +872,10 @@ fn letter_job<'a, 'c: 'a>(
     if repeater_for_node(node).is_some() {
         return Err(problem(
             node,
-            "text dots do not follow a repeater: use `//! copies` instead",
+            "the letters, words and lines of a repeated text cannot be told apart: for text dots use `//! copies` instead of a repeater",
         ));
     }
-    let earlier = node
-        .effects
-        .iter()
-        .position(|e| e.operation_id == fx.operation_id);
+    let earlier = node.effects.iter().position(|e| e.operation_id == effect);
     Ok(LetterJob {
         node,
         text,
@@ -888,7 +886,7 @@ fn letter_job<'a, 'c: 'a>(
             || node.material.is_some()
             || node.procedural.is_some(),
         units,
-        effect: &fx.operation_id,
+        effect,
     })
 }
 
@@ -1001,7 +999,11 @@ fn run_steps(
     let mut sent = None;
     let mut before = rock::Before::default();
     let missed = p.raster_cache.missing;
-    let lists = lists::read_lists(p, node, call, header)?;
+    // Boxes of words move with their text, so those are read again at every tick.
+    let still_lists = match header.boxes.is_empty() {
+        true => lists::read_lists(p, node, call, header, None)?,
+        false => None,
+    };
     for tick in first..=target {
         let seconds = tick as f64 / rate;
         let tree = tree_at(p, (began + seconds).max(0.0))?
@@ -1019,7 +1021,10 @@ fn run_steps(
         p.camera = tree.camera.as_ref().map(|c| c.state);
         let mut frame = frame_of(p, then, fx_then, call, header, (seconds, tick), state);
         let mut views = ProgramViews {
-            lists: lists.clone(),
+            lists: match header.boxes.is_empty() {
+                true => still_lists.clone(),
+                false => lists::read_lists(p, then, call, header, Some(&tree))?,
+            },
             ..ProgramViews::default()
         };
         let needs_layer = reads & ((1 << binding::LAYER) | (1 << binding::EDGE)) != 0;
@@ -1054,7 +1059,7 @@ fn run_steps(
             let solid = header.bumps.solid > 0.0;
             let mut ink = None;
             let count = if let Some(units) = header.units {
-                let job = letter_job(p, then, fx_then, units)?;
+                let job = letter_job(p, then, &fx_then.operation_id, units)?;
                 let (bind, count, covers) = store(p)
                     .resting_letters(ctx, (header.copies, solid), &job)
                     .map_err(|e| problem(node, e))?;
@@ -1255,9 +1260,13 @@ pub(super) fn run(
     );
     let tick = (fx.time * f64::from(header.rate) + 1e-6).floor() as i64;
     let mut frame = frame_of(p, node, fx, call, header, (fx.time, tick), state);
+    let now = match header.boxes.is_empty() {
+        true => None,
+        false => tree_now(p)?,
+    };
     let mut views = ProgramViews {
         layer: Some(cur.view.clone()),
-        lists: lists::read_lists(p, node, call, header)?,
+        lists: lists::read_lists(p, node, call, header, now.as_deref())?,
         ..ProgramViews::default()
     };
     let mut dots = None;
@@ -1323,7 +1332,7 @@ pub(super) fn run(
     }
     let mut letters = None;
     let draw = if let Some(units) = header.units {
-        let job = letter_job(p, node, fx, units)?;
+        let job = letter_job(p, node, &fx.operation_id, units)?;
         letters = store(p)
             .letters(ctx, enc, &ready, &mut frame, &views, &job, dots.as_ref())
             .map_err(|e| problem(node, e))?;
