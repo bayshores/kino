@@ -683,8 +683,29 @@ impl HomeShelf {
     }
 
     /// The pictures as `update` left them. Without `on_event` it is a still copy of them.
+    /// The pictures standing still, without the one that flew off to the editor.
+    pub(crate) fn draw_without(
+        &self,
+        flown: Option<&str>,
+        state: &AppState,
+        theme: &KinoTheme,
+    ) -> AnyElement {
+        self.draw_all(flown, state, theme, false, None)
+    }
+
     pub(crate) fn draw(
         &self,
+        state: &AppState,
+        theme: &KinoTheme,
+        search_focused: bool,
+        on_event: Option<&ShelfHandler>,
+    ) -> AnyElement {
+        self.draw_all(None, state, theme, search_focused, on_event)
+    }
+
+    fn draw_all(
+        &self,
+        flown: Option<&str>,
         state: &AppState,
         theme: &KinoTheme,
         search_focused: bool,
@@ -717,6 +738,9 @@ impl HomeShelf {
             );
         }
         for placed in &self.placed {
+            if flown == Some(placed.id.as_str()) {
+                continue;
+            }
             layer = layer.child(self.picture(placed, theme, s, on_event));
         }
         if line > 0.01 {
@@ -1050,7 +1074,7 @@ fn find_line(
         .gap(px(10.0))
         .child(field)
         .child(
-            div().w(px(74.0 * choices.len() as f32)).child(
+            div().w(px(222.0)).child(
                 cinema::choice_row(
                     "home-find-filter",
                     "Which projects",

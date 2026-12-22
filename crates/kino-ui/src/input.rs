@@ -1388,7 +1388,7 @@ fn fading_placeholder(
             .text_color(color)
             .opacity(t)
             .child(words);
-        // A field of many lines shows them at the size of what is typed in it.
+        // A field of many lines sets the size of its words itself.
         if single_line {
             words_box = words_box
                 .text_size(px(Geometry::TEXT_BODY))
@@ -1554,9 +1554,24 @@ pub fn render_editable_multiline(
     text_color: Hsla,
     theme: &KinoTheme,
 ) -> Div {
+    let size = Geometry::TEXT_BODY;
+    let colors = (placeholder_color, text_color);
+    render_editable_multiline_sized(value, placeholder, focused, size, colors, theme)
+}
+
+/// `render_editable_multiline` with words `size` points high.
+pub fn render_editable_multiline_sized(
+    value: &str,
+    placeholder: &str,
+    focused: bool,
+    size: f32,
+    (placeholder_color, text_color): (Hsla, Hsla),
+    theme: &KinoTheme,
+) -> Div {
     let mut col = div()
         .relative()
         .w_full()
+        .text_size(px(size))
         .min_w(px(0.0))
         .flex()
         .flex_col()
@@ -1713,10 +1728,10 @@ pub fn render_editable_multiline(
             );
 
         if line.is_empty() {
-            row = row.h(px(EMPTY_LINE_H));
+            row = row.h(px(EMPTY_LINE_H * size / Geometry::TEXT_BODY));
             // Show a narrow highlight strip when an active selection crosses an empty line.
             if !sel_range.is_empty() && sel_range.start <= line_start && sel_range.end > line_end {
-                row = row.child(div().w(px(8.0)).h(px(Geometry::TEXT_BODY + 2.0)).bg(mark));
+                row = row.child(div().w(px(8.0)).h(px(size + 2.0)).bg(mark));
             }
             if let Some(id) = caret_here.then(|| caret_id.take()).flatten() {
                 row = row.child(pulse_caret(id, key, theme));
@@ -1726,7 +1741,7 @@ pub fn render_editable_multiline(
                 div()
                     .w_full()
                     .min_w(px(0.0))
-                    .text_size(px(Geometry::TEXT_BODY))
+                    .text_size(px(size))
                     .text_color(text_color)
                     .child(styled),
             );

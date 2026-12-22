@@ -23,7 +23,7 @@ use crate::components::{
     CrystalTone, OpticalMaterial, agent_app_mark, aspect_icon_mark, optical_surface_backdrop,
     picked_weight, steady_weight, steady_words,
 };
-use crate::input::render_editable_multiline;
+use crate::input::render_editable_multiline_sized;
 use crate::lettering;
 use crate::motion::{MotionSpec, entrance, key_fade, lerp, mix, presence_keep, tween, tween_on};
 use crate::stage::{StageEvent, StageEventHandler};
@@ -782,7 +782,7 @@ pub(crate) fn render_home_page(
     }
 
     // The shape and agent menus drop from the prompt box, under the control that opened them. On
-    // a window too short for that they open above it.
+    // a window too short for that they open above it, or over its words when that is too short too.
     let card_left = (width - card_w) * 0.5;
     let menu_top = card_top + card_h + 8.0;
     let menu_h = match state.new_video_popover {
@@ -792,7 +792,13 @@ pub(crate) fn render_home_page(
     let place = if menu_top + menu_h <= height {
         PopoverPlace::Below(menu_top)
     } else {
-        PopoverPlace::Above((height - card_top + 12.0).max(16.0))
+        let foot = if menu_h + 12.0 <= card_top {
+            card_top - 12.0
+        } else {
+            // The row of buttons (44 and the box's 12 of padding) stays in sight.
+            card_top + card_h - 56.0 - 8.0
+        };
+        PopoverPlace::Above(height - foot.max(menu_h))
     };
     root.children(render_floating_popover_layer(
         state,
@@ -938,12 +944,12 @@ fn render_prompt_input_box(
     on_focus_prompt: Option<&PromptFocusHandler>,
 ) -> Stateful<Div> {
     let focus_cb = on_focus_prompt.cloned();
-    let content = render_editable_multiline(
+    let content = render_editable_multiline_sized(
         &state.new_video_prompt,
         placeholder,
         prompt_focused,
-        palette.hint,
-        palette.ink,
+        20.0,
+        (palette.hint, palette.ink),
         theme,
     );
 
@@ -1099,6 +1105,7 @@ fn agent_words(state: &AppState) -> String {
 }
 
 /// A button of the prompt box that opens a menu; it stays lit while its menu is open.
+#[allow(clippy::too_many_arguments)]
 fn menu_button(
     id: &'static str,
     label: String,
@@ -2409,7 +2416,8 @@ mod tests {
             prompt_extra_height(&long, 895.0, 500.0),
             4.0 * PROMPT_LINE_H
         );
-        assert_eq!(prompt_extra_height(&long, 895.0, 50.0), 2.0 * PROMPT_LINE_H);
+        let room = 2.5 * PROMPT_LINE_H;
+        assert_eq!(prompt_extra_height(&long, 895.0, room), 2.0 * PROMPT_LINE_H);
         assert_eq!(prompt_wrapped_lines("one\ntwo\n", 895.0), 3);
     }
 

@@ -373,6 +373,8 @@ pub struct KinoWorkspaceView {
     page_grow_from: Option<gpui::Bounds<gpui::Pixels>>,
     /// The page that was left, drawn still under the growing editor while it fades.
     page_grow_left: Option<Arc<AppState>>,
+    /// The card's own picture flies to the stage while the editor fades in around it.
+    page_grow_flies: bool,
     /// How far the editor has grown out of `page_grow_from` (0 to 1).
     page_grow_anim: AnimatedFloat,
     /// A new video's prompt, rising from the prompt box into the Notes panel while it grows.
@@ -601,6 +603,7 @@ impl KinoWorkspaceView {
             page_grow_pending: None,
             page_grow_from: None,
             page_grow_left: None,
+            page_grow_flies: false,
             page_grow_anim: AnimatedFloat::settled(1.0, MotionSpec::PAGE_GROW),
             page_grow_note: None,
             page_grow_note_to: None,
@@ -7447,18 +7450,21 @@ impl Render for KinoWorkspaceView {
                 } else {
                     let mut temp_state = self.state.clone();
                     temp_state.overlay = closing_state;
-                    let rendered = render_overlay_moving(
-                        &temp_state,
-                        &theme,
-                        &self.fonts,
-                        viewport_w,
-                        viewport_h,
-                        &self.share_label_draft,
-                        false,
-                        self.palette_selected_index,
-                        motion.offset_y,
-                        move |_, _, _| {},
-                    )
+                    // Its controls only fade out, so they are not a second copy of the page's own.
+                    let rendered = crate::ui_rules::without_claims(|| {
+                        render_overlay_moving(
+                            &temp_state,
+                            &theme,
+                            &self.fonts,
+                            viewport_w,
+                            viewport_h,
+                            &self.share_label_draft,
+                            false,
+                            self.palette_selected_index,
+                            motion.offset_y,
+                            move |_, _, _| {},
+                        )
+                    })
                     .map(|el| {
                         div()
                             .absolute()

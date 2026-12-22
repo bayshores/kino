@@ -165,6 +165,8 @@ pub struct StageOptions {
     pub frame_size: Rc<Cell<(f32, f32)>>,
     /// Told where the picture's top left corner sits inside the stage.
     pub frame_place: Rc<Cell<(f32, f32)>>,
+    /// The picture is still flying here from its card, so it is not drawn in its place yet.
+    pub picture_flies: bool,
     pub on_event: Option<StageEventHandler>,
 }
 
@@ -740,11 +742,16 @@ fn render_video_canvas(
 
     if let Some(image) = video_image {
         frame = frame.child(
-            crate::motion::entrance(
-                "stage-first-frame",
-                img(image).size_full().object_fit(ObjectFit::Contain),
-            )
-            .rise(0.0),
+            div()
+                .size_full()
+                .when(options.picture_flies, |el| el.invisible())
+                .child(
+                    crate::motion::entrance(
+                        "stage-first-frame",
+                        img(image).size_full().object_fit(ObjectFit::Contain),
+                    )
+                    .rise(0.0),
+                ),
         );
     }
 

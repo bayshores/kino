@@ -120,7 +120,7 @@ impl KinoWorkspaceView {
         let frame = (viewport_w, viewport_h);
         self.home_shelf.landing = self.homecoming.as_ref().map(|home| {
             let t = home.way.value_at(now);
-            (home.id.clone(), ((t - 0.8) / 0.2).clamp(0.0, 1.0))
+            (home.id.clone(), ((t - 0.75) / 0.1).clamp(0.0, 1.0))
         });
         let drifting =
             self.window_active && self.state.settings.stage_motion != StageMotionMode::Still;
@@ -136,7 +136,7 @@ impl KinoWorkspaceView {
                 &self.state,
                 &over,
                 self.active_field == ActiveTextField::ProjectsSearch,
-                Some(&on_shelf).filter(|_| !self.state.tools_open),
+                (!self.state.tools_open).then_some(&on_shelf),
             )
         });
         let tools_page = (tools > 0.01).then(|| {
@@ -333,31 +333,34 @@ impl KinoWorkspaceView {
         }));
     }
 
+    /// Where the video's picture stands in the editor, in window coordinates.
+    fn stage_picture_place(&self) -> Option<Bounds<Pixels>> {
+        let (w, h) = self.stage_frame_size.get();
+        let (x, y) = self.stage_frame_place.get();
+        (w > 1.0 && h > 1.0).then(|| Bounds {
+            origin: gpui::point(px(self.stage_origin.0 + x), px(self.stage_origin.1 + y)),
+            size: gpui::size(px(w), px(h)),
+        })
+    }
+
     /// Notes where the video's picture stands, so it can fly home while Home comes in.
     pub(super) fn leave_for_home(&mut self) {
         let shows = self.state.screen == AppScreen::YourVideo && self.state.stage_shows_video();
-        let image = self
-            .video_image
-            .clone()
-            .or_else(|| crate::projects::cached_poster(&self.state.project.id));
-        let (w, h) = self.stage_frame_size.get();
-        let (true, false, Some(image)) = (
-            shows && w > 1.0 && h > 1.0,
+        let image = self.stage_picture();
+        let (true, false, Some(image), Some(from)) = (
+            shows,
             self.state.settings.reduce_motion,
             image,
+            self.stage_picture_place(),
         ) else {
             return;
         };
-        let (x, y) = self.stage_frame_place.get();
         let mut way = SoftValue::new(0.0, MotionSpec::TRAVEL);
         way.set(1.0, crate::motion::now());
         self.homecoming = Some(Homecoming {
             id: self.state.project.id.clone(),
             image,
-            from: Bounds {
-                origin: gpui::point(px(self.stage_origin.0 + x), px(self.stage_origin.1 + y)),
-                size: gpui::size(px(w), px(h)),
-            },
+            from,
             way,
         });
     }
@@ -365,6 +368,18 @@ impl KinoWorkspaceView {
     /// What flies over Home in this frame: a video on its way back, and a picked tool's chip.
     pub(super) fn home_flights(&mut self, window: &mut Window) -> Vec<AnyElement> {
         let mut out = Vec::new();
+        if let Some(from) = self.page_grow_from.filter(|_| self.page_grow_flies)
+            && let Some(image) = self.stage_picture()
+        {
+            let t = self.page_grow_anim.sample(window, false);
+            // The stage has not been laid out in the very first frame.
+            let to = self.stage_picture_place().unwrap_or(from);
+            out.push(
+                crate::motion::fly_picture(image, from, to, t)
+                    .radii(12.0, 0.0)
+                    .into_any_element(),
+            );
+        }
         let on_home = self.state.screen == AppScreen::YourVideo
             && self.state.stage_mode == StageMode::NewVideo;
         if let Some(home) = &mut self.homecoming {
@@ -429,7 +444,12 @@ impl KinoWorkspaceView {
             &self.fonts,
             (viewport_w, viewport_h),
             HomeParts {
-                shelf: (!left.tools_open).then(|| self.home_shelf.draw(left, &over, false, None)),
+                shelf: (!left.tools_open).then(|| {
+                    let flown = self
+                        .picture_flies()
+                        .then_some(self.state.project.id.as_str());
+                    self.home_shelf.draw_without(flown, left, &over)
+                }),
                 line,
                 tools: if left.tools_open { 1.0 } else { 0.0 },
                 ..HomeParts::default()
