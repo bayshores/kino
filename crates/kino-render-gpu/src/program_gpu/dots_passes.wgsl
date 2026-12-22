@@ -315,11 +315,17 @@ fn touch(i: u32, pi: vec4f, j: u32, pj: vec4f) -> Touch {
 // dot's own, the last three those of what it touches (all 0 for the ground).
 fn answer(p: vec3f, n: vec2f, shape: vec4f, pose: vec4f, old: vec4f,
           other: vec4f, other_pose: vec4f, other_old: vec4f) -> vec3f {
-    let ri = p.xy - pose.xy;
-    let rj = p.xy - other_pose.xy;
-    let ti = ease_of(shape);
     var tj = 0.0;
     if (other.w > 0.0) { tj = ease_of(other); }
+    return answer_by(p, n, vec2f(shape.w, ease_of(shape)), pose, old, vec2f(other.w, tj), other_pose, other_old);
+}
+// The same from 1 / the mass and 1 / how hard it is to turn of each.
+fn answer_by(p: vec3f, n: vec2f, own: vec2f, pose: vec4f, old: vec4f,
+             other: vec2f, other_pose: vec4f, other_old: vec4f) -> vec3f {
+    let ri = p.xy - pose.xy;
+    let rj = p.xy - other_pose.xy;
+    let ti = own.y;
+    let tj = other.y;
     // In a pile the lower one gives way less, or the pile sinks into itself.
     var mine = 1.0;
     var its = 1.0;
@@ -329,17 +335,17 @@ fn answer(p: vec3f, n: vec2f, shape: vec4f, pose: vec4f, old: vec4f,
     }
     let ci = cross2(ri, n);
     let cj = cross2(rj, n);
-    let push = p.z / ((shape.w + ci * ci * ti) * mine + (other.w + cj * cj * tj) * its);
-    var out = vec3f(n * push * shape.w, ci * push * ti) * mine;
+    let push = p.z / ((own.x + ci * ci * ti) * mine + (other.x + cj * cj * tj) * its);
+    var out = vec3f(n * push * own.x, ci * push * ti) * mine;
     let t = vec2f(-n.y, n.x);
     let di = pose - old;
     let dj = other_pose - other_old;
     let slid = dot(di.xy + vec2f(-ri.y, ri.x) * di.z - dj.xy - vec2f(-rj.y, rj.x) * dj.z, t);
     let ki = cross2(ri, t);
     let kj = cross2(rj, t);
-    let stop = -slid / ((shape.w + ki * ki * ti) * mine + (other.w + kj * kj * tj) * its);
+    let stop = -slid / ((own.x + ki * ki * ti) * mine + (other.x + kj * kj * tj) * its);
     let held = clamp(stop, -push * s.friction, push * s.friction);
-    out += vec3f(t * held * shape.w, ki * held * ti) * mine;
+    out += vec3f(t * held * own.x, ki * held * ti) * mine;
     return out;
 }
 // Half of what a dot takes up across and down as it is turned.

@@ -25,9 +25,10 @@ only decides how the kept dot is drawn. Works with tiles, `ink`, letters, words 
 - `//! solid 1` (0..1 of their size): dots do not pass through each other. `d.solid = 0.0` lets one
   through. The floor and side walls are the scene's edges, or `//! floor 200` and `//! walls -300 300`
   from the layer's middle, or `open`. `//! bounce 0.2`, `//! friction 0.5`.
-- Solid is flat (x, y, `turn.z`), and a letter is its box. Fast or small dots need `//! steps 4`.
-  Keep dots apart at the start: ones that begin inside each other are pushed out.
-- At most 200,000 dots with memory, 60,000 with `crowd` or `solid`. `copies` share one memory.
+- Solid is flat (x, y, `turn.z`). Fast or small dots need `//! steps 4`.
+  Keep dots apart when they turn solid: letters whose strokes cross then stay crossed, or hang.
+- At most 200,000 dots with memory, 60,000 with `crowd` or `solid` (2,000 solid letters, words or
+  lines). `copies` share one memory.
 
 A word thrown up, falling in a pile:
 
@@ -43,8 +44,31 @@ fn fly(d0: Dot) -> Dot {
     d.vel = vec3f(-d.pos.x * 0.95, -1100.0 - 500.0 * d.pick.y, 0.0);
     d.spin.z = (d.pick.z - 0.5) * 12.0;
   }
-  d.solid = step(0.7, d.age);
   d.vel.y += 2600.0 * dt;
+  return d;
+}
+```
+
+### Letters as solid bodies
+
+Solid letters, words and lines meet by their ink, not their box: they tip over, lean and lie in each
+other's gaps. `//! solid on rock` also lands them on the solid part of an input (a logo, a cut-out
+person), which pushes them when its layer moves. Motion inside a clip pushes but does not drag them.
+With `d.solid = 0.0` a letter passes other letters and still lands on the input.
+
+```wgsl
+//! dots letters
+//! input rock
+//! solid on rock
+//! bounce 0.2
+//! steps 4
+fn fly(d0: Dot) -> Dot {
+  var d = d0;
+  if (d.age == 0.0) {
+    d.pos = vec3f(d.home.x, -650.0 - d.pick.x * 1100.0, 0.0);
+    d.spin.z = (d.pick.y - 0.5) * 5.0;
+  }
+  d.vel.y += 1500.0 * dt;
   return d;
 }
 ```

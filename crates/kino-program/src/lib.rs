@@ -39,6 +39,8 @@ pub const MAX_LETTERS: u32 = 65_536;
 pub const MAX_FLYING: u32 = 200_000;
 /// How many dots `fly` moves when they look at each other (`crowd`, `//! solid`).
 pub const MAX_CROWD: u32 = 60_000;
+/// How many letters, words or lines `//! solid` keeps apart: each one is up to 24 circles.
+pub const MAX_SOLID_LETTERS: u32 = 2_000;
 
 /// Why a program was refused, in words an agent can act on.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

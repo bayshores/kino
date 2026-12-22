@@ -277,6 +277,11 @@ fn check_fly(header: &Header, has_fly: bool, crowds: bool) -> Result<(), Program
             Ok(())
         };
     }
+    if header.bumps.on.is_some() && header.units.is_none() {
+        return Err(ProgramError::new(
+            "`//! solid on` stops letters, words and lines: use it with `//! dots letters`. Other dots can read the input and turn around in `fly`",
+        ));
+    }
     let looks = crowds || header.bumps.solid > 0.0;
     let (most, why) = if looks {
         (

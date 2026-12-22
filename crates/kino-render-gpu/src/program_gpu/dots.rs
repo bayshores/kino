@@ -7,10 +7,11 @@
 //! neighbors in sorted order, so the same dots always end up in the same place.
 
 use bytemuck::{Pod, Zeroable};
-use kino_program::{Bumps, MAX_CROWD, MAX_FLYING, Program};
+use kino_program::{Bumps, MAX_CROWD, MAX_FLYING, MAX_SOLID_LETTERS, Program};
 use wgpu::util::{BufferInitDescriptor, DeviceExt};
 
 use super::Sim;
+use super::ink::{InkStore, Solid};
 use crate::RenderError;
 
 /// Bytes one dot remembers: `KKept` in kino-program's fly.wgsl.
@@ -57,8 +58,8 @@ const DONE: usize = 10;
 /// Mirrors `Settings` in dots_passes.wgsl.
 #[repr(C)]
 #[derive(Debug, Copy, Clone, Pod, Zeroable)]
-struct Settings {
-    count: u32,
+pub(super) struct Settings {
+    pub count: u32,
     keys: u32,
     piles: u32,
     spare: u32,
@@ -88,14 +89,16 @@ pub(crate) struct Moving {
     /// Where the floor, the left and the right wall are; nothing where there is none.
     pub floor: Option<f32>,
     pub walls: Option<[f32; 2]>,
+    /// The ink of solid letters, and what they land on. Without it every dot is round or a box.
+    pub ink: Option<Solid>,
 }
 
 /// The working buffers for one number of dots.
-struct Bench {
-    room: u32,
-    settings: wgpu::Buffer,
+pub(super) struct Bench {
+    pub room: u32,
+    pub settings: wgpu::Buffer,
     /// By binding, from 3 on.
-    lists: Vec<wgpu::Buffer>,
+    pub lists: Vec<wgpu::Buffer>,
     /// The sorting passes in order: pipeline, what it reads, workgroups.
     sort: Vec<(usize, wgpu::BindGroup, u32)>,
 }
@@ -111,9 +114,11 @@ pub(super) struct DotStore {
     pipes: Vec<wgpu::ComputePipeline>,
     /// For the last number of dots used.
     bench: Option<Bench>,
+    /// Built when letters are first solid.
+    ink: Option<InkStore>,
 }
 
-fn list(device: &wgpu::Device, bytes: u64) -> wgpu::Buffer {
+pub(super) fn list(device: &wgpu::Device, bytes: u64) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("program-dots"),
         size: bytes.max(KEPT_BYTES),
@@ -186,7 +191,7 @@ fn storage(
     }
 }
 
-fn group(
+pub(super) fn group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     buffers: &[(u32, &wgpu::Buffer)],
@@ -257,6 +262,7 @@ impl DotStore {
             blank: list(device, KEPT_BYTES),
             pipes: Vec::new(),
             bench: None,
+            ink: None,
         }
     }
 
@@ -397,7 +403,17 @@ pub(crate) fn crowd_cell(long: f32) -> f32 {
 
 /// Refuses more dots than a program can move.
 pub(crate) fn check_count(program: &Program, count: u32) -> Result<(), RenderError> {
-    let looks = program.crowds || program.header.bumps.solid > 0.0;
+    let bumps = program.header.bumps;
+    if let Some(units) = program.header.units.filter(|_| bumps.solid > 0.0) {
+        if count <= MAX_SOLID_LETTERS {
+            return Ok(());
+        }
+        return Err(RenderError::Render(format!(
+            "{count} {}; `//! solid` keeps at most {MAX_SOLID_LETTERS} apart",
+            units.name()
+        )));
+    }
+    let looks = program.crowds || bumps.solid > 0.0;
     let most = if looks { MAX_CROWD } else { MAX_FLYING };
     // A layer's grid of dots rounds up a little past the number its program asks for.
     let slack = match (&program.header.units, looks) {
@@ -514,15 +530,23 @@ pub(super) fn step(
     if meets {
         passes.extend([CLEAR, BIGGEST, KEY, SORT_RUN, RANGES].map(|pipe| (pipe, false)));
     }
+    let near = Settings {
+        side: 0.0,
+        keys: if meets { sorted } else { 0 },
+        ..settings
+    };
+    if let Some(solid) = &moving.ink {
+        store.run(device, enc, &flock.now, near, &passes);
+        if let Some(bench) = &store.bench {
+            let ink = store.ink.get_or_insert_with(|| InkStore::new(device));
+            ink.settle(device, enc, bench, &flock.now, moving.count, solid);
+        }
+        return;
+    }
     passes.push((BODIES, false));
     // An even number of rounds, so the last one writes where the first one read.
     let rounds = if meets { ROUNDS } else { FLOOR_ROUNDS };
     passes.extend((0..rounds).map(|round| (SOLVE, round % 2 == 1)));
     passes.extend([(SPEEDS, false), (DONE, false)]);
-    let settings = Settings {
-        side: 0.0,
-        keys: if meets { sorted } else { 0 },
-        ..settings
-    };
-    store.run(device, enc, &flock.now, settings, &passes);
+    store.run(device, enc, &flock.now, near, &passes);
 }

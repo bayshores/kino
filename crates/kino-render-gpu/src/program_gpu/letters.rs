@@ -12,12 +12,13 @@ use std::sync::Arc;
 use bytemuck::{Pod, Zeroable};
 use kino_anim::{RenderNode, RenderTextData, RenderTextUnit, TextPartOf};
 use kino_geom::matrix::Affine2D;
-use kino_program::{MAX_LETTERS, Units};
+use kino_program::{MAX_LETTERS, MAX_SOLID_LETTERS, Units};
 use kino_text::{ColorGlyphData, FontRegistry, TextUnitMode, text_units};
 use lru::LruCache;
 use tiny_skia::{Pixmap, Transform};
 use wgpu::util::{BufferInitDescriptor, DeviceExt};
 
+use super::cover::{Cover, Mask};
 use super::{ProgramFrame, ProgramStore, ProgramViews, ReadyProgram, color_pass, mipped};
 use crate::RenderError;
 use crate::gpu_context::GpuContext;
@@ -32,6 +33,8 @@ const KEPT_ATLASES: usize = 2;
 const KEPT_CELL_BYTES: usize = 64 * 1024 * 1024;
 /// Texts taken apart kept, named by text, scale and kind of piece.
 const KEPT_TEXTS: usize = 8;
+/// Shapes solid letters collide by kept, named by the pixels they cover (about 400 bytes each).
+const KEPT_COVERS: usize = 4_096;
 /// Smaller copies of the atlas, and the empty pixels between cells that keep those apart.
 const ATLAS_MIPS: u32 = 4;
 const GAP: u32 = 16;
@@ -102,6 +105,9 @@ pub(super) struct LetterStore {
     cells: LruCache<CellKey, Arc<Cell>>,
     cell_bytes: usize,
     atlases: LruCache<u64, wgpu::TextureView>,
+    covers: LruCache<u64, Arc<Cover>>,
+    /// The covers of a whole text as the solver reads them, kept as long as the text.
+    cover_lists: LruCache<u64, wgpu::Buffer>,
 }
 
 fn at_most<K: Hash + Eq, V>(count: usize) -> LruCache<K, V> {
@@ -137,6 +143,8 @@ impl LetterStore {
             cells: LruCache::unbounded(),
             cell_bytes: 0,
             atlases: at_most(KEPT_ATLASES),
+            covers: at_most(KEPT_COVERS),
+            cover_lists: at_most(KEPT_TEXTS),
         }
     }
 
@@ -176,6 +184,33 @@ impl LetterStore {
                 },
             ],
         })
+    }
+
+    /// The circles that cover each letter's ink, for the solver.
+    fn covers(&mut self, device: &wgpu::Device, name: u64, pieces: &[Piece]) -> wgpu::Buffer {
+        if let Some(found) = self.cover_lists.get(&name) {
+            return found.clone();
+        }
+        let mut numbers = Vec::with_capacity(pieces.len().max(1));
+        for piece in pieces {
+            let mask = Mask::draw(&piece.units, piece.ink);
+            let cover = mask.map(|mask| {
+                let cover = || Arc::new(mask.cover());
+                self.covers.get_or_insert(mask.name(), cover).clone()
+            });
+            numbers.push(cover.unwrap_or_default().numbers());
+        }
+        // A list cannot be empty; with no letters nobody reads it.
+        if numbers.is_empty() {
+            numbers.push(Cover::default().numbers());
+        }
+        let list = device.create_buffer_init(&BufferInitDescriptor {
+            label: Some("program-covers"),
+            contents: bytemuck::cast_slice(&numbers),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        self.cover_lists.put(name, list.clone());
+        list
     }
 
     /// One letter drawn alone at one detail, or the shadow it casts.
@@ -457,19 +492,23 @@ fn share_of(piece: &Piece, grid: Grid, job: &LetterJob<'_>) -> [f32; 4] {
 type Taken = (u64, Arc<Vec<Piece>>, Vec<GpuUnit>);
 
 impl ProgramStore {
-    /// The letters of a text where they rest, which is what `fly` moves, and how many there are.
+    /// The letters of a text where they rest, which is what `fly` moves, how many there are, and
+    /// their covers when they are `solid`.
     pub(crate) fn resting_letters(
         &mut self,
         ctx: &GpuContext,
-        copies: u32,
+        (copies, solid): (u32, bool),
         job: &LetterJob<'_>,
-    ) -> Result<(wgpu::BindGroup, u32), RenderError> {
-        let (_, _, mut units) = self.taken(copies, job)?;
+    ) -> Result<(wgpu::BindGroup, u32, Option<wgpu::Buffer>), RenderError> {
+        let (name, pieces, mut units) = self.taken(copies, job)?;
         let count = units.len() as u32;
+        // More than that are refused, so they need no covers.
+        let covers = (solid && count <= MAX_SOLID_LETTERS)
+            .then(|| self.letters.covers(&ctx.device, name, &pieces));
         // A list cannot be empty; with no dots nobody reads it.
         units.resize(units.len().max(1), GpuUnit::default());
         let bind = self.letters.bind(&ctx.device, &units, &[0], &self.blank);
-        Ok((bind, count))
+        Ok((bind, count, covers))
     }
 
     fn taken(&mut self, copies: u32, job: &LetterJob<'_>) -> Result<Taken, RenderError> {

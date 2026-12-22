@@ -11,10 +11,13 @@ use bytemuck::{Pod, Zeroable};
 use kino_program::Program;
 use lru::LruCache;
 
+mod cover;
 mod dots;
+mod ink;
 mod letters;
 
 pub(crate) use dots::{Flock, Moving, check_count, crowd_cell};
+pub(crate) use ink::{Rock, Solid};
 pub(crate) use letters::LetterJob;
 
 use crate::RenderError;

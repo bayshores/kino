@@ -64,6 +64,8 @@ pub enum Edge<T> {
 pub struct Bumps {
     /// How much of a dot's size the others cannot enter; 0 when they pass through each other.
     pub solid: f32,
+    /// The input whose solid part letters land on (`//! solid on rock`).
+    pub on: Option<usize>,
     pub floor: Edge<f32>,
     pub walls: Edge<[f32; 2]>,
     /// How much speed comes back from a hit, and how much sliding along it costs.
@@ -147,6 +149,7 @@ impl Default for Header {
             drag: 0.2,
             bumps: Bumps {
                 solid: 0.0,
+                on: None,
                 floor: Edge::Open,
                 walls: Edge::Open,
                 bounce: 0.2,
@@ -169,7 +172,7 @@ impl Default for Header {
 const LINES: &str = "param <name> <min>..<max> = <default> · param <name> color = #rrggbb · \
                      input <name> · dots <n> [ink] · dots letters|words|lines · copies <n> · grid <n> · steps <n> · \
                      rate <per second> · scale <0.1..1> · swirl <0..1> · drag <0..20> · \
-                     solid <0..1> · floor [<y>|open] · walls [<left> <right>|open] · bounce <0..1> · friction <0..1> · \
+                     solid <0..1> · solid on <input> · floor [<y>|open] · walls [<left> <right>|open] · bounce <0..1> · friction <0..1> · \
                      history <n> every <seconds> · lens <units> · blend add · \
                      keep layer · spill · transition";
 
@@ -281,6 +284,7 @@ const FAR: f32 = 100_000.0;
 pub fn read_header(code: &str) -> Result<Header, ProgramError> {
     let mut out = Header::default();
     let (mut floor, mut walls) = (None, None);
+    let (mut solid, mut lands_on) = (None, None);
     for (index, raw) in code.lines().enumerate() {
         let line = index as u32 + 1;
         let Some(text) = raw.trim_start().strip_prefix("//!") else {
@@ -337,7 +341,19 @@ pub fn read_header(code: &str) -> Result<Header, ProgramError> {
             "scale" => out.scale = decimal(line, "scale", words.next(), 0.1, 1.0)?,
             "swirl" => out.swirl = decimal(line, "swirl", words.next(), 0.0, 1.0)?,
             "drag" => out.drag = decimal(line, "drag", words.next(), 0.0, 20.0)?,
-            "solid" => out.bumps.solid = decimal(line, "solid", words.next(), 0.0, 1.0)?,
+            "solid" => {
+                let mut next = words.next();
+                if next != Some("on") {
+                    solid = Some(decimal(line, "solid", next, 0.0, 1.0)?);
+                    next = words.next();
+                }
+                if next == Some("on") {
+                    if lands_on.is_some() {
+                        return Err(ProgramError::at(line, "`solid on` takes one input"));
+                    }
+                    lands_on = Some((line, words.next().unwrap_or_default()));
+                }
+            }
             "bounce" => out.bumps.bounce = decimal(line, "bounce", words.next(), 0.0, 1.0)?,
             "friction" => out.bumps.friction = decimal(line, "friction", words.next(), 0.0, 1.0)?,
             "floor" => {
@@ -383,6 +399,25 @@ pub fn read_header(code: &str) -> Result<Header, ProgramError> {
             }
         }
     }
+    if let Some((line, name)) = lands_on {
+        let input = out.inputs.iter().position(|i| i.name == name);
+        out.bumps.on = Some(input.ok_or_else(|| {
+            ProgramError::at(
+                line,
+                format!(
+                    "`solid on` names an input: `//! solid on rock` with a line `//! input rock` (not `{name}`)"
+                ),
+            )
+        })?);
+        if solid == Some(0.0) {
+            return Err(ProgramError::at(
+                line,
+                "letters that land on something are solid themselves: leave `//! solid 0` out, and set `d.solid = 0.0` on those that pass through each other",
+            ));
+        }
+        solid = solid.or(Some(1.0));
+    }
+    out.bumps.solid = solid.unwrap_or(0.0);
     // Dots that push each other need something to land on, so a floor and walls come with `solid`.
     let usual = if out.bumps.solid > 0.0 {
         (Edge::Scene, Edge::Scene)
