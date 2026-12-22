@@ -524,7 +524,7 @@ fn problems(document: &Document) -> Vec<(String, OpsError)> {
 
 /// Checks every program of `after`: any op can bring one in, or delete a layer one reads. One that
 /// was already broken in `before` (made by another kino version) does not block other edits.
-pub(crate) fn check_all(before: &Document, after: &Document) -> Result<(), OpsError> {
+pub fn check_programs(before: &Document, after: &Document) -> Result<(), OpsError> {
     let found = problems(after);
     if found.is_empty() {
         return Ok(());

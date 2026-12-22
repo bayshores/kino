@@ -113,7 +113,9 @@ pub use merge::{
     merge_document_values, merge_documents, merge_documents_with_options, merge_id_order,
     same_json_value,
 };
-pub use programs::{create as create_program, empty_inputs, lists_read, programs_that_listen};
+pub use programs::{
+    check_programs, create as create_program, empty_inputs, lists_read, programs_that_listen,
+};
 pub use svg_layers::{
     ImportedSvgLayers, geom_paint_to_schema, import_svg_to_layers, svg_document_to_layers,
     svg_item_to_layer,

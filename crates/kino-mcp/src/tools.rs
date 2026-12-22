@@ -104,9 +104,11 @@ pub const LOOK_MODES: &[&str] = &[
     "video",
 ];
 
-/// The 6 tools that preserve unknown input keys instead of stripping them.
-pub const KEEP_UNKNOWN_KEYS_TOOLS: &[&str] =
-    &["edit", "look", "render", "library", "notes", "project"];
+/// The 7 tools that preserve unknown input keys instead of stripping them. `inspect` does so to
+/// name them in its answer.
+pub const KEEP_UNKNOWN_KEYS_TOOLS: &[&str] = &[
+    "edit", "look", "inspect", "render", "library", "notes", "project",
+];
 
 /// The 4 tools that load up front in Claude Code (`_meta["anthropic/alwaysLoad"] = true`).
 pub const ALWAYS_LOAD_TOOLS: &[&str] = &["status", "edit", "check", "look"];
@@ -1349,9 +1351,8 @@ impl SchemaValidationError {
 ///
 /// Performs BAML-style silent boundary coercion (stringified numbers/booleans, single scalar
 /// to 1-element array, and safe enum aliases) before returning the validated object.
-/// For the 6 `keepUnknownKeys` tools (`edit`, `look`, `render`, `library`, `notes`, `project`),
-/// unknown keys are preserved verbatim. For the 4 strict tools (`status`, `check`, `inspect`,
-/// `history`), unknown keys are stripped to match Zod `z.object(...)` behavior.
+/// For the tools of `KEEP_UNKNOWN_KEYS_TOOLS` unknown keys are preserved verbatim. For the 3 strict
+/// ones (`status`, `check`, `history`) they are stripped to match Zod `z.object(...)` behavior.
 pub fn validate_tool_input(
     tool_name: &str,
     schema: &JsonNode,
@@ -2328,7 +2329,7 @@ mod tests {
         .unwrap();
         assert_eq!(v["targets"], json!(["L1"]));
         assert_eq!(v["at"].as_f64(), Some(1.25));
-        assert!(v.get("unknown").is_none());
+        assert_eq!(v["unknown"], 1, "inspect names it in its answer");
 
         let v =
             validate_tool_input("edit", edit_schema, &json!({"ops": {"op": "add_layer"}})).unwrap();
@@ -2484,7 +2485,7 @@ mod tests {
     }
 
     #[test]
-    fn keep_unknown_keys_applies_to_exact_six_tools() {
+    fn keep_unknown_keys_applies_to_the_named_tools() {
         let tools = default_agent_tools();
         for tool in &tools {
             let name = tool.get("name").and_then(JsonNode::as_str).unwrap();
