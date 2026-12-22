@@ -5,7 +5,7 @@
 //! status dots, zero border hairlines). When a swarm runs, a slim live strip sits above chat
 //! while the normal bottom composer launches or steers everyone (or one selected agent).
 
-use gpui::{App, Div, FontWeight, SharedString, Stateful, Window, div, prelude::*, px};
+use gpui::{App, Div, FontWeight, SharedString, Window, div, prelude::*, px};
 use kino_agent::providers::ProviderKind;
 use kino_agent::swarm::{SwarmRolePreset, SwarmWorkerStatus};
 
@@ -14,7 +14,7 @@ use crate::model_switch::{
     MODEL_ROW_H, PROVIDER_KEYS, normalize_provider_key, provider_installed, provider_label,
 };
 use crate::state::{AppState, SwarmPickerField, SwarmPreset, SwarmSlotDraft};
-use crate::theme::{BundledFonts, KinoTheme, ThemeMode, hexa};
+use crate::theme::{BundledFonts, KinoTheme, hexa};
 
 /// Minimum and maximum worker slots editable in the Swarm team editor.
 pub const MIN_SWARM_SLOTS: usize = 2;
@@ -79,13 +79,13 @@ pub fn active_swarm_count(state: &AppState) -> usize {
 pub fn swarm_pill_summary(state: &AppState) -> String {
     let active = active_swarm_count(state);
     if active > 0 {
-        format!("Swarm \u{00b7} {active} working")
+        format!("{active} agents")
     } else {
         let count = state
             .swarm_slots
             .len()
             .clamp(MIN_SWARM_SLOTS, MAX_SWARM_SLOTS);
-        format!("Swarm \u{00b7} {count} agents")
+        format!("{count} agents")
     }
 }
 
@@ -253,7 +253,7 @@ pub fn role_display_label(role: &str) -> String {
 }
 
 /// Short 2-to-4 word description shown inside the Role dropdown list.
-fn role_short_hint(role: SwarmRolePreset) -> &'static str {
+pub(crate) fn role_short_hint(role: SwarmRolePreset) -> &'static str {
     match role {
         SwarmRolePreset::Director => "Pacing and story",
         SwarmRolePreset::Motion => "Visuals and type",
@@ -263,7 +263,11 @@ fn role_short_hint(role: SwarmRolePreset) -> &'static str {
     }
 }
 
-fn model_display_name(state: &AppState, provider_key: &str, model_id: Option<&str>) -> String {
+pub(crate) fn model_display_name(
+    state: &AppState,
+    provider_key: &str,
+    model_id: Option<&str>,
+) -> String {
     let key = normalize_provider_key(provider_key);
     let Some(id) = model_id.filter(|m| !m.trim().is_empty()) else {
         return "Default".to_string();
@@ -278,16 +282,6 @@ fn model_display_name(state: &AppState, provider_key: &str, model_id: Option<&st
 
 fn slot_model_display(state: &AppState, slot: &SwarmSlotDraft) -> String {
     model_display_name(state, &slot.provider, slot.model.as_deref())
-}
-
-fn worker_bar_color(status: SwarmWorkerStatus, theme: &KinoTheme) -> gpui::Hsla {
-    match status {
-        SwarmWorkerStatus::Running => theme.ok,
-        SwarmWorkerStatus::Paused => theme.needs_orange,
-        SwarmWorkerStatus::Failed => theme.err,
-        SwarmWorkerStatus::Done => theme.fg_mid.opacity(0.65),
-        SwarmWorkerStatus::Queued | SwarmWorkerStatus::Stopped => theme.fg2.opacity(0.45),
-    }
 }
 
 /// Surface-aware colors for Swarm mode tabs and team editor so Light mode over dark Home
@@ -954,374 +948,6 @@ where
                 .text_color(pal.ink_dim)
                 .child(hint),
         )
-}
-
-/// Compact live Swarm strip docked directly above the chat message stream while a session exists
-/// and has not been dismissed. Clicking any worker pill expands its details and actions.
-pub fn render_swarm_live_strip<F>(
-    state: &AppState,
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
-    on_event: F,
-) -> Option<Stateful<Div>>
-where
-    F: Fn(SwarmEvent, &mut Window, &mut App) + Clone + 'static,
-{
-    let session = state.swarm_session.as_ref()?;
-    if state.swarm_strip_dismissed_id.as_deref() == Some(session.id.as_str()) {
-        return None;
-    }
-
-    let dark = theme.mode == ThemeMode::Dark;
-    let strip_bg = if dark {
-        hexa(0xffffff07)
-    } else {
-        hexa(0x12161f06)
-    };
-    let pill_bg = if dark {
-        hexa(0xffffff09)
-    } else {
-        hexa(0x12161f08)
-    };
-    let pill_open_bg = theme.fg0.opacity(if dark { 0.14 } else { 0.10 });
-    let detail_bg = if dark {
-        hexa(0xffffff06)
-    } else {
-        hexa(0x12161f06)
-    };
-
-    let active_count = session
-        .workers
-        .iter()
-        .filter(|w| w.status.is_active())
-        .count();
-    let any_active = active_count > 0;
-    let heading = if any_active {
-        format!("Swarm \u{00b7} {active_count} working")
-    } else {
-        "Swarm finished".to_string()
-    };
-
-    let on_hdr_action = on_event.clone();
-    let header_action = if any_active {
-        div()
-            .id("swarm-strip-stop-all")
-            .role(gpui::Role::Button)
-            .relative()
-            .h(px(24.0))
-            .px(px(8.0))
-            .rounded(px(6.0))
-            .bg(theme.err.opacity(0.13))
-            .flex()
-            .items_center()
-            .cursor_pointer()
-            .text_size(px(11.5))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.err)
-            .whitespace_nowrap()
-            .child(control_wash(6.0, false, theme))
-            .on_click(move |_, window, cx| {
-                on_hdr_action(SwarmEvent::StopAll, window, cx);
-            })
-            .child("Stop all")
-    } else {
-        div()
-            .id("swarm-strip-dismiss")
-            .role(gpui::Role::Button)
-            .relative()
-            .h(px(24.0))
-            .px(px(8.0))
-            .rounded(px(6.0))
-            .bg(pill_bg)
-            .flex()
-            .items_center()
-            .cursor_pointer()
-            .text_size(px(11.5))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.fg_mid)
-            .whitespace_nowrap()
-            .child(control_wash(6.0, false, theme))
-            .on_click(move |_, window, cx| {
-                on_hdr_action(SwarmEvent::DismissFinished, window, cx);
-            })
-            .child("Dismiss")
-    };
-
-    let mut pills = div().w_full().flex().flex_row().flex_wrap().gap(px(6.0));
-
-    for worker in &session.workers {
-        let wid = worker.spec.id.clone();
-        let is_expanded = state.swarm_expanded_worker.as_deref() == Some(wid.as_str());
-        let is_targeted = state.swarm_steer_target.as_deref() == Some(wid.as_str());
-        let role = role_display_label(&worker.spec.role);
-        let status_word = worker_status_word(worker.status);
-        let bar_col = worker_bar_color(worker.status, theme);
-        let on_expand = on_event.clone();
-
-        pills = pills.child(
-            div()
-                .id(SharedString::from(format!("swarm-pill-{wid}")))
-                .role(gpui::Role::Button)
-                .aria_expanded(is_expanded)
-                .relative()
-                .h(px(30.0))
-                .pl(px(7.0))
-                .pr(px(10.0))
-                .rounded(px(8.0))
-                .bg(if is_expanded || is_targeted {
-                    pill_open_bg
-                } else {
-                    pill_bg
-                })
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(7.0))
-                .cursor_pointer()
-                .whitespace_nowrap()
-                .child(control_wash(8.0, false, theme))
-                .on_click(move |_, window, cx| {
-                    on_expand(SwarmEvent::ToggleExpandWorker(wid.clone()), window, cx);
-                })
-                .child(div().w(px(2.5)).h(px(14.0)).rounded(px(2.0)).bg(bar_col))
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.fg0)
-                        .child(role),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(if worker.status == SwarmWorkerStatus::Running {
-                            theme.ok
-                        } else if worker.status == SwarmWorkerStatus::Paused {
-                            theme.needs_orange
-                        } else if worker.status == SwarmWorkerStatus::Failed {
-                            theme.err
-                        } else {
-                            theme.fg2
-                        })
-                        .child(status_word),
-                ),
-        );
-    }
-
-    let mut strip = div()
-        .id("swarm-live-strip")
-        .mx(px(14.0))
-        .mb(px(6.0))
-        .px(px(10.0))
-        .py(px(8.0))
-        .rounded(px(12.0))
-        .bg(strip_bg)
-        .flex_shrink_0()
-        .flex()
-        .flex_col()
-        .gap(px(7.0))
-        .font_family(fonts.ui_sans.clone())
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.fg0)
-                        .child(heading),
-                )
-                .child(header_action),
-        )
-        .child(pills);
-
-    if let Some(exp_id) = state.swarm_expanded_worker.as_deref()
-        && let Some(worker) = session.workers.iter().find(|w| w.spec.id == exp_id)
-    {
-        let role = role_display_label(&worker.spec.role);
-        let prov = worker.spec.provider.label();
-        let model = model_display_name(
-            state,
-            worker.spec.provider.as_str(),
-            worker.spec.model.as_deref(),
-        );
-        let status_word = worker_status_word(worker.status);
-        let status_col = match worker.status {
-            SwarmWorkerStatus::Running => theme.ok,
-            SwarmWorkerStatus::Paused => theme.needs_orange,
-            SwarmWorkerStatus::Failed => theme.err,
-            SwarmWorkerStatus::Done => theme.fg_mid,
-            SwarmWorkerStatus::Queued | SwarmWorkerStatus::Stopped => theme.fg2,
-        };
-        let detail_text = worker
-            .summary
-            .as_deref()
-            .or(worker.error.as_deref())
-            .unwrap_or("")
-            .trim()
-            .to_string();
-        let wid = worker.spec.id.clone();
-        let is_targeted = state.swarm_steer_target.as_deref() == Some(wid.as_str());
-        let wid_target = wid.clone();
-        let wid_pause = wid.clone();
-        let wid_stop = wid;
-        let on_target = on_event.clone();
-        let on_pause = on_event.clone();
-        let on_stop = on_event;
-
-        let mut detail = div()
-            .w_full()
-            .px(px(10.0))
-            .py(px(8.0))
-            .rounded(px(9.0))
-            .bg(detail_bg)
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .min_w(px(0.0))
-                            .flex_1()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.fg0)
-                            .child(format!("{role} \u{00b7} {prov} \u{00b7} {model}")),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_size(px(11.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(status_col)
-                            .whitespace_nowrap()
-                            .child(status_word),
-                    ),
-            );
-
-        if !detail_text.is_empty() {
-            detail = detail.child(
-                div()
-                    .w_full()
-                    .text_size(px(12.0))
-                    .line_height(px(16.0))
-                    .text_color(theme.fg_mid)
-                    .child(detail_text),
-            );
-        }
-
-        if worker.status.is_active() {
-            let next_target = if is_targeted { None } else { Some(wid_target) };
-            detail = detail.child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(
-                        div()
-                            .id(SharedString::from(format!(
-                                "swarm-target-{}",
-                                worker.spec.id
-                            )))
-                            .role(gpui::Role::Button)
-                            .relative()
-                            .h(px(26.0))
-                            .px(px(9.0))
-                            .rounded(px(7.0))
-                            .bg(if is_targeted { pill_open_bg } else { pill_bg })
-                            .flex()
-                            .items_center()
-                            .cursor_pointer()
-                            .text_size(px(11.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(if is_targeted { theme.fg0 } else { theme.fg_mid })
-                            .whitespace_nowrap()
-                            .child(control_wash(7.0, false, theme))
-                            .on_click(move |_, window, cx| {
-                                on_target(
-                                    SwarmEvent::SetSteerTarget(next_target.clone()),
-                                    window,
-                                    cx,
-                                );
-                            })
-                            .child(if is_targeted {
-                                "Steering"
-                            } else {
-                                "Steer only"
-                            }),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("swarm-pause-{wid_pause}")))
-                            .role(gpui::Role::Button)
-                            .relative()
-                            .h(px(26.0))
-                            .px(px(9.0))
-                            .rounded(px(7.0))
-                            .bg(pill_bg)
-                            .flex()
-                            .items_center()
-                            .cursor_pointer()
-                            .text_size(px(11.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.fg_mid)
-                            .whitespace_nowrap()
-                            .child(control_wash(7.0, false, theme))
-                            .on_click(move |_, window, cx| {
-                                on_pause(SwarmEvent::PauseWorker(wid_pause.clone()), window, cx);
-                            })
-                            .child(if worker.status == SwarmWorkerStatus::Paused {
-                                "Resume"
-                            } else {
-                                "Pause"
-                            }),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("swarm-stop-{wid_stop}")))
-                            .role(gpui::Role::Button)
-                            .relative()
-                            .h(px(26.0))
-                            .px(px(9.0))
-                            .rounded(px(7.0))
-                            .bg(theme.err.opacity(0.12))
-                            .flex()
-                            .items_center()
-                            .cursor_pointer()
-                            .text_size(px(11.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.err)
-                            .whitespace_nowrap()
-                            .child(control_wash(7.0, false, theme))
-                            .on_click(move |_, window, cx| {
-                                on_stop(SwarmEvent::StopWorker(wid_stop.clone()), window, cx);
-                            })
-                            .child("Stop"),
-                    ),
-            );
-        }
-
-        strip = strip.child(detail);
-    }
-
-    Some(strip)
 }
 
 /// Resolves the role label of the active steer target if one is selected and still active.

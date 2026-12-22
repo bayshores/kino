@@ -9,7 +9,6 @@ pub mod decision;
 pub mod desk;
 mod desk_cards;
 mod desk_view;
-mod desk_wordmark;
 pub mod drawer;
 pub mod drive;
 pub mod fixtures;
@@ -24,6 +23,8 @@ pub mod motion;
 pub mod new_video;
 pub mod notices;
 pub mod overlays;
+mod panel_problem;
+mod panel_team;
 pub mod permissions;
 pub mod projects;
 pub mod recorder_popover;
@@ -78,7 +79,6 @@ pub use components::{
     top_button, voice_banner, yellow_button,
 };
 pub use decision::{render_decision, render_decision_with_focus};
-pub use desk_wordmark::capture_wordmark_qa_pngs;
 pub use drawer::{
     DrawerEvent, DrawerInputState, render_drawer, render_drawer_rail, render_drawer_with,
 };

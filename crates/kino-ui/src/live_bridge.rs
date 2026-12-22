@@ -177,6 +177,8 @@ pub enum UiCommand {
     StartRender {
         format: String,
         quality: String,
+        /// The file to write, without a format's ending; `None` writes into kino's own folder.
+        out: Option<String>,
     },
     CancelRender,
     /// Answers one waiting question. An answer whose `target` no longer waits is refused.
@@ -3810,7 +3812,11 @@ async fn handle_ui_command(
             }
         }
 
-        UiCommand::StartRender { format, quality } => {
+        UiCommand::StartRender {
+            format,
+            quality,
+            out,
+        } => {
             let Some(pid) = service.current_project().read() else {
                 push_event(
                     queue,
@@ -3821,17 +3827,17 @@ async fn handle_ui_command(
             };
             let fmt = normalize_render_format(&format);
             let qual = normalize_render_quality(&quality);
+            let mut input = json!({
+                "action": "start",
+                "project": pid,
+                "format": fmt,
+                "quality": qual,
+            });
+            if let Some(out) = out {
+                input["out"] = Value::String(out);
+            }
             match service
-                .call(
-                    ToolVerb::Render,
-                    json!({
-                        "action": "start",
-                        "project": pid,
-                        "format": fmt,
-                        "quality": qual,
-                    }),
-                    desktop_caller(Some(pid.clone())),
-                )
+                .call(ToolVerb::Render, input, desktop_caller(Some(pid.clone())))
                 .await
             {
                 Ok(resp) => {

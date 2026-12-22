@@ -9,19 +9,20 @@ use gpui::{
     SharedString, Stateful, Window, canvas, div, prelude::*, px, size, transparent_black,
 };
 
+use crate::cinema::ButtonSize;
 use crate::components::{
-    ChipTone, CrystalTone, OpticalMaterial, badge_chip, compact_button, crystal_button,
-    edits_history_mark, liquid_glass_sheet, lock_clamp_mark, machined_well, optical_drop_shadows,
-    optical_surface_backdrop, primary_button, start_shutter_mark,
+    ChipTone, OpticalMaterial, badge_chip, compact_button, liquid_glass_sheet,
+    optical_drop_shadows, optical_surface_backdrop, primary_button,
 };
 use crate::input::render_editable_multiline;
 use crate::lettering::{Ink, Word, render_word};
 use crate::light_field::{Mood, mood_of};
 use crate::live_bridge::NoteActionKind;
+use crate::motion::presence_keep_h;
 use crate::state::{
-    ActivityTurn, AppState, ChatMessage, CrewMember, DrawerTab, FoundRef, InspectedFrame,
-    MaterialNeed, NeedsItem, NoteRow, NoteStatus, OverlayState, StoppedEdit, StudyingView,
-    ToggleDrawer, ToolCallItem, UndoTurn, WorkStep, format_agent_label, format_short_time,
+    ActivityTurn, AppState, ChatMessage, DrawerTab, FoundRef, InspectedFrame, MaterialNeed,
+    NeedsItem, NoteRow, NoteStatus, OverlayState, StageMode, StoppedEdit, StudyingView,
+    ToggleDrawer, ToolCallItem, UndoTurn, WorkStep, format_short_time,
 };
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hex, hexa};
 use crate::tool_browser::{BrowserView, render_tool_browser, render_tool_chips};
@@ -42,8 +43,8 @@ pub struct DrawerInputState<'a> {
     pub activity_filter_focused: bool,
 }
 
-/// One left and right edge for everything in the panel.
-const PANEL_INSET: f32 = 20.0;
+/// The panel, for what shows while the pointer is anywhere over it.
+const PANEL_GROUP: &str = "side-panel";
 
 thread_local! {
     /// Where the Notes feed is scrolled to.
@@ -219,6 +220,20 @@ pub enum DrawerEvent {
     Swarm(crate::swarm_sheet::SwarmEvent),
 }
 
+/// What the top of the side panel asks for: its own fixes for a failed save, or an event the
+/// title row or the conversation handles.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PanelEvent {
+    Topbar(TopbarEvent),
+    Drawer(DrawerEvent),
+    /// Frees the disk space of old previews.
+    ClearPreviews,
+    /// Exports again, as before.
+    SaveAgain,
+    /// Asks for a folder and exports into it.
+    SaveElsewhere,
+}
+
 /// Whether a turn matches the Activity log's filter: every word, in its summary or a call.
 pub fn turn_matches_filter(turn: &ActivityTurn, filter: &str) -> bool {
     let words: Vec<String> = filter.split_whitespace().map(str::to_lowercase).collect();
@@ -295,14 +310,14 @@ where
         // An open question stands above the chat already.
         .filter(|_| !state.asks_in_panel())
         .map(|item| (item.clone(), state.needs_items.len()));
-    let (need_theme, need_fonts) = (*theme, fonts.clone());
-    shell = shell.child(crate::motion::presence_keep_h(
+    let need_theme = *theme;
+    shell = shell.child(presence_keep_h(
         "needs-you-room",
         first_need,
         move |(item, count), t| {
             crate::motion::entrance(
                 SharedString::from(format!("needs-you-{}", item.id)),
-                render_needs_you_card(&item, count, &need_theme, &need_fonts, on_event).opacity(t),
+                render_needs_you_card(&item, count, &need_theme, on_event).opacity(t),
             )
             .duration(crate::motion::MotionSpec::ITEM_ENTER)
             .rise(crate::motion::MotionSpec::ITEM_RISE_PX)
@@ -325,102 +340,54 @@ where
         .into_any_element()
 }
 
+/// The first thing another part of kino needs from the person, with how many more wait.
 fn render_needs_you_card<F>(
     item: &NeedsItem,
     total_count: usize,
     theme: &KinoTheme,
-    fonts: &BundledFonts,
     on_event: F,
 ) -> Div
 where
     F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
 {
     let id = item.id.clone();
-    let count_badge = if total_count > 1 {
-        format!("{total_count} waiting")
+    let open = if total_count > 1 {
+        format!("Open, {} more", total_count - 1)
     } else {
-        "Needs you".to_string()
+        "Open".to_string()
     };
-    let card_mat = OpticalMaterial::LiquidGlass {
-        sheet: false,
-        over_stage: false,
-    };
-    let pill_mat = OpticalMaterial::AuroFlow(CrystalTone::Amber);
-
+    let glow = Ink::wait().accent;
     div()
         .w_full()
         .flex_shrink_0()
-        .px(px(12.0))
-        .pt(px(6.0))
+        .px(px(Geometry::PANEL_PAD))
+        .pb(px(8.0))
         .child(
-            div()
-                .w_full()
-                .px(px(12.0))
-                .py(px(8.0))
-                .rounded(px(14.0))
-                .relative()
-                .border_1()
-                .border_color(theme.auro_tungsten_rim.opacity(0.65))
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(10.0))
-                .child(optical_surface_backdrop(card_mat, 14.0, theme))
+            answer_card(theme)
+                .text_color(crate::cinema::ink(theme))
                 .child(
                     div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(3.0))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(6.0))
-                                .child(
-                                    div()
-                                        .px(px(8.0))
-                                        .py(px(2.0))
-                                        .rounded(px(999.0))
-                                        .relative()
-                                        .text_color(theme.redo_ink)
-                                        .font_family(fonts.display.clone())
-                                        .text_size(px(12.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(optical_surface_backdrop(pill_mat, 999.0, theme))
-                                        .child(count_badge),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(0.0))
-                                        .overflow_hidden()
-                                        .text_ellipsis()
-                                        .whitespace_nowrap()
-                                        .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme.fg0)
-                                        .child(item.label.clone()),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .whitespace_nowrap()
-                                .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-                                .text_color(theme.fg1)
-                                .child(item.detail.clone()),
-                        ),
+                        .text_size(px(15.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(item.label.clone()),
                 )
+                .when(!item.detail.trim().is_empty(), |d| {
+                    d.child(
+                        div()
+                            .text_size(px(14.0))
+                            .line_clamp(2)
+                            .child(item.detail.clone()),
+                    )
+                })
                 .child(
-                    compact_button("drawer-needs-open", "Open", false, theme).on_click(
-                        move |_, window, cx| {
-                            on_event(DrawerEvent::OpenNeedsItem(id.clone()), window, cx);
-                        },
+                    div().pt(px(4.0)).child(
+                        crate::cinema::button("drawer-needs-open", open, theme)
+                            .glow(glow)
+                            .lit(0.5)
+                            .wide()
+                            .on_click(move |_, window, cx| {
+                                on_event(DrawerEvent::OpenNeedsItem(id.clone()), window, cx);
+                            }),
                     ),
                 ),
         )
@@ -502,65 +469,32 @@ where
     rail.into_any_element()
 }
 
-/// Quiet label color used for section labels and inactive view names.
+/// The ink of labels and inactive names: full strength, their size sets them apart.
 fn quiet_ink(theme: &KinoTheme) -> Hsla {
-    if theme.mode == ThemeMode::Dark {
-        hex(0x8593a8)
-    } else {
-        theme.fg2
-    }
+    crate::cinema::ink(theme)
 }
 
-/// Small pill used in the panel header rows. `tone`: 0 neutral, 1 selected, 2 sea-glass, 3 amber.
+/// A small chip on the light. `tone`: 0 neutral, 1 selected, 2 good, 3 waiting.
 fn note_chip(tone: u8, theme: &KinoTheme, fonts: &BundledFonts) -> Div {
-    let dark = theme.mode == ThemeMode::Dark;
-    let (bg, rim, fg) = match (tone, dark) {
-        (1, true) => (hexa(0xffffff1e), hexa(0xffffff66), hex(0xf4f7fc)),
-        (1, false) => (hexa(0x12161f14), hexa(0x12161f55), theme.fg0),
-        (2, true) => (hexa(0x11372b99), hexa(0x58e4b555), hex(0xc9fdec)),
-        (2, false) => (hexa(0x167a561e), hexa(0x167a5655), hex(0x0f5e42)),
-        (3, true) => (hexa(0x5c3d1a80), hexa(0xf5b87466), hex(0xffe6c7)),
-        (3, false) => (hexa(0xbd64181f), hexa(0xbd641866), hex(0x9a4b0b)),
-        (_, true) => (hexa(0xffffff0a), hexa(0xffffff1c), hex(0xaeb8c8)),
-        (_, false) => (hexa(0x12161f0a), hexa(0x12161f1c), theme.fg_mid),
+    let bg = match tone {
+        1 => theme.fg0.opacity(0.22),
+        2 => theme.ok.opacity(0.22),
+        3 => theme.needs_orange.opacity(0.24),
+        _ => crate::cinema::soft_fill(theme),
     };
-    if crate::theme::matte_look() {
-        let (bg, fg) = match tone {
-            1 => (theme.fg0.opacity(0.11), theme.fg0),
-            2 => (theme.ok.opacity(0.12), theme.ok),
-            3 => (theme.needs_orange.opacity(0.14), theme.needs_orange),
-            _ => (theme.fg0.opacity(0.05), theme.fg_mid),
-        };
-        return div()
-            .h(px(Geometry::BTN_COMPACT_H))
-            .px(px(10.0))
-            .rounded(px(8.0))
-            .bg(bg)
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(6.0))
-            .font_family(fonts.ui_sans.clone())
-            .text_size(px(12.0))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(fg)
-            .whitespace_nowrap();
-    }
     div()
-        .h(px(Geometry::BTN_COMPACT_H))
-        .px(px(10.0))
-        .rounded(px(999.0))
+        .h(px(30.0))
+        .px(px(11.0))
+        .rounded(px(10.0))
         .bg(bg)
-        .border_1()
-        .border_color(rim)
         .flex()
         .flex_row()
         .items_center()
         .gap(px(6.0))
         .font_family(fonts.ui_sans.clone())
-        .text_size(px(12.0))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(fg)
+        .text_size(px(14.0))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(crate::cinema::ink(theme))
         .whitespace_nowrap()
 }
 
@@ -573,15 +507,19 @@ fn status_word(state: &AppState) -> (Word, Ink) {
         Mood::Mix => (Word::MixingItUp, Ink::mix()),
         Mood::Team => (Word::InTheKitchen, Ink::cut()),
         Mood::Draft => (Word::GettingToWork, Ink::cut()),
-        Mood::Pick => (Word::YourCall, Ink::wait()),
-        Mood::Wait if state.decision.is_some() => (Word::YourCall, Ink::wait()),
-        Mood::Wait => (Word::HoldOn, Ink::wait()),
+        // It waits for you: an open question, a plan to read, something it needs, or a video
+        // with nothing in it yet.
+        Mood::Pick | Mood::Wait => (Word::YourCall, Ink::wait()),
         Mood::Stop => (Word::HoldOn, Ink::stop()),
         Mood::Save => (Word::WaitForIt, Ink::done()),
-        Mood::Done => (Word::DialedIn, Ink::done()),
-        Mood::Play => (Word::WatchThis, Ink::mix()),
+        Mood::Done | Mood::Play => (Word::WatchThis, Ink::done()),
         _ => (Word::CuttingItUp, Ink::cut()),
     }
+}
+
+/// The colors of what goes on, for everything in the panel that is lit.
+pub(crate) fn state_ink(state: &AppState) -> Ink {
+    status_word(state).1
 }
 
 /// Whether an agent works, or is held: then Pause and Stop have something to act on.
@@ -589,39 +527,148 @@ pub fn agent_can_pause(state: &AppState) -> bool {
     state.held || state.voice.working || state.crew.iter().any(|c| c.working)
 }
 
-/// What the agent does, in one line, and how far it is: steps of the plan, or the time so far.
-fn status_line(state: &AppState) -> (String, Option<String>) {
-    let working = state.voice.working || state.crew.iter().any(|c| c.working);
-    if state.held {
-        return ("Paused".to_string(), None);
-    }
-    if state.asks_in_panel() || state.decision.is_some() {
-        return ("Waiting for your answer".to_string(), None);
-    }
-    if working {
-        let far = state
-            .plan_progress
-            .as_ref()
-            .filter(|plan| plan.total > 0)
-            .map(|plan| format!("{} of {}", (plan.done + 1).min(plan.total), plan.total))
-            .or_else(|| format_live_elapsed(state.voice.work_started_at_ms));
-        return (live_header_phase(state), far);
-    }
-    if state.agent_missing.is_some() {
-        return ("No agent".to_string(), None);
-    }
-    if mood_of(state) == Mood::Stop {
-        return ("A problem came up".to_string(), None);
-    }
-    if let Some(render) = &state.voice.active_render {
-        return (format!("Saving {}", render.format_label), None);
-    }
-    ("Ready".to_string(), None)
+/// The step the plan is at and how many there are, while it is being carried out.
+fn plan_place(state: &AppState) -> Option<(usize, usize)> {
+    state
+        .plan_progress
+        .as_ref()
+        .filter(|plan| plan.total > 0 && !plan.awaiting_approval)
+        .filter(|plan| agent_can_pause(state) || plan.done < plan.total)
+        .map(|plan| ((plan.done + 1).min(plan.total), plan.total))
 }
 
-/// The panel's part under the title: the big lettering, the state in one line, and Pause and
-/// Stop while an agent works. `compact` leaves the lettering out, for a panel with little height;
-/// `show_controls` is false while Pause and Stop stand elsewhere.
+/// How much of the lettering is lit: the share the panel also says in words, else all of it.
+fn word_share(state: &AppState) -> f32 {
+    if let Some(render) = &state.voice.active_render {
+        return f32::from(render.progress_pct.min(100)) / 100.0;
+    }
+    match (mood_of(state), plan_place(state)) {
+        (Mood::Cut | Mood::Mix, Some((step, total))) => step as f32 / total as f32,
+        _ => 1.0,
+    }
+}
+
+/// What the state line says: the words, and at its right how far it is.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct StatusLine {
+    words: String,
+    far: Option<String>,
+    /// `far` is the plan's place: a click opens its steps.
+    opens_plan: bool,
+    /// A second, lighter line of facts.
+    facts: Option<String>,
+}
+
+/// "46 seconds, 12 shots, no problems found": only what kino knows.
+fn cut_facts(state: &AppState) -> Option<String> {
+    let secs = state.project.duration_secs.round() as u64;
+    if secs == 0 {
+        return None;
+    }
+    let count = |n: usize, one: &str, many: &str| {
+        let word = if n == 1 { one } else { many };
+        format!("{n} {word}")
+    };
+    let mut facts = vec![if secs < 120 {
+        count(secs as usize, "second", "seconds")
+    } else {
+        format_short_time(state.project.duration_secs)
+    }];
+    let shots = if state.storyboard.is_empty() {
+        state.scenes.len()
+    } else {
+        state.storyboard.len()
+    };
+    if shots > 0 {
+        facts.push(count(shots, "shot", "shots"));
+    }
+    facts.push(match state.open_check_count() {
+        0 => "no problems found".to_string(),
+        n => count(n, "thing to fix", "things to fix"),
+    });
+    Some(facts.join(", "))
+}
+
+/// The state in words, or `None` while a question or a problem says it.
+fn status_line(state: &AppState) -> Option<StatusLine> {
+    if matches!(state.stage_mode, StageMode::Decision(_)) || state.asks_in_panel() {
+        return None;
+    }
+    if crate::panel_problem::problem_of(state).is_some() {
+        return None;
+    }
+    let place = plan_place(state);
+    let plain = |words: &str| StatusLine {
+        words: words.to_string(),
+        far: place.map(|(step, total)| format!("{step} of {total}")),
+        opens_plan: place.is_some(),
+        facts: None,
+    };
+    if state.held {
+        return Some(plain("Paused"));
+    }
+    if let Some(render) = &state.voice.active_render {
+        return Some(StatusLine {
+            words: format!("Saving {}", render.format_label),
+            far: Some(format!("{}%", render.progress_pct.min(100))),
+            facts: Some("You can keep editing while it saves.".to_string()),
+            ..StatusLine::default()
+        });
+    }
+    let team = crate::panel_team::team_size(state);
+    if team > 1 {
+        return Some(StatusLine {
+            words: format!("{team} agents working"),
+            ..StatusLine::default()
+        });
+    }
+    if state.voice.working || state.crew.iter().any(|c| c.working) {
+        let mut line = plain(&live_header_phase(state));
+        if line.far.is_none() {
+            line.far = format_live_elapsed(state.voice.work_started_at_ms);
+        }
+        return Some(line);
+    }
+    if state
+        .plan_progress
+        .as_ref()
+        .is_some_and(|plan| plan.total > 0 && plan.awaiting_approval)
+    {
+        return Some(plain("The plan is ready to read"));
+    }
+    if state.needs_items.iter().any(|n| !n.elsewhere)
+        || state.notes_view.needs.iter().any(|n| n.answered.is_none())
+    {
+        return Some(plain("The agent needs something"));
+    }
+    match crate::panel_problem::failed_agents(state) {
+        0 => {}
+        1 => return Some(plain("1 agent did not finish")),
+        n => return Some(plain(&format!("{n} agents did not finish"))),
+    }
+    if state.video_empty() {
+        return Some(plain("Nothing in this video yet"));
+    }
+    // What the agent said last, when it said more than that it is ready.
+    let headline = state.voice.headline.trim();
+    let said = !headline.is_empty()
+        && headline != "Ready when you are."
+        && !headline.starts_with("On hold.");
+    let mut line = plain(if said { headline } else { "The cut is ready" });
+    line.facts = match &state.render_done {
+        Some(card) => {
+            line.words = "The film is saved".to_string();
+            Some(card.file_name().to_string())
+        }
+        None => cut_facts(state),
+    };
+    Some(line)
+}
+
+/// The panel's part under the title: the big lettering, then the state in words with Pause and
+/// Stop while an agent works, or what went wrong with its fixes. `compact` leaves the lettering
+/// out, for a panel with little height; `show_controls` is false while Pause and Stop stand
+/// elsewhere.
 pub fn render_panel_status<F>(
     state: &AppState,
     theme: &KinoTheme,
@@ -631,7 +678,7 @@ pub fn render_panel_status<F>(
     on_event: F,
 ) -> Div
 where
-    F: Fn(TopbarEvent, &mut Window, &mut App) + Clone + 'static,
+    F: Fn(PanelEvent, &mut Window, &mut App) + Clone + 'static,
 {
     // While the panel folds away the stage's caption takes over.
     if show_controls {
@@ -640,62 +687,171 @@ where
             "drawer-status-meter",
         );
     }
-    let ink = crate::cinema::ink(theme);
-    let (words, far) = status_line(state);
-    let line = div()
-        .w_full()
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(12.0))
-        .text_size(px(18.0))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(ink)
-        .child(
-            div()
-                .min_w(px(0.0))
-                .truncate()
-                .child(crate::motion::text_swap("chat-status-words", words)),
-        )
-        .children(far.map(|far| div().flex_shrink_0().child(far)));
+    let theme = *theme;
+    let plan_open = state.open_steps.contains(crate::state::PLAN_STEPS_ID);
+    // Every part keeps its last words while it leaves, and eases its room in and out.
+    let part = |t: f32| div().w_full().pt(px(PART_GAP)).opacity(t);
+    let line = status_line(state);
+    let on_plan = on_event.clone();
     // An open question takes the place of Pause and Stop.
     let controls = (show_controls && agent_can_pause(state) && !state.asks_in_panel())
-        .then(|| crate::topbar::render_agent_controls(state, theme, !compact, on_event));
+        .then(|| crate::topbar::AgentControls::of(state));
+    let on_controls = on_event.clone();
+    let team = crate::panel_team::team_view(state);
+    let on_team = on_event.clone();
+    let team = presence_keep_h("panel-team-room", team, move |team, t| {
+        let on_team = on_team.clone();
+        let rows = crate::panel_team::render_team(team, &theme, move |event, window, cx| {
+            on_team(PanelEvent::Drawer(event), window, cx);
+        });
+        part(t).child(
+            div()
+                .id("panel-team-scroll")
+                .w_full()
+                // A low window scrolls the team.
+                .when(compact, |d| d.max_h(px(130.0)).overflow_y_scroll())
+                .child(rows),
+        )
+    });
+    let problem = crate::panel_problem::problem_of(state);
+    let problem = presence_keep_h("panel-problem-room", problem, move |problem, t| {
+        part(t).child(crate::panel_problem::render_problem(
+            problem,
+            &theme,
+            on_event.clone(),
+        ))
+    });
+    let render_controls = move |controls, wide| {
+        let on_controls = on_controls.clone();
+        crate::topbar::render_agent_controls(controls, &theme, wide, move |event, window, cx| {
+            on_controls(PanelEvent::Topbar(event), window, cx);
+        })
+    };
+    let head = div().w_full().flex_shrink_0().flex().flex_col();
     if compact {
-        return div()
-            .w_full()
-            .flex_shrink_0()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(12.0))
-            .child(line.flex_1())
-            .children(controls);
+        return head
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(12.0))
+                    .child(div().flex_1().min_w(px(0.0)).children(
+                        line.map(|line| render_status_line(line, plan_open, &theme, on_plan)),
+                    ))
+                    .children(controls.map(|controls| render_controls(controls, false))),
+            )
+            .child(team)
+            .child(problem);
     }
+    let line = presence_keep_h("panel-line-room", line, move |line, t| {
+        part(t).child(render_status_line(line, plan_open, &theme, on_plan.clone()))
+    });
+    let controls = presence_keep_h("panel-controls-room", controls, move |controls, t| {
+        part(t).child(render_controls(controls, true))
+    });
     let (word, tone) = status_word(state);
     let tone = if theme.mode == ThemeMode::Dark {
         tone
     } else {
         tone.on_light()
     };
+    let share = word_share(state);
+    // The two tall words are drawn narrower, so every word takes about the same height.
+    let word_w = match word {
+        Word::InTheKitchen | Word::GettingToWork => width * 0.83,
+        _ => width,
+    };
+    let travel = crate::motion::MotionSpec::TRAVEL;
+    // The room glides to the new word's size, so what stands under it never jumps.
+    head.child(
+        crate::motion::tween(
+            "panel-word-room",
+            crate::lettering::word_height(word, word_w),
+            move |height| {
+                let room = div().w_full().h(px(height + 4.0)).flex().justify_center();
+                room.child(
+                    crate::motion::tween("panel-word-width", word_w, move |word_w| {
+                        render_word("panel-word", word, word_w, tone, share)
+                    })
+                    .duration(travel),
+                )
+            },
+        )
+        .duration(travel),
+    )
+    .child(line)
+    .child(team)
+    .child(controls)
+    .child(problem)
+}
+
+/// Room over each part of the panel's top.
+const PART_GAP: f32 = 14.0;
+
+/// The state in words, how far it is at the right, and the facts under them.
+fn render_status_line<F>(line: StatusLine, plan_open: bool, theme: &KinoTheme, on_event: F) -> Div
+where
+    F: Fn(PanelEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let far = line.far.map(|far| {
+        let spoken = format!("Step {far}, show the plan");
+        let far = div()
+            .id("chat-status-far")
+            .relative()
+            .flex_shrink_0()
+            .px(px(4.0))
+            .child(far);
+        if !line.opens_plan {
+            return far;
+        }
+        far.role(gpui::Role::Button)
+            .aria_label(spoken)
+            .aria_expanded(plan_open)
+            .tab_index(0)
+            .cursor_pointer()
+            .focus_visible(|s| s.underline())
+            .child(crate::components::control_wash(6.0, false, theme))
+            .on_click(move |_, window, cx| {
+                let plan = crate::state::PLAN_STEPS_ID.to_string();
+                let event = DrawerEvent::ToggleWorkSteps(plan);
+                on_event(PanelEvent::Drawer(event), window, cx);
+            })
+    });
     div()
         .w_full()
-        .flex_shrink_0()
+        .pl(px(4.0))
         .flex()
         .flex_col()
-        .gap(px(14.0))
+        .gap(px(4.0))
+        .text_color(crate::cinema::ink(theme))
         .child(
-            // The room of the tallest word, so another word moves nothing under it.
             div()
                 .w_full()
-                .h(px(crate::lettering::tallest_word_height(width)))
                 .flex()
+                .flex_row()
                 .items_center()
-                .child(render_word("panel-word", word, width, tone, 1.0)),
+                .justify_between()
+                .gap(px(8.0))
+                .text_size(px(20.0))
+                .line_height(px(26.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(
+                    div()
+                        .min_w(px(0.0))
+                        .truncate()
+                        .child(crate::motion::text_swap("chat-status-words", line.words)),
+                )
+                .children(far),
         )
-        .child(line)
-        .children(controls)
+        .children(line.facts.map(|facts| {
+            div()
+                .w_full()
+                .text_size(px(16.0))
+                .line_height(px(22.0))
+                .child(crate::motion::text_swap("chat-status-facts", facts))
+        }))
 }
 
 /// Words for the panel's state line while the agent is actively working.
@@ -744,45 +900,9 @@ fn render_chat_view<F>(
 where
     F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    let _ = width;
     let any_working = state.voice.working || state.crew.iter().any(|c| c.working);
 
-    // Nothing can work on the note: the agent app was not found on this Mac.
-    let no_agent = !state.held && !any_working && state.agent_missing.is_some();
-    let matte = crate::theme::matte_look();
-    let mut header_left = div().flex().flex_row().items_center();
-    {
-        let sea_fg = if matte {
-            theme.ok
-        } else if theme.mode == ThemeMode::Dark {
-            hex(0xc9fdec)
-        } else {
-            hex(0x0f5e42)
-        };
-        // The chip's room glides in as the first beat locks, and its count words ease their
-        // width when the number grows.
-        let locked = (!state.locked_beats.is_empty()).then_some(state.locked_beats.len());
-        let (lock_theme, lock_fonts) = (*theme, fonts.clone());
-        header_left = header_left.child(crate::motion::presence_keep(
-            "chat-locked",
-            locked,
-            move |count, t| {
-                crate::motion::ease_size(
-                    "chat-locked-room",
-                    crate::motion::SizeAxis::Width,
-                    t,
-                    note_chip(2, &lock_theme, &lock_fonts)
-                        .opacity(t)
-                        .child(lock_clamp_mark(sea_fg, true))
-                        .child(crate::motion::text_swap(
-                            "chat-locked-words",
-                            format!("{count} locked"),
-                        )),
-                )
-            },
-        ));
-    }
-
+    // Frame notes and Edits: in sight while the pointer is over the panel or one of them is on.
     let on_notes = on_event.clone();
     let notes_only = state.chat_notes_only;
     // The filter is offered only when there is a frame note to filter to.
@@ -793,32 +913,20 @@ where
         || state.reviewed_turn.is_some()
         || !state.activity_filter.is_empty();
     let show_edits_toggle = !state.activity_turns.is_empty() && !state.chat_messages.is_empty();
-    // Each chip adds trailing gap only when another chip follows it, so when the right group wraps
-    // onto a second line its first chip still sits flush with PANEL_INSET.
-    let chip_r = if matte { 8.0 } else { 999.0 };
-    let filter_after = show_edits_toggle || no_agent;
+    let chip_r = 10.0;
     let filter_chip = note_chip(if notes_only { 1 } else { 0 }, theme, fonts)
         .id("chat-filter-notes")
+        .role(gpui::Role::Button)
+        .aria_label("Show only frame notes")
+        .tab_index(0)
         .cursor_pointer()
         .child(crate::components::control_wash(chip_r, false, theme))
         .on_click(move |_, window, cx| {
             on_notes(DrawerEvent::SetChatNotesOnly(!notes_only), window, cx);
         })
         .child("Frame notes");
-    let mut header_right = div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .child(crate::motion::presence_w(
-            "chat-frame-notes",
-            show_filter,
-            move |t| filter_chip.when(filter_after, |d| d.mr(px(6.0))).opacity(t),
-        ));
-
     let turn_count = state.activity_turns.len();
     let on_edits = on_event.clone();
-    let edits_icon_ink = if edits_open { theme.fg0 } else { theme.fg_mid };
-    let edits_after = no_agent;
     let edits_chip = note_chip(if edits_open { 1 } else { 0 }, theme, fonts)
         .id("chat-toggle-edits")
         .role(gpui::Role::Button)
@@ -828,6 +936,7 @@ where
             format!("Open edit history ({turn_count})")
         })
         .aria_expanded(edits_open)
+        .tab_index(0)
         .cursor_pointer()
         .child(crate::components::control_wash(chip_r, false, theme))
         .on_click(move |_, window, cx| {
@@ -837,78 +946,30 @@ where
                 cx,
             );
         })
-        .child(edits_history_mark(edits_icon_ink))
-        .child("Edits")
-        .child(
-            div()
-                .font_family(fonts.display.clone())
-                .text_size(px(12.0))
-                .text_color(if edits_open {
-                    theme.fg1
-                } else {
-                    quiet_ink(theme)
-                })
-                .child(turn_count.to_string()),
-        );
-    header_right = header_right.child(crate::motion::presence_w(
-        "chat-edits-toggle",
-        show_edits_toggle,
-        move |t| edits_chip.when(edits_after, |d| d.mr(px(6.0))).opacity(t),
-    ));
-
-    // No agent: try again, or set the agent app up in Settings.
-    let on_retry = on_event.clone();
-    let on_setup = on_event.clone();
-    let agent_name = state.agent_missing.clone().unwrap_or_default();
-    let retry_chip = note_chip(0, theme, fonts)
-        .id("chat-retry-agent")
-        .cursor_pointer()
-        .child(crate::components::control_wash(chip_r, false, theme))
-        .on_click(move |_, window, cx| on_retry(DrawerEvent::RetryAgent, window, cx))
-        .child("Try again");
-    let setup_chip = note_chip(0, theme, fonts)
-        .id("chat-setup-agent")
-        .cursor_pointer()
-        .child(crate::components::control_wash(chip_r, false, theme))
-        .on_click(move |_, window, cx| on_setup(DrawerEvent::OpenAgentSettings, window, cx))
-        .child(format!("Set up {agent_name}"));
-    header_right = header_right.child(crate::motion::presence_w(
-        "chat-no-agent",
-        no_agent,
-        move |t| {
-            div()
-                .flex()
-                .flex_row()
-                .gap(px(6.0))
-                .opacity(t)
-                .child(retry_chip)
-                .child(setup_chip)
-        },
-    ));
-
-    let header_has_content =
-        !state.locked_beats.is_empty() || show_filter || show_edits_toggle || no_agent;
-    let header = div()
-        .w_full()
-        .flex_shrink_0()
-        .px(px(PANEL_INSET))
-        .flex()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .justify_between()
-        .gap(px(6.0))
-        .child(header_left.flex_shrink_0())
-        .child(header_right.flex_shrink_0());
-    // The header's vertical padding eases open and shut with its chips without hairline dividers.
-    let header = crate::motion::tween_on("chat-header-pad", header_has_content, move |t| {
-        header.pt(px(12.0 * t)).pb(px(10.0 * t))
-    });
-
-    // Multi-agent Crew strip eases in automatically when 2+ agents run.
-    let crew_strip = render_crew_strip(&state.crew, theme, fonts, on_event.clone());
-    let crew_slot = crate::motion::presence_h("activity-crew", state.show_crew_bar(), move |t| {
-        crew_strip.opacity(t)
+        .child(format!("Edits {turn_count}"));
+    let header_has_content = show_filter || show_edits_toggle;
+    let header_on = notes_only || edits_open;
+    // They show while the pointer is in the panel, while one is on, and when Tab reaches one.
+    let at_rest_hidden = |chip: Stateful<Div>| {
+        chip.when(!header_on, |d| {
+            d.opacity(0.0)
+                .group_hover(PANEL_GROUP, |s| s.opacity(1.0))
+                .focus_visible(|s| s.opacity(1.0).underline())
+        })
+    };
+    let header = header_has_content.then(|| {
+        div()
+            .w_full()
+            .flex_shrink_0()
+            .h(px(38.0))
+            .px(px(Geometry::PANEL_PAD))
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_end()
+            .gap(px(6.0))
+            .children(show_filter.then(|| at_rest_hidden(filter_chip)))
+            .children(show_edits_toggle.then(|| at_rest_hidden(edits_chip)))
     });
 
     // Filter line (`/`) eases in when focused or populated.
@@ -920,7 +981,7 @@ where
     let filter_slot = crate::motion::presence("activity-filter", filter_shown, move |t| {
         div()
             .id("activity-filter")
-            .mx(px(if matte { PANEL_INSET } else { 12.0 }))
+            .mx(px(Geometry::PANEL_PAD))
             .mb(px(8.0 * t))
             .h(px(30.0 * t))
             .opacity(t)
@@ -956,12 +1017,12 @@ where
         .min_h(px(72.0))
         .w_full()
         .overflow_y_scroll()
-        .px(px(PANEL_INSET))
-        .pt(px(if header_has_content { 10.0 } else { 14.0 }))
-        .pb(px(12.0))
+        .px(px(Geometry::PANEL_PAD))
+        .pt(px(4.0))
+        .pb(px(2.0))
         .flex()
         .flex_col()
-        .gap(px(10.0));
+        .gap(px(4.0));
 
     let dedicated_edits = edits_open && !state.activity_turns.is_empty();
     let external_turns_only = !dedicated_edits
@@ -1057,6 +1118,8 @@ where
             }
         }
     } else {
+        // A short conversation stands at the bottom, by the composer.
+        list = list.child(div().flex_1().min_h(px(0.0)));
         // Stopped edits and material needs wait for an answer above the conversation.
         for item in &state.notes_view.stopped {
             list = list.child(
@@ -1135,7 +1198,8 @@ where
         // The live phase word and animated meter live once in the drawer header.
         if !state.chat_notes_only {
             if let Some(plan) = state.plan_progress.as_ref().filter(|p| p.total > 0)
-                && (any_working || plan.done < plan.total)
+                && (plan.awaiting_approval
+                    || state.open_steps.contains(crate::state::PLAN_STEPS_ID))
             {
                 let has_stop_decision = state
                     .decision
@@ -1176,72 +1240,18 @@ where
                         on_event.clone(),
                     ));
                 list = list.child(work_block);
-            } else if !any_working {
-                // When idle, show a suggested next step if one exists.
-                let headline = state.voice.headline.trim();
-                let idle_line = headline == "Ready when you are.";
-                let hold_line = state.held && headline.starts_with("On hold.");
-                let shown_headline = (!headline.is_empty() && !idle_line && !hold_line)
-                    .then(|| headline.to_string());
-                let (headline_ink, headline_words, headline_font) =
-                    (quiet_ink(theme), theme.fg_mid, fonts.display.clone());
-                list = list.child(crate::motion::presence_keep_h(
-                    "chat-headline-block",
-                    shown_headline,
-                    move |headline, t| {
-                        div()
-                            .w_full()
-                            .py(px(6.0))
-                            .flex()
-                            .flex_col()
-                            .gap(px(5.0))
-                            .opacity(t)
-                            .child(
-                                div()
-                                    .font_family(headline_font)
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(headline_ink)
-                                    .child("Next up"),
-                            )
-                            .child(
-                                crate::motion::entrance(
-                                    SharedString::from(format!(
-                                        "chat-headline-{}",
-                                        text_key(&headline)
-                                    )),
-                                    div()
-                                        .text_size(px(13.0))
-                                        .text_color(headline_words)
-                                        .child(headline),
-                                )
-                                .duration(crate::motion::MotionSpec::ITEM_ENTER)
-                                .rise(crate::motion::MotionSpec::ITEM_RISE_PX),
-                            )
-                    },
-                ));
             }
         }
     }
-
-    let on_swarm_strip = on_event.clone();
-    let swarm_strip =
-        crate::swarm_sheet::render_swarm_live_strip(state, theme, fonts, move |ev, w, cx| {
-            on_swarm_strip(DrawerEvent::Swarm(ev), w, cx);
-        });
 
     let mut root = div()
         .flex_1()
         .min_h(px(0.0))
         .w_full()
+        .group(PANEL_GROUP)
         .flex()
         .flex_col()
-        .child(header);
-    if let Some(strip) = swarm_strip {
-        root = root.child(strip);
-    } else {
-        root = root.child(crew_slot);
-    }
+        .children(header);
     root = root.child(filter_slot).child(list);
     root.child(
         if let OverlayState::Rewind {
@@ -1459,7 +1469,7 @@ where
     }
 
     card =
-        card.child(crate::motion::presence_keep_h(
+        card.child(presence_keep_h(
             "drawer-plan-checklist",
             expanded_steps,
             move |(steps, active_ix, is_working, ok, run_accent, fg0, fg_mid, fg2), t| {
@@ -2143,7 +2153,7 @@ where
     let fg_mid = theme.fg_mid;
     let sel_bg = theme.accent.opacity(0.32);
     let target_key = step_key.clone();
-    block = block.child(crate::motion::presence_keep_h(
+    block = block.child(presence_keep_h(
         SharedString::from(format!("step-expand-{step_key}")),
         target_text,
         move |text, t| {
@@ -2428,8 +2438,12 @@ where
                 let theme_clone = *theme;
                 let fonts_clone = fonts.clone();
                 let ev_clone = on_event.clone();
-                let block = div().w_full().flex().flex_col().child(header).child(
-                    crate::motion::presence_keep_h(
+                let block = div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .child(header)
+                    .child(presence_keep_h(
                         SharedString::from(format!("step-group-body-{group_key}")),
                         group_children,
                         move |children, t| {
@@ -2455,8 +2469,7 @@ where
                             }
                             col
                         },
-                    ),
-                );
+                    ));
                 if all_running && animate_running {
                     rows = rows.child(
                         crate::motion::entrance(entry_id, block)
@@ -2496,60 +2509,23 @@ where
 {
     let note_line = note.map(|n| render_note_line(n, theme, fonts, on_event.clone()));
 
-    let mut left_meta = div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(Geometry::GAP));
-
-    if let Some(secs) = msg.frame_time_secs {
+    // The moment the message is about; a click goes there.
+    let left_meta = msg.frame_time_secs.map(|secs| {
         let on_seek = on_event.clone();
-        let chip = if crate::theme::matte_look() {
-            div()
-                .font_family(fonts.display.clone())
-                .text_size(px(12.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(if msg.is_frame_note {
-                    theme.accent
-                } else {
-                    theme.fg1
-                })
-                .whitespace_nowrap()
-                .child(format!("at {}", format_short_time(secs)))
-        } else if msg.is_frame_note {
-            div()
-                .px(px(8.0))
-                .py(px(2.0))
-                .rounded(px(Geometry::RADIUS_PILL))
-                .bg(theme.sapphire_glow.opacity(0.65))
-                .border_1()
-                .border_color(theme.sapphire_rim)
-                .font_family(fonts.display.clone())
-                .text_size(px(12.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(if theme.mode == ThemeMode::Dark {
-                    theme.sapphire_ink
-                } else {
-                    theme.accent
-                })
-                .whitespace_nowrap()
-                .child(format_short_time(secs))
-        } else {
-            badge_chip(format_short_time(secs), ChipTone::Neutral, theme, fonts)
-        };
-        left_meta = left_meta.child(
-            div()
-                .id(SharedString::from(format!("chat-time-{}", msg.id)))
-                .cursor_pointer()
-                .child(crate::components::control_wash(8.0, false, theme))
-                .on_click(move |_, window, cx| on_seek(DrawerEvent::SeekToTime(secs), window, cx))
-                .child(chip),
-        );
-    }
+        let tone = if msg.is_frame_note { 1 } else { 0 };
+        note_chip(tone, theme, fonts)
+            .id(SharedString::from(format!("chat-time-{}", msg.id)))
+            .role(gpui::Role::Button)
+            .aria_label(format!("Go to {}", format_short_time(secs)))
+            .cursor_pointer()
+            .child(crate::components::control_wash(10.0, false, theme))
+            .on_click(move |_, window, cx| on_seek(DrawerEvent::SeekToTime(secs), window, cx))
+            .child(format!("At {}", format_short_time(secs)))
+    });
 
     let mut right_meta = div().flex().flex_row().items_center().gap(px(8.0));
     // Copy, Reply, and Rewind reveal on hover (or while words in the message are selected);
-    // they sit cleanly in a quiet footer below the message body with zero sender eyebrows.
+    // they stand in the gap under the message, with the time it was sent.
     let group = SharedString::from(format!("chat-row-{}", msg.id));
     let selected_here = crate::select_text::selected_in(&msg.id).is_some();
     let quiet_action = |id: &str, label: &'static str, event: DrawerEvent| {
@@ -2560,10 +2536,9 @@ where
             .role(gpui::Role::Button)
             .aria_label(label)
             .px(px(5.0))
-            .py(px(1.0))
             .rounded(px(6.0))
             .font_family(fonts.ui_sans.clone())
-            .text_size(px(12.0))
+            .text_size(px(13.0))
             .text_color(quiet_ink(theme))
             .cursor_pointer()
             .when(!selected_here, |d| {
@@ -2604,10 +2579,9 @@ where
                 .role(gpui::Role::Button)
                 .aria_label("Rewind to this note")
                 .px(px(5.0))
-                .py(px(1.0))
                 .rounded(px(6.0))
                 .font_family(fonts.ui_sans.clone())
-                .text_size(px(12.0))
+                .text_size(px(13.0))
                 .text_color(quiet_ink(theme))
                 .cursor_pointer()
                 .when(!selected_here, |d| {
@@ -2625,42 +2599,36 @@ where
         right_meta = right_meta.child(
             div()
                 .font_family(fonts.ui_sans.clone())
-                .text_size(px(12.0))
+                .text_size(px(13.0))
                 .text_color(quiet_ink(theme))
+                .when(!selected_here, |d| {
+                    d.opacity(0.0)
+                        .group_hover(group.clone(), |s| s.opacity(1.0))
+                })
                 .child(msg.timestamp_label.clone()),
         );
     }
-
-    let has_meta = msg.frame_time_secs.is_some() || has_text_actions || has_rewind || has_time;
-    let meta_row = has_meta.then(|| {
-        div()
-            .w_full()
-            .pt(px(2.0))
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap(px(Geometry::GAP))
-            .child(left_meta)
-            .child(right_meta)
+    let meta_row = (has_text_actions || has_rewind || has_time).then(|| {
+        let row = div().w_full().h(px(18.0)).flex().flex_row().items_center();
+        if msg.is_user {
+            row.justify_end().child(right_meta)
+        } else {
+            row.child(right_meta.ml(px(-5.0)))
+        }
     });
 
     let on_open_link = on_event.clone();
-    let body_color = if msg.is_user { theme.fg0 } else { theme.fg_mid };
-    let mut inner = div()
-        .flex_1()
-        .min_w(px(0.0))
-        .flex()
-        .flex_col()
-        .gap(px(5.0))
-        .child(crate::markdown::render_markdown(
+    let body_color = crate::cinema::ink(theme);
+    let mut inner = div().min_w(px(0.0)).flex().flex_col().gap(px(6.0)).child(
+        crate::markdown::render_markdown(
             &msg.id,
             &msg.text,
             body_color,
             theme,
             fonts,
             move |url, window, cx| on_open_link(DrawerEvent::OpenLink(url), window, cx),
-        ));
+        ),
+    );
 
     if !msg.work_steps.is_empty() {
         // A finished reply folds its steps into one chip ("14 steps, 3 min"); a click opens them.
@@ -2701,7 +2669,7 @@ where
             .flex()
             .flex_col()
             .child(div().flex().child(chip))
-            .child(crate::motion::presence_keep_h(
+            .child(presence_keep_h(
                 SharedString::from(format!("msg-steps-body-{}", msg.id)),
                 expanded_steps,
                 move |steps, t| {
@@ -2731,44 +2699,33 @@ where
         inner = inner.child(steps_box);
     }
 
-    if let Some(line) = note_line {
-        inner = inner.child(line);
-    }
-    if let Some(meta) = meta_row {
-        inner = inner.child(meta);
-    }
+    inner = inner
+        .children(left_meta.map(|time| div().flex().child(time)))
+        .children(note_line);
 
+    let column = div()
+        .group(group.clone())
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(2.0));
     if msg.is_user {
-        // Your notes sit on a quiet tonal surface; kino's replies sit plain below them.
-        // While rewinding, the note it rolls back to gets a ring (border stays constant for R2).
-        div()
-            .group(group.clone())
-            .w_full()
-            .px(px(14.0))
-            .py(px(11.0))
-            .rounded(px(12.0))
-            .bg(if theme.mode == ThemeMode::Dark {
-                theme.bg1
-            } else {
-                theme.well
-            })
-            .border_1()
-            .border_color(if rewind_marked {
-                theme.fg0.opacity(0.32)
-            } else {
-                theme.fg0.opacity(0.0)
-            })
-            .flex()
-            .flex_col()
-            .child(inner)
+        // Yours stand in a bubble at the right; the agent's words stand plain on the light.
+        // While rewinding, the note it rolls back to is brighter.
+        let bubble = crate::cinema::bubble(inner, theme)
+            .when(rewind_marked, |d| d.bg(theme.fg0.opacity(0.32)));
+        column
+            .child(div().w_full().flex().justify_end().child(bubble))
+            .children(meta_row)
     } else {
-        div()
-            .group(group.clone())
-            .w_full()
-            .py(px(6.0))
-            .flex()
-            .flex_col()
-            .child(inner)
+        column
+            .child(
+                crate::cinema::reply(inner, theme)
+                    .w_full()
+                    .pl(px(4.0))
+                    .pr(px(12.0)),
+            )
+            .children(meta_row.map(|row| row.pl(px(4.0))))
     }
 }
 
@@ -2779,11 +2736,7 @@ where
     F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
 {
     let id = note.id.clone();
-    let word_ink = match note.status {
-        NoteStatus::Fixed => theme.accent,
-        NoteStatus::Done => theme.ok,
-        _ => quiet_ink(theme),
-    };
+    let word_ink = quiet_ink(theme);
     let mut row = div()
         .flex()
         .flex_row()
@@ -2877,28 +2830,22 @@ where
     row
 }
 
-/// A small quiet label over a card ("Blocked edit", "Missing media").
+/// The words a card opens with ("Blocked edit", "Missing media").
 fn card_label(text: impl Into<SharedString>, theme: &KinoTheme, fonts: &BundledFonts) -> Div {
     div()
         .font_family(fonts.display.clone())
-        .text_size(px(12.0))
+        .text_size(px(15.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(quiet_ink(theme))
         .child(text.into())
 }
 
-/// The frame shared by the stopped-edit and material-need cards.
+/// The frame shared by the cards of the conversation.
 fn answer_card(theme: &KinoTheme) -> Div {
-    div()
+    crate::cinema::slab(crate::cinema::SlabTone::Shade, theme)
         .w_full()
         .px(px(14.0))
         .py(px(12.0))
-        .rounded(px(12.0))
-        .bg(if theme.mode == ThemeMode::Dark {
-            theme.bg1
-        } else {
-            theme.well
-        })
         .flex()
         .flex_col()
         .gap(px(6.0))
@@ -3028,12 +2975,7 @@ where
                 .px(px(10.0))
                 .py(px(7.0))
                 .rounded(px(10.0))
-                .border_1()
-                .border_color(if option.recommended {
-                    theme.accent.opacity(0.55)
-                } else {
-                    theme.line_soft
-                })
+                .bg(crate::cinema::soft_fill(theme))
                 .cursor_pointer()
                 .flex()
                 .flex_col()
@@ -3087,6 +3029,31 @@ where
     )
 }
 
+/// What the empty composer asks, in the words of what goes on.
+fn composer_hint(state: &AppState, on_frame: bool, steered: Option<&str>) -> String {
+    if let Some(role) = steered {
+        return format!("What should {role} do?");
+    }
+    if crate::swarm_sheet::active_swarm_count(state) > 0 {
+        return "What should the team change?".to_string();
+    }
+    if state.swarm_mode {
+        return "What should the team make?".to_string();
+    }
+    if state.decision.is_some() {
+        return "Or tell me something else".to_string();
+    }
+    if on_frame {
+        return format!(
+            "What should change at {}?",
+            format_short_time(state.playhead_secs)
+        );
+    }
+    "What should change?".to_string()
+}
+
+/// The note box: the words on top; under them the agent, the tools, the moment the note is about,
+/// and Send. What is attached to the note stands over its words.
 fn render_chat_composer<F>(
     state: &AppState,
     theme: &KinoTheme,
@@ -3098,479 +3065,241 @@ fn render_chat_composer<F>(
 where
     F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    // A range pointed at on the timeline names the stretch the note is about.
-    let frame_label = match state.pointed_range {
-        Some((start, end)) if input.comment_on_frame => crate::timeline::range_label(start, end),
-        // A spot clicked on the picture: the note is pinned there.
-        _ if input.comment_on_frame && state.pointed_spot.is_some() => {
-            format!("Pinned {}", format_short_time(state.playhead_secs))
-        }
-        _ => format_short_time(state.playhead_secs),
-    };
-    let on_focus = on_event.clone();
-    let on_toggle_picker = on_event.clone();
-    let on_comment = on_event.clone();
-    let on_send = on_event.clone();
+    let glow = state_ink(state).accent;
+    let ink = crate::cinema::ink(theme);
 
     let on_model_pop = on_event.clone();
     let model_popover =
         crate::model_switch::render_model_popover(state, theme, fonts, width, move |ev, w, cx| {
             on_model_pop(DrawerEvent::ModelSwitch(ev), w, cx);
         });
-    let on_model_pill = on_event.clone();
-    let model_pill =
-        crate::model_switch::render_model_pill(state, theme, fonts, move |ev, w, cx| {
-            on_model_pill(DrawerEvent::ModelSwitch(ev), w, cx);
-        });
-
-    let active_swarm = crate::swarm_sheet::active_swarm_count(state);
-    let steer_target_label = (active_swarm > 0)
-        .then(|| crate::swarm_sheet::active_steer_target_label(state))
-        .flatten();
-    let on_clear_target = on_event.clone();
-    let target_chip = steer_target_label.as_ref().map(|role| {
-        let dark = theme.mode == ThemeMode::Dark;
-        let r = if crate::theme::matte_look() {
-            8.0
-        } else {
-            999.0
-        };
-        div()
-            .id("chat-swarm-target-chip")
-            .role(gpui::Role::Button)
-            .aria_label(format!("Clear steer target {role}"))
-            .relative()
-            .h(px(Geometry::BTN_COMPACT_H))
-            .px(px(9.0))
-            .rounded(px(r))
-            .bg(theme.fg0.opacity(if dark { 0.12 } else { 0.08 }))
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(5.0))
-            .cursor_pointer()
-            .text_size(px(12.0))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.fg0)
-            .whitespace_nowrap()
-            .child(crate::components::control_wash(r, false, theme))
-            .on_click(move |_, window, cx| {
-                on_clear_target(
-                    DrawerEvent::Swarm(crate::swarm_sheet::SwarmEvent::SetSteerTarget(None)),
-                    window,
-                    cx,
-                );
-            })
-            .child(format!("To: {role}"))
-            .child(div().text_color(theme.fg2).child("x"))
-    });
-
     let browser = input
         .tools
         .cloned()
         .unwrap_or_else(|| BrowserView::at_rest(state));
-    let composer = div()
+    let any_working = state.voice.working || state.crew.iter().any(|c| c.working);
+    // Queue and Steer take the room of the agent's name.
+    let two_ways = any_working && !input.composer_text.trim().is_empty();
+
+    // The moment the note is about: a stretch, a spot on the picture, or the frame shown.
+    let frame_label = match state.pointed_range {
+        Some((start, end)) if input.comment_on_frame => crate::timeline::range_label(start, end),
+        _ if input.comment_on_frame && state.pointed_spot.is_some() => {
+            format!("Pinned {}", format_short_time(state.playhead_secs))
+        }
+        _ => format_short_time(state.playhead_secs),
+    };
+    let on_model = on_event.clone();
+    let on_tools = on_event.clone();
+    let on_comment = on_event.clone();
+    let left = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .child(crate::model_switch::render_agent_button(
+            state,
+            theme,
+            two_ways,
+            move |ev, w, cx| on_model(DrawerEvent::ModelSwitch(ev), w, cx),
+        ))
+        .child(
+            crate::cinema::button("chat-add-tool", "+", theme)
+                .size(ButtonSize::Small)
+                .width(34.0)
+                .spoken("Add a tool")
+                .glow(glow)
+                .lit(if state.tools_open { 0.9 } else { 0.0 })
+                .on_click(move |_, window, cx| on_tools(DrawerEvent::ToggleTools, window, cx)),
+        )
+        .child(
+            crate::cinema::button("chat-comment-frame", frame_label, theme)
+                .size(ButtonSize::Small)
+                .spoken(if input.comment_on_frame {
+                    "The note is about this moment"
+                } else {
+                    "Make the note about this moment"
+                })
+                .glow(glow)
+                .lit(if input.comment_on_frame { 0.9 } else { 0.0 })
+                .on_click(move |_, window, cx| {
+                    on_comment(DrawerEvent::ToggleCommentOnFrame, window, cx);
+                }),
+        );
+    let send = |id: &'static str, label: &'static str, spoken: &'static str, event: DrawerEvent| {
+        let on_send = on_event.clone();
+        crate::cinema::button(id, label, theme)
+            .size(ButtonSize::Small)
+            .spoken(spoken)
+            .glow(glow)
+            .on_click(move |_, window, cx| on_send(event.clone(), window, cx))
+    };
+    let right = div().flex().flex_row().items_center().gap(px(6.0));
+    let right = if two_ways {
+        right
+            .child(send(
+                "chat-queue",
+                "Queue",
+                "Queue for after this turn",
+                DrawerEvent::QueueChat,
+            ))
+            .child(
+                send(
+                    "chat-steer",
+                    "Steer",
+                    "Steer agent now",
+                    DrawerEvent::SteerChat,
+                )
+                .lit(0.6),
+            )
+    } else {
+        right.child(
+            send("chat-send", "Send", "Send", DrawerEvent::SendChat).lit(
+                if input.composer_text.trim().is_empty() {
+                    0.0
+                } else {
+                    0.6
+                },
+            ),
+        )
+    };
+
+    // What is attached to the note: who it is for, the picked clips, the tools.
+    let steered = (crate::swarm_sheet::active_swarm_count(state) > 0)
+        .then(|| crate::swarm_sheet::active_steer_target_label(state))
+        .flatten();
+    let removable = |id: &'static str, label: String, spoken: String, event: DrawerEvent| {
+        let on_remove = on_event.clone();
+        note_chip(1, theme, fonts)
+            .id(id)
+            .role(gpui::Role::Button)
+            .aria_label(spoken)
+            .tab_index(0)
+            .relative()
+            .max_w_full()
+            .cursor_pointer()
+            .focus_visible(|s| s.underline())
+            .child(crate::components::control_wash(10.0, false, theme))
+            .on_click(move |_, window, cx| on_remove(event.clone(), window, cx))
+            .child(div().min_w(px(0.0)).truncate().child(label))
+            .child("x")
+    };
+    let target_chip = steered.as_ref().map(|role| {
+        removable(
+            "chat-swarm-target-chip",
+            format!("To {role}"),
+            format!("Clear steer target {role}"),
+            DrawerEvent::Swarm(crate::swarm_sheet::SwarmEvent::SetSteerTarget(None)),
+        )
+    });
+    let pointed_chip = (!state.pointed_items.is_empty()).then(|| {
+        let name = state.pointed_items[0].name.trim();
+        let label = match state.pointed_items.len() {
+            1 if !name.is_empty() => name.to_string(),
+            n => format!("{n} selected"),
+        };
+        removable(
+            "chat-pointed-items-chip",
+            label,
+            "Clear selected timeline items".to_string(),
+            DrawerEvent::ClearPointedItems,
+        )
+    });
+    let tool_chips = (!state.chat_tools.is_empty())
+        .then(|| render_tool_chips(&state.chat_tools, theme, fonts, on_event.clone()));
+    let attached =
+        (target_chip.is_some() || pointed_chip.is_some() || tool_chips.is_some()).then(|| {
+            div()
+                .w_full()
+                .px(px(8.0))
+                .pt(px(8.0))
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap(px(6.0))
+                .children(target_chip)
+                .children(pointed_chip)
+                .children(tool_chips)
+        });
+
+    // The field is known by its hint, so a hint that names the time stays out while there are
+    // words: the caret would jump to the end each second of a playing video.
+    let hint = if input.composer_text.is_empty() {
+        composer_hint(state, input.comment_on_frame, steered.as_deref())
+    } else {
+        "Your note".to_string()
+    };
+    let hint_ink = crate::motion::mix(glow, ink, 0.4);
+    let on_focus = on_event.clone();
+    let words = div()
+        .id("chat-composer-input")
+        .w_full()
+        .min_h(px(54.0))
+        .max_h(px(150.0))
+        .overflow_y_scroll()
+        .px(px(16.0))
+        .pt(px(14.0))
+        .pb(px(6.0))
+        .text_size(px(15.0))
+        .cursor_text()
+        .on_click(move |_, window, cx| on_focus(DrawerEvent::FocusComposer, window, cx))
+        .child(render_editable_multiline(
+            input.composer_text,
+            &hint,
+            input.composer_focused,
+            hint_ink,
+            ink,
+            theme,
+        ));
+
+    div()
         .relative()
         .w_full()
         .flex_shrink_0()
         .px(px(COMPOSER_INSET))
         .pt(px(8.0))
-        .pb(px(16.0))
+        .pb(px(COMPOSER_INSET))
         .flex()
         .flex_col()
-        .gap(px(6.0))
         .children(model_popover)
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .justify_start()
-                .gap(px(6.0))
-                .child(model_pill)
-                .children(target_chip),
-        )
         .child(render_tool_browser(
             browser,
             COMPOSER_INSET,
             theme,
             fonts,
             on_event.clone(),
-        ));
-
-    // One capsule: tools, the frame-time chip, the text, Send.
-    let dark = theme.mode == ThemeMode::Dark;
-    let at_active = input.comment_on_frame;
-    let matte = crate::theme::matte_look();
-    let clear = gpui::hsla(0.0, 0.0, 0.0, 0.0);
-    let at_tones = |on: bool| {
-        let tones = match (on, dark) {
-            (true, true) => (hexa(0x11372bcc), hexa(0x58e4b5aa), hex(0xc4fce7)),
-            (true, false) => (hexa(0x167a5626), hexa(0x167a5677), hex(0x0f5e42)),
-            (false, true) => (hexa(0xffffff0c), hexa(0xffffff22), hex(0x8593a8)),
-            (false, false) => (hexa(0x12161f0a), hexa(0x12161f1c), theme.fg2),
-        };
-        if matte {
-            (clear, clear, if on { theme.ok } else { theme.fg1 })
-        } else {
-            tones
-        }
-    };
-    let at_pill = div()
-        .id("chat-comment-frame")
-        .h(px(Geometry::BTN_COMPACT_H))
-        .px(px(if matte { 8.0 } else { 10.0 }))
-        .rounded(px(999.0))
-        .border_1()
-        .flex()
-        .items_center()
-        .font_family(fonts.display.clone())
-        .text_size(px(12.0))
-        .font_weight(FontWeight::BOLD)
-        .whitespace_nowrap()
-        .cursor_pointer()
-        .child(crate::components::control_wash(999.0, false, theme))
-        .on_click(move |_, window, cx| {
-            on_comment(DrawerEvent::ToggleCommentOnFrame, window, cx);
-        })
-        .child(frame_label);
-    let at_pill = ease_tones("chat-comment-frame-tone", at_pill, at_active, at_tones);
-
-    let picker_open = state.tools_open;
-    let plus_tones = |on: bool| {
-        let tones = match (on, dark) {
-            (true, true) => (hexa(0xffffff1e), hexa(0xffffff66), hex(0xf4f7fc)),
-            (true, false) => (hexa(0x12161f14), hexa(0x12161f55), theme.fg0),
-            (false, true) => (hexa(0xffffff0c), hexa(0xffffff22), hex(0xaeb8c8)),
-            (false, false) => (hexa(0x12161f0a), hexa(0x12161f1c), theme.fg_mid),
-        };
-        if matte {
-            let fill = if on { theme.fg0.opacity(0.10) } else { clear };
-            (fill, clear, if on { theme.fg0 } else { theme.fg1 })
-        } else {
-            tones
-        }
-    };
-    let plus_btn = div()
-        .id("chat-add-tool")
-        .role(gpui::Role::Button)
-        .aria_label("Add a tool")
-        .aria_expanded(picker_open)
-        .w(px(Geometry::BTN_COMPACT_H))
-        .h(px(Geometry::BTN_COMPACT_H))
-        .rounded(px(999.0))
-        .border_1()
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(px(15.0))
-        .font_weight(FontWeight::MEDIUM)
-        .cursor_pointer()
-        .child(crate::components::control_wash(999.0, false, theme))
-        .on_click(move |_, window, cx| {
-            on_toggle_picker(DrawerEvent::ToggleTools, window, cx);
-        })
-        .child("+");
-    let plus_btn = ease_tones("chat-add-tool-tone", plus_btn, picker_open, plus_tones);
-
-    let any_working = state.voice.working || state.crew.iter().any(|c| c.working);
-    let has_text = !input.composer_text.trim().is_empty();
-    let show_queue_steer = any_working && has_text;
-    let on_queue = on_event.clone();
-    let on_steer = on_event.clone();
-    // Matte look: a compact row. Tall capsules made the composer the heaviest thing on screen.
-    let row_h = if matte { 32.0 } else { 46.0 };
-    let primary_btn = if show_queue_steer {
-        let queue_bg = if dark {
-            hexa(0xffffff14)
-        } else {
-            hexa(0x12161f10)
-        };
-        let queue_btn = div()
-            .id("chat-queue")
-            .role(gpui::Role::Button)
-            .aria_label("Queue for after this turn")
-            .h(px(row_h))
-            .px(px(if matte { 12.0 } else { 15.0 }))
-            .rounded(px(999.0))
-            .flex_shrink_0()
-            .relative()
-            .bg(queue_bg)
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_center()
-            .font_family(fonts.display.clone())
-            .text_size(px(if matte { 12.5 } else { 13.5 }))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(theme.fg0)
-            .whitespace_nowrap()
-            .cursor_pointer()
-            .on_click(move |_, window, cx| {
-                on_queue(DrawerEvent::QueueChat, window, cx);
-            })
-            .child(crate::components::control_wash(999.0, false, theme))
-            .child("Queue");
-
-        let steer_mat = if matte {
-            OpticalMaterial::SoftCapLens { sapphire: false }
-        } else {
-            OpticalMaterial::AuroFlow(CrystalTone::Sapphire)
-        };
-        let steer_ink = if matte { theme.bg0 } else { theme.sapphire_ink };
-        let steer_btn = div()
-            .id("chat-steer")
-            .role(gpui::Role::Button)
-            .aria_label("Steer agent now")
-            .h(px(row_h))
-            .px(px(if matte { 13.0 } else { 18.0 }))
-            .rounded(px(999.0))
-            .flex_shrink_0()
-            .relative()
-            .shadow(optical_drop_shadows(steer_mat, false, theme))
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_center()
-            .font_family(fonts.display.clone())
-            .text_size(px(if matte { 12.5 } else { 13.5 }))
-            .font_weight(FontWeight::BOLD)
-            .text_color(steer_ink)
-            .whitespace_nowrap()
-            .cursor_pointer()
-            .on_click(move |_, window, cx| {
-                on_steer(DrawerEvent::SteerChat, window, cx);
-            })
-            .child(optical_surface_backdrop(steer_mat, 999.0, theme))
-            .child(crate::components::control_wash(999.0, true, theme))
-            .child("Steer");
-
-        div()
-            .flex_shrink_0()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(6.0))
-            .child(queue_btn)
-            .child(steer_btn)
-            .into_any_element()
-    } else {
-        let send_mat = if matte {
-            OpticalMaterial::SoftCapLens { sapphire: false }
-        } else {
-            OpticalMaterial::AuroFlow(CrystalTone::Sapphire)
-        };
-        let send_ink = if matte { theme.bg0 } else { theme.sapphire_ink };
-        div()
-            .id("chat-send")
-            .h(px(row_h))
-            .px(px(if matte { 13.0 } else { 18.0 }))
-            .rounded(px(999.0))
-            .flex_shrink_0()
-            .relative()
-            .shadow(optical_drop_shadows(send_mat, false, theme))
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_center()
-            .gap(px(7.0))
-            .font_family(fonts.display.clone())
-            .text_size(px(if matte { 12.5 } else { 13.5 }))
-            .font_weight(FontWeight::BOLD)
-            .text_color(send_ink)
-            .whitespace_nowrap()
-            .cursor_pointer()
-            .on_click(move |_, window, cx| {
-                on_send(DrawerEvent::SendChat, window, cx);
-            })
-            .child(optical_surface_backdrop(send_mat, 999.0, theme))
-            .child(crate::components::control_wash(999.0, true, theme))
-            .when(!matte, |d| d.child(start_shutter_mark(send_ink)))
-            .child("Send")
-            .into_any_element()
-    };
-
-    let composer = composer.children(render_queued_strip(
-        &state.queued_messages,
-        any_working,
-        theme,
-        fonts,
-        on_event.clone(),
-    ));
-
-    // The brushed well reads as gray stripes on a light panel: use a clean white field there.
-    let field = if theme.mode == ThemeMode::Dark || matte {
-        machined_well(theme, 32.0)
-    } else {
-        div()
-            .rounded(px(32.0))
-            .relative()
-            .bg(hex(0xffffff))
-            .border_1()
-            .border_color(hexa(0x12161f24))
-    };
-    let tools = div()
-        .h(px(row_h))
-        .flex_shrink_0()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(6.0))
-        .child(plus_btn)
-        .child(at_pill);
-    let placeholder = if let Some(role) = &steer_target_label {
-        format!("Steer {role}...")
-    } else if active_swarm > 0 {
-        "Steer all agents...".to_string()
-    } else if state.swarm_mode {
-        "Swarm goal...".to_string()
-    } else if any_working {
-        "Queue next or steer...".to_string()
-    } else {
-        "Ask kino...".to_string()
-    };
-    let text_input = div()
-        .id("chat-composer-input")
-        .min_w(px(0.0))
-        .max_h(px(120.0))
-        .py(px(2.0))
-        .flex()
-        .flex_col()
-        .justify_center()
-        .cursor_text()
-        .on_click(move |_, window, cx| on_focus(DrawerEvent::FocusComposer, window, cx))
-        .child(render_editable_multiline(
-            input.composer_text,
-            &placeholder,
-            input.composer_focused,
-            theme.fg2,
-            theme.fg0,
+        ))
+        .children(render_queued_strip(
+            &state.queued_messages,
+            any_working,
             theme,
-        ));
-
-    // A short note sits on one row between the tools and Send. A note too long for that
-    // narrow gap gets the full width, with the tools and actions on a row under it.
-    let extra_action_w = if show_queue_steer { 82.0 } else { 0.0 };
-    let one_row_text_w = (width - (COMPOSER_ROW_CHROME_W + extra_action_w)).max(40.0);
-    let note = input.composer_text;
-    // Once stacked it stays stacked until the note is clearly short again (80% of the row), so
-    // typing or deleting around the limit does not flip the box back and forth.
-    let note_w = note.chars().count() as f32 * COMPOSER_CHAR_W;
-    let stacked = note.contains('\n')
-        || note_w > one_row_text_w
-        || (COMPOSER_STACKED.with(|held| held.get()) && note_w > one_row_text_w * 0.8);
-    COMPOSER_STACKED.with(|held| held.set(stacked));
-    let pointed_chip = (!state.pointed_items.is_empty()).then(|| {
-        let on_clear = on_event.clone();
-        let label = if state.pointed_items.len() == 1 {
-            let name = state.pointed_items[0].name.trim();
-            let short = if name.chars().count() > 20 {
-                let head: String = name.chars().take(19).collect();
-                format!("{head}...")
-            } else {
-                name.to_string()
-            };
-            if short.is_empty() {
-                "1 selected".to_string()
-            } else {
-                short
-            }
-        } else {
-            format!("{} selected", state.pointed_items.len())
-        };
-        let (bg, border, ink) = at_tones(true);
-        div()
-            .id("chat-pointed-items-chip")
-            .role(gpui::Role::Button)
-            .aria_label("Clear selected timeline items")
-            .h(px(Geometry::BTN_COMPACT_H))
-            .px(px(10.0))
-            .rounded(px(999.0))
-            .bg(bg)
-            .border_1()
-            .border_color(border)
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(6.0))
-            .font_family(fonts.display.clone())
-            .text_size(px(12.0))
-            .font_weight(FontWeight::BOLD)
-            .text_color(ink)
-            .whitespace_nowrap()
-            .cursor_pointer()
-            .on_click(move |_, window, cx| {
-                on_clear(DrawerEvent::ClearPointedItems, window, cx);
-            })
-            .child(label)
-            .child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(ink.opacity(0.75))
-                    .child("x"),
-            )
-    });
-    let chips = (!state.chat_tools.is_empty())
-        .then(|| render_tool_chips(&state.chat_tools, theme, fonts, on_event));
-    if !stacked && chips.is_none() && pointed_chip.is_none() {
-        return composer.child(
-            field
+            fonts,
+            on_event,
+        ))
+        .child(
+            crate::cinema::slab(crate::cinema::SlabTone::Shade, theme)
                 .w_full()
-                .min_h(px(row_h + 18.0))
-                .pl(px(if matte { 8.0 } else { 12.0 }))
-                .pr(px(9.0))
-                .py(px(9.0))
+                .min_h(px(104.0))
                 .flex()
-                .flex_row()
-                .items_end()
-                .gap(px(if matte { 6.0 } else { 10.0 }))
-                .child(tools)
-                .child(text_input.flex_1().min_h(px(row_h)))
-                .child(primary_btn),
-        );
-    }
-    // More than one row: the added tools, the note if it is long, then the controls.
-    let field = field
-        .w_full()
-        .rounded(px(26.0))
-        .pl(px(if stacked { 12.0 } else { 8.0 }))
-        .pr(px(9.0))
-        .pt(px(12.0))
-        .pb(px(9.0))
-        .flex()
-        .flex_col()
-        .gap(px(6.0))
-        .children((chips.is_some() || pointed_chip.is_some()).then(|| {
-            div()
-                .w_full()
-                .pl(px(if stacked { 0.0 } else { 4.0 }))
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap(px(6.0))
-                .children(pointed_chip)
-                .children(chips)
-        }));
-    let row = div().w_full().flex().flex_row();
-    composer.child(if stacked {
-        field.child(text_input.w_full().px(px(6.0))).child(
-            row.items_center()
+                .flex_col()
                 .justify_between()
-                .child(tools)
-                .child(primary_btn),
+                .children(attached)
+                .child(words)
+                .child(
+                    div()
+                        .w_full()
+                        .px(px(8.0))
+                        .pb(px(8.0))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(6.0))
+                        .child(left)
+                        .child(right),
+                ),
         )
-    } else {
-        field.child(
-            row.items_end()
-                .gap(px(if matte { 6.0 } else { 10.0 }))
-                .child(tools)
-                .child(text_input.flex_1().min_h(px(row_h)))
-                .child(primary_btn),
-        )
-    })
 }
 
 /// Compact tonal strip above the composer showing prompts queued to run after this turn.
@@ -3587,12 +3316,6 @@ where
     if queued.is_empty() {
         return None;
     }
-    let dark = theme.mode == ThemeMode::Dark;
-    let pill_bg = if dark {
-        hexa(0xffffff12)
-    } else {
-        hexa(0x12161f0e)
-    };
     let heading = if queued.len() == 1 {
         "Next up".to_string()
     } else {
@@ -3637,68 +3360,36 @@ where
                         .items_center()
                         .gap(px(6.0))
                         .child(
-                            div()
-                                .id(SharedString::from(format!("queued-send-{}", item.id)))
-                                .role(gpui::Role::Button)
-                                .aria_label(if any_working {
-                                    "Steer agent with this queued prompt now"
-                                } else {
-                                    "Send this queued prompt now"
-                                })
-                                .h(px(Geometry::BTN_COMPACT_H))
-                                .px(px(12.0))
-                                .rounded(px(999.0))
-                                .relative()
-                                .bg(pill_bg)
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .justify_center()
-                                .font_family(fonts.display.clone())
-                                .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.fg0)
-                                .whitespace_nowrap()
-                                .cursor_pointer()
-                                .child(crate::components::control_wash(999.0, false, theme))
-                                .on_click(move |_, window, cx| {
-                                    on_send_now(
-                                        DrawerEvent::SendQueuedNow(send_id.clone()),
-                                        window,
-                                        cx,
-                                    );
-                                })
-                                .child(send_label),
+                            crate::cinema::button(
+                                SharedString::from(format!("queued-send-{}", item.id)),
+                                send_label,
+                                theme,
+                            )
+                            .size(ButtonSize::Small)
+                            .spoken(if any_working {
+                                "Steer agent with this queued prompt now"
+                            } else {
+                                "Send this queued prompt now"
+                            })
+                            .on_click(move |_, window, cx| {
+                                on_send_now(
+                                    DrawerEvent::SendQueuedNow(send_id.clone()),
+                                    window,
+                                    cx,
+                                );
+                            }),
                         )
                         .child(
-                            div()
-                                .id(SharedString::from(format!("queued-remove-{}", item.id)))
-                                .role(gpui::Role::Button)
-                                .aria_label("Remove queued prompt")
-                                .h(px(Geometry::BTN_COMPACT_H))
-                                .px(px(12.0))
-                                .rounded(px(999.0))
-                                .relative()
-                                .bg(pill_bg)
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .justify_center()
-                                .font_family(fonts.display.clone())
-                                .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.fg1)
-                                .whitespace_nowrap()
-                                .cursor_pointer()
-                                .child(crate::components::control_wash(999.0, false, theme))
-                                .on_click(move |_, window, cx| {
-                                    on_remove(
-                                        DrawerEvent::RemoveQueued(remove_id.clone()),
-                                        window,
-                                        cx,
-                                    );
-                                })
-                                .child("Remove"),
+                            crate::cinema::button(
+                                SharedString::from(format!("queued-remove-{}", item.id)),
+                                "Remove",
+                                theme,
+                            )
+                            .size(ButtonSize::Small)
+                            .spoken("Remove queued prompt")
+                            .on_click(move |_, window, cx| {
+                                on_remove(DrawerEvent::RemoveQueued(remove_id.clone()), window, cx);
+                            }),
                         ),
                 )
         }));
@@ -3713,257 +3404,12 @@ where
     )
 }
 
-/// Fill, rim and ink of a small toggle.
-type Tones = (Hsla, Hsla, Hsla);
-
-/// Eases a toggle's fill, rim and ink between its off and on tones.
-fn ease_tones(
-    id: &'static str,
-    control: gpui::Stateful<Div>,
-    on: bool,
-    tones: impl Fn(bool) -> Tones,
-) -> crate::motion::Tween {
-    use crate::motion::mix;
-    let (off, lit) = (tones(false), tones(true));
-    crate::motion::tween_on(id, on, move |t| {
-        control
-            .bg(mix(off.0, lit.0, t))
-            .border_color(mix(off.1, lit.1, t))
-            .text_color(mix(off.2, lit.2, t))
-    })
-}
-
-thread_local! {
-    /// Whether the composer was stacked on the last frame (see the hysteresis where it is read).
-    static COMPOSER_STACKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Width the one-row composer spends on everything but the note: side padding, the tools,
-/// Send and the gaps between them.
-const COMPOSER_ROW_CHROME_W: f32 = 250.0;
 /// Space at each side of the chat box.
-pub(crate) const COMPOSER_INSET: f32 = 16.0;
-/// Rough width of one typed character in the composer, to tell when a note needs more room.
-const COMPOSER_CHAR_W: f32 = 7.4;
+pub(crate) const COMPOSER_INSET: f32 = Geometry::PANEL_PAD;
 
 // ============================================================================
-// Inline Activity Sections (Crew strip, Studying references, Turn history)
+// Inline Activity Sections (Studying references, Turn history)
 // ============================================================================
-
-fn render_crew_strip<F>(
-    crew: &[CrewMember],
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
-    on_event: F,
-) -> Div
-where
-    F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
-{
-    let total = crew.len();
-    let matte = crate::theme::matte_look();
-    let mut strip = div()
-        .w_full()
-        .flex_shrink_0()
-        .px(px(if matte { PANEL_INSET } else { 14.0 }))
-        .pt(px(4.0))
-        .pb(px(4.0))
-        .flex()
-        .flex_col()
-        .gap(px(8.0));
-
-    for member in crew {
-        // One agent goes by its app's name; with more, by number, the app beside it.
-        let label = if total <= 1 && !member.app.is_empty() {
-            member.app.clone()
-        } else {
-            format_agent_label(member.index, total)
-        };
-        let mut meta_parts: Vec<String> = Vec::new();
-        if !member.role.trim().is_empty() {
-            meta_parts.push(member.role.trim().to_string());
-        }
-        if (total > 1 || !meta_parts.is_empty() || !member.model.trim().is_empty())
-            && !member.app.trim().is_empty()
-        {
-            meta_parts.push(member.app.trim().to_string());
-        }
-        if !member.model.trim().is_empty() {
-            meta_parts.push(member.model.trim().to_string());
-        }
-        let app_word = (!meta_parts.is_empty()).then(|| meta_parts.join(" \u{00b7} "));
-        // What it does now: its own reason for the running call, else the tool.
-        let doing = if member.working && !member.task_summary.is_empty() {
-            member.task_summary.clone()
-        } else {
-            member.status.clone()
-        };
-        let recent = render_recent_calls(member, theme);
-        if total <= 1 {
-            strip = strip.child(render_crew_row(
-                member, label, app_word, doing, recent, None, theme, fonts,
-            ));
-            continue;
-        }
-        let hold_id = SharedString::from(format!("crew-hold-{}", member.id));
-        let member_id_hold = member.id.clone();
-        let on_hold = on_event.clone();
-        let hold_btn = if member.held {
-            crystal_button(
-                hold_id,
-                "Paused",
-                CrystalTone::Amber,
-                Geometry::BTN_COMPACT_H,
-                theme,
-            )
-            .px(px(10.0))
-        } else {
-            compact_button(hold_id, "Pause", false, theme)
-        }
-        // Pause and Paused share one width, so the buttons beside them never shift.
-        .w(px(74.0))
-        .ml(px(Geometry::GAP))
-        .justify_center()
-        .on_click(move |_, window, cx| {
-            on_hold(DrawerEvent::CrewHold(member_id_hold.clone()), window, cx);
-        });
-
-        let member_id_watch = member.id.clone();
-        let on_watch = on_event.clone();
-        let mut actions = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(Geometry::GAP))
-            .flex_shrink_0()
-            .child(
-                compact_button(
-                    SharedString::from(format!("crew-watch-{}", member.id)),
-                    "Watch",
-                    member.watched,
-                    theme,
-                )
-                .on_click(move |_, window, cx| {
-                    on_watch(DrawerEvent::CrewWatch(member_id_watch.clone()), window, cx);
-                }),
-            )
-            .child(hold_btn);
-
-        // Stop eases its room in and out with the work; the gap before it travels with it.
-        let member_id_stop = member.id.clone();
-        let on_stop = on_event.clone();
-        let stop = compact_button(
-            SharedString::from(format!("crew-stop-{}", member.id)),
-            "Stop",
-            false,
-            theme,
-        )
-        .on_click(move |_, window, cx| {
-            on_stop(DrawerEvent::CrewStop(member_id_stop.clone()), window, cx);
-        });
-        actions = actions.gap(px(0.0)).child(crate::motion::presence_w(
-            SharedString::from(format!("crew-stop-room-{}", member.id)),
-            member.working,
-            move |t| stop.ml(px(Geometry::GAP)).opacity(t),
-        ));
-
-        strip = strip.child(render_crew_row(
-            member,
-            label,
-            app_word,
-            doing,
-            recent,
-            Some(actions),
-            theme,
-            fonts,
-        ));
-    }
-
-    strip
-}
-
-/// One agent's row: who (and which app) and what it does now, then its recent calls and, with
-/// more than one agent, the watch, pause and stop actions.
-#[allow(clippy::too_many_arguments)]
-fn render_crew_row(
-    member: &CrewMember,
-    label: String,
-    app_word: Option<String>,
-    doing: String,
-    recent: Option<Div>,
-    actions: Option<Div>,
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
-) -> impl IntoElement {
-    let matte = crate::theme::matte_look();
-    let (row_bg, row_rim) = if theme.mode.is_dark() {
-        (hexa(0xffffff06), hexa(0xffffff14))
-    } else {
-        (hexa(0x12161f08), hexa(0x12161f1a))
-    };
-    let spoken = match &app_word {
-        Some(app) => format!("{label}, {app}: {doing}"),
-        None => format!("{label}: {doing}"),
-    };
-    // Two lines, so the task is readable in a narrow panel: who and what, then the calls.
-    // Matte: a plain row on the panel's edge, closed by a hairline. No box.
-    let row = div()
-        .id(SharedString::from(format!("crew-row-{}", member.id)))
-        .role(gpui::Role::Group)
-        .aria_label(spoken)
-        .w_full()
-        .when(!matte, |d| {
-            d.rounded(px(16.0))
-                .bg(row_bg)
-                .border_1()
-                .border_color(row_rim)
-                .px(px(12.0))
-                .py(px(10.0))
-        })
-        .when(matte, |d| d.pt(px(6.0)).pb(px(6.0)))
-        .flex()
-        .flex_col()
-        .gap(px(if matte { 4.0 } else { 10.0 }))
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(8.0))
-                .child(badge_chip(
-                    label,
-                    ChipTone::Agent(member.index),
-                    theme,
-                    fonts,
-                ))
-                .when_some(app_word, |d, app| {
-                    d.child(
-                        div()
-                            .flex_shrink_0()
-                            .text_size(px(12.0))
-                            .text_color(theme.fg2)
-                            .child(app),
-                    )
-                })
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .whitespace_nowrap()
-                        .text_size(px(13.0))
-                        .text_color(theme.fg0)
-                        .child(doing),
-                ),
-        )
-        .when_some(recent, |d, recent| d.child(recent))
-        .when_some(actions, |d, actions| d.child(actions));
-    // A new agent's row fades and rises in once (simply shown under Reduce Motion).
-    crate::motion::entrance(SharedString::from(format!("crew-in-{}", member.id)), row)
-        .duration(crate::motion::MotionSpec::ITEM_ENTER)
-        .rise(crate::motion::MotionSpec::ITEM_RISE_PX)
-}
 
 /// Decoded reference strips kept for the activity view (at most `STRIPS_KEPT`, by file path;
 /// a file that does not decode is remembered too, so it is read once).
@@ -4226,44 +3672,6 @@ where
                     },
                 )),
         )
-}
-
-/// An agent's latest calls as small tool chips, newest first; a call that failed reads red.
-fn render_recent_calls(member: &CrewMember, theme: &KinoTheme) -> Option<Div> {
-    if member.recent.is_empty() {
-        return None;
-    }
-    let mut row = div()
-        .flex()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .gap(px(4.0));
-    for (n, call) in member.recent.iter().enumerate() {
-        let spoken = match (call.ok, call.why.is_empty()) {
-            (true, true) => call.verb.clone(),
-            (true, false) => format!("{}: {}", call.verb, call.why),
-            (false, _) => format!("{} failed", call.verb),
-        };
-        row = row.child(
-            div()
-                .id(SharedString::from(format!("crew-call-{}-{n}", member.id)))
-                .role(gpui::Role::Status)
-                .aria_label(spoken)
-                .px(px(7.0))
-                .h(px(22.0))
-                .flex()
-                .items_center()
-                .rounded(px(6.0))
-                .bg(theme.bg2)
-                .text_size(px(12.0))
-                .text_color(if call.ok { theme.fg1 } else { theme.err })
-                // The newest call stands out a little; older ones step back.
-                .opacity(if n == 0 { 1.0 } else { 0.72 })
-                .child(call.verb.clone()),
-        );
-    }
-    Some(row)
 }
 
 fn render_activity_turn<F>(

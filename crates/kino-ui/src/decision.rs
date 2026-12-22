@@ -97,7 +97,9 @@ pub fn render_decision_with_focus(
     };
     let content_w = stage_w.min(max_w);
 
-    let header = render_decision_question(decision, content_w, theme, fonts);
+    // The side panel asks the question; the stage repeats it only while the panel is shut.
+    let panel_shut = !state.drawer_open || (state.drawer_idle_rail && !state.drawer_pinned);
+    let header = panel_shut.then(|| render_decision_question(decision, content_w, theme, fonts));
     let span_bar = render_span_indicator(decision, state.project.duration_secs, theme, fonts);
 
     let body = match decision.kind {
@@ -132,7 +134,7 @@ pub fn render_decision_with_focus(
         .flex_col()
         .gap(px(12.0))
         .overflow_hidden()
-        .child(header)
+        .children(header)
         .child(
             div()
                 .id("decision-body-scroll")
@@ -171,7 +173,7 @@ pub fn render_panel_question(
         let on_event = on_event.clone();
         crate::cinema::button(id, label, theme)
             .answer()
-            .wide()
+            .glow(crate::lettering::Ink::wait().accent)
             .on_click(move |_, _, _| on_event(event.clone()))
     };
     let worded = |label: &Option<String>, or: &str| {
@@ -189,13 +191,21 @@ pub fn render_panel_question(
         .text_color(ink)
         .child(
             div()
-                .pb(px(6.0))
-                .text_size(px(22.0))
-                .line_height(px(28.0))
-                .font_weight(FontWeight::BOLD)
+                .px(px(4.0))
+                .pb(px(8.0))
+                .text_size(px(24.0))
+                .line_height(px(30.0))
+                .font_weight(FontWeight::SEMIBOLD)
                 .child(decision.question.clone()),
         );
-    let words = |text: String| div().pb(px(6.0)).text_size(px(14.0)).child(text);
+    let words = |text: String| {
+        div()
+            .px(px(4.0))
+            .pb(px(6.0))
+            .text_size(px(16.0))
+            .line_height(px(23.0))
+            .child(text)
+    };
     if let (Some(from), Some(to)) = (decision.span_start_secs, decision.span_end_secs) {
         column = column.child(words(format!(
             "From {} to {}",
@@ -211,6 +221,14 @@ pub fn render_panel_question(
         column = column.child(words(detail));
     }
 
+    // Answered on the stage, on the pictures themselves: here is only what the agent would pick.
+    if matches!(
+        decision.kind,
+        DecisionKind::TrySketch | DecisionKind::Variants | DecisionKind::Judge | DecisionKind::Pick
+    ) {
+        return column.children(agent_pick(decision).map(words));
+    }
+
     if decision.kind == DecisionKind::TryQuestion {
         for (idx, option) in decision.options.iter().enumerate() {
             column = column.child(answer(
@@ -222,21 +240,34 @@ pub fn render_panel_question(
                 column = column.child(words(option.detail.clone()).px(px(18.0)));
             }
         }
-        column = column.child(answer(
-            "decision-q-your-call".into(),
-            "Let Agent decide".to_string(),
+        // The two ways out share a line, so they never read as answers.
+        let way_out = |id: &'static str, label: String, event: StageEvent| {
+            let on_event = on_event.clone();
+            div().flex_1().min_w(px(0.0)).child(
+                crate::cinema::button(id, label, theme)
+                    .wide()
+                    .on_click(move |_, _, _| on_event(event.clone())),
+            )
+        };
+        let leave = way_out(
+            "decision-q-your-call",
+            "You decide".to_string(),
             StageEvent::DecisionYourCall,
-        ));
-        if let Some(label) = &decision.reject_label
-            && !label.trim().is_empty()
-        {
-            column = column.child(answer(
-                "decision-q-reject".into(),
-                label.clone(),
-                StageEvent::RejectDecision,
-            ));
-        }
-        return column;
+        );
+        let reject = decision
+            .reject_label
+            .clone()
+            .filter(|label| !label.trim().is_empty())
+            .map(|label| way_out("decision-q-reject", label, StageEvent::RejectDecision));
+        return column.child(
+            div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .gap(px(8.0))
+                .child(leave)
+                .children(reject),
+        );
     }
 
     let approval = decision.kind == DecisionKind::Approval;
@@ -303,6 +334,21 @@ pub fn render_panel_question(
         ));
     }
     column
+}
+
+/// "I'd pick A. The quiet makes the first hit louder." `None` in a blind compare, or when the
+/// agent recommends nothing.
+fn agent_pick(decision: &DecisionPayload) -> Option<String> {
+    if decision.kind == DecisionKind::Judge {
+        return None;
+    }
+    let pick = decision.options.iter().find(|option| option.recommended)?;
+    let why = pick.detail.trim();
+    Some(if why.is_empty() {
+        format!("I'd pick {}.", pick.letter)
+    } else {
+        format!("I'd pick {}. {why}", pick.letter)
+    })
 }
 
 fn render_empty_decision_fallback(

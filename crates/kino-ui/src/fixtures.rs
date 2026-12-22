@@ -139,6 +139,7 @@ pub fn fixture(name: &str) -> Result<AppState, String> {
                 &s.project.id,
                 "ffmpeg stopped: No space left on device",
             ));
+            s.settings.preview_cache_used_bytes = 6_000_000_000;
             s
         }
         "playing" => {
@@ -879,6 +880,7 @@ mod tests {
             assert!(!json.contains(" \u{b7} "), "middle dot in {name}");
         }
         for (name, mood) in [
+            ("first-minute", Mood::Draft),
             ("cutting", Mood::Cut),
             ("team", Mood::Team),
             ("mixing", Mood::Mix),

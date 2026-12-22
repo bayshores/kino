@@ -1,12 +1,15 @@
 //! The side panel in the workspace: how wide its box is, how it glides, and the new video's
 //! prompt that lands in it. What is inside the panel lives in `drawer.rs`.
 
-use gpui::{AnyElement, Context, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, PathPromptOptions, Window, div, prelude::*, px};
 
 use super::{KinoWorkspaceView, PanelResizeKind};
 use crate::decision::render_panel_question;
-use crate::drawer::{DrawerInputState, render_drawer_with, render_panel_status};
+use crate::drawer::{DrawerInputState, PanelEvent, render_drawer_with, render_panel_status};
 use crate::input::ActiveTextField;
+use crate::live_bridge::UiCommand;
+use crate::motion::{MotionSpec, entrance};
+use crate::state::StageMode;
 use crate::theme::{Geometry, KinoTheme};
 use crate::tool_browser::{BrowserView, ToolClip};
 use crate::topbar::render_panel_head;
@@ -153,23 +156,26 @@ impl KinoWorkspaceView {
             room.controls,
             move |event, window, cx| {
                 entity.update(cx, |view, cx| {
-                    view.handle_topbar_event(event, window, cx);
+                    view.handle_panel_event(event, window, cx);
                     cx.notify();
                 });
             },
         ));
+        // A question about pictures or takes is answered on the stage; the panel asks it.
+        let on_stage = matches!(self.state.stage_mode, StageMode::Decision(_));
         let question = self
             .state
             .decision
             .as_ref()
-            .filter(|_| self.state.asks_in_panel())
+            .filter(|_| on_stage || self.state.asks_in_panel())
             .map(|decision| {
-                div()
+                let id = gpui::SharedString::from(format!("question-in-{}", decision.question));
+                let question = div()
                     .id("panel-question")
                     .w_full()
                     // It gives way before the conversation and the composer lose their room.
                     .flex_shrink(1.0)
-                    .min_h(px(100.0))
+                    .min_h(px(if on_stage { 60.0 } else { 100.0 }))
                     .overflow_y_scroll()
                     .px(px(Geometry::PANEL_PAD))
                     .pb(px(Geometry::PANEL_PAD))
@@ -178,7 +184,8 @@ impl KinoWorkspaceView {
                         theme,
                         self.active_field == ActiveTextField::DecisionNote,
                         &self.stage_event_handler(),
-                    ))
+                    ));
+                entrance(id, question).duration(MotionSpec::REVEAL)
             });
         div()
             .w_full()
@@ -199,6 +206,56 @@ impl KinoWorkspaceView {
                     .child(chat),
             )
             .into_any_element()
+    }
+
+    fn handle_panel_event(
+        &mut self,
+        event: PanelEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            PanelEvent::Topbar(event) => self.handle_topbar_event(event, window, cx),
+            PanelEvent::Drawer(event) => self.handle_drawer_event(event, window, cx),
+            PanelEvent::ClearPreviews => {
+                self.state.status_flash = Some("Clearing old previews...".to_string());
+                self.send_bridge_cmd(UiCommand::ClearCacheTarget {
+                    target: "preview".to_string(),
+                });
+            }
+            PanelEvent::SaveAgain => self.save_again(None),
+            PanelEvent::SaveElsewhere => {
+                let rx = cx.prompt_for_paths(PathPromptOptions {
+                    files: false,
+                    directories: true,
+                    multiple: false,
+                    prompt: Some("Save here".into()),
+                });
+                cx.spawn(async move |weak, cx| {
+                    if let Ok(Ok(Some(paths))) = rx.await
+                        && let Some(folder) = paths.into_iter().next()
+                    {
+                        let _ = weak.update(cx, |view, cx| {
+                            // The title names the file; a slash in it would name a folder.
+                            let name = view.state.project.title.replace(['/', ':'], "-");
+                            view.save_again(Some(folder.join(name.trim())));
+                            cx.notify();
+                        });
+                    }
+                })
+                .detach();
+            }
+        }
+    }
+
+    /// Exports once more in the last chosen format, into the file `out` when one is given.
+    fn save_again(&mut self, out: Option<std::path::PathBuf>) {
+        let (label, format, quality) = self
+            .last_export
+            .clone()
+            .unwrap_or_else(|| ("MP4".into(), "mp4".into(), "final".into()));
+        let out = out.map(|path| path.display().to_string());
+        self.begin_render_to(label, format, quality, out);
     }
 
     /// The title and Export; see `topbar::render_panel_head`.
@@ -281,16 +338,14 @@ impl KinoWorkspaceView {
                 .top(at.origin.y)
                 .w(at.size.width)
                 .h(at.size.height)
-                .rounded(px(crate::motion::lerp(26.0, 12.0, t)))
-                .bg(theme.bg1)
-                .border_1()
-                .border_color(theme.line_soft)
+                .rounded(px(crate::motion::lerp(26.0, 16.0, t)))
+                .bg(crate::cinema::soft_fill(theme))
                 .px(px(14.0))
-                .py(px(10.0))
+                .py(px(11.0))
                 .overflow_hidden()
                 .opacity(alpha)
-                .text_size(px(14.0))
-                .text_color(theme.fg0)
+                .text_size(px(15.0))
+                .text_color(crate::cinema::ink(theme))
                 .child(text)
                 .into_any_element(),
         )

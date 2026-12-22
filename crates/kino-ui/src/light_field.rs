@@ -151,7 +151,8 @@ pub fn mood_of(state: &AppState) -> Mood {
             Mood::Team
         } else if works_on_sound(state) {
             Mood::Mix
-        } else if state.stage_awaiting_visuals() {
+        } else if state.stage_awaiting_visuals() || state.scenes.iter().any(|scene| scene.empty) {
+            // Shots are still being laid out.
             Mood::Draft
         } else {
             Mood::Cut
