@@ -1,7 +1,10 @@
 //! Names a waiver's target the way a finding does: check prints a layer's name or code, and a
 //! finding carries its ID, so `waive_check` and `unwaive_check` turn one into the other.
 
+use std::collections::HashMap;
+
 use kino_anim::BACKGROUND_OWNER_ID;
+use kino_quality::check_view::CheckView;
 use kino_quality::{CheckReport, Finding};
 use kino_schema::{CheckWaiver, Document};
 use kino_store::{AgentCodes, AgentState};
@@ -200,6 +203,8 @@ pub(crate) fn idle_waivers(
 ) -> Vec<String> {
     let mut lines = Vec::new();
     let mut checked: Option<Vec<(CheckReport, Option<CheckReport>)>> = None;
+    // The items inside component copies, by scene: worked out once, and only when a waiver asks.
+    let mut views: HashMap<&str, Option<CheckView>> = HashMap::new();
     for op in ops.iter().filter(|op| op["type"] == "waive_check") {
         let code = op["code"].as_str().unwrap_or_default();
         if GATE_WAIVERS.contains(&code) {
@@ -241,7 +246,11 @@ pub(crate) fn idle_waivers(
         };
         let idle: Vec<String> = typed
             .into_iter()
-            .filter(|target| !found.iter().any(|(f, scene)| names(doc, scene, f, target)))
+            .filter(|target| {
+                !found
+                    .iter()
+                    .any(|(f, scene)| names(doc, scene, f, target, &mut views))
+            })
             .map(|target| ref_name(target, codes))
             .collect();
         if idle.is_empty() {
@@ -275,7 +284,13 @@ pub(crate) fn idle_waivers(
 }
 
 /// Whether a waiver on `target` reaches the finding.
-fn names(doc: &Document, scene_id: &str, finding: &Finding, target: &str) -> bool {
+fn names<'d>(
+    doc: &'d Document,
+    scene_id: &str,
+    finding: &Finding,
+    target: &str,
+    views: &mut HashMap<&'d str, Option<CheckView>>,
+) -> bool {
     let waiver = CheckWaiver {
         code: finding.rule.clone(),
         target: target.to_string(),
@@ -294,8 +309,11 @@ fn names(doc: &Document, scene_id: &str, finding: &Finding, target: &str) -> boo
         return true;
     }
     // An item inside a component copy answers to the layer and the copy it came from.
-    kino_quality::create_check_view(doc, scene_id, &Default::default()).is_ok_and(|view| {
-        !kino_quality::waivers_for(finding, &view, one)
+    let view = views.entry(&scene.id).or_insert_with(|| {
+        kino_quality::create_check_view(doc, scene_id, &Default::default()).ok()
+    });
+    view.as_ref().is_some_and(|view| {
+        !kino_quality::waivers_for(finding, view, one)
             .used
             .is_empty()
     })

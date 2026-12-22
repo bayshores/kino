@@ -750,11 +750,13 @@ pub(crate) async fn apply_agent_ops_all(
     let mut waiting_ids: std::collections::HashMap<String, usize> = Default::default();
     let is_delete = |op: &Value| op.get("type").and_then(Value::as_str) == Some("delete_layer");
     let mut deleted_to = 0;
+    let mut ahead = crate::ahead::Ahead::default();
     for (idx, op) in operations.iter().enumerate() {
         if idx < deleted_to {
             continue;
         }
         let op_type = op.get("type").and_then(Value::as_str).unwrap_or("");
+        ahead.start(svc, &working_doc, operations, idx);
         // The number the agent used for this op, from 0, as a `fix` key counts them.
         let number = sources.get(idx).copied().unwrap_or(idx);
         // Rows written straight into `data` are saved as lists, so every op sees names only.

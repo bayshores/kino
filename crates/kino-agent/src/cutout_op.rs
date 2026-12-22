@@ -3,7 +3,7 @@
 //! (holes, edge, a five-frame median), grown, feathered and faded at open edges, and the result
 //! goes into the library as "<name> (subject).webm" (".png" for a picture), "(silhouette)" or
 //! "(matte).mp4". A copy of the layer right above it (or above `above`, or above the text that
-//! `behind` names) plays it. One cut-out runs at a time; the finished file is kept, keyed by the
+//! `behind` names) plays it. Two cut-outs run at a time (`AT_ONCE`); the finished file is kept, keyed by the
 //! source file's size and modified time and the settings, then the frames it holds when it is a
 //! part of the clip (`<key>.json`, `<key>-<first>-<end>.json`), so the same cut-out answers at
 //! once. Vision's own mattes are kept too (`cache/cutout-mattes`), so `keep` and `drop` mend a
@@ -15,17 +15,18 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::channel;
+use std::sync::mpsc::{channel, sync_channel};
 use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::{Duration, Instant};
 
 use kino_ops::{OperationContext, UploadedMediaRecord, apply_operations, duplicate_layers};
 use kino_render_gpu::ffmpeg_pipe::FRAME_RATE_TAG;
 use kino_schema::{Animation, Document, Layer, VisibilityAnimation};
+use rayon::prelude::*;
 use serde_json::{Map, Value, json};
-use tokio::sync::Mutex;
+use tokio::sync::Semaphore;
 
 use crate::AgentService;
 use crate::clean_background::{self, Backdrop};
@@ -66,7 +67,10 @@ const MAX_FPS: f64 = 60.0;
 /// A cut-out made for a move leaves these effects on the clip (`MOVE_DROPS`).
 const MOVE_DROPS: &[&str] = &["glow", "tritone", "duotone"];
 
-static ONE_AT_A_TIME: Mutex<()> = Mutex::const_new(());
+/// How many cut-outs are made at a time: Vision gives 1.6 times the frames a second when two ask it,
+/// and hardly more with three.
+pub(crate) const AT_ONCE: usize = 2;
+static TURNS: Semaphore = Semaphore::const_new(AT_ONCE);
 
 const BACKGROUND_OF: &str = "backgroundOf";
 const OUTPUTS: &[&str] = &["subject", "background", "silhouette", "matte", "outline"];
@@ -1654,16 +1658,308 @@ fn shots(job: &Job, picked: Option<&Picked>) -> Result<Vec<Shot>, String> {
     Ok(shots)
 }
 
+/// How many frames of one cut-out are worked on side by side.
+const SIDE_BY_SIDE: usize = 6;
+
+/// A frame's matte and its picture (BGRA).
+type Frame = (Vec<u8>, Vec<u8>);
+
+/// What happens to the frames after Vision. Each frame's own work (its matte cleaned, its edge
+/// keyed, finished and packed) runs side by side; what looks at the frames around it (steadied,
+/// held, mended, filled, written) takes them in order.
+struct Line<'a> {
+    job: &'a Job,
+    /// The part's first frame in the file.
+    first: usize,
+    /// The shot is cut out (`Shot::shows`).
+    shows: bool,
+    /// One for each frame side by side; none where the edge is not keyed.
+    refiners: Vec<EdgeRefiner>,
+    steadier: Steadier<Vec<u8>>,
+    holder: Holder<Vec<u8>>,
+    mender: Mender,
+    backdrop: Option<Backdrop<'static>>,
+    to_encoder: Option<ChildStdin>,
+    made: Made,
+    seen: usize,
+    soft: usize,
+    emitted: usize,
+}
+
+impl Line<'_> {
+    /// Each shot by itself. A subject clip's edge is cleaned against the empty background of a
+    /// still shot.
+    fn start(&mut self, shot: &mut Shot) {
+        let (w, h) = self.job.size;
+        self.shows = shot.shows;
+        self.refiners.clear();
+        if self.job.video && self.job.output == Output::Subject {
+            let plate = shot.plate.take();
+            self.refiners = (0..SIDE_BY_SIDE)
+                .map(|_| EdgeRefiner::new(w, h, plate.clone()))
+                .collect();
+        }
+    }
+
+    fn has_plate(&self) -> bool {
+        self.refiners.first().is_some_and(EdgeRefiner::has_plate)
+    }
+
+    /// The refiner of each frame side by side, or none.
+    fn hands(refiners: &mut [EdgeRefiner]) -> Vec<Option<&mut EdgeRefiner>> {
+        let mut hands: Vec<_> = refiners.iter_mut().map(Some).collect();
+        hands.resize_with(SIDE_BY_SIDE, || None);
+        hands
+    }
+
+    /// The next frames of the shot, as Vision found them.
+    fn take(&mut self, frames: Vec<Frame>) -> Result<(), String> {
+        let (job, shows, (w, h)) = (self.job, self.shows, self.job.size);
+        // Without a plate a hole is judged once every frame around it is known (`Mender`), so it
+        // is not closed here.
+        let holes = match self.has_plate() || job.output == Output::Outline {
+            true => job.holes,
+            false => 0.0,
+        };
+        let cleaned: Vec<Frame> = (frames.into_par_iter())
+            .map(|(matte, picture)| {
+                let cleaned = if shows {
+                    let guide = luma_from_bgra(&picture);
+                    clean_matte(&matte, &guide, w, h, job.refine, holes)
+                } else {
+                    vec![0u8; w * h]
+                };
+                (cleaned, picture)
+            })
+            .collect();
+        let mut held = Vec::new();
+        for (matte, picture) in cleaned {
+            for (matte, picture) in self.steadier.push(matte, picture) {
+                self.account(&matte);
+                held.extend(self.holder.push(matte, picture));
+            }
+        }
+        self.mend(held)
+    }
+
+    /// The shot is over: the frames still waiting come out.
+    fn end(&mut self) -> Result<(), String> {
+        let mut held = Vec::new();
+        for (matte, picture) in self.steadier.finish() {
+            self.account(&matte);
+            held.extend(self.holder.push(matte, picture));
+        }
+        held.extend(self.holder.finish());
+        self.made.held += self.holder.held;
+        self.steadier = Steadier::new(self.job.size.0, self.job.size.1);
+        self.holder = new_holder(self.job);
+        self.mend(held)?;
+        let rest = self.mender.cut();
+        self.emit(rest)?;
+        match (self.backdrop.as_mut(), self.to_encoder.as_mut()) {
+            (Some(backdrop), Some(to)) => backdrop.shot_ends(to),
+            _ => Ok(()),
+        }
+    }
+
+    /// What Vision found, frame by frame in order (the receipt's counts, boxes and outline).
+    fn account(&mut self, matte: &[u8]) {
+        let (job, made, (w, h)) = (self.job, &mut self.made, self.job.size);
+        let index = made.frames;
+        made.frames += 1;
+        job.progress.fetch_add(1, Ordering::Relaxed);
+        if is_empty(matte) {
+            made.empty += 1;
+        }
+        if index.is_multiple_of(8) {
+            let (s, f) = soft_counts(matte);
+            self.seen += s;
+            self.soft += f;
+        }
+        // A file's boxes are read from the frames it shows (`emit`); an outline's from Vision's.
+        if job.output == Output::Outline && index.is_multiple_of(BOX_STEP) {
+            let (found, shape) = box_and_shape(matte, w, h);
+            made.boxes.push((self.first + index, found, shape));
+        }
+        if job.output == Output::Outline && index.is_multiple_of(job.step) {
+            let (ow, oh) = made.outline_size;
+            let small = crate::cutout_outline::shrink(matte, w, h, ow, oh);
+            let traced = crate::cutout_outline::trace_outline(&small, ow, oh, job.points);
+            made.outline.push((self.first + index, traced));
+        }
+    }
+
+    /// A subject clip's edge is keyed against the empty background (a held frame's own matte in
+    /// and around its neighbor's when there is a plate). Holes and loose pieces are mended once
+    /// the edge was keyed, a few frames later than it.
+    fn mend(&mut self, held: Vec<HeldFrame<Vec<u8>>>) -> Result<(), String> {
+        let (job, (w, h)) = (self.job, self.job.size);
+        if job.output == Output::Outline {
+            return Ok(());
+        }
+        let mut held = held.into_iter();
+        loop {
+            let some: Vec<_> = held.by_ref().take(SIDE_BY_SIDE).collect();
+            if some.is_empty() {
+                return Ok(());
+            }
+            let keyed: Vec<_> = (some.into_par_iter())
+                .zip(Self::hands(&mut self.refiners))
+                .map(|((matte, picture, own), refiner)| {
+                    let Some(refiner) = refiner else {
+                        return (matte.clone(), matte, Vec::new(), picture);
+                    };
+                    let grown = |m: &[u8]| finish_matte(m, w, h, job.grow, 0.0, 0.0);
+                    let before = grown(&matte);
+                    let mut yuv = Vec::new();
+                    yuv_from_bgra(&picture, &mut yuv);
+                    let after = match own.filter(|_| refiner.has_plate()) {
+                        Some(own) => {
+                            let mut own = grown(&own);
+                            refiner.key(&yuv, &mut own, Some(&before));
+                            own
+                        }
+                        None => {
+                            let mut own = before.clone();
+                            refiner.key(&yuv, &mut own, None);
+                            own
+                        }
+                    };
+                    (before, after, yuv, picture)
+                })
+                .collect();
+            let plate = self.refiners.first().filter(|r| r.has_plate());
+            let mut ready = Vec::new();
+            for (before, after, yuv, picture) in keyed {
+                let keyed = Keyed {
+                    before,
+                    after,
+                    plate: plate.map(|refiner| (refiner, &yuv[..])),
+                };
+                ready.extend(self.mender.push(keyed, picture));
+            }
+            self.emit(ready)?;
+        }
+    }
+
+    /// The finished frames go to the file (a background's wait until their shot is over: any of
+    /// them may show what another hides).
+    fn emit(&mut self, ready: Vec<Frame>) -> Result<(), String> {
+        let (job, shows) = (self.job, self.shows);
+        let mut ready = ready.into_iter();
+        loop {
+            let some: Vec<_> = ready.by_ref().take(SIDE_BY_SIDE).collect();
+            if some.is_empty() {
+                return Ok(());
+            }
+            let from = self.emitted;
+            let drawn: Vec<_> = (some.into_par_iter())
+                .zip(Self::hands(&mut self.refiners))
+                .enumerate()
+                .map(|(k, ((matte, picture), refiner))| {
+                    // The box and shape of the frames the file shows (a held frame has its
+                    // neighbor's).
+                    let found = (from + k)
+                        .is_multiple_of(BOX_STEP)
+                        .then(|| box_and_shape(&matte, job.size.0, job.size.1));
+                    let blank = is_empty(&matte);
+                    (blank, found, finished(job, refiner, matte, picture, shows))
+                })
+                .collect();
+            for (blank, found, bytes) in drawn {
+                self.made.blank += usize::from(blank);
+                if let Some((found, shape)) = found {
+                    self.made
+                        .boxes
+                        .push((self.first + self.emitted, found, shape));
+                }
+                self.emitted += 1;
+                let Some(to) = self.to_encoder.as_mut() else {
+                    continue;
+                };
+                match self.backdrop.as_mut() {
+                    Some(backdrop) if shows => backdrop.push(&bytes, to)?,
+                    Some(backdrop) => backdrop.skip(to)?,
+                    None => to
+                        .write_all(&bytes)
+                        .map_err(|e| format!("FFmpeg stopped taking frames: {e}"))?,
+                }
+            }
+        }
+    }
+}
+
+/// A file's frames hold the last good shape where Vision lost the subject (an outline holds and
+/// fades on its own).
+fn new_holder(job: &Job) -> Holder<Vec<u8>> {
+    match job.output {
+        Output::Outline => Holder::new(0, 0),
+        _ => Holder::new(job.size.0, job.size.1),
+    }
+}
+
+/// One frame as the file holds it, from its mended matte.
+fn finished(
+    job: &Job,
+    refiner: Option<&mut EdgeRefiner>,
+    mut matte: Vec<u8>,
+    mut picture: Vec<u8>,
+    shows: bool,
+) -> Vec<u8> {
+    let (w, h) = job.size;
+    let finished = match refiner {
+        // A subject clip (writeSubjectVideo): grown and keyed before (`mend`), its edge pixels
+        // recolored, smoothed against the picture when there is a plate, then made crisp,
+        // feathered and its open edges finished.
+        Some(refiner) => {
+            refiner.color(&mut picture, &matte);
+            if job.refine > 0.0 && refiner.has_plate() {
+                let luma = luma_from_bgra(&picture);
+                matte = refine_edges(&matte, &luma, w, h, job.refine);
+                // The smoothing closes the way into a notch of the key: what stays is a slip.
+                if job.holes > 0.0 {
+                    matte = fill_holes(&matte, w, h, SLIP);
+                }
+            }
+            if job.crisp {
+                crispen(&mut matte);
+            }
+            finish_subject(&matte, w, h, job.grow, job.feather, job.open_edges)
+        }
+        None => {
+            if job.crisp {
+                crispen(&mut matte);
+            }
+            finish_matte(&matte, w, h, job.grow, job.feather, job.open_edges)
+        }
+    };
+    let mut out = Vec::with_capacity(w * h * 4);
+    match job.output {
+        Output::Matte => out.extend(
+            finished
+                .iter()
+                .map(|v| if job.invert { 255 - v } else { *v }),
+        ),
+        Output::Subject => {
+            for (p, m) in picture.as_chunks::<4>().0.iter().zip(&finished) {
+                let alpha = (u32::from(p[3]) * u32::from(*m) + 127) / 255;
+                out.extend([p[2], p[1], p[0], alpha as u8]);
+            }
+        }
+        Output::Silhouette => {
+            for m in &finished {
+                out.extend([job.color[0], job.color[1], job.color[2], *m]);
+            }
+        }
+        Output::Background if shows => out = clean_background::holed(&picture, &finished, w, h),
+        Output::Background | Output::Outline => {}
+    }
+    out
+}
+
 fn run_cutout(job: &Job, picked: Option<&Picked>) -> Result<Made, String> {
     let (w, h) = job.size;
-    // Each shot by itself. A subject clip's edge is cleaned against the empty background of a
-    // still shot.
     let mut shots = shots(job, picked)?;
-    let edges = |shot: &mut Shot| {
-        (job.video && job.output == Output::Subject)
-            .then(|| EdgeRefiner::new(w, h, shot.plate.take()))
-    };
-    let mut refiner = edges(&mut shots[0]);
     let mut decode = decoder(job)?;
     let decode_err = drain(&mut decode);
     // A pick's second pass reads its kept mattes instead of asking Vision again.
@@ -1682,11 +1978,13 @@ fn run_cutout(job: &Job, picked: Option<&Picked>) -> Result<Made, String> {
     // The decoded pictures go to the helper and, through a queue, to the steadier here. The
     // helper holds up to 1 MB of mattes before it writes them (18 at 320x180), so a short queue
     // would wait on it forever; the queue stays small anyway, as the helper stops reading once its
-    // own output is full. A pick's second pass reads the pictures here, one at a time.
+    // own output is full. The mattes are read on a thread too, so Vision goes on while the frames
+    // before are worked on. A pick's second pass reads the pictures here, one at a time.
     let (send, pictures) = channel::<Vec<u8>>();
+    let (found, frames) = sync_channel::<Result<Frame, String>>(SIDE_BY_SIDE);
     let mut decoded = decode.stdout.take().ok_or("FFmpeg gave no output.")?;
     let mut writer = None;
-    let mut from_helper = None;
+    let mut reader = None;
     let mut decoded_here = None;
     let first = job.range.map_or(0, |(first, _)| first);
     if let Some(helper) = helper.as_mut() {
@@ -1702,23 +2000,46 @@ fn run_cutout(job: &Job, picked: Option<&Picked>) -> Result<Made, String> {
                 }
             }
         }));
-        from_helper = Some(
-            helper
-                .stdout
-                .take()
-                .ok_or("The kino-cutout helper gave no output.")?,
-        );
+        let mut from_helper = helper
+            .stdout
+            .take()
+            .ok_or("The kino-cutout helper gave no output.")?;
+        reader = Some(std::thread::spawn(move || {
+            loop {
+                let mut matte = vec![0u8; w * h];
+                let frame = match read_frame(&mut from_helper, &mut matte) {
+                    Ok(true) => match pictures.recv() {
+                        Ok(picture) => Ok((matte, picture)),
+                        Err(_) => Err("kino-cutout gave more mattes than frames.".into()),
+                    },
+                    Ok(false) => break,
+                    Err(e) => Err(format!("kino-cutout: {e}")),
+                };
+                let over = frame.is_err();
+                if found.send(frame).is_err() || over {
+                    break;
+                }
+            }
+        }));
     } else {
-        drop(send);
         decoded_here = Some(decoded);
     }
-    let mut to_encoder = match encode.as_mut() {
+    let to_encoder = match encode.as_mut() {
         Some(child) => Some(child.stdin.take().ok_or("FFmpeg took no input.")?),
         None => None,
     };
-    let mut steadier: Steadier<Vec<u8>> = Steadier::new(w, h);
-    let outline_size = crate::cutout_outline::outline_size(w, h);
-    let mut made = Made {
+    let backdrop = (job.output == Output::Background).then(|| {
+        let painter = clean_background::painter(job.painter.clone());
+        Backdrop::new(w, h, job.target.with_extension("frames"), painter)
+    });
+    let marks = job.marks.iter().map(|mark| Mark {
+        frames: (
+            mark.frames.0.saturating_sub(first),
+            mark.frames.1.saturating_sub(first),
+        ),
+        ..mark.clone()
+    });
+    let made = Made {
         frames: 0,
         empty: 0,
         held: 0,
@@ -1730,219 +2051,24 @@ fn run_cutout(job: &Job, picked: Option<&Picked>) -> Result<Made, String> {
         soft: 0.0,
         boxes: Vec::new(),
         outline: Vec::new(),
-        outline_size,
+        outline_size: crate::cutout_outline::outline_size(w, h),
     };
-    let (mut seen, mut soft) = (0usize, 0usize);
-    // What Vision found, frame by frame in order (the receipt's counts, boxes and outline).
-    let mut account = |matte: &[u8], made: &mut Made| {
-        let index = made.frames;
-        made.frames += 1;
-        job.progress.fetch_add(1, Ordering::Relaxed);
-        if is_empty(matte) {
-            made.empty += 1;
-        }
-        if index.is_multiple_of(8) {
-            let (s, f) = soft_counts(matte);
-            seen += s;
-            soft += f;
-        }
-        // A file's boxes are read from the frames it shows (`emit`); an outline's from Vision's.
-        if job.output == Output::Outline && index.is_multiple_of(BOX_STEP) {
-            let (found, shape) = box_and_shape(matte, w, h);
-            made.boxes.push((first + index, found, shape));
-        }
-        if job.output == Output::Outline && index.is_multiple_of(job.step) {
-            let (ow, oh) = outline_size;
-            let small = crate::cutout_outline::shrink(matte, w, h, ow, oh);
-            let traced = crate::cutout_outline::trace_outline(&small, ow, oh, job.points);
-            made.outline.push((first + index, traced));
-        }
+    let mut line = Line {
+        job,
+        first,
+        shows: true,
+        refiners: Vec::new(),
+        steadier: Steadier::new(w, h),
+        holder: new_holder(job),
+        mender: Mender::new(w, h, job.fps, job.holes > 0.0, marks.collect()),
+        backdrop,
+        to_encoder,
+        made,
+        seen: 0,
+        soft: 0,
+        emitted: 0,
     };
-    // A file's frames hold the last good shape where Vision lost the subject (an outline holds and
-    // fades on its own).
-    let new_holder = || match job.output {
-        Output::Outline => Holder::new(0, 0),
-        _ => Holder::new(w, h),
-    };
-    let mut holder: Holder<Vec<u8>> = new_holder();
-    let mut frame_out = Vec::with_capacity(w * h * 4);
-    let mut emitted = 0usize;
-    // A background's frames wait until their shot is over: any of them may show what another hides.
-    let left_out: Vec<(usize, usize)> = (shots.iter().filter(|shot| !shot.shows))
-        .map(|shot| (shot.from, shot.end))
-        .collect();
-    let mut backdrop = (job.output == Output::Background).then(|| {
-        let painter = clean_background::painter(job.painter.clone());
-        Backdrop::new(w, h, job.target.with_extension("frames"), painter)
-    });
-    let mut yuv = Vec::new();
-    // Holes and loose pieces are mended once the edge was keyed, a few frames later than it.
-    let marks = job.marks.iter().map(|mark| Mark {
-        frames: (
-            mark.frames.0.saturating_sub(first),
-            mark.frames.1.saturating_sub(first),
-        ),
-        ..mark.clone()
-    });
-    let mut mender = Mender::new(w, h, job.fps, job.holes > 0.0, marks.collect());
-    let mut mend = |frame: Option<HeldFrame<Vec<u8>>>, refiner: &mut Option<EdgeRefiner>| {
-        if job.output == Output::Outline {
-            return Vec::new();
-        }
-        let Some((matte, picture, own)) = frame else {
-            return mender.cut();
-        };
-        let Some(refiner) = refiner.as_mut() else {
-            let before = matte.clone();
-            let keyed = Keyed {
-                before,
-                after: matte,
-                plate: None,
-            };
-            return mender.push(keyed, picture);
-        };
-        // A subject clip's edge is keyed against the empty background (a held frame's own matte in
-        // and around its neighbor's when there is a plate).
-        let grown = |m: &[u8]| finish_matte(m, w, h, job.grow, 0.0, 0.0);
-        let before = grown(&matte);
-        yuv_from_bgra(&picture, &mut yuv);
-        let after = match own.filter(|_| refiner.has_plate()) {
-            Some(own) => {
-                let mut own = grown(&own);
-                refiner.key(&yuv, &mut own, Some(&before));
-                own
-            }
-            None => {
-                let mut own = before.clone();
-                refiner.key(&yuv, &mut own, None);
-                own
-            }
-        };
-        let keyed = Keyed {
-            before,
-            after,
-            plate: refiner.has_plate().then_some((&*refiner, &yuv[..])),
-        };
-        mender.push(keyed, picture)
-    };
-    let mut emit = |frame: Option<(Vec<u8>, Vec<u8>)>,
-                    refiner: &mut Option<EdgeRefiner>,
-                    made: &mut Made|
-     -> Result<(), String> {
-        // None: the shot is over.
-        let Some((matte, mut picture)) = frame else {
-            return match (backdrop.as_mut(), to_encoder.as_mut()) {
-                (Some(backdrop), Some(to)) => backdrop.shot_ends(to),
-                _ => Ok(()),
-            };
-        };
-        let index = emitted;
-        if is_empty(&matte) {
-            made.blank += 1;
-        }
-        // The box and shape of the frames the file shows (a held frame has its neighbor's).
-        if emitted.is_multiple_of(BOX_STEP) {
-            let (found, shape) = box_and_shape(&matte, w, h);
-            made.boxes.push((first + emitted, found, shape));
-        }
-        emitted += 1;
-        let finished = match refiner.as_mut() {
-            // A subject clip (writeSubjectVideo): grown and keyed before (`mend`), its edge pixels
-            // recolored, smoothed against the picture when there is a plate, then made crisp,
-            // feathered and its open edges finished.
-            Some(refiner) => {
-                let mut matte = matte;
-                refiner.color(&mut picture, &matte);
-                if job.refine > 0.0 && refiner.has_plate() {
-                    let luma = luma_from_bgra(&picture);
-                    matte = refine_edges(&matte, &luma, w, h, job.refine);
-                    // The smoothing closes the way into a notch of the key: what stays is a slip.
-                    if job.holes > 0.0 {
-                        matte = fill_holes(&matte, w, h, SLIP);
-                    }
-                }
-                if job.crisp {
-                    crispen(&mut matte);
-                }
-                finish_subject(&matte, w, h, job.grow, job.feather, job.open_edges)
-            }
-            None => {
-                let mut matte = matte;
-                if job.crisp {
-                    crispen(&mut matte);
-                }
-                finish_matte(&matte, w, h, job.grow, job.feather, job.open_edges)
-            }
-        };
-        if let (Some(backdrop), Some(to)) = (backdrop.as_mut(), to_encoder.as_mut()) {
-            return if left_out
-                .iter()
-                .any(|(from, end)| (*from..*end).contains(&index))
-            {
-                backdrop.skip(to)
-            } else {
-                backdrop.push(&picture, &finished, to)
-            };
-        }
-        frame_out.clear();
-        match job.output {
-            Output::Matte => frame_out.extend(
-                finished
-                    .iter()
-                    .map(|v| if job.invert { 255 - v } else { *v }),
-            ),
-            Output::Subject => {
-                for (p, m) in picture.as_chunks::<4>().0.iter().zip(&finished) {
-                    let alpha = (u32::from(p[3]) * u32::from(*m) + 127) / 255;
-                    frame_out.extend([p[2], p[1], p[0], alpha as u8]);
-                }
-            }
-            Output::Silhouette => {
-                for m in &finished {
-                    frame_out.extend([job.color[0], job.color[1], job.color[2], *m]);
-                }
-            }
-            Output::Background | Output::Outline => {}
-        }
-        match to_encoder.as_mut() {
-            Some(to) => to
-                .write_all(&frame_out)
-                .map_err(|e| format!("FFmpeg stopped taking frames: {e}")),
-            None => Ok(()),
-        }
-    };
-    // One frame through all of it. None: the shot is over, so the frames still waiting come out,
-    // and the next shot starts anew.
-    let mut pass = |frame: Option<(Vec<u8>, Vec<u8>)>,
-                    refiner: &mut Option<EdgeRefiner>,
-                    made: &mut Made|
-     -> Result<(), String> {
-        let over = frame.is_none();
-        let steady = match frame {
-            Some((matte, picture)) => steadier.push(matte, picture),
-            None => steadier.finish(),
-        };
-        let mut held = Vec::new();
-        for (m, p) in steady {
-            account(&m, made);
-            held.extend(holder.push(m, p));
-        }
-        if over {
-            held.extend(holder.finish());
-            made.held += holder.held;
-            (steadier, holder) = (Steadier::new(w, h), new_holder());
-        }
-        for held in held.into_iter().map(Some).chain(over.then_some(None)) {
-            for frame in mend(held, refiner) {
-                emit(Some(frame), refiner, made)?;
-            }
-        }
-        if over {
-            emit(None, refiner, made)?;
-        }
-        Ok(())
-    };
-    let mut matte = vec![0u8; w * h];
+    line.start(&mut shots[0]);
     let mut failure: Option<String> = None;
     let mut unpacked = Vec::with_capacity(w * h * 2);
     let mut index = 0;
@@ -1952,82 +2078,81 @@ fn run_cutout(job: &Job, picked: Option<&Picked>) -> Result<Made, String> {
         .as_ref()
         .filter(|_| job.video && picked.is_none_or(|p| p.report.is_none()));
     let (mut raw, mut raw_bytes) = (Vec::new(), 0u64);
-    // Without a plate a hole is judged once every frame around it is known (`Mender`), so it is
-    // not closed here.
-    let holes = |refiner: &Option<EdgeRefiner>| match refiner {
-        Some(refiner) if refiner.has_plate() => job.holes,
-        _ if job.output == Output::Outline => job.holes,
-        _ => 0.0,
+    // The next frame; when it need not wait, only one that is there already.
+    let mut next = |wait: bool| -> Option<Result<Frame, String>> {
+        let (Some(picked), Some(decoded)) = (picked, decoded_here.as_mut()) else {
+            return if wait {
+                frames.recv().ok()
+            } else {
+                frames.try_recv().ok()
+            };
+        };
+        // The kept objects of this frame's matte, and its picture decoded again.
+        let matte = picked.matte(index, w * h, &mut unpacked)?;
+        index += 1;
+        let mut picture = vec![0u8; w * h * 4];
+        Some(match read_frame(decoded, &mut picture) {
+            Ok(true) => Ok((matte, picture)),
+            Ok(false) => Err("FFmpeg gave fewer frames the second time.".into()),
+            Err(e) => Err(format!("FFmpeg: {e}")),
+        })
     };
     let (mut shot, mut taken, mut left) = (0, 0, 0);
-    loop {
-        let picture = if let (Some(picked), Some(decoded)) = (picked, decoded_here.as_mut()) {
-            // The kept objects of this frame's matte, and its picture decoded again.
-            let Some(found) = picked.matte(index, w * h, &mut unpacked) else {
+    while failure.is_none()
+        && let Some(frame) = next(true)
+    {
+        let mut some = match frame {
+            Ok(frame) => vec![frame],
+            Err(e) => {
+                failure = Some(e);
                 break;
-            };
-            let mut picture = vec![0u8; w * h * 4];
-            match read_frame(decoded, &mut picture) {
-                Ok(true) => {}
-                Ok(false) => {
-                    failure = Some("FFmpeg gave fewer frames the second time.".into());
-                    break;
-                }
-                Err(e) => {
-                    failure = Some(format!("FFmpeg: {e}"));
-                    break;
-                }
             }
-            matte = found;
-            index += 1;
-            picture
-        } else {
-            let Some(from_helper) = from_helper.as_mut() else {
-                break;
-            };
-            match read_frame(from_helper, &mut matte) {
-                Ok(true) => {}
-                Ok(false) => break,
-                Err(e) => {
-                    failure = Some(format!("kino-cutout: {e}"));
-                    break;
-                }
-            }
-            let Ok(picture) = pictures.recv() else {
-                failure = Some("kino-cutout gave more mattes than frames.".into());
-                break;
-            };
-            picture
         };
         if taken == shots[shot].end {
-            if let Err(e) = pass(None, &mut refiner, &mut made) {
-                failure.get_or_insert(e);
+            if let Err(e) = line.end() {
+                failure = Some(e);
+                break;
             }
             shot += 1;
-            refiner = edges(&mut shots[shot]);
+            line.start(&mut shots[shot]);
         }
-        taken += 1;
+        while some.len() < SIDE_BY_SIDE && taken + some.len() < shots[shot].end {
+            match next(false) {
+                Some(Ok(frame)) => some.push(frame),
+                Some(Err(e)) => {
+                    failure = Some(e);
+                    break;
+                }
+                None => break,
+            }
+        }
+        taken += some.len();
+        if !shots[shot].shows {
+            left += some.len();
+        }
         if keep_mattes.is_some() && raw_bytes <= MAX_KEPT_MATTES / 2 {
-            let packed = crate::cutout_pick::pack(&matte);
-            raw_bytes += packed.len() as u64;
-            raw.push(packed);
+            let packed: Vec<_> = (some.par_iter())
+                .map(|(matte, _)| crate::cutout_pick::pack(matte))
+                .collect();
+            raw_bytes += packed.iter().map(|p| p.len() as u64).sum::<u64>();
+            raw.extend(packed);
         }
-        let cleaned = if shots[shot].shows {
-            let guide = luma_from_bgra(&picture);
-            clean_matte(&matte, &guide, w, h, job.refine, holes(&refiner))
-        } else {
-            left += 1;
-            vec![0u8; w * h]
-        };
-        if let Err(e) = pass(Some((cleaned, picture)), &mut refiner, &mut made) {
+        if let Err(e) = line.take(some) {
             failure.get_or_insert(e);
         }
     }
     if failure.is_none() {
-        failure = pass(None, &mut refiner, &mut made).err();
+        failure = line.end().err();
     }
-    drop(pass);
-    drop(emit);
+    let Line {
+        mut mender,
+        backdrop,
+        to_encoder,
+        mut made,
+        seen,
+        soft,
+        ..
+    } = line;
     if let Some(backdrop) = backdrop {
         made.filled = clean_background::facts(&backdrop.filled, first, job.fps);
     }
@@ -2040,8 +2165,7 @@ fn run_cutout(job: &Job, picked: Option<&Picked>) -> Result<Made, String> {
         .collect();
     made.repairs = repairs_facts(&mut mender, first, job.fps);
     drop(to_encoder);
-    drop(pictures);
-    drop(from_helper);
+    drop(frames);
     drop(decoded_here);
     if failure.is_some() {
         // Nothing reads the helper any more: stop it and the reader so neither waits forever.
@@ -2050,8 +2174,8 @@ fn run_cutout(job: &Job, picked: Option<&Picked>) -> Result<Made, String> {
         }
         let _ = decode.kill();
     }
-    if let Some(writer) = writer {
-        let _ = writer.join();
+    for thread in [writer, reader].into_iter().flatten() {
+        let _ = thread.join();
     }
     let helper_status = match helper.as_mut() {
         Some(helper) => Some(helper.wait().map_err(|e| e.to_string())?),
@@ -3785,7 +3909,7 @@ impl Running {
 
 /// The cut-outs being made, by their settings key: a resend while one runs joins it. An entry
 /// leaves when its run ends (its file and facts are then kept on disk), so this holds at most the
-/// runs queued behind ONE_AT_A_TIME.
+/// runs queued behind TURNS.
 static RUNNING: LazyLock<std::sync::Mutex<HashMap<String, Arc<Running>>>> =
     LazyLock::new(Default::default);
 
@@ -3825,7 +3949,7 @@ fn start_or_join(total: usize, plan: Plan) -> Arc<Running> {
     running.insert(plan.key.clone(), run.clone());
     let started = run.clone();
     crate::background::spawn(async move {
-        let _turn = ONE_AT_A_TIME.lock().await;
+        let _turn = TURNS.acquire().await;
         let _ = started.began.set(Instant::now());
         let key = plan.key.clone();
         let outcome = make(plan).await;

@@ -20,7 +20,7 @@ use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
@@ -160,7 +160,7 @@ pub(crate) fn draw(
         limit_ms: None,
         reply,
     };
-    host_thread()?
+    host_thread(0)?
         .send(job)
         .map_err(|_| "the script host stopped".to_string())?;
     let drawn = answer
@@ -205,8 +205,17 @@ pub(crate) fn draw_once(
         reply,
     };
     let stopped = || "the script host stopped".to_string();
-    host_thread()?.send(job).map_err(|_| stopped())?;
-    answer.recv().map_err(|_| stopped())?
+    // Several at once take a host each; one by itself takes the first, which layers use too.
+    static BUSY: [AtomicUsize; HOSTS] = [const { AtomicUsize::new(0) }; HOSTS];
+    let free = (0..HOSTS).min_by_key(|k| BUSY[*k].load(Ordering::Relaxed));
+    let lane = free.unwrap_or(0);
+    BUSY[lane].fetch_add(1, Ordering::Relaxed);
+    let drawn = host_thread(lane).and_then(|host| {
+        host.send(job).map_err(|_| stopped())?;
+        answer.recv().map_err(|_| stopped())?
+    });
+    BUSY[lane].fetch_sub(1, Ordering::Relaxed);
+    drawn
 }
 
 // ------------------------------------------------------------- whether a script layer's picture changes
@@ -505,11 +514,15 @@ struct Job {
     reply: SyncSender<Result<DrawFrameResult, String>>,
 }
 
-/// The one thread that talks to the script host, started on first use. An error when this kino
-/// has no `kino-script-host`.
-fn host_thread() -> Result<&'static Sender<Job>, String> {
-    static THREAD: OnceLock<Result<Sender<Job>, String>> = OnceLock::new();
-    THREAD
+/// How many script hosts run at most, each its own process. Layers are drawn by the first.
+pub(crate) const HOSTS: usize = 3;
+
+/// The thread that talks to a script host, started on first use. An error when this kino has no
+/// `kino-script-host`.
+fn host_thread(lane: usize) -> Result<&'static Sender<Job>, String> {
+    static THREADS: [OnceLock<Result<Sender<Job>, String>>; HOSTS] =
+        [const { OnceLock::new() }; HOSTS];
+    THREADS[lane]
         .get_or_init(|| {
             let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
             let binary = WkWebViewScriptHost::discover_binary(Some(&root)).ok_or_else(|| {

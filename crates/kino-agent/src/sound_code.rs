@@ -189,6 +189,8 @@ pub(crate) async fn apply(
             let _ = write!(hex, "{byte:02x}");
             hex
         });
+    // The same sound being made ahead (`ahead`) is waited for, not made twice.
+    let _alone = crate::ahead::alone(&key).await;
     let records = svc.media().read_all_records().unwrap_or_default();
     // What the project's first made sound says about the ear model is not said again.
     let first = !(records.iter()).any(|r| {
@@ -910,6 +912,14 @@ async fn heard(svc: &AgentService, file: PathBuf, at: f64, dur: f64, first: bool
     use crate::sound_heard::{EAR, nearest_sounds};
     let config = svc.config();
     let ear = ready(&EAR, config).await;
+    // Its names and its course are found at the same time, each once per file.
+    let (data_dir, sound) = (config.data_dir.clone(), file.clone());
+    let measured = tokio::task::spawn_blocking(move || {
+        crate::sound_heard::once(&data_dir, &sound, &format!("course {at}"), || {
+            let samples = crate::audio_measure::decode_mono_at(&sound, 24_000).ok()?;
+            Some(course(&samples, at))
+        })
+    });
     let labels = match ear {
         Ok(()) => nearest_sounds(&config.data_dir, &file).await,
         _ => None,
@@ -942,11 +952,7 @@ async fn heard(svc: &AgentService, file: PathBuf, at: f64, dur: f64, first: bool
         Err(NotYet::Failed(why)) => parts.push(format!("no nearest sounds: {why}")),
         _ => {}
     }
-    let measured = tokio::task::spawn_blocking(move || {
-        crate::audio_measure::decode_mono_at(&file, 24_000).map(|samples| course(&samples, at))
-    })
-    .await;
-    if let Ok(Ok(course)) = measured {
+    if let Ok(Some(course)) = measured.await {
         parts.push(course);
     }
     parts.join(" | ")

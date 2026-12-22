@@ -4,6 +4,7 @@
 
 #![recursion_limit = "256"]
 
+mod ahead;
 pub mod approvals;
 mod audio_measure;
 pub mod audio_peaks;
