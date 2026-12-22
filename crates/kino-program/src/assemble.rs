@@ -10,7 +10,9 @@ use crate::header::{Header, ParamKind, read_header};
 use crate::light::Light;
 use crate::still::{ONLY_STILL, STILL_SHAPE, still_code};
 use crate::times::Times;
-use crate::{MAX_CODE, MAX_CROWD, MAX_DOTS, MAX_FLYING, ProgramError, is_shot_input};
+use crate::{
+    MAX_CARRIED, MAX_CODE, MAX_CROWD, MAX_DOTS, MAX_FLYING, ProgramError, is_shot_input, pieces,
+};
 
 const PRELUDE: &str = include_str!("prelude.wgsl");
 const ENTRIES: &str = include_str!("entries.wgsl");
@@ -475,12 +477,23 @@ fn plain_words(text: &str) -> String {
     plain
 }
 
-/// Reads, checks and assembles one program.
+/// Reads, checks and assembles one program. A mistake in a piece it uses is named by the piece.
 pub fn compile(code: &str) -> Result<Program, ProgramError> {
-    let long = code.strip_suffix(ONLY_STILL).unwrap_or(code).len();
+    whole(code).map_err(|error| pieces::placed(code, error))
+}
+
+fn whole(code: &str) -> Result<Program, ProgramError> {
+    let text = code.strip_suffix(ONLY_STILL).unwrap_or(code);
+    let long = pieces::own_code(text).len();
     if long > MAX_CODE {
         return Err(ProgramError::new(format!(
             "{long} characters; a program holds at most {MAX_CODE}"
+        )));
+    }
+    if text.len() - long > MAX_CARRIED {
+        return Err(ProgramError::new(format!(
+            "the pieces it uses hold {} characters together (at most {MAX_CARRIED})",
+            text.len() - long
         )));
     }
     let mut header = read_header(code)?;
@@ -507,7 +520,7 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
             let mut rest: Vec<String> = Vec::new();
             for (line, name) in clashes {
                 if !rest.iter().any(|r| r.starts_with(&format!("`{name}`"))) {
-                    rest.push(format!("`{name}` (line {line})"));
+                    rest.push(format!("`{name}` ({})", pieces::place(code, *line)));
                 }
             }
             let _ = write!(message, ". So are {}", rest.join(", "));
@@ -633,8 +646,9 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
         };
         let _ = writeln!(source, "var<private> {}: {ty};", param.name);
     }
-    // The scene second it starts at, so a list whose times are scene times is read at `AT + time`.
-    let names_start = !header.data.is_empty() && !taken("AT");
+    // The scene second it starts at: `AT + time` is the second of the scene. A program that names
+    // something of its own `AT` keeps that.
+    let names_start = !taken("AT");
     if names_start {
         source.push_str("var<private> AT: f32;\n");
     }

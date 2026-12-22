@@ -167,6 +167,7 @@ fn kind_word(kind: BoardMoveKind) -> &'static str {
         BoardMoveKind::Transition => "transition",
         BoardMoveKind::Camera => "camera",
         BoardMoveKind::Ui => "ui",
+        BoardMoveKind::Drawn => "drawn",
     }
 }
 

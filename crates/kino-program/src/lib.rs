@@ -11,6 +11,7 @@ mod guard;
 mod header;
 mod identity;
 mod light;
+mod pieces;
 mod still;
 mod times;
 
@@ -19,13 +20,14 @@ pub use grow::{Form, Grown, Wish, breed, grow, mutate};
 pub use header::{Bumps, Edge, Header, Input, Param, ParamKind, Units, read_color, read_header};
 pub use identity::{code_id, shape_id};
 pub use light::Light;
+pub use pieces::{MAX_CARRIED, carried, inlined, own_code, uses, with_pieces};
 pub use still::{DISSOLVE, still_code};
 pub use times::{LEAVING, MAX_KEPT, Ring, TIME_SOURCES, Times};
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
 
-/// The longest program text kept in a document.
+/// The longest text of one program, not counting the pieces it uses (`MAX_CARRIED`).
 pub const MAX_CODE: usize = 24_000;
 /// How many settings one program declares.
 pub const MAX_PARAMS: usize = 32;

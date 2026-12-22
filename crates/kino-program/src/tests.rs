@@ -483,6 +483,9 @@ fn a_program_reads_a_list_by_row_and_by_time() {
     compile("//! data path\nfn step(uv: vec2f) -> vec4f { return was(uv) + path_at(time); }")
         .unwrap();
     compile("//! data path\nfn fly(d0: Dot) -> Dot { var d = d0; d.pos.x = path(i32(d.index)).x; return d; }").unwrap();
+    // The second it starts at is there with or without a list, and a name of the program's own wins.
+    compile("fn paint(uv: vec2f) -> vec4f { return vec4f(sin(AT + time)); }").unwrap();
+    compile("const AT = 2.0;\nfn paint(uv: vec2f) -> vec4f { return vec4f(AT); }").unwrap();
     let clash = format!("{code}\nfn bites_len2() {{}}\nconst bites = 1.0;");
     assert!(compile(&clash).unwrap_err().message.contains("`bites`"));
     let many = "//! data a\n//! data b\n//! data c\n//! data d\n//! data e\n";

@@ -1,4 +1,4 @@
-//! Comprehensive test suite for `kino-ops`: all 56 `ENGINE_OPERATION_TYPES` and every editing
+//! Comprehensive test suite for `kino-ops`: all `ENGINE_OPERATION_TYPES` and every editing
 //! module (grouping, masking, reparent, transform, components, clipboard, bulk/CSV, merge, SVG).
 
 use std::collections::{BTreeMap, HashSet};
@@ -58,10 +58,10 @@ fn rect_layer(id: &str, name: &str, x: f64, y: f64, w: f64, h: f64) -> Layer {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn all_56_engine_operation_types_are_registered_and_unique() {
-    assert_eq!(ENGINE_OPERATION_TYPES.len(), 56);
+fn all_engine_operation_types_are_registered_and_unique() {
+    assert_eq!(ENGINE_OPERATION_TYPES.len(), 57);
     let unique: HashSet<&str> = ENGINE_OPERATION_TYPES.iter().copied().collect();
-    assert_eq!(unique.len(), 56);
+    assert_eq!(unique.len(), 57);
     assert_eq!(AUDIO_CAPTION_OPERATIONS.len(), 12);
     assert_eq!(ANIMATION_GROUP_OP_TYPES.len(), 4);
 }
@@ -3343,4 +3343,129 @@ fn a_program_is_added_changed_copied_and_checked() {
         let error = run(&made, op).expect_err("refused").to_string();
         assert!(error.contains(words), "{error}");
     }
+}
+
+#[test]
+fn a_piece_of_code_is_shared_by_programs_and_changing_it_changes_them_all() {
+    let scene = |id: &str, ids: [&str; 2]| {
+        json!({
+            "id": id, "name": id, "width": 640, "height": 360, "duration": 4,
+            "background": "#000000",
+            "layers": ids.map(|l| json!({ "id": l, "name": l, "type": "text", "text": "Hi",
+                "x": 0, "y": 0, "width": 100, "height": 100 }))
+        })
+    };
+    let project = |id: &str, ids| {
+        let doc = json!({ "version": 6, "id": id, "name": id, "scenes": [scene("main", ids)] });
+        kino_schema::parse_document_value(doc).unwrap()
+    };
+    let run = |doc: &Document, ops: Value| {
+        let ops = ops.as_array().unwrap().clone();
+        apply_operations(doc, &ops, &OperationContext::default())
+            .map(|applied| applied.document)
+            .map_err(|e| e.to_string())
+    };
+    let set = |code: Value| json!({ "type": "set_code", "name": "ink", "code": code });
+    let paint = "//! use ink\nfn paint(uv: vec2f) -> vec4f { return ink(uv); }";
+    let add = |layer: &str, code: &str| {
+        json!({ "type": "add_animation", "sceneId": "main", "layerId": layer,
+            "effect": "program", "code": code })
+    };
+    let ink = "//! param wet 0..1 = 0.5\nfn ink(uv: vec2f) -> vec4f { return vec4f(wet); }";
+    let doc = project("a", ["one", "two"]);
+
+    let refused = run(&doc, json!([add("one", paint)])).unwrap_err();
+    assert!(refused.contains("no piece of code named ink"), "{refused}");
+    let made = run(
+        &doc,
+        json!([set(json!(ink)), add("one", paint), add("two", paint)]),
+    )
+    .unwrap();
+    let effect = |doc: &Document, layer: usize| match &doc.scenes[0].layers[layer].animations[0] {
+        kino_schema::Animation::Effect(effect) => effect.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        kino_program::own_code(effect(&made, 0).code.as_deref().unwrap()),
+        paint
+    );
+    assert_eq!(effect(&made, 0).to["wet"], json!(0.5));
+
+    // A piece may move dots, though only a program with `step` gives them a speed.
+    run(
+        &doc,
+        json!([{ "type": "set_code", "name": "fall",
+        "code": "fn fall(d: Dot) -> Dot { var e = d; e.vel.y += dt; return e; }" }]),
+    )
+    .unwrap();
+
+    // New code reaches both, with its new setting; a mistake in it changes nothing.
+    let wetter = ink.replace("vec4f(wet)", "vec4f(wet * deep)");
+    let wetter = format!("//! param deep 0..2 = 1.5\n{wetter}");
+    let changed = run(&made, json!([set(json!(wetter))])).unwrap();
+    for layer in [0, 1] {
+        assert!(effect(&changed, layer).code.unwrap().contains("wet * deep"));
+        assert_eq!(effect(&changed, layer).to["deep"], json!(1.5));
+    }
+    assert!(crate::rewritten(&made, &changed)[0].contains("one, two"));
+    let broken = run(&made, json!([set(json!(ink.replace("wet)", "wett)")))])).unwrap_err();
+    assert!(
+        broken.contains("piece ink, line 2") && broken.contains("one"),
+        "{broken}"
+    );
+    let gone = run(&made, json!([set(Value::Null)])).unwrap_err();
+    assert!(gone.contains("still used by one, two"), "{gone}");
+
+    // Copied into a project whose own `ink` is other code, each keeps the look it had.
+    let other = project("b", ["three", "four"]);
+    let other = run(&other, json!([set(json!(wetter)), add("three", paint)])).unwrap();
+    let copied = crate::clipboard::copy_layers(&made, "main", &["one".to_string()]).unwrap();
+    let mut both = crate::clipboard::paste_layers(&other, "main", &copied, None, None)
+        .unwrap()
+        .document;
+    crate::settle(&mut both);
+    let names: Vec<&String> = both.code_pieces.as_ref().unwrap().keys().collect();
+    assert_eq!(names, ["ink", "ink2"]);
+    let codes: Vec<String> = both.scenes[0]
+        .layers
+        .iter()
+        .filter(|l| !l.animations.is_empty())
+        .map(|l| match &l.animations[0] {
+            kino_schema::Animation::Effect(e) => e.code.clone().unwrap(),
+            _ => String::new(),
+        })
+        .collect();
+    assert!(
+        codes
+            .iter()
+            .any(|c| c.contains("//! use ink2") && !c.contains("deep"))
+    );
+    assert!(
+        codes
+            .iter()
+            .any(|c| c.contains("//! use ink\n") && c.contains("deep"))
+    );
+
+    // A piece that is the same in both projects still brings the other piece it was written with.
+    let brush = json!({ "type": "set_code", "name": "brush",
+        "code": "//! use ink\nfn brush(uv: vec2f) -> vec4f { return ink(uv); }" });
+    let stroke = "//! use brush\nfn paint(uv: vec2f) -> vec4f { return brush(uv); }";
+    let from = run(&made, json!([brush, add("one", stroke)])).unwrap();
+    let to = run(&other, json!([brush, add("four", stroke)])).unwrap();
+    let copied = crate::clipboard::copy_layers(&from, "main", &["one".to_string()]).unwrap();
+    let mut both = crate::clipboard::paste_layers(&to, "main", &copied, None, None)
+        .unwrap()
+        .document;
+    crate::settle(&mut both);
+    let text = serde_json::to_string(&both.scenes[0].layers).unwrap();
+    assert!(text.contains("use brush2") && text.contains("//! piece ink2"));
+    let pasted = (both.scenes[0].layers.iter()).find(|l| l.animations.len() == 2);
+    let pasted = serde_json::to_string(pasted.unwrap()).unwrap();
+    assert!(!pasted.contains("deep"), "{pasted}");
+
+    // Undoing the change of a piece also reaches a program that was added after it.
+    let later = run(&changed, json!([add("two", paint)])).unwrap();
+    let undone = crate::merge_documents(&changed, &made, &later).unwrap();
+    let undone = serde_json::to_string(&undone.document).unwrap();
+    assert!(!undone.contains("wet * deep"), "{undone}");
 }

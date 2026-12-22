@@ -1,4 +1,4 @@
-//! Main transactional editing dispatcher for all 56 `ENGINE_OPERATION_TYPES`.
+//! Main transactional editing dispatcher for all `ENGINE_OPERATION_TYPES`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -52,14 +52,15 @@ use crate::transform::{
     ALIGNMENT_IDS, align_layers, alignment_frame, edit_layers, move_preset_animations,
 };
 
-/// All 56 supported `ENGINE_OPERATION_TYPES`.
+/// All supported `ENGINE_OPERATION_TYPES`.
 pub const ENGINE_OPERATION_TYPES: &[&str] = &[
-    // Document ops (8)
+    // Document ops (9)
     "rename_project",
     "update_project",
     "waive_check",
     "unwaive_check",
     "set_data",
+    "set_code",
     "color_filter",
     "add_scene",
     "create_component_from_layers",
@@ -1055,6 +1056,16 @@ fn apply_single_operation(
                 ));
             };
             return crate::data_lists::set_data(document, name, rows);
+        }
+        "set_code" => {
+            let (Some(name), Some(code)) = (op.get("name").and_then(Value::as_str), op.get("code"))
+            else {
+                return Err(OpsError::Operation(
+                    "set_code needs name and code: {name: \"ink\", code: \"fn ink(uv: vec2f) -> vec4f { ... }\"}; a program pulls it in with a line `//! use ink`, and code: null removes it."
+                        .to_string(),
+                ));
+            };
+            return crate::code_pieces::set_code(document, name, code);
         }
         "color_filter" => {
             let steps = color_filter_steps(document, op)?;
@@ -2342,6 +2353,7 @@ pub fn apply_operations(
     let mut batch_entrances: Vec<BatchEntrance> = Vec::new();
     for (op_index, given) in operations.iter().enumerate() {
         let given = crate::data_lists::keep_rows(&mut document, given)?;
+        let given = crate::carry(document.code_pieces.as_ref(), given)?;
         for expanded in song_piece_operations(&document, &given) {
             let obj = expanded.as_object().ok_or_else(|| {
                 OpsError::Operation("Each operation must be an object.".to_string())
@@ -2393,6 +2405,7 @@ pub fn apply_operations(
         document.check_waivers = if kept.is_empty() { None } else { Some(kept) };
     }
 
+    crate::code_pieces::settle(&mut document);
     let normalized_val = serde_json::to_value(&document)
         .map_err(|e| OpsError::Operation(format!("Failed to serialize document: {e}")))?;
     let mut parsed = parse_document_value(normalized_val)?;

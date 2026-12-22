@@ -161,6 +161,7 @@ pub mod stops;
 mod style_spec;
 pub mod subject_op;
 pub mod swarm;
+mod text_wrap;
 pub mod timeline_edit;
 mod timeline_ops;
 mod times;
@@ -869,12 +870,13 @@ mod tests {
         let word = |name: &str| json!({ "op": "add_layer", "layerType": "text", "name": name, "properties": { "text": name, "z": -1 } });
         let ops = json!([
             word("a"), word("b"), word("tag"),
+            { "op": "set_code", "name": "ink", "code": "fn ink(c: vec4f) -> vec4f { return c; }" },
             { "op": "add_layer", "layerType": "rectangle", "name": "page", "properties": { "width": 1280, "height": 720 } },
             { "op": "group_layers", "layers": ["a", "b"], "name": "note" },
             { "op": "update_layer", "layer": "note", "properties": { "opacity": 0.5 } },
             { "op": "add_animation", "layer": "note", "preset": "preset-fade", "start": 0, "duration": 0.5 },
             { "op": "add_animation", "layer": "page", "effect": "program", "start": 0, "duration": 5,
-              "code": "//! input note\n//! input tag\nfn paint(uv: vec2f) -> vec4f { return note(uv) + tag(uv); }",
+              "code": "//! input note\n//! input tag\n//! use ink\nfn paint(uv: vec2f) -> vec4f { return ink(note(uv)) + tag(uv); }",
               "inputs": { "note": "note", "tag": "tag" } },
         ]);
         let made = svc
@@ -900,6 +902,27 @@ mod tests {
         let program = serde_json::to_value(&layer("page").animations[0]).expect("program");
         let ids = json!({ "note": layer("note").id, "tag": layer("tag").id });
         assert_eq!(program["inputs"], ids, "{program}");
+
+        // A shared piece that changes in a later edit changes the program, and is read back alone.
+        let new = json!([{ "op": "set_code", "name": "ink", "code": "fn ink(c: vec4f) -> vec4f { return c * 0.5; }" }]);
+        for (verb, input, says) in [
+            (
+                ToolVerb::Edit,
+                json!({ "project": pid, "ops": new }),
+                "the piece ink changed, and with it the programs on page",
+            ),
+            (
+                ToolVerb::Inspect,
+                json!({ "project": pid, "targets": ["code:ink"] }),
+                "return c * 0.5;",
+            ),
+        ] {
+            let answer = svc
+                .call(verb, input, CallerContext::for_channel("test"))
+                .await;
+            let answer = answer.expect("an answer");
+            assert!(answer.text.contains(says), "{}", answer.text);
+        }
     }
 
     #[tokio::test]
@@ -8442,7 +8465,7 @@ done
             (refused.code.as_str(), refused.message.as_str()),
             (
                 "move_needed",
-                "board refused: no designed move on the hook or payoff (shots 1, 3). Give one of shots 1, 3 a move of its own {kind, own:\"<what happens, made of what>\"} (built as a GPU program), or a designed one {kind, name, ref} (library {topic:\"moves\"}), then ask again; every other shot can stay a plain cut (move {none:\"cut\"}). A film meant to be plain says why on one of them instead (move {none:\"<3 words or more>\"}). Fits: shot 1 (hook, footage): camera window-punch-in (phone-film@3.13) or camera frame reframe (agent-launch@11.25); shot 3 (payoff, last shot): type logo-settle as a quiet end (agent-launch@50.4) or transition whip (calendar-launch@19.95)."
+                "board refused: no designed move on the hook or payoff (shots 1, 3). Give one of shots 1, 3 a move of its own {kind:\"drawn\", own:\"<what happens, made of what>\"} (built as a GPU program), or a designed one {kind, name, ref} (library {topic:\"moves\"}), then ask again; every other shot can stay a plain cut (move {none:\"cut\"}). A film meant to be plain says why on one of them instead (move {none:\"<3 words or more>\"}). Fits: shot 1 (hook, footage): camera window-punch-in (phone-film@3.13) or camera frame reframe (agent-launch@11.25); shot 3 (payoff, last shot): type logo-settle as a quiet end (agent-launch@50.4) or transition whip (calendar-launch@19.95)."
             )
         );
         // A written reason to stay plain is a choice made, as a documentary makes it.

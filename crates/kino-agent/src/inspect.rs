@@ -59,7 +59,8 @@ fn animation_summary(anim: &Animation, codes: &kino_store::AgentCodes) -> Value 
                 obj.insert("duration".to_string(), json!(e.duration));
                 obj.insert("to".to_string(), json!(e.to));
                 if let Some(code) = &e.code {
-                    obj.insert("code".to_string(), json!(code));
+                    // The pieces of code it uses are read once, with inspect {targets:["code"]}.
+                    obj.insert("code".to_string(), json!(kino_program::own_code(code)));
                     obj.insert("inputs".to_string(), json!(e.inputs));
                     if !e.data.is_empty() {
                         obj.insert("data".to_string(), json!(e.data));
@@ -403,6 +404,40 @@ fn describe_targets(
     Ok(out)
 }
 
+/// How much code one answer shows.
+const CODE_SHOWN: usize = 16_000;
+
+/// The names of the shared pieces of code (or the one `wanted`), and each with its text and the
+/// layers that use it.
+fn shared_code(doc: &Document, wanted: &str) -> (Vec<String>, String) {
+    let pieces = doc.code_pieces.iter().flatten();
+    let (mut names, mut lines, mut shown) = (Vec::new(), Vec::new(), 0);
+    for (name, text) in pieces.filter(|(name, _)| wanted.is_empty() || *name == wanted) {
+        let on = match kino_ops::users(doc, name)[..] {
+            [] => "used by no program yet".to_string(),
+            ref on => format!("used on {}", on.join(", ")),
+        };
+        shown += text.len();
+        lines.push(if names.is_empty() || shown <= CODE_SHOWN {
+            format!("{name} ({on}):\n{text}")
+        } else {
+            format!("{name} ({on}): inspect {{targets:[\"code:{name}\"]}} shows its text")
+        });
+        names.push(name.clone());
+    }
+    if names.is_empty() {
+        lines.push(format!(
+            "no shared code{}; set_code {{name, code}} saves a piece",
+            if wanted.is_empty() {
+                String::new()
+            } else {
+                format!(" named {wanted}")
+            }
+        ));
+    }
+    (names, lines.join("\n"))
+}
+
 /// Execute the `inspect` verb (strictly read-only on `store.json`).
 pub async fn handle_inspect(
     svc: &AgentService,
@@ -449,10 +484,23 @@ pub async fn handle_inspect(
         ));
     }
 
-    // 1b. Targets (`targets`, `target`, `layers`, a `layer` list, `speech`): names, codes,
+    // 1b. "code": the pieces of code programs share, or one of them with "code:ink".
+    let given = inspect_lists::given_targets(input);
+    if let Some([target]) = given.as_deref()
+        && let Some(one) = target.strip_prefix("code")
+        && (one.is_empty() || one.starts_with(':'))
+        && resolver.resolve(target, RefKind::Layer).is_err()
+    {
+        let (names, text) = shared_code(doc, one.trim_start_matches(':'));
+        return Ok(ToolResponse::ok(
+            json!({ "project": doc.id, "rev": entry.revision, "code": names }),
+            format!("rev {}\n{text}", entry.revision),
+        ));
+    }
+
+    // 1c. Targets (`targets`, `target`, `layers`, a `layer` list, `speech`): names, codes,
     // selectors and globs, `cues[...]`, `speech:<layer>[...]` and `cuts` (inspect_lists.rs).
     // One scene alone is the scene inspector below.
-    let given = inspect_lists::given_targets(input);
     let mut single_scene: Option<String> = None;
     if let Some(targets) = &given {
         if targets.is_empty() {

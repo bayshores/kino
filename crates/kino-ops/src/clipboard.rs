@@ -619,6 +619,7 @@ pub fn paste_layers(
     fonts: Option<&FontRegistry>,
     chosen_ids: Option<&HashMap<String, String>>,
 ) -> Result<PasteLayersResult, OpsError> {
+    let envelope = &*crate::code_pieces::with_free_names(document, envelope)?;
     let target = document
         .scenes
         .iter()
@@ -763,6 +764,7 @@ pub fn paste_layers(
         cues: None,
         clip_links: None,
         data_lists: None,
+        code_pieces: None,
         brands: None,
         board: None,
         sources: None,
@@ -1204,6 +1206,7 @@ pub fn paste_animations(
     envelope: &ClipboardEnvelope,
     time: Option<f64>,
 ) -> Result<PasteAnimationsResult, OpsError> {
+    let envelope = &*crate::code_pieces::with_free_names(document, envelope)?;
     let scene = document
         .scenes
         .iter()
@@ -1439,6 +1442,7 @@ pub fn paste_scene(
     replace: bool,
     fonts: Option<&FontRegistry>,
 ) -> Result<(Document, String), OpsError> {
+    let envelope = &*crate::code_pieces::with_free_names(document, envelope)?;
     let ClipboardEnvelope::Scene {
         scene: env_scene,
         contents,
@@ -1538,6 +1542,7 @@ pub fn paste_replace_layers(
     envelope: &ClipboardEnvelope,
     fonts: Option<&FontRegistry>,
 ) -> Result<PasteReplaceResult, OpsError> {
+    let envelope = &*crate::code_pieces::with_free_names(document, envelope)?;
     if target_ids.is_empty() {
         return Err(OpsError::Operation(
             "Select one or more layers to replace.".to_string(),

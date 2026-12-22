@@ -1,4 +1,4 @@
-//! `kino-ops`: transactional document operations (all 56 `ENGINE_OPERATION_TYPES`),
+//! `kino-ops`: transactional document operations (all `ENGINE_OPERATION_TYPES`),
 //! coordinate-preserving grouping/masking/reparenting, alignment & multi-transforms,
 //! components, versioned clipboard, bounded CSV & Bulk Create, 3-way document merge,
 //! and SVG-to-layer conversion.
@@ -8,6 +8,7 @@ pub mod apply;
 pub mod audio_ops;
 pub mod bulk;
 pub mod clipboard;
+mod code_pieces;
 pub mod components;
 mod data_lists;
 pub mod grouping;
@@ -68,6 +69,7 @@ pub use clipboard::{
     duplicate_layers, media_references, paste_animations, paste_layers, paste_replace_layers,
     paste_scene, rebase_values,
 };
+pub use code_pieces::{carry, rewritten, set_code, settle, users, whole_code};
 pub use components::{
     ChosenCopy, CreateComponentResult, DUPLICATE_OFFSET, DelayOptions, DelayReport,
     DuplicateSceneResult, DuplicateSelectionResult, MAX_COPIES, RepeatOptions, RepeatResult,
@@ -98,8 +100,8 @@ pub use helpers::{
     fit_new_text, follow_board_length, follow_clip_timing, follow_last_layers, follow_scene_length,
     frame_shot, kept_waivers, layers_followed_by_ear, normalize_letterbox_value,
     normalize_scene_finish_value, normalize_shutter_angle, outline_text_layers, patch_text_layer,
-    refresh_behavior_links, resize_text_layer_schema, script_patch, settle_deleted_moves,
-    with_doodle, with_waiver, without_waiver,
+    refresh_behavior_links, resize_text_layer_schema, schema_to_text_input, script_patch,
+    settle_deleted_moves, with_doodle, with_waiver, without_waiver,
 };
 pub use masking::{
     CreateMaskResult, RemoveMasksResult, create_mask, is_mask_group, remove_masks,

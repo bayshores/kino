@@ -261,6 +261,7 @@ const NO_SCENE_OPS: &[&str] = &[
     "add_scene",
     "set_cues",
     "set_data",
+    "set_code",
     "add_sequence",
     "deal_deck",
 ];

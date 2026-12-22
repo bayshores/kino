@@ -23,9 +23,12 @@ Contents: Sketch several · Before you build · The story · What to look for ·
    own copy of the project (an empty one is fine) and saves nothing.
    - The moment itself, 2 to 4 s, with the real words and any real footage: words or clip first,
      then `add_animation {effect:"program", code}`. Leave out logos, captions and the rest.
-   - A second word for the program to read is a text layer with `opacity:0`.
+   - A second word for the program to read is a text layer with `visible:false`.
+   - Each row is spread over its own sketch: over `seconds` when the idea gives it, else its programs' `duration`,
+     else their first 4 s.
 4. **Read the sheet**: say what each row shows with its name covered. The sheet says which rows
-   hardly move, name the same things, or repeat a recent video. None worth telling a friend about:
+   hardly move, name the same things, or repeat a recent video, and puts each one chance did not
+   draw beside your `obvious`: read the two together and say what really differs. None worth telling a friend about:
    draw again. Take the winner further alone (one idea, or `look {mode:"variants", layer, programs}`
    on it), then plan the video around it.
 

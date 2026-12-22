@@ -81,6 +81,7 @@
 ,{"op":"reset_component_overrides","layer":"badge"}
 ,{"op":"retime","scene":"Scene 1","duration":12}
 ,{"op":"set_brand","name":"Orbit","colors":{"bg":"#0b0d12","text":"#ffffff","accent":"#ff5a36"},"fonts":[{"family":"Archivo","weight":800}]}
+,{"op":"set_code","name":"grain","code":"fn grain(uv: vec2f) -> f32 { return noise(uv * 90.0); }"}
 ,{"op":"set_component_overrides","layer":"badge","overrides":{"badge-text":{"text":"New"}}}
 ,{"op":"set_cue","name":"drop","at":4.2}
 ,{"op":"set_cues","cues":[{"name":"verse","time":0.5,"kind":"marker"},{"name":"chorus","time":2,"kind":"marker"}]}

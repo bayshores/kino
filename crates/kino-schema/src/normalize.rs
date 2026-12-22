@@ -125,6 +125,7 @@ pub fn parse_document_value(raw: Value) -> Result<Document, SchemaError> {
     // Document-level quality fields, shutterAngle, brands, board, sources, fps.
     normalize_quality_document_fields(doc)?;
     crate::data_lists::normalize_data_lists(doc)?;
+    normalize_code_pieces(doc)?;
     normalize_shutter_angle(doc, "document.shutterAngle")?;
     if let Some(Value::Array(scenes_arr)) = doc.get_mut("scenes") {
         for (idx, s) in scenes_arr.iter_mut().enumerate() {
@@ -1649,6 +1650,40 @@ fn normalize_scene_tracks(scene: &mut Map<String, Value>, path: &str) -> Result<
             ));
         }
         validate_track_samples(obj.get("samples"), &format!("{label}.samples"))?;
+    }
+    Ok(())
+}
+
+/// Checks `document.codePieces`: named pieces of code that programs share.
+fn normalize_code_pieces(doc: &mut Map<String, Value>) -> Result<(), SchemaError> {
+    let path = "document.codePieces";
+    let Some(given) = doc.remove("codePieces").filter(|v| !v.is_null()) else {
+        return Ok(());
+    };
+    let Value::Object(pieces) = given else {
+        return Err(SchemaError::validation(path, "must be an object of texts"));
+    };
+    if pieces.len() > crate::limits::MAX_CODE_PIECES {
+        return Err(SchemaError::validation(
+            path,
+            format!(
+                "a project keeps at most {} pieces of code; remove one with code: null",
+                crate::limits::MAX_CODE_PIECES
+            ),
+        ));
+    }
+    for (name, code) in &pieces {
+        let path = format!("{path}.{name}");
+        if !crate::data_lists::is_list_name(name) {
+            return Err(SchemaError::validation(
+                path,
+                "a piece is named with 1 to 32 letters, digits or _, starting with a letter",
+            ));
+        }
+        require_string(Some(code), &path, crate::limits::MAX_PIECE_CODE)?;
+    }
+    if !pieces.is_empty() {
+        doc.insert("codePieces".to_string(), Value::Object(pieces));
     }
     Ok(())
 }

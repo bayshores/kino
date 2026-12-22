@@ -756,7 +756,9 @@ pub(crate) async fn apply_agent_ops_all(
         // The number the agent used for this op, from 0, as a `fix` key counts them.
         let number = sources.get(idx).copied().unwrap_or(idx);
         // Rows written straight into `data` are saved as lists, so every op sees names only.
-        let kept = kino_ops::keep_rows(&mut working_doc, op);
+        // The pieces of code its programs use come along the same way.
+        let kept = kino_ops::keep_rows(&mut working_doc, op)
+            .and_then(|op| kino_ops::carry(working_doc.code_pieces.as_ref(), op));
         let op = match &kept {
             Ok(op) => op.as_ref(),
             Err(e) => {
@@ -1106,6 +1108,7 @@ pub(crate) async fn apply_agent_ops_all(
                 Ok(reached) => {
                     block_notes.extend(reached.notes);
                     working_doc = reached.document;
+                    kino_ops::settle(&mut working_doc);
                     engine_ops_applied.push(op.clone());
                 }
                 // A cut-out a move asked for on its own is never put off.
@@ -1366,6 +1369,7 @@ pub(crate) async fn apply_agent_ops_all(
     if !refusals.is_empty() {
         return Err(refusals);
     }
+    block_notes.extend(kino_ops::rewritten(doc, &working_doc));
     block_notes.extend(crate::sound_code::follow_lists(svc, doc, &mut working_doc).await);
     // Nothing else to apply: refused as before, with the cut-out's answer.
     let put: std::collections::BTreeSet<usize> = waiting
@@ -1777,6 +1781,15 @@ pub async fn handle_edit(
         }
         block_notes.extend(notes);
     }
+    block_notes.extend(crate::text_wrap::notes(
+        &entry.document,
+        &working_doc,
+        || {
+            let mut fonts = svc.base_fonts();
+            StageMedia::new(svc.media()).register_fonts(&mut fonts, &working_doc);
+            fonts
+        },
+    ));
 
     if let Some(note) = retry_note {
         block_notes.insert(0, note);

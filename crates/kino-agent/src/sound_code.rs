@@ -217,16 +217,11 @@ pub(crate) async fn apply(
             let models = (tapes.into_iter())
                 .map(|(name, tape)| (name, tape.pcm))
                 .collect();
-            let (made, loudest) =
-                tokio::task::spawn_blocking(move || run(script, first_line, count, models))
-                    .await
-                    .map_err(|e| format!("make_sound stopped: {e}"))??;
-            if loudest > 1.0 {
-                notes.push(format!(
-                    "it peaked at {loudest:.2}, so all of it was turned down to fit under 1"
-                ));
-            }
-            save(svc, doc, &name, &key, &made).await?
+            let made = tokio::task::spawn_blocking(move || run(script, first_line, count, models))
+                .await
+                .map_err(|e| format!("make_sound stopped: {e}"))??;
+            notes.extend(turned_down(&made, at));
+            save(svc, doc, &name, &key, &made.samples).await?
         }
     };
     let file = svc.media().media_path(&record.id);
@@ -611,7 +606,7 @@ fn script(
         .collect();
     let _ = writeln!(
         js,
-        "const beats = {}, bars = {}, cues = {};",
+        "let beats, bars, cues;\nconst __marks = () => {{ beats = {}; bars = {}; cues = {}; }};",
         json!(beats),
         json!(bars),
         json!(cues)
@@ -652,8 +647,11 @@ fn script(
     (js, first_line)
 }
 
-/// Runs the code and draws its samples: a first row that holds the peak, then left and right in
-/// turn, one 24-bit number per pixel.
+/// Runs the code and draws its samples: a first row that holds the peak, and the peak before any
+/// `modes` was turned down, then left and right in turn, one 24-bit number per pixel.
+///
+/// The code runs again when a `modes` has to change: once for each that names its level, and, when
+/// the sound goes over 1, with those that rang above their blow turned down, only as far as needed.
 const RUN: &str = r#"
 function __path(rows) {
   const sorted = rows.slice().sort((a, b) => a[0] - b[0]), last = sorted.length - 1;
@@ -676,7 +674,9 @@ export default function setup(layer) {
   return () => {
     const { width, height } = layer.canvas, n = Math.round(DUR * SR);
     const L = new Float32Array(n), R = new Float32Array(n);
-    try {
+    const play = (turn) => { try {
+      // Everything the code is given is made again: it may use its marks and recordings up.
+      __rings = []; __turn = turn; L.fill(0); R.fill(0); __marks();
       const made = __code(...__names.map((name) => __tape(layer.models[name])));
       if (made.sound) made.sound(L, R);
       else if (made.sample) {
@@ -694,12 +694,30 @@ export default function setup(layer) {
       if (!(Number.isFinite(L[i]) && Number.isFinite(R[i]))) throw new Error(`the sound is not a number from ${(i / SR).toFixed(3)} s on (a filter that blew up, or a division by 0)`);
       top = Math.max(top, Math.abs(L[i]), Math.abs(R[i]));
     }
+    return top; };
+    let top = play([]);
+    const said = __rings.map((ring) => ring.level > 0 && ring.top > 0 ? ring.level / ring.top : 1);
+    if (said.some((turn) => turn !== 1)) top = play(said);
+    const rang = top;
+    if (top > 1) {
+      // How far each could come down: to its blow times its loudest amount.
+      const down = __rings.map((ring, i) => ring.level > 0 ? said[i] : Math.min(1, ring.fed * ring.most / ring.top || 1));
+      if (down.some((turn, i) => turn < said[i])) {
+        const least = play(down);
+        top = least;
+        if (least < 1) {
+          const back = (1 - least) / (rang - least);
+          top = play(down.map((turn, i) => turn + (said[i] - turn) * back));
+        }
+      }
+    }
     const fit = top > 1 ? 1 / top : 1, end = Math.min(240, n);
     for (let i = 0; i < end; i += 1) { L[n - 1 - i] *= i / end; R[n - 1 - i] *= i / end; }
     const image = new ImageData(width, height), d = image.data;
     const put = (p, v) => { d[p * 4] = v >> 16; d[p * 4 + 1] = (v >> 8) & 255; d[p * 4 + 2] = v & 255; };
     for (let p = 3; p < d.length; p += 4) d[p] = 255;
     put(0, Math.min(Math.round(top * 1000), 16777215));
+    put(1, Math.min(Math.round(rang * 1000), 16777215));
     for (let i = 0; i < n; i += 1) {
       put(width + i * 2, Math.round((L[i] * fit + 1) * 8388607));
       put(width + i * 2 + 1, Math.round((R[i] * fit + 1) * 8388607));
@@ -709,27 +727,83 @@ export default function setup(layer) {
 }
 "#;
 
-/// The made samples, left and right in turn as 24-bit whole numbers, and the code's own peak.
+/// What the code made.
+struct Made {
+    /// Left and right in turn, as 24-bit whole numbers.
+    samples: Vec<i32>,
+    /// The code's own peak: over 1, all of it was turned down to fit.
+    loudest: f64,
+    /// The peak before any `modes` was turned down.
+    rang: f64,
+}
+
+/// What was turned down to fit under 1, where the loud part is and how quiet the rest is now.
+fn turned_down(made: &Made, at: f64) -> Option<String> {
+    let rings = made.rang > made.loudest + 0.01;
+    if made.loudest <= 1.01 && !rings {
+        return None;
+    }
+    // The loudest sample of each 50 ms.
+    let step = RATE as usize / 20 * 2;
+    let peaks: Vec<f64> = (made.samples.chunks(step))
+        .map(|part| part.iter().map(|v| v.unsigned_abs()).max().unwrap_or(0))
+        .map(|top| f64::from(top) / 8_388_607.0)
+        .collect();
+    let top = peaks.iter().copied().fold(0.0, f64::max);
+    let loud = |i: &usize| peaks[*i] > top / 2.0;
+    let most = (0..peaks.len()).find(|i| peaks[*i] >= top)?;
+    let from = (0..most).rev().take_while(loud).last().unwrap_or(most);
+    let to = (most..peaks.len()).take_while(loud).last().unwrap_or(most) + 1;
+    let mut rest: Vec<f64> = (0..peaks.len())
+        .filter(|i| !loud(i) && peaks[*i] > 0.0005)
+        .map(|i| peaks[i])
+        .collect();
+    rest.sort_by(f64::total_cmp);
+    let place = format!(
+        "{} to {} s",
+        round(at + from as f64 / 20.0),
+        round(at + to as f64 / 20.0)
+    );
+    let rest = (rest.get(rest.len() / 2)).map_or(String::new(), |level| {
+        format!("; the rest peaks near {level:.3}")
+    });
+    Some(if made.loudest > 1.01 {
+        format!(
+            "it peaked at {:.2}, so all of it was turned down to fit under 1. The loud part is {place}{rest}",
+            made.loudest
+        )
+    } else {
+        format!(
+            "modes rang up to {:.2}, so only they were turned down to fit under 1 (modes(list, level) sets their peak). The loud part is {place}{rest}",
+            made.rang
+        )
+    })
+}
+
 fn run(
     script: String,
     first_line: usize,
     count: usize,
     models: Vec<(String, Vec<u8>)>,
-) -> Result<(Vec<i32>, f64), String> {
+) -> Result<Made, String> {
     let rows = 1 + (count * 2).div_ceil(ROW);
     let drawn =
         crate::script_frames::draw_once(script, (ROW as u32, rows as u32), models, LIMIT_MS)
             .map_err(|said| plain(&said, first_line))?;
     let value = |p: &[u8; 4]| (i32::from(p[0]) << 16) | (i32::from(p[1]) << 8) | i32::from(p[2]);
     let pixels = drawn.rgba.as_chunks::<4>().0;
-    let loudest = f64::from(value(&pixels[0])) / 1000.0;
+    let [loudest, rang] = [0, 1].map(|p| f64::from(value(&pixels[p])) / 1000.0);
     if loudest < 0.001 {
         return Err("The code ran and the sound is silent.".into());
     }
     let samples = (pixels[ROW..].iter().take(count * 2))
         .map(|p| value(p) - 8_388_607)
         .collect();
-    Ok((samples, loudest))
+    Ok(Made {
+        samples,
+        loudest,
+        rang,
+    })
 }
 
 /// The sandbox's words with the agent's own line numbers.
@@ -993,6 +1067,10 @@ mod tests {
     use super::*;
 
     fn made(code: &str, params: Value, picture: Option<&[Seen]>) -> Result<Vec<i32>, String> {
+        played(code, params, picture).map(|made| made.samples)
+    }
+
+    fn played(code: &str, params: Value, picture: Option<&[Seen]>) -> Result<Made, String> {
         let doc = kino_schema::create_document();
         let params = params.as_object().cloned().unwrap_or_default();
         let tapes = BTreeMap::from([(
@@ -1007,7 +1085,65 @@ mod tests {
         let lists = BTreeMap::from([("bites".to_string(), vec![vec![0.0, 0.25], vec![0.1, 0.75]])]);
         let models = vec![("bell".to_string(), tapes["bell"].pcm.clone())];
         let (js, line) = script(&doc, code, &params, &tapes, &lists, picture, (0.0, 0.1));
-        run(js, line, 4800, models).map(|(samples, _)| samples)
+        run(js, line, 4800, models)
+    }
+
+    #[test]
+    fn a_ringing_body_that_goes_over_one_comes_down_alone_or_to_the_level_it_names() {
+        if kino_platform::WkWebViewScriptHost::discover_binary(None).is_none() {
+            eprintln!("skipped: this build has no kino-script-host");
+            return;
+        }
+        // A quiet tone, and from 0.05 to 0.08 s a blow on the body's own pitch, which builds up.
+        let code = |body: &str, tone: f64, blow: f64| {
+            format!(
+                "const b = {body}, o = osc(), p = osc();
+                 function sample(t) {{ return o(200) * {tone} + b(t > 0.05 && t < 0.08 ? p(900) * {blow} : 0); }}"
+            )
+        };
+        let play = |body: &str, tone: f64, blow: f64| {
+            played(&code(body, tone, blow), json!({}), None).expect("a sound")
+        };
+        let peak = |samples: &[i32]| {
+            let top = samples.iter().map(|v| v.unsigned_abs()).max().unwrap_or(0);
+            f64::from(top) / 8_388_607.0
+        };
+        let body = "modes([[900, 0.5, 1]])";
+        let made = play(body, 0.1, 0.5);
+        assert!(made.rang > 5.0, "{}", made.rang);
+        assert!((peak(&made.samples) - 1.0).abs() < 0.02);
+        assert!((peak(&made.samples[..4000]) - 0.1).abs() < 0.001);
+        let said = turned_down(&made, 2.0).expect("said");
+        assert!(
+            said.contains("modes rang up to") && said.contains("the rest peaks near 0.100"),
+            "{said}"
+        );
+        // Under 1 nothing changes, and a level is kept whatever feeds the body.
+        let quiet = play(body, 0.1, 0.001);
+        assert_eq!(
+            (quiet.rang, turned_down(&quiet, 0.0)),
+            (quiet.loudest, None)
+        );
+        for blow in [0.01, 3.0] {
+            let made = play("modes([[900, 0.5, 1]], 0.4)", 0.0, blow);
+            assert!((peak(&made.samples) - 0.4).abs() < 0.01, "{blow}");
+        }
+        // Code that uses its marks up finds them whole when it runs again.
+        let marks = "beats.push(0); const b = modes([[900, 0.5, 1]], 0.4);
+            function sample(t) { b(t < 0.01 ? 1 : 0); return beats.length * 0.1; }";
+        let made = played(marks, json!({}), None).expect("a sound");
+        assert!((peak(&made.samples) - 0.1).abs() < 0.001);
+        // Loud for another reason: all of it comes down, and the receipt says where it was loud.
+        let all = played(
+            "function sample(t) { return sin(t * 9000) * (t < 0.05 ? 4 : 0.2); }",
+            json!({}),
+            None,
+        );
+        let said = turned_down(&all.expect("a sound"), 1.0).expect("said");
+        assert!(
+            said.contains("The loud part is 1 to 1.05 s; the rest peaks near 0.050"),
+            "{said}"
+        );
     }
 
     #[test]

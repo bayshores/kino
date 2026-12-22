@@ -51,6 +51,12 @@ const MOMENTS: [f64; 5] = [0.06, 0.28, 0.5, 0.72, 0.94];
 const DRAW_LIMIT: Duration = Duration::from_secs(45);
 /// The long edge of a frame when the sheet holds one or two ideas.
 const EDGE_FEW: u32 = 480;
+/// How long an idea plays on the sheet when it does not say (`seconds`, or an effect's duration).
+const SKETCH_SECONDS: f64 = 4.0;
+/// Where the project's agent state keeps the list chance last drew from: one, the newest.
+const DRAW_KEPT: &str = "idea_draw";
+/// Letters kept of each line of a drawn list.
+const LINE_KEPT: usize = 200;
 /// The longest stretch an idea shown to the person plays.
 const CLIP_SECONDS: f64 = 6.0;
 
@@ -190,6 +196,17 @@ fn shared(obvious: &str, rows: &[(String, String)], asked: &BTreeSet<String>) ->
     )
 }
 
+/// The words of the product's own name that `line` uses as a thing to look at ("a moth eats it"),
+/// not as the name itself ("the logo Moth").
+fn name_as_thing(line: &str, name: &str) -> BTreeSet<String> {
+    let named = things(name, &BTreeSet::new());
+    line.split(|c: char| !c.is_alphabetic())
+        .filter(|word| word.chars().all(char::is_lowercase))
+        .map(|word| word.strip_suffix('s').unwrap_or(word).to_string())
+        .filter(|word| named.contains(word))
+        .collect()
+}
+
 // ---- the draw ------------------------------------------------------------------------------
 
 /// Which of the listed ideas get sketched: chance decides, passing over rows on the obvious
@@ -219,12 +236,13 @@ fn drawn(obvious: &str, ons: &[&str], asked: &BTreeSet<String>, seed: &str) -> V
 }
 
 /// `look {mode:"variants", obvious, ideas:[{name, on}, ...]}` with no ops yet: a list in words.
-/// Answers with the ones to sketch. Saves nothing.
+/// Answers with the ones to sketch, and the list as the next sheet compares itself with it. The
+/// project is not changed.
 fn draw_ideas(
     input: &Value,
     list: &[Value],
     asked: &BTreeSet<String>,
-) -> Result<ToolResponse, AgentError> {
+) -> Result<(ToolResponse, Value), AgentError> {
     if !(IDEAS_LISTED_FEWEST..=IDEAS_LISTED_MOST).contains(&list.len()) {
         return Err(bad(format!(
             "ideas with no ops are a list to draw from: {IDEAS_LISTED_FEWEST} to {IDEAS_LISTED_MOST} of [{{name:\"<what happens, in one line>\", on:\"<what it is made of and where>\"}}]. To see one on real frames, give it ops."
@@ -260,7 +278,81 @@ fn draw_ideas(
     );
     let next = json!({ "tool": "look", "input": { "mode": "variants", "obvious": said(input, "obvious"), "ideas": rows } });
     let data = json!({ "drawn": picked.iter().map(|i| i + 1).collect::<Vec<_>>() });
-    Ok(ToolResponse::ok(data, text).with_next(crate::brief_save::call_text(&next)))
+    let line = |text: String| text.chars().take(LINE_KEPT).collect::<String>();
+    let draw = json!({
+        "obvious": line(said(input, "obvious")),
+        "rows": list.iter().map(|one| line(said(one, "name"))).collect::<Vec<_>>(),
+        "drawn": data["drawn"],
+    });
+    let answer = ToolResponse::ok(data, text).with_next(crate::brief_save::call_text(&next));
+    Ok((answer, draw))
+}
+
+/// The number (from 1) of the row of a drawn list that `name` is, also after it was reworded.
+fn row_of(rows: &[Value], name: &str) -> Option<usize> {
+    let own = things(name, &BTreeSet::new());
+    let near = |row: &Value| {
+        let row = things(row.as_str().unwrap_or_default(), &BTreeSet::new());
+        let fewer = row.len().min(own.len()).max(1);
+        row.intersection(&own).count() as f64 / fewer as f64
+    };
+    let best = (rows.iter().map(near).enumerate()).max_by(|a, b| a.1.total_cmp(&b.1))?;
+    (best.1 >= 0.6).then_some(best.0 + 1)
+}
+
+/// The ideas of a sheet (code and name) that chance did not draw, each beside the obvious film.
+/// The favorite an agent adds by hand is the likeliest answer to the brief, and reads as its own
+/// find until the two stand next to each other. Empty when every idea was drawn.
+fn beside_the_obvious(
+    draw: &Value,
+    obvious: &str,
+    ideas: &[(String, String)],
+    name: &str,
+    asked: &BTreeSet<String>,
+) -> String {
+    let rows = draw["rows"].as_array().cloned().unwrap_or_default();
+    let picked: Vec<usize> = (draw["drawn"].as_array().into_iter().flatten())
+        .filter_map(|n| Some(n.as_u64()? as usize))
+        .collect();
+    if picked.is_empty() || obvious.trim().is_empty() {
+        return String::new();
+    }
+    let mut lines = Vec::new();
+    for (code, idea) in ideas {
+        let row = row_of(&rows, idea);
+        if row.is_some_and(|row| picked.contains(&row)) {
+            continue;
+        }
+        let from = match row {
+            Some(1) => "the first you wrote, not drawn".to_string(),
+            Some(row) => format!("row {row} of your list, not drawn"),
+            None => "not in your list".to_string(),
+        };
+        let both = things(obvious, asked);
+        let both: Vec<String> = both.intersection(&things(idea, asked)).cloned().collect();
+        let named = name_as_thing(obvious, name);
+        let named: Vec<String> = (named.intersection(&name_as_thing(idea, name)))
+            .map(|word| format!("{word}, the product's own name as a picture"))
+            .collect();
+        let both = [named, both].concat();
+        let both = if both.is_empty() {
+            String::new()
+        } else {
+            format!(" Both have: {}.", both.join("; "))
+        };
+        lines.push(format!("\n  {code} ({from}): {idea}.{both}"));
+    }
+    if lines.is_empty() {
+        return String::new();
+    }
+    let drawn: Vec<String> = picked.iter().map(usize::to_string).collect();
+    format!(
+        "\nChance drew {} of your {}. Beside the obvious film, the ideas it did not draw:\n  obvious: {}{}\n",
+        drawn.join(", "),
+        rows.len(),
+        obvious.trim(),
+        lines.concat()
+    )
 }
 
 /// The look call that asks for the list the draw is made from.
@@ -331,14 +423,18 @@ struct Job {
     obvious: String,
     /// The words of the brief: no sign that two ideas are one.
     asked: BTreeSet<String>,
+    /// The list chance last drew from; `null` when there was none.
+    draw: Value,
 }
 
 fn scene_of<'a>(doc: &'a Document, id: &str) -> Option<&'a Scene> {
     doc.scenes.iter().find(|s| s.id == id)
 }
 
-/// Five moments over the time the idea's programs play, else over the scene.
-fn moments(doc: &Document, scene: &Scene, before: &Document) -> Vec<f64> {
+/// Five moments over the time the idea plays: `seconds` when it says so, else from its first new
+/// effect to the end of its last. A program that says no length runs to the end of the scene, so
+/// it is seen over its first seconds, unless its code spreads itself over that time (`progress`).
+fn moments(doc: &Document, scene: &Scene, before: &Document, seconds: Option<f64>) -> Vec<f64> {
     let known: Vec<String> = program_prints::used_in(before)
         .iter()
         .map(|used| used.effect.id.clone())
@@ -346,23 +442,37 @@ fn moments(doc: &Document, scene: &Scene, before: &Document) -> Vec<f64> {
     let spans = program_prints::used_in(doc)
         .into_iter()
         .filter(|used| used.scene == scene.id && !known.contains(&used.effect.id))
-        .map(|used| (used.effect.start, used.effect.start + used.effect.duration));
+        .map(|used| {
+            let (from, to) = (used.effect.start, used.effect.start + used.effect.duration);
+            let spread = (used.effect.code.as_deref()).is_some_and(|c| c.contains("progress"));
+            let open = to >= scene.duration - 0.05 && !spread;
+            (
+                from,
+                if open {
+                    to.min(from + SKETCH_SECONDS)
+                } else {
+                    to
+                },
+            )
+        });
     let (from, to) = spans.fold((f64::MAX, 0.0_f64), |(a, b), (from, to)| {
         (a.min(from), b.max(to))
     });
-    let to = to.min(scene.duration);
     let (from, to) = if from < to {
         (from, to)
     } else {
-        (0.0, scene.duration)
+        (0.0, SKETCH_SECONDS)
     };
+    let to = seconds
+        .map_or(to, |seconds| from + seconds)
+        .min(scene.duration);
     MOMENTS
         .iter()
         .map(|share| sec(from + (to - from) * share))
         .collect()
 }
 
-/// `look {mode:"variants", obvious?, ideas:[{name, on?, ops}], scene?, width?}`.
+/// `look {mode:"variants", obvious?, ideas:[{name, on?, seconds?, ops}], scene?, width?}`.
 pub(crate) async fn look_ideas(
     svc: &AgentService,
     caller: &CallerContext,
@@ -374,7 +484,13 @@ pub(crate) async fn look_ideas(
     let asked = asked_words(state, &doc.name);
     let listed = input["ideas"].as_array().filter(|l| l.len() > 1);
     if let Some(list) = listed.filter(|l| l.iter().all(|one| one["ops"].is_null())) {
-        return draw_ideas(input, list, &asked);
+        let (answer, draw) = draw_ideas(input, list, &asked)?;
+        (svc.agent_state())
+            .update(project_id, |state| {
+                state.extra.insert(DRAW_KEPT.to_string(), draw);
+            })
+            .await?;
+        return Ok(answer);
     }
     let given = input["ideas"]
         .as_array()
@@ -402,7 +518,8 @@ pub(crate) async fn look_ideas(
                     refused.push((name, "deletes the scene".to_string()));
                     continue;
                 };
-                let times = moments(&made, drawn, &doc);
+                let seconds = one["seconds"].as_f64().filter(|s| *s > 0.0);
+                let times = moments(&made, drawn, &doc, seconds);
                 ideas.push(Idea {
                     name,
                     on: one["on"].as_str().unwrap_or_default().trim().to_string(),
@@ -430,9 +547,12 @@ pub(crate) async fn look_ideas(
         asked_edge: (input["width"].as_f64()).map(|w| w.clamp(120.0, 480.0) as u32),
         obvious: (input["obvious"].as_str())
             .or_else(|| state.extra.get("ideas")?["obvious"].as_str())
+            .filter(|said| !said.trim().is_empty())
+            .or_else(|| state.extra.get(DRAW_KEPT)?["obvious"].as_str())
             .unwrap_or_default()
             .to_string(),
         asked,
+        draw: state.extra.get(DRAW_KEPT).cloned().unwrap_or_default(),
     };
     let obvious = job.obvious.clone();
     let mut answer = tokio::task::spawn_blocking(move || job.run())
@@ -458,7 +578,7 @@ pub(crate) async fn look_ideas(
     if !crate::order::by_person(caller) && crate::order::brief_saved(&after) {
         let call = crate::inspire_verbs::build_next(svc, caller, project_id, &after).await?;
         answer.text.push_str(
-            " Where the storyboard comes first, write the chosen idea into its shot (move:{kind, own}) and build it with edit pick_variant once the board is approved.",
+            " Where the storyboard comes first, write the chosen idea into its shot (move:{kind:\"drawn\", own}) and build it with edit pick_variant once the board is approved.",
         );
         answer = answer.with_next(crate::brief_save::call_text(&call));
     }
@@ -559,6 +679,16 @@ impl Job {
         if !self.refused.is_empty() {
             text.push_str(&format!(" {}", self.refused_words()));
         }
+        let ideas: Vec<(String, String)> = (listed.iter())
+            .filter_map(|v| Some((v["variant"].as_str()?.into(), v["label"].as_str()?.into())))
+            .collect();
+        text.push_str(&beside_the_obvious(
+            &self.draw,
+            &self.obvious,
+            &ideas,
+            &self.now.name,
+            &self.asked,
+        ));
         if !few {
             text.push_str(&shared(&self.obvious, &grounds, &self.asked));
         }
@@ -595,6 +725,8 @@ impl Job {
         kept: &[(Idea, Drawn, bool)],
     ) -> Result<(Drawn, bool), String> {
         let scene = scene_of(&idea.doc, &self.scene_id).ok_or("deletes the scene")?;
+        // An idea brings fonts, footage, scripts and music of its own.
+        self.media.prepare(compositor, &idea.doc);
         let codes: Vec<String> = program_prints::used_in(&idea.doc)
             .into_iter()
             .filter_map(|used| used.effect.code.clone())

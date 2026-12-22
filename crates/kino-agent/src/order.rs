@@ -1725,10 +1725,15 @@ fn board_from(before: &Document, after: &Document) -> Value {
         let kept = placed.contains(layer.id.as_str());
         (if kept { from } else { 0.0 }, to)
     });
+    // A layer in a hidden group is hidden too, like the words a program reads and draws itself.
+    let by_id = scene.layers.iter().map(|l| (l.id.as_str(), l)).collect();
+    let shown = |l: &kino_schema::Layer| {
+        l.visible && (kino_ops::ancestors_of(l, &by_id).iter()).all(|group| group.visible)
+    };
     let new: Vec<_> = scene
         .layers
         .iter()
-        .filter(|l| !placed.contains(l.id.as_str()))
+        .filter(|l| !placed.contains(l.id.as_str()) && shown(l))
         .filter(|l| {
             matches!(
                 l.layer_type,
@@ -1747,6 +1752,8 @@ fn board_from(before: &Document, after: &Document) -> Value {
             cuts.push(tenth(on));
         }
     }
+    let in_time = |t: &f64| *t > from && *t < to - 0.5;
+    cuts.extend(drawn_cuts(after, scene).into_iter().filter(in_time));
     cuts.sort_by(f64::total_cmp);
     cuts.dedup_by(|a, b| *a - *b < 0.5);
     cuts.truncate(24);
@@ -1777,6 +1784,32 @@ fn board_from(before: &Document, after: &Document) -> Value {
         })
         .collect();
     json!({ "op": "board", "music": music.map_or("none", |(l, ..)| l.src.as_str()), "shots": shots })
+}
+
+/// Where a film drawn by programs changes shot: where each program starts, and the times of a list
+/// they read that divides the scene into shots (from 0, each row 0.5 s or more after the last).
+/// Empty for one drawn shot, however much happens in it.
+fn drawn_cuts(doc: &Document, scene: &kino_schema::Scene) -> Vec<f64> {
+    let mut cuts: Vec<f64> = (scene.layers.iter())
+        .flat_map(|layer| &layer.animations)
+        .filter_map(|animation| match animation {
+            kino_schema::Animation::Effect(effect) if effect.effect == "program" => {
+                Some(effect.start)
+            }
+            _ => None,
+        })
+        .collect();
+    for list in kino_ops::lists_read(scene) {
+        let rows = doc.data_rows(&scene.id, &list).unwrap_or_default();
+        let times: Vec<f64> = rows.iter().filter_map(|row| row.first().copied()).collect();
+        let shots = (2..=24).contains(&times.len())
+            && times[0].abs() < 0.05
+            && times.windows(2).all(|pair| pair[1] - pair[0] >= 0.5);
+        if shots {
+            cuts.extend(times);
+        }
+    }
+    cuts
 }
 
 /// The first build or the first cut before the storyboard: `board_needed`. The saved board is
@@ -1823,7 +1856,10 @@ pub(crate) fn refuse_before_board(
             layer.layer_type == LayerType::Video && !placed.contains(layer.id.as_str())
         })
     });
-    let hear = if clips {
+    let drawn = (after.scenes.iter()).any(|scene| !drawn_cuts(after, scene).is_empty());
+    let hear = if drawn && before.board.is_none() && !clips {
+        " For a shot your program draws, add move {kind:\"drawn\", own:\"<what happens, made of what>\"}."
+    } else if clips {
         " To see a clip with its sound before the board, no layer needed: look {mode:\"source\", layer:\"<clip code>\"}."
     } else {
         ""
@@ -1897,6 +1933,43 @@ mod tests {
         doc.scenes[0].duration = seconds;
         doc.scenes[0].layers.clear();
         (state, doc)
+    }
+
+    #[test]
+    fn a_drawn_film_is_one_shot_until_its_programs_or_lists_divide_it() {
+        let (_, before) = briefed(20.0);
+        let mut after = before.clone();
+        let program = |start: f64, code: &str| {
+            serde_json::from_value(json!({ "id": format!("p{start}"), "name": "drawn", "kind": "effect", "easing": "linear", "effect": "program", "start": start, "duration": 20.0 - start, "code": code }))
+                .expect("an effect")
+        };
+        let mut film = kino_schema::create_layer_with_id(kino_schema::LayerType::Rectangle, "film");
+        film.animations = vec![program(
+            0.0,
+            "fn paint(uv: vec2f) -> vec4f { return layer(uv); }",
+        )];
+        // The words the program reads sit in a hidden group: nobody sees them as text.
+        let mut group = kino_schema::create_layer_with_id(kino_schema::LayerType::Group, "input");
+        group.visible = false;
+        let mut word = kino_schema::create_layer_with_id(kino_schema::LayerType::Text, "word");
+        word.parent_id = Some("input".to_string());
+        word.text = "R".to_string();
+        after.scenes[0].layers = vec![film, group, word];
+        let shots = |doc: &Document| {
+            board_from(&before, doc)["shots"]
+                .as_array()
+                .unwrap()
+                .clone()
+        };
+        let one = shots(&after);
+        assert_eq!(one.len(), 1, "{one:?}");
+        assert!(!json!(one).to_string().contains("\"R\""), "{one:?}");
+
+        after.scenes[0].layers[0].animations.push(program(
+            8.0,
+            "fn paint(uv: vec2f) -> vec4f { return layer(uv); }",
+        ));
+        assert_eq!(shots(&after).len(), 2);
     }
 
     #[test]

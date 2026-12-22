@@ -38,8 +38,12 @@ pub const MAX_TREE_NODES: usize = 250_000;
 pub const MAX_TREE_DEPTH: usize = 64;
 pub const MAX_OBJECT_KEYS: usize = 10_000;
 pub const MAX_STRING_LENGTH: usize = 2_000_000;
-/// The longest GPU program one effect holds, and the most layers it reads.
-pub const MAX_PROGRAM_CODE: usize = 24_000;
+/// The longest GPU program one effect holds, with the shared pieces it carries.
+pub const MAX_PROGRAM_CODE: usize = 72_000;
+/// How many pieces of shared code a project keeps, and how long one is.
+pub const MAX_CODE_PIECES: usize = 24;
+pub const MAX_PIECE_CODE: usize = 24_000;
+/// The most layers one GPU program reads.
 pub const MAX_PROGRAM_INPUTS: usize = 4;
 /// The most layers the two shots of one program transition are made of.
 pub const MAX_PROGRAM_SHOT_LAYERS: usize = 64;

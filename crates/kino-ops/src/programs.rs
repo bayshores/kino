@@ -316,22 +316,8 @@ pub(crate) fn patch(
             effect.data.retain(|name, _| code.contains(name.as_str()));
             effect.data.extend(lists);
             let code = with_data_lines(code, &effect.data);
-            let header = compiles(&code, layer)?;
-            effect
-                .inputs
-                .retain(|name, _| header.inputs.iter().any(|i| i.name == *name));
-            effect.code = Some(code);
-            let known = definition_of(effect).map_err(anim)?;
-            let mut to = normalize_parameters_of(&known, &BTreeMap::new(), false).map_err(anim)?;
-            for (name, value) in &effect.to {
-                if known.param(name).is_some() {
-                    to.insert(name.clone(), value.clone());
-                }
-            }
-            if let Some(from) = &mut effect.from {
-                from.retain(|name, _| known.param(name).is_some());
-            }
-            effect.to = to;
+            compiles(&code, layer)?;
+            change_code(effect, code)?;
         }
     }
     if !given.is_empty() {
@@ -339,6 +325,29 @@ pub(crate) fn patch(
         let given = normalize_parameters_of(&known, &given, true).map_err(anim)?;
         effect.to.extend(given);
     }
+    Ok(())
+}
+
+/// Gives `effect` new code. Settings and inputs the code no longer has go; its new settings start at
+/// their defaults.
+pub(crate) fn change_code(effect: &mut EffectAnimation, code: String) -> Result<(), OpsError> {
+    let anim = |e: kino_anim::AnimError| problem(e.to_string());
+    let header = kino_program::check(&code).map_err(|e| problem(e.to_string()))?;
+    effect
+        .inputs
+        .retain(|name, _| is_shot_input(name) || header.inputs.iter().any(|i| i.name == *name));
+    effect.code = Some(code);
+    let known = definition_of(effect).map_err(anim)?;
+    let mut to = normalize_parameters_of(&known, &BTreeMap::new(), false).map_err(anim)?;
+    for (name, value) in &effect.to {
+        if known.param(name).is_some() {
+            to.insert(name.clone(), value.clone());
+        }
+    }
+    if let Some(from) = &mut effect.from {
+        from.retain(|name, _| known.param(name).is_some());
+    }
+    effect.to = to;
     Ok(())
 }
 
@@ -351,7 +360,7 @@ pub(crate) fn relink(
     animations
 }
 
-fn visit<'a>(animations: &'a [Animation], found: &mut Vec<&'a EffectAnimation>) {
+pub(crate) fn visit<'a>(animations: &'a [Animation], found: &mut Vec<&'a EffectAnimation>) {
     for animation in animations {
         match animation {
             Animation::Effect(effect) if effect.effect == PROGRAM_EFFECT => found.push(effect),
@@ -377,15 +386,20 @@ pub fn programs_that_listen(scene: &Scene) -> Vec<(String, Arc<Header>)> {
     out
 }
 
-/// The lists of numbers the programs of `scene` read.
-pub fn lists_read(scene: &Scene) -> BTreeSet<String> {
+/// Every program of `scene`, on its layers and its background.
+pub(crate) fn program_effects(scene: &Scene) -> Vec<&EffectAnimation> {
     let mut found = Vec::new();
     for layer in &scene.layers {
         visit(&layer.animations, &mut found);
     }
     visit(&scene.background_animations, &mut found);
+    found
+}
+
+/// The lists of numbers the programs of `scene` read.
+pub fn lists_read(scene: &Scene) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
-    for effect in found {
+    for effect in program_effects(scene) {
         let header = kino_program::check(effect.code.as_deref().unwrap_or_default());
         let names = header.map(|h| h.data.clone()).unwrap_or_default();
         out.extend(
