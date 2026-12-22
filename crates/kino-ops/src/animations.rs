@@ -10,7 +10,7 @@ use kino_anim::{
     create_effect_animation, definition_of, effect_definition, flatten_animations,
     normalize_preset, ordered_visibility_operations, preset_animation_for_frame, preset_values,
     preset_values_for_frame, resizable_sides, resolve_initial_animations, resolve_preset,
-    stagger_plan,
+    shown_range, stagger_plan,
 };
 use kino_geom::{TimingContext, TimingCue, TimingSpan, resolve_at_value};
 use kino_schema::{
@@ -1272,9 +1272,20 @@ pub fn edit_scene_animations(
         };
         let mut before: Option<Animation> = None;
         let mut after: Option<Animation> = None;
+        // A start in words ("layer+0.4", "after:title", "cue:drop"), as add_animation takes it.
+        let mut patch = change.patch.clone();
+        if let Some(raw) = patch.get("start").filter(|v| v.is_string()).cloned() {
+            let start = match start_from_layer(Some(&raw), &owner, next_scene.duration) {
+                Some(start) => start,
+                None => {
+                    resolve_start_value(Some(&raw), &build_timing_context(document, &next_scene))?
+                }
+            };
+            patch.insert("start".to_string(), Value::from(start));
+        }
         let edited = edit_animation_tree(&list, &change.animation_id, |item| {
             before = Some(item.clone());
-            let updated = apply_patch_to_animation(item, &change.patch, &owner, fonts)?;
+            let updated = apply_patch_to_animation(item, &patch, &owner, fonts)?;
             after = Some(updated.clone());
             Ok(Some(updated))
         })?;
@@ -2067,6 +2078,20 @@ fn resolve_start_value(raw: Option<&Value>, timing: &TimingContext<'_>) -> Resul
     resolve_at_value(val, timing).map_err(|e| OpsError::Operation(e.to_string()))
 }
 
+/// `"layer"` and `"layer+0.4"`: seconds counted from when `layer` itself comes on screen.
+fn start_from_layer(raw: Option<&Value>, layer: &Layer, scene_duration: f64) -> Option<f64> {
+    let offset = raw?.as_str()?.trim().strip_prefix("layer")?.trim();
+    let offset = match offset {
+        "" => 0.0,
+        text if text.starts_with(['+', '-']) => {
+            text.trim_end_matches('s').replace(' ', "").parse().ok()?
+        }
+        _ => return None,
+    };
+    let (from, _) = shown_range(layer, scene_duration).unwrap_or((0.0, scene_duration));
+    Some(((from + offset).max(0.0) * 1000.0).round() / 1000.0)
+}
+
 /// Execute `add_animation` using scene-local timing.
 pub fn add_layer_animation(
     scene: &Scene,
@@ -2100,8 +2125,12 @@ pub fn add_layer_animation_with_context(
         })
         .unwrap_or_else(|| Uuid::new_v4().to_string());
 
+    let start_of = |raw: Option<&Value>| match start_from_layer(raw, layer, scene.duration) {
+        Some(start) => Ok(start),
+        None => resolve_start_value(raw, timing),
+    };
     let resolved_op_start = if op.contains_key("start") {
-        Some(resolve_start_value(op.get("start"), timing)?)
+        Some(start_of(op.get("start"))?)
     } else {
         None
     };
@@ -2115,7 +2144,7 @@ pub fn add_layer_animation_with_context(
             && let Some(raw_start) = obj.get("start").cloned()
             && raw_start.is_string()
         {
-            let st = resolve_start_value(Some(&raw_start), timing)?;
+            let st = start_of(Some(&raw_start))?;
             obj.insert("start".to_string(), Value::from(st));
         }
         let mut parsed: Animation = serde_json::from_value(defaulted)
@@ -2444,7 +2473,8 @@ pub fn update_layer_animation(
         .and_then(Value::as_object)
         .ok_or_else(|| {
             OpsError::Operation(
-                "update_animation needs properties: an object of fields.".to_string(),
+                "update_animation needs properties: an object of the fields to change, such as { \"start\": 1 }."
+                    .to_string(),
             )
         })?;
     if let Some(prob) = enabled_value_problem(props, "update_animation") {

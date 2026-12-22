@@ -755,6 +755,14 @@ impl RefResolver {
         Err(self.missing_error(trimmed, kind))
     }
 
+    /// Whether this animation (an id or a code) is an effect or a program.
+    pub fn is_effect(&self, animation: &str) -> bool {
+        self.resolve(animation, RefKind::Animation)
+            .ok()
+            .and_then(|id| self.animations.get(&id))
+            .is_some_and(|info| info.effect.is_some())
+    }
+
     /// An animation named by an op that also names its layer: the name, kind or effect is looked
     /// for on that layer first, so "program" there is that layer's program.
     pub fn resolve_animation(&self, raw: &str, layer_id: Option<&str>) -> Result<String, RefError> {

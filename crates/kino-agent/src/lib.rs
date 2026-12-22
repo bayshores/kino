@@ -4813,6 +4813,32 @@ done
         }
     }
 
+    #[tokio::test]
+    async fn a_part_with_no_subject_is_tried_once() {
+        let ws = TempWorkspace::new("cutout-tried");
+        let svc = ws.service();
+        let media = format!("{}.webm", uuid::Uuid::new_v4());
+        let mut layer = kino_schema::create_layer(kino_schema::LayerType::Video);
+        layer.src = format!("/api/media/{media}");
+        layer.media_source_duration = 10.0;
+        let part = json!({
+            "media": media, "range": [0, 5], "fps": 10.0, "frames": 100, "settings": {},
+        });
+        layer.extra.insert("cutoutPart".into(), part);
+        let mut doc = kino_schema::create_document();
+        let mut scene = kino_schema::create_scene_with_id("s1");
+        scene.duration = 2.0;
+        scene.layers = vec![layer];
+        doc.scenes = vec![scene];
+        // It plays 0-2 s and holds 0.5 s: every edit asks for the rest until it was tried.
+        let notes = crate::cutout_op::grow(&svc, &mut doc).await.expect("asked");
+        assert!(notes[0].contains("could not be"), "{notes:?}");
+        let part = doc.scenes[0].layers[0].extra.get_mut("cutoutPart");
+        part.expect("the part")["tried"] = json!([0, 21]);
+        let notes = crate::cutout_op::grow(&svc, &mut doc).await.expect("kept");
+        assert!(notes.is_empty(), "{notes:?}");
+    }
+
     /// cut_out with the helper: a red square on navy, as a picture and as a clip. The picture's
     /// subject and matte become PNGs; the clip's subject a WebM whose copy sits above the text
     /// that behind names, and a later op of the same edit names the new layer.
@@ -4959,9 +4985,11 @@ done
         crate::cutout_op::NO_WAIT.with(|wait| wait.set(false));
         assert!(
             !early.ok
-                && early.text.contains("the cut-out of \"Box\" is still being made (0% done); nothing was changed. Send the same edit again in a minute: the finished cut-out is kept, so it then answers at once."),
-            "{}",
-            early.text
+                && early.text.contains("the cut-out of \"Box\" is still being made (0% done); nothing was changed. Send the same edit again in a minute: the finished cut-out is kept, so it then answers at once.")
+                && early.next.as_deref().is_some_and(|n| n.starts_with("edit {") && n.contains("\"retry\"")),
+            "{} | {:?}",
+            early.text,
+            early.next
         );
         // With other ops, those are saved; the cut_out and the op that uses its copy are put off
         // with the call that sends them again.
@@ -5041,6 +5069,55 @@ done
             .output()
             .expect("ffprobe");
         assert_eq!(String::from_utf8_lossy(&counted.stdout).trim(), "13");
+        // A short shot of a longer clip cuts out only what it plays. Asked again it is the kept
+        // one, and an edit that makes the copy play a later part cuts that part out too.
+        let long = ws.dir.join("long.mp4");
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+            .arg("color=c=0x19285a:s=320x180:r=10:d=8")
+            .args(["-vf", square, "-pix_fmt", "yuv420p"])
+            .arg(&long)
+            .status();
+        assert!(made.is_ok_and(|s| s.success()), "ffmpeg made long.mp4");
+        let import = json!({ "action": "import", "file": long, "project": clips });
+        let caller = CallerContext::for_channel("test");
+        let imported = svc.call(ToolVerb::Project, import, caller).await;
+        let long_src = imported.expect("import").data["media"]["src"].clone();
+        let part = edit(json!([
+            { "op": "add_layer", "layerType": "video", "name": "Long",
+              "properties": { "src": long_src, "x": 640, "y": 360, "width": 640, "height": 360,
+                              "mediaDuration": 1 } },
+            { "op": "cut_out", "layer": "Long" },
+        ]))
+        .await;
+        assert!(
+            part.ok && part.text.contains("only the clip's 0-1.6 s were cut out"),
+            "{}",
+            part.text
+        );
+        let kept = edit(json!([{ "op": "cut_out", "layer": "Long", "name": "Long again" }])).await;
+        assert!(kept.ok && kept.text.contains("cached"), "{}", kept.text);
+        let slipped = edit(json!([
+            { "op": "update_layer", "layer": "Long-subject", "properties": { "mediaOffset": 5 } }
+        ]))
+        .await;
+        assert!(
+            slipped.ok
+                && slipped
+                    .text
+                    .contains("\"Long-subject\" now plays the clip's 5-6"),
+            "{}",
+            slipped.text
+        );
+        let quiet = edit(json!([
+            { "op": "update_layer", "layer": "Long-subject", "properties": { "opacity": 0.8 } }
+        ]))
+        .await;
+        assert!(
+            quiet.ok && !quiet.text.contains("now plays"),
+            "{}",
+            quiet.text
+        );
         // points keep the object under them (followed through the clip); a point on the navy
         // background finds none, and points must be in % of the picture.
         let picked = edit(json!([

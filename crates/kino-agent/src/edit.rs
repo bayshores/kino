@@ -158,7 +158,13 @@ fn batch_refusal(code: &str, refusals: &[OpRefusal]) -> ToolResponse {
         .iter()
         .map(|r| format!("Operation {} ({}): {}", r.number, r.op_type, r.message))
         .collect();
-    let next = if !first.op_type.is_empty() {
+    let fixes: serde_json::Map<String, Value> = refusals
+        .iter()
+        .filter_map(|r| Some((r.number.to_string(), r.fix.as_deref()?.clone())))
+        .collect();
+    let next = if !fixes.is_empty() {
+        retry_next_with_fix(code, fixes)
+    } else if !first.op_type.is_empty() {
         format!(
             "library {}",
             json!({ "topic": "op", "name": first.op_type })
@@ -626,6 +632,8 @@ pub(crate) struct OpRefusal {
     pub op_type: String,
     pub code: &'static str,
     pub message: String,
+    /// The fields that make the op work, ready to send with `retry`.
+    pub fix: Option<Box<Value>>,
 }
 
 /// Applies translated ops one after another to a copy of `doc`, returning the first refusal.
@@ -650,6 +658,40 @@ pub(crate) async fn apply_agent_ops(
     )
     .await
     .map_err(|mut refusals| refusals.remove(0))
+}
+
+/// A refusal, with the start that works, for each op whose program can never show in `doc`.
+fn unseen_programs(doc: &Document, operations: &[Value], sources: &[usize]) -> Vec<OpRefusal> {
+    let mut refusals = Vec::new();
+    for (idx, op) in operations.iter().enumerate() {
+        let op_type = op["type"].as_str().unwrap_or("");
+        if op_type != "add_animation" && op_type != "update_animation" {
+            continue;
+        }
+        let Some((message, start)) = crate::moment::never_shows(doc, op) else {
+            continue;
+        };
+        let number = sources.get(idx).copied().unwrap_or(idx);
+        // An op the agent sent as one: an add_layer with its animations is several here.
+        let alone = sources.iter().filter(|source| **source == number).count() <= 1;
+        let fix = if op_type == "update_animation" {
+            json!({ "properties": { "start": start } })
+        } else if op["animation"].is_object() {
+            let mut animation = op["animation"].clone();
+            animation["start"] = json!(start);
+            json!({ "animation": animation })
+        } else {
+            json!({ "start": start })
+        };
+        refusals.push(OpRefusal {
+            number,
+            op_type: op_type.to_string(),
+            code: "op_failed",
+            message,
+            fix: alone.then(|| Box::new(fix)),
+        });
+    }
+    refusals
 }
 
 /// Applies translated ops one after another to a copy of `doc`, collecting ALL independent op
@@ -683,6 +725,7 @@ pub(crate) async fn apply_agent_ops_all(
         op_type: op_type.to_string(),
         code,
         message,
+        fix: None,
     };
     let mut refusals: Vec<OpRefusal> = Vec::new();
     let mut failed_ids: std::collections::HashSet<String> = Default::default();
@@ -1296,6 +1339,30 @@ pub(crate) async fn apply_agent_ops_all(
             }
         }
     }
+    if refusals.is_empty() {
+        refusals.extend(unseen_programs(&working_doc, operations, sources));
+    }
+    if refusals.is_empty() {
+        match Box::pin(crate::cutout_op::grow(svc, &mut working_doc)).await {
+            Ok(notes) => block_notes.extend(notes),
+            Err((layer, message)) => {
+                let idx = operations
+                    .iter()
+                    .position(|op| referenced_ids(op).contains(&layer.as_str()))
+                    .unwrap_or(operations.len().saturating_sub(1));
+                let op_type = operations.get(idx).and_then(|op| op["type"].as_str());
+                refusals.push(OpRefusal {
+                    fix: Some(Box::new(json!({}))),
+                    ..refuse(
+                        "op_failed",
+                        sources.get(idx).copied().unwrap_or(idx),
+                        op_type.unwrap_or("edit"),
+                        message,
+                    )
+                });
+            }
+        }
+    }
     if !refusals.is_empty() {
         return Err(refusals);
     }
@@ -1308,12 +1375,11 @@ pub(crate) async fn apply_agent_ops_all(
     if let Some(first) = waiting.first()
         && (0..operations.len()).all(|idx| put.contains(&sources.get(idx).copied().unwrap_or(idx)))
     {
-        return Err(vec![refuse(
-            "op_failed",
-            first.number,
-            "cut_out",
-            first.message.clone(),
-        )]);
+        // The same edit sent again is the fix, so `next` sends it as it was.
+        return Err(vec![OpRefusal {
+            fix: Some(Box::new(json!({}))),
+            ..refuse("op_failed", first.number, "cut_out", first.message.clone())
+        }]);
     }
     let deferred = waiting
         .into_iter()
@@ -2222,35 +2288,19 @@ fn compute_check_delta(
         return None;
     }
 
-    let mut facts = crate::check_facts::gather(svc, project_id, before_doc, state, None);
-
-    let mut before_keys = std::collections::HashSet::new();
-    let mut new_blocking: Vec<Value> = Vec::new();
+    // Read for the new revision, so the status or check that follows finds this same report kept.
+    let mut facts = crate::check_facts::gather(svc, project_id, after_doc, state, None);
+    let target_of = |f: &kino_quality::Finding| {
+        f.item_id
+            .as_deref()
+            .or(f.layer_id.as_deref())
+            .unwrap_or("")
+            .to_string()
+    };
     let mut total_errors = 0u64;
-
-    let real_before = crate::critique::real_edit(state, before_doc);
     let real_after = crate::critique::real_edit(state, after_doc);
-    for scene in &touched_scenes {
-        if let Some(prev_scene) = before_doc.scenes.iter().find(|s| s.id == scene.id)
-            && let Ok(rep) =
-                svc.cached_data_check(project_id, before_rev, before_doc, prev_scene, None, &facts)
-        {
-            for f in rep
-                .findings
-                .iter()
-                .filter(|f| kino_quality::blocks_final(f, real_before))
-            {
-                let target = f
-                    .item_id
-                    .as_deref()
-                    .or(f.layer_id.as_deref())
-                    .unwrap_or("")
-                    .to_string();
-                before_keys.insert((f.rule.clone(), target));
-            }
-        }
-    }
-    facts.remeasure_video(after_doc);
+    // Each blocking finding of the new revision: its scene, code, target and message.
+    let mut blocking: Vec<(String, String, String, String)> = Vec::new();
     for scene in &touched_scenes {
         if let Ok(rep) =
             svc.cached_data_check(project_id, after_rev, after_doc, scene, None, &facts)
@@ -2261,23 +2311,45 @@ fn compute_check_delta(
                 .iter()
                 .filter(|f| kino_quality::blocks_final(f, real_after))
             {
-                let target = f
-                    .item_id
-                    .as_deref()
-                    .or(f.layer_id.as_deref())
-                    .unwrap_or("")
-                    .to_string();
-                let key = (f.rule.clone(), target.clone());
-                if !before_keys.contains(&key) {
-                    new_blocking.push(json!({
-                        "code": f.rule,
-                        "target": target,
-                        "message": f.message,
-                    }));
+                blocking.push((
+                    scene.id.clone(),
+                    f.rule.clone(),
+                    target_of(f),
+                    f.message.clone(),
+                ));
+            }
+        }
+    }
+
+    // The old revision is read only to tell which blocking findings are new: with none left there
+    // is nothing to compare, and the edit pays for one check, not two.
+    let mut before_keys = std::collections::HashSet::new();
+    if !blocking.is_empty() {
+        facts.remeasure_video(before_doc);
+        let real_before = crate::critique::real_edit(state, before_doc);
+        for scene in &touched_scenes {
+            if blocking.iter().any(|(at, ..)| *at == scene.id)
+                && let Some(prev_scene) = before_doc.scenes.iter().find(|s| s.id == scene.id)
+                && let Ok(rep) = svc
+                    .cached_data_check(project_id, before_rev, before_doc, prev_scene, None, &facts)
+            {
+                for f in rep
+                    .findings
+                    .iter()
+                    .filter(|f| kino_quality::blocks_final(f, real_before))
+                {
+                    before_keys.insert((f.rule.clone(), target_of(f)));
                 }
             }
         }
     }
+    let new_blocking: Vec<Value> = blocking
+        .into_iter()
+        .filter(|(_, rule, target, _)| !before_keys.contains(&(rule.clone(), target.clone())))
+        .map(|(_, rule, target, message)| {
+            json!({ "code": rule, "target": target, "message": message })
+        })
+        .collect();
 
     let new_count = new_blocking.len();
     let top: Vec<Value> = new_blocking.into_iter().take(3).collect();
@@ -2620,6 +2692,7 @@ mod tests {
                 op_type: "board".to_string(),
                 code: "invalid_op",
                 message: "bad board".to_string(),
+                fix: None,
             }],
         );
         let next = with_op.next.as_deref().expect("next");
@@ -2637,6 +2710,7 @@ mod tests {
                 op_type: String::new(),
                 code: "invalid_op",
                 message: "missing op".to_string(),
+                fix: None,
             }],
         );
         assert_eq!(without_op.next.as_deref(), Some("status {}"));

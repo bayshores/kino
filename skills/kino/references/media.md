@@ -52,7 +52,7 @@ B-roll on the spoken word
   board, no add_layer; adds its sound line: heard lines, language, sounds, level; a read, so
   it works while a stop waits); `times:[…]` those file seconds. No FFmpeg contact sheets or
   frame grabs of your own.
-- A video or sound over 100 MB imports as kino's smaller copy (the answer says so): never re-encode it.
+- A clip of at most 1920 px is kept as it is up to 500 MB; a larger one, or a sound over 100 MB, imports as kino's smaller copy (the answer says so): never re-encode it. A see-through clip (ProRes 4444, VP9, HEVC) stays see-through in any copy.
 
 ## Cutting and skipping inside a clip
 

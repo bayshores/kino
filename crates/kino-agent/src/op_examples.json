@@ -76,6 +76,7 @@
 ,{"op":"rename_animation","animation":"A1","name":"title in"}
 ,{"op":"rename_project","name":"Launch film"}
 ,{"op":"reorder_layer","layer":"card","to":"back"}
+,{"op":"reorder_layer","layers":["card"],"above":"title"}
 ,{"op":"replace_media","layer":"clip","mediaId":"talk.mp4"}
 ,{"op":"reset_component_overrides","layer":"badge"}
 ,{"op":"retime","scene":"Scene 1","duration":12}

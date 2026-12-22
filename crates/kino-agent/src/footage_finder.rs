@@ -3441,8 +3441,13 @@ async fn scan_failed(
             Ok(refuse("failed", why, None))
         }
         Failure::Failed(why) => {
+            // With no other clip listed, one YouTube turned down is worth asking for again.
+            let alone = || match why == crate::ref_fetch::YOUTUBE_REFUSED {
+                true => scan_call(code),
+                false => search_call(),
+            };
             let next = next_candidate(footage, code)
-                .map_or_else(search_call, |n| scan_call(&text_of(n.get("code"))));
+                .map_or_else(alone, |n| scan_call(&text_of(n.get("code"))));
             Ok(refuse(
                 "failed",
                 format!(

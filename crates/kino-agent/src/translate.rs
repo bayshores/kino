@@ -632,8 +632,154 @@ fn layer_prop_alias(key: &str) -> Option<&'static str> {
     }
 }
 
+/// `scale: 1.2` (or `[x, y]`, or `{x, y}`) as the two fields a layer has: scaleX and scaleY.
+fn spell_scale(values: &mut Map<String, Value>, fixes: &mut Vec<String>) {
+    let Some(scale) = values.get("scale").cloned() else {
+        return;
+    };
+    let (x, y) = match &scale {
+        Value::Number(_) => (scale.clone(), scale.clone()),
+        Value::Array(both) if both.len() == 2 => (both[0].clone(), both[1].clone()),
+        Value::Object(both) if both.contains_key("x") && both.contains_key("y") => {
+            (both["x"].clone(), both["y"].clone())
+        }
+        _ => return,
+    };
+    values.remove("scale");
+    values.entry("scaleX").or_insert(x);
+    values.entry("scaleY").or_insert(y);
+    fixes.push("scale -> scaleX, scaleY".to_string());
+}
+
+/// The everyday names of what an animation moves, in its `from`, `to` and `keys`, as the names
+/// the layer has. A name no layer has would be saved and never move anything.
+fn spell_animated_values(anim: &mut Map<String, Value>, fixes: &mut Vec<String>) {
+    let mut spell = |values: &mut Map<String, Value>| {
+        spell_scale(values, fixes);
+        for (word, name) in [
+            ("rotate", "rotation"),
+            ("rot", "rotation"),
+            ("angle", "rotation"),
+            ("alpha", "opacity"),
+            ("left", "x"),
+            ("top", "y"),
+        ] {
+            if !values.contains_key(name)
+                && let Some(value) = values.remove(word)
+            {
+                values.insert(name.to_string(), value);
+                fixes.push(format!("{word} -> {name}"));
+            }
+        }
+    };
+    for side in ["from", "to"] {
+        if let Some(Value::Object(values)) = anim.get_mut(side) {
+            spell(values);
+        }
+    }
+    for key in anim
+        .get_mut("keys")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(Value::Object(values)) = key.get_mut("value") {
+            spell(values);
+        }
+    }
+}
+
+/// The fields of an `update_animation` or `update_animations`, given on the op itself, inside
+/// `animation: {id, ...}` or in `properties`, all gathered in `properties`.
+fn gather_animation_changes(obj: &mut Map<String, Value>, fixes: &mut Vec<String>) {
+    const OF_THE_OP: &[&str] = &[
+        "type",
+        "sceneId",
+        "layerId",
+        "layerIds",
+        "animationId",
+        "animationIds",
+        "animation",
+        "properties",
+        "patch",
+    ];
+    if let Some(Value::Object(nested)) = obj.get("animation").cloned() {
+        obj.remove("animation");
+        for (key, value) in nested {
+            let key = if key == "id" {
+                "animationId".into()
+            } else {
+                key
+            };
+            obj.entry(key).or_insert(value);
+        }
+    }
+    let given: Vec<String> = obj
+        .keys()
+        .filter(|key| !OF_THE_OP.contains(&key.as_str()))
+        .cloned()
+        .collect();
+    let place = if obj.contains_key("patch") {
+        "patch"
+    } else {
+        "properties"
+    };
+    let mut props = match obj.remove(place) {
+        Some(Value::Object(props)) => props,
+        None => Map::new(),
+        // Not an object: left for the engine to refuse.
+        Some(other) => {
+            obj.insert(place.to_string(), other);
+            return;
+        }
+    };
+    for key in &given {
+        if let Some(value) = obj.remove(key) {
+            props.entry(key.clone()).or_insert(value);
+        }
+    }
+    if !given.is_empty() {
+        fixes.push(format!("{} -> properties", given.join(", ")));
+    }
+    if let Some(at) = props.remove("at") {
+        props.entry("start").or_insert(at);
+    }
+    for field in ["start", "duration"] {
+        if let Some(text) = props.get(field).filter(|v| v.is_string())
+            && let Some(seconds) = time_from_text(text)
+        {
+            props.insert(field.to_string(), json!(seconds));
+        }
+    }
+    obj.insert(place.to_string(), Value::Object(props));
+}
+
+/// The changed values under the names the animation has: a move's are the layer's fields, an
+/// effect's or a program's are its own settings, where `scale` and `angle` stay as they are.
+fn name_changed_values(obj: &mut Map<String, Value>, of_effect: bool, fixes: &mut Vec<String>) {
+    for place in ["properties", "patch"] {
+        let Some(Value::Object(props)) = obj.get_mut(place) else {
+            continue;
+        };
+        if !of_effect {
+            spell_animated_values(props, fixes);
+        } else if props.get("to").is_some_and(Value::is_object)
+            && let Some(Value::Object(to)) = props.remove("to")
+        {
+            // As add_animation reads it: the settings not named keep their values.
+            if let Value::Object(settings) = props.entry("parameters").or_insert_with(|| json!({}))
+            {
+                for (name, value) in to {
+                    settings.entry(name).or_insert(value);
+                }
+            }
+        }
+    }
+}
+
 /// Repair common mistakes inside a layer's `properties` object.
 pub fn fix_layer_properties(props: &mut Map<String, Value>, fixes: &mut Vec<String>) {
+    spell_scale(props, fixes);
     // Expand `pos` / `position: [x, y]` or `{x, y}`.
     for pos_key in ["pos", "position"] {
         if let Some(pos) = props.remove(pos_key) {
@@ -826,6 +972,9 @@ pub fn fix_layer_properties(props: &mut Map<String, Value>, fixes: &mut Vec<Stri
 
 /// Normalize an animation payload (`kind`, `start`, `duration`, `easing`, `preset`, `from`, `to`).
 fn fix_animation_object(anim: &mut Map<String, Value>, fixes: &mut Vec<String>) {
+    if !anim.contains_key("effect") {
+        spell_animated_values(anim, fixes);
+    }
     if !anim.contains_key("id") {
         anim.insert("id".to_string(), Value::String(new_animation_id()));
     }
@@ -1447,6 +1596,11 @@ fn reshape_raw(raw: &Value, fixes: &mut Vec<String>, known: &[String]) -> Vec<Va
         }
     }
 
+    // `reorder_layer {layer | layers, above | below: <layer>}` is move_layers next to a layer.
+    if op_type == "reorder_layer" {
+        place_by_layer(&mut obj);
+    }
+
     // `update_layer` given `layers: [...]` -> `update_layers`.
     if op_type == "update_layer"
         && (obj.get("layers").is_some_and(Value::is_array)
@@ -1507,6 +1661,30 @@ fn reshape_raw(raw: &Value, fixes: &mut Vec<String>, known: &[String]) -> Vec<Va
     }
 
     vec![Value::Object(obj)]
+}
+
+/// `reorder_layer` told which layer to go above or below becomes the `move_layers` that does it.
+fn place_by_layer(obj: &mut Map<String, Value>) {
+    let layers = ["layers", "layerIds"]
+        .iter()
+        .find_map(|key| obj.get(*key).filter(|v| v.is_array()).cloned());
+    let next_to = ["above", "below"]
+        .iter()
+        .find_map(|side| Some((*side, obj.get(*side)?.clone())));
+    let Some((position, reference)) = next_to else {
+        return;
+    };
+    let single = obj.remove("layer").or_else(|| obj.remove("layerId"));
+    let Some(layers) = layers.or(single.map(|layer| json!([layer]))) else {
+        return;
+    };
+    for key in ["layers", "layerIds", "above", "below", "to"] {
+        obj.remove(key);
+    }
+    obj.insert("type".into(), json!("move_layers"));
+    obj.insert("layerIds".into(), layers);
+    obj.insert("position".into(), json!(position));
+    obj.insert("referenceId".into(), reference);
 }
 
 /// A saved layer by name, code or id.
@@ -1811,6 +1989,31 @@ fn translate_one_op(
     {
         obj.insert("animationId".to_string(), val);
     }
+    if op_type == "update_animation" || op_type == "update_animations" {
+        gather_animation_changes(&mut obj, fixes);
+        let empty = ["properties", "patch"]
+            .iter()
+            .filter_map(|place| obj.get(*place)?.as_object())
+            .any(Map::is_empty);
+        if empty {
+            let mut example = obj.clone();
+            example.remove("type");
+            example.insert("op".into(), json!(op_type));
+            example.insert("properties".into(), json!({ "start": 1, "duration": 0.6 }));
+            return Err(TranslationError {
+                index: raw_idx,
+                message: format!(
+                    "{op_type} says no field to change. Give them on the op or in properties: {}",
+                    Value::Object(example.clone())
+                ),
+                op_type: Some(op_type),
+                fix_hint: None,
+                suggestions: Vec::new(),
+                example: Some(Value::Object(example)),
+                suggested_fix: None,
+            });
+        }
+    }
 
     if crate::reach_ops::is_reach_op(&op_type) {
         crate::reach_ops::prepare(&mut obj, resolver, default_scene_id).map_err(|message| {
@@ -1942,6 +2145,7 @@ fn translate_one_op(
                 || layer_prop_alias(&k).is_some()
                 || k == "pos"
                 || k == "position"
+                || k == "scale"
             {
                 if let Some(v) = obj.remove(&k) {
                     props.entry(k.clone()).or_insert(v);
@@ -2280,6 +2484,19 @@ fn translate_one_op(
         obj.insert("animationId".to_string(), Value::String(resolved));
     }
 
+    if op_type == "update_animation" || op_type == "update_animations" {
+        let changed = obj.get("animationId").into_iter().chain(
+            obj.get("animationIds")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten(),
+        );
+        let of_effect = changed
+            .map(|id| id.as_str().or_else(|| id["animationId"].as_str()))
+            .all(|id| id.is_some_and(|id| resolver.is_effect(id)));
+        name_changed_values(&mut obj, of_effect, fixes);
+    }
+
     // Resolve `sceneId` (or fill default scene for scene-scoped ops).
     if let Some(raw_scene) = obj.get("sceneId").and_then(Value::as_str).map(String::from) {
         let resolved = resolver.resolve(&raw_scene, RefKind::Scene).map_err(|e| {
@@ -2534,6 +2751,77 @@ mod tests {
 
         let (_, refused) = shaped(json!({ "preset": "slidee-up" }));
         assert!(refused.unwrap_err().1.contains(&"slide-up".to_string()));
+    }
+
+    #[test]
+    fn everyday_names_reach_the_fields_that_move_a_layer() {
+        // `scale` was saved in from and to and never moved anything.
+        let (op, _) = shaped(json!({
+            "kind": "custom", "from": { "scale": 1, "rotate": 0 }, "to": { "scale": 0.07, "rotate": 90 }
+        }));
+        assert_eq!(
+            op["animation"]["to"],
+            json!({ "scaleX": 0.07, "scaleY": 0.07, "rotation": 90 })
+        );
+        assert_eq!(op["animation"]["from"]["scaleX"], 1);
+        let (op, _) = shaped(json!({ "keys": [
+            { "t": 0, "value": { "scale": 1 } }, { "t": 0.5, "value": { "scale": [2, 1] } },
+            { "t": 1, "value": { "scale": 1 } },
+        ] }));
+        assert_eq!(
+            op["animation"]["keys"][1]["value"],
+            json!({ "scaleX": 2, "scaleY": 1 })
+        );
+        let mut props = json!({ "scale": 1.5 })
+            .as_object()
+            .cloned()
+            .expect("fields");
+        fix_layer_properties(&mut props, &mut Vec::new());
+        assert_eq!(
+            Value::Object(props),
+            json!({ "scaleX": 1.5, "scaleY": 1.5 })
+        );
+
+        // update_animation takes the fields on the op itself, or in animation {id, ...}.
+        for op in [
+            json!({ "type": "update_animation", "layerId": "l", "animationId": "a", "at": "1.5s", "to": { "scale": 2 } }),
+            json!({ "type": "update_animation", "layerId": "l", "animation": { "id": "a", "start": 1.5, "to": { "scale": 2 } } }),
+        ] {
+            let mut op = op.as_object().cloned().expect("an op");
+            gather_animation_changes(&mut op, &mut Vec::new());
+            let mut program = op.clone();
+            name_changed_values(&mut op, false, &mut Vec::new());
+            assert_eq!(op["animationId"], "a");
+            assert_eq!(
+                op["properties"],
+                json!({ "start": 1.5, "to": { "scaleX": 2, "scaleY": 2 } })
+            );
+            // A program's own setting named `scale` keeps its name.
+            name_changed_values(&mut program, true, &mut Vec::new());
+            assert_eq!(
+                program["properties"],
+                json!({ "start": 1.5, "parameters": { "scale": 2 } })
+            );
+        }
+    }
+
+    #[test]
+    fn reorder_layer_places_layers_above_or_below_a_named_one() {
+        let placed = |op: Value| {
+            let mut op = op.as_object().cloned().expect("an op");
+            place_by_layer(&mut op);
+            Value::Object(op)
+        };
+        assert_eq!(
+            placed(json!({ "type": "reorder_layer", "layer": "card", "above": "photo" })),
+            json!({ "type": "move_layers", "layerIds": ["card"], "position": "above", "referenceId": "photo" })
+        );
+        assert_eq!(
+            placed(json!({ "type": "reorder_layer", "layers": ["a", "b"], "below": "photo" })),
+            json!({ "type": "move_layers", "layerIds": ["a", "b"], "position": "below", "referenceId": "photo" })
+        );
+        let front = json!({ "type": "reorder_layer", "layers": ["a", "b"], "to": "front" });
+        assert_eq!(placed(front.clone()), front);
     }
 
     #[test]

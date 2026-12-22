@@ -237,14 +237,46 @@ fn cannot_play(line: &str) -> Option<&'static str> {
     }
 }
 
-/// Runs yt-dlp at low priority in its own process group, stopped after `limit`; its standard
-/// output (at most `STDOUT_MOST` bytes, past that it is stopped). The error is the original's
-/// plain reason.
+/// A download YouTube turned down, twice.
+pub(crate) const YOUTUBE_REFUSED: &str = "YouTube answered with an error when kino asked for the \
+     video's picture, twice. That usually passes: try it again in a few minutes.";
+
+/// Why the ffmpeg yt-dlp ran for a part of a video stopped, from all they wrote; `None` when
+/// yt-dlp gave another reason. ffmpeg stops with code 8 when the server answers with an error.
+fn ffmpeg_reason(line: &str, lines: &[&str]) -> Option<String> {
+    let (_, code) = line.split_once("ffmpeg exited with code ")?;
+    let said = lines
+        .iter()
+        .rev()
+        .find(|l| !l.starts_with("ERROR") && l.contains("Error"));
+    let server = said.is_none_or(|l| l.contains("Server returned") || l.contains("HTTP error"));
+    if code.trim() == "8" && server {
+        return Some(YOUTUBE_REFUSED.to_string());
+    }
+    let said: String = said?.chars().take(200).collect();
+    Some(format!("ffmpeg could not read the video: {said}"))
+}
+
+/// Runs yt-dlp, and once more when YouTube turned a link of its down: a new run gets new links.
 pub(crate) fn run_ytdlp(
     command: &Path,
     args: &[OsString],
     limit: Duration,
 ) -> Result<String, String> {
+    let ran = run_once(command, args, limit);
+    if ran.as_ref().is_err_and(|why| why == YOUTUBE_REFUSED) {
+        // The stopped run may have left half a file, which yt-dlp would take as downloaded.
+        let mut again: Vec<OsString> = vec!["--force-overwrites".into()];
+        again.extend_from_slice(args);
+        return run_once(command, &again, limit);
+    }
+    ran
+}
+
+/// Runs yt-dlp at low priority in its own process group, stopped after `limit`; its standard
+/// output (at most `STDOUT_MOST` bytes, past that it is stopped). The error is the original's
+/// plain reason.
+fn run_once(command: &Path, args: &[OsString], limit: Duration) -> Result<String, String> {
     let folders = tool_folders();
     let mut cmd = Command::new(command);
     cmd.args(PRIVATE_ARGS)
@@ -343,6 +375,9 @@ pub(crate) fn run_ytdlp(
     }
     if line.to_ascii_lowercase().contains("sign in to confirm") {
         return Err(BOT_CHECK.to_string());
+    }
+    if let Some(reason) = ffmpeg_reason(line, &lines) {
+        return Err(reason);
     }
     let line: String = line
         .trim_start_matches("ERROR:")
@@ -561,6 +596,32 @@ mod tests {
             pause_after_check(until, after),
             Some(after + BOT_CHECK_PAUSE)
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_youtube_turns_down_is_asked_for_again_and_said_in_words() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("kino-ytdlp-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).expect("dir");
+        let run = |name: &str, script: &str| {
+            let tool = dir.join(name);
+            fs::write(&tool, format!("#!/bin/sh\n{script}\n")).expect("script");
+            fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).expect("mode");
+            run_ytdlp(&tool, &["-x".into()], Duration::from_secs(20))
+        };
+        let refuse = "echo 'ERROR: ffmpeg exited with code 8' >&2; exit 1";
+        let once =
+            format!("case \"$*\" in *--force-overwrites*) echo got it; exit 0;; esac\n{refuse}");
+        assert_eq!(run("once", &once), Ok("got it\n".to_string()));
+        assert_eq!(run("always", refuse), Err(YOUTUBE_REFUSED.to_string()));
+        let other = "echo 'Error opening output files: No space left on device' >&2\n\
+                     echo 'ERROR: ffmpeg exited with code 228' >&2; exit 1";
+        assert_eq!(
+            run("full", other).unwrap_err(),
+            "ffmpeg could not read the video: Error opening output files: No space left on device"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

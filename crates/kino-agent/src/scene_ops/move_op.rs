@@ -1149,19 +1149,10 @@ fn decode_small_video_frame(
     {
         return None;
     }
-    let decoder = if need_alpha {
-        match probe
-            .as_ref()
-            .filter(|p| p.has_alpha)
-            .and_then(|p| p.video_codec.as_deref())
-        {
-            Some("vp9") => Some("libvpx-vp9"),
-            Some("vp8") => Some("libvpx"),
-            _ => None,
-        }
-    } else {
-        None
-    };
+    let decoder = probe
+        .as_ref()
+        .filter(|_| need_alpha)
+        .and_then(|p| p.alpha_decoder());
     let (out_w, out_h) = if fit_long_edge {
         let long = vid_w.max(vid_h).max(1.0);
         let w = ((f64::from(target_edge) * vid_w / long).round() as u32).max(1);
