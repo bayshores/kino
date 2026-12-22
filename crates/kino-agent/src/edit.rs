@@ -1351,12 +1351,15 @@ pub(crate) async fn apply_agent_ops_all(
                     .position(|op| referenced_ids(op).contains(&layer.as_str()))
                     .unwrap_or(operations.len().saturating_sub(1));
                 let op_type = operations.get(idx).and_then(|op| op["type"].as_str());
-                refusals.push(refuse(
-                    "op_failed",
-                    sources.get(idx).copied().unwrap_or(idx),
-                    op_type.unwrap_or("edit"),
-                    message,
-                ));
+                refusals.push(OpRefusal {
+                    fix: Some(Box::new(json!({}))),
+                    ..refuse(
+                        "op_failed",
+                        sources.get(idx).copied().unwrap_or(idx),
+                        op_type.unwrap_or("edit"),
+                        message,
+                    )
+                });
             }
         }
     }
@@ -1372,12 +1375,11 @@ pub(crate) async fn apply_agent_ops_all(
     if let Some(first) = waiting.first()
         && (0..operations.len()).all(|idx| put.contains(&sources.get(idx).copied().unwrap_or(idx)))
     {
-        return Err(vec![refuse(
-            "op_failed",
-            first.number,
-            "cut_out",
-            first.message.clone(),
-        )]);
+        // The same edit sent again is the fix, so `next` sends it as it was.
+        return Err(vec![OpRefusal {
+            fix: Some(Box::new(json!({}))),
+            ..refuse("op_failed", first.number, "cut_out", first.message.clone())
+        }]);
     }
     let deferred = waiting
         .into_iter()

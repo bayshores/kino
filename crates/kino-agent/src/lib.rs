@@ -4806,6 +4806,32 @@ done
         }
     }
 
+    #[tokio::test]
+    async fn a_part_with_no_subject_is_tried_once() {
+        let ws = TempWorkspace::new("cutout-tried");
+        let svc = ws.service();
+        let media = format!("{}.webm", uuid::Uuid::new_v4());
+        let mut layer = kino_schema::create_layer(kino_schema::LayerType::Video);
+        layer.src = format!("/api/media/{media}");
+        layer.media_source_duration = 10.0;
+        let part = json!({
+            "media": media, "range": [0, 5], "fps": 10.0, "frames": 100, "settings": {},
+        });
+        layer.extra.insert("cutoutPart".into(), part);
+        let mut doc = kino_schema::create_document();
+        let mut scene = kino_schema::create_scene_with_id("s1");
+        scene.duration = 2.0;
+        scene.layers = vec![layer];
+        doc.scenes = vec![scene];
+        // It plays 0-2 s and holds 0.5 s: every edit asks for the rest until it was tried.
+        let notes = crate::cutout_op::grow(&svc, &mut doc).await.expect("asked");
+        assert!(notes[0].contains("could not be"), "{notes:?}");
+        let part = doc.scenes[0].layers[0].extra.get_mut("cutoutPart");
+        part.expect("the part")["tried"] = json!([0, 21]);
+        let notes = crate::cutout_op::grow(&svc, &mut doc).await.expect("kept");
+        assert!(notes.is_empty(), "{notes:?}");
+    }
+
     /// cut_out with the helper: a red square on navy, as a picture and as a clip. The picture's
     /// subject and matte become PNGs; the clip's subject a WebM whose copy sits above the text
     /// that behind names, and a later op of the same edit names the new layer.
@@ -4952,9 +4978,11 @@ done
         crate::cutout_op::NO_WAIT.with(|wait| wait.set(false));
         assert!(
             !early.ok
-                && early.text.contains("the cut-out of \"Box\" is still being made (0% done); nothing was changed. Send the same edit again in a minute: the finished cut-out is kept, so it then answers at once."),
-            "{}",
-            early.text
+                && early.text.contains("the cut-out of \"Box\" is still being made (0% done); nothing was changed. Send the same edit again in a minute: the finished cut-out is kept, so it then answers at once.")
+                && early.next.as_deref().is_some_and(|n| n.starts_with("edit {") && n.contains("\"retry\"")),
+            "{} | {:?}",
+            early.text,
+            early.next
         );
         // With other ops, those are saved; the cut_out and the op that uses its copy are put off
         // with the call that sends them again.

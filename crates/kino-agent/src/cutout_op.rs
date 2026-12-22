@@ -2614,6 +2614,9 @@ async fn cut(
 /// holds, and the settings that make a longer one.
 const PART: &str = "cutoutPart";
 
+/// Why a longer part was not made when nothing in it could be cut out.
+const NO_SUBJECT: &str = "no subject was found in it";
+
 fn part_made(media: &str, facts: &Value, settings: &Value, frames: usize) -> Option<Value> {
     let range = facts.get("range").filter(|range| range.is_array())?;
     Some(json!({
@@ -2684,6 +2687,11 @@ pub(crate) async fn grow(
             {
                 continue;
             }
+            // This much was tried already and could not be cut out.
+            let tried = json!([played.0, played.1]);
+            if part["tried"] == tried {
+                continue;
+            }
             let range = source_frames(layer, [from, to], fps, frames);
             let settings = part["settings"].clone();
             let (id, name) = (layer.id.clone(), label(layer).to_string());
@@ -2697,13 +2705,21 @@ pub(crate) async fn grow(
                     seconds(end)
                 )),
                 Err(e) if still_being_made(&e) => return Err((id, e)),
-                Err(e) => notes.push(format!(
-                    "\"{name}\" now plays the clip's {}-{} s but only {}-{} s are cut out, and the rest could not be ({e}): the layer is empty there",
-                    seconds(played.0),
-                    seconds(played.1),
-                    seconds(first),
-                    seconds(end)
-                )),
+                Err(e) => {
+                    // Asked again it would be the same answer, so later edits do not ask.
+                    if e == NO_SUBJECT
+                        && let Some(part) = doc.scenes[s].layers[l].extra.get_mut(PART)
+                    {
+                        part["tried"] = tried;
+                    }
+                    notes.push(format!(
+                        "\"{name}\" now plays the clip's {}-{} s but only {}-{} s are cut out, and the rest could not be ({e}): the layer is empty there",
+                        seconds(played.0),
+                        seconds(played.1),
+                        seconds(first),
+                        seconds(end)
+                    ));
+                }
             }
         }
     }
@@ -2742,7 +2758,7 @@ async fn cut_longer(
     };
     let (facts, record) = match cut(svc, &source, helper, settings, range).await {
         Cut::Ready(facts, record, _) => (facts, record.map(|r| *r)),
-        Cut::Empty(_) => return Err("no subject was found in it".into()),
+        Cut::Empty(_) => return Err(NO_SUBJECT.into()),
         Cut::Failed(e) => return Err(e),
     };
     let media = record
