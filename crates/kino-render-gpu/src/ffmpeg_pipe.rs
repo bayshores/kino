@@ -316,6 +316,64 @@ impl AudioMuxInput {
         args.push(self.path.to_string_lossy().into_owned());
         args
     }
+
+    fn lossy_codec_args(&self, codec: &str) -> Vec<String> {
+        let rate = format!("{}k", self.bitrate_kbps.max(64));
+        ["-c:a", codec, "-ar", "48000", "-ac", "2", "-b:a", &rate]
+            .map(str::to_string)
+            .to_vec()
+    }
+}
+
+/// Writes the sound of a finished mp4 or webm again, `gain_db` louder or quieter, from the file it
+/// was encoded from. The video stream is copied, so no frame is encoded again.
+pub fn encode_sound_again(
+    config: &FfmpegPipeConfig,
+    video: &Path,
+    format: PipeVideoFormat,
+    audio: &AudioMuxInput,
+    duration_secs: f64,
+    gain_db: f64,
+) -> Result<(), RenderError> {
+    let (codec, container) = match format {
+        PipeVideoFormat::Mp4 => ("aac", "mp4"),
+        PipeVideoFormat::Webm => ("libopus", "webm"),
+        PipeVideoFormat::Mov | PipeVideoFormat::Apng => {
+            return Err(RenderError::Render(
+                "only an mp4 or a webm has its sound encoded again".to_string(),
+            ));
+        }
+    };
+    let beside = video.with_extension(format!("sound.{container}"));
+    let mut command = Command::new(&config.ffmpeg_path);
+    command
+        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"])
+        .arg(video)
+        .args(audio.input_args())
+        .args(["-t", &format!("{duration_secs:.6}")])
+        .args(["-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy"])
+        .args(["-af", &format!("volume={gain_db:.3}dB")])
+        .args(audio.lossy_codec_args(codec));
+    if container == "mp4" {
+        command.args(["-movflags", "+faststart"]);
+    }
+    let ran = command
+        .args(["-f", container])
+        .arg(&beside)
+        .stdin(Stdio::null())
+        .output();
+    let why = match ran {
+        Ok(out) if out.status.success() => match fs::rename(&beside, video) {
+            Ok(()) => return Ok(()),
+            Err(e) => e.to_string(),
+        },
+        Ok(out) => ffmpeg_reason(&String::from_utf8_lossy(&out.stderr), None).to_string(),
+        Err(e) => e.to_string(),
+    };
+    let _ = fs::remove_file(&beside);
+    Err(RenderError::Render(format!(
+        "the sound could not be written again: {why}"
+    )))
 }
 
 /// Full specification for a streaming raw-RGBA `ffmpeg` encode.
@@ -646,16 +704,7 @@ pub fn build_pipe_encode_args(
                 args.extend(["-g".to_string(), gop.max(1).to_string()]);
             }
             if let Some(audio) = &spec.audio {
-                args.extend([
-                    "-c:a".to_string(),
-                    "aac".to_string(),
-                    "-ar".to_string(),
-                    "48000".to_string(),
-                    "-ac".to_string(),
-                    "2".to_string(),
-                    "-b:a".to_string(),
-                    format!("{}k", audio.bitrate_kbps.max(64)),
-                ]);
+                args.extend(audio.lossy_codec_args("aac"));
             }
             args.extend([
                 "-movflags".to_string(),
@@ -681,16 +730,7 @@ pub fn build_pipe_encode_args(
                 if spec.fast_preset { "6" } else { "4" }.to_string(),
             ]);
             if let Some(audio) = &spec.audio {
-                args.extend([
-                    "-c:a".to_string(),
-                    "libopus".to_string(),
-                    "-ar".to_string(),
-                    "48000".to_string(),
-                    "-ac".to_string(),
-                    "2".to_string(),
-                    "-b:a".to_string(),
-                    format!("{}k", audio.bitrate_kbps.max(64)),
-                ]);
+                args.extend(audio.lossy_codec_args("libopus"));
             }
             args.extend(["-f".to_string(), "webm".to_string()]);
         }

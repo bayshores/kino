@@ -1903,13 +1903,15 @@ async fn action_queue(
                 job.options.audio = Some(AudioMuxInput {
                     path: wav_for_job,
                     bitrate_kbps: 192,
-                    start_secs: 0.0,
+                    start_secs: job.options.from_secs.unwrap_or(0.0).max(0.0),
                 });
             }
-            let has_audio = job.options.audio.is_some();
-            let artifact = execute_export_job(&job, &media)?;
-            let mut validation =
-                crate::render_checks::check_render_file(&artifact, has_audio, loudness.as_ref());
+            let mut artifact = execute_export_job(&job, &media)?;
+            let mut validation = crate::render_checks::check_and_fit_sound(
+                &mut artifact,
+                job.options.audio.as_ref(),
+                loudness.as_ref(),
+            );
             if let (Some(v), Some(l)) = (validation.as_mut(), loudness) {
                 v["facts"]["loudness"] = l;
             }
@@ -1919,7 +1921,6 @@ async fn action_queue(
         .map_err(|e| RenderError::Render(format!("render worker panicked: {e}")))
         .and_then(|r| r);
         let _ = fs::remove_file(wav_path);
-
         let finished_ms = Utc::now().timestamp_millis().max(0) as u64;
         match result {
             Ok((mut artifact, validation)) => {
