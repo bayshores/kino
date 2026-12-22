@@ -22,6 +22,8 @@ picture does in this film; do not start from a named effect.
   what it returned last time, and the result is the new state. `paint` shows it with `state(uv)`.
   Fluids, growth, erosion, trails, reaction-diffusion, heat. Values may leave 0..1. `step2` adds a
   second state (`was2`, `state2`), such as a velocity. The state stays on the canvas when the layer moves.
+  It starts as all zeros, and `steps` runs share one `time`: plant seeds once with
+  `if (was(uv).a == 0.0) { ... }` and return a = 1. Seeds planted on every step burn out and leave it blank.
 - `fn scatter(d: Dot) -> Dot`: the layer broken into dots in 3D. `//! dots 40000` even tiles, or
   `//! dots 40000 ink` only where it is solid. Returned unchanged, they rebuild the layer exactly.
 - `fn bend(uv: vec2f) -> vec3f`: the layer as a 3D surface: give each point's place. `flat_at(uv)`
@@ -95,7 +97,7 @@ fn step(uv: vec2f) -> vec4f {
   let around = (was(uv + x) + was(uv - x) + was(uv + y) + was(uv - y)) * 0.25 - s;
   let a = 1.0 - s.x;
   let eat = a * s.y * s.y;
-  let seeded = layer(uv).a * step(0.8, hash(floor(uv * size / 6.0))) * step(time, 0.05);
+  let seeded = layer(uv).a * step(0.8, hash(floor(uv * size / 14.0))) * (1.0 - s.a);
   return vec4f(s.x + 0.8 * around.x + eat - feed * s.x, clamp(s.y + 0.4 * around.y + eat - (feed + 0.06) * s.y + seeded, 0.0, 1.0), 0.0, 1.0);
 }
 fn paint(uv: vec2f) -> vec4f { return vec4f(vec3f(state(uv).y * 3.0), 1.0); }
