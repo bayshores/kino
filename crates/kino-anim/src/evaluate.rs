@@ -3000,6 +3000,14 @@ fn range_rest_fill(
         .collect()
 }
 
+/// Whether `layer` shows at scene `time`, without working out anything else about it.
+pub fn layer_shows(layer: &Layer, time: f64, scene_end: Option<f64>) -> Result<bool, AnimError> {
+    let playback = resolve_playback(layer, time);
+    Ok(playback.visible
+        && media_shown(layer, playback.time, scene_end)
+        && visible_by_operations(&enabled_animations(&layer.animations)?, playback.time))
+}
+
 /// Evaluates `layer` at scene `time` with context `ctx`.
 pub fn evaluate_layer(layer: &Layer, time: f64, ctx: &EvalContext<'_>) -> Result<Layer, AnimError> {
     if !time.is_finite() {
@@ -3013,13 +3021,7 @@ pub fn evaluate_layer(layer: &Layer, time: f64, ctx: &EvalContext<'_>) -> Result
             "unitIndex and unitCount must identify an available unit".to_string(),
         ));
     }
-    let styled = effective_box_style(layer);
-    let mut target = serde_json::to_value(&styled)?
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
-    let layer_map = target.clone();
-
+    let mut styled = effective_box_style(layer);
     let playback = resolve_playback(&styled, time);
     let pin_time = time;
     let clock = playback.time;
@@ -3028,9 +3030,32 @@ pub fn evaluate_layer(layer: &Layer, time: f64, ctx: &EvalContext<'_>) -> Result
     let visible = playback.visible
         && media_shown(&styled, clock, ctx.scene_end)
         && visible_by_operations(&enabled, clock);
-    target.insert("visible".to_string(), Value::Bool(visible));
 
-    let ordered = ordered_animations(enabled.clone());
+    // Turning a layer into a map of values and back is most of a frame's work in a film of many
+    // layers: one that nothing moves keeps the values it has.
+    let moves = (enabled.iter()).any(|a| {
+        matches!(
+            a,
+            Animation::In(_) | Animation::Out(_) | Animation::Custom(_)
+        )
+    });
+    let mut target = Map::new();
+    if moves {
+        // The animations (with the code of their programs) go around the map, not through it.
+        let animations = std::mem::take(&mut styled.animations);
+        if let Value::Object(values) = serde_json::to_value(&styled)? {
+            target = values;
+        }
+        styled.animations = animations;
+        target.insert("visible".to_string(), Value::Bool(visible));
+    }
+    let layer_map = target.clone();
+
+    let ordered = if moves {
+        ordered_animations(enabled.clone())
+    } else {
+        Vec::new()
+    };
     let mut initial_states = HashMap::new();
     let mut resizes = Vec::new();
     let mut pivots = Vec::new();
@@ -3050,7 +3075,8 @@ pub fn evaluate_layer(layer: &Layer, time: f64, ctx: &EvalContext<'_>) -> Result
     );
 
     // Styled text runs evaluate `fill` and `letterSpacing` with `rangeRestFill`.
-    if styled.layer_type == LayerType::Text
+    if moves
+        && styled.layer_type == LayerType::Text
         && let Some(ranges) = &styled.text_style_ranges
         && !ranges.is_empty()
     {
@@ -3103,7 +3129,17 @@ pub fn evaluate_layer(layer: &Layer, time: f64, ctx: &EvalContext<'_>) -> Result
         );
     }
 
-    let mut evaluated: Layer = serde_json::from_value(Value::Object(target))?;
+    let mut evaluated: Layer = if moves {
+        serde_json::from_value(Value::Object(target))?
+    } else {
+        Layer {
+            visible,
+            ..styled.clone()
+        }
+    };
+    if moves {
+        evaluated.animations.clone_from(&styled.animations);
+    }
 
     // Sync animated variable-font axis channels (`fontWght`, `fontWdth`, `fontOpsz`, `fontSlnt`)
     // into `evaluated.axes` (and `font_weight` for `fontWght`) so `kino-text` applies real

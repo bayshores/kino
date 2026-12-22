@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use crate::compositor::{DitherMode, GpuCompositor, RenderFrameOptions};
 use crate::lut::CubeLut;
 use crate::quality_bridge::GpuFrameProvider;
+use crate::raster_cache::RasterCache;
 use crate::surface_bridge::supports_zero_copy_nv12;
 
 /// Test frames go to the system temp folder: three fixed file names, overwritten on every run.
@@ -478,6 +479,42 @@ fn test_gpu_motion_blur_smears_only_a_moving_frame() {
         frame(0.5, &blurred),
         frame(0.5, &RenderFrameOptions::default())
     );
+}
+
+#[test]
+fn what_one_frame_draws_stays_for_the_next_and_equal_layers_share_it() {
+    let mut comp = GpuCompositor::new().expect("init GPU compositor");
+    // Room for one panel of 1 MB; the frame needs three, one of them twice.
+    *comp.raster_cache_mut() = RasterCache::new(16, 1024 * 1024);
+    let panels = |fills: &[&str]| {
+        let mut scene = create_scene_with_id("panels");
+        (scene.width, scene.height, scene.duration) = (512.0, 512.0, 1.0);
+        scene.layers = fills
+            .iter()
+            .enumerate()
+            .map(|(i, fill)| {
+                let mut panel = create_layer_with_id(LayerType::Rectangle, format!("p{i}"));
+                (panel.width, panel.height) = (500.0, 500.0);
+                panel.fill = Paint::solid(*fill);
+                panel
+            })
+            .collect();
+        doc_with_scene(scene)
+    };
+    let mut drawn = |doc: &Document| {
+        let opts = RenderFrameOptions::default();
+        comp.render_frame_rgba(doc, "panels", 0.5, &opts, None)
+            .expect("draws");
+        (comp.raster_cache().misses, comp.raster_cache().len())
+    };
+    let place = panels(&["#ff0000", "#00ff00", "#0000ff", "#ff0000"]);
+    assert_eq!(drawn(&place), (3, 3));
+    assert_eq!(drawn(&place), (3, 3));
+    // The next place: what is no longer drawn goes, down to the limit.
+    let next = panels(&["#ffffff"]);
+    assert_eq!(drawn(&next), (4, 4));
+    drawn(&next);
+    assert_eq!(drawn(&panels(&["#000000"])), (5, 2));
 }
 
 #[test]

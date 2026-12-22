@@ -1117,7 +1117,7 @@ pub(crate) async fn final_render_blockers(
     let facts = check_facts::gather(svc, project_id, doc, &state, Some(&fonts));
     // The original's gate reads the full check (pixels on) of this revision: the one `check`
     // kept, or a full check of the scene now. Without a graphics adapter, the data rules alone.
-    let report = match svc.cached_full_check(project_id, rev, &scene.id, fps, &facts) {
+    let report = match svc.cached_full_check(project_id, rev, doc, &scene.id, fps, &facts) {
         Some(report) => report,
         None if only_known => return Ok(None),
         None => {
@@ -1131,7 +1131,7 @@ pub(crate) async fn final_render_blockers(
             match pixel_reports(doc, Some(&scene.id), &options, &fonts, &media, &facts, None)? {
                 Ok((mut reports, _)) if !reports.is_empty() => {
                     let report = reports.remove(0);
-                    svc.keep_full_check(project_id, rev, fps, &facts, &report);
+                    svc.keep_full_check(project_id, rev, doc, fps, &facts, &report);
                     report
                 }
                 // The data rules cannot judge a program: nothing is known without its pictures.
@@ -1580,7 +1580,14 @@ pub async fn handle_check(
         let kept: Vec<Option<CheckReport>> = checked_scenes
             .iter()
             .map(|scene| {
-                svc.cached_full_check(&project_id, rev, &scene.id, options.sample_fps, &facts)
+                svc.cached_full_check(
+                    &project_id,
+                    rev,
+                    &doc,
+                    &scene.id,
+                    options.sample_fps,
+                    &facts,
+                )
             })
             .collect();
         if kept.iter().all(Option::is_some) {
@@ -1632,7 +1639,7 @@ pub async fn handle_check(
         };
         if options.pixels && options.codes.is_none() {
             for report in &reports {
-                svc.keep_full_check(&project_id, rev, options.sample_fps, &facts, report);
+                svc.keep_full_check(&project_id, rev, &doc, options.sample_fps, &facts, report);
             }
         }
     }
@@ -1826,7 +1833,7 @@ pub async fn handle_check(
             }
             if options.pixels && options.codes.is_none() {
                 for report in &reports {
-                    svc.keep_full_check(&project_id, rev, options.sample_fps, &facts, report);
+                    svc.keep_full_check(&project_id, rev, &doc, options.sample_fps, &facts, report);
                 }
             }
             append_audio_craft_to_all(svc, &doc, &mut reports, real_edit);

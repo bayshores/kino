@@ -612,6 +612,7 @@ impl AgentService {
         &self,
         project_id: &str,
         revision: u64,
+        doc: &Document,
         scene_id: &str,
         sample_fps: Option<f64>,
         facts: &check_facts::CheckFacts,
@@ -624,7 +625,23 @@ impl AgentService {
             facts: facts.fingerprint(),
             pixels: true,
         };
-        self.check_cache.lock().ok()?.get(&key)
+        if let Some(kept) = self.check_cache.lock().ok()?.get(&key) {
+            return Some(kept);
+        }
+        // An earlier call of the command line, which is a process of its own.
+        let kept = self.report_file(&key).load(doc)?;
+        self.check_cache.lock().ok()?.insert(key, kept.clone());
+        Some(kept)
+    }
+
+    /// Where the last full check of the key's scene is kept (`cache/checks`).
+    fn report_file(&self, key: &CheckCacheKey) -> kept_pictures::ReportFile {
+        let scene = (
+            key.project_id.as_str(),
+            key.scene_id.as_str(),
+            key.sample_fps_bits,
+        );
+        kept_pictures::ReportFile::new(self.media(), scene, key)
     }
 
     /// The newest full check kept for this revision and scene, whatever facts it was checked
@@ -667,6 +684,7 @@ impl AgentService {
         &self,
         project_id: &str,
         revision: u64,
+        doc: &Document,
         sample_fps: Option<f64>,
         facts: &check_facts::CheckFacts,
         report: &CheckReport,
@@ -679,9 +697,11 @@ impl AgentService {
             facts: facts.fingerprint(),
             pixels: true,
         };
-        if !facts.drawing_unfinished()
-            && let Ok(mut guard) = self.check_cache.lock()
-        {
+        if facts.drawing_unfinished() {
+            return;
+        }
+        self.report_file(&key).keep(doc, report);
+        if let Ok(mut guard) = self.check_cache.lock() {
             guard.insert(key, report.clone());
         }
     }
@@ -6983,6 +7003,24 @@ done
             bad_gate.as_deref().is_some_and(|m| m.contains("contrast")),
             "expected contrast to block final render, got {bad_gate:?}"
         );
+        // Another process, as each call of the command line is, reads what this check found.
+        let known = crate::check::final_render_blockers(
+            &ws.service(),
+            &pid,
+            saved_bad.revision,
+            &saved_bad.document,
+            &bad_scene,
+            &crate::check::FinalGate {
+                only_known: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("the kept check");
+        assert!(
+            known.as_deref().is_some_and(|m| m.contains("contrast")),
+            "{known:?}"
+        );
 
         // A program that cannot run holds it too, and one that runs does not. Without a graphics
         // adapter neither can be told, so both are refused.
@@ -10131,7 +10169,7 @@ done
         }))
         .expect("report");
         let other_facts = crate::check_facts::CheckFacts::default();
-        svc.keep_full_check(&pid, rev, None, &other_facts, &report);
+        svc.keep_full_check(&pid, rev, &entry.document, None, &other_facts, &report);
         let drift_of = async |checked: u64| {
             let set = |state: &mut kino_store::AgentState| {
                 state.checked = Some(json!({ "rev": checked }));

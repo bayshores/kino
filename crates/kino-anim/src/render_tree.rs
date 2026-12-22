@@ -2096,6 +2096,10 @@ fn evaluate_camera<'l>(
         if layer.layer_type != LayerType::Camera || !layer.visible {
             continue;
         }
+        // A film of many shots has a camera each: only the one that shows is worked out.
+        if !opts.design && !crate::evaluate::layer_shows(layer, time, ctx.scene_end)? {
+            continue;
+        }
         let evaluated = if opts.design {
             crate::evaluate::effective_box_style(layer)
         } else {

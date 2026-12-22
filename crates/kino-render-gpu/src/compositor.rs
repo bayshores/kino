@@ -44,7 +44,7 @@ use crate::surface_bridge::{Nv12SurfaceEncoder, ZeroCopyNv12Surface};
 
 mod ground;
 mod programs;
-mod shutter;
+pub(crate) mod shutter;
 mod worlds;
 #[cfg(test)]
 pub(crate) use programs::effects_reaching;
@@ -58,8 +58,10 @@ pub enum DitherMode {
     BlueNoise,
 }
 
-/// One shutter sample per this many output pixels covered by the fastest moving corner.
+/// One shutter sample per this many output pixels covered by the fastest move in the picture.
 const SHUTTER_SAMPLE_SPACING_PX: f64 = 8.0;
+/// The most samples an automatic count takes: 32 draws of a frame.
+const MOST_AUTO_SAMPLES: u32 = 32;
 
 /// The scene's render tree at one shutter moment. Preserves full text shaping and per-unit
 /// kinetic typography so shutter samples keep exact alignment, case, italic, variable axes,
@@ -166,8 +168,8 @@ pub struct RenderFrameOptions {
     /// Output dithering mode.
     pub dither: DitherMode,
     /// Explicit shutter motion-blur sample count (`1` = disabled, `0` = auto: as many as the
-    /// fastest move in the frame needs for copies at most 8 px apart, and one draw for a frame
-    /// where nothing moves).
+    /// fastest move in the picture needs for copies at most 8 px apart, up to 32, and one draw
+    /// for a frame where nothing moves). An explicit count is 16 at most.
     pub shutter_samples: u32,
     /// The shutter angle in degrees for this render (render `motionBlur` x 360), in place of the
     /// scene's own; `None` keeps the scene's.
@@ -579,6 +581,7 @@ impl GpuCompositor {
         opts: &RenderFrameOptions,
         external: Option<&dyn ExternalLayerSource>,
     ) -> Result<(u32, u32, bool), RenderError> {
+        self.raster_cache.start_frame();
         let base_tree = sample_tree(doc, scene_id, time, opts, &self.fonts, true)?;
         let color_space = doc
             .scenes
@@ -612,7 +615,7 @@ impl GpuCompositor {
         };
         let samples = if opts.shutter_samples == 0 {
             if shutter_deg > 1.0 && !opts.design {
-                // Only a frame that moves is drawn more than once: the reach of the fastest corner
+                // Only a frame that moves is drawn more than once: the reach of the fastest move
                 // while the shutter is open, in output pixels, one draw per 8 px.
                 let open = (time - window_s / 2.0).max(0.0);
                 let close = (time + window_s / 2.0).min(base_tree.duration.max(0.0));
@@ -628,7 +631,7 @@ impl GpuCompositor {
                 if px < 0.5 {
                     1
                 } else {
-                    ((px / SHUTTER_SAMPLE_SPACING_PX).ceil() as u32).clamp(2, 16)
+                    ((px / SHUTTER_SAMPLE_SPACING_PX).ceil() as u32).clamp(2, MOST_AUTO_SAMPLES)
                 }
             } else {
                 1
