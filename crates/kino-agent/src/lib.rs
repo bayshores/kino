@@ -74,6 +74,7 @@ mod heard_speech;
 mod heroes;
 pub mod history;
 mod idea_sheet;
+mod import_jobs;
 pub mod inspect;
 mod inspect_lists;
 mod inspect_stored;
@@ -4191,6 +4192,7 @@ mod tests {
                 "descriptionurl": "https://commons.wikimedia.org/wiki/File:Harbor_foghorn.wav",
                 "extmetadata": { "LicenseShortName": { "value": "CC0" },
                     "Artist": { "value": "<b>Cy</b>" } } }] } } } });
+        let older = commons.clone();
         // A clip with a small picture, found on the second try of a busy search.
         let clips = json!({ "query": { "pages": { "8": { "pageid": 8, "index": 1,
             "title": "File:Harbor.webm", "videoinfo": [{ "duration": 9, "size": 100,
@@ -4341,7 +4343,26 @@ mod tests {
         // is a millisecond.)
         let held = ask("another").await.expect("answer");
         assert!(held.text.contains("so it was not asked"), "{}", held.text);
+        // An answer kept longer than a day is still given while Commons does not answer.
+        let kept = crate::footage_finder::search_cache_file(
+            &svc.config().data_dir,
+            "commons\naudio\nold busy horn",
+        );
+        std::fs::create_dir_all(kept.parent().expect("folder")).expect("cache");
+        std::fs::write(&kept, json!({ "at": 1, "results": older }).to_string()).expect("kept");
+        let old = ask("old busy horn").await.expect("answer");
+        assert!(old.text.contains("commons:9 "), "{}", old.text);
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        // A song search that finds none names kino's own tracks.
+        let songs = library(json!({ "topic": "soundtrack", "source": "commons",
+            "search": "calm piano" }))
+        .await
+        .expect("songs");
+        assert!(
+            songs.text.contains("0 songs for") && songs.text.contains("\nmusic:"),
+            "{}",
+            songs.text
+        );
         let clips = library(json!({ "topic": "footage", "search": "harbor" }))
             .await
             .expect("clips");
@@ -10949,6 +10970,30 @@ done
             .await
             .expect("board in the edit");
         assert!(board.text.contains(" s at "), "{}", board.text);
+        // A film of a minute or more: all of it on one sheet of its key frames, or a part of it.
+        let film = ws.dir.join("film.mp4");
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "lavfi", "-i"])
+            .args(["testsrc2=s=160x90:d=80:r=5", "-g", "5"])
+            .args(["-pix_fmt", "yuv420p"])
+            .arg(&film)
+            .status();
+        assert!(made.is_ok_and(|status| status.success()));
+        let import = json!({ "action": "import", "file": film });
+        call(ToolVerb::Project, import).await.expect("import");
+        for (from, to) in [(0.0, 80.0), (20.0, 60.0)] {
+            let mut ask = json!({ "mode": "source", "layer": "film.mp4" });
+            if to < 80.0 {
+                ask["from"] = json!(from);
+                ask["to"] = json!(to);
+            }
+            let sheet = look(ask).await.expect("film");
+            let times: Vec<f64> = serde_json::from_value(sheet.data["times"].clone()).unwrap();
+            assert!(sheet.text.contains(" on one sheet, "), "{}", sheet.text);
+            assert!(times.len() > 30 && times.is_sorted(), "{times:?}");
+            assert!((times[0] - from).abs() < 2.0, "{times:?}");
+            assert!((times[times.len() - 1] - to).abs() < 2.0, "{times:?}");
+        }
     }
 
     #[tokio::test]

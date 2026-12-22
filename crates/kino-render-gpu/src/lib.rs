@@ -18,6 +18,7 @@ mod fluid_gpu;
 pub mod gif_codec;
 pub mod gpu_context;
 mod ground_gpu;
+pub mod key_frames;
 pub mod look;
 pub mod lottie;
 pub mod lut;

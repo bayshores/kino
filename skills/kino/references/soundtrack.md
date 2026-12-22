@@ -33,7 +33,8 @@ whole song with its credit.
 
 Wikimedia Commons is searched always, Openverse and Internet Archive too with "Find music and clips
 online" on in Settings (the person's switch; cached a day). A tempo in the words ("170 bpm") puts the
-styles that run near it first; measure to know the real tempo. Pass `source:"youtube"` only when asked to search YouTube via optional yt-dlp.
+styles that run near it first; measure to know the real tempo. Commons is often busy: kino asks again for about 10 s, then
+uses an older answer; a search that finds no song with all the words lists the closest of kino's own tracks. Pass `source:"youtube"` only when asked to search YouTube via optional yt-dlp.
 
 ```json
 {"tool":"library","topic":"soundtrack","search":"tense cinematic build, 120 bpm"}

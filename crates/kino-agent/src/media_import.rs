@@ -7,18 +7,18 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use kino_render_gpu::FfmpegPipeConfig;
 use kino_render_gpu::ffmpeg_pipe::{
-    MediaProbe, clean_render_credits, hevc_has_alpha, probe_media, read_credits_sidecar,
-    sidecar_path,
+    BACKGROUND_THREADS, MediaProbe, clean_render_credits, hevc_has_alpha, lower_priority,
+    probe_media, read_credits_sidecar, sidecar_path,
 };
 use kino_render_gpu::fit::svg_size;
 use kino_render_gpu::gif_codec::GifDecoder;
 use kino_render_gpu::lut::{CubeLutKind, parse_cube_lut};
 use kino_render_gpu::raster_cache::decode_image_to_rgba;
-use kino_render_gpu::shot_detect::{DetectedShot, ShotDetectionOptions, find_shots_ffmpeg};
+use kino_render_gpu::shot_detect::{DetectedShot, ShotDetectionOptions, find_shots_telling};
 use kino_schema::MAX_UPLOAD_BYTES;
 use kino_store::{MediaLibrary, MediaRecord};
 use kino_text::{FontRegistrationMetadata, FontRegistry};
@@ -66,6 +66,9 @@ const MEDIA_TYPES: [(&str, &str); 25] = [
 pub(crate) const MAX_CLIP_BYTES: u64 = 500 * 1024 * 1024;
 /// The share of the limit a smaller copy aims for.
 const COPY_FILL: f64 = 0.9;
+/// A picture this long plays well as it is: a wide film's copy is often 2048 across. Only a larger
+/// one is kept as a copy of `COPY_LONG_EDGE`.
+const KEPT_LONG_EDGE: u32 = 2048;
 const COPY_LONG_EDGE: u32 = 1920;
 const COPY_SOUND_RATE: f64 = 160_000.0;
 /// The bits each pixel of each frame needs to keep its detail. A copy with fewer to spend gets a
@@ -199,9 +202,11 @@ pub async fn import_media_file_with(
 ) -> Result<ImportedMedia, AgentError> {
     let (root, source) = (library.media_root().to_path_buf(), source.to_path_buf());
     let name = name.map(str::to_string);
-    let mut made = tokio::task::spawn_blocking(move || bring_in(&root, &source, name))
-        .await
-        .map_err(|e| AgentError::Internal(format!("import worker failed: {e}")))??;
+    let mut made = tokio::task::spawn_blocking(crate::import_jobs::carried(move || {
+        bring_in(&root, &source, name)
+    }))
+    .await
+    .map_err(|e| AgentError::Internal(format!("import worker failed: {e}")))??;
     made.record.project_id = project_id;
     made.record.extra.extend(fields);
     let sha = made.record.extra.get(SOURCE_SHA).and_then(Value::as_str);
@@ -320,8 +325,8 @@ fn bring_in(root: &Path, source: &Path, name: Option<String>) -> Result<Imported
         if probe.video_codec.as_deref() == Some("hevc") && !probe.has_alpha {
             probe.has_alpha = hevc_has_alpha(&ffmpeg, &source);
         }
-        // A clip is kept whole up to its own limit, unless its picture is over 1080p.
-        if kind == "video" && probe.width.max(probe.height) <= Some(COPY_LONG_EDGE) {
+        // A clip is kept whole up to its own limit, unless its picture is too large to play well.
+        if kind == "video" && probe.width.max(probe.height) <= Some(KEPT_LONG_EDGE) {
             too_large = facts.len() > MAX_CLIP_BYTES;
         }
         if kind == "video" && probe.width.is_none() {
@@ -361,7 +366,8 @@ fn bring_in(root: &Path, source: &Path, name: Option<String>) -> Result<Imported
         }
         Way::Convert { args, note, .. } => {
             let decoder = probe.as_ref().and_then(MediaProbe::alpha_decoder);
-            convert(&ffmpeg, &source, decoder, &args, &file.path)
+            let seconds = probe.as_ref().and_then(|p| p.duration_secs);
+            convert(&ffmpeg, &source, decoder, &args, seconds, &file.path)
                 .map_err(|e| refused(format!("kino could not convert {name}: {e}")))?;
             note
         }
@@ -397,6 +403,7 @@ fn bring_in(root: &Path, source: &Path, name: Option<String>) -> Result<Imported
     if timed {
         // The waveform the timeline draws and the cut list hears, from the sound only.
         let has_audio = extra.get("hasAudio").and_then(Value::as_bool) == Some(true);
+        crate::import_jobs::tell("reading its sound", 0, 0);
         crate::audio_peaks::keep_peaks(&ffmpeg.ffmpeg_path, &file.path, has_audio);
     }
     file.keep = true;
@@ -531,7 +538,7 @@ fn measure(
                 facts.insert("hasVideo".into(), json!(probe.width.is_some()));
                 facts.insert("width".into(), json!(probe.width));
                 facts.insert("height".into(), json!(probe.height));
-                add_shots(&mut facts, ffmpeg, path, probe.duration_secs);
+                add_shots(&mut facts, ffmpeg, path, &probe);
             }
         }
     }
@@ -543,13 +550,17 @@ fn add_shots(
     facts: &mut Map<String, Value>,
     ffmpeg: &FfmpegPipeConfig,
     path: &Path,
-    duration: Option<f64>,
+    probe: &MediaProbe,
 ) {
     let options = ShotDetectionOptions {
-        duration,
+        duration: probe.duration_secs,
         ..ShotDetectionOptions::default()
     };
-    match find_shots_ffmpeg(ffmpeg, path, options) {
+    let frames = probe.duration_secs.unwrap_or(0.0) * probe.fps.unwrap_or(0.0);
+    let looked = |seen: usize| {
+        crate::import_jobs::tell("looking for its cuts", seen as u64, frames as u64);
+    };
+    match find_shots_telling(ffmpeg, path, options, looked) {
         Ok(found) => {
             let mut holds = json!(found.holds);
             holds["fps"] = json!(found.fps);
@@ -650,7 +661,10 @@ fn smaller_copy(name: &str, size: u64, kind: &str, probe: &MediaProbe) -> Result
             megabytes(size),
             megabytes(limit)
         ),
-        false => format!("{name} is {} with a picture over 1080p", megabytes(size)),
+        false => format!(
+            "{name} has a picture over {KEPT_LONG_EDGE} pixels ({})",
+            megabytes(size)
+        ),
     };
     let Some(duration) = probe.duration_secs.filter(|d| *d > 0.0) else {
         return Err(refused(format!(
@@ -682,9 +696,14 @@ fn smaller_copy(name: &str, size: u64, kind: &str, probe: &MediaProbe) -> Result
     };
     let rate = budget - sound;
     let (width, height) = (probe.width.unwrap_or(0), probe.height.unwrap_or(0));
-    let Some((width, height)) = copy_size(width, height, probe.fps.unwrap_or(30.0), rate) else {
+    let fps = probe.fps.unwrap_or(30.0);
+    let Some((width, height)) = copy_size(width, height, fps, rate) else {
         return Err(refused(format!("{over}. Import a shorter part of it.")));
     };
+    // The limit is no goal: with more than the file itself had, or its picture needs, the copy of
+    // a film came out larger than the film.
+    let needs = COPY_BITS_PER_PIXEL * fps.clamp(1.0, 60.0) * f64::from(width * height);
+    let rate = rate.min(needs.max(size as f64 * 8.0 / duration));
     let start = format!("-map 0:v:0 -map 0:a:0? -map_metadata 0 -vf scale={width}:{height}");
     let (args, ending, mime) = match probe.has_alpha {
         true => (
@@ -727,26 +746,57 @@ fn copy_size(width: u32, height: u32, fps: f64, rate: f64) -> Option<(u32, u32)>
     (long * share >= LEAST_LONG_EDGE.min(long)).then(|| (even(w), even(h)))
 }
 
+/// Writes the file kino keeps, at low priority on a few threads, and says how far it is.
 fn convert(
     ffmpeg: &FfmpegPipeConfig,
     source: &Path,
     decoder: Option<&str>,
     args: &[String],
+    seconds: Option<f64>,
     target: &Path,
 ) -> Result<(), String> {
-    let done = Command::new(&ffmpeg.ffmpeg_path)
+    use std::io::{BufRead, BufReader, Read};
+    let mut command = Command::new(&ffmpeg.ffmpeg_path);
+    lower_priority(&mut command);
+    let mut child = command
         .args(["-hide_banner", "-nostdin", "-v", "error", "-y"])
+        .args(["-nostats", "-progress", "pipe:1"])
+        .args(["-filter_threads", "1", "-threads", BACKGROUND_THREADS])
         .args(decoder.iter().flat_map(|name| ["-c:v", *name]))
         .arg("-i")
         .arg(source)
         .args(args)
+        .args(["-threads", BACKGROUND_THREADS])
         .arg(target)
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|e| format!("FFmpeg did not start: {e}"))?;
-    if done.status.success() {
+    let mut errors = child.stderr.take();
+    let said = std::thread::spawn(move || {
+        let mut said = Vec::new();
+        let _ = errors.as_mut().map(|pipe| pipe.read_to_end(&mut said));
+        String::from_utf8_lossy(&said).into_owned()
+    });
+    let whole = (seconds.unwrap_or(0.0) * 1_000_000.0) as u64;
+    let progress = child.stdout.take().map(BufReader::new);
+    for line in progress
+        .into_iter()
+        .flat_map(|p| p.lines().map_while(Result::ok))
+    {
+        if let Some(at) = line
+            .strip_prefix("out_time_us=")
+            .and_then(|t| t.parse().ok())
+        {
+            crate::import_jobs::tell("making kino's copy", at, whole);
+        }
+    }
+    let status = child.wait().map_err(|e| format!("FFmpeg stopped: {e}"))?;
+    let said = said.join().unwrap_or_default();
+    if status.success() {
         return Ok(());
     }
-    let said = String::from_utf8_lossy(&done.stderr);
     Err(said.lines().next().unwrap_or("FFmpeg stopped").to_string())
 }
 
@@ -986,7 +1036,7 @@ mod tests {
                 panic!("{name}: no copy");
             };
             let copy = root.join(format!("copy.{ending}"));
-            convert(&ffmpeg, &clip, probe.alpha_decoder(), &args, &copy).unwrap();
+            convert(&ffmpeg, &clip, probe.alpha_decoder(), &args, None, &copy).unwrap();
             let (left, right) = alpha_sides(&copy);
             assert!(left < 10 && right > 245, "copy of {name}: {left} {right}");
         }
@@ -1000,6 +1050,21 @@ mod tests {
         assert_eq!(copy_size(1920, 1080, 24.0, 638_000.0), Some((888, 500)));
         assert_eq!(copy_size(1080, 1920, 24.0, 638_000.0), Some((500, 888)));
         assert_eq!(copy_size(1920, 1080, 30.0, 100_000.0), None);
+
+        // A 15 minute film of 300 MB: its copy has at most its own 2.8 Mbit/s, not the limit's 4.
+        let film = MediaProbe {
+            duration_secs: Some(900.0),
+            fps: Some(24.0),
+            width: Some(4096),
+            height: Some(1716),
+            ..MediaProbe::default()
+        };
+        let copy = smaller_copy("film.mp4", 300 << 20, "video", &film);
+        let Ok(Way::Convert { args, .. }) = copy else {
+            panic!("no copy");
+        };
+        let at = args.iter().position(|arg| arg == "-maxrate").unwrap();
+        assert_eq!(args[at + 1], "2796202");
     }
 
     #[tokio::test]

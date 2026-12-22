@@ -23,6 +23,25 @@ use serde_json::Value;
 
 use crate::{FfmpegPipeConfig, RenderError};
 
+/// The threads FFmpeg decodes and encodes with when nobody waits on each frame (an import, a
+/// search for cuts): the other cores stay free for the preview and the person's own programs.
+pub const BACKGROUND_THREADS: &str = "4";
+
+/// FFmpeg runs at low priority, so the preview and an export keep the fast cores.
+pub fn lower_priority(command: &mut Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: setpriority is async-signal-safe and changes only the new child process.
+        unsafe {
+            command.pre_exec(|| {
+                libc::setpriority(libc::PRIO_PROCESS as _, 0, 10);
+                Ok(())
+            });
+        }
+    }
+}
+
 /// Shared raw RGBA frame buffer used across export, look, GIF, ZIP, and shot-detection modules.
 /// Decouples these modules from `GpuCompositor` with zero circular dependencies.
 #[derive(Debug, Clone, PartialEq, Eq)]

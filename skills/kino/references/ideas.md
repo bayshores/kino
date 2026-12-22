@@ -28,7 +28,7 @@ Contents: Sketch several · Before you build · The story · What to look for ·
      else their first 4 s.
 4. **Read the sheet**: say what each row shows with its name covered. The sheet says which rows
    hardly move, name the same things, or repeat a recent video, and puts each one chance did not
-   draw beside your `obvious`: read the two together and say what really differs. None worth telling a friend about:
+   pick from your list beside your `obvious`: read the two together and say what really differs. None worth telling a friend about:
    draw again. Take the winner further alone (one idea, or `look {mode:"variants", layer, programs}`
    on it), then plan the video around it.
 

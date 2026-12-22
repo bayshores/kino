@@ -32,7 +32,7 @@ const WAITS: [u64; 4] = [1, 2, 4, 6];
 /// The most one request waits in all.
 const WAIT_IN_ALL: u64 = 20;
 /// The seconds waited before each new try of a busy search, when Commons names no wait.
-const SEARCH_WAITS: [u64; 3] = [1, 2, 4];
+const SEARCH_WAITS: [u64; 6] = [1, 1, 1, 2, 2, 3];
 /// Clips asked for (the most a search lists, and some more, as some are left out).
 const CLIPS_ASKED: usize = 21;
 /// A test waits no real seconds.
@@ -433,6 +433,19 @@ async fn searched<T: Default>(
     if let Some(kept) = crate::footage_finder::kept_answer(&file) {
         return (Ok(kept), T::default());
     }
+    let (answer, other) = asked_again(words, audio, &file, meanwhile).await;
+    // An older answer is better than none: files on Commons stay.
+    let older = |why| crate::footage_finder::older_answer(&file).ok_or(why);
+    (answer.or_else(older), other)
+}
+
+/// [`searched`] without the kept answers; a good one is kept in `file`.
+async fn asked_again<T: Default>(
+    words: &str,
+    audio: bool,
+    file: &std::path::Path,
+    meanwhile: impl Future<Output = T>,
+) -> (Result<Value, Refused>, T) {
     let most = if audio { SOUNDS_ASKED } else { CLIPS_ASKED };
     if let Some(left) = still_waiting() {
         if left > SECOND * SHORT_WAIT_SECONDS as u32 {
@@ -449,7 +462,7 @@ async fn searched<T: Default>(
     }
     let (mut why, mut after) = match search_once(words, audio, most).await {
         Ok(body) => {
-            crate::footage_finder::keep_answer(&file, &body);
+            crate::footage_finder::keep_answer(file, &body);
             return (Ok(body), T::default());
         }
         Err(Trouble::No(why)) => return (Err(why), meanwhile.await),
@@ -464,7 +477,7 @@ async fn searched<T: Default>(
             tokio::time::sleep(SECOND * wait as u32).await;
             match search_once(words, audio, most).await {
                 Ok(body) => {
-                    crate::footage_finder::keep_answer(&file, &body);
+                    crate::footage_finder::keep_answer(file, &body);
                     return Ok(body);
                 }
                 Err(Trouble::No(why)) => return Err(why),
@@ -892,7 +905,8 @@ async fn download(file: &CommonsFile, limit: u64) -> Result<std::path::PathBuf, 
     if response.content_length().is_some_and(|n| n > limit) {
         return Err(over());
     }
-    let folder = std::env::temp_dir().join(format!("kino-commons-{}", uuid::Uuid::new_v4()));
+    let folder = crate::import_jobs::download_folder("commons");
+    let whole = response.content_length().unwrap_or(file.bytes);
     let target = folder.join(format!("file.{}", file.ending));
     let written = async {
         let failed = |e: &dyn std::fmt::Display| {
@@ -910,6 +924,7 @@ async fn download(file: &CommonsFile, limit: u64) -> Result<std::path::PathBuf, 
                 return Err(over());
             }
             std::io::Write::write_all(&mut out, &chunk).map_err(|e| failed(&e))?;
+            crate::import_jobs::tell("downloading", size, whole);
         }
         Ok(())
     }

@@ -3916,6 +3916,7 @@ dependencies = [
  "kino-quality",
  "kino-schema",
  "kino-text",
+ "libc",
  "lru",
  "objc2 0.6.5",
  "objc2-core-foundation",

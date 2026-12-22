@@ -12,8 +12,9 @@ use kino_ops::world_matrix_of;
 use kino_quality::check_view::ink_box;
 use kino_render_gpu::ffmpeg_pipe::RgbaFrameBuffer;
 use kino_render_gpu::fit;
+use kino_render_gpu::key_frames::key_frames;
 use kino_render_gpu::look::{
-    CropRect, FRAMES_MOST, LookCanvas, LookTile, PAGE_WIDTH, SHEET_FRAMES, STRIP_TILES,
+    CropRect, FRAMES_MOST, LookCanvas, LookTile, PAGE_WIDTH, SHEET_FRAMES, STRIP_TILES, TILE_GAP,
     TILE_LONG_EDGE, TIMES_MOST, ZOOM_EDGE, changed_pixels, compose_sheet, even_times,
     render_single_frame, sheet_times, tile_size,
 };
@@ -46,6 +47,11 @@ const SOURCE_EDGE: u32 = 1280;
 const CLIPS_A_PAGE: usize = 7;
 /// The most chosen times `source` draws of one file in one picture.
 const SOURCE_TIMES: usize = 24;
+/// A film this long is shown whole on one sheet, from its key frames.
+const FILM_SECONDS: f64 = 60.0;
+/// The pictures of that sheet (whole rows of them) and their long edge: 8 across a 16:9 page.
+const FILM_FRAMES: usize = 96;
+const FILM_EDGE: u32 = 192;
 const CLIP_HEIGHT: u32 = 120;
 const CLIP_FRAMES: usize = 6;
 const WHITE: [u8; 4] = [0xff, 0xff, 0xff, 0xff];
@@ -1188,7 +1194,10 @@ impl<'a> LookAt<'a> {
                 Ok((scene, layer))
                     if matches!(layer.layer_type, LayerType::Video | LayerType::Image) =>
                 {
-                    if layer.layer_type == LayerType::Video && !self.input["times"].is_null() {
+                    let asks = |key: &str| !self.input[key].is_null();
+                    if layer.layer_type == LayerType::Video
+                        && ["times", "from", "to"].into_iter().any(asks)
+                    {
                         self.one_clip(&self.record(&layer.src)?)?
                     } else {
                         self.layer_source(scene, layer)?
@@ -1234,8 +1243,85 @@ impl<'a> LookAt<'a> {
         )
     }
 
+    /// The part of a clip `from` and `to` name, else all of it.
+    fn part_of(&self, clip: &Clip) -> Result<(f64, f64), AgentError> {
+        let time = |key: &str, other: f64| {
+            crate::footage_finder::number(self.input.get(key))
+                .map_or(other, |t| t.clamp(0.0, clip.duration))
+        };
+        let (from, to) = (time("from", 0.0), time("to", clip.duration));
+        if to - from < 0.1 {
+            return Err(bad(format!(
+                "from {from} to {to} is no part of {}: from comes before to, in seconds of the file.",
+                clip.described()
+            )));
+        }
+        Ok((from, to))
+    }
+
+    /// A long film, or a part of it, as one sheet of its key frames: every moment of it in one
+    /// picture without decoding the film. `None` when it has too few key frames for that.
+    fn whole_film(
+        &self,
+        clip: &Clip,
+        (from, to): (f64, f64),
+    ) -> Result<Option<ToolResponse>, AgentError> {
+        let (w, h, _) = tile_size(clip.width, clip.height, FILM_EDGE);
+        let fit = |side: u32| ((PAGE_WIDTH + TILE_GAP) / (side + TILE_GAP)).max(1) as usize;
+        let columns = fit(w);
+        let most = columns * FILM_FRAMES.div_ceil(columns).min(fit(h));
+        let id = clip.src.rsplit('/').next().unwrap_or(clip.src);
+        let file = self.media.library().media_path(id);
+        // A file FFmpeg cannot read this way is drawn like any other clip.
+        let config = kino_render_gpu::FfmpegPipeConfig::default();
+        let frames = key_frames(&config, &file, (from, to), (w, h), most).unwrap_or_default();
+        if frames.len() <= SHEET_FRAMES {
+            return Ok(None);
+        }
+        let tenth = |t: f64| (t * 10.0).round() / 10.0;
+        let times: Vec<f64> = frames.iter().map(|(time, _)| tenth(*time)).collect();
+        let tiles = frames
+            .into_iter()
+            .zip(&times)
+            .map(|((_, frame), time)| tile(frame, format!("{time}s"), (w, h)))
+            .collect::<Result<Vec<_>, _>>()?;
+        let page = compose_sheet(&tiles, columns, w, h)?;
+        let every = tenth((to - from) / tiles.len() as f64);
+        let whole = from <= 0.0 && to >= clip.duration;
+        let next = format!(
+            "look {{mode:\"source\", layer:{}, from:{}, to:{}}}",
+            json!(clip.name),
+            tenth(from + (to - from) / 4.0),
+            tenth(from + (to - from) / 2.0)
+        );
+        let text = format!(
+            "source {}: {} on one sheet, {} frames, one about every {every} s, each marked with its second in the file.\nExact frames: times:[...] (file seconds). A closer look at one part: {next}",
+            clip.described(),
+            if whole {
+                "the whole film".to_string()
+            } else {
+                format!("{} to {} s", tenth(from), tenth(to))
+            },
+            tiles.len()
+        );
+        let data = json!({ "file": clip.json(), "times": times });
+        self.answer("source", &[page], text, data).map(Some)
+    }
+
     fn one_clip(&self, clip: &Clip) -> Result<ToolResponse, AgentError> {
         let last = (clip.duration - 1.0 / 30.0).max(0.0);
+        let (from, to) = match clip.video {
+            true => self.part_of(clip)?,
+            false => (0.0, clip.duration),
+        };
+        if clip.video
+            && self.input["times"].is_null()
+            && to - from >= FILM_SECONDS / 2.0
+            && clip.duration >= FILM_SECONDS
+            && let Some(sheet) = self.whole_film(clip, (from, to))?
+        {
+            return Ok(sheet);
+        }
         let mut not_drawn = Vec::new();
         let times: Vec<f64> = match self.asked_times()? {
             Some(mut times) => {
@@ -1243,7 +1329,7 @@ impl<'a> LookAt<'a> {
                 times.iter().map(|t| sec(t.min(last))).collect()
             }
             None if clip.video => (0..SHEET_FRAMES)
-                .map(|i| sec((i as f64 + 0.5) / SHEET_FRAMES as f64 * clip.duration))
+                .map(|i| sec(from + (i as f64 + 0.5) / SHEET_FRAMES as f64 * (to - from)))
                 .collect(),
             None => vec![0.0],
         };
@@ -1557,6 +1643,17 @@ impl<'a> LookAt<'a> {
                     .to_string(),
             ));
         }
+        // One film and nothing else: all of it, not six frames of it.
+        if let [film] = clips.as_slice()
+            && film.video
+            && film.duration >= FILM_SECONDS
+        {
+            let mut answer = self.one_clip(film)?;
+            for line in self.heroes {
+                answer.text.push_str(&format!("\n{line}"));
+            }
+            return Ok(answer);
+        }
         clips.sort_by_key(|clip| clip.name.to_lowercase());
         let pages = clips.len().div_ceil(CLIPS_A_PAGE);
         let page = (self.input["page"].as_u64().unwrap_or(1) as usize).clamp(1, pages);
@@ -1623,7 +1720,7 @@ impl<'a> LookAt<'a> {
         // The best moments, ranked once the clips are measured (look {mode:"heroes"}).
         lines.extend(self.heroes.iter().cloned());
         let mut text = format!(
-            "source: {}{}\n{}\nOne clip: look {{mode:\"source\", layer:\"<file or layer>\", times:[...]}} (file seconds).",
+            "source: {}{}\n{}\nOne clip: look {{mode:\"source\", layer:\"<file or layer>\"}} (a film of a minute or more whole on one sheet), or its times:[...] (file seconds).",
             plural(clips.len(), "file"),
             if pages > 1 {
                 format!(", page {page} of {pages}")

@@ -51,12 +51,15 @@ B-roll on the spoken word
 - Before you choose a crop for a clip, `look {mode:"source", layer}` shows its whole frame with
   the crop; never guess where the subject is. The framing reference has the steps.
 - After import, `look {mode:"source"}` (no layer) shows every clip and picture of the project,
-  3 to 6 frames each; `layer:"<file name>"` one clip in 12 frames (a found clip's shot code
+  3 to 6 frames each; `layer:"<file name>"` one clip in 12 frames, and a film of a minute or more
+  whole on one sheet (up to 96 key frames, each with its second; about 2 s of work): look at it
+  before you choose shots, then closer with `from`, `to` (a found clip's shot code
   such as F4.13, a media id or a src works too: see and hear a clip no layer plays before the
   board, no add_layer; adds its sound line: heard lines, language, sounds, level; a read, so
   it works while a stop waits); `times:[…]` those file seconds. No FFmpeg contact sheets or
   frame grabs of your own.
-- A clip of at most 1920 px is kept as it is up to 500 MB; a larger one, or a sound over 100 MB, imports as kino's smaller copy (the answer says so): never re-encode it. A file imported again keeps the credit (license, author, source) given before; new fields merge in. A see-through clip (ProRes 4444, VP9, HEVC) stays see-through in any copy.
+- A clip of at most 2048 px is kept as it is up to 500 MB; a larger one, or a sound over 100 MB, imports as kino's smaller copy (the answer says so): never re-encode it. A file imported again keeps the credit (license, author, source) given before; new fields merge in. A see-through clip (ProRes 4444, VP9, HEVC) stays see-through in any copy.
+- An import that takes over 50 s answers how far it is (`downloading: 120 of 270 MB`) and goes on; the same call joins it and gives the finished answer. The `kino` command waits to the end and prints how far it is.
 
 ## Cutting and skipping inside a clip
 

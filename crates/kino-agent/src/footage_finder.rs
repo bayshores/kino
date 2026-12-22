@@ -1365,6 +1365,12 @@ fn now_ms() -> f64 {
         .map_or(0.0, |d| d.as_millis() as f64)
 }
 
+/// What a kept answer says at any age, for a site that does not answer now.
+pub(crate) fn older_answer(file: &Path) -> Option<Value> {
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+    saved.get_mut("results").map(Value::take)
+}
+
 /// What a kept answer says while it is still fresh, or `None`.
 pub(crate) fn kept_answer(file: &Path) -> Option<Value> {
     let mut saved: Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;

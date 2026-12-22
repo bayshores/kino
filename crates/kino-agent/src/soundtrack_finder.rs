@@ -3508,6 +3508,10 @@ fn sound_words(search: &str) -> (String, Option<f64>) {
     (words.join(" "), tempo)
 }
 
+/// Said when the songs found have only some of the words.
+const SOME_WORDS: &str =
+    "Wikimedia Commons: no song has all of these words; these have some of them.";
+
 /// Songs of Wikimedia Commons for a search, and what to say about them. A search that names a
 /// tempo asks for the style that sits at it, and for its other words only when that finds few.
 async fn fetch_commons(svc: &AgentService, words: &str) -> (Vec<Value>, Vec<String>) {
@@ -3543,6 +3547,19 @@ async fn fetch_commons(svc: &AgentService, words: &str) -> (Vec<Value>, Vec<Stri
                 break;
             }
         }
+    }
+    // A search needs every word in a file's title or description. When no file has them all, those
+    // with the most of them.
+    let some = sound.split(' ').collect::<Vec<_>>();
+    if found.is_empty()
+        && notes.is_empty()
+        && some.len() > 1
+        && let Ok(songs) =
+            crate::commons::songs(svc, &some.join(" OR "), limit, RESULTS_LIMIT).await
+        && !songs.is_empty()
+    {
+        found = songs;
+        notes.push(SOME_WORDS.to_string());
     }
     if found.is_empty() && notes.is_empty() {
         notes.push("Wikimedia Commons: no song for these words; it matches titles and descriptions, so name one style (\"drum and bass\", \"piano\").".to_string());
@@ -5513,6 +5530,20 @@ async fn handle_search(
             fmt_num(entry["seconds"].as_f64().unwrap_or(0.0)),
             license_tag(entry)
         ));
+    }
+    // No song for all the words: kino's own tracks closest to them, which need no site.
+    if (results.is_empty() || notes.iter().any(|note| note == SOME_WORDS))
+        && let Some(catalog) = crate::sound_library::load_catalog(sc.svc)
+    {
+        let (own, _) = crate::library_sounds::find_music(&catalog.music, &words);
+        if !own.is_empty() {
+            lines.push(
+                "kino's own tracks closest to these words (project {action:\"import\", file:\"music:<id>\"}):"
+                    .to_string(),
+            );
+        }
+        let own = own.iter().take(3);
+        lines.extend(own.map(|track| crate::library_sounds::track_line(track)));
     }
     lines.extend(notes.clone());
     lines.push(if results.is_empty() {
