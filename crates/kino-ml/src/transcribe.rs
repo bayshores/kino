@@ -833,7 +833,8 @@ pub fn with_cuts(words: &[SnappedWord], db: &[f32], duration: f64) -> (Vec<Trans
                 best = frame as f64 * FRAME_SECONDS + FRAME_SECONDS * 0.5;
             }
         }
-        best.clamp(from, to)
+        // A word heard up to (or a little past) the end of the file leaves no room after it.
+        best.clamp(from.min(to), to)
     };
 
     let mut out = Vec::with_capacity(words.len());
@@ -2254,6 +2255,9 @@ mod tests {
         assert_eq!(final_words.len(), 3);
         assert!(final_words[0].cut_sec.unwrap() <= final_words[0].start_sec);
         assert!(tail >= final_words[2].end_sec);
+        // A last word that ends past the end of the file still has a tail.
+        let (_, tail) = with_cuts(&with_unc, &env.db, with_unc[2].end - 0.02);
+        assert!(tail <= with_unc[2].end);
 
         // Verify conversion to kino_audio_plan::speech::Transcript.
         let result = TranscriptResult {
