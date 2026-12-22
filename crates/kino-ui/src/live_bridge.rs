@@ -3043,10 +3043,7 @@ async fn launch_swarm_on_project(
             .join("swarms")
             .join(format!("{}-{}", session.id, worker.spec.id));
         let _ = std::fs::create_dir_all(&worker_dir);
-        let mut env_overrides = std::collections::BTreeMap::new();
-        if let Some(p) = agent_env.get("PATH") {
-            env_overrides.insert("PATH".to_string(), p.clone());
-        }
+        let mut env_overrides = agent_process_env(&service.config().data_dir, &agent_env);
         env_overrides.insert("KINO_AGENT_NAME".to_string(), worker.agent_name.clone());
         env_overrides.insert(
             "KINO_AGENT_APP".to_string(),
@@ -5259,11 +5256,7 @@ fn start_agent_run<'a>(
             },
             stream: true,
             watches_video,
-            // The agent gets the same wide PATH, so its own node, ffmpeg and tools resolve.
-            env_overrides: agent_env
-                .get("PATH")
-                .map(|p| std::collections::BTreeMap::from([("PATH".to_string(), p.clone())]))
-                .unwrap_or_default(),
+            env_overrides: agent_process_env(&service.config().data_dir, &agent_env),
         };
 
         let svc_bg = service.clone();
@@ -9020,6 +9013,18 @@ fn agent_mcp_args(data_dir: &Path, home: Option<&String>) -> Vec<String> {
     ]
 }
 
+/// What an agent's process gets on top of the usual variables: the wide PATH, so its own node,
+/// ffmpeg and tools resolve, and this app's data folder. The person's agent often has kino in its
+/// own settings too, and those tools must reach this app's videos, not another kino's.
+fn agent_process_env(
+    data_dir: &Path,
+    env: &std::collections::HashMap<String, String>,
+) -> std::collections::BTreeMap<String, String> {
+    let folder = ("KINO_DATA_DIR".to_string(), data_dir.display().to_string());
+    let path = env.get("PATH").map(|p| ("PATH".to_string(), p.clone()));
+    std::iter::once(folder).chain(path).collect()
+}
+
 /// The agent app's program: its override variable first (`none` turns it off), then every folder
 /// in `env`'s PATH, which `ReadyProbe::effective_env` widens to the login shell's PATH and common
 /// tool homes. A Finder-opened app's own PATH is only `/usr/bin:/bin:...`.
@@ -9344,6 +9349,11 @@ mod tests {
                 "mcp".to_string()
             ]
         );
+        // kino tools the agent has in its own settings follow the same folder.
+        let env = std::collections::HashMap::from([("PATH".to_string(), "/bin".to_string())]);
+        let given = agent_process_env(&other, &env);
+        assert_eq!(given["KINO_DATA_DIR"], other.display().to_string());
+        assert_eq!(given["PATH"], "/bin");
     }
 
     #[test]
