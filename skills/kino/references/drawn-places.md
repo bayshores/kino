@@ -59,6 +59,8 @@ Everything else of a program works: `param`, inputs, `pulse`, `state(uv)` of its
 `letters(p, deep)`: the layer's own ink as a solid. Move one by taking its place away: `ball(p - vec3f(960.0, 500.0, 300.0), 90.0)`.
 
 - `min(a, b)` is both, `max(a, b)` what they share, `max(a, -b)` cuts b out of a, `smin(a, b, 40.0)` melts them together.
+- Any other layer as a solid: for `//! input mark` it is `mark_solid(p, wide, deep)`, around 0, its box `wide` across. A
+  word that melts into a logo, a figure or a real shape: `mix(letters(p, 90.0), mark_solid(p - vec3f(960.0, 540.0, 0.0), 700.0, 90.0), t)`.
 - `every(p, vec3f(900.0, 0.0, 900.0))` repeats a thing for ever; `cell_of(p, gap)` numbers the cells, so
   `hash(id.xz)` makes each different. Keep each thing smaller than its cell.
 - Hills, waves, bark: add `noise3(p * 0.01) * 30.0` or `sin` to the distance. Turn a part of `p` with `rot(angle) * p.xz`.

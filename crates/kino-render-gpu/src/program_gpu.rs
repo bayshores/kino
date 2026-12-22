@@ -66,10 +66,18 @@ const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Cells a side of the grid that tells where a picture's ink is.
 const INK_GRID: u32 = 1_024;
 /// Bindings that hold several pictures: the earlier frames, and each picture's motion.
-const ARRAYS: [u32; 3] = [8, 14, 16];
+const ARRAYS: [u32; 4] = [8, 14, 16, binding::RIMS];
+/// How many cells a distance field has for a picture of this size.
+fn edge_grid([w, h]: [u32; 2]) -> [u32; 2] {
+    let shrink = (EDGE_GRID as f32 / w.max(h).max(1) as f32).min(1.0);
+    [w, h].map(|side| ((side as f32 * shrink).round() as u32).max(1))
+}
+
 /// The binding numbers of a program's pictures, in the order `bind` lists them.
 fn pictures() -> impl Iterator<Item = u32> {
-    (2..binding::ROWS).chain((4..kino_program::MAX_INPUTS).map(binding::input))
+    (2..binding::ROWS)
+        .chain((4..kino_program::MAX_INPUTS).map(binding::input))
+        .chain([binding::RIMS])
 }
 
 /// A place through a perspective, as WGSL lays a `mat3x3f` out: three columns of four.
@@ -116,6 +124,8 @@ pub(crate) struct ProgramViews {
     pub from: Option<wgpu::TextureView>,
     /// How much ink each part of the pictures holds.
     pub inks: Option<wgpu::TextureView>,
+    /// How far each spot is from the outline of each input.
+    pub rims: Option<wgpu::TextureView>,
     /// The lists of numbers it reads.
     pub lists: Option<wgpu::Buffer>,
 }
@@ -538,6 +548,7 @@ impl ProgramStore {
             &views.inputs[5],
             &views.inputs[6],
             &views.inputs[7],
+            &views.rims,
         ];
         let mut entries = vec![
             wgpu::BindGroupEntry {
@@ -649,24 +660,71 @@ impl ProgramStore {
         layer: &RenderTarget,
         units_per_pixel: f32,
     ) -> wgpu::TextureView {
-        let long = layer.width.max(layer.height).max(1);
-        let shrink = (EDGE_GRID as f32 / long as f32).min(1.0);
-        let w = ((layer.width as f32 * shrink).round() as u32).max(1);
-        let h = ((layer.height as f32 * shrink).round() as u32).max(1);
+        let [w, h] = edge_grid([layer.width, layer.height]);
+        let done = make_texture(device, "program-edge", [w, h, 1], 1, 1, STATE_FORMAT)
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let unit = units_per_pixel * layer.width as f32 / w as f32;
+        self.draw_edges(device, queue, enc, (&layer.view, &done), ([w, h], unit));
+        done
+    }
+
+    /// The same for each input in `wanted` (bit 1 the first), a page each. `scene` is how wide it is.
+    pub(crate) fn rims(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        enc: &mut wgpu::CommandEncoder,
+        (views, wanted): (&ProgramViews, u32),
+        (canvas, scene): ([u32; 2], f32),
+    ) -> Option<wgpu::TextureView> {
+        if wanted == 0 {
+            return None;
+        }
+        let [w, h] = edge_grid(canvas);
+        // The first bit is the layer's own.
+        let pages = 31 - wanted.leading_zeros();
+        let all = make_texture(device, "program-rims", [w, h, pages], 1, 1, STATE_FORMAT);
+        for (i, picture) in views.inputs.iter().enumerate() {
+            let Some(picture) = picture.as_ref().filter(|_| wanted & (2 << i) != 0) else {
+                continue;
+            };
+            let page = all.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2),
+                base_array_layer: i as u32,
+                array_layer_count: Some(1),
+                ..Default::default()
+            });
+            let grid = ([w, h], scene / w as f32);
+            self.draw_edges(device, queue, enc, (picture, &page), grid);
+        }
+        Some(all.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        }))
+    }
+
+    /// Draws the distance field of `picture` into `done`, a grid of cells `unit` scene units wide.
+    fn draw_edges(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        enc: &mut wgpu::CommandEncoder,
+        (picture, done): (&wgpu::TextureView, &wgpu::TextureView),
+        ([w, h], unit): ([u32; 2], f32),
+    ) {
         let cells = wgpu::TextureFormat::Rgba32Float;
         let make = |label| {
             make_texture(device, label, [w, h, 1], 1, 1, cells)
                 .create_view(&wgpu::TextureViewDescriptor::default())
         };
         let (mut from, mut to) = (make("program-edge-a"), make("program-edge-b"));
-        let unit = units_per_pixel / shrink;
         let grid = |jump: u32| [w as f32, h as f32, jump as f32, unit];
         self.helper(
             device,
             queue,
             enc,
             ("fs_edge_start", grid(0)),
-            &layer.view,
+            picture,
             (&from, cells),
         );
         let mut jump = w.max(h).next_power_of_two() / 2;
@@ -682,17 +740,14 @@ impl ProgramStore {
             std::mem::swap(&mut from, &mut to);
             jump /= 2;
         }
-        let done = make_texture(device, "program-edge", [w, h, 1], 1, 1, STATE_FORMAT)
-            .create_view(&wgpu::TextureViewDescriptor::default());
         self.helper(
             device,
             queue,
             enc,
             ("fs_edge_done", grid(0)),
             &from,
-            (&done, STATE_FORMAT),
+            (done, STATE_FORMAT),
         );
-        done
     }
 
     /// How much ink each part of the pictures in `wanted` (a bit each) holds, halved down to one

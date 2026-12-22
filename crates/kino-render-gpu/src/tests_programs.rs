@@ -205,6 +205,47 @@ fn eight_inputs_each_show_their_own_layer() {
 }
 
 #[test]
+fn a_shape_melts_into_the_outline_of_another_layer_flat_and_solid() {
+    let mut comp = GpuCompositor::new().expect("a GPU");
+    // The circle is 60 wide, the red box 120 x 80.
+    let mut of = |body: &str| {
+        let mut doc = stage(&format!("//! input coin\n{body}"), &[("coin", "dot")]);
+        doc.scenes[0].layers[0].visible = false;
+        if body.contains("solid") {
+            // A place is seen through its layer: the whole frame.
+            let card = &mut doc.scenes[0].layers[1];
+            [card.x, card.y, card.width, card.height] = [0.0, 0.0, W.into(), H.into()];
+        }
+        draw(&mut comp, &doc, 1.0).expect("draws")
+    };
+    let lit = |frame: &[u8], x: u32, y: u32| at(frame, x, y)[1] > 128;
+    let white = "return vec4f(vec3f(step(";
+    let flat = of(&format!(
+        "fn paint(uv: vec2f) -> vec4f {{ {white}coin_fit_edge(uv), 0.0)), 1.0); }}"
+    ));
+    assert!(lit(&flat, 100, 80) && lit(&flat, 45, 80) && !lit(&flat, 45, 45));
+    let far = "fn paint(uv: vec2f) -> vec4f { return vec4f(vec3f(coin_edge(uv) / 255.0), 1.0); }";
+    let gray = at(&of(far), 150, 80)[0];
+    assert!(
+        gray.abs_diff(70) <= 2,
+        "70 from the circle's side, not {gray}"
+    );
+    let solid = |shape: &str| {
+        format!(
+            "fn solid(p: vec3f) -> f32 {{ return {shape}; }}\nfn skin(p: vec3f, n: vec3f) -> vec4f {{ return vec4f(1.0, 1.0, 1.0, 0.0); }}\nfn look(s: Spot) -> vec4f {{ return vec4f(s.color, 1.0); }}"
+        )
+    };
+    let round = of(&solid("coin_solid(p - vec3f(250.0, 80.0, 0.0), 60.0, 2.0)"));
+    assert!(lit(&round, 250, 80) && lit(&round, 224, 80) && !lit(&round, 224, 54));
+    // Most of the way to a square of the same size it has grown corners.
+    let square = "block(p - vec3f(250.0, 80.0, 0.0), vec3f(30.0, 30.0, 1.0), 0.0)";
+    let nearly = of(&solid(&format!(
+        "mix(coin_solid(p - vec3f(250.0, 80.0, 0.0), 60.0, 2.0), {square}, 0.8)"
+    )));
+    assert!(lit(&nearly, 226, 56) && !lit(&round, 226, 56) && !lit(&nearly, 215, 80));
+}
+
+#[test]
 fn an_input_drawn_finer_is_sharp_close_up_and_the_same_from_afar() {
     let mut comp = GpuCompositor::new().expect("a GPU");
     let mut of = |finer: &str, near: f64| {

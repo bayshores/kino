@@ -67,6 +67,8 @@ struct KinoFrame {
 @group(0) @binding(19) var k_in5: texture_2d<f32>;
 @group(0) @binding(20) var k_in6: texture_2d<f32>;
 @group(0) @binding(21) var k_in7: texture_2d<f32>;
+// how far each spot is from the outline of each input
+@group(0) @binding(22) var k_rims: texture_2d_array<f32>;
 
 var<private> time: f32;
 var<private> progress: f32;
@@ -132,6 +134,15 @@ var<private> k_ink6: bool;
 var<private> k_ink7: bool;
 var<private> k_ink8: bool;
 var<private> k_ink9: bool;
+// the inputs whose outline is read
+var<private> k_rim1: bool;
+var<private> k_rim2: bool;
+var<private> k_rim3: bool;
+var<private> k_rim4: bool;
+var<private> k_rim5: bool;
+var<private> k_rim6: bool;
+var<private> k_rim7: bool;
+var<private> k_rim8: bool;
 // And where it asks for one band of the music.
 var<private> k_band: bool;
 // where the surface last read a picture
@@ -202,6 +213,13 @@ fn k_canvas(uv: vec2f) -> vec2f { return k_through(k_u.to_canvas, uv); }
 fn k_local(c: vec2f) -> vec2f { return k_through(k_u.to_local, c); }
 fn k_canvas_in(i: i32, uv: vec2f) -> vec2f { return k_through(k_u.in_canvas[i], uv); }
 // Motion at a place on the canvas, as uv of this layer's box, or of input i's box.
+fn k_rim(n: i32, c: vec2f) -> f32 { return textureSampleLevel(k_rims, k_samp, clamp(c, vec2f(0.0), vec2f(1.0)), n, 0.0).x; }
+// The outline of an input fitted to this layer, in this layer's own scene pixels.
+fn k_rim_fit(n: i32, uv: vec2f) -> f32 {
+    let start = k_canvas_in(n, vec2f(0.0, 0.5));
+    let wide = length((k_canvas_in(n, vec2f(1.0, 0.5)) - start) * k_u.res.xy) / k_u.misc.y;
+    return k_rim(n, k_canvas_in(n, uv)) * k_u.box.x / max(wide, 1e-3);
+}
 fn k_moved(n: i32, c: vec2f) -> vec2f { return textureSampleLevel(k_flow, k_samp, clamp(c, vec2f(0.0), vec2f(1.0)), n, 0.0).xy; }
 fn k_moved_here(n: i32, c: vec2f) -> vec2f { return k_local(c + k_moved(n, c)) - k_local(c); }
 fn k_moved_in(i: i32, uv: vec2f) -> vec2f {

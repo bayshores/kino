@@ -78,9 +78,56 @@ pub struct Program {
     /// shot's.
     pub step_inks: u32,
     pub draw_inks: u32,
+    /// The inputs whose outline they read: bit 1 the first, and on.
+    pub step_rims: u32,
+    pub draw_rims: u32,
     /// The pictures the drawing functions read at other moments.
     pub times: Times,
 }
+
+/// WGSL's functions that a program's setting, input or function is easily named after.
+const WGSL_OWN: [&str; 40] = [
+    "abs",
+    "acos",
+    "all",
+    "any",
+    "asin",
+    "atan",
+    "ceil",
+    "clamp",
+    "cos",
+    "cross",
+    "degrees",
+    "distance",
+    "dot",
+    "exp",
+    "floor",
+    "fract",
+    "length",
+    "log",
+    "max",
+    "min",
+    "mix",
+    "modf",
+    "normalize",
+    "pow",
+    "radians",
+    "reflect",
+    "refract",
+    "round",
+    "saturate",
+    "select",
+    "sign",
+    "sin",
+    "smoothstep",
+    "sqrt",
+    "step",
+    "tan",
+    "tanh",
+    "transpose",
+    "trunc",
+    "exp2",
+];
 
 /// Binding numbers in prelude.wgsl.
 pub mod binding {
@@ -96,6 +143,8 @@ pub mod binding {
     pub const FROM: u32 = 15;
     /// The lists of numbers the program reads.
     pub const ROWS: u32 = 17;
+    /// The outlines of the inputs.
+    pub const RIMS: u32 = 22;
     /// Every picture a `step` leaves behind, as bits.
     pub const STATES: u32 = (1 << 4) | (1 << 5) | (1 << 13);
 }
@@ -114,6 +163,7 @@ struct Reads {
     bits: u32,
     moves: u32,
     inks: u32,
+    rims: u32,
     times: Times,
 }
 
@@ -140,6 +190,7 @@ fn reads(module: &naga::Module, info: &ModuleInfo, wanted: impl Fn(&str) -> bool
             for (mark, marked) in [
                 ("k_moves", &mut out.moves),
                 ("k_ink", &mut out.inks),
+                ("k_rim", &mut out.rims),
                 ("k_back", &mut out.times.back),
                 ("k_ahead", &mut out.times.ahead),
             ] {
@@ -148,6 +199,10 @@ fn reads(module: &naga::Module, info: &ModuleInfo, wanted: impl Fn(&str) -> bool
                 }
             }
         }
+    }
+    // An outline is found in the input's picture.
+    for i in (0..crate::MAX_INPUTS).filter(|i| out.rims & (2 << i) != 0) {
+        out.bits |= 1 << binding::input(i);
     }
     out
 }
@@ -918,6 +973,24 @@ fn whole(code: &str) -> Result<Program, ProgramError> {
              fn {name}_fit_flow(uv: vec2f) -> vec2f {{ k_moves{n} = true; return k_moved_in({i}, uv); }}",
             n = i + 1
         );
+        let n = i + 1;
+        let mut shapes = vec![
+            ("edge", "uv: vec2f", format!("k_rim({i}, k_canvas(uv))")),
+            ("fit_edge", "uv: vec2f", format!("k_rim_fit({i}, uv)")),
+        ];
+        if has_world {
+            let plate = format!("k_input_plate({i}, p, wide, deep)");
+            shapes.push(("solid", "p: vec3f, wide: f32, deep: f32", plate));
+        }
+        for (what, takes, read) in shapes {
+            let named = format!("{name}_{what}");
+            if !taken(&named) {
+                let _ = writeln!(
+                    source,
+                    "fn {named}({takes}) -> f32 {{ k_rim{n} = true; return {read}; }}"
+                );
+            }
+        }
         for (form, matrix) in [
             ("", "k_u.to_canvas".to_string()),
             ("_fit", format!("k_u.in_canvas[{i}]")),
@@ -1166,7 +1239,17 @@ fn whole(code: &str) -> Result<Program, ProgramError> {
         }
     }
 
+    // A name that hides one of WGSL's functions breaks code far from where it is given.
+    let hides = (header.inputs.iter().map(|i| i.name.as_str()))
+        .chain(header.params.iter().map(|p| p.name.as_str()))
+        .chain(header.data.iter().map(String::as_str))
+        .chain(names.iter().map(|(_, name)| *name).filter(|name| *name != "step"))
+        .find(|name| WGSL_OWN.contains(name))
+        .map_or(String::new(), |name| {
+            format!("; `{name}` is a function of WGSL that kino's code uses too: call yours something else")
+        });
     let place = |line: Option<u32>, message: String| -> ProgramError {
+        let message = message + &hides;
         match line {
             Some(l) if l > before && l <= before + own_lines => {
                 let text = source.lines().nth(l as usize - 1).unwrap_or("").trim();
@@ -1291,6 +1374,8 @@ fn whole(code: &str) -> Result<Program, ProgramError> {
         draw_moves: drawn.moves,
         step_inks: stepped.inks,
         draw_inks: drawn.inks,
+        step_rims: stepped.rims,
+        draw_rims: drawn.rims,
         times,
         header,
         module,

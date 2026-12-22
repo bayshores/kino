@@ -1,4 +1,23 @@
 //@ all
+// A flat outline made `deep` thick around z 0; `side` is how far off the outline it is.
+fn k_plate(side: f32, z: f32, deep: f32) -> f32 {
+    let d = vec2f(side, abs(z) - deep * 0.5);
+    return min(max(d.x, d.y), 0.0) + length(max(d, vec2f(0.0)));
+}
+// How far something is from an outline that is `side` away at the frame's rim, `out` beyond that rim.
+fn k_beyond(side: f32, out: f32) -> f32 { return select(side, length(vec2f(max(side, 0.0), out)), out > 0.0); }
+// The outline of an input as a solid thing around 0, its box `wide` across.
+fn k_input_plate(n: i32, p: vec3f, wide: f32, deep: f32) -> f32 {
+    let scene = k_scene();
+    // In a place an input is drawn as large as the frame allows, from the top left corner.
+    let drawn = k_canvas_in(n, vec2f(1.0)) * scene;
+    let larger = drawn.x / max(wide, 1e-3);
+    let c = (p.xy * larger + drawn * 0.5) / scene;
+    let q = clamp(c, vec2f(0.002), vec2f(0.998));
+    let one = 0.8 / vec2f(textureDimensions(k_rims));
+    let near = k_rim(n, q - one) + k_rim(n, q + one) + k_rim(n, q + one * vec2f(1.0, -1.0)) + k_rim(n, q + one * vec2f(-1.0, 1.0));
+    return k_plate(k_beyond(near * 0.25, length((c - q) * scene)) / larger, p.z, deep);
+}
 // A drawn place with real depth: the program says how far any point is from the nearest solid
 // thing (`solid`), and kino sends a ray through every pixel, lights what it meets and smooths the
 // edges. Points are in scene pixels: x right, y down, z away from the viewer, as layers stand in
@@ -469,9 +488,7 @@ fn letters(p: vec3f, deep: f32) -> f32 {
     let one = 0.8 / vec2f(textureDimensions(k_edge));
     let near = textureSampleLevel(k_edge, k_samp, q - one, 0.0).x + textureSampleLevel(k_edge, k_samp, q + one, 0.0).x
         + textureSampleLevel(k_edge, k_samp, q + one * vec2f(1.0, -1.0), 0.0).x + textureSampleLevel(k_edge, k_samp, q + one * vec2f(-1.0, 1.0), 0.0).x;
-    let side = near * 0.25 + length((c - q) * scene);
-    let d = vec2f(side, abs(p.z) - deep * 0.5);
-    return min(max(d.x, d.y), 0.0) + length(max(d, vec2f(0.0)));
+    return k_plate(k_beyond(near * 0.25, length((c - q) * scene)), p.z, deep);
 }
 //# ball
 fn ball(p: vec3f, r: f32) -> f32 { return length(p) - r; }

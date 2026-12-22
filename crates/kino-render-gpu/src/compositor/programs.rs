@@ -1092,6 +1092,9 @@ fn run_steps(
         )?;
         let inks = ready.program.step_inks;
         views.inks = store(p).ink_map(&ctx.device, &ctx.queue, enc, &views, inks);
+        let canvas = ([p.out_w, p.out_h], p.scene_w);
+        let rims = (&views, ready.program.step_rims);
+        views.rims = store(p).rims(&ctx.device, &ctx.queue, enc, rims, canvas);
         let steps = header.steps.max(1);
         let seconds = 1.0 / (header.rate * steps as f32);
         let mut letters = None;
@@ -1367,6 +1370,8 @@ pub(super) fn run(
     }
     views.flow = read_moves(p, enc, node, (fx, call), header, moves, p.time)?;
     views.inks = store(p).ink_map(device, queue, enc, &views, program.draw_inks);
+    let canvas = ([p.out_w, p.out_h], p.scene_w);
+    views.rims = store(p).rims(device, queue, enc, (&views, program.draw_rims), canvas);
 
     if let Some(pipes) = &ready.world {
         let camera = p.looked.unwrap_or_else(|| usual_eye(header, p.scene_h));

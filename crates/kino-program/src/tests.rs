@@ -247,6 +247,10 @@ fn every_name_that_is_kinos_own_is_told_at_once() {
         said.contains("`front` is kino's own name") && said.contains("`beat` (line 2)"),
         "{said}"
     );
+    let hidden =
+        compile("//! input dot\nfn solid(p: vec3f) -> f32 { return dot_solid(p, 9.0, 9.0); }");
+    let hidden = hidden.unwrap_err().to_string();
+    assert!(hidden.contains("`dot` is a function of WGSL"), "{hidden}");
 }
 
 #[test]

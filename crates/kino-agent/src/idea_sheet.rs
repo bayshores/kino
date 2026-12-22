@@ -107,7 +107,7 @@ const TIMES: [&str; 9] = [
     "it keeps an uneven pulse, like breath or footsteps",
 ];
 /// What the words (or the picture) are in it.
-const PARTS: [&str; 8] = [
+const PARTS: [&str; 9] = [
     "the words are made of the subject's own material",
     "the words are the hole it leaves",
     "the words are what is left when it breaks",
@@ -116,6 +116,7 @@ const PARTS: [&str; 8] = [
     "the words can be read for one moment only",
     "the words are what the footage is cut from",
     "each letter does it differently",
+    "the words and the subject are one solid body that turns from one into the other",
 ];
 
 /// `count` angles that share no cause, view, time or part. Another project, or another sheet of
