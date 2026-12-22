@@ -44,6 +44,8 @@ const FRAME_EDGE: u32 = 1920;
 const SOURCE_EDGE: u32 = 1280;
 /// Clips on one page of `source`, and the height of their pictures.
 const CLIPS_A_PAGE: usize = 7;
+/// The most chosen times `source` draws of one file in one picture.
+const SOURCE_TIMES: usize = 24;
 const CLIP_HEIGHT: u32 = 120;
 const CLIP_FRAMES: usize = 6;
 const WHITE: [u8; 4] = [0xff, 0xff, 0xff, 0xff];
@@ -1230,8 +1232,12 @@ impl<'a> LookAt<'a> {
 
     fn one_clip(&self, clip: &Clip) -> Result<ToolResponse, AgentError> {
         let last = (clip.duration - 1.0 / 30.0).max(0.0);
+        let mut not_drawn = Vec::new();
         let times: Vec<f64> = match self.asked_times()? {
-            Some(times) => times.iter().take(24).map(|t| sec(t.min(last))).collect(),
+            Some(mut times) => {
+                not_drawn = times.split_off(times.len().min(SOURCE_TIMES));
+                times.iter().map(|t| sec(t.min(last))).collect()
+            }
             None if clip.video => (0..SHEET_FRAMES)
                 .map(|i| sec((i as f64 + 0.5) / SHEET_FRAMES as f64 * clip.duration))
                 .collect(),
@@ -1248,17 +1254,32 @@ impl<'a> LookAt<'a> {
             .map(|(frame, shot)| tile(frame, shot.label.clone(), (w, h)))
             .collect::<Result<Vec<_>, _>>()?;
         let page = compose_sheet(&tiles, columns_for(tiles.len(), w, h), w, h)?;
-        let text = format!(
+        let mut text = format!(
             "source {}: file {} s.\nExact frames: times:[...] (file seconds). For a crop, add it as a layer and look {{mode:\"source\", layer, t}}.",
             clip.described(),
             listed(&times).replace(' ', ", ")
         );
-        self.answer(
-            "source",
-            &[page],
-            text,
-            json!({ "file": clip.json(), "times": times }),
-        )
+        let mut data = json!({ "file": clip.json(), "times": times });
+        let mut next = None;
+        if !not_drawn.is_empty() {
+            let left = &not_drawn[..not_drawn.len().min(SOURCE_TIMES)];
+            let call = format!(
+                "look {{mode:\"source\", layer:{}, times:[{}]}}",
+                json!(clip.name),
+                listed(left).replace(' ', ", ")
+            );
+            text.push_str(&format!(
+                "\nnot drawn: {} ({SOURCE_TIMES} a picture); {call}",
+                plural(not_drawn.len(), "more time")
+            ));
+            data["notDrawn"] = json!(rounded(&not_drawn));
+            next = Some(call);
+        }
+        let mut answer = self.answer("source", &[page], text, data)?;
+        if next.is_some() {
+            answer.next = next;
+        }
+        Ok(answer)
     }
 
     /// source {ref:"F1"} (or `F1.3` for one shot): a scanned video's saved shot sheet

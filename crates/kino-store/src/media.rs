@@ -30,7 +30,8 @@ pub const MEDIA_SIDECAR_SUFFIXES: [&str; 10] = [
 ];
 
 /// Dynamic sidecar suffix prefixes (such as `.footage-v2`, `.loudness-v1`, `.lang-base`, `.words-base`).
-const DYNAMIC_SIDECAR_PREFIXES: [&str; 6] = [
+const DYNAMIC_SIDECAR_PREFIXES: [&str; 7] = [
+    ".looks-v",
     ".footage-v",
     ".loudness-v",
     ".heroes-v",

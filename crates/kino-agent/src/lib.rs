@@ -46,6 +46,7 @@ pub mod edit;
 mod explore;
 mod explore_grow;
 mod face_at_call;
+mod film_words;
 mod final_gates;
 mod font_catalog;
 mod font_help;
@@ -10260,6 +10261,35 @@ done
             { "text": "friend.", "start": 1.3, "end": 1.8, "p": 0.95 },
         ] });
         crate::audio_measure::keep(&file, &format!(".words-{model}"), &words);
+        // More chosen times than one picture holds: the rest is named, with the call that draws it.
+        let times: Vec<f64> = (0..30).map(|i| f64::from(i) / 10.0).collect();
+        let many = look(json!({ "mode": "source", "layer": "moving.mp4", "times": times })).await;
+        let many = many.expect("source at times");
+        let rest =
+            "look {mode:\"source\", layer:\"moving.mp4\", times:[2.4, 2.5, 2.6, 2.7, 2.8, 2.9]}";
+        assert_eq!(many.next.as_deref(), Some(rest));
+        assert!(
+            many.text
+                .contains("not drawn: 6 more times (24 a picture); look {"),
+            "{}",
+            many.text
+        );
+        // Words over an imported film: without the image model it says what is missing, and the
+        // next call shows the film's pictures.
+        let words = json!({ "topic": "footage", "scan": "moving.mp4", "want": "a red square" });
+        let words = call(ToolVerb::Library, words).await.expect("words");
+        assert_eq!(words.error_code.as_deref(), Some("unavailable"));
+        assert!(
+            words
+                .text
+                .contains("\"a red square\" was not looked for in moving.mp4. Kino's image model is not on this computer: put tokenizer.json"),
+            "{}",
+            words.text
+        );
+        assert_eq!(
+            words.next.as_deref(),
+            Some("look {\"mode\":\"source\",\"layer\":\"moving.mp4\"}")
+        );
         let said = look(json!({ "mode": "source", "layer": "moving.mp4" }))
             .await
             .expect("source of one clip");
@@ -11485,7 +11515,8 @@ done
             );
             let asked = std::fs::read_to_string(&log).expect("log");
             assert!(
-                asked.contains("-S res:360") && asked.contains("--download-sections *0-6 "),
+                // The whole video is one plain download, not a stretch read through ffmpeg.
+                asked.contains("-S res:360") && !asked.contains("--download-sections"),
                 "{asked}"
             );
             let saved = crate::footage_scans::read_scan(&ws.dir, "yt-vidAAAAAAA1").expect("scan");

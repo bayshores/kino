@@ -9,8 +9,11 @@
 //!
 //! The scan runs in the background, one at a time (YouTube downloads share `ref_fetch::job_lock`;
 //! yt-dlp runs at low priority); the call waits up to 50 s for it and a repeated call joins it. A
-//! finished scan's answer stays 10 minutes, so the repeat collects it. Without kino's image model
-//! shots rank on motion, faces, and clean frames.
+//! finished scan's answer stays 10 minutes, so the repeat collects it. A long video is measured a
+//! minute at a time and each minute kept (`WorkFolder`), so a call that must end sooner answers
+//! with the shots so far and the repeat goes on from there. With `want` and kino's image model
+//! (film_words.rs) the shots that show it go first; without it they rank on motion, faces, and
+//! clean frames.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -58,6 +61,15 @@ const SCAN_HEIGHT: u32 = 360;
 const MIN_WINDOW_SECONDS: f64 = 5.0;
 const PROBE_SECONDS: u64 = 60;
 const DOWNLOAD_LEAST_SECONDS: f64 = 600.0;
+/// How long a scan works inside one `kino` command, which ends with its answer: under the 2
+/// minutes agents give a command.
+const COMMAND_SECONDS: u64 = 80;
+/// Seconds of video measured at a time, each kept.
+const PIECE_SECONDS: f64 = 60.0;
+/// How often a running scan saves the shots it has.
+const SAVE_EVERY: Duration = Duration::from_secs(20);
+/// Unfinished scans whose downloads and measures are kept (at most about 100 MB each).
+const WORK_FOLDERS_MOST: usize = 3;
 
 const STILL_SPEED: f64 = 0.02;
 const CAMERA_SHARE: f64 = 0.5;
@@ -67,6 +79,8 @@ const TEXT_SHARE: f64 = 0.5;
 const SUBTITLE_SHARE: f64 = 0.15;
 const SAME_RANGE: f64 = 0.5;
 const TOUCH_SECONDS: f64 = 0.1;
+/// What one standard deviation nearer to the asked words adds to a shot's score.
+const MATCH_WEIGHT: f64 = 10.0;
 const TAG_ONLY: [&str; 2] = ["logo", "dark"];
 
 pub(crate) const REUSED_LINE: &str = "already on this computer: reused";
@@ -1520,9 +1534,13 @@ enum Failure {
     /// The video cannot play from here: members only, age, private, live.
     Unplayable(String),
     Failed(String),
+    /// The time was up before a shot was measured; what is done is kept. What was done.
+    Later(String),
 }
 
 struct Job {
+    /// The scan of the part measured so far.
+    part: Mutex<Option<Value>>,
     progress: Mutex<String>,
     done: tokio::sync::watch::Sender<Option<Result<Value, Failure>>>,
     finished: Mutex<Option<Instant>>,
@@ -1795,17 +1813,19 @@ pub(crate) fn runtime_args(runtime: &(String, PathBuf)) -> Vec<OsString> {
     ]
 }
 
-/// `analysisArgs`: the 360p picture of each stretch, one file each, named by its start.
+/// `analysisArgs`: the 360p picture of each stretch, one file each, named by its start. A `whole`
+/// video is one plain download: asked for as a stretch, yt-dlp reads it through ffmpeg, which
+/// YouTube slows down to about the video's own speed. A stopped run goes on where it was.
 fn analysis_args(
     video_id: &str,
     folder: &Path,
     windows: &[Window],
+    whole: bool,
     runtime: &(String, PathBuf),
 ) -> Vec<OsString> {
     let mut args = runtime_args(runtime);
     args.extend(ytdlp_args(&[
         "--no-playlist",
-        "--no-part",
         "--no-mtime",
         "--no-write-thumbnail",
         "--no-write-info-json",
@@ -1814,7 +1834,7 @@ fn analysis_args(
         "-S",
         &format!("res:{SCAN_HEIGHT}"),
     ]));
-    for window in windows {
+    for window in windows.iter().filter(|_| !whole) {
         args.push("--download-sections".into());
         args.push(format!("*{}-{}", round1(window.start), round1(window.end)).into());
     }
@@ -1824,7 +1844,12 @@ fn analysis_args(
         args.push(ffmpeg.into());
     }
     args.push("-o".into());
-    args.push(folder.join("scan.%(section_start)s.%(ext)s").into());
+    let name = if whole {
+        "scan.0.%(ext)s"
+    } else {
+        "scan.%(section_start)s.%(ext)s"
+    };
+    args.push(folder.join(name).into());
     args.push(format!("https://www.youtube.com/watch?v={video_id}").into());
     args
 }
@@ -1836,6 +1861,107 @@ impl Drop for TempFolder {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+/// `<data>/footage/work/<id>-<stretches>`: one scan's downloads and measures, deleted when it is
+/// finished. The newest `WORK_FOLDERS_MOST` stay.
+fn work_folder(data_dir: &Path, id: &str, windows: &[Window]) -> std::io::Result<PathBuf> {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    for window in windows {
+        (window.start.to_bits(), window.end.to_bits()).hash(&mut hash);
+    }
+    let all = data_dir.join("footage").join("work");
+    let folder = all.join(format!("{id}-{:016x}", hash.finish()));
+    std::fs::create_dir_all(&folder)?;
+    let mut others: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(&all)?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| *path != folder)
+        .filter_map(|path| Some((path.metadata().ok()?.modified().ok()?, path)))
+        .collect();
+    others.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    for (_, old) in others.iter().skip(WORK_FOLDERS_MOST - 1) {
+        let _ = std::fs::remove_dir_all(old);
+    }
+    Ok(folder)
+}
+
+/// The downloaded file of each stretch: (start, end, file). yt-dlp gives a file this name only
+/// once it is all there.
+fn downloaded(folder: &Path, windows: &[Window]) -> Vec<(f64, f64, PathBuf)> {
+    let names: Vec<String> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    let at = |name: &str| {
+        let (at, ext) = name.strip_prefix("scan.")?.rsplit_once('.')?;
+        let plain = !ext.is_empty() && ext.bytes().all(|b| b.is_ascii_alphanumeric());
+        let number = at.bytes().all(|b| b.is_ascii_digit() || b == b'.');
+        (plain && number).then(|| at.parse::<f64>().ok()).flatten()
+    };
+    windows
+        .iter()
+        .filter_map(|window| {
+            let name = names
+                .iter()
+                .find(|name| at(name).is_some_and(|t| (t - window.start).abs() < 0.5))?;
+            Some((window.start, window.end, folder.join(name)))
+        })
+        .collect()
+}
+
+/// What is known of one downloaded stretch, kept beside it (`measured.<start>.json`): its shots,
+/// and the measures of its first `until` seconds. Times are the file's; `lead` is how far before
+/// the stretch the file starts.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct Film {
+    width: f64,
+    height: f64,
+    duration: f64,
+    lead: f64,
+    shots: Vec<(f64, f64)>,
+    until: f64,
+    samples: Vec<Value>,
+    vision: Value,
+}
+
+impl Film {
+    fn is_done(&self) -> bool {
+        self.until >= self.duration - 0.05
+    }
+}
+
+/// Reads a stretch's facts and finds its shots; nothing is measured yet.
+fn open_film(file: &Path, span: f64, whole: bool) -> Result<Film, String> {
+    let config = kino_render_gpu::FfmpegPipeConfig::default();
+    let facts = kino_render_gpu::ffmpeg_pipe::probe_media(&config, file)
+        .map_err(|e| format!("The scan copy could not be read: {e}"))?;
+    let duration = facts.duration_secs.filter(|d| *d > 0.0).unwrap_or(span);
+    let options = kino_render_gpu::shot_detect::ShotDetectionOptions {
+        duration: Some(duration),
+        max_seconds: WHOLE_MAX_SECONDS,
+        ..Default::default()
+    };
+    let shots = kino_render_gpu::shot_detect::find_shots_ffmpeg(&config, file, options)
+        .map_err(|e| e.to_string())?
+        .shots;
+    Ok(Film {
+        width: f64::from(facts.width.unwrap_or(0)),
+        height: f64::from(facts.height.unwrap_or(0)),
+        duration,
+        lead: if whole {
+            0.0
+        } else {
+            (duration - span).max(0.0)
+        },
+        shots: shots.iter().map(|s| (s.start, s.end)).collect(),
+        until: 0.0,
+        samples: Vec::new(),
+        vision: json!({ "faces": false, "text": false, "flow": false, "people": false, "foreground": false }),
+    })
 }
 
 fn blocking_failed(error: tokio::task::JoinError) -> Failure {
@@ -1854,6 +1980,18 @@ struct ScanAsk {
     to: Option<Value>,
     whole: bool,
     keep: Vec<String>,
+    /// When the call has to answer with what it has.
+    until: Option<Instant>,
+}
+
+impl ScanAsk {
+    fn is_over(&self) -> bool {
+        self.until.is_some_and(|until| Instant::now() >= until)
+    }
+}
+
+fn say(job: &Job, progress: String) {
+    *job.progress.lock().unwrap_or_else(|e| e.into_inner()) = progress;
 }
 
 /// Probes, picks the stretches, downloads them at 360p and measures and ranks the shots
@@ -1901,26 +2039,33 @@ async fn scan_video(ask: ScanAsk, job: Arc<Job>) -> Result<Value, Failure> {
     } else {
         ask.title.clone()
     };
-    *job.progress.lock().unwrap_or_else(|e| e.into_inner()) = format!(
-        "Downloading {} stretch{} at 360p.",
-        windows.len(),
-        if windows.len() == 1 { "" } else { "es" }
+    let length = number(probe.get("duration")).unwrap_or(0.0);
+    let whole = matches!(&windows[..], [one] if one.start <= 0.0 && one.end >= length - 1.0);
+    say(
+        &job,
+        format!(
+            "Downloading {} at 360p.",
+            match windows.len() {
+                _ if whole => "the video".to_string(),
+                1 => "1 stretch".to_string(),
+                n => format!("{n} stretches"),
+            }
+        ),
     );
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let folder = TempFolder(
-        std::env::temp_dir().join(format!("kino-footage-{}-{stamp}", std::process::id())),
-    );
-    std::fs::create_dir_all(&folder.0).map_err(|e| Failure::Failed(e.to_string()))?;
-    let files = {
+    let work = work_folder(&ask.data_dir, &ask.id, &windows)
+        .map_err(|e| Failure::Failed(e.to_string()))?;
+    if downloaded(&work, &windows).len() < windows.len() {
         let _youtube = crate::ref_fetch::job_lock().lock().await;
         if crate::ref_fetch::youtube_paused() {
             return Err(Failure::Failed(BOT_CHECK.into()));
         }
-        let args = analysis_args(&ask.video_id, &folder.0, &windows, &runtime);
-        let limit = Duration::from_secs_f64(DOWNLOAD_LEAST_SECONDS.max(covered(&windows)));
+        let args = analysis_args(&ask.video_id, &work, &windows, whole, &runtime);
+        let most = Duration::from_secs_f64(DOWNLOAD_LEAST_SECONDS.max(covered(&windows)));
+        let limit = ask.until.map_or(most, |until| {
+            most.min(until.saturating_duration_since(Instant::now()))
+        });
         let command = ask.command.clone();
+        let started = Instant::now();
         let ran = tokio::task::spawn_blocking(move || {
             crate::ref_fetch::run_ytdlp(&command, &args, limit)
         })
@@ -1930,91 +2075,173 @@ async fn scan_video(ask: ScanAsk, job: Arc<Job>) -> Result<Value, Failure> {
             if why == BOT_CHECK {
                 crate::ref_fetch::note_bot_check();
             }
+            if started.elapsed() >= limit {
+                let bytes: u64 = std::fs::read_dir(&work)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .filter_map(|e| Some(e.metadata().ok()?.len()))
+                    .sum();
+                return Err(Failure::Later(format!(
+                    "{:.1} MB of the 360p copy downloaded so far.",
+                    bytes as f64 / 1e6
+                )));
+            }
             return Err(Failure::Failed(why));
         }
-        let names: Vec<String> = std::fs::read_dir(&folder.0)
-            .map_err(|e| Failure::Failed(e.to_string()))?
-            .flatten()
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .filter(|n| n.starts_with("scan."))
-            .collect();
-        let mut files: Vec<(f64, f64, PathBuf)> = Vec::new();
-        for window in &windows {
-            let name = names.iter().find(|name| {
-                let rest = name.strip_prefix("scan.").unwrap_or("");
-                let (at, ext) = rest.rsplit_once('.').unwrap_or(("", ""));
-                !ext.is_empty()
-                    && ext.bytes().all(|b| b.is_ascii_alphanumeric())
-                    && at.bytes().all(|b| b.is_ascii_digit() || b == b'.')
-                    && at
-                        .parse::<f64>()
-                        .is_ok_and(|t| (t - window.start).abs() < 0.5)
-            });
-            if let Some(name) = name {
-                files.push((window.start, window.end, folder.0.join(name)));
+    }
+    let files = downloaded(&work, &windows);
+    if files.is_empty() {
+        return Err(Failure::Failed("yt-dlp downloaded nothing to scan.".into()));
+    }
+    let measured = measure_films(&ask, &job, &title, &files, whole).await;
+    // Kept only when a later call goes on with it.
+    if !measured
+        .as_ref()
+        .is_ok_and(|scan| scan["partial"].is_object())
+    {
+        let _ = std::fs::remove_dir_all(&work);
+    }
+    measured
+}
+
+/// Measures the downloaded stretches a piece at a time, keeping each, until all are done or the
+/// call's time is up; answers the saved scan of what was measured.
+async fn measure_films(
+    ask: &ScanAsk,
+    job: &Job,
+    title: &str,
+    files: &[(f64, f64, PathBuf)],
+    whole: bool,
+) -> Result<Value, Failure> {
+    let total: f64 = files.iter().map(|(start, end, _)| end - start).sum();
+    let mut films: Vec<Film> = Vec::new();
+    let mut saved = Instant::now();
+    for (start, end, file) in files {
+        let notes = file.with_file_name(format!("measured.{start}.json"));
+        let kept = std::fs::read(&notes)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Film>(&bytes).ok());
+        let film = match kept {
+            Some(film) => film,
+            None => {
+                say(job, format!("Finding the shots of {}.", clock_of(total)));
+                let (path, span) = (file.clone(), end - start);
+                tokio::task::spawn_blocking(move || open_film(&path, span, whole))
+                    .await
+                    .map_err(blocking_failed)?
+                    .map_err(Failure::Failed)?
+            }
+        };
+        films.push(film);
+        let last = films.len() == files.len();
+        while let Some(film) = films.last_mut().filter(|film| !film.is_done()) {
+            let left = film.duration - film.until;
+            let length = if left < PIECE_SECONDS * 1.5 {
+                left
+            } else {
+                PIECE_SECONDS
+            };
+            let measured = Box::pin(crate::footage_measure::scan_measure(
+                file,
+                (film.width, film.height, film.duration),
+                (film.until, length),
+                ask.repo_root.clone(),
+            ))
+            .await
+            .map_err(Failure::Failed)?;
+            for key in ["faces", "text", "flow", "people", "foreground"] {
+                if measured.pointer(&format!("/vision/{key}")) == Some(&Value::Bool(true)) {
+                    film.vision[key] = json!(true);
+                }
+            }
+            let samples = measured["samples"].as_array().cloned();
+            film.samples.extend(samples.unwrap_or_default());
+            film.until += length;
+            let done = film.is_done();
+            if let Ok(bytes) = serde_json::to_vec(film) {
+                let _ = std::fs::write(&notes, bytes);
+            }
+            let looked: f64 = films.iter().map(|f| (f.until - f.lead).max(0.0)).sum();
+            say(
+                job,
+                format!(
+                    "Measured {} of {} (motion, faces, text).",
+                    clock_of(looked.min(total)),
+                    clock_of(total)
+                ),
+            );
+            if last && done {
+                break;
+            }
+            if ask.is_over() {
+                return save_films(ask, title, files, &films, Some((looked, total)), None).await;
+            }
+            if saved.elapsed() >= SAVE_EVERY {
+                let part =
+                    save_films(ask, title, files, &films, Some((looked, total)), None).await?;
+                *job.part.lock().unwrap_or_else(|e| e.into_inner()) = Some(part);
+                saved = Instant::now();
             }
         }
-        if files.is_empty() {
-            return Err(Failure::Failed("yt-dlp downloaded nothing to scan.".into()));
-        }
-        files
+    }
+    if ask.want.trim().is_empty() {
+        return save_films(ask, title, files, &films, None, None).await;
+    }
+    say(
+        job,
+        format!("Comparing the pictures with \"{}\".", ask.want.trim()),
+    );
+    let shots: Vec<crate::film_words::FilmShots> = films
+        .iter()
+        .zip(files)
+        .map(|(film, (_, _, file))| (file.clone(), film.duration, film.shots.clone()))
+        .collect();
+    let (data_dir, want) = (ask.data_dir.clone(), ask.want.trim().to_string());
+    let until = ask
+        .until
+        .unwrap_or_else(|| Instant::now() + Duration::from_secs(DOWNLOAD_LEAST_SECONDS as u64));
+    let near = tokio::task::spawn_blocking(move || {
+        crate::film_words::compare_films(&data_dir, &shots, &want, until)
+    })
+    .await
+    .map_err(blocking_failed)?;
+    let partial = matches!(near, Ok(None)).then_some((total, total));
+    let near = near.map(Option::unwrap_or_default);
+    save_films(ask, title, files, &films, partial, Some(near)).await
+}
+
+/// Ranks the measured shots and saves the scan. `partial`: the seconds measured, of how many.
+/// `near`: how near each stretch's shots are to `want`, or why the image model did not say.
+async fn save_films(
+    ask: &ScanAsk,
+    title: &str,
+    files: &[(f64, f64, PathBuf)],
+    films: &[Film],
+    partial: Option<(f64, f64)>,
+    near: Option<Result<Vec<Vec<Option<f64>>>, String>>,
+) -> Result<Value, Failure> {
+    let (near, model_why) = match near {
+        Some(Ok(near)) => (near, None),
+        Some(Err(why)) => (Vec::new(), Some(why)),
+        None => (Vec::new(), None),
     };
-    *job.progress.lock().unwrap_or_else(|e| e.into_inner()) =
-        "Measuring the shots (motion, faces, text) and looking at one still a shot.".into();
     let mut vision = json!({ "faces": false, "text": false, "flow": false, "people": false, "foreground": false });
     let mut all: Vec<Value> = Vec::new();
     let mut stretches: Vec<Stretch> = Vec::new();
-    for (start, end, file) in &files {
-        let path = file.clone();
-        let facts = tokio::task::spawn_blocking(move || {
-            kino_render_gpu::ffmpeg_pipe::probe_media(
-                &kino_render_gpu::FfmpegPipeConfig::default(),
-                &path,
-            )
-        })
-        .await
-        .map_err(blocking_failed)?
-        .map_err(|e| Failure::Failed(format!("The scan copy could not be read: {e}")))?;
-        let span = end - start;
-        let duration = facts.duration_secs.filter(|d| *d > 0.0).unwrap_or(span);
-        let lead = (duration - span).max(0.0);
-        let path = file.clone();
-        let shots = tokio::task::spawn_blocking(move || {
-            kino_render_gpu::shot_detect::find_shots_ffmpeg(
-                &kino_render_gpu::FfmpegPipeConfig::default(),
-                &path,
-                kino_render_gpu::shot_detect::ShotDetectionOptions {
-                    duration: Some(duration),
-                    max_seconds: WHOLE_MAX_SECONDS,
-                    ..Default::default()
-                },
-            )
-        })
-        .await
-        .map_err(blocking_failed)?
-        .map_err(|e| Failure::Failed(e.to_string()))?
-        .shots;
-        let size = (
-            f64::from(facts.width.unwrap_or(0)),
-            f64::from(facts.height.unwrap_or(0)),
-            duration,
-        );
-        let measured = Box::pin(crate::footage_measure::scan_measure(
-            file,
-            size,
-            ask.repo_root.clone(),
-        ))
-        .await
-        .map_err(Failure::Failed)?;
-        for key in ["faces", "text", "flow", "people", "foreground"] {
-            if measured.pointer(&format!("/vision/{key}")) == Some(&Value::Bool(true)) {
-                vision[key] = json!(true);
+    for (film, (start, _, _)) in films.iter().zip(files) {
+        for (key, value) in film.vision.as_object().into_iter().flatten() {
+            if value == &Value::Bool(true) {
+                vision[key.as_str()] = json!(true);
             }
         }
-        let samples = measured["samples"].as_array().cloned().unwrap_or_default();
-        let at = start - lead;
-        let ranges: Vec<(f64, f64)> = shots.iter().map(|s| (s.start, s.end)).collect();
-        stretches.push((at, ranges, samples));
+        let ranges = film
+            .shots
+            .iter()
+            .filter(|(_, end)| film.is_done() || *end <= film.until)
+            .copied()
+            .collect();
+        stretches.push((start - film.lead, ranges, film.samples.clone()));
     }
     // Marks are read across the whole scan: a logo on every shot is one fact, said once.
     let shot_lines: Vec<Option<Vec<[f64; 4]>>> = stretches
@@ -2045,16 +2272,20 @@ async fn scan_video(ask: ScanAsk, job: Arc<Job>) -> Result<Value, Failure> {
     let marks = scan_marks(&shot_lines);
     let mark_boxes: Vec<[f64; 4]> = marks.iter().filter_map(|m| box_of(&m["box"])).collect();
     for (index, (at, ranges, samples)) in stretches.iter().enumerate() {
-        for (start, end) in ranges {
+        for (shot, (start, end)) in ranges.iter().enumerate() {
             let mut row = shot_facts(*start, *end, samples, &mark_boxes);
             row["start"] = json!(round3((at + start).max(0.0)));
             row["end"] = json!(round3(at + end));
             // Where its still is: the stretch file and the shot's middle in it (not saved).
             row["_still"] = json!([index, (start + end) / 2.0]);
+            if let Some(near) = near.get(index).and_then(|n| n.get(shot)).copied().flatten() {
+                row["_near"] = json!(near);
+            }
             all.push(row);
         }
     }
-    let ranked = rank_shots(all);
+    let mut ranked = rank_shots(all);
+    let matched = rank_by_match(&mut ranked);
     let before = crate::footage_scans::read_scan(&ask.data_dir, &ask.id);
     let known: Vec<Value> = before
         .as_ref()
@@ -2086,7 +2317,7 @@ async fn scan_video(ask: ScanAsk, job: Arc<Job>) -> Result<Value, Failure> {
         .map(|(shot, (n, start, end))| {
             let mut row = json!({
                 "n": n, "start": start, "end": end, "motion": shot["motion"], "face": shot["face"],
-                "match": Value::Null, "score": shot["score"], "base": shot["base"], "flags": shot["flags"],
+                "match": shot["match"], "score": shot["score"], "base": shot["base"], "flags": shot["flags"],
             });
             if let Some(luma) = number(shot.get("luma")) {
                 row["luma"] = json!(luma);
@@ -2148,14 +2379,18 @@ async fn scan_video(ask: ScanAsk, job: Arc<Job>) -> Result<Value, Failure> {
         .as_ref()
         .and_then(|b| b["windows"].as_array().cloned())
         .unwrap_or_default();
-    for (start, end, _) in &files {
-        let window = json!({ "start": start, "end": end });
-        if !windows_seen
-            .iter()
-            .any(|w| number(w.get("start")) == Some(*start) && number(w.get("end")) == Some(*end))
-        {
-            windows_seen.push(window);
-        }
+    for (film, (start, end, _)) in films.iter().zip(files) {
+        let end = if film.is_done() {
+            *end
+        } else {
+            round1(start + film.until - film.lead)
+        };
+        // A stretch inside this one was looked at again, not more.
+        windows_seen.retain(|w| {
+            number(w.get("start")).is_none_or(|s| s < *start)
+                || number(w.get("end")).is_none_or(|e| e > end)
+        });
+        windows_seen.push(json!({ "start": start, "end": end }));
     }
     if let Some(old) = before.as_ref().and_then(|b| b["vision"].as_object()) {
         for (key, value) in old {
@@ -2164,7 +2399,7 @@ async fn scan_video(ask: ScanAsk, job: Arc<Job>) -> Result<Value, Failure> {
             }
         }
     }
-    let scan = json!({
+    let mut scan = json!({
         "version": crate::footage_scans::SCAN_VERSION,
         "id": ask.id,
         "title": title,
@@ -2172,16 +2407,20 @@ async fn scan_video(ask: ScanAsk, job: Arc<Job>) -> Result<Value, Failure> {
         "scannedAt": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
         "windows": windows_seen,
         "vision": vision,
-        "model": Value::Null,
+        "model": matched.map(|_| kino_ml::embeddings::SIGLIP_MODEL),
+        "modelWhy": model_why,
         "drawn": false,
         "marks": marks,
-        "matchShown": false,
-        "matchBest": Value::Null,
-        "matchBar": Value::Null,
+        "matchShown": matched.is_some_and(|m| m.0 >= m.1),
+        "matchBest": matched.map(|m| m.0),
+        "matchBar": matched.map(|m| m.1),
         "skipped": skipped,
         "sheet": sheet,
         "shots": rows,
     });
+    if let Some((looked, total)) = partial {
+        scan["partial"] = json!({ "looked": round1(looked), "of": round1(total) });
+    }
     crate::footage_scans::keep_scan(&ask.data_dir, &ask.id, &scan, &ask.keep)
         .map_err(|e| Failure::Failed(format!("the scan could not be saved: {e}")))?;
     Ok(scan)
@@ -2492,6 +2731,36 @@ fn rank_shots(shots: Vec<Value>) -> Vec<Value> {
     rows
 }
 
+/// Puts the shots that show the asked words first, when the best clean one clearly beats the rest
+/// (each then carries its `match`). Answers the best and what it had to reach; None when the image
+/// model did not compare them.
+fn rank_by_match(rows: &mut [Value]) -> Option<(f64, f64)> {
+    let near: Vec<(usize, f64)> = rows
+        .iter()
+        .enumerate()
+        .filter_map(|(index, row)| Some((index, row["_near"].as_f64()?)))
+        .collect();
+    let values: Vec<f64> = near.iter().map(|(_, value)| *value).collect();
+    let over = crate::film_words::over_mean(&values)?;
+    let bar = round1(crate::film_words::match_bar(values.len()));
+    let best = near
+        .iter()
+        .zip(&over)
+        .filter(|((index, _), _)| clean_shot(&rows[*index]))
+        .map(|(_, over)| round1(*over))
+        .max_by(f64::total_cmp)?;
+    if best >= bar {
+        for ((index, _), over) in near.iter().zip(&over) {
+            let row = &mut rows[*index];
+            let base = number(row.get("base")).unwrap_or(0.0);
+            row["match"] = json!(round1(*over));
+            row["score"] = json!(round1(base + MATCH_WEIGHT * over));
+        }
+        rows.sort_by(compare_shots);
+    }
+    Some((best, bar))
+}
+
 fn overlap_of(a: (f64, f64), b: (f64, f64)) -> f64 {
     a.1.min(b.1) - a.0.max(b.0)
 }
@@ -2633,6 +2902,9 @@ pub(crate) fn shot_line(code: &str, shot: &Value) -> String {
             "no figure read (mask covers {cover}% of the picture)"
         ));
     }
+    if let Some(over) = number(shot.get("match")) {
+        parts.push(format!("match {over:+.1}"));
+    }
     let flags = flags_of(shot);
     if !flags.is_empty() {
         parts.push(flags.join(" "));
@@ -2768,6 +3040,18 @@ fn scan_text(candidate: &Value, scan: &Value, heard: Option<&Heard>, shown: &Sho
             String::new()
         }
     )];
+    if scan["partial"].is_object() {
+        let time = |key: &str| clock_of(number(scan["partial"].get(key)).unwrap_or(0.0));
+        lines.push(if scan["partial"]["looked"] == scan["partial"]["of"] {
+            "Not finished: every shot is measured, not yet compared with the words. Send the same call again: it goes on from there.".to_string()
+        } else {
+            format!(
+                "Not finished: {} of {} measured, and these shots are from that part. Send the same call again: it goes on from there.",
+                time("looked"),
+                time("of")
+            )
+        });
+    }
     if !shown.view.line.is_empty() {
         lines.push(shown.view.line.clone());
     }
@@ -2806,11 +3090,18 @@ fn scan_text(candidate: &Value, scan: &Value, heard: Option<&Heard>, shown: &Sho
         lines.push("Faces: not read on drawn footage.".to_string());
     }
     let want = text_of(scan.get("want"));
-    if !want.is_empty() && scan["matchShown"] != Value::Bool(true) {
-        lines.push(format!(
-            "The image model did not run, so \"{want}\" was not looked for: shots rank on motion{} and clean frames.",
-            if drawn { "" } else { ", faces" }
-        ));
+    let best = number(scan.get("matchBest")).zip(number(scan.get("matchBar")));
+    if !want.is_empty() && !scan["partial"].is_object() && scan["matchShown"] != Value::Bool(true) {
+        let faces = if drawn { "" } else { ", faces" };
+        lines.push(match best {
+            Some((best, bar)) => format!(
+                "No visual match for \"{want}\" (closest {best:+.1}, a match needs {bar:+.1}): shots rank on motion{faces} and clean frames."
+            ),
+            None => format!(
+                "The image model did not run, so \"{want}\" was not looked for: shots rank on motion{faces} and clean frames. {}",
+                text_of(scan.get("modelWhy"))
+            ).trim_end().to_string(),
+        });
     }
     if !shots.is_empty() {
         lines.push(format!("Stills: look {{mode:\"source\", ref:\"{code}\"}}"));
@@ -3002,14 +3293,37 @@ async fn scan(
         return crate::footage_shots::scan_all(svc, project_id, input).await;
     }
     let Some(asked) = parse_ref(&asked_text) else {
-        return Ok(refuse(
-            "bad_input",
-            format!(
-                "scan is \"top\", a code such as F1, or yt:<id>; \"{}\" is none of these.",
-                short(&asked_text, 40)
-            ),
-            Some(scan_call("top")),
-        ));
+        let records = svc.media().read_all_records()?;
+        let record =
+            crate::look_frames::record_named_with_footage(&records, project_id, &asked_text, None);
+        let Some(record) = record else {
+            return Ok(refuse(
+                "bad_input",
+                format!(
+                    "scan is \"top\", a code such as F1, yt:<id> or an imported file's name; \"{}\" is none of these.",
+                    short(&asked_text, 40)
+                ),
+                Some(scan_call("top")),
+            ));
+        };
+        let words = |want: String| {
+            let fields = [
+                ("topic", json!("footage")),
+                ("scan", json!(asked_text)),
+                ("want", json!(want)),
+            ];
+            call_text("library", &fields)
+        };
+        let want = short(&one_line(&text_of(input.get("want"))), 160);
+        if want.is_empty() {
+            return Ok(refuse(
+                "bad_input",
+                "An imported file is searched by words: say in want what the camera sees.",
+                Some(words("<who or what is in the picture>".into())),
+            ));
+        }
+        let repeat = words(want.clone());
+        return crate::film_words::find(svc, record, &want, repeat).await;
     };
     let footage = footage_of(&svc.agent_state().read(project_id).await?);
     let mut candidate = find_candidate(&footage, &asked);
@@ -3093,6 +3407,7 @@ async fn scan(
         .filter(|s| {
             s.get("version").and_then(Value::as_u64) == Some(crate::footage_scans::SCAN_VERSION)
                 && text_of(s.get("want")) == want
+                && s.get("partial").is_none()
         });
     let (mut result, reused) = if let Some(saved) = saved {
         ((*saved).clone(), true)
@@ -3117,6 +3432,7 @@ async fn scan(
             } else {
                 let (done, _) = tokio::sync::watch::channel(None);
                 let job = Arc::new(Job {
+                    part: Mutex::new(None),
                     progress: Mutex::new(
                         "Starting: reading the video's length, chapters and most-replayed parts."
                             .into(),
@@ -3142,6 +3458,8 @@ async fn scan(
                     to: to.clone(),
                     whole,
                     keep,
+                    until: crate::background::ends_with_call()
+                        .then(|| Instant::now() + Duration::from_secs(COMMAND_SECONDS)),
                 };
                 let running = Arc::clone(&job);
                 crate::background::spawn(async move {
@@ -3161,7 +3479,21 @@ async fn scan(
         .await
         .ok()
         .and_then(Result::ok)
-        .and_then(|r| r.clone());
+        .and_then(|r| r.clone())
+        .or_else(|| {
+            let part = job.part.lock().unwrap_or_else(|e| e.into_inner());
+            part.clone().map(Ok)
+        });
+        // What stopped before the end is told once: the same call starts it again.
+        let stopped = job.finished.lock().is_ok_and(|at| at.is_some());
+        if stopped
+            && waited.as_ref().is_some_and(|told| {
+                told.as_ref()
+                    .map_or(true, |scan| scan["partial"].is_object())
+            })
+        {
+            SCANS.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+        }
         let Some(waited) = waited else {
             let progress = job
                 .progress
@@ -3181,9 +3513,19 @@ async fn scan(
         };
         match waited {
             Ok(scan) => (scan, false),
+            Err(Failure::Later(done)) => {
+                if let Some(entry) = joined.clone() {
+                    save_joined(svc, project_id, entry).await?;
+                }
+                return Ok(ToolResponse::ok(
+                    json!({ "scanning": code }),
+                    format!(
+                        "{code} is not scanned yet. {done}\nSend the same call again: it goes on from there."
+                    ),
+                )
+                .with_next(repeat));
+            }
             Err(failure) => {
-                // A failure is told once: the next same call tries again.
-                SCANS.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
                 return scan_failed(svc, project_id, &footage, &code, failure).await;
             }
         }
@@ -3196,7 +3538,8 @@ async fn scan(
     } else {
         text_of(footage.get("said"))
     };
-    let heard = if text_of(candidate.get("source")) == "commons" {
+    let partial = result["partial"].is_object();
+    let heard = if partial || text_of(candidate.get("source")) == "commons" {
         None
     } else {
         let mut captions = crate::footage_words::captions(svc, &candidate).await;
@@ -3343,7 +3686,7 @@ async fn scan(
     let picture = crate::footage_shots::face_and_place_line(&scans, &want, true);
     // The video's song, when it has one: how many shots it needs, and an import of up to 1.5x.
     let need = crate::footage_needs::song_needs(svc, project_id).await;
-    Ok(finished_answer(
+    let answer = finished_answer(
         &candidate,
         &result,
         reused,
@@ -3355,7 +3698,12 @@ async fn scan(
             picture,
             want,
         },
-    ))
+    );
+    Ok(if partial {
+        answer.with_next(repeat)
+    } else {
+        answer
+    })
 }
 
 /// What the scan answer lists beyond the scan: the narrowed shots, the song's need and the
@@ -3425,6 +3773,7 @@ async fn scan_failed(
             )
             .with_next(next_code.map_or_else(search_call, |n| scan_call(&n))))
         }
+        Failure::Later(why) => Ok(refuse("failed", why, Some(scan_call(code)))),
         Failure::Failed(why) if why == BOT_CHECK => Ok(refuse(
             "bot_check",
             BOT_CHECK_ANSWER,
@@ -3457,5 +3806,76 @@ async fn scan_failed(
                 Some(next),
             ))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_scan_that_runs_out_of_time_answers_its_part_and_goes_on_from_there() {
+        let dir = std::env::temp_dir().join(format!("kino-long-scan-{}", uuid::Uuid::new_v4()));
+        let windows = [Window {
+            start: 0.0,
+            end: 100.0,
+        }];
+        let work = work_folder(&dir, "yt-long", &windows).expect("work folder");
+        // 100 s: gray for 30 s, then white.
+        let made = crate::footage_take::ffmpeg_command()
+            .args(["-f", "lavfi", "-i", "color=c=gray:s=64x36:r=5:d=30"])
+            .args(["-f", "lavfi", "-i", "color=c=white:s=64x36:r=5:d=70"])
+            .args(["-filter_complex", "[0][1]concat=n=2:v=1:a=0"])
+            .args(["-pix_fmt", "yuv420p"])
+            .arg(work.join("scan.0.mp4"))
+            .status();
+        assert!(made.is_ok_and(|status| status.success()));
+        let files = downloaded(&work, &windows);
+        assert_eq!(files.len(), 1);
+        let mut ask = ScanAsk {
+            data_dir: dir.clone(),
+            command: PathBuf::new(),
+            repo_root: None,
+            id: "yt-long".into(),
+            video_id: "long".into(),
+            title: String::new(),
+            want: String::new(),
+            from: None,
+            to: None,
+            whole: true,
+            keep: Vec::new(),
+            until: Some(Instant::now()),
+        };
+        let job = Job {
+            part: Mutex::new(None),
+            progress: Mutex::new(String::new()),
+            done: tokio::sync::watch::channel(None).0,
+            finished: Mutex::new(None),
+        };
+        let ends = |scan: &Value| -> Vec<Value> {
+            let mut shots = scan["shots"].as_array().cloned().unwrap_or_default();
+            shots.sort_by_key(|s| s["n"].as_u64());
+            shots.iter().map(|s| s["end"].clone()).collect()
+        };
+        // Three shots compared with the words: one is far nearer, and leads with its match.
+        let shot = |start: f64, near: f64| json!({ "start": start, "end": start + 2.0, "motion": 50, "luma": 0.5, "_near": near });
+        let mut rows = rank_shots(vec![shot(0.0, 0.1), shot(2.0, 0.1), shot(4.0, 0.3)]);
+        assert_eq!(rank_by_match(&mut rows), Some((1.4, 1.3)));
+        assert_eq!(
+            (&rows[0]["start"], &rows[0]["match"]),
+            (&json!(4.0), &json!(1.4))
+        );
+        let part = measure_films(&ask, &job, "Long", &files, true).await;
+        let part = part.unwrap_or_else(|_| panic!("a part"));
+        assert_eq!(part["partial"], json!({ "looked": 60.0, "of": 100.0 }));
+        assert_eq!(part["windows"], json!([{ "start": 0.0, "end": 60.0 }]));
+        assert_eq!(ends(&part), [json!(30.0)]);
+        ask.until = None;
+        let all = measure_films(&ask, &job, "Long", &files, true).await;
+        let all = all.unwrap_or_else(|_| panic!("the whole"));
+        assert_eq!(all.get("partial"), None);
+        assert_eq!(all["windows"], json!([{ "start": 0.0, "end": 100.0 }]));
+        assert_eq!(ends(&all), [json!(30.0), json!(100.0)]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

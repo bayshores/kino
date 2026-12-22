@@ -273,19 +273,34 @@ pub(crate) fn run_ytdlp(
     ran
 }
 
+/// Runs yt-dlp, and ends its whole process group (the ffmpeg it started too) once standard input
+/// closes: kino holds the other end, so it closes when kino ends, however it ended (killed by an
+/// agent's own time limit, say).
+const ENDS_WITH_KINO: &str = "exec 3<&0 </dev/null
+(read -r _ <&3; kill -9 0) >/dev/null 2>&1 &
+watch=$!
+\"$@\" 3<&-
+code=$?
+kill $watch 2>/dev/null
+exit $code";
+/// The shell's exit code for a program that is not there.
+const NOT_FOUND: i32 = 127;
+
 /// Runs yt-dlp at low priority in its own process group, stopped after `limit`; its standard
 /// output (at most `STDOUT_MOST` bytes, past that it is stopped). The error is the original's
 /// plain reason.
 fn run_once(command: &Path, args: &[OsString], limit: Duration) -> Result<String, String> {
     let folders = tool_folders();
-    let mut cmd = Command::new(command);
-    cmd.args(PRIVATE_ARGS)
+    let mut cmd = Command::new("/bin/sh");
+    cmd.args(["-c", ENDS_WITH_KINO, "yt-dlp"])
+        .arg(command)
+        .args(PRIVATE_ARGS)
         .args(args)
         .env(
             "PATH",
             std::env::join_paths(&folders).unwrap_or_else(|_| OsString::from("/usr/bin:/bin")),
         )
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     crate::audio_peaks::lower_priority(&mut cmd);
@@ -294,13 +309,11 @@ fn run_once(command: &Path, args: &[OsString], limit: Duration) -> Result<String
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
-    let mut child = cmd.spawn().map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            NO_YTDLP.to_string()
-        } else {
-            format!("yt-dlp could not start: {e}")
-        }
-    })?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("yt-dlp could not start: {e}"))?;
+    // Held until this call is over: `ENDS_WITH_KINO` reads its end as kino's.
+    let _alive = child.stdin.take();
     let stderr = child.stderr.take();
     let reader = std::thread::spawn(move || {
         let mut said = Vec::new();
@@ -356,6 +369,9 @@ fn run_once(command: &Path, args: &[OsString], limit: Duration) -> Result<String
     };
     if status.success() && !over.load(std::sync::atomic::Ordering::Relaxed) {
         return Ok(String::from_utf8_lossy(&printed).into_owned());
+    }
+    if status.code() == Some(NOT_FOUND) {
+        return Err(NO_YTDLP.to_string());
     }
     let lines: Vec<&str> = said
         .lines()
@@ -622,6 +638,38 @@ mod tests {
             "ffmpeg could not read the video: Error opening output files: No space left on device"
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_yt_dlp_started_ends_when_kino_does() {
+        use std::io::BufRead;
+        use std::os::unix::process::CommandExt;
+        // The stub starts a helper of its own, as yt-dlp starts ffmpeg, and says its id.
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", ENDS_WITH_KINO, "yt-dlp", "/bin/sh", "-c"])
+            .arg("sleep 30 & echo $!; wait")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .expect("shell");
+        let mut line = String::new();
+        std::io::BufReader::new(child.stdout.take().expect("stdout"))
+            .read_line(&mut line)
+            .expect("id");
+        let helper: i32 = line.trim().parse().expect("a process id");
+        // SAFETY: signal 0 only asks whether the process is there.
+        let runs = || unsafe { libc::kill(helper, 0) } == 0;
+        assert!(runs());
+        // A kino that is killed closes its end of the pipe, as this does.
+        drop(child.stdin.take());
+        let _ = child.wait();
+        let since = Instant::now();
+        while runs() && since.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!runs(), "the helper outlived kino");
     }
 
     #[test]

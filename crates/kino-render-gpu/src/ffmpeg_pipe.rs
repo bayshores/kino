@@ -1288,6 +1288,10 @@ pub fn hevc_has_alpha(config: &FfmpegPipeConfig, path: &Path) -> bool {
         .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).starts_with("yuva"))
 }
 
+/// Starts the comment of a file whose frames are sparse (a cut-out of a part of a long clip):
+/// the frame rate it plays at follows.
+pub const FRAME_RATE_TAG: &str = "kino-frame-rate=";
+
 /// Probe media container and stream metadata with `ffprobe`.
 pub fn probe_media(
     config: &FfmpegPipeConfig,
@@ -1326,6 +1330,7 @@ pub fn probe_media(
         .map_err(|e| RenderError::Render(format!("invalid ffprobe JSON: {e}")))?;
 
     let mut probe = MediaProbe::default();
+    let mut own_rate = None;
     if let Some(fmt) = json.get("format") {
         probe.format_name = fmt
             .get("format_name")
@@ -1342,6 +1347,10 @@ pub fn probe_media(
         );
         let camera: String = camera.trim().chars().take(80).collect();
         probe.camera = (!camera.is_empty()).then_some(camera);
+        own_rate = tag("comment")
+            .strip_prefix(FRAME_RATE_TAG)
+            .and_then(|rate| rate.parse::<f64>().ok())
+            .filter(|rate| *rate > 0.0);
     }
     if probe.size_bytes.is_none() {
         probe.size_bytes = fs::metadata(path).ok().map(|m| m.len());
@@ -1413,10 +1422,13 @@ pub fn probe_media(
                                 || f.contains("bgra")
                                 || f.contains("abgr")
                         });
-                    probe.fps = stream
-                        .get("avg_frame_rate")
-                        .and_then(Value::as_str)
-                        .and_then(parse_fraction)
+                    probe.fps = own_rate
+                        .or_else(|| {
+                            stream
+                                .get("avg_frame_rate")
+                                .and_then(Value::as_str)
+                                .and_then(parse_fraction)
+                        })
                         .or_else(|| {
                             stream
                                 .get("r_frame_rate")

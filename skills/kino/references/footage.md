@@ -13,7 +13,7 @@ Read when the person wants supplementary clips. kino searches Wikimedia Commons 
 Commons answers one line per clip (`commons:<id>`, title, length, size, license, author); `project {action:"import", file:"commons:<id>"}` adds it at 1080p or less with its credit (a Commons file page or file link works too; `.ogv` becomes MP4). Files Commons marks AI-made are left out. Both searches come with one picture of the results, each tile marked with its code: look before you import or scan.
 
 1. `search`: Wikimedia Commons by default, or `source:"youtube"` when asked (up to 10 videos, `F1`, `F2`...). Edits, reactions, reviews, live and members-only drop; likely edits list last. `want` is saved.
-2. `scan` (`"top"`, `"F2"` or `"yt:<id>"`): downloads a 360p copy of the parts worth seeing (8 min; its most replayed parts and the chapters your words name; `from`/`to` one stretch; `whole:true` up to 30 min), then lists the 12 best shots. A scan past about 50 s answers with progress: send the call again. Saved shots rank against the newest `want`.
+2. `scan` (`"top"`, `"F2"` or `"yt:<id>"`): downloads a 360p copy of the parts worth seeing (8 min; its most replayed parts and the chapters your words name; `from`/`to` one stretch; `whole:true` up to 30 min), then lists the 12 best shots. A long scan answers `Not finished: 5:00 of 14:48 measured` with the shots so far: send the call again, it goes on from there. Saved shots rank against the newest `want`.
 3. `import`: the shots you pick become H.264 clips (1080p at most), each with its credit, ready for `compose {footage:[...]}` or `add_layer`. `F1.37` imports one shot; `from`/`to` a stretch of 60 s at most; 5 min a call, 15 min a project. A second import queues ("queued": repeat the call). One line per clip: its `clip:` reference, what it `says` or `heard`, or why none.
 
 Scans and clips are kept by video id and reused across projects; another project's F code or
@@ -23,7 +23,9 @@ Scans and clips are kept by video id and reused across projects; another project
 
 The image model never learned character names: `want:"<character>"` matches nothing. Describe what
 the camera sees (hair, clothes, the setting, the action: "white hair, dark coat, fight, close up") and put the names in `search`, where YouTube's titles carry them. A match shows only when the best shot clearly beats the rest; else
-the answer says "no visual match" and shots rank on motion, faces and clean frames.
+the answer says "No visual match" and shots rank on motion, faces and clean frames.
+
+An imported film is searched the same way: `library {"topic":"footage","scan":"film.mp4","want":"a man holding a long stick"}` answers its 6 best moments with file times, and `next:` draws 4 pictures around each. The model compares one still a second, so it finds who and what, not which way something moves: judge the movement on those pictures. When the model cannot run here, the answer names what to install.
 
 ## Reading a scan
 
