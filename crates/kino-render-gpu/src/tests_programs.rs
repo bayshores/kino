@@ -334,6 +334,59 @@ fn a_state_is_the_same_however_a_frame_is_reached() {
 }
 
 #[test]
+fn leaving_out_an_effect_restarts_only_the_states_it_reaches() {
+    // The card's state gathers the dot, which has a program of its own; a third layer is alone.
+    let mut doc = stage(
+        "//! input ball\n//! spill\n//! scale 1\nfn step(uv: vec2f) -> vec4f { return max(was(uv - vec2f(0.004, 0.0)) * 0.98, ball(uv)); }\nfn paint(uv: vec2f) -> vec4f { return vec4f(state(uv).rgb, 1.0); }",
+        &[("ball", "dot")],
+    );
+    let green = "fn paint(uv: vec2f) -> vec4f { return layer(uv) + vec4f(0.0, 0.5, 0.0, 0.0); }";
+    let mut other = doc.scenes[0].layers[0].clone();
+    (other.id, other.y) = ("alone".to_string(), 120.0);
+    for (layer, id) in [
+        (&mut doc.scenes[0].layers[0], "on-dot"),
+        (&mut other, "on-other"),
+    ] {
+        let made =
+            create_program_animation(green, BTreeMap::new(), layer, 4.0, id, &BTreeMap::new());
+        layer.animations = vec![Animation::Effect(made.expect("reads"))];
+    }
+    doc.scenes[0].layers.push(other);
+    // An id counts wherever it stands in a layer's text, so it has to be longer than a letter.
+    doc.scenes[0].id = "stage-one".to_string();
+    let ids = ["on-dot", "on-other"].map(str::to_string);
+    let reach = |layer: &str| -> Vec<String> {
+        let found = crate::compositor::effects_reaching(Some(&doc), layer, &ids);
+        found.into_iter().cloned().collect()
+    };
+    assert_eq!(reach("card"), ["on-dot"]);
+    assert_eq!(reach("alone"), ["on-other"]);
+    assert_eq!(reach("gone"), ids, "an unknown layer counts everything");
+
+    let without = |comp: &mut GpuCompositor, skip: &[String]| {
+        let opts = RenderFrameOptions {
+            width: Some(W),
+            height: Some(H),
+            skip_effects: skip.to_vec(),
+            ..RenderFrameOptions::default()
+        };
+        comp.render_frame_rgba(&doc, "stage-one", 1.0, &opts, None)
+            .expect("draws")
+    };
+    let mut comp = GpuCompositor::new().expect("a GPU");
+    let all = without(&mut comp, &[]);
+    for skip in &ids {
+        let kept = without(&mut comp, std::slice::from_ref(skip));
+        let mut fresh = GpuCompositor::new().expect("a GPU");
+        assert!(
+            kept == without(&mut fresh, std::slice::from_ref(skip)),
+            "{skip}"
+        );
+        assert!(kept != all, "{skip} shows");
+    }
+}
+
+#[test]
 fn a_liquid_carries_the_layer_and_goes_around_walls() {
     // The red card drifts right; the blue circle in its way is solid.
     let doc = stage(

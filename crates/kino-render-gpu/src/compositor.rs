@@ -44,6 +44,8 @@ use crate::raster_cache::{
 use crate::surface_bridge::{Nv12SurfaceEncoder, ZeroCopyNv12Surface};
 
 mod programs;
+#[cfg(test)]
+pub(crate) use programs::effects_reaching;
 
 /// Export dithering mode applied in the final finish pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

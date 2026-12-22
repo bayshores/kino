@@ -41,6 +41,11 @@ const MAX_OPEN_CLIPS: usize = 8;
 const IDLE_CLIP: Duration = Duration::from_secs(5);
 /// Decoded frames one clip keeps, so a held frame, a step back and reverse playback are cheap.
 const CLIP_RING_BYTES: usize = 64 * 1024 * 1024;
+/// Small decoded frames kept for every layer that shows the same file (oldest dropped first), so a
+/// check that jumps around the film reads each moment of a clip once.
+const SMALL_FRAMES_BYTES: usize = 128 * 1024 * 1024;
+/// The largest of them: a picture for a check or a sheet, not for a preview or an export.
+const SMALL_FRAME_BYTES: usize = 512 * 1024;
 /// Reading this many seconds forward is faster than starting the decoder again.
 const READ_AHEAD_SECONDS: f64 = 2.0;
 /// Frame lookups accept 1 ms of drift, like the engine's playback clock.
@@ -150,8 +155,49 @@ struct DepthCacheKey {
 
 type DecodedClipFrame = ((u32, u32), Arc<Vec<u8>>);
 
+/// Frames of at most [`SMALL_FRAME_BYTES`], by file, size and number.
+#[derive(Default)]
+struct SmallFrames {
+    kept: HashMap<Arc<SmallClip>, HashMap<usize, Arc<Vec<u8>>>>,
+    order: VecDeque<(Arc<SmallClip>, usize)>,
+    bytes: usize,
+}
+
+type SmallClip = (FileStamp, (u32, u32));
+
+impl SmallFrames {
+    fn get(&self, clip: &SmallClip, frame: usize) -> Option<Arc<Vec<u8>>> {
+        self.kept.get(clip)?.get(&frame).cloned()
+    }
+
+    fn keep(&mut self, clip: SmallClip, frame: usize, rgba: &Arc<Vec<u8>>) {
+        if rgba.len() > SMALL_FRAME_BYTES || self.get(&clip, frame).is_some() {
+            return;
+        }
+        let known = self.kept.get_key_value(&clip).map(|(clip, _)| clip.clone());
+        let clip = known.unwrap_or_else(|| Arc::new(clip));
+        let frames = self.kept.entry(clip.clone()).or_default();
+        frames.insert(frame, rgba.clone());
+        self.order.push_back((clip, frame));
+        self.bytes += rgba.len();
+        while self.bytes > SMALL_FRAMES_BYTES {
+            let Some((clip, frame)) = self.order.pop_front() else {
+                break;
+            };
+            let Some(frames) = self.kept.get_mut(&clip) else {
+                continue;
+            };
+            self.bytes -= frames.remove(&frame).map_or(0, |rgba| rgba.len());
+            if frames.is_empty() {
+                self.kept.remove(&clip);
+            }
+        }
+    }
+}
+
 struct Opened {
     pictures: PictureCache,
+    small: SmallFrames,
     flow_frames: FlowCache,
     gifs: LruCache<FileStamp, GifDecoder>,
     facts: HashMap<FileStamp, ClipFacts>,
@@ -211,6 +257,7 @@ impl StageMedia {
                     entries: LruCache::new(entries(256)),
                     bytes: 0,
                 },
+                small: SmallFrames::default(),
                 flow_frames: FlowCache {
                     entries: LruCache::new(entries(32)),
                     bytes: 0,
@@ -571,6 +618,9 @@ impl StageMedia {
         src: &str,
     ) -> Result<DecodedClipFrame, String> {
         let unreadable = |e: RenderError| format!("{src} could not be read: {e}");
+        if let Some(rgba) = opened.small.get(&(file.clone(), need), wanted) {
+            return Ok((need, rgba));
+        }
         let fits = |clip: &OpenClip| {
             clip.layer_id == layer_id
                 && clip.file == *file
@@ -655,7 +705,10 @@ impl StageMedia {
             if clip.ring.len() >= room {
                 clip.ring.pop_front();
             }
-            clip.ring.push_back((clip.next_frame, Arc::new(frame.data)));
+            let rgba = Arc::new(frame.data);
+            let known = (file.clone(), clip.size);
+            opened.small.keep(known, clip.next_frame, &rgba);
+            clip.ring.push_back((clip.next_frame, rgba));
             clip.next_frame += 1;
             #[cfg(test)]
             {
@@ -1330,7 +1383,7 @@ pub(crate) mod tests {
         // Every frame is a gray of its own.
         let made = std::process::Command::new("ffmpeg")
             .args(["-v", "error", "-f", "lavfi", "-i"])
-            .arg("color=black:s=64x64:r=30:d=6,format=gray,geq=lum=16+N,format=yuv420p")
+            .arg("color=black:s=400x400:r=30:d=6,format=gray,geq=lum=16+N,format=yuv420p")
             .arg(&file)
             .status()
             .unwrap();
@@ -1339,33 +1392,39 @@ pub(crate) mod tests {
             .await
             .unwrap();
         let src = made.record.src.clone().unwrap();
-        let media = StageMedia::new(&library);
-        let level = |frame: usize| {
-            let time = frame as f64 / 30.0;
-            let shown = media.clip_frame("clip", &src, time, (64, 64)).unwrap();
-            i32::from(shown.rgba[(32 * 64 + 32) * 4])
-        };
-        // What a program with 48 earlier and 48 later frames asks for, more than one decoder
-        // keeps: all of them first, then the frame shown now and the one that comes into reach.
-        let mut seen = vec![(50, level(50))];
-        seen.extend((3..=98).map(|n| (n, level(n))));
-        for now in 51..=90 {
-            seen.extend([now, now + 48].map(|n| (n, level(n))));
-        }
-        for (frame, level) in seen {
-            let right = 16 + frame as i32;
-            assert!(
-                (level - right).abs() <= 1,
-                "frame {frame} is {level}, not {right}"
+        // One decoder follows the frame shown now, the other the one that comes into reach. Small
+        // frames are all kept: none is read twice, and another layer needs no decoder.
+        for (side, decoders) in [(400, (2, 177)), (64, (2, 136))] {
+            let media = StageMedia::new(&library);
+            let level = |frame: usize| {
+                let time = frame as f64 / 30.0;
+                let shown = media.clip_frame("clip", &src, time, (side, side)).unwrap();
+                i32::from(shown.rgba[((side * side + side) * 2) as usize])
+            };
+            // What a program with 48 earlier and 48 later frames asks for, more than one decoder
+            // keeps: all of them first, then the frame shown now and the one that comes into reach.
+            let mut seen = vec![(50, level(50))];
+            seen.extend((3..=98).map(|n| (n, level(n))));
+            for now in 51..=90 {
+                seen.extend([now, now + 48].map(|n| (n, level(n))));
+            }
+            for (frame, level) in seen {
+                let right = 16 + frame as i32;
+                assert!(
+                    (level - right).abs() <= 1,
+                    "frame {frame} is {level}, not {right}"
+                );
+            }
+            if side == 64 {
+                media.clip_frame("other", &src, 2.0, (side, side)).unwrap();
+            }
+            let (started, read) = media.opened().decoded;
+            assert_eq!(
+                (started, read),
+                decoders,
+                "decoders started and frames read"
             );
         }
-        let (started, read) = media.opened().decoded;
-        // One decoder follows the frame shown now, the other the one that comes into reach.
-        assert_eq!(
-            (started, read),
-            (2, 177),
-            "decoders started and frames read"
-        );
         std::fs::remove_dir_all(root).unwrap();
     }
 

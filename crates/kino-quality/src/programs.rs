@@ -27,6 +27,8 @@ const COMPARE_WIDTH: u32 = 320;
 const CHANGED_LEVELS: u8 = 12;
 /// Changed pixels that count as a changed picture.
 const CHANGED_PIXELS: usize = 4;
+/// Pictures of the whole scene kept while programs are compared: about 0.2 MB each.
+const KEPT_WHOLE: usize = 48;
 /// Moments tried after the first three before a program is said to change nothing.
 const MORE_MOMENTS: usize = 9;
 /// Tiny frames drawn at the output rate: 20 s at 30 fps. A longer span is read in windows.
@@ -284,11 +286,31 @@ struct Probe<'a> {
     unchecked: Option<String>,
     /// The width of each picture drawn, and what a program cost in it.
     times: Vec<(u32, ProgramTime)>,
+    /// The newest pictures of the whole scene at the comparing width: programs that play at the
+    /// same time are compared at the same moments. Kept to [`KEPT_WHOLE`], the oldest out first.
+    whole: Vec<(u64, RgbaFrame)>,
 }
 
 impl Probe<'_> {
     fn draw(&mut self, time: f64, width: u32, without: &[String]) -> Option<RgbaFrame> {
         self.draw_showing(time, width, without, &[])
+    }
+
+    /// The whole scene at the comparing width.
+    fn draw_whole(&mut self, time: f64) -> Option<RgbaFrame> {
+        if let Some((_, frame)) = self.whole.iter().find(|(at, _)| *at == time.to_bits()) {
+            return Some(frame.clone());
+        }
+        let broken = self.broken.len();
+        let frame = self.draw(time, COMPARE_WIDTH, &[])?;
+        if self.broken.len() > broken {
+            self.whole.clear();
+        }
+        if self.whole.len() == KEPT_WHOLE {
+            self.whole.remove(0);
+        }
+        self.whole.push((time.to_bits(), frame.clone()));
+        Some(frame)
     }
 
     /// As [`Probe::draw`], with the pixels where `cut` programs ran out of loop turns in magenta.
@@ -487,6 +509,7 @@ fn measure(view: &CheckView, provider: &dyn FrameProvider, rate: f64) -> Program
         broken: Vec::new(),
         unchecked: None,
         times: Vec::new(),
+        whole: Vec::new(),
     };
     // A hidden layer's program still counts while another program reads it, so a program with no
     // visible moment is tried whenever it is on.
@@ -617,7 +640,7 @@ fn compare(
         if turn >= 3 && probe.programs[at].changes_picture() {
             break;
         }
-        let Some(with) = probe.draw(time, COMPARE_WIDTH, &[]) else {
+        let Some(with) = probe.draw_whole(time) else {
             return;
         };
         if probe.programs[at].error.is_some() {
@@ -645,7 +668,7 @@ fn cut_short(probe: &mut Probe<'_>, at: usize) {
         .collect();
     for time in times {
         let (Some(plain), Some(shown)) = (
-            probe.draw(time, COMPARE_WIDTH, &[]),
+            probe.draw_whole(time),
             probe.draw_showing(time, COMPARE_WIDTH, &[], std::slice::from_ref(&id)),
         ) else {
             return;

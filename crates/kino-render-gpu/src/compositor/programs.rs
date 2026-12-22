@@ -16,6 +16,7 @@ use kino_anim::ProgramCall;
 use kino_program::{
     Edge, FROM_SHOT, Header, ParamKind, Program, TO_SHOT, Units, binding, is_shot_input,
 };
+use kino_schema::{Layer, Scene};
 
 use super::*;
 use crate::flow_gpu::FLOW_RATE;
@@ -262,9 +263,7 @@ fn state_key(p: &mut NodePassCtx<'_>, node: &RenderNode, fx: &EvaluatedEffect, k
             // A font that arrives later changes the text already drawn.
             p.fonts.version().hash(&mut hash);
             p.opts.design.hash(&mut hash);
-            p.opts.skip_effects.hash(&mut hash);
             p.opts.blank_text.hash(&mut hash);
-            p.opts.show_cut.hash(&mut hash);
             (p.out_w, p.out_h).hash(&mut hash);
             let known = hash.finish();
             p.scene_hash = Some(known);
@@ -273,10 +272,72 @@ fn state_key(p: &mut NodePassCtx<'_>, node: &RenderNode, fx: &EvaluatedEffect, k
     };
     let mut hash = DefaultHasher::new();
     (scene, kind, &node.id, &fx.operation_id).hash(&mut hash);
+    let change = fx.program.as_ref().is_some_and(|call| is_change(call));
+    for changed in [&p.opts.skip_effects, &p.opts.show_cut] {
+        let doc = p.doc_ctx.map(|(doc, _)| doc).filter(|_| !change);
+        effects_reaching(doc, &node.id, changed).hash(&mut hash);
+    }
     (p.program_depth, &p.copies).hash(&mut hash);
     // A program read ahead of time keeps other states than the same one read as it is now.
     p.ahead.hash(&mut hash);
     hash.finish()
+}
+
+/// The effects of `changed` that can change what a program on layer `id` reads, so leaving out any
+/// other one keeps its state. A layer reaches every layer and component its own text names, and the
+/// layers inside it. What cannot be told apart counts, and so does a transition: it decides which
+/// layers are drawn at all.
+pub(crate) fn effects_reaching<'a>(
+    doc: Option<&Document>,
+    id: &str,
+    changed: &'a [String],
+) -> Vec<&'a String> {
+    let all = || changed.iter().collect();
+    if changed.is_empty() {
+        return Vec::new();
+    }
+    let Some(doc) = doc else {
+        return all();
+    };
+    let layers: Vec<(&Scene, &Layer, String)> = (doc.scenes.iter())
+        .flat_map(|scene| scene.layers.iter().map(move |layer| (scene, layer)))
+        .map(|(scene, layer)| {
+            let text = serde_json::to_string(layer).unwrap_or_default();
+            (scene, layer, text)
+        })
+        .collect();
+    let mut reached: Vec<bool> = layers.iter().map(|(_, l, _)| l.id == id).collect();
+    let mut open: Vec<usize> = (0..layers.len()).filter(|&at| reached[at]).collect();
+    if open.is_empty() {
+        return all();
+    }
+    while let Some(at) = open.pop() {
+        let (_, from, text) = &layers[at];
+        for (to, (scene, layer, _)) in layers.iter().enumerate() {
+            if !reached[to]
+                && (layer.parent_id.as_ref() == Some(&from.id)
+                    || text.contains(&layer.id)
+                    || text.contains(&scene.id))
+            {
+                reached[to] = true;
+                open.push(to);
+            }
+        }
+    }
+    let counts = |effect: &&String| {
+        let on = layers.iter().zip(&reached).find_map(|((_, layer, _), at)| {
+            let own = layer
+                .animations
+                .iter()
+                .find(|a| a.id() == effect.as_str())?;
+            Some((own, *at))
+        });
+        on.is_none_or(|(own, reached)| {
+            let text = || serde_json::to_string(own).unwrap_or_default();
+            reached || text().contains("transition") || text().contains(FROM_SHOT)
+        })
+    };
+    changed.iter().filter(counts).collect()
 }
 
 fn tree_at(p: &NodePassCtx<'_>, time: f64) -> Result<Option<Tree>, RenderError> {
