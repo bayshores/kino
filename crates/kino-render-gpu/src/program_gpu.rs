@@ -18,6 +18,7 @@ mod cover;
 mod dots;
 mod ink;
 mod letters;
+mod stage;
 mod watch;
 
 pub use watch::ProgramTime;
@@ -26,6 +27,7 @@ pub(crate) use watch::{Slot, Watch};
 pub(crate) use dots::{Flock, Moving, check_count, crowd_cell};
 pub(crate) use ink::{Rock, Solid};
 pub(crate) use letters::LetterJob;
+pub(crate) use stage::StageJob;
 
 use crate::RenderError;
 use crate::flow_gpu::FlowStore;
@@ -53,9 +55,9 @@ const EDGE_GRID: u32 = 1_024;
 const STATE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
-/// Bindings that hold several pictures: the earlier frames, and each picture's motion.
 /// Cells a side of the grid that tells where a picture's ink is.
 const INK_GRID: u32 = 1_024;
+/// Bindings that hold several pictures: the earlier frames, and each picture's motion.
 const ARRAYS: [u32; 3] = [8, 14, 16];
 
 /// A place through a perspective, as WGSL lays a `mat3x3f` out: three columns of four.
@@ -117,6 +119,8 @@ pub(crate) struct ReadyProgram {
     place: Option<wgpu::RenderPipeline>,
     /// Moves dots that remember.
     pub fly: Option<wgpu::ComputePipeline>,
+    /// Draws them lit, focused or with an open shutter, in place of `solid` and `clear`.
+    pub stage: Option<stage::StagePipes>,
 }
 
 /// A state at one earlier tick: its pictures and its dots.
@@ -165,6 +169,9 @@ pub(crate) struct ProgramStore {
     pub watch: Watch,
     /// Made when a program first reads motion.
     flows: Option<FlowStore>,
+    /// Made when a program first asks for light, focus or shutter.
+    stage: Option<stage::StageStore>,
+    stage_bgl: wgpu::BindGroupLayout,
 }
 
 /// The frames `before()` and `after()` read: rings of pictures, each on a fixed beat of the clock,
@@ -359,6 +366,8 @@ impl ProgramStore {
             fluid: None,
             watch: Watch::new(device),
             flows: None,
+            stage: None,
+            stage_bgl: stage::bind_layout(device),
         }
     }
 
@@ -384,6 +393,12 @@ impl ProgramStore {
 
     fn layouts(&self) -> build::Layouts<'_> {
         build::Layouts {
+            groups: [
+                &self.bgl,
+                &self.letters.bgl,
+                &self.dots.draw_bgl,
+                &self.stage_bgl,
+            ],
             full: &self.layout,
             letters: &self.letters.layout,
             dots: &self.dots.draw,

@@ -338,6 +338,8 @@ pub struct GpuCompositor {
     depth_frames: HashMap<Option<String>, ExternalDepthFrame>,
     /// Compiled GPU programs and their kept states, made when a scene first runs one.
     programs: Option<ProgramStore>,
+    /// Seconds of the scene's open shutter one draw stands for, when a frame takes several.
+    shutter_share: Option<f64>,
 }
 
 impl GpuCompositor {
@@ -355,6 +357,7 @@ impl GpuCompositor {
             staging: None,
             depth_frames: HashMap::new(),
             programs: None,
+            shutter_share: None,
         })
     }
 
@@ -527,6 +530,7 @@ impl GpuCompositor {
             .unwrap_or_else(|| tree.height.round().max(1.0) as u32)
             .max(1);
         self.ensure_targets(w, h, ColorSpace::Srgb);
+        self.shutter_share = None;
         self.watched(|this| {
             this.render_single_tree(tree, w, h, opts, external, None, true)?;
             this.read_picture(w, h)
@@ -623,6 +627,7 @@ impl GpuCompositor {
             opts.shutter_samples.clamp(1, 16)
         };
 
+        self.shutter_share = (samples > 1).then(|| window_s / f64::from(samples));
         if samples <= 1 {
             self.render_single_tree(
                 &base_tree,
@@ -950,6 +955,7 @@ impl GpuCompositor {
             solo_allow: solo_allow.as_ref(),
             programs: &mut self.programs,
             scene_hash: None,
+            shutter_share: self.shutter_share,
             program_depth: 0,
             ahead: false,
             taken: programs::taken_layers(&tree.nodes, &|id| {
@@ -1355,6 +1361,8 @@ struct NodePassCtx<'a> {
     programs: &'a mut Option<ProgramStore>,
     /// Hash of the scene and what is hidden in it, worked out when a program first needs it.
     scene_hash: Option<u64>,
+    /// Seconds of the scene's open shutter this draw stands for, when a frame takes several.
+    shutter_share: Option<f64>,
     /// How many programs deep this pass is: a program may read a layer that runs one too.
     program_depth: u8,
     /// A program's later frames are being drawn, so what they read runs ahead of the picture.

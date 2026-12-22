@@ -266,10 +266,18 @@ impl GpuContext {
         .map_err(|e| RenderError::Render(format!("failed to acquire wgpu adapter: {e}")))?;
 
         let adapter_name = adapter.get_info().name.clone();
+        let usual = wgpu::Limits::default();
+        // A lit GPU program made of letters reads 17 pictures at once.
+        let pictures = 24.min(adapter.limits().max_sampled_textures_per_shader_stage);
         let (device, queue) = block_on_simple(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("kino-render-gpu-device"),
             // Tells what a GPU program costs, and that one was stopped.
             required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
+            required_limits: wgpu::Limits {
+                max_sampled_textures_per_shader_stage:
+                    pictures.max(usual.max_sampled_textures_per_shader_stage),
+                ..usual
+            },
             ..Default::default()
         }))
         .map_err(|e| RenderError::Render(format!("failed to create wgpu device: {e}")))?;

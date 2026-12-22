@@ -1,5 +1,6 @@
 //! The `//!` lines at the top of a program: its settings, inputs and sizes.
 
+use crate::light::{self, Light};
 use crate::{MAX_DOTS, MAX_HISTORY, MAX_INPUTS, MAX_PARAMS, ProgramError};
 
 /// What one setting holds.
@@ -104,6 +105,8 @@ pub struct Header {
     pub swirl: f32,
     pub drag: f32,
     pub bumps: Bumps,
+    /// Sun, shadows, focus and shutter.
+    pub light: Light,
     /// Frames kept for `before()` (as many again for `after()`), and the seconds between them.
     pub history: u32,
     pub every: f32,
@@ -163,6 +166,7 @@ impl Default for Header {
                 bounce: 0.2,
                 friction: 0.5,
             },
+            light: Light::default(),
             history: 16,
             every: 1.0 / 30.0,
             sharp: false,
@@ -231,7 +235,7 @@ fn whole(
         })
 }
 
-fn decimal(
+pub(crate) fn decimal(
     line: u32,
     what: &str,
     text: Option<&str>,
@@ -419,9 +423,15 @@ pub fn read_header(code: &str) -> Result<Header, ProgramError> {
             "still" => out.still = Some(decimal(line, "still", words.next(), 0.0, 1.0)?),
             "only" if words.next() == Some("still") => out.only_still = true,
             other => {
+                if out.light.read(line, other, &mut words)? {
+                    continue;
+                }
                 return Err(ProgramError::at(
                     line,
-                    format!("unknown `//! {other}`; the lines are: {LINES}"),
+                    format!(
+                        "unknown `//! {other}`; the lines are: {LINES} · {}",
+                        light::LINES
+                    ),
                 ));
             }
         }

@@ -1,7 +1,9 @@
 //! Draws GPU programs on a word, or on a picture filling the frame, and saves frames to look at
 //! while writing one. A program's inputs all show a disc that slides under the word. Also says how
 //! long one step of a program that remembers takes:
-//! `cargo run --release -p kino-render-gpu --example program_sheet -- <out dir> <word or picture file> <a.wgsl>...`
+//! `cargo run --release -p kino-render-gpu --example program_sheet -- <out dir> <word or picture file> [--over <picture file>] <a.wgsl>...`
+//! `--over` puts a picture under it, `--param focus=300,0,-400,-1600` sets a parameter for each of
+//! the four frames, `KINO_SHEET_MS=1` times 1920 by 1080 frames too.
 
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -46,11 +48,12 @@ fn disc() -> Result<Layer, Box<dyn Error>> {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args().skip(1).peekable();
     let (Some(out), Some(subject)) = (args.next(), args.next()) else {
         return Err("give an output folder, a word or a picture, and program files".into());
     };
     let (w, h) = (960_u32, 540_u32);
+    let timed = std::env::var_os("KINO_SHEET_MS").is_some();
     let mut files = MemoryLayerSource::new();
     let subject = if Path::new(&subject).is_file() {
         files.insert_encoded_image(subject.clone(), &std::fs::read(&subject)?)?;
@@ -58,6 +61,22 @@ fn main() -> Result<(), Box<dyn Error>> {
     } else {
         word(&subject)
     };
+    let mut under = Vec::new();
+    if args.next_if(|arg| arg == "--over").is_some() {
+        let file = args.next().ok_or("give a picture after --over")?;
+        files.insert_encoded_image(file.clone(), &std::fs::read(&file)?)?;
+        under.push(Layer {
+            id: "under".to_string(),
+            ..picture(&file)
+        });
+    }
+    let mut turned = None;
+    if args.next_if(|arg| arg == "--param").is_some() {
+        let given = args.next().ok_or("give name=a,b,c,d after --param")?;
+        let (name, values) = given.split_once('=').ok_or("give name=a,b,c,d")?;
+        let values: Result<Vec<f64>, _> = values.split(',').map(str::parse).collect();
+        turned = Some((name.to_string(), values?));
+    }
     for file in args {
         // Its own compositor, so no program is timed with another one's memory in the way.
         let mut comp = GpuCompositor::new()?;
@@ -74,12 +93,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         (scene.width, scene.height, scene.duration) = (1920.0, 1080.0, 4.0);
         scene.background = Paint::solid("#0b0b0d");
         let mut layer = subject.clone();
-        let made = create_program_animation(&code, inputs, &layer, 4.0, "p", &BTreeMap::new())?;
+        let made =
+            create_program_animation(&code, inputs.clone(), &layer, 4.0, "p", &BTreeMap::new())?;
         layer.animations = vec![Animation::Effect(made)];
-        scene.layers = vec![layer];
+        scene.layers = under.clone();
         if shows_disc {
             scene.layers.push(disc()?);
         }
+        scene.layers.push(layer);
         let mut doc = create_document();
         doc.scenes = vec![scene];
         let opts = RenderFrameOptions {
@@ -91,6 +112,15 @@ fn main() -> Result<(), Box<dyn Error>> {
         let mut sheet = image::RgbaImage::new(w * 2, h * 2);
         let mut started = Instant::now();
         for (i, time) in TIMES.into_iter().enumerate() {
+            if let Some((name, values)) = &turned {
+                let value = *values.get(i).ok_or("--param needs four values")?;
+                let params = BTreeMap::from([(name.clone(), value.into())]);
+                let layer = subject.clone();
+                let made =
+                    create_program_animation(&code, inputs.clone(), &layer, 4.0, "p", &params)?;
+                let last = doc.scenes[0].layers.last_mut().ok_or("no layer")?;
+                last.animations = vec![Animation::Effect(made)];
+            }
             let data = comp.render_frame_rgba(&doc, "s", time, &opts, Some(&files))?;
             if i == 0 {
                 started = Instant::now();
@@ -112,6 +142,17 @@ fn main() -> Result<(), Box<dyn Error>> {
             stem.to_string_lossy(),
             spent / ticks
         );
+        if timed {
+            let opts = RenderFrameOptions::default();
+            comp.render_frame_rgba(&doc, "s", 1.0, &opts, Some(&files))?;
+            started = Instant::now();
+            for i in 1..=30 {
+                let time = 1.0 + f64::from(i) / 60.0;
+                comp.render_frame_rgba(&doc, "s", time, &opts, Some(&files))?;
+            }
+            let spent = started.elapsed().as_secs_f64() * 1000.0 / 30.0;
+            println!("{}: {spent:.1} ms a 1080p frame", stem.to_string_lossy());
+        }
     }
     Ok(())
 }

@@ -37,6 +37,8 @@ mod tests_program_dots;
 #[cfg(test)]
 mod tests_program_ink;
 #[cfg(test)]
+mod tests_program_light;
+#[cfg(test)]
 mod tests_programs;
 #[cfg(test)]
 mod tests_times;

@@ -374,6 +374,13 @@ fn k_project(p: vec3f) -> vec4f {
     let c = k_u.to_canvas * vec3f(p.xy / size + 0.5 * w, w);
     return vec4f(2.0 * c.x - c.z, c.z - 2.0 * c.y, (c.z - 0.02) * 1.0008, c.z);
 }
+// How much light a surface that looks along `n` gets from the sun: 1 when it looks right at it.
+fn k_key(n: vec3f) -> f32 { return 0.2 + 0.85 * clamp(dot(n, K_SUN) * 0.8 + 0.2, 0.0, 1.0); }
+fn k_shade(color: vec3f, n: vec3f, rough: f32) -> vec3f {
+    let r = clamp(rough, 0.0, 1.0);
+    let shine = pow(clamp(dot(n, normalize(K_SUN + vec3f(0.0, 0.0, 1.0))), 0.0, 1.0), mix(140.0, 5.0, sqrt(r)));
+    return color * k_key(n) + vec3f(shine * mix(0.7, 0.04, r));
+}
 // The frame `back` beats before the newest kept one that is not later than now (after it, below 0).
 fn k_moment(s: i32, back: f32, c: vec2f) -> vec4f {
     let ring = k_u.times[s];
@@ -594,3 +601,6 @@ fn lit(color: vec3f, n: vec3f, from_dir: vec3f) -> vec3f {
     let rim = pow(1.0 - clamp(abs(n.z), 0.0, 1.0), 3.0);
     return color * (0.25 + 0.85 * key) + vec3f(shine * 0.45 + rim * 0.12);
 }
+//# shade
+// `color` in the light of `//! sun`: `n` is the way the surface looks, `rough` 0 gloss to 1 chalk.
+fn shade(color: vec3f, n: vec3f, rough: f32) -> vec3f { return k_shade(color, n, rough); }

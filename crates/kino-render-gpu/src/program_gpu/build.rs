@@ -3,7 +3,7 @@
 
 use kino_program::Program;
 
-use super::{DEPTH_FORMAT, ReadyProgram, SAMPLES, STATE_FORMAT};
+use super::{DEPTH_FORMAT, ReadyProgram, SAMPLES, STATE_FORMAT, stage};
 use crate::RenderError;
 use crate::gpu_context::block_on_simple;
 
@@ -32,6 +32,8 @@ fn full(entry: &'static str, format: wgpu::TextureFormat) -> Part {
 /// What the passes of a program can read. In a pair the second is for programs that move letters.
 #[derive(Clone, Copy)]
 pub(super) struct Layouts<'a> {
+    /// The pictures, the letters, the dots that remember, and the light.
+    pub groups: [&'a wgpu::BindGroupLayout; 4],
     pub full: &'a wgpu::PipelineLayout,
     pub letters: &'a wgpu::PipelineLayout,
     /// For drawing dots that remember.
@@ -80,7 +82,13 @@ pub(super) fn build(
         Some(pipe)
     };
     let parts = Parts::of(&program, format);
-    let (((paint, fly), (step, step2)), ((force, place), (solid, clear))) = rayon::join(
+    let lit = || {
+        let made = || stage::pipes(device, &module, &program, layouts.groups, format);
+        let (pipes, problem) = (program.header.light.any()).then(|| checked(device, made))?;
+        note(problem);
+        Some(pipes)
+    };
+    let (((paint, fly), (step, step2)), ((force, place), (solid, (clear, stage)))) = rayon::join(
         || {
             rayon::join(
                 || rayon::join(|| make(parts.paint), fly),
@@ -90,7 +98,12 @@ pub(super) fn build(
         || {
             rayon::join(
                 || rayon::join(|| make(parts.force), || make(parts.place)),
-                || rayon::join(|| make(parts.solid), || make(parts.clear)),
+                || {
+                    rayon::join(
+                        || make(parts.solid),
+                        || rayon::join(|| make(parts.clear), lit),
+                    )
+                },
             )
         },
     );
@@ -107,6 +120,7 @@ pub(super) fn build(
         clear,
         place,
         fly,
+        stage,
     })
 }
 
@@ -145,15 +159,14 @@ impl Parts {
             parts.paint = Some(full("fs_paint", format));
             return parts;
         };
-        let over = wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING;
-        let light = wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Add,
-            },
-            alpha: over.alpha,
-        };
+        parts.place = (program.header.units.is_some()).then(|| Part {
+            moves: true,
+            ..full("fs_place", wgpu::TextureFormat::Rgba32Float)
+        });
+        // The passes of stage.rs draw it then.
+        if program.header.light.any() {
+            return parts;
+        }
         let add = program.header.add;
         parts.solid = (!add).then_some(Part {
             entries: [vertex, solid],
@@ -165,15 +178,27 @@ impl Parts {
         parts.clear = Some(Part {
             entries: [vertex, clear],
             format,
-            blend: Some(if add { light } else { over }),
+            blend: Some(see_through(add)),
             solid: Some(false),
             moves: true,
         });
-        parts.place = (program.header.units.is_some()).then(|| Part {
-            moves: true,
-            ..full("fs_place", wgpu::TextureFormat::Rgba32Float)
-        });
         parts
+    }
+}
+
+/// How see-through things go over what is behind them; with `blend add` their light adds up.
+pub(super) fn see_through(add: bool) -> wgpu::BlendState {
+    let over = wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING;
+    if !add {
+        return over;
+    }
+    wgpu::BlendState {
+        color: wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        },
+        alpha: over.alpha,
     }
 }
 
