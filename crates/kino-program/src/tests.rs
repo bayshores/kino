@@ -38,6 +38,18 @@ fn every_library_function_and_form_compiles() {
 }
 
 #[test]
+fn only_the_pictures_whose_motion_is_read_are_measured() {
+    let program = compile(
+        "//! input clip\n//! input other\nfn step(uv: vec2f) -> vec4f { return was(uv - other_flow(uv)); }\n\
+         fn paint(uv: vec2f) -> vec4f { return state(uv - flow(uv) - clip_fit_flow(uv)); }",
+    )
+    .unwrap();
+    assert_eq!((program.step_moves, program.draw_moves), (0b100, 0b011));
+    let still = compile("fn paint(uv: vec2f) -> vec4f { return layer(uv); }").unwrap();
+    assert_eq!((still.step_moves, still.draw_moves), (0, 0));
+}
+
+#[test]
 fn a_program_may_bring_its_own_helpers() {
     compile("const PI = 3.0;\nfn noise(p: vec2f) -> f32 { return fract(p.x); }\nfn paint(uv: vec2f) -> vec4f { return vec4f(fbm(uv) * PI + noise(uv)); }").unwrap();
 }

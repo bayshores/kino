@@ -39,6 +39,9 @@ pub struct Program {
     /// The pictures `step` and the drawing functions read, one bit per binding number.
     pub step_reads: u32,
     pub draw_reads: u32,
+    /// The pictures whose motion they read: bit 0 this layer's, bit 1 the first input's, and on.
+    pub step_moves: u32,
+    pub draw_moves: u32,
     pub uses_sound: bool,
 }
 
@@ -50,26 +53,30 @@ pub mod binding {
     pub const DEPTH: u32 = 7;
     pub const PAST: u32 = 8;
     pub const INPUTS: u32 = 9;
-    pub const FLOW: u32 = 14;
 }
 
-/// The textures the entry points whose names pass `wanted` reach, one bit per binding.
-fn reads(module: &naga::Module, info: &ModuleInfo, wanted: impl Fn(&str) -> bool) -> u32 {
-    let mut bits = 0;
+/// What the entry points whose names pass `wanted` reach: textures, one bit per binding, and
+/// motion, one bit per picture.
+fn reads(module: &naga::Module, info: &ModuleInfo, wanted: impl Fn(&str) -> bool) -> (u32, u32) {
+    let (mut bits, mut moves) = (0, 0);
     for (i, entry) in module.entry_points.iter().enumerate() {
         if !wanted(&entry.name) {
             continue;
         }
         let used = info.get_entry_point(i);
         for (handle, global) in module.global_variables.iter() {
-            if let Some(bound) = &global.binding
-                && !used[handle].is_empty()
-            {
+            if used[handle].is_empty() {
+                continue;
+            }
+            let name = global.name.as_deref().unwrap_or_default();
+            if let Some(bound) = &global.binding {
                 bits |= 1 << bound.binding;
+            } else if let Some(Ok(n)) = name.strip_prefix("k_moves").map(str::parse::<u32>) {
+                moves |= 1 << n;
             }
         }
     }
-    bits
+    (bits, moves)
 }
 
 /// `code` with comments blanked (newlines kept, so lines still count the same).
@@ -307,7 +314,10 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
             source,
             "fn {name}(uv: vec2f) -> vec4f {{ return k_get(k_in{i}, k_canvas(uv)); }}\n\
              fn {name}_fit(uv: vec2f) -> vec4f {{ return k_get(k_in{i}, k_canvas_in({i}, uv)); }}\n\
-             fn {name}_spot(id: f32) -> vec2f {{ return k_spot_in(k_in{i}, {i}, id); }}"
+             fn {name}_spot(id: f32) -> vec2f {{ return k_spot_in(k_in{i}, {i}, id); }}\n\
+             fn {name}_flow(uv: vec2f) -> vec2f {{ k_moves{n} = true; return k_moved_here({n}, k_canvas(uv)); }}\n\
+             fn {name}_fit_flow(uv: vec2f) -> vec2f {{ k_moves{n} = true; return k_moved_in({i}, uv); }}",
+            n = i + 1
         );
     }
     let _ = writeln!(source, "const K_ADD: bool = {};", header.add);
@@ -385,19 +395,14 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
             place(line, text)
         })?;
     let uses = |list: &[&str]| list.iter().any(|w| words.contains(w) && !has(w));
-    let step_reads = reads(&module, &info, |name| name.starts_with("fs_step"));
-    let draw_reads = reads(&module, &info, |name| !name.starts_with("fs_step"));
+    let (step_reads, step_moves) = reads(&module, &info, |name| name.starts_with("fs_step"));
+    let (draw_reads, draw_moves) = reads(&module, &info, |name| !name.starts_with("fs_step"));
     for (bit, name) in [(binding::BEHIND, "behind"), (binding::PAST, "before")] {
         if step_reads & (1 << bit) != 0 {
             return Err(ProgramError::new(format!(
                 "`{name}` works in paint, scatter and bend; `step` remembers through `was`"
             )));
         }
-    }
-    if (step_reads | draw_reads) & (1 << binding::FLOW) != 0 {
-        return Err(ProgramError::new(
-            "`flow` is not measured yet; compare layer(uv) with was(uv) or before(0.04, uv)",
-        ));
     }
     Ok(Program {
         has_step,
@@ -406,6 +411,8 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
         has_bend,
         step_reads,
         draw_reads,
+        step_moves,
+        draw_moves,
         uses_sound: uses(&SOUND),
         header,
         module,

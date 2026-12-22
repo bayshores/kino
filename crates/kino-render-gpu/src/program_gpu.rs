@@ -12,6 +12,7 @@ use kino_program::Program;
 use lru::LruCache;
 
 use crate::RenderError;
+use crate::flow_gpu::FlowStore;
 use crate::gpu_context::{RenderTarget, block_on_simple};
 
 /// Compiled programs kept per compositor.
@@ -29,6 +30,9 @@ const MIPS: u32 = 6;
 const EDGE_GRID: u32 = 1_024;
 const STATE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+
+/// Bindings that hold several pictures: the earlier frames, and each picture's motion.
+const ARRAYS: [u32; 2] = [8, 14];
 
 /// Mirrors `KinoFrame` in kino-program's prelude.
 #[repr(C)]
@@ -108,6 +112,8 @@ pub(crate) struct ProgramStore {
     sims: HashMap<u64, Sim>,
     clock: u64,
     pasts: Vec<(u64, Past)>,
+    /// Made when a program first reads motion.
+    flows: Option<FlowStore>,
 }
 
 /// The earlier frames `before()` reads: a ring of pictures, each on a fixed beat of the clock, so
@@ -217,7 +223,7 @@ impl ProgramStore {
         let two = wgpu::TextureViewDimension::D2;
         let mut entries = frame_entries().to_vec();
         entries.extend((2..15).map(|binding| {
-            let dimension = if binding == 8 {
+            let dimension = if ARRAYS.contains(&binding) {
                 wgpu::TextureViewDimension::D2Array
             } else {
                 two
@@ -290,7 +296,12 @@ impl ProgramStore {
             sims: HashMap::new(),
             clock: 0,
             pasts: Vec::new(),
+            flows: None,
         }
+    }
+
+    pub(crate) fn flows(&mut self, device: &wgpu::Device) -> &mut FlowStore {
+        self.flows.get_or_insert_with(|| FlowStore::new(device))
     }
 
     /// The pipelines of `code` for `format`, built on first use.
@@ -457,7 +468,7 @@ impl ProgramStore {
         ];
         entries.extend(flat.iter().enumerate().map(|(i, view)| {
             let binding = i as u32 + 2;
-            let blank = if binding == 8 {
+            let blank = if ARRAYS.contains(&binding) {
                 &self.blank_array
             } else {
                 &self.blank
@@ -480,8 +491,7 @@ impl ProgramStore {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         enc: &mut wgpu::CommandEncoder,
-        entry: &'static str,
-        grid: [f32; 4],
+        (entry, grid): (&'static str, [f32; 4]),
         source: &wgpu::TextureView,
         target: (&wgpu::TextureView, wgpu::TextureFormat),
     ) {
@@ -566,8 +576,7 @@ impl ProgramStore {
             device,
             queue,
             enc,
-            "fs_edge_start",
-            grid(0),
+            ("fs_edge_start", grid(0)),
             &layer.view,
             (&from, cells),
         );
@@ -577,8 +586,7 @@ impl ProgramStore {
                 device,
                 queue,
                 enc,
-                "fs_edge_jump",
-                grid(jump),
+                ("fs_edge_jump", grid(jump)),
                 &from,
                 (&to, cells),
             );
@@ -591,8 +599,7 @@ impl ProgramStore {
             device,
             queue,
             enc,
-            "fs_edge_done",
-            grid(0),
+            ("fs_edge_done", grid(0)),
             &from,
             (&done, STATE_FORMAT),
         );
@@ -631,7 +638,7 @@ impl ProgramStore {
                 0.0,
             ];
             let (from, to) = (level(i - 1), level(i));
-            self.helper(device, queue, enc, "fs_half", grid, &from, (&to, format));
+            self.helper(device, queue, enc, ("fs_half", grid), &from, (&to, format));
         }
         texture.create_view(&wgpu::TextureViewDescriptor::default())
     }
@@ -684,8 +691,7 @@ impl ProgramStore {
             device,
             queue,
             enc,
-            "fs_half",
-            grid,
+            ("fs_half", grid),
             &source,
             (&view, format),
         );

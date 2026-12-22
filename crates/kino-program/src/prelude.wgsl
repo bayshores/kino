@@ -46,7 +46,8 @@ struct KinoFrame {
 @group(0) @binding(11) var k_in2: texture_2d<f32>;
 @group(0) @binding(12) var k_in3: texture_2d<f32>;
 @group(0) @binding(13) var k_now: texture_2d<f32>;
-@group(0) @binding(14) var k_flow: texture_2d<f32>;
+// how far each picture moved in one flow tick, as a canvas step: this layer's, then each input's
+@group(0) @binding(14) var k_flow: texture_2d_array<f32>;
 
 var<private> time: f32;
 var<private> progress: f32;
@@ -70,6 +71,12 @@ var<private> normal: vec3f;
 var<private> place: vec3f;
 var<private> front: bool;
 var<private> k_lod: f32;
+// Touched where a program asks for a picture's motion, so kino measures only those (assemble.rs).
+var<private> k_moves0: bool;
+var<private> k_moves1: bool;
+var<private> k_moves2: bool;
+var<private> k_moves3: bool;
+var<private> k_moves4: bool;
 
 struct Dot {
     // where in the layer it starts (0..1), its number, and four random numbers of its own
@@ -118,6 +125,16 @@ fn k_begin() {
 fn k_canvas(uv: vec2f) -> vec2f { return k_u.corner.xy + k_u.axes.xy * uv.x + k_u.axes.zw * uv.y; }
 fn k_local(c: vec2f) -> vec2f { let d = c - k_u.corner.xy; return k_u.undo.xy * d.x + k_u.undo.zw * d.y; }
 fn k_canvas_in(i: i32, uv: vec2f) -> vec2f { return k_u.in_corner[i].xy + k_u.in_axes[i].xy * uv.x + k_u.in_axes[i].zw * uv.y; }
+// Motion at a place on the canvas, as uv of this layer's box, or of input i's box.
+fn k_moved(n: i32, c: vec2f) -> vec2f { return textureSampleLevel(k_flow, k_samp, clamp(c, vec2f(0.0), vec2f(1.0)), n, 0.0).xy; }
+fn k_moved_here(n: i32, c: vec2f) -> vec2f { let d = k_moved(n, c); return k_u.undo.xy * d.x + k_u.undo.zw * d.y; }
+fn k_moved_in(i: i32, uv: vec2f) -> vec2f {
+    let d = k_moved(i + 1, k_canvas_in(i, uv));
+    let e = k_u.in_axes[i];
+    let area = e.x * e.w - e.y * e.z;
+    if (abs(area) < 1e-9) { return vec2f(0.0); }
+    return vec2f(d.x * e.w - d.y * e.z, d.y * e.x - d.x * e.y) / area;
+}
 fn k_inside(c: vec2f) -> f32 { return select(0.0, 1.0, all(c >= vec2f(0.0)) && all(c <= vec2f(1.0))); }
 
 fn k_curve_out(c: vec3f) -> vec3f {
@@ -304,7 +321,7 @@ fn edge(uv: vec2f) -> f32 { return textureSampleLevel(k_edge, k_samp, clamp(k_ca
 //# depth
 fn depth(uv: vec2f) -> f32 { return textureSampleLevel(k_depth, k_samp, uv, 0.0).x; }
 //# flow
-fn flow(uv: vec2f) -> vec2f { return textureSampleLevel(k_flow, k_samp, clamp(k_canvas(uv), vec2f(0.0), vec2f(1.0)), 0.0).xy; }
+fn flow(uv: vec2f) -> vec2f { k_moves0 = true; return k_moved_here(0, k_canvas(uv)); }
 //# was
 fn was(uv: vec2f) -> vec4f { return textureSampleLevel(k_was, k_samp, k_canvas(uv), 0.0); }
 //# was2
