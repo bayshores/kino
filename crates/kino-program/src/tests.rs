@@ -162,6 +162,11 @@ fn a_mistake_names_its_own_line() {
         other.contains("read by its own name: `note(uv)`"),
         "{other}"
     );
+    let call = said("fn paint(uv: vec2f) -> vec4f { return vec4f(over(0.2, 0.6, uv.x)); }");
+    assert!(
+        call.contains("kino's own: `over(top: vec4f, bottom: vec4f) -> vec4f`"),
+        "{call}"
+    );
     let kept = said("fn paint(uv: vec2f) -> vec4f { let patch = 1.0; return vec4f(patch); }");
     assert!(kept.contains("name yours otherwise"), "{kept}");
     let shape = compile("fn paint(uv: vec3f) -> vec4f { return vec4f(1.0); }").unwrap_err();

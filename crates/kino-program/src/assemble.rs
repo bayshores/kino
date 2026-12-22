@@ -445,6 +445,31 @@ fn stage(light: &Light, on: &[&str], bend: bool) -> String {
 /// The most shader operations one pixel, dot or corner runs outside extra loop turns.
 const MAX_WORK: u64 = 100_000;
 
+/// The shapes of kino's own functions called on `line`, when `message` says that a call got the
+/// wrong things. The compiler names the types, never the function that wanted them.
+fn shapes_called(message: &str, line: &str) -> String {
+    let wrong = ["cannot convert", "expected `", "arguments", "Argument "];
+    if !wrong.iter().any(|words| message.contains(words)) {
+        return String::new();
+    }
+    let shapes: Vec<&str> = [PRELUDE, FLY, STAGE]
+        .iter()
+        .flat_map(|part| part.lines())
+        .filter_map(|text| text.strip_prefix("fn ")?.split(" {").next())
+        .filter(|shape| {
+            let call = &shape[..=shape.find('(').unwrap_or(0)];
+            line.match_indices(call).any(|(at, _)| {
+                !line[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '.')
+            })
+        })
+        .take(3)
+        .collect();
+    match shapes.is_empty() {
+        true => String::new(),
+        false => format!("; kino's own: `{}`", shapes.join("`, `")),
+    }
+}
+
 /// The checker's words without its own numbering: "[132]" says nothing to the program's writer.
 fn plain_words(text: &str) -> String {
     if text.contains("doesn't match the type stored in") {
@@ -885,12 +910,13 @@ fn whole(code: &str) -> Result<Program, ProgramError> {
             Some(l) if l > before && l <= before + own_lines => {
                 let text = source.lines().nth(l as usize - 1).unwrap_or("").trim();
                 let shown: String = text.chars().take(90).collect();
+                let message_words = message.clone();
                 let message = if shown.is_empty() || message.contains('`') {
                     message
                 } else {
                     format!("{message}, in `{shown}`")
                 };
-                ProgramError::at(l - before, message)
+                ProgramError::at(l - before, message + &shapes_called(&message_words, text))
             }
             Some(l) if l > before + own_lines => ProgramError::new(format!(
                 "a function has the wrong shape; write {} ({message})",
