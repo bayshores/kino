@@ -43,9 +43,12 @@ const IDLE_CLIP: Duration = Duration::from_secs(5);
 const CLIP_RING_BYTES: usize = 64 * 1024 * 1024;
 /// Small decoded frames kept for every layer that shows the same file (oldest dropped first), so a
 /// check that jumps around the film reads each moment of a clip once.
-const SMALL_FRAMES_BYTES: usize = 128 * 1024 * 1024;
+const SMALL_FRAMES_BYTES: usize = 192 * 1024 * 1024;
 /// The largest of them: a picture for a check or a sheet, not for a preview or an export.
 const SMALL_FRAME_BYTES: usize = 512 * 1024;
+/// Clips drawn no larger than this are read at this long edge, or at a half or quarter of it, so
+/// the small sizes a check and a sheet draw at share their frames.
+const SMALL_LONG_EDGE: u32 = 320;
 /// Reading this many seconds forward is faster than starting the decoder again.
 const READ_AHEAD_SECONDS: f64 = 2.0;
 /// Frame lookups accept 1 ms of drift, like the engine's playback clock.
@@ -745,7 +748,7 @@ impl StageMedia {
         let facts = self
             .clip_facts(&mut opened, &file, &path)
             .map_err(unreadable)?;
-        let need = fit::contain_size(facts.size, size.0, size.1);
+        let need = read_size(facts.size, size);
 
         if matches!(mode, MediaInterpolation::Blend | MediaInterpolation::Flow) {
             let exact = (time.max(0.0) * facts.fps).clamp(0.0, facts.last_frame as f64);
@@ -1352,6 +1355,16 @@ fn big_enough(have: (u32, u32), need: (u32, u32), source: (u32, u32)) -> bool {
             && f64::from(have.0) <= f64::from(need.0) * 1.6)
 }
 
+/// The size a clip's frame is read at, to be drawn at `size`.
+fn read_size(source: (u32, u32), size: (u32, u32)) -> (u32, u32) {
+    let need = fit::contain_size(source, size.0, size.1);
+    let step = (0..3)
+        .rev()
+        .map(|half| SMALL_LONG_EDGE >> half)
+        .find(|&edge| need.0.max(need.1) <= edge);
+    step.map_or(need, |edge| fit::contain_size(source, edge, edge))
+}
+
 fn ring_frames(size: (u32, u32)) -> usize {
     let bytes = (size.0 as usize * size.1 as usize * 4).max(1);
     (CLIP_RING_BYTES / bytes).clamp(2, 30)
@@ -1455,7 +1468,7 @@ pub(crate) mod tests {
             let level = |frame: usize| {
                 let time = frame as f64 / 30.0;
                 let shown = media.clip_frame("clip", &src, time, (side, side)).unwrap();
-                i32::from(shown.rgba[((side * side + side) * 2) as usize])
+                i32::from(shown.rgba[((shown.width * shown.height + shown.width) * 2) as usize])
             };
             // What a program with 48 earlier and 48 later frames asks for, more than one decoder
             // keeps: all of them first, then the frame shown now and the one that comes into reach.
@@ -1472,7 +1485,8 @@ pub(crate) mod tests {
                 );
             }
             if side == 64 {
-                media.clip_frame("other", &src, 2.0, (side, side)).unwrap();
+                // Nor does a slightly larger one.
+                media.clip_frame("other", &src, 2.0, (76, 76)).unwrap();
             }
             // Copies of the clip show the frame that is there.
             for copy in 0..12 {
