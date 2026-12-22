@@ -1176,7 +1176,7 @@ async fn upload_media_handler(
         .and_then(|v| v.to_str().ok())
         .filter(|name| !name.is_empty())
         .map(|name| percent_decode_component(name).unwrap_or_else(|| name.to_string()));
-    // A browser sends a .glb, .riv or .cube with no type: its name's ending tells.
+    // A browser sends a .glb, .stl, .obj, .riv or .cube with no type: its name's ending tells.
     let mime = match raw_ct.as_str() {
         "" | "application/octet-stream" => file_name
             .as_deref()
@@ -1186,7 +1186,7 @@ async fn upload_media_handler(
     };
     let ext = extension_for_mime(mime).ok_or_else(|| {
         ApiError::bad_request(
-            "This media type is not supported. Use an image, video, audio file, font, .cube LUT, .glb model or .riv file.",
+            "This media type is not supported. Use an image, video, audio file, font, .cube LUT, .glb, .stl or .obj model or .riv file.",
         )
     })?;
 

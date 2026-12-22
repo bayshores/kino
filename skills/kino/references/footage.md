@@ -19,6 +19,12 @@ Commons answers one line per clip (`commons:<id>`, title, length, size, license,
 Scans and clips are kept by video id and reused across projects; another project's F code or
 `clip:yt-<id>` imports under this project's own code. F numbers belong to one project, and a video found again keeps its number. An answer sent without `project=` starts with `Project <id> (the open one ...)`. `library {topic:"footage"}` lists found videos; `look {mode:"source", ref:"F1"}` shows the best 12 stills of a scan (`F1.<shot>`), and `page:1`, `page:2`, ... every shot in time order, 12 a page, also while the scan is unfinished: look before you pick.
 
+## 3D objects
+
+`library {"topic":"footage","kind":"model","search":"roman bust"}` finds free 3D models (statue, skull, car, shell) on Wikimedia Commons (scans, `.stl`), Smithsonian Open Access and Poly Haven (`.glb` with their colors), with one picture of them all. A line gives code, name, source, license, author, MB and triangles. Plain nouns work best, the thing last. `project {"action":"import","file":"polyhaven:marble_bust_01"}` (or `smithsonian:<id>`, `commons:<id>`, or its page) keeps the credit. Models over 64 MB are left out and counted.
+
+Then it goes into a GPU program with `models:{bust:"<its src>"}` ([drawn-places](drawn-places.md)), or a `.glb` into a script layer ([script-3d](script-3d.md)). Light it, cut it, melt it: a gray scan has a shape, the look is yours.
+
 ## Visual words, not names
 
 The image model never learned character names: `want:"<character>"` matches nothing. Describe what

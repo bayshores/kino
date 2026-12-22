@@ -8,7 +8,8 @@ MIT license). Everything runs offline: nothing is fetched, the library ships wit
 ## Import a model
 
 `project import /absolute/path/model.glb` gives a `src` such as `/api/media/<id>.glb`. A model is
-at most 64 MB. Declare it as a `model` input and set its value to that `src`:
+at most 64 MB, and only a `.glb` works here (`.stl` and `.obj` go into a GPU program). To find a free
+one: `library {"topic":"footage","kind":"model","search":"car"}`. Declare it as a `model` input and set its value to that `src`:
 `inputs:[{key:"model", type:"model"}], values:{model:"/api/media/<id>.glb"}`.
 
 ## The module

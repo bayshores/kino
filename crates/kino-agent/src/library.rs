@@ -178,6 +178,10 @@ pub fn describe_media_kind(name_or_mime: &str) -> &'static str {
     let lower = name_or_mime.to_ascii_lowercase();
     if lower.ends_with(".riv") || lower.contains("x-riv") {
         "Animated vector (.riv)"
+    } else if lower.starts_with("model/")
+        || [".glb", ".stl", ".obj"].iter().any(|e| lower.ends_with(e))
+    {
+        "3D model"
     } else if lower.contains("video")
         || lower.ends_with(".mp4")
         || lower.ends_with(".mov")
@@ -361,12 +365,24 @@ pub async fn handle_library(
         "techniques" => topic_techniques(name, search),
         "rules" => topic_rules(input, name, search),
         "inspire" => handle_inspire(svc, caller, input, search).await,
-        "footage" if crate::footage_finder::handles(input) => {
-            let mut answer = crate::footage_finder::handle(svc, input, caller).await?;
-            crate::ref_said::add_to_scan(svc, input, caller, &mut answer).await;
+        "footage" if crate::model_finder::handles(input) => {
+            crate::model_finder::search(svc, input, search).await
+        }
+        "footage" => {
+            let mut answer = if crate::footage_finder::handles(input) {
+                let mut answer = crate::footage_finder::handle(svc, input, caller).await?;
+                crate::ref_said::add_to_scan(svc, input, caller, &mut answer).await;
+                answer
+            } else {
+                crate::commons::search(svc, input, search, false).await?
+            };
+            // Words such as "3d model of" ask for an object, which another call finds.
+            if let Some((line, call)) = crate::model_finder::hint(search) {
+                answer.text = format!("{line}\n{}", answer.text);
+                answer.next = Some(call);
+            }
             Ok(answer)
         }
-        "footage" => crate::commons::search(svc, input, search, false).await,
         other => {
             let hint = closest_topic(other)
                 .map(|t| format!(" Did you mean \"{t}\"?"))

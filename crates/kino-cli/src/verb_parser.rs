@@ -1321,6 +1321,8 @@ pub fn is_kino_import_id(value: &str) -> bool {
         "freesound:",
         "commons:",
         "archive:",
+        "smithsonian:",
+        "polyhaven:",
         "yt:",
         "sfx:",
         "music:",

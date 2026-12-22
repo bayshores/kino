@@ -18,7 +18,7 @@ fn bad(message: impl Into<String>) -> AgentError {
 }
 
 /// Allowed media MIME types for a piece and their canonical file extensions.
-const PIECE_TYPES: [(&str, &str); 22] = [
+const PIECE_TYPES: [(&str, &str); 24] = [
     ("image/png", "png"),
     ("image/jpeg", "jpg"),
     ("image/webp", "webp"),
@@ -41,6 +41,8 @@ const PIECE_TYPES: [(&str, &str); 22] = [
     ("application/x-cube-lut", "cube"),
     (crate::model_files::MODEL_MIME, "glb"),
     (crate::model_files::RIVE_MIME, "riv"),
+    (crate::mesh_files::STL_MIME, "stl"),
+    (crate::mesh_files::OBJ_MIME, "obj"),
 ];
 
 /// A piece's media file is checked before anything is written (`importPieceMedia` with its
@@ -53,13 +55,16 @@ pub(crate) fn piece_media_check(
     mime: &str,
     bytes: &[u8],
 ) -> Result<BTreeMap<String, Value>, String> {
-    use crate::model_files::{MODEL_MIME, RIVE_MIME, check_glb_model, check_rive_file};
+    use crate::mesh_files::{OBJ_MIME, STL_MIME, check_obj, check_stl};
+    use crate::model_files::{
+        MAX_MODEL_BYTES, MODEL_MIME, RIVE_MIME, check_glb_model, check_rive_file, model_too_large,
+    };
     const LUT_MIME: &str = "application/x-cube-lut";
     let ending = id.rsplit('.').next().unwrap_or("");
     if !PIECE_TYPES.iter().any(|(m, e)| *m == mime && *e == ending) {
         let kind: String = mime.chars().take(40).collect();
         return Err(format!(
-            "The piece file's media/{id} is not a kind kino accepts ({kind}). Pieces hold images, video, audio, fonts, .cube LUTs, .glb models and .riv files."
+            "The piece file's media/{id} is not a kind kino accepts ({kind}). Pieces hold images, video, audio, fonts, .cube LUTs, .glb, .stl and .obj models and .riv files."
         ));
     }
     // A clip may be as large as an import keeps it (the archive has its own limit in all).
@@ -74,7 +79,10 @@ pub(crate) fn piece_media_check(
         ));
     }
     let plain = mime.starts_with("font/")
-        || matches!(mime, "image/svg+xml" | LUT_MIME | MODEL_MIME | RIVE_MIME);
+        || matches!(
+            mime,
+            "image/svg+xml" | LUT_MIME | MODEL_MIME | RIVE_MIME | STL_MIME | OBJ_MIME
+        );
     if !plain && !crate::media_import::media_signature_matches(mime, &bytes[..bytes.len().min(64)])
     {
         return Err(format!(
@@ -104,8 +112,15 @@ pub(crate) fn piece_media_check(
             Ok(BTreeMap::from([("lut".to_string(), facts)]))
         }
         RIVE_MIME => check_rive_file(bytes).map(|_| BTreeMap::new()),
-        MODEL_MIME => {
-            let facts = check_glb_model(bytes)?;
+        MODEL_MIME | STL_MIME | OBJ_MIME => {
+            if bytes.len() > MAX_MODEL_BYTES {
+                return Err(model_too_large(bytes.len()));
+            }
+            let facts = match mime {
+                STL_MIME => check_stl(bytes)?,
+                OBJ_MIME => check_obj(bytes)?,
+                _ => check_glb_model(bytes)?,
+            };
             Ok(BTreeMap::from([("model".to_string(), facts)]))
         }
         _ => Ok(BTreeMap::new()),

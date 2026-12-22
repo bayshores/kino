@@ -1,7 +1,8 @@
 //! One picture of a footage search's results: the small picture each source already gives for a
 //! clip, side by side, each with the code that imports or scans it.
 //!
-//! - The pictures come from Wikimedia Commons, the Internet Archive and YouTube only, with kino's general agent name.
+//! - The pictures come from Wikimedia Commons, the Internet Archive and YouTube only, and for 3D
+//!   models from the Smithsonian and Poly Haven, with a general agent name.
 //! - Each is kept once by its address in `<data>/footage/thumbs` (at most [`THUMB_FILES`] files
 //!   and [`THUMB_BYTES`], the oldest go first), so the same search asks for nothing again.
 //! - A picture that does not come in time is left out. The text answer never waits longer than
@@ -56,7 +57,9 @@ fn allowed(address: &str) -> bool {
         && (host == "i.ytimg.com"
             || host.ends_with(".wikimedia.org")
             || host == "archive.org"
-            || host.ends_with(".archive.org"))
+            || host.ends_with(".archive.org")
+            || host == "smithsonian-open-access.s3-us-west-2.amazonaws.com"
+            || host == "cdn.polyhaven.com")
 }
 
 /// The kept or fetched picture at `address`.
@@ -89,10 +92,14 @@ async fn picture(client: &reqwest::Client, folder: &Path, address: &str) -> Opti
 }
 
 /// Every result's picture that came in time, in the results' order.
-async fn pictures(folder: PathBuf, found: Vec<Found>) -> Vec<(String, RgbaFrameBuffer)> {
+async fn pictures(
+    folder: PathBuf,
+    found: Vec<Found>,
+    agent: &str,
+) -> Vec<(String, RgbaFrameBuffer)> {
     let Ok(client) = reqwest::Client::builder()
         .timeout(WAIT)
-        .user_agent(USER_AGENT)
+        .user_agent(agent)
         .build()
     else {
         return Vec::new();
@@ -142,12 +149,23 @@ pub(crate) async fn attach(
     answer: &mut ToolResponse,
     found: Vec<Found>,
 ) {
+    attach_as(svc, input, answer, found, USER_AGENT).await;
+}
+
+/// [`attach`], asking for the pictures under another agent name.
+pub(crate) async fn attach_as(
+    svc: &AgentService,
+    input: &Value,
+    answer: &mut ToolResponse,
+    found: Vec<Found>,
+    agent: &str,
+) {
     let data_dir = svc.config().data_dir.clone();
     let folder = data_dir.join("footage").join("thumbs");
     if std::fs::create_dir_all(&folder).is_err() {
         return;
     }
-    let pictures = pictures(folder.clone(), found).await;
+    let pictures = pictures(folder.clone(), found, agent).await;
     if pictures.is_empty() {
         return;
     }

@@ -9,6 +9,7 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 
 - Steer reaches your agent without restarting it.
 - kino fetches its own sound model: no Homebrew.
+- Agents find free 3D objects and import STL and OBJ.
 
 ## 2026-12-21
 

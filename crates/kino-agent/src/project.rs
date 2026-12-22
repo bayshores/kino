@@ -787,6 +787,12 @@ async fn import_media(
             "{id} is not in this project's found songs yet. library {{topic:\"soundtrack\", song:\"{id}\"}} finds it; then project {{action:\"import\", file:\"{id}\"}} imports it with its credit."
         )));
     }
+    // A 3D model (smithsonian:<id>, polyhaven:<name> or its page), as library footage with
+    // kind:"model" lists it.
+    if crate::model_finder::is_file(file) {
+        let project_id = resolve_project_id(svc, input, caller).ok();
+        return crate::model_finder::import(svc, file, project_id).await;
+    }
     // A Wikimedia Commons file (commons:<id>, its page or its file link): downloaded at 1080p
     // at most, with its author and license as its credit.
     if crate::commons::is_file(file) {
@@ -815,7 +821,7 @@ async fn import_media(
     }
     if file.starts_with("http://") || file.starts_with("https://") {
         return Err(AgentError::InvalidInput(format!(
-            "kino does not download from \"{file}\": of web addresses it imports only Wikimedia Commons files. Download it, then give its full path."
+            "kino does not download from \"{file}\": of web addresses it imports only Wikimedia Commons files and the pages of Poly Haven and Smithsonian 3D models. Download it, then give its full path."
         )));
     }
     if !Path::new(file).is_absolute() {
@@ -866,6 +872,8 @@ async fn import_media(
         && let Some(src) = &made.record.src
     {
         reply = reply.with_next(crate::model_files::rive_edit(src, frame));
+    } else if made.record.extra.contains_key("model") {
+        reply = reply.with_next(crate::model_files::MODEL_GUIDE);
     }
     Ok(reply)
 }
