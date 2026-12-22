@@ -92,8 +92,9 @@ corresponding sources into `Contents/Resources/`, verifies system-only dylibs vi
 or `Contents/Frameworks/libonnxruntime.dylib` inside `kino.app`):
 
 - **LAION-CLAP** (`clap-htsat-unfused`, weights Apache-2.0, original code CC0) from
-  `Xenova/clap-htsat-unfused`, downloaded once on first use into `<data>/models/hf` to score
-  soundtrack candidates against brief lanes and saved taste. Set `KINO_MUSIC_DOWNLOAD=0` to skip
+  `Xenova/clap-htsat-unfused` in `<data>/models/hf`. The audio half (34 MB), which names what a made
+  sound is like, is downloaded by the first `make_sound` once ONNX Runtime is here
+  (`brew install onnxruntime`); the text half, which ranks sounds by words, is put there by hand. Set `KINO_MUSIC_DOWNLOAD=0` to skip
   downloading.
 - **SigLIP** (`google/siglip-base-patch16-224`, weights Apache-2.0) from
   `Xenova/siglip-base-patch16-224`, downloaded once on first use into `<data>/models/hf` for

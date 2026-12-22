@@ -261,6 +261,8 @@ pub(crate) async fn look_ideas(
             Err(why) => refused.push((name, why)),
         }
     }
+    let sketches = ideas.iter().map(|idea| &*idea.doc);
+    let missing_fonts = crate::face_at_call::missing_line(svc, &doc, sketches);
     let house = svc.house().others(&doc.id, Some(&doc.name));
     let job = Job {
         media: StageMedia::new(svc.media()),
@@ -277,6 +279,9 @@ pub(crate) async fn look_ideas(
     let mut answer = tokio::task::spawn_blocking(move || job.run())
         .await
         .map_err(|e| AgentError::Internal(format!("look worker failed: {e}")))??;
+    if let Some(line) = missing_fonts {
+        answer.text.push_str(&format!(" {line}"));
+    }
     let kept = json!({
         "sheet": answer.data["sheet"],
         "variants": answer.data["variants"].as_array().into_iter().flatten()

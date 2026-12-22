@@ -45,14 +45,14 @@ pub const LANG_SURE: f64 = 0.5;
 
 /// Pinned metadata for the multilingual Whisper model (`ggml-small.bin`).
 #[derive(Debug, Clone, Copy)]
-pub struct WhisperModelSpec {
-    pub file: &'static str,
-    pub url: &'static str,
+pub struct WhisperModelSpec<'a> {
+    pub file: &'a str,
+    pub url: &'a str,
     pub bytes: u64,
-    pub sha256: &'static str,
+    pub sha256: &'a str,
 }
 
-pub const MULTILINGUAL_MODEL: WhisperModelSpec = WhisperModelSpec {
+pub const MULTILINGUAL_MODEL: WhisperModelSpec<'static> = WhisperModelSpec {
     file: "ggml-small.bin",
     url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin",
     bytes: 487_601_967,

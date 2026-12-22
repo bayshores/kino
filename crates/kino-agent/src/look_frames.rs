@@ -25,8 +25,8 @@ use serde_json::{Value, json};
 
 use crate::look::cache_picture;
 use crate::look_plan::{
-    Crop, SHOT_MOST_TILES, Span, clip_to_unit, columns_for, every_nth, grid_cells, probe_times,
-    sec, shot_tiles, span_picks, spans_of_flags, times_edge, times_plan, times_tile,
+    Crop, Every, SHOT_MOST_TILES, Span, clip_to_unit, columns_for, every_nth, grid_cells,
+    probe_times, sec, shot_tiles, span_picks, spans_of_flags, times_edge, times_plan, times_tile,
 };
 use crate::refs::{RefKind, RefResolver, document_objects, ref_name};
 use crate::stage_media::StageMedia;
@@ -38,8 +38,10 @@ pub(crate) const FRAME_MODES: [&str; 9] = [
 
 /// Two pictures differ when at least this many pixels do (fewer is the renderer's own noise).
 const CHANGED_PIXELS: usize = 8;
-/// The longest edge `frame` draws.
-const FRAME_EDGE: u32 = 1280;
+/// The longest edge `frame` and `zoom` draw: a 1080p video at its full size.
+const FRAME_EDGE: u32 = 1920;
+/// The longest edge `source` draws.
+const SOURCE_EDGE: u32 = 1280;
 /// Clips on one page of `source`, and the height of their pictures.
 const CLIPS_A_PAGE: usize = 7;
 const CLIP_HEIGHT: u32 = 120;
@@ -165,6 +167,7 @@ impl<'a> LookAt<'a> {
             "sheet" => self.sheet(),
             "frame" => self.frame(),
             "frames" => self.frames(),
+            "zoom" if self.text("layer").is_none() && !self.input["crop"].is_null() => self.frame(),
             "zoom" => self.zoom(),
             "strip" => self.strip(),
             "compare" => self.compare(),
@@ -223,6 +226,22 @@ impl<'a> LookAt<'a> {
         self.input["width"]
             .as_f64()
             .map(|w| w.round().clamp(2.0, 4096.0) as u32)
+    }
+
+    /// The part of the scene `crop` asks for.
+    fn asked_crop(&self, scene: &Scene) -> Result<Option<Crop>, AgentError> {
+        if self.input["crop"].is_null() {
+            return Ok(None);
+        }
+        let size = (scene.width, scene.height);
+        Crop::asked(&self.input["crop"], size)
+            .map(Some)
+            .ok_or_else(|| {
+                bad(format!(
+                    "crop is [x, y, width, height] in the scene's pixels, inside {}x{}.",
+                    size.0, size.1
+                ))
+            })
     }
 
     /// `times` as a list, or as the text `1, 1.5, 2` the command sends.
@@ -518,21 +537,49 @@ impl<'a> LookAt<'a> {
             Some(_) => ((asked * self.rate()).round() / self.rate()).min(scene.duration),
             None => asked,
         };
+        let shots = [Shot::new(scene, time)];
+        let long = scene.width.max(scene.height);
+        if let Some(crop) = self.asked_crop(scene)? {
+            // At 100 percent, so its pixels are the exported file's, unless a width is asked for.
+            let scale = self
+                .width()
+                .map_or(1.0, |width| f64::from(width) / crop.width)
+                .min(2.0)
+                .min(f64::from(FRAME_EDGE) / crop.width.max(crop.height))
+                .min(4096.0 / long);
+            let edge = (long * scale).round().max(2.0) as u32;
+            let frame = self.draw(self.doc, &shots, |_| edge)?.remove(0);
+            let part = crop.in_frame(&frame, scene.width);
+            let mut canvas = LookCanvas::dark(part.width, part.height)?;
+            canvas.draw_rgba(&frame, Some(part), 0, 0, part.width, part.height)?;
+            let text = format!(
+                "frame {} @{}s crop {crop} at {}%",
+                self.name(&scene.id),
+                sec(time),
+                (scale * 100.0).round()
+            );
+            let extra = json!({ "at": time, "crop": crop.json() });
+            return Ok(Looked {
+                answer: self.answer("frame", &[canvas.into_rgba()], text, extra)?,
+                seen: self.seen(&scene.id, "frame", &shots),
+            });
+        }
         let most = (f64::from(FRAME_EDGE) * (scene.width / scene.height).min(1.0)) as u32;
         let wanted = self
             .width()
             .unwrap_or(scene.width.min(480.0) as u32)
             .max(64);
         let width = wanted.min(most);
-        let edge = (f64::from(width) * scene.width.max(scene.height) / scene.width).round() as u32;
-        let shots = [Shot::new(scene, time)];
+        let edge = (f64::from(width) * long / scene.width).round() as u32;
         let frames = self.draw(self.doc, &shots, |_| edge)?;
         let text = format!(
             "frame {} @{}s {width}px{}",
             self.name(&scene.id),
             sec(time),
             if wanted > width {
-                format!(" (at most {FRAME_EDGE} px on the long edge; zoom {{layer}} shows detail)")
+                format!(
+                    " (at most {FRAME_EDGE} px on the long edge; crop:[x,y,w,h] shows a part at 100%)"
+                )
             } else {
                 String::new()
             }
@@ -543,7 +590,7 @@ impl<'a> LookAt<'a> {
         })
     }
 
-    /// Every output frame of a stretch, 6 to a row.
+    /// Every output frame of a stretch, 6 to a row (as many as fit at the asked `width`).
     fn frames(&self) -> Result<Looked, AgentError> {
         let scene = self.scene;
         let rate = self.rate();
@@ -563,13 +610,12 @@ impl<'a> LookAt<'a> {
         if to < from {
             return Err(bad("from must be before to."));
         }
-        if self.text("layer").is_some() {
+        if self.text("layer").is_some() || self.width().is_some() || !self.input["crop"].is_null() {
             return self.times("frames");
         }
         let (times, rest) = every_nth(from, to, 1, FRAMES_MOST, rate);
         let shots = labeled_frames(scene, &times, rate);
-        let edge = self.width().unwrap_or(TILE_LONG_EDGE).clamp(96, 480);
-        let page = self.page(&shots, edge, Some(6))?;
+        let page = self.page(&shots, TILE_LONG_EDGE, Some(6))?;
         let mut text = format!(
             "frames {} {}-{}s: {} frames at {} fps, 6 a row",
             self.name(&scene.id),
@@ -596,7 +642,7 @@ impl<'a> LookAt<'a> {
     }
 
     /// Chosen times (`times`, or every n-th frame), on as few pages as fit, cropped to a layer
-    /// when one is named.
+    /// when one is named, or to `crop`.
     fn times(&self, mode: &str) -> Result<Looked, AgentError> {
         let (scene, layer) = match self.text("layer") {
             Some(raw) => {
@@ -614,17 +660,21 @@ impl<'a> LookAt<'a> {
             }
             None => {
                 let every = match &self.input["every"] {
-                    Value::Null | Value::Bool(true) => 1,
-                    value => value.as_f64().filter(|n| *n >= 1.0).ok_or_else(|| {
-                        bad("every is a whole number of frames, 1 or more: every:4 draws every 4th frame from from to to.")
-                    })? as usize,
+                    Value::Null => Every::Frames(1),
+                    value => Every::of(value).ok_or_else(|| bad(Every::HELP))?,
                 };
                 let from = match self.seconds("from", scene)? {
                     Some(from) => from,
                     None => self.moment(scene)?.unwrap_or(0.0),
                 };
-                let to = self.seconds("to", scene)?.unwrap_or(scene.duration);
-                every_nth(from, to.max(from), every, usize::MAX, rate).0
+                let to = match self.seconds("to", scene)? {
+                    Some(to) => to,
+                    None if self.input["every"].is_null() => {
+                        (from + (FRAMES_MOST - 1) as f64 / rate).min(scene.duration)
+                    }
+                    None => scene.duration,
+                };
+                every.times(from, to.max(from), usize::MAX, rate).0
             }
         };
         if times.len() > TIMES_MOST {
@@ -632,21 +682,24 @@ impl<'a> LookAt<'a> {
         }
         let crop = match layer {
             Some(layer) => Some(self.crop_of(scene, layer, &times)?),
-            None => None,
+            None => self.asked_crop(scene)?,
         };
 
         let size = (scene.width, scene.height);
         let (tile_px, scale) = if mode == "frame" && times.len() <= 4 {
             let gaps = 4 * (times.len() as u32 - 1);
-            let fit = (PAGE_WIDTH - gaps) / times.len() as u32;
+            let fit = match times.len() {
+                1 => FRAME_EDGE,
+                count => (PAGE_WIDTH - gaps) / count as u32,
+            };
             let wanted = self.width().unwrap_or(scene.width.min(480.0) as u32);
             times_tile(size, crop, Err(wanted.max(64).min(fit).min(FRAME_EDGE)))
         } else {
-            let edge = match self.width() {
-                Some(width) => width.clamp(96, 480),
-                None => times_edge(times.len(), size, crop),
+            let asked = match self.width() {
+                Some(width) => Err(width.clamp(64, PAGE_WIDTH)),
+                None => Ok(times_edge(times.len(), size, crop)),
             };
-            times_tile(size, crop, Ok(edge))
+            times_tile(size, crop, asked)
         };
         let plan = times_plan(times.len(), tile_px);
         let mut not_drawn = times.split_off(plan.shown);
@@ -673,11 +726,13 @@ impl<'a> LookAt<'a> {
             .collect::<Result<Vec<_>, _>>()?;
 
         let mut text = format!("{mode} {}", self.name(&scene.id));
-        if let (Some(layer), Some(crop)) = (layer, crop) {
-            text.push_str(&format!(
+        match (layer, crop) {
+            (Some(layer), Some(crop)) => text.push_str(&format!(
                 " cropped to {} ({crop}, its part on screen at any of the times)",
                 self.name(&layer.id)
-            ));
+            )),
+            (None, Some(crop)) => text.push_str(&format!(" crop {crop}")),
+            _ => {}
         }
         text.push_str(&format!(
             ": {} on {}, tiles {}x{}, each labeled time and frame number at {} fps: {}",
@@ -690,12 +745,14 @@ impl<'a> LookAt<'a> {
         ));
         let mut next = None;
         if !not_drawn.is_empty() {
-            let layer = self
-                .text("layer")
-                .map_or(String::new(), |raw| format!(", layer:{}", json!(raw)));
+            let kept: String = ["layer", "crop", "width"]
+                .iter()
+                .filter(|key| !self.input[**key].is_null())
+                .map(|key| format!(", {key}:{}", self.input[*key]))
+                .collect();
             let count = not_drawn.len();
             let call = format!(
-                "look {{mode:\"frames\", times:[{}]{layer}}}",
+                "look {{mode:\"frames\", times:[{}]{kept}}}",
                 listed(&not_drawn[..count.min(TIMES_MOST)]).replace(' ', ", ")
             );
             text.push_str(&format!(
@@ -724,7 +781,8 @@ impl<'a> LookAt<'a> {
         };
         let crop = self.crop_of(scene, layer, &[time])?;
         let long = crop.width.max(crop.height);
-        let detail = (f64::from(ZOOM_EDGE) / long).max(scene.width.min(480.0) / scene.width);
+        // Never under the video's own size, unless the layer is too big for one picture.
+        let detail = (f64::from(ZOOM_EDGE) / long).max(1.0);
         let scale = detail
             .min(2.0)
             .min(4096.0 / scene.width.max(scene.height))
@@ -1560,14 +1618,14 @@ impl<'a> LookAt<'a> {
         let (y0, y1) = (edge(|c| c.1, f64::min), edge(|c| c.1, f64::max));
 
         let doc = clip.document();
-        let edge = self.width().unwrap_or(640).clamp(320, FRAME_EDGE);
+        let edge = self.width().unwrap_or(640).clamp(320, SOURCE_EDGE);
         let file = self
             .draw(&doc, &[Shot::new(&doc.scenes[0], file_time)], |_| edge)?
             .remove(0);
         let result_edge = scene.width.max(scene.height) / scene.height * f64::from(file.height);
         let result = self
             .draw(self.doc, &[Shot::new(scene, time)], |_| {
-                (result_edge.round() as u32).clamp(2, FRAME_EDGE)
+                (result_edge.round() as u32).clamp(2, SOURCE_EDGE)
             })?
             .remove(0);
         let gap = 8;

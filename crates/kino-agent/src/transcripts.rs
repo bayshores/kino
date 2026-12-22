@@ -532,7 +532,10 @@ fn model_host(host: &str) -> bool {
 /// Fetches the multilingual model into `<home>/.kino/models` once (488 MB): written to a .part file
 /// beside it and renamed into place only when its size and SHA-256 match. Answers its path.
 pub(crate) async fn fetch_language_model(home: &Path, url: &str) -> Result<PathBuf, String> {
-    let spec = kino_ml::transcribe::MULTILINGUAL_MODEL;
+    let spec = kino_ml::transcribe::WhisperModelSpec {
+        url,
+        ..kino_ml::transcribe::MULTILINGUAL_MODEL
+    };
     let folder = home.join(".kino").join("models");
     let target = folder.join(spec.file);
     if target.exists() {
@@ -541,7 +544,17 @@ pub(crate) async fn fetch_language_model(home: &Path, url: &str) -> Result<PathB
     if let Some(why) = fetch_refused() {
         return Err(why.to_string());
     }
-    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    fetch_model(&folder, spec).await
+}
+
+/// Fetches one pinned model file into `folder`: written to a .part file beside it and renamed into
+/// place only when its size and SHA-256 match. Answers its path.
+pub(crate) async fn fetch_model(
+    folder: &Path,
+    spec: kino_ml::transcribe::WhisperModelSpec<'_>,
+) -> Result<PathBuf, String> {
+    let target = folder.join(spec.file);
+    std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
     let uuid = uuid::Uuid::new_v4().simple().to_string();
     let partial = folder.join(format!(
         "{}.{}.{}.part",
@@ -551,7 +564,7 @@ pub(crate) async fn fetch_language_model(home: &Path, url: &str) -> Result<PathB
     ));
     let result = async {
         let mut response = reqwest::Client::new()
-            .get(url)
+            .get(spec.url)
             .send()
             .await
             .map_err(|e| e.to_string())?;

@@ -2029,7 +2029,9 @@ async fn action_tries(
             })
             .await?;
         let round = round_res?;
+        let mut missing_fonts = String::new();
         if let Some(prepared) = prepared {
+            missing_fonts.clone_from(&prepared.missing_fonts);
             let id = round["id"].as_str().unwrap_or_default().to_string();
             crate::try_clips::spawn_render(svc, project_id.to_string(), id, prepared);
         }
@@ -2044,7 +2046,7 @@ async fn action_tries(
         return Ok(ToolResponse::ok(
             json!({ "projectId": project_id, "round": round }),
             format!(
-                "Created 3 executable 6s sketches in round {id}: {q} Clips render in the background; inspect them with look {{mode:\"try\"}} before picking."
+                "Created 3 executable 6s sketches in round {id}: {q} Clips render in the background; inspect them with look {{mode:\"try\"}} before picking.{missing_fonts}"
             ),
         )
         .with_next("look {\"mode\":\"try\"}")
@@ -2075,7 +2077,9 @@ async fn action_tries(
             .await?;
         let round = round_res?;
         let rendering = prepared.is_some();
+        let mut missing_fonts = String::new();
         if let Some(prepared) = prepared {
+            missing_fonts.clone_from(&prepared.missing_fonts);
             let id = round["id"].as_str().unwrap_or_default().to_string();
             crate::try_clips::spawn_render(svc, project_id.to_string(), id, prepared);
         }
@@ -2091,7 +2095,7 @@ async fn action_tries(
             json!({ "projectId": project_id, "round": round }),
             if rendering {
                 format!(
-                    "Created try round {id}: {q} Its clips render one after another; look {{mode:\"try\"}} shows them once ready."
+                    "Created try round {id}: {q} Its clips render one after another; look {{mode:\"try\"}} shows them once ready.{missing_fonts}"
                 )
             } else {
                 format!("Created try round {id}: {q}")

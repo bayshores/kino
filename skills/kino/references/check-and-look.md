@@ -59,7 +59,7 @@ Contents: Check · Looking · Review before final · Building in order
   one device: `tread (4 layers) at 1 2 3 ×3`.
 - `check` and `status` print `made: X% of the time, Y% of the frame area (N frames at 30 fps; footage and found clips never count; by time: type, graphic, cutout, particle, matte)` after `returns:`. Made: lettering that is not a caption, drawn shapes, layers a move placed, cut-outs on a new plate or with a look, particles, mattes. A caption and its pill print as `captions (not made): X% of the time, Y% of the area`; a cut-out over its own clip is not made. Then `deck: N of M cards unused (names)` and `your references' made labels by eye: a of b moments (p%)`. Area counts layer boxes (a cut-out's subject box), an upper bound; a look on a cut-out over its own clip counts as made time but a guessed quarter of its box in area.
 - `check` (and an edit that moved a shot) prints `variety:`: shots per source (one found video is one source), `reshown:` source time shown again, `stacks:` move kinds per shot (not color grades), `cards:` text styles per role; style bible moves and moments are `declared motif`. When narrow it offers unused scanned shots, else `notes {action:"needs"}`. Advice: no waiver, no error.
-- `frame {t, width?}` (up to 1280 px; `zoom` for detail), `zoom {layer, t?}`, `strip {anim}`,
+- `frame {t, width?}` (up to 1920 px). `frame {t, crop:[x,y,w,h]}` shows that part of the scene at 100%, as the export has it: judge letter edges and fine lines there. `zoom {layer, t?}`, `strip {anim}`,
   `compare {rev}`, `variants`. `changed` after an edit of several spans shows a frame in each, labeled `<t>s in <from>-<to>s`; spans left out come back as a `look {mode:"frames", times:[...]}` call.
 - `zoom {layer, grid:true}` adds a labeled grid over the layer's own box (picture only); the answer maps cells to its units (`cell C2 is x 160-240, y 80-160`) to fix path points.
 - `motion {from?, to?}` (graph and trace, no render), `frames {from, to?}` (each 30 fps frame):
@@ -70,7 +70,7 @@ Contents: Check · Looking · Review before final · Building in order
 - `board {page?}`: the storyboard, 4 shots a page (storyboard reference).
 - `heroes`: candidate moments; pick 3 by eye with `pick:[n,n,n]`.
 - `try {option?, round?, t?, from?, to?, times?, every?}`: frames of a `notes try` or sketch clip (no `option`: all ready options in rows; `option:"A"`: 12-frame sheet, single `t`, stretch, or `times`/`every`; CLI: `kino look try A`).
-- look {mode:"frames", times:[0.5,1,1.2], layer:"title"}: up to 60 chosen times as labeled pages, cropped to a layer; few times get bigger tiles. every:4 with from/to thins a range.
+- look {mode:"frames", times:[0.5,1,1.2], layer:"title"}: up to 60 chosen times as labeled pages, cropped to a layer; few times get bigger tiles, `width` asks for a tile size. With from/to, `every:4` is each 4th frame; `every:1.5` or `"2s"` is seconds.
 - look {mode:"frame", times:[1,1.45,1.9]}: 2 to 4 times side by side; an edit that adds a move ends its receipt with this call.
 
 ## Review before final

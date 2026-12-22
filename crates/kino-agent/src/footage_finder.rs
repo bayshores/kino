@@ -1307,7 +1307,7 @@ async fn search(
             })
         })
         .collect();
-    Ok(ToolResponse::ok(
+    let mut answer = ToolResponse::ok(
         json!({ "candidates": data, "dropped": dropped }),
         lines
             .into_iter()
@@ -1315,7 +1315,16 @@ async fn search(
             .collect::<Vec<_>>()
             .join("\n"),
     )
-    .with_next(scan_call("top")))
+    .with_next(scan_call("top"));
+    let pictures = listed
+        .iter()
+        .map(|c| crate::found_sheet::Found {
+            code: text_of(c.get("code")),
+            pictures: crate::found_sheet::youtube_pictures(&text_of(c.get("videoId"))),
+        })
+        .collect();
+    crate::found_sheet::attach(svc, input, &mut answer, pictures).await;
+    Ok(answer)
 }
 
 /// How long a footage search answer is kept (`FOOTAGE_CACHE_MS`), and the kept answers' limits:

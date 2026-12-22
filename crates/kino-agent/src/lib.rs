@@ -58,6 +58,7 @@ mod footage_shots;
 mod footage_spoken;
 mod footage_take;
 mod footage_words;
+mod found_sheet;
 pub mod frame_op;
 mod frame_shot_op;
 mod glyph_fallback;
@@ -1829,7 +1830,7 @@ mod tests {
         ))
         .expect("test font");
         let jsdelivr = "https://cdn.jsdelivr.net/fontsource/fonts/stub-sans@5.0.1";
-        *crate::font_catalog::tests::FONT_HOST.lock().unwrap() = Some(
+        let stub_host: std::collections::HashMap<String, Vec<u8>> =
             [
                 (
                     crate::fontsource::CATALOG_URL.to_string(),
@@ -1851,8 +1852,42 @@ mod tests {
                 (format!("{jsdelivr}/cyrillic-400-normal.ttf"), other.clone()),
             ]
             .into_iter()
-            .collect(),
-        );
+            .collect();
+        *crate::font_catalog::tests::FONT_HOST.lock().unwrap() = Some(stub_host);
+        // A sketch loads the faces it names before it is drawn, and says which it could not.
+        {
+            let ws = TempWorkspace::new("sketch-font");
+            let svc = AgentService::open(ServiceConfig::new(&ws.dir)).expect("open AgentService");
+            let pid = create_sample_project(&svc, "Sketch").await;
+            let kept = svc
+                .store()
+                .get_project_readonly(&pid)
+                .await
+                .unwrap()
+                .unwrap()
+                .document;
+            let state = svc.agent_state().read(&pid).await.unwrap();
+            let mut sketches = Vec::new();
+            for family in ["Stub Sans", "Nofont"] {
+                let op = json!({ "op": "add_layer", "layerType": "text", "name": "Idea",
+                "properties": { "text": "Hi", "fontFamily": family } });
+                let scene = &kept.scenes[0].id;
+                let made = crate::try_clips::document_with(&svc, &kept, &state, scene, &[op]).await;
+                sketches.push(made.expect("a sketch"));
+            }
+            let idea = sketches[0].scenes[0]
+                .layers
+                .iter()
+                .find(|l| l.name == "Idea");
+            assert_eq!(
+                idea.map(|l| l.font_source.as_str()),
+                Some("/api/fonts/fs-stub-sans--5.0.1--400-normal.ttf")
+            );
+            assert_eq!(
+                crate::face_at_call::missing_line(&svc, &kept, sketches.iter()).as_deref(),
+                Some("Fonts that could not be loaded: Nofont 400 (drawn in Inter 400).")
+            );
+        }
         // A layer naming a catalog face at a weight it has: the face is fetched and set at once.
         let named = json!({ "op": "add_layer", "layerType": "text", "name": "Sub",
             "properties": { "text": "Hi", "fontFamily": "Stub Sans" } });
@@ -3877,9 +3912,26 @@ mod tests {
                 "descriptionurl": "https://commons.wikimedia.org/wiki/File:Harbor_foghorn.wav",
                 "extmetadata": { "LicenseShortName": { "value": "CC0" },
                     "Artist": { "value": "<b>Cy</b>" } } }] } } } });
+        // A clip with a small picture, found once the search was too busy twice.
+        let clips = json!({ "query": { "pages": { "8": { "pageid": 8, "index": 1,
+            "title": "File:Harbor.webm", "videoinfo": [{ "duration": 9, "size": 100,
+                "mime": "video/webm", "width": 640, "height": 360,
+                "url": format!("{base}/files/harbor.webm"),
+                "thumburl": format!("{base}/files/thumb.png"),
+                "extmetadata": { "LicenseShortName": { "value": "CC0" } } }] } } } });
+        let too_busy = json!({ "error": { "code": "cirrussearch-too-busy-error",
+            "info": "Search is currently too busy. Please try again later." } });
+        let thumb = {
+            let mut png = std::io::Cursor::new(Vec::new());
+            image::RgbImage::from_pixel(330, 186, image::Rgb([200, 40, 40]))
+                .write_to(&mut png, image::ImageFormat::Png)
+                .expect("thumb");
+            png.into_inner()
+        };
         let seen = heads.clone();
         let server = tokio::spawn(async move {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut crowded = 2;
             loop {
                 let Ok((mut socket, _)) = listener.accept().await else {
                     return;
@@ -3904,6 +3956,11 @@ mod tests {
                 let (kind, body) = if path.starts_with("/w/api.php?") {
                     if path.contains("web") {
                         ("text/html", b"<html>".to_vec())
+                    } else if path.contains("filetype%3avideo") && crowded > 0 {
+                        crowded -= 1;
+                        ("application/json", too_busy.to_string().into_bytes())
+                    } else if path.contains("filetype%3avideo") {
+                        ("application/json", clips.to_string().into_bytes())
                     } else {
                         ("application/json", commons.to_string().into_bytes())
                     }
@@ -3913,6 +3970,8 @@ mod tests {
                     ("application/json", record.to_string().into_bytes())
                 } else if path == "/files/door.wav" {
                     ("audio/wav", door.clone())
+                } else if path == "/files/thumb.png" {
+                    ("image/png", thumb.clone())
                 } else {
                     ("text/plain", Vec::new())
                 };
@@ -3999,6 +4058,20 @@ mod tests {
                 refused.text
             );
         }
+        let clips = library(json!({ "topic": "footage", "search": "harbor" }))
+            .await
+            .expect("clips");
+        assert!(
+            clips.text.contains("commons:8 \"Harbor\""),
+            "{}",
+            clips.text
+        );
+        // Its small picture, drawn on one sheet and kept for the next search.
+        let sheet = &clips.data["images"][0];
+        let drawn = image::open(sheet["path"].as_str().expect("path")).expect("sheet");
+        assert!(sheet["data"].is_string() && drawn.to_rgb8().get_pixel(120, 60)[0] > 150);
+        let thumbs = std::fs::read_dir(ws.dir.join("footage/thumbs")).expect("thumbs");
+        assert_eq!(thumbs.count(), 1);
         crate::commons::stub_api(None);
         server.abort();
         heads.lock().expect("heads").truncate(3);
@@ -9002,6 +9075,27 @@ done
         );
         let chosen = look(json!({ "mode": "frame", "times": "1, 2" })).await;
         assert_eq!(chosen.expect("times").data["times"], json!([1.0, 2.0]));
+        // Full detail: a frame at the video's own width, and a part of it at 100 percent.
+        let size = |shown: &ToolResponse| {
+            image::image_dimensions(shown.data["path"].as_str().expect("path")).expect("size")
+        };
+        let whole = look(json!({ "mode": "frame", "t": 2, "width": 1920 })).await;
+        assert_eq!(size(&whole.expect("whole")), (1920, 1080));
+        let part = json!({ "mode": "frame", "t": 2, "crop": [90, 90, 220, 121] });
+        let part = look(part).await.expect("part");
+        assert_eq!(size(&part), (220, 121), "{}", part.text);
+        let pixels = image::open(part.data["path"].as_str().expect("path")).expect("png");
+        let pixels = pixels.to_rgba8();
+        let red = |x| {
+            let [r, g, b, _] = pixels.get_pixel(x, 50).0;
+            r > 200 && g < 60 && b < 60
+        };
+        assert!(!red(6) && red(13), "the box starts at 10");
+        // Tiles as wide as asked, every 1.5 seconds.
+        let wide = json!({ "mode": "frames", "from": 0, "to": 3, "every": 1.5, "width": 900 });
+        let wide = look(wide).await.expect("wide");
+        assert_eq!(wide.data["times"], json!([0.0, 1.5, 3.0]));
+        assert!(wide.text.contains("tiles 900x506"), "{}", wide.text);
         let strip = look(json!({ "mode": "strip", "anim": "box.in" })).await;
         let strip = strip.expect("strip");
         assert_eq!(strip.data["times"], json!([1.0, 1.1, 1.2, 1.3, 1.4, 1.5]));
