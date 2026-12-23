@@ -25,6 +25,7 @@ use gpui::{
 
 use crate::desk::DeskItem;
 use crate::desk_cards::{RotatedCard, flipbook_deck, picture_eligible_for_stage};
+use crate::lens::smooth;
 use crate::motion::motion_reduced;
 use crate::state::AppState;
 use crate::theme::{BundledFonts, KinoTheme, ThemeMode, hex};
@@ -876,11 +877,6 @@ impl Element for SpatialTableMotion {
     }
 }
 
-fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
-    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
 /// Computes visual `(x, y, opacity)` for one rising particle and attenuates gently when passing
 /// behind the line that says what the agent does, so it stays readable.
 fn particle_layout(
@@ -902,14 +898,14 @@ fn particle_layout(
     let end_y = -item_h * 0.5 - 32.0;
     let center_y = start_y + (end_y - start_y) * p.progress + parallax_y;
 
-    let fade_in = smoothstep(0.0, 0.16, p.progress);
-    let fade_out = 1.0 - smoothstep(0.78, 0.98, p.progress);
+    let fade_in = smooth(0.0, 0.16, p.progress);
+    let fade_out = 1.0 - smooth(0.78, 0.98, p.progress);
 
     // Gentle center-zone attenuation behind the animated 2D vector centerpiece so type stays sharp.
     let dx_n = (center_x / stage_w.max(1.0) - 0.5) / 0.28;
     let dy_n = (center_y / stage_h.max(1.0) - 0.49) / 0.22;
     let dist = (dx_n * dx_n + dy_n * dy_n).sqrt();
-    let center_attenuation = 0.14 + 0.86 * smoothstep(0.58, 1.30, dist);
+    let center_attenuation = 0.14 + 0.86 * smooth(0.58, 1.30, dist);
 
     let opacity = (p.base_opacity * fade_in * fade_out * center_attenuation).clamp(0.0, 0.88);
     let margin = 18.0_f32;

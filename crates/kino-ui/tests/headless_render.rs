@@ -404,16 +404,6 @@ fn main() {
             800,
         ),
         (
-            "screen-projects",
-            {
-                let mut s = AppState::demo_populated();
-                s.screen = AppScreen::Projects;
-                s
-            },
-            1280,
-            800,
-        ),
-        (
             "tool-browser",
             {
                 let mut s = AppState::demo_populated();
@@ -871,12 +861,13 @@ fn main() {
             ThemeMode::Dark,
         ),
         (
-            // Videos an agent filed in a folder sit together under its name.
-            "screen-projects-folders",
+            // The name of a folder finds the videos an agent filed in it.
+            "home-vault-folder",
             {
                 let mut s = AppState::demo_populated();
-                s.screen = AppScreen::Projects;
-                s.folders = vec!["Launch videos".to_string()];
+                s.stage_mode = StageMode::NewVideo;
+                s.home_vault_open = true;
+                s.projects_query = "launch".to_string();
                 let mut teaser = s.projects[0].clone();
                 teaser.id = "teaser".to_string();
                 teaser.title = "Teaser".to_string();
@@ -1599,11 +1590,6 @@ fn every_screen_has_no_redundant_controls() {
             s.drawer_open = true;
             s.drawer_tab = DrawerTab::Chat;
             s.open_steps.insert("edits".to_string());
-            s
-        }),
-        ("projects", {
-            let mut s = AppState::demo_populated();
-            s.screen = AppScreen::Projects;
             s
         }),
         ("settings", {

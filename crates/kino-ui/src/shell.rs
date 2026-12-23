@@ -1,4 +1,4 @@
-//! GPUI Workspace Shell (`KinoWorkspaceView`) orchestrating the consolidated 1 + 1 + 3
+//! GPUI Workspace Shell (`KinoWorkspaceView`) orchestrating the consolidated
 //! desktop architecture across Wide, Medium, and Narrow responsive breakpoints.
 //!
 //! Layout invariants enforced here:
@@ -37,7 +37,7 @@ use crate::live_bridge::{FilesFor, LiveDesktopBridge, LiveEvent, UiCommand, note
 use crate::motion::{AnimatedFloat, MotionSpec, SoftValue, SurfaceReveal, sample_overlay_motion};
 use crate::new_video::{PromptFocusHandler, locate_stage_theme_loop_path};
 use crate::overlays::{OverlayEvent, filter_palette_commands, render_overlay_moving};
-use crate::projects::{ProjectsEvent, render_projects_with_focus};
+use crate::projects::ProjectsEvent;
 use crate::settings::{SettingsEvent, render_settings_with};
 use crate::stage::{StageEvent, StageEventHandler};
 use crate::stage_frames::{FrameAsk, StageFrame, StagePainter, ask_size};
@@ -343,12 +343,11 @@ pub struct KinoWorkspaceView {
     auto_timeline_applied: bool,
     timeline_user_toggled: bool,
     last_play_action_at: Option<Instant>,
-    last_step_action_at: Option<Instant>,
     last_undo_action_at: Option<Instant>,
     /// The page on screen, and whether it is Home: a question or a chosen view on the stage
     /// is not another page.
     last_page_key: (AppScreen, bool),
-    last_subview_key: (DrawerTab, crate::state::ProjectsFilter, bool),
+    last_drawer_tab: DrawerTab,
     /// What the window showed last, compared while motion is reduced (see `shell_pages.rs`).
     last_look: Option<pages::Look>,
     last_drawer_open: bool,
@@ -490,11 +489,7 @@ impl KinoWorkspaceView {
         });
 
         let initial_page_key = page_key_of(&state);
-        let initial_subview_key = (
-            state.drawer_tab,
-            state.projects_filter,
-            state.projects_trash_tab,
-        );
+        let initial_drawer_tab = state.drawer_tab;
         let initial_drawer_open = state.drawer_open;
         let initial_timeline_open = state.timeline_open;
         let initial_timeline_shown = if state.timeline_ready() { 1.0 } else { 0.0 };
@@ -594,10 +589,9 @@ impl KinoWorkspaceView {
             auto_timeline_applied: false,
             timeline_user_toggled: false,
             last_play_action_at: None,
-            last_step_action_at: None,
             last_undo_action_at: None,
             last_page_key: initial_page_key,
-            last_subview_key: initial_subview_key,
+            last_drawer_tab: initial_drawer_tab,
             last_look: None,
             last_drawer_open: initial_drawer_open,
             toast_shown: None,
@@ -2204,7 +2198,7 @@ impl KinoWorkspaceView {
                 }
                 let handled = match (k, mods.shift) {
                     // Every key but "1" (back to the video) acts on the video, so it does
-                    // nothing on Home, Settings or the videos screen.
+                    // nothing on Home or Settings.
                     (key, _) if !video && key != "1" => false,
                     ("backspace", false) | ("delete", false) if self.timeline_selection_active => {
                         self.handle_timeline_event(TimelineEvent::DeleteSelected, cx);
@@ -3189,15 +3183,13 @@ impl KinoWorkspaceView {
                 self.sync_ambient_player(cx);
             }
             TopbarEvent::ToggleProjectSwitcher => {
-                let on_home = self.state.screen == AppScreen::YourVideo
-                    && self.state.stage_mode == StageMode::NewVideo;
-                let switcher_disallowed = on_home || self.state.screen == AppScreen::Projects;
+                let on_home = self.on_home();
                 let was_open = matches!(self.state.overlay, OverlayState::ProjectSwitcher)
                     || matches!(
                         self.overlay_at_press.take(),
                         Some(OverlayState::ProjectSwitcher)
                     );
-                self.state.overlay = if was_open || switcher_disallowed {
+                self.state.overlay = if was_open || on_home {
                     OverlayState::None
                 } else {
                     OverlayState::ProjectSwitcher
@@ -4606,38 +4598,9 @@ impl KinoWorkspaceView {
                 self.state.playing = !self.state.playing;
                 self.sync_playback_loop(cx);
             }
-            StageEvent::StepFrame(delta) => {
-                if self
-                    .last_step_action_at
-                    .is_some_and(|t| t.elapsed() < Duration::from_millis(80))
-                {
-                    return;
-                }
-                self.state.playing = false;
-                self.sync_playback_loop(cx);
-                let step = (delta as f64) / (self.state.project.fps.max(1) as f64);
-                self.seek_to(self.state.playhead_secs + step);
-            }
             StageEvent::SeekFraction(frac) => {
                 let dur = self.state.project.duration_secs.max(0.1);
                 self.seek_to((frac.clamp(0.0, 1.0)) * dur);
-            }
-            StageEvent::ToggleLoop => {
-                self.loop_playback = !self.loop_playback;
-                self.state.status_flash = Some(if self.loop_playback {
-                    "Loop playback on.".to_string()
-                } else {
-                    "Loop playback off.".to_string()
-                });
-            }
-            StageEvent::ToggleSafeArea => {
-                self.show_safe_area = !self.show_safe_area;
-            }
-            StageEvent::ToggleGrid => {
-                self.show_grid = !self.show_grid;
-            }
-            StageEvent::ToggleBounds => {
-                self.show_bounds = !self.show_bounds;
             }
             StageEvent::Undo => {
                 if self
@@ -4669,10 +4632,6 @@ impl KinoWorkspaceView {
                 self.state.overlay = OverlayState::Share;
                 self.active_field = ActiveTextField::ShareLabel;
                 self.pending_focus_window = true;
-            }
-            StageEvent::ReleaseHold => {
-                self.state.held = false;
-                self.send_bridge_cmd(UiCommand::ToggleHold { held: false });
             }
             StageEvent::AddFrameNote => {
                 self.state.drawer_open = true;
@@ -4782,18 +4741,6 @@ impl KinoWorkspaceView {
                 } else {
                     self.open_tools();
                 }
-            }
-            StageEvent::CycleFormat => {
-                self.state.new_video_aspect = match self.state.new_video_aspect.as_str() {
-                    "16:9" => "9:16".to_string(),
-                    "9:16" => "1:1".to_string(),
-                    "1:1" => "4:5".to_string(),
-                    _ => "16:9".to_string(),
-                };
-                self.state.new_video_format = format!(
-                    "{} {}",
-                    self.state.new_video_aspect, self.state.new_video_resolution
-                );
             }
             StageEvent::AttachFile => {
                 self.set_new_video_popover(NewVideoPopover::None);
@@ -5076,7 +5023,6 @@ impl KinoWorkspaceView {
         match event {
             ProjectsEvent::SetFilter(filter) => {
                 self.state.projects_filter = filter;
-                self.state.projects_trash_tab = filter == crate::state::ProjectsFilter::Trash;
             }
             ProjectsEvent::FocusSearch => {
                 self.active_field = ActiveTextField::ProjectsSearch;
@@ -5084,9 +5030,6 @@ impl KinoWorkspaceView {
             }
             ProjectsEvent::ClearSearch => {
                 self.state.projects_query.clear();
-            }
-            ProjectsEvent::NewVideo => {
-                self.enter_new_video(cx);
             }
             ProjectsEvent::OpenProject(id) => {
                 self.timeline_selection_active = false;
@@ -5602,13 +5545,9 @@ impl KinoWorkspaceView {
             }
             OverlayEvent::NewVideo => {
                 self.state.overlay = OverlayState::None;
-                self.handle_projects_event(ProjectsEvent::NewVideo, cx);
+                self.enter_new_video(cx);
             }
-            OverlayEvent::AllProjects => {
-                self.state.overlay = OverlayState::None;
-                self.state.screen = AppScreen::Projects;
-                self.sync_ambient_player(cx);
-            }
+            OverlayEvent::AllProjects => self.go_projects(cx),
             OverlayEvent::AddFiles => {
                 self.state.overlay = OverlayState::None;
                 self.open_native_project_files_dialog(cx);
@@ -5951,10 +5890,7 @@ impl KinoWorkspaceView {
             "checks" => self.say_checks(),
             "auto" => self.switch_approval_mode(ApprovalMode::Auto),
             "ask" => self.switch_approval_mode(ApprovalMode::Ask),
-            "projects" => {
-                self.state.screen = AppScreen::Projects;
-                self.sync_ambient_player(cx);
-            }
+            "projects" => self.go_projects(cx),
             "settings" => {
                 self.state.screen = AppScreen::Settings(SettingsSection::General);
                 self.sync_ambient_player(cx);
@@ -6346,7 +6282,6 @@ impl KinoWorkspaceView {
         if !self.video_on_screen() {
             return;
         }
-        self.last_step_action_at = Some(Instant::now());
         self.state.playing = false;
         self.sync_playback_loop(cx);
         let step = -1.0 / (self.state.project.fps.max(1) as f64);
@@ -6361,7 +6296,6 @@ impl KinoWorkspaceView {
         if !self.video_on_screen() {
             return;
         }
-        self.last_step_action_at = Some(Instant::now());
         self.state.playing = false;
         self.sync_playback_loop(cx);
         let step = 1.0 / (self.state.project.fps.max(1) as f64);
@@ -6580,9 +6514,7 @@ impl KinoWorkspaceView {
     }
 
     fn on_go_projects(&mut self, _: &GoProjects, _: &mut Window, cx: &mut Context<Self>) {
-        self.state.overlay = OverlayState::None;
-        self.state.screen = AppScreen::Projects;
-        self.sync_ambient_player(cx);
+        self.go_projects(cx);
         cx.notify();
     }
 
@@ -6808,7 +6740,7 @@ impl KinoWorkspaceView {
             self.state.screen = AppScreen::Settings(SettingsSection::General);
             cx.notify();
         } else if !matches!(self.state.screen, AppScreen::YourVideo) {
-            // Nothing is open on top: Escape leaves Settings or the videos screen.
+            // Nothing is open on top: Escape leaves Settings.
             self.state.screen = AppScreen::YourVideo;
             self.sync_ambient_player(cx);
             cx.notify();
@@ -6839,23 +6771,6 @@ impl KinoWorkspaceView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match self.state.screen {
-            AppScreen::Projects => {
-                let entity = cx.entity().clone();
-                render_projects_with_focus(
-                    &self.state,
-                    theme,
-                    &self.fonts,
-                    viewport_w,
-                    self.active_field == ActiveTextField::ProjectsSearch,
-                    move |event, _window, cx| {
-                        entity.update(cx, |view, cx| {
-                            view.handle_projects_event(event, cx);
-                            cx.notify();
-                        });
-                    },
-                )
-                .into_any_element()
-            }
             AppScreen::Settings(_) => {
                 if !self.settings_asked_connections && self.state.connections.is_none() {
                     self.settings_asked_connections = true;
@@ -7026,7 +6941,7 @@ impl KinoWorkspaceView {
 
     /// Asks the engine for the picture of the first video drawn in this pass that has none.
     /// One request at a time, and only for videos on screen: the list of wanted pictures is
-    /// filled while the videos page and Home's dock are drawn, and emptied here.
+    /// filled while Home's pictures are drawn, and emptied here.
     fn request_wanted_poster(&mut self) {
         let wanted = crate::projects::take_wanted_poster();
         if self.poster_job_running {
@@ -7394,7 +7309,6 @@ impl Render for KinoWorkspaceView {
             AppScreen::YourVideo if is_new_video && self.state.home_vault_open => "Home (vault)",
             AppScreen::YourVideo if is_new_video => "Home",
             AppScreen::YourVideo => "YourVideo",
-            AppScreen::Projects => "Projects",
             AppScreen::Settings(_) => "Settings",
         };
         crate::ui_rules::begin_screen_audit(audit_screen);

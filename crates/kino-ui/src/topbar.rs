@@ -3,7 +3,7 @@
 //! - The editor: `render_title_pill`, the project's title beside the window buttons (its menu
 //!   holds the rest), and `render_panel_head`, Edits and Export at the window's top right. That
 //!   row is the side panel's first; while the panel is shut or stands under the stage it floats.
-//! - Home, Settings and the videos page: `render_page_strip`, a strip of a few plain buttons.
+//! - Home and Settings: `render_page_strip`, a strip of a few plain buttons.
 //! - The menu under the title is in `overlays.rs` (`render_project_switcher`); Pause and Stop are
 //!   with the agent's state in `drawer.rs` (`render_panel_status`).
 
@@ -19,7 +19,7 @@ use crate::ui_rules::{ControlRole, claim_control};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TopbarEvent {
     GoYourVideo,
-    /// Always the Home screen, with its videos page shut.
+    /// Always the Home screen, with its row of projects shut.
     GoHome,
     /// Opens and closes the menu under the project's title.
     ToggleProjectSwitcher,
@@ -174,7 +174,7 @@ where
         })
 }
 
-/// How far a running export is, on Home, Settings and the videos page. Its click opens the
+/// How far a running export is, on Home and Settings. Its click opens the
 /// exports.
 fn render_export_progress<F>(render: &ActiveRender, theme: &KinoTheme, on_event: F) -> Div
 where
@@ -265,7 +265,7 @@ where
         )
 }
 
-/// The strip over Home, Settings and the videos page: a way Home at the left (not on Home
+/// The strip over Home and Settings: a way Home at the left (not on Home
 /// itself), and at the right a running export, the way back to the video and Settings.
 pub fn render_page_strip<F>(
     state: &AppState,

@@ -1,77 +1,26 @@
-//! "Your videos": the panel that rises over Home, and the same panel as its own screen.
-//!
-//! The page holds the title, a name filter, the Mine / Trash switch, New video and a grid of
-//! video cards. A card shows a real frame of its video (made in the background for the cards
-//! on screen), its name, when it changed and its length; Copy and Trash take the place of
-//! that line while the pointer is over the card.
+//! The person's videos: which ones Home lists and in what order, what can be done with one, and
+//! the pictures kept of them. `home_shelf` draws them.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
 
-use gpui::{
-    App, Div, FontWeight, Hsla, ObjectFit, RenderImage, ScrollHandle, SharedString, Stateful,
-    Window, div, img, prelude::*, px,
-};
+use gpui::RenderImage;
 
-use crate::cinema::{ButtonSize, button};
-use crate::components::{machined_well, segment_item, segmented_control};
-use crate::input::{FOCUS_RING, render_editable_line};
-use crate::motion::MotionSpec;
-use crate::reach::Reach;
-use crate::state::{AppState, ProjectMeta, ProjectsFilter, format_short_time};
-use crate::theme::{BundledFonts, Geometry, KinoTheme};
+use crate::state::{AppState, ProjectMeta, ProjectsFilter};
 
-/// Interactive events emitted by the Videos Vault and `Projects` view.
+/// What a person asks of the list of videos.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProjectsEvent {
     SetFilter(ProjectsFilter),
     FocusSearch,
     ClearSearch,
-    NewVideo,
     OpenProject(String),
     DuplicateProject(String),
     TrashProject(String),
     RestoreProject(String),
     DeleteProjectForever(String),
-}
-
-/// Renders the standalone `Projects` screen with explicit search-input focus caret state.
-pub fn render_projects_with_focus<F>(
-    state: &AppState,
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
-    window_w: f32,
-    search_focused: bool,
-    on_event: F,
-) -> Div
-where
-    F: Fn(ProjectsEvent, &mut Window, &mut App) + Clone + 'static,
-{
-    let margin = vault_margin(window_w);
-    let panel_w = (window_w - margin * 2.0).max(320.0);
-    div()
-        .size_full()
-        .pt(px(4.0))
-        .px(px(margin))
-        .pb(px(24.0))
-        .flex()
-        .flex_col()
-        .child(
-            vault_panel()
-                .flex_1()
-                .min_h(px(0.0))
-                .w_full()
-                .child(render_vault_contents(
-                    state,
-                    theme,
-                    fonts,
-                    panel_w,
-                    search_focused,
-                    on_event,
-                )),
-        )
 }
 
 /// Most video pictures kept in memory at once (each is 320 px wide, about 230 KB).
@@ -92,8 +41,6 @@ struct PosterMemory {
 
 thread_local! {
     static POSTERS: RefCell<PosterMemory> = RefCell::new(PosterMemory::default());
-    /// Scroll position of the videos grid: tells which cards are on screen.
-    static VAULT_SCROLL: ScrollHandle = ScrollHandle::new();
 }
 
 /// The picture kept for a video, of any revision: an older picture stays up until the new
@@ -189,42 +136,34 @@ pub fn card_picture_key(project_id: &str) -> String {
     format!("card-picture:{project_id}")
 }
 
-/// Videos of the Mine list, newest first: the open one, then by how recently each changed.
+/// The person's own videos: the open one, then the newest first.
 pub fn newest_videos(state: &AppState, count: usize) -> Vec<&ProjectMeta> {
     let mut mine: Vec<&ProjectMeta> = state
         .projects
         .iter()
         .filter(|p| !p.trashed && !is_test_project(p))
         .collect();
-    sort_videos(&mut mine, &state.project.id);
+    open_one_first(&mut mine, &state.project.id);
     mine.truncate(count);
     mine
 }
 
-/// Which projects are asked for.
-fn listed_filter(state: &AppState) -> ProjectsFilter {
-    if state.projects_trash_tab {
-        ProjectsFilter::Trash
-    } else {
-        state.projects_filter
-    }
-}
-
-/// The projects the filter and the search ask for: the open one first, then the newest.
+/// The projects the filter and the search ask for: the open one first, then the newest. The name
+/// of a folder finds all its videos, so the videos of one job stand together.
 pub(crate) fn listed_videos(state: &AppState) -> Vec<&ProjectMeta> {
-    let filter = listed_filter(state);
-    let query = state.projects_query.trim().to_ascii_lowercase();
+    let query = state.projects_query.trim().to_lowercase();
+    let found = |words: &str| words.to_lowercase().contains(&query);
     let mut listed: Vec<&ProjectMeta> = state
         .projects
         .iter()
-        .filter(|p| match filter {
+        .filter(|p| match state.projects_filter {
             ProjectsFilter::Mine => !p.trashed && !is_test_project(p),
             ProjectsFilter::Tests => !p.trashed && is_test_project(p),
             ProjectsFilter::Trash => p.trashed,
         })
-        .filter(|p| query.is_empty() || p.title.to_ascii_lowercase().contains(&query))
+        .filter(|p| found(&p.title) || p.folder.as_deref().is_some_and(found))
         .collect();
-    sort_videos(&mut listed, &state.project.id);
+    open_one_first(&mut listed, &state.project.id);
     listed
 }
 
@@ -237,12 +176,13 @@ pub(crate) fn has_test_projects(state: &AppState) -> bool {
 }
 
 /// The day behind an "updated" label: "Today", "Yesterday", "3 days ago".
-pub(crate) fn last_opened_day(label: &str) -> String {
-    if updated_recency_secs(label) < 86_400 {
-        "Today".to_string()
-    } else {
-        label.trim().to_string()
-    }
+pub(crate) fn last_opened_day(label: &str) -> &str {
+    let label = label.trim();
+    let today = matches!(label, "" | "Just now")
+        || [" min ago", " hour ago", " hours ago"]
+            .iter()
+            .any(|end| label.ends_with(end));
+    if today { "Today" } else { label }
 }
 
 /// Projects made by kino's own checks, kept out of the Mine list.
@@ -255,836 +195,14 @@ fn is_test_project(p: &ProjectMeta) -> bool {
         || low.contains("fixture")
 }
 
-fn sort_videos(videos: &mut [&ProjectMeta], open_id: &str) {
-    videos.sort_by(|a, b| {
-        let a_curr = !a.trashed && a.id == open_id;
-        let b_curr = !b.trashed && b.id == open_id;
-        b_curr
-            .cmp(&a_curr)
-            .then_with(|| {
-                updated_recency_secs(&a.updated_label).cmp(&updated_recency_secs(&b.updated_label))
-            })
-            .then_with(|| b.rev.cmp(&a.rev))
-            .then_with(|| a.title.cmp(&b.title))
-    });
-}
-
-/// Side margin of the videos panel: 44 px on a wide window, the page margin on a narrow one.
-fn vault_margin(window_w: f32) -> f32 {
-    if window_w >= 1100.0 {
-        44.0
-    } else {
-        Geometry::page_margin_for_width(window_w)
-    }
-}
-
-/// The panel that holds the videos grid: the videos sit on the page itself, with no box.
-fn vault_panel() -> Div {
-    div()
-        .rounded(px(12.0))
-        .border_1()
-        .border_color(gpui::transparent_black())
-        .overflow_hidden()
-        .flex()
-        .flex_col()
-}
-
-/// Converts human-readable relative recency labels (`"Just now"`, `"2 min ago"`, `"Yesterday"`)
-/// into approximate seconds ago so projects sort chronologically instead of alphabetically.
-fn updated_recency_secs(label: &str) -> u64 {
-    let low = label.trim().to_ascii_lowercase();
-    if low.is_empty() || low == "just now" || low == "now" || low == "moments ago" {
-        return 0;
-    }
-    if low == "today" {
-        return 12 * 3600;
-    }
-    if low == "yesterday" {
-        return 86_400;
-    }
-
-    let mut parts = low.split_whitespace();
-    let first = parts.next().unwrap_or_default();
-    let second = parts.next().unwrap_or_default();
-
-    // Handle compact forms like "5m" / "2h" / "3d" as well as "5 min ago" / "2 hours ago".
-    let (num_str, unit) = if second.is_empty() {
-        let split_at = first
-            .find(|c: char| !c.is_ascii_digit())
-            .unwrap_or(first.len());
-        (&first[..split_at], &first[split_at..])
-    } else {
-        (first, second)
-    };
-
-    if let Ok(n) = num_str.parse::<u64>() {
-        if unit.starts_with('s') {
-            return n;
-        }
-        if unit.starts_with("mo") {
-            return n.saturating_mul(2_592_000);
-        }
-        if unit.starts_with('m') {
-            return n.saturating_mul(60);
-        }
-        if unit.starts_with('h') {
-            return n.saturating_mul(3600);
-        }
-        if unit.starts_with('d') {
-            return n.saturating_mul(86_400);
-        }
-        if unit.starts_with('w') {
-            return n.saturating_mul(604_800);
-        }
-        if unit.starts_with('y') {
-            return n.saturating_mul(31_536_000);
-        }
-    }
-
-    u64::MAX / 2
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_vault_contents<F>(
-    state: &AppState,
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
-    container_w: f32,
-    search_focused: bool,
-    on_event: F,
-) -> Div
-where
-    F: Fn(ProjectsEvent, &mut Window, &mut App) + Clone + 'static,
-{
-    let gutter = if container_w >= 900.0 { 32.0 } else { 18.0 };
-    crate::ui_rules::claim_control(
-        crate::ui_rules::ControlRole::ProjectPicker,
-        "projects-vault",
-    );
-    crate::ui_rules::claim_control(
-        crate::ui_rules::ControlRole::NewVideoAction,
-        "projects-new-video",
-    );
-    let narrow = container_w < Geometry::BREAKPOINT_MEDIUM;
-    let compact = container_w < 860.0;
-    let filter = listed_filter(state);
-    let showing_trash = filter == ProjectsFilter::Trash;
-    let visible = listed_videos(state);
-
-    let on_mine = on_event.clone();
-    let on_tests = on_event.clone();
-    let on_trash = on_event.clone();
-    let on_search = on_event.clone();
-    let on_clear_search = on_event.clone();
-    let on_new = on_event.clone();
-
-    let mut seg_items = vec![
-        segment_item(
-            "projects-tab-mine",
-            "Mine",
-            filter == ProjectsFilter::Mine,
-            theme,
-        )
-        .on_click(move |_, window, cx| {
-            on_mine(ProjectsEvent::SetFilter(ProjectsFilter::Mine), window, cx);
-        }),
-    ];
-    if has_test_projects(state) || filter == ProjectsFilter::Tests {
-        seg_items.push(
-            segment_item(
-                "projects-tab-tests",
-                "Tests",
-                filter == ProjectsFilter::Tests,
-                theme,
-            )
-            .on_click(move |_, window, cx| {
-                on_tests(ProjectsEvent::SetFilter(ProjectsFilter::Tests), window, cx);
-            }),
-        );
-    }
-    seg_items.push(
-        segment_item("projects-tab-trash", "Trash", showing_trash, theme).on_click(
-            move |_, window, cx| {
-                on_trash(ProjectsEvent::SetFilter(ProjectsFilter::Trash), window, cx);
-            },
-        ),
-    );
-    let switcher = segmented_control(seg_items, theme).h(px(38.0));
-
-    // Plain name filter well (zero magnifying-glass icon, crisp focus rim & live caret).
-    let has_query = !state.projects_query.trim().is_empty();
-    let search_query = state.projects_query.clone();
-    let search_theme = *theme;
-    let search_radius = 8.0;
-    // The focus rim eases in and out over the box and takes no room; Clear eases in with the
-    // first typed letter instead of popping in.
-    let search_box = machined_well(theme, search_radius)
-        .id("projects-search-box")
-        .relative()
-        .w(px(if narrow { 170.0 } else { 240.0 }))
-        .h(px(38.0))
-        .px(px(14.0))
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(6.0))
-        .cursor_text()
-        .on_click(move |_, window, cx| {
-            on_search(ProjectsEvent::FocusSearch, window, cx);
-        })
-        .child(render_editable_line(
-            &search_query,
-            "Filter by name...",
-            search_focused,
-            theme.fg2,
-            theme,
-        ))
-        .child(crate::motion::presence_w(
-            "projects-search-clear-in",
-            has_query,
-            move |_| {
-                button("projects-search-clear", "Clear", &search_theme)
-                    .size(ButtonSize::Small)
-                    .quiet()
-                    .on_click(move |_, window, cx| {
-                        on_clear_search(ProjectsEvent::ClearSearch, window, cx);
-                    })
-            },
-        ))
-        .child(
-            crate::components::steady_rim(
-                "projects-search-rim",
-                search_focused,
-                search_radius,
-                theme.auro_sapphire_rim,
-            )
-            .duration(FOCUS_RING),
-        );
-
-    let controls_group = div()
-        .flex()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .gap(px(12.0))
-        .child(search_box)
-        .child(switcher)
-        .child(
-            button("projects-new-video", "+  New video", theme)
-                .lit(0.5)
-                .on_click(move |_, window, cx| {
-                    on_new(ProjectsEvent::NewVideo, window, cx);
-                }),
-        );
-    let heading_group = div().flex().flex_row().items_center().gap(px(16.0)).child(
-        div()
-            .font_family(fonts.display.clone())
-            .text_size(px(if compact { 22.0 } else { 28.0 }))
-            .font_weight(FontWeight::BOLD)
-            .text_color(theme.fg0)
-            .whitespace_nowrap()
-            .child("Your videos"),
-    );
-
-    let header = if compact {
-        div()
-            .w_full()
-            .px(px(gutter))
-            .pt(px(20.0))
-            .pb(px(16.0))
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .child(heading_group)
-            .child(controls_group)
-    } else {
-        div()
-            .w_full()
-            .px(px(gutter))
-            .pt(px(24.0))
-            .pb(px(24.0))
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap(px(16.0))
-            .child(heading_group)
-            .child(controls_group)
-    };
-
-    let cols: usize = if container_w >= 1000.0 {
-        3
-    } else if container_w >= 620.0 {
-        2
-    } else {
-        1
-    };
-    let card_gap = 20.0;
-    let card_w = (container_w - gutter * 2.0 - card_gap * (cols as f32 - 1.0)) / cols as f32;
-    let poster_h = (card_w * 0.54).clamp(150.0, 224.0);
-
-    // Rows on screen (one more above and below) ask for their pictures; the rest wait.
-    let scroll = VAULT_SCROLL.with(|handle| handle.clone());
-    let scroll_top = -f32::from(scroll.offset().y);
-    let view_h = match f32::from(scroll.bounds().size.height) {
-        h if h > 1.0 => h,
-        _ => 900.0,
-    };
-    let row_h = poster_h + CARD_FOOTER_H + card_gap;
-
-    let body = if visible.is_empty() {
-        // The empty note fades in (again when switching between Mine and Trash).
-        div().w_full().child(crate::motion::entrance(
-            SharedString::from(format!("proj-empty-{showing_trash}")),
-            render_empty_state(showing_trash, theme, fonts, on_event),
-        ))
-    } else {
-        let mut grid = div().w_full().flex().flex_col().gap(px(card_gap));
-        // Videos of one folder sit together under its name (one job, several videos); the
-        // Trash stays one list.
-        let sections = if showing_trash {
-            vec![(None, visible.clone())]
-        } else {
-            folder_sections(&visible, &state.folders)
-        };
-        let mut row_top = 0.0f32;
-        let rows = sections.iter().flat_map(|(folder, videos)| {
-            videos.chunks(cols).enumerate().map(move |(at, chunk)| {
-                ((at == 0).then_some(*folder).flatten(), videos.len(), chunk)
-            })
-        });
-        for (row_index, (folder, folder_count, chunk)) in rows.enumerate() {
-            if let Some(name) = folder {
-                grid = grid.child(render_folder_header(name, folder_count, theme, fonts));
-                row_top += FOLDER_HEADER_H + card_gap;
-            }
-            let on_screen =
-                row_top + row_h * 2.0 >= scroll_top && row_top <= scroll_top + view_h + row_h;
-            row_top += row_h;
-            let mut row = div()
-                .w_full()
-                .flex()
-                .flex_row()
-                .items_stretch()
-                .gap(px(card_gap));
-            for (col_index, project) in chunk.iter().enumerate() {
-                // Cards arrive one after another, row by row from the top left, each rising
-                // into place (`motion::card_wait`).
-                let wait = crate::motion::card_wait(row_index, col_index);
-                row = row.child(
-                    crate::motion::entrance(
-                        SharedString::from(format!("proj-enter-{}", project.id)),
-                        render_project_card(
-                            project,
-                            on_screen,
-                            poster_h,
-                            theme,
-                            fonts,
-                            on_event.clone(),
-                        ),
-                    )
-                    .duration(MotionSpec::CARD_ENTER)
-                    .rise(MotionSpec::CARD_RISE_PX)
-                    .delay(wait),
-                );
-            }
-            for _ in chunk.len()..cols {
-                row = row.child(div().flex_1().min_w(px(0.0)));
-            }
-            grid = grid.child(row);
-        }
-        grid
-    };
-
-    div()
-        .flex_1()
-        .min_h(px(0.0))
-        .w_full()
-        .text_color(theme.fg0)
-        .font_family(fonts.ui_sans.clone())
-        .flex()
-        .flex_col()
-        .overflow_hidden()
-        .child(header)
-        .child(
-            div()
-                .id("projects-scroll")
-                .flex_1()
-                .min_h(px(0.0))
-                .w_full()
-                .overflow_y_scroll()
-                .track_scroll(&scroll)
-                .px(px(gutter))
-                .pb(px(28.0))
-                .child(body),
-        )
-}
-
-/// Height of the name line over a folder's videos.
-const FOLDER_HEADER_H: f32 = 28.0;
-
-/// The videos in the order the page shows them: those in no folder first, then each folder's
-/// videos together, folders in the order agents made them (a folder with no video here is left
-/// out). Each section is (folder name or none, its videos).
-pub fn folder_sections<'a>(
-    videos: &[&'a ProjectMeta],
-    folders: &'a [String],
-) -> Vec<(Option<&'a str>, Vec<&'a ProjectMeta>)> {
-    let filed = |p: &&ProjectMeta| p.folder.as_ref().is_some_and(|f| folders.contains(f));
-    let mut sections = vec![(None, videos.iter().copied().filter(|p| !filed(p)).collect())];
-    for name in folders {
-        let inside: Vec<&ProjectMeta> = videos
-            .iter()
-            .copied()
-            .filter(|p| p.folder.as_deref() == Some(name.as_str()))
-            .collect();
-        if !inside.is_empty() {
-            sections.push((Some(name.as_str()), inside));
-        }
-    }
-    sections.retain(|(folder, inside)| folder.is_some() || !inside.is_empty());
-    sections
-}
-
-fn render_folder_header(
-    name: &str,
-    count: usize,
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
-) -> impl IntoElement {
-    let label: String = name.chars().take(60).collect();
-    let count_label = if count == 1 {
-        "1 video".to_string()
-    } else {
-        format!("{count} videos")
-    };
-    div()
-        .id(SharedString::from(format!("projects-folder-{name}")))
-        .role(gpui::Role::Heading)
-        .aria_label(format!("{label}, {count_label}"))
-        .h(px(FOLDER_HEADER_H))
-        .w_full()
-        .flex()
-        .flex_row()
-        .items_end()
-        .gap(px(10.0))
-        .child(
-            div()
-                .font_family(fonts.display.clone())
-                .text_size(px(16.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.fg0)
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .overflow_hidden()
-                .child(label),
-        )
-        .child(
-            div()
-                .text_size(px(12.0))
-                .text_color(theme.fg2)
-                .whitespace_nowrap()
-                .child(count_label),
-        )
-}
-
-fn render_empty_state<F>(
-    showing_trash: bool,
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
-    on_event: F,
-) -> Div
-where
-    F: Fn(ProjectsEvent, &mut Window, &mut App) + Clone + 'static,
-{
-    let mut box_el = div()
-        .w_full()
-        .py(px(56.0))
-        .flex()
-        .flex_col()
-        .items_start()
-        .gap(px(10.0))
-        .child(
-            div()
-                .font_family(fonts.display.clone())
-                .text_size(px(20.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.fg0)
-                .child(crate::reach::says(if showing_trash {
-                    "Trash is empty."
-                } else {
-                    "No videos yet."
-                })),
-        )
-        .child(
-            div()
-                .text_size(px(Geometry::TEXT_BODY))
-                .text_color(theme.fg1)
-                .child(if showing_trash {
-                    "Trashed videos stay here until you restore or delete them."
-                } else {
-                    "Describe your opening scene on Home to start a new video."
-                }),
-        );
-
-    if !showing_trash {
-        box_el = box_el.child(
-            div().pt(px(8.0)).child(
-                button("projects-empty-new", "New video", theme)
-                    .lit(0.5)
-                    .on_click(move |_, window, cx| {
-                        on_event(ProjectsEvent::NewVideo, window, cx);
-                    }),
-            ),
-        );
-    }
-
-    box_el
-}
-
-/// Height of a card under its picture (name, date line and spacing), for working out which
-/// rows are on screen.
-const CARD_FOOTER_H: f32 = 72.0;
-
-/// The picture block of a card. A real frame of the video when one is kept
-/// (landscape fills the block, portrait and square stand whole in its middle), else a plain
-/// neutral block.
-fn poster_block(
-    project: &ProjectMeta,
-    picture: Option<Arc<RenderImage>>,
-    poster_h: f32,
-    radius: f32,
-    theme: &KinoTheme,
-) -> Stateful<Div> {
-    let block = div()
-        .id(SharedString::from(format!("proj-poster-{}", project.id)))
-        .w_full()
-        .h(px(poster_h))
-        .rounded(px(radius))
-        .relative()
-        .overflow_hidden()
-        .bg(theme.fg0.opacity(0.06))
-        .flex()
-        .items_center()
-        .justify_center();
-    let Some(image) = picture else {
-        return block;
-    };
-    // The picture fades in over the gray block when it arrives.
-    let fade_in = |picture| {
-        crate::motion::entrance("proj-picture", picture)
-            .rise(0.0)
-            .duration(MotionSpec::STATE_TONE)
-    };
-    if project.width > project.height {
-        block.child(fade_in(
-            img(image)
-                .size_full()
-                .rounded(px(radius))
-                .object_fit(ObjectFit::Cover),
-        ))
-    } else {
-        let aspect = project.width.max(1) as f32 / project.height.max(1) as f32;
-        block.child(fade_in(
-            img(image)
-                .h(px(poster_h))
-                .w(px(poster_h * aspect))
-                .object_fit(ObjectFit::Cover),
-        ))
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_project_card<F>(
-    project: &ProjectMeta,
-    on_screen: bool,
-    poster_h: f32,
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
-    on_event: F,
-) -> Div
-where
-    F: Fn(ProjectsEvent, &mut Window, &mut App) + Clone + 'static,
-{
-    let duration_text = format_short_time(project.duration_secs);
-    // The length sits beside the date, so nothing is printed over the picture.
-    let meta_text = format!("{}, {}", project.updated_label, duration_text);
-    let poster_r = 9.0;
-
-    let open_poster_id = project.id.clone();
-    let on_poster_open = on_event.clone();
-    let can_click_open = !project.trashed;
-    let open_name = format!("Open {}, {duration_text}", project.title);
-
-    // Only cards on screen ask for a picture to be made.
-    let picture = if on_screen {
-        poster_on_screen(project)
-    } else {
-        cached_poster(&project.id)
-    };
-    let poster =
-        poster_block(project, picture, poster_h, poster_r, theme).when(can_click_open, |el| {
-            el.control(gpui::Role::Button, open_name.clone(), theme)
-                .cursor_pointer()
-                .child(crate::components::surface_wash(poster_r, theme))
-                .on_click(move |_, window, cx| {
-                    on_poster_open(
-                        ProjectsEvent::OpenProject(open_poster_id.clone()),
-                        window,
-                        cx,
-                    );
-                })
-        });
-    let picture_key = card_picture_key(&project.id);
-    let poster = poster
-        .opacity(crate::motion::place_opacity(&picture_key))
-        .child(crate::motion::remember_place(picture_key));
-
-    let id = project.id.clone();
-    let hover_fg = theme.fg0;
-    let hover_bg = theme.dock_pill_hover;
-
-    // The actions are built from the eased hover amount (0 = pointer away, 1 = over the card).
-    let footer_actions: Box<dyn FnOnce(f32) -> gpui::AnyElement> = if project.trashed {
-        let restore_id = id.clone();
-        let delete_id = id.clone();
-        let on_restore = on_event.clone();
-        let on_delete = on_event;
-        let actions = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(6.0))
-            .flex_shrink_0()
-            .child(
-                button(
-                    SharedString::from(format!("proj-restore-{id}")),
-                    "Restore",
-                    theme,
-                )
-                .size(ButtonSize::Small)
-                .spoken(format!("Restore {}", project.title))
-                .on_click(move |_, window, cx| {
-                    on_restore(
-                        ProjectsEvent::RestoreProject(restore_id.clone()),
-                        window,
-                        cx,
-                    );
-                }),
-            )
-            .child(
-                button(
-                    SharedString::from(format!("proj-delete-{id}")),
-                    "Delete",
-                    theme,
-                )
-                .size(ButtonSize::Small)
-                .spoken(format!("Delete {} for good", project.title))
-                .on_click(move |_, window, cx| {
-                    on_delete(
-                        ProjectsEvent::DeleteProjectForever(delete_id.clone()),
-                        window,
-                        cx,
-                    );
-                }),
-            );
-        Box::new(move |_| actions.into_any_element())
-    } else {
-        let dup_id = id.clone();
-        let trash_id = id.clone();
-        let on_dup = on_event.clone();
-        let on_trash = on_event;
-        let behind = theme.bg0;
-        let quiet_link = |link_id: String, label: &'static str| {
-            let edge = crate::reach::ring(theme);
-            div()
-                .id(SharedString::from(link_id))
-                .control(
-                    gpui::Role::Button,
-                    format!("{label} {}", project.title),
-                    theme,
-                )
-                .h(px(Geometry::BTN_COMPACT_H))
-                .px(px(10.0))
-                .rounded(px(6.0))
-                .flex()
-                .items_center()
-                .text_size(px(12.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.fg1)
-                .cursor_pointer()
-                .hover(move |s| s.text_color(hover_fg).bg(hover_bg))
-                // Faded out until the pointer is over the card, but in sight for the keyboard.
-                .focus_visible(move |s| s.opacity(1.0).bg(behind).shadow(edge.clone()))
-                .child(label)
-        };
-        // Copy and Trash take the place of the date line while the pointer is over the card, so
-        // the name is never covered or cut. A click on the picture opens.
-        let links = div()
-            .absolute()
-            .left(px(-8.0))
-            .bottom(px(12.0))
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(2.0));
-        let copy = quiet_link(format!("proj-dup-{id}"), "Copy").on_click(move |_, window, cx| {
-            on_dup(ProjectsEvent::DuplicateProject(dup_id.clone()), window, cx);
-        });
-        let trash =
-            quiet_link(format!("proj-trash-{id}"), "Trash").on_click(move |_, window, cx| {
-                on_trash(ProjectsEvent::TrashProject(trash_id.clone()), window, cx);
-            });
-        Box::new(move |t| {
-            links
-                .child(copy.opacity(t))
-                .child(trash.opacity(t))
-                .into_any_element()
-        })
-    };
-
-    let swap_meta = !project.trashed;
-    let title_font = fonts.display.clone();
-    let title_ink = theme.fg0;
-    let meta_ink = theme.fg2;
-    let title = project.title.clone();
-    // Copy and Trash ease in over HOVER_IN while the pointer is over the card.
-    let card = crate::motion::hover_tween(
-        SharedString::from(format!("proj-hover-{}", project.id)),
-        move |t| {
-            render_card_body(CardBody {
-                poster_r,
-                poster,
-                title_font,
-                title_ink,
-                meta_ink,
-                title,
-                meta_text,
-                swap_meta,
-                footer_actions: footer_actions(t),
-                hover: t,
-            })
-        },
-    );
-    div().flex_1().min_w(px(0.0)).flex().child(card)
-}
-
-/// Everything a card needs once its pieces are built, for drawing it at one hover amount.
-struct CardBody {
-    poster_r: f32,
-    poster: Stateful<Div>,
-    title_font: SharedString,
-    title_ink: Hsla,
-    meta_ink: Hsla,
-    title: String,
-    meta_text: String,
-    swap_meta: bool,
-    footer_actions: gpui::AnyElement,
-    hover: f32,
-}
-
-/// A card at one hover amount: the date line fades out as Copy and Trash fade in.
-fn render_card_body(card: CardBody) -> Div {
-    let CardBody {
-        poster_r,
-        poster,
-        title_font,
-        title_ink,
-        meta_ink,
-        title,
-        meta_text,
-        swap_meta,
-        footer_actions,
-        hover,
-    } = card;
-    div()
-        .flex_1()
-        .min_w(px(0.0))
-        .relative()
-        .rounded(px(poster_r))
-        .border_1()
-        .border_color(gpui::transparent_black())
-        .flex()
-        .flex_col()
-        .child(poster)
-        .child(
-            div()
-                .w_full()
-                .relative()
-                .pl(px(2.0))
-                .pt(px(11.0))
-                .pb(px(18.0))
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(5.0))
-                        .child(
-                            div()
-                                .w_full()
-                                .font_family(title_font)
-                                .text_size(px(16.0))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(title_ink)
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .whitespace_nowrap()
-                                .child(title),
-                        )
-                        .child(
-                            div()
-                                .w_full()
-                                .text_size(px(12.5))
-                                .text_color(meta_ink)
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .whitespace_nowrap()
-                                .when(swap_meta, |el| el.opacity(1.0 - hover))
-                                .child(meta_text),
-                        ),
-                )
-                .child(footer_actions),
-        )
+/// The store lists the videos newest first; only the open one goes in front of them.
+fn open_one_first(videos: &mut [&ProjectMeta], open_id: &str) {
+    videos.sort_by_key(|p| p.trashed || p.id != open_id);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn videos_in_folders_sit_under_the_folder_and_loose_ones_come_first() {
-        let video = |id: &str, folder: Option<&str>| ProjectMeta {
-            id: id.to_string(),
-            folder: folder.map(str::to_string),
-            ..ProjectMeta::default()
-        };
-        let all = [
-            video("a", Some("Ads")),
-            video("b", None),
-            video("c", Some("Ads")),
-            video("d", Some("Gone")),
-        ];
-        let refs: Vec<&ProjectMeta> = all.iter().collect();
-        let folders = vec!["Ads".to_string(), "Empty".to_string()];
-        let sections = folder_sections(&refs, &folders);
-        let ids: Vec<(Option<&str>, Vec<&str>)> = sections
-            .iter()
-            .map(|(f, v)| (*f, v.iter().map(|p| p.id.as_str()).collect()))
-            .collect();
-        // A folder that is no longer listed keeps its video loose; an empty folder shows nothing.
-        assert_eq!(
-            ids,
-            vec![(None, vec!["b", "d"]), (Some("Ads"), vec!["a", "c"])]
-        );
-    }
 
     #[test]
     fn poster_memory_keeps_a_limited_number_of_videos() {
@@ -1099,13 +217,43 @@ mod tests {
     }
 
     #[test]
-    fn recency_parser_orders_human_timestamps_chronologically() {
-        assert_eq!(updated_recency_secs("Just now"), 0);
-        assert!(updated_recency_secs("Just now") < updated_recency_secs("30 sec ago"));
-        assert!(updated_recency_secs("30 sec ago") < updated_recency_secs("2 min ago"));
-        assert!(updated_recency_secs("2 min ago") < updated_recency_secs("1 hour ago"));
-        assert!(updated_recency_secs("1 hour ago") < updated_recency_secs("Yesterday"));
-        assert!(updated_recency_secs("Yesterday") < updated_recency_secs("3 days ago"));
-        assert!(updated_recency_secs("3 days ago") < updated_recency_secs("2 weeks ago"));
+    fn the_newest_stay_first_as_the_store_sends_them_after_the_open_one() {
+        let video = |id: &str, rev: u64| ProjectMeta {
+            id: id.to_string(),
+            rev,
+            updated_label: "2 weeks ago".to_string(),
+            ..ProjectMeta::default()
+        };
+        let mut state = AppState::demo_empty_1s();
+        // Changed on different days of the same week; many edits do not make a video newer.
+        state.projects = vec![video("newest", 1), video("next", 9), video("open", 2)];
+        state.project.id = "open".to_string();
+        let ids = |videos: Vec<&ProjectMeta>| -> Vec<String> {
+            videos.iter().map(|p| p.id.clone()).collect()
+        };
+        assert_eq!(ids(listed_videos(&state)), ["open", "newest", "next"]);
+        assert_eq!(ids(newest_videos(&state, 2)), ["open", "newest"]);
+    }
+
+    #[test]
+    fn the_name_of_a_folder_finds_all_its_videos() {
+        let video = |id: &str, folder: Option<&str>| ProjectMeta {
+            id: id.to_string(),
+            title: format!("Cut {id}"),
+            folder: folder.map(str::to_string),
+            ..ProjectMeta::default()
+        };
+        let mut state = AppState::demo_empty_1s();
+        state.projects = vec![
+            video("a", Some("Launch videos")),
+            video("b", None),
+            video("c", Some("Launch videos")),
+        ];
+        state.projects_query = "launch".to_string();
+        let ids: Vec<&str> = listed_videos(&state)
+            .iter()
+            .map(|p| p.id.as_str())
+            .collect();
+        assert_eq!(ids, ["a", "c"]);
     }
 }

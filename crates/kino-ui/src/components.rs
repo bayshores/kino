@@ -8,12 +8,11 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, BorderStyle, Bounds, BoxShadow, Corners, Div, Edges, ElementId, FontWeight, Hsla,
-    MouseButton, PaintQuad, PathBuilder, Pixels, Point, Role, SharedString, Stateful, Window,
-    canvas, div, hsla, point, prelude::*, px, size, transparent_black,
+    MouseButton, PaintQuad, PathBuilder, Pixels, Point, SharedString, Stateful, Window, canvas,
+    div, hsla, point, prelude::*, px, size, transparent_black,
 };
 
 use crate::motion::{HoverWash, MotionSpec, Tween, WashTone, hover_wash, mix, tween_on};
-use crate::reach::Reach;
 use crate::state::VoiceState;
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hexa};
 
@@ -188,24 +187,6 @@ pub fn control_wash(radius: f32, tinted: bool, theme: &KinoTheme) -> HoverWash {
         WashTone::neutral(theme.mode == ThemeMode::Dark)
     };
     hover_wash("wash", radius, tone)
-}
-
-/// A two-state control's words: while `active` changes, the ink mixes from `off_ink` to
-/// `on_ink` and the weight switches halfway, without changing the words' width. At rest the
-/// words take the control's own ink.
-pub fn state_label(
-    label: SharedString,
-    active: bool,
-    ink: (Hsla, Hsla),
-    weight: (FontWeight, FontWeight),
-) -> Tween {
-    tween_on("state-ink", active, move |t| {
-        let mut words = steady_words(label, picked_weight(t, weight), weight.1);
-        if t > 0.001 && t < 0.999 {
-            words = words.text_color(mix(ink.0, ink.1, t));
-        }
-        words
-    })
 }
 
 /// The weight of words `t` of the way to picked: the light one until halfway, then the heavy.
@@ -443,109 +424,6 @@ pub fn optical_glass_slider_interactive(
     };
 
     container
-}
-
-/// Single option inside `segmented_control`; the active one has a fill and bold words.
-pub fn segment_item(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    active: bool,
-    theme: &KinoTheme,
-) -> Stateful<Div> {
-    // The chosen item sits on a quiet fill, so its text is the normal ink.
-    let on_fg = theme.fg0;
-    let fg = if active { on_fg } else { theme.fg1 };
-    let off_fg = theme.fg1;
-    let label: SharedString = label.into();
-
-    let mut el = div()
-        .id(id)
-        .control(Role::RadioButton, label.clone(), theme)
-        .aria_selected(active)
-        .h_full()
-        .px(px(12.0))
-        .rounded(px(999.0))
-        .relative()
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_color(fg)
-        .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-        .font_weight(FontWeight::MEDIUM)
-        .whitespace_nowrap()
-        .cursor_pointer();
-
-    if active {
-        // Inside `segmented_control` the control's sliding pill is drawn instead of this one.
-        el = el.child(crate::motion::slide_probe(
-            selection_pill(999.0, theme).absolute().inset_0(),
-        ));
-    } else {
-        let hover_fg = theme.fg0;
-        el = el
-            .hover(move |s| s.text_color(hover_fg))
-            .child(control_wash(999.0, false, theme));
-    }
-
-    // The words change ink and weight along with the sliding pill.
-    el.child(
-        state_label(
-            label,
-            active,
-            (off_fg, on_fg),
-            (FontWeight::MEDIUM, FontWeight::BOLD),
-        )
-        .duration(MotionSpec::SELECT_SLIDE),
-    )
-}
-
-/// Recessed brushed-obsidian metal segmented switcher (`Mine | Tests | Trash`, `Library | References`).
-/// Zero 1px internal dividers.
-pub fn segmented_control(items: Vec<Stateful<Div>>, theme: &KinoTheme) -> Div {
-    // No track around the choices; only the chosen one has a quiet fill.
-    let mut container = div()
-        .relative()
-        .h(px(Geometry::BTN_H))
-        .p(px(3.0))
-        .gap(px(2.0))
-        .flex()
-        .flex_row()
-        .items_center();
-
-    let (thumb, collector) = sliding_selection(999.0, theme);
-    container = container.child(thumb);
-    for item in items {
-        container = container.child(item);
-    }
-
-    container.child(collector)
-}
-
-/// The two ends of a sliding selection pill for a hand-built group of `segment_item`s: add the
-/// first as the group's first child (after its backdrop) and the second as its last child.
-pub fn sliding_selection(
-    radius: f32,
-    theme: &KinoTheme,
-) -> (crate::motion::SlideThumb, crate::motion::SlideCollector) {
-    let pill_theme = *theme;
-    crate::motion::sliding_thumb("selection-thumb", move |size| {
-        selection_pill(radius, &pill_theme)
-            .w(size.width)
-            .h(size.height)
-            .into_any_element()
-    })
-}
-
-/// The sapphire pill behind the picked option of a segmented control or a sidebar list.
-pub fn selection_pill(radius: f32, theme: &KinoTheme) -> Div {
-    div()
-        .relative()
-        .rounded(px(radius))
-        .child(optical_surface_backdrop_inner(
-            OpticalMaterial::AuroFlow,
-            radius,
-            theme,
-        ))
 }
 
 /// Compact status words (`11px`).

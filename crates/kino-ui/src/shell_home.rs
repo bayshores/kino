@@ -1,6 +1,6 @@
 //! Home in the workspace: going there, drawing it with its project pictures and its tools page,
-//! and where its pictures are. What is on the page lives in `new_video.rs`, `home_shelf.rs` and
-//! `home_tools.rs`.
+//! and where its pictures are. What is on the page lives in `new_video.rs`, `home_shelf.rs`,
+//! `home_shelf_view.rs` and `home_tools.rs`.
 
 use std::rc::Rc;
 
@@ -12,14 +12,16 @@ use crate::home_tools::ChipFlight;
 use crate::input::ActiveTextField;
 use crate::new_video::{HOME_FOOT, HomeParts, home_layout, render_home_page};
 use crate::projects::{ProjectsEvent, card_picture_key};
-use crate::state::{AppScreen, NewVideoPopover, StageBackgroundMode, StageMode, StageMotionMode};
+use crate::state::{
+    AppScreen, NewVideoPopover, OverlayState, StageBackgroundMode, StageMode, StageMotionMode,
+};
 use crate::theme::KinoTheme;
 use crate::tool_browser::{BrowserView, ToolClip, find_tool};
 
-/// Where a video's picture is on Home or the videos page, in window coordinates, while it is
-/// drawn there: a video that opens flies out of this rectangle and flies back into it.
+/// Where a video's picture is on Home, in window coordinates, while it is drawn there: a video
+/// that opens flies out of this rectangle and flies back into it.
 ///
-/// Whatever draws a video's picture on those pages gives it the child
+/// Whatever draws a video's picture on Home gives it the child
 /// `motion::remember_place(card_picture_key(id))` and the opacity
 /// `motion::place_opacity(&card_picture_key(id))`.
 pub(super) fn poster_place(project_id: &str) -> Option<Bounds<Pixels>> {
@@ -227,6 +229,20 @@ impl KinoWorkspaceView {
         }
     }
 
+    /// Every way to "all projects" ends here: Home, with its pictures lined up.
+    pub(super) fn go_projects(&mut self, cx: &mut Context<Self>) {
+        self.state.overlay = OverlayState::None;
+        if !self.on_home() {
+            self.enter_new_video(cx);
+        }
+        self.open_project_row(None);
+        self.sync_ambient_player(cx);
+    }
+
+    pub(super) fn on_home(&self) -> bool {
+        self.state.screen == AppScreen::YourVideo && self.state.stage_mode == StageMode::NewVideo
+    }
+
     /// Lines the project pictures up, all of them, around project `id` when one is given.
     pub(super) fn open_project_row(&mut self, id: Option<&str>) {
         if let Some(id) = id {
@@ -236,7 +252,6 @@ impl KinoWorkspaceView {
         self.set_new_video_popover(NewVideoPopover::None);
         self.state.projects_query.clear();
         self.state.projects_filter = crate::state::ProjectsFilter::Mine;
-        self.state.projects_trash_tab = false;
         self.state.home_vault_open = true;
         // The arrow keys move along the row now, and Enter opens the large one.
         self.active_field = ActiveTextField::None;
@@ -279,9 +294,7 @@ impl KinoWorkspaceView {
 
     /// Left, right and Enter on the row of projects. Whether the key was used.
     pub(super) fn key_on_project_row(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
-        let on_home = self.state.screen == AppScreen::YourVideo
-            && self.state.stage_mode == StageMode::NewVideo;
-        if !on_home || !self.state.home_vault_open {
+        if !self.on_home() || !self.state.home_vault_open {
             return false;
         }
         let now = crate::motion::now();
@@ -315,10 +328,7 @@ impl KinoWorkspaceView {
                 cx.background_executor().timer(DRIFT_TICK).await;
                 let keep = weak
                     .update(cx, |this, cx| {
-                        let keep = this.drift_live
-                            && this.window_active
-                            && this.state.screen == AppScreen::YourVideo
-                            && this.state.stage_mode == StageMode::NewVideo;
+                        let keep = this.drift_live && this.window_active && this.on_home();
                         if keep {
                             cx.notify();
                         } else {
@@ -337,10 +347,8 @@ impl KinoWorkspaceView {
     /// A picked tool's chip on its way into the prompt box, over everything.
     pub(super) fn chip_in_flight(&mut self, window: &mut Window) -> Option<AnyElement> {
         let flight = self.chip_flight.as_ref()?;
-        let on_home = self.state.screen == AppScreen::YourVideo
-            && self.state.stage_mode == StageMode::NewVideo;
         window.request_animation_frame();
-        let chip = flight.draw(&KinoTheme::dark()).filter(|_| on_home);
+        let chip = flight.draw(&KinoTheme::dark()).filter(|_| self.on_home());
         if chip.is_none() {
             self.chip_flight = None;
         }
@@ -349,10 +357,47 @@ impl KinoWorkspaceView {
 
     /// Sends a tool that was just picked on Home into the prompt box.
     pub(super) fn fly_tool(&mut self, id: &str) {
-        let on_home = self.state.screen == AppScreen::YourVideo
-            && self.state.stage_mode == StageMode::NewVideo;
-        if on_home && !self.state.settings.reduce_motion && find_tool(id).is_some() {
+        if self.on_home() && !self.state.settings.reduce_motion && find_tool(id).is_some() {
             self.chip_flight = ChipFlight::new(id, self.state.tools_open);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::overlays::OverlayEvent;
+    use crate::state::{AppState, GoProjects};
+    use crate::theme::BundledFonts;
+
+    #[gpui::test]
+    fn every_way_to_all_projects_ends_at_the_row_on_home(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            KinoWorkspaceView::with_exact_state(
+                AppState::demo_populated(),
+                BundledFonts::default(),
+                None,
+                cx,
+            )
+        });
+        type Way = fn(&mut KinoWorkspaceView, &mut Window, &mut Context<KinoWorkspaceView>);
+        let ways: [Way; 3] = [
+            |v, window, cx| v.on_go_projects(&GoProjects, window, cx),
+            |v, _, cx| v.handle_overlay_event(OverlayEvent::AllProjects, cx),
+            |v, _, cx| v.run_palette_command("projects", cx),
+        ];
+        for way in ways {
+            cx.update(|window, cx| {
+                view.update(cx, |v, cx| {
+                    v.state.screen = AppScreen::YourVideo;
+                    v.state.stage_mode = StageMode::Live;
+                    v.state.home_vault_open = false;
+                    way(v, window, cx);
+                    assert_eq!(v.state.screen, AppScreen::YourVideo);
+                    assert_eq!(v.state.stage_mode, StageMode::NewVideo);
+                    assert!(v.state.home_vault_open);
+                });
+            });
         }
     }
 }

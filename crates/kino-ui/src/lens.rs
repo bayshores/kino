@@ -99,7 +99,8 @@ struct Glass {
     spots: Vec<Spot>,
 }
 
-fn smooth(from: f32, to: f32, x: f32) -> f32 {
+/// 0 at `from`, 1 at `to`, slow at both ends.
+pub(crate) fn smooth(from: f32, to: f32, x: f32) -> f32 {
     let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
