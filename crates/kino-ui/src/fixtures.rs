@@ -26,6 +26,8 @@ use crate::state::{
 /// The states that follow the design pictures, in the order a session reaches them.
 pub const DESIGN_FIXTURES: &[&str] = &[
     "home",
+    "home-files",
+    "note-files",
     "home-projects",
     "tools",
     "first-minute",
@@ -77,6 +79,24 @@ pub fn fixture(name: &str) -> Result<AppState, String> {
     check_fixture_name(name)?;
     Ok(match name {
         "home" => home(),
+        "home-files" => {
+            let mut s = home();
+            s.new_video_attachments = vec![
+                "/tmp/kino-pasted/Pasted picture 1.png".into(),
+                "/tmp/Morning ride.mov".into(),
+            ];
+            s
+        }
+        "note-files" => {
+            let mut s = cutting();
+            s.note_files = ["Pasted picture 1.png", "Morning ride.mov"]
+                .map(|name| crate::state::NoteFile {
+                    name: name.into(),
+                    src: format!("/api/media/{name}"),
+                })
+                .to_vec();
+            s
+        }
         "home-projects" => {
             let mut s = home();
             s.home_vault_open = true;
@@ -97,6 +117,17 @@ pub fn fixture(name: &str) -> Result<AppState, String> {
         "waiting" => waiting(),
         "finished" => {
             let mut s = coastline();
+            s.checks = Some(
+                (0..3)
+                    .map(|n| crate::state::QualityCheck {
+                        id: format!("check-{n}"),
+                        severity: crate::state::CheckSeverity::Warning,
+                        title: "Text too small".into(),
+                        detail: String::new(),
+                        frame_time_secs: n as f64,
+                    })
+                    .collect(),
+            );
             say(
                 &mut s,
                 true,

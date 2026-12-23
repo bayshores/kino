@@ -1846,12 +1846,15 @@ fn attachment_chips(
         .flex()
         .items_start()
         .gap(px(6.0));
-    for (idx, name) in names.iter().enumerate() {
+    for (idx, path) in names.iter().enumerate() {
         let cb = on_event.clone();
+        let name = std::path::Path::new(path)
+            .file_name()
+            .map_or_else(|| path.clone(), |name| name.to_string_lossy().into_owned());
         // Each chip fades and rises in once, when its file is added.
         row = row.child(
             entrance(
-                ElementId::Name(format!("nv-att-in-{name}").into()),
+                ElementId::Name(format!("nv-att-in-{path}").into()),
                 div().child(
                     cinema::button(
                         ElementId::Name(format!("nv-att-{idx}").into()),

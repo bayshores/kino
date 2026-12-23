@@ -7,6 +7,7 @@
 //! CLI / MCP agent calls (`claude`, `codex`, `agy`) update the open desktop window
 //! immediately with zero busy polling.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -50,7 +51,7 @@ use crate::state::{
     ActiveRender, ActivityTurn, AppScreen, AppState, CREW_RECENT_SHOWN, ChatMessage, CheckSeverity,
     CrewCallChip, CrewMember, DecisionKind, DecisionOption, DecisionPayload, DecisionTarget,
     DockLayout, DrawerTab, FoundRef, InspectedFrame, InstalledStagePack, LayerKind, MaterialNeed,
-    MediaItem, NeedOption, NeedsItem, NewVideoPopover, NoteRow, NoteStatus, NotesView,
+    MediaItem, NeedOption, NeedsItem, NewVideoPopover, NoteFile, NoteRow, NoteStatus, NotesView,
     OverlayState, PinnedStageNote, PlanProgress, PlanStepItem, ProjectMeta, ProjectsFilter,
     QualityCheck, QueuedChatItem, REACTION_MARK_LAG_SECS, ReactionKind, ReactionMark, RenderRecord,
     SavedRefView, SceneSummary, SettingsState, ShareLinkItem, StageBackgroundMode, StageMode,
@@ -713,6 +714,11 @@ pub enum LiveEvent {
     /// A render did not save, and why.
     RenderFailed(crate::state::RenderFailedCard),
     ErrorFlash(String),
+    /// Files for the note reached the media of this video.
+    NoteFiles {
+        project_id: String,
+        files: Vec<NoteFile>,
+    },
     /// The updater moved on (a check ended, a download percent, an error).
     UpdateChanged(AppUpdaterState),
     /// The agents and the `kino` command were looked at, at launch or after a change.
@@ -1856,8 +1862,8 @@ impl LiveDesktopBridge {
     }
 
     /// Brings files into the open video's media, beside the command queue: a long clip that has
-    /// to be converted never holds up a click. `use_now` then asks the agent to use them.
-    pub fn import_files(&self, paths: Vec<PathBuf>, use_now: bool) {
+    /// to be converted never holds up a click.
+    pub fn import_files(&self, paths: Vec<PathBuf>, wanted: FilesFor) {
         let service = Arc::clone(&self.service);
         let queue = Arc::clone(&self.event_rx);
         let notify = self.notify_tx.clone();
@@ -1869,15 +1875,24 @@ impl LiveDesktopBridge {
                 return;
             };
             let added = add_files(&service, &project_id, &paths).await;
-            if use_now && !added.files.is_empty() {
-                let _ = commands.send(UiCommand::SendChat {
-                    text: format!("Use these files in this video: {}", added.files.join(", ")),
-                    frame_time: None,
-                });
+            let count = added.files.len();
+            match wanted {
+                _ if count == 0 => {}
+                FilesFor::Media => {}
+                FilesFor::AgentNow => {
+                    let _ = commands.send(UiCommand::SendChat {
+                        text: format!("Use these files in this video: {}", named(&added.files)),
+                        frame_time: None,
+                    });
+                }
+                FilesFor::Note => {
+                    let files = added.files;
+                    push_event(&queue, &notify, LiveEvent::NoteFiles { project_id, files });
+                }
             }
             let event = match added.refusal {
                 Some(refusal) => LiveEvent::ErrorFlash(refusal),
-                None => LiveEvent::StatusFlash(match added.files.len() {
+                None => LiveEvent::StatusFlash(match count {
                     1 => "Added 1 file.".to_string(),
                     n => format!("Added {n} files."),
                 }),
@@ -2044,6 +2059,7 @@ pub fn build_clean_empty_state(
         render_failed: None,
         pointed_range: None,
         pointed_items: Vec::new(),
+        note_files: Vec::new(),
         pointed_spot: None,
         projects_filter: ProjectsFilter::Mine,
         projects_query: String::new(),
@@ -2598,11 +2614,59 @@ fn push_event(
     let _ = notify.send(());
 }
 
+/// What the files a person gives an open video are for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FilesFor {
+    /// Its media, and nothing else happens.
+    Media,
+    /// The agent is asked to use them right away.
+    AgentNow,
+    /// The note being written: they go to the agent with it.
+    Note,
+}
+
+/// Files as an agent needs them: each name with its address in the media library.
+pub(crate) fn named(files: &[NoteFile]) -> String {
+    let files: Vec<String> = files
+        .iter()
+        .map(|file| format!("{} ({})", file.name, file.src))
+        .collect();
+    files.join(", ")
+}
+
+/// The note as the agent gets it: its words, then the files that go with it.
+pub(crate) fn note_with_files(words: &str, files: &[NoteFile]) -> String {
+    match (words.is_empty(), files.is_empty()) {
+        (_, true) => words.to_string(),
+        (true, false) => format!("Use these files in this video: {}", named(files)),
+        (false, false) => format!("{words}\nAttached files: {}", named(files)),
+    }
+}
+
+/// A message as people read it: its files by name, without their addresses (`named`).
+pub(crate) fn without_addresses(text: &str) -> Cow<'_, str> {
+    if !text.contains(" (/api/media/") {
+        return Cow::Borrowed(text);
+    }
+    let mut shown = String::new();
+    let mut rest = text;
+    while let Some((before, address)) = rest.split_once(" (/api/media/") {
+        let Some((id, after)) = address.split_once(')') else {
+            break;
+        };
+        shown.push_str(before);
+        if id.contains(char::is_whitespace) {
+            shown.push_str(&format!(" (/api/media/{id})"));
+        }
+        rest = after;
+    }
+    Cow::Owned(shown + rest)
+}
+
 /// What became of files a person gave a video.
 #[derive(Default)]
 struct AddedFiles {
-    /// Each file as an agent needs it: its name and its address in the media library.
-    files: Vec<String>,
+    files: Vec<NoteFile>,
     /// The files that could not be added and why, in one sentence.
     refusal: Option<String>,
 }
@@ -2614,8 +2678,10 @@ async fn add_files(service: &AgentService, project_id: &str, paths: &[PathBuf]) 
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         match import_for_project(service, path, None, Some(project_id.to_string())).await {
             Ok(made) => {
-                let address = made.record.src.unwrap_or_default();
-                added.files.push(format!("{name} ({address})"));
+                added.files.push(NoteFile {
+                    name: name.to_string(),
+                    src: made.record.src.unwrap_or_default(),
+                });
             }
             Err(error) => refused.push(format!("{name} was not added: {error}")),
         }
@@ -3280,7 +3346,7 @@ async fn handle_ui_command(
                             push_event(queue, notify, LiveEvent::ErrorFlash(refusal));
                         }
                         if !added.files.is_empty() {
-                            let list = added.files.join(", ");
+                            let list = named(&added.files);
                             if full_prompt.is_empty() {
                                 full_prompt = format!("Make a video with these files: {list}");
                             } else {
@@ -9961,11 +10027,37 @@ mod tests {
                 let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="6"/>"#;
                 std::fs::write(&logo, svg).unwrap();
                 std::fs::write(&broken, b"no picture").unwrap();
-                bridge.import_files(vec![logo, broken], false);
-                wait_for_sync_until(&bridge, &mut wake, |p, _| {
-                    p.media.iter().any(|m| m.name == "logo.svg")
-                })
-                .await;
+                bridge.import_files(vec![logo, broken], FilesFor::Note);
+                // Pasted files then go with the note: by name for people, with the address for
+                // the agent.
+                let (mut files, mut in_media) = (Vec::new(), false);
+                for _ in 0..40 {
+                    for event in bridge.drain_events() {
+                        match event {
+                            LiveEvent::NoteFiles {
+                                project_id,
+                                files: added,
+                            } if project_id == pid => files = added,
+                            LiveEvent::WorkspaceSynced { state_patch, .. } => {
+                                in_media |= state_patch.media.iter().any(|m| m.name == "logo.svg");
+                            }
+                            _ => {}
+                        }
+                    }
+                    if in_media && !files.is_empty() {
+                        break;
+                    }
+                    let _ = tokio::time::timeout(Duration::from_millis(150), wake.recv()).await;
+                }
+                assert!(in_media, "the pasted file joins the video's media");
+                assert_eq!(files.len(), 1);
+                assert!(files[0].src.starts_with("/api/media/"));
+                let note = note_with_files("As the end card", &files);
+                assert!(note.ends_with(&format!("logo.svg ({})", files[0].src)));
+                assert_eq!(
+                    without_addresses(&note),
+                    "As the end card\nAttached files: logo.svg"
+                );
 
                 // 3. Send a frame-pinned chat note.
                 bridge.send(UiCommand::SendChat {

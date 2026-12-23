@@ -7,6 +7,7 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 
 ## 2026-12-22
 
+- Paste copied pictures and files with Cmd+V.
 - The whole video shows, also when paused.
 - A new black and silver look on every screen.
 - The timeline is now as wide as the window.

@@ -734,7 +734,6 @@ pub enum Edge {
 /// scrolls under it fades out instead of being cut. Put it last in a `relative` box. It takes no
 /// clicks. `strength` (0 to 1) is 0 where nothing is hidden behind the edge.
 pub fn soft_edge(edge: Edge, depth: f32, strength: f32) -> Div {
-    const STEPS: usize = 24;
     let across = div().absolute();
     let mut strip = match edge {
         Edge::Top => across.top_0().left_0().right_0().h(px(depth)),
@@ -744,11 +743,13 @@ pub fn soft_edge(edge: Edge, depth: f32, strength: f32) -> Div {
     if strength <= 0.004 {
         return strip;
     }
-    let step = depth / STEPS as f32;
+    // Strips a whole number of points wide: with a part of one, rounding leaves lines between.
+    let step = (depth / 24.0).round().max(1.0);
+    let steps = (depth / step).round().max(1.0) as usize;
     let shown = ON_SCREEN.with_borrow(Vec::clone);
-    for index in 0..STEPS {
+    for index in 0..steps {
         // 1 at the edge, 0 inside.
-        let near = 1.0 - (index as f32 + 0.5) / STEPS as f32;
+        let near = 1.0 - (index as f32 + 0.5) / steps as f32;
         let part = div()
             .absolute()
             .opacity(near * near * (3.0 - 2.0 * near) * strength.min(1.0));

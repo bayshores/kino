@@ -9,6 +9,7 @@ use gpui::{
 };
 
 use crate::drawer::DrawerEvent;
+use crate::live_bridge::without_addresses;
 use crate::overlays::{rewind_options_for, rewindable_messages};
 use crate::state::AppState;
 use crate::theme::{BundledFonts, Geometry, KinoTheme};
@@ -69,7 +70,7 @@ where
                             .text_size(px(Geometry::TEXT_BODY))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.fg0)
-                            .child(msg.text.replace('\n', " ")),
+                            .child(without_addresses(&msg.text).replace('\n', " ")),
                     )
                     .when(video_changed, |d| {
                         d.child(meta("video changed", picked, theme, fonts))
@@ -95,7 +96,7 @@ where
                     .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
                     .text_color(theme.fg1)
                     .line_clamp(1)
-                    .child(target.text.clone()),
+                    .child(without_addresses(&target.text).into_owned()),
             );
             for (index, option) in options.iter().enumerate() {
                 let picked = index == active;

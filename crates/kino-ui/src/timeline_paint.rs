@@ -12,8 +12,8 @@ use gpui::{
 
 /// The width over which the right edge fades out.
 pub const EDGE_FADE: f32 = 72.0;
-/// Three pixels each: wider parts show as stripes on the light theme.
-const EDGE_STEPS: usize = 24;
+/// One point each: wider parts show as stripes on the light theme.
+const EDGE_STEPS: usize = 72;
 
 /// A box in the sheet: left, top, width, height.
 #[derive(Clone, Copy, Debug, PartialEq)]

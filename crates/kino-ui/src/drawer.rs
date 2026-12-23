@@ -17,7 +17,7 @@ use crate::components::{
 use crate::input::render_editable_multiline;
 use crate::lettering::{Ink, Word};
 use crate::light_field::{Mood, shown_mood};
-use crate::live_bridge::NoteActionKind;
+use crate::live_bridge::{NoteActionKind, without_addresses};
 use crate::motion::presence_keep_h;
 use crate::state::{
     ActivityTurn, AppState, ChatMessage, DrawerTab, FoundRef, InspectedFrame, MaterialNeed,
@@ -156,6 +156,10 @@ pub enum DrawerEvent {
     ToggleCommentOnFrame,
     /// Clears timeline items attached for `Ask Agent`.
     ClearPointedItems,
+    /// Takes a pasted file off the note. It stays in the video's media.
+    RemoveNoteFile(usize),
+    /// Asks the agent to fix what the check found.
+    FixChecks,
     /// The + button: opens or closes the tool browser.
     ToggleTools,
     CloseTools,
@@ -552,38 +556,25 @@ struct StatusLine {
     wraps: bool,
 }
 
-/// "46 seconds, 12 shots, no problems found": only what kino knows.
-fn cut_facts(state: &AppState) -> Option<String> {
-    let secs = state.project.duration_secs.round() as u64;
-    if secs == 0 {
-        return None;
+/// What stands over the note box: words on what goes on, or a button for what is left to fix.
+#[derive(Clone, Debug, PartialEq)]
+enum PanelState {
+    Words(StatusLine),
+    Fixes(usize),
+}
+
+/// What is left at rest. The length is under the video and the agent's last words are in the
+/// chat, so nothing here repeats them.
+fn panel_state(state: &AppState) -> Option<PanelState> {
+    if let Some(line) = status_line(state) {
+        return Some(PanelState::Words(line));
     }
-    let count = |n: usize, one: &str, many: &str| {
-        let word = if n == 1 { one } else { many };
-        format!("{n} {word}")
-    };
-    let mut facts = vec![if secs < 120 {
-        count(secs as usize, "second", "seconds")
-    } else {
-        format_short_time(state.project.duration_secs)
-    }];
-    let shots = if state.storyboard.is_empty() {
-        state.scenes.len()
-    } else {
-        state.shot_spans().len()
-    };
-    // The engine has not sent what is in the video yet.
-    if shots == 0 {
-        return None;
-    }
-    facts.push(count(shots, "shot", "shots"));
-    match state.open_check_count() {
-        Some(0) => facts.push("no problems found".to_string()),
-        Some(n) => facts.push(count(n, "thing to fix", "things to fix")),
-        // Still checking: it says nothing about problems.
-        None => {}
-    }
-    Some(facts.join(", "))
+    let busy = matches!(state.stage_mode, StageMode::Decision(_))
+        || state.asks_in_panel()
+        || film_has_stage(state)
+        || crate::panel_problem::problem_of(state).is_some();
+    let left = state.open_check_count().filter(|left| *left > 0 && !busy);
+    left.map(PanelState::Fixes)
 }
 
 /// The film being saved has the stage, with its own words and its own "Stop saving".
@@ -603,7 +594,7 @@ pub(crate) fn film_has_stage(state: &AppState) -> bool {
     saves_on_stage(state) || just_saved(state)
 }
 
-/// The state in words, or `None` while a question or a problem says it.
+/// The state in words, or `None` at rest and while a question or a problem says it.
 fn status_line(state: &AppState) -> Option<StatusLine> {
     if matches!(state.stage_mode, StageMode::Decision(_)) || state.asks_in_panel() {
         return None;
@@ -671,20 +662,7 @@ fn status_line(state: &AppState) -> Option<StatusLine> {
     if state.video_empty() {
         return Some(plain("Nothing in this video yet"));
     }
-    // What the agent said last, when it said more than that it is ready.
-    let headline = state.voice.headline.trim();
-    let said = !headline.is_empty()
-        && headline != "Ready when you are."
-        && !headline.starts_with("On hold.");
-    let mut line = plain(if said { headline } else { "The cut is ready" });
-    line.facts = match &state.render_done {
-        Some(card) => {
-            line.words = "The film is saved".to_string();
-            Some(card.file_name().to_string())
-        }
-        None => cut_facts(state),
-    };
-    Some(line)
+    None
 }
 
 thread_local! {
@@ -767,7 +745,7 @@ where
                 )),
         )
     });
-    let line = status_line(state);
+    let line = panel_state(state);
     let row = (line.is_some() || controls.is_some()).then_some((line, controls));
     let row = presence_keep_h("panel-state-room", row, move |(line, controls), t| {
         let (on_line, on_controls) = (on_event.clone(), on_event);
@@ -788,7 +766,24 @@ where
             crate::motion::MotionSpec::HOVER,
             crate::motion::MotionSpec::LEAVE,
         );
-        let words = line.map(|line| render_status_line(line, beside, plan_open, &theme, on_line));
+        let words = line.map(|line| match line {
+            PanelState::Words(line) => {
+                render_status_line(line, beside, plan_open, &theme, on_line).into_any_element()
+            }
+            PanelState::Fixes(left) => {
+                let word = match left {
+                    1 => "Fix 1 thing".to_string(),
+                    n => format!("Fix {n} things"),
+                };
+                let fix = crate::cinema::button("panel-fix", word, &theme)
+                    .size(crate::cinema::ButtonSize::Small)
+                    .spoken("Ask the agent to fix what the check found")
+                    .on_click(move |_, window, cx| {
+                        on_line(PanelEvent::Drawer(DrawerEvent::FixChecks), window, cx);
+                    });
+                div().flex().child(fix).into_any_element()
+            }
+        });
         part(t)
             .min_h(px(40.0 + PART_GAP))
             .flex()
@@ -2697,7 +2692,7 @@ where
     let mut inner = div().min_w(px(0.0)).flex().flex_col().gap(px(6.0)).child(
         crate::markdown::render_markdown(
             &msg.id,
-            &msg.text,
+            &without_addresses(&msg.text),
             body_color,
             theme,
             fonts,
@@ -3224,7 +3219,7 @@ where
     } else {
         ("Send", "Send", DrawerEvent::SendChat)
     };
-    let empty = input.composer_text.trim().is_empty();
+    let empty = input.composer_text.trim().is_empty() && state.note_files.is_empty();
     let right = div()
         .flex()
         .flex_row()
@@ -3253,9 +3248,9 @@ where
     let steered = (crate::swarm_sheet::active_swarm_count(state) > 0)
         .then(|| crate::swarm_sheet::active_steer_target_label(state))
         .flatten();
-    let removable = |id: &'static str, label: String, spoken: String, event: DrawerEvent| {
+    let removable = |id: SharedString, label: String, spoken: String, event: DrawerEvent| {
         let on_remove = on_event.clone();
-        note_chip(1, theme, fonts)
+        note_chip(0, theme, fonts)
             .id(id)
             .role(gpui::Role::Button)
             .aria_label(spoken)
@@ -3271,7 +3266,7 @@ where
     };
     let target_chip = steered.as_ref().map(|role| {
         removable(
-            "chat-swarm-target-chip",
+            "chat-swarm-target-chip".into(),
             format!("To {role}"),
             format!("Clear steer target {role}"),
             DrawerEvent::Swarm(crate::swarm_sheet::SwarmEvent::SetSteerTarget(None)),
@@ -3284,7 +3279,7 @@ where
             n => format!("{n} selected"),
         };
         removable(
-            "chat-pointed-items-chip",
+            "chat-pointed-items-chip".into(),
             label,
             "Clear selected timeline items".to_string(),
             DrawerEvent::ClearPointedItems,
@@ -3292,21 +3287,38 @@ where
     });
     let tool_chips = (!state.chat_tools.is_empty())
         .then(|| render_tool_chips(&state.chat_tools, theme, fonts, on_event.clone()));
-    let attached =
-        (target_chip.is_some() || pointed_chip.is_some() || tool_chips.is_some()).then(|| {
-            div()
-                .w_full()
-                .px(px(8.0))
-                .pt(px(8.0))
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap(px(6.0))
-                .children(target_chip)
-                .children(pointed_chip)
-                .children(tool_chips)
-        });
+    let file_chips: Vec<_> = state
+        .note_files
+        .iter()
+        .enumerate()
+        .map(|(index, file)| {
+            removable(
+                SharedString::from(format!("chat-file-{index}")),
+                file.name.clone(),
+                format!("Take {} off the note", file.name),
+                DrawerEvent::RemoveNoteFile(index),
+            )
+        })
+        .collect();
+    let attached = (target_chip.is_some()
+        || pointed_chip.is_some()
+        || tool_chips.is_some()
+        || !file_chips.is_empty())
+    .then(|| {
+        div()
+            .w_full()
+            .px(px(8.0))
+            .pt(px(8.0))
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.0))
+            .children(target_chip)
+            .children(pointed_chip)
+            .children(file_chips)
+            .children(tool_chips)
+    });
 
     // The field is known by its hint, so a hint that names the time stays out while there are
     // words: the caret would jump to the end each second of a playing video.
@@ -3421,8 +3433,8 @@ where
             let on_send_now = on_event.clone();
             let on_remove = on_event.clone();
             let display = match item.frame_time_secs {
-                Some(t) => format!("[{}] {}", format_moment(t), item.text),
-                None => item.text.clone(),
+                Some(t) => format!("[{}] {}", format_moment(t), without_addresses(&item.text)),
+                None => without_addresses(&item.text).into_owned(),
             };
             div()
                 .w_full()
