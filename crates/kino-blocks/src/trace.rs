@@ -20,7 +20,7 @@ const BUCKETS: usize = SIDE * SIDE * SIDE;
 
 /// Mean color error (RGB distance, 0 to 441) under which a quantized picture reads as flat art.
 /// Guess from JPEG frames of flat art (6 to 12 at 4 colors); a photo stays over 20 even at 12.
-pub const FLAT_ERROR: f64 = 16.0;
+pub(crate) const FLAT_ERROR: f64 = 16.0;
 
 /// A turn sharper than this (degrees) keeps a corner instead of a curve. Guess: lettering corners
 /// are 80 to 100 degrees, sampled curves turn under 45 degrees between kept points.

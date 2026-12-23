@@ -6,7 +6,7 @@ use super::json::J;
 use super::plan::Shot;
 use super::{jmin, js_num, round, whole};
 
-pub const CARD_GAP: f64 = 5.0;
+pub(crate) const CARD_GAP: f64 = 5.0;
 /// `CARD_NAMES`: the made graphics compose {footage} takes in `cards`.
 pub const CARD_NAMES: [&str; 16] = [
     "punch-in",
@@ -399,20 +399,8 @@ fn kind_index(kind: &str) -> usize {
 }
 
 /// `placeCards(plan, names, {drop, gap})`; a punch-in's claim turns its fill shot's camera to a hold.
-pub fn place_cards(
-    shots: &mut [Shot],
-    title: Option<(f64, f64)>,
-    end_at: f64,
-    sections: Option<&[f64]>,
-    names: &[String],
-    drop: Option<f64>,
-    gap: f64,
-) -> Cards {
-    place_cards_with_hits(shots, title, end_at, sections, names, drop, gap, &[])
-}
-
-/// Same as [`place_cards`], while also skipping `punch-in` slots that overlap any
-/// `rgb-split-hit` scale kick window `(shot_n, from, to)` on the target shot.
+/// Skips `punch-in` slots that overlap any `rgb-split-hit` scale kick window
+/// `(shot_n, from, to)` on the target shot.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn place_cards_with_hits(
     shots: &mut [Shot],

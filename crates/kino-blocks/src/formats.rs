@@ -117,7 +117,7 @@ pub const VIDEO_RESOLUTIONS: [ResolutionSpec; 3] = [
 
 /// Safe zone insets as shares of frame width/height.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct SafeZone {
+pub(crate) struct SafeZone {
     pub top: f64,
     pub bottom: f64,
     pub left: f64,
@@ -126,7 +126,7 @@ pub struct SafeZone {
 }
 
 /// Landscape EBU R95 graphics-safe area (5% on each side).
-pub const SAFE_ZONE_LANDSCAPE: SafeZone = SafeZone {
+pub(crate) const SAFE_ZONE_LANDSCAPE: SafeZone = SafeZone {
     top: 0.05,
     bottom: 0.05,
     left: 0.05,
@@ -135,7 +135,7 @@ pub const SAFE_ZONE_LANDSCAPE: SafeZone = SafeZone {
 };
 
 /// Portrait safe area avoiding Reels/TikTok chrome overlays.
-pub const SAFE_ZONE_PORTRAIT: SafeZone = SafeZone {
+pub(crate) const SAFE_ZONE_PORTRAIT: SafeZone = SafeZone {
     top: 270.0 / 1920.0,
     bottom: 707.0 / 1920.0,
     left: 120.0 / 1080.0,
@@ -313,15 +313,8 @@ pub fn dimensions_for_format(aspect: &str, resolution: &str) -> Result<(u32, u32
     Ok((w, h))
 }
 
-/// Match pixel dimensions to one of the 4 preset IDs, if exact.
-pub fn match_format_preset(width: u32, height: u32) -> Option<&'static FormatPreset> {
-    FORMATS
-        .iter()
-        .find(|f| f.width == width && f.height == height)
-}
-
 /// True for a tall frame (9:16 and the like): at least 1.5 times as tall as wide.
-pub fn is_portrait_frame(width: f64, height: f64) -> bool {
+pub(crate) fn is_portrait_frame(width: f64, height: f64) -> bool {
     height / width >= 1.5
 }
 
@@ -331,7 +324,7 @@ pub fn frame_scale(width: f64, height: f64) -> f64 {
 }
 
 /// Safe zone descriptor for a frame.
-pub fn safe_zone_for(width: f64, height: f64) -> SafeZone {
+pub(crate) fn safe_zone_for(width: f64, height: f64) -> SafeZone {
     if is_portrait_frame(width, height) {
         SAFE_ZONE_PORTRAIT
     } else {
@@ -438,7 +431,7 @@ pub fn slot_box(width: f64, height: f64, slot: &str, gap: f64) -> Result<RectBox
 }
 
 /// Split a box into vertical rows according to relative weights with `gap` pixels between rows.
-pub fn split_rows(box_rect: RectBox, weights: &[f64], gap: f64) -> Vec<RectBox> {
+pub(crate) fn split_rows(box_rect: RectBox, weights: &[f64], gap: f64) -> Vec<RectBox> {
     if weights.is_empty() {
         return Vec::new();
     }
@@ -462,7 +455,7 @@ pub fn split_rows(box_rect: RectBox, weights: &[f64], gap: f64) -> Vec<RectBox> 
 }
 
 /// Split a box into horizontal columns according to relative weights with `gap` pixels between columns.
-pub fn split_columns(box_rect: RectBox, weights: &[f64], gap: f64) -> Vec<RectBox> {
+pub(crate) fn split_columns(box_rect: RectBox, weights: &[f64], gap: f64) -> Vec<RectBox> {
     if weights.is_empty() {
         return Vec::new();
     }
@@ -486,30 +479,12 @@ pub fn split_columns(box_rect: RectBox, weights: &[f64], gap: f64) -> Vec<RectBo
 }
 
 /// Words of a text string (whitespace-delimited).
-pub fn words_of(text: &str) -> Vec<&str> {
+pub(crate) fn words_of(text: &str) -> Vec<&str> {
     text.split_whitespace().collect()
 }
 
-/// Characters people read (with whitespace runs collapsed to one space).
-pub fn characters_of(text: &str) -> usize {
-    let mut count = 0usize;
-    let mut in_ws = true;
-    for ch in text.trim().chars() {
-        if ch.is_whitespace() {
-            if !in_ws {
-                count += 1;
-                in_ws = true;
-            }
-        } else {
-            count += 1;
-            in_ws = false;
-        }
-    }
-    count
-}
-
 /// True if text contains prices, percentages, multipliers, or multi-digit figures.
-pub fn has_key_number(text: &str) -> bool {
+pub(crate) fn has_key_number(text: &str) -> bool {
     let chars: Vec<char> = text.chars().collect();
     let n = chars.len();
     for i in 0..n {
@@ -581,7 +556,7 @@ pub fn has_key_number(text: &str) -> bool {
 }
 
 /// Clearcast recommended time on screen for reading `text`, in seconds.
-pub fn recommended_hold(text: &str) -> f64 {
+pub(crate) fn recommended_hold(text: &str) -> f64 {
     let words = words_of(text).len() as f64;
     0.2 * words
         + if words <= 9.0 { 2.0 } else { 3.0 }
@@ -592,100 +567,7 @@ pub fn recommended_hold(text: &str) -> f64 {
 // Image & video clip facts
 // ---------------------------------------------------------------------------
 
-pub const CLIP_FACTS_WIDTH: u32 = 384;
-pub const CLIP_READABLE: f64 = 2.0;
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ImageFacts {
-    pub edges: f64,
-    pub flat: f64,
-    /// Busiest region `[x, y, w, h]` in percent of picture size (0..=100).
-    pub busy: [f64; 4],
-}
-
-/// Measure sharp edge share, flat fill share, and busiest 40% region from grayscale bytes.
-pub fn image_facts(gray: &[u8], width: usize, height: usize, flat_step: Option<u8>) -> ImageFacts {
-    if width == 0 || height == 0 || gray.len() < width * height {
-        return ImageFacts {
-            edges: 0.0,
-            flat: 1.0,
-            busy: [30.0, 30.0, 40.0, 40.0],
-        };
-    }
-    let edge_thr: u8 = 28;
-    let flat_thr: u8 = flat_step.unwrap_or(3);
-    let mut energy = vec![0.0f64; width * height];
-    let mut edges = 0usize;
-    let mut flat = 0usize;
-    for y in 0..height {
-        for x in 0..width {
-            let at = y * width + x;
-            let right = if x + 1 < width {
-                gray[at].abs_diff(gray[at + 1])
-            } else {
-                0
-            };
-            let down = if y + 1 < height {
-                gray[at].abs_diff(gray[at + width])
-            } else {
-                0
-            };
-            let step = right.max(down);
-            energy[at] = step as f64;
-            if step >= edge_thr {
-                edges += 1;
-            }
-            if step <= flat_thr {
-                flat += 1;
-            }
-        }
-    }
-    let stride = width + 1;
-    let mut sums = vec![0.0f64; stride * (height + 1)];
-    for y in 0..height {
-        for x in 0..width {
-            sums[(y + 1) * stride + (x + 1)] =
-                energy[y * width + x] + sums[y * stride + (x + 1)] + sums[(y + 1) * stride + x]
-                    - sums[y * stride + x];
-        }
-    }
-    let total = |x0: usize, y0: usize, x1: usize, y1: usize| -> f64 {
-        sums[y1 * stride + x1] - sums[y0 * stride + x1] - sums[y1 * stride + x0]
-            + sums[y0 * stride + x0]
-    };
-    let w = ((width as f64) * 0.4).round().max(1.0) as usize;
-    let h = ((height as f64) * 0.4).round().max(1.0) as usize;
-    let steps = 7usize;
-    let mut best_score = f64::NEG_INFINITY;
-    let mut best_x = 0usize;
-    let mut best_y = 0usize;
-    for i in 0..steps {
-        for j in 0..steps {
-            let x = (((width - w) * i) as f64 / ((steps - 1) as f64)).round() as usize;
-            let y = (((height - h) * j) as f64 / ((steps - 1) as f64)).round() as usize;
-            let tie = 1e-6 * ((i as isize - 3).abs() + (j as isize - 3).abs()) as f64;
-            let score = total(x, y, x + w, y + h) - tie;
-            if score > best_score {
-                best_score = score;
-                best_x = x;
-                best_y = y;
-            }
-        }
-    }
-    let pct =
-        |val: usize, size: usize| -> f64 { ((1000.0 * val as f64) / size as f64).round() / 10.0 };
-    let px_count = (width * height) as f64;
-    ImageFacts {
-        edges: ((1000.0 * edges as f64) / px_count).round() / 1000.0,
-        flat: ((1000.0 * flat as f64) / px_count).round() / 1000.0,
-        busy: [
-            pct(best_x, width),
-            pct(best_y, height),
-            pct(w, width),
-            pct(h, height),
-        ],
-    }
-}
+pub(crate) const CLIP_READABLE: f64 = 2.0;
 
 /// True when a still picture reads as a UI screenshot.
 pub fn looks_like_screen(width: f64, height: f64, edges: f64, flat: f64) -> bool {
@@ -706,7 +588,7 @@ pub fn looks_like_screen_clip(width: f64, height: f64, edges: f64, flat: f64) ->
 }
 
 /// Width of a screen recording in screen points (`points` override, else 3x portrait / 2x landscape).
-pub fn clip_points(width: f64, height: f64, points: Option<f64>) -> f64 {
+pub(crate) fn clip_points(width: f64, height: f64, points: Option<f64>) -> f64 {
     points.unwrap_or_else(|| {
         if height > width {
             width / 3.0
@@ -717,7 +599,7 @@ pub fn clip_points(width: f64, height: f64, points: Option<f64>) -> f64 {
 }
 
 /// Narrowest drawn width at which a screen recording's UI text remains legible in `frame`.
-pub fn readable_clip_width(
+pub(crate) fn readable_clip_width(
     clip_w: f64,
     clip_h: f64,
     points: Option<f64>,

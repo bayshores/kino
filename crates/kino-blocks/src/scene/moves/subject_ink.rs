@@ -79,7 +79,11 @@ fn polygons_of(contours: &[Contour], scale_x: f64, scale_y: f64) -> Vec<Vec<[f64
 }
 
 /// A layer as drawn at `time`: its own animations applied, a text sized to its words.
-pub fn drawn_state(layer: &Layer, time: f64, fonts: &FontRegistry) -> Result<Layer, BlocksError> {
+pub(crate) fn drawn_state(
+    layer: &Layer,
+    time: f64,
+    fonts: &FontRegistry,
+) -> Result<Layer, BlocksError> {
     let state = evaluate_layer(layer, time, &EvalContext::layer_default())
         .map_err(|problem| BlocksError::InvalidInput(format!("layer {}: {problem}", layer.id)))?;
     Ok(if layer.layer_type == LayerType::Text {

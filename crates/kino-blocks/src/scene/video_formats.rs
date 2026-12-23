@@ -535,7 +535,7 @@ pub fn expand_video_format(
 /// Checks a format's slots and plans its beats with optional seeded `look`/`feel` variation
 /// and optional musical `rhythm`/`cues` snapping.
 #[allow(clippy::too_many_arguments)]
-pub fn expand_video_format_with_options(
+pub(crate) fn expand_video_format_with_options(
     name: &str,
     slots: &Object,
     aspect: Option<&str>,

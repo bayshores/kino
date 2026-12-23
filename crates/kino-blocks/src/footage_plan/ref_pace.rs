@@ -6,10 +6,9 @@ use super::pace::{FREE_BEAT, PROMO};
 use super::{jmax, jmin, order, round_to};
 use serde_json::Value;
 
-pub const BEAT_STEPS: [f64; 4] = [1.0, 2.0, 4.0, 8.0];
-pub const SHOT_LEAST: f64 = 0.4;
-pub const SHOT_MOST: f64 = 8.0;
-const BEATS_LEAST: usize = 3;
+pub(crate) const BEAT_STEPS: [f64; 4] = [1.0, 2.0, 4.0, 8.0];
+pub(crate) const SHOT_LEAST: f64 = 0.4;
+pub(crate) const SHOT_MOST: f64 = 8.0;
 
 /// `medianOf(values)`.
 pub fn median_of(values: &[f64]) -> Option<f64> {
@@ -27,7 +26,7 @@ pub fn median_of(values: &[f64]) -> Option<f64> {
 }
 
 /// `shotLengths(cuts, seconds)`.
-pub fn shot_lengths(cuts: &[f64], seconds: f64) -> Vec<f64> {
+pub(crate) fn shot_lengths(cuts: &[f64], seconds: f64) -> Vec<f64> {
     let mut edges = vec![0.0];
     edges.extend(
         cuts.iter()
@@ -39,23 +38,8 @@ pub fn shot_lengths(cuts: &[f64], seconds: f64) -> Vec<f64> {
     edges.windows(2).map(|pair| pair[1] - pair[0]).collect()
 }
 
-/// `beatSecondsOf(beats)`.
-pub fn beat_seconds_of(beats: &[f64]) -> Option<f64> {
-    let mut times: Vec<f64> = beats.iter().copied().filter(|v| v.is_finite()).collect();
-    times.sort_by(|a, b| order(a - b));
-    if times.len() < BEATS_LEAST {
-        return None;
-    }
-    median_of(
-        &times
-            .windows(2)
-            .map(|pair| pair[1] - pair[0])
-            .collect::<Vec<_>>(),
-    )
-}
-
 /// `nearestBeats(beats)`.
-pub fn nearest_beats(beats: f64) -> f64 {
+pub(crate) fn nearest_beats(beats: f64) -> f64 {
     if !(beats > 0.0) {
         return BEAT_STEPS[0];
     }
@@ -78,7 +62,7 @@ fn numbers_of(value: &Value) -> Vec<f64> {
 }
 
 /// `shotStats(cuts, seconds, beatSeconds)`: (median, medianBeats {exact, near, beatSeconds}).
-pub fn shot_stats(
+pub(crate) fn shot_stats(
     cuts: &[f64],
     seconds: f64,
     beat_seconds: Option<f64>,

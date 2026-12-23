@@ -24,7 +24,7 @@ pub fn round(value: f64) -> f64 {
 }
 
 /// How long a text is for a length limit: UTF-16 units, as project files always counted.
-pub fn length_of(text: &str) -> usize {
+pub(crate) fn length_of(text: &str) -> usize {
     text.encode_utf16().count()
 }
 

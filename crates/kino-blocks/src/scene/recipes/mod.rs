@@ -1,9 +1,9 @@
 //! The scene recipes, grouped as in `library`: 8 promo, 5 vertical, 6 explainer, 5 kinetic.
-pub mod common;
-pub mod explainer;
-pub mod kinetic;
-pub mod promo;
-pub mod vertical;
+pub(crate) mod common;
+pub(crate) mod explainer;
+pub(crate) mod kinetic;
+pub(crate) mod promo;
+pub(crate) mod vertical;
 
 use super::runner::{CopyKind, Definition, MediaUse};
 use super::transitions::LEGACY_TRANSITIONS;

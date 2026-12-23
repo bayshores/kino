@@ -13,11 +13,11 @@
 use serde::{Deserialize, Serialize};
 
 /// The most a correction enlarges the incoming shot.
-pub const ZOOM_MOST: f64 = 1.35;
+pub(crate) const ZOOM_MOST: f64 = 1.35;
 /// The grid a subject's outline is kept on: columns and rows over the whole picture.
-pub const OUTLINE_GRID: (usize, usize) = (48, 27);
+pub(crate) const OUTLINE_GRID: (usize, usize) = (48, 27);
 /// The grid the picture's lines are kept on.
-pub const LINES_GRID: (usize, usize) = (24, 14);
+pub(crate) const LINES_GRID: (usize, usize) = (24, 14);
 /// What an outgoing shot needs before the cut and an incoming one after it, in seconds.
 pub const ROOM_BEFORE: f64 = 0.5;
 pub const ROOM_AFTER: f64 = 0.8;
@@ -440,13 +440,6 @@ fn compare(a: &Ready, b: &Ready, frame: f64, outlines: bool) -> Match {
     }
 }
 
-/// Compares one outgoing with one incoming moment in a frame `frame` wide over high.
-pub fn match_moments(from: (&Moment, View), to: (&Moment, View), frame: f64) -> Match {
-    let a = Ready::new((0, 0), from.0, from.1);
-    let b = Ready::new((1, 0), to.0, to.1);
-    compare(&a, &b, frame, true)
-}
-
 /// A clip's moments with room to end (`side` 0) or start (`side` 1) a shot, at most `most` of
 /// them.
 fn ready(clip: usize, own: &ClipMoments, view: View, side: usize, most: usize) -> Vec<Ready<'_>> {
@@ -695,6 +688,12 @@ mod tests {
         }
     }
 
+    /// One outgoing against one incoming moment, both shown whole.
+    fn matched(from: &Moment, to: &Moment) -> Match {
+        let (a, b) = (Ready::new((0, 0), from, FULL), Ready::new((1, 0), to, FULL));
+        compare(&a, &b, WIDE, true)
+    }
+
     fn moving(t: f64, x: f64) -> Moment {
         let movement = Some(Movement {
             subject: None,
@@ -711,7 +710,7 @@ mod tests {
     fn a_wheel_lines_up_with_a_smaller_moon_and_no_clip_edge_shows() {
         let wheel = at(1.0, Some(round(0.55, 0.5, 0.3)));
         let moon = at(2.0, Some(round(0.5, 0.47, 0.25)));
-        let found = match_moments((&wheel, FULL), (&moon, FULL), WIDE);
+        let found = matched(&wheel, &moon);
         assert_eq!(found.reason, Reason::Outline, "{found:?}");
         assert!(found.score > 0.75, "{found:?}");
         let Correction { zoom, shift } = found.correction;
@@ -719,15 +718,14 @@ mod tests {
         assert!(shift.iter().all(|s| s.abs() <= (zoom - 1.0) / 2.0 + 1e-9));
         // Far apart and far too small, the same circle is no match, and the zoom stays small.
         let far = at(2.0, Some(round(0.1, 0.2, 0.08)));
-        let missed = match_moments((&wheel, FULL), (&far, FULL), WIDE);
+        let missed = matched(&wheel, &far);
         assert!(missed.score < SCORE_LEAST, "{missed:?}");
         assert!(missed.correction.zoom <= ZOOM_MOST);
     }
 
     #[test]
     fn movement_carries_only_the_same_way() {
-        let score =
-            |a: f64, b: f64| match_moments((&moving(1.0, a), FULL), (&moving(1.0, b), FULL), WIDE);
+        let score = |a: f64, b: f64| matched(&moving(1.0, a), &moving(1.0, b));
         let same = score(0.4, 0.35);
         assert_eq!(same.reason, Reason::Movement);
         assert!(same.score > SCORE_LEAST, "{same:?}");
