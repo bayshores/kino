@@ -146,6 +146,7 @@ pub mod reactions;
 pub mod ready;
 mod record_ask;
 pub mod recorder;
+pub mod recording_data;
 pub mod ref_dna;
 mod ref_fetch;
 mod ref_fit;
@@ -4764,7 +4765,7 @@ mod tests {
             json!({ "t": 1.0, "type": "mark", "label": "open Export" }),
             json!({ "t": 9.0, "type": "mark", "label": "too late" }),
         ];
-        let compact = recorder::compact_recording(&meta, &events);
+        let compact = recording_data::compact_recording(&meta, &events);
         assert_eq!(compact["frame"], json!([800.0, 600.0]));
         assert_eq!(
             compact["clicks"][0],
