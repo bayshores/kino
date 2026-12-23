@@ -429,7 +429,7 @@ fn marks_cut_off(
 pub fn check_crop_no_subject(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut out = Vec::new();
     for item in &view.items {
-        if !is_media(item) || view.is_helper_layer(item) || view.is_filmed_screen(item) {
+        if !is_media(item) || view.is_helper_layer(item) {
             continue;
         }
         let Some(src) = item.src.as_deref() else {
@@ -486,6 +486,10 @@ pub fn check_crop_no_subject(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fi
         let marks = marks_of(view.layer_of(&item.id));
         let has_mark =
             item.subject_box.is_some() || item.samples.subject.is_some() || !marks.is_empty();
+        // Its zooms follow the clicks. Only a mark says that something else must stay in view.
+        if !has_mark && view.is_filmed_screen(item) {
+            continue;
+        }
 
         let figure = item.samples.subject.as_ref();
         if figure.is_some() || !marks.is_empty() {

@@ -104,9 +104,8 @@ A video about an app with no footage of it starts here (`status` says so): never
 - A page zoomed in the take (CSS `scale(2.4)`, a browser at 200%) draws its UI larger than
   kino assumes: `update_layer {layer:"screen", properties:{uiZoom:2.4}}` (1 to 4, default 1) so
   screen_unreadable counts points at that zoom instead of calling a full-width take unreadable.
-- check reads the pointer as the clip's subject (crop_no_subject) and its moves as motion
-  (frozen_picture); `check {fix:"auto"}` adds
-  motion blur where a zoom pans fast at 30 fps (judder).
+- `check` lets a recording rest between clicks (frozen_picture), zoom after them (crop_no_subject,
+  unless you marked a subject) and pan with no motion blur, which would smear its words (judder).
 
 ## Privacy and permissions
 
