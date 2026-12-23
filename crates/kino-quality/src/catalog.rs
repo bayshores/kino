@@ -1,7 +1,7 @@
-//! Complete 169-rule quality catalog and execution runner.
+//! Complete 170-rule quality catalog and execution runner.
 //!
 //! Objective-gate catalog:
-//! - 169 rules total: 31 `Error`, 92 `Warn`, 46 `Info`
+//! - 170 rules total: 31 `Error`, 93 `Warn`, 46 `Info`
 //! - 17 pixel rules and 3 of the deep check (`needs_pixels: true`)
 //! - 1 `final_only` gate (`effect_fit`)
 //! - 1 `ask_only` rule (`source_jump`)
@@ -24,8 +24,8 @@ use crate::pixels::{
     check_text_on_busy,
 };
 use crate::rules::{
-    audio, direction, footage, layout, motion, perception, sound_craft, style, tells, typography,
-    voice_bed,
+    audio, direction, footage, glyphs, layout, motion, perception, sound_craft, style, tells,
+    typography, voice_bed,
 };
 use crate::types::{
     AutoFixSuggestion, CheckContext, CheckOptions, CheckReport, Finding, QualityError, Severity,
@@ -33,7 +33,7 @@ use crate::types::{
 };
 use crate::waivers::{apply_waivers, stale_waivers};
 
-/// Evaluator signature for the 149 data rules.
+/// Evaluator signature for the 150 data rules.
 pub type DataRuleFn = fn(&CheckView, &CheckContext<'_>) -> Vec<Finding>;
 
 /// Evaluator signature for the 17 pixel rules.
@@ -49,7 +49,7 @@ pub enum RuleEvaluator {
     Deep,
 }
 
-/// Static catalog entry for one of the 169 quality rules.
+/// Static catalog entry for one of the 170 quality rules.
 #[derive(Clone, Copy)]
 pub struct RuleSpec {
     pub code: &'static str,
@@ -203,7 +203,7 @@ pub const SILENCED_BY: &[(&str, &[&str])] = &[
     ("text_slides", &["hold"]),
 ];
 
-/// Canonical 169-rule quality catalog in evaluation order.
+/// Canonical 170-rule quality catalog in evaluation order.
 pub static RULES: &[RuleSpec] = &[
     // 1..28: Error gates
     data_rule(
@@ -444,7 +444,15 @@ pub static RULES: &[RuleSpec] = &[
         false,
         false,
     ),
-    // 29..155: Warning and Info rules in canonical evaluation order
+    // Then the Warning and Info rules in canonical evaluation order
+    data_rule(
+        "missing_glyphs",
+        Severity::Warn,
+        glyphs::missing_glyphs,
+        "a font here draws every character of each text (else it renders as a box)",
+        false,
+        false,
+    ),
     data_rule(
         "covered_layer",
         Severity::Warn,

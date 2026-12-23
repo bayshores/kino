@@ -1,7 +1,10 @@
 //! Final-render readiness gates, ordered to redo the least work: a waiting stop, the
 //! direction lock, the needs, the stops the settings still ask, the critic round offered once, the
 //! check's open findings and the saved references. Each gate has the call that clears it. The
-//! gates show as one line in three places: after the last stop passes on a built video
+//! direction lock and the critic round are advice: listed, but no final render is refused for
+//! them, and their words say so.
+//!
+//! The gates show as one line in three places: after the last stop passes on a built video
 //! (finalGatesLine), in status once the video is built and checked ("to final: 1) ... N) render
 //! final"), and after a final render's refusal ("A final render still needs: 1) words: call ...").
 //!
@@ -9,7 +12,6 @@
 //! for the waiver. The check gate's call sends the first blocking error's own ops as an edit, else
 //! check {fix:"auto"}. The style bible's font gap (bibleFontGap) shows in the check's counts line
 //! and after the refusal, which ends with the waived count (waivedNote).
-//! Speech without footage does not count for needs_unchecked, as at the needs gate.
 
 use kino_quality::{Finding, FixSpec, blocks_final};
 use kino_schema::{CheckWaiver, DashboardSettings, Document, Layer, LayerType, Scene};
@@ -22,13 +24,22 @@ use crate::refs::ref_name;
 use crate::stage_media::StageMedia;
 
 /// One open gate: its code, the words of the step, the call that clears it, and what the check's
-/// counts line calls it (`named`, the original's gate.named; else its words).
+/// counts line calls it (`named`, the original's gate.named; else its words). `advice`: the render
+/// does not wait on it.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Gate {
     pub code: &'static str,
     pub words: String,
     pub call: Option<Value>,
     pub named: Option<String>,
+    pub advice: bool,
+}
+
+/// What a final render still waits for, and what is worth doing before it that it does not wait on.
+#[derive(Debug, Default)]
+pub(crate) struct FinalNote {
+    pub needs: String,
+    pub advice: String,
 }
 
 fn gate(code: &'static str, words: impl Into<String>, call: Option<Value>) -> Gate {
@@ -37,12 +48,19 @@ fn gate(code: &'static str, words: impl Into<String>, call: Option<Value>) -> Ga
         words: words.into(),
         call,
         named: None,
+        advice: false,
     }
 }
 
 impl Gate {
     fn named(mut self, named: impl Into<String>) -> Self {
         self.named = Some(named.into());
+        self
+    }
+
+    /// Nothing refuses a final render for this one: its words must say so.
+    fn advice(mut self) -> Self {
+        self.advice = true;
         self
     }
 }
@@ -76,7 +94,7 @@ pub(crate) fn has_layers(doc: &Document) -> bool {
     })
 }
 
-fn waived(doc: &Document, code: &str, scene: &Scene) -> bool {
+pub(crate) fn waived(doc: &Document, code: &str, scene: &Scene) -> bool {
     doc.check_waivers
         .iter()
         .flatten()
@@ -150,24 +168,27 @@ fn gates_of(
         gates.push(
             gate(
                 "direction_needed",
-                "notes brief (lock the direction)",
+                "notes brief (lock the direction; the render does not wait on it)",
                 Some(lock),
             )
-            .named(format!("style bible: {}", left.join(", "))),
+            .named(format!("style bible: {}", left.join(", ")))
+            .advice(),
         );
     }
-    let needs_waived = whole
-        .iter()
-        .any(|scene| waived(doc, crate::needs::NEEDS_WAIVER, scene));
-    if !whole.is_empty() && !needs_waived {
-        let open = crate::needs::open_needs(state);
-        if let Some(first) = open.first() {
+    // The same question the render asks of the scene it draws (needs_gate), for each of them.
+    let wait = whole.iter().find_map(|scene| {
+        crate::needs::needs_wait(state, doc, scene, || {
+            crate::needs::has_speech(svc, doc, state.brief.as_ref(), scene)
+        })
+    });
+    match wait {
+        Some(crate::needs::NeedsWait::Open(open)) => {
             let ids: Vec<&str> = open
                 .iter()
                 .map(|need| need["id"].as_str().unwrap_or(""))
                 .collect();
             // The need's next call is written as text with placeholders: kept as that text.
-            let next = crate::needs::need_next_call(first);
+            let next = crate::needs::need_next_call(&open[0]);
             gates.push(
                 gate(
                     "needs_open",
@@ -176,7 +197,8 @@ fn gates_of(
                 )
                 .named(format!("needs answered ({})", ids.join(" "))),
             );
-        } else if crate::needs::unchecked(svc, doc, state) {
+        }
+        Some(crate::needs::NeedsWait::Unchecked) => {
             let subject = crate::order::is_subject_edit(state, doc);
             let treatments = state.brief.as_ref().and_then(|b| b.get("treatments"));
             gates.push(
@@ -188,6 +210,7 @@ fn gates_of(
                 .named("the material checked"),
             );
         }
+        None => {}
     }
     let waiting_kind = waiting.and_then(|round| round["kind"].as_str());
     let open: Vec<(&str, Option<&Value>)> = crate::order::open_stops(state, settings, doc)
@@ -217,23 +240,27 @@ fn gates_of(
         if doc.scenes.len() > 1 {
             input["scene"] = json!(scene.name);
         }
-        gates.push(gate(
-            "critique_needed",
-            "look critique, a fresh subagent, notes critique (offered once; the render does not wait on it)",
-            call("look", input),
-        ));
+        gates.push(
+            gate(
+                "critique_needed",
+                "look critique, a fresh subagent, notes critique (offered once; the render does not wait on it)",
+                call("look", input),
+            )
+            .advice(),
+        );
     }
     if with_check {
         check_gate(svc, project_id, revision, doc, state, gathered, &mut gates)?;
     }
-    let references_waived = whole
-        .iter()
-        .all(|scene| waived(doc, crate::references::REFERENCE_WAIVER, scene));
-    let long = whole
+    // The scenes with no reference waiver: a long one waived leaves nothing for a short one to ask.
+    let asked: Vec<&Scene> = (whole.iter().copied())
+        .filter(|scene| !waived(doc, crate::references::REFERENCE_WAIVER, scene))
+        .collect();
+    let long = asked
         .iter()
         .any(|scene| scene.duration >= crate::references::REFERENCE_SKIP_UNDER);
     let some_saved = !crate::references::saved_refs(state).saved.is_empty();
-    let late = (!whole.is_empty() && !references_waived && (long || some_saved))
+    let late = (!asked.is_empty() && (long || some_saved))
         .then(|| crate::references::built_before_references(state))
         .flatten();
     if let Some(waive) = late {
@@ -245,7 +272,7 @@ fn gates_of(
             )
             .named("a reference waiver (built before any reference was saved; one saved now does not count)"),
         );
-    } else if !whole.is_empty() && !references_waived && !some_saved && long {
+    } else if !some_saved && long {
         let search = crate::order::reference_searches(state, &crate::order::song_title(state))
             .map_or_else(|| "<an edit like yours>".to_string(), |found| found.search);
         gates.push(
@@ -638,10 +665,10 @@ fn style_by_you(state: &AgentState) -> bool {
 }
 
 /// The check's counts line extra (finalNeedsNote): every open gate but the check (its findings
-/// are counted) and the critic round (offered once), each by name with the tool that clears it,
-/// and where the style bible's fonts differ from the screen (`findings`, the check's own):
+/// are counted) and the critic round (offered once), each by name with the tool that clears it:
 /// "a final render also needs: stop board (notes checkpoint board), 3 saved reference edits
-/// (library inspire)", or "" when nothing is missing.
+/// (library inspire)", or "" when nothing is missing. The direction lock, and where the style
+/// bible's fonts differ from the screen (`findings`, the check's own), are its advice.
 pub(crate) fn final_needs_note(
     svc: &AgentService,
     project_id: &str,
@@ -649,7 +676,7 @@ pub(crate) fn final_needs_note(
     doc: &Document,
     (state, settings): (&AgentState, &DashboardSettings),
     (findings, codes): (&[&Finding], &AgentCodes),
-) -> String {
+) -> FinalNote {
     let Ok(gates) = gates_of(
         svc,
         project_id,
@@ -659,37 +686,45 @@ pub(crate) fn final_needs_note(
         None,
         false,
     ) else {
-        return String::new();
+        return FinalNote::default();
     };
-    let mut items: Vec<String> = gates
-        .iter()
-        .filter(|gate| !matches!(gate.code, "check_failed" | "critique_needed"))
-        .map(|gate| {
-            let name = gate.named.as_deref().unwrap_or(&gate.words);
-            match &gate.call {
-                Some(call) => format!("{name} ({})", short_call(call)),
-                None => name.to_string(),
-            }
-        })
-        .collect();
+    let (mut needs, mut advice) = (Vec::new(), Vec::new());
+    for gate in gates.iter().filter(|gate| gate.code != "critique_needed") {
+        let name = gate.named.as_deref().unwrap_or(&gate.words);
+        let item = match &gate.call {
+            Some(call) => format!("{name} ({})", short_call(call)),
+            None => name.to_string(),
+        };
+        if gate.advice {
+            advice.push(item);
+        } else {
+            needs.push(item);
+        }
+    }
     if let Some(gap) = bible_font_gap(findings, doc, codes, state) {
-        items.push(format!(
+        advice.push(format!(
             "style fonts differ on screen: {} (update the bible: notes brief; or set the layers back: edit set_font)",
             gap.words
         ));
     }
-    if items.is_empty() {
-        return String::new();
-    }
-    let more = if items.len() > 4 {
-        format!(", +{}", items.len() - 4)
-    } else {
-        String::new()
+    let line = |lead: &str, items: Vec<String>| {
+        if items.is_empty() {
+            return String::new();
+        }
+        let more = if items.len() > 4 {
+            format!(", +{}", items.len() - 4)
+        } else {
+            String::new()
+        };
+        format!("{lead}: {}{more}", items[..items.len().min(4)].join(", "))
     };
-    format!(
-        "a final render also needs: {}{more}",
-        items[..items.len().min(4)].join(", ")
-    )
+    FinalNote {
+        needs: line("a final render also needs", needs),
+        advice: line(
+            "worth doing before a final render, which does not wait on it",
+            advice,
+        ),
+    }
 }
 
 /// A gate's call as the agent types it: `notes {"action":"answer",...}`.
@@ -859,6 +894,102 @@ pub(crate) fn with_open_gates(
 mod tests {
     use super::*;
 
+    /// A service on its own data folder with one project saved, and that folder.
+    async fn project_of(doc: Document, brief: Value) -> (AgentService, std::path::PathBuf, String) {
+        let dir = std::env::temp_dir().join(format!("kino-final-gates-{}", uuid::Uuid::new_v4()));
+        let svc = AgentService::open(crate::ServiceConfig::new(&dir)).expect("open");
+        let saved = svc.store().create_project(doc, None).await.expect("create");
+        let pid = saved.document.id.clone();
+        svc.agent_state()
+            .update(&pid, |state| state.brief = Some(brief))
+            .await
+            .expect("brief");
+        (svc, dir, pid)
+    }
+
+    fn waiver(code: &str, target: &str) -> CheckWaiver {
+        CheckWaiver {
+            code: code.into(),
+            target: target.into(),
+            reason: "fine".into(),
+            detail: None,
+            extra: Default::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_missing_direction_is_advice_and_never_called_a_need_of_the_final_render() {
+        // Past a rough first pass with no style bible; too short for any stop or reference.
+        let mut doc = kino_schema::create_document();
+        doc.scenes[0].duration = 4.0;
+        doc.scenes[0].layers = (0..=crate::direction_lock::ROUGH_LAYERS)
+            .map(|_| kino_schema::create_layer(LayerType::Rectangle))
+            .collect();
+        let (svc, dir, pid) = project_of(doc, json!({ "rev": 1, "goal": "a teaser" })).await;
+        let caller = crate::CallerContext::for_channel("mcp");
+        let input = json!({ "project": pid, "pixels": false });
+        let checked = svc
+            .call(crate::ToolVerb::Check, input, caller)
+            .await
+            .expect("check");
+        let counts = checked.text.lines().next().unwrap_or_default();
+        assert!(counts.contains("style bible: "), "{counts}");
+        assert!(!counts.contains("a final render also needs"), "{counts}");
+        assert_eq!(checked.data["finalGatesBlocked"], json!(false), "{counts}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_waiver_on_one_scene_leaves_the_gates_of_the_others() {
+        // The render asks each scene by itself, so the list must too.
+        let mut doc = kino_schema::create_document();
+        let mut other = doc.scenes[0].clone();
+        other.id = "s-other".to_string();
+        other.name = "Other".to_string();
+        doc.scenes.push(other);
+        doc.check_waivers = Some(vec![waiver(crate::needs::NEEDS_WAIVER, &doc.scenes[0].id)]);
+        let (svc, dir, pid) = project_of(doc.clone(), json!({ "goal": "a teaser" })).await;
+        let need = json!({ "what": "a logo", "ask": "Do you have it?" });
+        let state = svc
+            .agent_state()
+            .update(&pid, |state| {
+                crate::needs::add_needs(state, vec![need], 1, "now").expect("need");
+                state.clone()
+            })
+            .await
+            .expect("needs");
+        let caller = crate::CallerContext::for_channel("mcp");
+        let refused = |doc: &Document, at: usize| {
+            crate::needs::needs_gate(&state, &caller, doc, &doc.scenes[at], false, None, || false)
+                .is_some()
+        };
+        let settings = svc.dashboard_state().settings();
+        let listed = |doc: &Document| {
+            final_gates(&svc, &pid, 1, doc, &state, &settings, None)
+                .expect("gates")
+                .iter()
+                .any(|gate| gate.code == "needs_open")
+        };
+        assert!(!refused(&doc, 0) && refused(&doc, 1));
+        assert!(listed(&doc), "the other scene still waits");
+        doc.check_waivers = Some(vec![waiver(crate::needs::NEEDS_WAIVER, "*")]);
+        assert!(!refused(&doc, 1) && !listed(&doc));
+
+        // The references gate too: a waived long scene and a short one ask for none.
+        (doc.scenes[0].duration, doc.scenes[1].duration) = (10.0, 3.0);
+        let asks_references = |doc: &Document| {
+            gates_of(&svc, &pid, 1, doc, (&state, &settings), None, false)
+                .expect("gates")
+                .iter()
+                .any(|gate| gate.code == "reference_needed")
+        };
+        assert!(asks_references(&doc));
+        let first = doc.scenes[0].id.clone();
+        doc.check_waivers = Some(vec![waiver(crate::references::REFERENCE_WAIVER, &first)]);
+        assert!(!asks_references(&doc));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn the_refusal_line_names_each_step_with_its_call() {
         let gates = vec![
@@ -881,13 +1012,6 @@ mod tests {
 
     #[test]
     fn the_waived_line_counts_by_rule_and_says_all_for_a_whole_video_waiver() {
-        let waiver = |code: &str, target: &str| CheckWaiver {
-            code: code.into(),
-            target: target.into(),
-            reason: "fine".into(),
-            detail: None,
-            extra: Default::default(),
-        };
         let waivers = [
             waiver("held_static", "*"),
             waiver("crop_no_subject", "L1"),

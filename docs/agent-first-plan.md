@@ -171,7 +171,7 @@ Shorter than the recommended hold; durations outside their band; exits not 55 to
 entrance; stagger groups over 0.5 s or out of role order; repeated easings; more than one bouncy
 layer; scenes all the same length; everything centered; generic looks (gradient text, neon on
 dark, pure black or white frames, default fonts the brand does not name); speed jumps, banding
-and judder; static scenes; accents off the beat. The current catalog (169 rules: 31 errors, 92
+and judder; static scenes; accents off the beat. The current catalog (170 rules: 31 errors, 93
 warnings, and 46 info in `crates/kino-quality/`) is printed by `library {topic:"rules", name:"quality"}`.
 
 ### 4.5 The building blocks
