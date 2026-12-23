@@ -169,7 +169,7 @@
   "crates/kino-agent/src/explore.rs": 1200,
   "crates/kino-agent/src/font_catalog.rs": 1400,
   "crates/kino-agent/src/font_like.rs": 1700,
-  "crates/kino-agent/src/footage_compose.rs": 4600,
+  "crates/kino-agent/src/footage_compose.rs": 3700,
   "crates/kino-agent/src/footage_finder.rs": 3900,
   "crates/kino-agent/src/footage_take.rs": 1800,
   "crates/kino-agent/src/heroes.rs": 1400,
@@ -207,7 +207,7 @@
   "crates/kino-agent/src/timeline_ops.rs": 1400,
   "crates/kino-agent/src/track_op.rs": 1200,
   "crates/kino-agent/src/translate.rs": 3000,
-  "crates/kino-agent/src/treatments.rs": 3500,
+  "crates/kino-agent/src/treatments.rs": 3400,
   "crates/kino-agent/src/try_clips.rs": 1100,
   "crates/kino-agent/src/versus_pairs.rs": 1200,
   "crates/kino-agent/src/viewer.rs": 1900,
@@ -229,7 +229,7 @@
   "crates/kino-audio-plan/src/speech.rs": 3200,
   "crates/kino-audio-plan/src/sync.rs": 1200,
   "crates/kino-audio/src/dsp.rs": 2400,
-  "crates/kino-blocks/src/dna_compile.rs": 3400,
+  "crates/kino-blocks/src/dna_compile.rs": 2800,
   "crates/kino-blocks/src/footage_plan/ops.rs": 1300,
   "crates/kino-blocks/src/footage_plan/plan.rs": 2600,
   "crates/kino-blocks/src/scene/build.rs": 1100,
@@ -343,14 +343,13 @@
   "crates/kino-agent/src/font_catalog.rs::prepare_set_font": 300,
   "crates/kino-agent/src/font_help.rs::fonts_with_characters": 300,
   "crates/kino-agent/src/font_like.rs::fonts_like": 300,
-  "crates/kino-agent/src/footage_compose.rs::apply": 600,
-  "crates/kino-agent/src/footage_compose.rs::apply_dna": 300,
+  "crates/kino-agent/src/footage_compose.rs::apply_older": 600,
   "crates/kino-agent/src/footage_compose.rs::compile_clip_free_editorial_sketch": 300,
-  "crates/kino-agent/src/footage_compose.rs::footage_facts": 300,
   "crates/kino-agent/src/footage_compose.rs::prepare": 300,
   "crates/kino-agent/src/footage_compose.rs::run_grouped_auto_fixes": 400,
   "crates/kino-agent/src/footage_compose.rs::synthesize_executable_sketches": 300,
   "crates/kino-agent/src/footage_compose.rs::synthesize_sound_auditions": 300,
+  "crates/kino-agent/src/footage_compose/facts.rs::footage_facts": 300,
   "crates/kino-agent/src/footage_finder.rs::save_films": 300,
   "crates/kino-agent/src/footage_finder.rs::scan": 500,
   "crates/kino-agent/src/footage_take.rs::import": 400,
@@ -435,7 +434,7 @@
   "crates/kino-audio/src/dsp.rs::render_add": 300,
   "crates/kino-blocks/src/dna_compile.rs::apply_optical_transition": 400,
   "crates/kino-blocks/src/dna_compile.rs::build_kinetic_text_ops": 600,
-  "crates/kino-blocks/src/dna_compile.rs::compile_direction_dna": 900,
+  "crates/kino-blocks/src/dna_compile.rs::compile_direction_dna": 800,
   "crates/kino-blocks/src/footage_plan/ops.rs::footage_ops": 1100,
   "crates/kino-blocks/src/footage_plan/plan.rs::plan_edit_with_card_lines": 1900,
   "crates/kino-blocks/src/looks.rs::look_of": 600,
@@ -1082,5 +1081,7 @@
    "revertable_review"
   ]
  },
- "why": {}
+ "why": {
+  "functions crates/kino-agent/src/footage_compose.rs::apply_older": "The old apply under a new name: it is deleted with the older builder once the owner has compared the videos (#252)."
+ }
 }

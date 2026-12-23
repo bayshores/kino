@@ -30,9 +30,10 @@ Contents: Building blocks · Timing and slots · Variants and templates · Compo
   on the music's beats, and adds captions, a title, an end card and ducked music. `treatment`
   (calm, story, punchy, loud) and the deck set transitions, camera, captions and made graphics
   (`cards`, one per `cardGap` 5 s); it ends with `check {fix:"auto"}`. `dry_run` gives the plan
-  and names the sounds the edit would import; it imports none. With `from:"dna"`, `ref` or
-  `grammar` it takes no `voice` (refused, with what to do instead). A scene cut to a voice keeps
-  it when you compose it again; `voice:null` drops it. A song picked in a sound
+  and names the sounds the edit would import; it imports none. `from:"dna"`, `ref` or `grammar`
+  names the direction; without one kino draws one for the project. Every direction can cut to a
+  `voice`. The footage keeps its own colors unless you name a reference, a grammar or a look. A
+  scene cut to a voice keeps it when you compose it again; `voice:null` drops it. A song picked in a sound
   audition stays the song when you compose again without `music`.
 - Change one beat with `recipe` and the beat's `id` (the scene is composed again); change the
   look, duration or beats with `compose {scene, …}` (only the fields you give).
