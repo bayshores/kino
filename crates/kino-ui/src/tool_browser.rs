@@ -53,12 +53,12 @@ macro_rules! tool {
     };
 }
 
-pub static STUDIO_TOOLS: [StudioTool; 12] = [
+pub static STUDIO_TOOLS: [StudioTool; 10] = [
     tool!(
-        "3d",
-        "3D scene",
-        "3D objects, lighting, and camera moves",
-        18
+        "animation",
+        "Animation",
+        "3D scenes, vector graphics, icons, characters and hand-drawn ink sketches",
+        0
     ),
     tool!(
         "type",
@@ -70,14 +70,14 @@ pub static STUDIO_TOOLS: [StudioTool; 12] = [
         "cutout",
         "Cut-out",
         "Type or graphics behind the subject",
-        34
+        0
     ),
     tool!("captions", "Captions", "Subtitles, word by word", 6),
     tool!(
         "screen",
         "Screen recording",
         "App demo with zooms and clicks",
-        30
+        0
     ),
     tool!(
         "chart",
@@ -85,13 +85,6 @@ pub static STUDIO_TOOLS: [StudioTool; 12] = [
         "Numbers, data and graphs that animate",
         19
     ),
-    tool!(
-        "vector",
-        "Vector animation",
-        "Animated graphics, icons and characters",
-        20
-    ),
-    tool!("hand-drawn", "Hand-drawn", "Ink and sketch animations", 24),
     tool!(
         "transitions",
         "Transitions",
@@ -172,7 +165,7 @@ pub const CLIP_STEP: Duration = Duration::from_millis(83);
 pub const CLIP_REST: Duration = Duration::from_millis(90);
 
 thread_local! {
-    /// The 12 stills (about 330 KB each), read once the first time the browser opens.
+    /// The stills (about 330 KB each), read once the first time the browser opens.
     static STILLS: RefCell<HashMap<&'static str, Arc<RenderImage>>> = RefCell::default();
 }
 
@@ -187,7 +180,7 @@ fn still_picture(tool: &'static StudioTool) -> Option<Arc<RenderImage>> {
     Some(picture)
 }
 
-/// A clip read into memory (about 14 MB). The workspace keeps at most one.
+/// A clip read into memory (about 20 MB). The workspace keeps at most one.
 pub struct ToolClip {
     pub id: &'static str,
     pub picture: Arc<RenderImage>,
@@ -232,6 +225,28 @@ impl ToolClip {
     pub fn start(mut self) -> Self {
         self.started = crate::motion::now();
         self
+    }
+
+    /// Whether the clip came round to its first picture again since this was last asked.
+    pub fn came_round(&mut self) -> bool {
+        let total = Duration::from_millis(u64::from(self.ends_ms[self.ends_ms.len() - 1]));
+        let ended = crate::motion::since(self.started) >= total;
+        if ended {
+            self.started += total;
+        }
+        ended
+    }
+
+    /// The picture on screen now, alone, so it can fade out once the clip is dropped. `None` when
+    /// it is the card's still.
+    pub fn stopped_at(&self) -> Option<Arc<RenderImage>> {
+        let (frame, _) = self.at(crate::motion::since(self.started));
+        if frame == self.still_frame {
+            return None;
+        }
+        let size = self.picture.size(frame);
+        let pixels = self.picture.as_bytes(frame)?.to_vec();
+        crate::shell::bgra_to_render_image(size.width.0 as u32, size.height.0 as u32, pixels)
     }
 
     /// The frame to draw after `elapsed` of playing, and how far through the clip that is.
@@ -295,7 +310,11 @@ pub(crate) fn tool_picture(
 }
 
 /// Draws one frame of a picture over the whole element.
-fn picture_canvas(picture: Arc<RenderImage>, frame: usize, radius: f32) -> impl IntoElement {
+pub(crate) fn frame_picture(
+    picture: Arc<RenderImage>,
+    frame: usize,
+    radius: f32,
+) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds, (), window, _| {
@@ -568,13 +587,9 @@ where
         .rounded(px(CLIP_RADIUS))
         .bg(theme.well);
     picture = match &card.clip {
-        Some(clip) => picture.child(picture_canvas(
-            clip.picture.clone(),
-            clip.frame,
-            CLIP_RADIUS,
-        )),
+        Some(clip) => picture.child(frame_picture(clip.picture.clone(), clip.frame, CLIP_RADIUS)),
         None => picture.when_some(still_picture(tool), |picture, still| {
-            picture.child(picture_canvas(still, 0, CLIP_RADIUS))
+            picture.child(frame_picture(still, 0, CLIP_RADIUS))
         }),
     };
     if let Some(clip) = &card.clip {
@@ -701,7 +716,7 @@ where
                     .rounded(px(4.0))
                     .overflow_hidden()
                     .when_some(still_picture(tool), |el, still| {
-                        el.child(picture_canvas(still, 0, 4.0))
+                        el.child(frame_picture(still, 0, 4.0))
                     }),
             )
             .child(
@@ -841,17 +856,20 @@ mod tests {
         assert_eq!(ids("CUT-out"), ["cutout"]);
         assert_eq!(ids("data"), ["chart"]);
         assert_eq!(ids("zoom app"), ["screen"]);
+        for old_name in ["3d", "vector", "hand-drawn", "ink"] {
+            assert_eq!(ids(old_name), ["animation"]);
+        }
         assert!(ids("spreadsheet").is_empty());
     }
 
     #[test]
     fn the_message_names_the_added_tools_first() {
-        let tools = ["3d".to_string(), "chart".to_string()];
+        let tools = ["animation".to_string(), "chart".to_string()];
         assert_eq!(
             message_with_tools(&tools, "for the opening"),
-            "Use: 3D scene, Chart. for the opening"
+            "Use: Animation, Chart. for the opening"
         );
-        assert_eq!(message_with_tools(&tools, ""), "Use: 3D scene, Chart.");
+        assert_eq!(message_with_tools(&tools, ""), "Use: Animation, Chart.");
         assert_eq!(message_with_tools(&[], "hello"), "hello");
     }
 
