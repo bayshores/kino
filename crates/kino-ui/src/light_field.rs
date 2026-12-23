@@ -4,8 +4,8 @@
 //!
 //! How it flows: `mood_of` reads the state, `LightField` asks a background task for that mood's
 //! picture (drawn once, then kept), and `layer` paints it over the full window, fading each new
-//! picture in above the ones already showing. `spill_color` and `melt_edges` join the video to it:
-//! the video's own color tints the field past its edge, and its last pixels turn transparent.
+//! picture in above the ones already showing. `spill_color` and `Glow` join the video to it: the
+//! video's own color tints the field around it, and its edge pixels fade outward into the field.
 
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -29,10 +29,8 @@ pub const FIELD_W: usize = 720;
 pub const FIELD_H: usize = 470;
 /// How long the light takes to change.
 pub const LIGHT_FADE: Duration = Duration::from_millis(1400);
-/// The part of the video's width (its last 72 of 1120 px) that melts into the field.
-pub const MELT: f32 = 72.0 / 1120.0;
-/// The part of a full-width film's width (60 of 1440 px) that melts at its top and bottom.
-const MELT_FILM: f32 = 60.0 / 1440.0;
+/// `spill_color` reads this part of a frame's width in from its right and bottom edge.
+const SPILL_DEEP: f32 = 0.13;
 
 /// The space the shapes are placed in; the picture is stretched over the window.
 const SPACE_W: f32 = 1440.0;
@@ -750,7 +748,7 @@ fn field(mood: Mood, light: bool) -> Vec<[f32; 3]> {
         .collect()
 }
 
-/// Adds the video's color past its right and bottom edge, or, for Play, all over.
+/// Adds the video's color around it, or, for Play, all over.
 fn spill(colors: &mut [[f32; 3]], key: &FieldKey) {
     let Some((rgb, place)) = key.spill else {
         return;
@@ -774,7 +772,7 @@ fn spill(colors: &mut [[f32; 3]], key: &FieldKey) {
             tint = tint.map(|v| v * most / bright);
         }
     }
-    let [_, _, right, bottom] = place.map(|v| f32::from(v) / 100.0);
+    let [left, top, right, bottom] = place.map(|v| f32::from(v) / 100.0);
     for ((x, y), color) in grid().zip(colors) {
         if key.mood == Mood::Play {
             let across = 0.8 + 0.2 * drift(x, y, 3.9);
@@ -786,9 +784,9 @@ fn spill(colors: &mut [[f32; 3]], key: &FieldKey) {
             };
             continue;
         }
-        let past_right = (x - (right * SPACE_W - 60.0)).max(0.0);
-        let past_bottom = (y - (bottom * SPACE_H - 60.0)).max(0.0);
-        let near = 1.0 - smoother(past_right.hypot(past_bottom) / 190.0);
+        let past_side = (left * SPACE_W - x).max(x - right * SPACE_W).max(0.0);
+        let past_end = (top * SPACE_H - y).max(y - bottom * SPACE_H).max(0.0);
+        let near = 1.0 - smoother(past_side.hypot(past_end) / 190.0);
         *color = if key.light {
             blend(*color, tint, near * 0.3 * amount)
         } else {
@@ -1255,14 +1253,14 @@ impl LightField {
 const SPILL_STEP: u8 = 16;
 
 /// The average color of a frame's right and bottom edge, in steps of 16 levels. Reads under 800
-/// pixels whatever the frame's size. Works before and after `melt_edges`.
+/// pixels whatever the frame's size.
 pub fn spill_color(rgba: &[u8], w: usize, h: usize) -> [u8; 3] {
     const ALONG: usize = 64;
     const DEEP: usize = 6;
     if w == 0 || h == 0 || rgba.len() < w * h * 4 {
         return [0; 3];
     }
-    let depth = (w as f32 * MELT * 2.0).min(h as f32).max(1.0) as usize;
+    let depth = (w as f32 * SPILL_DEEP).min(h as f32).max(1.0) as usize;
     let mut sum = [0.0_f32; 3];
     let mut add = |x: usize, y: usize| {
         let at = (y.min(h - 1) * w + x.min(w - 1)) * 4;
@@ -1285,29 +1283,12 @@ pub fn spill_color(rgba: &[u8], w: usize, h: usize) -> [u8; 3] {
     })
 }
 
-/// Which edges of the stage's picture melt into the light.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Melt {
-    /// None: the views that compare pictures show them whole.
-    #[default]
-    None,
-    /// The right and bottom one: the picture starts in the window's top left corner.
-    Corner,
-    /// The left one too: a square or tall video stands in the middle of its room.
-    Middle,
-}
-
-/// How a frame meets the light: which edges melt, and how far the film has grown from its corner
-/// over the window. Shares are in steps of 1/24, so a growing film makes a few pictures and not
-/// one per frame.
+/// How far the lower part of a frame has faded, for the saved film: its words stand on the light
+/// there. Everywhere else a frame is always whole. In steps of 1/24, so a film that settles makes
+/// a few pictures and not one per frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StageFade {
-    pub melt: Melt,
-    /// 0 = in its corner, `StageFade::STEPS` = over the whole window: its edges are whole again.
-    pub open: u8,
-    /// The grown film leaves room above and under it, so those two edges stay soft.
-    pub bars: bool,
-    /// `STEPS` = the saved film: its lower part fades into the light the words stand on.
+    /// 0 = whole, `StageFade::STEPS` = the saved film.
     pub foot: u8,
 }
 
@@ -1319,106 +1300,156 @@ impl StageFade {
         (share.clamp(0.0, 1.0) * f32::from(Self::STEPS)).round() as u8
     }
 
-    /// Fades the edges of `rgba` (any order, alpha last).
+    /// Fades the lower part of `rgba` (any order, alpha last).
     pub fn apply(self, rgba: &mut [u8], w: usize, h: usize) {
-        if self.melt == Melt::None || w == 0 || h == 0 || rgba.len() < w * h * 4 {
+        if self.foot == 0 || w == 0 || h == 0 || rgba.len() < w * h * 4 {
             return;
         }
-        let open = f32::from(self.open) / f32::from(Self::STEPS);
         let foot = f32::from(self.foot) / f32::from(Self::STEPS);
-        let edge = melt_px(w);
-        // Soft until the film is nearly at the window's edge, so no hard side is seen on the way.
-        let near = (1.0 - (1.0 - open) * 4.0).clamp(0.0, 1.0);
-        // A film in the middle keeps room beside it, however far it has grown.
-        let side = if self.melt == Melt::Middle {
-            edge
-        } else {
-            edge * (1.0 - near)
-        };
-        melt_edges(rgba, w, h, side > 0.5, false, side, 0.0);
-        if self.melt == Melt::Middle && side > 0.5 {
-            melt_left(rgba, w, h, side);
-        }
-        let bar = if self.bars { w as f32 * MELT_FILM } else { 0.0 };
-        for (y, k) in melt_ramp(bar * open, h).iter().enumerate() {
-            fade_row(rgba, w, y, *k);
-        }
-        // From the edge's own ramp to the saved film's long one.
         let rows = h as f32;
-        let bottom = edge + (bar - edge) * near;
         let clear = rows * (1.0 - 0.23 * foot);
-        let whole = (rows - bottom) + (rows * 0.59 - (rows - bottom)) * foot;
-        for y in (whole.max(0.0) as usize)..h {
+        let whole = rows * (1.0 - 0.41 * foot);
+        for y in (whole as usize)..h {
             let k = smoother(((clear - y as f32 - 0.5) / (clear - whole).max(1.0)).clamp(0.0, 1.0));
             fade_row(rgba, w, y, (k * 255.0).round() as u8);
         }
     }
 }
 
-/// How many pixels of a frame `frame_w` wide melt at its right and bottom edge.
-pub fn melt_px(frame_w: usize) -> f32 {
-    frame_w as f32 * MELT
+/// Longest side of a glow picture. Over 512 px, like `FIELD_W`, for the same reason.
+const GLOW_LONG: usize = 560;
+/// How far a glow reaches past the picture, as a part of the picture's longer side.
+const GLOW_REACH: f32 = 0.056;
+/// How strong it is right at the frame: under 1, so where the frame ends stays clear.
+const GLOW_NEAR: f32 = 0.62;
+/// How much of its strength a white edge's light loses.
+const GLOW_TAMED: f32 = 0.6;
+
+/// The soft light around a frame: the blurred colors of its own edges, carried outward and fading
+/// to nothing, so the whole frame shows and nothing hard surrounds it. The middle, where the frame
+/// stands, is empty. Lay it out as `glow_rect` says.
+pub struct Glow {
+    pub width: usize,
+    pub height: usize,
+    /// In the frame's own channel order, straight alpha.
+    pub pixels: Vec<u8>,
 }
 
-/// Fades a frame's alpha to nothing over its last `px_right` columns and `px_bottom` rows (see
-/// `melt_px`). Straight alpha: the colors stay. Only edge pixels are touched.
-pub fn melt_edges(
-    rgba: &mut [u8],
-    w: usize,
-    h: usize,
-    right: bool,
-    bottom: bool,
-    px_right: f32,
-    px_bottom: f32,
-) {
-    if w == 0 || h == 0 || rgba.len() < w * h * 4 {
-        return;
-    }
-    if right {
-        let ramp = melt_ramp(px_right, w);
-        for row in rgba[..w * h * 4].chunks_exact_mut(w * 4) {
-            // The ramp starts at the edge; the row's end is read backward to meet it.
-            for (px, k) in row.as_chunks_mut::<4>().0.iter_mut().rev().zip(&ramp) {
-                px[3] = scale_alpha(px[3], *k);
+/// Where the glow of a picture at `[x, y, w, h]` goes.
+pub fn glow_rect([x, y, w, h]: [f32; 4]) -> [f32; 4] {
+    let reach = w.max(h) * GLOW_REACH;
+    [x - reach, y - reach, w + 2.0 * reach, h + 2.0 * reach]
+}
+
+impl Glow {
+    /// Reads only the frame's outermost pixels and writes only the band around it.
+    pub fn around(frame: &[u8], w: usize, h: usize) -> Option<Self> {
+        if w == 0 || h == 0 || frame.len() < w * h * 4 {
+            return None;
+        }
+        let scale = GLOW_LONG as f32 / (w.max(h) as f32 * (1.0 + 2.0 * GLOW_REACH));
+        let reach = w.max(h) as f32 * GLOW_REACH * scale;
+        let (across, down) = (w as f32 * scale, h as f32 * scale);
+        let width = (across + 2.0 * reach).round() as usize;
+        let height = (down + 2.0 * reach).round() as usize;
+        // One color for each glow pixel along a side: the mean of what lies under it, a little
+        // way into the frame.
+        let deep = (w.min(h) / 24).max(1);
+        let step = (deep / 6).max(1);
+        let side = |count: usize, along: usize, at: &dyn Fn(usize, usize) -> usize| {
+            let mut line = Vec::with_capacity(count);
+            for i in 0..count {
+                let from = i * along / count;
+                let to = ((i + 1) * along / count).clamp(from + 1, along.max(from + 1));
+                let mut sum = [0.0_f32; 3];
+                for a in from..to {
+                    for d in (0..deep).step_by(step) {
+                        let px = at(a.min(along - 1), d) * 4;
+                        for (total, v) in sum.iter_mut().zip(&frame[px..px + 3]) {
+                            *total += f32::from(*v);
+                        }
+                    }
+                }
+                line.push(sum.map(|v| v / ((to - from) * deep.div_ceil(step)) as f32));
+            }
+            // Twice, so no step in the frame is seen as one in its light.
+            soften(&soften(&line, reach as usize), reach as usize)
+        };
+        let (cols, rows) = (across.round() as usize, down.round() as usize);
+        let top = side(cols, w, &|a, d| d.min(h - 1) * w + a);
+        let bottom = side(cols, w, &|a, d| (h - 1 - d.min(h - 1)) * w + a);
+        let left = side(rows, h, &|a, d| a * w + d.min(w - 1));
+        let right = side(rows, h, &|a, d| a * w + w - 1 - d.min(w - 1));
+
+        let mut pixels = vec![0_u8; width * height * 4];
+        for y in 0..height {
+            // Distance past the frame's side, below zero inside it.
+            let v = y as f32 + 0.5 - reach;
+            let past_y = (-v).max(v - down);
+            let row = (v.max(0.0) as usize).min(rows - 1);
+            for x in 0..width {
+                let u = x as f32 + 0.5 - reach;
+                let past_x = (-u).max(u - across);
+                // One pixel stays under the frame's edge, so no gap shows between the two.
+                if past_x < -1.5 && past_y < -1.5 {
+                    continue;
+                }
+                let far = past_x.max(0.0).hypot(past_y.max(0.0)) / reach;
+                let alpha = GLOW_NEAR * (1.0 - far).max(0.0).powf(GLOW_FALL);
+                let col = (u.max(0.0) as usize).min(cols - 1);
+                let flat = if v < down * 0.5 {
+                    top[col]
+                } else {
+                    bottom[col]
+                };
+                let tall = if u < across * 0.5 {
+                    left[row]
+                } else {
+                    right[row]
+                };
+                // At a corner the two sides meet: each counts by how near it is.
+                let (a, b) = (past_x.max(0.0) + 0.5, past_y.max(0.0) + 0.5);
+                let color = if past_x > 0.0 && past_y > 0.0 {
+                    blend(flat, tall, a / (a + b))
+                } else if past_x > past_y {
+                    tall
+                } else {
+                    flat
+                };
+                // A white frame would light the room like a lamp: bright edges glow less.
+                let bright = luminance(color) / 255.0;
+                let alpha = alpha * (1.0 - GLOW_TAMED * bright);
+                let at = (y * width + x) * 4;
+                for (to, from) in pixels[at..at + 3].iter_mut().zip(color) {
+                    *to = from.round() as u8;
+                }
+                pixels[at + 3] = (alpha * 255.0).round() as u8;
             }
         }
-    }
-    if bottom {
-        for (back, k) in melt_ramp(px_bottom, h).iter().enumerate() {
-            fade_row(rgba, w, h - 1 - back, *k);
-        }
-    }
-}
-
-/// Fades the first `px` columns too, for a picture that does not start at the window's edge.
-pub fn melt_left(rgba: &mut [u8], w: usize, h: usize, px: f32) {
-    if w == 0 || h == 0 || rgba.len() < w * h * 4 {
-        return;
-    }
-    let ramp = melt_ramp(px, w);
-    for row in rgba[..w * h * 4].chunks_exact_mut(w * 4) {
-        for (px, k) in row.as_chunks_mut::<4>().0.iter_mut().zip(&ramp) {
-            px[3] = scale_alpha(px[3], *k);
-        }
+        Some(Self {
+            width,
+            height,
+            pixels,
+        })
     }
 }
 
-/// Fades the top and bottom (60 of 1440 px) of a film that fills the window's width.
-pub fn melt_all(rgba: &mut [u8], w: usize, h: usize) {
-    if w == 0 || h == 0 || rgba.len() < w * h * 4 {
-        return;
-    }
-    for (back, k) in melt_ramp(w as f32 * MELT_FILM, h).iter().enumerate() {
-        fade_row(rgba, w, back, *k);
-        fade_row(rgba, w, h - 1 - back, *k);
-    }
-}
+/// How fast a glow falls: higher keeps it closer to the frame.
+const GLOW_FALL: f32 = 2.0;
 
-/// Alpha from the edge inward, 0 to 255, over `px` pixels of a side `side` long.
-fn melt_ramp(px: f32, side: usize) -> Vec<u8> {
-    let count = (px.max(0.0).ceil() as usize).min(side);
-    (0..count)
-        .map(|back| (smoother((back as f32 + 0.5) / px) * 255.0).round() as u8)
+/// Each color averaged with `around` of its neighbors on both sides.
+fn soften(line: &[[f32; 3]], around: usize) -> Vec<[f32; 3]> {
+    (0..line.len())
+        .map(|i| {
+            let near = &line[i.saturating_sub(around)..(i + around + 1).min(line.len())];
+            let mut sum = [0.0_f32; 3];
+            for color in near {
+                for (total, v) in sum.iter_mut().zip(color) {
+                    *total += v;
+                }
+            }
+            sum.map(|v| v / near.len() as f32)
+        })
         .collect()
 }
 
@@ -1711,25 +1742,49 @@ mod tests {
     }
 
     #[test]
-    fn melting_fades_only_the_edges_it_is_told_to() {
+    fn a_glow_carries_the_frames_edge_color_outward_and_leaves_the_frame_alone() {
+        let (w, h) = (320, 180);
+        // Red on the left half, blue on the right.
+        let frame: Vec<u8> = (0..w * h)
+            .flat_map(|i| {
+                if i % w < w / 2 {
+                    [200, 0, 0, 255]
+                } else {
+                    [0, 0, 200, 255]
+                }
+            })
+            .collect();
+        let glow = Glow::around(&frame, w, h).expect("a glow");
+        let at = |x: usize, y: usize| {
+            let i = (y * glow.width + x) * 4;
+            <[u8; 4]>::try_from(&glow.pixels[i..i + 4]).expect("four")
+        };
+        let (mid_x, mid_y) = (glow.width / 2, glow.height / 2);
+        assert_eq!(at(mid_x, mid_y)[3], 0, "nothing under the frame");
+        let reach = (glow.width as f32 * GLOW_REACH / (1.0 + 2.0 * GLOW_REACH)) as usize;
+        let near = at(reach - 1, mid_y);
+        assert_eq!(near[..3], [200, 0, 0]);
+        let full = GLOW_NEAR * 255.0;
+        assert!(f32::from(near[3]) > full * 0.75, "strongest at the frame");
+        assert_eq!(at(glow.width - reach, mid_y)[..3], [0, 0, 200]);
+        assert!(f32::from(at(reach / 2, mid_y)[3]) < full * 0.4);
+        assert_eq!(at(0, 0)[3], 0);
+        assert!(
+            at(0, mid_y)[3] < 2 && at(mid_x, 0)[3] < 2,
+            "gone at its rim"
+        );
+    }
+
+    #[test]
+    fn a_frame_stays_whole_and_only_the_saved_film_loses_its_foot() {
         let (w, h) = (224, 126);
-        let alpha = |px: &[u8], x: usize, y: usize| px[(y * w + x) * 4 + 3];
-        let whole = vec![255_u8; w * h * 4];
-        let mut px = whole.clone();
-        melt_edges(&mut px, w, h, true, false, melt_px(w), melt_px(w));
-        assert_eq!(alpha(&px, w - 1, 10), 0);
-        assert!((120..=140).contains(&alpha(&px, w - 8, 10)), "half way");
-        assert_eq!(alpha(&px, w - 16, 10), 255);
-        assert_eq!(alpha(&px, 0, h - 1), 255, "the bottom was not asked for");
-        assert_eq!(px[(w * 11 - 1) * 4], 255, "the colors stay");
-        let mut film = whole;
-        melt_all(&mut film, w, h);
-        assert_eq!(alpha(&film, 100, 0), 0);
-        assert_eq!(alpha(&film, 100, h - 1), 0);
-        assert_eq!(alpha(&film, 0, h / 2), 255);
-        melt_left(&mut film, w, h, melt_px(w));
-        assert_eq!(alpha(&film, 0, h / 2), 0);
-        assert_eq!(alpha(&film, 40, h / 2), 255);
+        let mut px = vec![255_u8; w * h * 4];
+        StageFade::default().apply(&mut px, w, h);
+        assert!(px.iter().all(|v| *v == 255));
+        let foot = StageFade::STEPS;
+        StageFade { foot }.apply(&mut px, w, h);
+        assert_eq!(px[3], 255);
+        assert_eq!(px[w * h * 4 - 1], 0);
     }
 
     /// Run by hand: `KINO_FIELD_OUT=<dir> cargo test -p kino-ui --lib light_field -- --ignored
@@ -1761,17 +1816,12 @@ mod tests {
             }
         }
         let (w, h) = (1920, 1080);
-        let mut frame = vec![200_u8; w * h * 4];
+        let frame = vec![200_u8; w * h * 4];
         let began = Instant::now();
         for _ in 0..50 {
-            melt_edges(&mut frame, w, h, true, true, melt_px(w), melt_px(w));
+            std::hint::black_box(Glow::around(&frame, w, h));
         }
-        println!("melt_edges 1920x1080: {:?}", began.elapsed() / 50);
-        let began = Instant::now();
-        for _ in 0..50 {
-            melt_all(&mut frame, w, h);
-        }
-        println!("melt_all 1920x1080: {:?}", began.elapsed() / 50);
+        println!("Glow::around 1920x1080: {:?}", began.elapsed() / 50);
         let began = Instant::now();
         for _ in 0..50 {
             std::hint::black_box(spill_color(&frame, w, h));

@@ -2,8 +2,6 @@
 //! keyboard brings up, and what a running and a finished render show. How these look is in
 //! `stage_film.rs`.
 
-use std::cell::Cell;
-use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{AnyElement, Context, Pixels, Point, Task, Window, div, prelude::*};
@@ -28,8 +26,6 @@ const ROW_GONE_AT: f32 = 0.5;
 pub(super) struct FilmView {
     /// 1 = the saved film: its lower part fades and the words stand under it.
     pub saved: SoftValue,
-    /// Whether the grown film leaves room above and under it. Set where it is laid out.
-    pub bars: Rc<Cell<bool>>,
     /// The last sign of the pointer or the keyboard while the film is grown.
     woken_at: Option<Instant>,
     pointer: Option<Point<Pixels>>,
@@ -61,7 +57,6 @@ impl FilmView {
             .map_or(0.0, |r| r.share());
         Self {
             saved: SoftValue::new(saved, GROW),
-            bars: Rc::default(),
             woken_at: None,
             pointer: None,
             grown_since: film_grown(state).then(now),

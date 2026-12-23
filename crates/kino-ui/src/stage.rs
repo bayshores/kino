@@ -26,6 +26,16 @@ use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hex, hexa};
 
 /// Height kept under the video for the transport row.
 pub const TRANSPORT_BELOW_H: f32 = 64.0;
+/// Room above the video for the window buttons, and what stands on their line.
+pub const FILM_TOP: f32 = 58.0;
+
+/// The video's corners in its place are this round; a grown one has none.
+const FILM_CORNER: f32 = 8.0;
+
+/// Room at the video's left and right, for its light to fade in.
+pub fn film_side(stage_w: f32) -> f32 {
+    if stage_w < 720.0 { 16.0 } else { 24.0 }
+}
 /// Space left and right of the transport row.
 pub const TRANSPORT_SIDE: f32 = 16.0;
 
@@ -132,14 +142,9 @@ pub struct StageOptions {
     pub saved: f32,
     /// How much of the transport row is gone (0 to 1): the film grew, or is being saved.
     pub row_gone: f32,
-    /// Told whether the grown film leaves room above and under it.
-    pub film_bars: Rc<Cell<bool>>,
     /// Show the agent's current line as a caption on the stage (used when Director notes,
     /// which normally carries it, is closed).
     pub show_voice_caption: bool,
-    /// How far under the picture's top edge its top right corner is free: the scene chip and the
-    /// export cards start there.
-    pub corner_top: f32,
     pub show_safe_area: bool,
     pub show_grid: bool,
     pub show_bounds: bool,
@@ -384,41 +389,49 @@ fn mode_panel(stage_w: f32, stage_h: f32, pad: f32) -> Div {
         .pt(px(MODE_PANEL_TOP))
 }
 
-/// Where the film sits in the stage: left, top, width and height, and whether it leaves room
-/// above and under it once it has grown. In its place it starts at the top edge; grown it covers
-/// the window when that cuts little, and else sits in the middle. A saved film stays at the top.
+/// Where the film sits in the stage: left, top, width and height. In its place it stands whole
+/// between the window buttons and the transport row, with room for its light on every side; grown
+/// it covers the window when that cuts little, and else sits in the middle. A saved film goes to
+/// the top.
 fn film_place(
     (stage_w, stage_h): (f32, f32),
     grow: f32,
     saved: f32,
     (project_w, project_h): (u32, u32),
-) -> ((f32, f32, f32, f32), bool) {
+) -> (f32, f32, f32, f32) {
     /// Past this the film would lose too much at its sides, or at its top and bottom.
     const MOST_CUT: f32 = 1.25;
-    let area_h = (stage_h - TRANSPORT_BELOW_H * (1.0 - grow)).max(120.0);
     let aspect = project_w.max(1) as f32 / project_h.max(1) as f32;
-    let w = stage_w.max(160.0).min(area_h * aspect);
-    let h = w / aspect;
-    let cover = (stage_w / w).max(area_h / h);
-    let free = grow * (1.0 - saved);
-    let covers = cover <= MOST_CUT;
-    let scale = if covers {
-        1.0 + (cover - 1.0) * free
-    } else {
-        1.0
+    let fit = |w: f32, h: f32| {
+        let w = w.max(160.0).min(h.max(90.0) * aspect);
+        (w, w / aspect)
     };
-    let (mut w, mut h) = (w * scale, h * scale);
-    let mut y = (area_h - h) * 0.5 * free;
-    if covers {
-        // It keeps to the top edge on its way to cover the window.
-        y = y.min(0.0);
-    }
+    let rest = {
+        let room = stage_h - TRANSPORT_BELOW_H - FILM_TOP;
+        let (w, h) = fit(stage_w - 2.0 * film_side(stage_w), room);
+        // The frame is asked for in whole pixels.
+        let (w, h) = (w.floor(), h.floor());
+        let y = FILM_TOP + ((room - h) * 0.5).max(0.0);
+        [((stage_w - w) * 0.5).round(), y.round(), w, h]
+    };
     if grow <= 0.0 {
-        // At rest the frame is asked for in whole pixels.
-        (w, h) = (w.floor(), h.floor());
+        let [x, y, w, h] = rest;
+        return (x, y, w, h);
     }
-    let bars = !covers && area_h - h > 4.0 && saved < 0.5;
-    (((stage_w - w) * 0.5, y, w, h), bars)
+    let grown = {
+        let (w, h) = fit(stage_w, stage_h);
+        let cover = (stage_w / w).max(stage_h / h);
+        let free = 1.0 - saved;
+        let scale = if cover <= MOST_CUT {
+            1.0 + (cover - 1.0) * free
+        } else {
+            1.0
+        };
+        let (w, h) = (w * scale, h * scale);
+        [(stage_w - w) * 0.5, (stage_h - h) * 0.5 * free, w, h]
+    };
+    let [x, y, w, h] = std::array::from_fn(|i| rest[i] + (grown[i] - rest[i]) * grow);
+    (x, y, w, h)
 }
 
 /// Renders the `Live` stage: the film from the top edge, and under it the transport row.
@@ -438,13 +451,12 @@ pub fn render_live_stage(
     } else {
         18.0
     };
-    let ((frame_x, frame_y, frame_w, frame_h), bars) = film_place(
+    let (frame_x, frame_y, frame_w, frame_h) = film_place(
         (stage_w, stage_h),
         options.grow,
         options.saved,
         (state.project.width, state.project.height),
     );
-    options.film_bars.set(bars);
     options.frame_place.set((frame_x, frame_y));
 
     // Controls over footage stay dark with light ink in both app themes.
@@ -477,7 +489,8 @@ pub fn render_live_stage(
         .h(px(stage_h))
         .flex_shrink_0()
         .relative()
-        .overflow_hidden()
+        // A growing film is wider than its column on the way to cover the window.
+        .when(options.grow <= 0.0, |el| el.overflow_hidden())
         .child(
             div()
                 .absolute()
@@ -727,10 +740,22 @@ fn render_video_canvas(
 ) -> Div {
     options.frame_size.set((frame_w, frame_h));
     let awaiting_visuals = state.stage_awaiting_visuals();
-    // There is no frame, box or fill: the picture's edges melt into the light behind the window,
-    // and the first one fades in. While the video has no visual layers built yet, the desk shows
+    // There is no frame, box or fill: the whole picture shows, its own light around it is part of
+    // the light behind the window (`shell_light.rs`), and the first one fades in. While the video has no visual layers built yet, the desk shows
     // what the agent opens.
     let video_image = video_image.filter(|_| !awaiting_visuals);
+    let corner = px(FILM_CORNER * (1.0 - options.grow).clamp(0.0, 1.0));
+    // The box has the video's shape to the pixel, so the picture fills it without a gap; a
+    // picture of another shape is still shown whole.
+    let fit_of = |image: &Arc<RenderImage>| {
+        let size = image.size(0);
+        let shape = size.width.0 as f32 / size.height.0.max(1) as f32;
+        if (shape * frame_h / frame_w.max(1.0) - 1.0).abs() < 0.02 {
+            ObjectFit::Fill
+        } else {
+            ObjectFit::Contain
+        }
+    };
     let mut frame = div()
         .w(px(frame_w))
         .h(px(frame_h))
@@ -741,6 +766,7 @@ fn render_video_canvas(
         .justify_center();
 
     if let Some(image) = video_image {
+        let fit = fit_of(&image);
         frame = frame.child(
             crate::motion::entrance(
                 "stage-first-frame",
@@ -748,7 +774,8 @@ fn render_video_canvas(
                 div().size_full().child(
                     img(image)
                         .size_full()
-                        .object_fit(ObjectFit::Contain)
+                        .rounded(corner)
+                        .object_fit(fit)
                         .when(options.picture_away, |el| el.opacity(0.0)),
                 ),
             )
@@ -756,12 +783,14 @@ fn render_video_canvas(
         );
     }
     if let Some((old, left)) = &options.leaving {
+        let fit = fit_of(old);
         frame = frame.child(
             img(old.clone())
                 .absolute()
                 .inset_0()
                 .size_full()
-                .object_fit(ObjectFit::Contain)
+                .rounded(corner)
+                .object_fit(fit)
                 .opacity(*left),
         );
     }
@@ -800,12 +829,8 @@ fn render_video_canvas(
     if state.scenes.len() > 1 && !first_shots && options.grow < 0.5 && options.row_gone < 0.5 {
         // Only while the film is edited: nothing stands on one that plays large or is saved.
         frame = frame.child(
-            render_scene_chip(
-                state,
-                options.corner_top.max(14.0),
-                options.on_event.clone(),
-            )
-            .opacity(1.0 - options.grow * 2.0),
+            render_scene_chip(state, 14.0, options.on_event.clone())
+                .opacity(1.0 - options.grow * 2.0),
         );
     }
 

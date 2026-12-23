@@ -246,7 +246,7 @@ pub struct KinoWorkspaceView {
     /// Draws the stage's frames (see `stage_frames`); `None` without an engine behind the window.
     painter: Option<StagePainter>,
     frame_task: Option<Task<()>>,
-    /// The frame asked for last: document count, frame number, drawn size and melted edges.
+    /// The frame asked for last: document count, frame number, drawn size and fade.
     last_ask: Option<(u64, u64, (u32, u32), StageFade)>,
     /// Pictures no longer shown, given back to the graphics chip with the next frame.
     retired_images: Vec<Arc<RenderImage>>,
@@ -260,8 +260,10 @@ pub struct KinoWorkspaceView {
     stage_word: Option<(crate::lettering::Word, crate::lettering::Ink)>,
     words_said: crate::stage_word::WordsSaid,
     word_task: Option<Task<()>>,
-    /// The stage's picture with its edges melted into the light.
-    melted: Option<light::Melted>,
+    /// The stage's picture and the light around it.
+    lit: Option<light::Lit>,
+    /// How far the page of a narrow window is scrolled.
+    narrow_scroll: ScrollHandle,
     /// Where the layout puts the stage's top left corner in the window, and where the picture
     /// sits inside the stage.
     stage_origin: (f32, f32),
@@ -540,7 +542,8 @@ impl KinoWorkspaceView {
             stage_word: None,
             words_said: Default::default(),
             word_task: None,
-            melted: None,
+            lit: None,
+            narrow_scroll: ScrollHandle::new(),
             stage_origin: (0.0, 0.0),
             stage_frame_place: Rc::default(),
             stage_frame_size: Rc::default(),
@@ -1568,19 +1571,15 @@ impl KinoWorkspaceView {
     fn take_stage_frame(&mut self, frame: StageFrame, cx: &mut Context<Self>) {
         match frame {
             StageFrame::Drawn {
-                image,
+                lit,
+                fade,
                 project_id,
-                spill,
             } => {
                 let shown = self.active_document.as_ref().map(|doc| doc.id.as_str());
                 if shown == Some(project_id.as_str()) && !self.choice_on_stage() {
                     self.film_is_back();
-                    self.keep_melted(spill.map(|spill| light::Melted {
-                        of: image.id,
-                        image: image.clone(),
-                        fade: self.last_ask.map_or_else(StageFade::default, |ask| ask.3),
-                        spill,
-                    }));
+                    let image = lit.image.clone();
+                    self.keep_lit(Some(light::Lit::new(image.id, lit, fade)));
                     self.retired_images.extend(self.video_image.replace(image));
                 }
                 // Each picture takes graphics memory until it is given back.

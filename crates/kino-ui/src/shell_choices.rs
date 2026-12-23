@@ -155,25 +155,20 @@ impl KinoWorkspaceView {
             ChoiceFrame::Large {
                 index,
                 first,
-                image,
+                lit,
                 fade,
-                spill,
             } => {
                 let watched = self.state.decision.as_ref().map(|d| d.watched_index);
                 if watched != Some(index) || !self.state.picks_on_film() {
-                    self.retired_images.push(image);
+                    // Never shown, so it holds no graphics memory.
                     return;
                 }
                 if first {
                     self.dissolve_stage();
                 }
                 self.choices.on_stage = true;
-                self.keep_melted(Some(light::Melted {
-                    of: image.id,
-                    image: image.clone(),
-                    fade,
-                    spill,
-                }));
+                let image = lit.image.clone();
+                self.keep_lit(Some(light::Lit::new(image.id, lit, fade)));
                 self.show_stage_image(Some(image));
             }
         }

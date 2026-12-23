@@ -1215,11 +1215,13 @@ impl Geometry {
         (inner_w * 2.0 / 9.0).round().clamp(320.0, 440.0)
     }
 
-    /// The open timeline's height in the editor: what a 16:9 picture as wide as `left_w` and the
-    /// transport row under it leave of the window, so the picture has no gap or box around it.
+    /// The open timeline's height in the editor: what a 16:9 picture in a column `left_w` wide,
+    /// the room around it and the transport row under it leave of the window.
     /// A low, wide window keeps `EDITOR_TIMELINE_MIN_H`; its picture is then narrower.
     pub fn editor_timeline_height(body_h: f32, left_w: f32) -> f32 {
-        (body_h - crate::stage::TRANSPORT_BELOW_H - left_w * 9.0 / 16.0)
+        let picture_w = left_w - 2.0 * crate::stage::film_side(left_w);
+        let around = crate::stage::FILM_TOP + crate::stage::TRANSPORT_BELOW_H;
+        (body_h - around - picture_w * 9.0 / 16.0)
             .round()
             .max(Self::EDITOR_TIMELINE_MIN_H)
     }

@@ -9838,8 +9838,13 @@ mod tests {
                     .await
                     .expect("external edit");
                 assert!(edit_resp.ok);
+                // The call is written down just after its edit is, so it may come one sync later.
                 let (patch_after_edit, doc_after_edit) =
-                    wait_for_sync_until(&bridge, &mut wake, |p, _| p.layers.len() == 1).await;
+                    wait_for_sync_until(&bridge, &mut wake, |p, _| {
+                        p.layers.len() == 1
+                            && p.crew.first().is_some_and(|agent| !agent.recent.is_empty())
+                    })
+                    .await;
                 assert_eq!(patch_after_edit.layers[0].name, "Headline");
                 assert_eq!(doc_after_edit.expect("doc").scenes[0].layers.len(), 1);
                 // The agent shows on the crew card with its latest call, also when it works alone.

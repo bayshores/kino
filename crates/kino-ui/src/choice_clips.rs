@@ -17,7 +17,7 @@ use tokio::sync::mpsc;
 
 use crate::light_field::StageFade;
 use crate::shell::{rgba_to_bgra, rgba_to_render_image};
-use crate::stage_frames::melted_picture;
+use crate::stage_frames::{LitPicture, lit_picture};
 
 /// Width of a choice's small picture.
 const SMALL_W: u32 = 480;
@@ -40,13 +40,12 @@ enum Ask {
 pub enum ChoiceFrame {
     /// The small picture of a choice.
     Small(usize, Arc<RenderImage>),
-    /// The next picture of the playing choice, with its edges melted and their color.
+    /// The next picture of the playing choice.
     Large {
         index: usize,
         first: bool,
-        image: Arc<RenderImage>,
+        lit: LitPicture,
         fade: StageFade,
-        spill: [u8; 3],
     },
 }
 
@@ -96,16 +95,14 @@ fn read(clips: &[PathBuf], inbox: &Receiver<Ask>, tx: &mpsc::UnboundedSender<Cho
             continue;
         };
         let send = |first: bool, (width, height, rgba): Pixels| {
-            let Some((image, spill)) = melted_picture(width, height, rgba_to_bgra(&rgba), fade)
-            else {
+            let Some(lit) = lit_picture(width, height, rgba_to_bgra(&rgba), fade) else {
                 return true;
             };
             let large = ChoiceFrame::Large {
                 index,
                 first,
-                image,
+                lit,
                 fade,
-                spill,
             };
             tx.send(large).is_ok()
         };

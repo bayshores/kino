@@ -12,8 +12,8 @@ use kino_schema::Document;
 use kino_store::MediaLibrary;
 use tokio::sync::mpsc;
 
-use crate::light_field::{Melt, StageFade, spill_color};
-use crate::shell::{bgra_to_render_image, rgba_to_bgra, rgba_to_render_image};
+use crate::light_field::{Glow, StageFade, spill_color};
+use crate::shell::{bgra_to_render_image, rgba_to_bgra};
 use crate::shot_pictures::FreePicture;
 
 /// Heights the stage is drawn at. A few fixed steps, so a panel that glides open does not ask
@@ -33,7 +33,7 @@ pub struct FrameAsk {
     pub scene_index: usize,
     /// Drawn at the project's own size instead of the nearest sharp step (`o`).
     pub full_quality: bool,
-    /// The edges that fade, so the frame melts into the light behind the window.
+    /// How far the saved film's lower part has faded.
     pub fade: StageFade,
     /// The shot card this frame is also a picture for.
     pub shot_picture: Option<FreePicture>,
@@ -51,10 +51,9 @@ pub fn ask_size(width: u32, height: u32, shown_height: f32, full_quality: bool) 
 /// What the drawing thread sends back.
 pub enum StageFrame {
     Drawn {
-        image: Arc<RenderImage>,
+        lit: LitPicture,
+        fade: StageFade,
         project_id: String,
-        /// The edge color of a frame drawn with melted edges.
-        spill: Option<[u8; 3]>,
     },
     /// The frame just drawn was also kept as a shot card's small picture.
     ShotPictureKept,
@@ -196,17 +195,12 @@ fn paint(shared: &Shared, library: &MediaLibrary, tx: &mpsc::UnboundedSender<Sta
         }
         let mut problems = match draw(compositor, &media, &ask) {
             Ok(Some((width, height, rgba))) => {
-                let shown = if ask.fade.melt != Melt::None {
-                    melted_picture(width, height, rgba_to_bgra(&rgba), ask.fade)
-                        .map(|(image, spill)| (image, Some(spill)))
-                } else {
-                    rgba_to_render_image(width, height, &rgba).map(|image| (image, None))
-                };
-                let sent = shown.map(|(image, spill)| {
+                let lit = lit_picture(width, height, rgba_to_bgra(&rgba), ask.fade);
+                let sent = lit.map(|lit| {
                     tx.send(StageFrame::Drawn {
-                        image,
+                        lit,
+                        fade: ask.fade,
                         project_id: ask.document.id.clone(),
-                        spill,
                     })
                 });
                 if matches!(sent, Some(Err(_))) {
@@ -254,22 +248,32 @@ fn tell(tx: &mpsc::UnboundedSender<StageFrame>, told: &mut Vec<String>, now: Vec
     *told = now;
 }
 
-/// A picture whose edges fade to nothing as `fade` says, and the color of its right and bottom
-/// edge. `bgra` are the picture's own bytes.
-pub(crate) fn melted_picture(
+/// A frame ready for the stage, and the light around it.
+pub struct LitPicture {
+    pub image: Arc<RenderImage>,
+    /// Drawn behind and around `image` (`light_field::glow_rect`).
+    pub glow: Arc<RenderImage>,
+    /// The color of its right and bottom edge, red first, for the light behind the window.
+    pub spill: [u8; 3],
+}
+
+/// Makes the stage's picture from a frame's own bytes.
+pub(crate) fn lit_picture(
     width: u32,
     height: u32,
     mut bgra: Vec<u8>,
     fade: StageFade,
-) -> Option<(Arc<RenderImage>, [u8; 3])> {
+) -> Option<LitPicture> {
     let (w, h) = (width as usize, height as usize);
-    // The color is worked out per channel, so its order is the bytes' order.
+    // The colors are worked out per channel, so their order is the bytes' order.
     let [blue, green, red] = spill_color(&bgra, w, h);
+    let glow = Glow::around(&bgra, w, h)?;
     fade.apply(&mut bgra, w, h);
-    Some((
-        bgra_to_render_image(width, height, bgra)?,
-        [red, green, blue],
-    ))
+    Some(LitPicture {
+        image: bgra_to_render_image(width, height, bgra)?,
+        glow: bgra_to_render_image(glow.width as u32, glow.height as u32, glow.pixels)?,
+        spill: [red, green, blue],
+    })
 }
 
 /// One frame's width, height and RGBA pixels, or `None` when its scene is gone.
@@ -328,29 +332,10 @@ mod tests {
     }
 
     #[test]
-    fn a_melted_picture_gives_its_edge_color_as_red_green_blue() {
+    fn a_lit_picture_is_whole_and_gives_its_edge_color_as_red_green_blue() {
         let bgra = [0, 32, 64, 255].repeat(320 * 180);
-        let corner = StageFade {
-            melt: Melt::Corner,
-            ..StageFade::default()
-        };
-        let (image, spill) = melted_picture(320, 180, bgra.clone(), corner).expect("a picture");
-        assert_eq!(spill, [64, 32, 0]);
-        let grown = StageFade {
-            open: StageFade::STEPS,
-            ..corner
-        };
-        let (whole, _) = melted_picture(320, 180, bgra, grown).expect("a picture");
-        let whole = whole.as_bytes(0).expect("bytes");
-        assert!(
-            whole.iter().skip(3).step_by(4).all(|alpha| *alpha == 255),
-            "a film over the whole window has no soft edge"
-        );
-        let bytes = image.as_bytes(0).expect("bytes");
-        assert_eq!(bytes[..4], [0, 32, 64, 255], "the top left corner stays");
-        assert!(
-            bytes[bytes.len() - 1] < 8,
-            "the bottom right corner is gone"
-        );
+        let lit = lit_picture(320, 180, bgra.clone(), StageFade::default()).expect("a picture");
+        assert_eq!(lit.spill, [64, 32, 0]);
+        assert_eq!(lit.image.as_bytes(0).expect("bytes"), bgra);
     }
 }

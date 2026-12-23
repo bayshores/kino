@@ -8,14 +8,13 @@ use super::side::PanelRoom;
 use super::timeline::SHOT_STRIP_TOTAL_H;
 use super::{ActiveResize, KinoWorkspaceView, PanelResizeDrag, PanelResizeKind};
 use crate::input::ActiveTextField;
-use crate::stage::{StageOptions, TRANSPORT_BELOW_H, render_stage_with_options};
+use crate::stage::{
+    FILM_TOP, StageOptions, TRANSPORT_BELOW_H, film_side, render_stage_with_options,
+};
 use crate::theme::{Breakpoint, Geometry, KinoTheme};
 
 /// Space between the boxes of the scrolling page of a narrow window.
 const NARROW_GAP: f32 = 10.0;
-/// The room under the window's top right corner while the title and Export stand there, over the
-/// video, because the side panel is shut or under the stage.
-const FLOATING_HEAD_ROOM: f32 = 66.0;
 
 impl KinoWorkspaceView {
     pub(super) fn apply_panel_resize(
@@ -159,9 +158,7 @@ impl KinoWorkspaceView {
             grow: self.stage_max_anim.value_at(crate::motion::now()),
             saved: self.film.saved.value_at(crate::motion::now()),
             row_gone: self.row_gone(),
-            film_bars: self.film.bars.clone(),
             show_voice_caption: false,
-            corner_top: 14.0,
             show_safe_area: self.show_safe_area,
             show_grid: self.show_grid,
             show_bounds: self.show_bounds,
@@ -181,9 +178,9 @@ impl KinoWorkspaceView {
         }
     }
 
-    /// Windows from `BREAKPOINT_MEDIUM` up: the video starts in the window's top left corner, the
+    /// Windows from `BREAKPOINT_MEDIUM` up: the video stands under the window buttons, the
     /// transport row and the timeline are under it, and the side panel takes the full height on
-    /// the right. No margin, gap or bar: at 1440x940 the video is 1120x630 and the panel 320.
+    /// the right.
     pub(super) fn render_wide_stage(
         &mut self,
         theme: &KinoTheme,
@@ -271,7 +268,6 @@ impl KinoWorkspaceView {
                     && (drawer_w <= 1.0
                         || (idle_rail && drawer_w <= Geometry::DRAWER_RAIL_W + 4.0))
                     && self.agent_acts(),
-                corner_top: 14.0 + (FLOATING_HEAD_ROOM - 14.0) * head_shown,
                 ..self.stage_options(viewport_w, redo_popover_t)
             },
         );
@@ -282,7 +278,8 @@ impl KinoWorkspaceView {
             .flex_shrink_0()
             .flex()
             .flex_col()
-            .overflow_hidden()
+            // The growing film reaches past this column, under the panel that fades away.
+            .when(keep >= 1.0, |el| el.overflow_hidden())
             .child(stage_el);
         if timeline_h >= 1.0 && row_gone > 0.996 {
             left_column = left_column.child(div().h(px(timeline_h)).flex_shrink_0());
@@ -439,9 +436,10 @@ impl KinoWorkspaceView {
     ) -> AnyElement {
         let reduce_motion = self.state.settings.reduce_motion;
         let (body_h, col_w) = (viewport_h, viewport_w);
-        self.stage_origin = (0.0, 0.0);
-        let under_stage_h = TRANSPORT_BELOW_H;
-        let natural_frame_h = col_w * (self.state.project.height.max(1) as f32)
+        self.stage_origin = (0.0, f32::from(self.narrow_scroll.offset().y));
+        let around_film_h = FILM_TOP + TRANSPORT_BELOW_H;
+        let natural_frame_h = (col_w - 2.0 * film_side(col_w))
+            * (self.state.project.height.max(1) as f32)
             / (self.state.project.width.max(1) as f32);
         let frame_h = natural_frame_h.clamp(160.0, (body_h * 0.44).max(200.0));
         // A film that plays grows over the timeline and the panel; `keep` is what is left of them.
@@ -450,7 +448,7 @@ impl KinoWorkspaceView {
                 .stage_max_anim
                 .sample(window, reduce_motion)
                 .clamp(0.0, 1.0);
-        let stage_h = frame_h + under_stage_h;
+        let stage_h = frame_h + around_film_h;
         let stage_h = stage_h + (body_h - stage_h) * (1.0 - keep);
         let shown = (keep * 2.0 - 1.0).clamp(0.0, 1.0);
         let row_gone = self.row_gone();
@@ -486,7 +484,6 @@ impl KinoWorkspaceView {
             StageOptions {
                 compact_under_stage: true,
                 show_voice_caption: !self.state.drawer_open && keep > 0.5 && self.agent_acts(),
-                corner_top: FLOATING_HEAD_ROOM,
                 ..self.stage_options(viewport_w, redo_popover_t)
             },
         );
@@ -494,6 +491,7 @@ impl KinoWorkspaceView {
 
         let mut scroll_body = div()
             .id("narrow-workspace-scroll")
+            .track_scroll(&self.narrow_scroll)
             .flex_1()
             .min_h(px(0.0))
             .w_full()

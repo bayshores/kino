@@ -1,79 +1,74 @@
-//! The light behind the window, and the stage's picture with its edges melted into that light.
+//! The light behind the window, and the stage's picture with its own light around it.
 
 use std::sync::Arc;
 
-use gpui::{AnyElement, Context, ImageId, RenderImage, Window, div, prelude::*};
+use gpui::{
+    AnyElement, Context, ImageId, ObjectFit, RenderImage, Window, div, img, prelude::*, px,
+};
 
 use super::KinoWorkspaceView;
-use crate::light_field::{Melt, MoodHold, StageFade, StageRect, mood_of, shown_mood};
-use crate::stage_frames::melted_picture;
+use crate::light_field::{MoodHold, StageFade, StageRect, glow_rect, mood_of, shown_mood};
+use crate::stage_frames::{LitPicture, lit_picture};
 use crate::stage_word::{WORD_STAYS, WordsSaid};
 use crate::theme::KinoTheme;
 
-/// The stage's picture with melted edges, kept until another picture takes its place.
-pub(super) struct Melted {
-    /// The picture it was made from: itself for a frame that was drawn melted.
-    pub of: ImageId,
-    pub image: Arc<RenderImage>,
-    pub fade: StageFade,
-    /// The color its right and bottom edge give to the light.
-    pub spill: [u8; 3],
+/// The stage's picture, kept until another picture takes its place.
+pub(super) struct Lit {
+    /// The picture it was made from: itself for a frame that was drawn for the stage.
+    of: ImageId,
+    fade: StageFade,
+    picture: LitPicture,
 }
+
+impl Lit {
+    pub fn new(of: ImageId, picture: LitPicture, fade: StageFade) -> Self {
+        Self { of, fade, picture }
+    }
+}
+
+/// How strong the video's light is on the light theme's page.
+const GLOW_ON_LIGHT: f32 = 0.45;
 
 impl KinoWorkspaceView {
     /// The picture for the stage: the video's latest frame, or, until that is drawn, its card
-    /// picture, so an opened video never shows an empty stage first. The live stage gets it with
-    /// melted edges; the views that ask something show it whole.
+    /// picture, so an opened video never shows an empty stage first.
     pub(super) fn stage_picture(&mut self) -> Option<Arc<RenderImage>> {
         let whole = self
             .video_image
             .clone()
             .or_else(|| crate::projects::cached_poster(&self.state.project.id));
         let Some(whole) = whole else {
-            self.keep_melted(None);
+            self.keep_lit(None);
             return None;
         };
         let fade = self.stage_fade();
-        if fade.melt == Melt::None {
-            return Some(whole);
-        }
-        // A frame that was drawn melted stays until the next one is drawn.
-        if let Some(kept) = self
-            .melted
-            .as_ref()
-            .filter(|kept| kept.of == whole.id && (kept.fade == fade || kept.image.id == whole.id))
-        {
-            return Some(kept.image.clone());
+        // A frame that was drawn for the stage stays until the next one is drawn.
+        if let Some(kept) = self.lit.as_ref().filter(|kept| {
+            kept.of == whole.id && (kept.fade == fade || kept.picture.image.id == whole.id)
+        }) {
+            return Some(kept.picture.image.clone());
         }
         let size = whole.size(0);
         let made = whole.as_bytes(0).and_then(|bgra| {
-            melted_picture(
+            lit_picture(
                 size.width.0 as u32,
                 size.height.0 as u32,
                 bgra.to_vec(),
                 fade,
             )
         });
-        let Some((image, spill)) = made else {
+        let Some(made) = made else {
             return Some(whole);
         };
-        self.keep_melted(Some(Melted {
-            of: whole.id,
-            image: image.clone(),
-            fade,
-            spill,
-        }));
+        let image = made.image.clone();
+        self.keep_lit(Some(Lit::new(whole.id, made, fade)));
         Some(image)
     }
 
-    /// How the picture's edges fade now, while the film stands in its corner, grows or is saved.
+    /// How the picture fades now: only the saved film's lower part does.
     pub(super) fn stage_fade(&self) -> StageFade {
-        let now = crate::motion::now();
         StageFade {
-            melt: self.stage_melt(),
-            open: StageFade::step(self.stage_max_anim.value_at(now)),
-            bars: self.film.bars.get(),
-            foot: StageFade::step(self.film.saved.value_at(now)),
+            foot: StageFade::step(self.film.saved.value_at(crate::motion::now())),
         }
     }
 
@@ -82,23 +77,11 @@ impl KinoWorkspaceView {
         self.light.rise_from_dark();
     }
 
-    /// Which edges of the picture melt: a video that fills its room's width starts in the
-    /// window's corner, any other stands in the middle.
-    pub(super) fn stage_melt(&self) -> Melt {
-        if !self.state.stage_shows_video() {
-            Melt::None
-        } else if self.stage_frame_place.get().0 > 0.5 {
-            Melt::Middle
-        } else {
-            Melt::Corner
-        }
-    }
-
-    /// The film starts in the window's corner, so it lies under the window buttons.
+    /// The film is grown over the window, so it lies under the window buttons.
     pub(super) fn picture_under_window_buttons(&self) -> bool {
         self.video_on_screen()
             && !self.state.stage_awaiting_visuals()
-            && self.stage_melt() == Melt::Corner
+            && self.stage_max_anim.value_at(crate::motion::now()) > 0.5
     }
 
     /// Takes over what the person changed in macOS while another app was in front. "Increase
@@ -118,13 +101,14 @@ impl KinoWorkspaceView {
         }
     }
 
-    /// Puts `next` in place of the melted picture and gives the old one's memory back. A frame
-    /// that was drawn melted is the stage's own picture, which is given back where it is replaced.
-    pub(super) fn keep_melted(&mut self, next: Option<Melted>) {
-        if let Some(old) = std::mem::replace(&mut self.melted, next)
-            && old.of != old.image.id
-        {
-            self.retired_images.push(old.image);
+    /// Puts `next` in place of the stage's picture and gives the old one's memory back. A frame
+    /// that was drawn for the stage is given back where it is replaced.
+    pub(super) fn keep_lit(&mut self, next: Option<Lit>) {
+        if let Some(old) = std::mem::replace(&mut self.lit, next) {
+            self.retired_images.push(old.picture.glow);
+            if old.of != old.picture.image.id {
+                self.retired_images.push(old.picture.image);
+            }
         }
     }
 
@@ -179,20 +163,18 @@ impl KinoWorkspaceView {
             && !self.state.stage_awaiting_visuals();
         self.light.set_mood(shown_mood(&self.state));
         self.light.set_spill(
-            self.melted
+            self.lit
                 .as_ref()
                 .filter(|_| film_shows)
-                .map(|melted| melted.spill),
+                .map(|lit| lit.picture.spill),
         );
+        let (left, top) = self.stage_origin;
+        let (x, y) = self.stage_frame_place.get();
+        let (w, h) = self.stage_frame_size.get();
+        let place = [left + x, top + y, w, h];
         if film_shows && self.layout_at_rest() {
-            let (left, top) = self.stage_origin;
-            let (x, y) = self.stage_frame_place.get();
-            let (w, h) = self.stage_frame_size.get();
-            self.light.set_stage(StageRect::of_window(
-                [left + x, top + y, w, h],
-                viewport_w,
-                viewport_h,
-            ));
+            self.light
+                .set_stage(StageRect::of_window(place, viewport_w, viewport_h));
         }
         let light = self.light.layer(theme, window, cx);
         // A film that plays large has a dark room in both themes; a saved one keeps its light.
@@ -202,19 +184,44 @@ impl KinoWorkspaceView {
         } else {
             self.stage_max_anim.value_at(now) * (1.0 - self.film.saved.value_at(now))
         };
-        if grown < 0.01 {
-            return light;
-        }
+        let glow = self.lit.as_ref().map(|lit| lit.picture.glow.clone());
+        // The saved film's words stand where its lower edge was.
+        let most = 1.0 - self.film.saved.value_at(now).clamp(0.0, 1.0);
+        // On the light page a dark film's light reads as a heavy shadow, so it is fainter there.
+        let most = if theme.mode.is_dark() {
+            most
+        } else {
+            most * (GLOW_ON_LIGHT + (1.0 - GLOW_ON_LIGHT) * grown.clamp(0.0, 1.0))
+        };
+        let around = crate::motion::presence(
+            "stage-glow",
+            film_shows && glow.is_some() && !self.stage_picture_away(),
+            move |t| {
+                let [x, y, w, h] = glow_rect(place);
+                div()
+                    .absolute()
+                    .left(px(x))
+                    .top(px(y))
+                    .w(px(w))
+                    .h(px(h))
+                    .opacity(t * most)
+                    .children(glow.map(|glow| img(glow).size_full().object_fit(ObjectFit::Fill)))
+            },
+        );
         div()
             .absolute()
             .inset_0()
+            .overflow_hidden()
             .child(light)
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .bg(crate::theme::hex(0x0a0d0e).opacity(grown.min(1.0))),
-            )
+            .when(grown >= 0.01, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .bg(crate::theme::hex(0x0a0d0e).opacity(grown.min(1.0))),
+                )
+            })
+            .child(around)
             .into_any_element()
     }
 
