@@ -117,10 +117,9 @@ cargo run --release -p kino-app -- --snapshot /tmp/kino-snap.png         # offsc
   `ui_rules::claim_control`; debug builds and `every_screen_has_no_redundant_controls` fail if
   a screen duplicates a role.
 - No cheap gradients or radar sweeps (Rule R7): never paint repeating slice-sweep shimmers or
-  raw unlayered animated gradients on buttons or tiles. Animated highlight states must route
-  through optical primitives in `components.rs` (such as `paint_luminous_bezel_surface`: thin
-  illuminated bezel, recessed anodized cap, GPU inset glow, calm period >= 5s). Enforced by
-  `kino-ui`'s `no_cheap_gradients_or_radar_sweeps` test.
+  raw unlayered animated gradients on buttons or tiles. Light under a control comes from
+  `cinema::button` (`.lit`, `.glow`) or `cinema::lit_box`; one that loops takes 5 s or longer.
+  Enforced by `kino-ui`'s `no_cheap_gradients_or_radar_sweeps` test.
 - No small gray labels (Rule R8): never set small dimmed text beside or under a value, such as a
   gray "of 0:46" next to the time. Give facts people need (such as the video length) full size and
   full-strength ink; remove the rest.

@@ -453,7 +453,9 @@ fn lit(
     follow_pointer(el, &state, cx)
 }
 
-/// Tells the light of `el` where the pointer is and when it presses.
+/// Tells the light of `el` where the pointer is and when it presses. As `Reach::control`, a mouse
+/// click leaves the keyboard where it was, so the next Space or Enter goes to the note being
+/// typed and does not press this again.
 fn follow_pointer(el: Stateful<Div>, state: &gpui::Entity<Lit>, cx: &App) -> Stateful<Div> {
     let reduce_motion = motion_reduced(cx);
     let state = state.clone();
@@ -483,7 +485,8 @@ fn follow_pointer(el: Stateful<Div>, state: &gpui::Entity<Lit>, cx: &App) -> Sta
     })
     .on_mouse_down(MouseButton::Left, {
         let state = state.clone();
-        move |event, _, cx| {
+        move |event, window, cx| {
+            window.prevent_default();
             let at = event.position;
             state.update(cx, |lit, _| {
                 lit.hit = Some((crate::motion::now(), lit.place_of(at)));
@@ -836,14 +839,9 @@ impl RenderOnce for Button {
             None => el.flex_shrink_0(),
         };
         let live = !self.disabled;
-        // As `Reach::control`: a mouse click leaves the keyboard where it was, so the next Space
-        // or Enter goes to the note being typed and does not press this again.
         let el = el.when(live, |el| {
             el.cursor_pointer()
                 .tab_index(0)
-                .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
-                    window.prevent_default();
-                })
                 .focus_visible(move |s| s.border_color(ink))
         });
         let rest = if live { self.lit } else { 0.0 };
@@ -1347,8 +1345,10 @@ mod tests {
         assert!(Rc::ptr_eq(&steps, &mark_steps(play)));
     }
 
-    /// A button, a disabled button and a choice row that note what was pressed.
+    /// A button, a disabled button, a choice row and a lit box that note what was pressed.
     struct Panel {
+        /// Has the keyboard, as the note a person is writing does.
+        note: gpui::FocusHandle,
         pressed: Vec<String>,
         picked: usize,
     }
@@ -1359,6 +1359,8 @@ mod tests {
             let sent = cx.listener(|panel, _: &ClickEvent, _, _| panel.pressed.push("send".into()));
             let stopped =
                 cx.listener(|panel, _: &ClickEvent, _, _| panel.pressed.push("stop".into()));
+            let opened =
+                cx.listener(|panel, _: &ClickEvent, _, _| panel.pressed.push("tile".into()));
             let pick = cx.listener(|panel, at: &usize, _, _| panel.picked = *at);
             div()
                 .w(px(400.0))
@@ -1373,24 +1375,39 @@ mod tests {
                     choice_row("shape", "Shape", ["Wide", "Tall"], self.picked, &theme)
                         .on_pick(move |at, window, cx| pick(&at, window, cx)),
                 )
+                .child({
+                    let tile = div().id("tile").w(px(400.0)).h(px(40.0)).on_click(opened);
+                    lit_box("tile-light", tile, 9.0, ink(&theme), 0.0, &theme, div())
+                })
+                .child(div().w(px(9.0)).h(px(9.0)).track_focus(&self.note))
         }
     }
 
     #[gpui::test]
     fn buttons_and_choices_answer_the_mouse_and_the_keyboard(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| cx.set_reduce_motion(true));
-        let (panel, cx) = cx.add_window_view(|_, _| Panel {
+        let (panel, cx) = cx.add_window_view(|_, cx| Panel {
+            note: cx.focus_handle(),
             pressed: Vec::new(),
             picked: 0,
         });
         let click = |x: f32, y: f32, cx: &mut gpui::VisualTestContext| {
             cx.simulate_click(point(px(x), px(y)), gpui::Modifiers::default());
         };
+        panel.update_in(cx, |panel, window, cx| window.focus(&panel.note, cx));
         click(200.0, 19.0, cx);
         click(200.0, 57.0, cx);
         panel.read_with(cx, |panel, _| assert_eq!(panel.pressed, ["send"]));
         click(300.0, 100.0, cx);
         panel.read_with(cx, |panel, _| assert_eq!(panel.picked, 1));
+        // The mouse leaves the keyboard in the note being written.
+        let writing = |cx: &mut gpui::VisualTestContext| {
+            panel.update_in(cx, |panel, window, _| panel.note.is_focused(window))
+        };
+        assert!(writing(cx), "a choice took the keyboard");
+        click(200.0, 150.0, cx);
+        panel.read_with(cx, |panel, _| assert_eq!(panel.pressed, ["send", "tile"]));
+        assert!(writing(cx), "a lit box took the keyboard");
         // The disabled button is skipped: after Send, Tab reaches the first choice.
         cx.update(|window, cx| {
             window.blur(cx);
@@ -1402,7 +1419,7 @@ mod tests {
             keystroke: gpui::Keystroke::parse("enter").expect("enter"),
         });
         panel.read_with(cx, |panel, _| {
-            assert_eq!((panel.picked, panel.pressed.len()), (0, 1));
+            assert_eq!((panel.picked, panel.pressed.len()), (0, 2));
         });
     }
 }

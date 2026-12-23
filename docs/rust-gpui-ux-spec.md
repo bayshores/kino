@@ -55,8 +55,6 @@ The native GPUI workspace (`crates/kino-ui/src/shell.rs`) organizes all workflow
 | **`Activity`** (View 2) | Live tool calls, grouped turns with inline before/after turn diff (`turn_review.rs`), `u` Undo (`rewind_inline.rs`), inline inspected-frame filmstrips (`See`), `Details` raw call toggle (`t`), `/` filter, saved/studied references, and automatic multi-agent `Crew` controls when 2+ agents run. |
 | **`Project`** (View 3) | Brief, Plan, Stops, Quality Checks (click jumps straight to frame), Media (`Add files`), and Renders (with Finder reveal), strictly omitting every empty section. |
 
-**Idle Rail Behavior**: When no agent has worked for 2 minutes and nothing waits for the user, the side drawer quietly folds to a slim `36px` edge rail (when not explicitly pinned open by the topbar `Chat` button), maximizing stage breathing room.
-
 ### 1C. Consolidated GPUI Overlays (`crates/kino-ui/src/overlays.rs`, `notices.rs`, `whats_new.rs`)
 
 | Overlay | Behavior |
@@ -108,12 +106,10 @@ All dimensions below are centralized in `crates/kino-ui/src/theme.rs` and `crate
 | `TIMELINE_OPEN_H` | `clamp(250px, 28vh, 350px)` (`clamp(220px, 31vh, 250px)` at `h<=740`; `clamp(180px, 30vh, 210px)` at `h<=620`) | Expanded full timeline inside crisp `1px solid line` hairline border. |
 | `TIMELINE_HEADER_H` | `26.0 px` | Timeline zoom bar (`-`, `+`, Fit) inside timeline border. |
 | `TIMELINE_RULER_H` | `36.0 px` (`30.0 px` lane background start) | Sticky time ruler + playhead triangle (`9x7 px`) + `2px` playhead line. |
-| `TIMELINE_ROW_H` | `18.0 px` | Every layer row and story/agent sub-lane (exact whole-row scroll clipping). |
 | `TIMELINE_LABEL_W` | `clamp(116px, 12vw, 192px)` (`14.5ch..24ch`) | Sticky left layer-name column with `1px solid line` right hairline divider. |
 | `TIMELINE_BAR_H` | `7.0 px` (top offset `5.0 px`) | Layer duration bar inside 18px track lane. |
 | `SHOT_STRIP_AUDIO_H` | `12.0 px` (`8.0 px` top margin; `3.0 px` yellow agent-work underline) | Compact shot strip mode when full timeline is folded. |
 | `DRAWER_SIDE_W` | `clamp(400px, calc(100vw - 2*GUTTER - 32px - stage_w), 520px)` | Right-docked 3-view drawer on `>= 1160px`, gap `SIDE_GAP = 32.0 px`. |
-| `DRAWER_RAIL_W` | `36.0 px` | Idle-folded slim edge rail after 2 minutes of inactivity. |
 | `DRAWER_TAB_BAR_H` | `32.0 px` (tab chips `28.0 px` height, `0 10px` pad, `2px` gap) | 3-tab switcher (`Chat`, `Activity`, `Project`). |
 | `ACTIVITY_ROW_MIN_H` | `38.0 px` (`16px` icon, `10px` column gap, `24x24px` chevron) | Single agent tool-call row in `Activity`. |
 | `STATUSBAR_H` | `30.0 px` (`26.0 px` quiet Screening mode) | Bottom statusline: playback clock, checks link, live dot, hold chip. |

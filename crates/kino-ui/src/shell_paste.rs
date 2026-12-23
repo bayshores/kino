@@ -172,7 +172,6 @@ impl KinoWorkspaceView {
         }
         self.state.note_files.extend(files);
         self.state.drawer_open = true;
-        self.state.drawer_idle_rail = false;
         self.state.drawer_tab = DrawerTab::Chat;
         if !self.active_field.is_active() {
             self.active_field = ActiveTextField::ChatComposer;

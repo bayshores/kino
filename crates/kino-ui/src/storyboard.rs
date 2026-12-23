@@ -6,16 +6,13 @@
 
 use gpui::{AnyElement, Div, ElementId, FontWeight, SharedString, div, prelude::*, px};
 
-use crate::components::{
-    ChipTone, CrystalTone, OpticalMaterial, badge_chip, compact_button, optical_drop_shadows,
-    optical_surface_backdrop, page_card,
-};
+use crate::components::{OpticalMaterial, badge_chip, optical_surface_backdrop, page_card};
 use crate::input::{input_border_color, render_editable_line};
 use crate::reach::Reach;
 use crate::stage::{StageEvent, StageEventHandler};
 use crate::state::{AppState, GoYourVideo, StoryboardShot, format_short_time};
 use crate::theme::{BundledFonts, Geometry, KinoTheme};
-/// Matte look: the fixed sketch colors on this screen lose their blue tint.
+/// The fixed sketch colors on this screen lose their blue tint.
 fn hex(color: u32) -> gpui::Hsla {
     crate::theme::matte_neutral(crate::theme::hex(color))
 }
@@ -41,18 +38,6 @@ fn format_shot_duration(secs: f64) -> String {
     }
 }
 
-/// Renders the in-stage Storyboard filmstrip and inline shot note area inside `(stage_w, stage_h)`.
-pub fn render_storyboard(
-    state: &AppState,
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
-    stage_w: f32,
-    stage_h: f32,
-    on_event: Option<&StageEventHandler>,
-) -> AnyElement {
-    render_storyboard_with_draft(state, theme, fonts, stage_w, stage_h, None, false, on_event)
-}
-
 /// Renders the in-stage Storyboard with an optional active note draft and focus indicator.
 #[allow(clippy::too_many_arguments)]
 pub fn render_storyboard_with_draft(
@@ -66,15 +51,15 @@ pub fn render_storyboard_with_draft(
     on_event: Option<&StageEventHandler>,
 ) -> AnyElement {
     let return_cb = on_event.cloned();
-    let return_btn = compact_button("board-return", "Your video", false, theme).on_click(
-        move |_ev, window, cx| {
+    let return_btn = crate::cinema::button("board-return", "Your video", theme)
+        .size(crate::cinema::ButtonSize::Small)
+        .on_click(move |_ev, window, cx| {
             if let Some(handler) = &return_cb {
                 handler(StageEvent::ReturnToYourVideo);
             } else {
                 window.dispatch_action(Box::new(GoYourVideo), cx);
             }
-        },
-    );
+        });
 
     if state.storyboard.is_empty() {
         return div()
@@ -256,7 +241,7 @@ fn render_shot_card(
     fonts: &BundledFonts,
     on_event: Option<&StageEventHandler>,
 ) -> gpui::Stateful<Div> {
-    use crate::motion::{mix, mix_shadows};
+    use crate::motion::mix;
     let select_cb = on_event.cloned();
     let card_id = ElementId::Name(SharedString::from(format!("board-shot-{idx}")));
     let card_name = format!(
@@ -265,10 +250,6 @@ fn render_shot_card(
         shot.title,
         format_shot_duration(shot.duration_secs)
     );
-    let card_mat = OpticalMaterial::LiquidGlass {
-        sheet: false,
-        over_stage: false,
-    };
 
     let preview_bg = match idx % 3 {
         0 => crate::theme::hex(0x151b22),
@@ -296,16 +277,15 @@ fn render_shot_card(
         );
 
     if shot.note.is_some() {
-        meta_row = meta_row.child(badge_chip("Note", ChipTone::Neutral, theme, fonts));
+        meta_row = meta_row.child(badge_chip("Note", theme, fonts));
     }
 
-    let lit_badge = OpticalMaterial::AuroFlow(CrystalTone::Sapphire);
+    let lit_badge = OpticalMaterial::AuroFlow;
     let quiet_badge = OpticalMaterial::LiquidGlass {
         sheet: false,
         over_stage: true,
     };
     let clear = hexa(0x00000000);
-    let matte = crate::theme::matte_look();
     // The number's backdrop: one material at rest, both cross-fading while the pick moves.
     let badge_backdrop = |el: Div| {
         if sel <= 0.0 {
@@ -324,11 +304,6 @@ fn render_shot_card(
                 .child(layer(lit_badge, sel))
         }
     };
-    let number_ink = if matte {
-        hex(0xf4f7fc)
-    } else {
-        mix(hex(0xf4f7fc), theme.sapphire_ink, sel)
-    };
 
     {
         div()
@@ -338,42 +313,18 @@ fn render_shot_card(
             .size_full()
             .rounded(px(14.0))
             .relative()
-            // The border is always there and its color fades in, so picking a card never
-            // moves what is inside it.
-            .when(!matte, |el| {
-                el.border_1()
-                    .border_color(mix(clear, theme.sapphire_rim, sel))
-            })
-            .when(sel > 0.0 && matte, |el| {
+            .when(sel > 0.0, |el| {
                 el.bg(mix(clear, theme.fg0.opacity(0.09), sel))
-            })
-            .when(!matte, |el| {
-                el.shadow(mix_shadows(
-                    &optical_drop_shadows(card_mat, false, theme),
-                    &optical_drop_shadows(card_mat, true, theme),
-                    sel,
-                ))
             })
             .flex()
             .flex_col()
             .overflow_hidden()
             .cursor_pointer()
             .child(crate::components::surface_wash(14.0, theme))
-            .hover({
-                let hover_border = if crate::theme::matte_look() {
-                    gpui::transparent_black()
-                } else {
-                    theme.sapphire_rim
-                };
-                move |s| s.border_color(hover_border)
-            })
             .on_click(move |_ev, _window, _cx| {
                 if let Some(handler) = &select_cb {
                     handler(StageEvent::SelectStoryboardShot(idx));
                 }
-            })
-            .when(!matte, |el| {
-                el.child(optical_surface_backdrop(card_mat, 14.0, theme))
             })
             // Visual frame tile
             .child(
@@ -395,11 +346,6 @@ fn render_shot_card(
                                 .w(px(26.0))
                                 .h(px(26.0))
                                 .rounded(px(8.0))
-                                .shadow(mix_shadows(
-                                    &optical_drop_shadows(quiet_badge, false, theme),
-                                    &optical_drop_shadows(lit_badge, false, theme),
-                                    sel,
-                                ))
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -407,7 +353,7 @@ fn render_shot_card(
                                 .text_size(px(Geometry::TEXT_MONO_META))
                                 .font_weight(FontWeight::BOLD)
                                 // The number sits on the dark shot picture in both themes.
-                                .text_color(number_ink),
+                                .text_color(hex(0xf4f7fc)),
                         )
                         .child(shot.index.to_string()),
                     ),

@@ -21,10 +21,9 @@ use crate::topbar::{render_panel_head, render_title_pill, title_w};
 const GLOW_ROOM: f32 = 30.0;
 
 /// How the side panel is drawn while its box is `shown_w` wide: the width to lay it out at
-/// and its opacity. The rail keeps the box's own width; the full panel keeps `full_w` and
-/// fades with how much of it shows.
-pub(super) fn gliding_drawer_layout(shown_w: f32, full_w: f32, rail: bool) -> (f32, f32) {
-    if rail || full_w <= shown_w {
+/// and its opacity. The panel keeps `full_w` and fades with how much of it shows.
+pub(super) fn gliding_drawer_layout(shown_w: f32, full_w: f32) -> (f32, f32) {
+    if full_w <= shown_w {
         (shown_w, 1.0)
     } else {
         (full_w, (shown_w / full_w).clamp(0.0, 1.0))
@@ -43,29 +42,21 @@ pub(super) struct PanelRoom {
 
 impl KinoWorkspaceView {
     /// How wide the side panel's box is this frame when it docks beside the stage: gliding
-    /// between closed (0), the rail and `full_w`, or right at the pointer while its edge is
+    /// between closed (0) and `full_w`, or right at the pointer while its edge is
     /// dragged. The stage's grow (`+`) is not in it; multiply that in after.
     pub(super) fn side_width(&mut self, full_w: f32, window: &mut Window) -> f32 {
         let reduce_motion = self.state.settings.reduce_motion;
         let show_drawer = self.state.drawer_open;
-        let idle_rail = self.state.drawer_idle_rail && !self.state.drawer_pinned;
-        let target_w = if !show_drawer {
-            0.0
-        } else if idle_rail {
-            Geometry::DRAWER_RAIL_W
-        } else {
-            full_w
-        };
+        let target_w = if show_drawer { full_w } else { 0.0 };
 
-        let drawer_state = (show_drawer, idle_rail);
         let resizing_drawer = self
             .active_resize
             .is_some_and(|r| r.kind == PanelResizeKind::DrawerWidth);
         if resizing_drawer {
-            self.last_drawer_state = drawer_state;
+            self.last_drawer_open = show_drawer;
             self.drawer_width_anim.snap(target_w);
-        } else if drawer_state != self.last_drawer_state {
-            self.last_drawer_state = drawer_state;
+        } else if show_drawer != self.last_drawer_open {
+            self.last_drawer_open = show_drawer;
             self.drawer_width_anim
                 .animate_to(target_w, crate::motion::now(), reduce_motion);
         } else if !self
@@ -91,8 +82,7 @@ impl KinoWorkspaceView {
         window: (f32, f32),
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let rail = self.state.drawer_idle_rail && !self.state.drawer_pinned;
-        let (layout_w, alpha) = gliding_drawer_layout(shown_w, full_w, rail);
+        let (layout_w, alpha) = gliding_drawer_layout(shown_w, full_w);
         let drawer_el =
             self.render_drawer_interactive(theme, layout_w, room, body_reveal, window, cx);
         div()
@@ -112,8 +102,7 @@ impl KinoWorkspaceView {
     }
 
     /// The side panel: Edits and Export, the agent's state, an open question, and the
-    /// conversation with the composer; or only the rail while it is folded. See
-    /// `PanelRoom` for `room`.
+    /// conversation with the composer. See `PanelRoom` for `room`.
     /// `body_reveal` is the fade and rise of the conversation while it changes.
     pub(super) fn render_drawer_interactive(
         &self,
@@ -124,8 +113,6 @@ impl KinoWorkspaceView {
         window: (f32, f32),
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let rail = (self.state.drawer_idle_rail && !self.state.drawer_pinned)
-            || width <= Geometry::DRAWER_RAIL_W + 4.0;
         let entity = cx.entity().clone();
         let on_event = move |event, window: &mut Window, cx: &mut gpui::App| {
             entity.update(cx, |view: &mut Self, cx| {
@@ -136,7 +123,7 @@ impl KinoWorkspaceView {
         // A question about pictures or takes is answered on the stage; the panel asks it.
         let on_stage = matches!(self.state.stage_mode, StageMode::Decision(_));
         let asks = self.state.decision.is_some() && (on_stage || self.state.asks_in_panel());
-        let status = (!rail).then(|| {
+        let status = {
             // However many agents there are, the conversation keeps its room. In a low panel an
             // open question comes before the agents' rows.
             let team_h = if asks && room.height < 760.0 {
@@ -147,11 +134,8 @@ impl KinoWorkspaceView {
             let on_event = on_event.clone();
             render_panel_status(&self.state, theme, team_h, room.controls, on_event)
                 .into_any_element()
-        });
-        let chat = self.render_chat_panel(theme, width, status, body_reveal, window, cx);
-        if rail {
-            return chat;
-        }
+        };
+        let chat = self.render_chat_panel(theme, width, Some(status), body_reveal, window, cx);
         let top = div()
             .id("panel-top")
             .w_full()

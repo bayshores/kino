@@ -651,14 +651,12 @@ impl WorkspaceSyncPayload {
                 }
                 if !known_decision && state.asks_in_panel() {
                     state.drawer_open = true;
-                    state.drawer_idle_rail = false;
                 }
             } else if matches!(state.stage_mode, StageMode::Decision(_))
                 || (state.stage_mode == StageMode::NewVideo && switched_project)
             {
                 state.stage_mode = StageMode::Live;
                 state.drawer_open = true;
-                state.drawer_idle_rail = false;
             }
         } else {
             state.project = ProjectMeta {
@@ -2007,8 +2005,6 @@ pub fn build_clean_empty_state(
         stage_mode: StageMode::NewVideo,
         drawer_tab: DrawerTab::Chat,
         drawer_open: false,
-        drawer_pinned: false,
-        drawer_idle_rail: false,
         timeline_open: false,
         panel_sizes: crate::state::PanelSizes::default(),
         follow_agent: true,
