@@ -108,7 +108,9 @@ cargo run --release -p kino-app -- --snapshot /tmp/kino-snap.png         # offsc
   directly before going through the server or UI. Keep tests fast and isolated from any open app
   or real data folder.
 - A change people can see in the app gets one short line in `crates/kino-ui/whats-new.md`
-  (the app's What's new).
+  (the app's What's new). One of the day's three biggest gets a title, a sentence and a real
+  picture of the app instead: `python3 scripts/whats-new-pictures.py` takes it, you look at it, and
+  a `kino-ui` test fails without it.
 - UI stays put: hover and picks never move or resize a box. Content changes cross-fade, sizes
   that must change ease, and picked words keep their width (`components::steady_weight`).
   `kino-ui`'s `ui_rules` test and the steady-menu check in `headless_render` enforce it.

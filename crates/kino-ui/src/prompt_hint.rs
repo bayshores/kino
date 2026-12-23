@@ -9,7 +9,7 @@ use gpui::{
     canvas, div, point, px, transparent_black,
 };
 
-use crate::motion::{EASE_IN, EASE_OUT, mix, motion_reduced};
+use crate::motion::{EASE_IN, EASE_OUT, mix, motion_reduced, wake_at};
 
 /// How long all letters of a hint take to come in, and one letter of it.
 const ENTER: Duration = Duration::from_millis(1500);
@@ -181,15 +181,7 @@ impl RenderOnce for PromptHint {
         match wake {
             Wake::Never => {}
             Wake::Frame => window.request_animation_frame(),
-            Wake::At(due) => {
-                let view = window.current_view();
-                cx.spawn(async move |cx| {
-                    let wait = due.saturating_duration_since(now);
-                    cx.background_executor().timer(wait).await;
-                    cx.update(|cx| cx.notify(view));
-                })
-                .detach();
-            }
+            Wake::At(due) => wake_at(due, window, cx),
         }
         let words = self.lines.get(pose.line).cloned().unwrap_or_default();
         let (color, ink) = (self.color, self.ink);

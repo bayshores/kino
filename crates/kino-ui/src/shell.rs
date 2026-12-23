@@ -7813,10 +7813,12 @@ impl Render for KinoWorkspaceView {
             let compact =
                 !crate::whats_new::card_fits(f32::from(size.width), f32::from(size.height));
             root = root.child(crate::whats_new::render_whats_new_card(
-                // One question at a time: the news waits behind the permissions.
-                self.state.whats_new_card && self.state.overlay != OverlayState::Permissions,
+                // One thing at a time: the news waits behind the permissions, the row of
+                // projects and the tools page.
+                self.state.whats_new_card
+                    && self.state.overlay != OverlayState::Permissions
+                    && !(self.state.home_vault_open || self.state.tools_open),
                 compact,
-                &theme,
                 &self.fonts,
                 cx.listener(|view, _, _, cx| {
                     view.close_whats_new();

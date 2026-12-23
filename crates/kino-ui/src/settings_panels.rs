@@ -74,7 +74,7 @@ where
         SettingsSection::Performance => performance_panel(state, theme, on_event),
         SettingsSection::Storage => storage_panel(state, theme, on_event),
         SettingsSection::Icon => icon_panel(state, panel_w, theme, on_event),
-        SettingsSection::Updates => updates_panel(state, theme, fonts, on_event),
+        SettingsSection::Updates => updates_panel(state, panel_w, theme, fonts, on_event),
     };
     body.into_any_element()
 }
@@ -1928,7 +1928,13 @@ pub(crate) fn update_step(
     }
 }
 
-fn updates_panel<F>(state: &AppState, theme: &KinoTheme, fonts: &BundledFonts, on_event: &F) -> Div
+fn updates_panel<F>(
+    state: &AppState,
+    panel_w: f32,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    on_event: &F,
+) -> Div
 where
     F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
 {
@@ -1974,5 +1980,7 @@ where
             ),
         ))
         .child(group_title("What's new", fonts))
-        .child(crate::whats_new::render_whats_new_list(theme))
+        .child(crate::whats_new::render_whats_new_list(
+            panel_w, theme, fonts,
+        ))
 }
