@@ -581,10 +581,11 @@ async fn footage_facts(
             "words": null, "samples": null, "sound": null,
         });
         if !picture {
-            let measured = Box::pin(crate::footage_measure::footage(
+            let measured = Box::pin(crate::footage_measure::clip_footage(
+                svc,
+                record,
                 &file,
                 (width, height, duration),
-                svc.config().repo_root.clone(),
             ))
             .await;
             match measured {

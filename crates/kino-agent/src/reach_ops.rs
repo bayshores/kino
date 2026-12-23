@@ -698,6 +698,8 @@ pub async fn apply(
         "frame" => Box::pin(crate::frame_op::apply(svc, doc, op, fonts)).await,
         "mark_subject" => crate::subject_op::apply(doc, op),
         "frame_shot" => crate::frame_shot_op::apply(svc, doc, op),
+        // Only place {on, of}: the other forms of place are not reach ops (`edit` sends this one).
+        "place" => Box::pin(crate::face_place::apply(svc, doc, op, fonts)).await,
         "track" => Box::pin(crate::track_op::track(svc, doc, op)).await,
         "pin" => crate::track_op::pin(doc, op),
         "stabilize" => Box::pin(crate::stabilize_op::apply(svc, doc, op)).await,
