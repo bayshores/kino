@@ -6,11 +6,14 @@
     python3 scripts/code-health.py --self-test  prove that each check still catches its mistake
 
 The problems the code already had are recorded in scripts/code-health.json. They may shrink but
-never grow, and a new one fails. --update only lowers or removes records. Raising one is an edit
-by hand that also needs a sentence under "why" (docs/testing.md shows how).
+never grow, and a new one fails. A record of a problem that is gone fails too, because it would let
+the problem come back: --update removes it. --update only lowers or removes records. Raising one is
+an edit by hand that also needs a sentence under "why" (docs/testing.md shows how).
 """
 
 import argparse
+import contextlib
+import io
 import json
 import os
 import re
@@ -295,6 +298,22 @@ def lowered(now, record):
     return new
 
 
+def outdated(now, record):
+    """Records of problems that are gone. Kept, they would let the same problem come back.
+
+    A file or function that only got shorter is not one of them, so that small edits pass.
+    """
+    gone = []
+    for section in SECTIONS:
+        for key, limit in sorted(record[section].items()):
+            size = now[section].get(key, 0)
+            if not size:
+                gone.append(f"{section}: {key}")
+            elif section == "banned" and size < limit:
+                gone.append(f"{section}: {key} (now {size}, recorded {limit})")
+    return gone
+
+
 def raised_without_why(record, base):
     """Records higher than in `base` that no new sentence under "why" explains."""
     errors = []
@@ -374,8 +393,11 @@ def main():
     options = parser.parse_args()
     if options.self_test:
         return self_test()
+    return check(Path(__file__).resolve().parent.parent, options.update, options.base)
 
-    root = Path(__file__).resolve().parent.parent
+
+def check(root, update, ref):
+    """Compare the code in `root` with its record, print what to do, and return the exit code."""
     file = root / RECORD
     now = measure(root)
     if file.exists():
@@ -384,7 +406,7 @@ def main():
         except (ValueError, AttributeError, TypeError) as error:
             print(f"{RECORD} cannot be read ({error}). Repair it, or get it back with: git checkout {RECORD}")
             return 1
-    elif options.update:
+    elif update:
         record = {section: {key: limit_for(section, size) for key, size in now[section].items()} for section in SECTIONS}
         record["why"] = {}
     else:
@@ -393,10 +415,10 @@ def main():
 
     problems = new_problems(now, record)
     smaller = lowered(now, record)
-    if options.update:
+    if update:
         file.write_text(record_text(smaller), "utf-8")
         record = smaller
-    base = base_record(root, options.base)
+    base = base_record(root, ref)
     raised = raised_without_why(record, base) if base else []
 
     counts = ", ".join(f"{len(now[section])} {section}" for section in SECTIONS)
@@ -413,11 +435,22 @@ def main():
                 f'  {json.dumps(f"{section} {key}")}: "<one sentence>"'
             )
         return 1
+    gone = outdated(now, record)
+    if gone:
+        print(f"Code health: {len(gone)} recorded problem(s) are fixed or moved, but {RECORD} still allows them:\n")
+        for text in gone:
+            print(f"  - {text}")
+        print(
+            "\nThe code is fine. Only the record is out of date, and the same problem could come back unseen.\n"
+            f"Run this, then commit {RECORD} with your change:\n"
+            "  python3 scripts/code-health.py --update"
+        )
+        return 1
     print(f"Code health: no new problems. Still recorded: {counts}.")
     if base is None:
-        print(f"(Raised records were not compared: {options.base} has no {RECORD} here.)")
-    if not options.update and smaller != record:
-        print("Some records are now higher than needed. Lock in the gain: python3 scripts/code-health.py --update")
+        print(f"(Raised records were not compared: {ref} has no {RECORD} here.)")
+    if smaller != record:
+        print("Some limits are now higher than needed. You can lower them: python3 scripts/code-health.py --update")
     return 0
 
 
@@ -496,6 +529,35 @@ def self_test():
     before = read_record('{"functions": {"crates/demo/src/old.rs::long": 300}}')
     expect("moved code keeps its record", not problems_of({"new.rs": long_function}, before)[1])
     expect("the record file reads back the same", read_record(record_text(high)) == high)
+
+    with tempfile.TemporaryDirectory(prefix="kino-code-health-") as folder:
+        root = Path(folder)
+        source = root / "crates/demo/src"
+        source.mkdir(parents=True)
+        (root / RECORD).parent.mkdir()
+
+        def passes(files, update=False):
+            for name in ("a.rs", "b.rs"):
+                (source / name).write_text(files.get(name, ""), "utf-8")
+            with contextlib.redirect_stdout(io.StringIO()):
+                return check(root, update, "origin/main") == 0
+
+        renames = {"a.rs": rename + rename.replace("save", "store")}
+        for what, bad, better in (
+            ("file", {"a.rs": long_file}, {}),
+            ("function", {"a.rs": long_function}, {}),
+            ("copy", {"a.rs": one, "b.rs": other}, {"a.rs": one}),
+            ("unused name", {"a.rs": unused}, {}),
+            ("banned use", renames, {"a.rs": rename}),
+        ):
+            (root / RECORD).unlink(missing_ok=True)
+            recorded = passes(bad, update=True) and passes(bad)
+            expect(f"a fixed {what} that is still recorded is caught", recorded and not passes(better))
+            locked = passes(better, update=True) and passes(better)
+            expect(f"a fixed {what} cannot come back after --update", locked and not passes(bad))
+        (root / RECORD).unlink()
+        passes({"a.rs": "// line\n" * 1201}, update=True)
+        expect("a file that only got shorter passes", passes({"a.rs": long_file}))
 
     if failures:
         print(f"{len(failures)} self test(s) failed: scripts/code-health.py no longer catches them. Repair the script.")

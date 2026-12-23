@@ -41,7 +41,8 @@ python3 scripts/code-health.py --self-test  # prove that each check still catche
 It fails on new files over 1,000 lines, functions over 200 lines, copied functions, public code
 that nothing uses, and a few banned patterns. Tests do not count, except for copies.
 `scripts/code-health.json` records the problems that were there first: they may shrink, not grow.
-`--update` never raises a number. To raise one, edit it by hand and add the reason under `why`,
+When you fix or move one, the check fails until you run `--update` and commit the record, so that
+it cannot come back. `--update` never raises a number. To raise one, edit it by hand and add the reason under `why`,
 with its section and key: `"files crates/kino-agent/src/look.rs": "The reason."`
 
 ## Frozen parity and golden frames
