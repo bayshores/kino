@@ -32,7 +32,7 @@ A note you send while the team works reaches every agent right away.
 
 ![team 1072 394 350](whats-new/2026-12-23-team.jpg)
 
-- Your app icon stays when kino is closed
+- Your app icon stays when kino is closed.
 - What's new is a small card with pictures.
 - Your agent can film a Mac app by itself.
 - Watch kino film, and change the site as it goes.

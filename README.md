@@ -39,8 +39,8 @@ picture from an image generator.
 - **The full engine.** Layers, keyframes and easings, text animations, 68 effects, masks,
   components, captions, beat detection, and bulk create from a CSV. Agents can also draw frame by
   frame, write their own GPU effects, and fly a camera through 3D scenes.
-- **Films your site.** kino opens a web page in a window of its own, clicks through it, films it and
-  puts the clips in the video. It can record your screen too, once you allow it.
+- **Films your site or Mac app.** kino opens a web page, or a Mac app once you allow it, out of your
+  way, clicks through it, films it and puts the clips in the video. It can record your screen too.
 - **Footage.** Imported videos are split into shots, subjects can be cut out and followed, and a
   storyboard lists every shot for you to approve before the build.
 - **Sound.** Beat-matched cuts, volume fades, ducking under a voice-over, voice isolation on your
