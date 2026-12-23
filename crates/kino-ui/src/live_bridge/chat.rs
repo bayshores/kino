@@ -35,9 +35,10 @@ pub(super) async fn send_queued_now(ctx: &mut CommandCtx<'_>, queued_id: String)
             return;
         }
     };
+    let item = claim.item().clone();
     let message = Outgoing {
         steer: thread.state.is_alive() || ctx.service.chat().is_running(&thread.id),
-        ..Outgoing::queued(&claim)
+        ..Outgoing::queued(&item, claim)
     };
     let sent =
         send_chat_message_live(ctx.service, ctx.rt, &pid, message, ctx.queue, ctx.notify).await;
@@ -276,7 +277,7 @@ pub(super) async fn retry_agent(ctx: &mut CommandCtx<'_>) {
 }
 
 /// A message of the person, and what it points at.
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 pub(super) struct Outgoing<'a> {
     pub(super) text: &'a str,
     pub(super) frame_time: Option<f64>,
@@ -285,13 +286,13 @@ pub(super) struct Outgoing<'a> {
     /// For the turn that runs now, not after it.
     pub(super) steer: bool,
     /// The right to send it, when it waited in the chat's queue. It leaves the queue only once it
-    /// is saved in the chat, so a message that could not be sent still waits there.
-    pub(super) claim: Option<&'a QueuedClaim>,
+    /// is saved in the chat, so a message that could not be sent still waits there. The right ends
+    /// with that save: the turn it starts may take the next message at once.
+    pub(super) claim: Option<QueuedClaim>,
 }
 
 impl<'a> Outgoing<'a> {
-    fn queued(claim: &'a QueuedClaim) -> Self {
-        let item = claim.item();
+    fn queued(item: &'a QueuedMessage, claim: QueuedClaim) -> Self {
         Self {
             text: &item.text,
             frame_time: item.frame_time_secs(),
@@ -388,11 +389,7 @@ pub(super) async fn send_chat_message_live(
         Err(err) => return Err(format!("Could not load chat thread: {err}").into()),
     };
 
-    let display_text = match (range, frame_time) {
-        (Some((start, end)), _) => format!("[from {start:.1} to {end:.1} s] {text}"),
-        (None, Some(t)) => format!("[{}] {}", format_moment(t), text),
-        (None, None) => text.to_string(),
-    };
+    let display_text = with_frame_tag(text, frame_time, range);
 
     // Steering hands the note to the working agent, which keeps its place. An app that cannot
     // listen mid-turn is stopped, and its chat starts again with the note.
@@ -472,8 +469,9 @@ pub(super) async fn send_chat_message_live(
     Ok((flash, start))
 }
 
-/// Queue a prompt to run automatically once the active agent turn finishes. If the agent already
-/// became idle before the command arrived, sends it right away so nothing gets stranded.
+/// Queue a prompt to run automatically once the chat agent's turn finishes. Without such a turn it
+/// goes right away: only the end of a turn sends the queue, so behind anyone else at work (a team,
+/// an agent of another app) it would wait for good.
 async fn queue_chat_message_live(
     service: &AgentService,
     rt: &tokio::runtime::Handle,
@@ -493,14 +491,8 @@ async fn queue_chat_message_live(
             .map_err(|e| format!("Could not create chat thread: {e}"))?,
         Err(err) => return Err(format!("Could not load chat thread: {err}").into()),
     };
-    let crew_working = service.crew().snapshot().live.iter().any(|p| {
-        p.name != "Desktop"
-            && p.project_id.as_deref() == Some(project_id)
-            && (p.running > 0 || p.phase == "working")
-    });
-    let agent_busy =
-        thread.state.is_alive() || service.chat().is_running(&thread.id) || crew_working;
-    if !agent_busy {
+    let has_turn = thread.state.is_alive() || service.chat().is_running(&thread.id);
+    if !has_turn {
         let (flash, start) =
             send_chat_message_live(service, rt, project_id, message, queue, notify).await?;
         return Ok((flash, Some(start)));
@@ -693,7 +685,8 @@ fn start_agent_run<'a>(
                 && thread.state == ChatRunState::Ended
                 && let Ok(Some(claim)) = svc_bg.chat().claim_next_queued(&thread_id)
             {
-                let next = Outgoing::queued(&claim);
+                let item = claim.item().clone();
+                let next = Outgoing::queued(&item, claim);
                 let sent =
                     send_chat_message_live(&svc_bg, &rt_bg, &pid, next, &queue_bg, &notify_bg)
                         .await;
@@ -704,6 +697,19 @@ fn start_agent_run<'a>(
         });
         Ok(AgentStart::Started(target_provider.label().to_string()))
     })
+}
+
+/// `text` with the moment or stretch of the video it is about in front.
+pub(crate) fn with_frame_tag(
+    text: &str,
+    frame_time: Option<f64>,
+    range: Option<(f64, f64)>,
+) -> String {
+    match (range, frame_time) {
+        (Some((start, end)), _) => format!("[from {start:.1} to {end:.1} s] {text}"),
+        (None, Some(t)) => format!("[{}] {text}", format_moment(t)),
+        (None, None) => text.to_string(),
+    }
 }
 
 /// Removes a leading frame timestamp or range tag added when a note was pinned.

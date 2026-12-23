@@ -515,7 +515,7 @@ mod tests {
     #[test]
     fn a_new_question_is_told_once_with_its_answers_and_a_quiet_agent_after_30_seconds() {
         let start = Instant::now();
-        let mut project = AppState::demo_populated().project;
+        let mut project = AppState::demo_populated().video.project;
         project.id = "p1".into();
         project.title = "godspeed Trailer".into();
         let projects = [project];

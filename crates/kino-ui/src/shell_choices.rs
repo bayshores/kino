@@ -103,7 +103,7 @@ impl KinoWorkspaceView {
             }
             if round.is_none() {
                 // The film's own frame takes the big picture back.
-                self.last_ask = None;
+                self.shown.last_ask = None;
             }
             self.choices.round = round;
         }

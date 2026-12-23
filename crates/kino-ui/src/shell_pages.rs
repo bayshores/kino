@@ -398,10 +398,8 @@ impl KinoWorkspaceView {
 
         // The panels take their places at once, so the picture flies to where the stage stays.
         if is_editor(page) {
-            self.last_drawer_open = self.state.drawer_open;
-            self.drawer_width_anim.snap(0.0);
-            self.last_timeline_open = self.state.timeline_open;
-            self.timeline_height_anim.snap(0.0);
+            self.drawer_glide.arrive(self.state.drawer_open);
+            self.timeline_box_glide.arrive(self.state.timeline_open);
         }
 
         // Home comes in as it is: its pictures do not travel once more.
@@ -611,7 +609,8 @@ impl KinoWorkspaceView {
             // A new video's first sync says whether it has a picture to show at all.
             let synced = self.live_bridge.is_none()
                 || self
-                    .active_document
+                    .shown
+                    .document
                     .as_ref()
                     .is_some_and(|document| document.id == film.project);
             let target = if film.to_stage {

@@ -46,28 +46,13 @@ impl KinoWorkspaceView {
     /// dragged. The stage's grow (`+`) is not in it; multiply that in after.
     pub(super) fn side_width(&mut self, full_w: f32, window: &mut Window) -> f32 {
         let reduce_motion = self.state.settings.reduce_motion;
-        let show_drawer = self.state.drawer_open;
-        let target_w = if show_drawer { full_w } else { 0.0 };
-
-        let resizing_drawer = self
+        let open = self.state.drawer_open;
+        let held = self
             .active_resize
             .is_some_and(|r| r.kind == PanelResizeKind::DrawerWidth);
-        if resizing_drawer {
-            self.last_drawer_open = show_drawer;
-            self.drawer_width_anim.snap(target_w);
-        } else if show_drawer != self.last_drawer_open {
-            self.last_drawer_open = show_drawer;
-            self.drawer_width_anim
-                .animate_to(target_w, crate::motion::now(), reduce_motion);
-        } else if !self
-            .drawer_width_anim
-            .value_at(crate::motion::now(), reduce_motion)
-            .1
-        {
-            self.drawer_width_anim.snap(target_w);
-        }
-        self.drawer_width_anim
-            .sample(window, reduce_motion)
+        let target = if open { full_w } else { 0.0 };
+        self.drawer_glide
+            .step((open, target), held, reduce_motion, window)
             .max(0.0)
     }
 

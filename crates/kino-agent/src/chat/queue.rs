@@ -176,11 +176,11 @@ impl ChatManager {
     }
 
     /// Moves a waiting message into the chat as `text`, in one change: it is never in both places
-    /// and never in neither.
+    /// and never in neither. The right to send ends here, so the next message can go.
     pub fn send_queued(
         &self,
         svc: &AgentService,
-        claim: &QueuedClaim,
+        claim: QueuedClaim,
         text: &str,
         project_rev: Option<u64>,
     ) -> Result<ChatMessage, AgentError> {

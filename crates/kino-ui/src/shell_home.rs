@@ -53,8 +53,7 @@ impl KinoWorkspaceView {
         self.set_new_video_popover(NewVideoPopover::None);
         self.state.drawer_open = false;
         self.state.timeline_open = false;
-        self.auto_timeline_applied = false;
-        self.timeline_user_toggled = false;
+        self.start_over_for(&self.state.project.id.clone());
         self.state.playing = false;
         self.sync_playback_loop(cx);
         self.sync_ambient_player(cx);

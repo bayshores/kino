@@ -1532,14 +1532,14 @@ async fn action_approval_decision(
             }),
         )
         .await;
-        return Ok(ToolResponse::ok(
-            json!({ "approval": record }),
-            format!(
-                "{} approval {id}.",
-                if allow { "Approved" } else { "Rejected" }
-            ),
-        )
-        .with_events(vec![event]));
+        let text = match &record.result {
+            Some(result) if result.is_error => {
+                format!("Approved {id}, but it did not run: {}", result.text)
+            }
+            _ if allow => format!("Approved approval {id}."),
+            _ => format!("Rejected approval {id}."),
+        };
+        return Ok(ToolResponse::ok(json!({ "approval": record }), text).with_events(vec![event]));
     }
 
     // Else a checkpoint stop (C1, or S1 of an older kino), answered as the app's card does.

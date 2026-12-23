@@ -33,7 +33,8 @@ impl KinoWorkspaceView {
     /// The picture for the stage: the video's latest frame, or, until that is drawn, its card
     /// picture, so an opened video never shows an empty stage first.
     pub(super) fn stage_picture(&self) -> Option<Arc<RenderImage>> {
-        self.video_image
+        self.shown
+            .picture
             .clone()
             .or_else(|| crate::projects::cached_poster(&self.state.project.id))
     }

@@ -28,6 +28,7 @@ pub mod model_switch;
 mod motion;
 pub mod new_video;
 pub mod notices;
+pub mod open_video;
 pub mod overlays;
 mod panel_problem;
 mod panel_team;
