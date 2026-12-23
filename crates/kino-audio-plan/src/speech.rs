@@ -412,7 +412,7 @@ pub struct CutSpeechOp {
     pub transcript: Transcript,
 }
 
-/// Receipt returned by `apply_cut_speech` / `plan_cut_speech`.
+/// Receipt returned by `apply_cut_speech`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CutSpeechReceipt {
@@ -438,7 +438,7 @@ pub struct CutSpeechReceipt {
     pub captions: Option<String>,
 }
 
-/// Receipt returned by `shift_scene` / `shift_scene_ranges`.
+/// Receipt returned by `shift_scene`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShiftSceneReceipt {
@@ -2380,16 +2380,6 @@ pub fn shift_scene(
     })
 }
 
-/// Alias matching the brief's `shift_scene_ranges` name for ripple scene shifting.
-pub fn shift_scene_ranges(
-    document: &mut Document,
-    scene_id: &str,
-    at: f64,
-    by: f64,
-) -> Result<ShiftSceneReceipt, AudioPlanError> {
-    shift_scene(document, scene_id, at, by)
-}
-
 #[derive(Debug, Clone)]
 struct FileStretch {
     piece: Layer,
@@ -2872,17 +2862,6 @@ pub fn apply_cut_speech(
         morph: morph_msg,
         captions: cap_note,
     })
-}
-
-/// Alias matching the brief's `plan_cut_speech` name: clones `document`, applies `cut_speech`,
-/// and returns `(updated_document, receipt)`.
-pub fn plan_cut_speech(
-    document: &Document,
-    op: &CutSpeechOp,
-) -> Result<(Document, CutSpeechReceipt), AudioPlanError> {
-    let mut next = document.clone();
-    let receipt = apply_cut_speech(&mut next, op)?;
-    Ok((next, receipt))
 }
 
 fn restore_speech(

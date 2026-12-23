@@ -747,10 +747,12 @@ pub(crate) fn make_track(
         "source": { "width": video.0, "height": video.1 }, "frames": frames, "seconds": seconds,
         "credit": "Apple Vision VNTrackObjectRequest (macOS)",
     });
-    let temp = cache_dir.join(format!(".{key}.tmp"));
-    if std::fs::write(&temp, format!("{saved}\n")).is_ok() {
-        let _ = std::fs::rename(&temp, &file);
-    }
+    // Tracked again next time when it cannot be kept.
+    let _ = kino_store::atomic::write_atomic_fast(
+        &file,
+        format!("{saved}\n").as_bytes(),
+        kino_store::atomic::FILE_MODE,
+    );
     prune(cache_dir, MAX_CACHED_TRACKS);
     Ok(MadeTrack {
         fps,

@@ -344,14 +344,7 @@ pub(crate) fn read_taste(data_dir: &Path) -> Taste {
 }
 
 fn write_json(file: &Path, value: &Value) -> std::io::Result<()> {
-    if let Some(dir) = file.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    let temporary = file.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-    fs::write(&temporary, serde_json::to_vec(value).unwrap_or_default())?;
-    fs::rename(&temporary, file).inspect_err(|_| {
-        let _ = fs::remove_file(&temporary);
-    })
+    kino_store::write_atomic(file, &serde_json::to_vec(value)?).map(drop)
 }
 
 /// Keeps a measured sound as liked (`use`) or rejected (`no`): it moves to the front of that list

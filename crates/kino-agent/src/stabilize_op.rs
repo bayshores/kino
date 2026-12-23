@@ -402,11 +402,12 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
                 zoom,
             )
             .await?;
-            std::fs::create_dir_all(&cache_dir).map_err(|e| e.to_string())?;
-            let temp = cache_dir.join(format!(".{key}.tmp"));
-            if std::fs::write(&temp, format!("{}\n", fresh.0)).is_ok() {
-                let _ = std::fs::rename(&temp, &saved_path);
-            }
+            // Made again next time when it cannot be kept.
+            let _ = kino_store::atomic::write_atomic_fast(
+                &saved_path,
+                format!("{}\n", fresh.0).as_bytes(),
+                kino_store::atomic::FILE_MODE,
+            );
             prune(&cache_dir, MAX_CACHED_PLANS);
             (fresh.0, fresh.1, false)
         }

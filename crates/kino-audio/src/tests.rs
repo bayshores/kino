@@ -8,8 +8,8 @@ use serde_json::json;
 
 use crate::analyze::{
     AUDIO_LEVELS_VERSION, AUDIO_PEAK_VERSION, AudioPeaksEnvelope, LEVELS_PER_SECOND,
-    LoudnessTarget, analyze_loudness, extract_audio_bands, extract_waveform_peaks,
-    extract_waveform_peaks_default, plan_loudness_gain,
+    analyze_loudness, extract_audio_bands_mono, extract_waveform_peaks,
+    extract_waveform_peaks_default,
 };
 use crate::decode::{
     ClipCacheKey, DecodedClipCache, StereoAudio, decode_bytes, decode_media_sound,
@@ -20,10 +20,7 @@ use crate::dsp::{
     MixerTrack, SmoothedBiquad, TruePeakLimiter, VoiceCleanupChain, apply_true_peak_guard,
     db_to_linear, drum_dropout_envelope, linear_to_db, pan_gains,
 };
-use crate::export::{
-    ExportAudioCodec, FfmpegAudioExportOptions, WavSampleFormat, build_ffmpeg_pipe_args,
-    encode_wav_bytes, stream_mixer_f32le, stream_mixer_to_wav, write_wav_file,
-};
+use crate::export::{WavSampleFormat, encode_wav_bytes, stream_mixer_to_wav, write_wav_file};
 use crate::fx::{
     ParametricEq4Processor, SaturationProcessor, StereoWidthProcessor, TransientShaper,
     time_stretch_wsola,
@@ -241,15 +238,6 @@ fn ebur128_calibrated_minus_20_dbfs_sine_wave_accuracy() {
     assert!(lra <= 0.5, "steady sine LRA should be ~0 LU, got {lra}");
 
     assert_eq!(report.curve.len(), 50);
-    let plan_curve = report.to_loudness_curve();
-    assert_eq!(plan_curve.momentary.len(), 50);
-
-    // Gain plan toward Web (-14 LUFS) should request ~+6.0 dB without peak hold
-    let gain_plan = plan_loudness_gain(&report, LoudnessTarget::Web).expect("web plan");
-    assert!((gain_plan.gain_db - 6.0).abs() < 0.2);
-    assert!(!gain_plan.held_by_peak);
-    assert!(!gain_plan.capped);
-    assert!(plan_loudness_gain(&report, LoudnessTarget::Off).is_none());
 
     // Silence should return None for loudness and true peak
     let silent = StereoAudio::silence(OUTPUT_SAMPLE_RATE as usize, OUTPUT_SAMPLE_RATE);
@@ -403,12 +391,15 @@ fn brickwall_limiter_enforces_minus_1_dbtp_ceiling() {
     // Verify quiet signal (-12 dBFS) passes through untouched by the limiter
     let mut limiter = TruePeakLimiter::standard(OUTPUT_SAMPLE_RATE);
     let quiet = synth_stereo_sine(OUTPUT_SAMPLE_RATE, 0.2, 440.0, 440.0, 0.25);
-    let mut interleaved = quiet.to_interleaved();
-    limiter.process_interleaved_in_place(&mut interleaved);
-    let lat = limiter.latency_frames();
-    let tail_l: Vec<f32> = interleaved[lat * 2..].iter().step_by(2).copied().collect();
+    let limited: Vec<f32> = quiet
+        .left
+        .iter()
+        .zip(&quiet.right)
+        .map(|(&l, &r)| limiter.process_sample(f64::from(l), f64::from(r)).0 as f32)
+        .collect();
+    let tail_l = &limited[limiter.latency_frames()..];
     let expected_rms = 0.25 / 2.0_f64.sqrt();
-    assert!((rms(&tail_l) - expected_rms).abs() < 0.005);
+    assert!((rms(tail_l) - expected_rms).abs() < 0.005);
 }
 
 #[test]
@@ -492,7 +483,13 @@ fn multitrack_equal_power_crossfade_panning_speed_reverse_and_voice_dsp() {
     );
 
     // 5. Gentle bus compressor reduces gain on loud signal above -6 dBFS
-    let mut comp = BusCompressor::new(OUTPUT_SAMPLE_RATE as f64, BusCompressorConfig::GENTLE);
+    let mut comp = BusCompressor::new(
+        OUTPUT_SAMPLE_RATE as f64,
+        BusCompressorConfig {
+            enabled: true,
+            ..BusCompressorConfig::OFF
+        },
+    );
     let mut loud = synth_stereo_sine(OUTPUT_SAMPLE_RATE, 0.25, 1000.0, 1000.0, 0.9);
     let loud_in = rms(&loud.left[4000..]);
     for i in 0..loud.len() {
@@ -581,14 +578,7 @@ fn waveform_peaks_and_multiband_energy_sidecars() {
         };
         *sample = (2.0 * PI * freq * t).sin() as f32 * 0.5;
     }
-    let multi = StereoAudio::new(
-        left.clone(),
-        left,
-        OUTPUT_SAMPLE_RATE,
-        OUTPUT_SAMPLE_RATE,
-        2,
-    );
-    let bands = extract_audio_bands(&multi, LEVELS_PER_SECOND);
+    let bands = extract_audio_bands_mono(&left, OUTPUT_SAMPLE_RATE, LEVELS_PER_SECOND);
     assert_eq!(bands.version, AUDIO_LEVELS_VERSION);
     assert_eq!(bands.rate, LEVELS_PER_SECOND);
     assert_eq!(bands.low.len(), 30);
@@ -607,7 +597,7 @@ fn waveform_peaks_and_multiband_energy_sidecars() {
 // ---------------------------------------------------------------- Headless LiveAudioEngine tests (NO SOUND!)
 
 #[test]
-fn live_audio_engine_headless_clock_scrub_mute_loop_and_hotswap() {
+fn live_audio_engine_headless_clock_scrub_mute_and_hotswap() {
     let tone = Arc::new(synth_stereo_sine(
         OUTPUT_SAMPLE_RATE,
         1.0,
@@ -623,7 +613,7 @@ fn live_audio_engine_headless_clock_scrub_mute_loop_and_hotswap() {
 
     let mut engine = LiveAudioEngine::new_headless(mixer);
     // Strict no-sound invariant: headless engine never opens hardware output!
-    assert!(!engine.is_hardware_active());
+    assert!(!engine.snapshot().hardware_active);
     assert!(!engine.is_playing());
     assert_eq!(engine.current_time_seconds(), 0.0);
 
@@ -655,18 +645,7 @@ fn live_audio_engine_headless_clock_scrub_mute_loop_and_hotswap() {
     assert!(max_abs(&block) > 0.4);
     assert!((engine.current_time_seconds() - 0.6).abs() < 1e-6);
 
-    // 5. Loop range wraps seamlessly inside [0.2, 0.3)
-    engine.set_loop_range(Some((0.2, 0.3)));
-    engine.seek(0.25);
-    engine.pull_block(&mut block); // advances 0.1 s across 0.3 wrap -> lands at 0.25 again
-    assert!(
-        (engine.current_time_seconds() - 0.25).abs() < 1e-4,
-        "loop wrap expected 0.25 s, got {}",
-        engine.current_time_seconds()
-    );
-    assert!(engine.is_playing());
-
-    // 6. Hot-swap mixer preserves transport position
+    // 5. Hot-swap mixer preserves transport position
     let quiet = Arc::new(synth_stereo_sine(
         OUTPUT_SAMPLE_RATE,
         1.0,
@@ -680,11 +659,10 @@ fn live_audio_engine_headless_clock_scrub_mute_loop_and_hotswap() {
     });
     new_mixer.add_track(MixerTrack::new("quiet", quiet));
     engine.replace_mixer(new_mixer);
-    engine.set_loop_range(None);
     engine.pull_block(&mut block);
     assert!(max_abs(&block) <= 0.12 && max_abs(&block) > 0.05);
 
-    // 7. Reaching end of duration auto-pauses when looping is off
+    // 6. Reaching end of duration auto-pauses
     engine.seek(0.95);
     engine.pull_block(&mut block);
     assert!(!engine.is_playing());
@@ -693,13 +671,13 @@ fn live_audio_engine_headless_clock_scrub_mute_loop_and_hotswap() {
     let snap = engine.snapshot();
     assert!(!snap.hardware_active);
     assert_eq!(snap.underruns, 0);
-    assert!(snap.callbacks_completed >= 7);
+    assert!(snap.callbacks_completed >= 6);
 }
 
 // ---------------------------------------------------------------- Streaming Export tests
 
 #[test]
-fn streaming_wav_export_and_ffmpeg_pipe_args() {
+fn streaming_wav_export() {
     let tone = Arc::new(synth_stereo_sine(
         OUTPUT_SAMPLE_RATE,
         0.25,
@@ -722,44 +700,6 @@ fn streaming_wav_export_and_ffmpeg_pipe_args() {
     let decoded = decode_bytes(wav_buf, Some("wav"), None).expect("decode streamed WAV");
     assert_eq!(decoded.len(), 12_000);
     assert_eq!(decoded.sample_rate, OUTPUT_SAMPLE_RATE);
-
-    // Stream raw f32le PCM (same path used for ffmpeg stdin pipe)
-    let mut raw_pcm = Vec::new();
-    let pcm_stats = stream_mixer_f32le(&mut mixer, 0.25, 1024, &mut raw_pcm).expect("stream f32le");
-    assert_eq!(pcm_stats.frames_written, 12_000);
-    assert_eq!(raw_pcm.len(), 12_000 * 8);
-
-    // Verify ffmpeg zero-temp-file pipe CLI args (audio-only AAC & video mux)
-    let aac_opts = FfmpegAudioExportOptions::new(
-        "/tmp/out.m4a",
-        ExportAudioCodec::Aac { bitrate_kbps: 192 },
-        1.0,
-    );
-    let aac_args = build_ffmpeg_pipe_args(&aac_opts, OUTPUT_SAMPLE_RATE);
-    assert!(aac_args.contains(&"f32le".to_string()));
-    assert!(aac_args.contains(&"pipe:0".to_string()));
-    assert!(aac_args.contains(&"aac".to_string()));
-    assert!(aac_args.contains(&"+faststart".to_string()));
-
-    let mux_opts = FfmpegAudioExportOptions::new(
-        "/tmp/final.mp4",
-        ExportAudioCodec::Aac { bitrate_kbps: 192 },
-        1.0,
-    )
-    .with_video_input("/tmp/video.mp4");
-    let mux_args = build_ffmpeg_pipe_args(&mux_opts, OUTPUT_SAMPLE_RATE);
-    assert!(mux_args.contains(&"-c:v".to_string()));
-    assert!(mux_args.contains(&"copy".to_string()));
-    assert!(mux_args.contains(&"1:v:0".to_string()));
-    assert!(mux_args.contains(&"0:a:0".to_string()));
-
-    let opus_opts = FfmpegAudioExportOptions::new(
-        "/tmp/out.webm",
-        ExportAudioCodec::Opus { bitrate_kbps: 160 },
-        1.0,
-    );
-    let opus_args = build_ffmpeg_pipe_args(&opus_opts, OUTPUT_SAMPLE_RATE);
-    assert!(opus_args.contains(&"libopus".to_string()));
 }
 
 #[test]

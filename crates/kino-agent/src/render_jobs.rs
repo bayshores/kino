@@ -53,12 +53,12 @@ fn read_file(path: &Path) -> Option<Value> {
 }
 
 fn write_file(path: &Path, job: &Value) -> std::io::Result<()> {
-    if let Some(folder) = path.parent() {
-        fs::create_dir_all(folder)?;
-    }
-    let fresh = path.with_extension(format!("{}.tmp", std::process::id()));
-    fs::write(&fresh, serde_json::to_vec(job)?)?;
-    fs::rename(fresh, path)
+    kino_store::atomic::write_atomic_fast(
+        path,
+        &serde_json::to_vec(job)?,
+        kino_store::atomic::FILE_MODE,
+    )
+    .map(drop)
 }
 
 /// The job as other calls may see it: without the stored call.

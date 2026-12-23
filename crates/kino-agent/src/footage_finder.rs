@@ -1396,25 +1396,17 @@ fn read_search(file: &Path) -> Option<Found> {
     })
 }
 
-/// Keeps a search answer: written under its own temporary name, then renamed, so two searches at
-/// once never read a half-written file; the folder stays within its limits.
+/// Keeps a search answer; the folder stays within its limits.
 pub(crate) fn keep_answer(file: &Path, results: &Value) {
     let Some(folder) = file.parent() else {
         return;
     };
-    if std::fs::create_dir_all(folder).is_err() {
-        return;
-    }
     let saved = json!({ "at": now_ms() as u64, "results": results });
-    let part = file.with_extension(format!("{}.tmp", std::process::id()));
-    if serde_json::to_vec(&saved)
-        .ok()
-        .is_some_and(|bytes| std::fs::write(&part, bytes).is_ok())
-        && std::fs::rename(&part, file).is_ok()
+    if let Ok(bytes) = serde_json::to_vec(&saved)
+        && kino_store::atomic::write_atomic_fast(file, &bytes, kino_store::atomic::FILE_MODE)
+            .is_ok()
     {
         crate::footage_words::prune(folder, SEARCH_FILES_MOST, SEARCH_BYTES_MOST);
-    } else {
-        let _ = std::fs::remove_file(&part);
     }
 }
 

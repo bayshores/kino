@@ -83,11 +83,7 @@ async fn picture(client: &reqwest::Client, folder: &Path, address: &str) -> Opti
             return None;
         }
     }
-    // Written under its own name first, so two searches at once never read half a picture.
-    let part = folder.join(format!("{}.part", uuid::Uuid::new_v4().simple()));
-    if std::fs::write(&part, &bytes).is_err() || std::fs::rename(&part, &file).is_err() {
-        let _ = std::fs::remove_file(&part);
-    }
+    let _ = kino_store::atomic::write_atomic_fast(&file, &bytes, kino_store::atomic::FILE_MODE);
     Some(bytes)
 }
 

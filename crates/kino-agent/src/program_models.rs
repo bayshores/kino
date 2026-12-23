@@ -165,12 +165,8 @@ pub(crate) fn baked_model(library: &MediaLibrary, src: &str) -> Result<KnownMode
 }
 
 fn keep(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let folder = path.parent().unwrap_or(Path::new("."));
-    std::fs::create_dir_all(folder)?;
-    let partial = path.with_extension(format!("{}.part", std::process::id()));
-    std::fs::write(&partial, bytes)?;
-    std::fs::rename(&partial, path)?;
-    trim(folder, path, BAKED_BYTES);
+    kino_store::atomic::write_atomic_fast(path, bytes, kino_store::atomic::FILE_MODE)?;
+    trim(path.parent().unwrap_or(path), path, BAKED_BYTES);
     Ok(())
 }
 

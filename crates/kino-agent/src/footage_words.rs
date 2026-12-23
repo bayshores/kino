@@ -414,18 +414,18 @@ fn read_kept(file: &Path, languages: &[String]) -> Option<Captions> {
 }
 
 fn keep(file: &Path, languages: &[String], answer: &Captions) -> std::io::Result<()> {
-    let folder = file.parent().unwrap_or(file);
-    std::fs::create_dir_all(folder)?;
     let mut saved = json!({ "at": now_ms() as u64, "languages": languages });
     if let Captions::Lines { lang, auto, lines } = answer {
         saved["lang"] = json!(lang);
         saved["auto"] = json!(auto);
         saved["lines"] = json!(lines_json(lines));
     }
-    let part = file.with_extension("json.part");
-    std::fs::write(&part, serde_json::to_vec(&saved)?)?;
-    std::fs::rename(&part, file)?;
-    prune(folder, FILES_MOST, BYTES_MOST);
+    kino_store::atomic::write_atomic_fast(
+        file,
+        &serde_json::to_vec(&saved)?,
+        kino_store::atomic::FILE_MODE,
+    )?;
+    prune(file.parent().unwrap_or(file), FILES_MOST, BYTES_MOST);
     Ok(())
 }
 
