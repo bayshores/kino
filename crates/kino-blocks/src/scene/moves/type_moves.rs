@@ -40,19 +40,7 @@ fn word_count(text: &str) -> usize {
 
 /// [r, g, b, a] (0 to 255) of a hex color, or None.
 fn hex_rgba(color: &str) -> Option<[f64; 4]> {
-    let digits = color.trim().strip_prefix('#')?;
-    if !(3..=8).contains(&digits.len()) || !digits.chars().all(|c| c.is_ascii_hexdigit()) {
-        return None;
-    }
-    let digits: String = match digits.len() {
-        3 | 4 => digits.chars().flat_map(|c| [c, c]).collect(),
-        6 | 8 => digits.to_string(),
-        _ => return None,
-    };
-    let channel =
-        |index: usize| f64::from(u8::from_str_radix(&digits[index..index + 2], 16).unwrap_or(0));
-    let alpha = if digits.len() == 8 { channel(6) } else { 255.0 };
-    Some([channel(0), channel(2), channel(4), alpha])
+    Some(kino_schema::color::hex_rgba(color.trim())?.map(f64::from))
 }
 
 /// WCAG relative luminance of [r, g, b] from 0 to 255.

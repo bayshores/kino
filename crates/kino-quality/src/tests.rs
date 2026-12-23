@@ -171,6 +171,29 @@ fn make_timed_anim(
 
 // ---------------------------------------------------------------- 1. Catalog parity & counts
 
+/// The check measures styled words at the size they are drawn.
+#[test]
+fn a_styled_range_counts_in_the_ink_box() {
+    let fonts = kino_text::FontRegistry::with_bundled();
+    let mut layer = create_layer(LayerType::Text);
+    layer.text = "BIG word".into();
+    layer.font_family = "Inter".into();
+    layer.font_size = 40.0;
+    layer.text_resize = kino_schema::TextResize::WidthHeight;
+    let plain = crate::check_view::ink_box(&layer, Some(&fonts)).unwrap();
+    layer.text_style_ranges = Some(vec![
+        serde_json::from_value(json!({ "start": 0, "end": 3, "style": { "fontSize": 160 } }))
+            .unwrap(),
+    ]);
+    let styled = crate::check_view::ink_box(&layer, Some(&fonts)).unwrap();
+    assert!(
+        styled.height() > plain.height() * 3.0,
+        "{} against {}",
+        styled.height(),
+        plain.height()
+    );
+}
+
 #[test]
 fn catalog_matches_exact_170_rule_counts_and_flags() {
     assert_eq!(RULES.len(), 170, "must register all 170 quality rules");

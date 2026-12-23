@@ -20,11 +20,7 @@ use kino_schema::{
     Rhythm, Scene, SceneAssertion, SceneRest, SourceEntry, TextAlign, TextCase, TextResize,
     TextUnit, TimedAnimation, VideoType,
 };
-use kino_text::{
-    FontRegistry, FontSpec, TextAlign as KTextAlign, TextCase as KTextCase, TextLayoutInput,
-    TextResize as KTextResize, TextUnitMode, VerticalAlign as KVerticalAlign, layout_text,
-    resize_text_box, text_units,
-};
+use kino_text::{FontRegistry, FontSpec, TextUnitMode, layout_text, resize_text_box, text_units};
 use rayon::prelude::*;
 use serde_json::Value;
 
@@ -549,65 +545,6 @@ fn doodle_from_of(layer: &Layer) -> Option<DoodleFrom> {
     })
 }
 
-fn to_text_layout_input(layer: &Layer) -> TextLayoutInput {
-    TextLayoutInput {
-        text: layer.text.clone(),
-        font: FontSpec {
-            family: if layer.font_family.is_empty() {
-                "Inter".to_string()
-            } else {
-                layer.font_family.clone()
-            },
-            weight: finite(layer.font_weight, 400.0),
-            style: match layer.font_style {
-                kino_schema::FontStyle::Normal => kino_text::FontStyle::Normal,
-                kino_schema::FontStyle::Italic => kino_text::FontStyle::Italic,
-            },
-            source: if layer.font_source.is_empty() {
-                None
-            } else {
-                Some(layer.font_source.clone())
-            },
-            axes: layer.axes.clone().unwrap_or_default(),
-            animated_axes: false,
-        },
-        font_size: finite(layer.font_size, 48.0).max(1.0),
-        width: finite(layer.width, 0.0),
-        height: finite(layer.height, 0.0),
-        letter_spacing: finite(layer.letter_spacing, 0.0),
-        line_height: Some(finite(layer.line_height, 1.2)),
-        text_align: match layer.text_align {
-            TextAlign::Left => KTextAlign::Left,
-            TextAlign::Center => KTextAlign::Center,
-            TextAlign::Right => KTextAlign::Right,
-        },
-        vertical_align: match layer.vertical_align {
-            kino_schema::VerticalAlign::Top => KVerticalAlign::Top,
-            kino_schema::VerticalAlign::Middle => KVerticalAlign::Middle,
-            kino_schema::VerticalAlign::Bottom => KVerticalAlign::Bottom,
-        },
-        text_resize: match layer.text_resize {
-            TextResize::Fixed => KTextResize::Fixed,
-            TextResize::Height => KTextResize::Height,
-            TextResize::WidthHeight => KTextResize::WidthHeight,
-        },
-        text_case: match layer.text_case {
-            TextCase::Normal => KTextCase::None,
-            TextCase::Upper => KTextCase::Upper,
-            TextCase::Lower => KTextCase::Lower,
-        },
-        kerning: layer.kerning,
-        ligatures: layer.ligatures,
-        tabular_numbers: layer.tabular_numbers.unwrap_or(false),
-        fill: match &layer.fill {
-            Paint::Solid(s) => Some(s.clone()),
-            Paint::Gradient(_) => None,
-        },
-        text_style_ranges: Vec::new(),
-        jitter: None,
-    }
-}
-
 /// Computes text ink bounding box in layer-local coordinates using `kino_text::layout_text`
 /// when a `FontRegistry` is provided, or fast typographic metric estimation otherwise.
 pub fn ink_box(layer: &Layer, fonts: Option<&FontRegistry>) -> Option<Rect> {
@@ -615,7 +552,7 @@ pub fn ink_box(layer: &Layer, fonts: Option<&FontRegistry>) -> Option<Rect> {
         return None;
     }
     if let Some(reg) = fonts {
-        let input = to_text_layout_input(layer);
+        let input = kino_anim::layer_to_text_style(layer);
         if let Ok(shaped) = layout_text(&input, reg) {
             if shaped.lines.is_empty() {
                 return None;
@@ -701,7 +638,7 @@ fn resize_text_layer(layer: &mut Layer, fonts: Option<&FontRegistry>) {
         return;
     }
     if let Some(reg) = fonts {
-        let input = to_text_layout_input(layer);
+        let input = kino_anim::layer_to_text_style(layer);
         if let Ok(shaped) = layout_text(&input, reg) {
             let resized = resize_text_box(layer.x, layer.y, &input, &shaped);
             layer.x = resized.x;
@@ -714,7 +651,7 @@ fn resize_text_layer(layer: &mut Layer, fonts: Option<&FontRegistry>) {
 
 fn shaped_text_lines(layer: &Layer, fonts: Option<&FontRegistry>) -> Vec<TextLineInfo> {
     if let Some(reg) = fonts {
-        let input = to_text_layout_input(layer);
+        let input = kino_anim::layer_to_text_style(layer);
         if let Ok(shaped) = layout_text(&input, reg) {
             let utf16: Vec<u16> = shaped.text.encode_utf16().collect();
             let mut out = Vec::with_capacity(shaped.lines.len());
@@ -885,16 +822,12 @@ fn text_effect_total_len(
         TextUnit::Layer => TextUnitMode::Layer,
     };
     let count = if finite(ef.stagger, 0.0) > 0.0 && mode != TextUnitMode::Layer {
-        kino_text::text_unit_count(&to_text_layout_input(layer), text, mode, fonts)
+        kino_text::text_unit_count(&kino_anim::layer_to_text_style(layer), text, mode, fonts)
     } else {
         1
     };
     // Total unit delay: none under a range, the effect's own delays, else the stagger.
-    if ef
-        .range
-        .as_ref()
-        .is_some_and(|range| !matches!(range, Value::Null | Value::Bool(false)))
-    {
+    if kino_anim::has_text_range(ef.range.as_ref()) {
         return dur;
     }
     if let Some(delays) = ef.extra.get("delays").and_then(Value::as_array)
@@ -1707,7 +1640,7 @@ fn unit_spread(layer: &Layer, anim: &TimedAnimation, fonts: Option<&FontRegistry
     let count = if let Some(reg) = fonts {
         let mut base = layer.clone();
         resize_text_layer(&mut base, fonts);
-        let input = to_text_layout_input(&base);
+        let input = kino_anim::layer_to_text_style(&base);
         layout_text(&input, reg)
             .map(|shaped| text_units(&shaped, mode).len())
             .unwrap_or(1)
@@ -1922,7 +1855,7 @@ pub fn create_check_view(
                         let unit_count = if let Some(reg) = fonts_opt {
                             let mut base = (*layer).clone();
                             resize_text_layer(&mut base, fonts_opt);
-                            let input = to_text_layout_input(&base);
+                            let input = kino_anim::layer_to_text_style(&base);
                             layout_text(&input, reg)
                                 .map(|shaped| text_units(&shaped, mode).len())
                                 .unwrap_or(1)

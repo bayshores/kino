@@ -30,6 +30,18 @@ RECORD = "scripts/code-health.json"
 SECTIONS = ("files", "functions", "copies", "unused", "banned")
 
 RENAME, OWN_FINDER, DEAD_CODE = "fs_rename", "own_project_or_scene_finder", "allow_dead_code"
+HEX_COLOR = "own_hex_color_reader"
+# Readers older than the HEX_COLOR rule. Take a file out of this list when it calls the shared one.
+OLD_HEX_READERS = {
+    "crates/kino-agent/src/bare_gaps.rs",
+    "crates/kino-anim/src/effects.rs",
+    "crates/kino-ops/src/components.rs",
+    "crates/kino-ops/src/grouping.rs",
+    # kino-program does not depend on kino-schema.
+    "crates/kino-program/src/header.rs",
+    "crates/kino-render-gpu/src/compositor/programs.rs",
+    "crates/kino-store/src/agent_state.rs",
+}
 BANNED = {
     RENAME: (
         re.compile(r"\bfs::rename\b"),
@@ -44,6 +56,14 @@ BANNED = {
     DEAD_CODE: (
         re.compile(r"\b(?:allow|expect)\([^)]*\bdead_code\b"),
         "hides unused code with allow(dead_code). Delete the unused code and the allow line.",
+    ),
+    HEX_COLOR: (
+        re.compile(
+            r"\bu8::from_str_radix\b"
+            r"|\b[iu]\d+::from_str_radix\(\s*&?\s*(?:hex|color|digits|rgba?)\b"
+        ),
+        "reads a hex color by itself. Call kino_schema::color::hex_rgba (or hex_byte for one byte): "
+        "it reads #rgb, #rgba, #rrggbb and #rrggbbaa the same way everywhere.",
     ),
 }
 
@@ -191,9 +211,11 @@ def measure(root):
         for rule, (pattern, _) in BANNED.items():
             if rule == RENAME and path == "crates/kino-store/src/atomic.rs":
                 continue
-            # A test may move a file on purpose.
+            if rule == HEX_COLOR and path in OLD_HEX_READERS:
+                continue
+            # A test may move a file on purpose, or read the color it checks by itself.
             hits = sum(
-                not (rule == RENAME and source.in_test(hit.start()))
+                not (rule in (RENAME, HEX_COLOR) and source.in_test(hit.start()))
                 for hit in pattern.finditer(source.code)
             )
             if hits:
@@ -515,6 +537,13 @@ def self_test():
     expect("a private select_scene is caught", caught({"a.rs": finder}, "banned"))
     expect("the shared select_scene passes", not problems_of({"a.rs": "pub(crate) " + finder})[1])
     expect("allow(dead_code) is caught", caught({"a.rs": "#[allow(dead_code)]\nfn a() {}\n"}, "banned"))
+
+    red = "fn red(text: &str) {\n    u8::from_str_radix(&text[1..3], 16);\n}\n"
+    expect("a private hex color reader is caught", caught({"a.rs": red}, "banned"))
+    whole = "fn rgb(hex: &str) {\n    u32::from_str_radix(hex, 16);\n}\n"
+    expect("a hex color read as one number is caught", caught({"a.rs": whole}, "banned"))
+    shared = "fn red(text: &str) {\n    hex_rgba(text);\n    u64::from_str_radix(&key[..16], 16);\n}\n"
+    expect("the shared color reader and other hex numbers pass", not problems_of({"a.rs": shared})[1])
 
     path = "crates/demo/src/a.rs"
     now, _ = problems_of({"a.rs": long_file})

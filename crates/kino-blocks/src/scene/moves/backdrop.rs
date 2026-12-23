@@ -35,13 +35,10 @@ pub const fn hsl(h: f64, s: f64, l: f64) -> Hsl {
     Hsl { h, s, l }
 }
 
-/// #RRGGBB as hue, saturation and lightness.
+/// A hex color as hue, saturation and lightness; black when it is no color.
 pub fn hex_to_hsl(hex: &str) -> Hsl {
-    let [r, g, b] = [0, 1, 2].map(|index| {
-        let channel = hex.get(1 + index * 2..3 + index * 2);
-        let value = channel.and_then(|channel| u8::from_str_radix(channel, 16).ok());
-        f64::from(value.unwrap_or(0)) / 255.0
-    });
+    let rgba = kino_schema::color::hex_rgba(hex).unwrap_or_default();
+    let [r, g, b, _] = rgba.map(|channel| f64::from(channel) / 255.0);
     let (high, low) = (r.max(g).max(b), r.min(g).min(b));
     let (l, spread) = ((high + low) / 2.0, high - low);
     if spread == 0.0 {

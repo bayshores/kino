@@ -360,33 +360,9 @@ impl Style {
     }
 }
 
-/// Parse `#RRGGBB` (or `#RRGGBBAA`) into normalized sRGB `[0, 1]` channels.
-pub(crate) fn parse_hex_rgb(hex: &str) -> Option<[f64; 3]> {
-    let raw = hex.trim().strip_prefix('#')?;
-    if raw.len() != 6 && raw.len() != 8 {
-        return None;
-    }
-    let r = u8::from_str_radix(&raw[0..2], 16).ok()?;
-    let g = u8::from_str_radix(&raw[2..4], 16).ok()?;
-    let b = u8::from_str_radix(&raw[4..6], 16).ok()?;
-    Some([
-        f64::from(r) / 255.0,
-        f64::from(g) / 255.0,
-        f64::from(b) / 255.0,
-    ])
-}
-
 /// WCAG 2.1 relative luminance in `[0, 1]` for a hex color.
 pub fn hex_luminance(hex: &str) -> Option<f64> {
-    let [r, g, b] = parse_hex_rgb(hex)?;
-    let linear = |c: f64| {
-        if c <= 0.03928 {
-            c / 12.92
-        } else {
-            ((c + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    Some(0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b))
+    kino_geom::paint::hex_luminance(hex.trim())
 }
 
 /// WCAG 2.1 contrast ratio (`1.0..=21.0`) between two hex colors.

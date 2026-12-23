@@ -1237,6 +1237,50 @@ fn text_effects_and_animations_read_the_same_range() {
     );
 }
 
+/// A misspelled range is no range: the letters keep their stagger, in the picture and in the
+/// length, for animations and for text changes.
+#[test]
+fn a_misspelled_range_keeps_the_stagger() {
+    let mut layer = create_layer_with_id(LayerType::Text, "title");
+    layer.text = "ABCDEF".into();
+    let played = |range: Option<serde_json::Value>| {
+        let mut fade = json!({
+            "kind": "in", "id": "a", "name": "Fade", "start": 0.0, "duration": 1.0,
+            "easing": "linear", "unit": "letters", "stagger": 0.1, "order": "forward",
+            "from": { "opacity": 0.0 }, "to": { "opacity": 1.0 }
+        });
+        let mut change = json!({
+            "kind": "change-text", "id": "c", "name": "Swap", "start": 0.0, "text": "ABCDEF",
+            "in": { "preset": "fade-in", "duration": 1.0, "easing": "linear",
+                    "unit": "letters", "stagger": 0.1, "order": "forward" }
+        });
+        if let Some(range) = range {
+            fade["range"] = range.clone();
+            change["in"]["range"] = range;
+        }
+        let fade: Animation = serde_json::from_value(fade).unwrap();
+        let change: Animation = serde_json::from_value(change).unwrap();
+        let Animation::In(timed) = &fade else {
+            panic!("expected an in animation");
+        };
+        (
+            crate::unit_delay(timed, 5, 6),
+            crate::animation_playback_length(&layer, &fade, None).unwrap(),
+            crate::animation_playback_length(&layer, &change, None).unwrap(),
+        )
+    };
+    let staggered = played(None);
+    assert!((staggered.0 - 0.5).abs() < 1e-9, "{staggered:?}");
+    for wrong in [
+        json!("typewritter"),
+        json!({ "preset": "typewritter", "seed": 2 }),
+    ] {
+        assert_eq!(played(Some(wrong.clone())), staggered, "{wrong}");
+    }
+    let ranged = played(Some(json!("typewriter")));
+    assert_eq!(ranged, (0.0, 1.0, 1.0), "a real range replaces the stagger");
+}
+
 #[test]
 fn per_unit_kinetic_text_stagger_scatter_clip_loop_and_change_text() {
     use kino_schema::{CounterAnimation, ScatterSpec, TextChangeAnimation, TextEffect, TextLoop};

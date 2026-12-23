@@ -7,7 +7,6 @@ pub mod bend;
 pub mod components;
 pub mod easing;
 pub mod effects;
-mod effects_catalog;
 pub mod evaluate;
 pub mod playback;
 pub mod presets;
@@ -80,11 +79,11 @@ pub use evaluate::{
     animates_speed, animates_volume, animation_tree_entries, apply_pin, apply_scene_drift,
     background_layer, background_paint_at, box_style_patch, effective_box_style,
     enabled_animations, evaluate_layer, evaluate_scene, evaluate_scene_background,
-    evaluate_scene_with_reduced_motion, flatten_animations, hidden_ranges, highpass_at,
-    hold_low_frames, holds_from_before_start, interpolate_reveal, is_animation_compatible,
-    is_animation_enabled, is_legacy_style_override, legacy_box_styles, letterbox_bar, low_runs,
-    lowpass_at, mask_style, mask_switched_off, normalize_reveal_value, operation_stagger,
-    ordered_visibility_operations, parse_scene_drift, path_at, resizable_sides,
+    evaluate_scene_with_reduced_motion, flatten_animations, has_text_range, hidden_ranges,
+    highpass_at, hold_low_frames, holds_from_before_start, interpolate_reveal,
+    is_animation_compatible, is_animation_enabled, is_legacy_style_override, legacy_box_styles,
+    letterbox_bar, low_runs, lowpass_at, mask_style, mask_switched_off, normalize_reveal_value,
+    operation_stagger, ordered_visibility_operations, parse_scene_drift, path_at, resizable_sides,
     resize_anchor_shift, resize_anchor_uv, resolve_initial_animations, speed_animations, speed_at,
     stagger_plan, stagger_slots, text_loop_offset, text_loop_unit, text_range_progress,
     total_unit_delay, unit_delay, unit_scatter, uses_current_initial_value, visible_by_operations,

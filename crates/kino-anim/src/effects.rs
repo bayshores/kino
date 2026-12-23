@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 
 use kino_geom::expr::compile_expression;
+use kino_schema::effects_catalog::EFFECT_CATALOG_JSON;
 use kino_schema::{Animation, EffectAnimation, KeepStill, Layer, LayerType, MAX_TIME};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -13,7 +14,6 @@ use serde_json::{Value, json};
 use crate::AnimError;
 use crate::behavior::behavior_offset;
 use crate::easing::easing_at_or_linear;
-use crate::effects_catalog::EFFECT_CATALOG_JSON;
 use crate::evaluate::enabled_animations;
 use crate::playback::resolve_playback;
 use crate::still::held_at;
@@ -1369,5 +1369,37 @@ mod tests {
         );
         let norm = normalize_effect_parameters("color-grade", &given, false).unwrap();
         assert_eq!(norm.get("stops").and_then(|v| v.as_f64()), Some(0.5));
+    }
+
+    /// Opening a document fills in an effect's settings from this catalog, never from a copy that
+    /// still lists settings the catalog dropped.
+    #[test]
+    fn a_loaded_effect_gets_the_defaults_of_the_catalog() {
+        let mut layer = kino_schema::create_layer_with_id(LayerType::Rectangle, "box");
+        for effect in effects() {
+            let animation = json!({
+                "kind": "effect", "id": effect.key, "name": effect.label, "effect": effect.key,
+                "start": 0.0, "duration": 1.0, "easing": "linear", "to": {}
+            });
+            layer
+                .animations
+                .push(serde_json::from_value(animation).unwrap());
+        }
+        let mut document = kino_schema::create_document();
+        document.scenes[0].layers = vec![layer];
+        let raw = serde_json::to_value(&document).unwrap();
+        let loaded = kino_schema::parse_document_value(raw).unwrap();
+        for (effect, animation) in effects().iter().zip(&loaded.scenes[0].layers[0].animations) {
+            let Animation::Effect(animation) = animation else {
+                panic!("{} is no effect", effect.key);
+            };
+            let settings: BTreeMap<String, Value> = animation.to.clone().into_iter().collect();
+            assert_eq!(
+                settings,
+                effect_defaults(&effect.key, false).unwrap(),
+                "{}",
+                effect.key
+            );
+        }
     }
 }
