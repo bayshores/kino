@@ -3,6 +3,7 @@
 //! `.kinopiece` archives, agent & dashboard state, bounded cache pruners, and perf-budget guards.
 
 pub mod agent_state;
+mod approval_match;
 pub mod atomic;
 pub mod comments;
 pub mod dashboard_state;

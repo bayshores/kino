@@ -2,6 +2,7 @@
 //! validation, normalization, storyboard, screen recording, piece, settings, and store models.
 
 pub mod animation;
+pub mod approval_rules;
 pub mod board;
 pub mod data_lists;
 pub mod dna;

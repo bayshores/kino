@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::approval_match::{filmed_by, question_key};
 use crate::atomic::{
     FILE_MODE, FileStamp, current_uid, ensure_private_dir, file_stamp, write_atomic,
     write_atomic_fast,
@@ -611,16 +612,8 @@ impl DashboardStateStore {
     // ---- Approvals -------------------------------------------------------------------------
 
     pub async fn request_approval(&self, req: ApprovalRequest) -> StoreResult<ApprovalDecision> {
-        // What a start films, when it asks for that. Two starts that differ only in length or name
-        // are the same question.
-        let filmed = (req.kinds.iter())
-            .find(|k| k.kind == FILM_APP)
-            .and_then(|k| k.targets.as_ref());
-        let match_key = match filmed {
-            Some(targets) => serde_json::json!([req.verb, targets.first()]),
-            None => serde_json::json!([req.verb, req.input]),
-        }
-        .to_string();
+        let filmed = filmed_by(&req);
+        let match_key = question_key(&req);
         let resend = req.verb == "project"
             && req.input.get("action").and_then(Value::as_str) == Some("import");
 
