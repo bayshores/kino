@@ -284,22 +284,37 @@ pub(crate) fn early_ends(before: &Document, after: &Document) -> Vec<String> {
     notes
 }
 
-/// Why a program an op just added or changed can never show, and the start that shows it: it is
-/// over before its layer is on screen, or begins once the layer has gone. A start in that case was
-/// nearly always counted from the layer, so that is the start offered.
+/// Why a program an op just added or changed can never show, or an entrance or exit keeps its
+/// layer out of sight the whole time, and the start that works: it is over before its layer is on
+/// screen, or begins once the layer has gone. A start in that case was nearly always counted from
+/// the layer, so that is the start offered.
 pub(crate) fn never_shows(doc: &Document, op: &serde_json::Value) -> Option<(String, f64)> {
     let named = |id: &str| op["animationId"] == id || op["id"] == id || op["animation"]["id"] == id;
     for scene in &doc.scenes {
         for layer in &scene.layers {
-            let Some(effect) = programs(layer).find(|e| named(&e.id)) else {
-                continue;
+            let program = programs(layer).find(|e| named(&e.id));
+            let fade = (layer.animations.iter()).find(|a| named(a.id()) && comes_or_goes(a));
+            let (name, start, length, runs_on) = match (program, fade) {
+                (Some(e), _) => (&e.name, e.start, e.duration, runs_on(e)),
+                (None, Some(Animation::In(a) | Animation::Out(a))) => {
+                    (&a.name, a.start, a.duration, false)
+                }
+                _ => continue,
             };
             let (from, to) = seen(layer, scene)?;
-            let (start, length) = (effect.start, effect.duration);
-            let early = start + length <= from + 1e-6 && !runs_on(effect);
+            let early = start + length <= from + 1e-6 && !runs_on;
             if !early && start < to - 1e-6 {
                 return None;
             }
+            // An entrance that is over, or an exit still to come, leaves the layer in plain sight.
+            // So does another entrance.
+            let what = match fade {
+                Some(Animation::In(_)) if early => return None,
+                Some(Animation::Out(_)) if !early => return None,
+                Some(fade) if comes_back(layer, fade, to) => return None,
+                Some(_) => format!("would keep {} out of sight", layer.name),
+                None => "would never show".to_string(),
+            };
             let from_layer = from + start;
             let meant = if early && from_layer < to {
                 from_layer
@@ -309,8 +324,7 @@ pub(crate) fn never_shows(doc: &Document, op: &serde_json::Value) -> Option<(Str
             let meant = round(meant);
             return Some((
                 format!(
-                    "{} would never show: it plays {}-{} s of the scene, and {} is on screen {}-{} s. start counts from the scene: give start:{meant}, or start:\"layer+{}\" to count from the layer.",
-                    effect.name,
+                    "{name} {what}: it plays {}-{} s of the scene, and {} is on screen {}-{} s. start counts from the scene: give start:{meant}, or start:\"layer+{}\" to count from the layer.",
                     round(start),
                     round(start + length),
                     layer.name,
@@ -323,6 +337,72 @@ pub(crate) fn never_shows(doc: &Document, op: &serde_json::Value) -> Option<(Str
         }
     }
     None
+}
+
+fn comes_or_goes(animation: &Animation) -> bool {
+    matches!(animation, Animation::In(_) | Animation::Out(_)) && animation.is_enabled()
+}
+
+/// Whether another entrance shows `layer` before `to`, whatever `fade` does to it.
+fn comes_back(layer: &Layer, fade: &Animation, to: f64) -> bool {
+    (layer.animations.iter())
+        .filter(|a| matches!(a, Animation::In(_)) && a.is_enabled() && a.id() != fade.id())
+        .any(|a| a.start() < to && (a.start() >= fade.start() || matches!(fade, Animation::In(_))))
+}
+
+/// The most lines `missed` gives.
+const MISSED: usize = 3;
+
+/// A line for each entrance `after` has and `before` had not that is over before its layer is on
+/// screen, and for each new clip or sound that starts once its scene is over.
+pub(crate) fn missed(before: &Document, after: &Document) -> Vec<String> {
+    let old: std::collections::HashSet<&str> = (before.scenes.iter())
+        .flat_map(|scene| &scene.layers)
+        .flat_map(|layer| {
+            let animations = layer.animations.iter().map(Animation::id);
+            std::iter::once(layer.id.as_str()).chain(animations)
+        })
+        .collect();
+    let mut lines = Vec::new();
+    for scene in &after.scenes {
+        for layer in &scene.layers {
+            let plays = matches!(layer.layer_type, LayerType::Audio | LayerType::Video);
+            if plays && !old.contains(layer.id.as_str()) && layer.media_start >= scene.duration {
+                lines.push(format!(
+                    "{} is never played: it starts at {} s, and the scene is {} s long",
+                    layer.name,
+                    round(layer.media_start),
+                    round(scene.duration)
+                ));
+            }
+            let Some((from, _)) = seen(layer, scene) else {
+                continue;
+            };
+            for animation in &layer.animations {
+                let Animation::In(fade) = animation else {
+                    continue;
+                };
+                let end = fade.start + fade.duration;
+                let one = fade.stagger.is_none() && fade.delays.is_none();
+                if one && end <= from + 1e-6 && !old.contains(fade.id.as_str()) {
+                    lines.push(format!(
+                        "{} is over at {} s, before {} is on screen at {} s: start counts from the scene; start:\"layer+{}\" counts from the layer",
+                        fade.name,
+                        round(end),
+                        layer.name,
+                        round(from),
+                        round(fade.start)
+                    ));
+                }
+            }
+        }
+    }
+    let more = lines.len().saturating_sub(MISSED);
+    lines.truncate(MISSED);
+    if more > 0 {
+        lines.push(format!("{more} more like these"));
+    }
+    lines
 }
 
 fn round(seconds: f64) -> f64 {
@@ -510,6 +590,42 @@ mod tests {
         assert_eq!(ask(8.0, 1.0).expect("after the clip").1, 6.0);
         assert!(ask(4.5, 1.0).is_none());
         assert!(ask(3.5, 1.0).is_none(), "the second half shows");
+    }
+
+    #[test]
+    fn a_fade_counted_from_its_layer_is_caught_before_it_hides_a_caption() {
+        let mut scene = create_scene_with_id("film");
+        scene.duration = 10.0;
+        let mut caption = create_layer_with_id(LayerType::Text, "caption");
+        let fade = |id: &str, kind: &str, start: f64| {
+            json!({ "id": id, "kind": kind, "name": id, "start": start, "duration": 0.2,
+                "easing": "linear", "from": {}, "to": {} })
+        };
+        let with = |first: f64, last: f64| {
+            let steps = json!([
+                { "id": "s", "kind": "show", "name": "Show", "start": 4 },
+                { "id": "h", "kind": "hide", "name": "Hide", "start": 6 },
+                fade("Fade In", "in", first), fade("Fade Out", "out", last)
+            ]);
+            let mut doc = create_document();
+            caption.animations = serde_json::from_value(steps).expect("steps");
+            scene.layers = vec![caption.clone()];
+            doc.scenes = vec![scene.clone()];
+            doc
+        };
+        let mut with = with;
+        let asked = |id: &str| json!({ "type": "add_animation", "id": id });
+        let wrong = with(0.0, 1.8);
+        let (message, start) = never_shows(&wrong, &asked("Fade Out")).expect("it hides it");
+        assert_eq!(start, 5.8);
+        assert!(message.contains("keep Text out of sight"), "{message}");
+        assert!(never_shows(&wrong, &asked("Fade In")).is_none());
+        let said = missed(&create_document(), &wrong);
+        assert!(said.len() == 1 && said[0].contains("layer+0"), "{said:?}");
+        let right = with(4.0, 5.8);
+        assert!(never_shows(&right, &asked("Fade Out")).is_none());
+        assert!(missed(&create_document(), &right).is_empty());
+        assert!(never_shows(&with(7.0, 8.0), &asked("Fade In")).is_some());
     }
 
     #[tokio::test]

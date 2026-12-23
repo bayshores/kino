@@ -3624,3 +3624,41 @@ fn a_layer_stands_on_one_beside_it_and_its_copy_on_the_copy_of_that() {
         .clone();
     assert_eq!(on, copies[0].id);
 }
+
+#[test]
+fn a_doodle_is_drawn_as_a_line_that_shows_and_each_kind_has_its_own_shape() {
+    let mut doc = doc_with_scene("s1");
+    doc.scenes[0].background = Paint::solid("#101014");
+    let draw = |properties: Value| {
+        let op = json!({ "type": "add_layer", "sceneId": "s1", "layerType": "path",
+            "properties": properties });
+        apply_operations(&doc, &[op], &OperationContext::default())
+            .map(|made| made.document.scenes[0].layers.last().unwrap().clone())
+    };
+    let star = draw(json!({ "doodle": "star" })).unwrap();
+    assert!(star.stroke_width >= 4.0 && !star.fill_enabled);
+    let line = serde_json::to_value(&star).unwrap()["stroke"].clone();
+    assert_eq!(line, "#FFFFFF", "it shows on a dark background");
+    let shape = |kind: &str, seed: u32| {
+        let made = draw(json!({ "doodle": { "kind": kind, "seed": seed } })).unwrap();
+        serde_json::to_value(&made).unwrap()["path"].to_string()
+    };
+    let kinds = ["circle", "star", "sparkle", "burst", "scribble", "spiral"];
+    let shapes: std::collections::BTreeSet<String> = kinds.iter().map(|k| shape(k, 0)).collect();
+    assert_eq!(shapes.len(), kinds.len());
+    assert_eq!(shape("star", 3), shape("star", 3));
+    assert_ne!(shape("star", 3), shape("star", 4));
+    let refused = draw(json!({ "doodle": { "kind": "star", "poses": 3 } })).unwrap_err();
+    assert!(refused.to_string().contains("doodle has no poses"));
+}
+
+#[test]
+fn a_fade_out_is_named_for_the_way_it_goes() {
+    let mut doc = doc_with_scene("s1");
+    doc.scenes[0].layers = vec![rect_layer("box", "Box", 0.0, 0.0, 80.0, 80.0)];
+    let op = json!({ "type": "add_animation", "sceneId": "s1", "layerId": "box",
+        "preset": "preset-fade", "mode": "out", "start": 1.0, "duration": 0.3 });
+    let made = apply_operations(&doc, &[op], &OperationContext::default()).unwrap();
+    let named = serde_json::to_value(&made.document.scenes[0].layers[0].animations).unwrap();
+    assert_eq!(named[0]["name"], "Fade Out");
+}

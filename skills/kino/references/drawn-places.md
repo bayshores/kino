@@ -64,6 +64,8 @@ Everything else of a program works: `param`, inputs, `pulse`, `state(uv)` of its
 - A scanned statue, a skull or a car from a .glb file is one more solid, `bust_solid(p, 700.0)`: [models](models.md).
 - `every(p, vec3f(900.0, 0.0, 900.0))` repeats a thing for ever; `cell_of(p, gap)` numbers the cells, so
   `hash(id.xz)` makes each different. Keep each thing smaller than its cell.
+- A shortcut that skips a costly thing far away has to know every side of it: `max(length(p.xz) - 170.0, -272.0 - p.y)`
+  for one 170 wide and 272 tall. `length(p.xz) - 170.0` alone says 0 above it too, and the shadow there swirls.
 - Hills, waves, bark: add `noise3(p * 0.01) * 30.0` or `sin` to the distance. Turn a part of `p` with `rot(angle) * p.xz`.
 - A thing that is bent, stretched or bumpy is nearer than it says. Torn edges and holes in that thing mean the
   steps are too long: multiply its own distance by 0.6. `//! stride 0.6` (0.1 to 1, 0.9 when not given) does it

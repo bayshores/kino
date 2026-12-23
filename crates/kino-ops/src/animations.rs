@@ -8,9 +8,9 @@ use kino_anim::{
     BACKGROUND_OWNER_ID, EffectKind, EvalContext, PROGRAM_EFFECT, StaggerItem, StaggerOrder,
     StaggerPart, animation_playback_length, animation_tree_entries, background_layer,
     create_effect_animation, definition_of, effect_definition, flatten_animations,
-    normalize_preset, ordered_visibility_operations, preset_animation_for_frame, preset_values,
-    preset_values_for_frame, resizable_sides, resolve_initial_animations, resolve_preset,
-    shown_range, stagger_plan,
+    normalize_preset, ordered_visibility_operations, preset_animation_for_frame,
+    preset_animation_name, preset_values, preset_values_for_frame, resizable_sides,
+    resolve_initial_animations, resolve_preset, shown_range, stagger_plan,
 };
 use kino_geom::{TimingContext, TimingCue, TimingSpan, resolve_at_value};
 use kino_schema::{
@@ -2266,6 +2266,13 @@ pub fn add_layer_animation_with_context(
                     {
                         t.from = generated.from;
                         t.to = generated.to;
+                        // Named for the mode and direction asked for, not the preset's own.
+                        if t.preset
+                            .as_ref()
+                            .is_some_and(|p| preset_animation_name(p) == t.name)
+                        {
+                            t.name = preset_animation_name(&resolved_preset);
+                        }
                         t.preset = Some(resolved_preset.clone());
                         t.discrete = generated.discrete;
                     }

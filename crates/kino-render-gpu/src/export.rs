@@ -631,15 +631,29 @@ pub struct ExportRuntime<'a> {
     pub lottie_images: HashMap<String, RgbaFrameBuffer>,
 }
 
+/// Where a file is made before it gets its own name: `film.part.mp4` for `film.mp4`.
+fn part_path(path: &Path) -> PathBuf {
+    let ending = path.extension().unwrap_or_default().to_string_lossy();
+    path.with_extension(format!("part.{ending}"))
+}
+
 /// Execute a single `ExportJob` across any of the 10 supported formats using a decoupled `FrameRenderer`.
+///
+/// The file has its own name only once it is whole: until then it is `<name>.part.<ending>` beside
+/// it, so a half-made video is never taken for the finished one.
 pub fn run_export_job<R>(
-    job: &ExportJob,
+    asked: &ExportJob,
     runtime: &ExportRuntime<'_>,
     renderer: &mut R,
 ) -> Result<ExportArtifact, RenderError>
 where
     R: FrameRenderer + Send,
 {
+    let mut making = asked.clone();
+    if asked.options.format != ExportOutputFormat::PngSequenceDir {
+        making.options.output_path = part_path(&asked.options.output_path);
+    }
+    let job = &making;
     job.cancellation.check()?;
     let scene = job
         .document
@@ -963,9 +977,20 @@ where
         }
     };
 
+    let run_result = run_result.and_then(|size| {
+        if job.options.output_path != asked.options.output_path {
+            std::fs::rename(&job.options.output_path, &asked.options.output_path)?;
+        }
+        Ok(size)
+    });
+    let part = &job.options.output_path;
+    let job = asked;
     let size_bytes = match run_result {
         Ok(sz) => sz,
         Err(e) => {
+            if *part != job.options.output_path {
+                let _ = std::fs::remove_file(part);
+            }
             if job.cancellation.is_cancelled() {
                 job.progress.set_status(ExportJobStatus::Cancelled);
             } else {
@@ -1406,6 +1431,33 @@ mod tests {
         let mut renderer = |_t: f64, w: u32, h: u32| RgbaFrameBuffer::solid(w, h, [0, 0, 0, 255]);
         assert!(run_export_job(&job, &runtime, &mut renderer).is_err());
         assert!(!guard.0.join("cancelled.zip").exists());
+    }
+
+    #[test]
+    fn a_half_made_file_never_has_the_finished_name() {
+        let guard = TempDirGuard::new("half-made");
+        let (doc, sid) = sample_doc();
+        let film = guard.0.join("film.zip");
+        fs::write(&film, "the last one").unwrap();
+        let mut opts = ExportOptions::mp4(film.clone());
+        opts.format = ExportOutputFormat::PngSequenceZip;
+        opts.fps = Some(10.0);
+        let job = ExportJob::new("j-half", doc, &sid, opts);
+        let runtime = ExportRuntime::default();
+        let files = || fs::read_dir(&guard.0).unwrap().count();
+        let mut stops = |t: f64, w: u32, h: u32| {
+            assert_eq!(fs::read(&film).unwrap(), b"the last one");
+            match t > 0.0 {
+                true => Err(RenderError::Render("no frame".into())),
+                false => RgbaFrameBuffer::solid(w, h, [0, 0, 0, 255]),
+            }
+        };
+        assert!(run_export_job(&job, &runtime, &mut stops).is_err());
+        assert_eq!(files(), 1);
+        let mut draws = |_t: f64, w: u32, h: u32| RgbaFrameBuffer::solid(w, h, [0, 0, 0, 255]);
+        let made = run_export_job(&job, &runtime, &mut draws).unwrap();
+        assert_eq!(made.output_path, film);
+        assert!(fs::read(&film).unwrap().len() > 20 && files() == 1);
     }
 
     #[test]

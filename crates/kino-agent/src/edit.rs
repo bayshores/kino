@@ -708,7 +708,8 @@ pub(crate) async fn apply_agent_ops(
     .map_err(|mut refusals| refusals.remove(0))
 }
 
-/// A refusal, with the start that works, for each op whose program can never show in `doc`.
+/// A refusal, with the start that works, for each op whose program can never show in `doc` or
+/// whose fade hides its layer all along.
 fn unseen_programs(doc: &Document, operations: &[Value], sources: &[usize]) -> Vec<OpRefusal> {
     let mut refusals = Vec::new();
     for (idx, op) in operations.iter().enumerate() {
@@ -1554,6 +1555,7 @@ pub(crate) async fn apply_agent_ops_all(
     block_notes.extend(Box::pin(crate::program_music::notes(svc, doc, &working_doc)).await);
     crate::layer_span::drop_end_hides(doc, &mut working_doc);
     block_notes.extend(crate::moment::early_ends(doc, &working_doc));
+    block_notes.extend(crate::moment::missed(doc, &working_doc));
     block_notes.extend(crate::moment::quiet_program(doc, &working_doc));
     Ok(AppliedOps {
         document: working_doc,

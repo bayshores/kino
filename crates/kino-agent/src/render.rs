@@ -2991,14 +2991,10 @@ fn credit_sources(
     scene: &Scene,
     options: &ExportOptions,
 ) -> Sources {
-    let plays = scene.layers.iter().any(|layer| {
-        !layer.src.is_empty()
-            && matches!(
-                layer.layer_type,
-                LayerType::Audio | LayerType::Video | LayerType::Image
-            )
-    });
-    let media = if plays {
+    let plays = |layer| {
+        crate::publish::plays_file(layer) || crate::publish::models_of(layer).next().is_some()
+    };
+    let media = if scene.layers.iter().any(plays) {
         svc.media().read_all_records().unwrap_or_default()
     } else {
         Vec::new()

@@ -4,9 +4,9 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use kino_anim::playback::media_playback_range;
+use kino_anim::{playback::media_playback_range, runs_on};
 use kino_render_gpu::ffmpeg_pipe::RenderCredit;
-use kino_schema::{Document, LayerType};
+use kino_schema::{Animation, Document, Layer, LayerType};
 use kino_store::media::MediaRecord;
 use serde_json::Value;
 
@@ -254,6 +254,28 @@ fn tenths(seconds: f64) -> f64 {
     (seconds * 10.0).round() / 10.0
 }
 
+/// Whether the layer itself plays or shows a file.
+pub(crate) fn plays_file(layer: &Layer) -> bool {
+    let kinds = [LayerType::Audio, LayerType::Video, LayerType::Image];
+    kinds.contains(&layer.layer_type) && !layer.src.is_empty()
+}
+
+/// The 3D model files the layer's programs read, each with the seconds from and to which its
+/// program draws.
+pub(crate) fn models_of(layer: &Layer) -> impl Iterator<Item = (&str, f64, f64)> {
+    let programs = layer.animations.iter().filter_map(|animation| {
+        let Animation::Effect(program) = animation else {
+            return None;
+        };
+        animation.is_enabled().then_some(program)
+    });
+    programs.flat_map(|program| {
+        let (from, to) = (program.start, program.start + program.duration);
+        let to = if runs_on(program) { f64::MAX } else { to };
+        (program.models.values()).map(move |src| (src.as_str(), from, to))
+    })
+}
+
 /// The sources the given scenes play (only inside `range`, from and to in seconds, for media
 /// that runs in time), each once, plus the fonts their text uses. `catalog_fonts` holds the catalog
 /// families kept on this computer, each with its license.
@@ -301,11 +323,12 @@ pub fn sources_of(
                     };
                 }
             }
-            let plays = matches!(
-                layer.layer_type,
-                LayerType::Audio | LayerType::Video | LayerType::Image
-            );
-            if !plays || layer.src.is_empty() {
+            for (src, from, to) in models_of(layer) {
+                if range.is_none_or(|(first, last)| to > first && from < last) {
+                    *uses.entry(src.to_string()).or_default() += to - from;
+                }
+            }
+            if !plays_file(layer) {
                 continue;
             }
             if let Some((from, to)) = range
@@ -1422,6 +1445,24 @@ mod tests {
             Some((0.0, 5.0)),
         );
         assert_eq!(stretch.sources.len(), 1);
+        // A 3D model that a program reads is a source too, while that program draws.
+        let program = json!({ "kind": "effect", "id": "p", "name": "bust", "effect": "program",
+            "start": 6, "duration": 4, "easing": "linear", "code": "x",
+            "models": { "bust": "/api/media/photo" } });
+        let mut shelf = create_layer(LayerType::Rectangle);
+        shelf.animations = vec![serde_json::from_value(program).expect("a program")];
+        quiet.scenes[0].layers = vec![shelf];
+        let scene = [quiet.scenes[0].id.as_str()];
+        let credited = |range| {
+            let facts = sources_of(&quiet, &media, &[], &scene, range);
+            facts
+                .sources
+                .iter()
+                .map(|s| (s.title.clone(), s.seconds))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(credited(None), [("Pier".to_string(), 4.0)]);
+        assert!(credited(Some((0.0, 5.0))).is_empty());
     }
 
     #[test]

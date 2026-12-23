@@ -5,8 +5,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use kino_anim::{
-    constant_speed, create_transition_animation, effective_media_duration, is_reversed,
-    speed_animations,
+    animates_clip_time, constant_speed, create_transition_animation, effective_media_duration,
+    file_seconds_played, is_reversed, speed_animations,
 };
 use kino_blocks::scene::values::{Object, round};
 use kino_program::FROM_SHOT;
@@ -154,10 +154,26 @@ fn start_clip(clip: &mut Layer, at: f64, notes: &mut Vec<String>) {
             MediaFreeze::None | MediaFreeze::First => MediaFreeze::First,
             _ => MediaFreeze::Both,
         };
+        let why = match is_steady(clip) {
+            true => "its file has nothing earlier",
+            false => "its speed changes, so an earlier start would shift every frame",
+        };
         notes.push(format!(
-            "{} holds its first frame {at}-{} s: its file has nothing earlier",
+            "{} holds its first frame {at}-{} s: {why}",
             clip.id, clip.media_start
         ));
+    }
+}
+
+/// Writes how long its file is into a clip that does not say, so the clip can play on into the
+/// change. One that is set to play longer than its file stays as it is.
+fn learn_length(clip: &mut Layer, file: impl FnOnce(&str) -> Option<f64>) {
+    if clip.layer_type != LayerType::Video || clip.media_source_duration > 0.0 {
+        return;
+    }
+    let used = clip.media_offset.max(0.0) + file_seconds_played(clip, clip.media_duration.max(0.0));
+    if let Some(length) = file(&clip.src).filter(|length| used <= length + SAME) {
+        clip.media_source_duration = length;
     }
 }
 
@@ -169,7 +185,9 @@ fn end_clip(clip: &mut Layer, end: f64, notes: &mut Vec<String>) {
         return;
     }
     let mut reached = ended;
-    if is_steady(clip) && clip.media_duration > 0.0 && clip.media_source_duration > 0.0 {
+    // Later frames of a clip that plays forward change none of the earlier ones, at any speed.
+    let plays_on = !is_reversed(clip) && !animates_clip_time(clip);
+    if plays_on && clip.media_duration > 0.0 && clip.media_source_duration > 0.0 {
         let mut whole = clip.clone();
         whole.media_duration = 0.0;
         let longer = effective_media_duration(&whole).min(end - clip.media_start);
@@ -189,8 +207,13 @@ fn end_clip(clip: &mut Layer, end: f64, notes: &mut Vec<String>) {
             MediaFreeze::None | MediaFreeze::Last => MediaFreeze::Last,
             _ => MediaFreeze::Both,
         };
+        let why = match clip.media_source_duration > 0.0 {
+            _ if !plays_on => "it plays backward or by its own time keys",
+            true => "its file ends there",
+            false => "how long its file is is not known",
+        };
         notes.push(format!(
-            "{} holds its last frame {}-{end} s: its file ends there",
+            "{} holds its last frame {}-{end} s: {why}",
             clip.id,
             round(reached)
         ));
@@ -248,7 +271,18 @@ impl SceneBuilder<'_> {
         let mut layers = scene.layers.clone();
         // What this transition made before; asked again without a time, it stays where it was.
         let mut middle = None;
+        let sides = [text(op, "out"), text(op, "in")];
         for layer in &mut layers {
+            let made_by = layer.recipe.as_ref().map(|r| r.instance.as_str());
+            if sides.contains(&Some(layer.id.as_str()))
+                || sides.contains(&made_by) && made_by.is_some()
+            {
+                learn_length(layer, |src| {
+                    let file = kino_store::parse_media_source(src)?;
+                    let record = self.library.read_record(&file.id).ok()??;
+                    record.extra.get("duration")?.as_f64()
+                });
+            }
             let (show, hide) = (
                 format!("{id}.{}.show", layer.id),
                 format!("{id}.{}.hide", layer.id),
@@ -479,6 +513,23 @@ mod tests {
         assert_eq!(leaving.media_duration, 3.2, "to the end of its file");
         assert_eq!(leaving.media_freeze, MediaFreeze::Last);
         assert_eq!(notes.len(), 5, "{notes:?}");
+
+        // A trimmed clip that does not say how long its file is plays on once that is known.
+        let mut trimmed = clip(0.0, 2.0, 3.0);
+        trimmed.media_source_duration = 0.0;
+        let mut unknown = trimmed.clone();
+        end_clip(&mut unknown, 3.5, &mut notes);
+        assert!(notes[5].contains("is not known"), "{notes:?}");
+        learn_length(&mut trimmed, |_| Some(10.0));
+        end_clip(&mut trimmed, 3.5, &mut notes);
+        assert_eq!(
+            (trimmed.media_duration, trimmed.media_freeze),
+            (3.5, MediaFreeze::None)
+        );
+        let mut past_its_file = clip(0.0, 8.0, 3.0);
+        past_its_file.media_source_duration = 0.0;
+        learn_length(&mut past_its_file, |_| Some(10.0));
+        assert_eq!(past_its_file.media_source_duration, 0.0);
     }
 
     #[test]

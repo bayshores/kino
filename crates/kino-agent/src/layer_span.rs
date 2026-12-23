@@ -61,13 +61,21 @@ pub fn take(
     let start = from.unwrap_or(0.0).max(0.0);
     let end = until.or(long.map(|long| start + long));
     if plays {
+        for key in ["mediaStart", "mediaOffset", "mediaDuration"] {
+            if let Some(value) = op.remove(key) {
+                props.entry(key).or_insert(value);
+            }
+        }
+        let place = from.and_then(|_| place_in_file(props, start));
         props.entry("mediaStart").or_insert(json!(start));
+        fixes.push(format!("{} -> mediaStart, mediaDuration", said.join(", ")));
+        fixes.extend(place);
         if let Some(end) = end {
+            fixes.extend(own_length(props, round(end - start)));
             props
                 .entry("mediaDuration")
                 .or_insert(json!(round(end - start)));
         }
-        fixes.push(format!("{} -> mediaStart, mediaDuration", said.join(", ")));
         return Vec::new();
     }
     let mut steps = Vec::new();
@@ -83,6 +91,34 @@ pub fn take(
         fixes.push(format!("{} -> show and hide steps", said.join(", ")));
     }
     steps
+}
+
+/// `start` says when a clip or sound plays, so a `mediaStart` given with it and not the same can
+/// only be the place in its file, which is `mediaOffset`. Takes it out of `props`; the line says
+/// what became of it.
+fn place_in_file(props: &mut Map<String, Value>, start: f64) -> Option<String> {
+    let given = props.get("mediaStart").and_then(seconds)?;
+    if (given - start).abs() < SAME {
+        return None;
+    }
+    props.remove("mediaStart");
+    let start = round(start);
+    if let Some(offset) = props.get("mediaOffset").and_then(seconds) {
+        return Some(format!(
+            "mediaStart {given} left out: it plays at start {start} s, from {offset} s into its file (mediaOffset)"
+        ));
+    }
+    props.insert("mediaOffset".into(), json!(given));
+    Some(format!(
+        "mediaStart {given} -> mediaOffset {given}: it plays at start {start} s, from {given} s into its file"
+    ))
+}
+
+/// The line for a `mediaDuration` that is not as long as the time words say.
+fn own_length(props: &Map<String, Value>, long: f64) -> Option<String> {
+    let given = props.get("mediaDuration").and_then(seconds)?;
+    ((given - long).abs() >= SAME)
+        .then(|| format!("it plays for mediaDuration {given} s, not {long} s"))
 }
 
 /// Takes out the Hide step of each new layer that stays to its scene's end: it hides nothing.
@@ -289,9 +325,17 @@ pub fn retime(doc: &Document, op: &Value) -> Option<Result<Retimed, String>> {
     if next.animations != layer.animations {
         props.insert("animations".into(), json!(next.animations));
     }
-    let rest = op["properties"].as_object().filter(|p| !p.is_empty());
-    let rest = rest.map(|_| {
+    let mut others = op["properties"].as_object().cloned().unwrap_or_default();
+    let mut clash = None;
+    if plays {
+        clash = said("start").and_then(|start| place_in_file(&mut others, start));
+        if let (Some(end), true) = (end, props.contains_key("mediaDuration")) {
+            clash = clash.or(own_length(&others, round(end - start)));
+        }
+    }
+    let rest = (!others.is_empty()).then(|| {
         let mut rest = op.clone();
+        rest["properties"] = Value::Object(others);
         if let Some(rest) = rest.as_object_mut() {
             rest.remove(ASKED);
         }
@@ -306,6 +350,9 @@ pub fn retime(doc: &Document, op: &Value) -> Option<Result<Retimed, String>> {
         round(from),
         round(to)
     );
+    if let Some(clash) = clash {
+        note.push_str(&format!("; {clash}"));
+    }
     for (names, what) in [(moved, "moved with it"), (kept, "not moved")] {
         if !names.is_empty() {
             note.push_str(&format!("; {what}: {}", short_list(&names)));
@@ -428,6 +475,27 @@ mod tests {
         assert!(steps.is_empty());
         assert_eq!(props, json!({ "mediaStart": 1.0, "mediaDuration": 2.0 }));
         assert!(took(json!({ "layerType": "text" })).0.is_empty());
+
+        // Both a start and a place in the file, in the op or its properties.
+        let mut fixes = Vec::new();
+        let mut sound = |op: Value| {
+            let mut op = op.as_object().cloned().expect("an op");
+            let mut props = Map::new();
+            take(&mut op, &mut props, &mut fixes);
+            Value::Object(props)
+        };
+        assert_eq!(
+            sound(json!({ "layerType": "audio", "start": 2, "duration": 3, "mediaStart": 41.5 })),
+            json!({ "mediaStart": 2.0, "mediaOffset": 41.5, "mediaDuration": 3.0 })
+        );
+        assert_eq!(
+            sound(
+                json!({ "layerType": "audio", "start": 2, "mediaStart": 41.5, "mediaOffset": 7 })
+            ),
+            json!({ "mediaStart": 2.0, "mediaOffset": 7 })
+        );
+        assert!(fixes[1].contains("mediaOffset 41.5"), "{fixes:?}");
+        assert!(fixes[3].contains("left out"), "{fixes:?}");
     }
 
     #[test]
@@ -510,6 +578,15 @@ mod tests {
         // Staying to the scene's end takes no hide step.
         let (props, _) = asked("water", json!({ "end": 15 })).expect("ok");
         assert!(times(&props).iter().all(|(kind, ..)| kind != "hide"));
+        // With a start, another mediaStart can only be the place in the file.
+        let op = json!({ "type": "update_layer", "layerId": "clip", "onScreen": { "start": 4 },
+            "properties": { "mediaStart": 21, "volume": 0.5 } });
+        let both = retime(&doc, &op).expect("times").expect("ok");
+        assert_eq!(both.times["properties"], json!({ "mediaStart": 4.0 }));
+        assert_eq!(
+            both.rest.expect("the rest")["properties"],
+            json!({ "mediaOffset": 21.0, "volume": 0.5 })
+        );
         // A clip has times of its own.
         let (props, _) = asked("clip", json!({ "start": 4, "duration": 2 })).expect("ok");
         assert_eq!(props, json!({ "mediaStart": 4.0, "mediaDuration": 2.0 }));

@@ -161,21 +161,9 @@ pub const LAYER_PROPERTY_NAMES: &[&str] = &[
     "roughenSeed",
     "roughenBoil",
     "roughenAngle",
-    "penSize",
-    "penThinning",
-    "penTaperStart",
-    "penTaperEnd",
-    "penJitter",
-    "penBoil",
-    "penSeed",
-    "hatchGap",
-    "hatchAngle",
-    "hatchSize",
     "zigzagPoints",
     "offsetJoin",
     "roughenStyle",
-    "penOrder",
-    "fillStyle",
     // Shorthands the engine draws when the edit applies.
     "doodle",
     "poses",
@@ -213,7 +201,28 @@ const TIMING_WORDS: &[&str] = &[
 ];
 
 /// Reserved shorthands that produce an explicit unsupported-shorthand refusal if passed.
-const NOT_HERE_YET: &[(&str, &str)] = &[];
+const NOT_HERE_YET: &[(&str, &str)] = &[
+    ("penSize", NO_PEN),
+    ("penThinning", NO_PEN),
+    ("penTaperStart", NO_PEN),
+    ("penTaperEnd", NO_PEN),
+    ("penJitter", NO_PEN),
+    ("penBoil", NO_PEN),
+    ("penSeed", NO_PEN),
+    ("penOrder", NO_PEN),
+    ("fillStyle", NO_HATCH),
+    ("hatchGap", NO_HATCH),
+    ("hatchAngle", NO_HATCH),
+    ("hatchSize", NO_HATCH),
+];
+
+const NO_PEN: &str = "kino does not draw a layer's line with a pen, so the pen fields would show \
+nothing. For an even line set stroke and strokeWidth; for a tapered ink stroke use the pen op: \
+{op:\"pen\", points:[[x, y], ...], size, color}.";
+
+const NO_HATCH: &str = "kino does not draw a layer's fill as hatching, so this field would show \
+nothing. For pen lines in a box use the hatch op: {op:\"hatch\", x, y, width, height, angle, \
+spacing, cross, color}.";
 
 /// Expands the `outlineGlow` text shorthand: hollow letters with a lit outline and a
 /// glow that spreads from it. `{outlineGlow: true | {stroke?, fill?, glow?, width?}}` becomes plain
@@ -601,6 +610,10 @@ mod tests {
             json!({ "color": "#00FF00", "x": 0, "y": 0, "blur": 42.0, "opacity": 0.2 })
         );
         assert!(layer_property_problem(&glow).is_none());
+        for (field, says) in [("penSize", "the pen op"), ("fillStyle", "the hatch op")] {
+            let (message, _) = layer_property_problem(&object(json!({ (field): 4 }))).unwrap();
+            assert!(message.contains(says), "{message}");
+        }
         let mut bad = object(json!({ "outlineGlow": { "size": 3 } }));
         assert!(
             expand_outline_glow(&mut bad, 48.0)

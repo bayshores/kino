@@ -14,8 +14,8 @@ use kino_geom::shapes::{
     convert_to_shape_path,
 };
 use kino_geom::{
-    Contour, CubicSegment, cover_box as geom_cover_box, interpolate_path, parse_path, safe_area,
-    serialize_path,
+    Contour, CubicSegment, contrast_ratio, cover_box as geom_cover_box, interpolate_path,
+    parse_path, safe_area, serialize_path,
 };
 use kino_schema::{
     Animation, AnimationKey, BehaviorSpec, CheckWaiver, Document, EasingSpec, FrameRate,
@@ -2515,6 +2515,13 @@ const DOODLE_KINDS: &[&str] = &[
     "burst",
 ];
 
+/// A point on a ring round the middle of a doodle's box: `turn` in half turns from the right,
+/// `reach` as a share of the box.
+fn on_ring(turn: f64, reach: f64) -> (f64, f64) {
+    let angle = turn * std::f64::consts::PI;
+    (0.5 + reach * angle.cos(), 0.5 + reach * angle.sin())
+}
+
 fn doodle_default_size(kind: &str) -> (f64, f64) {
     match kind {
         "underline" => (360.0, 40.0),
@@ -2528,10 +2535,21 @@ fn doodle_default_size(kind: &str) -> (f64, f64) {
     }
 }
 
-fn build_doodle_path(kind: &str, width: f64, height: f64) -> String {
+/// How far a doodle's `seed` moves its points, as a share of the box.
+const DOODLE_WOBBLE: f64 = 0.02;
+
+/// A doodle's path in a box. `seed` 0 is the even shape; any other number moves its points a
+/// little, the same way each time.
+fn build_doodle_path(kind: &str, seed: u32, width: f64, height: f64) -> String {
     let w = width.max(1.0);
     let h = height.max(1.0);
-    let line_contour = |pts: &[(f64, f64)]| -> Contour {
+    let line_contour = |even: &[(f64, f64)]| -> Contour {
+        let off = |x: f64, y: f64, turn: f64| match seed {
+            0 => 0.0,
+            seed => (x * 12.9 + y * 78.2 + turn + f64::from(seed) * 2.4).sin() * DOODLE_WOBBLE,
+        };
+        let moved = |&(x, y): &(f64, f64)| (x + off(x, y, 0.0), y + off(x, y, 1.7));
+        let pts: Vec<(f64, f64)> = even.iter().map(moved).collect();
         let start = [pts[0].0 * w, pts[0].1 * h];
         let mut segs = Vec::new();
         for pair in pts.windows(2) {
@@ -2578,8 +2596,35 @@ fn build_doodle_path(kind: &str, width: f64, height: f64) -> String {
             line_contour(&[(0.14, 0.04), (0.04, 0.04), (0.04, 0.96), (0.14, 0.96)]),
             line_contour(&[(0.86, 0.04), (0.96, 0.04), (0.96, 0.96), (0.86, 0.96)]),
         ],
+        "star" => {
+            let tip = |i: usize| on_ring(0.4 * i as f64 - 0.5, 0.48);
+            vec![line_contour(&[
+                tip(0),
+                tip(2),
+                tip(4),
+                tip(1),
+                tip(3),
+                tip(0),
+            ])]
+        }
+        "sparkle" => {
+            let point = |i: usize| on_ring(0.25 * i as f64 - 0.5, [0.48, 0.13][i % 2]);
+            vec![line_contour(&(0..=8).map(point).collect::<Vec<_>>())]
+        }
+        "burst" => (0..8)
+            .map(|i| f64::from(i) * 0.25)
+            .map(|turn| line_contour(&[on_ring(turn, 0.28), on_ring(turn, 0.48)]))
+            .collect(),
+        "scribble" => {
+            let side = |i: usize| (0.04 + 0.92 * i as f64 / 12.0, [0.9, 0.1][i % 2]);
+            vec![line_contour(&(0..=12).map(side).collect::<Vec<_>>())]
+        }
+        "spiral" => {
+            let turn = |i: usize| on_ring(i as f64 / 12.0, 0.48 * i as f64 / 36.0);
+            vec![line_contour(&(0..=36).map(turn).collect::<Vec<_>>())]
+        }
         _ => {
-            // Smooth closed-ish loop around the box (circle, burst, star, sparkle, scribble, spiral).
+            // A circle that runs a little past its start.
             let mut pts = Vec::with_capacity(17);
             for i in 0..=16 {
                 let theta = -2.1 + (std::f64::consts::TAU + 0.4) * (i as f64 / 16.0);
@@ -2589,6 +2634,20 @@ fn build_doodle_path(kind: &str, width: f64, height: f64) -> String {
         }
     };
     serialize_path(&contours).unwrap_or_default()
+}
+
+/// A line color that shows on a scene's background: white, or near black on a light one.
+fn ink_on(background: &Paint) -> &'static str {
+    let ground = match background {
+        Paint::Solid(color) => color.as_str(),
+        Paint::Gradient(gradient) => gradient.stops.first().map_or("", |stop| &stop.color),
+    };
+    let against = |ink| contrast_ratio(ink, ground).unwrap_or(0.0);
+    if against("#111111") > against("#FFFFFF") {
+        "#111111"
+    } else {
+        "#FFFFFF"
+    }
 }
 
 /// Expand `doodle` shorthand in `add_layer` / `update_layer` properties.
@@ -2603,6 +2662,17 @@ pub fn with_doodle(
     };
     if doodle_val.is_null() || doodle_val == Value::Bool(false) {
         return Ok(rest);
+    }
+    const DOODLE_FIELDS: [&str; 4] = ["kind", "around", "pad", "seed"];
+    if let Some(other) = doodle_val.as_object().and_then(|given| {
+        given
+            .keys()
+            .find(|key| !DOODLE_FIELDS.contains(&key.as_str()))
+    }) {
+        return Err(OpsError::Operation(format!(
+            "doodle has no {other}; it takes {}. The line's width and color are strokeWidth and stroke beside it.",
+            DOODLE_FIELDS.join(", ")
+        )));
     }
     let (kind, seed, pad, around) = if let Some(s) = doodle_val.as_str() {
         (s.to_string(), 0u32, 16.0, None)
@@ -2666,7 +2736,7 @@ pub fn with_doodle(
         (None, None, w, h)
     };
 
-    let path = build_doodle_path(&kind, w, h);
+    let path = build_doodle_path(&kind, seed, w, h);
     if let Some(x) = x_opt {
         rest.insert("x".to_string(), Value::from(x));
     }
@@ -2679,8 +2749,15 @@ pub fn with_doodle(
     if layer.is_none() {
         rest.entry("fillEnabled".to_string())
             .or_insert(Value::Bool(false));
+        // A doodle is only its line, so a color means the line's.
+        let filled = rest.get("fillEnabled") == Some(&Value::Bool(true));
+        let color = if filled { None } else { rest.remove("fill") };
         rest.entry("stroke".to_string())
-            .or_insert_with(|| Value::String("#111111".to_string()));
+            .or_insert_with(|| color.unwrap_or_else(|| Value::from(ink_on(&scene.background))));
+    }
+    if layer.is_none_or(|drawn| drawn.stroke_width <= 0.0) {
+        rest.entry("strokeWidth".to_string())
+            .or_insert_with(|| Value::from((w.min(h) * 0.04).round().clamp(4.0, 12.0)));
     }
     rest.insert(
         "doodleFrom".to_string(),
