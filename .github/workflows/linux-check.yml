@@ -1,0 +1,69 @@
+# Feasibility check for issue #272: does the command line build and render on Linux?
+name: Linux check
+
+on:
+  push:
+    branches: [linux-cli-check]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+jobs:
+  cli-render:
+    name: build and render (linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install FFmpeg, software Vulkan and ALSA headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg mesa-vulkan-drivers libvulkan1 libasound2-dev pkg-config
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-check
+          cache-on-failure: true
+
+      - name: Build kino-cli
+        run: cargo build --locked -p kino-cli
+
+      - name: Doctor
+        run: ./target/debug/kino doctor || true
+
+      - name: Create a project and add two layers
+        run: |
+          kino=./target/debug/kino
+          $kino --data-dir "$RUNNER_TEMP/data" project create id=linux-demo "name=Linux demo" width=640 height=360 duration=2
+          $kino --data-dir "$RUNNER_TEMP/data" edit '[{"op":"add_layer","layerType":"rectangle","name":"box","properties":{"x":40,"y":60,"width":200,"height":200,"fill":"#ff5500"}},{"op":"add_layer","layerType":"text","name":"title","properties":{"text":"Linux","x":280,"y":120,"width":320,"height":120,"fontSize":80,"fill":"#ffffff"}}]'
+
+      - name: Render a draft and check the MP4
+        run: |
+          ./target/debug/kino --data-dir "$RUNNER_TEMP/data" render start quality=draft "out=$RUNNER_TEMP/out" wait=true
+          file=$(find "$RUNNER_TEMP/out" -name '*.mp4' | head -n 1)
+          test -n "$file"
+          ffprobe -v error -count_frames -show_entries stream=codec_name,width,height,nb_read_frames -show_entries format=duration -of default=noprint_wrappers=1 "$file"
+
+      - name: Render the final quality and check the MP4
+        run: |
+          ./target/debug/kino --data-dir "$RUNNER_TEMP/data" render start quality=final "out=$RUNNER_TEMP/final" wait=true
+          file=$(find "$RUNNER_TEMP/final" -name '*.mp4' | head -n 1)
+          test -n "$file"
+          ffprobe -v error -count_frames -show_entries stream=codec_name,width,height,nb_read_frames -show_entries format=duration -of default=noprint_wrappers=1 "$file"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-renders
+          path: |
+            ${{ runner.temp }}/out
+            ${{ runner.temp }}/final
+          if-no-files-found: ignore
+          retention-days: 3

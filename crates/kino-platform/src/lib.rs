@@ -6,6 +6,7 @@
 
 use thiserror::Error;
 
+#[cfg(target_os = "macos")]
 pub mod a11y;
 pub mod browser;
 pub mod fonts;
@@ -21,6 +22,7 @@ mod serve_session;
 pub mod shell;
 pub mod update_package;
 pub mod updater;
+#[cfg(target_os = "macos")]
 pub mod video_surface;
 
 /// Unified error type for platform integrations.
@@ -34,6 +36,10 @@ pub enum PlatformError {
 
     #[error("json error: {0}")]
     Json(#[from] serde_json::Error),
+
+    /// Something kino only does on macOS so far.
+    #[error("{0} is not on this system yet")]
+    NotOnThisSystem(&'static str),
 
     #[error("platform unavailable: {0}")]
     Unavailable(String),
@@ -54,11 +60,13 @@ pub enum PlatformError {
     Platform(String),
 }
 
+#[cfg(target_os = "macos")]
 pub use a11y::{
     DisplayAccessibilityMonitor, DisplayAccessibilityState, LiveRegionElement, PresenceAnnouncer,
     post_voiceover_announcement, read_display_accessibility, sync_gpui_reduce_motion,
 };
 pub use browser::BrowserHelper;
+#[cfg(target_os = "macos")]
 pub use fonts::{DashboardFonts, LoadedFontsReport, register_bundled_fonts, register_font_bytes};
 pub use haptics::{Tap, disable_taps, set_taps_wanted, tap};
 pub use helpers::{
@@ -85,19 +93,21 @@ pub use script_host::{
     DrawFrameRequest, DrawFrameResult, MountScriptRequest, MountScriptResult, ScriptHost,
     ScriptHostConfig, WkWebViewScriptHost,
 };
+#[cfg(target_os = "macos")]
+pub use shell::resolve_window_material;
 pub use shell::{
     AgentAppKind, CLAUDE_DESKTOP_DEFAULT_APP, DesktopLink, InstanceLock, ProjectLink,
     WindowSurfaceMaterial, app_icon_file, claude_desktop_bundle, claude_desktop_manifest,
     cursor_install_link, desktop_link_url, format_dock_badge, is_allowed_external_url,
     is_outside_blocked, kino_mcp_config, launch_agent_sign_in, open_external_url, open_file,
-    own_program, parse_desktop_link, resolve_window_material, reveal_in_finder,
-    save_claude_desktop_bundle, set_dock_badge, set_dock_icon, supports_liquid_glass,
-    vscode_install_link, write_agent_sign_in_script,
+    own_program, parse_desktop_link, reveal_in_finder, save_claude_desktop_bundle, set_dock_badge,
+    set_dock_icon, supports_liquid_glass, vscode_install_link, write_agent_sign_in_script,
 };
 pub use updater::{
     AppUpdater, AppUpdaterState, DEFAULT_STARTUP_DELAY_MS, UpdateStatus, UpdaterConfig,
     format_update_error, running_app_bundle,
 };
+#[cfg(target_os = "macos")]
 pub use video_surface::{
     AmbientLoopPlayer, ClipVideoPlayer, DecodeStats, SurfaceFrame, VideoSurfaceProvider,
     format_fourcc,

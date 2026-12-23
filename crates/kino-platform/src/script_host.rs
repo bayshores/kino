@@ -391,6 +391,11 @@ struct HostProcess {
 
 impl HostProcess {
     async fn spawn(config: &ScriptHostConfig) -> Result<Self, PlatformError> {
+        if !cfg!(target_os = "macos") {
+            return Err(PlatformError::NotOnThisSystem(
+                "running scripts and .riv files",
+            ));
+        }
         if !config.binary_path.exists() {
             return Err(PlatformError::Unavailable(format!(
                 "kino-script-host binary not found at {}",
