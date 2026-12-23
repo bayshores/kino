@@ -1,5 +1,5 @@
-# Runs formatting, zero-em-dash and repo-rules guards, clippy, cross-platform
-# core tests, macOS GPU/audio/ML/agent tests, MCP token-budget checks, and
+# Runs formatting, zero-em-dash, repo-rules, code-health and unused-dependency
+# guards, clippy, cross-platform core tests, macOS GPU/audio/ML/agent tests, MCP token-budget checks, and
 # headless Metal GPUI snapshot tests on pushes and pull requests.
 name: CI
 
@@ -18,7 +18,8 @@ env:
   CARGO_PROFILE_DEV_DEBUG: 0
 
 jobs:
-  # Fast Linux checks: zero em dashes (U+2014), repo rules, and Rust formatting.
+  # Fast Linux checks: zero em dashes (U+2014), repo rules, code health, unused dependencies,
+  # and Rust formatting.
   fmt-and-guards:
     name: fmt & repo guards
     runs-on: ubuntu-latest
@@ -184,6 +185,31 @@ jobs:
           print("Repo rules verified (pure Rust, Cargo layers, skill links).")
           PY
 
+      - name: Code health self test
+        run: python3 scripts/code-health.py --self-test
+
+      # Compared with the code before this change, so a record raised without a reason shows.
+      - name: Code health (long files, copies, unused code)
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE" || echo "No earlier commit to compare with."
+          python3 scripts/code-health.py --base "$BASE"
+
+      - name: Install cargo-machete
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        with:
+          tool: cargo-machete@0.10.1
+
+      - name: Unused dependencies
+        run: |
+          cargo machete || {
+            echo "A crate lists a dependency it does not use. Remove that line from its Cargo.toml."
+            echo "If only a macro or build script needs it, add it to ignored under"
+            echo "[package.metadata.cargo-machete] in that file, with the reason."
+            exit 1
+          }
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
@@ -239,11 +265,11 @@ jobs:
       - name: Run workspace clippy
         run: cargo clippy --locked --no-deps --workspace --all-targets -- -D warnings
 
-  # Metal GPU compositor, audio DSP, local ML, and macOS platform bridges.
+  # Metal GPU compositor, golden pictures, audio DSP, local ML, and macOS platform bridges.
   render-audio-ml:
     name: render-audio-ml (macos)
     runs-on: macos-15
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
 
@@ -263,6 +289,10 @@ jobs:
             -p kino-audio \
             -p kino-ml \
             -p kino-platform
+
+      # They need Metal, so the Linux job that tests kino-parity skips them.
+      - name: Test golden pictures and the cost of real tool calls
+        run: cargo test --locked -p kino-parity --test golden_gpu_parity --test call_budget
 
   # Agent service, HTTP/WS/SSE server, MCP surface & 5,800-token budget, and CLI.
   agent-server-mcp-cli:
