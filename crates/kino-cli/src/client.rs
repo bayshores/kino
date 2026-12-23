@@ -58,6 +58,11 @@ pub fn default_data_dir() -> PathBuf {
     {
         return PathBuf::from(explicit);
     }
+    own_data_dir()
+}
+
+/// The person's own data folder, whatever the environment asks for.
+pub fn own_data_dir() -> PathBuf {
     let home = std::env::var("HOME")
         .ok()
         .filter(|s| !s.is_empty())

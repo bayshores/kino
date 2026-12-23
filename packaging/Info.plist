@@ -26,6 +26,8 @@
   <string>public.app-category.graphics-design</string>
   <key>LSMinimumSystemVersion</key>
   <string>14.0</string>
+  <key>NSDockTilePlugIn</key>
+  <string>kino-dock-tile.docktileplugin</string>
   <key>NSHighResolutionCapable</key>
   <true/>
   <key>NSSupportsAutomaticGraphicsSwitching</key>
