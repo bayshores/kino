@@ -408,7 +408,7 @@ fn main() {
             {
                 let mut s = AppState::demo_populated();
                 s.tools_open = true;
-                s.chat_tools = vec!["3d".to_string(), "chart".to_string()];
+                s.chat_tools = vec!["animation".to_string(), "chart".to_string()];
                 s
             },
             1440,

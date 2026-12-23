@@ -59,6 +59,8 @@ pub enum StageEvent {
     SubmitNewVideo,
     /// Put this tool (by id) into Home's prompt box, or take it out.
     ToggleHomeTool(String),
+    /// The pointer came onto this tool's card on Home (or left it): the card plays.
+    HoverHomeTool(&'static str, bool),
     /// Open Home's tools page, or close it when it is open.
     OpenHomeTools,
     AttachFile,

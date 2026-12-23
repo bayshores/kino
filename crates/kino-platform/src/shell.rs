@@ -11,10 +11,8 @@ use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 use gpui::WindowBackgroundAppearance;
-use kino_schema::AppIcon;
 
 use crate::PlatformError;
 
@@ -515,32 +513,6 @@ pub fn set_dock_badge(count: Option<u32>) {
     }
 }
 
-/// The picture file of an app icon.
-pub fn app_icon_file(icon: AppIcon) -> Option<PathBuf> {
-    crate::discover_asset(&format!("app-icons/{}.webp", icon.id()), None)
-}
-
-/// Shows `icon` in the Dock and the app switcher while kino runs. macOS goes back to the app
-/// bundle's own icon, the default one, when kino quits. Asking for the icon that is already there
-/// does nothing.
-pub fn set_dock_icon(icon: AppIcon) {
-    static SHOWN: Mutex<AppIcon> = Mutex::new(AppIcon::Countdown);
-    if is_outside_blocked() {
-        return;
-    }
-    #[cfg(target_os = "macos")]
-    if let Some(mtm) = objc2::MainThreadMarker::new() {
-        let mut shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
-        if *shown != icon && macos::set_dock_icon(mtm, icon) {
-            *shown = icon;
-        }
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = (icon, &SHOWN);
-    }
-}
-
 /// Returns `true` when `url` is permitted by Kino's external URL allowlist:
 /// - Trusted HTTPS reference and sound source origins (YouTube, Openverse, Freesound,
 ///   Internet Archive, Wikimedia Commons) with no userinfo or custom port
@@ -986,11 +958,9 @@ pub(crate) fn resolve_window_material_with(
 mod macos {
     use std::path::Path;
 
-    use kino_schema::AppIcon;
-    use objc2::rc::Retained;
+    use objc2::MainThreadMarker;
     use objc2::runtime::AnyClass;
-    use objc2::{AnyThread, MainThreadMarker};
-    use objc2_app_kit::{NSApplication, NSImage, NSWorkspace};
+    use objc2_app_kit::{NSApplication, NSWorkspace};
     use objc2_foundation::{NSArray, NSProcessInfo, NSString, NSURL};
 
     use crate::PlatformError;
@@ -1008,29 +978,6 @@ mod macos {
                 tile.setBadgeLabel(Some(&empty));
             }
         }
-    }
-
-    /// The picture of an icon as macOS reads it.
-    pub(super) fn dock_picture(icon: AppIcon) -> Option<Retained<NSImage>> {
-        let file = super::app_icon_file(icon)?;
-        let path = NSString::from_str(file.to_str()?);
-        NSImage::initWithContentsOfFile(NSImage::alloc(), &path).filter(|image| image.isValid())
-    }
-
-    /// Whether the Dock now shows `icon`.
-    pub(super) fn set_dock_icon(mtm: MainThreadMarker, icon: AppIcon) -> bool {
-        // No picture of its own means the app bundle's icon, which is the default one.
-        let picture = match icon {
-            AppIcon::Countdown => None,
-            other => match dock_picture(other) {
-                Some(picture) => Some(picture),
-                None => return false,
-            },
-        };
-        let app = NSApplication::sharedApplication(mtm);
-        // SAFETY: called on the main thread with a valid picture, or none for the bundle's icon.
-        unsafe { app.setApplicationIconImage(picture.as_deref()) };
-        true
     }
 
     pub(super) fn open_external_url(url: &str) -> Result<(), PlatformError> {
@@ -1083,14 +1030,6 @@ mod macos {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn macos_reads_every_app_icon() {
-        for icon in AppIcon::ALL {
-            assert!(macos::dock_picture(icon).is_some(), "{}", icon.id());
-        }
-    }
 
     const SAMPLE_TOKEN: &str =
         "12345678-1234-1234-1234-123456789abc.ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmno01";

@@ -490,6 +490,9 @@ fn run_desktop(opts: DesktopOptions) {
         .data_dir
         .unwrap_or_else(kino_cli::client::default_data_dir);
     let data_dir_label = data_dir.display().to_string();
+    if data_dir == kino_cli::client::own_data_dir() {
+        kino_platform::keep_app_icon_when_closed();
+    }
     // A crash log from the last session shows as a notice; from now on panics leave one.
     crash::keep_notice(crash::check_at_launch(
         &data_dir,
