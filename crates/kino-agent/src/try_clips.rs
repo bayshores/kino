@@ -94,19 +94,12 @@ pub(crate) async fn document_with(
         let (cut, audition) = (adds("dna-"), adds("sound-audition-"));
         let song = adds("sound-audition-music");
         if cut {
-            crate::footage_compose::clear_earlier_cut(&mut working, scene_id)?;
+            crate::footage_compose::clear_earlier_cut(&mut working, scene_id, true)?;
         }
         if let Some(scene) = working.scenes.iter_mut().find(|s| s.id == scene_id)
             && (cut || audition)
         {
-            scene.layers.retain(|l| {
-                let cut_sound = l.layer_type == kino_schema::LayerType::Audio
-                    && (l.id.starts_with("dna-") || l.id.starts_with("sfx-dna-"));
-                !(cut_sound || l.id.starts_with("sound-audition-"))
-            });
-            if song {
-                crate::footage_compose::clear_older_song(scene);
-            }
+            crate::footage_compose::clear_replaced_sound(scene, song);
             for op in ops
                 .iter_mut()
                 .filter(|op| audition && op["type"] == "update_scene")
@@ -1144,6 +1137,50 @@ mod tests {
         // The older composer's song goes too; its voice and a person's own sound stay.
         let (layers, _) = left_after(&svc, &older, add("sound-audition-music", "audio")).await;
         assert_eq!(layers, ["shot-1", "voice", "mine", "sound-audition-music"]);
+        // However it was cut since: by fit_music (a piece with its own id), by song_move (a
+        // part, a slice). Pieces of another song stay.
+        let mut cut = older.clone();
+        for (id, head, src) in [
+            ("music", None, "/a.wav"),
+            ("6f1c", Some("music"), "/a.wav"),
+            ("music-part-1", Some("music"), "/a.wav"),
+            ("music-2", None, "/a.wav"),
+            ("song-stutter-1", None, "/a.wav"),
+            ("song-stutter-2", None, "/b.wav"),
+            ("mine", None, "/b.wav"),
+            ("mine-part-1", Some("mine"), "/b.wav"),
+        ] {
+            let mut layer = kino_schema::create_layer_with_id(LayerType::Audio, id);
+            layer.src = src.into();
+            if let Some(head) = head {
+                layer.extra.insert("fitMusic".into(), json!(head));
+            }
+            cut.scenes[0].layers.retain(|l| l.id != id);
+            cut.scenes[0].layers.push(layer);
+        }
+        let song = add("sound-audition-music", "audio");
+        let others = ["song-stutter-2", "mine", "mine-part-1"];
+        let (layers, _) = left_after(&svc, &cut, song.clone()).await;
+        assert_eq!(layers[..2], ["shot-1", "voice"]);
+        assert_eq!(layers[2..5], others);
+        assert_eq!(layers[5..], ["sound-audition-music"]);
+        // The same when the head piece was deleted, for a song the dna composer made, and for a
+        // whole new cut.
+        for new in [song, add("dna-shot-1", "rectangle")] {
+            let mut dna = cut.clone();
+            dna.scenes[0].layers.retain(|l| l.id != "music");
+            for layer in &mut dna.scenes[0].layers {
+                if layer.extra.contains_key("fitMusic") && layer.src == "/a.wav" {
+                    layer.extra.insert("fitMusic".into(), json!("dna-music"));
+                }
+            }
+            dna.scenes[0].footage = Some(json!({ "from": "dna", "made": ["dna-music"] }));
+            let (layers, _) = left_after(&svc, &dna, new).await;
+            assert!(others.iter().all(|id| layers.iter().any(|l| l == id)));
+            let cut_song = ["6f1c", "music-part-1", "song-stutter-1"];
+            let left = layers.iter().filter(|l| cut_song.contains(&l.as_str()));
+            assert_eq!(left.count(), 0, "{layers:?}");
+        }
         // Sounds alone bring no other song, so the one there stays.
         let (layers, _) = left_after(&svc, &older, add("sound-audition-sfx-1", "audio")).await;
         assert!(layers.contains(&"music".to_string()), "{layers:?}");

@@ -29,8 +29,10 @@ use crate::reach_ops::Reached;
 use crate::refs::{RefKind, RefResolver, assign_codes, closest};
 
 mod made;
-use made::{Before, clear_cues, clear_made, from_dna, numbered_cue, record_made, with_cues};
-pub(crate) use made::{clear_earlier_cut, clear_older_song};
+use made::{
+    Before, asked_song, clear_cues, clear_made, from_dna, numbered_cue, record_made, with_cues,
+};
+pub(crate) use made::{clear_earlier_cut, clear_replaced_sound};
 
 /// The op compose {footage} becomes once its fields are checked.
 pub(crate) const OP: &str = "compose_footage";
@@ -2997,8 +2999,10 @@ async fn apply_dna(
         );
     }
 
-    let named = named_music(&all_media, op.get("music"))?;
+    let existing = target_scene(doc, op);
+    let named = named_music(&all_media, asked_song(op, existing).as_ref())?;
     let music = build_project_music_plan(svc, &all_media, named.as_ref(), dna.sound.bpm);
+    let has_song = music.src.is_some();
 
     // Resolve typography against all open-foundry faces, excluding the last 18 HouseMemory projects.
     let (display_font, body_font) = resolve_foundry_pair_excluding(
@@ -3018,7 +3022,6 @@ async fn apply_dna(
         crate::place_sounds::import_dna_sfx_targets(svc, &dna.sound, &mut all_media).await;
 
     // Scene sizing & target scene allocation.
-    let existing = target_scene(doc, op);
     let (scene_id, create_scene) = match existing {
         Some(scene) => (scene.id.clone(), false),
         None => (
@@ -3104,7 +3107,7 @@ async fn apply_dna(
 
     // Building again into a scene takes out what either composer made in it before.
     let mut working = doc.clone();
-    clear_earlier_cut(&mut working, &scene_id)?;
+    clear_earlier_cut(&mut working, &scene_id, has_song)?;
     let built_in = working.scenes.iter().find(|s| s.id == scene_id);
     let before = built_in.map(Before::of).unwrap_or_default();
     let lost_voice = !op.contains_key("voice")
@@ -3256,8 +3259,15 @@ pub(crate) async fn apply(
         "footage".into(),
         op.get("footage").cloned().unwrap_or(Value::Null),
     );
+    // A song picked in a sound audition replaced the saved one.
+    let song = asked_song(op, existing);
     for key in INPUT_KEYS {
-        let value = op.get(key).or_else(|| saved.get(key));
+        let asked = if key == "music" {
+            song.as_ref()
+        } else {
+            op.get(key)
+        };
+        let value = asked.or_else(|| saved.get(key));
         if let Some(value) = value.filter(|v| !v.is_null()) {
             input.insert(key.into(), value.clone());
         }
@@ -3497,24 +3507,22 @@ pub(crate) async fn apply(
         .iter()
         .position(|s| s.id == scene_id)
         .ok_or("compose {footage} lost its scene")?;
-    let mut scene_value =
-        serde_json::to_value(&working.scenes[index]).map_err(|e| e.to_string())?;
+    let mut scene = working.scenes[index].clone();
     if existing.is_some() {
-        clear_made(&mut scene_value, &saved);
+        clear_made(&mut scene, &saved, truthy(Some(&plan["music"])))?;
         if from_dna(&saved) {
             clear_cues(&mut working, &scene_id, &saved);
         }
         if let Some(name) = op.get("name").and_then(Value::as_str) {
-            scene_value["name"] = json!(name);
+            scene.name = name.to_string();
         }
     }
     let mut footage_record = Value::Object(input.clone());
     footage_record["treatment"] = plan["treatment"].clone();
     footage_record["made"] = json!([]);
     footage_record["moves"] = json!([]);
-    scene_value["footage"] = footage_record;
+    scene.footage = Some(footage_record);
     let canvas_world = choose_canvas_world(state.brief.as_ref(), &facts.clips, &state);
-    let mut scene: Scene = serde_json::from_value(scene_value).map_err(|e| e.to_string())?;
     scene.width = f64::from(frame.width);
     scene.height = f64::from(frame.height);
     scene.duration = plan["duration"].as_f64().unwrap_or(scene.duration);
@@ -6782,15 +6790,43 @@ mod tests {
                 "a project saved before it kept one",
             ),
         ] {
-            let mut value = serde_json::to_value(scene).expect("scene");
-            clear_made(&mut value, &saved);
-            let left: Vec<&Value> = value["layers"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|l| &l["id"])
-                .collect();
-            assert_eq!(left, [&json!("logo")], "{what}");
+            let mut left = scene.clone();
+            clear_made(&mut left, &saved, true).expect("cleared");
+            assert_eq!(layer_ids(&left), ["logo"], "{what}");
+        }
+    }
+
+    /// The sound layer a picked audition leaves in a scene, playing `src`.
+    fn audition_layer(id: &str, src: &str) -> kino_schema::Layer {
+        let mut layer = kino_schema::create_layer_with_id(kino_schema::LayerType::Audio, id);
+        layer.src = src.to_string();
+        layer
+    }
+
+    #[tokio::test]
+    async fn dna_compose_again_keeps_the_picked_song() {
+        let (_dir, svc, doc) = composed_before("compose-picked").await;
+        let mut other = svc.media().read_all_records().expect("records");
+        other.retain(|r| r.name.as_deref() == Some("bed.wav"));
+        let mut other = other.remove(0);
+        let bed = record_src(&other);
+        other.id = "55555555-5555-4555-8555-555555555502.wav".into();
+        other.name = Some("other.wav".into());
+        other.src = None;
+        let id = other.id.clone();
+        svc.media().write_record(&id, &other).await.expect("record");
+        // Whichever song kino would choose by itself, the picked one is the new cut's song.
+        for picked in [bed, record_src(&other)] {
+            let mut doc = doc.clone();
+            let layer = audition_layer("sound-audition-music", &picked);
+            doc.scenes[0].layers.push(layer);
+            let op = json!({ "sceneId": "s1", "footage": [{ "media": "workspace.mp4" }],
+                "duration": 8.0, "seed": 7 });
+            let (reached, _) = apply(&svc, &doc, &op).await.expect("compose");
+            let scene = &reached.document.scenes[0];
+            let song = scene.layers.iter().find(|l| l.id == "dna-music");
+            assert_eq!(song.expect("song").src, picked);
+            assert!(!layer_ids(scene).contains(&"sound-audition-music"));
         }
     }
 
@@ -6827,6 +6863,7 @@ mod tests {
         // Left to kino, a project with a brief gets the composer that cuts to the voice.
         let clip = dir.path().join("moving.mp4");
         let voice = dir.path().join("say.wav");
+        let picked = dir.path().join("picked.wav");
         let ffmpeg = |args: &[&str], out: &std::path::Path| {
             std::process::Command::new("ffmpeg")
                 .args(["-v", "error", "-f", "lavfi", "-i"])
@@ -6839,6 +6876,7 @@ mod tests {
             &["testsrc2=s=320x180:d=8:r=24", "-pix_fmt", "yuv420p"],
             &clip,
         ) || !ffmpeg(&["sine=frequency=220:duration=7"], &voice)
+            || !ffmpeg(&["sine=frequency=330:duration=9"], &picked)
         {
             eprintln!("skipped: ffmpeg is not on this computer");
             return;
@@ -6856,6 +6894,12 @@ mod tests {
                 "77777777-7777-4777-8777-777777777702.wav",
                 "audio/wav",
                 json!({ "duration": 7.0, "credit": { "id": "made:say" } }),
+            ),
+            (
+                &picked,
+                "77777777-7777-4777-8777-777777777703.wav",
+                "audio/wav",
+                json!({ "duration": 9.0, "credit": { "id": "made:picked" } }),
             ),
         ] {
             std::fs::copy(file, svc.media().media_path(id)).expect("media file");
@@ -6880,17 +6924,43 @@ mod tests {
             "the voice is in the cut: {:?}",
             layer_ids(scene)
         );
-        // Built again without naming it, the scene keeps its voice.
+        // Built again without naming it, the scene keeps its voice, and the sounds of a picked
+        // audition while the new cut brings no song.
         let again = json!({ "sceneId": "s1", "footage": [{ "media": "moving" }], "duration": 8.0 });
-        let (reached, _) = Box::pin(apply(&svc, &reached.document, &again))
+        let mut with_sound = reached.document.clone();
+        let sound = audition_layer("sound-audition-sfx-1", "/api/media/x.wav");
+        with_sound.scenes[0].layers.push(sound);
+        let (reached, _) = Box::pin(apply(&svc, &with_sound, &again))
             .await
             .expect("compose again");
         let scene = &reached.document.scenes[0];
+        assert!(layer_ids(scene).contains(&"sound-audition-sfx-1"));
         assert!(
             scene.layers.iter().any(|l| l.src.contains("777777777702")),
             "the voice is kept: {:?}",
             layer_ids(scene)
         );
+        // A song picked in an audition is the song of the next cut, also where the scene had
+        // another one before.
+        for before in [Value::Null, json!("say")] {
+            let mut doc = reached.document.clone();
+            let song = "/api/media/77777777-7777-4777-8777-777777777703.wav";
+            let layer = audition_layer("sound-audition-music", song);
+            doc.scenes[0].layers.push(layer);
+            doc.scenes[0].footage.as_mut().unwrap()["music"] = before;
+            let (next, _) = Box::pin(apply(&svc, &doc, &again))
+                .await
+                .expect("compose over a picked song");
+            let scene = &next.document.scenes[0];
+            let songs = scene.layers.iter().filter(|l| l.src == song);
+            let songs: Vec<&str> = songs.map(|l| l.id.as_str()).collect();
+            assert_eq!(songs, ["music"], "{:?}", layer_ids(scene));
+            assert!(
+                !(layer_ids(scene).iter()).any(|id| id.starts_with("sound-audition-")),
+                "{:?}",
+                layer_ids(scene)
+            );
+        }
         // voice:null builds it without the voice, and says nothing about a lost one.
         let mut ops = json!({ "type": "compose", "sceneId": "s1", "voice": null,
             "footage": [{ "media": "moving" }], "duration": 8.0 });
