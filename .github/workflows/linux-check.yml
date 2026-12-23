@@ -58,6 +58,26 @@ jobs:
           test -n "$file"
           ffprobe -v error -count_frames -show_entries stream=codec_name,width,height,nb_read_frames -show_entries format=duration -of default=noprint_wrappers=1 "$file"
 
+      - name: Look at a frame sheet
+        run: ./target/debug/kino --data-dir "$RUNNER_TEMP/data" look sheet
+
+      - name: MCP server answers initialize and lists its tools
+        run: |
+          {
+            echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}'
+            echo '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+            echo '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+            sleep 5
+          } | ./target/debug/kino --data-dir "$RUNNER_TEMP/data" mcp > "$RUNNER_TEMP/mcp.jsonl"
+          python3 - "$RUNNER_TEMP/mcp.jsonl" <<'PY'
+          import json, sys
+          replies = [json.loads(line) for line in open(sys.argv[1]) if line.strip()]
+          tools = next(r["result"]["tools"] for r in replies if r.get("id") == 2)
+          names = [t["name"] for t in tools]
+          print(len(names), names)
+          sys.exit(0 if len(names) == 10 else 1)
+          PY
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
