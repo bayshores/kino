@@ -22,10 +22,10 @@ use kino_anim::{
     lowpass_at, volume_at,
 };
 use kino_audio_plan::{audible_ranges, audio_playback_range};
-use kino_schema::{AudioFxRack, Layer, LayerType, MediaPitch, ParametricEq4, Scene, StemMixSpec};
+use kino_schema::{AudioFxRack, Layer, LayerType, MediaPitch, Scene, StemMixSpec};
 
 use crate::decode::{ClipSound, DecodedClipCache, StereoAudio};
-use crate::fx::{ParametricEq4Processor, TrackFxRack, WsolaTimeStretch};
+use crate::fx::{TrackFxRack, WsolaTimeStretch};
 use crate::{AudioError, OUTPUT_SAMPLE_RATE, TRUE_PEAK_TARGET_DBTP};
 
 /// The scene's layers that make sound, with when each one plays.
@@ -542,17 +542,6 @@ impl BusCompressorConfig {
         knee_db: 4.0,
         makeup_db: 0.0,
     };
-
-    /// Gentle master bus glue compressor (`-6 dBFS`, `2:1`, `10 ms` attack, `100 ms` release).
-    pub const GENTLE: Self = Self {
-        enabled: true,
-        threshold_db: -6.0,
-        ratio: 2.0,
-        attack_ms: 10.0,
-        release_ms: 100.0,
-        knee_db: 4.0,
-        makeup_db: 0.0,
-    };
 }
 
 impl Default for BusCompressorConfig {
@@ -843,15 +832,6 @@ impl TruePeakLimiter {
         yl = yl.clamp(-self.ceiling_lin, self.ceiling_lin);
         yr = yr.clamp(-self.ceiling_lin, self.ceiling_lin);
         (yl, yr)
-    }
-
-    /// Processes an interleaved stereo buffer in place.
-    pub fn process_interleaved_in_place(&mut self, buf: &mut [f32]) {
-        for pair in buf.as_chunks_mut::<2>().0 {
-            let (l, r) = self.process_sample(pair[0] as f64, pair[1] as f64);
-            pair[0] = l as f32;
-            pair[1] = r as f32;
-        }
     }
 }
 
@@ -1271,11 +1251,6 @@ impl MixerTrack {
         self
     }
 
-    pub fn with_pitch_keep(mut self, keep: bool) -> Self {
-        self.pitch_keep = keep;
-        self
-    }
-
     pub fn with_voice_trigger(mut self, is_trigger: bool) -> Self {
         self.is_voice_trigger = is_trigger;
         self
@@ -1306,23 +1281,8 @@ impl MixerTrack {
         self
     }
 
-    pub fn with_volume(mut self, volume: f64) -> Self {
-        self.volume = volume.clamp(0.0, MAX_VOLUME);
-        self
-    }
-
-    pub fn with_speed(mut self, speed: f64) -> Self {
-        self.speed = speed.max(0.01);
-        self
-    }
-
     pub fn with_reverse(mut self, reverse: bool) -> Self {
         self.reverse = reverse;
-        self
-    }
-
-    pub fn with_pan(mut self, pan: f32) -> Self {
-        self.pan = pan.clamp(-1.0, 1.0);
         self
     }
 
@@ -1332,28 +1292,8 @@ impl MixerTrack {
         self
     }
 
-    pub fn with_lowpass(mut self, cutoff_hz: f64) -> Self {
-        self.lowpass_hz = cutoff_hz.max(0.0);
-        self
-    }
-
-    pub fn with_highpass(mut self, cutoff_hz: f64) -> Self {
-        self.highpass_hz = cutoff_hz.max(0.0);
-        self
-    }
-
-    pub fn with_level_db(mut self, db: f64) -> Self {
-        self.level_db = db;
-        self
-    }
-
     pub fn with_level_lines(mut self, lines: Vec<LevelLine>) -> Self {
         self.level_lines = lines;
-        self
-    }
-
-    pub fn with_voice_cleanup(mut self, sample_rate: u32, line_lufs: Option<f64>) -> Self {
-        self.voice_chain = Some(VoiceCleanupChain::new(sample_rate.max(1) as f64, line_lufs));
         self
     }
 
@@ -1900,7 +1840,6 @@ impl MixerConfig {
 pub struct AudioMixer {
     config: MixerConfig,
     tracks: Vec<MixerTrack>,
-    master_eq: Option<ParametricEq4Processor>,
     compressor: BusCompressor,
     limiter: TruePeakLimiter,
     expected_next_sample: Option<u64>,
@@ -1968,7 +1907,6 @@ impl AudioMixer {
     pub fn new(config: MixerConfig) -> Self {
         let sr = config.sample_rate.max(1);
         Self {
-            master_eq: None,
             compressor: BusCompressor::new(sr as f64, config.bus_compressor),
             limiter: TruePeakLimiter::new(sr, config.limiter_ceiling_db, 5.0, 50.0),
             config,
@@ -1981,12 +1919,6 @@ impl AudioMixer {
             sidechain_keys: Vec::new(),
             auto_voice_key: Vec::new(),
         }
-    }
-
-    /// Attaches an optional 4-band parametric EQ to the master bus.
-    pub fn set_master_eq(&mut self, eq: Option<ParametricEq4>) {
-        let sr = self.config.sample_rate.max(1) as f64;
-        self.master_eq = eq.map(|cfg| ParametricEq4Processor::new(sr, cfg));
     }
 
     /// Creates a mixer with default 48 kHz settings and `-1.0 dBTP` brickwall limiter.
@@ -2071,11 +2003,6 @@ impl AudioMixer {
         &self.tracks
     }
 
-    /// Mutable slice of scheduled tracks.
-    pub fn tracks_mut(&mut self) -> &mut [MixerTrack] {
-        &mut self.tracks
-    }
-
     /// Configured output sample rate in Hz.
     #[inline]
     pub fn sample_rate(&self) -> u32 {
@@ -2120,9 +2047,6 @@ impl AudioMixer {
     pub fn reset(&mut self) {
         for track in &mut self.tracks {
             track.reset_state();
-        }
-        if let Some(eq) = &mut self.master_eq {
-            eq.reset();
         }
         self.compressor.reset();
         self.limiter.reset();
@@ -2238,10 +2162,6 @@ impl AudioMixer {
                     None,
                 );
             }
-        }
-
-        if let Some(eq) = &mut self.master_eq {
-            eq.process_block(&mut self.mix_l[..frames], &mut self.mix_r[..frames]);
         }
 
         let master_gain = db_to_linear(self.config.master_gain_db);

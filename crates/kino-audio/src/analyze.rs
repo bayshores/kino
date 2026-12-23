@@ -4,14 +4,12 @@
 use std::f64::consts::PI;
 
 use ebur128::{EbuR128, Mode};
+use kino_audio_plan::WaveformPeaks;
 use kino_audio_plan::beats::fft;
-use kino_audio_plan::{LoudnessCurve, WaveformPeaks};
 use serde::{Deserialize, Serialize};
 
 use crate::decode::StereoAudio;
-use crate::{
-    AudioError, LOUDNESS_BROADCAST, LOUDNESS_PODCAST, LOUDNESS_WEB, TRUE_PEAK_TARGET_DBTP,
-};
+use crate::{AudioError, LOUDNESS_BROADCAST, LOUDNESS_PODCAST, LOUDNESS_WEB};
 
 /// Schema version for `.peaks` waveform sidecars (`AUDIO_PEAK_VERSION`).
 pub const AUDIO_PEAK_VERSION: u32 = 2;
@@ -88,21 +86,6 @@ pub struct LoudnessReport {
     pub loudest_at_seconds: Option<f64>,
     /// 0.1 s resolution momentary/short-term/true-peak curve.
     pub curve: Vec<LoudnessPoint>,
-}
-
-impl LoudnessReport {
-    /// Converts the momentary curve into a `kino_audio_plan::LoudnessCurve` (`<file>.lufs`)
-    /// so `duck_audio`, `voice_leveling`, and `fit_music` can consume it directly.
-    pub fn to_loudness_curve(&self) -> LoudnessCurve {
-        LoudnessCurve {
-            step: 0.1,
-            momentary: self
-                .curve
-                .iter()
-                .map(|pt| pt.momentary_lufs.map(round1))
-                .collect(),
-        }
-    }
 }
 
 /// Measures EBU R128 integrated loudness (I), short-term curve (S), momentary curve (M),
@@ -247,38 +230,6 @@ impl LoudnessTarget {
             Self::Custom(_) | Self::Off => None,
         }
     }
-}
-
-/// Result of computing a constant master loudness gain for a mix.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct LoudnessGainPlan {
-    pub target_lufs: f64,
-    pub gain_db: f64,
-    pub capped: bool,
-    pub held_by_peak: bool,
-}
-
-/// Computes a single constant gain (dB) that brings `report` to `target` without exceeding
-/// `MAX_GAIN_DB` (+20 dB) or pushing the true peak more than `MAX_LIMITING_DB` (6 dB) above `-1 dBTP`.
-pub fn plan_loudness_gain(
-    report: &LoudnessReport,
-    target: LoudnessTarget,
-) -> Option<LoudnessGainPlan> {
-    let target_lufs = target.target_lufs()?;
-    let integrated = report.integrated_lufs?;
-    let true_peak = report.true_peak_dbtp?;
-
-    let wanted = target_lufs - integrated;
-    let top = wanted.min(MAX_GAIN_DB);
-    let headroom = TRUE_PEAK_TARGET_DBTP + MAX_LIMITING_DB - true_peak;
-    let gain_db = round1(top.min(headroom));
-
-    Some(LoudnessGainPlan {
-        target_lufs,
-        gain_db,
-        capped: wanted > MAX_GAIN_DB,
-        held_by_peak: headroom < top,
-    })
 }
 
 /// Waveform peak sidecar payload.
@@ -492,13 +443,6 @@ pub fn hits_of(levels: &[f64]) -> Vec<f64> {
             }
         })
         .collect()
-}
-
-/// Extracts four-band energy envelopes (`all`, `low < 150 Hz`, `mid 150..2500 Hz`, `high >= 2500 Hz`)
-/// and onset `hits` at `rate` frames/second (default `30`).
-pub fn extract_audio_bands(audio: &StereoAudio, rate: usize) -> AudioBands {
-    let mono = audio.to_mono();
-    extract_audio_bands_mono(&mono, audio.sample_rate, rate)
 }
 
 /// Extracts multi-band energy envelopes from mono `f32` samples at `sample_rate` Hz.
