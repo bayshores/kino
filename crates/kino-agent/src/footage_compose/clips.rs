@@ -411,7 +411,8 @@ fn write_measures(clip: &mut kino_blocks::DnaClipMeta, measured: &Value) {
         };
     }
     let sound = &measured["sound"];
-    clip.has_audio = sound.is_object();
+    // A steady hum measures as silence, but its file still has a sound track.
+    clip.has_audio |= sound.is_object();
     clip.loud = sound["loud"].as_f64();
     clip.sound_src = (sound["own"] == false)
         .then(|| sound["src"].as_str().map(str::to_string))
