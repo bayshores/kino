@@ -8,7 +8,6 @@ use std::future::Future;
 use std::pin::Pin;
 use std::str::FromStr;
 
-use kino_schema::ApprovalPolicy;
 use kino_store::{
     ApprovalDecision, ApprovalKindSpec, ApprovalRecord, ApprovalRequest, ApprovedRunReply,
     ShareLinkPayload,
@@ -25,6 +24,9 @@ pub struct Approved {
     pub kinds: Vec<String>,
     pub targets: BTreeMap<String, Vec<String>>,
     pub rev: Option<u64>,
+    /// Auto mode allowed it, not a person (CallerContext::person_approved).
+    #[serde(default)]
+    pub by_auto: bool,
 }
 
 /// One thing the person is asked to allow.
@@ -87,20 +89,11 @@ pub async fn approval_for(
             .is_none_or(|ids| ids.iter().all(|id| seen.is_some_and(|s| s.contains(id))))
     };
     let settings = svc.dashboard_state().settings();
+    let mut needed: Vec<ApprovalKindSpec> = asks.into_iter().filter(|a| !covered(a)).collect();
     // Auto mode asks only about what it must, also when one call asks for two things.
-    let passes = |entry: &ApprovalKindSpec| {
-        settings.is_auto()
-            && settings.approvals.get(&entry.kind) != Some(&ApprovalPolicy::Deny)
-            && crate::nobody::may_go_on(
-                std::slice::from_ref(&entry.kind),
-                input,
-                &svc.config().data_dir,
-            )
-    };
-    let needed: Vec<ApprovalKindSpec> = asks
-        .into_iter()
-        .filter(|a| !covered(a) && !passes(a))
-        .collect();
+    if !needed.iter().all(|a| settings.allowed_by_auto(&a.kind)) {
+        needed.retain(|a| !settings.allowed_by_auto(&a.kind));
+    }
     if needed.is_empty() || (approved.is_none() && !asks_person(caller)) {
         return Ok(None);
     }
@@ -190,7 +183,11 @@ pub async fn approval_for(
                 call
             };
             data["question"] = crate::signal::question(
-                &format!("kino: allow {summary}?"),
+                &if summary.contains('?') {
+                    format!("kino: {summary}")
+                } else {
+                    format!("kino: allow {summary}?")
+                },
                 call("approve"),
                 Some(call("reject")),
                 json!({ "approval": id }),
@@ -219,6 +216,11 @@ pub fn run_approved(
             job: None,
             share_link: None,
         };
+        // The answer and any "Always allow" rule are saved now. The call may take minutes: the app
+        // shows both while it runs.
+        svc.emit_event(json!({
+            "type": "approval_running", "projectId": entry.project_id, "id": entry.id,
+        }));
         let verb = match ToolVerb::from_str(&entry.verb) {
             Ok(verb) => verb,
             Err(err) => return failed(err.to_string()),
@@ -228,13 +230,10 @@ pub fn run_approved(
         caller.client = entry.client.clone();
         caller.approved = Some(Approved {
             id: entry.id.clone(),
-            kinds: if entry.kinds.is_empty() {
-                vec![entry.kind.clone()]
-            } else {
-                entry.kinds.clone()
-            },
+            kinds: entry.all_kinds(),
             targets: entry.targets.clone().unwrap_or_default(),
             rev: entry.rev,
+            by_auto: entry.via.as_deref() == Some(kino_store::VIA_AUTO),
         });
         match svc
             .call(verb, entry.input.unwrap_or_else(|| json!({})), caller)

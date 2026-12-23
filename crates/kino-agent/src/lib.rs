@@ -5,6 +5,7 @@
 #![recursion_limit = "256"]
 
 mod ahead;
+pub mod approval_mode;
 pub mod approvals;
 pub mod attention;
 mod audio_measure;
@@ -8609,6 +8610,18 @@ done
             let lines = crate::nobody::pass_open_stops(&svc, &pid, &settings, on, &caller).await;
             assert_eq!(lines.expect("stops").len(), passed, "{channel}");
         }
+        // In Auto mode the checkpoint goes on at once, and the agent reads that Auto mode let it.
+        let auto = kino_schema::ApprovalMode::Auto;
+        approval_mode::set_approval_mode(&svc, auto, None)
+            .await
+            .expect("auto");
+        svc.agent_state()
+            .update(&pid, |draft| draft.stops.clear())
+            .await
+            .expect("cleared");
+        let sound = checkpoint("sound").await.expect("sound");
+        assert_eq!(sound.data["status"], "allowed", "{}", sound.text);
+        assert!(sound.text.contains("allowed (Auto mode)"), "{}", sound.text);
     }
 
     /// kino counts the changes that did not clear a problem: what is worth a look goes out after
@@ -8751,16 +8764,16 @@ done
         let start = || svc.call(ToolVerb::Render, render.clone(), agent.clone());
         // Auto mode does not ask for the render, unless the person's rule denies it; an agent
         // cannot turn it on itself.
-        let grab = json!({ "action": "settings", "settings": { "mode": "auto" } });
+        let grab = json!({ "action": "settings", "settings": { "approvalMode": "auto" } });
         let refused = svc.call(ToolVerb::Project, grab, agent.clone()).await;
         assert_eq!(
             refused.expect("refused").error_code.as_deref(),
-            Some("yours")
+            Some("person_only")
         );
         assert!(!svc.dashboard_state().settings().is_auto());
         let ask_mode = svc.dashboard_state().settings();
         let mut auto = ask_mode.clone();
-        auto.mode = kino_schema::WorkMode::Auto;
+        auto.approval_mode = kino_schema::ApprovalMode::Auto;
         let mut deny = auto.clone();
         deny.approvals
             .insert("final-render".into(), kino_schema::ApprovalPolicy::Deny);
@@ -8894,6 +8907,100 @@ done
             "{}",
             done.text
         );
+    }
+
+    /// Turning Auto on lets go on what waits in the open project and Auto mode covers: the
+    /// checkpoint and the long export. Deleting the project and another project's export keep waiting.
+    #[tokio::test]
+    async fn turning_auto_on_releases_what_waits_in_this_project_only() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("auto-release");
+        let svc = ws.service();
+        let auto = kino_schema::ApprovalMode::Auto;
+        let mut settings = svc.dashboard_state().settings();
+        settings.limits.final_render_frames = 10;
+        settings.limits.skip_rough_under = 0;
+        svc.dashboard_state()
+            .replace_settings(settings)
+            .await
+            .expect("settings");
+        let agent = CallerContext::for_channel("mcp");
+        let other = create_sample_project(&svc, "Other").await;
+        let pid = create_sample_project(&svc, "Open").await;
+        for id in [&other, &pid] {
+            let film = json!({ "project": id, "ops": [
+                { "op": "update_scene", "properties": { "duration": 1.0, "width": 320, "height": 180 } },
+                { "op": "add_layer", "layerType": "rectangle", "name": "Box", "properties": { "width": 80, "height": 80 } },
+            ] });
+            assert!(edit_call(&svc, film).await.ok);
+        }
+        let ask = |verb: ToolVerb, input: serde_json::Value| {
+            let call = svc.call(verb, input, agent.clone());
+            async move {
+                let asked = call.await.expect("ask");
+                assert_eq!(asked.data["status"], "awaiting_approval", "{}", asked.text);
+                asked.data["id"].as_str().expect("id").to_string()
+            }
+        };
+        let export = |pid: &str| json!({ "project": pid, "quality": "final" });
+        let theirs = ask(ToolVerb::Render, export(&other)).await;
+        let film = ask(ToolVerb::Render, export(&pid)).await;
+        // It keeps the facts the question to the person names.
+        let facts = svc.dashboard_state().get_approval(&film).expect("film");
+        let facts = facts.spec.expect("facts");
+        assert_eq!(
+            (&facts["seconds"], &facts["part"]),
+            (&json!(1.0), &json!(false))
+        );
+        let delete = json!({ "action": "delete", "project": pid });
+        let delete = ask(ToolVerb::Project, delete).await;
+        let stop = json!({ "id": "C1", "kind": "rough", "status": "waiting", "rev": 2,
+            "question": "", "askedAt": "" });
+        svc.agent_state()
+            .update(&pid, |state| state.stops.push(stop))
+            .await
+            .expect("stop");
+
+        // While the person holds the agents, only the stop goes on: no approved call can run.
+        let dashboard = svc.dashboard_state();
+        dashboard.set_hold(true, "").await.expect("hold");
+        let first = approval_mode::set_approval_mode(&svc, auto, Some(&pid)).await;
+        let first = first.expect("auto");
+        assert_eq!(
+            (first.stop.as_deref(), first.approvals.len()),
+            (Some("C1"), 0)
+        );
+        dashboard.set_hold(false, "").await.expect("go on");
+        let second = approval_mode::set_approval_mode(&svc, auto, Some(&pid)).await;
+        let second = second.expect("auto again");
+        let ids: Vec<&str> = second.approvals.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(ids, [film.as_str()]);
+        let film = dashboard.get_approval(&film).expect("film");
+        assert_eq!(
+            (film.status.as_str(), film.via.as_deref(), film.always),
+            ("allowed", Some("auto"), Some(false))
+        );
+        assert!(film.result.is_some(), "its call ran");
+        for waiting in [&delete, &theirs] {
+            assert_eq!(dashboard.get_approval(waiting).unwrap().status, "pending");
+        }
+        assert_eq!(dashboard.settings().approval_mode, auto);
+
+        // The agent that waited for the stop reads who let it go on: Auto mode, not the person.
+        let wait = json!({ "project": pid, "action": "wait", "id": "C1", "seconds": 0 });
+        let heard = svc.call(ToolVerb::Notes, wait, agent).await.expect("wait");
+        assert_eq!(heard.data["status"], "allowed");
+        assert!(heard.text.contains("Auto mode is on"), "{}", heard.text);
+        assert!(!heard.text.contains("approved by the person"));
+        // A call Auto mode let go on still meets the checks an agent's own call meets.
+        let mut caller = CallerContext::for_channel("approved");
+        caller.approved = Some(approvals::Approved {
+            by_auto: true,
+            ..Default::default()
+        });
+        assert!(!order::by_person(&caller));
+        caller.approved = Some(approvals::Approved::default());
+        assert!(order::by_person(&caller));
     }
 
     /// Imports a picture from disk with no credit and puts it in the video: its media id.
@@ -9506,6 +9613,53 @@ done
         );
         assert_eq!(state.boards.last().unwrap()["stop"], "C5");
         assert_eq!(state.boards.last().unwrap()["by"], "settings");
+
+        // Auto mode lets a stop go on and says so. A stop the brief sets to ask still waits, and
+        // so does one with a choice only the person can make.
+        let auto = kino_schema::DashboardSettings {
+            approval_mode: kino_schema::ApprovalMode::Auto,
+            ..Default::default()
+        };
+        state.brief = Some(json!({ "controls": { "stops": { "rough": "ask" } } }));
+        state.stops.push(waiting("C6", "rough"));
+        let settle = |state: &mut kino_store::AgentState| {
+            stops::settle_waiting(state, &auto, Some(&doc1), 3, Some("w1"))
+        };
+        assert_eq!(settle(&mut state), None);
+        assert!(!stops::goes_on_alone(&state, &auto, "rough"));
+        state.brief = Some(json!({ "treatments": { "list": [{ "idea": "a" }] } }));
+        assert_eq!(settle(&mut state), None);
+        assert!(!stops::goes_on_alone(&state, &auto, "rough"));
+        state.brief = Some(json!({}));
+        let by_auto = settle(&mut state).expect("auto");
+        assert_eq!(by_auto["allowedBy"], "auto");
+        assert!(stop_answer::how_passed(&by_auto).starts_with("allowed by Auto mode"));
+        assert!(order::round_passed(&state, &by_auto));
+        assert!(stops::goes_on_alone(&state, &auto, "rough"));
+        state.stops.push(waiting("C7", "board"));
+        settle(&mut state).expect("auto board");
+        assert_eq!(state.boards.last().unwrap()["by"], "auto");
+        // Changed after that, it asks again with every shot: the person approved none of them.
+        let lapsed = board::settle_board(&mut state, &doc1, &doc_lapse, 9).expect("lapsed");
+        assert_eq!(
+            lapsed["next"],
+            "C7 (allowed by Auto mode) no longer covers the board: ask again (notes checkpoint {id:\"board\"})."
+        );
+        assert!(state.boards.last().unwrap()["lapsed"].is_object());
+        assert_eq!(board_ask::lapsed_changes(&state, &doc_lapse), None);
+        // The person's own answer wins over Auto mode: their redo is recorded.
+        let mut asked = waiting("C8", "rough");
+        asked["question"] = json!("Approve the rough cut?");
+        asked["askedAt"] = json!("2026-12-22T00:00:00Z");
+        state.stops.push(asked);
+        let on = stops::AnsweredOn {
+            doc: Some(&doc1),
+            rev: 3,
+            work: Some("w1"),
+        };
+        let no = stops::StopDecision::Reject;
+        stops::dashboard_answer(&mut state, &auto, &on, "C8", no, Some("warmer")).expect("redo");
+        assert_eq!(state.stops.last().unwrap()["status"], "rejected");
 
         // The storyboard checkpoint (boardCheckpoint) asks the person with the board's shots; a
         // re-ask after a redo says which named shots changed, changed unasked or were missed.
@@ -13998,7 +14152,7 @@ done
             gates.map(|gate| gate.code).collect::<Vec<_>>()
         };
         assert!(steps(&settings).contains(&"needs_unchecked"));
-        settings.mode = kino_schema::WorkMode::Auto;
+        settings.approval_mode = kino_schema::ApprovalMode::Auto;
         assert!(!steps(&settings).contains(&"needs_unchecked"));
 
         // material_step offers check material: notes needs.

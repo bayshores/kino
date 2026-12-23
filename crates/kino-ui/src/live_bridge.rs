@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use kino_agent::approval_mode::{release_waiting, set_approval_mode};
 use kino_agent::chat::{ChatRole, ChatRunState};
 use kino_agent::check::handle_check;
 use kino_agent::connections::{ConnectOutcome, ConnectionManager, Connections};
@@ -33,18 +34,19 @@ use kino_platform::{
     PlatformError, UpdateStatus, running_app_bundle,
 };
 use kino_schema::{
-    AgentTools, ApprovalPolicy, DockLayoutId, Document, ExportFormat, FrameRate, FramesAtOnce,
-    FramesAtOnceAuto, LayerType, StageMode as SchemaStageMode, StageMotion as SchemaStageMotion,
-    VideoEncoder, VideoQuality, WorkMode,
+    AgentTools, ApprovalMode, ApprovalPolicy, DashboardSettings, DockLayoutId, Document,
+    ExportFormat, FrameRate, FramesAtOnce, FramesAtOnceAuto, LayerType,
+    StageMode as SchemaStageMode, StageMotion as SchemaStageMotion, VideoEncoder, VideoQuality,
 };
 use kino_store::{
-    AccessRole, AgentState, CachePruner, DraftRenderPruneOptions, FILE_MODE, read_runtime_file,
-    write_atomic_fast,
+    AccessRole, AgentState, CachePruner, DraftRenderPruneOptions, EXPORT_ANYWAY, FILE_MODE,
+    read_runtime_file, write_atomic_fast,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, mpsc};
 
+use crate::approval_words::approval_question;
 use crate::lanes::{HeldPart, SpokenLine, TimelineLanes};
 use crate::notices::{NoticeChange, NoticeSource, NoticeStep, NoticeView, Notices};
 use crate::state::{
@@ -56,7 +58,8 @@ use crate::state::{
     QualityCheck, QueuedChatItem, REACTION_MARK_LAG_SECS, ReactionKind, ReactionMark, RenderRecord,
     SavedRefView, SceneSummary, SettingsState, ShareLinkItem, StageBackgroundMode, StageMode,
     StageMotionMode, StopCheckpoint, StoppedEdit, StoryboardShot, StudyingView, TimelineLayer,
-    ToolCallItem, ViewerComment, VoiceState, WorkStep, format_moment, format_short_time,
+    ToolCallItem, ViewerComment, VoiceState, WorkStep, approval_mode_name, format_moment,
+    format_short_time,
 };
 use crate::theme::{ThemeMode, ThemePreference};
 
@@ -191,13 +194,19 @@ pub enum UiCommand {
         /// Yes, or no with `Some(false)`. `None` with no `choice_index` leaves a round of
         /// options to the agent; for a stop or an approval it is refused.
         approved: Option<bool>,
+        /// Yes to this approval and to every later one of its kind ("Always allow"): the rule is
+        /// saved with the answer. Only an approval reads it.
+        always: bool,
         note: Option<String>,
     },
-    /// A share link was allowed outside the window: keep its address for the share list.
+    /// A permission was answered beside the bridge or outside the window: keep the address of a
+    /// share link it made, and show what changed.
     KeepShareLinks,
-    SetApprovalPolicy {
-        kind: String,
-        policy: String,
+    /// Switches between Ask and Auto. The next `WorkspaceSynced` says which mode is saved.
+    SetApprovalMode {
+        mode: ApprovalMode,
+        /// The project shown at the click: Auto lets go on what waits there, and nowhere else.
+        project_id: Option<String>,
     },
     /// A good or bad mark on the viewing log; made while playing, it covers the seconds before.
     MarkReaction {
@@ -442,6 +451,8 @@ pub struct WorkspaceSyncPayload {
     pub export_encoder: String,
     pub export_preset: String,
     pub synced_settings: SettingsState,
+    /// The saved mode: Ask, or Auto.
+    pub approval_mode: ApprovalMode,
     /// The `rev` of the last `UiCommand::SaveSettings` this snapshot includes (0 before any).
     pub settings_rev: u64,
 }
@@ -464,6 +475,7 @@ impl WorkspaceSyncPayload {
         state.projects = self.projects.clone();
         state.folders = self.folders.clone();
         state.held = self.held;
+        state.approval_mode = self.approval_mode;
         state.agent_missing = self.agent_missing.clone();
         state.recording = self.recording_secs.is_some() || self.recording_snapshot.active;
         state.recording_elapsed_secs = if self.recording_snapshot.active {
@@ -864,6 +876,9 @@ struct BridgeRuntimeState {
     updater: Option<Arc<AppUpdater>>,
     /// The agents and the `kino` command; `None` for a one-off snapshot.
     links: Option<ConnectionWork>,
+    /// Lets work beside the bridge send a command back to it; `None` for a one-off snapshot. Weak:
+    /// it must not keep the bridge running after the window let go of it.
+    cmd_tx: Option<mpsc::WeakUnboundedSender<UiCommand>>,
     /// Each other project's waiting questions, keyed by its agent-state file's size and modified
     /// time.
     elsewhere_needs: HashMap<String, CachedElsewhereNeeds>,
@@ -1476,6 +1491,7 @@ impl BridgeRuntimeState {
             settings_rev: 0,
             check_cache: VecDeque::new(),
             check_worker: None,
+            cmd_tx: None,
             spoken_cache: VecDeque::new(),
             project_meta_cache: HashMap::new(),
             storage_cache: None,
@@ -1614,6 +1630,7 @@ impl LiveDesktopBridge {
         let queue_bg = Arc::clone(&event_queue);
         let notify_bg = notify_tx.clone();
         let rt_bg = rt.clone();
+        let commands_back = cmd_tx.downgrade();
 
         rt.spawn(async move {
             svc_bg.app_seen(1);
@@ -1624,6 +1641,7 @@ impl LiveDesktopBridge {
             let links = ConnectionWork::new(&svc_bg, &queue_bg, &notify_bg);
             rt_bg.spawn(links.clone().run(ConnectionJob::Launch));
             bridge_state.links = Some(links);
+            bridge_state.cmd_tx = Some(commands_back);
             bridge_state.desk_peaks_worker =
                 Some(DeskPeaksWorker::new(&svc_bg, &rt_bg, &queue_bg, &notify_bg));
             let (checks_done, mut checked) = mpsc::unbounded_channel();
@@ -1746,6 +1764,8 @@ impl LiveDesktopBridge {
     ) {
         let service = Arc::clone(&self.service);
         let cmd_tx = self.cmd_tx.clone();
+        let (rt, queue) = (self.rt.clone(), Arc::clone(&self.event_rx));
+        let notify = self.notify_tx.clone();
         self.rt.spawn(async move {
             let Some(step) = crate::notices::read_answer(&answer) else {
                 open(String::new());
@@ -1771,12 +1791,16 @@ impl LiveDesktopBridge {
                         kind,
                         choice_index,
                         approved,
+                        false,
                         note,
                     ))
                     .await;
                     if answered.is_ok() && kind == DecisionKind::Approval && approved == Some(true)
                     {
                         let _ = cmd_tx.send(UiCommand::KeepShareLinks);
+                    }
+                    if answered.is_ok() && kind == DecisionKind::Stop {
+                        release_beside(&service, &rt, project_id.clone(), &queue, &notify);
                     }
                     answered.is_ok()
                 }
@@ -1970,6 +1994,7 @@ pub fn build_clean_empty_state(
         playing: false,
         playhead_secs: 0.0,
         held: false,
+        approval_mode: ApprovalMode::Ask,
         agent_missing: None,
         recording: false,
         chat_notes_only: false,
@@ -3291,6 +3316,28 @@ async fn launch_swarm_on_project(
     Ok(session.workers.len())
 }
 
+/// In Auto mode, lets go on what waits in the project and Auto covers; nothing in Ask mode. It
+/// runs beside the bridge, because an approved call can take minutes. The service's own events
+/// bring the next sync.
+fn release_beside(
+    service: &AgentService,
+    rt: &tokio::runtime::Handle,
+    project_id: String,
+    queue: &Arc<Mutex<VecDeque<LiveEvent>>>,
+    notify: &broadcast::Sender<()>,
+) {
+    if service.dashboard_state().settings().approval_mode != ApprovalMode::Auto {
+        return;
+    }
+    let (service, queue, notify) = (service.clone(), Arc::clone(queue), notify.clone());
+    rt.spawn(async move {
+        if let Err(why) = release_waiting(&service, &project_id).await {
+            let text = format!("Auto is on, but what waits could not go on: {why}");
+            push_event(&queue, &notify, LiveEvent::ErrorFlash(text));
+        }
+    });
+}
+
 async fn handle_ui_command(
     service: &AgentService,
     rt: &tokio::runtime::Handle,
@@ -3862,6 +3909,10 @@ async fn handle_ui_command(
                         "Agent edits resumed.".to_string()
                     };
                     push_event(queue, notify, LiveEvent::StatusFlash(msg));
+                    // What waited through the hold may go on now.
+                    if !held && let Some(project_id) = service.current_project().read() {
+                        release_beside(service, rt, project_id, queue, notify);
+                    }
                 }
                 Err(err) => {
                     push_event(
@@ -4084,20 +4135,36 @@ async fn handle_ui_command(
             kind,
             choice_index,
             approved,
+            always,
             note,
         } => {
-            let res =
-                answer_decision_live(service, &target, kind, choice_index, approved, note).await;
-            if res.is_ok() {
-                keep_share_links(service, bridge_state);
-                bridge_state.mark_storage_dirty();
+            let answer = AnswerWork {
+                target,
+                kind,
+                choice_index,
+                approved,
+                always,
+                note,
+            };
+            // An allowed call can take minutes, and the window sends every setting it knows: so
+            // it runs beside the bridge, and "Always allow" reaches the window while it runs.
+            let back = bridge_state.cmd_tx.clone().and_then(|tx| tx.upgrade());
+            if let (DecisionKind::Approval, Some(true), Some(back)) = (kind, approved, back) {
+                let (service, rt) = (service.clone(), rt.clone());
+                let (queue, notify) = (Arc::clone(queue), notify.clone());
+                rt.clone().spawn(async move {
+                    let flash = answer.run(&service, &rt, &queue, &notify).await;
+                    // Brings the sync, and keeps the address of a share link that was allowed.
+                    let _ = back.send(UiCommand::KeepShareLinks);
+                    push_event(&queue, &notify, flash);
+                });
+                return;
             }
+            let flash = answer.run(service, rt, queue, notify).await;
+            keep_share_links(service, bridge_state);
+            bridge_state.mark_storage_dirty();
             // After a refusal too: the window already left the question, so it shows what waits.
             emit_full_sync(service, bridge_state, queue, notify).await;
-            let flash = match res {
-                Ok(done) => LiveEvent::StatusFlash(done),
-                Err(why) => LiveEvent::ErrorFlash(why.to_string()),
-            };
             push_event(queue, notify, flash);
         }
 
@@ -4107,30 +4174,18 @@ async fn handle_ui_command(
             emit_full_sync(service, bridge_state, queue, notify).await;
         }
 
-        UiCommand::SetApprovalPolicy { kind, policy } => {
-            let mut next = service.dashboard_state().settings();
-            let parsed = match policy.trim().to_ascii_lowercase().as_str() {
-                "allow" => ApprovalPolicy::Allow,
-                "deny" => ApprovalPolicy::Deny,
-                _ => ApprovalPolicy::Ask,
-            };
-            next.approvals.insert(kind.clone(), parsed);
-            match service.dashboard_state().replace_settings(next).await {
-                Ok(_) => {
-                    emit_full_sync(service, bridge_state, queue, notify).await;
-                    push_event(
-                        queue,
-                        notify,
-                        LiveEvent::StatusFlash(format!("Saved policy for {kind}: {policy}.")),
-                    );
-                }
-                Err(err) => {
-                    push_event(
-                        queue,
-                        notify,
-                        LiveEvent::ErrorFlash(format!("Could not save approval policy: {err}")),
-                    );
-                }
+        UiCommand::SetApprovalMode { mode, project_id } => {
+            // The mode is saved here; what waits goes on beside the bridge.
+            let saved = set_approval_mode(service, mode, None).await;
+            // After a failed save too: the window goes back to the mode that is saved.
+            emit_full_sync(service, bridge_state, queue, notify).await;
+            if let Err(why) = saved {
+                let text = format!("Could not switch to {}: {why}", approval_mode_name(mode));
+                push_event(queue, notify, LiveEvent::ErrorFlash(text));
+                return;
+            }
+            if let Some(project_id) = project_id {
+                release_beside(service, rt, project_id, queue, notify);
             }
         }
 
@@ -4787,6 +4842,8 @@ async fn handle_ui_command(
                     emit_full_sync(service, bridge_state, queue, notify).await;
                 }
                 (Err(err), _) => {
+                    // The window goes back to the settings that are saved.
+                    emit_full_sync(service, bridge_state, queue, notify).await;
                     push_event(
                         queue,
                         notify,
@@ -5661,6 +5718,48 @@ fn keep_share_links(service: &AgentService, bridge_state: &mut BridgeRuntimeStat
     }
 }
 
+/// One answer of the person, as `UiCommand::AnswerDecision` brings it.
+struct AnswerWork {
+    target: DecisionTarget,
+    kind: DecisionKind,
+    choice_index: Option<usize>,
+    approved: Option<bool>,
+    always: bool,
+    note: Option<String>,
+}
+
+impl AnswerWork {
+    /// Answers, and gives what the person is told. An answered checkpoint also lets go on the
+    /// permissions that waited behind it, in Auto mode.
+    async fn run(
+        self,
+        service: &AgentService,
+        rt: &tokio::runtime::Handle,
+        queue: &Arc<Mutex<VecDeque<LiveEvent>>>,
+        notify: &broadcast::Sender<()>,
+    ) -> LiveEvent {
+        let answered = Box::pin(answer_decision_live(
+            service,
+            &self.target,
+            self.kind,
+            self.choice_index,
+            self.approved,
+            self.always,
+            self.note,
+        ))
+        .await;
+        match answered {
+            Ok(done) => {
+                if self.kind == DecisionKind::Stop {
+                    release_beside(service, rt, self.target.project_id, queue, notify);
+                }
+                LiveEvent::StatusFlash(done)
+            }
+            Err(why) => LiveEvent::ErrorFlash(why.to_string()),
+        }
+    }
+}
+
 /// Why an answer was not taken.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum AnswerError {
@@ -5680,13 +5779,14 @@ impl std::fmt::Display for AnswerError {
 
 /// Answers exactly the question `target` names, in its own project whichever one is open. A
 /// question that no longer waits is `Stale` and nothing changes; an answer that says neither yes,
-/// no nor which option is refused.
+/// no nor which option is refused. `always` also saves "Allow" for the kinds of an approval.
 async fn answer_decision_live(
     service: &AgentService,
     target: &DecisionTarget,
     kind: DecisionKind,
     choice_index: Option<usize>,
     approved: Option<bool>,
+    always: bool,
     note: Option<String>,
 ) -> Result<String, AnswerError> {
     let failed = |what: &str, why: &dyn std::fmt::Display| {
@@ -5784,11 +5884,19 @@ async fn answer_decision_live(
                 .get_approval(&target.item_id)
                 .filter(|a| a.status == "pending" && a.project_id.as_deref() == Some(pid))
                 .ok_or(AnswerError::Stale)?;
+            let always = yes && always;
+            let mut answer = decide(&target.item_id, yes);
+            answer["always"] = json!(always);
             service
-                .call(ToolVerb::Notes, decide(&target.item_id, yes), caller())
+                .call(ToolVerb::Notes, answer, caller())
                 .await
                 .map_err(|e| failed("Answer approval", &e))?;
-            Ok(if yes { "Approved." } else { "Denied." }.to_string())
+            let done = match (yes, always) {
+                (_, true) => "Always allowed.",
+                (true, false) => "Approved.",
+                (false, _) => "Denied.",
+            };
+            Ok(done.to_string())
         }
 
         DecisionKind::TrySketch
@@ -6416,6 +6524,7 @@ async fn build_workspace_snapshot_inner(
         export_encoder,
         export_preset,
         synced_settings,
+        approval_mode: dash_settings.approval_mode,
         settings_rev: bridge_state.settings_rev,
     };
 
@@ -6522,9 +6631,6 @@ fn stop_person_lines(ask: &str) -> Option<String> {
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
-/// The approval kind of a final the person may let out with what is left (`final_tries`).
-const EXPORT_ANYWAY: &str = "export-anyway";
-
 fn project_open_decision(
     service: &AgentService,
     project_id: &str,
@@ -6537,25 +6643,24 @@ fn project_open_decision(
         .into_iter()
         .find(|a| a.status == "pending")
     {
-        let anyway = approval.kind == EXPORT_ANYWAY;
         return Some(DecisionPayload {
             kind: DecisionKind::Approval,
             target: DecisionTarget::new(project_id, approval.id.clone()),
-            question: if approval.summary.trim().is_empty() {
-                format!("Approve {}?", approval.verb)
-            } else {
-                approval.summary
-            },
-            // "Export anyway" is for this film as it is now, so it has no standing yes or never.
-            context_detail: (!anyway).then(|| format!("Action: {}", approval.kind)),
+            question: approval_question(&approval),
+            context_detail: None,
             options: Vec::new(),
             watched_index: 0,
             span_start_secs: None,
             span_end_secs: None,
             note_text: String::new(),
-            primary_label: if anyway { "Export anyway" } else { "Allow" }.to_string(),
+            primary_label: if approval.all_kinds().iter().any(|k| k == EXPORT_ANYWAY) {
+                crate::decision::EXPORT_ANYWAY
+            } else {
+                "Allow"
+            }
+            .to_string(),
             secondary_label: None,
-            reject_label: Some(if anyway { "Don't export" } else { "Deny" }.to_string()),
+            reject_label: Some("Deny".to_string()),
         });
     }
 
@@ -7787,20 +7892,17 @@ fn project_activity_turns(agent_state: &AgentState, doc: &Document) -> Vec<Activ
         .collect()
 }
 
-fn project_stops(
-    agent_state: &AgentState,
-    settings: &kino_schema::DashboardSettings,
-) -> Vec<StopCheckpoint> {
+fn project_stops(agent_state: &AgentState, settings: &DashboardSettings) -> Vec<StopCheckpoint> {
     let parsed = parse_stops(agent_state);
     let defs = [
-        ("board", "Storyboard"),
-        ("rough", "Rough cut"),
-        ("color", "Color"),
-        ("sound", "Sound"),
+        ("checkpoint-board", "board", "Storyboard"),
+        ("checkpoint-rough", "rough", "Rough cut"),
+        ("checkpoint-color", "color", "Color"),
+        ("checkpoint-sound", "sound", "Sound"),
     ];
     defs.iter()
-        .map(|(kind_str, label)| {
-            let enabled = !settings.stop_allowed(kind_str);
+        .map(|(policy_key, kind_str, label)| {
+            let enabled = settings.policy_for(policy_key) == ApprovalPolicy::Ask;
             let reached = parsed.iter().any(|s| s.kind.as_str() == *kind_str)
                 || agent_state.stops.iter().any(|s| {
                     s.get("kind")
@@ -8130,13 +8232,9 @@ fn pending_approvals(service: &AgentService, project_id: Option<&str>) -> Vec<Ne
         .filter(|a| a.status == "pending")
         .filter_map(|a| Some((a.project_id.clone()?, a)))
         .map(|(project_id, a)| NeedsItem {
+            label: approval_question(&a),
             id: a.id,
-            label: if a.summary.trim().is_empty() {
-                format!("Approve {}", a.verb)
-            } else {
-                a.summary
-            },
-            detail: format!("Action: {}", a.kind),
+            detail: String::new(),
             kind: "approval".to_string(),
             project_id,
             elsewhere: false,
@@ -8559,7 +8657,6 @@ fn build_synced_settings(
             .unwrap_or(ApprovalPolicy::Ask)
             == ApprovalPolicy::Ask
     };
-    s.auto_mode = dash.is_auto();
     s.stop_on_storyboard = stop_enabled("checkpoint-board");
     s.stop_on_rough_cut = stop_enabled("checkpoint-rough");
     s.stop_on_color = stop_enabled("checkpoint-color");
@@ -8687,11 +8784,6 @@ fn apply_ui_settings_to_schema(ui: &SettingsState, dst: &mut kino_schema::Dashbo
     dst.agents.models = ui.agent_models.clone();
     dst.agents.efforts = ui.agent_efforts.clone();
     dst.channels = ui.channels_enabled;
-    dst.mode = if ui.auto_mode {
-        WorkMode::Auto
-    } else {
-        WorkMode::Ask
-    };
 
     let set_stop =
         |map: &mut std::collections::BTreeMap<String, ApprovalPolicy>, key: &str, on: bool| {
@@ -10231,8 +10323,9 @@ mod tests {
                 for (project, choice) in [("other", Some(0)), (pid.as_str(), None), (&pid, Some(7))]
                 {
                     let target = DecisionTarget::new(project, dec.target.item_id.clone());
+                    let yes = Some(true);
                     let refused =
-                        answer_decision_live(&service, &target, dec.kind, choice, Some(true), None);
+                        answer_decision_live(&service, &target, dec.kind, choice, yes, false, None);
                     assert!(refused.await.is_err());
                 }
 
@@ -10241,6 +10334,7 @@ mod tests {
                     kind: dec.kind,
                     choice_index: Some(1),
                     approved: Some(true),
+                    always: false,
                     note: Some("Prefer soft fade".to_string()),
                 });
                 let (patch_dec_done, _) =
@@ -10387,6 +10481,7 @@ mod tests {
             export_encoder: "auto".to_string(),
             export_preset: "Standard MP4 (1080p)".to_string(),
             synced_settings: state.settings.clone(),
+            approval_mode: ApprovalMode::Ask,
             settings_rev: 3,
         };
 
@@ -10450,6 +10545,149 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_mode_shown_is_the_saved_one_also_when_a_save_fails() {
+        let temp = TempDir::new("approval-mode");
+        let mut cfg = ServiceConfig::new(&temp.path);
+        cfg.no_outside = true;
+        let service = Arc::new(AgentService::open(cfg).expect("open AgentService"));
+        let bridge =
+            LiveDesktopBridge::start(Arc::clone(&service), tokio::runtime::Handle::current());
+        let mut wake = bridge.subscribe_wake();
+        let mut state = AppState::demo_populated();
+
+        let mode = ApprovalMode::Auto;
+        bridge.send(UiCommand::SetApprovalMode {
+            mode,
+            project_id: None,
+        });
+        let saved = |p: &WorkspaceSyncPayload, _: Option<&Document>| p.approval_mode == mode;
+        let (patch, _) = wait_for_sync_until(&bridge, &mut wake, saved).await;
+        patch.apply_to(&mut state);
+        assert_eq!(state.approval_mode, mode);
+        // The rows in Settings keep what the person saved: Auto writes no rule of its own.
+        assert_eq!(state.settings.approval_final_render, "ask");
+
+        // A folder in the place of the settings file: the next save fails.
+        let file = temp.path.join("agent").join("dashboard.json");
+        fs::remove_file(&file).expect("settings file");
+        fs::create_dir_all(file.join("full")).expect("folder");
+        state.approval_mode = ApprovalMode::Ask;
+        let ask = ApprovalMode::Ask;
+        bridge.send(UiCommand::SetApprovalMode {
+            mode: ask,
+            project_id: None,
+        });
+        let mut told = None;
+        for _ in 0..40 {
+            for event in bridge.drain_events() {
+                match event {
+                    LiveEvent::WorkspaceSynced { state_patch, .. } => {
+                        state_patch.apply_to(&mut state);
+                    }
+                    LiveEvent::ErrorFlash(text) => told = Some(text),
+                    _ => {}
+                }
+            }
+            if told.is_some() {
+                break;
+            }
+            let _ = tokio::time::timeout(Duration::from_millis(150), wake.recv()).await;
+        }
+        let told = told.expect("the person is told");
+        assert!(told.starts_with("Could not switch to Ask: "), "{told}");
+        assert_eq!(state.approval_mode, mode);
+
+        // The same for a setting that could not be saved.
+        state.settings.approval_final_render = "deny".to_string();
+        bridge.send(UiCommand::SaveSettings {
+            settings: Box::new(state.settings.clone()),
+            rev: 1,
+        });
+        let back = |p: &WorkspaceSyncPayload, _: Option<&Document>| p.settings_rev == 1;
+        let (patch, _) = wait_for_sync_until(&bridge, &mut wake, back).await;
+        patch.apply_to(&mut state);
+        assert_eq!(state.settings.approval_final_render, "ask");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn auto_lets_go_in_the_shown_project_only_and_after_a_hold() {
+        let temp = TempDir::new("auto-lets-go");
+        let mut cfg = ServiceConfig::new(&temp.path);
+        cfg.no_outside = true;
+        let service = Arc::new(AgentService::open(cfg).expect("open AgentService"));
+        service
+            .call(
+                ToolVerb::Project,
+                json!({ "action": "new", "name": "Shown", "duration": 5.0 }),
+                desktop_caller(None),
+            )
+            .await
+            .expect("new project");
+        let shown = service.current_project().read().expect("open project");
+        let ask = |kind: &str, project: &str| {
+            let (service, project) = (Arc::clone(&service), project.to_string());
+            let kinds = vec![kino_agent::approvals::ask(kind, "a call".to_string(), None)];
+            async move {
+                let request = kino_store::ApprovalRequest {
+                    project_id: Some(project),
+                    verb: "status".to_string(),
+                    input: json!({ "full": kinds[0].kind == "share-link" }),
+                    kinds,
+                    client: None,
+                    agent: None,
+                    rev: None,
+                    nobody: None,
+                };
+                (service.dashboard_state().request_approval(request).await).expect("ask");
+            }
+        };
+        ask("final-render", &shown).await;
+        ask("final-render", "elsewhere").await;
+        ask("share-link", &shown).await;
+        let waits = |project: &str| pending_approvals(&service, Some(project)).len();
+
+        let bridge =
+            LiveDesktopBridge::start(Arc::clone(&service), tokio::runtime::Handle::current());
+        let mut wake = bridge.subscribe_wake();
+        let mode = ApprovalMode::Auto;
+        // On hold nothing goes on, whatever the mode says.
+        bridge.send(UiCommand::ToggleHold { held: true });
+        bridge.send(UiCommand::SetApprovalMode {
+            mode,
+            project_id: Some(shown.clone()),
+        });
+        let on = |p: &WorkspaceSyncPayload, _: Option<&Document>| p.approval_mode == mode;
+        wait_for_sync_until(&bridge, &mut wake, on).await;
+        assert_eq!(waits(&shown), 2);
+        // The end of the hold lets go what waited here. What Auto never covers still waits.
+        bridge.send(UiCommand::ToggleHold { held: false });
+        for _ in 0..40 {
+            if waits(&shown) == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!((waits(&shown), waits("elsewhere")), (1, 1));
+
+        // "Always allow" runs beside the bridge, and the window gets the rule: the next setting
+        // it saves keeps it.
+        let left = pending_approvals(&service, Some(&shown));
+        bridge.send(UiCommand::AnswerDecision {
+            target: DecisionTarget::new(shown.clone(), left[0].id.clone()),
+            kind: DecisionKind::Approval,
+            choice_index: None,
+            approved: Some(true),
+            always: true,
+            note: None,
+        });
+        let ruled = |p: &WorkspaceSyncPayload, _: Option<&Document>| {
+            p.synced_settings.approval_share_link == "allow"
+        };
+        wait_for_sync_until(&bridge, &mut wake, ruled).await;
+        assert_eq!(waits(&shown), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_stop_answered_in_the_app_settles_first_and_tells_the_agent() {
         let temp = TempDir::new("stop-answer");
         let mut cfg = ServiceConfig::new(&temp.path);
@@ -10494,6 +10732,7 @@ mod tests {
                 DecisionKind::Stop,
                 None,
                 Some(false),
+                false,
                 Some(note.to_string()),
             )
         };
@@ -10529,7 +10768,7 @@ mod tests {
     async fn a_permission_is_answered_only_by_its_own_id_in_its_own_project() {
         let temp = TempDir::new("allow-target");
         let service = AgentService::open(ServiceConfig::new(&temp.path)).expect("open");
-        let answer = |project: &str, id: &str| {
+        let answer = |project: &str, id: &str, always: bool| {
             let target = DecisionTarget::new(project, id);
             let service = &service;
             async move {
@@ -10539,17 +10778,17 @@ mod tests {
                     DecisionKind::Approval,
                     None,
                     Some(true),
+                    always,
                     None,
                 )
                 .await
             }
         };
-        service
-            .dashboard_state()
-            .request_approval(kino_store::ApprovalRequest {
+        let ask = |kind: &str, summary: &str| {
+            let request = kino_store::ApprovalRequest {
                 kinds: vec![kino_store::ApprovalKindSpec {
-                    kind: EXPORT_ANYWAY.to_string(),
-                    summary: "Export it anyway?".to_string(),
+                    kind: kind.to_string(),
+                    summary: summary.to_string(),
                     targets: None,
                     spec: None,
                 }],
@@ -10560,19 +10799,36 @@ mod tests {
                 agent: None,
                 rev: None,
                 nobody: None,
-            })
-            .await
-            .expect("ask");
+            };
+            service.dashboard_state().request_approval(request)
+        };
+        ask("test-kind", "a test call").await.expect("ask");
         for (project, id) in [("p2", "Q1"), ("p1", "Q9"), ("p1", ""), ("", "Q1")] {
-            assert_eq!(answer(project, id).await, Err(AnswerError::Stale));
+            let refused = answer(project, id, true).await;
+            assert_eq!(refused, Err(AnswerError::Stale));
         }
         let waits = pending_approvals(&service, None);
         assert_eq!((waits.len(), waits[0].id.as_str()), (1, "Q1"));
         assert_eq!(waits[0].project_id, "p1");
-        // "Export anyway" is for this film only: with no action named, no "Always" or "Never".
+        // "Always allow" saves the rule and answers, in one call.
+        let rule = || service.dashboard_state().settings().policy_for("test-kind");
+        assert_eq!(rule(), ApprovalPolicy::Ask);
+        let done = answer("p1", "Q1", true).await;
+        assert_eq!(done.as_deref(), Ok("Always allowed."));
+        assert_eq!(rule(), ApprovalPolicy::Allow);
+        assert!(pending_approvals(&service, None).is_empty());
+        // "Export anyway" asks in the engine's words, and its yes is never a rule.
+        let words = "Export \"Reel\" anyway? Stand-in text is still there.";
+        ask(EXPORT_ANYWAY, words).await.expect("ask");
         let shown = project_open_decision(&service, "p1", &AgentState::default()).expect("shown");
-        assert_eq!(shown.primary_label, "Export anyway");
-        assert_eq!(shown.context_detail, None);
+        assert_eq!(
+            (shown.question.as_str(), shown.primary_label.as_str()),
+            (words, "Export anyway")
+        );
+        let done = answer("p1", "Q2", true).await;
+        assert!(done.is_ok(), "{done:?}");
+        let settings = service.dashboard_state().settings();
+        assert_eq!(settings.policy_for(EXPORT_ANYWAY), ApprovalPolicy::Ask);
     }
 
     #[test]

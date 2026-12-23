@@ -1322,7 +1322,7 @@ pub(crate) fn cuts_video(doc: &Document) -> bool {
 }
 
 pub(crate) fn by_person(caller: &CallerContext) -> bool {
-    caller.channel == "desktop" || caller.approved.is_some()
+    caller.channel == "desktop" || caller.person_approved()
 }
 
 /// Whether this video has a board stop to wait for: a briefed video at least as long as the
@@ -1336,17 +1336,9 @@ pub(crate) fn board_stop_applies(
     if !brief_saved(state) {
         return false;
     }
-    let controls = state.brief.as_ref().map(|b| &b["controls"]);
-    let skip_under = controls
-        .and_then(|c| c["skipUnder"]["board"].as_u64())
-        .unwrap_or(settings.limits.skip_board_under) as f64;
-    if seconds_of(document) < skip_under {
-        return false;
-    }
-    !match controls.and_then(|c| c["stops"]["board"].as_str()) {
-        Some(value) => value == "go",
-        None => settings.stop_allowed("board"),
-    }
+    let (skip_under, _, _) = crate::stops::stop_rule(state, settings, "board");
+    seconds_of(document) >= skip_under.unwrap_or(0) as f64
+        && !crate::stops::goes_on_alone(state, settings, "board")
 }
 
 /// The stops a video meets, in order, and the ones "stop asking"
@@ -1433,7 +1425,7 @@ pub(crate) fn open_stops<'a>(
     STOP_KINDS
         .into_iter()
         .filter_map(|kind| {
-            let (skip_under, allowed, _) = crate::stops::stop_rule(state, settings, kind);
+            let (skip_under, _, _) = crate::stops::stop_rule(state, settings, kind);
             if seconds < skip_under.unwrap_or(0) as f64 {
                 return None;
             }
@@ -1443,7 +1435,8 @@ pub(crate) fn open_stops<'a>(
                 Some(round) => round_passed(state, round),
                 None => switchable && replies >= crate::brief::REPLY_LIMIT,
             };
-            let released = allowed || (switchable && asking_off);
+            let released =
+                crate::stops::goes_on_alone(state, settings, kind) || (switchable && asking_off);
             (!passed && !released).then_some((kind, round))
         })
         .collect()
@@ -2487,10 +2480,10 @@ mod tests {
         );
         assert!(refuse_draft_before_board(&state, &allowed_settings, &caller, &doc).is_none());
 
-        // Auto mode releases every stop, also one whose ask holds a treatment pick; a video whose
-        // brief says "wait" still stops.
+        // Auto mode releases a stop, but not one whose ask holds a treatment only the person picks,
+        // nor one whose brief says "wait".
         let auto = DashboardSettings {
-            mode: kino_schema::WorkMode::Auto,
+            approval_mode: kino_schema::ApprovalMode::Auto,
             ..settings.clone()
         };
         assert!(plan_gate(&state, &auto, &caller, &doc).is_none());
@@ -2498,8 +2491,7 @@ mod tests {
         let mut unpicked = state.clone();
         let brief = unpicked.brief.as_mut().unwrap();
         brief["treatments"] = json!({ "list": [{ "idea": "one" }] });
-        assert!(crate::stops::for_the_person(&unpicked, &settings, "board"));
-        assert!(!crate::stops::for_the_person(&unpicked, &auto, "board"));
+        assert!(!crate::stops::goes_on_alone(&unpicked, &auto, "board"));
         unpicked.brief.as_mut().unwrap()["controls"] = json!({ "stops": { "board": "wait" } });
         assert!(board_stop_applies(&unpicked, &auto, &doc));
 

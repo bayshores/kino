@@ -792,7 +792,7 @@ pub(crate) fn with_open_gates(
     let Some(code) = refused.error_code.clone().filter(|_| !refused.ok) else {
         return refused;
     };
-    if caller.approved.is_some() {
+    if caller.person_approved() {
         let waived = waived_note_for(svc, project_id, revision, doc, state);
         refused.text.push_str(&waived);
         if let Some(reason) = refused.data["reason"].as_str() {

@@ -64,8 +64,8 @@ moment with the spot framed in red (URL-encode the id). No frame when it is abou
 
 ## Known gaps
 
-- The panel does not say that the agent goes on meanwhile (`stopsEverything: false`), and shows the kind
-  as "Action: delete-project". "Export anyway" has no "Always allow" or "Never": it is for this film only.
+- The panel does not say that the agent goes on meanwhile (`stopsEverything: false`). "Export
+  anyway" has no "Always allow": it is for this film only.
 - The agent may excuse a broken finding with `waive_check` and a reason. It shows in `excused`, but the
   person is not asked.
 - Not tried with Codex or Antigravity: whether they show the question box.

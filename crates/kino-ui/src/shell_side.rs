@@ -332,6 +332,7 @@ impl KinoWorkspaceView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let entity = cx.entity().clone();
+        let slash = self.slash_view();
         let tools = BrowserView {
             search_focused: self.active_field == ActiveTextField::ToolSearch,
             cursor: self.tool_cursor,
@@ -348,6 +349,7 @@ impl KinoWorkspaceView {
             width,
             DrawerInputState {
                 tools: Some(&tools),
+                slash: slash.as_ref(),
                 composer_text: &self.chat_draft,
                 composer_focused: self.active_field == ActiveTextField::ChatComposer,
                 comment_on_frame: self.comment_on_frame,

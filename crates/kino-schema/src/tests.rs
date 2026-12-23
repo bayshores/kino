@@ -1067,13 +1067,6 @@ fn piece_settings_and_store_schemas() {
     assert_eq!(settings.exports.resolution, "4k");
     assert_eq!(settings.compute.frames_at_once, FramesAtOnce::Count(4));
     assert_eq!(settings.compute.max_helper_agents, 4);
-    // Auto mode passes every stop; a missing or unknown mode asks.
-    assert!(!settings.is_auto() && !settings.stop_allowed("board"));
-    let (auto, _) = load_settings(&json!({ "mode": "auto" }));
-    assert!(auto.is_auto() && auto.stop_allowed("board"));
-    let (unknown, mode_dropped) = load_settings(&json!({ "mode": "yolo" }));
-    assert!(!unknown.is_auto());
-    assert_eq!(mode_dropped, ["mode: mode is ask or auto"]);
     let (_, bad_helpers_dropped) = load_settings(&json!({
         "compute": { "maxHelperAgents": 99 }
     }));
@@ -1340,6 +1333,43 @@ fn stage_themes_catalog_dock_layouts_and_manifest_validation() {
     assert_eq!(settings.appearance.scrim_opacity, 22);
     assert_eq!(settings.appearance.pinned_stage_id, "rain-glass");
     assert_eq!(dropped.len(), 2);
+}
+
+#[test]
+fn auto_mode_allows_its_kinds_and_a_saved_rule_wins() {
+    // Settings saved before the mode, and a value kino does not know, load as Ask.
+    let (old, dropped) = load_settings(&json!({ "approvals": { "final-render": "ask" } }));
+    assert_eq!((old.approval_mode, dropped.len()), (ApprovalMode::Ask, 0));
+    let (odd, dropped) = load_settings(&json!({ "approvalMode": "yolo" }));
+    assert_eq!((odd.approval_mode, dropped.len()), (ApprovalMode::Ask, 1));
+    assert_eq!(odd.policy_for("final-render"), ApprovalPolicy::Ask);
+
+    let (auto, _) = load_settings(&json!({
+        "approvalMode": "auto",
+        "approvals": { "delete-scene": "deny", "large-import": "allow" }
+    }));
+    assert_eq!(serde_json::to_value(&auto).unwrap()["approvalMode"], "auto");
+    for (kind, policy, by_auto) in [
+        ("final-render", ApprovalPolicy::Allow, true),
+        ("checkpoint-rough", ApprovalPolicy::Allow, true),
+        ("large-import", ApprovalPolicy::Allow, false),
+        ("delete-scene", ApprovalPolicy::Deny, false),
+        ("share-link", ApprovalPolicy::Ask, false),
+        ("delete-project", ApprovalPolicy::Ask, false),
+        ("overwrite-export", ApprovalPolicy::Ask, false),
+    ] {
+        assert_eq!(auto.policy_for(kind), policy, "{kind}");
+        assert_eq!(auto.allowed_by_auto(kind), by_auto, "{kind}");
+    }
+
+    // The rules only the person changes: the mode, the approvals and the limits, not the looks.
+    let mut looks = old.clone();
+    looks.channels = !old.channels;
+    looks.approvals.clear();
+    assert!(old.same_rules(&looks));
+    let mut longer = old.clone();
+    longer.limits.final_render_frames += 1;
+    assert!(!old.same_rules(&longer) && !old.same_rules(&auto));
 }
 
 #[test]

@@ -327,11 +327,7 @@ fn question_notice(item: &NeedsItem, project: &str) -> Notification {
     let (body, buttons, reply) = match kind {
         None => (item.label.clone(), Vec::new(), None),
         Some(DecisionKind::Approval) => (
-            if item.label.starts_with("Approve ") {
-                format!("{}?", item.label)
-            } else {
-                format!("Allow {}?", item.label)
-            },
+            item.label.clone(),
             vec![
                 NotifyButton {
                     needs_unlock: true,
@@ -625,9 +621,14 @@ mod tests {
         assert_eq!(click(&round, NotifyAction::Open), open);
 
         // Allow needs an unlocked Mac; Deny does not.
-        let approval = need("p1", "Q2", "approval", "overwriting reel.mp4 with rev 3");
+        let approval = need(
+            "p1",
+            "Q2",
+            "approval",
+            "Replace reel.mp4 with the new export?",
+        );
         let approval = question_notice(&approval, "Reel");
-        assert_eq!(approval.body, "Allow overwriting reel.mp4 with rev 3?");
+        assert_eq!(approval.body, "Replace reel.mp4 with the new export?");
         let locks: Vec<_> = approval.buttons.iter().map(|b| b.needs_unlock).collect();
         assert_eq!(locks, [true, false]);
         let kind = DecisionKind::Approval;

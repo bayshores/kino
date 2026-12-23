@@ -319,6 +319,10 @@ pub fn clear_stop(
     cleared
 }
 
+/// Who said a stop may go on without the person (a round's `allowedBy`): Auto mode, never the
+/// person's own rule for that stop.
+pub(crate) const BY_AUTO: &str = "auto";
+
 /// Resolves the effective rule for one stop kind from brief controls or user settings:
 /// skip-under length in seconds (`None`: never
 /// skipped), whether the stop is allowed without the person, and who said so.
@@ -341,21 +345,33 @@ pub(crate) fn stop_rule(
         .or(set_under);
     match controls.and_then(|c| c["stops"][kind].as_str()) {
         Some(value) if !value.is_empty() => (skip_under, value == "go", "controls"),
-        _ => (skip_under, settings.stop_allowed(kind), "settings"),
+        _ => {
+            let key = format!("checkpoint-{kind}");
+            let allowed = settings.policy_for(&key) == kino_schema::ApprovalPolicy::Allow;
+            let by = if settings.allowed_by_auto(&key) {
+                BY_AUTO
+            } else {
+                "settings"
+            };
+            (skip_under, allowed, by)
+        }
     }
 }
 
-/// Returns true when a stop's ask contains items only the user can answer: the
-/// treatments to pick (until one is picked) and, on the storyboard, the bans the agent guessed.
-/// In auto mode the person left those to the agent too.
-pub(crate) fn for_the_person(
+/// True when this stop never waits for the person: the brief's controls or a saved rule allow
+/// it, or Auto mode does and nothing in its ask is theirs alone to answer.
+pub(crate) fn goes_on_alone(
     state: &AgentState,
     settings: &kino_schema::DashboardSettings,
     kind: &str,
 ) -> bool {
-    if settings.is_auto() {
-        return false;
-    }
+    let (_, allowed, by) = stop_rule(state, settings, kind);
+    allowed && (by != BY_AUTO || !for_the_person(state, kind))
+}
+
+/// Returns true when a stop's ask contains items only the user can answer: the
+/// treatments to pick (until one is picked) and, on the storyboard, the bans the agent guessed.
+pub(crate) fn for_the_person(state: &AgentState, kind: &str) -> bool {
     let Some(brief) = state.brief.as_ref() else {
         return false;
     };
@@ -433,7 +449,7 @@ pub(crate) fn settle_waiting(
         }
     } else {
         // Allowed only with the project read (a board freezes it) and nothing theirs to answer.
-        let doc = doc.filter(|_| allowed && !for_the_person(state, settings, &kind))?;
+        let doc = doc.filter(|_| allowed && !for_the_person(state, &kind))?;
         let stored = &mut state.stops[index];
         stored["status"] = json!("allowed");
         stored["allowedBy"] = json!(by);
@@ -452,11 +468,26 @@ pub(crate) fn settle_waiting(
                 "at": at,
             }));
         }
+        if by == BY_AUTO {
+            // An agent that waits for this stop (notes wait) reads this line and goes on.
+            state.inbox.push(json!({
+                "id": format!("inbox-{}", Utc::now().timestamp_millis()),
+                "kind": "stop",
+                "stopId": id,
+                "text": format!("{id} {kind} goes on: Auto mode is on, the person did not look at it. Go on."),
+                "at": at,
+            }));
+        }
         if kind == "board" {
-            crate::board::freeze_board(state, doc, &id, "settings");
+            crate::board::freeze_board(state, doc, &id, frozen_by(by));
         }
     }
     Some(state.stops[index].clone())
+}
+
+/// Who a frozen board says passed it, for a stop the person did not answer.
+pub(crate) fn frozen_by(by: &str) -> &'static str {
+    if by == BY_AUTO { BY_AUTO } else { "settings" }
 }
 
 /// A stop as the dashboard names it: "rough cut", "color pass".
@@ -482,6 +513,7 @@ fn answered_for(round: &Value) -> String {
             Some("same-work") => {
                 format!("answered with {}", round["covers"].as_str().unwrap_or(""))
             }
+            Some(BY_AUTO) => "allowed by Auto mode".to_string(),
             _ => "allowed by your settings".to_string(),
         };
     }
@@ -515,6 +547,9 @@ fn no_longer_waits(round: &Value, rev: u64) -> Option<String> {
         "allowed" if round["allowedBy"] == "settings" => {
             format!("{id} no longer waits: your settings allow the {label} now.")
         }
+        "allowed" if round["allowedBy"] == BY_AUTO => {
+            format!("{id} no longer waits: Auto mode let the {label} go on.")
+        }
         "lapsed" if round["lapsedBy"].is_string() => format!(
             "{id} no longer waits: you reopened {}. The agent asks again.",
             round["lapsedBy"].as_str().unwrap_or("")
@@ -535,6 +570,23 @@ fn no_longer_waits(round: &Value, rev: u64) -> Option<String> {
     })
 }
 
+/// `settle_waiting` before the person's own answer is recorded: in Auto mode too their answer
+/// decides, so Auto does not pass the stop first. A stop that lapsed, or that a saved rule or the
+/// brief's controls allow, still closes.
+pub(crate) fn settle_before_answer(
+    state: &mut AgentState,
+    settings: &kino_schema::DashboardSettings,
+    doc: Option<&Document>,
+    rev: u64,
+    work: Option<&str>,
+) {
+    let settings = kino_schema::DashboardSettings {
+        approval_mode: kino_schema::ApprovalMode::Ask,
+        ..settings.clone()
+    };
+    settle_waiting(state, &settings, doc, rev, work);
+}
+
 /// The project as a dashboard answer reads it: the document, its revision and its workPrint.
 pub struct AnsweredOn<'a> {
     pub doc: Option<&'a Document>,
@@ -543,7 +595,7 @@ pub struct AnsweredOn<'a> {
 }
 
 /// Records the user's dashboard answer to waiting stop `id`: settles the waiting round first
-/// (`settle_waiting`), refusing if it is no longer waiting. Otherwise records the answer, a board
+/// (`settle_before_answer`), refusing if it is no longer waiting. Otherwise records the answer, a board
 /// answer freezes or keeps the board (by "dashboard") and names the shots the note names, and the
 /// agent hears it in its inbox.
 pub fn dashboard_answer(
@@ -555,7 +607,7 @@ pub fn dashboard_answer(
     words: Option<&str>,
 ) -> Result<StopRecord, String> {
     crate::nobody::person_is_here(state);
-    settle_waiting(state, settings, on.doc, on.rev, on.work);
+    settle_before_answer(state, settings, on.doc, on.rev, on.work);
     let Some(index) = state.stops.iter().position(|round| {
         round["id"]
             .as_str()

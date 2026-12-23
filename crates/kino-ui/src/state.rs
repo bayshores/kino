@@ -211,6 +211,14 @@ pub struct NeedsItem {
     pub options: Vec<String>,
 }
 
+/// The word a person sees for a mode.
+pub fn approval_mode_name(mode: kino_schema::ApprovalMode) -> &'static str {
+    match mode {
+        kino_schema::ApprovalMode::Ask => "Ask",
+        kino_schema::ApprovalMode::Auto => "Auto",
+    }
+}
+
 /// The one question an answer is for: the project that asked and the item's id there (a stop's
 /// `C2`, an approval's `Q1`, a round's `T3`). Ids repeat across projects, so an answer always
 /// carries both. An empty target matches nothing.
@@ -384,6 +392,11 @@ pub enum DecisionKind {
 }
 
 impl DecisionKind {
+    /// The question puts options side by side; a checkpoint or a permission has none to compare.
+    pub fn compares_options(self) -> bool {
+        !matches!(self, Self::Stop | Self::Approval)
+    }
+
     pub fn uses_media_width(self) -> bool {
         matches!(
             self,
@@ -1389,8 +1402,6 @@ pub struct SettingsState {
     pub external_agent_label: Option<String>,
     pub max_helper_agents: u8,
     // Stops
-    /// The agent goes on without stopping (`settings.mode` "auto").
-    pub auto_mode: bool,
     pub stop_on_storyboard: bool,
     pub stop_on_rough_cut: bool,
     pub stop_on_color: bool,
@@ -1458,25 +1469,6 @@ pub struct SettingsState {
     pub share_links: Vec<ShareLinkItem>,
 }
 
-impl SettingsState {
-    /// Whether the agent really stops here: auto mode passes every stop.
-    pub fn stops_at(&self, stop_on: bool) -> bool {
-        stop_on && !self.auto_mode
-    }
-
-    /// Before one stop is switched in auto mode: auto mode ends and every stop is off, as shown,
-    /// so the switch turns on only the stop that was pressed.
-    pub fn leave_auto_mode(&mut self) {
-        if !std::mem::take(&mut self.auto_mode) {
-            return;
-        }
-        self.stop_on_storyboard = false;
-        self.stop_on_rough_cut = false;
-        self.stop_on_color = false;
-        self.stop_on_sound = false;
-    }
-}
-
 impl Default for SettingsState {
     fn default() -> Self {
         Self {
@@ -1505,7 +1497,6 @@ impl Default for SettingsState {
             freesound_key: String::new(),
             external_agent_label: None,
             max_helper_agents: 2,
-            auto_mode: false,
             stop_on_storyboard: true,
             stop_on_rough_cut: true,
             stop_on_color: false,
@@ -1684,6 +1675,9 @@ pub struct AppState {
     pub playing: bool,
     pub playhead_secs: f64,
     pub held: bool,
+    /// Whether kino asks the person at each stop (Ask), or lets the safe ones go on (Auto). Each
+    /// sync sets it to the saved mode.
+    pub approval_mode: kino_schema::ApprovalMode,
     /// The agent app (its name) the open video's last note did not find: nothing works on it.
     pub agent_missing: Option<String>,
     pub recording: bool,
@@ -2230,6 +2224,7 @@ impl AppState {
             playing: false,
             playhead_secs: 0.0,
             held: false,
+            approval_mode: kino_schema::ApprovalMode::Ask,
             agent_missing: None,
             recording: false,
             chat_notes_only: false,

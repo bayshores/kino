@@ -433,7 +433,7 @@ fn runtime_reader_rejects_world_readable_and_symlink_files() {
 #[tokio::test]
 async fn projects_ops_history_settings_pieces_and_agent_bridge() {
     let (_dir, service) = temp_service();
-    let app = build_router(service, loopback_config(None));
+    let app = build_router(service.clone(), loopback_config(None));
 
     // Health & ready
     let h = app
@@ -507,24 +507,52 @@ async fn projects_ops_history_settings_pieces_and_agent_bridge() {
         .unwrap();
     assert_eq!(bad_patch.status(), StatusCode::BAD_REQUEST);
 
-    // Auto mode, approvals and limits need the app's key: a program on this Mac cannot loosen them.
-    for patch in [
-        json!({ "mode": "auto" }),
-        json!({ "approvals": { "delete": "allow" } }),
-        json!({ "limits": { "finalRenderFrames": 100_000 } }),
+    // The rules on what an agent may do alone take the window's review key, by either door: the
+    // owner's token is not enough, and no header makes an agent's call the person's.
+    let review_key = service.dashboard_state().mint_review_key();
+    for (method, uri, body, extra, status) in [
+        (
+            Method::PATCH,
+            "/api/settings",
+            json!({ "approvalMode": "auto" }),
+            None,
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            Method::POST,
+            "/api/agent/project",
+            json!({ "action": "settings", "settings": { "approvalMode": "auto" } }),
+            Some(("x-kino-channel", "desktop")),
+            StatusCode::OK,
+        ),
+        (
+            Method::PATCH,
+            "/api/settings",
+            json!({ "approvals": { "large-import": "allow" } }),
+            Some((HEADER_REVIEW, review_key.as_str())),
+            StatusCode::OK,
+        ),
     ] {
-        let request = Request::builder()
-            .method(Method::PATCH)
-            .uri("/api/settings")
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(patch.to_string()))
-            .unwrap();
-        let refused = app.clone().oneshot(request).await.unwrap();
-        assert!(refused.status().is_client_error(), "{patch}");
+        let mut request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/json");
+        if let Some((name, value)) = extra {
+            request = request.header(name, value);
+        }
+        let request = request.body(Body::from(body.to_string())).unwrap();
+        let answer = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(answer.status(), status, "{uri} {body}");
+        if uri.starts_with("/api/agent") {
+            assert_eq!(read_json(answer).await["errorCode"], "person_only");
+        }
     }
-    let request = Request::builder().uri("/api/settings").body(Body::empty());
-    let kept = read_json(app.clone().oneshot(request.unwrap()).await.unwrap()).await;
-    assert_eq!(kept["settings"]["mode"], "ask");
+    let rules = service.dashboard_state().settings();
+    assert_eq!(rules.approval_mode, kino_schema::ApprovalMode::Ask);
+    assert_eq!(
+        rules.policy_for("large-import"),
+        kino_schema::ApprovalPolicy::Allow
+    );
 
     // Create project
     let created = app

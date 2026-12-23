@@ -324,13 +324,16 @@ pub(crate) fn redone_since(state: &AgentState, doc: &Document) -> Option<Redone>
     })
 }
 
-/// After an approval lapsed: why, the changed shots and the stop that approved the board;
-/// else None.
+/// After an approval lapsed: why, the changed shots and the stop that approved the board; else
+/// None. Also None when Auto mode let that board go on: the person never saw it, so the ask shows
+/// them every shot.
 pub(crate) fn lapsed_changes(state: &AgentState, doc: &Document) -> Option<Value> {
     let index = crate::board::active_approval(state)?;
     let frozen: crate::board::FrozenBoard =
         serde_json::from_value(state.boards[index].clone()).ok()?;
-    frozen.lapsed.as_ref()?;
+    if frozen.lapsed.is_none() || frozen.by == crate::stops::BY_AUTO {
+        return None;
+    }
     let changes = crate::board::lapse_now(&frozen, doc);
     let why = if changes.lapse.is_empty() {
         vec![crate::board::BACK.to_string()]
@@ -1879,15 +1882,7 @@ pub(crate) fn checkpoint_step(
         }
         return Ok(other_waits(round));
     }
-    board_checkpoint(
-        state,
-        doc,
-        rev,
-        work,
-        given,
-        &facts,
-        (settings, allowed, by),
-    )
+    board_checkpoint(state, doc, rev, work, given, &facts, (allowed, by))
 }
 
 fn board_checkpoint(
@@ -1897,7 +1892,7 @@ fn board_checkpoint(
     work: &str,
     given: &Given,
     facts: &Facts,
-    (settings, allowed, by): (&DashboardSettings, bool, &str),
+    (allowed, by): (bool, &str),
 ) -> Result<Stepped, Refusal> {
     let Some(board) = doc.board.as_ref() else {
         return Err(Refusal::new(
@@ -2029,20 +2024,27 @@ fn board_checkpoint(
     let id = format!("C{}", state.next_stop.max(1));
     let at = now_iso();
     let client = given.client.map_or(Value::Null, |client| json!(client));
-    if allowed && !crate::stops::for_the_person(state, settings, "board") {
+    if allowed && !crate::stops::for_the_person(state, "board") {
         state.next_stop = state.next_stop.max(1) + 1;
         state.stops.push(json!({
             "id": id, "kind": "board", "status": "allowed", "question": "", "askedAt": at,
             "rev": rev, "workPrint": work, "client": client, "allowedBy": by, "allowedAt": at,
             "offer": [],
         }));
-        crate::board::freeze_board(state, doc, &id, "settings");
-        let next = "say in one line that the storyboard passed by their settings, then build.";
+        let frozen_by = crate::stops::frozen_by(by);
+        crate::board::freeze_board(state, doc, &id, frozen_by);
+        let (who, passed_by) = if by == crate::stops::BY_AUTO {
+            ("Auto mode", "Auto mode")
+        } else {
+            ("the person's settings", "their settings")
+        };
+        let next =
+            format!("say in one line that the storyboard passed by {passed_by}, then build.");
         return Ok(Stepped {
             text: format!(
-                "{id} board allowed (the person's settings): kino keeps this board as the approved one.\nstep: {next}"
+                "{id} board allowed ({who}): kino keeps this board as the approved one.\nstep: {next}"
             ),
-            data: json!({ "status": "allowed", "id": id, "kind": "board", "rev": rev, "by": "settings", "next": next }),
+            data: json!({ "status": "allowed", "id": id, "kind": "board", "rev": rev, "by": frozen_by, "next": next }),
             next: String::new(),
         });
     }

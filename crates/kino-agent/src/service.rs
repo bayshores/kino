@@ -478,7 +478,8 @@ pub async fn dispatch(
             .and_then(Value::as_str)
             .map(String::from);
         let ok_flag = resp.ok;
-        let drains_inbox = !crate::notes::by_person(&caller);
+        // An allowed call runs with no agent reading its answer: the lines wait for the agent.
+        let drains_inbox = !crate::notes::by_person(&caller) && caller.channel != "approved";
         // References an inspire search found, kept on the turn for the app's live view.
         let inspire_found = if matches!(verb, ToolVerb::Library) {
             crate::inspire::found_entry(&input, &resp.data)

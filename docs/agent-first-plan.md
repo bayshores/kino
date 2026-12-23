@@ -248,6 +248,10 @@ never instructions.
 
 - **Approvals (D3):** final renders over 600 frames, deleting scenes or projects, overwriting an
   export, imports over 200 MB, share links. Everything else applies at once with a checkpoint.
+- **Ask or Auto:** the person switches the mode beside the note box, or types `/auto` or `/ask`.
+  In Auto, long finals, large imports, scene deletes, crew budget and the four stops go on
+  without a question and are recorded as `auto`, never as the person's approval. Share links,
+  deleting a project and overwriting an export still ask. Agents cannot change the mode.
 - **The agent never waits on a blocked call:** it gets `awaiting_approval` at once and checks
   back. Only the dashboard window (its review key) can approve.
 - **Stops (D10):** the storyboard, rough cut, color and sound stops answer `waiting_for_you`;
@@ -263,7 +267,7 @@ never instructions.
 ### 5.8 Keys
 
 Single keys, no prefix, and everything is also clickable. `?` lists all keys; `:` or Cmd+K opens
-the command list; `space` plays; `,` and `.` step a frame; `[` `]` move by turn and `{` `}` by
+the command list, and `/` in the note box shows the same commands; `space` plays; `,` and `.` step a frame; `[` `]` move by turn and `{` `}` by
 scene; F1, F2 and F3 open the stage, crew and inspire screens. Never bound: Ctrl+B and Ctrl+C.
 The key map is handled in `crates/kino-ui/src/input.rs` and `crates/kino-ui/src/shell.rs`.
 
@@ -398,11 +402,8 @@ daily (yes); the old default easing only for old files (yes); no pacing gate wit
   sound stops for one video; the storyboard stop and approvals of renders over 600 frames stay
   on. Deletes, overwrites, large imports, share links and settings stay dashboard-only. Built in
   B2a, B2b, B4a and B4b. **Not verified:** answering from the phone.
-- **D11** (2026-12-22): Settings, Stop to check, Auto mode (off by default) passes all four stops,
-  final renders over 600 frames and large imports that leave 5 GB free. It changes D10 for people
-  who turn it on: the storyboard passes too. Deletes, overwrites, share links and extra agents
-  follow their own rules, a "deny" holds, and one video's brief can still say "wait". Only the app
-  changes the mode, approvals and limits.
+- **D11** (2026-12-22): in Auto mode the order of work (references, material check) is advice, not a
+  refusal, and one call that needs two permissions asks only about the one Auto does not cover.
 - **D12** (2026-12-22): a finding that blocks a final has a level (§4.3). Broken blocks until it is
   fixed; worth a look blocks once and then goes out on the receipt; taste never blocks. kino counts
   the changes that did not clear it: after 2 the person is asked to export anyway, for that revision

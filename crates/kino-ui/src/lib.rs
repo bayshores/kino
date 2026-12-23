@@ -4,6 +4,7 @@
 //! (`Projects`, `Settings`) + Lightweight Utility Overlays + `KinoWorkspaceView`.
 
 mod app_icons;
+mod approval_words;
 mod choice_clips;
 pub mod cinema;
 pub mod components;
@@ -45,6 +46,7 @@ mod settings_panels;
 mod settings_tiles;
 pub mod shell;
 pub mod shot_pictures;
+pub mod slash_menu;
 pub mod sound_waves;
 pub mod stage;
 mod stage_choices;

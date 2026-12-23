@@ -1158,8 +1158,10 @@ fn main() {
                 s.decision = Some(DecisionPayload {
                     kind: DecisionKind::Approval,
                     target: Default::default(),
-                    question: "Allow final 4K render (900 frames)?".to_string(),
-                    context_detail: Some("Exceeds 600 frame approval limit.".to_string()),
+                    question: "Allow a final MP4 of godspeed Trailer at rev 42 (1380 frames, \
+                               over 600)?"
+                        .to_string(),
+                    context_detail: None,
                     options: Vec::new(),
                     watched_index: 0,
                     span_start_secs: None,

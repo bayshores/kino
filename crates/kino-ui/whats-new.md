@@ -7,9 +7,11 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 
 ## 2026-12-22
 
-- Auto mode: the agent works without stopping to ask.
 - Say yes to an agent right in Claude Code.
 - Agents can line things up with what is already there.
+- Type / in your note to pick a command.
+- Auto mode: your agent asks less often.
+- Permission questions: Allow, Always allow or Deny.
 - A new app icon, and five more in Settings.
 - Paste copied pictures and files with Cmd+V.
 - VoiceOver reads buttons, notes, questions and news.

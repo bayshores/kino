@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::approvals::Approved;
 
 /// The approval that lets a final out with what is left. Never "always allow".
-pub const EXPORT_ANYWAY: &str = "export-anyway";
+pub use kino_store::EXPORT_ANYWAY;
 const KEPT: &str = "finalTries";
 /// Changes that did not clear a finding before the person is asked.
 const TRIES: usize = 2;

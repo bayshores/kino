@@ -68,6 +68,12 @@ appearance:{appIcon:"splice"}}` (`countdown`, `splice`, `film-frame`, `jump-cut`
   (`project {action:"share", id, role:"view"}`). Large video (over 500 MB, or over 100 MB and
   1920 px) and sound over 100 MB import as kino's smaller copy, other files are refused. The
   import limit is 200 MB. The person can change these limits.
+- In Auto mode (the person's switch; Ask is the default) a long final render, a large import,
+  deleting a scene and more crew budget go on without a question. Share links, archiving a
+  project and overwriting a file still ask, and a kind the person set to Never is refused.
+  The record says `via:"auto"`: allowed by Auto mode, not approved by the person. Say it that way.
+- You cannot change approvals, stops, the mode or limits: `project {action:"settings"}` answers
+  `person_only` and saves nothing. Ask the person if a rule is in your way.
 - They answer at once with `{status:"awaiting_approval", id:"Q1"}`. Ask the person in the chat in
   one line; do not resend it. For a long final or a large import their yes or no there counts:
   `notes {action:"answer", id:"Q1", words, read_as}`. A delete, an overwrite, a share link, extra
