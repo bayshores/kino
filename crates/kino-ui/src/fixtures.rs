@@ -12,7 +12,6 @@ use kino_agent::connections::{AgentLink, CommandLink, Connections};
 use kino_agent::providers::ProviderKind;
 use kino_agent::recorder::RecordingSnapshot;
 use kino_agent::setup::SingleClient;
-use kino_agent::shoot_screen::{ShootClip, ShootHand, ShootNow, ShootScreen};
 use kino_agent::swarm::{SwarmSession, SwarmWorkerSpec, SwarmWorkerState, SwarmWorkerStatus};
 
 use crate::lanes::LaneBlock;
@@ -24,6 +23,8 @@ use crate::state::{
     RenderFailedCard, SceneSummary, SettingsSection, StageMode, StoryboardShot, TimelineLayer,
     VoiceState,
 };
+
+pub mod filming;
 
 /// The states that follow the design pictures, in the order a session reaches them.
 pub const DESIGN_FIXTURES: &[&str] = &[
@@ -49,9 +50,15 @@ pub const DESIGN_FIXTURES: &[&str] = &[
     "settings-news",
     "recorder",
     "recorder-running",
+    "filming-asks",
     "filming",
     "filming-ready",
+    "filming-other-site",
+    "filming-asks-other",
+    "filming-watch",
     "filming-sign-in",
+    "filming-stopped",
+    "filming-done",
     "filming-from-home",
     "filming-elsewhere",
 ];
@@ -211,9 +218,6 @@ pub fn fixture(name: &str) -> Result<AppState, String> {
             };
             s
         }
-        "filming" => filming(ShootNow::Filming),
-        "filming-ready" => filming(ShootNow::GettingReady),
-        "filming-sign-in" => filming(ShootNow::SigningIn),
         "filming-from-home" => {
             let mut s = base("new");
             s.filmed_video = filmed_video(true);
@@ -224,7 +228,10 @@ pub fn fixture(name: &str) -> Result<AppState, String> {
             s.filmed_video = filmed_video(false);
             s
         }
-        _ => base(name),
+        _ => match name.strip_prefix("filming").and_then(filming::moment) {
+            Some(state) => state,
+            None => base(name),
+        },
     })
 }
 
@@ -234,56 +241,6 @@ fn filmed_video(signs_in: bool) -> Option<FilmedVideo> {
         project: "another".into(),
         signs_in,
     })
-}
-
-/// kino films the person's site for an ad: two clips are done, and the third runs or comes next.
-fn filming(now: ShootNow) -> AppState {
-    let mut s = godspeed();
-    say(&mut s, true, "make an ad for my study app");
-    say(
-        &mut s,
-        false,
-        "I'm filming four clips of your site. Tell me if this is the wrong version.",
-    );
-    work(&mut s, "Filming your site", 2, 6);
-    let clip = |name: &str, secs: Option<f64>| ShootClip {
-        name: name.into(),
-        filmed: secs.map(|secs| (format!("clip-{name}"), secs)),
-    };
-    let runs = now == ShootNow::Filming;
-    s.filming = Some(ShootScreen {
-        project: s.project.id.clone(),
-        url: "http://localhost:4321/".into(),
-        app: None,
-        size: (1280.0, 720.0),
-        top: 0.0,
-        now,
-        wish: None,
-        clip: runs.then(|| "Open an answer".into()),
-        done: if runs { (2, 3) } else { (0, 0) },
-        seconds: 16,
-        held: false,
-        nobody_waits: false,
-        clips: vec![
-            clip("Home page", Some(6.2)),
-            clip("Down to the questions", Some(5.8)),
-            clip("Open an answer", None),
-            clip("Download button", None),
-        ],
-        doing: if runs {
-            "Clicking \u{201c}what can i study with it?\u{201d}".into()
-        } else {
-            "Opening localhost:4321".into()
-        },
-        hand: ShootHand {
-            to: (816.0, 253.0),
-            ms: 0.0,
-        },
-        aim: runs.then_some([622.0, 233.0, 435.0, 41.0]),
-        picture: PathBuf::new(),
-        looks: 1,
-    });
-    s
 }
 
 fn base(name: &str) -> AppState {
@@ -853,6 +810,7 @@ fn ask(s: &mut AppState, kind: DecisionKind, question: &str, options: &[(&str, &
         primary_label: "Pick A".into(),
         secondary_label: None,
         reject_label: Some("Try another".into()),
+        film: None,
         target: Default::default(),
     });
 }

@@ -24,7 +24,12 @@ pub(super) async fn launch(
 }
 
 /// Sends the swarm a note.
-pub(super) async fn steer(ctx: &mut CommandCtx<'_>, worker_id: Option<String>, note: String) {
+pub(super) async fn steer(
+    ctx: &mut CommandCtx<'_>,
+    worker_id: Option<String>,
+    note: String,
+    go_on: Option<Instant>,
+) {
     let Some(pid) = ctx.service.current_project().read() else {
         return;
     };
@@ -51,6 +56,11 @@ pub(super) async fn steer(ctx: &mut CommandCtx<'_>, worker_id: Option<String>, n
     if worker_id.is_none() {
         // A note for one agent does not end what another one films.
         ctx.service.person_spoke(&pid);
+    }
+    if let Some(sent) = go_on
+        && let Err(error) = ctx.service.go_on_after(&pid, sent).await
+    {
+        ctx.fail(error.to_string());
     }
     if let Some(wid) = worker_id {
         ctx.service.swarm().update_worker_status(

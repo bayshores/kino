@@ -7,7 +7,7 @@ use crate::shoot::{Clip, ClipState, Shoot, find_clip, waits};
 use crate::shoot_actions::{
     Action, Call, End, Page, Pause, Target, page_words, read_actions, rolls,
 };
-use crate::shoot_screen::{ShootNow, ShootWish, clips_shown};
+use crate::shoot_screen::{ShootNow, ShootWish, clips_shown, keep_marks};
 use crate::types::{AgentError, ToolResponse};
 
 /// A clip that runs longer ends by itself.
@@ -151,16 +151,18 @@ impl Shoot {
         for note in self.page.notes.drain(..) {
             text.push_str(&format!("\n{note}"));
         }
-        let clips = clips_shown(&self.clips);
-        svc.show_shoot(|screen| screen.clips = clips);
-        let planned = |clip: &&Clip| matches!(clip.state, ClipState::Planned);
-        let left: Vec<&str> = (self.clips.iter().filter(planned))
-            .map(|clip| clip.name.as_str())
-            .collect();
-        text.push_str(&match left.is_empty() {
-            true => "\nAll clips are filmed: wrap when you have the takes you want.".to_string(),
-            false => format!("\nStill to film: {}. Then wrap.", left.join("; ")),
+        let mut clips = clips_shown(&self.clips);
+        svc.show_shoot(|screen| {
+            keep_marks(&screen.clips, &mut clips);
+            for clip in clips.iter_mut().filter(|clip| !part && clip.name == name) {
+                clip.again = false;
+            }
+            screen.clips = clips;
         });
+        if !part {
+            self.told_again.retain(|told| *told != name);
+        }
+        text.push_str(&format!("\n{}", self.left_told(svc)));
         Ok(ToolResponse::ok(data, text))
     }
 

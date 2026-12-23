@@ -8,6 +8,7 @@ use kino_schema::ALWAYS_ASK_KINDS;
 use kino_store::ApprovalRecord;
 use serde_json::Value;
 
+use crate::state::FilmAsk;
 use crate::whats_new::day_label;
 
 /// Longest name of a file, scene, video or folder inside a question.
@@ -35,6 +36,21 @@ pub(crate) fn may_always_allow(approval: &ApprovalRecord) -> bool {
     let kinds = approval.all_kinds();
     let drives = (approval.spec.as_ref()).is_some_and(|facts| facts["drive"] == true);
     !drives && !(kinds.iter()).any(|kind| ALWAYS_ASK_KINDS.contains(&kind.as_str()))
+}
+
+/// What the filming screen shows beside a question to film a page or an app. `None` for another
+/// question, or when it was saved without the clips.
+pub(crate) fn film_ask(approval: &ApprovalRecord) -> Option<FilmAsk> {
+    let facts = approval.spec.as_ref()?;
+    let text = |key: &str| Some(facts[key].as_str()?.trim().to_string());
+    let clips = facts["clips"].as_array()?;
+    Some(FilmAsk {
+        place: text("site").or_else(|| text("app"))?,
+        instead: text("instead"),
+        clips: (clips.iter())
+            .filter_map(|name| Some(name.as_str()?.to_string()))
+            .collect(),
+    })
 }
 
 /// `None` when a fact the question names is missing.
@@ -404,6 +420,16 @@ mod tests {
             asked(&["film-site"], json!({ "site": "localhost:3000" })),
             "Film localhost:3000 for this video?"
         );
+        // The stage shows the same facts, when the question is to film clips.
+        let site = json!({ "site": "a.dev", "clips": ["Home", "Prices"], "instead": "b.dev" });
+        let ask = film_ask(&saved(&["film-site"], site)).expect("a question to film clips");
+        assert_eq!(
+            (ask.place.as_str(), ask.instead.as_deref()),
+            ("a.dev", Some("b.dev"))
+        );
+        assert_eq!(ask.clips, ["Home", "Prices"]);
+        let records = json!({ "filmed": "window", "app": "Notes" });
+        assert_eq!(film_ask(&saved(&["film-app"], records)), None);
         let drive = |more: Value| {
             let mut facts = json!({ "drive": true, "app": "Harbor", "version": "2.3",
                 "modified": "2026-12-20T10:11:12+01:00", "path": "/Applications/Harbor.app",

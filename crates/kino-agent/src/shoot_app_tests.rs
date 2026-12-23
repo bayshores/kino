@@ -184,7 +184,10 @@ async fn an_app_is_filmed_like_a_page() {
         while set.svc.shoot_screen().expect("a shoot").now != ShootNow::Filming {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        set.svc.steer_shoot(ShootButton::Again).await.unwrap();
+        set.svc
+            .steer_shoot(&set.project, ShootButton::Again)
+            .await
+            .unwrap();
     });
     assert_eq!(again.data["filmed"], false, "{}", again.text);
     assert!(again.text.contains("bring the app back"), "{}", again.text);
@@ -234,6 +237,19 @@ async fn an_app_is_filmed_like_a_page() {
     assert!(wrap.text.contains("unsaved work"), "{}", wrap.text);
     assert_eq!(set.asked("close"), closed + 1);
     assert!(set.svc.shoot_screen().is_none());
+
+    // Another app that does not open takes nothing away from the clips of this one.
+    set.send(shoot()).await;
+    finds(&set, json!({ "name": "Pier", "id": "test.pier" }));
+    let pier = set.send(shoot()).await;
+    assert_eq!(set.facts(&pier)["instead"], "Harbor");
+    set.allow(&pier).await;
+    std::fs::write(set.ws.dir.join("no-open"), "").unwrap();
+    set.refused(shoot()).await;
+    let end = set.svc.shoot_end().expect("the clips stay");
+    assert_eq!(end.place, "Harbor");
+    assert_eq!(end.missed.as_deref(), Some("Pier"));
+    assert!(end.clips[0].filmed.is_some());
 }
 
 /// The person saw the app as it was when kino asked. After another click the same button can be

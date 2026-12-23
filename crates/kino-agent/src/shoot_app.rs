@@ -11,8 +11,9 @@ use serde_json::json;
 use crate::AgentService;
 use crate::approvals::ask;
 use crate::record_ask::person_says;
-use crate::shoot::{Films, Subject, helper_binary, waits, wrong};
+use crate::shoot::{Shoot, helper_binary, waits, wrong};
 use crate::shoot_actions::{Action, Call, Page, page_words, refusal};
+use crate::shoot_place::{Films, Place, Subject};
 use crate::types::{AgentError, ToolResponse};
 
 /// Bundle ids in small letters. One that ends in a full stop is a family of apps.
@@ -103,23 +104,24 @@ fn never_filmed(app: &AppFound) -> Option<&'static str> {
 }
 
 /// The app the agent named, once the person allowed it. `Err` holds the answer to give instead.
-/// `before` is what this shoot has open now.
+/// `open` is the shoot it is asked in.
 pub(crate) async fn app_to_film(
     call: &Call,
     app: &str,
-    before: Option<&Page>,
+    clips: &[String],
+    open: Option<&Shoot>,
 ) -> Result<Result<Subject, ToolResponse>, AgentError> {
     if let Some(no) = call.refused(true).await? {
         return Ok(Err(no));
     }
     let apps = BrowserHelper::for_apps(helper_binary(&call.svc, HelperKind::Apps)?);
-    let allowed = allowed(call, &apps, app, before).await;
+    let allowed = allowed(call, &apps, app, clips, open).await;
     if !matches!(allowed, Ok(Ok(_))) {
         apps.close().await;
     }
-    Ok(allowed?.map(|found| Subject {
+    Ok(allowed?.map(|(found, place)| Subject {
         browser: apps,
-        place: page_words(&found.name, 60),
+        place,
         url: address(&found),
         films: Films::App(found),
     }))
@@ -134,8 +136,9 @@ async fn allowed(
     call: &Call,
     apps: &BrowserHelper,
     app: &str,
-    before: Option<&Page>,
-) -> Result<Result<AppFound, ToolResponse>, AgentError> {
+    clips: &[String],
+    open: Option<&Shoot>,
+) -> Result<Result<(AppFound, Place), ToolResponse>, AgentError> {
     let found = apps.inspect(app).await;
     let mut found = found.map_err(|error| wrong(format!("{}.", refusal(&error))))?;
     let name = page_words(&found.name, 60);
@@ -148,7 +151,7 @@ async fn allowed(
         )));
     }
     // It runs only because kino opened it for this shoot, and kino closes it before it opens again.
-    if before.is_some_and(|page| page.ours && page.url == address(&found)) {
+    if open.is_some_and(|shoot| shoot.page.ours && shoot.page.url == address(&found)) {
         found.running = false;
     }
     // A yes to open an app is none to their own open one, or to another copy with the same id.
@@ -165,6 +168,12 @@ async fn allowed(
         "running": found.running,
         "commands": among(&found.id, &CAN_RUN_COMMANDS),
     }));
+    let place = Place {
+        key: format!("{}:{}", address(&found), found.path),
+        name,
+        question,
+    };
+    let question = place.asks(&call.svc, &call.project, clips, open);
     let after =
         "The app is not opened or filmed yet, also when they allow it: then send this shoot again.";
     let project = Some(call.project.as_str());
@@ -177,7 +186,7 @@ async fn allowed(
         after,
     )
     .await?;
-    Ok(answer.map_or(Ok(found), Err))
+    Ok(answer.map_or(Ok((found, place)), Err))
 }
 
 impl Page {

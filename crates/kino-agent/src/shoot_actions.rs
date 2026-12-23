@@ -75,11 +75,13 @@ impl Call {
         let recorder = self.svc.recorder();
         let mut since: Option<Instant> = None;
         loop {
-            let wants = match self.svc.shoot_wish() {
+            // Read before the words: the app sends Go on after them, so they are seen first.
+            let wish = self.svc.shoot_wish();
+            let wants = match wish {
                 Some(ShootWish::Again) if film.is_some() => Some(Pause::Again),
                 _ => self.person_waits().await?,
             };
-            let paused = self.svc.shoot_wish() == Some(ShootWish::Pause);
+            let paused = wish == Some(ShootWish::Pause);
             if wants.is_some() || !paused {
                 if let (Some(_), None, Some(film)) = (since, wants, film) {
                     recorder.hold_film(&self.svc, film, false).await?;
