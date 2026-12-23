@@ -93,7 +93,23 @@ impl KinoWorkspaceView {
         }
     }
 
-    /// Home, with its project pictures and its tools page.
+    /// Whether Home's tool cards take the place of its project pictures: while the prompt box is
+    /// selected.
+    pub(super) fn home_cards_open(&self) -> bool {
+        self.on_home()
+            && self.active_field == ActiveTextField::NewVideoPrompt
+            && !self.state.tools_open
+            && !self.state.home_vault_open
+    }
+
+    /// Whether nothing is over the cards and Home's pictures may move.
+    pub(super) fn home_cards_uncovered(&self) -> bool {
+        self.state.overlay == OverlayState::None
+            && self.state.new_video_popover == NewVideoPopover::None
+            && self.state.settings.stage_motion != StageMotionMode::Still
+    }
+
+    /// Home, with its project pictures, its tool cards and its tools page.
     pub(super) fn render_home(
         &mut self,
         theme: &KinoTheme,
@@ -119,6 +135,11 @@ impl KinoWorkspaceView {
         self.home_tools.set(as_amount(self.state.tools_open), now);
         let line = self.home_line.sample(window, reduce_motion);
         let tools = self.home_tools.sample(window, reduce_motion);
+        let picking = self.home_cards_open();
+        let cards =
+            self.home_cards
+                .view(picking, self.tool_clip.as_ref(), reduce_motion, window, cx);
+        let away = tools.max(cards.pictures_away());
 
         // Over a picture Home's words are light on both themes.
         let over = if self.state.settings.stage_mode == StageBackgroundMode::Plain {
@@ -130,9 +151,9 @@ impl KinoWorkspaceView {
         let drifting =
             self.window_active && self.state.settings.stage_motion != StageMotionMode::Still;
         self.home_shelf
-            .update(&self.state, frame, drifting, tools, window, cx);
+            .update(&self.state, frame, drifting, away, window, cx);
         self.sync_home_drift(cx);
-        let shelf = (tools < 0.99).then(|| {
+        let shelf = (away < 0.99).then(|| {
             let entity = cx.entity().clone();
             let on_shelf: ShelfHandler = Rc::new(move |event, window, cx| {
                 entity.update(cx, |view, cx| view.handle_shelf_event(event, window, cx));
@@ -141,7 +162,7 @@ impl KinoWorkspaceView {
                 &self.state,
                 &over,
                 self.active_field == ActiveTextField::ProjectsSearch,
-                (!self.state.tools_open).then_some(&on_shelf),
+                (!self.state.tools_open && !picking).then_some(&on_shelf),
             )
         });
         // What the rows of tools fade into: the light, or the dark foot of a whole picture.
@@ -182,6 +203,7 @@ impl KinoWorkspaceView {
             tools_page,
             line,
             tools,
+            cards,
             flying: self.chip_flight.as_ref().map(|flight| flight.id.clone()),
         };
         let closing =

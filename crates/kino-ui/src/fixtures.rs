@@ -111,7 +111,7 @@ pub fn fixture(name: &str) -> Result<AppState, String> {
         "tools" => {
             let mut s = home();
             s.new_video_prompt = "a flight over the coast at dawn, slow, with".into();
-            s.chat_tools = vec!["3d".into()];
+            s.chat_tools = vec!["animation".into()];
             s.tools_open = true;
             s
         }

@@ -7,6 +7,7 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 
 ## 2026-12-23
 
+- Click the box on Home to see moving tool cards.
 - The hint on Home moves, and leaves when you click it.
 - All your projects are in one row on Home.
 - Find a video by its folder name on Home.

@@ -23,6 +23,7 @@ use crate::components::{
     OpticalMaterial, agent_app_mark, aspect_icon_mark, optical_surface_backdrop, picked_weight,
     steady_weight, steady_words,
 };
+use crate::home_cards::{CARDS_TOP, CardsView, card_size};
 use crate::input::render_editable_multiline_sized;
 use crate::motion::{MotionSpec, entrance, key_fade, lerp, mix, presence_keep, tween, tween_on};
 use crate::prompt_hint::PromptHint;
@@ -34,9 +35,6 @@ use crate::state::{
 };
 use crate::theme::{BundledFonts, Geometry, KinoTheme, hex, hexa};
 use crate::tool_browser;
-
-/// The tools offered right under the prompt, by their id in the tool browser.
-pub const HOME_TOOLS: [&str; 5] = ["3d", "hand-drawn", "screen", "cutout", "vector"];
 
 const MAX_CACHED_STAGE_THEMES: usize = 24;
 /// The prompt box at full width.
@@ -423,6 +421,8 @@ pub(crate) struct HomeParts {
     pub(crate) line: f32,
     /// 0 to 1: the tools page is open.
     pub(crate) tools: f32,
+    /// The tool cards under the prompt box.
+    pub(crate) cards: CardsView,
     /// A tool on its way into the prompt box: its chip there shows when it lands.
     pub(crate) flying: Option<String>,
 }
@@ -450,6 +450,18 @@ pub(crate) fn home_layout(width: f32, height: f32, line: f32, tools: f32) -> Hom
     }
 }
 
+/// The prompt box may grow down to here in a window this high.
+fn prompt_limit(height: f32) -> f32 {
+    height * 0.8 - 56.0
+}
+
+/// The width of the resting prompt box, and how far down it reaches at its tallest.
+pub(crate) fn prompt_foot(width: f32, height: f32) -> (f32, f32) {
+    let at = home_layout(width, height, 0.0, 0.0);
+    let foot = prompt_limit(height).max(at.prompt_top + CARD_H + FILES_H);
+    (at.prompt_w, foot)
+}
+
 /// Home, with everything that can stand on it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_home_page(
@@ -470,6 +482,7 @@ pub(crate) fn render_home_page(
         tools_page,
         line,
         tools,
+        cards,
         flying,
     } = parts;
     let is_plain = state.settings.stage_mode == StageBackgroundMode::Plain;
@@ -623,7 +636,7 @@ pub(crate) fn render_home_page(
     };
     // A long prompt grows the card downward, a line at a time, so nothing above it moves.
     // Past the lines that fit, the words scroll inside the box.
-    let spare = (height * 0.8 - at.prompt_top - CARD_H - files_h - 56.0).max(0.0);
+    let spare = (prompt_limit(height) - at.prompt_top - CARD_H - files_h).max(0.0);
     let card_h =
         CARD_H + files_h + prompt_extra_height(&state.new_video_prompt, card_w - PROMPT_PAD, spare);
     // On the tools page the box stands at the bottom, so its files push it up.
@@ -644,7 +657,6 @@ pub(crate) fn render_home_page(
         on_focus_prompt,
         on_event,
     );
-    let chips_a = (1.0 - line * 2.5).min(1.0 - tools * 2.5);
     root = root.child(
         div()
             .absolute()
@@ -655,14 +667,11 @@ pub(crate) fn render_home_page(
             .flex_col()
             .items_center()
             .child(card)
-            .when(chips_a > 0.0, |el| {
-                el.child(
-                    render_tool_chips(state, &over, on_event)
-                        .mt(px(18.0))
-                        .max_w(px(card_w))
-                        .opacity(chips_a),
-                )
-            }),
+            .children(
+                cards
+                    .draw(&state.chat_tools, card_size(width, height), &over, on_event)
+                    .map(|cards| cards.mt(px(CARDS_TOP))),
+            ),
     );
 
     // Easter-egg unlock confirmation chip
@@ -792,54 +801,7 @@ fn menu_shell(theme: &KinoTheme, palette: DockPalette, radius: f32) -> Div {
     glass_shell(theme, true, palette.over_stage, radius).bg(base)
 }
 
-/// The tools right under the prompt. A click puts one into the prompt box; its place here stays
-/// empty until it is taken out again, so the others do not move.
-fn render_tool_chips(
-    state: &AppState,
-    theme: &KinoTheme,
-    on_event: Option<&StageEventHandler>,
-) -> Div {
-    let mut rail = div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .justify_center()
-        .gap(px(8.0));
-    for tool in HOME_TOOLS
-        .iter()
-        .filter_map(|id| tool_browser::find_tool(id))
-    {
-        let picked = state.chat_tools.iter().any(|id| id == tool.id);
-        let cb = on_event.cloned();
-        let id = tool.id.to_string();
-        let button = cinema::button(
-            ElementId::Name(format!("nv-offer-{}", tool.id).into()),
-            tool.title,
-            theme,
-        )
-        .disabled(picked)
-        .spoken(format!("Use {}", tool.title))
-        .on_click(move |_, _, cx| {
-            cx.stop_propagation();
-            if let Some(h) = &cb {
-                h(StageEvent::ToggleHomeTool(id.clone()));
-            }
-        });
-        rail = rail.child(
-            div()
-                .relative()
-                .child(crate::motion::remember_place(tool_offer_place(tool.id)))
-                .child(tween_on(
-                    SharedString::from(format!("nv-offer-in-{}", tool.id)),
-                    !picked,
-                    move |t| div().opacity(if picked { 0.0 } else { t }).child(button),
-                )),
-        );
-    }
-    rail
-}
-
-/// The `motion::remember_place` keys of a tool's chip under the prompt and inside the box.
+/// The `motion::remember_place` keys of a tool's card under the prompt and its chip inside the box.
 pub(crate) fn tool_offer_place(id: &str) -> String {
     format!("home-tool-offer:{id}")
 }
@@ -2312,12 +2274,7 @@ mod tests {
     }
 
     #[test]
-    fn home_offers_real_tools_and_keeps_its_prompt_in_the_window() {
-        assert!(
-            HOME_TOOLS
-                .iter()
-                .all(|id| tool_browser::find_tool(id).is_some())
-        );
+    fn home_keeps_its_prompt_in_the_window() {
         for (w, h) in [(1440.0, 940.0), (1280.0, 800.0), (800.0, 600.0)] {
             for (line, tools) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)] {
                 let at = home_layout(w, h, line, tools);

@@ -14,7 +14,9 @@ use crate::home_shelf::home_scale;
 use crate::input::render_editable_line;
 use crate::motion::{EASE_TRAVEL, lerp};
 use crate::theme::{KinoTheme, hex, hexa};
-use crate::tool_browser::{BrowserView, matching_tools, tool_button, tool_picture};
+use crate::tool_browser::{
+    BrowserView, ClipFrame, StudioTool, matching_tools, tool_button, tool_picture,
+};
 
 /// The whole grid on the base window (1440 wide), and what is between two cards.
 const GRID_W: f32 = 1200.0;
@@ -41,6 +43,43 @@ pub(crate) fn columns(window: (f32, f32)) -> usize {
 /// The `motion::remember_place` key of a tool's card.
 pub(crate) fn card_place(id: &str) -> String {
     format!("home-tool-card:{id}")
+}
+
+/// What a tool's card shows, over its whole `relative` parent: the clip or its still, and the name.
+pub(crate) fn tool_face(
+    tool: &'static StudioTool,
+    clip: Option<&ClipFrame>,
+    radius: f32,
+) -> gpui::Div {
+    div()
+        .absolute()
+        .inset_0()
+        .child(tool_picture(tool, clip, radius))
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .h(px(74.0))
+                .rounded_b(px(radius))
+                .bg(linear_gradient(
+                    180.0,
+                    linear_color_stop(hexa(0x05070c00), 0.0),
+                    linear_color_stop(hexa(0x05070cb8), 1.0),
+                )),
+        )
+        .child(
+            div()
+                .absolute()
+                .left(px(14.0))
+                .bottom(px(11.0))
+                .text_size(px(17.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(gpui::white())
+                .whitespace_nowrap()
+                .child(tool.title),
+        )
 }
 
 /// The page. `t` 0 to 1 is how far it is open; `bottom` is where the prompt box begins. `foot` is
@@ -168,32 +207,7 @@ where
                     .h(px(card_h))
                     .flex_shrink_0()
                     .opacity(own)
-                    .child(tool_picture(tool, view.clip.as_ref(), RADIUS))
-                    .child(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .right_0()
-                            .bottom_0()
-                            .h(px(74.0_f32.min(card_h)))
-                            .rounded_b(px(RADIUS))
-                            .bg(linear_gradient(
-                                180.0,
-                                linear_color_stop(hexa(0x05070c00), 0.0),
-                                linear_color_stop(hexa(0x05070cb8), 1.0),
-                            )),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(14.0))
-                            .bottom(px(11.0))
-                            .text_size(px(17.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(gpui::white())
-                            .whitespace_nowrap()
-                            .child(tool.title),
-                    )
+                    .child(tool_face(tool, view.clip.as_ref(), RADIUS))
                     .child(crate::motion::remember_place(card_place(tool.id)))
                     // Outside the picture, so picking a card moves nothing.
                     .child(
@@ -250,7 +264,7 @@ pub(crate) struct ChipFlight {
 }
 
 impl ChipFlight {
-    /// From the chip under the prompt or the tool's card, whichever was clicked.
+    /// From the card under the prompt or on the tools page, whichever was clicked.
     pub(crate) fn new(id: &str, on_tools_page: bool) -> Option<Self> {
         let tool = crate::tool_browser::find_tool(id)?;
         let key = if on_tools_page {
@@ -276,13 +290,11 @@ impl ChipFlight {
         let t = EASE_TRAVEL.sample(t);
         let to = crate::motion::remembered_place(&crate::new_video::tool_chip_place(&self.id));
         let size = to.map_or(self.from.size, |to| to.size);
-        // A card's chip begins where the card's name stands.
+        // It begins where the card's name stands.
         let mut from = self.from;
-        if from.size.height > px(60.0) {
-            from.origin.y = from.bottom() - size.height - px(4.0);
-            from.origin.x += px(4.0);
-            from.size = size;
-        }
+        from.origin.y = from.bottom() - size.height - px(4.0);
+        from.origin.x += px(4.0);
+        from.size = size;
         let at = crate::motion::grow_window(from, to.unwrap_or(from), t);
         // It rises a little on its way, so it does not slide through the words it passes.
         let hop = (t * std::f32::consts::PI).sin() * 14.0;

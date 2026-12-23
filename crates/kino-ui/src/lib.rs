@@ -15,6 +15,7 @@ mod desk_view;
 mod drawer;
 pub mod drive;
 pub mod fixtures;
+mod home_cards;
 mod home_shelf;
 mod home_tools;
 pub mod input;
@@ -94,7 +95,7 @@ pub use live_bridge::{
     read_whats_new_seen, save_panel_sizes, save_permissions_prefs, save_whats_new_seen,
 };
 pub use new_video::{
-    HOME_TOOLS, PromptFocusHandler, clear_stage_theme_asset_cache, load_stage_theme_assets_by_id,
+    PromptFocusHandler, clear_stage_theme_asset_cache, load_stage_theme_assets_by_id,
     locate_stage_theme_loop_path,
 };
 pub use overlays::{
