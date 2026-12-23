@@ -215,6 +215,26 @@ async fn handle_list(svc: &AgentService, project_id: &str) -> Result<ToolRespons
         }));
     }
 
+    let in_video = |name: &String| entry.document.scenes.iter().any(|s| &s.name == name);
+    let gone: Vec<_> = entry
+        .deleted_scenes
+        .iter()
+        .rev()
+        .filter(|kept| !kept.scenes.iter().all(in_video))
+        .take(5)
+        .collect();
+    if !gone.is_empty() {
+        lines.push("Deleted scenes, newest first ({action:\"restore\", scene} brings one back and keeps later work):".to_string());
+    }
+    for kept in gone {
+        let names: Vec<String> = kept.scenes.iter().map(|name| format!("'{name}'")).collect();
+        lines.push(format!(
+            "  {} last in rev {}",
+            names.join(", "),
+            kept.revision
+        ));
+    }
+
     lines.push(
         "Use history {action:\"undo\"} to undo the last turn, or {action:\"restore\", rev} for a snapshot."
             .to_string(),
@@ -226,6 +246,7 @@ async fn handle_list(svc: &AgentService, project_id: &str) -> Result<ToolRespons
             "rev": entry.revision,
             "turns": turn_rows,
             "totalTurns": turns.len(),
+            "deletedScenes": entry.deleted_scenes,
             "stepLog": state.step_log,
         }),
         lines.join("\n"),
@@ -508,19 +529,66 @@ async fn handle_redo(
     ))
 }
 
+/// The video as it is now, plus one scene from an older version, at its old place.
+fn with_scene_back(
+    now: &Document,
+    old: &Document,
+    name: &str,
+    old_rev: u64,
+) -> Result<Document, AgentError> {
+    let (index, scene) = old
+        .scenes
+        .iter()
+        .enumerate()
+        .find(|(_, s)| {
+            (s.id == name || s.name.eq_ignore_ascii_case(name))
+                && !now.scenes.iter().any(|kept| kept.id == s.id)
+        })
+        .ok_or_else(|| {
+            AgentError::InvalidInput(format!(
+                "Rev {old_rev} has no scene \"{name}\" that is missing from the video now."
+            ))
+        })?;
+    let mut next = now.clone();
+    next.scenes
+        .insert(index.min(next.scenes.len()), scene.clone());
+    Ok(next)
+}
+
 async fn handle_restore(
     svc: &AgentService,
     project_id: &str,
     input: &Value,
 ) -> Result<ToolResponse, AgentError> {
+    let scene = input
+        .get("scene")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty());
+    let kept_rev = match scene {
+        Some(name) => svc
+            .store()
+            .get_project_readonly(project_id)
+            .await?
+            .and_then(|entry| {
+                let mut kept = entry.deleted_scenes.iter().rev();
+                kept.find(|kept| kept.scenes.iter().any(|s| s.eq_ignore_ascii_case(name)))
+                    .map(|kept| kept.revision)
+            }),
+        None => None,
+    };
     let target_rev = input
         .get("rev")
         .or_else(|| input.get("revision"))
         .and_then(Value::as_u64)
+        .or(kept_rev)
         .ok_or_else(|| {
-            AgentError::InvalidInput(
-                "history restore requires \"rev\" (positive integer).".to_string(),
-            )
+            AgentError::InvalidInput(match scene {
+                Some(name) => format!(
+                    "No deleted scene named \"{name}\" is kept. history lists the deleted scenes."
+                ),
+                None => "history restore requires \"rev\" (positive integer).".to_string(),
+            })
         })?;
 
     let entry = svc
@@ -537,6 +605,10 @@ async fn handle_restore(
                 "Revision {target_rev} is no longer kept (the last 50 revisions are archived)."
             ))
         })?;
+    let snapshot = match scene {
+        Some(name) => with_scene_back(&entry.document, &snapshot, name, target_rev)?,
+        None => snapshot,
+    };
 
     let updated = svc
         .store()
@@ -566,7 +638,12 @@ async fn handle_restore(
         })
         .await?;
 
-    let text = format!("restored rev {target_rev} -> now rev {new_rev}");
+    let text = match scene {
+        Some(name) => format!(
+            "brought back scene '{name}' from rev {target_rev}; later work kept -> now rev {new_rev}"
+        ),
+        None => format!("restored rev {target_rev} -> now rev {new_rev}"),
+    };
     Ok(ToolResponse::ok(
         json!({
             "project": project_id,

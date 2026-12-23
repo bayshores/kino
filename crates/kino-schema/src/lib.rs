@@ -93,7 +93,7 @@ pub use stage_themes::{
     pick_stage_edition, strip_banned_cta_glyphs, validate_stage_theme_manifest,
 };
 pub use store::{
-    CommentRecord, FolderRecord, OperationReceipt, ProjectRecord, SavedEasingRecord,
+    CommentRecord, DeletedScenes, FolderRecord, OperationReceipt, ProjectRecord, SavedEasingRecord,
     SavedTextEffectRecord, StoreFile, parse_store_file, parse_store_value,
 };
 pub use validate::{

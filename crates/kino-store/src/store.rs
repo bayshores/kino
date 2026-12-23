@@ -8,7 +8,7 @@
 //!   and built-in field/scene/layer merge fallback.
 //! - Idempotent `operationReceipts` keyed by `{id, scope, fingerprint}`.
 //! - Durable revision history archiving (`project-history/<historyId>/<rev>.json`) before commit,
-//!   pruned post-commit to `historyRevisions U operationReceipts`.
+//!   pruned post-commit to `historyRevisions U deletedScenes U operationReceipts`.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -17,10 +17,10 @@ use std::sync::{Arc, Mutex as StdMutex};
 
 use chrono::Utc;
 use kino_schema::{
-    CommentRecord, DOCUMENT_VERSION, Document, EasingSpec, FolderRecord, HISTORY_LIMIT,
-    MAX_EASING_NAME, MAX_EASINGS, MAX_FOLDER_NAME, MAX_PROJECT_NAME, MAX_TEXT_EFFECT_RECORD_BYTES,
-    MAX_TEXT_EFFECTS, OperationReceipt, ProjectRecord, REQUEST_LIMIT, STORE_VERSION,
-    SavedEasingRecord, SavedTextEffectRecord, StoreFile, migrate_document_value,
+    CommentRecord, DELETED_SCENES_LIMIT, DOCUMENT_VERSION, DeletedScenes, Document, EasingSpec,
+    FolderRecord, HISTORY_LIMIT, MAX_EASING_NAME, MAX_EASINGS, MAX_FOLDER_NAME, MAX_PROJECT_NAME,
+    MAX_TEXT_EFFECT_RECORD_BYTES, MAX_TEXT_EFFECTS, OperationReceipt, ProjectRecord, REQUEST_LIMIT,
+    STORE_VERSION, SavedEasingRecord, SavedTextEffectRecord, StoreFile, migrate_document_value,
     parse_document_value, parse_store_value,
 };
 use serde::{Deserialize, Serialize};
@@ -79,6 +79,8 @@ pub struct ReadonlyProjectEntry {
     pub updated_at: String,
     pub created_at: String,
     pub trashed_at: Option<String>,
+    /// Versions kept from just before a scene was deleted, oldest first.
+    pub deleted_scenes: Vec<DeletedScenes>,
 }
 
 /// Summary row returned by `list_projects` and `list_trashed_projects`.
@@ -366,6 +368,7 @@ struct CachedProject {
     comments: Vec<CommentRecord>,
     history_id: Option<String>,
     history_revisions: Option<Vec<u64>>,
+    deleted_scenes: Vec<DeletedScenes>,
     operation_receipts: Option<Vec<OperationReceipt>>,
     extra: BTreeMap<String, Value>,
 }
@@ -383,6 +386,7 @@ impl CachedProject {
             comments: record.comments,
             history_id: record.history_id,
             history_revisions: record.history_revisions,
+            deleted_scenes: record.deleted_scenes,
             operation_receipts: record.operation_receipts,
             extra: record.extra,
         }
@@ -400,6 +404,7 @@ impl CachedProject {
             comments: Vec::new(),
             history_id: Some(Uuid::new_v4().to_string()),
             history_revisions: Some(Vec::new()),
+            deleted_scenes: Vec::new(),
             operation_receipts: Some(Vec::new()),
             extra: BTreeMap::new(),
         }
@@ -425,6 +430,7 @@ impl CachedProject {
             updated_at: self.updated_at.clone(),
             created_at: self.created_at.clone(),
             trashed_at: self.trashed_at.clone(),
+            deleted_scenes: self.deleted_scenes.clone(),
         }
     }
 
@@ -487,6 +493,8 @@ struct WireProject<'a> {
     history_id: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     history_revisions: Option<&'a [u64]>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    deleted_scenes: &'a [DeletedScenes],
     #[serde(skip_serializing_if = "Option::is_none")]
     operation_receipts: Option<&'a [OperationReceipt]>,
     folder_id: Option<&'a str>,
@@ -540,6 +548,7 @@ fn serialize_store_state(state: &mut CachedStoreState) -> StoreResult<String> {
             revision: p.revision,
             history_id: p.history_id.as_deref(),
             history_revisions: p.history_revisions.as_deref(),
+            deleted_scenes: &p.deleted_scenes,
             operation_receipts: p.operation_receipts.as_deref(),
             folder_id: p.folder_id.as_deref(),
             updated_at: &p.updated_at,
@@ -794,6 +803,24 @@ impl ProjectStore {
                 }
                 project.history_id = Some(history_id.clone());
                 project.history_revisions = Some(revs);
+                let deleted: Vec<String> = before
+                    .document
+                    .scenes
+                    .iter()
+                    .filter(|was| !project.document.scenes.iter().any(|now| now.id == was.id))
+                    .map(|scene| scene.name.clone())
+                    .collect();
+                if !deleted.is_empty() {
+                    project.deleted_scenes.push(DeletedScenes {
+                        revision: before.revision,
+                        scenes: deleted,
+                    });
+                    let extra = project
+                        .deleted_scenes
+                        .len()
+                        .saturating_sub(DELETED_SCENES_LIMIT);
+                    project.deleted_scenes.drain(..extra);
+                }
 
                 // Archive the previous revision durably before updating `store.json`.
                 match self.history.read(&history_id, before.revision) {
@@ -834,7 +861,8 @@ impl ProjectStore {
                 });
             }
 
-            // Post-commit best-effort pruning: historyRevisions U operationReceipts \ {current_rev}.
+            // Post-commit best-effort pruning: historyRevisions U deletedScenes U operationReceipts
+            // \ {current_rev}.
             for idx in changed_indices {
                 let project = &committed.projects[idx];
                 if let Some(ref hid) = project.history_id {
@@ -843,6 +871,7 @@ impl ProjectStore {
                         .iter()
                         .flatten()
                         .copied()
+                        .chain(project.deleted_scenes.iter().map(|kept| kept.revision))
                         .collect();
                     if let Some(ref receipts) = project.operation_receipts {
                         for r in receipts {
@@ -1028,7 +1057,11 @@ impl ProjectStore {
             let in_history = project
                 .history_revisions
                 .as_deref()
-                .is_some_and(|revs| revs.contains(&revision));
+                .is_some_and(|revs| revs.contains(&revision))
+                || project
+                    .deleted_scenes
+                    .iter()
+                    .any(|kept| kept.revision == revision);
             if revision != project.revision && !in_history {
                 return Ok(None);
             }

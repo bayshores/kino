@@ -511,12 +511,28 @@ async fn store_crud_merge_receipts_history_cap_and_comments() {
     for step in 0..(HISTORY_LIMIT + 5) {
         let mut d = p_hist.document.clone();
         d.scenes[0].layers[0].text = format!("Step {step}");
+        if step == 0 {
+            let mut outro = d.scenes[0].clone();
+            outro.id = "outro".to_string();
+            outro.name = "Outro".to_string();
+            for layer in &mut outro.layers {
+                layer.id = format!("outro-{}", layer.id);
+            }
+            d.scenes.push(outro);
+        }
         let res = store
             .update_project("p-hist", d, rev, UpdateProjectOptions::default())
             .await
             .unwrap();
         rev = res.entry.revision;
     }
+    // The version from just before a scene was deleted stays, also after a fresh read from disk.
+    let reopened = ProjectStore::open(&temp.0).unwrap();
+    let kept = reopened.get_project_readonly("p-hist").await.unwrap();
+    let kept = kept.unwrap().deleted_scenes;
+    assert_eq!((kept[0].revision, kept[0].scenes[0].as_str()), (2, "Outro"));
+    let before = reopened.get_project_revision("p-hist", 2).await.unwrap();
+    assert_eq!(before.unwrap().scenes.len(), 2);
     // Rev 1 should have been pruned; newest archived rev (rev - 1) must exist.
     assert!(
         store
