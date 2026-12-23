@@ -4874,15 +4874,20 @@ done
             "one at a time"
         );
         assert!(svc.recorder().live_frame().is_none());
-        let asked = std::fs::read_to_string(&watches).expect("asked");
-        let asked: Vec<bool> = asked.lines().map(|l| l.contains(r#""on":true"#)).collect();
-        assert_eq!(asked, [true, false]);
+        let asked = || -> Vec<bool> {
+            let lines = std::fs::read_to_string(&watches).expect("asked");
+            lines.lines().map(|l| l.contains(r#""on":true"#)).collect()
+        };
+        assert_eq!(asked(), [true, false]);
         let mark = record(json!({ "step": "mark", "label": "open Export" }))
             .await
             .expect("mark");
         assert!(mark.text.contains("at 1 s"), "{}", mark.text);
         let done = record(json!({ "step": "stop" })).await.expect("stop");
         assert_eq!(done.data["clicks"], json!(1), "{}", done.text);
+        // Off reaches the helper with nothing recording too, so no live picture is left on.
+        svc.recorder().watch(false).await.expect("off");
+        assert_eq!(asked(), [true, false, false]);
         let src = done.data["src"].as_str().expect("src").to_string();
         assert!(
             !svc.config()

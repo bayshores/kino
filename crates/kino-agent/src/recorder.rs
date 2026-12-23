@@ -242,13 +242,15 @@ impl Recorder {
             }
         }
         let state = self.state.lock().await;
-        if state.active.is_none() {
+        // Off is always passed on: a recording that stopped by itself can leave the helper's live
+        // picture on, and the next recording would then make pictures nobody sees.
+        if on && state.active.is_none() {
             return Ok(());
         }
         self.sync_watch(&state).await
     }
 
-    /// Tells the helper of the running recording whether the live picture is wanted now.
+    /// Tells the helper, if one runs, whether the live picture is wanted now.
     async fn sync_watch(&self, state: &State) -> Result<(), AgentError> {
         let wanted = {
             let live = self.live.lock().expect("live picture");

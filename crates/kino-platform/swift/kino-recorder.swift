@@ -1021,7 +1021,7 @@ let METHODS: [[String: Any]] = [
   ["name": "mark", "about": "Labels this moment (\"open Export\"); kino turns marks into cues and zoom targets.", "params": ["label": "a few words"]],
   ["name": "pause", "about": "Pauses: nothing is recorded until resume, and the pause is cut out of the video.", "params": [:]],
   ["name": "resume", "about": "Resumes a paused recording.", "params": [:]],
-  ["name": "watch", "about": "Shows the picture live: a small copy (longest side 960 pixels, at most 30 a second) goes to shared memory while a recording runs or is paused. Works before start too. Each on answers a new shm name; ends with off or with the recording.", "params": ["on": "true | false"]],
+  ["name": "watch", "about": "serve only: shows the picture live: a small copy (longest side 960 pixels, at most 30 a second) goes to shared memory while a recording runs or is paused. Works before start too. Each on answers a new shm name; ends with off or with the recording.", "params": ["on": "true | false"]],
   ["name": "stop", "about": "Stops and finishes the files; answers the summary.", "params": [:]],
   ["name": "record", "about": "call only: start, then wait for a stop rule, Ctrl-C or a closed stdin, and print the summary.", "params": ["(same as start)": ""]],
 ]
@@ -1153,6 +1153,8 @@ func call(_ method: String, _ json: String) {
   let params = ((try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any]) ?? [:]
   Task {
     do {
+      // This program ends after one answer, and its live picture with it.
+      if method == "watch" { throw RecorderError(code: "method", message: "watch works only in serve.") }
       if method == "record" {
         onSignals { Task { _ = try? await service.handle("stop", ["reason": "person"]) } }
         _ = try await service.handle("start", params)

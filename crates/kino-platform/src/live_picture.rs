@@ -241,8 +241,14 @@ mod tests {
                     publish(&region, number, (960, 960), number as u8, true);
                 }
             });
-            while !writer.is_finished() {
+            loop {
+                // Asked before reading: once the writer is done nothing overwrites its last
+                // picture, so at least that one always arrives whole.
+                let finished = writer.is_finished();
                 let Some(frame) = reader.newest() else {
+                    if finished {
+                        break;
+                    }
                     continue;
                 };
                 let buffer = frame.pixel_buffer();
