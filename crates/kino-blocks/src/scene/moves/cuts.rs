@@ -428,11 +428,11 @@ fn optical_bloom_transition(ctx: &mut Ctx, input: &Object, burn: bool) -> Built 
                 ctx.ease(ACCELERATE),
                 json!({
                     "amount": 0.0, "edge": side, "reach": 0.5, "scale": 1.0,
-                    "speed": 0.65, "deep": "#8C1406", "mid": fill, "hot": wash_color, "blend": "screen"
+                    "speed": 0.65, "deep": "#8C1406", "mid": fill, "hot": wash_color
                 }),
                 json!({
                     "amount": 0.9, "edge": side, "reach": 0.68, "scale": 1.0,
-                    "speed": 0.65, "deep": "#8C1406", "mid": fill, "hot": wash_color, "blend": "screen"
+                    "speed": 0.65, "deep": "#8C1406", "mid": fill, "hot": wash_color
                 }),
             ),
             "keepStill",
@@ -446,11 +446,11 @@ fn optical_bloom_transition(ctx: &mut Ctx, input: &Object, burn: bool) -> Built 
                 rise_span,
                 ctx.ease(DRIFT),
                 json!({
-                    "count": 4, "size": leak_size, "speed": 65, "direction": direction,
+                    "size": leak_size, "speed": 65, "direction": direction,
                     "turbulence": 65, "color": fill, "color2": wash_color, "opacity": 0.0, "flicker": 0.25
                 }),
                 json!({
-                    "count": 4, "size": leak_size, "speed": 65, "direction": direction,
+                    "size": leak_size, "speed": 65, "direction": direction,
                     "turbulence": 65, "color": fill, "color2": wash_color, "opacity": 0.85, "flicker": 0.25
                 }),
             ),
@@ -482,11 +482,11 @@ fn optical_bloom_transition(ctx: &mut Ctx, input: &Object, burn: bool) -> Built 
             ACCELERATE,
             json!({
                 "strength": 0.0, "radius": glow_radius, "passes": 2,
-                "threshold": 0.65, "softness": 0.4, "color": fill, "colorMix": 0.55, "mode": "spill"
+                "threshold": 0.65, "softness": 0.4, "color": fill, "colorMix": 0.55
             }),
             json!({
                 "strength": bloom_strength, "radius": glow_radius, "passes": 2,
-                "threshold": 0.65, "softness": 0.4, "color": fill, "colorMix": 0.55, "mode": "spill"
+                "threshold": 0.65, "softness": 0.4, "color": fill, "colorMix": 0.55
             }),
         ),
         "keepStill",
@@ -528,11 +528,11 @@ fn optical_bloom_transition(ctx: &mut Ctx, input: &Object, burn: bool) -> Built 
                 ctx.ease(SMOOTH),
                 json!({
                     "amount": 0.85, "edge": opposite, "reach": 0.62, "scale": 1.0,
-                    "speed": 0.65, "deep": "#8C1406", "mid": fill, "hot": wash_color, "blend": "screen"
+                    "speed": 0.65, "deep": "#8C1406", "mid": fill, "hot": wash_color
                 }),
                 json!({
                     "amount": 0.0, "edge": opposite, "reach": 0.35, "scale": 1.0,
-                    "speed": 0.65, "deep": "#8C1406", "mid": fill, "hot": wash_color, "blend": "screen"
+                    "speed": 0.65, "deep": "#8C1406", "mid": fill, "hot": wash_color
                 }),
             ),
             "keepStill",
@@ -546,11 +546,11 @@ fn optical_bloom_transition(ctx: &mut Ctx, input: &Object, burn: bool) -> Built 
                 fall_span,
                 ctx.ease(SMOOTH),
                 json!({
-                    "count": 4, "size": leak_size, "speed": 65, "direction": opp_direction,
+                    "size": leak_size, "speed": 65, "direction": opp_direction,
                     "turbulence": 65, "color": fill, "color2": wash_color, "opacity": 0.82, "flicker": 0.25
                 }),
                 json!({
-                    "count": 4, "size": leak_size, "speed": 65, "direction": opp_direction,
+                    "size": leak_size, "speed": 65, "direction": opp_direction,
                     "turbulence": 65, "color": fill, "color2": wash_color, "opacity": 0.0, "flicker": 0.25
                 }),
             ),
@@ -582,11 +582,11 @@ fn optical_bloom_transition(ctx: &mut Ctx, input: &Object, burn: bool) -> Built 
             SETTLE,
             json!({
                 "strength": bloom_strength, "radius": glow_radius, "passes": 2,
-                "threshold": 0.65, "softness": 0.4, "color": fill, "colorMix": 0.55, "mode": "spill"
+                "threshold": 0.65, "softness": 0.4, "color": fill, "colorMix": 0.55
             }),
             json!({
                 "strength": 0.0, "radius": glow_radius, "passes": 2,
-                "threshold": 0.65, "softness": 0.4, "color": fill, "colorMix": 0.55, "mode": "spill"
+                "threshold": 0.65, "softness": 0.4, "color": fill, "colorMix": 0.55
             }),
         ),
         "keepStill",

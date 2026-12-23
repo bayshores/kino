@@ -5,6 +5,7 @@ use crate::BlocksError;
 use crate::formats::RectBox;
 use crate::scene::style::Frame;
 use crate::scene::values::{Fields, Object, object, round, round_to, whole};
+use kino_anim::{EffectParamType, effect_definition};
 use serde_json::{Value, json};
 
 /// How an animation moves through its time.
@@ -153,9 +154,32 @@ pub fn leaving(name: &str, span: Span, easing: Curve, from: Value, to: Value) ->
     moving(name, "out", span, easing, from, to)
 }
 
+/// Stops a test or debug build that gives an effect a setting, or a choice, its catalog entry does
+/// not have. The renderer would leave it out without a word, so the look would not be what the
+/// code says.
+pub(crate) fn assert_effect_has(key: &str, sides: [&Value; 2]) {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let known = effect_definition(key).expect("the effect is in the catalog");
+    for (name, value) in sides.into_iter().filter_map(Value::as_object).flatten() {
+        let Some(setting) = known.param(name) else {
+            panic!("{key} has no setting {name}");
+        };
+        if setting.param_type == EffectParamType::Enum {
+            let listed = |choice: &str| setting.options.iter().any(|(option, _)| option == choice);
+            assert!(
+                value.as_str().is_some_and(listed),
+                "{key} {name} cannot be {value}"
+            );
+        }
+    }
+}
+
 /// An effect (zoom-blur, rgb-shift, sparks, ...); `to` holds its settings, `from` (or null)
 /// the ones it starts at.
 pub fn effect(name: &str, key: &str, span: Span, easing: Curve, from: Value, to: Value) -> Object {
+    assert_effect_has(key, [&from, &to]);
     let mut made = record(name, "effect", span, easing);
     made.put("effect", key);
     if !from.is_null() {
