@@ -1,4 +1,4 @@
-//! How it looks while kino films a web page: the page in the film's place with kino's pointer on
+//! How it looks while kino films a page or an app: the page in the film's place with kino's pointer on
 //! it, and under it what kino does, the buttons that steer it and one strip per clip. What it
 //! shows comes from `shell_shoot.rs`.
 
@@ -31,7 +31,7 @@ const PLANNED_SECS: f64 = 6.0;
 pub struct PagePart {
     /// Left, top, width and height on the stage.
     pub place: (f32, f32, f32, f32),
-    /// Its size in its own points.
+    /// Its size in its own points, without an app's title bar.
     pub page: (f64, f64),
     pub picture: Option<Arc<RenderImage>>,
     pub leaving: Option<(Arc<RenderImage>, f32)>,
@@ -254,12 +254,17 @@ pub fn spoken(screen: &ShootScreen) -> String {
             "Sign in in kino's browser window, then press Done. Nothing is filmed.".into()
         }
         (ShootNow::Filming, Some(clip)) => format!("Filming {clip}."),
-        _ => format!("Getting ready to film {}.", address(&screen.url)),
+        _ => format!("Getting ready to film {}.", place(screen)),
     }
 }
 
-/// The site as people say it, without `https://` and the page's own path.
-pub fn address(url: &str) -> String {
+/// What is filmed, as people say it: the app's name, or the site without `https://` and the page's
+/// own path.
+pub fn place(screen: &ShootScreen) -> String {
+    if let Some(name) = &screen.app {
+        return name.clone();
+    }
+    let url = screen.url.as_str();
     let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     rest[..end].trim_start_matches("www.").to_string()
@@ -553,8 +558,18 @@ fn film_of(image: Arc<RenderImage>) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{RING, STRIP_GAP, strip_places, way_to_ring};
+    use super::{RING, STRIP_GAP, place, spoken, strip_places, way_to_ring};
     use gpui::{point, px};
+
+    #[test]
+    fn a_site_goes_by_its_host_and_an_app_by_its_name() {
+        let state = crate::fixtures::fixture("filming-ready").expect("the fixture");
+        let mut screen = state.filming.clone().expect("a shoot");
+        assert_eq!(place(&screen), "localhost:4321");
+        screen.url = "app:test.harbor".into();
+        screen.app = Some("Harbor".into());
+        assert_eq!(spoken(&screen), "Getting ready to film Harbor.");
+    }
 
     #[test]
     fn strips_fill_the_row_and_longer_clips_are_wider() {

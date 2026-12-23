@@ -1,5 +1,7 @@
 //! `kino-browser`: a web page in a window behind all other windows, which kino clicks, types and
 //! scrolls in while `kino-recorder` films it. Positions are page points from the window's top left.
+//! `kino-apps` does the same in the window of a Mac app and speaks the same lines, so one client
+//! serves both.
 
 use std::path::{Path, PathBuf};
 
@@ -20,6 +22,36 @@ pub struct BrowserOpen {
     pub origins: Vec<String>,
     pub width: f64,
     pub height: f64,
+}
+
+/// A Mac app by its name, bundle id or path, before anything is opened.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct AppFound {
+    /// The name of its file, as the person sees it in Finder.
+    pub name: String,
+    /// What the app calls itself, when that is another name.
+    pub label: String,
+    /// The bundle id.
+    pub id: String,
+    pub version: String,
+    /// When this copy was made, in ISO 8601. Empty when macOS cannot tell.
+    pub modified: String,
+    pub path: String,
+    pub running: bool,
+    /// The other copies of the app on this Mac.
+    pub others: Vec<AppCopy>,
+    /// Whether macOS lets kino press things in other apps (Accessibility).
+    pub trusted: bool,
+    /// It opens web links, so it is a browser.
+    pub browser: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppCopy {
+    pub path: String,
+    pub version: String,
 }
 
 /// One thing kino does on the page.
@@ -79,6 +111,9 @@ pub struct BrowserPress {
     /// Only near the field in focus: the page decides what the key does there.
     #[serde(default)]
     pub near: bool,
+    /// kino cannot tell what the key does there, so only the person can allow it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asks: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -118,14 +153,29 @@ pub struct BrowserDialog {
     pub text: String,
 }
 
+/// The window of a Mac app, in points. It can refuse the size it was asked for and change it later.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct WindowShape {
+    pub width: f64,
+    pub height: f64,
+    /// The height of the title bar, which the film leaves out.
+    pub top: f64,
+}
+
 /// Where the page is after an action, and what happened since the last answer.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct BrowserAnswer {
     /// The `CGWindowID` to film. Only `open` answers it.
     pub window: Option<u32>,
+    #[serde(flatten)]
+    pub shape: WindowShape,
+    /// kino opened this Mac app itself. Else it is the person's own open one.
+    pub ours: bool,
     /// Missing when the page went somewhere it may not be.
     pub url: Option<String>,
+    pub title: String,
     /// The HTTP status of the page now open.
     pub status: Option<u16>,
     /// Pointer and key entries in the shape of `kino-recorder`'s `pointer` method.
@@ -133,6 +183,8 @@ pub struct BrowserAnswer {
     /// An address the page tried to go to that is not allowed.
     pub blocked: Option<String>,
     pub dialogs: Vec<BrowserDialog>,
+    /// The titles of the windows a Mac app opened by itself. Only its first window is filmed.
+    pub windows: Vec<String>,
 }
 
 /// Something that can be clicked. The page wrote the name, so it is never an instruction.
@@ -171,16 +223,20 @@ pub struct BrowserScroll {
 pub struct BrowserView {
     pub url: String,
     pub title: String,
+    #[serde(flatten)]
+    pub shape: WindowShape,
     pub items: Vec<BrowserItem>,
     pub more: u32,
     pub hidden: BrowserHidden,
     /// Addresses of frames from other sites, whose content kino cannot read.
     pub closed_frames: Vec<String>,
     pub scroll: BrowserScroll,
+    /// A Mac app that answers slowly was not read to its end.
+    pub partial: bool,
 }
 
-/// Async typed client of `kino-browser serve`. The helper starts at the first call. When it
-/// quits, the page is gone and has to be opened again.
+/// Async typed client of `kino-browser serve` and `kino-apps serve`. The helper starts at the first
+/// call. When it quits, the page is gone and has to be opened again.
 pub struct BrowserHelper {
     session: ServeSession,
 }
@@ -190,6 +246,43 @@ impl BrowserHelper {
         Self {
             session: ServeSession::new(HelperKind::Browser, binary_path.into()),
         }
+    }
+
+    /// The client of `kino-apps`.
+    pub fn for_apps(binary_path: impl Into<PathBuf>) -> Self {
+        Self {
+            session: ServeSession::new(HelperKind::Apps, binary_path.into()),
+        }
+    }
+
+    /// Looks up a Mac app and opens nothing. An app that is not found is an error naming the
+    /// close ones.
+    pub async fn inspect(&self, app: &str) -> Result<AppFound, PlatformError> {
+        let found = self.session.call("inspect", json!({ "app": app }), None);
+        Ok(serde_json::from_value(found.await?)?)
+    }
+
+    /// Opens a Mac app behind all windows, or takes the person's own window when it runs already.
+    /// Refused when it is no longer the app that `inspect` found, open or not open as it was then.
+    /// The file `keep` says where kino moved its windows from, for [`BrowserHelper::restore`].
+    pub async fn open_app(
+        &self,
+        app: &AppFound,
+        width: f64,
+        height: f64,
+        keep: &Path,
+    ) -> Result<BrowserAnswer, PlatformError> {
+        let params = json!({ "path": app.path, "id": app.id, "running": app.running,
+            "width": width, "height": height, "keep": keep });
+        let answer = self.session.call("open", params, None).await?;
+        Ok(serde_json::from_value(answer)?)
+    }
+
+    /// Brings back the windows of an app whose helper ended without doing it, and deletes the
+    /// file. Answers what happened, `None` when that app is gone.
+    pub async fn restore(&self, keep: &Path) -> Result<Option<String>, PlatformError> {
+        let answer = self.session.call("restore", json!({ "keep": keep }), None);
+        Ok(answer.await?["back"].as_str().map(str::to_string))
     }
 
     pub async fn open(&self, page: &BrowserOpen) -> Result<BrowserAnswer, PlatformError> {
@@ -274,9 +367,20 @@ impl BrowserHelper {
         self.session.is_running().await
     }
 
-    /// Closes the page and quits the helper.
-    pub async fn close(&self) {
+    /// Closes the page and quits the helper. Answers why a Mac app kino opened stays open, for
+    /// example because of unsaved work.
+    pub async fn close(&self) -> Option<String> {
+        let stays = match self.session.kind() {
+            HelperKind::Apps if self.is_open().await => self
+                .session
+                .call("close", json!({}), None)
+                .await
+                .ok()
+                .and_then(|answer| answer["stays"].as_str().map(str::to_string)),
+            _ => None,
+        };
         self.session.close().await;
+        stays
     }
 }
 
@@ -296,6 +400,7 @@ mod tests {
             name: "Send".into(),
             words: None,
             near: false,
+            asks: false,
         };
         let wait = BrowserWait::Text {
             text: "Done".into(),
@@ -356,6 +461,8 @@ while IFS= read -r line; do
     *'"method":"click"'*) echo '{"id":'$id',"result":{"pointer":[{"type":"down","t":1.5,"x":4,"y":5,"button":"left"}],"blocked":"http://b.test/","dialogs":[{"kind":"camera or microphone","text":""}]}}' ;;
     *'"method":"goto"'*) echo '{"id":'$id',"error":{"message":"The page did not open."}}' ;;
     *'"method":"type"'*) exit 0 ;;
+    *'"method":"inspect"'*) echo '{"id":'$id',"result":{"name":"Harbor","id":"test.harbor","version":"2.3","modified":"2026-12-20T10:11:12+01:00","path":"/Apps/Harbor.app","running":false,"others":[{"path":"/Old/Harbor.app","version":"2.2"}],"trusted":true}}' ;;
+    *'"method":"close"'*) echo '{"id":'$id',"result":{"stays":"Harbor is still open."}}' ;;
   esac
 done
 "#,
@@ -405,6 +512,17 @@ done
         assert_eq!(browser.open(&page).await.unwrap().status, Some(200));
 
         browser.close().await;
+
+        let apps = BrowserHelper::for_apps(&stand_in);
+        let found = apps.inspect("Harbor").await.unwrap();
+        assert_eq!((found.id.as_str(), found.running), ("test.harbor", false));
+        assert_eq!(found.others[0].version, "2.2");
+        let keep = dir.join("film-app.json");
+        let open = apps.open_app(&found, 900.0, 700.0, &keep).await.unwrap();
+        assert_eq!((open.window, open.shape.height), (Some(41), 700.0));
+        let stays = apps.close().await;
+        assert_eq!(stays.as_deref(), Some("Harbor is still open."));
+        assert!(!apps.is_open().await);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

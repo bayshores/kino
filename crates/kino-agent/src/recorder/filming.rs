@@ -65,12 +65,12 @@ fn folder_of(svc: &AgentService, id: &str) -> PathBuf {
 }
 
 impl Recorder {
-    /// Records one of kino's own windows and answers the recording's id. No question: the person
-    /// allowed the shoot.
+    /// Records the window of a shoot, without the points at its top, and answers the recording's
+    /// id. No question: the person allowed the shoot.
     pub(crate) async fn film_window(
         &self,
         svc: &AgentService,
-        window: u32,
+        (window, top): (u32, f64),
         name: &str,
         project: &str,
         max_seconds: u32,
@@ -78,7 +78,11 @@ impl Recorder {
         let mut guard = self.state.lock().await;
         let state = &mut *guard;
         self.finish_if_stopped(state, svc).await;
-        let options = json!({ "target": { "window": window }, "name": name,
+        let mut target = json!({ "window": window });
+        if top > 0.0 {
+            target["top"] = json!(top);
+        }
+        let options = json!({ "target": target, "name": name,
             "maxSeconds": max_seconds });
         let project = Some(project.to_string());
         let started = self.start(state, svc, &options, project, PointerSource::Given);

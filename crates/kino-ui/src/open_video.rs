@@ -117,7 +117,7 @@ pub struct OpenVideo {
     /// Optional worker id targeted by the bottom chat composer (`None` steers all active agents).
     #[serde(default)]
     pub swarm_steer_target: Option<String>,
-    /// kino films a web page for this video right now.
+    /// kino films a page or an app for this video right now.
     #[serde(default)]
     pub filming: Option<kino_agent::shoot_screen::ShootScreen>,
 }

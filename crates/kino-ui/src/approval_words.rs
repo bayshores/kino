@@ -8,6 +8,8 @@ use kino_schema::ALWAYS_ASK_KINDS;
 use kino_store::ApprovalRecord;
 use serde_json::Value;
 
+use crate::whats_new::day_label;
+
 /// Longest name of a file, scene, video or folder inside a question.
 const NAME_LIMIT: usize = 40;
 /// How many names a question lists before it counts the rest.
@@ -27,10 +29,12 @@ pub(crate) fn approval_question(approval: &ApprovalRecord) -> String {
     })
 }
 
-/// Whether the question offers "Always allow": not when kino always asks about one of its kinds.
+/// Whether the question offers "Always allow": not when kino always asks about one of its kinds, or
+/// wants to click in one of the person's apps.
 pub(crate) fn may_always_allow(approval: &ApprovalRecord) -> bool {
     let kinds = approval.all_kinds();
-    !(kinds.iter()).any(|kind| ALWAYS_ASK_KINDS.contains(&kind.as_str()))
+    let drives = (approval.spec.as_ref()).is_some_and(|facts| facts["drive"] == true);
+    !drives && !(kinds.iter()).any(|kind| ALWAYS_ASK_KINDS.contains(&kind.as_str()))
 }
 
 /// `None` when a fact the question names is missing.
@@ -82,15 +86,65 @@ fn plain_question(kinds: &[&str], facts: &Value) -> Option<String> {
             ))
         }
         ["crew-budget"] => Some("Let your agent bring in extra agents?".to_string()),
+        ["film-app"] if yes("drive") => drive_question(facts),
         ["film-app"] => film_app_question(facts),
         ["film-site"] => Some(format!("Film {} for this video?", short(text("site")?))),
-        ["film-risky"] => Some(format!(
-            "Press {} on {}?",
-            short(text("pressing")?),
-            short(text("site")?)
-        )),
+        ["film-risky"] => {
+            let press = format!(
+                "Press {} on {}?",
+                short(text("pressing")?),
+                short(text("site")?)
+            );
+            Some(match text("window") {
+                Some(title) => format!("{press} It is in the window “{}”.", short(title)),
+                None => press,
+            })
+        }
         _ => None,
     }
+}
+
+/// Whether this is a folder where people look for their apps.
+fn folder_for_apps(folder: &str) -> bool {
+    let home = (folder.strip_prefix("/Users/")).and_then(|rest| rest.split_once('/'));
+    let inside = |usual: &str| {
+        (folder.strip_prefix(usual)).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    };
+    inside("/Applications")
+        || inside("/System/Applications")
+        || home.is_some_and(|(_, rest)| rest == "Applications")
+}
+
+/// "Open Harbor 2.3 and film it for this video?" It says which copy that is when this Mac has more
+/// of them, or when it is not where apps usually are.
+fn drive_question(facts: &Value) -> Option<String> {
+    let text = |key: &str| facts[key].as_str().filter(|text| !text.trim().is_empty());
+    let app = short(text("app")?);
+    let mut question = if facts["running"].as_bool()? {
+        format!("Click and type in your open {app} and film it?")
+    } else {
+        let version = text("version").map(|version| format!(" {}", short(version)));
+        format!(
+            "Open {app}{} and film it for this video?",
+            version.unwrap_or_default()
+        )
+    };
+    if let Some(own) = text("ownName") {
+        question.push_str(&format!(" It calls itself {}.", short(own)));
+    }
+    let folder = text("path")?.rsplit_once('/')?.0;
+    if !facts["others"].as_array()?.is_empty() || !folder_for_apps(folder) {
+        question.push_str(&format!(" It is the copy in {}", short(folder)));
+        if let Some((year, _)) = text("modified").and_then(|day| day.split_once('-')) {
+            let day = facts["modified"].as_str()?.get(..10)?;
+            question.push_str(&format!(" from {}, {year}", day_label(day)));
+        }
+        question.push('.');
+    }
+    if facts["commands"] == true {
+        question.push_str(" What is typed there can run commands on this Mac.");
+    }
+    Some(question)
 }
 
 /// "Record the Notes window and your microphone for this video?"
@@ -244,14 +298,17 @@ mod tests {
     use serde_json::json;
 
     fn asked(kinds: &[&str], spec: Value) -> String {
-        let record: ApprovalRecord = serde_json::from_value(json!({
+        approval_question(&saved(kinds, spec))
+    }
+
+    fn saved(kinds: &[&str], spec: Value) -> ApprovalRecord {
+        serde_json::from_value(json!({
             "id": "Q1", "kind": kinds[0], "kinds": kinds, "projectId": "p1", "verb": "render",
             "match": "", "client": null, "agent": null,
             "summary": "overwriting /out/reel.mp4 with rev 3", "status": "pending",
             "spec": spec, "createdAt": "", "answeredAt": null, "result": null,
         }))
-        .expect("a saved approval");
-        approval_question(&record)
+        .expect("a saved approval")
     }
 
     #[test]
@@ -347,12 +404,56 @@ mod tests {
             asked(&["film-site"], json!({ "site": "localhost:3000" })),
             "Film localhost:3000 for this video?"
         );
+        let drive = |more: Value| {
+            let mut facts = json!({ "drive": true, "app": "Harbor", "version": "2.3",
+                "modified": "2026-12-20T10:11:12+01:00", "path": "/Applications/Harbor.app",
+                "others": [], "running": false });
+            facts
+                .as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            asked(&["film-app"], facts)
+        };
+        assert_eq!(
+            drive(json!({})),
+            "Open Harbor 2.3 and film it for this video?"
+        );
+        assert_eq!(
+            drive(json!({ "running": true })),
+            "Click and type in your open Harbor and film it?"
+        );
+        let others = json!([{ "path": "/Old/Harbor.app", "version": "2.2" }]);
+        assert_eq!(
+            drive(json!({ "version": "", "others": others })),
+            "Open Harbor and film it for this video? It is the copy in /Applications from December 20, 2026."
+        );
+        // Alone on this Mac, a copy outside the folders for apps still says where it is.
+        assert_eq!(
+            drive(json!({ "path": "/Volumes/Harbor/Harbor.app", "ownName": "Pier" })),
+            "Open Harbor 2.3 and film it for this video? It calls itself Pier. It is the copy in /Volumes/Harbor from December 20, 2026."
+        );
+        assert_eq!(
+            drive(json!({ "running": true, "commands": true })),
+            "Click and type in your open Harbor and film it? What is typed there can run commands on this Mac."
+        );
+        assert!(!may_always_allow(&saved(
+            &["film-app"],
+            json!({ "drive": true })
+        )));
+        assert!(may_always_allow(&saved(&["film-app"], json!({}))));
         assert_eq!(
             asked(
                 &["film-risky"],
                 json!({ "pressing": "Delete account", "site": "localhost:3000" })
             ),
             "Press Delete account on localhost:3000?"
+        );
+        assert_eq!(
+            asked(
+                &["film-risky"],
+                json!({ "pressing": "Send", "site": "Mail", "window": "To Sam" })
+            ),
+            "Press Send on Mail? It is in the window \u{201c}To Sam\u{201d}."
         );
     }
 

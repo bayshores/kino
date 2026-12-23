@@ -254,7 +254,9 @@ fn filming(now: ShootNow) -> AppState {
     s.filming = Some(ShootScreen {
         project: s.project.id.clone(),
         url: "http://localhost:4321/".into(),
+        app: None,
         size: (1280.0, 720.0),
+        top: 0.0,
         now,
         wish: None,
         clip: runs.then(|| "Open an answer".into()),

@@ -468,7 +468,7 @@ pub struct KinoWorkspaceView {
     film: film::FilmView,
     /// The versions the agent asks the person to pick from (see `shell_choices.rs`).
     choices: choices::ChoiceView,
-    /// kino films a web page for this video (see `shell_shoot.rs`).
+    /// kino films a page or an app for this video (see `shell_shoot.rs`).
     shoot: shoot::ShootView,
     /// How much of the page is there: it leaves while the recorder's page stands in its place.
     recorder_behind: AnimatedFloat,

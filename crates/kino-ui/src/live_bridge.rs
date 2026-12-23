@@ -461,7 +461,7 @@ pub struct WorkspaceSyncPayload {
     pub recording_secs: Option<u64>,
     /// Live snapshot of the screen recorder (active/paused/clock/marks/last saved).
     pub recording_snapshot: kino_agent::recorder::RecordingSnapshot,
-    /// kino films a web page for the open video.
+    /// kino films a page or an app for the open video.
     pub filming: Option<kino_agent::shoot_screen::ShootScreen>,
     /// Provider key that owns the active chat thread (`claude-code`, `codex`, `agy`).
     pub active_chat_provider: Option<String>,

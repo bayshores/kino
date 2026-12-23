@@ -159,7 +159,7 @@ fn parse(text: &str) -> Vec<WhatsNewDay> {
     days
 }
 
-fn day_label(id: &str) -> String {
+pub(crate) fn day_label(id: &str) -> String {
     const MONTHS: [&str; 12] = [
         "January",
         "February",

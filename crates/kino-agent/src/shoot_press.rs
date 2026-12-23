@@ -5,8 +5,8 @@ use kino_platform::browser::{BrowserItem, BrowserPress};
 
 use crate::shoot_actions::{origin_of, page_words, site_of};
 
-/// Words on buttons that send, delete, pay or publish.
-const RISKY_WORDS: [&str; 31] = [
+/// Words on buttons that send, delete, pay or publish, or that lose work or end a session.
+const RISKY_WORDS: [&str; 38] = [
     "send",
     "resend",
     "delete",
@@ -38,9 +38,89 @@ const RISKY_WORDS: [&str; 31] = [
     "reply",
     "submit",
     "deploy",
+    "bin",
+    "replace",
+    "overwrite",
+    "reset",
+    "quit",
+    "logout",
+    "signout",
+];
+/// The same in German, French, Spanish, Italian, Portuguese and Dutch: an app follows the
+/// language of the Mac.
+const RISKY_ABROAD: [&str; 52] = [
+    "l\u{f6}schen",
+    "entfernen",
+    "papierkorb",
+    "senden",
+    "absenden",
+    "kaufen",
+    "bezahlen",
+    "bestellen",
+    "ver\u{f6}ffentlichen",
+    "ersetzen",
+    "\u{fc}berschreiben",
+    "zur\u{fc}cksetzen",
+    "verwerfen",
+    "abmelden",
+    "beenden",
+    "supprimer",
+    "effacer",
+    "corbeille",
+    "envoyer",
+    "payer",
+    "acheter",
+    "commander",
+    "publier",
+    "remplacer",
+    "r\u{e9}initialiser",
+    "quitter",
+    "d\u{e9}connecter",
+    "eliminar",
+    "borrar",
+    "papelera",
+    "enviar",
+    "pagar",
+    "comprar",
+    "publicar",
+    "reemplazar",
+    "restablecer",
+    "elimina",
+    "cestino",
+    "invia",
+    "paga",
+    "acquista",
+    "pubblica",
+    "sostituisci",
+    "excluir",
+    "apagar",
+    "substituir",
+    "verwijder",
+    "prullenmand",
+    "verstuur",
+    "betaal",
+    "koop",
+    "vervang",
+];
+/// The same in languages that write no spaces: delete, send, buy, pay, publish, replace.
+const RISKY_SIGNS: [&str; 14] = [
+    "\u{524a}\u{9664}",
+    "\u{9001}\u{4fe1}",
+    "\u{8cfc}\u{5165}",
+    "\u{516c}\u{958b}",
+    "\u{7f6e}\u{304d}\u{63db}\u{3048}",
+    "\u{5220}\u{9664}",
+    "\u{53d1}\u{9001}",
+    "\u{8d2d}\u{4e70}",
+    "\u{652f}\u{4ed8}",
+    "\u{53d1}\u{5e03}",
+    "\u{66ff}\u{6362}",
+    "\u{c0ad}\u{c81c}",
+    "\u{bcf4}\u{b0b4}\u{ae30}",
+    "\u{ad6c}\u{b9e4}",
 ];
 /// The same in more words. Up to two other words may stand between them ("Place your order").
-const RISKY_PHRASES: [&[&str]; 14] = [
+const RISKY_PHRASES: [&[&str]; 20] = [
     &["check", "out"],
     &["place", "order"],
     &["order", "now"],
@@ -55,6 +135,12 @@ const RISKY_PHRASES: [&[&str]; 14] = [
     &["clear", "data"],
     &["clear", "history"],
     &["go", "live"],
+    &["don", "save"],
+    &["log", "out"],
+    &["sign", "out"],
+    &["nicht", "sichern"],
+    &["pas", "enregistrer"],
+    &["no", "guardar"],
 ];
 /// The most a question shows of an address before the app cuts its middle out.
 const SHOWN_SITE: usize = 40;
@@ -68,9 +154,9 @@ pub(crate) fn is_risky(name: &str) -> bool {
             word == phrase[0] && rest.iter().any(|word| word == phrase[1])
         })
     };
-    words
-        .iter()
-        .any(|word| RISKY_WORDS.contains(&word.as_str()))
+    let risky = |word: &str| RISKY_WORDS.contains(&word) || RISKY_ABROAD.contains(&word);
+    words.iter().any(|word| risky(word))
+        || RISKY_SIGNS.iter().any(|sign| name.contains(sign))
         || RISKY_PHRASES.iter().any(|phrase| near(phrase))
 }
 
@@ -116,7 +202,8 @@ pub(crate) fn risky_key(key: &str, presses: &[BrowserPress], flagged: bool) -> O
     let named = |press: &BrowserPress| {
         let words = press.words.as_deref().unwrap_or_default();
         let name = [press.name.as_str(), words];
-        let name = name.into_iter().find(|name| is_risky(name))?;
+        let name = name.into_iter().find(|name| is_risky(name));
+        let name = name.or(press.asks.then_some(&press.name))?;
         let name = page_words(name, 80);
         Some(if press.near {
             format!("{key} beside {name}")
@@ -128,23 +215,39 @@ pub(crate) fn risky_key(key: &str, presses: &[BrowserPress], flagged: bool) -> O
     risky.or_else(|| flagged.then(|| format!("the {key} key")))
 }
 
+/// The same for a choice from a menu.
+pub(crate) fn risky_choice(menu: &str, value: &str, flagged: bool) -> Option<String> {
+    let name = format!("{value} in {menu}");
+    (flagged || is_risky(&name)).then(|| page_words(&name, 80))
+}
+
 /// A press the person has to allow. Their yes is for this button on this page of this shoot.
 #[derive(Clone)]
 pub(crate) struct Press {
     pub name: String,
     pub url: String,
+    /// The name of the Mac app it is in.
+    pub app: Option<String>,
+    /// The title of that app's window: which project, mail or document it is about.
+    pub window: String,
     pub shoot: String,
 }
 
 impl Press {
     pub(crate) fn target(&self) -> String {
         let (shoot, url, name) = (&self.shoot, &self.url, self.name.to_lowercase());
-        format!("press:{shoot}:{url}:{name}")
+        match self.window.as_str() {
+            "" => format!("press:{shoot}:{url}:{name}"),
+            window => format!("press:{shoot}:{url}:{window}:{name}"),
+        }
     }
 
     /// Where it is, for the question: `localhost:3000/projects/7`, or only the site when the rest
-    /// would push the site's own name out of the question.
+    /// would push the site's own name out of the question. For an app its name.
     pub(crate) fn place(&self) -> String {
+        if let Some(name) = &self.app {
+            return name.clone();
+        }
         let origin = origin_of(&self.url).unwrap_or_default();
         let site = site_of(&origin);
         let path = self.url.strip_prefix(&origin).unwrap_or_default();
@@ -175,6 +278,18 @@ mod tests {
             "Empty trash",
             "Clear all data",
             "Cancel my subscription",
+            "Move to Bin",
+            "Replace",
+            "Overwrite",
+            "Reset",
+            "Quit Harbor",
+            "Don\u{2019}t Save",
+            "Log Out Sam",
+            "Sign out",
+            "L\u{f6}schen",
+            "Nicht sichern",
+            "Envoyer",
+            "\u{524a}\u{9664}\u{3059}\u{308b}",
         ] {
             assert!(is_risky(name), "{name}");
         }
@@ -187,6 +302,9 @@ mod tests {
             "Cancel",
             "Clear",
             "Payment methods",
+            "Binary",
+            "Save",
+            "Sign in",
         ] {
             assert!(!is_risky(name), "{name}");
         }
@@ -212,13 +330,20 @@ mod tests {
             name: name.into(),
             words: None,
             near,
+            asks: name == "enter in Message",
         };
         let key = |presses: &[BrowserPress], flagged| risky_key("enter", presses, flagged);
         assert_eq!(key(&[press("Send", false)], false).unwrap(), "Send");
         let near = [press("Attach", true), press("Send", true)];
         assert_eq!(key(&near, false).unwrap(), "enter beside Send");
         assert_eq!(key(&[press("Search", false)], false), None);
+        let unknown = [press("Emoji", true), press("enter in Message", false)];
+        assert_eq!(key(&unknown, false).unwrap(), "enter in Message");
         assert_eq!(key(&[], true).unwrap(), "the enter key");
+
+        let trash = risky_choice("Actions", "Move to Trash", false);
+        assert_eq!(trash.unwrap(), "Move to Trash in Actions");
+        assert_eq!(risky_choice("Size", "Large", false), None);
     }
 
     #[test]
@@ -227,6 +352,8 @@ mod tests {
             let press = Press {
                 name: "Send".into(),
                 url: url.into(),
+                app: None,
+                window: String::new(),
                 shoot: "s".into(),
             };
             press.place()

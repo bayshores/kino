@@ -1527,11 +1527,11 @@ async fn a_yes_is_remembered_for_the_same_targets_and_a_risky_button_always_asks
         );
     }
     // Stop while a page was filmed: that video asks again, whatever the rule. A yes ends that.
-    let site = async |project: &str| {
+    let films = async |project: &str, kind: &str, target: &str| {
         let kinds = vec![ApprovalKindSpec {
-            kind: "film-site".to_string(),
+            kind: kind.to_string(),
             summary: "filming".to_string(),
-            targets: Some(list(&["site:a"])),
+            targets: Some(list(&[target])),
             spec: None,
         }];
         let asked = dash.request_approval(ApprovalRequest {
@@ -1549,6 +1549,7 @@ async fn a_yes_is_remembered_for_the_same_targets_and_a_risky_button_always_asks
             _ => "goes on",
         }
     };
+    let site = async |project: &str| films(project, "film-site", "site:a").await;
     answer("film-site", &["site:b"], "allow").await;
     dash.change_settings(|s| {
         (s.approvals).insert("film-site".to_string(), ApprovalPolicy::Allow);
@@ -1563,6 +1564,22 @@ async fn a_yes_is_remembered_for_the_same_targets_and_a_risky_button_always_asks
     assert_eq!((site("p1").await, site("p2").await), ("asks", "goes on"));
     answer("film-site", &["site:a"], "allow").await;
     assert!(!dash.filming_stopped("p1"));
+
+    // Clicking in an app asks by itself, whatever the rule for recording it. Stop ends that yes.
+    answer("film-app", &["app:mail"], "allow").await;
+    dash.change_settings(|s| {
+        (s.approvals).insert("film-app".to_string(), ApprovalPolicy::Allow);
+    })
+    .await
+    .expect("rule");
+    assert_eq!(films("p1", "film-app", "app:web").await, "goes on");
+    assert_eq!(films("p1", "film-app", "drive:mail").await, "asks");
+    let drives = || dash.person_allowed("p1", "film-app", &list(&["drive:mail"]));
+    assert!(!drives());
+    answer("film-app", &["drive:mail"], "allow").await;
+    assert!(drives());
+    dash.stop_filming("p1").await.expect("stop");
+    assert!(!drives());
 
     let rule = dash.settings().approvals.get("film-risky").copied();
     assert_ne!(rule, Some(ApprovalPolicy::Allow));

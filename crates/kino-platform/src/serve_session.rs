@@ -1,7 +1,7 @@
-//! A Swift helper that stays running and answers JSON lines: `kino-recorder serve` and
-//! `kino-browser serve`. One line out is `{"id", "method", "params"}`; one line back is
-//! `{"id", "result"}` or `{"id", "error": {"message"}}`. An `{"event"}` line can come at any time,
-//! and the first line is `{"event": "ready"}`.
+//! A Swift helper that stays running and answers JSON lines: `kino-recorder serve`,
+//! `kino-browser serve` and `kino-apps serve`. One line out is `{"id", "method", "params"}`; one
+//! line back is `{"id", "result"}` or `{"id", "error": {"message"}}`. An `{"event"}` line can come
+//! at any time, and the first line is `{"event": "ready"}`.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -39,6 +39,10 @@ impl ServeSession {
         }
     }
 
+    pub(crate) fn kind(&self) -> HelperKind {
+        self.kind
+    }
+
     pub(crate) fn binary_path(&self) -> &Path {
         &self.binary_path
     }
@@ -47,13 +51,19 @@ impl ServeSession {
         PlatformError::Platform(format!("{} {what}", self.kind.binary_name()))
     }
 
+    /// `kino-apps` first puts the app it opened back in its place and quits it. For that reason
+    /// it is also never killed when kino drops it: its closed stdin ends it.
+    fn time_to_quit(&self) -> Duration {
+        Duration::from_secs(if self.kind == HelperKind::Apps { 15 } else { 2 })
+    }
+
     async fn start(&self) -> Result<Running, PlatformError> {
         let mut child = Command::new(&self.binary_path)
             .arg("serve")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .kill_on_drop(true)
+            .kill_on_drop(self.kind != HelperKind::Apps)
             .spawn()?;
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             return Err(self.failed("has no stdin or stdout"));
@@ -182,7 +192,7 @@ impl ServeSession {
         let mut slot = self.running.lock().await;
         if let Some(mut running) = slot.take() {
             drop(running.stdin);
-            let quit = tokio::time::timeout(Duration::from_secs(2), running.child.wait()).await;
+            let quit = tokio::time::timeout(self.time_to_quit(), running.child.wait()).await;
             if quit.is_err() {
                 sigkill_and_reap(&mut running.child).await;
             }

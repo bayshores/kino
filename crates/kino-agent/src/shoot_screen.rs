@@ -57,10 +57,14 @@ pub struct ShootHand {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ShootScreen {
     pub project: String,
-    /// The address the page is at.
+    /// The address the page is at, `app:<bundle id>` for a Mac app.
     pub url: String,
-    /// The page's width and height in points.
+    /// The name of the Mac app that is filmed. `None` for a page.
+    pub app: Option<String>,
+    /// The width and height of the page or the app's window in points.
     pub size: (f64, f64),
+    /// The height of the title bar in that window. The film leaves it out, and the look has it.
+    pub top: f64,
     pub now: ShootNow,
     pub wish: Option<ShootWish>,
     /// The clip the camera films.
@@ -194,7 +198,7 @@ impl AgentService {
             // Also when the shoot ends by something else before a step sees the wish.
             let known = self.dashboard_state();
             if let Err(error) = known.stop_filming(&screen.project).await {
-                eprintln!("kino: the yes to film a page was not taken back: {error}");
+                eprintln!("kino: the yes to film was not taken back: {error}");
             }
         }
         let mut too_late = false;
