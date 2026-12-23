@@ -898,7 +898,12 @@ impl TestRegion {
             ) -> *mut std::ffi::c_void;
             fn close(fd: std::ffi::c_int) -> std::ffi::c_int;
         }
-        const O_CREAT: std::ffi::c_int = 0x0200;
+        // The one flag here whose number differs: Linux reads 0x200 as "empty the file".
+        const O_CREAT: std::ffi::c_int = if cfg!(target_os = "macos") {
+            0x0200
+        } else {
+            0x40
+        };
         const O_RDWR: std::ffi::c_int = 0x0002;
         const PROT_READ_WRITE: std::ffi::c_int = 1 | 2;
         const MAP_SHARED: std::ffi::c_int = 1;
@@ -978,7 +983,8 @@ mod tests {
         assert_eq!(read_back, pixel_bytes);
     }
 
-    #[cfg(unix)]
+    // Scripts run on macOS only; elsewhere the host refuses to start.
+    #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn script_host_kills_and_respawns_when_child_hangs_past_timeout() {
         use std::os::unix::fs::PermissionsExt;
