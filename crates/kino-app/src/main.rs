@@ -20,6 +20,8 @@ use gpui::{
     WindowOptions, actions, point, prelude::*, px, size,
 };
 use kino_platform::{InstanceLock, parse_desktop_link, set_dock_badge, sync_gpui_reduce_motion};
+use kino_ui::drive::DriveStep;
+use kino_ui::fixtures::FixturePictures;
 use kino_ui::live_bridge::build_clean_empty_state;
 use kino_ui::{
     AboutKino, AppScreen, AppState, BundledFonts, CheckForUpdates, CloseWindow, CopyText, CutText,
@@ -28,8 +30,8 @@ use kino_ui::{
     OpenReleaseNotes, OpenTools, OverlayState, PasteText, RedoTurn, SelectAll, SettingsSection,
     ShowAllApps, StageMode, StartRender, StepBack, StepForward, ThemeMode, ThemePreference,
     ToggleDrawer, ToggleFollowAgent, ToggleFullScreen, TogglePlay, ToggleShortcuts, ToggleTheme,
-    ToggleTimeline, UndoTurn, ZoomWindow, capture_workspace_png, register_bundled_fonts,
-    register_workspace_keybindings,
+    ToggleTimeline, UndoTurn, ZoomWindow, capture_workspace_png, capture_workspace_png_with,
+    register_bundled_fonts, register_workspace_keybindings,
 };
 
 actions!(kino_app, [QuitApp]);
@@ -109,6 +111,7 @@ fn run_cli(args: &[String]) {
 fn run_snapshot(opts: SnapshotOptions) {
     kino_platform::notify::disable_notifications();
     kino_platform::disable_media_keys();
+    kino_platform::disable_taps();
     if let Some(script_path) = &opts.drive {
         return run_drive(&opts, script_path);
     }
@@ -126,17 +129,21 @@ fn run_snapshot(opts: SnapshotOptions) {
             .into_iter()
             .next()
             .unwrap_or(ThemeMode::Dark);
-        let mut state = build_fixture(opts.fixture.as_deref().unwrap_or("populated"));
+        let (mut state, pictures) = fixture_of(&opts).unwrap_or_else(|err| {
+            eprintln!("snapshot failed: {err}");
+            std::process::exit(1);
+        });
         state.settings.theme_mode = theme_mode;
         state.settings.theme_preference = match theme_mode {
             ThemeMode::Dark => ThemePreference::Dark,
             ThemeMode::Light => ThemePreference::Light,
         };
-        match capture_workspace_png(
+        match capture_workspace_png_with(
             state,
             opts.width.round() as u32,
             opts.height.round() as u32,
             &opts.output,
+            pictures,
         ) {
             Ok(()) => {
                 println!(
@@ -196,12 +203,19 @@ fn run_drive(opts: &SnapshotOptions, script_path: &std::path::Path) {
         .data_dir
         .clone()
         .map(|dir| DesktopRuntime::start_offscreen(dir).unwrap_or_else(|err| fail(err)));
-    let (mut state, active_doc) = match &runtime {
-        Some(rt) => rt.build_initial_state(Default::default(), Some(theme_mode)),
-        None => (
-            build_fixture(opts.fixture.as_deref().unwrap_or("populated")),
-            None,
-        ),
+    let switches = |step: &DriveStep| matches!(step, DriveStep::State(_));
+    if runtime.is_some() && (steps.iter().any(switches) || !opts.pictures.is_empty()) {
+        fail("`state` and --picture show fixtures, so they cannot go with --data-dir".into());
+    }
+    let (mut state, active_doc, pictures) = match &runtime {
+        Some(rt) => {
+            let (state, doc) = rt.build_initial_state(Default::default(), Some(theme_mode));
+            (state, doc, FixturePictures::default())
+        }
+        None => {
+            let (state, pictures) = fixture_of(opts).unwrap_or_else(|err| fail(err));
+            (state, None, pictures)
+        }
     };
     state.settings.theme_mode = theme_mode;
     state.settings.theme_preference = match theme_mode {
@@ -220,6 +234,7 @@ fn run_drive(opts: &SnapshotOptions, script_path: &std::path::Path) {
         opts.height,
         &steps,
         &opts.output,
+        pictures,
         move |view, cx| {
             if let Some(doc) = active_doc {
                 view.set_active_document(doc);
@@ -241,67 +256,10 @@ fn run_drive(opts: &SnapshotOptions, script_path: &std::path::Path) {
     }
 }
 
-fn build_fixture(name: &str) -> AppState {
-    match name.to_ascii_lowercase().as_str() {
-        "empty" | "empty-1s" => AppState::demo_empty_1s(),
-        "agent-working" => AppState::demo_agent_working(true),
-        "agent-working-file" => AppState::demo_agent_working(false),
-        "new" | "new-video" => AppState::demo_new_video(DockLayout::TahoeGlass),
-        "decision" | "try" => AppState::demo_decision_try(),
-        "reference" | "sound" => AppState::demo_reference_sound(),
-        "storyboard" => {
-            let mut s = AppState::demo_populated();
-            s.stage_mode = StageMode::Storyboard;
-            s
-        }
-        "projects" => {
-            let mut s = AppState::demo_populated();
-            s.screen = AppScreen::Projects;
-            s
-        }
-        "settings" => {
-            let mut s = AppState::demo_populated();
-            s.screen = AppScreen::Settings(SettingsSection::General);
-            s
-        }
-        "permissions" => {
-            let mut s = AppState::demo_populated();
-            s.overlay = OverlayState::Permissions;
-            s.permissions = kino_platform::MacPermissionsSnapshot {
-                screen_recording: kino_platform::PermissionStatus::Allowed,
-                input_monitoring: kino_platform::PermissionStatus::NotAsked,
-                accessibility: kino_platform::PermissionStatus::Allowed,
-                microphone: kino_platform::PermissionStatus::NotAsked,
-                notifications: kino_platform::PermissionStatus::Denied,
-                desktop: kino_platform::FolderStatus::Allowed,
-                documents: kino_platform::FolderStatus::NotChecked,
-                downloads: kino_platform::FolderStatus::Denied,
-            };
-            s.permissions_pending_restart = vec![kino_platform::PermissionKind::InputMonitoring];
-            s.permissions_can_relaunch = true;
-            s.permissions_active_step = Some(kino_platform::PermissionKind::Microphone);
-            s
-        }
-        // Activity with two found sounds to mark use or no.
-        "studying" => {
-            use kino_ui::state::FoundRef;
-            let mut s = AppState::demo_populated();
-            s.drawer_open = true;
-            s.drawer_tab = kino_ui::DrawerTab::Activity;
-            s.studying.found = ["Whoosh", "Paper swish"]
-                .into_iter()
-                .map(|title| FoundRef {
-                    id: format!("fixture:{title}"),
-                    title: title.to_string(),
-                    length_label: "0:02".to_string(),
-                    sound: true,
-                    ..FoundRef::default()
-                })
-                .collect();
-            s
-        }
-        _ => AppState::demo_populated(),
-    }
+/// The state and pictures of a `--fixture` run; a wrong name or file ends the run.
+fn fixture_of(opts: &SnapshotOptions) -> Result<(AppState, FixturePictures), String> {
+    let state = kino_ui::fixtures::fixture(opts.fixture.as_deref().unwrap_or("populated"))?;
+    Ok((state, FixturePictures::load(&opts.pictures)?))
 }
 
 fn build_snapshot_jobs(
@@ -554,13 +512,14 @@ fn run_desktop(opts: DesktopOptions) {
     };
 
     let app = gpui_platform::application();
-    let (link_tx, link_rx) = tokio::sync::mpsc::unbounded_channel::<kino_platform::DesktopLink>();
+    let (link_tx, link_rx) = tokio::sync::mpsc::unbounded_channel::<Arrival>();
+    let notice_tx = link_tx.clone();
     let link_rx = std::sync::Mutex::new(Some(link_rx));
 
     app.on_open_urls(move |urls| {
         for raw in urls {
             if let Some(link) = parse_desktop_link(&raw) {
-                let _ = link_tx.send(link);
+                let _ = link_tx.send(Arrival::Link(link));
             }
         }
     });
@@ -580,6 +539,19 @@ fn run_desktop(opts: DesktopOptions) {
         cx.bind_keys([gpui::KeyBinding::new("cmd-q", QuitApp, None)]);
         cx.on_action(|_: &QuitApp, cx| cx.quit());
         cx.set_menus(build_app_menus());
+
+        // Clicks on notifications are answered by the engine, with or without a window; only one
+        // that asks for the app brings it forward. Set before launch ends, so the click that
+        // started kino arrives too.
+        if let Some(bridge) = desktop_runtime.as_ref().map(|rt| rt.live_bridge.clone()) {
+            let notice_tx = notice_tx.clone();
+            kino_platform::notify::on_notification_answer(move |answer| {
+                let notice_tx = notice_tx.clone();
+                bridge.answer_notice(answer, move |project_id| {
+                    let _ = notice_tx.send(Arrival::Project(project_id));
+                });
+            });
+        }
 
         // Keep the single-instance lock, loopback HTTP server (runtime.json), and Tokio
         // runtime powering LiveDesktopBridge alive for the full lifetime of the app.
@@ -637,9 +609,10 @@ fn run_desktop(opts: DesktopOptions) {
                 return;
             };
 
-            // Deliver any `kino://` links queued during launch and stay subscribed (zero-poll)
-            // for every link arriving while kino runs, opening the window again if it was closed.
-            while let Some(link) = rx.recv().await {
+            // Deliver any `kino://` links and notification clicks queued during launch and stay
+            // subscribed (zero-poll) for every one arriving while kino runs, opening the window
+            // again if it was closed.
+            while let Some(arrival) = rx.recv().await {
                 let shown = cx.update(workspace_window);
                 let window_handle = match shown {
                     Some(handle) => handle,
@@ -652,13 +625,24 @@ fn run_desktop(opts: DesktopOptions) {
                     cx.activate(true);
                     let _ = window_handle.update(cx, |view, window, cx| {
                         window.activate_window();
-                        view.handle_desktop_link(link, cx);
+                        match arrival {
+                            Arrival::Link(link) => view.handle_desktop_link(link, cx),
+                            Arrival::Project(id) if id.is_empty() => {}
+                            Arrival::Project(id) => view.open_project_by_id(id, cx),
+                        }
                     });
                 });
             }
         })
         .detach();
     });
+}
+
+/// Something outside the window that brings kino forward.
+enum Arrival {
+    Link(kino_platform::DesktopLink),
+    /// The project a notification was about; empty when it named none.
+    Project(String),
 }
 
 /// What a workspace window is opened with, at launch and again after it was closed.
@@ -738,6 +722,7 @@ fn open_workspace_window(
                 if let Some(bridge) = live_bridge {
                     view.attach_live_bridge(bridge, cx);
                     view.turn_on_sound();
+                    view.rise_from_dark();
                     view.open_permissions_if_needed(cx);
                 }
                 view

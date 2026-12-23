@@ -120,6 +120,15 @@ mod audit {
         });
     }
 
+    /// Builds a page that only shows while it leaves (a still copy whose controls do nothing):
+    /// the controls in it claim no job, so they never clash with the page that replaces it.
+    pub fn without_claims<R>(build: impl FnOnce() -> R) -> R {
+        let held = ACTIVE_AUDIT.take();
+        let built = build();
+        ACTIVE_AUDIT.set(held);
+        built
+    }
+
     pub fn finish_screen_audit() -> Vec<DuplicateControl> {
         ACTIVE_AUDIT.with(|slot| {
             slot.borrow_mut()
@@ -130,7 +139,7 @@ mod audit {
 }
 
 #[cfg(any(debug_assertions, test))]
-pub use audit::{begin_screen_audit, claim_control, finish_screen_audit};
+pub use audit::{begin_screen_audit, claim_control, finish_screen_audit, without_claims};
 
 #[cfg(not(any(debug_assertions, test)))]
 #[inline]
@@ -139,6 +148,12 @@ pub fn begin_screen_audit(_screen: &'static str) {}
 #[cfg(not(any(debug_assertions, test)))]
 #[inline]
 pub fn claim_control(_role: ControlRole, _id: &'static str) {}
+
+#[cfg(not(any(debug_assertions, test)))]
+#[inline]
+pub fn without_claims<R>(build: impl FnOnce() -> R) -> R {
+    build()
+}
 
 #[cfg(not(any(debug_assertions, test)))]
 #[inline]
@@ -162,11 +177,11 @@ mod tests {
             "PointAgentModels",
             "agent menu keeps one size: headless_render steady:agent-menu",
         ),
-        (
-            "HoverControl",
-            "top bar names float below the buttons and take no room",
-        ),
         ("HoverTool", "the tool card badge is absolutely placed"),
+        (
+            "WatchDecisionOption",
+            "sizes come from the window alone and the outline is absolutely placed",
+        ),
     ];
 
     /// Calls whose first argument is an id that keeps motion state between frames.
@@ -183,6 +198,8 @@ mod tests {
         "hover_wash(",
         "text_swap(",
         "steady_rim(",
+        "cinema::button(",
+        "cinema::choice_row(",
     ];
 
     /// Names that mean "position in a list", not "which item".
@@ -413,6 +430,31 @@ mod tests {
         );
     }
 
+    /// A box with the pointing hand that does not say to a screen reader what it is.
+    fn silent_control(lines: &[String], i: usize) -> bool {
+        let depth = |line: &str| line.len() - line.trim_start().len();
+        let here = depth(&lines[i]);
+        // The calls on the same box: what is deeper is inside one of them.
+        let same = |line: &String| line.trim().is_empty() || depth(line) >= here;
+        // The line the calls hang from counts too (`el.control(..)`).
+        let from = (0..i).rev().find(|&j| !same(&lines[j])).unwrap_or(0);
+        let below = lines[i..].iter().take_while(|line| same(line));
+        lines[i].trim_start().starts_with(".cursor_pointer()")
+            && !lines[i - 1].contains("reach: allow")
+            && !lines[from..i].iter().chain(below).any(|line| {
+                depth(line) <= here && (line.contains("role(") || line.contains(".control("))
+            })
+    }
+
+    #[test]
+    fn every_clickable_box_has_a_role() {
+        assert_none(
+            "clickable boxes a screen reader cannot find: add .control(role, name, theme) \
+             (reach.rs), or .role() and .aria_label():",
+            hits(&sources(), silent_control),
+        );
+    }
+
     #[test]
     fn each_rule_catches_its_pattern() {
         let lines = |s: &str| s.lines().map(str::to_owned).collect::<Vec<_>>();
@@ -434,9 +476,31 @@ mod tests {
         assert!(id_by_position(&slot, 0));
         let item = lines("tween_on((\"chip-tone\", shot.id), active, move |t| {");
         assert!(!id_by_position(&item, 0));
+        let silent = lines("div()\n    .id(1)\n    .cursor_pointer()\n    .on_click(go)");
+        assert!(silent_control(&silent, 2));
+        let named = lines("div()\n    .control(role, name, theme)\n    .cursor_pointer()");
+        assert!(!silent_control(&named, 2));
         let mut allowed_line = bold.clone();
         allowed_line[0].push_str(" // steady-layout: allow fixed-width cell");
         assert!(allowed(&allowed_line, 0));
+    }
+
+    #[test]
+    fn every_module_file_is_scanned() {
+        let all = sources();
+        for source in &all {
+            for line in &source.lines {
+                let Some(rest) = line.trim().strip_prefix("#[path = \"") else {
+                    continue;
+                };
+                let file = rest.trim_end_matches("\"]");
+                assert!(
+                    all.iter().any(|s| s.file == file),
+                    "{} loads {file}, which is not right in src/, so no rule here reads it",
+                    source.file
+                );
+            }
+        }
     }
 
     #[test]
@@ -910,6 +974,23 @@ mod tests {
         bad
     }
 
+    /// Letters drawn by hand look childish on a control: the lettering plays over the stage only.
+    #[test]
+    fn drawn_lettering_stays_off_buttons_and_panels() {
+        let mut bad = Vec::new();
+        for source in sources() {
+            let on_stage = ["lettering.rs", "stage_word.rs", "stage_film.rs"]
+                .iter()
+                .any(|file| source.file.ends_with(file));
+            for (ix, line) in source.lines.iter().enumerate() {
+                if !on_stage && line.contains("render_word(") {
+                    bad.push(format!("  {}:{}", source.file, ix + 1));
+                }
+            }
+        }
+        assert_none("R10: drawn lettering outside the stage.", bad);
+    }
+
     #[test]
     fn no_corner_frame_brackets() {
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -956,11 +1037,8 @@ mod tests {
         );
         assert!(!check_corner_frame_brackets_svg("corners.svg", bad_four_l_svg).is_empty());
         assert!(
-            !check_corner_frame_brackets_rs(
-                "desk_wordmark.rs",
-                "raw.replace(\"{TICK}\", \"#fff\")"
-            )
-            .is_empty()
+            !check_corner_frame_brackets_rs("lettering.rs", "raw.replace(\"{TICK}\", \"#fff\")")
+                .is_empty()
         );
         assert!(
             !check_corner_frame_brackets_rs("desk_view.rs", "let s = \"\u{250c} title \u{2518}\";")

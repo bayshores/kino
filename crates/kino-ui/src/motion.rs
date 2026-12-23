@@ -20,11 +20,57 @@ use gpui::{
     Point, Position, Size, Style, Window,
 };
 
+thread_local! {
+    /// The time a drive script says it is, while one runs on this thread.
+    static SCRIPT_TIME: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// The one clock of every animation in the window. It is the real time, except while a drive
+/// script runs: then it moves only by the script's own steps, so a photographed strip shows
+/// exact moments however long the pictures take. Use it instead of `Instant::now()`.
+pub fn now() -> Instant {
+    SCRIPT_TIME.get().unwrap_or_else(Instant::now)
+}
+
+/// How long ago `then` was, on the same clock as `now`.
+pub fn since(then: Instant) -> Duration {
+    now().saturating_duration_since(then)
+}
+
+/// Holds the clock on this thread for a drive script until the returned guard is dropped.
+pub(crate) fn hold_clock() -> HeldClock {
+    SCRIPT_TIME.set(Some(now()));
+    HeldClock(())
+}
+
+/// A clock that stands still between `advance` calls.
+pub(crate) struct HeldClock(());
+
+impl HeldClock {
+    pub(crate) fn advance(&self, by: Duration) {
+        SCRIPT_TIME.set(Some(now() + by));
+    }
+}
+
+impl Drop for HeldClock {
+    fn drop(&mut self) {
+        SCRIPT_TIME.set(None);
+    }
+}
+
 /// Standard ease-out curve (`cubic-bezier(0.2, 0.0, 0.0, 1.0)`): swift start, silky settle.
 pub const EASE_OUT: CubicBezier = CubicBezier::new(0.2, 0.0, 0.0, 1.0);
 
 /// Standard ease-in curve (`cubic-bezier(0.4, 0.0, 1.0, 1.0)`): crisp, clean exit.
 pub const EASE_IN: CubicBezier = CubicBezier::new(0.4, 0.0, 1.0, 1.0);
+
+/// Travel curve (`cubic-bezier(0.45, 0.0, 0.1, 1.0)`): a long soft start and a gentle landing, for
+/// anything that crosses the window (`MotionSpec::TRAVEL`).
+pub const EASE_TRAVEL: CubicBezier = CubicBezier::new(0.45, 0.0, 0.1, 1.0);
+
+/// Light curve (`cubic-bezier(0.4, 0.0, 0.3, 1.0)`): even and slow, for the color of the window
+/// changing (`MotionSpec::LIGHT`).
+pub const EASE_LIGHT: CubicBezier = CubicBezier::new(0.4, 0.0, 0.3, 1.0);
 
 /// Maximum opacity fade duration when Reduce Motion is enabled.
 pub const REDUCED_FADE: Duration = Duration::from_millis(100);
@@ -33,6 +79,19 @@ pub const REDUCED_FADE: Duration = Duration::from_millis(100);
 pub struct MotionSpec;
 
 impl MotionSpec {
+    /// A picture or a page crossing the window (`EASE_TRAVEL`).
+    pub const TRAVEL: Duration = Duration::from_millis(900);
+    /// The window's light changing color (`EASE_LIGHT`).
+    pub const LIGHT: Duration = Duration::from_millis(1400);
+    /// Words, panels and overlays arriving.
+    pub const REVEAL: Duration = Duration::from_millis(550);
+    /// The light in a button coming up under the pointer.
+    pub const HOVER: Duration = Duration::from_millis(350);
+    /// Anything going away.
+    pub const LEAVE: Duration = Duration::from_millis(400);
+    /// The wait between one item of a group and the next.
+    pub const STAGGER: Duration = Duration::from_millis(35);
+
     /// Page / screen swap arrival (`260ms` ease-out, `10px` rise).
     pub const PAGE_ENTER: Duration = Duration::from_millis(260);
     pub const SCREEN_FADE: Duration = Self::PAGE_ENTER;
@@ -42,8 +101,8 @@ impl MotionSpec {
     pub const TAB_ENTER: Duration = Duration::from_millis(220);
     pub const TAB_RISE_PX: f32 = 7.0;
 
-    /// Drawer width and Timeline height smooth glide (`220ms` ease-out).
-    pub const PANEL_GLIDE: Duration = Duration::from_millis(220);
+    /// Drawer width and Timeline height smooth glide (ease-out).
+    pub const PANEL_GLIDE: Duration = Self::REVEAL;
 
     /// Popover (`Share`, `ProjectSwitcher`, `RenderMenu`, `NewVideoPopover`) enter/leave.
     pub const POP_ENTER: Duration = Duration::from_millis(210);
@@ -58,10 +117,13 @@ impl MotionSpec {
     pub const DIALOG_LEAVE: Duration = Duration::from_millis(110);
     pub const DIALOG_RISE_PX: f32 = 10.0;
 
-    /// The videos page growing out of the Home pill (`340ms` ease-out) and folding back into
-    /// it (`230ms` ease-in-out).
-    pub const VAULT_ENTER: Duration = Duration::from_millis(340);
-    pub const VAULT_EXIT: Duration = Duration::from_millis(230);
+    /// The videos page growing out of the Home pill and folding back into it (`EASE_TRAVEL`).
+    pub const VAULT_ENTER: Duration = Self::TRAVEL;
+    pub const VAULT_EXIT: Duration = Duration::from_millis(650);
+
+    /// A settings panel opening over the page and closing again.
+    pub const OVERLAY_ENTER: Duration = Self::REVEAL;
+    pub const OVERLAY_LEAVE: Duration = Self::LEAVE;
 
     /// Morphing hover button expansion (`170ms` ease-out) and optical switch thumb slide (`150ms`).
     pub const HOVER_MORPH: Duration = Duration::from_millis(170);
@@ -279,20 +341,15 @@ impl AnimatedFloat {
         }
     }
 
-    /// Animates the videos page growing out of the Home pill (`VAULT_ENTER`, ease-out) and
-    /// folding back into it (`VAULT_EXIT`, ease-in-out).
+    /// Animates the videos page growing out of the Home pill (`VAULT_ENTER`) and folding back
+    /// into it (`VAULT_EXIT`), both on the travel curve.
     pub fn animate_vault(&mut self, open: bool, now: Instant, reduce_motion: bool) {
-        if open {
-            self.animate_to_with_curve(1.0, MotionSpec::VAULT_ENTER, EASE_OUT, now, reduce_motion);
+        let (target, duration) = if open {
+            (1.0, MotionSpec::VAULT_ENTER)
         } else {
-            self.animate_to_with_curve(
-                0.0,
-                MotionSpec::VAULT_EXIT,
-                EASE_IN_OUT,
-                now,
-                reduce_motion,
-            );
-        }
+            (0.0, MotionSpec::VAULT_EXIT)
+        };
+        self.animate_to_with_curve(target, duration, EASE_TRAVEL, now, reduce_motion);
     }
 
     /// Animates an anchored popover using `POPOVER_ENTER` (`160ms`) and `POPOVER_EXIT` (`110ms`).
@@ -324,7 +381,7 @@ impl AnimatedFloat {
 
     /// Samples the current value and requests the next GPUI frame strictly while in flight.
     pub fn sample(&mut self, window: &mut Window, reduce_motion: bool) -> f32 {
-        let now = Instant::now();
+        let now = now();
         let (val, running) = self.value_at(now, reduce_motion);
         if running {
             window.request_animation_frame();
@@ -392,12 +449,12 @@ impl SurfaceReveal {
         }
         if self.first_frame {
             self.first_frame = false;
-            self.started_at = Some(Instant::now());
+            self.started_at = Some(now());
         }
         let Some(start) = self.started_at else {
             return (1.0, 0.0);
         };
-        let elapsed = Instant::now().saturating_duration_since(start);
+        let elapsed = now().saturating_duration_since(start);
         let (alpha, alpha_running) = sample_progress(
             elapsed,
             self.duration,
@@ -454,7 +511,7 @@ pub fn sample_overlay_motion(
     let Some(start) = started_at else {
         return (OverlayMotion::default(), false);
     };
-    let elapsed = Instant::now().saturating_duration_since(start);
+    let elapsed = now().saturating_duration_since(start);
 
     if closing {
         let leave = if is_dialog {
@@ -585,7 +642,7 @@ impl AnimatedChannelMap {
     ) {
         let key = key.into();
         let dur = self.default_duration;
-        let now = Instant::now();
+        let now = now();
         let entry = self
             .channels
             .entry(key)
@@ -603,7 +660,7 @@ impl AnimatedChannelMap {
     ) {
         let key = key.into();
         let start = self.default_start;
-        let now = Instant::now();
+        let now = now();
         let entry = self
             .channels
             .entry(key)
@@ -622,7 +679,7 @@ impl AnimatedChannelMap {
     ) {
         let key = key.into();
         let start = self.default_start;
-        let now = Instant::now();
+        let now = now();
         let entry = self
             .channels
             .entry(key)
@@ -635,7 +692,7 @@ impl AnimatedChannelMap {
         let key = key.into();
         let dur = self.default_duration;
         if let Some(entry) = self.channels.get_mut(&key) {
-            entry.animate_to(target, Instant::now(), reduce_motion);
+            entry.animate_to(target, now(), reduce_motion);
         } else {
             self.channels
                 .insert(key, AnimatedFloat::settled(target, dur));
@@ -782,7 +839,7 @@ const WASH_CELLS_MAX: usize = 96;
 impl MotionSpec {
     /// Pointer feedback: quick in, slower out, sharp press, soft release.
     /// A selection pill sliding from one option to the next.
-    pub const SELECT_SLIDE: Duration = Duration::from_millis(240);
+    pub const SELECT_SLIDE: Duration = Self::HOVER;
     pub const HOVER_IN: Duration = Duration::from_millis(110);
     pub const HOVER_OUT: Duration = Duration::from_millis(240);
     pub const PRESS_IN: Duration = Duration::from_millis(60);
@@ -923,7 +980,7 @@ fn track_pointer(
         cell.down = false;
     }
     let pressed = hovered && cell.down;
-    let now = Instant::now();
+    let now = now();
     let reduce_motion = motion_reduced(cx);
 
     let glide = |slot: &mut Option<AnimatedFloat>, on: bool, enter: Duration, exit: Duration| {
@@ -1170,19 +1227,13 @@ impl Element for LoopCanvas {
         let armed_at = window.with_element_state(id, |state: Option<ArmedAt>, _| {
             let at = match (active, state.unwrap_or_default().0) {
                 (true, Some(at)) => Some(at),
-                (true, None) => Some(Instant::now()),
+                (true, None) => Some(now()),
                 (false, _) => None,
             };
             (at, ArmedAt(at))
         });
         let reduce = motion_reduced(cx);
-        let age = armed_at.map(|at| {
-            if reduce {
-                0.0
-            } else {
-                at.elapsed().as_secs_f32()
-            }
-        });
+        let age = armed_at.map(|at| if reduce { 0.0 } else { since(at).as_secs_f32() });
         if !reduce && age.is_some() {
             window.request_animation_frame();
         }
@@ -1260,7 +1311,7 @@ impl Element for SparkCanvas {
         let armed_at = window.with_element_state(id, |state: Option<ArmedAt>, _| {
             let at = match (armed, state.unwrap_or_default().0) {
                 (true, Some(at)) => Some(at),
-                (true, None) => Some(Instant::now()),
+                (true, None) => Some(now()),
                 (false, _) => None,
             };
             (at, ArmedAt(at))
@@ -1270,7 +1321,7 @@ impl Element for SparkCanvas {
             if reduce {
                 self.burst
             } else {
-                at.elapsed().as_secs_f32()
+                since(at).as_secs_f32()
             }
         });
         if !reduce && age.is_some_and(|age| age < self.burst || hover_t > 0.0) {
@@ -1360,7 +1411,7 @@ impl Element for GlideCanvas {
         let Some(id) = id else { return };
         let target = self.target;
         let duration = self.duration;
-        let now = Instant::now();
+        let now = now();
         let reduce_motion = motion_reduced(cx);
         let (value, running) = window.with_element_state(id, |state: Option<AnimatedFloat>, _| {
             let mut anim = state.unwrap_or_else(|| AnimatedFloat::settled(target, duration));
@@ -1476,7 +1527,7 @@ impl<E: gpui::Styled + IntoElement + 'static> Element for Entrance<E> {
         let progress = match global_id {
             Some(global_id) if !reduce && !self.settled => {
                 window.with_element_state(global_id, |phase: Option<EntrancePhase>, window| {
-                    let now = Instant::now();
+                    let now = now();
                     let (progress, next) = match phase {
                         None => (0.0, EntrancePhase::FirstFrame),
                         Some(EntrancePhase::FirstFrame) => (0.0, EntrancePhase::Running(now)),
@@ -1582,7 +1633,7 @@ mod tests {
         assert!(bounds_differ(from, to));
         assert!(!bounds_differ(to, at(120.3, 110.0)));
 
-        let start = Instant::now();
+        let start = now();
         assert_eq!(slide_progress(start, start), 0.0);
         assert_eq!(slide_progress(start, start + MotionSpec::SELECT_SLIDE), 1.0);
         let half = slide_progress(start, start + MotionSpec::SELECT_SLIDE / 2);
@@ -1627,7 +1678,7 @@ mod tests {
 
     #[test]
     fn animated_float_retargets_smoothly_without_jumping() {
-        let t0 = Instant::now();
+        let t0 = now();
         let mut val = AnimatedFloat::settled(0.0, Duration::from_millis(200));
         val.animate_to(100.0, t0, false);
         let (mid, running) = val.value_at(t0 + Duration::from_millis(60), false);
@@ -1648,38 +1699,29 @@ mod tests {
         let mut map = AnimatedChannelMap::new(MotionSpec::HOVER_MORPH);
         // Unseen key must start from 0.0 and smoothly animate on its very first hover.
         map.set_target("pause", 1.0, false);
-        let (mid, running) = map.value_at(
-            "pause",
-            0.0,
-            Instant::now() + Duration::from_millis(60),
-            false,
-        );
+        let (mid, running) = map.value_at("pause", 0.0, now() + Duration::from_millis(60), false);
         assert!(running);
         assert!(mid > 0.2 && mid < 1.0);
 
-        let (reduced, reduced_running) = map.value_at(
-            "pause",
-            0.0,
-            Instant::now() + Duration::from_millis(5),
-            true,
-        );
+        let (reduced, reduced_running) =
+            map.value_at("pause", 0.0, now() + Duration::from_millis(5), true);
         assert_eq!(reduced, 1.0);
         assert!(!reduced_running);
     }
 
     #[test]
     fn animated_vault_uses_asymmetric_enter_and_exit_durations() {
-        let t0 = Instant::now();
+        let t0 = now();
         let mut vault = AnimatedFloat::settled(0.0, MotionSpec::VAULT_ENTER);
         vault.animate_vault(true, t0, false);
-        let (mid_open, open_run) = vault.value_at(t0 + Duration::from_millis(120), false);
+        let (mid_open, open_run) = vault.value_at(t0 + MotionSpec::VAULT_ENTER / 2, false);
         assert!(open_run);
         assert!(mid_open > 0.5 && mid_open < 1.0);
 
         // Settle open, then fold back into the pill with the shorter VAULT_EXIT.
         let t1 = t0 + MotionSpec::VAULT_ENTER + Duration::from_millis(20);
         vault.animate_vault(false, t1, false);
-        let (mid_close, close_run) = vault.value_at(t1 + Duration::from_millis(75), false);
+        let (mid_close, close_run) = vault.value_at(t1 + MotionSpec::VAULT_EXIT / 3, false);
         assert!(close_run);
         assert!(mid_close > 0.1 && mid_close < 0.95);
         let (done_close, done_run) = vault.value_at(
@@ -2073,7 +2115,7 @@ impl Element for SlideThumb {
             f32::from(bounds.origin.x).round() as i32,
             f32::from(bounds.origin.y).round() as i32,
         );
-        let now = Instant::now();
+        let now = now();
         let reduce_motion = motion_reduced(cx);
 
         let known = state.borrow().get(&key).copied();
@@ -2211,7 +2253,7 @@ fn glide_state(
 ) -> f32 {
     let Some(id) = id else { return target };
     let reduce_motion = motion_reduced(cx);
-    let now = Instant::now();
+    let now = now();
     let (value, running) = window.with_element_state(id, |state: Option<AnimatedFloat>, _| {
         let mut anim =
             state.unwrap_or_else(|| AnimatedFloat::settled(start.unwrap_or(target), rise.0));
@@ -2693,6 +2735,7 @@ impl Element for EaseSize {
 pub struct TextSwap {
     id: ElementId,
     text: gpui::SharedString,
+    spoken: bool,
 }
 
 /// A label whose words change with state (a count, a status, a name).
@@ -2700,6 +2743,15 @@ pub fn text_swap(id: impl Into<ElementId>, text: impl Into<gpui::SharedString>) 
     TextSwap {
         id: id.into(),
         text: text.into(),
+        spoken: false,
+    }
+}
+
+impl TextSwap {
+    /// A screen reader reads the words too. Not for words inside a button that has a name.
+    pub fn spoken(mut self) -> Self {
+        self.spoken = true;
+        self
     }
 }
 
@@ -2713,7 +2765,7 @@ struct TextSwapState {
 
 impl MotionSpec {
     /// Words replacing other words in a label.
-    pub const TEXT_SWAP: Duration = Duration::from_millis(200);
+    pub const TEXT_SWAP: Duration = Duration::from_millis(420);
     pub const TEXT_SWAP_PX: f32 = 5.0;
 }
 
@@ -2759,6 +2811,14 @@ impl Element for TextSwap {
     type RequestLayoutState = AnyElement;
     type PrepaintState = ();
 
+    fn a11y_role(&self) -> Option<gpui::Role> {
+        self.spoken.then_some(gpui::Role::Label)
+    }
+
+    fn write_a11y_info(&self, node: &mut gpui::accesskit::Node) {
+        node.set_value(self.text.to_string());
+    }
+
     fn id(&self) -> Option<ElementId> {
         Some(self.id.clone())
     }
@@ -2781,7 +2841,7 @@ impl Element for TextSwap {
         let (previous, progress) = match global_id {
             Some(global_id) => {
                 window.with_element_state(global_id, |state: Option<TextSwapState>, window| {
-                    let now = Instant::now();
+                    let now = now();
                     let mut state = state.unwrap_or_else(|| TextSwapState {
                         shown: text.clone(),
                         previous: None,
@@ -2922,7 +2982,7 @@ impl Element for HoverTween {
         let value = match global_id {
             Some(global_id) => {
                 window.with_element_state(global_id, |state: Option<HoverTweenState>, window| {
-                    let now = Instant::now();
+                    let now = now();
                     let mut state = state.unwrap_or(HoverTweenState {
                         amount: AnimatedFloat::settled(0.0, MotionSpec::HOVER_IN),
                         hovered: false,
@@ -3028,7 +3088,7 @@ mod state_change_tests {
 
     #[test]
     fn text_swap_runs_once_and_ends() {
-        let start = Instant::now();
+        let start = now();
         assert_eq!(text_swap_progress(start, start), (0.0, true));
         let (mid, running) = text_swap_progress(start, start + MotionSpec::TEXT_SWAP / 2);
         assert!(running && mid > 0.5 && mid < 1.0);
@@ -3192,7 +3252,7 @@ impl<K: Clone + PartialEq + 'static> Element for KeyFade<K> {
         let (previous, progress) = match global_id {
             Some(global_id) => {
                 window.with_element_state(global_id, |state: Option<KeyFadeState<K>>, window| {
-                    let now = Instant::now();
+                    let now = now();
                     let mut state = state.unwrap_or_else(|| KeyFadeState {
                         shown: key.clone(),
                         previous: None,
@@ -3259,7 +3319,7 @@ mod key_fade_tests {
 
     #[test]
     fn fade_progress_runs_for_its_duration() {
-        let start = Instant::now();
+        let start = now();
         let d = Duration::from_millis(180);
         assert_eq!(fade_progress(start, start, d), (0.0, true));
         assert_eq!(fade_progress(start, start + d, d), (1.0, false));
@@ -3383,11 +3443,11 @@ impl<T: Clone + 'static> Element for PresenceKeep<T> {
 
 impl MotionSpec {
     /// A video's editor opening out of the card or menu row that was picked.
-    pub const PAGE_GROW: Duration = Duration::from_millis(360);
+    pub const PAGE_GROW: Duration = Self::TRAVEL;
     /// A menu unfolding from the corner of the control that opened it.
     pub const MENU_UNFOLD: Duration = Duration::from_millis(170);
     /// The editor's panels sliding in from their edges as it grows, one after another.
-    pub const PANEL_STAGGER: Duration = Duration::from_millis(35);
+    pub const PANEL_STAGGER: Duration = Self::STAGGER;
     /// How much of a menu shows on its first frame (it unfolds from there).
     pub const MENU_UNFOLD_FROM: f32 = 0.82;
     /// Cards of a grid arriving one after another: per row, per column, longest wait.
@@ -3416,7 +3476,7 @@ pub fn panel_settle_left(elapsed: Duration, wait: Duration) -> f32 {
         .as_secs_f32()
         .max(0.001);
     let t = elapsed.saturating_sub(wait).as_secs_f32() / run;
-    1.0 - EASE_OUT.sample(t.clamp(0.0, 1.0))
+    1.0 - EASE_TRAVEL.sample(t.clamp(0.0, 1.0))
 }
 
 /// The visible window of a growing page at `t` (0 = the opener's rectangle, 1 = the page).
@@ -3542,8 +3602,52 @@ fn dilate(bounds: Bounds<Pixels>, by: f32) -> Bounds<Pixels> {
 const PLACES_MAX: usize = 128;
 
 thread_local! {
-    /// Where each `remember_place` element was drawn last, in window coordinates.
-    static PLACES: RefCell<HashMap<String, Bounds<Pixels>>> = RefCell::new(HashMap::new());
+    /// Where each `remember_place` element was drawn last, in window coordinates, and in which
+    /// drawn frame.
+    static PLACES: RefCell<HashMap<String, (Bounds<Pixels>, u64)>> =
+        RefCell::new(HashMap::new());
+    /// Counts drawn frames (`next_place_frame`), so an old place is told from a current one.
+    static PLACE_FRAME: Cell<u64> = const { Cell::new(0) };
+    /// Places whose picture or words are in the air right now, with the opacity of what is
+    /// there (`hide_places`).
+    static AWAY: RefCell<Vec<(String, f32)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The `remember_place` key of the first thing the person said in the side panel: a new video's
+/// prompt flies there from Home.
+pub const FIRST_BUBBLE_PLACE: &str = "first-bubble";
+
+/// Counts one drawn frame. The workspace calls it at the start of each draw.
+pub fn next_place_frame() {
+    PLACE_FRAME.with(|frame| frame.set(frame.get() + 1));
+}
+
+/// Where the `remember_place` element for `key` is on screen: drawn in this frame or the last
+/// one. `None` when it was drawn on a page that is gone, or never.
+pub fn place_on_screen(key: &str) -> Option<Bounds<Pixels>> {
+    let frame = PLACE_FRAME.with(Cell::get);
+    PLACES.with(|places| {
+        let places = places.borrow();
+        let (bounds, drawn) = places.get(key)?;
+        (drawn + 1 >= frame).then_some(*bounds)
+    })
+}
+
+/// The places that are empty or half shown in this frame, because what belongs there is still in
+/// the air, each with its opacity. Replaces the ones named before.
+pub fn hide_places(places: Vec<(String, f32)>) {
+    AWAY.with(|away| *away.borrow_mut() = places);
+}
+
+/// The opacity for what sits in the place `key`: 1, or less while a copy of it is in the air.
+/// Whatever calls `remember_place` for something that flies puts this on it.
+pub fn place_opacity(key: &str) -> f32 {
+    AWAY.with(|away| {
+        let away = away.borrow();
+        away.iter()
+            .find(|(other, _)| other == key)
+            .map_or(1.0, |(_, opacity)| *opacity)
+    })
 }
 
 /// Fills its parent and notes where that is drawn under `key`, so a page opened from it can
@@ -3558,7 +3662,7 @@ pub fn remember_place(key: impl Into<String>) -> impl IntoElement {
                 if places.len() >= PLACES_MAX && !places.contains_key(&key) {
                     places.clear();
                 }
-                places.insert(key, bounds);
+                places.insert(key, (bounds, PLACE_FRAME.with(Cell::get)));
             });
         },
         |_, _, _, _| {},
@@ -3576,7 +3680,7 @@ pub fn forget_place(key: &str) {
 
 /// Where the `remember_place` element for `key` was drawn last, if it was.
 pub fn remembered_place(key: &str) -> Option<Bounds<Pixels>> {
-    PLACES.with(|places| places.borrow().get(key).copied())
+    PLACES.with(|places| places.borrow().get(key).map(|(bounds, _)| *bounds))
 }
 
 thread_local! {
@@ -3606,6 +3710,7 @@ pub struct GrowClip {
     progress: f32,
     bleed: f32,
     fill: Option<Hsla>,
+    wash: Option<gpui::Background>,
     rim: Option<Hsla>,
     radius: f32,
     element: Option<AnyElement>,
@@ -3618,6 +3723,7 @@ pub fn grow_clip(from: Bounds<Pixels>, progress: f32, element: impl IntoElement)
         progress,
         bleed: 0.0,
         fill: None,
+        wash: None,
         rim: None,
         radius: 0.0,
         element: Some(element.into_any_element()),
@@ -3634,6 +3740,12 @@ impl GrowClip {
     /// Paints this color inside the window first, so whatever is under the page stays hidden.
     pub fn fill(mut self, color: Hsla) -> Self {
         self.fill = Some(color);
+        self
+    }
+
+    /// Paints this light over the fill; it grows with the window.
+    pub fn wash(mut self, light: impl Into<gpui::Background>) -> Self {
+        self.wash = Some(light.into());
         self
     }
 
@@ -3706,7 +3818,8 @@ impl Element for GrowClip {
         };
         let radius = gpui::Corners::all(gpui::px(self.radius));
         window.with_content_mask(Some(gpui::ContentMask { bounds: mask }), |window| {
-            if let Some(fill) = self.fill {
+            let fill = self.fill.map(gpui::Background::from);
+            for fill in fill.into_iter().chain(self.wash) {
                 window.paint_quad(gpui::quad(
                     frame,
                     radius,
@@ -3841,7 +3954,7 @@ impl Element for Unfold {
         let progress = match id {
             Some(id) if !motion_reduced(cx) => {
                 window.with_element_state(id, |phase: Option<UnfoldPhase>, window| {
-                    let now = Instant::now();
+                    let now = now();
                     let (progress, next) = match phase {
                         None => (0.0, UnfoldPhase::FirstFrame),
                         Some(UnfoldPhase::FirstFrame) => (0.0, UnfoldPhase::Running(now)),
@@ -3898,5 +4011,512 @@ impl Element for Unfold {
             }
             None => element.paint(window, cx),
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Soft values: position and speed both carry over when the target changes
+// ---------------------------------------------------------------------------
+//
+// `AnimatedFloat` restarts its curve from a standstill when it is sent somewhere else mid-move.
+// A `SoftValue` is a critically damped spring: it never overshoots from rest, and a new target
+// bends the move already under way instead of stopping it.
+
+/// When a `SoftValue`'s clock runs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum SoftClock {
+    Rest,
+    /// Sent off, not drawn yet.
+    Armed,
+    /// The starting pose was drawn; the clock starts with the next frame, so a slow first frame
+    /// cannot eat the move.
+    FirstFrame,
+    Running(Instant),
+}
+
+/// How far the first moving frame is into the move, so the second drawn frame already moves.
+const SOFT_FIRST_STEP: Duration = Duration::from_millis(16);
+
+/// How long a fading `SoftValue` takes under Reduce Motion (it ends within `REDUCED_FADE`).
+const SOFT_REDUCED: Duration = Duration::from_millis(70);
+
+/// A number that travels to its target softly and keeps its speed when the target changes.
+/// Keep one in the view's state, call `set` whenever the target may have changed (the same target
+/// again does nothing) and `sample` once per frame. It asks for frames only while it moves.
+#[derive(Clone, Copy, Debug)]
+pub struct SoftValue {
+    target: f32,
+    /// Distance from the target and speed (per second) when the clock started.
+    offset: f32,
+    speed: f32,
+    clock: SoftClock,
+    settle: Duration,
+    /// The settle time of the move under way (shorter while fading under Reduce Motion).
+    pace: Duration,
+    /// Close enough to the target to stop.
+    rest: f32,
+    travel: MotionTravel,
+}
+
+impl SoftValue {
+    /// A place or size, at rest at `value`. A move covers 99% of its way in `settle`. Under Reduce
+    /// Motion it jumps.
+    pub fn new(value: f32, settle: Duration) -> Self {
+        Self {
+            target: value,
+            offset: 0.0,
+            speed: 0.0,
+            clock: SoftClock::Rest,
+            settle,
+            pace: settle,
+            rest: 0.0,
+            travel: MotionTravel::Place,
+        }
+    }
+
+    /// An opacity, color or strength, at rest at `value`. Under Reduce Motion it still fades, in
+    /// at most 0.1 s.
+    pub fn fade(value: f32, settle: Duration) -> Self {
+        Self {
+            travel: MotionTravel::Tone,
+            ..Self::new(value, settle)
+        }
+    }
+
+    /// Where it is going, or where it rests.
+    pub fn target(&self) -> f32 {
+        self.target
+    }
+
+    /// Whether it still moves (or is about to).
+    pub fn is_moving(&self) -> bool {
+        self.clock != SoftClock::Rest
+    }
+
+    /// Puts it at `value` with no move.
+    pub fn snap(&mut self, value: f32) {
+        self.target = value;
+        self.offset = 0.0;
+        self.speed = 0.0;
+        self.clock = SoftClock::Rest;
+    }
+
+    /// Sends it to `target`. Mid-move it keeps its place and speed.
+    pub fn set(&mut self, target: f32, now: Instant) {
+        self.set_over(target, self.settle, now);
+    }
+
+    /// `set` with its own settle time, for a move that arrives and leaves at different paces.
+    pub fn set_over(&mut self, target: f32, settle: Duration, now: Instant) {
+        if self.target == target {
+            return;
+        }
+        self.settle = settle;
+        self.rebase(target, settle, now);
+        if self.clock == SoftClock::Rest {
+            self.clock = SoftClock::Armed;
+        }
+    }
+
+    /// Restarts the spring from where it is now, toward `target` at a new pace.
+    fn rebase(&mut self, target: f32, pace: Duration, now: Instant) {
+        let (value, speed) = (self.value_at(now), self.speed_at(now));
+        self.target = target;
+        self.offset = value - target;
+        self.speed = speed;
+        self.pace = pace;
+        let reach = self.offset.abs().max(speed.abs() / self.stiffness());
+        // Never seen: a five-hundredth of the way, and at most a fifth of a pixel.
+        self.rest = (reach * 0.002).min(0.2);
+        if let SoftClock::Running(start) = &mut self.clock {
+            *start = now.max(*start);
+        }
+    }
+
+    /// The spring's rate: with it a move from rest has 1% left after `pace`.
+    fn stiffness(&self) -> f32 {
+        6.64 / self.pace.as_secs_f32().max(0.001)
+    }
+
+    fn seconds(&self, now: Instant) -> f32 {
+        match self.clock {
+            SoftClock::Running(start) => now.saturating_duration_since(start).as_secs_f32(),
+            _ => 0.0,
+        }
+    }
+
+    /// Where it is at `now`.
+    pub fn value_at(&self, now: Instant) -> f32 {
+        let (w, t) = (self.stiffness(), self.seconds(now));
+        self.target + (self.offset + (self.speed + w * self.offset) * t) * (-w * t).exp()
+    }
+
+    /// How fast it moves at `now`, per second.
+    pub fn speed_at(&self, now: Instant) -> f32 {
+        let (w, t) = (self.stiffness(), self.seconds(now));
+        (self.speed - w * (self.speed + w * self.offset) * t) * (-w * t).exp()
+    }
+
+    /// One drawn frame at `now`: the value to draw, and whether another frame is needed.
+    pub fn step(&mut self, now: Instant, reduce_motion: bool) -> (f32, bool) {
+        if reduce_motion && self.clock != SoftClock::Rest {
+            if self.travel == MotionTravel::Place {
+                self.snap(self.target);
+            } else if self.pace > SOFT_REDUCED {
+                self.rebase(self.target, SOFT_REDUCED, now);
+            }
+        }
+        match self.clock {
+            SoftClock::Rest => return (self.target, false),
+            SoftClock::Armed => {
+                self.clock = SoftClock::FirstFrame;
+                return (self.value_at(now), true);
+            }
+            SoftClock::FirstFrame => {
+                let start = now.checked_sub(SOFT_FIRST_STEP).unwrap_or(now);
+                self.clock = SoftClock::Running(start);
+            }
+            SoftClock::Running(_) => {}
+        }
+        let value = self.value_at(now);
+        let slow = self.speed_at(now).abs() / self.stiffness() <= self.rest;
+        if (value - self.target).abs() <= self.rest && slow {
+            self.snap(self.target);
+            return (self.target, false);
+        }
+        (value, true)
+    }
+
+    /// The value to draw in this frame. Asks for the next frame only while it moves.
+    pub fn sample(&mut self, window: &mut Window, reduce_motion: bool) -> f32 {
+        let (value, moving) = self.step(now(), reduce_motion);
+        if moving {
+            window.request_animation_frame();
+        }
+        value
+    }
+}
+
+/// Four soft values that move as one.
+fn step_four(parts: &mut [SoftValue; 4], now: Instant, reduce_motion: bool) -> ([f32; 4], bool) {
+    let mut moving = false;
+    let values = std::array::from_fn(|i| {
+        let (value, runs) = parts[i].step(now, reduce_motion);
+        moving |= runs;
+        value
+    });
+    (values, moving)
+}
+
+/// A color that changes softly. It blends red, green and blue weighted by opacity, so a fade from
+/// clear never passes through gray. Under Reduce Motion it fades in at most 0.1 s.
+#[derive(Clone, Copy, Debug)]
+pub struct SoftColor {
+    /// Red, green and blue times opacity, then opacity.
+    parts: [SoftValue; 4],
+    target: Hsla,
+}
+
+impl SoftColor {
+    pub fn new(color: Hsla, settle: Duration) -> Self {
+        Self {
+            parts: Self::split(color).map(|part| SoftValue::fade(part, settle)),
+            target: color,
+        }
+    }
+
+    fn split(color: Hsla) -> [f32; 4] {
+        let c = color.to_rgb();
+        [c.r * c.a, c.g * c.a, c.b * c.a, c.a]
+    }
+
+    pub fn target(&self) -> Hsla {
+        self.target
+    }
+
+    pub fn is_moving(&self) -> bool {
+        self.parts.iter().any(SoftValue::is_moving)
+    }
+
+    pub fn snap(&mut self, color: Hsla) {
+        self.target = color;
+        for (part, value) in self.parts.iter_mut().zip(Self::split(color)) {
+            part.snap(value);
+        }
+    }
+
+    pub fn set(&mut self, color: Hsla, now: Instant) {
+        self.target = color;
+        for (part, value) in self.parts.iter_mut().zip(Self::split(color)) {
+            part.set(value, now);
+        }
+    }
+
+    pub fn step(&mut self, now: Instant, reduce_motion: bool) -> (Hsla, bool) {
+        let ([r, g, b, a], moving) = step_four(&mut self.parts, now, reduce_motion);
+        if !moving {
+            return (self.target, false);
+        }
+        let a = a.clamp(0.0, 1.0);
+        let whole = |part: f32| (part / a.max(0.001)).clamp(0.0, 1.0);
+        let color = gpui::Rgba {
+            r: whole(r),
+            g: whole(g),
+            b: whole(b),
+            a,
+        };
+        (color.into(), true)
+    }
+
+    /// The color to draw in this frame. Asks for the next frame only while it changes.
+    pub fn sample(&mut self, window: &mut Window, reduce_motion: bool) -> Hsla {
+        let (color, moving) = self.step(now(), reduce_motion);
+        if moving {
+            window.request_animation_frame();
+        }
+        color
+    }
+}
+
+/// A rectangle that flies between bounds, for a picture or a panel. It may be sent to new bounds
+/// mid-flight (the window was resized, the person went back). Under Reduce Motion it jumps.
+#[derive(Clone, Copy, Debug)]
+pub struct SoftRect {
+    /// Left, top, width, height.
+    parts: [SoftValue; 4],
+}
+
+impl SoftRect {
+    pub fn new(bounds: Bounds<Pixels>, settle: Duration) -> Self {
+        Self {
+            parts: Self::split(bounds).map(|part| SoftValue::new(part, settle)),
+        }
+    }
+
+    fn split(b: Bounds<Pixels>) -> [f32; 4] {
+        [b.origin.x, b.origin.y, b.size.width, b.size.height].map(f32::from)
+    }
+
+    fn join([x, y, w, h]: [f32; 4]) -> Bounds<Pixels> {
+        Bounds {
+            origin: gpui::point(gpui::px(x), gpui::px(y)),
+            size: gpui::size(gpui::px(w.max(0.0)), gpui::px(h.max(0.0))),
+        }
+    }
+
+    pub fn target(&self) -> Bounds<Pixels> {
+        Self::join(self.parts.map(|part| part.target()))
+    }
+
+    pub fn is_moving(&self) -> bool {
+        self.parts.iter().any(SoftValue::is_moving)
+    }
+
+    pub fn snap(&mut self, bounds: Bounds<Pixels>) {
+        for (part, value) in self.parts.iter_mut().zip(Self::split(bounds)) {
+            part.snap(value);
+        }
+    }
+
+    pub fn set(&mut self, bounds: Bounds<Pixels>, now: Instant) {
+        // One clock for all four, so a side that does not change now can join a move later.
+        let running = self
+            .parts
+            .iter()
+            .map(|part| part.clock)
+            .find(|clock| *clock != SoftClock::Rest);
+        for (part, value) in self.parts.iter_mut().zip(Self::split(bounds)) {
+            part.set(value, now);
+            if part.clock == SoftClock::Armed
+                && let Some(SoftClock::Running(_)) = running
+            {
+                part.clock = SoftClock::Running(now);
+            }
+        }
+    }
+
+    pub fn step(&mut self, now: Instant, reduce_motion: bool) -> (Bounds<Pixels>, bool) {
+        let (values, moving) = step_four(&mut self.parts, now, reduce_motion);
+        (Self::join(values), moving)
+    }
+
+    /// The bounds to draw in this frame. Asks for the next frame only while it flies.
+    pub fn sample(&mut self, window: &mut Window, reduce_motion: bool) -> Bounds<Pixels> {
+        let (bounds, moving) = self.step(now(), reduce_motion);
+        if moving {
+            window.request_animation_frame();
+        }
+        bounds
+    }
+}
+
+/// A picture drawn on its way from one rectangle to another (`fly_picture`).
+#[derive(gpui::IntoElement)]
+pub struct FlyPicture {
+    image: std::sync::Arc<gpui::RenderImage>,
+    from: Bounds<Pixels>,
+    to: Bounds<Pixels>,
+    t: f32,
+    radius: (f32, f32),
+    opacity: (f32, f32),
+}
+
+/// Draws `image` between `from` and `to`, both in window coordinates, at `t` (0 to 1, from a
+/// `SoftValue` or `EASE_TRAVEL`). The picture always fills its rectangle: when the two have
+/// different shapes it is cropped, never stretched. Add it as the last child of the window's root,
+/// so nothing clips it or covers it. It takes no clicks and asks for no frames itself.
+///
+/// It cannot turn: GPUI rotates SVG marks only, never pictures.
+pub fn fly_picture(
+    image: std::sync::Arc<gpui::RenderImage>,
+    from: Bounds<Pixels>,
+    to: Bounds<Pixels>,
+    t: f32,
+) -> FlyPicture {
+    FlyPicture {
+        image,
+        from,
+        to,
+        t,
+        radius: (10.0, 0.0),
+        opacity: (1.0, 1.0),
+    }
+}
+
+impl FlyPicture {
+    /// Corner radius at the start and at the end.
+    pub fn radii(mut self, from: f32, to: f32) -> Self {
+        self.radius = (from, to);
+        self
+    }
+
+    /// Opacity at the start and at the end.
+    pub fn opacities(mut self, from: f32, to: f32) -> Self {
+        self.opacity = (from, to);
+        self
+    }
+}
+
+/// The rectangle that covers `frame` with a picture of `width` x `height`, centered, uncropped.
+pub fn cover_bounds(frame: Bounds<Pixels>, width: f32, height: f32) -> Bounds<Pixels> {
+    let (fw, fh) = (f32::from(frame.size.width), f32::from(frame.size.height));
+    let scale = (fw / width.max(1.0)).max(fh / height.max(1.0));
+    let (w, h) = (width * scale, height * scale);
+    // A picture of the frame's own shape stays exactly on it.
+    if (w - fw).abs() < 0.5 && (h - fh).abs() < 0.5 {
+        return frame;
+    }
+    Bounds {
+        origin: gpui::point(
+            frame.origin.x + gpui::px((fw - w) * 0.5),
+            frame.origin.y + gpui::px((fh - h) * 0.5),
+        ),
+        size: gpui::size(gpui::px(w), gpui::px(h)),
+    }
+}
+
+impl gpui::RenderOnce for FlyPicture {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        use gpui::{ParentElement as _, Styled as _};
+        let t = self.t.clamp(0.0, 1.0);
+        let frame = lerp_bounds(self.from, self.to, t);
+        let radius = lerp(self.radius.0, self.radius.1, t);
+        let opacity = lerp(self.opacity.0, self.opacity.1, t).clamp(0.0, 1.0);
+        let image = self.image;
+        gpui::div().absolute().inset_0().opacity(opacity).child(
+            gpui::canvas(
+                |_, _, _| (),
+                move |_, (), window, _| {
+                    let size = image.size(0);
+                    let whole = cover_bounds(frame, size.width.0 as f32, size.height.0 as f32);
+                    let corners = gpui::Corners::all(gpui::px(radius));
+                    let _ = window.paint_image(frame, whole, corners, image, 0, false);
+                },
+            )
+            .size_full(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod soft_tests {
+    use super::*;
+
+    const SETTLE: Duration = Duration::from_millis(400);
+
+    /// Draws a frame every 16 ms until it rests; returns the frame count and the last time.
+    fn run(value: &mut SoftValue, mut now: Instant) -> (usize, Instant) {
+        for frame in 1..600 {
+            if !value.step(now, false).1 {
+                return (frame, now);
+            }
+            now += Duration::from_millis(16);
+        }
+        panic!("never settled");
+    }
+
+    #[test]
+    fn a_new_target_keeps_the_place_and_the_speed() {
+        let t0 = now();
+        let mut value = SoftValue::new(0.0, SETTLE);
+        value.set(100.0, t0);
+        value.step(t0, false);
+        value.step(t0 + Duration::from_millis(16), false);
+        let mid = t0 + Duration::from_millis(110);
+        let (place, speed) = (value.value_at(mid), value.speed_at(mid));
+        assert!(place > 5.0 && place < 95.0 && speed > 50.0);
+        value.set(-40.0, mid);
+        assert!((value.value_at(mid) - place).abs() < 0.01);
+        assert!((value.speed_at(mid) - speed).abs() < 0.5);
+        // It carries on a little before it turns, then lands and stops asking for frames.
+        assert!(value.value_at(mid + Duration::from_millis(8)) > place);
+        run(&mut value, mid);
+        assert_eq!(value.step(mid, false), (-40.0, false));
+    }
+
+    #[test]
+    fn a_slow_first_frame_does_not_eat_the_move() {
+        let t0 = now();
+        let mut value = SoftValue::new(0.0, SETTLE);
+        value.set(1.0, t0);
+        assert_eq!(
+            value.step(t0 + Duration::from_millis(700), false),
+            (0.0, true)
+        );
+        let second = value.step(t0 + Duration::from_millis(1400), false).0;
+        assert!(second > 0.0 && second < 0.1, "{second}");
+        let (frames, _) = run(&mut value, t0 + Duration::from_millis(1416));
+        assert!((20..45).contains(&frames), "{frames} frames");
+    }
+
+    #[test]
+    fn reduced_motion_jumps_places_and_fades_tones_within_a_tenth_of_a_second() {
+        let t0 = now();
+        let mut place = SoftValue::new(0.0, SETTLE);
+        place.set(8.0, t0);
+        assert_eq!(place.step(t0, true), (8.0, false));
+        let mut tone = SoftColor::new(gpui::black(), MotionSpec::LIGHT);
+        tone.set(gpui::white(), t0);
+        assert!(tone.step(t0, true).1);
+        assert!(tone.step(t0 + Duration::from_millis(16), true).1);
+        let done = tone.step(t0 + Duration::from_millis(16) + REDUCED_FADE, true);
+        assert_eq!(done, (gpui::white(), false));
+    }
+
+    #[test]
+    fn a_flying_rectangle_lands_on_its_target_and_a_picture_covers_it() {
+        let rect = |x: f32, y: f32, w: f32, h: f32| SoftRect::join([x, y, w, h]);
+        let t0 = now();
+        let mut flight = SoftRect::new(rect(40.0, 700.0, 320.0, 180.0), MotionSpec::TRAVEL);
+        flight.set(rect(0.0, 0.0, 1104.0, 620.0), t0);
+        let mut now = t0;
+        while flight.step(now, false).1 {
+            now += Duration::from_millis(16);
+            assert!(now < t0 + Duration::from_secs(3), "never landed");
+        }
+        assert_eq!(flight.step(now, false).0, rect(0.0, 0.0, 1104.0, 620.0));
+        let tall = cover_bounds(rect(10.0, 10.0, 100.0, 200.0), 1920.0, 1080.0);
+        assert_eq!(f32::from(tall.size.height), 200.0);
+        assert!(f32::from(tall.size.width) > 100.0 && f32::from(tall.origin.x) < 10.0);
     }
 }

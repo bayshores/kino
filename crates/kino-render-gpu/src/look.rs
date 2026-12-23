@@ -1309,6 +1309,13 @@ pub fn is_poster_blank(stats: &PosterCandidateStats) -> bool {
         || stats.edge < POSTER_EDGE
 }
 
+/// Whether every frame is one even color, as in a video with nothing in it yet.
+pub fn frames_are_empty(frames: &[RgbaFrameBuffer]) -> bool {
+    frames.iter().enumerate().all(|(index, frame)| {
+        measure_poster_stats(frame, index, 0.0).is_ok_and(|stats| stats.range < POSTER_FLAT)
+    })
+}
+
 /// Measure luma, saturation, range, and 96px Sobel edge strength directly on an RGBA frame.
 pub fn measure_poster_stats(
     frame: &RgbaFrameBuffer,
@@ -1897,6 +1904,8 @@ mod tests {
         let black = RgbaFrameBuffer::solid(320, 180, [5, 5, 5, 255]).unwrap();
         let flat = RgbaFrameBuffer::solid(320, 180, [120, 120, 120, 255]).unwrap();
         let detailed = checker_frame(640, 360, 210);
+        assert!(frames_are_empty(&[black.clone(), flat.clone()]));
+        assert!(!frames_are_empty(&[flat.clone(), detailed.clone()]));
 
         let path = generator
             .make_from_frames("demo-r1", &[(1.0, black), (2.0, flat), (3.0, detailed)])

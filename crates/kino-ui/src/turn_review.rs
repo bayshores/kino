@@ -96,7 +96,7 @@ pub fn mark_seen(state: &mut AppState) {
 /// review, either key starts at the newest; `]` past the newest ends the review. Opens the
 /// Activity view on it and returns where its first changed layer starts in the shown scene.
 pub fn step_review(state: &mut AppState, older: bool) -> Option<f64> {
-    let turns = &state.activity_turns;
+    let turns: Vec<&ActivityTurn> = state.activity_turns.iter().filter(|t| t.edited()).collect();
     if turns.is_empty() {
         return None;
     }
@@ -111,14 +111,18 @@ pub fn step_review(state: &mut AppState, older: bool) -> Option<f64> {
         (Some(0), false) => None,
         (Some(i), false) => Some(i - 1),
     };
-    state.reviewed_turn = next.map(|i| turns[i].id.clone());
+    let next = next.map(|i| turns[i].id.clone());
+    state.reviewed_turn = next.clone();
     if state.reviewed_turn.is_some() {
         state.drawer_open = true;
         state.drawer_idle_rail = false;
         state.drawer_tab = DrawerTab::Activity;
     }
     refresh_marks(state);
-    let turn = next.map(|i| &state.activity_turns[i])?;
+    let turn = state
+        .activity_turns
+        .iter()
+        .find(|t| Some(&t.id) == next.as_ref())?;
     turn.changed_layer_ids.iter().find_map(|id| {
         state
             .layers

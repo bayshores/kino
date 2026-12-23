@@ -19,26 +19,55 @@ const MAX_WAVE: usize = 2000;
 /// Peaks kept by source. `None` marks a file without readable sound, so it is not asked again.
 #[derive(Default)]
 pub struct PeaksCache {
-    files: VecDeque<(String, Option<Arc<AudioPeaksSidecar>>)>,
+    files: VecDeque<KeptSound>,
+}
+
+struct KeptSound {
+    src: String,
+    peaks: Option<Arc<AudioPeaksSidecar>>,
+    /// The song's measured beats, in seconds into the file.
+    beats: Vec<f64>,
+    /// The document's count when the file was read.
+    read_at: u64,
 }
 
 impl PeaksCache {
     /// Whether an answer for `src` is kept (with or without sound).
     pub fn has(&self, src: &str) -> bool {
-        self.files.iter().any(|(kept, _)| kept == src)
+        self.kept(src).is_some()
+    }
+
+    fn kept(&self, src: &str) -> Option<&KeptSound> {
+        self.files.iter().find(|kept| kept.src == src)
+    }
+
+    /// Whether `src` has sound here but no beats, and was read before the document came to
+    /// `count`.
+    pub fn lacks_beats(&self, src: &str, count: u64) -> bool {
+        self.kept(src).is_some_and(|kept| {
+            kept.peaks.is_some() && kept.beats.is_empty() && kept.read_at != count
+        })
     }
 
     pub fn peaks(&self, src: &str) -> Option<&AudioPeaksSidecar> {
-        self.files
-            .iter()
-            .find(|(kept, _)| kept == src)
-            .and_then(|(_, peaks)| peaks.as_deref())
+        self.kept(src).and_then(|kept| kept.peaks.as_deref())
     }
 
     /// Keeps the answer for `src`; the oldest goes past `KEPT_FILES`.
-    pub fn put(&mut self, src: String, peaks: Option<Arc<AudioPeaksSidecar>>) {
-        self.files.retain(|(kept, _)| *kept != src);
-        self.files.push_back((src, peaks));
+    pub fn put(
+        &mut self,
+        src: String,
+        peaks: Option<Arc<AudioPeaksSidecar>>,
+        beats: Vec<f64>,
+        read_at: u64,
+    ) {
+        self.files.retain(|kept| kept.src != src);
+        self.files.push_back(KeptSound {
+            src,
+            peaks,
+            beats,
+            read_at,
+        });
         while self.files.len() > KEPT_FILES {
             self.files.pop_front();
         }
@@ -135,6 +164,22 @@ pub fn waves_for(
         .collect()
 }
 
+/// When the beats of `scene`'s songs are heard, in scene seconds.
+pub fn beats_for(scene: &Scene, music_ids: &[String], cache: &PeaksCache) -> Vec<f64> {
+    scene
+        .layers
+        .iter()
+        .filter(|layer| music_ids.contains(&layer.id))
+        .filter_map(|layer| Some((layer, &cache.kept(&layer.src)?.beats)))
+        .filter(|(_, beats)| !beats.is_empty())
+        .flat_map(|(layer, beats)| {
+            let clock = kino_anim::MediaClock::new(layer);
+            let heard = move |beat: &f64| clock.scene_time(*beat);
+            beats.iter().filter_map(heard).collect::<Vec<_>>()
+        })
+        .collect()
+}
+
 /// The part of `wave` (a clip's whole span) the window shows, for a clip spanning `start..end`.
 pub fn visible_part(wave: &[f32], start: f64, end: f64, view_start: f64, view_end: f64) -> &[f32] {
     let length = (end - start).max(1e-6);
@@ -212,8 +257,16 @@ mod tests {
         assert!(wave[21..].iter().all(|&v| v == 1.0));
 
         let mut cache = PeaksCache::default();
-        cache.put("/api/media/a".into(), Some(Arc::new(peaks)));
-        let waves = waves_for(&scene(vec![clip]), &[], &cache);
+        cache.put(
+            "/api/media/a".into(),
+            Some(Arc::new(peaks)),
+            vec![0.5, 1.5, 2.5, 3.5],
+            1,
+        );
+        let scene = scene(vec![clip]);
+        // The file's 1 to 3 s play from 1 s on: only the beats in there are heard.
+        assert_eq!(beats_for(&scene, &["a".into()], &cache), [1.5, 2.5]);
+        let waves = waves_for(&scene, &[], &cache);
         assert_eq!(waves["a"], wave);
         // Zoomed in on the clip's second half, the loud part fills the bars.
         let half = visible_part(&wave, 1.0, 3.0, 2.0, 3.0);

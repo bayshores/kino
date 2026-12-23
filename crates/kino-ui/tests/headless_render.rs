@@ -14,6 +14,11 @@ use kino_ui::{
     register_workspace_keybindings,
 };
 
+/// A picture this run may delete: several worktrees run this suite at the same time.
+fn temp_picture(name: impl AsRef<str>) -> PathBuf {
+    std::env::temp_dir().join(format!("{}-{}", std::process::id(), name.as_ref()))
+}
+
 fn verify_png(path: &PathBuf, min_w: u32, min_h: u32) -> (u32, u32, u64) {
     let meta = fs::metadata(path).expect("snapshot PNG exists");
     assert!(
@@ -93,6 +98,7 @@ fn timeline_lanes_state() -> AppState {
             vec![0.1, 0.3, 0.7, 1.0, 0.8, 0.5, 0.3, 0.2, 0.1, 0.05],
         )]
         .into(),
+        beats: Vec::new(),
     };
     s
 }
@@ -107,9 +113,8 @@ fn main() {
         multi_prompt_queue_and_steer_renders_cleanly_dark_and_light(keep.as_deref());
         return;
     }
-    if let Some(dir) = std::env::var_os("KINO_WORDMARK_QA_DIR") {
-        let out_dir = PathBuf::from(dir);
-        kino_ui::capture_wordmark_qa_pngs(&out_dir);
+    if let Some(dir) = std::env::var_os("KINO_LETTERING_QA_DIR") {
+        kino_ui::lettering::capture_lettering_qa_pngs(&PathBuf::from(dir));
         return;
     }
     if std::env::var_os("KINO_MODEL_SWARM_RECORDER_QA").is_some() {
@@ -124,7 +129,7 @@ fn main() {
     // 1. Verify bundled TTF font resolution inside full KinoWorkspaceView.
     let font_check_path = match &keep_dir {
         Some(dir) => dir.join("workspace-font-check.png"),
-        None => std::env::temp_dir().join("kino-workspace-font-check.png"),
+        None => temp_picture("kino-workspace-font-check.png"),
     };
     let captured_fonts = Arc::new(Mutex::new(None::<BundledFonts>));
     let captured_fonts_clone = Arc::clone(&captured_fonts);
@@ -483,16 +488,17 @@ fn main() {
     let full_matrix = std::env::var_os("KINO_FULL_MATRIX").is_some();
     let extended_scenarios: Vec<(&str, AppState, u32, u32, ThemeMode)> = vec![
         (
-            // A running render with "Open when done" ticked.
-            "stage-render-open-when-done",
+            // A running render on the stage.
+            "stage-render-running",
             {
                 let mut s = AppState::demo_populated();
                 s.voice.active_render = Some(kino_ui::state::ActiveRender {
                     format_label: "MP4 1080p".to_string(),
                     progress_pct: 42,
-                    eta_label: "0:08".to_string(),
+                    eta_label: "about 10 seconds left".to_string(),
+                    takes_stage: true,
+                    ..Default::default()
                 });
-                s.render_open_when_done = true;
                 s
             },
             1280,
@@ -1124,6 +1130,7 @@ fn main() {
                 s.stage_mode = StageMode::Decision(DecisionKind::Stop);
                 s.decision = Some(DecisionPayload {
                     kind: DecisionKind::Stop,
+                    target: Default::default(),
                     question: "Storyboard: 14 shots, 0:30".to_string(),
                     context_detail: Some(
                         "Bans I guessed (which are yours?): never: no glow".to_string(),
@@ -1150,6 +1157,7 @@ fn main() {
                 s.stage_mode = StageMode::Decision(DecisionKind::Approval);
                 s.decision = Some(DecisionPayload {
                     kind: DecisionKind::Approval,
+                    target: Default::default(),
                     question: "Allow final 4K render (900 frames)?".to_string(),
                     context_detail: Some("Exceeds 600 frame approval limit.".to_string()),
                     options: Vec::new(),
@@ -1174,6 +1182,7 @@ fn main() {
                 s.stage_mode = StageMode::Decision(DecisionKind::Judge);
                 s.decision = Some(DecisionPayload {
                     kind: DecisionKind::Judge,
+                    target: Default::default(),
                     question: "Which timing cut hits the beat better?".to_string(),
                     context_detail: Some("Blind A/B comparison across 0:00 to 0:04.".to_string()),
                     options: vec![
@@ -1214,7 +1223,7 @@ fn main() {
             "drawer-activity-solo-studying",
             {
                 use kino_ui::state::{FoundRef, SavedRefView, StudyingView};
-                let strip = std::env::temp_dir().join("kino-p7-studying-strip.jpg");
+                let strip = temp_picture("kino-p7-studying-strip.jpg");
                 let picture = image::RgbImage::from_fn(1440, 135, |x, y| {
                     let frame = (x / 240) as u8;
                     image::Rgb([40 + frame * 30, 60 + (y as u8 / 3), 160 - frame * 18])
@@ -1342,7 +1351,7 @@ ffmpeg -i out.mp4 -af ebur128 -f null -
             let filename = format!("kino-p7-{name}-{mode_tag}.png");
             let out_path = match &keep_dir {
                 Some(dir) => dir.join(&filename),
-                None => std::env::temp_dir().join(&filename),
+                None => temp_picture(&filename),
             };
 
             capture_workspace_png(state, *w, *h, &out_path).expect("capture_workspace_png");
@@ -1373,7 +1382,7 @@ ffmpeg -i out.mp4 -af ebur128 -f null -
             let filename = format!("kino-p7-{name}-{mode_tag}.png");
             let out_path = match &keep_dir {
                 Some(dir) => dir.join(&filename),
-                None => std::env::temp_dir().join(&filename),
+                None => temp_picture(&filename),
             };
 
             capture_workspace_png(state, *w, *h, &out_path).expect("capture_workspace_png");
@@ -1385,7 +1394,7 @@ ffmpeg -i out.mp4 -af ebur128 -f null -
             }
         }
     }
-    let _ = fs::remove_file(std::env::temp_dir().join("kino-p7-studying-strip.jpg"));
+    let _ = fs::remove_file(temp_picture("kino-p7-studying-strip.jpg"));
 
     steady_menus();
     every_screen_has_no_redundant_controls();
@@ -1450,17 +1459,13 @@ fn steady_menus() {
     }
     for fps in [24, 25, 30, 50, 60] {
         let mut s = base.clone();
-        s.new_video_popover = NewVideoPopover::Fps;
+        s.new_video_popover = NewVideoPopover::Format;
         s.new_video_fps = fps;
-        cases.push((NewVideoPopover::Fps, format!("{fps} fps"), s));
+        cases.push((NewVideoPopover::Format, format!("{fps} fps"), s));
     }
 
     let started = std::time::Instant::now();
-    for menu in [
-        NewVideoPopover::Agent,
-        NewVideoPopover::Format,
-        NewVideoPopover::Fps,
-    ] {
+    for menu in [NewVideoPopover::Agent, NewVideoPopover::Format] {
         let key = format!("steady:{menu:?}");
         let (names, states): (Vec<_>, Vec<_>) = cases
             .iter()
@@ -1486,7 +1491,7 @@ fn steady_menus() {
     assert_one_place("steady:Palette", &names, states);
 
     println!(
-        "headless_render [steady menus]: agent, format, frame rate and command palette hold still ({:.1} s)",
+        "headless_render [steady menus]: agent, shape and command palette hold still ({:.1} s)",
         started.elapsed().as_secs_f32()
     );
 }
@@ -1635,7 +1640,7 @@ fn every_screen_has_no_redundant_controls() {
             let filename = format!("r6-{name}-{tag}.png");
             let out_path = match &keep_dir {
                 Some(dir) => dir.join(&filename),
-                None => std::env::temp_dir().join(&filename),
+                None => temp_picture(&filename),
             };
             capture_workspace_png(state, 1280, 800, &out_path).unwrap_or_else(|e| {
                 panic!(
@@ -1996,7 +2001,7 @@ fn multi_prompt_queue_and_steer_renders_cleanly_dark_and_light(keep_dir: Option<
     use kino_ui::state::QueuedChatItem;
     use kino_ui::{DriveStep, drive_workspace};
 
-    let temp_dir = std::env::temp_dir().join("kino-queue-steer-qa");
+    let temp_dir = temp_picture("kino-queue-steer-qa");
     let out_dir = keep_dir
         .map(PathBuf::from)
         .unwrap_or_else(|| temp_dir.clone());
@@ -2109,7 +2114,7 @@ fn capture_model_swarm_recorder_qa_pngs() {
 
     let out_dir = match std::env::var_os("KINO_MODEL_SWARM_RECORDER_QA") {
         Some(v) if !v.is_empty() && v != "1" => PathBuf::from(v),
-        _ => std::env::temp_dir().join("kino-ui-qa"),
+        _ => temp_picture("kino-ui-qa"),
     };
     fs::create_dir_all(&out_dir).expect("create ui-qa dir");
 

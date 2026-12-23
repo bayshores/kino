@@ -12,7 +12,7 @@ Every GPUI view, component, and PR in `crates/kino-ui` must enforce these rules:
 1. **Reuse exact sizes, never invent ad-hoc pixels**: Before creating a row, button, switch, or panel, reuse the shared token/component in `crates/kino-ui/src/theme.rs` and `crates/kino-ui/src/components.rs`.
 2. **Visual screenshot verification before "done"**: Every UI change is verified against offscreen Metal PNG captures (`cargo test --locked -p kino-ui --test headless_render` / `kino --snapshot`) in **both Dark and Light themes** across all 3 breakpoints (`>= 1160px`, `720..1159px`, `< 720px`) on both an empty project and a populated project. Check: equal row heights, shared left edge and baseline, equal gaps, zero clipping or overflow, zero duplicate labels, zero window-level scrollbars.
 3. **Desktop app first**: Check every screen and interaction in the native GPUI desktop app, never in a web browser.
-4. **Minimal foreground, avant-garde character**: Centered stage frame; agent's current tool call as one plain sentence under it (yellow text in dark mode, `#121212` black text on `#f7d417` yellow fill in light mode); Plus Jakarta Sans + Inter + DM Mono (plus JetBrains Mono for box/braille glyphs); dark/light theme toggle with smooth 600ms circular reveal (0ms under Reduce Motion); **zero purple**.
+4. **Minimal foreground, avant-garde character**: Centered stage frame; agent's current tool call as one plain sentence under it (yellow text in dark mode, `#121212` black text on `#f7d417` yellow fill in light mode); IBM Plex Sans Condensed (plus JetBrains Mono for code); dark/light theme toggle with smooth 600ms circular reveal (0ms under Reduce Motion); **zero purple**.
 5. **Strict edge alignment & zero margin clutter**: Everything under the stage (Voice line, transport row, timeline/strip) locks strictly to the video frame's left and right edges. Nothing floats in the side margins. The window itself never scrolls; only designated inner containers scroll.
 6. **Clean typography & zero AI-slop tells**: No handwriting or script fonts. Never stack a small colored uppercase eyebrow/kicker label over a big headline. No small uppercase letterspaced metadata labels. No `"A · B · C"` dot-separated label strings.
 7. **Plain, low-text copy**: Show `"Agent"` (or `"Agent 1"`, `"Agent 2"` for multiple), never invented agent names like `"Nova"`. Remove any control that duplicates an always-visible control. Buttons carry a clear word and are 32 to 36px tall (except topbar icon-only slots). No `"connected"` / `"reconnect"` / `"MCP"` jargon in normal foreground UI. Omit empty sections completely (never draw headings over `"None yet."`).
@@ -38,7 +38,7 @@ The native GPUI workspace (`crates/kino-ui/src/shell.rs`) organizes all workflow
 | Surface | Module(s) in `crates/kino-ui/src/` | Responsibility & Behavior |
 |---|---|---|
 | **Workspace Shell & Topbar** | `shell.rs`, `topbar.rs`, `statusbar.rs` | Instant native boot (`< 350ms`) into `New Video` or last project; topbar holds `kino`, `ProjectSwitcher`, live render progress chip, `"Your video"` (`F1`), `Timeline`, `Chat`, `Follow agent`, `Hold`, `Share`, `Settings`, `Theme`, and `Render`. |
-| **Stage: New Video** | `new_video.rs`, `desk.rs`, `desk_cards.rs`, `desk_view.rs`, `desk_wordmark.rs` | First-open canvas with ambient Stage Theme (`loop.mp4` or `poster.webp` under Reduce Motion), drawn hero lettering, Tahoe liquid-glass dock, format/starter pickers, and drag-and-drop media attachment. |
+| **Stage: New Video** | `new_video.rs`, `desk.rs`, `desk_cards.rs`, `desk_view.rs` | First-open canvas with ambient Stage Theme (`loop.mp4` or `poster.webp` under Reduce Motion), drawn hero lettering, Tahoe liquid-glass dock, format/starter pickers, and drag-and-drop media attachment. |
 | **Stage: Live** | `stage.rs`, `stage_frames.rs`, `stage_sound.rs`, `timeline.rs`, `lanes.rs`, `sound_waves.rs` | Centered video frame rendered off-thread at project aspect, synced `cpal` audio playback, under-stage Voice line and transport bar, pinned notes, viewing-log reaction ticks, and collapsible timeline with Film, Layers, Voice, Captions, Music, Sound, and Agent lanes. |
 | **Stage: Decision Overlay** | `decision.rs` | Unified in-stage decision frame for action approvals, checkpoint stops (storyboard, rough cut, color, sound), visual variant/sketch grids, sound auditions, and blind comparisons (`A`/`B`/`C` letter badges, individual `"Pick"` buttons, `Approve` / `Approve with note` / `Redo`, yellow span bar over timeline). |
 | **Stage: Reference** | `reference.rs`, `sound_waves.rs` | Live full-width reference view while `Follow agent` is on (waveform, beat markers, and plain-language notes rather than stock thumbnails), with a quiet `"Your video"` return pill (`F1`). Saved references also inspect inline in `Activity`. |
@@ -129,14 +129,14 @@ All dimensions below are centralized in `crates/kino-ui/src/theme.rs` and `crate
 
 | Role | Font Family | Size / Line-Height | Weight | Notes |
 |---|---|---|---|---|
-| **Brand wordmark** | `Plus Jakarta Sans` | `20px / 20px` | `800` | Tracking `-0.02em`. |
-| **Decision Question / Stage Headline** | `Plus Jakarta Sans` | `clamp(26px, 1.4vw + 14px, 36px) / 1.18` | `650` | Tracking `-0.024em`. Never has an eyebrow label above it. |
-| **Voice Line (working)** | `Plus Jakarta Sans` | `22px / 30px` (`18px / 26px` at `<=1339px`) | `500` | Tracking `-0.01em`; yellow text in dark, `#121212` on `#f7d417` in light. |
-| **Voice Line (idle/quiet)** | `Plus Jakarta Sans` | `16px / 24px` | `400` | Quiet `fg_mid`, no yellow highlight box. |
-| **Section Heading (`Settings`, `Project`)** | `Plus Jakarta Sans` | `22px / 28px` | `700` | Plain sentence case. |
-| **Choice / Row Title** | `Plus Jakarta Sans` | `18px / 24px` (decision) / `15px / 22px` (settings) | `600` / `500` | No dot-separated metadata strings. |
-| **Body / UI Control** | `Inter` | `14px / 20px` (`13px` compact tabs/settings controls) | `400` / `500` | Ligatures disabled for crisp labels. |
-| **Timecode / Mono Badges / Keys** | `DM Mono` | `14px / 18px` (stage clock), `12px` (timestamps/meta), `11px` (ruler/version/chips) | `400` / `500` | Tabular numerals (`tnum`) everywhere. |
+| **Brand wordmark** | `IBM Plex Sans Condensed` | `20px / 20px` | `800` | Tracking `-0.02em`. |
+| **Decision Question / Stage Headline** | `IBM Plex Sans Condensed` | `clamp(26px, 1.4vw + 14px, 36px) / 1.18` | `650` | Tracking `-0.024em`. Never has an eyebrow label above it. |
+| **Voice Line (working)** | `IBM Plex Sans Condensed` | `22px / 30px` (`18px / 26px` at `<=1339px`) | `500` | Tracking `-0.01em`; yellow text in dark, `#121212` on `#f7d417` in light. |
+| **Voice Line (idle/quiet)** | `IBM Plex Sans Condensed` | `16px / 24px` | `400` | Quiet `fg_mid`, no yellow highlight box. |
+| **Section Heading (`Settings`, `Project`)** | `IBM Plex Sans Condensed` | `22px / 28px` | `700` | Plain sentence case. |
+| **Choice / Row Title** | `IBM Plex Sans Condensed` | `18px / 24px` (decision) / `15px / 22px` (settings) | `600` / `500` | No dot-separated metadata strings. |
+| **Body / UI Control** | `IBM Plex Sans Condensed` | `14px / 20px` (`13px` compact tabs/settings controls) | `400` / `500` | Ligatures disabled for crisp labels. |
+| **Timecode / Mono Badges / Keys** | `IBM Plex Sans Condensed` | `14px / 18px` (stage clock), `12px` (timestamps/meta), `11px` (ruler/version/chips) | `400` / `500` | Tabular numerals (`tnum`) everywhere. |
 | **Box/Braille Micro-Glyphs** | `JetBrains Mono` | `11px..12px` | `400` / `700` | Only for ASCII resolve / braille spinners when needed. |
 
 ### 2C. Color Tokens (`KinoTheme`, Zero Purple, WCAG AA Verified)

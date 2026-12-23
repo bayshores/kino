@@ -6,7 +6,9 @@ use std::sync::OnceLock;
 
 use gpui::{AnyElement, App, ClickEvent, Div, FontWeight, Role, Window, div, prelude::*, px};
 
+use crate::cinema::{self, ink};
 use crate::motion::presence;
+use crate::overlays::overlay_glass_sheet;
 use crate::theme::{BundledFonts, KinoTheme};
 
 const SOURCE: &str = include_str!("../whats-new.md");
@@ -91,32 +93,16 @@ fn day_label(id: &str) -> String {
     }
 }
 
-/// One day's lines, each after a small dot.
+/// One day's lines.
 fn day_lines(day: &WhatsNewDay, size: f32, theme: &KinoTheme) -> Div {
     let mut list = div().flex().flex_col().gap(px(6.0));
     for line in &day.lines {
         list = list.child(
             div()
-                .flex()
-                .flex_row()
-                .items_start()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .mt(px(size * 0.5))
-                        .size(px(4.0))
-                        .flex_shrink_0()
-                        .rounded_full()
-                        .bg(theme.fg2),
-                )
-                .child(
-                    div()
-                        .min_w(px(0.0))
-                        .text_size(px(size))
-                        .line_height(px(size * 1.4))
-                        .text_color(theme.fg_mid)
-                        .child(line.clone()),
-                ),
+                .text_size(px(size))
+                .line_height(px(size * 1.4))
+                .text_color(ink(theme))
+                .child(crate::reach::says(line.clone())),
         );
     }
     list
@@ -130,7 +116,7 @@ pub fn card_fits(width: f32, height: f32) -> bool {
 
 /// The card on Home: the newest day's lines, "See all" (Settings > General) and "Got it",
 /// in the window's bottom right corner; when `compact`, a small "What's new" button (opens
-/// Settings > General) with a close mark. It eases in and eases out when closed.
+/// Settings > General) with Close. It eases in and eases out when closed.
 pub fn render_whats_new_card(
     shown: bool,
     compact: bool,
@@ -152,119 +138,50 @@ pub fn render_whats_new_card(
         "whats-new-card"
     };
     presence(card_id, shown, move |t| {
-        let button = |id: &'static str, label: &'static str, strong: bool| {
-            let base = div()
-                .id(id)
-                .role(Role::Button)
-                .aria_label(label)
-                .h(px(28.0))
-                .px(px(12.0))
-                .flex()
-                .items_center()
-                .rounded(px(7.0))
-                .cursor_pointer()
-                .text_size(px(12.5))
-                .font_weight(FontWeight::SEMIBOLD);
-            if strong {
-                base.bg(theme.fg0)
-                    .text_color(theme.bg0)
-                    .hover(|style| style.opacity(0.88))
-            } else {
-                let wash = theme.fg0.opacity(0.08);
-                base.text_color(theme.fg1)
-                    .hover(move |style| style.bg(wash))
-            }
-            .child(label)
-        };
+        let see_all = |label| cinema::button("whats-new-all", label, &theme).on_click(on_see_all);
+        let sheet = overlay_glass_sheet(&theme, 18.0, 0.0)
+            .id("whats-new")
+            .absolute()
+            .bottom(px(20.0 - (1.0 - t) * 6.0))
+            .right(px(20.0))
+            .opacity(t)
+            .font_family(sans)
+            .occlude();
         if compact {
-            let wash = theme.fg0.opacity(0.08);
-            return div()
-                .id("whats-new-compact")
-                .absolute()
-                .bottom(px(20.0 - (1.0 - t) * 6.0))
-                .right(px(20.0))
-                .opacity(t)
-                .h(px(36.0))
-                .pl(px(4.0))
-                .pr(px(4.0))
-                .flex()
+            return sheet
                 .flex_row()
-                .items_center()
-                .gap(px(2.0))
-                .rounded(px(9.0))
-                .bg(theme.bg1)
-                .border_1()
-                .border_color(theme.line_soft)
-                .font_family(sans)
-                .occlude()
-                .child(button("whats-new-all", "What's new", false).on_click(on_see_all))
+                .p(px(6.0))
+                .gap(px(6.0))
+                .child(see_all("What's new"))
                 .child(
-                    div()
-                        .id("whats-new-close")
-                        .role(Role::Button)
-                        .aria_label("Close What's new")
-                        .size(px(28.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(7.0))
-                        .cursor_pointer()
-                        .text_size(px(14.0))
-                        .text_color(theme.fg2)
-                        .hover(move |style| style.bg(wash))
-                        .child("\u{00d7}")
+                    cinema::button("whats-new-close", "Close", &theme)
+                        .quiet()
+                        .spoken("Close What's new")
                         .on_click(on_close),
                 )
                 .into_any_element();
         }
-        div()
-            .id("whats-new")
+        sheet
             .role(Role::Dialog)
             .aria_label("What's new")
-            .absolute()
-            .bottom(px(20.0 - (1.0 - t) * 6.0))
-            .right(px(20.0))
             .w(px(CARD_W))
-            .opacity(t)
-            .p(px(16.0))
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .rounded(px(12.0))
-            .bg(theme.bg1)
-            .border_1()
-            .border_color(theme.line_soft)
-            .font_family(sans)
-            .occlude()
+            .p(px(20.0))
+            .gap(px(14.0))
             .child(
                 div()
-                    .flex()
-                    .flex_row()
-                    .items_baseline()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(14.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.fg0)
-                            .child("What's new"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(theme.fg2)
-                            .child(day.label()),
-                    ),
+                    .text_size(px(22.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(crate::reach::says(format!("New on {}", day.label()))),
             )
-            .child(day_lines(day, 12.5, &theme))
+            .child(day_lines(day, 14.0, &theme))
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .justify_end()
-                    .gap(px(6.0))
-                    .child(button("whats-new-all", "See all", false).on_click(on_see_all))
-                    .child(button("whats-new-close", "Got it", true).on_click(on_close)),
+                    .gap(px(8.0))
+                    .child(see_all("See all"))
+                    .child(cinema::button("whats-new-close", "Got it", &theme).on_click(on_close)),
             )
             .into_any_element()
     })
@@ -282,12 +199,12 @@ pub fn render_whats_new_list(theme: &KinoTheme) -> Div {
                 .gap(px(8.0))
                 .child(
                     div()
-                        .text_size(px(13.0))
+                        .text_size(px(17.0))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.fg0)
-                        .child(day.label()),
+                        .text_color(ink(theme))
+                        .child(crate::reach::says(day.label())),
                 )
-                .child(day_lines(day, 13.5, theme)),
+                .child(day_lines(day, 15.0, theme)),
         );
     }
     list
