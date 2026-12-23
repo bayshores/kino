@@ -235,6 +235,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn inspect_shows_the_one_scene_its_target_names() {
+        let ws = Workspace::new("inspect-target");
+        ws.project("Two scenes").await;
+        for input in [
+            json!({ "targets": ["s2"] }),
+            json!({ "target": "Closing" }),
+            json!({ "targets": ["closing"] }),
+        ] {
+            let answer = ws.call(ToolVerb::Inspect, input.clone()).await;
+            let answer = answer.expect("inspect");
+            assert!(
+                answer.starts_with("inspect s2 'Closing' "),
+                "{input}: {answer}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn every_tool_reads_a_scene_by_its_code_and_refuses_an_unknown_one() {
         let ws = Workspace::new("scene");
         ws.project("Two scenes").await;

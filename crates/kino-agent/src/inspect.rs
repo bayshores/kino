@@ -585,7 +585,7 @@ async fn inspect(
     // 1c. Targets (`targets`, `target`, `layers`, a `layer` list, `speech`): names, codes,
     // selectors and globs, `cues[...]`, `speech:<layer>[...]` and `cuts` (inspect_lists.rs).
     // One scene alone is the scene inspector below.
-    let mut single_scene: Option<String> = None;
+    let mut unnamed_scene = doc.scenes.first();
     if let Some(targets) = &given {
         if targets.is_empty() {
             return Err(AgentError::InvalidInput(inspect_lists::NO_TARGETS.into()));
@@ -633,10 +633,11 @@ async fn inspect(
             .collect();
         if speech.is_empty()
             && cues.is_empty()
-            && rest.len() == 1
-            && resolver.resolve(&rest[0], RefKind::Scene).is_ok()
+            && let [only] = rest.as_slice()
+            && let Ok(id) = resolver.resolve(only, RefKind::Scene)
+            && let Some(scene) = doc.scenes.iter().find(|scene| scene.id == id)
         {
-            single_scene = Some(rest[0].clone());
+            unnamed_scene = Some(scene);
         } else {
             let mut texts = vec![format!("rev {}", entry.revision)];
             let mut data = json!({ "project": doc.id, "rev": entry.revision });
@@ -750,8 +751,7 @@ async fn inspect(
     }
 
     // 3. Inspect a scene (with optional `section` filter and optional `at=t` evaluation).
-    let target = single_scene.and_then(|id| doc.scenes.iter().find(|scene| scene.id == id));
-    let scene = call_scene(doc, &codes, input, target.or_else(|| doc.scenes.first()))?;
+    let scene = call_scene(doc, &codes, input, unnamed_scene)?;
     let evaluated = match at_time {
         Some(t) => Some(
             evaluate_scene(scene, t)
