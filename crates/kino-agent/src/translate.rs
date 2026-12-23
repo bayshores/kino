@@ -3366,14 +3366,14 @@ mod tests {
         // The same fix on many layers is one line with its count.
         let mut clip_resolver = RefResolver::new(&doc, &codes);
         let clip = json!({ "op": "add_layer", "layerType": "video", "src": "/api/media/a.mp4",
-            "start": 1, "duration": 2 });
+            "startTime": 1, "duration": 2 });
         let clips = [clip.clone(), clip.clone(), clip];
         let many = translate_operations_all(&doc, &mut clip_resolver, "s1", &clips)
             .expect("clips with their times");
         assert_eq!(
             many.fixes,
             [
-                "start, duration -> mediaStart, mediaDuration (3 times)",
+                "startTime -> start, duration (3 times)",
                 "src -> properties.src (3 times)"
             ]
         );

@@ -183,8 +183,9 @@ fn layer_summary(layer: &Layer, codes: &kino_store::AgentCodes) -> Value {
                 "media".to_string(),
                 json!({
                     "src": layer.src,
-                    "mediaStart": layer.media_start,
-                    "mediaDuration": layer.media_duration,
+                    // The words `edit` takes: when it plays, not where in its file it starts.
+                    "start": layer.media_start,
+                    "duration": layer.media_duration,
                     "mediaOffset": layer.media_offset,
                     "volume": layer.volume,
                     "speed": layer.media_speed,
@@ -216,7 +217,11 @@ fn project_fields(detail: Value, fields: Option<&[String]>) -> Value {
         {
             out.insert(field.clone(), v.clone());
         } else if let Some(media) = obj.get("media").and_then(Value::as_object)
-            && let Some(v) = media.get(field)
+            && let Some(v) = media.get(match field.as_str() {
+                "mediaStart" => "start",
+                "mediaDuration" => "duration",
+                other => other,
+            })
         {
             out.insert(field.clone(), v.clone());
         }
@@ -887,4 +892,26 @@ async fn inspect(
     });
 
     Ok(ToolResponse::ok(data, lines.join("\n")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An agent sends back what it reads: the time a clip plays carries the name `edit` takes.
+    #[test]
+    fn a_clip_shows_when_it_plays_apart_from_its_place_in_the_file() {
+        let mut clip = kino_schema::create_layer_with_id(LayerType::Video, "clip");
+        (clip.media_start, clip.media_duration, clip.media_offset) = (15.0, 5.25, 0.75);
+        let shown = layer_summary(&clip, &kino_store::AgentCodes::default());
+        let media = &shown["media"];
+        assert_eq!(
+            [&media["start"], &media["duration"], &media["mediaOffset"]],
+            [&json!(15.0), &json!(5.25), &json!(0.75)]
+        );
+        assert!(media.get("mediaStart").is_none());
+        // Asked for by the document's own name, it is still found.
+        let asked = project_fields(shown, Some(&["mediaStart".to_string()]));
+        assert_eq!(asked["mediaStart"], 15.0);
+    }
 }

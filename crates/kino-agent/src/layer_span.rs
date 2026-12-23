@@ -68,7 +68,10 @@ pub fn take(
         }
         let place = from.and_then(|_| place_in_file(props, start));
         props.entry("mediaStart").or_insert(json!(start));
-        fixes.push(format!("{} -> mediaStart, mediaDuration", said.join(", ")));
+        slips(&mut said);
+        if !said.is_empty() {
+            fixes.push(format!("{} -> start, duration", said.join(", ")));
+        }
         fixes.extend(place);
         if let Some(end) = end {
             fixes.extend(own_length(props, round(end - start)));
@@ -85,12 +88,38 @@ pub fn take(
     if let Some(end) = end {
         steps.push(json!({ "name": "Hide", "kind": "hide", "start": round(end) }));
     }
-    // `start` with `duration` or `end` is how a layer's time is said; only another word is a slip.
-    said.retain(|word| !matches!(*word, "start" | "duration" | "end"));
+    slips(&mut said);
     if !said.is_empty() {
         fixes.push(format!("{} -> show and hide steps", said.join(", ")));
     }
     steps
+}
+
+/// `start` with `duration` or `end` is how a layer's time is said; only another word is a slip.
+fn slips(said: &mut Vec<&'static str>) {
+    said.retain(|word| !matches!(*word, "start" | "duration" | "end"));
+}
+
+/// What `update_layer {mediaStart}` alone did to a clip or sound: it moved it in the video, which
+/// is often sent to mean the place in its file.
+pub fn moved_by_media_start(doc: &Document, op: &Value) -> Option<String> {
+    if op.get(ASKED).is_some() {
+        return None;
+    }
+    let to = op["properties"].get("mediaStart").and_then(seconds)?;
+    let layer = (doc.scenes.iter().flat_map(|scene| &scene.layers))
+        .find(|layer| op["type"] == "update_layer" && op["layerId"] == layer.id.as_str())?;
+    let plays = has_media_play(layer) || layer.layer_type == LayerType::Audio;
+    let from = layer.media_start;
+    (plays && (to - from).abs() >= SAME).then(|| {
+        format!(
+            "{} now starts at {} s of the video (was {} s). To start later in its file, send start:{} and mediaOffset",
+            layer.name,
+            round(to),
+            round(from),
+            round(from)
+        )
+    })
 }
 
 /// `start` says when a clip or sound plays, so a `mediaStart` given with it and not the same can
@@ -446,8 +475,7 @@ mod tests {
             let steps = take(&mut op, &mut props, &mut fixes);
             assert_eq!(op.len(), 1, "only layerType stays: {op:?}");
             // The documented words are no slip.
-            let slip = props_word || op["layerType"] == "video";
-            assert_eq!(!fixes.is_empty(), slip, "{fixes:?}");
+            assert_eq!(!fixes.is_empty(), props_word, "{fixes:?}");
             (steps, Value::Object(props))
         };
         let at = |steps: &[Value]| -> Vec<(String, f64)> {
@@ -494,8 +522,10 @@ mod tests {
             ),
             json!({ "mediaStart": 2.0, "mediaOffset": 7 })
         );
-        assert!(fixes[1].contains("mediaOffset 41.5"), "{fixes:?}");
-        assert!(fixes[3].contains("left out"), "{fixes:?}");
+        // The usual words are no slip: only what became of the other one is said.
+        assert_eq!(fixes.len(), 2, "{fixes:?}");
+        assert!(fixes[0].contains("mediaOffset 41.5"), "{fixes:?}");
+        assert!(fixes[1].contains("left out"), "{fixes:?}");
     }
 
     #[test]
@@ -587,6 +617,19 @@ mod tests {
             both.rest.expect("the rest")["properties"],
             json!({ "mediaOffset": 21.0, "volume": 0.5 })
         );
+        // Alone it moves the clip in the video, and the receipt says so.
+        let was = (doc.scenes[0].layers.iter())
+            .find(|layer| layer.id == "clip")
+            .map_or(0.0, |layer| layer.media_start);
+        let moved = |at: f64| {
+            let op = json!({ "type": "update_layer", "layerId": "clip",
+                "properties": { "mediaStart": at } });
+            moved_by_media_start(&doc, &op)
+        };
+        assert_eq!(moved(was), None);
+        let said = moved(0.75).expect("said");
+        assert!(said.contains("now starts at 0.75 s of the video"), "{said}");
+        assert!(said.contains("mediaOffset"), "{said}");
         // A clip has times of its own.
         let (props, _) = asked("clip", json!({ "start": 4, "duration": 2 })).expect("ok");
         assert_eq!(props, json!({ "mediaStart": 4.0, "mediaDuration": 2.0 }));

@@ -66,6 +66,8 @@ A note you send while the team works reaches every agent right away.
 - Short colors like #f80 work everywhere.
 - Your agent asks before it records your screen.
 - Watch, pause or stop it while it films your site.
+- Trimming a clip no longer moves it in the video.
+- Your agent finds how to do things by plain words.
 
 ## 2026-12-22
 
