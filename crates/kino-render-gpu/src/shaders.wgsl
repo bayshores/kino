@@ -886,6 +886,15 @@ fn sd_aperture_ngon(p: vec2<f32>, r: f32, blades: f32) -> f32 {
     return length(p) * cos(bn) / cos(an) - r;
 }
 
+/// How much of a pixel a recolor leaves alone: kept = (hue 0..1, reach in degrees, amount, 0).
+fn keep_share(rgb: vec3<f32>, kept: vec4<f32>) -> f32 {
+    let hsl = rgb_to_hsl_fx(rgb);
+    var dh = abs(hsl.x - kept.x) * 360.0;
+    dh = min(dh, 360.0 - dh);
+    let near = 1.0 - smoothstep(kept.y, kept.y + 15.0, dh);
+    return near * smoothstep(0.05, 0.2, hsl.y) * kept.z;
+}
+
 @fragment
 fn fs_effect_uber(in: FsTriOut) -> @location(0) vec4<f32> {
     let op = i32(round(fx_u.header.x));
@@ -967,7 +976,9 @@ fn fs_effect_uber(in: FsTriOut) -> @location(0) vec4<f32> {
             let dist = length(d);
             let phase = dist * fx_u.p0.z * 6.2831853 - t * fx_u.p0.x * 6.2831853;
             let atten = exp(-dist * fx_u.p0.w);
-            let wave = sin(phase) * fx_u.p0.y * atten;
+            var crest = sin(phase);
+            if (fx_u.p1.z > 1.0) { crest = sign(crest) * pow(abs(crest), fx_u.p1.z); }
+            let wave = crest * fx_u.p0.y * atten;
             let dir = select(vec2<f32>(0.0), d / dist, dist > 1e-5);
             out = sample_clamped(in.uv + dir * wave);
         }
@@ -1182,7 +1193,7 @@ fn fs_effect_uber(in: FsTriOut) -> @location(0) vec4<f32> {
             out = vec4<f32>(c * orig_a, orig_a);
         }
         case 29: {
-            // duotone & tritone: p0=(midpoint/t1, contrast, t2, softness), c0=shadow, c1=mid, c2=highlight, p1.x=is_tritone
+            // duotone & tritone: p0=(midpoint/t1, contrast, t2, softness), c0=shadow, c1=mid, c2=highlight, p1.x=is_tritone, p2=keep_share's kept
             let l = clamp((lum_rec709(orig_rgb) - 0.5) * fx_u.p0.y + 0.5, 0.0, 1.0);
             var c = vec3<f32>(0.0);
             if (fx_u.p1.x > 0.5) {
@@ -1194,6 +1205,7 @@ fn fs_effect_uber(in: FsTriOut) -> @location(0) vec4<f32> {
                 let t_duo = smoothstep(0.0, 1.0, clamp(l / max(fx_u.p0.x * 2.0, 0.01), 0.0, 1.0));
                 c = mix(fx_u.c0.rgb, fx_u.c2.rgb, t_duo);
             }
+            if (fx_u.p2.z > 0.0) { c = mix(c, orig_rgb, keep_share(orig_rgb, fx_u.p2)); }
             out = vec4<f32>(c * orig_a, orig_a);
         }
         case 30: {
@@ -1281,7 +1293,7 @@ fn fs_effect_uber(in: FsTriOut) -> @location(0) vec4<f32> {
 
         // ---- LIGHT (50..55) ----
         case 50: {
-            // glow: fx_aux holds blurred pass; p0=(strength, color_mix, mode:0=add,1=behind,2=spill, threshold), p1=(softness, ...), c0=color
+            // glow: fx_aux holds blurred pass; p0=(strength, color_mix, mode:0=add,1=behind, threshold), p1=(softness, ...), c0=color
             var bloom = textureSampleLevel(fx_aux, fx_sampler, in.uv, 0.0);
             if (fx_u.p0.w > 0.0) {
                 let bl = lum_rec709(bloom.rgb);
@@ -1309,6 +1321,7 @@ fn fs_effect_uber(in: FsTriOut) -> @location(0) vec4<f32> {
         }
         case 51: {
             // light-rays: p0=(strength, length, decay, threshold), p1=(cx, cy, softness, color_mix), c0=color
+            // p2=(source:0=bright parts,1=light behind the layer, light_size, 0, 0)
             let c = fx_u.p1.xy;
             let delta = (in.uv - c) * (fx_u.p0.y / 24.0);
             var uv_cur = in.uv;
@@ -1319,7 +1332,15 @@ fn fs_effect_uber(in: FsTriOut) -> @location(0) vec4<f32> {
                 let s = sample_bounds(uv_cur);
                 let l = lum_rec709(s.rgb);
                 let mask = smoothstep(fx_u.p0.w, fx_u.p0.w + max(fx_u.p1.z, 0.05), l);
-                acc += s.rgb * mask * illum;
+                if (fx_u.p2.x > 0.5) {
+                    // The layer's shapes stand in front of the light and cast shadows.
+                    let span = max((fx_u.box_uv.zw - fx_u.box_uv.xy) * sz, vec2<f32>(1.0));
+                    let away = length((uv_cur - c) * sz) / max(span.x, span.y);
+                    let lit = 1.0 - smoothstep(0.0, max(fx_u.p2.y * 0.5, 0.001), away);
+                    acc += fx_u.c0.rgb * lit * (1.0 - s.a) * illum;
+                } else {
+                    acc += s.rgb * mask * illum;
+                }
                 illum *= mix(0.82, 0.98, fx_u.p0.z);
             }
             let rays = (acc / 24.0) * fx_u.p0.x;
@@ -1327,7 +1348,8 @@ fn fs_effect_uber(in: FsTriOut) -> @location(0) vec4<f32> {
             out = vec4<f32>(clamp(orig.rgb + tinted, vec3<f32>(0.0), vec3<f32>(1.0)), max(orig_a, clamp(lum_rec709(tinted), 0.0, 1.0)));
         }
         case 52: {
-            // lens-flare: p0=(x, y, strength, size), p1=(style, angle_rad, ghosts, thickness), c0=color
+            // lens-flare: p0=(x, y, strength, size), p1=(style:0=glint,1=anamorphic,2=rings,3=streak, angle_rad, ghosts, thickness)
+            // p2=(softness, streak length, 0, 0), c0=color
             let aspect = sz.x / sz.y;
             let p = (in.uv - fx_u.p0.xy) * vec2<f32>(aspect, 1.0);
             let ca = cos(-fx_u.p1.y);
@@ -1336,21 +1358,38 @@ fn fs_effect_uber(in: FsTriOut) -> @location(0) vec4<f32> {
             let d = length(rp);
             let sz_f = max(fx_u.p0.w, 0.05);
             let core = exp(-d * (8.0 / sz_f));
-            let streak = exp(-abs(rp.y) * (60.0 / max(fx_u.p1.w, 0.1))) * exp(-abs(rp.x) * (2.5 / sz_f));
-            let ring = exp(-pow((d - 0.25 * sz_f) * 28.0, 2.0)) * 0.45 * fx_u.p1.z;
+            let style = i32(round(fx_u.p1.x));
+            // (reach, thinness, core, streak, ring) of each style against glint.
+            var shape = array<f32, 5>(1.0, 1.0, 1.0, 1.0, 1.0);
+            if (style == 1) { shape = array<f32, 5>(4.0, 1.6, 0.7, 1.4, 0.0); }
+            if (style == 2) { shape = array<f32, 5>(1.0, 1.0, 1.0, 0.0, 1.8); }
+            if (style == 3) { shape = array<f32, 5>(8.0, 1.0, 0.0, 1.0, 0.0); }
+            let thin = 60.0 * shape[1] / max(fx_u.p1.w, 0.1) / (1.0 + 4.0 * fx_u.p2.x);
+            let reach = 2.5 / sz_f / max(fx_u.p2.y, 0.1) / shape[0];
+            let streak = exp(-abs(rp.y) * thin) * exp(-abs(rp.x) * reach) * shape[3];
+            let ring = exp(-pow((d - 0.25 * sz_f) * 28.0, 2.0)) * 0.45 * fx_u.p1.z * shape[4];
             // Ghost opposite center
             let gp = (in.uv - (vec2<f32>(1.0) - fx_u.p0.xy)) * vec2<f32>(aspect, 1.0);
-            let ghost = exp(-length(gp) * (10.0 / sz_f)) * 0.4 * fx_u.p1.z;
-            let flare = (core + streak * 0.85 + ring + ghost) * fx_u.p0.z;
-            let fc = fx_u.c0.rgb * flare + vec3<f32>(core * 0.5 * fx_u.p0.z);
+            let ghost = exp(-length(gp) * (10.0 / sz_f)) * 0.4 * fx_u.p1.z * select(1.0, 0.0, style == 3);
+            let flare = (core * shape[2] + streak * 0.85 + ring + ghost) * fx_u.p0.z;
+            let fc = fx_u.c0.rgb * flare + vec3<f32>(core * shape[2] * 0.5 * fx_u.p0.z);
             out = vec4<f32>(clamp(orig.rgb + fc, vec3<f32>(0.0), vec3<f32>(1.0)), max(orig_a, clamp(flare, 0.0, 1.0)));
         }
         case 53: {
-            // rim-light: p0=(width_px, angle_rad, intensity, spread_px), p1=(edge_outside, light_only, 0, 0), c0=color
+            // rim-light: p0=(width_px, angle_rad, intensity, 0), p1=(edge_outside, light_only, lobes, 0)
+            // p2=(lobe_px, crawl_px_s, lobe_rate, flicker), c0=color
             let w_uv = max(fx_u.p0.x, 1.0) * inv_sz;
             let dir = vec2<f32>(cos(fx_u.p0.y), sin(fx_u.p0.y));
             let a_shift = sample_bounds(in.uv - dir * w_uv).a;
-            let rim = select(clamp(orig_a - a_shift, 0.0, 1.0), clamp(a_shift - orig_a, 0.0, 1.0), fx_u.p1.x > 0.5);
+            var rim = select(clamp(orig_a - a_shift, 0.0, 1.0), clamp(a_shift - orig_a, 0.0, 1.0), fx_u.p1.x > 0.5);
+            if (fx_u.p1.z > 0.5) {
+                // Uneven bright lobes with dark gaps that crawl along the line, stepping lobe_rate times a second.
+                let step_t = select(t, floor(t * fx_u.p2.z) / max(fx_u.p2.z, 1.0), fx_u.p2.z > 0.0);
+                let at = (in.uv * sz + vec2<f32>(step_t * fx_u.p2.y)) / max(fx_u.p2.x, 1.0);
+                let lobe = smoothstep(0.35, 0.65, value_noise(at * 2.0 + vec2<f32>(seed * 0.37, seed * 0.71)));
+                let jump = 1.0 - fx_u.p2.w * hash21(vec2<f32>(step_t * 7.0 + seed, 3.0));
+                rim *= clamp(lobe * jump, 0.0, 1.0);
+            }
             let glow_col = fx_u.c0.rgb * rim * fx_u.p0.z;
             if (fx_u.p1.y > 0.5) {
                 out = vec4<f32>(glow_col, clamp(rim * fx_u.p0.z, 0.0, 1.0));
@@ -1372,7 +1411,30 @@ fn fs_effect_uber(in: FsTriOut) -> @location(0) vec4<f32> {
         }
         case 61: {
             // dot-grid: p0=(grid_rep, dot_scale, contrast, invert), c0=shadow, c1=highlight
+            // p1=(keep_picture, threshold, in_highlights, pitch_px), p2.x=angle_rad, c2=dot color
             let rep = max(fx_u.p0.x, 2.0);
+            if (fx_u.p1.x > 0.5) {
+                // Halftone dots over the picture, only where it is darker (or brighter) than threshold.
+                let pitch = select(sz.x / rep, max(fx_u.p1.w, 1.0), fx_u.p1.w > 0.0);
+                let ca = cos(fx_u.p2.x);
+                let sa = sin(fx_u.p2.x);
+                let px = in.uv * sz;
+                let g = vec2<f32>(px.x * ca + px.y * sa, px.y * ca - px.x * sa) / pitch;
+                let mid = (floor(g) + vec2<f32>(0.5)) * pitch;
+                let q = sample_clamped(vec2<f32>(mid.x * ca - mid.y * sa, mid.x * sa + mid.y * ca) * inv_sz);
+                var tone = clamp((lum_rec709(q.rgb / max(q.a, 1e-5)) - 0.5) * fx_u.p0.z + 0.5, 0.0, 1.0);
+                var limit = fx_u.p1.y;
+                if ((fx_u.p1.z > 0.5) != (fx_u.p0.w > 0.5)) {
+                    tone = 1.0 - tone;
+                    limit = 1.0 - limit;
+                }
+                let inked = sqrt(clamp((limit - tone) / max(limit, 0.001), 0.0, 1.0));
+                let r = inked * fx_u.p0.y * 0.1;
+                let d = length(fract(g) - vec2<f32>(0.5));
+                let dot_m = (1.0 - smoothstep(r - 0.05, r + 0.05, d)) * step(0.001, r);
+                out = vec4<f32>(mix(orig.rgb, fx_u.c2.rgb * orig_a, dot_m), orig_a);
+                break;
+            }
             let grid_uv = in.uv * vec2<f32>(rep, rep * sz.y / sz.x);
             let cell_uv = (floor(grid_uv) + vec2<f32>(0.5)) / vec2<f32>(rep, rep * sz.y / sz.x);
             let s = sample_clamped(cell_uv);
@@ -1398,6 +1460,7 @@ fn fs_effect_uber(in: FsTriOut) -> @location(0) vec4<f32> {
         case 63: {
             // pixelate / pixel / pixel-wipe / mosaic:
             // p0=(pixel_size_px, gap_px, progress, mode:0=pixelate,1=pixel-wipe,2=mosaic)
+            // mosaic: p1.x=how strong each tile's outline is, c0=its color
             let px_sz = max(fx_u.p0.x, 1.0);
             let grid = in.uv * sz / px_sz;
             let cell = floor(grid);
@@ -1417,13 +1480,19 @@ fn fs_effect_uber(in: FsTriOut) -> @location(0) vec4<f32> {
                 let in_tile = local.x >= gap_f && local.x <= (1.0 - gap_f) && local.y >= gap_f && local.y <= (1.0 - gap_f);
                 let rnd = hash21(cell + vec2<f32>(seed));
                 let show_m = select(0.0, 1.0, rnd <= fx_u.p0.z && in_tile);
-                out = mix(orig, sampled * show_m, clamp(fx_u.p0.z, 0.0, 1.0));
+                var tile = sampled;
+                if (fx_u.p1.x > 0.0) {
+                    let from_edge = min(min(local.x, 1.0 - local.x), min(local.y, 1.0 - local.y)) - gap_f;
+                    let line = select(0.0, fx_u.p1.x, from_edge < 0.08);
+                    tile = vec4<f32>(mix(sampled.rgb, fx_u.c0.rgb * sampled.a, line), sampled.a);
+                }
+                out = mix(orig, tile * show_m, clamp(fx_u.p0.z, 0.0, 1.0));
             }
         }
         case 64: {
             // Optical radial r^2 chromatic aberration & directional rgb-shift:
             // p0=(amount, dir_rad, is_radial, color_pair:0=rb,1=gm,2=rc,3=by)
-            // p1=(cx, cy, edge_threshold, falloff)
+            // p1=(cx, cy, 0, falloff)
             let is_radial = fx_u.p0.z > 0.5;
             let pair = i32(round(fx_u.p0.w));
             var off = vec2<f32>(cos(fx_u.p0.y), sin(fx_u.p0.y)) * fx_u.p0.x * 0.04;
@@ -1552,55 +1621,98 @@ fn fs_effect_uber(in: FsTriOut) -> @location(0) vec4<f32> {
             out = vec4<f32>(c * orig_a, orig_a);
         }
         case 68: {
-            // speed-lines & impact-lines: p0=(count, thickness_px, opacity, angle_rad), p1=(is_impact, cx, cy, inner), c0=color
+            // speed-lines & impact-lines: p0=(count, thickness_px, opacity, angle_rad), p1=(is_impact, cx, cy, impact inner or half a streak's share of its lane), c0=color
+            // p2=(length, speed against the default, fade, 0), p3=(redraws a second, variation, blend_rgb mode, impact taper)
+            // Lines differ by `vary`: 1 is a variation of 0.6.
+            let vary = fx_u.p3.y / 0.6;
             var line_a = 0.0;
             if (fx_u.p1.x > 0.5) {
                 let p = in.uv - fx_u.p1.yz;
                 let r = length(p) * 2.0;
                 let ang = atan2(p.y, p.x);
                 let sector = floor((ang + 3.14159265) / 6.2831853 * fx_u.p0.x);
-                let rnd = hash21(vec2<f32>(sector + seed, floor(t * 12.0)));
-                let inner = fx_u.p1.w + rnd * 0.25;
+                let rnd = hash21(vec2<f32>(sector + seed, floor(t * fx_u.p3.x)));
+                let inner = fx_u.p1.w + rnd * 0.25 * vary;
                 let frac_a = abs(fract((ang + 3.14159265) / 6.2831853 * fx_u.p0.x) - 0.5);
                 let w = clamp(fx_u.p0.y * 0.006, 0.02, 0.45);
-                line_a = select(0.0, 1.0, r > inner && frac_a < w * (r - inner)) * fx_u.p0.z;
+                line_a = select(0.0, 1.0, r > inner && frac_a < w * mix(1.0, r - inner, fx_u.p3.w)) * fx_u.p0.z;
             } else {
                 let ca = cos(-fx_u.p0.w);
                 let sa = sin(-fx_u.p0.w);
                 let p = in.uv - vec2<f32>(0.5);
                 let rp = vec2<f32>(p.x * ca - p.y * sa, p.x * sa + p.y * ca) + vec2<f32>(0.5);
                 let lane = floor(rp.y * fx_u.p0.x);
-                let rnd = hash21(vec2<f32>(lane + seed, 1.0));
-                let streak = fract(rp.x * 1.5 - t * (1.5 + rnd * 2.0) + rnd);
+                let rnd = hash21(vec2<f32>(lane + seed, 1.0 + floor(t * fx_u.p3.x)));
+                let streak = fract(rp.x * 1.5 - (t * fx_u.p2.y) * (1.5 + rnd * 2.0) + rnd);
                 let thin = abs(fract(rp.y * fx_u.p0.x) - 0.5);
-                line_a = select(0.0, 1.0, streak < 0.35 && thin < 0.14) * fx_u.p0.z * (0.5 + 0.5 * rnd);
+                let tail = 1.0 - fx_u.p2.z * (1.0 - clamp(streak / fx_u.p2.x, 0.0, 1.0));
+                line_a = select(0.0, 1.0, streak < fx_u.p2.x && thin < fx_u.p1.w) * fx_u.p0.z
+                    * clamp(1.0 - 0.5 * vary * (1.0 - rnd), 0.0, 1.0) * tail;
             }
-            out = vec4<f32>(mix(orig.rgb, fx_u.c0.rgb, line_a), max(orig_a, line_a));
+            let ink = blend_rgb(i32(round(fx_u.p3.z)), orig.rgb, fx_u.c0.rgb);
+            out = vec4<f32>(mix(orig.rgb, ink, line_a), max(orig_a, line_a));
         }
         case 69: {
             // film-burn: p0=(amount, reach, scale, speed), c0=deep, c1=mid, c2=hot
+            // p1.x=edge it burns in from (0=left,1=right,2=top,3=bottom,4=top-left corner,5=all)
+            let far = vec2<f32>(1.0) - in.uv;
+            var from_edge = in.uv.x;
+            switch i32(round(fx_u.p1.x)) {
+                case 1: { from_edge = far.x; }
+                case 2: { from_edge = in.uv.y; }
+                case 3: { from_edge = far.y; }
+                case 4: { from_edge = length(in.uv); }
+                case 5: { from_edge = min(min(in.uv.x, far.x), min(in.uv.y, far.y)); }
+                default: {}
+            }
             let n = fbm(in.uv * fx_u.p0.z * 3.5 + vec2<f32>(t * fx_u.p0.w, seed * 0.11), 4);
-            let edge_w = smoothstep(fx_u.p0.y, 0.0, in.uv.x) * (0.4 + 0.9 * n);
+            let edge_w = smoothstep(fx_u.p0.y, 0.0, from_edge) * (0.4 + 0.9 * n);
             let burn = clamp(edge_w * fx_u.p0.x, 0.0, 1.0);
             let col = mix(mix(fx_u.c0.rgb, fx_u.c1.rgb, clamp(burn * 2.0, 0.0, 1.0)), fx_u.c2.rgb, clamp(burn * 2.0 - 1.0, 0.0, 1.0));
             out = vec4<f32>(clamp(orig.rgb + col * burn, vec3<f32>(0.0), vec3<f32>(1.0)), max(orig_a, burn));
         }
         case 70: {
-            // lightning: p0=(bolts, jag, thickness_px, glow), c0=color, c1=core
-            let step_t = floor(t * 12.0);
-            let jitter = (fbm(vec2<f32>(in.uv.y * 8.0 + step_t * 3.1, seed), 4) - 0.5) * fx_u.p0.y * 0.6;
-            let dist = abs(in.uv.x - (0.5 + jitter));
+            // lightning: p0=(0, jag, thickness_px, glow), c0=color, c1=core
+            // p1=(start x, y, end x, y in the layer's box; the same point is a bolt down the middle)
+            // p2=(redraws a second, opacity, share of each redraw it is lit, flash), p3.x=breaks
+            let step_t = floor(t * fx_u.p2.x);
+            let wander = fx_u.p0.y * 0.6;
+            var along = in.uv.y;
+            var dist = 0.0;
+            let box_span = fx_u.box_uv.zw - fx_u.box_uv.xy;
+            let bolt_from = (fx_u.box_uv.xy + fx_u.p1.xy * box_span) * sz;
+            let bolt_run = (fx_u.p1.zw - fx_u.p1.xy) * box_span * sz;
+            let bolt_len = length(bolt_run);
+            if (bolt_len > 0.5) {
+                let axis = bolt_run / bolt_len;
+                let p = in.uv * sz - bolt_from;
+                along = dot(p, axis) / bolt_len;
+                // Both ends stay where they were put; the middle wanders.
+                let pinned = clamp(along, 0.0, 1.0);
+                let jitter = (fbm(vec2<f32>(pinned * 8.0 + step_t * 3.1, seed), 4) - 0.5) * wander
+                    * 4.0 * pinned * (1.0 - pinned) * bolt_len;
+                let beside = dot(p, vec2<f32>(-axis.y, axis.x)) - jitter;
+                dist = length(vec2<f32>(beside, (along - pinned) * bolt_len)) * inv_sz.x;
+            } else {
+                let jitter = (fbm(vec2<f32>(in.uv.y * 8.0 + step_t * 3.1, seed), 4) - 0.5) * wander;
+                dist = abs(in.uv.x - (0.5 + jitter));
+            }
             let core_w = max(fx_u.p0.z * inv_sz.x * 0.5, 0.002);
             let core = exp(-dist / core_w);
             let halo = exp(-dist / (core_w * 6.0)) * fx_u.p0.w;
-            let bolt = fx_u.c0.rgb * halo + fx_u.c1.rgb * core;
-            out = vec4<f32>(clamp(orig.rgb + bolt, vec3<f32>(0.0), vec3<f32>(1.0)), max(orig_a, clamp(core + halo, 0.0, 1.0)));
+            var lit = fx_u.p2.y * select(0.0, 1.0, fract(t * fx_u.p2.x) <= fx_u.p2.z);
+            let sky = fx_u.c0.rgb * (orig_a * fx_u.p2.w * 0.6 * lit);
+            if (fx_u.p3.x > 0.0) {
+                lit *= smoothstep(-0.08, 0.08, value_noise(vec2<f32>(along * 14.0 + step_t * 5.3, seed + 9.0)) - fx_u.p3.x);
+            }
+            let bolt = (fx_u.c0.rgb * halo + fx_u.c1.rgb * core) * lit + sky;
+            out = vec4<f32>(clamp(orig.rgb + bolt, vec3<f32>(0.0), vec3<f32>(1.0)), max(orig_a, clamp((core + halo) * lit, 0.0, 1.0)));
         }
 
         // ---- UTILITY (80..95) ----
         case 80: {
             // grid-scroll-x / grid-scroll-y / noise-tile / film-roll:
-            // p0=(rep_x, rep_y, speed_x, speed_y), p1=(scale, line_offset, 0, 0)
+            // p0=(rep_x, rep_y, speed_x, speed_y), p1=(noise-tile scale - 1, line_offset, 0, 0)
             let rep = max(fx_u.p0.xy, vec2<f32>(1.0));
             let cell_pos = in.uv * rep;
             let row = floor(cell_pos.y);
@@ -1608,7 +1720,12 @@ fn fs_effect_uber(in: FsTriOut) -> @location(0) vec4<f32> {
             let off_x = t * fx_u.p0.z + row * fx_u.p1.y;
             let off_y = t * fx_u.p0.w + col * fx_u.p1.y;
             let tile_uv = fract(cell_pos + vec2<f32>(off_x, off_y));
-            out = sample_clamped(tile_uv);
+            if (abs(fx_u.p1.x) > 0.0001) {
+                let zoom = max(1.0 + fx_u.p1.x, 0.001);
+                out = sample_bounds((tile_uv - vec2<f32>(0.5)) / zoom + vec2<f32>(0.5));
+            } else {
+                out = sample_clamped(tile_uv);
+            }
         }
         case 81: {
             // inward-echoes: p0=(scale_down, repeat_count, cx, cy)
@@ -1624,7 +1741,7 @@ fn fs_effect_uber(in: FsTriOut) -> @location(0) vec4<f32> {
             out = acc;
         }
         case 82: {
-            // radial-repeat-blur: p0=(angle_rad, blur_amt, repeats, cx), p1=(cy, 0, 0, 0)
+            // radial-repeat-blur: p0=(angle_rad, 0, repeats, cx), p1=(cy, 0, 0, 0)
             let c = vec2<f32>(fx_u.p0.w, fx_u.p1.x);
             let d = in.uv - c;
             let reps = clamp(i32(round(fx_u.p0.z)), 1, 16);
@@ -1642,7 +1759,11 @@ fn fs_effect_uber(in: FsTriOut) -> @location(0) vec4<f32> {
             // wiggle: p0=(wx_px, wy_px, speed, angle_rad)
             let dx = sin(t * fx_u.p0.z * 6.2831853 + seed) * fx_u.p0.x * inv_sz.x;
             let dy = cos(t * fx_u.p0.z * 4.7123889 + seed * 1.7) * fx_u.p0.y * inv_sz.y;
-            out = sample_clamped(in.uv + vec2<f32>(dx, dy));
+            // The way it sways, turned by angle in pixels.
+            let ca = cos(fx_u.p0.w);
+            let sa = sin(fx_u.p0.w);
+            let aspect = sz.x / sz.y;
+            out = sample_clamped(in.uv + vec2<f32>(dx * ca - dy * sa / aspect, dx * sa * aspect + dy * ca));
         }
         case 84: {
             // sharpen (unsharp mask using blurred fx_aux): p0=(amount, 0, 0, 0)
@@ -1667,8 +1788,15 @@ fn fs_effect_uber(in: FsTriOut) -> @location(0) vec4<f32> {
             out = res;
         }
         case 86: {
-            // 3d-orbit / card-flip (homography-projected UV): p0=(rot_y_rad, rot_x_rad, persp, 0)
-            let p = in.uv - vec2<f32>(0.5);
+            // 3d-orbit / card-flip (homography-projected UV): p0=(rot_y_rad, rot_x_rad, persp, rot_z_rad)
+            // p1=(show_front, show_back, 0, 0)
+            var p = in.uv - vec2<f32>(0.5);
+            if (abs(fx_u.p0.w) > 0.00001) {
+                let ca = cos(-fx_u.p0.w);
+                let sa = sin(-fx_u.p0.w);
+                let px = p * sz;
+                p = vec2<f32>(px.x * ca - px.y * sa, px.x * sa + px.y * ca) * inv_sz;
+            }
             let cy = cos(fx_u.p0.x);
             let sy = sin(fx_u.p0.x);
             let cx = cos(fx_u.p0.y);
@@ -1678,6 +1806,8 @@ fn fs_effect_uber(in: FsTriOut) -> @location(0) vec4<f32> {
             let u = p.x / max(abs(cy), 0.08) * inv_z + 0.5;
             let v = p.y / max(abs(cx), 0.08) * inv_z + 0.5;
             out = sample_bounds(vec2<f32>(u, v));
+            let shown = select(fx_u.p1.y, fx_u.p1.x, cy * cx >= 0.0);
+            if (shown < 0.5) { out = vec4<f32>(0.0); }
         }
         case 87: {
             // echo composite (fx_aux holds accumulated previous trail): p0=(decay, mode:0=add,1=screen,2=max, 0, 0), c0=tint
@@ -1706,7 +1836,7 @@ fn fs_effect_uber(in: FsTriOut) -> @location(0) vec4<f32> {
         // ---- GPU PROCEDURAL OPTICAL ATMOSPHERE & PARTICLES (90..93) ----
         case 90: {
             // GPU Procedural Optical Light-Leaks (multi-octave HDR film burn & prism wash):
-            // p0=(opacity, size_px, speed, dir_rad), p1=(count, turbulence, flicker, lifetime), c0=color, c1=color2
+            // p0=(opacity, size_px, speed, dir_rad), p1=(wind, turbulence, flicker, 0), c0=color, c1=color2
             let bmin = fx_u.box_uv.xy;
             let bspan = max(fx_u.box_uv.zw - bmin, vec2<f32>(1e-4));
             let luv = (in.uv - bmin) / bspan;
@@ -1717,7 +1847,7 @@ fn fs_effect_uber(in: FsTriOut) -> @location(0) vec4<f32> {
                 let dir = vec2<f32>(cos(fx_u.p0.w), sin(fx_u.p0.w));
                 let turb = clamp(fx_u.p1.y * 0.008, 0.05, 1.2);
                 let flick = 1.0 - fx_u.p1.z * 0.35 * (0.5 + 0.5 * sin(t * 7.3 + seed * 1.9));
-                let drift = dir * (t * spd) + vec2<f32>(seed * 0.37, seed * 0.71);
+                let drift = dir * (t * spd) + vec2<f32>(seed * 0.37 - t * fx_u.p1.x * 0.004, seed * 0.71);
 
                 // Smooth domain-warped multi-octave optical caustic wash
                 let w1 = fbm(luv * freq * 1.35 + drift, 4);
@@ -1750,7 +1880,7 @@ fn fs_effect_uber(in: FsTriOut) -> @location(0) vec4<f32> {
         }
         case 91: {
             // GPU Procedural Volumetric FBM Fog / Atmospheric Haze:
-            // p0=(opacity, size_px, speed, dir_rad), p1=(count, turbulence, wind, lifetime), c0=color, c1=color2
+            // p0=(opacity, size_px, speed, dir_rad), p1=(flicker, turbulence, wind, 0), c0=color, c1=color2
             let bmin = fx_u.box_uv.xy;
             let bspan = max(fx_u.box_uv.zw - bmin, vec2<f32>(1e-4));
             let luv = (in.uv - bmin) / bspan;
@@ -1772,7 +1902,8 @@ fn fs_effect_uber(in: FsTriOut) -> @location(0) vec4<f32> {
                 let density = smoothstep(0.16, 0.86, mist_far * 0.62 + mist_near * 0.38);
                 // Soft volumetric depth falloff across vertical axis (heavier low mist, airy upper haze)
                 let height_mod = mix(0.68, 1.12, smoothstep(0.0, 1.0, luv.y));
-                let fog_a = clamp(density * height_mod * opacity * 1.35, 0.0, 1.0);
+                let flick = 1.0 - fx_u.p1.x * 0.35 * (0.5 + 0.5 * sin(t * 7.3 + seed * 1.9));
+                let fog_a = clamp(density * height_mod * opacity * 1.35 * flick, 0.0, 1.0);
 
                 let c_lit = select(fx_u.c0.rgb, srgb_to_linear(fx_u.c0.rgb), is_hdr);
                 let c_shd = select(fx_u.c1.rgb, srgb_to_linear(fx_u.c1.rgb), is_hdr);
@@ -1788,7 +1919,7 @@ fn fs_effect_uber(in: FsTriOut) -> @location(0) vec4<f32> {
         }
         case 92: {
             // GPU Procedural Optical Aperture Bokeh (multi-plane 7-blade + cat's-eye + rim ring):
-            // p0=(opacity, size_px, speed, count), p1=(softness, turbulence, flicker, dir_rad), p2=(wind, lifetime, 0, 0)
+            // p0=(opacity, size_px, speed, count), p1=(softness, turbulence, flicker, dir_rad), p2=(wind, 0, 0, 0)
             let bmin = fx_u.box_uv.xy;
             let bspan = max(fx_u.box_uv.zw - bmin, vec2<f32>(1e-4));
             let luv = (in.uv - bmin) / bspan;
@@ -1884,6 +2015,8 @@ fn fs_effect_uber(in: FsTriOut) -> @location(0) vec4<f32> {
             // GPU Procedural Optical Embers (p2.x < 0.5) & Ballistic Sparks (p2.x >= 0.5):
             // p0=(opacity, size_px, speed, count), p1=(turbulence, wind, gravity, flicker)
             // p2=(is_sparks, dir_rad, spread_rad, lifetime), p3=(origin_x, origin_y, trail, softness)
+            // c2=(emitter:0=point,1=area,2=bottom,3=top,4=left,5=right, prewarm, loop_s, 0): sparks only.
+            // Embers read opacity, size, speed, count, turbulence, wind, flicker, dir and softness.
             let bmin = fx_u.box_uv.xy;
             let bspan = max(fx_u.box_uv.zw - bmin, vec2<f32>(1e-4));
             let luv = (in.uv - bmin) / bspan;
@@ -1924,21 +2057,40 @@ fn fs_effect_uber(in: FsTriOut) -> @location(0) vec4<f32> {
                         let h2 = hash21(vec2<f32>(fi * 5.41 + seed, 53.1));
                         let h3 = hash21(vec2<f32>(fi * 7.89 + seed, 71.9));
 
-                        let p_life = life * (0.55 + h0 * 0.85);
-                        let age = (t + h1 * p_life) % p_life;
+                        var p_life = life * (0.55 + h0 * 0.85);
+                        if (fx_u.c2.z > 0.0) {
+                            // Whole lives fit the loop, so the picture repeats exactly.
+                            p_life = fx_u.c2.z / max(round(fx_u.c2.z / p_life), 1.0);
+                        }
+                        var age = (t + h1 * p_life) % p_life;
+                        if (fx_u.c2.y < 0.5) {
+                            if (t < h1 * p_life) { continue; }
+                            age = (t - h1 * p_life) % p_life;
+                        }
+                        var born = orig_asp;
+                        let h4 = hash21(vec2<f32>(fi * 9.43 + seed, 97.3));
+                        switch i32(round(fx_u.c2.x)) {
+                            case 1: { born = vec2<f32>(h4 * aspect, fract(h4 * 57.31)); }
+                            case 2: { born = vec2<f32>(h4 * aspect, 1.0); }
+                            case 3: { born = vec2<f32>(h4 * aspect, 0.0); }
+                            case 4: { born = vec2<f32>(0.0, h4); }
+                            case 5: { born = vec2<f32>(aspect, h4); }
+                            default: {}
+                        }
                         let u_life = clamp(age / p_life, 0.0, 1.0);
 
                         let ang = dir_base + (h2 - 0.5) * spread;
                         let spd = speed_n * (0.45 + h3 * 0.95);
                         let vel = vec2<f32>(cos(ang) * spd + wind_n, sin(ang) * spd);
-                        let head = orig_asp + vel * age + vec2<f32>(0.0, 0.5 * grav_n * age * age);
+                        born += (vec2<f32>(sin(age * 9.0 + h0 * 6.2831), cos(age * 7.0 + h2 * 6.2831)) - vec2<f32>(sin(h0 * 6.2831), cos(h2 * 6.2831))) * turb_n;
+                        let head = born + vel * age + vec2<f32>(0.0, 0.5 * grav_n * age * age);
                         let prev_age = max(age - trail_s, 0.0);
-                        let tail = orig_asp + vel * prev_age + vec2<f32>(0.0, 0.5 * grav_n * prev_age * prev_age);
+                        let tail = born + vel * prev_age + vec2<f32>(0.0, 0.5 * grav_n * prev_age * prev_age);
 
                         let d = dist_to_segment(p_asp, tail, head);
                         let rad = max(r_px * (0.55 + 0.7 * h0), 0.004);
                         let core = exp(-pow(d / rad, 2.0));
-                        let halo = exp(-d / (rad * 3.2)) * 0.55;
+                        let halo = exp(-d / (rad * 3.2)) * 0.55 * (fx_u.p3.w / 0.2);
                         let fade = smoothstep(0.0, 0.08, u_life) * (1.0 - smoothstep(0.68, 1.0, u_life));
                         let flk = 1.0 - flick * 0.45 * (0.5 + 0.5 * sin(age * 26.0 + fi * 4.1));
                         let w = (core + halo) * fade * flk * opacity;
@@ -1952,7 +2104,8 @@ fn fs_effect_uber(in: FsTriOut) -> @location(0) vec4<f32> {
                     for (var plane: i32 = 0; plane < 3; plane = plane + 1) {
                         let fp = f32(plane);
                         let grid_n = (8.5 - fp * 1.8) * sqrt(count_n);
-                        let rise = vec2<f32>(-wind_n * t * (0.6 + fp * 0.3), speed_n * t * (0.45 + fp * 0.35));
+                        let climb = speed_n * t * (0.45 + fp * 0.35);
+                        let rise = vec2<f32>(-wind_n * t * (0.6 + fp * 0.3) - sin(fx_u.p2.y) * climb, cos(fx_u.p2.y) * climb);
                         let p_coord = vec2<f32>(luv.x * aspect, luv.y) * grid_n + rise * grid_n;
                         let base_cell = floor(p_coord);
                         let rad_cell = clamp((size_px / max(box_px.y, 32.0)) * grid_n * (0.55 + fp * 0.28), 0.06, 0.38);
@@ -1974,7 +2127,7 @@ fn fs_effect_uber(in: FsTriOut) -> @location(0) vec4<f32> {
                                 let d = length(p_coord - center);
                                 let rad = rad_cell * (0.55 + h3 * 0.75);
                                 let core = exp(-pow(d / max(rad * 0.55, 0.015), 2.0));
-                                let halo = exp(-d / max(rad * 1.85, 0.03)) * 0.65;
+                                let halo = exp(-d / max(rad * 1.85, 0.03)) * 0.65 * (fx_u.p3.w / 0.5);
                                 let flk = 1.0 - flick * 0.5 * (0.5 + 0.5 * sin(t * (9.0 + h3 * 12.0) + h0 * 25.0));
                                 let w = (core + halo) * flk * opacity * (0.6 + fp * 0.2);
                                 if (w > 0.002) {
