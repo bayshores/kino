@@ -1984,6 +1984,11 @@ mod tests {
                 op_rows().contains_key(op),
                 "skills/kino/references/fields.md has no row for {op}"
             );
+            // Without one the answer is a bare {"op": ...}, which some ops do not refuse.
+            assert!(
+                op_examples().contains_key(op),
+                "op_examples.json has no example for {op}"
+            );
             assert!(
                 resp.next
                     .as_ref()
