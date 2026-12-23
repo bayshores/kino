@@ -355,33 +355,48 @@ impl KinoWorkspaceView {
         self.state.render_done = None;
     }
 
+    /// Whether the window shows exactly this render: an agent's draft can run beside the person's
+    /// export of the same video.
+    fn render_is_shown(&self, project_id: &str, job_id: &str) -> bool {
+        let shown = self.state.voice.active_render.as_ref();
+        self.render_is_here(project_id) && shown.is_some_and(|render| render.job_id == job_id)
+    }
+
     pub(super) fn take_render_frames(
         &mut self,
         project_id: &str,
+        job_id: &str,
         done: u64,
         total: u64,
         secs_left: Option<u64>,
     ) {
-        if self.render_is_here(project_id)
+        if self.render_is_shown(project_id, job_id)
             && let Some(render) = &mut self.state.voice.active_render
         {
             render.set_frames(done, total, secs_left);
         }
     }
 
-    /// A render ended. One of another video leaves alone what the window shows of this one's. A
+    /// A render ended. Only its own end changes what the window shows of a render that goes on. A
     /// saved film plays over the window when it is a final one or one the person started; an
     /// agent's draft only leaves its short notice.
     pub(super) fn take_render_end(
         &mut self,
         project_id: &str,
+        job_id: &str,
         outcome: RenderOutcome,
         cx: &mut Context<Self>,
     ) {
-        let here = self.render_is_here(project_id);
-        let watched = here && self.saving_render().is_some();
-        if here {
+        let mut watched = false;
+        if self.render_is_shown(project_id, job_id) {
+            watched = self.saving_render().is_some();
             self.state.voice.active_render = None;
+        }
+        let here = self.render_is_here(project_id);
+        // Another render of this video goes on: its progress stays on screen.
+        let goes_on = here && self.state.voice.active_render.is_some();
+        let here = here && !goes_on;
+        if here {
             self.state.render_failed = None;
         }
         match outcome {
@@ -397,7 +412,9 @@ impl KinoWorkspaceView {
             }
             RenderOutcome::Failed(card) => {
                 self.state.status_flash = Some(format!("Render failed: {}", card.detail));
-                self.state.render_failed = Some(card);
+                if !goes_on {
+                    self.state.render_failed = Some(card);
+                }
             }
             RenderOutcome::Canceled if here => {
                 self.state.status_flash = Some("Render canceled.".to_string());
@@ -524,8 +541,16 @@ mod tests {
         assert_eq!(hear(failed("other")), still_saving);
         let canceled = json!({ "type": "render_cancelled", "jobId": "R-other" });
         assert_eq!(hear(canceled), still_saving);
+        // An agent's draft of the same video ends beside the person's export.
+        let queued = |job: &str, quality: &str| json!({ "type": "render_queued", "projectId": &mine, "jobId": job, "quality": quality });
+        let ended = |job: &str, kind: &str| json!({ "type": kind, "projectId": &mine, "jobId": job, "outputPath": "/x.mp4" });
+        assert_eq!(hear(queued("R-export", "final")), still_saving);
+        for kind in ["render_completed", "render_failed", "render_cancelled"] {
+            assert_eq!(hear(ended("R-draft", kind)), still_saving, "{kind}");
+        }
         // The person started this one, so its film is shown when it is done.
-        assert_eq!(hear(done(&mine)), (false, true, false));
+        let last = ended("R-export", "render_completed");
+        assert_eq!(hear(last), (false, true, false));
         let _ = std::fs::remove_dir_all(folder);
     }
 }
