@@ -48,7 +48,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let table: Value = serde_json::from_slice(&std::fs::read(TABLE)?)?;
     let labels = table["labels"].as_object().ok_or("no labels")?;
     for file in files {
-        let raw = std::process::Command::new("ffmpeg")
+        let raw = std::process::Command::new(kino_schema::tools::media_tool("ffmpeg"))
             .args(["-v", "error", "-i", file, "-ac", "1", "-ar"])
             .args([&RATE.to_string(), "-f", "f32le", "-"])
             .output()?
