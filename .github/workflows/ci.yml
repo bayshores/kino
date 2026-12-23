@@ -374,7 +374,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install FFmpeg, software Vulkan and ALSA headers
-        # A package mirror can stall for many minutes: give up on a slow download and try again.
+        # A package mirror can stop answering: give up on a stalled connection and try again.
         run: |
           apt() { sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 "$@"; }
           apt update
@@ -466,9 +466,8 @@ jobs:
           sys.exit(0 if len(names) == 10 else 1)
           PY
 
-      # kino-agent's own unit tests are left out: their run ends in a segmentation fault here (#272).
-      - name: Test platform, MCP, CLI and the agent integration tests
+      - name: Test platform, MCP, CLI and the agent
         if: ${{ !cancelled() }}
         run: |
           cargo test --locked --no-fail-fast -p kino-platform -p kino-mcp -p kino-cli
-          cargo test --locked --no-fail-fast -p kino-agent --test '*'
+          cargo test --locked --no-fail-fast -p kino-agent --lib --test '*'

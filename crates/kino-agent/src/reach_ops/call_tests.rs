@@ -6,6 +6,12 @@ use serde_json::{Value, json};
 use crate::test_support::{TempWorkspace, create_sample_project};
 use crate::{AgentService, CallerContext, ToolVerb};
 
+/// lift_dark fits once more only when its render lands over a level off the target, and renderers
+/// round pixels differently: 79 to 81 is a lift to 80.
+fn lifted_to_about_80(text: &str) -> bool {
+    (79..=81).any(|mean| text.contains(&format!(" to {mean} measured on the edit's render")))
+}
+
 #[test]
 fn reach_ops_copy_apply_and_use_saved_pieces() {
     // The body runs deep calls (rendering, shader checks): it gets its own
@@ -656,7 +662,7 @@ async fn reach_ops_copy_body() {
             eprintln!("skipping the footage fixes: no renderer here");
         } else {
             assert!(
-                lifted.ok && lifted.text.contains(" to 80 measured on the edit's render"),
+                lifted.ok && lifted_to_about_80(&lifted.text),
                 "{}",
                 lifted.text
             );
@@ -689,7 +695,7 @@ async fn reach_ops_copy_body() {
             assert!(boarded.ok, "{}", boarded.text);
             let built = edit(&clips, json!([{ "op": "compose", "from": "board" }])).await;
             assert!(
-                built.ok && built.text.contains(" to 80 measured on the edit's render"),
+                built.ok && lifted_to_about_80(&built.text),
                 "{}",
                 built.text
             );
