@@ -1427,6 +1427,16 @@ impl KinoWorkspaceView {
         .detach();
     }
 
+    /// Opens the chat with `text` in its box, ready to edit.
+    fn show_draft(&mut self, text: String) {
+        self.chat_draft = text;
+        self.state.drawer_open = true;
+        self.state.drawer_idle_rail = false;
+        self.state.drawer_tab = DrawerTab::Chat;
+        self.active_field = ActiveTextField::ChatComposer;
+        self.pending_focus_window = true;
+    }
+
     fn drain_live_events(&mut self, cx: &mut Context<Self>) {
         let events = match &self.live_bridge {
             Some(bridge) => bridge.drain_events(),
@@ -1486,13 +1496,15 @@ impl KinoWorkspaceView {
                 LiveEvent::NoteFiles { project_id, files } => {
                     self.show_note_files(&project_id, files);
                 }
-                LiveEvent::RestoreDraft(text) => {
-                    self.chat_draft = text;
-                    self.state.drawer_open = true;
-                    self.state.drawer_idle_rail = false;
-                    self.state.drawer_tab = DrawerTab::Chat;
-                    self.active_field = ActiveTextField::ChatComposer;
-                    self.pending_focus_window = true;
+                LiveEvent::RestoreDraft(text) => self.show_draft(text),
+                LiveEvent::MessageBack(text) => {
+                    // What was typed since stays, below it.
+                    let typed = self.chat_draft.trim();
+                    self.show_draft(if typed.is_empty() {
+                        text
+                    } else {
+                        format!("{text}\n{typed}")
+                    });
                 }
                 LiveEvent::SoundPeaks { src, peaks, beats } => {
                     self.sound_peaks_job = false;
@@ -9693,6 +9705,14 @@ mod tests {
             cmd_rx.try_recv().ok(),
             Some(UiCommand::SendChat { ref text, .. }) if text == "Fix the 1 thing the check found."
         ));
+
+        // A message that could not be sent comes back above what was typed since.
+        view.update(cx, |v, cx| {
+            let bridge = v.live_bridge.as_ref().expect("bridge");
+            bridge.tell(LiveEvent::MessageBack("one too many".to_string()));
+            v.drain_live_events(cx);
+            assert_eq!(v.chat_draft, "one too many\nhalf a thought");
+        });
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

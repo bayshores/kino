@@ -192,6 +192,60 @@ async fn a_queued_message_that_cannot_be_sent_stays_queued() {
     assert_eq!(words, ["warmer"]);
 }
 
+/// The words that go back into the chat box, told after the sync that drops the window's own row.
+fn given_back(events: &[LiveEvent]) -> Vec<&str> {
+    let shown = events
+        .iter()
+        .skip_while(|event| !matches!(event, LiveEvent::WorkspaceSynced { .. }));
+    shown
+        .filter_map(|event| match event {
+            LiveEvent::MessageBack(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_new_message_that_cannot_be_sent_goes_back_into_the_chat_box() {
+    let mut desk = Desk::new("given-back").await;
+    let queue_it = |text: &str| UiCommand::QueueChat {
+        text: text.to_string(),
+        frame_time: None,
+        range: None,
+        spot: None,
+    };
+    let chat = desk.service.chat();
+    let thread = chat
+        .create_thread(&desk.service, ProviderKind::ClaudeCode, Some(&desk.project))
+        .await
+        .expect("thread");
+    let _run = chat.start_run(&desk.service, &thread.id).expect("a turn");
+    for n in 0..kino_agent::chat::MAX_QUEUED_MESSAGES {
+        let told = desk.run(queue_it(&format!("note {n}"))).await;
+        assert_eq!(error_of(&told), None);
+        assert!(given_back(&told).is_empty());
+    }
+    let told = desk.run(queue_it("one too many")).await;
+    assert!(error_of(&told).is_some(), "{told:?}");
+    assert_eq!(given_back(&told), ["one too many"]);
+
+    // The note refuses a range without length.
+    let told = desk
+        .run(UiCommand::SendRangeNote {
+            text: "warmer".to_string(),
+            start: 0.5,
+            end: 0.5,
+        })
+        .await;
+    assert!(error_of(&told).is_some(), "{told:?}");
+    assert_eq!(given_back(&told), ["warmer"]);
+
+    // A waiting row that is gone says so.
+    let queued_id = "q-local-1".to_string();
+    let told = desk.run(UiCommand::SendQueuedChatNow { queued_id }).await;
+    assert!(synced(&told) && error_of(&told).is_some(), "{told:?}");
+}
+
 /// Opened from Finder the app gets a short PATH, so it asks `media_tool` as the renderer does.
 /// The test runs itself again with that PATH.
 #[tokio::test]

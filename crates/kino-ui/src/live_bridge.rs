@@ -720,6 +720,8 @@ pub enum LiveEvent {
     StatusFlash(String),
     /// Restores a rewound note's text back into the chat composer and focuses it.
     RestoreDraft(String),
+    /// A message that could not be sent: its words go back into the chat box.
+    MessageBack(String),
     RenderProgress(ActiveRender),
     /// The engine's own count of the render that runs now.
     RenderFrames {
@@ -845,6 +847,11 @@ impl LiveDesktopBridge {
     pub(crate) async fn hear(&self, event: Value) {
         let jobs = self.service.render_jobs();
         forward_render_event(&event, jobs, &self.event_rx, &self.notify_tx).await;
+    }
+
+    /// As when the bridge tells the window `event`.
+    pub(crate) fn tell(&self, event: LiveEvent) {
+        push_event(&self.event_rx, &self.notify_tx, event);
     }
 }
 
@@ -3307,7 +3314,7 @@ async fn handle_ui_command(
                                     bridge_state.note_agent_start(&pid, &start);
                                     flash = format!("Created \"{title}\". {note}");
                                 }
-                                Err(err) => problems.push(err),
+                                Err(err) => problems.push(err.why),
                             }
                         }
                     }
@@ -3496,13 +3503,8 @@ async fn handle_ui_command(
                 return;
             }
             let Some(pid) = service.current_project().read() else {
-                push_event(
-                    queue,
-                    notify,
-                    LiveEvent::ErrorFlash(
-                        "Create or open a video before sending a message.".to_string(),
-                    ),
-                );
+                let why = "Create or open a video before sending a message.".to_string();
+                give_back(service, bridge_state, queue, notify, trimmed, why.into()).await;
                 return;
             };
             let message = Outgoing {
@@ -3520,9 +3522,7 @@ async fn handle_ui_command(
                     emit_full_sync(service, bridge_state, queue, notify).await;
                     push_event(queue, notify, LiveEvent::StatusFlash(flash));
                 }
-                Err(err) => {
-                    push_event(queue, notify, LiveEvent::ErrorFlash(err));
-                }
+                Err(err) => give_back(service, bridge_state, queue, notify, trimmed, err).await,
             }
         }
 
@@ -3537,13 +3537,8 @@ async fn handle_ui_command(
                 return;
             }
             let Some(pid) = service.current_project().read() else {
-                push_event(
-                    queue,
-                    notify,
-                    LiveEvent::ErrorFlash(
-                        "Create or open a video before queueing a message.".to_string(),
-                    ),
-                );
+                let why = "Create or open a video before queueing a message.".to_string();
+                give_back(service, bridge_state, queue, notify, trimmed, why.into()).await;
                 return;
             };
             let message = Outgoing {
@@ -3562,9 +3557,7 @@ async fn handle_ui_command(
                     emit_full_sync(service, bridge_state, queue, notify).await;
                     push_event(queue, notify, LiveEvent::StatusFlash(flash));
                 }
-                Err(err) => {
-                    push_event(queue, notify, LiveEvent::ErrorFlash(err));
-                }
+                Err(err) => give_back(service, bridge_state, queue, notify, trimmed, err).await,
             }
         }
 
@@ -3582,8 +3575,10 @@ async fn handle_ui_command(
                 }
             };
             let Some(item) = thread.queued.iter().find(|item| item.id == queued_id) else {
-                // It was sent or taken out already.
+                // It was sent or taken out already, or the window's own row had no engine id yet.
                 emit_full_sync(service, bridge_state, queue, notify).await;
+                let text = "The waiting messages had changed, so nothing was sent.".to_string();
+                push_event(queue, notify, LiveEvent::ErrorFlash(text));
                 return;
             };
             let message = Outgoing {
@@ -3597,7 +3592,7 @@ async fn handle_ui_command(
                     bridge_state.mark_storage_dirty();
                     LiveEvent::StatusFlash(flash)
                 }
-                Err(err) => LiveEvent::ErrorFlash(err),
+                Err(err) => LiveEvent::ErrorFlash(err.why),
             };
             emit_full_sync(service, bridge_state, queue, notify).await;
             push_event(queue, notify, flash);
@@ -4949,6 +4944,36 @@ impl<'a> Outgoing<'a> {
     }
 }
 
+/// Why a message did not reach the agent.
+struct Unsent {
+    why: String,
+    /// The chat has the message all the same, so its words are not lost.
+    saved: bool,
+}
+
+impl From<String> for Unsent {
+    fn from(why: String) -> Self {
+        Self { why, saved: false }
+    }
+}
+
+/// Tells the person why a new message was not sent, and gives its words back. The sync comes
+/// first: it drops the row or the bubble the window showed before the engine had answered.
+async fn give_back(
+    service: &AgentService,
+    bridge_state: &mut BridgeRuntimeState,
+    queue: &Arc<Mutex<VecDeque<LiveEvent>>>,
+    notify: &broadcast::Sender<()>,
+    text: &str,
+    unsent: Unsent,
+) {
+    emit_full_sync(service, bridge_state, queue, notify).await;
+    if !unsent.saved {
+        push_event(queue, notify, LiveEvent::MessageBack(text.to_string()));
+    }
+    push_event(queue, notify, LiveEvent::ErrorFlash(unsent.why));
+}
+
 async fn send_chat_message_live(
     service: &AgentService,
     rt: &tokio::runtime::Handle,
@@ -4956,7 +4981,7 @@ async fn send_chat_message_live(
     message: Outgoing<'_>,
     queue: &Arc<Mutex<VecDeque<LiveEvent>>>,
     notify: &broadcast::Sender<()>,
-) -> Result<(String, AgentStart), String> {
+) -> Result<(String, AgentStart), Unsent> {
     let Outgoing {
         text,
         frame_time,
@@ -5008,11 +5033,11 @@ async fn send_chat_message_live(
             .create_thread(service, provider, Some(project_id))
             .await
             .map_err(|e| format!("Could not create chat thread: {e}"))?,
-        Err(err) => return Err(format!("Could not load chat thread: {err}")),
+        Err(err) => return Err(format!("Could not load chat thread: {err}").into()),
     };
 
     if queued_id.is_some_and(|id| !thread.queued.iter().any(|item| item.id == id)) {
-        return Err("That message was already sent.".to_string());
+        return Err("That message was already sent.".to_string().into());
     }
 
     let display_text = match (range, frame_time) {
@@ -5087,7 +5112,9 @@ async fn send_chat_message_live(
     } else {
         display_text
     };
-    let start = start_agent_run(service, rt, &thread, &prompt, queue, notify).await?;
+    let start = start_agent_run(service, rt, &thread, &prompt, queue, notify)
+        .await
+        .map_err(|why| Unsent { why, saved: true })?;
     let flash = match (&start, frame_time, steer) {
         (AgentStart::Started(label), _, true) => format!("Steering {label} now."),
         (AgentStart::Started(label), _, false) => format!("Sent to {label}."),
@@ -5108,7 +5135,7 @@ async fn queue_chat_message_live(
     message: Outgoing<'_>,
     queue: &Arc<Mutex<VecDeque<LiveEvent>>>,
     notify: &broadcast::Sender<()>,
-) -> Result<(String, Option<AgentStart>), String> {
+) -> Result<(String, Option<AgentStart>), Unsent> {
     let settings = service.dashboard_state().settings();
     let provider = ProviderKind::parse(&settings.agents.app).unwrap_or(ProviderKind::ClaudeCode);
     let thread = match service.chat().thread_for_project(service, project_id).await {
@@ -5118,7 +5145,7 @@ async fn queue_chat_message_live(
             .create_thread(service, provider, Some(project_id))
             .await
             .map_err(|e| format!("Could not create chat thread: {e}"))?,
-        Err(err) => return Err(format!("Could not load chat thread: {err}")),
+        Err(err) => return Err(format!("Could not load chat thread: {err}").into()),
     };
     let crew_working = service.crew().snapshot().live.iter().any(|p| {
         p.name != "Desktop"
@@ -5324,8 +5351,8 @@ fn start_agent_run<'a>(
                 let sent =
                     send_chat_message_live(&svc_bg, &rt_bg, &pid, next, &queue_bg, &notify_bg)
                         .await;
-                if let Err(why) = sent {
-                    push_event(&queue_bg, &notify_bg, LiveEvent::ErrorFlash(why));
+                if let Err(err) = sent {
+                    push_event(&queue_bg, &notify_bg, LiveEvent::ErrorFlash(err.why));
                 }
             }
         });
