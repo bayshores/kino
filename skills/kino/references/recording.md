@@ -78,14 +78,16 @@ Contents: Recording · Steps and marks · Editing a recording · Privacy and per
 ## Privacy and permissions
 
 - kino asks the person before you record: "Record the Notes window for this video?". Tell them in
-  the chat and have the app ready. Nothing records until they answer. **Allow starts the recording
-  at that moment**, so do not send start again. Your next call's inbox says `Q1 allowed: recording
-  rec-...` or `Q1 denied`; `render {action:"wait", job:"Q1"}` says at once if they answered yet.
-- Nothing stops a recording you forgot until `maxSeconds`: ask with a short one.
+  the chat. **Allow records nothing by itself**: your next call's inbox says `Q1 allowed` or
+  `Q1 denied` (`render {action:"wait", job:"Q1"}` says at once if they answered yet). Once allowed,
+  have the app ready and send the same start again: it records at once.
+- Nothing stops a recording you forgot until `maxSeconds`: give a short one.
 - The yes holds for this video: any window of that app, that screen or that area records again
   with no question. Another app, screen or area asks again, and so do `mic` and `audio` when they
-  were not in the yes. It ends when the person says no to it later, sets "Record your screen" to
-  Never in Settings, or 200 newer answers have replaced it. Auto mode still asks.
+  were not in the yes. It ends when the person says no to it later (also to it with `mic` or
+  `audio`), sets "Record your screen" to Never in Settings, or 200 newer answers have replaced it.
+  Auto mode still asks.
+- An area that covers nearly the whole screen (nine tenths or more) asks for the whole screen.
 - With no video open, start is refused: the question shows beside a video, so open or make one.
 - `windows`, `displays`, `permissions`, `status`, `mark`, `pause`, `resume` and `stop` never ask.
 - The first start asks macOS for Screen Recording permission for kino: the person allows it in

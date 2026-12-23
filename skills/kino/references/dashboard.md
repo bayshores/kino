@@ -85,7 +85,7 @@ appearance:{appIcon:"splice"}}` (`countdown`, `splice`, `film-frame`, `jump-cut`
 - A render request names the revision it draws (`rev`): allowing it renders that revision,
   and an edit before the answer makes it ask again. The same render started after an edit
   replaces the waiting request (`replaced:"Q1"`). So render final once your edits are done.
-- An allowed import says "send the same import again": do that once. An allowed share link's
+- An allowed import says "send the same import again": do that once. An allowed recording waits for your start too ([recording](recording.md)). An allowed share link's
   URL is never in the inbox: the first `render {action:"wait", job:"Q1"}` gives it, once, and
   it is not kept after a restart. If it is lost, list that project's links with
   `project {action:"manage", id, options:{resource:"shares", action:"list"}}`, revoke it,

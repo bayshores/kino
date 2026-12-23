@@ -649,7 +649,9 @@ impl Recorder {
                 ));
             }
         };
-        let mut filmed = if wanted.contains_key("window") || wanted.contains_key("app") {
+        // A field that is null was left empty: it asks for nothing.
+        let given = |key: &str| wanted.get(key).is_some_and(|v| !v.is_null());
+        let mut filmed = if given("window") || given("app") {
             self.find_window(state, svc, wanted).await?
         } else {
             self.find_display(state, svc, wanted).await?
@@ -689,33 +691,28 @@ impl Recorder {
     ) -> Result<Filmed, AgentError> {
         let area =
             |w: &Value| w["width"].as_f64().unwrap_or(0.0) * w["height"].as_f64().unwrap_or(0.0);
-        let id = match wanted.get("window") {
+        let id = match wanted.get("window").filter(|id| !id.is_null()) {
             Some(id) => Some(
                 json_count(Some(id))
                     .ok_or_else(|| failed("window is a number from options:{step:\"windows\"}."))?,
             ),
             None => None,
         };
-        let mut found = None;
-        // A window id may be a hidden one, which is only in the longer list.
-        for all in [false, true] {
-            let params = match id {
-                Some(_) => json!({ "all": all }),
-                None if all => break,
-                None => json!({ "app": wanted.get("app") }),
-            };
-            let listed = self.call(state, svc, "windows", params).await?;
-            let windows = listed["windows"].as_array().cloned().unwrap_or_default();
-            found = match id {
-                Some(_) => windows.into_iter().find(|w| json_count(w.get("id")) == id),
-                None => windows
-                    .into_iter()
-                    .max_by(|a, b| area(a).total_cmp(&area(b))),
-            };
-            if found.is_some() {
-                break;
+        let params = match (id, wanted.get("app").and_then(Value::as_str)) {
+            // The window itself, also when it is hidden or on another Space.
+            (Some(id), _) => json!({ "window": id, "all": true }),
+            (None, Some(app)) if !app.trim().is_empty() => json!({ "app": app }),
+            _ => {
+                return Err(failed(
+                    "app is a name or bundle id from options:{step:\"windows\"}.",
+                ));
             }
-        }
+        };
+        let listed = self.call(state, svc, "windows", params).await?;
+        let found = (listed["windows"].as_array().cloned().unwrap_or_default())
+            .into_iter()
+            .filter(|w| id.is_none() || json_count(w.get("id")) == id)
+            .max_by(|a, b| area(a).total_cmp(&area(b)));
         let window = found.ok_or_else(|| {
             failed("No such window; options:{step:\"windows\"} lists the ones kino can record.")
         })?;
@@ -763,19 +760,41 @@ impl Recorder {
             (_, true) => "main",
             _ => "other",
         };
-        let Some(area) = wanted.get("area").and_then(Value::as_object) else {
-            return Ok(Filmed {
-                target: json!({ "display": id }),
-                covers: vec![format!("display:{id}")],
-                summary: format!("recording display {id}"),
-                facts: json!({ "filmed": "display", "screen": screen }),
-            });
+        let mut whole = Filmed {
+            target: json!({ "display": id }),
+            covers: vec![format!("display:{id}")],
+            summary: format!("recording display {id}"),
+            facts: json!({ "filmed": "display", "screen": screen }),
         };
-        let n = |key: &str| area.get(key).and_then(Value::as_f64).unwrap_or(0.0);
-        let (x, y, width, height) = (n("x"), n("y"), n("width"), n("height"));
+        let Some(area) = wanted.get("area").and_then(Value::as_object) else {
+            return Ok(whole);
+        };
+        // The part of the area that is on the display, which is what the recorder films.
+        let number = |of: &Value| of.as_f64().unwrap_or(0.0);
+        let clip = |from: &str, size: &str| {
+            let n = |key: &str| area.get(key).map_or(0.0, number);
+            let start = n(from).max(0.0);
+            (
+                start,
+                (n(from) + n(size)).min(number(&display[size])) - start,
+            )
+        };
+        let ((x, width), (y, height)) = (clip("x", "width"), clip("y", "height"));
+        if width < 16.0 || height < 16.0 {
+            return Err(failed(
+                "The area needs at least 16 x 16 points on the display; options:{step:\"displays\"} gives its size.",
+            ));
+        }
+        let target = json!({ "display": id,
+            "area": { "x": x, "y": y, "width": width, "height": height } });
+        // "Part of your screen" would be untrue for an area that leaves out next to nothing: the
+        // question is the one for the whole screen, and the recording is still the area.
+        if width * height >= 0.9 * number(&display["width"]) * number(&display["height"]) {
+            whole.target = target;
+            return Ok(whole);
+        }
         Ok(Filmed {
-            target: json!({ "display": id,
-                "area": { "x": x, "y": y, "width": width, "height": height } }),
+            target,
             covers: vec![format!("area:{id}:{x},{y},{width},{height}")],
             summary: format!("recording a {width}x{height} area of display {id}"),
             facts: json!({ "filmed": "area", "screen": screen }),

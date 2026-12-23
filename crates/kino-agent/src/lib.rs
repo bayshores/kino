@@ -4899,6 +4899,8 @@ mod tests {
         let notes = r#"{\"id\":7,\"app\":\"Notes\",\"bundleId\":\"com.apple.Notes\",\"width\":800,\"height\":600}"#;
         let palette = r#"{\"id\":8,\"app\":\"Notes\",\"bundleId\":\"com.apple.Notes\",\"width\":90,\"height\":60}"#;
         let mail = r#"{\"id\":9,\"app\":\"Mail\",\"bundleId\":\"com.apple.mail\",\"width\":900,\"height\":600}"#;
+        // Like a window past the first 60: only a call that names it lists it.
+        let hidden = r#"{\"id\":12,\"app\":\"Maps\",\"bundleId\":\"com.apple.Maps\",\"width\":800,\"height\":600}"#;
         let helper = dir.join("kino-recorder.sh");
         std::fs::write(
             &helper,
@@ -4910,8 +4912,9 @@ while IFS= read -r line; do
   case "$line" in
     *'"method":"permissions"'*) echo "{{\"id\":$id,\"result\":{{\"screen\":true,\"accessibility\":true,\"inputMonitoring\":true}}}}" ;;
     *'"method":"windows"'*'"app":"Notes"'*) echo "{{\"id\":$id,\"result\":{{\"windows\":[{palette},{notes}]}}}}" ;;
+    *'"method":"windows"'*'"window":12'*) echo "{{\"id\":$id,\"result\":{{\"windows\":[{hidden}]}}}}" ;;
     *'"method":"windows"'*) echo "{{\"id\":$id,\"result\":{{\"windows\":[{mail},{notes}]}}}}" ;;
-    *'"method":"displays"'*) echo "{{\"id\":$id,\"result\":{{\"displays\":[{{\"id\":1,\"main\":true}}]}}}}" ;;
+    *'"method":"displays"'*) echo "{{\"id\":$id,\"result\":{{\"displays\":[{{\"id\":1,\"main\":true,\"width\":1000,\"height\":800}}]}}}}" ;;
     *'"method":"start"'*)
       echo "$line" >> '{starts}'
       folder=$(echo "$line" | sed 's/.*"folder":"\([^"]*\)".*/\1/')
@@ -4931,8 +4934,9 @@ done
         helper
     }
 
-    /// An agent's recording waits for the person, once for each app of a video. Allow starts it
-    /// and tells the agent; another target asks again, Never refuses, and the person never asks.
+    /// An agent's recording waits for the person, once for each app of a video. Allow tells the
+    /// agent, which then starts; another target asks again, Never refuses and ends the yes, and
+    /// the person never asks.
     #[tokio::test]
     async fn an_agent_asks_before_it_records() {
         let ws = TempWorkspace::new("record-ask");
@@ -4977,8 +4981,28 @@ done
         assert_eq!(asked.data["summary"], "recording the Notes window");
         assert!(starts().is_empty() && !svc.recorder().snapshot().active);
 
-        // Allow starts it, on the app's largest window, and the agent reads so in its inbox.
+        // A start that differs only in length or in how it names the app is the same question.
+        for twin in [
+            json!({ "step": "start", "target": { "app": "Notes" }, "maxSeconds": 60 }),
+            json!({ "step": "start", "target": { "window": 7, "app": null } }),
+        ] {
+            let same = send("mcp", pid, twin).await.expect("same question");
+            assert_eq!(same.data["id"], asked.data["id"], "{}", same.text);
+        }
+        assert_eq!(svc.dashboard_state().pending_count(), 1);
+
+        // Allow records nothing by itself: the agent reads it in its inbox and starts when ready,
+        // on the app's largest window.
         answer("approve", &asked.data["id"]).await;
+        assert!(starts().is_empty() && !svc.recorder().snapshot().active);
+        let started = send("mcp", pid, notes.clone()).await.expect("start");
+        assert!(
+            (started.text).contains("[inbox] Q1 allowed: nothing records yet.")
+                && started.text.contains("recording rec-")
+                && started.text.contains("the Notes window"),
+            "{}",
+            started.text
+        );
         assert!(svc.recorder().snapshot().active);
         assert!(
             starts().len() == 1 && starts()[0].contains(r#""window":7"#),
@@ -4986,13 +5010,7 @@ done
             starts()
         );
         let mark = json!({ "step": "mark", "label": "open Export" });
-        let marked = send("mcp", pid, mark).await.expect("mark");
-        assert!(
-            marked.text.contains("[inbox] Q1 allowed: recording rec-")
-                && marked.text.contains("the Notes window"),
-            "{}",
-            marked.text
-        );
+        send("mcp", pid, mark).await.expect("mark");
         let twice = send("mcp", pid, notes.clone())
             .await
             .expect_err("one at a time");
@@ -5006,8 +5024,26 @@ done
         assert!(again.text.starts_with("recording rec-"), "{}", again.text);
         stop().await.expect("stop");
 
-        // More than was allowed asks again: the microphone, another app, the whole screen.
+        // More than was allowed asks again: another app, the whole screen, the microphone. The
+        // question names what is really filmed: an area as large as the screen is the whole
+        // screen, and a field that is null asks for nothing.
+        let area = |width: u32, height: u32| {
+            let area = json!({ "x": 0, "y": 0, "width": width, "height": height });
+            json!({ "step": "start", "target": { "area": area } })
+        };
+        let screen = |filmed: &str| json!({ "filmed": filmed, "screen": "only", "mic": false, "sound": false });
         for (options, facts) in [
+            (area(99999, 99999), screen("display")),
+            (area(1000, 780), screen("display")),
+            (area(500, 400), screen("area")),
+            (
+                json!({ "step": "start", "target": { "display": 1, "app": null } }),
+                screen("display"),
+            ),
+            (
+                json!({ "step": "start", "target": { "window": 12 } }),
+                json!({ "filmed": "window", "appName": "Maps", "mic": false, "sound": false }),
+            ),
             (
                 json!({ "step": "start", "target": { "app": "Notes" }, "mic": true }),
                 json!({ "filmed": "window", "appName": "Notes", "mic": true, "sound": false }),
@@ -5032,8 +5068,14 @@ done
                 .expect("told");
             assert!(told.text.contains("denied: recording"), "{}", told.text);
         }
-        let gone = json!({ "step": "start", "target": { "window": 70 } });
-        assert!(send("mcp", pid, gone).await.is_err(), "no such window");
+        for target in [
+            json!({ "window": 70 }),
+            json!({ "app": "" }),
+            json!({ "area": { "x": 2000, "y": 0, "width": 100, "height": 100 } }),
+        ] {
+            let start = json!({ "step": "start", "target": target });
+            assert!(send("mcp", pid, start).await.is_err(), "nothing to film");
+        }
         assert_eq!(starts().len(), 2);
 
         // Never wins over the yes from before. The person's own recording asks nothing.
