@@ -87,6 +87,18 @@ pub(crate) struct Seen {
     pub value: Value,
 }
 
+/// The data key that carries what a look drew to the call's bookkeeping write, which takes it out
+/// of the answer and saves it.
+pub(crate) const SEEN_KEY: &str = "lookSeen";
+
+/// Keeps what a look drew, in the agent state's `looks`.
+pub(crate) fn keep_seen(state: &mut AgentState, record: &Value) {
+    if let Some(key) = record["key"].as_str() {
+        state.extra.insert("lastLook".to_string(), json!(key));
+        state.looks.insert(key.to_string(), record["value"].clone());
+    }
+}
+
 pub(crate) struct Looked {
     pub answer: ToolResponse,
     pub seen: Option<Seen>,

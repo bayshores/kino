@@ -1428,7 +1428,6 @@ impl KinoWorkspaceView {
     fn show_draft(&mut self, text: String) {
         self.chat_draft = text;
         self.state.drawer_open = true;
-        self.state.drawer_idle_rail = false;
         self.state.drawer_tab = DrawerTab::Chat;
         self.active_field = ActiveTextField::ChatComposer;
         self.pending_focus_window = true;

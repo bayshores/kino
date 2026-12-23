@@ -10305,8 +10305,10 @@ done
         let frames = look(json!({ "mode": "frames", "from": 0, "to": 5 })).await;
         let frames = frames.expect("frames");
         assert_eq!(frames.data["times"].as_array().map(Vec::len), Some(36));
-        // The saved look says when it looked, so the app can put it under its turn.
+        // The saved look says when it looked, so the app can put it under its turn. It travels to
+        // the call's one state write in the answer, which leaves without it.
         let looks = svc.agent_state().read(&pid).await.expect("state").looks;
+        assert!(!looks.is_empty() && frames.data.get(crate::look_frames::SEEN_KEY).is_none());
         assert!(
             looks
                 .values()

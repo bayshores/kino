@@ -1073,7 +1073,7 @@ fn add_streaks(
             "count": whole(DENSITY * streaks), "size": round_to((2.2 * scale).max(1.5), 1),
             "speed": whole(3000.0 * scale), "direction": 0.0, "spread": 360.0, "gravity": 0.0,
             "wind": 0.0, "turbulence": 0.0, "lifetime": 0.7, "color": "#FFFFFF",
-            "color2": ctx.style.paint("accent"), "opacity": 0.9, "softness": 0.5, "glow": 0.1,
+            "color2": ctx.style.paint("accent"), "opacity": 0.9, "softness": 0.5,
             "flicker": 0.0, "trail": 0.5, "emitter": "point",
             "originX": round(slot_center.x / ctx.frame.width),
             "originY": round(slot_center.y / ctx.frame.height),

@@ -497,6 +497,11 @@ pub async fn dispatch(
             .data
             .as_object_mut()
             .and_then(|data| data.remove(crate::stop_lines::SOURCE_LOOK_KEY));
+        // What a look drew (look.rs), so `changed` can compare with it, kept in the same write.
+        let look_seen = resp
+            .data
+            .as_object_mut()
+            .and_then(|data| data.remove(crate::look_frames::SEEN_KEY));
         // The origin search a brief save ran (origin.rs), kept in the same write.
         let origin = resp
             .data
@@ -538,6 +543,9 @@ pub async fn dispatch(
                 }
                 if let Some(seen) = &source_look {
                     crate::stop_lines::record_source_look(&mut draft.extra, seen);
+                }
+                if let Some(seen) = &look_seen {
+                    crate::look_frames::keep_seen(draft, seen);
                 }
                 if let Some(found) = &origin {
                     crate::origin::keep(draft, found);

@@ -35,7 +35,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::AgentService;
-use crate::look_frames::{FRAME_MODES, LookAt, Looked, earlier_look};
+use crate::look_frames::{FRAME_MODES, LookAt, Looked, SEEN_KEY, earlier_look};
 use crate::refs::{RefKind, RefResolver, assign_codes};
 use crate::stage_media::StageMedia;
 use crate::types::{AgentError, CallerContext, ToolResponse};
@@ -1424,16 +1424,17 @@ pub async fn handle_look(
         data.insert("heard".to_string(), Value::Array(heard_shown));
     }
 
-    if let Some(seen) = seen {
-        // When it looked, so the app can show which turn rendered these frames.
+    if let Some(seen) = seen
+        && let Some(data) = answer.data.as_object_mut()
+    {
+        // When it looked, so the app can show which turn rendered these frames. Saved in the call's
+        // one bookkeeping write (service.rs).
         let mut value = seen.value;
         value["at"] = json!(Utc::now().timestamp_millis());
-        svc.agent_state()
-            .update(&project_id, |draft| {
-                draft.extra.insert("lastLook".to_string(), json!(seen.key));
-                draft.looks.insert(seen.key, value);
-            })
-            .await?;
+        data.insert(
+            SEEN_KEY.to_string(),
+            json!({ "key": seen.key, "value": value }),
+        );
     }
     Ok(answer)
 }

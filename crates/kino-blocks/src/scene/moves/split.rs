@@ -33,10 +33,10 @@ fn mix(hex: &str, toward_white: bool, share: f64) -> String {
 pub fn field_tone(color: &str, dark: bool) -> Value {
     if dark {
         json!({ "shadowColor": mix(color, false, 0.78), "highlightColor": color,
-            "midpoint": 0.62, "contrast": 1.8, "normalize": true })
+            "midpoint": 0.62, "contrast": 1.8 })
     } else {
         json!({ "shadowColor": color, "highlightColor": mix(color, true, 0.88),
-            "midpoint": 0.45, "contrast": 2, "normalize": true })
+            "midpoint": 0.45, "contrast": 2 })
     }
 }
 

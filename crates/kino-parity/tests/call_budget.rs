@@ -10,11 +10,6 @@ use kino_parity::repo_root;
 use kino_store::global_perf_counters;
 use serde_json::{Value, json};
 
-/// Calls that cost more than their budget today. `look` saves what it saw (look.rs), and then the
-/// service saves the call (service.rs): it should hand its record over and save once, as `check`
-/// does. Fix a line and delete it; never add one.
-const KNOWN_OVER: [(&str, &str, u64); 1] = [("look", "stateWrites", 2)];
-
 /// What each budgeted call costs on the first of `projects` projects.
 async fn call_costs(projects: usize) -> Value {
     let dir = std::env::temp_dir().join(format!("kino-call-budget-{}", uuid::Uuid::new_v4()));
@@ -78,17 +73,7 @@ async fn real_tool_calls_stay_within_their_budgets() {
                      only touch its own project."
                 ));
             }
-            let known = KNOWN_OVER
-                .iter()
-                .find(|(call, what, _)| call == verb && what == counter);
-            if let Some((_, _, known)) = known {
-                if alone != *known {
-                    problems.push(format!(
-                        "{verb}: {counter} is {alone}, and KNOWN_OVER says {known}. If it is now \
-                         within its budget of {most}, delete that line. If it grew, undo that."
-                    ));
-                }
-            } else if alone > most.as_u64().unwrap() {
+            if alone > most.as_u64().unwrap() {
                 problems.push(format!(
                     "{verb}: {counter} is {alone}, the budget is {most}. Do that work once per \
                      call, or keep its result."
