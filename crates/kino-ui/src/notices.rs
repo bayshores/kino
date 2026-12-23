@@ -311,6 +311,15 @@ fn answer_kind(kind: &str) -> Option<DecisionKind> {
     })
 }
 
+/// What an approval asks, as one sentence: "Allow overwriting reel.mp4 with rev 3?".
+pub(crate) fn approval_sentence(label: &str) -> String {
+    if label.starts_with("Approve ") {
+        format!("{label}?")
+    } else {
+        format!("Allow {label}?")
+    }
+}
+
 fn question_notice(item: &NeedsItem, project: &str) -> Notification {
     let kind = answer_kind(&item.kind);
     let button = |id: String, title: &str| NotifyButton {
@@ -327,11 +336,7 @@ fn question_notice(item: &NeedsItem, project: &str) -> Notification {
     let (body, buttons, reply) = match kind {
         None => (item.label.clone(), Vec::new(), None),
         Some(DecisionKind::Approval) => (
-            if item.label.starts_with("Approve ") {
-                format!("{}?", item.label)
-            } else {
-                format!("Allow {}?", item.label)
-            },
+            approval_sentence(&item.label),
             vec![
                 NotifyButton {
                     needs_unlock: true,

@@ -986,6 +986,19 @@ mod tests {
     }
 
     #[test]
+    fn in_auto_mode_a_row_set_to_ask_me_says_what_auto_does() {
+        use crate::settings_panels::auto_note;
+        use kino_schema::ApprovalMode::{Ask, Auto};
+        let goes_on = Some("Auto goes on without asking.");
+        assert_eq!(auto_note(Auto, "final-render", "ask"), goes_on);
+        let asks = Some("Auto still asks you.");
+        assert_eq!(auto_note(Auto, "delete-project", "ask"), asks);
+        // Never and Allow hold in both modes, and Ask mode needs no note.
+        assert_eq!(auto_note(Auto, "final-render", "deny"), None);
+        assert_eq!(auto_note(Ask, "final-render", "ask"), None);
+    }
+
+    #[test]
     fn panel_opacity_curves_solidify_shell_before_text() {
         assert_eq!(panel_opacity_curves(0.0), (0.0, 0.0));
         assert_eq!(panel_opacity_curves(0.5), (1.0, 0.0));

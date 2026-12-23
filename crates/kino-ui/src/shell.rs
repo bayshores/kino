@@ -1004,6 +1004,18 @@ impl KinoWorkspaceView {
         note: Option<String>,
         flash: String,
     ) {
+        self.send_answer(choice_index, approved, false, note, flash);
+    }
+
+    /// `answer_open_decision`, where `always` also allows every later approval of this kind.
+    fn send_answer(
+        &mut self,
+        choice_index: Option<usize>,
+        approved: Option<bool>,
+        always: bool,
+        note: Option<String>,
+        flash: String,
+    ) {
         self.state.stage_mode = StageMode::Live;
         if let Some(decision) = self.state.decision.take() {
             self.state.status_flash = Some(flash);
@@ -1012,6 +1024,7 @@ impl KinoWorkspaceView {
                 kind: decision.kind,
                 choice_index,
                 approved,
+                always,
                 note,
             });
         }
@@ -2663,7 +2676,12 @@ impl KinoWorkspaceView {
             }
             ActiveTextField::DecisionNote => {
                 self.active_field = ActiveTextField::None;
-                self.handle_stage_event(StageEvent::ApproveDecision { with_note: true }, cx);
+                // Only a checkpoint has this note box. An approval that took the checkpoint's place
+                // while the person typed is never answered by Enter.
+                let decision = self.state.decision.as_ref();
+                if decision.is_some_and(|d| d.kind == DecisionKind::Stop) {
+                    self.handle_stage_event(StageEvent::ApproveDecision { with_note: true }, cx);
+                }
             }
             ActiveTextField::SettingsPackPath => {
                 let path = self.pack_path_draft.trim().to_string();
@@ -4848,30 +4866,8 @@ impl KinoWorkspaceView {
                 self.state.stage_unlock_banner = None;
             }
             StageEvent::AlwaysAllowDecision => {
-                if let Some(dec) = self.state.decision.clone() {
-                    if let Some(detail) = &dec.context_detail
-                        && let Some(kind_key) = detail.strip_prefix("Action: ")
-                    {
-                        self.send_bridge_cmd(UiCommand::SetApprovalPolicy {
-                            kind: kind_key.trim().to_string(),
-                            policy: "allow".to_string(),
-                        });
-                    }
-                    self.handle_stage_event(StageEvent::ApproveDecision { with_note: false }, cx);
-                }
-            }
-            StageEvent::NeverAllowDecision => {
-                if let Some(dec) = self.state.decision.clone() {
-                    if let Some(detail) = &dec.context_detail
-                        && let Some(kind_key) = detail.strip_prefix("Action: ")
-                    {
-                        self.send_bridge_cmd(UiCommand::SetApprovalPolicy {
-                            kind: kind_key.trim().to_string(),
-                            policy: "deny".to_string(),
-                        });
-                    }
-                    self.handle_stage_event(StageEvent::RejectDecision, cx);
-                }
+                let flash = "Always allowed.".to_string();
+                self.send_answer(None, Some(true), true, None, flash);
             }
             StageEvent::JudgeBothBad => {
                 self.answer_open_decision(
@@ -8305,6 +8301,42 @@ mod tests {
         view.read_with(cx, |v, _| assert_eq!(taste(v), Some(true)));
         press("tab enter", cx);
         view.read_with(cx, |v, _| assert_eq!(taste(v), Some(false)));
+    }
+
+    #[gpui::test]
+    fn enter_in_the_note_box_answers_a_checkpoint_but_never_an_approval(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(register_workspace_keybindings);
+        for (kind, answered) in [(DecisionKind::Stop, true), (DecisionKind::Approval, false)] {
+            let mut state = AppState::demo_populated();
+            state.stage_mode = StageMode::Decision(kind);
+            state.decision = Some(crate::state::DecisionPayload {
+                kind,
+                target: Default::default(),
+                question: "Allow overwriting reel.mp4 with rev 3?".to_string(),
+                context_detail: None,
+                options: Vec::new(),
+                watched_index: 0,
+                span_start_secs: None,
+                span_end_secs: None,
+                note_text: String::new(),
+                primary_label: String::new(),
+                secondary_label: None,
+                reject_label: None,
+            });
+            let (view, cx) = cx.add_window_view(|_, cx| {
+                KinoWorkspaceView::with_exact_state(state, BundledFonts::default(), None, cx)
+            });
+            // The approval case: it took a checkpoint's place while the person wrote the note.
+            view.update_in(cx, |v, window, cx| {
+                v.focus_text_field(ActiveTextField::DecisionNote, window, cx);
+            });
+            cx.simulate_keystrokes("enter");
+            view.read_with(cx, |v, _| {
+                assert_eq!(v.state.decision.is_none(), answered, "{kind:?}");
+            });
+        }
     }
 
     #[test]

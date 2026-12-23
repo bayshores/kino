@@ -32,10 +32,19 @@ pub async fn set_approval_mode(
             .change_settings(|settings| settings.approval_mode = mode)
             .await?;
     }
+    match project_id.filter(|_| mode == ApprovalMode::Auto) {
+        Some(project_id) => release_waiting(svc, project_id).await,
+        None => Ok(Released::default()),
+    }
+}
+
+/// Lets go on what waits in the project and Auto mode covers now; nothing while the mode is Ask.
+pub async fn release_waiting(svc: &AgentService, project_id: &str) -> Result<Released, AgentError> {
+    let dashboard = svc.dashboard_state();
     let mut released = Released::default();
-    let Some(project_id) = project_id.filter(|_| mode == ApprovalMode::Auto) else {
+    if dashboard.settings().approval_mode != ApprovalMode::Auto {
         return Ok(released);
-    };
+    }
     released.stop = release_stop(svc, project_id).await?;
     // A held project or a stop that still waits refuses every call: its approvals keep waiting.
     let state = svc.agent_state().read(project_id).await?;

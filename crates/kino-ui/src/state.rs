@@ -209,6 +209,14 @@ pub struct NeedsItem {
     pub options: Vec<String>,
 }
 
+/// The word a person sees for a mode.
+pub fn approval_mode_name(mode: kino_schema::ApprovalMode) -> &'static str {
+    match mode {
+        kino_schema::ApprovalMode::Ask => "Ask",
+        kino_schema::ApprovalMode::Auto => "Auto",
+    }
+}
+
 /// The one question an answer is for: the project that asked and the item's id there (a stop's
 /// `C2`, an approval's `Q1`, a round's `T3`). Ids repeat across projects, so an answer always
 /// carries both. An empty target matches nothing.
@@ -1648,6 +1656,9 @@ pub struct AppState {
     pub playing: bool,
     pub playhead_secs: f64,
     pub held: bool,
+    /// Whether kino asks the person at each stop (Ask), or lets the safe ones go on (Auto). Each
+    /// sync sets it to the saved mode.
+    pub approval_mode: kino_schema::ApprovalMode,
     /// The agent app (its name) the open video's last note did not find: nothing works on it.
     pub agent_missing: Option<String>,
     pub recording: bool,
@@ -2191,6 +2202,7 @@ impl AppState {
             playing: false,
             playhead_secs: 0.0,
             held: false,
+            approval_mode: kino_schema::ApprovalMode::Ask,
             agent_missing: None,
             recording: false,
             chat_notes_only: false,

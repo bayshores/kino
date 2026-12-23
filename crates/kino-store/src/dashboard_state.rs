@@ -503,17 +503,23 @@ impl DashboardStateStore {
     }
 
     /// Changes the newest saved settings in one step: nobody else's change is lost in between.
+    /// When the file cannot be written, the settings stay as they were.
     pub async fn change_settings(
         &self,
         change: impl FnOnce(&mut DashboardSettings),
     ) -> StoreResult<DashboardSettings> {
         let _held = self.begin_change()?;
-        let next = {
+        let (before, next) = {
             let mut inner = self.inner.lock().expect("dashboard lock poisoned");
+            let before = inner.saved.settings.clone();
             change(&mut inner.saved.settings);
-            inner.saved.settings.clone()
+            (before, inner.saved.settings.clone())
         };
-        self.persist().await?;
+        if let Err(error) = self.persist().await {
+            let mut inner = self.inner.lock().expect("dashboard lock poisoned");
+            inner.saved.settings = before;
+            return Err(error);
+        }
         self.publish(
             serde_json::json!({ "type": "settings", "settings": &next }),
             true,
