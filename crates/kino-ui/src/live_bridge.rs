@@ -51,16 +51,15 @@ use crate::approval_words::{approval_question, may_always_allow};
 use crate::lanes::{HeldPart, SpokenLine, TimelineLanes};
 use crate::notices::{NoticeChange, NoticeSource, NoticeStep, NoticeView, Notices};
 use crate::state::{
-    ActiveRender, ActivityTurn, AppScreen, AppState, CREW_RECENT_SHOWN, ChatMessage, CheckSeverity,
+    ActiveRender, ActivityTurn, AppState, CREW_RECENT_SHOWN, ChatMessage, CheckSeverity,
     CrewCallChip, CrewMember, DecisionKind, DecisionOption, DecisionPayload, DecisionTarget,
-    DockLayout, DrawerTab, FoundRef, InspectedFrame, InstalledStagePack, LayerKind, MaterialNeed,
-    MediaItem, NeedOption, NeedsItem, NewVideoPopover, NoteFile, NoteRow, NoteStatus, NotesView,
-    OverlayState, PinnedStageNote, PlanProgress, PlanStepItem, ProjectMeta, ProjectsFilter,
-    QualityCheck, QueuedChatItem, REACTION_MARK_LAG_SECS, ReactionKind, ReactionMark, RenderRecord,
-    SavedRefView, SceneSummary, SettingsState, ShareLinkItem, StageBackgroundMode, StageMode,
-    StageMotionMode, StopCheckpoint, StoppedEdit, StoryboardShot, StudyingView, TimelineLayer,
-    ToolCallItem, ViewerComment, VoiceState, WorkStep, approval_mode_name, format_moment,
-    format_short_time,
+    DockLayout, FoundRef, InspectedFrame, InstalledStagePack, LayerKind, MaterialNeed, MediaItem,
+    NeedOption, NeedsItem, NoteFile, NoteRow, NoteStatus, NotesView, OpenVideo, PinnedStageNote,
+    PlanProgress, PlanStepItem, ProjectMeta, QualityCheck, QueuedChatItem, REACTION_MARK_LAG_SECS,
+    ReactionKind, ReactionMark, RenderRecord, SavedRefView, SceneSummary, SettingsState,
+    ShareLinkItem, StageBackgroundMode, StageMode, StageMotionMode, StopCheckpoint, StoppedEdit,
+    StoryboardShot, StudyingView, TimelineLayer, ToolCallItem, ViewerComment, VoiceState, WorkStep,
+    approval_mode_name, format_moment, format_short_time,
 };
 use crate::theme::{ThemeMode, ThemePreference};
 
@@ -484,6 +483,12 @@ impl WorkspaceSyncPayload {
     /// Applies this live workspace snapshot onto an existing `AppState` without discarding
     /// local UI navigation state unless a project opened, closed, or entered a decision gate.
     pub fn apply_to(&self, state: &mut AppState) {
+        let project = self.active_project.as_ref();
+        let switched_project = project.is_none_or(|open| open.id != state.project.id);
+        if switched_project {
+            state.video =
+                project.map_or_else(OpenVideo::empty, |open| OpenVideo::opened(open.clone()));
+        }
         state.projects = self.projects.clone();
         state.folders = self.folders.clone();
         state.held = self.held;
@@ -533,37 +538,23 @@ impl WorkspaceSyncPayload {
             state.share_last_created_url = Some(url.clone());
         }
 
-        if let Some(proj) = &self.active_project {
-            let switched_project = state.project.id != proj.id;
-            let prev_selected_layers: Vec<String> = if switched_project {
-                Vec::new()
-            } else {
-                state
-                    .layers
-                    .iter()
-                    .filter(|l| l.selected)
-                    .map(|l| l.id.clone())
-                    .collect()
-            };
-            let prev_selected_shots: Vec<String> = if switched_project {
-                Vec::new()
-            } else {
-                state
-                    .storyboard
-                    .iter()
-                    .filter(|s| s.selected)
-                    .map(|s| s.id.clone())
-                    .collect()
-            };
-            let prev_shot_notes: HashMap<String, String> = if switched_project {
-                HashMap::new()
-            } else {
-                state
-                    .storyboard
-                    .iter()
-                    .filter_map(|s| s.note.clone().map(|n| (s.id.clone(), n)))
-                    .collect()
-            };
+        state.crew = self.crew.clone();
+        // Stops waiting in other projects still need the person.
+        state.needs_items = self.needs_items.clone();
+        state.voice = self.voice.clone();
+
+        if let Some(proj) = project {
+            let prev_selected_layers: Vec<String> = (state.layers.iter())
+                .filter(|l| l.selected)
+                .map(|l| l.id.clone())
+                .collect();
+            let prev_selected_shots: Vec<String> = (state.storyboard.iter())
+                .filter(|s| s.selected)
+                .map(|s| s.id.clone())
+                .collect();
+            let prev_shot_notes: HashMap<String, String> = (state.storyboard.iter())
+                .filter_map(|s| s.note.clone().map(|n| (s.id.clone(), n)))
+                .collect();
 
             state.project = proj.clone();
             state.layers = self.layers.clone();
@@ -589,10 +580,8 @@ impl WorkspaceSyncPayload {
             state.chat_messages = self.chat_messages.clone();
             state.queued_messages = self.queued_messages.clone();
             state.activity_turns = self.activity_turns.clone();
-            state.crew = self.crew.clone();
             state.checks = self.checks.clone();
             state.stops = self.stops.clone();
-            state.needs_items = self.needs_items.clone();
             state.notes_view = self.notes_view.clone();
             state.stage_notes = self.stage_notes.clone();
             state.reactions = self.reactions.clone();
@@ -601,7 +590,7 @@ impl WorkspaceSyncPayload {
             state.renders = self.renders.clone();
             state.storyboard = self.storyboard.clone();
             state.cuts = self.cuts.clone();
-            if !switched_project && !state.storyboard.is_empty() {
+            if !state.storyboard.is_empty() {
                 if !prev_selected_shots.is_empty()
                     && state
                         .storyboard
@@ -621,22 +610,12 @@ impl WorkspaceSyncPayload {
                 }
             }
             // A question the window already knows does not pull the person off Home.
-            let known_decision = !switched_project
-                && matches!((&state.decision, &self.decision), (Some(old), Some(new))
+            let known_decision = matches!((&state.decision, &self.decision), (Some(old), Some(new))
                     if old.kind == new.kind && old.question == new.question);
             state.decision = self.decision.clone();
-            state.voice = self.voice.clone();
 
             let max_t = proj.duration_secs.max(0.0);
-            if switched_project {
-                state.open_on_picture(&proj.id, max_t);
-                state.playing = false;
-                state.active_scene_index = 0;
-                // Opening a video shows nothing as new and does not jump to an old change.
-                state.seen_rev = proj.rev;
-                state.followed_rev = proj.rev;
-                state.reviewed_turn = None;
-            } else if state.active_scene_index > 0 {
+            if state.active_scene_index > 0 {
                 // The window follows its own scene; `KinoWorkspaceView` projects it again.
                 state.active_scene_index = state
                     .active_scene_index
@@ -659,47 +638,6 @@ impl WorkspaceSyncPayload {
                 state.drawer_open = true;
             }
         } else {
-            state.project = ProjectMeta {
-                id: String::new(),
-                title: "Untitled video".to_string(),
-                width: 1920,
-                height: 1080,
-                fps: 30,
-                duration_secs: 0.0,
-                rev: 0,
-                updated_label: String::new(),
-                aspect_label: "16:9 1080p".to_string(),
-                trashed: false,
-                folder: None,
-            };
-            state.layers.clear();
-            state.scenes.clear();
-            state.active_scene_index = 0;
-            state.brief_summary.clear();
-            state.plan_steps.clear();
-            state.live_steps.clear();
-            state.desk.clear();
-            state.plan_progress = None;
-            state.chat_messages.clear();
-            state.queued_messages.clear();
-            state.activity_turns.clear();
-            state.crew = self.crew.clone();
-            state.checks = None;
-            state.stops.clear();
-            // Stops waiting in other projects still need the person.
-            state.needs_items = self.needs_items.clone();
-            state.notes_view = NotesView::default();
-            state.stage_notes.clear();
-            state.reactions.clear();
-            state.viewer_comments.clear();
-            state.media.clear();
-            state.renders.clear();
-            state.storyboard.clear();
-            state.cuts.clear();
-            state.decision = None;
-            state.voice = self.voice.clone();
-            state.playhead_secs = 0.0;
-            state.playing = false;
             state.stage_mode = StageMode::NewVideo;
             state.drawer_open = false;
             state.timeline_open = false;
@@ -1998,161 +1936,7 @@ pub fn build_clean_empty_state(
         ..SettingsState::default()
     };
 
-    AppState {
-        app_version: env!("CARGO_PKG_VERSION").to_string(),
-        connections: None,
-        screen: AppScreen::YourVideo,
-        stage_mode: StageMode::NewVideo,
-        drawer_tab: DrawerTab::Chat,
-        drawer_open: false,
-        timeline_open: false,
-        panel_sizes: crate::state::PanelSizes::default(),
-        follow_agent: true,
-        playing: false,
-        playhead_secs: 0.0,
-        held: false,
-        approval_mode: ApprovalMode::Ask,
-        agent_missing: None,
-        recording: false,
-        chat_notes_only: false,
-        shown_mood: None,
-        just_worked: false,
-        activity_raw_calls: false,
-        projects_trash_tab: false,
-        overlay: OverlayState::None,
-        project: ProjectMeta {
-            id: String::new(),
-            title: "Untitled video".to_string(),
-            width: 1920,
-            height: 1080,
-            fps: 30,
-            duration_secs: 0.0,
-            rev: 0,
-            updated_label: String::new(),
-            aspect_label: "16:9 1080p".to_string(),
-            trashed: false,
-            folder: None,
-        },
-        brief_summary: String::new(),
-        plan_steps: Vec::new(),
-        live_steps: Vec::new(),
-        desk: Vec::new(),
-        plan_progress: None,
-        open_steps: std::collections::HashSet::new(),
-        layers: Vec::new(),
-        spoken: Vec::new(),
-        held_parts: Vec::new(),
-        lanes: Default::default(),
-        voice: VoiceState {
-            working: false,
-            headline: "Ready when you are.".to_string(),
-            can_undo: false,
-            inline_confirm_prompt: None,
-            active_render: None,
-            work_started_at_ms: None,
-            work_phase: String::new(),
-        },
-        chat_messages: Vec::new(),
-        queued_messages: Vec::new(),
-        activity_turns: Vec::new(),
-        crew: Vec::new(),
-        checks: None,
-        stops: Vec::new(),
-        media: Vec::new(),
-        renders: Vec::new(),
-        decision: None,
-        reference: None,
-        storyboard: Vec::new(),
-        cuts: Vec::new(),
-        opened_on_picture: false,
-        new_video_prompt: String::new(),
-        new_video_format: "16:9 1080p".to_string(),
-        new_video_aspect: "16:9".to_string(),
-        new_video_resolution: "1080p".to_string(),
-        new_video_fps: 30,
-        new_video_popover: NewVideoPopover::None,
-        agent_model_lists: BTreeMap::new(),
-        new_video_model_app: None,
-        new_video_attachments: Vec::new(),
-        stage_unlock_banner: None,
-        last_stage_edition_id: None,
-        scenes: Vec::new(),
-        active_scene_index: 0,
-        stage_zoom_pct: 100,
-        stage_full_quality: false,
-        stage_maximized: false,
-        recording_elapsed_secs: 0,
-        stage_notes: Vec::new(),
-        reactions: Vec::new(),
-        locked_beats: Vec::new(),
-        redo_popover_open: false,
-        home_vault_open: false,
-        needs_items: Vec::new(),
-        notes_view: NotesView::default(),
-        viewer_comments: Vec::new(),
-        unread_changes_count: 0,
-        seen_rev: 0,
-        reviewed_turn: None,
-        followed_rev: 0,
-        looked_times: Vec::new(),
-        projects: Vec::new(),
-        folders: Vec::new(),
-        render_done: None,
-        render_failed: None,
-        pointed_range: None,
-        pointed_items: Vec::new(),
-        note_files: Vec::new(),
-        pointed_spot: None,
-        projects_filter: ProjectsFilter::Mine,
-        projects_query: String::new(),
-        selected_project_index: 0,
-        activity_filter: String::new(),
-        studying: StudyingView::default(),
-        chat_tools: Vec::new(),
-        tools_open: false,
-        tool_query: String::new(),
-        palette_selected_index: 0,
-        share_role: "Watch".to_string(),
-        share_last_created_url: None,
-        settings,
-        status_flash: None,
-        crash_log: None,
-        whats_new_card: false,
-        permissions: kino_platform::MacPermissionsSnapshot::not_required(),
-        permissions_pending_restart: Vec::new(),
-        permissions_prompt_dismissed: false,
-        permissions_folders_checked: Vec::new(),
-        permissions_can_relaunch: false,
-        permissions_autopilot: false,
-        permissions_active_step: None,
-        permissions_active_folder: None,
-        permissions_hint: None,
-        model_switch_open: false,
-        model_switch_provider: None,
-        model_switch_pending: None,
-        active_chat_provider: None,
-        active_chat_has_session: false,
-        active_chat_message_count: 0,
-        swarm_mode: false,
-        swarm_picker: None,
-        swarm_slots: Vec::new(),
-        swarm_session: None,
-        swarm_expanded_worker: None,
-        swarm_steer_target: None,
-        swarm_strip_dismissed_id: None,
-        recorder_popover_open: false,
-        recorder_snapshot: kino_agent::recorder::RecordingSnapshot::default(),
-        recorder_permission_screen: None,
-        recorder_target_mode: crate::state::RecorderTargetMode::Window,
-        recorder_windows: Vec::new(),
-        recorder_displays: Vec::new(),
-        recorder_selected_target_id: None,
-        recorder_system_audio: true,
-        recorder_mic: false,
-        recorder_name_draft: String::new(),
-        recorder_loading: false,
-        recorder_error: None,
-    }
+    AppState::fresh(settings)
 }
 
 /// Builds a complete live `WorkspaceSyncPayload` and optional active `Document` directly from
@@ -10325,7 +10109,7 @@ mod tests {
         );
 
         // A new question opens over Home; once known, later syncs leave the person on Home.
-        payload.decision = AppState::demo_decision_try().decision;
+        payload.decision = AppState::demo_decision_try().video.decision;
         state.stage_mode = StageMode::NewVideo;
         payload.apply_to(&mut state);
         assert!(matches!(state.stage_mode, StageMode::Decision(_)));

@@ -1025,7 +1025,7 @@ impl LightField {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{ActiveRender, RenderDoneCard, SettingsSection, WorkStep};
+    use crate::state::{ActiveRender, OpenVideo, RenderDoneCard, SettingsSection, WorkStep};
     use kino_agent::swarm::{SwarmSession, SwarmWorkerState};
 
     /// Contrast of `ink` on the field color `spot` with boxes of `fills` in between, one on the
@@ -1166,15 +1166,16 @@ mod tests {
             ("playing", Mood::Play, |s| s.playing = true),
         ];
         for (name, mood, change) in cases {
-            let mut state = AppState {
+            let mut state = AppState::demo_populated();
+            state.needs_items.clear();
+            state.crew.clear();
+            state.video = OpenVideo {
                 playing: false,
                 voice: Default::default(),
                 live_steps: Vec::new(),
-                needs_items: Vec::new(),
                 notes_view: Default::default(),
                 plan_progress: None,
-                crew: Vec::new(),
-                ..AppState::demo_populated()
+                ..state.video
             };
             change(&mut state);
             assert_eq!(mood_of(&state), mood, "{name}");
