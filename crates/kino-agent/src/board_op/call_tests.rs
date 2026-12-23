@@ -144,4 +144,32 @@ async fn board_shots_keep_their_clip_sound_with_keep_line() {
         "{}",
         snapped.text
     );
+    // Neither shot keeps its clip's sound, so only the song plays: a clip's own score never runs
+    // under it.
+    let rebuilt = Box::pin(edit_call(
+        &svc,
+        json!({ "project": pid, "ops": [{ "op": "compose", "from": "board" }] }),
+    ))
+    .await;
+    let saved = svc.store().get_project_readonly(&pid).await;
+    let saved = saved.expect("read").expect("project");
+    let volumes: Vec<(&str, f64)> = saved.document.scenes[0]
+        .layers
+        .iter()
+        .map(|l| (l.name.as_str(), l.volume))
+        .collect();
+    assert!(
+        rebuilt.text.contains(
+            "board: 2 shots play silent under the music (sound {keep} plays a clip's own)"
+        ),
+        "{}",
+        rebuilt.text
+    );
+    assert!(
+        volumes.len() == 3
+            && volumes
+                .iter()
+                .all(|(name, volume)| (*volume > 0.0) == (*name == "Song")),
+        "{volumes:?}"
+    );
 }

@@ -3903,6 +3903,29 @@ fn kept_scene_span(shot: &Value) -> Option<(f64, f64)> {
     (to - from >= 0.1).then(|| (r3(from), r3(to)))
 }
 
+/// Under the board's music only a shot with `sound {keep}` plays its clip's sound: found footage
+/// often carries its own score, and two songs at once is noise.
+fn silence_unkept_shots(scene: &mut kino_schema::Scene, shots: &[Value]) -> Option<String> {
+    let unkept: HashSet<String> = shots
+        .iter()
+        .filter(|shot| kept_scene_span(shot).is_none())
+        .map(|shot| format!("{BUILT_PREFIX}{}", shot["id"].as_str().unwrap_or("")))
+        .collect();
+    let mut silent = 0;
+    for layer in &mut scene.layers {
+        if layer.layer_type == LayerType::Video && unkept.contains(&layer.name) {
+            layer.volume = 0.0;
+            silent += 1;
+        }
+    }
+    (silent > 0).then(|| {
+        format!(
+            "board: {silent} shot{} silent under the music (sound {{keep}} plays a clip's own)",
+            if silent == 1 { " plays" } else { "s play" }
+        )
+    })
+}
+
 /// Keeps selected clip sound stretches when building the board: each shot with `sound {keep}` keeps
 /// that stretch of its clip's sound with keep_line {from, to, subtitle:false} on the layer this
 /// build placed for it (its dip as keep_line sets it), then one duck_audio covers every kept
@@ -3920,14 +3943,17 @@ async fn keep_board_sound(
     use kino_audio_plan::keep_line::LINE_NAMES;
     use kino_audio_plan::mix::{DUCK_NAME_DOWN, DUCK_NAME_UP};
     let mut notes = Vec::new();
-    let scene = &next.scenes[scene_index];
-    let scene_id = scene.id.clone();
     let music = music.filter(|m| {
-        scene
+        next.scenes[scene_index]
             .layers
             .iter()
             .any(|l| l.id == *m && matches!(l.layer_type, LayerType::Audio | LayerType::Video))
     });
+    if music.is_some() {
+        notes.extend(silence_unkept_shots(&mut next.scenes[scene_index], shots));
+    }
+    let scene = &next.scenes[scene_index];
+    let scene_id = scene.id.clone();
     let ducked = scene.layers.iter().any(|l| {
         l.animations
             .iter()
