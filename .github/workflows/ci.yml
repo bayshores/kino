@@ -374,9 +374,11 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install FFmpeg, software Vulkan and ALSA headers
+        # A package mirror can stall for many minutes: give up on a slow download and try again.
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          apt() { sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 "$@"; }
+          apt update
+          apt install -y --no-install-recommends \
             ffmpeg mesa-vulkan-drivers libvulkan1 libasound2-dev pkg-config
 
       - uses: dtolnay/rust-toolchain@stable
