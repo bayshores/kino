@@ -150,7 +150,7 @@ mod tests {
                 "ad for our site https://tide.example.com/new, like https://youtu.be/abc",
                 at("https://tide.example.com/new"),
             ),
-            ("an ad for my app like linear.app", Some(Shown::App)),
+            ("an ad for my app like example.com", Some(Shown::App)),
             ("a launch video for my new app", Some(Shown::App)),
             ("promo for our app, mail me@tide.com", Some(Shown::App)),
             ("a demo of my app from my screen recordings", None),

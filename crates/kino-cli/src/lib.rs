@@ -38,10 +38,10 @@ kino: make motion videos from the command line or an AI agent.
 
   kino status                          open project outline, Pre-Action Cheat Sheet, plan and inbox
   kino library inspire search=\"editorial launch film\"   search vetted references into RefDna
-  kino library inspire name=\"save yt:tgEWNHVbk3U\" take=\"short cuts, one long hold\"   study one into RefDna
+  kino library inspire name=\"save yt:sample00002\" take=\"short cuts, one long hold\"   study one into RefDna
   kino notes try auto=true             render 3 contrasting 6s sketches (or kind=sound to audition audio)
   kino look try                        inspect rendered sketch frames before picking
-  kino edit '[{\"op\":\"compose\",\"from\":\"dna\",\"ref\":\"yt:tgEWNHVbk3U\",\"footage\":[\"M1\",\"M2\"]}]'
+  kino edit '[{\"op\":\"compose\",\"from\":\"dna\",\"ref\":\"yt:sample00002\",\"footage\":[\"M1\",\"M2\"]}]'
   kino edit ops.json                   apply operations from a file (or - for stdin)
   kino check                           objective physical, legibility and sync defects with fix ops
   kino check fix=auto                  apply the fixes marked (auto)

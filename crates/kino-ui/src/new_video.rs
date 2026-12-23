@@ -2261,8 +2261,8 @@ mod tests {
         assert_eq!(prompt_extra_height(short, 895.0, 500.0), 0.0);
         // The owner's three-line prompt, with a link that wraps after `/`.
         let three = "make a 30 second trailer for my project kino (this editor). record b-roll. \
-            use https://www.youtube.com/watch?v=KLCxwlMBoOE&list=RDKLCxwlMBoOE&start_radio=1&t=1026s \
-            (scorned-rawthang) for the trailer music. make sure it is hella well edited and cool as shit";
+            use https://www.youtube.com/watch?v=sample00007&list=RDsample00007&start_radio=1&t=1026s \
+            (a-sample-songs) for the trailer music. make sure it is hella well edited and cool as shit";
         assert_eq!(prompt_wrapped_lines(three, 895.0), 3);
         assert_eq!(prompt_extra_height(three, 895.0, 500.0), PROMPT_LINE_H);
         // Long prompts stop at the cap, and never past the room below the card.

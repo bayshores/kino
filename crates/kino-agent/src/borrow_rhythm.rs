@@ -53,7 +53,7 @@ pub(crate) fn apply(
         .filter(|r| !r.is_empty())
         .ok_or_else(|| {
             format!(
-                "borrow_rhythm needs ref: a reference from library {{topic:\"inspire\"}}, such as yt:dQw4w9WgXcQ. {HELP}"
+                "borrow_rhythm needs ref: a reference from library {{topic:\"inspire\"}}, such as yt:sample00001. {HELP}"
             )
         })?;
     let id = resolve_saved_id(&saved_refs(state), raw);

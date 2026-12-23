@@ -346,18 +346,10 @@ pub struct SoundLibraryCatalog {
 // ---- 5. Move Bank (`assets/move-bank.json`) -------------------------------------------------
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MoveRef {
-    pub title: String,
-    pub maker: String,
-    pub url: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MoveEntry {
     pub id: String,
-    #[serde(rename = "ref")]
-    pub ref_id: String,
-    pub at: f64,
+    /// Moves noted together share a number, so picks for one cue come from different groups.
+    pub study: u32,
     pub section: String,
     pub beat: String,
     pub event: String,
@@ -377,8 +369,6 @@ pub struct MoveBankCatalog {
     pub license: Option<String>,
     #[serde(default)]
     pub vocabulary: BTreeMap<String, Vec<String>>,
-    #[serde(default)]
-    pub refs: BTreeMap<String, MoveRef>,
     #[serde(default)]
     pub moves: Vec<MoveEntry>,
 }
@@ -564,7 +554,6 @@ mod tests {
         assert!(catalogs.find_music("newer-wave").is_some());
 
         assert_eq!(catalogs.move_bank.moves.len(), 111);
-        assert_eq!(catalogs.move_bank.refs.len(), 15);
         assert!(
             !catalogs
                 .query_moves(Some("drop"), None, None, None)

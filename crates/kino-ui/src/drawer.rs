@@ -4639,9 +4639,9 @@ mod status_and_edits_tests {
         let saved = vec![
             crate::state::SavedRefView {
                 id: "ref-1".into(),
-                title: "05-raycast-new.mp4".into(),
+                title: "05-launch-film.mp4".into(),
                 take: "slow push per shot".into(),
-                strip_path: Some("/tmp/raycast-strip.png".into()),
+                strip_path: Some("/tmp/launch-strip.png".into()),
                 studied: true,
             },
             crate::state::SavedRefView {
@@ -4656,13 +4656,13 @@ mod status_and_edits_tests {
         // Direct stem match selects the exact reference strip.
         let direct = WorkStep {
             summary: "Reading a file".into(),
-            detail: "Inspecting 05-raycast-new contact sheet".into(),
+            detail: "Inspecting 05-launch-film contact sheet".into(),
             done: false,
             ..Default::default()
         };
         assert_eq!(
             matching_step_strip_path(&direct, &saved),
-            Some("/tmp/raycast-strip.png")
+            Some("/tmp/launch-strip.png")
         );
 
         // Generic reference-studying step picks the newest studied strip.

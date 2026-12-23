@@ -1061,7 +1061,7 @@ pub const CURATED_STAGE_PACKS: [CuratedStagePack; 12] = [
         dock: DockLayoutId::SculptedCradle,
         alignment: StageAlignment::Left,
         size_bytes: 740_000,
-        tags: &["editorial", "ink", "2d", "anime"],
+        tags: &["editorial", "ink", "2d", "hand-drawn"],
         palette: CuratedPackPalette {
             bg: "#0b0d10",
             surface: "#191d24",

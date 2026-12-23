@@ -2937,11 +2937,6 @@ mod tests {
             "\"Rive anim\"",
             "Rive graphic",
             "Rive vector",
-            "After Effects",
-            "Premiere Pro",
-            "Final Cut",
-            "CapCut",
-            "DaVinci Resolve",
         ];
         for entry in std::fs::read_dir(&src_dir).expect("read kino-ui src dir") {
             let path = entry.expect("dir entry").path();

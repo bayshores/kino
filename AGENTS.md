@@ -108,6 +108,16 @@ cargo run --release -p kino-app -- --snapshot /tmp/kino-snap.png         # offsc
   what to do. After you remove old problems, run it with `--update`
   ([docs/testing.md](docs/testing.md)).
 
+## Neutral names
+
+- No other product, show, video, song or maker as an example, and no note of what a move, number or
+  look was taken from: code, comments, tests, docs, commits and pull requests. Use made-up names;
+  sample video ids are lowercase (`yt:sample00001`). License credits stay. Code that must recognize
+  such a word is listed, with the reason, in `scripts/neutral-names.json`.
+- `python3 scripts/neutral-names.py` checks it, and CI runs it. Add a name: `--add "Name"`.
+- One pull request is one commit on main: squash it. Its title says what changed in 72 characters
+  or fewer. No "Merge ..." commits on main.
+
 ## Engineering rules
 
 - No em dashes (U+2014) anywhere: code, comments, docs, UI text, commit messages. Use a colon,

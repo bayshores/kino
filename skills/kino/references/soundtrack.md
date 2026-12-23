@@ -120,7 +120,7 @@ When the person names or picks a song, start from it: YouTube's own mix for that
 in the same lane far better than mood words.
 
 ```json
-{"tool":"library","topic":"soundtrack","like":"yt:L2_yy-B2eC4"}
+{"tool":"library","topic":"soundtrack","like":"yt:sample00005"}
 ```
 
 It adds up to 12 songs from the mix (filtered like a search, without the seed or

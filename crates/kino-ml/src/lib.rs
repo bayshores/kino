@@ -62,8 +62,8 @@ pub enum MlError {
 
 pub use catalogs::{
     AssetCatalogs, FontFace, FontFamily, FontLicense, FoundryFontsCatalog, FoundryInfo,
-    MUSIC_LANES, MoveBankCatalog, MoveEntry, MoveRef, MusicTrackEntry, ScoredMatch,
-    SoundEffectEntry, SoundLibraryCatalog, SoundSource, VectorEntry, VectorIndex,
+    MUSIC_LANES, MoveBankCatalog, MoveEntry, MusicTrackEntry, ScoredMatch, SoundEffectEntry,
+    SoundLibraryCatalog, SoundSource, VectorEntry, VectorIndex,
 };
 pub use depth::{
     DepthBackend, DepthEstimateResult, DepthEstimator, DepthMap, depth_cache_dir, depth_cache_path,

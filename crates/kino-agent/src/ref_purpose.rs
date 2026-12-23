@@ -134,9 +134,9 @@ mod tests {
     #[test]
     fn a_reference_is_compared_on_what_it_was_saved_for() {
         let mut state = AgentState::default();
-        let refs = json!({ "saved": ["yt:9M0Jpm_cnMg", "yt:ePwOqvJm1ec", "yt:F_lQqcT2mVo"],
-            "takes": { "yt:9M0Jpm_cnMg": "pacing: one thing at a time",
-                "yt:ePwOqvJm1ec": "pacing: a long hold" } });
+        let refs = json!({ "saved": ["yt:sample00008", "yt:sample00010", "yt:sample00009"],
+            "takes": { "yt:sample00008": "pacing: one thing at a time",
+                "yt:sample00010": "pacing: a long hold" } });
         state.extra.insert("references".into(), refs);
         let spec = ReferenceSpec {
             fingerprint: Some(ReferenceFingerprint {
@@ -153,19 +153,19 @@ mod tests {
             (print.brightness, print.text_share, print.still_share)
         };
         assert_eq!(
-            kept(&state, "yt:9M0Jpm_cnMg", true),
+            kept(&state, "yt:sample00008", true),
             (None, None, Some(0.3))
         );
-        assert!(!Purpose::saved(&state, "yt:9M0Jpm_cnMg", true).sound);
+        assert!(!Purpose::saved(&state, "yt:sample00008", true).sound);
         // Nothing says what the third is for: its light counts for a film with footage only.
         let all = (Some(0.5), Some(0.4), Some(0.3));
-        assert_eq!(kept(&state, "yt:F_lQqcT2mVo", true), all);
-        assert_eq!(kept(&state, "yt:F_lQqcT2mVo", false).0, None);
+        assert_eq!(kept(&state, "yt:sample00009", true), all);
+        assert_eq!(kept(&state, "yt:sample00009", false).0, None);
         // The person's own words come before the take.
-        let ask = "Make a night film. Use youtu.be/ePwOqvJm1ec for the color. No logo.";
+        let ask = "Make a night film. Use youtu.be/sample00010 for the color. No logo.";
         state.brief = Some(json!({ "fields": { "ask": [{ "text": ask }] } }));
         assert_eq!(
-            kept(&state, "yt:ePwOqvJm1ec", false),
+            kept(&state, "yt:sample00010", false),
             (Some(0.5), None, None)
         );
     }

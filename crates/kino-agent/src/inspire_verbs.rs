@@ -534,7 +534,7 @@ async fn measure(
         Some(path) => crate::references::file_ref_id(path)?,
         None => ref_id(&saved, rest).ok_or_else(|| {
             AgentError::InvalidInput(format!(
-                "\"{rest}\" is not a reference: use an id from the search, such as yt:dQw4w9WgXcQ, a youtube.com link, an absolute path to a video file, or an imported video's src (/api/media/<id>.mp4)."
+                "\"{rest}\" is not a reference: use an id from the search, such as yt:sample00001, a youtube.com link, an absolute path to a video file, or an imported video's src (/api/media/<id>.mp4)."
             ))
         })?,
     };

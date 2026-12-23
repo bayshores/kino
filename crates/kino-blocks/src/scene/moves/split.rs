@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 pub const SPLIT_FIELDS: Behavior = Behavior::new(split_fields);
 
-/// The reference edit's green highlights and magenta shadows.
+/// Green highlights and magenta shadows.
 const DEFAULT_COLORS: [&str; 2] = ["#3BEA7A", "#E0308F"];
 /// The edge's roughness seeds: each gives a different set of teeth.
 const SEEDS: [u32; 6] = [3, 7, 11, 19, 29, 41];

@@ -30,8 +30,20 @@ jobs:
     name: fmt & repo guards
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@v4
+
+      - name: Neutral names (no outside products, shows or real videos)
+        run: python3 scripts/neutral-names.py
+
+      # Reads the title as it is now, so after fixing it, "Re-run jobs" is enough.
+      - name: Pull request and commit titles
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/neutral-names.py --event
 
       - name: Zero em-dash guard (U+2014)
         run: |

@@ -1,5 +1,5 @@
 //! Short readable names for found videos and films. A title as uploaded can be long and full of
-//! symbols ("𝕮𝖑𝖛𝖝 🍀 | EDIT 【4K】"): it is kept as data, and the lines an agent or a person
+//! symbols ("𝕿𝖎𝖉𝖊 🍀 | EDIT 【4K】"): it is kept as data, and the lines an agent or a person
 //! reads show this name with the maker.
 
 use unicode_normalization::UnicodeNormalization;
@@ -151,30 +151,30 @@ mod tests {
     fn a_title_full_of_symbols_gets_a_short_name_with_its_maker() {
         for (title, maker, shown) in [
             (
-                "8 EDITORS. 1 WINNER. 🌟 | Anime Editing Competition 👾. ",
-                "𝕮𝖑𝖛𝖝 🍀 and 5 more",
-                "\"8 EDITORS. 1 WINNER\" by Clvx and 5 more",
+                "8 CUTTERS. 1 HARBOR. 🌟 | Night Rowing Special 👾. ",
+                "𝕿𝖎𝖉𝖊 🍀 and 5 more",
+                "\"8 CUTTERS. 1 HARBOR\" by Tide and 5 more",
             ),
             (
-                ".ANIME EDIT [AT6] [1ST]",
-                "troubled duck",
-                "\"ANIME EDIT, AT6, 1ST\" by troubled duck",
+                ".HARBOR FILM [TK6] [2ND]",
+                "quiet heron",
+                "\"HARBOR FILM, TK6, 2ND\" by quiet heron",
             ),
             (
-                "N O S T A L G I C   90's Drift Edit #drift #jdm",
-                "D.M.G Media",
-                "\"NOSTALGIC 90's Drift Edit\" by D.M.G Media",
+                "N O S T A L G I C   90's Ferry Film #ferry #sea",
+                "T.K.O Media",
+                "\"NOSTALGIC 90's Ferry Film\" by T.K.O Media",
             ),
             (
-                "Kendrick Lamar \u{2014} Like That x Peekaboo | Multi Anime [AMV Contest Winner]",
-                "Babyartmusicpickle",
-                "\"Kendrick Lamar - Like That x Peekaboo\" by Babyartmusicpickle",
+                "Paper Lanterns \u{2014} Row Home x Lowtide | Multi Camera [Ferry Contest Winner]",
+                "Saltwaterpicturehouse",
+                "\"Paper Lanterns - Row Home x Lowtide\" by Saltwaterpicturehouse",
             ),
             ("【4K】🔥🔥", "Unknown", "\"untitled\""),
             (
-                "【TVPP】PSY - GENTLEMAN, a very long line about a concert",
+                "【TKPP】TKO - LIGHTHOUSE, a very long line about a concert",
                 "TV",
-                "\"TVPP, PSY - GENTLEMAN, a very long line\" by TV",
+                "\"TKPP, TKO - LIGHTHOUSE, a very long line\" by TV",
             ),
         ] {
             assert_eq!(name_by(title, maker), shown);

@@ -2209,7 +2209,7 @@ mod tests {
         assert_eq!(split_footage_shot_ref("F1"), ("F1", None));
         assert_eq!(split_footage_shot_ref("clip:abc"), ("clip:abc", None));
         assert!(parse_footage_source_ref("F1.3").is_some());
-        assert!(parse_footage_source_ref("yt:dQw4w9WgXcQ").is_none());
+        assert!(parse_footage_source_ref("yt:sample00001").is_none());
     }
 
     #[tokio::test]

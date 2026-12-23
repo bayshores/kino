@@ -532,7 +532,7 @@ pub const TECHNIQUES: &[TechniqueSpec] = &[
         "hue-cycle",
         "rhythm",
         "one shot changes to a new color on each beat",
-        "a hype section of a music or anime edit, a held or repeated shot",
+        "a hype section of a music edit, a held or repeated shot",
         true,
         false,
     ),

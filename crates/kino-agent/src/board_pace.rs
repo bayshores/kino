@@ -740,7 +740,7 @@ fn near_sections(section: &str) -> &'static [&'static str] {
 }
 
 /// `nearestMoves` for a cue of `section` on `beat`: at most 3, none whose main name is `used`, no
-/// two with one main name, from different makers while there are enough.
+/// two with one main name, from different studies while there are enough.
 fn nearest_moves<'a>(
     bank: &'a MoveBankCatalog,
     section: &str,
@@ -771,11 +771,6 @@ fn nearest_moves<'a>(
         .filter(|(m, score)| *score >= 2 && m.kino.first().is_none_or(|k| !used.contains(k)))
         .collect();
     ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.id.cmp(&b.0.id)));
-    let maker = |m: &MoveEntry| {
-        bank.refs
-            .get(&m.ref_id)
-            .map_or(m.ref_id.clone(), |r| r.maker.clone())
-    };
     let mut picks: Vec<&MoveEntry> = Vec::new();
     for strict in [true, false] {
         for (m, _) in &ranked {
@@ -788,7 +783,7 @@ fn nearest_moves<'a>(
             {
                 continue;
             }
-            if strict && picks.iter().any(|p| maker(p) == maker(m)) {
+            if strict && picks.iter().any(|p| p.study == m.study) {
                 continue;
             }
             picks.push(m);
@@ -797,20 +792,8 @@ fn nearest_moves<'a>(
     picks
 }
 
-fn bank_move_text(m: &MoveEntry, bank: &MoveBankCatalog) -> String {
-    let maker = bank
-        .refs
-        .get(&m.ref_id)
-        .map(|r| r.maker.as_str())
-        .filter(|maker| !maker.is_empty())
-        .map_or(String::new(), |maker| format!(", {maker}"));
-    format!(
-        "{}: {} (from {} @{}{maker})",
-        m.kino.join(" + "),
-        m.what,
-        m.ref_id,
-        num(round_to(m.at, 2))
-    )
+fn bank_move_text(m: &MoveEntry) -> String {
+    format!("{}: {}", m.kino.join(" + "), m.what)
 }
 
 /// `madeNamesIn` of the main scene and the deck's used techniques (`editUses`), plain ones left out.
@@ -904,9 +887,9 @@ pub(crate) fn bank_cue_lines(
         if picks.is_empty() {
             continue;
         }
-        let texts: Vec<String> = picks.iter().map(|m| bank_move_text(m, &bank)).collect();
+        let texts: Vec<String> = picks.iter().map(|m| bank_move_text(m)).collect();
         lines.push(format!(
-            "human moves for the {} at {} s: {}",
+            "moves for the {} at {} s: {}",
             row.kind,
             num(round_to(row.at, 1)),
             texts.join(" \u{b7} ")

@@ -495,7 +495,7 @@ mod tests {
                     key: "sound-scorned".into(),
                     item: DeskItem::Sound {
                         name: "Rawthang - Scorned".into(),
-                        src: "soundtrack:yt:ZiWd1hcDQGM".into(),
+                        src: "soundtrack:yt:sample00004".into(),
                         peaks: vec![0.4, 0.8, 1.0],
                     },
                 },

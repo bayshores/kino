@@ -49,36 +49,36 @@ async fn footage_finder_searches_scans_and_lists_youtube_videos() {
     };
     let found = [
         line(
-            "vidAAAAAAA1",
+            "vidaaaaaaa1",
             "Show fight scene raw 4K",
             "Small Fan",
             6,
             json!({ "view_count": 50 }),
         ),
-        line("vidCCCCCCC3", "Show fight AMV", "Editor", 90, json!({})),
+        line("vidccccccc3", "Show fight edit", "Editor", 90, json!({})),
         line(
-            "vidBBBBBBB2",
+            "vidbbbbbbb2",
             "Show fight",
             "Big Studio",
             600,
             json!({ "channel_is_verified": true, "channel_follower_count": 2_000_000 }),
         ),
         line(
-            "vidDDDDDDD4",
+            "vidddddddd4",
             "Reacting to show fight",
             "Watcher",
             900,
             json!({}),
         ),
         line(
-            "vidEEEEEEE5",
+            "videeeeeee5",
             "Clips for edits show fight",
             "Show Clips",
             30,
             json!({}),
         ),
         line(
-            "vidFFFFFFF6",
+            "vidfffffff6",
             "Show fight full stream",
             "Streamer",
             20000,
@@ -87,7 +87,7 @@ async fn footage_finder_searches_scans_and_lists_youtube_videos() {
     ];
     let results = ws.dir.join("results.jsonl");
     std::fs::write(&results, found.join("\n")).expect("results");
-    let probe = json!({ "id": "vidAAAAAAA1", "title": "Show fight scene raw 4K", "duration": 6,
+    let probe = json!({ "id": "vidaaaaaaa1", "title": "Show fight scene raw 4K", "duration": 6,
         "formats": [{ "vcodec": "h264", "height": 360 }] });
     let probed = ws.dir.join("probe.json");
     std::fs::write(&probed, probe.to_string()).expect("probe");
@@ -178,7 +178,7 @@ async fn footage_finder_searches_scans_and_lists_youtube_videos() {
     let log = ws.dir.join("yt-dlp.log");
     let stub = ws.dir.join("bin").join("yt-dlp");
     let script = format!(
-        "#!/bin/sh\necho \"$@\" >> '{log}'\nfor a in \"$@\"; do\n  if [ \"$a\" = --flat-playlist ]; then cat '{results}'; exit 0; fi\n  if [ \"$a\" = -j ]; then cat '{probed}'; exit 0; fi\ndone\nprev=''\nfor a in \"$@\"; do\n  if [ \"$prev\" = -o ]; then out=\"$a\"; fi\n  if [ \"$prev\" = --download-sections ]; then sec=\"$a\"; fi\n  prev=\"$a\"\ndone\ncase \"$out\" in *take.*) s=\"${{sec#\\*}}\"; cp '{clip}' \"$(dirname \"$out\")/take.${{s%%-*}}.mp4\"; exit 0;; esac\ncase \"$out\" in */cap.*) cp '{vtt}' \"$(dirname \"$out\")/cap.vidAAAAAAA1.en.vtt\"; exit 0;; esac\ncp '{clip}' \"$(dirname \"$out\")/scan.0.mp4\"\n",
+        "#!/bin/sh\necho \"$@\" >> '{log}'\nfor a in \"$@\"; do\n  if [ \"$a\" = --flat-playlist ]; then cat '{results}'; exit 0; fi\n  if [ \"$a\" = -j ]; then cat '{probed}'; exit 0; fi\ndone\nprev=''\nfor a in \"$@\"; do\n  if [ \"$prev\" = -o ]; then out=\"$a\"; fi\n  if [ \"$prev\" = --download-sections ]; then sec=\"$a\"; fi\n  prev=\"$a\"\ndone\ncase \"$out\" in *take.*) s=\"${{sec#\\*}}\"; cp '{clip}' \"$(dirname \"$out\")/take.${{s%%-*}}.mp4\"; exit 0;; esac\ncase \"$out\" in */cap.*) cp '{vtt}' \"$(dirname \"$out\")/cap.vidaaaaaaa1.en.vtt\"; exit 0;; esac\ncp '{clip}' \"$(dirname \"$out\")/scan.0.mp4\"\n",
         log = log.display(),
         results = results.display(),
         probed = probed.display(),
@@ -263,15 +263,15 @@ async fn footage_finder_searches_scans_and_lists_youtube_videos() {
             "subject": { "kind": "saliency", "box": [0.6, 0.6, 0.3, 0.3], "share": 0.09 } },
         { "n": 4, "start": 6.0, "end": 7.0, "score": 1, "flags": [] },
     ]);
-    let f1_scan = json!({ "version": 5, "id": "yt-vidBBBBBBB2", "shots": f1_shots,
+    let f1_scan = json!({ "version": 5, "id": "yt-vidbbbbbbb2", "shots": f1_shots,
         "vision": { "faces": true, "text": true, "flow": false, "people": false } });
-    crate::footage_scans::keep_scan(&ws.dir, "yt-vidBBBBBBB2", &f1_scan, &[]).expect("scan");
+    crate::footage_scans::keep_scan(&ws.dir, "yt-vidbbbbbbb2", &f1_scan, &[]).expect("scan");
     svc.agent_state()
         .update(&pid, |state| {
             let footage = state.extra.get_mut("footage").expect("footage");
             let list = footage["candidates"].as_array_mut().expect("candidates");
             let f1 = list.iter_mut().find(|c| c["code"] == "F1").expect("F1");
-            f1["scan"] = json!({ "id": "yt-vidBBBBBBB2", "shots": 4 });
+            f1["scan"] = json!({ "id": "yt-vidbbbbbbb2", "shots": 4 });
         })
         .await
         .expect("state");
@@ -368,7 +368,7 @@ async fn footage_finder_searches_scans_and_lists_youtube_videos() {
             asked.contains("-S res:360") && !asked.contains("--download-sections"),
             "{asked}"
         );
-        let saved = crate::footage_scans::read_scan(&ws.dir, "yt-vidAAAAAAA1").expect("scan");
+        let saved = crate::footage_scans::read_scan(&ws.dir, "yt-vidaaaaaaa1").expect("scan");
         let shots = saved["shots"].as_array().expect("shots");
         assert!(
             saved["version"] == 5 && saved["model"].is_null() && !shots.is_empty(),
@@ -380,7 +380,7 @@ async fn footage_finder_searches_scans_and_lists_youtube_videos() {
         assert!(
             !sheet.is_empty()
                 && sheet.len() <= 12
-                && ws.dir.join("footage/scans/yt-vidAAAAAAA1.jpg").is_file(),
+                && ws.dir.join("footage/scans/yt-vidaaaaaaa1.jpg").is_file(),
             "{saved}"
         );
         assert_eq!(saved["stills"].as_array().map(Vec::len), Some(shots.len()));
@@ -419,7 +419,7 @@ async fn footage_finder_searches_scans_and_lists_youtube_videos() {
             "{}",
             scanned.text
         );
-        assert!(ws.dir.join("footage/captions/vidAAAAAAA1.json").is_file());
+        assert!(ws.dir.join("footage/captions/vidaaaaaaa1.json").is_file());
         let again = Box::pin(call(json!({ "topic": "footage", "scan": "F3",
             "said": "hold the line" })))
         .await;
@@ -467,7 +467,7 @@ async fn footage_finder_searches_scans_and_lists_youtube_videos() {
         let mut marked = (*saved).clone();
         marked["marks"] = json!([{ "where": "top-left", "box": [0.02, 0.03, 0.16, 0.06],
             "share": 1.0 }]);
-        crate::footage_scans::keep_scan(&ws.dir, "yt-vidAAAAAAA1", &marked, &[])
+        crate::footage_scans::keep_scan(&ws.dir, "yt-vidaaaaaaa1", &marked, &[])
             .expect("keep scan");
 
         // The scan's next imports its best clean shots; the import downloads the shot's
@@ -498,7 +498,7 @@ async fn footage_finder_searches_scans_and_lists_youtube_videos() {
                 && imported.text.contains(" says \"")
                 && imported.text.contains("\nNote: a mark is burned into this clip's top-left (2 to 18% across, 3 to 9% down). Pick a clean clip (library {topic:\"footage\"} lists marked ones last), or crop it out: ")
                 && imported.text.contains(
-                    "\ncredit kept with each file: \"Show fight scene raw 4K\" by Small Fan (https://www.youtube.com/watch?v=vidAAAAAAA1)"
+                    "\ncredit kept with each file: \"Show fight scene raw 4K\" by Small Fan (https://www.youtube.com/watch?v=vidaaaaaaa1)"
                 ),
             "{}",
             imported.text
@@ -516,7 +516,7 @@ async fn footage_finder_searches_scans_and_lists_youtube_videos() {
             .into_iter()
             .find(|r| r.id == id)
             .expect("record");
-        assert_eq!(record.extra["footage"]["candidate"], "clip:yt-vidAAAAAAA1");
+        assert_eq!(record.extra["footage"]["candidate"], "clip:yt-vidaaaaaaa1");
         assert_eq!(record.extra["footage"]["shot"], first);
         assert_eq!(record.extra["credit"]["title"], "Show fight scene raw 4K");
         let state = svc.agent_state().read(&pid).await.expect("state");
@@ -551,7 +551,7 @@ async fn footage_finder_searches_scans_and_lists_youtube_videos() {
 
         // A video with no captions: the scan says how said:"..." listens here, once.
         std::fs::write(
-            ws.dir.join("footage/captions/vidAAAAAAA1.json"),
+            ws.dir.join("footage/captions/vidaaaaaaa1.json"),
             json!({ "at": chrono::Utc::now().timestamp_millis(),
                 "languages": crate::footage_words::default_languages() })
             .to_string(),
@@ -559,7 +559,7 @@ async fn footage_finder_searches_scans_and_lists_youtube_videos() {
         .expect("no captions");
         // A line a studied reference says follows it, as a ready said: call.
         let heard: crate::references::RefRecord = serde_json::from_value(json!({
-            "id": "yt:refAAAAAAA1", "title": "Ref", "channel": "Maker",
+            "id": "yt:refaaaaaaa1", "title": "Ref", "channel": "Maker",
             "heard": { "lines": [{ "at": 4.26, "to": 6.0,
                 "text": "Nobody moves until I say so, right?" }] } }))
         .expect("record");
@@ -572,14 +572,14 @@ async fn footage_finder_searches_scans_and_lists_youtube_videos() {
                 );
             })
         };
-        searches(json!(["yt:refAAAAAAA1"])).await.expect("searches");
+        searches(json!(["yt:refaaaaaaa1"])).await.expect("searches");
         let bare = Box::pin(call(
             json!({ "topic": "footage", "scan": "F3", "said": "" }),
         ))
         .await;
         assert!(
             bare.text.ends_with(&format!(
-                "\nNo captions on this video. {}\nA line your reference yt:refAAAAAAA1 says \
+                "\nNo captions on this video. {}\nA line your reference yt:refaaaaaaa1 says \
                  at 4.3 s (a voice or the song): library {{\"topic\":\"footage\",\"scan\":\
                  \"F3\",\"said\":\"Nobody moves until I say so\"}}",
                 crate::footage_spoken::LISTEN_HINT
@@ -594,7 +594,7 @@ async fn footage_finder_searches_scans_and_lists_youtube_videos() {
         let (from, to) = (windows[0]["start"].clone(), windows[0]["end"].clone());
         std::fs::create_dir_all(ws.dir.join("footage/spoken")).expect("spoken");
         std::fs::write(
-            ws.dir.join("footage/spoken/vidAAAAAAA1.json"),
+            ws.dir.join("footage/spoken/vidaaaaaaa1.json"),
             json!({ "at": 0, "stretches": [{ "start": from, "end": to, "language": "es",
                 "lines": [{ "start": 3.6, "end": 5.4, "text": "Un café, por favor",
                     "gloss": "A coffee, please" }] }] })

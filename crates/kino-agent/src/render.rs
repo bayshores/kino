@@ -3435,7 +3435,7 @@ mod tests {
         let state_b = kino_store::AgentState {
             brief: Some(json!({
                 "rev": 2,
-                "fields": { "ask": { "text": "a hard edit AMV", "by": "you" } },
+                "fields": { "ask": { "text": "a hard music edit", "by": "you" } },
                 "style": { "idea": "speed and shadow", "signatures": [{ "beat": 2 }] },
             })),
             ..kino_store::AgentState::default()

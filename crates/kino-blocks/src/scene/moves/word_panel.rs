@@ -1,6 +1,6 @@
 //! word-panel: a word set on a made object instead of over the picture as a caption.
 //!
-//! Reference edits place the hook word as a thing in the shot: a road sign, a rotated serif word on
+//! The hook word can be a thing in the shot: a road sign, a rotated serif word on
 //! a black editorial panel, a poster word behind the subject. This move builds the panel part: a
 //! made shape (a box, a sign with a border, a strip across the frame) sized from the word's own
 //! laid-out box plus a printed padding, word and panel in one group turned together. With subject

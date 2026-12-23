@@ -1,5 +1,5 @@
-//! Product set pieces: window-punch-in, lift-focus and card-into-device. Timings and curves follow
-//! measured reference edits: entrances do most of their travel in the first 0.2 s and settle
+//! Product set pieces: window-punch-in, lift-focus and card-into-device. Timings and curves:
+//! entrances do most of their travel in the first 0.2 s and settle
 //! (expo-out), dims and blurs ease in and out, holds keep a slow push.
 use super::fields::Input;
 use super::kit::{
