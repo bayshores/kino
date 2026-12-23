@@ -218,12 +218,16 @@ impl KinoWorkspaceView {
             .into_any_element()
     }
 
-    /// A click beside everything sends the pictures back to floating, or closes the tools page.
+    /// A click beside everything lets go of the prompt box, and sends the pictures back to
+    /// floating or closes the tools page.
     fn click_home_ground(&mut self, at: gpui::Point<Pixels>) {
         let in_prompt = crate::motion::remembered_place(super::HOME_PROMPT_PLACE)
             .is_some_and(|place| place.contains(&at));
         if in_prompt || self.state.new_video_popover != NewVideoPopover::None {
             return;
+        }
+        if self.active_field == ActiveTextField::NewVideoPrompt {
+            self.active_field = ActiveTextField::None;
         }
         if self.state.tools_open {
             self.close_tools(true);

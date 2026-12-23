@@ -34,6 +34,7 @@ mod panel_problem;
 mod panel_team;
 pub mod permissions;
 mod projects;
+mod prompt_hint;
 pub mod reach;
 pub mod recorder_popover;
 mod reference;
