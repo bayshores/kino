@@ -5152,10 +5152,6 @@ impl KinoWorkspaceView {
                 }
                 self.send_bridge_cmd(UiCommand::UninstallStageTheme { id: pack_id });
             }
-            SettingsEvent::SelectAgentApp(app) => {
-                self.state.settings.selected_agent_app = app;
-                self.send_settings_sync();
-            }
             SettingsEvent::ToggleAgentToolsRead => {
                 self.state.settings.agent_tools_read = !self.state.settings.agent_tools_read;
                 self.send_settings_sync();
@@ -8092,6 +8088,37 @@ mod tests {
         view.read_with(cx, |v, _| assert_eq!(kept(v), keep("seascape")));
     }
 
+    /// Settings only manage connections: the agent for new videos is picked on Home or in a chat.
+    #[gpui::test]
+    fn a_mascot_comes_to_the_front_and_the_picked_agent_stays(cx: &mut gpui::TestAppContext) {
+        let mut state = AppState::demo_populated();
+        state.screen = AppScreen::Settings(SettingsSection::Agents);
+        state.settings.reduce_motion = true;
+        state.settings.selected_agent_app = "Antigravity".into();
+        state.connections = None;
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            KinoWorkspaceView::with_exact_state(state, BundledFonts::default(), None, cx)
+        });
+        cx.simulate_resize(gpui::size(px(1280.0), px(900.0)));
+        // The one at the front is the biggest.
+        let front = |cx: &mut gpui::VisualTestContext| {
+            ["mascot-claude", "mascot-codex", "mascot-agy"]
+                .into_iter()
+                .max_by_key(|name| {
+                    let place = cx.debug_bounds(name).expect("the mascot is on screen");
+                    f32::from(place.size.width) as u32
+                })
+                .expect("three mascots")
+        };
+        assert_eq!(front(cx), "mascot-agy");
+        let codex = cx.debug_bounds("mascot-codex").expect("Codex");
+        cx.simulate_click(codex.center(), gpui::Modifiers::default());
+        assert_eq!(front(cx), "mascot-codex");
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.state.settings.selected_agent_app, "Antigravity");
+        });
+    }
+
     #[gpui::test]
     fn picking_an_agent_keeps_its_menu_open_on_its_models(cx: &mut gpui::TestAppContext) {
         let mut state = AppState::demo_populated();
@@ -9165,6 +9192,10 @@ mod tests {
         view.read_with(cx, |v, _| {
             assert!(v.state.new_video_prompt.is_empty());
         });
+
+        // A click beside the box lets go of it, so its hint comes back.
+        cx.simulate_click(gpui::point(px(6.0), px(400.0)), gpui::Modifiers::default());
+        view.read_with(cx, |v, _| assert_eq!(v.active_field, ActiveTextField::None));
     }
 
     /// An engine on an empty folder of its own, gone with this value.

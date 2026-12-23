@@ -645,7 +645,7 @@ mod tests {
     }
 
     #[test]
-    fn performance_presets_round_trip_through_schema() {
+    fn performance_and_the_agent_picked_last_survive_saving() {
         use crate::settings::PerfPreset;
         let storage = CachedStorageSnapshot {
             measured_at: Instant::now(),
@@ -659,12 +659,14 @@ mod tests {
             gifski_ok: true,
         };
         let data_dir = Path::new("/tmp/kino-perf-roundtrip");
-        for preset in PerfPreset::ALL {
+        let agents = ["Claude Code", "Codex", "Antigravity"];
+        for (preset, agent) in PerfPreset::ALL.into_iter().zip(agents) {
             let mut ui = SettingsState::default();
             let (frames, free_mem, helpers) = preset.values();
             ui.render_frames_at_once = frames;
             ui.render_free_mem_pct = free_mem;
             ui.max_helper_agents = helpers;
+            ui.selected_agent_app = agent.to_string();
 
             let mut dash = kino_schema::DashboardSettings::default();
             apply_ui_settings_to_schema(&ui, &mut dash);
@@ -679,6 +681,7 @@ mod tests {
                 &[],
             );
             assert_eq!(PerfPreset::of(&synced), Some(preset));
+            assert_eq!(synced.selected_agent_app, agent);
         }
     }
 }

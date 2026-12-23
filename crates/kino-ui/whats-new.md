@@ -7,6 +7,8 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 
 ## 2026-12-23
 
+- Your agents take turns on stage in Settings.
+- The hint on Home moves, and leaves when you click it.
 - All your projects are in one row on Home.
 - Find a video by its folder name on Home.
 - Back to video opens it just as you left it.
