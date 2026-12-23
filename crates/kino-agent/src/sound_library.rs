@@ -124,6 +124,43 @@ pub(crate) async fn library_sound_media(
     Ok(record)
 }
 
+/// A sound effect found online (`yt:<id>`, measured, its preview on disk) as a media record, like
+/// `library_sound_media`: the one already imported, else imported now with its credit.
+pub(crate) async fn found_sound_media(
+    svc: &AgentService,
+    id: &str,
+    media: &mut Vec<MediaRecord>,
+) -> Result<MediaRecord, String> {
+    if let Some(known) = held_found_sound(media, id) {
+        return Ok(known.clone());
+    }
+    let _one = IMPORTING.lock().await;
+    let all = svc.media().read_all_records().unwrap_or_default();
+    let record = match held_found_sound(&all, id) {
+        Some(known) => known.clone(),
+        None => {
+            let answer = crate::inspire_sounds::import(svc, id)
+                .await
+                .ok_or_else(|| format!("{id} is not a found sound."))?
+                .map_err(|error| error.to_string())?;
+            if !answer.ok {
+                return Err(answer.text);
+            }
+            serde_json::from_value(answer.data["media"].clone()).map_err(|e| e.to_string())?
+        }
+    };
+    media.push(record.clone());
+    Ok(record)
+}
+
+/// The imported sound of a found sound effect. A clip of the same video is not it.
+pub(crate) fn held_found_sound<'a>(media: &'a [MediaRecord], id: &str) -> Option<&'a MediaRecord> {
+    media.iter().find(|item| {
+        credit_id(item) == id
+            && (item.mime.as_deref()).is_some_and(|mime| mime.starts_with("audio/"))
+    })
+}
+
 /// Adds `sfx:<id>` or `music:<id>` to the media library with its credit (`importItem`).
 pub(crate) async fn import_item(
     svc: &AgentService,
