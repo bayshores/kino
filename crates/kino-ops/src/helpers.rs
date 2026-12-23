@@ -20,12 +20,12 @@ use kino_geom::{
 use kino_schema::{
     Animation, AnimationKey, BehaviorSpec, CheckWaiver, Document, EasingSpec, FrameRate,
     LETTERBOX_MAX, LETTERBOX_MIN, Layer, LayerType, LoopBehavior, LoopMode, MAX_WAIVERS, Paint,
-    PathBounds, PlaybackWindow, Rhythm, Scene, SceneFinish, TextAlign, TextCase, TextRangeStyle,
-    TextResize, TextStyleRange, TimedAnimation, VerticalAlign, VideoType, create_layer_with_id,
+    PathBounds, PlaybackWindow, Rhythm, Scene, SceneFinish, TextAlign, TextRangeStyle, TextResize,
+    TextStyleRange, TimedAnimation, VerticalAlign, VideoType, create_layer_with_id,
 };
 use kino_text::{
-    FontRegistry, FontSpec, TextLayoutInput, TextStyleOverrides, TextStyleRange as TextRangeKt,
-    TextUnitMode, apply_text_style_range, layout_text, outline_glyphs, text_units,
+    FontRegistry, TextStyleOverrides, TextStyleRange as TextRangeKt, TextUnitMode,
+    apply_text_style_range, layout_text, outline_glyphs, text_units,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -86,96 +86,9 @@ pub fn apply_json_patch_to_layer(
 // Text layout bridge, fitNewText, patchTextLayer, style_text_range, outline_text
 // ---------------------------------------------------------------------------
 
-/// What the text engine needs to lay out a text layer.
-pub fn schema_to_text_input(layer: &Layer) -> TextLayoutInput {
-    let font_style = match layer.font_style {
-        kino_schema::FontStyle::Normal => kino_text::FontStyle::Normal,
-        kino_schema::FontStyle::Italic => kino_text::FontStyle::Italic,
-    };
-    let text_align = match layer.text_align {
-        TextAlign::Left => kino_text::TextAlign::Left,
-        TextAlign::Center => kino_text::TextAlign::Center,
-        TextAlign::Right => kino_text::TextAlign::Right,
-    };
-    let vertical_align = match layer.vertical_align {
-        VerticalAlign::Top => kino_text::VerticalAlign::Top,
-        VerticalAlign::Middle => kino_text::VerticalAlign::Middle,
-        VerticalAlign::Bottom => kino_text::VerticalAlign::Bottom,
-    };
-    let text_resize = match layer.text_resize {
-        TextResize::Fixed => kino_text::TextResize::Fixed,
-        TextResize::Height => kino_text::TextResize::Height,
-        TextResize::WidthHeight => kino_text::TextResize::WidthHeight,
-    };
-    let text_case = match layer.text_case {
-        TextCase::Normal => kino_text::TextCase::None,
-        TextCase::Upper => kino_text::TextCase::Upper,
-        TextCase::Lower => kino_text::TextCase::Lower,
-    };
-    let ranges: Vec<TextRangeKt> = layer
-        .text_style_ranges
-        .as_deref()
-        .unwrap_or(&[])
-        .iter()
-        .map(|r| TextRangeKt {
-            start: r.start,
-            end: r.end,
-            style: TextStyleOverrides {
-                font_family: r.style.font_family.clone(),
-                font_source: r.style.font_source.clone(),
-                font_weight: r.style.font_weight,
-                font_style: r.style.font_style.map(|s| match s {
-                    kino_schema::FontStyle::Normal => kino_text::FontStyle::Normal,
-                    kino_schema::FontStyle::Italic => kino_text::FontStyle::Italic,
-                }),
-                font_size: r.style.font_size,
-                fill: r.style.fill.as_ref().and_then(|p| match p {
-                    Paint::Solid(s) => Some(s.clone()),
-                    _ => None,
-                }),
-                letter_spacing: r.style.letter_spacing,
-                rotation: r.style.rotation,
-                baseline_shift: r.style.baseline_shift,
-                scale_x: r.style.scale_x,
-                scale_y: r.style.scale_y,
-            },
-        })
-        .collect();
-
-    TextLayoutInput {
-        text: layer.text.clone(),
-        font: FontSpec {
-            family: layer.font_family.clone(),
-            weight: layer.font_weight,
-            style: font_style,
-            source: if layer.font_source.is_empty() {
-                None
-            } else {
-                Some(layer.font_source.clone())
-            },
-            axes: layer.axes.clone().unwrap_or_default(),
-            animated_axes: false,
-        },
-        font_size: layer.font_size,
-        width: layer.width,
-        height: layer.height,
-        letter_spacing: layer.letter_spacing,
-        line_height: Some(layer.line_height),
-        text_align,
-        vertical_align,
-        text_resize,
-        text_case,
-        kerning: layer.kerning,
-        ligatures: layer.ligatures,
-        tabular_numbers: layer.tabular_numbers.unwrap_or(false),
-        fill: match &layer.fill {
-            Paint::Solid(s) => Some(s.clone()),
-            _ => None,
-        },
-        text_style_ranges: ranges,
-        jitter: None,
-    }
-}
+/// What the text engine needs to lay out a text layer: the same conversion the renderer uses, so
+/// measured, outlined and drawn text agree.
+pub use kino_anim::layer_to_text_style as schema_to_text_input;
 
 /// Resize an auto-sized text layer using `kino_text::layout_text` when `fonts` is available.
 pub fn resize_text_layer_schema(layer: &Layer, fonts: Option<&FontRegistry>) -> Layer {
