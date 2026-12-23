@@ -20,7 +20,9 @@ GitHub issues are where people and agents see who is doing what. For every task,
 3. Overlap means stop. When someone already has a part of your task, do not build that part. Say so
    on their issue, tell the person you work for, and wait until the people agree who does it. Until
    then the earliest claim keeps it. Parts that do not overlap can go on.
-4. Look again before your first push and before you open the pull request. A new overlap: step 3.
+4. Look again before your first push, before you open the pull request, and each time you go back to
+   one: fetch its branch and read its new comments, as someone may have worked on it. A new
+   overlap: step 3.
 5. Update as you go, at every step that changes the picture (a finding, a changed plan, a commit,
    a test result, being stuck), not at the end. Keep it in your one comment:
    `gh issue comment <number> --edit-last --body-file <file>`.
