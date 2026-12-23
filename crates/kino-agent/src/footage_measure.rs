@@ -115,20 +115,36 @@ pub(crate) async fn clip_footage(
     size: (f64, f64, f64),
 ) -> Result<Value, String> {
     let measured = footage(file, size, svc.config().repo_root.clone()).await?;
-    if !record.extra.contains_key("burnedText")
-        && let Some(burned) = burned_text(&measured)
-    {
-        // A write that fails is tried again the next time the clip's measures are asked for.
-        let _ = svc
-            .media()
-            .update_record(&record.id, |current| {
-                let mut next = current.clone();
-                next.extra.entry("burnedText".into()).or_insert(burned);
-                Some(next)
-            })
-            .await;
-    }
+    save_burned_text(svc, record, &measured).await;
     Ok(measured)
+}
+
+/// Puts the text read in a clip measured before on its record, when the record has none yet: from
+/// the measure kept beside the file, never a new one.
+pub(crate) async fn save_kept_burned_text(svc: &AgentService, record: &MediaRecord, file: &Path) {
+    if !record.extra.contains_key("burnedText")
+        && let Some(measured) = kept_footage(file)
+    {
+        save_burned_text(svc, record, &measured).await;
+    }
+}
+
+async fn save_burned_text(svc: &AgentService, record: &MediaRecord, measured: &Value) {
+    if record.extra.contains_key("burnedText") {
+        return;
+    }
+    let Some(burned) = burned_text(measured) else {
+        return;
+    };
+    // A write that fails is tried again the next time the clip's measures or heroes are asked for.
+    let _ = svc
+        .media()
+        .update_record(&record.id, |current| {
+            let mut next = current.clone();
+            next.extra.entry("burnedText".into()).or_insert(burned);
+            Some(next)
+        })
+        .await;
 }
 
 /// The measures of a video file (kept beside it).

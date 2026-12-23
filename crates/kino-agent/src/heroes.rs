@@ -891,6 +891,8 @@ async fn project_heroes(
                 }
                 Err(why) => refused.push(why),
             }
+        } else if moments.is_some() && measure {
+            crate::footage_measure::save_kept_burned_text(svc, record, &file).await;
         }
         let Some(moments) = moments else {
             unmeasured += 1;
@@ -1497,6 +1499,48 @@ mod tests {
                 "heroes picked: 1 F1.2 4.0 s at 11.0 s (drop) · 2 F3.1 1.5 s not in the edit · 3 F1.2 9.0 s not in the edit. Put them on the hook, the turn and the payoff (song: drop at 10.0 s; sections start intro 0.0, build 2.0, drop 10.0 s)."
             )
         );
+    }
+
+    #[tokio::test]
+    async fn clips_with_kept_moments_still_get_their_burned_text() {
+        let _perf = crate::tests::perf_gate().read().await;
+        let dir = std::env::temp_dir().join(format!("kino-heroes-text-{}", uuid::Uuid::new_v4()));
+        let svc = AgentService::open(crate::ServiceConfig::new(&dir)).expect("service");
+        let id = "44444444-0000-4000-8000-000000000001.mp4";
+        let src = format!("/api/media/{id}");
+        let file = svc.media().media_path(id);
+        std::fs::create_dir_all(file.parent().expect("media folder")).expect("media folder");
+        // Dummy bytes: a decode would fail, so the text can only come from the kept measure.
+        std::fs::write(&file, b"not-a-real-mp4").expect("clip");
+        let record = json!({ "id": id, "src": src, "mime": "video/mp4", "duration": 4, "width": 1920, "height": 1080 });
+        std::fs::write(
+            file.with_file_name(format!("{id}.json")),
+            record.to_string(),
+        )
+        .expect("record");
+        let said = json!({ "box": [0.35, 0.85, 0.3, 0.06], "s": "Watch this part" });
+        let measure = json!({ "version": 2, "duration": 4, "vision": { "text": true }, "samples": [
+            { "t": 0.5, "text": [said] }, { "t": 1.0, "text": [said] }, { "t": 1.5, "text": [] },
+        ] });
+        crate::audio_measure::keep(&file, ".footage-v2", &measure);
+        keep_moments(&file, &[Moment::default()]);
+        let mut layer = kino_schema::create_layer(LayerType::Video);
+        layer.src = src;
+        let mut doc = kino_schema::create_document();
+        doc.scenes[0].layers = vec![layer];
+
+        // The board and look source (no measure) write nothing; look heroes saves the text.
+        for measure in [false, true] {
+            let records = svc.media().read_all_records().expect("records");
+            let state = AgentState::default();
+            let found = Box::pin(project_heroes(&svc, &doc, &state, &records, measure)).await;
+            assert_eq!(found.expect("heroes").heroes.len(), 1);
+            let saved = svc.media().read_record(id).expect("read").expect("record");
+            let words = saved.extra.get("burnedText");
+            let words = words.map(|burned| &burned["subtitles"][0]["words"]);
+            assert_eq!(words, measure.then_some(&json!("Watch this part")));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
