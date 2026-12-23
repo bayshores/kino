@@ -626,8 +626,20 @@ fn clashing_card_move(ops: &[Value], message: &str) -> Option<usize> {
     })
 }
 
+/// Leaves the font no computer here has out of the ops, when `message` refuses it, and names it.
+fn leave_out_font(ops: &mut [Value], message: &str) -> Option<String> {
+    let (_, after) = message.split_once("fontFamily: no font \"")?;
+    let family = after.split_once('"')?.0.to_string();
+    let mut left_out = false;
+    for op in ops.iter_mut().filter(|op| op["fontFamily"] == family) {
+        left_out |= (op.as_object_mut()).is_some_and(|op| op.remove("fontFamily").is_some());
+    }
+    left_out.then_some(family)
+}
+
 /// Runs the ops compose made itself. A card's move that lands on a shot already moving there (a
-/// glitch out into its cut, a push) is left out with a note, so compose never refuses its own plan.
+/// glitch out into its cut, a push) and a font that cannot be loaded are left out with a note, so
+/// compose never refuses its own plan.
 async fn run_leaving_out_clashes(
     svc: &crate::AgentService,
     doc: &Document,
@@ -641,6 +653,12 @@ async fn run_leaving_out_clashes(
             Ok(next) => return Ok(next),
             Err(error) => error,
         };
+        if let Some(family) = leave_out_font(ops, &error) {
+            notes.push(format!(
+                "captions: {family} could not be loaded; they use the project's own text font"
+            ));
+            continue;
+        }
         let Some(at) = clashing_card_move(ops, &error) else {
             return Err(format!(
                 "compose {{footage}} could not build its plan: {error}"
@@ -1899,7 +1917,8 @@ pub(crate) async fn synthesize_executable_sketches(
         .and_then(Value::as_str)
         .map(str::to_string)
         .or_else(|| doc.and_then(|d| project_title(&d.name)))
-        .unwrap_or_else(|| "Ship with craft".to_string());
+        .or_else(|| doc.map(|d| d.name.clone()))
+        .unwrap_or_else(|| "Untitled".to_string());
     let explicit_end_text = input
         .get("end")
         .and_then(Value::as_str)
@@ -1928,14 +1947,8 @@ pub(crate) async fn synthesize_executable_sketches(
 
         let music = build_project_music_plan(svc, &all_media, None, grammar.dna.sound.bpm);
         let sketch_seed = base_seed.wrapping_add((idx as u64 + 1) * 97);
-        let sketch_end = explicit_end_text.clone().or_else(|| {
-            crate::treatments::derive_closing_copy(
-                Some(&grammar),
-                Some(&title_text),
-                &ask,
-                sketch_seed,
-            )
-        });
+        let sketch_end = (explicit_end_text.clone())
+            .or_else(|| crate::treatments::closing_words(Some(&grammar), &title_text));
 
         let (ops, world_bg, pacing_cv) = if !clips.is_empty() {
             let sound = &grammar.dna.sound;
@@ -4224,6 +4237,13 @@ mod tests {
         assert_eq!(super::clashing_card_move(&ops, refusal), Some(1));
         assert_eq!(super::clashing_card_move(&ops[..1], refusal), None);
         assert_eq!(super::clashing_card_move(&ops, "fit: too long"), None);
+        // Offline, captions go on without the font that cannot be fetched.
+        let mut captions = vec![json!({"op": "move", "fontFamily": "Absans", "words": []})];
+        let refusal = "caption-words fontFamily: no font \"Absans\"; give a family kino has.";
+        let left_out = super::leave_out_font(&mut captions, refusal);
+        assert_eq!(left_out.as_deref(), Some("Absans"));
+        assert!(captions[0].get("fontFamily").is_none());
+        assert_eq!(super::leave_out_font(&mut captions, refusal), None);
     }
 
     #[tokio::test]
@@ -4645,6 +4665,7 @@ mod tests {
                 grain: 0.12,
                 polarity: GradePolarity::Light,
                 per_act: vec![],
+                own_colors: false,
             },
             typography: TypeDna {
                 weight: 0.115,
@@ -4789,6 +4810,7 @@ mod tests {
                 grain: 0.34,
                 polarity: GradePolarity::Dark,
                 per_act: vec![],
+                own_colors: false,
             },
             typography: TypeDna {
                 weight: 0.22,

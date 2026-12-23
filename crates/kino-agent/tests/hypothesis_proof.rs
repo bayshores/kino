@@ -1489,6 +1489,7 @@ async fn hypothesis_b_dna_transfer_on_identical_saas_b_roll() {
             grain: 0.12,
             polarity: GradePolarity::Light,
             per_act: vec![],
+            own_colors: false,
         },
         typography: TypeDna {
             weight: 0.115,
@@ -1633,6 +1634,7 @@ async fn hypothesis_b_dna_transfer_on_identical_saas_b_roll() {
             grain: 0.34,
             polarity: GradePolarity::Dark,
             per_act: vec![],
+            own_colors: false,
         },
         typography: TypeDna {
             weight: 0.22,

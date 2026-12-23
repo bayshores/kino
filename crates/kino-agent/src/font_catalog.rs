@@ -827,6 +827,26 @@ pub(crate) fn layer_text(layer: &kino_schema::Layer) -> String {
     text.chars().filter(|c| seen.insert(*c)).collect()
 }
 
+/// Loads the catalog font a scene op writes its text in, when this app lacks it: a move measures
+/// its words before any layer names the font. One that cannot be loaded is the move's to refuse.
+pub(crate) async fn load_named_font(
+    svc: &crate::AgentService,
+    doc: &kino_schema::Document,
+    op: &Value,
+    fonts: &mut FontRegistry,
+) {
+    // The weights `move_op` asks for: a display face at 700, body text at 600.
+    let named = |key: &str| op.get(key).and_then(Value::as_str);
+    let (family, usual) = match (named("font"), named("fontFamily")) {
+        (Some(font), _) => (font, 700.0),
+        (None, Some(family)) => (family, 600.0),
+        (None, None) => return,
+    };
+    let weight = op.get("fontWeight").and_then(Value::as_f64);
+    let ask = json!({ "family": family, "weight": weight.unwrap_or(usual), "layerId": "new text" });
+    let _ = prepare_set_font(svc, doc, &ask, fonts, None).await;
+}
+
 /// One layer's face as set_font asks it: the op's weight and style, else the layer's, else 400
 /// normal.
 fn asked_face(op: &Value, layer: Option<&kino_schema::Layer>) -> (f64, String) {

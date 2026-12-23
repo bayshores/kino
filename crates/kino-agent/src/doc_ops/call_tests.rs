@@ -239,6 +239,16 @@ async fn edit_set_font_sets_text_layers_and_notes_the_rest() {
             Some("Fonts that could not be loaded: Nofont 400 (drawn in Inter 400).")
         );
     }
+    // Captions measure their words in a catalog font before any layer names it.
+    {
+        let ws = TempWorkspace::new("caption-font");
+        let svc = AgentService::open(ServiceConfig::new(&ws.dir)).expect("open AgentService");
+        let pid = create_sample_project(&svc, "Captions").await;
+        let captions = json!({ "op": "move", "name": "caption-words", "at": 0, "fontFamily": "Stub Sans",
+            "words": [{ "text": "Hi", "at": 0.2, "end": 0.9 }] });
+        let made = edit_call(&svc, json!({ "project": pid, "ops": [captions] })).await;
+        assert!(made.ok, "{}", made.text);
+    }
     // A layer naming a catalog face at a weight it has: the face is fetched and set at once.
     let named = json!({ "op": "add_layer", "layerType": "text", "name": "Sub",
         "properties": { "text": "Hi", "fontFamily": "Stub Sans" } });

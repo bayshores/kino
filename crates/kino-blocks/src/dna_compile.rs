@@ -32,6 +32,7 @@ mod sound;
 #[cfg(test)]
 mod speech_tests;
 mod spoken;
+mod titles;
 
 use casting::*;
 use framing::*;
@@ -39,6 +40,7 @@ use overlay::*;
 use pacing::*;
 use sound::*;
 use spoken::*;
+use titles::*;
 
 pub use overlay::{lay_pace, lay_treatment};
 pub use spoken::{LinePick, SpokenLine, SpokenWord, VoiceTrack, pick_spoken_lines};
@@ -478,6 +480,9 @@ pub fn world_palette_from_grade(grade: &GradeDna) -> (String, String, String, St
     }
 }
 
+/// How much of a look nobody asked for reaches the footage.
+const OWN_COLORS: f64 = 0.2;
+
 /// Convert [`GradeDna`] (plus optional per-act tint) into deterministic `color-wheels` and
 /// `hue-saturation` effect parameters.
 pub fn grade_dna_wheel_params(
@@ -512,20 +517,18 @@ pub fn grade_dna_wheel_params(
     let gamma = band_delta(midtones, 0.50, gamma_scale_l, 1.45);
     let gain = band_delta(highlights, 0.82, gain_scale_l, 1.35);
 
+    let saturation = (0.72 + f64::from(chroma).clamp(0.0, 0.35) * 2.4).clamp(0.55, 1.45);
+    let contrast = (0.88 + f64::from(contrast_s).clamp(0.0, 1.0) * 0.36).clamp(0.85, 1.28);
+    let share = if grade.own_colors { OWN_COLORS } else { 1.0 };
     let mut wheels = BTreeMap::new();
-    wheels.insert("lift".to_string(), json!(round3(lift_base)));
-    wheels.insert("liftRed".to_string(), json!(round3(lift[0])));
-    wheels.insert("liftGreen".to_string(), json!(round3(lift[1])));
-    wheels.insert("liftBlue".to_string(), json!(round3(lift[2])));
-    wheels.insert("gammaRed".to_string(), json!(round3(gamma[0])));
-    wheels.insert("gammaGreen".to_string(), json!(round3(gamma[1])));
-    wheels.insert("gammaBlue".to_string(), json!(round3(gamma[2])));
-    wheels.insert("gainRed".to_string(), json!(round3(gain[0])));
-    wheels.insert("gainGreen".to_string(), json!(round3(gain[1])));
-    wheels.insert("gainBlue".to_string(), json!(round3(gain[2])));
-
-    let saturation = round3((0.72 + f64::from(chroma).clamp(0.0, 0.35) * 2.4).clamp(0.55, 1.45));
-    let contrast = round3((0.88 + f64::from(contrast_s).clamp(0.0, 1.0) * 0.36).clamp(0.85, 1.28));
+    wheels.insert("lift".to_string(), json!(round3(lift_base * share)));
+    for (wheel, [red, green, blue]) in [("lift", lift), ("gamma", gamma), ("gain", gain)] {
+        for (channel, value) in [("Red", red), ("Green", green), ("Blue", blue)] {
+            wheels.insert(format!("{wheel}{channel}"), json!(round3(value * share)));
+        }
+    }
+    let toward_one = |value: f64| round3(1.0 + (value - 1.0) * share);
+    let (saturation, contrast) = (toward_one(saturation), toward_one(contrast));
     (wheels, saturation, contrast)
 }
 
@@ -1374,6 +1377,9 @@ fn apply_optical_transition(
     }
 }
 
+/// The first second words may stand at.
+const FIRST_WORDS_AT: f64 = 0.20;
+
 /// Cinema typography backdrop treatment: never small rectangular badges or pills pasted behind text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TitleTreatment {
@@ -2088,6 +2094,11 @@ pub fn compile_direction_dna(input: &DnaCompileInput) -> Result<DnaCompiledPlan,
         .map(|(from, to)| to - from)
         .fold(0.0, f64::max);
     let raw_slots = split_long(place_lines(raw_slots, &input.lines, fps), longest, fps);
+    let opening = opening_words(input, &raw_slots, duration_s, fps);
+    let next_free_text_t = (opening.as_ref()).map_or(FIRST_WORDS_AT, |words| words.end_s + 0.45);
+    let closing = closing_words(input, &raw_slots, next_free_text_t, duration_s, fps);
+    let cards: Vec<&Words> = opening.iter().chain(&closing).collect();
+    let raw_slots = shots_in_sight(raw_slots, &cards);
 
     let (world_bg, _plate_color, text_color, accent_color) =
         world_palette_from_grade(&input.dna.grade);
@@ -2496,121 +2507,33 @@ pub fn compile_direction_dna(input: &DnaCompileInput) -> Result<DnaCompiledPlan,
     }
 
     // 3. First-Try Right cinema typography (non-overlapping windows, varied per-grammar treatments).
-    let mut next_free_text_t = 0.20_f64;
-    if let Some(title) = input
-        .typography
-        .title_text
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let treatment = choose_title_treatment(&input.dna, true, title.chars().count());
-        let min_hold = ((title.chars().count() as f64) / 20.0)
-            .max(20.0 / fps)
-            .max(f64::from(input.dna.typography.hold_median_s).clamp(1.2, 2.4));
-        let is_frame_cut = matches!(
-            treatment,
-            TitleTreatment::FullBleedCard { .. } | TitleTreatment::EditorialSplit { .. }
-        );
-        let start = if is_frame_cut { 0.0 } else { next_free_text_t };
-        let raw_end = (start + min_hold + 0.55)
-            .min(duration_s * 0.36)
-            .max(start + min_hold + 0.30);
-        // Snap full-bleed / split opening title cuts to a real shot boundary when within [1.35, 2.4]
-        // so editorial title frames cut cleanly against footage (and stay strictly < 3.0s).
-        let end = if is_frame_cut {
-            compiled_slots
-                .iter()
-                .map(|s| s.end_s)
-                .find(|&t| (1.35..=2.45).contains(&t))
-                .unwrap_or_else(|| raw_end.min(2.25))
-        } else {
-            raw_end
-        };
-        if end + 0.4 < duration_s {
-            let faces = compiled_slots
-                .first()
-                .and_then(|s| input.clips.iter().find(|c| c.id == s.clip_id))
-                .map(|c| c.faces.as_slice())
-                .unwrap_or(&[]);
-            operations.extend(build_kinetic_text_ops(
-                &input.scene_id,
-                "dna-title",
-                title,
-                "headline",
-                start,
-                end,
-                false,
-                scene_w,
-                scene_h,
-                1.0,
-                treatment,
-                input.dna.grade.polarity,
-                &input.dna.typography,
-                &input.typography,
-                &world_bg,
-                &text_color,
-                &accent_color,
-                faces,
-            ));
-            next_free_text_t = end + 0.45;
-        }
+    let faces_in = |slot: Option<&CompiledShotSlot>| {
+        slot.and_then(|s| input.clips.iter().find(|c| c.id == s.clip_id))
+            .map_or(&[][..], |c| c.faces.as_slice())
+    };
+    if let Some(words) = &opening {
+        operations.extend(build_kinetic_text_ops(
+            &input.scene_id,
+            "dna-title",
+            words.text,
+            "headline",
+            words.start_s,
+            words.end_s,
+            false,
+            scene_w,
+            scene_h,
+            1.0,
+            words.treatment,
+            input.dna.grade.polarity,
+            &input.dna.typography,
+            &input.typography,
+            &world_bg,
+            &text_color,
+            &accent_color,
+            faces_in(compiled_slots.first()),
+        ));
     }
-
-    let closing_spec = input
-        .typography
-        .end_text
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|end_text| {
-            let treatment = choose_title_treatment(&input.dna, false, end_text.chars().count());
-            let is_frame_cut = matches!(
-                treatment,
-                TitleTreatment::FullBleedCard { .. } | TitleTreatment::EditorialSplit { .. }
-            );
-            let min_hold = ((end_text.chars().count() as f64) / 20.0)
-                .max(20.0 / fps)
-                .max(1.3);
-            let span = min_hold + 0.65;
-            let end = if is_frame_cut {
-                duration_s
-            } else {
-                (duration_s - 0.15).max(next_free_text_t + span)
-            };
-            let raw_start = (end - span).max(next_free_text_t);
-            let start = if is_frame_cut {
-                compiled_slots
-                    .iter()
-                    .rev()
-                    .map(|s| s.start_s)
-                    .find(|&t| {
-                        t >= next_free_text_t && (duration_s - t >= 1.5) && (duration_s - t <= 2.8)
-                    })
-                    .unwrap_or(raw_start)
-            } else {
-                raw_start
-            };
-            let closing_scale = match input.dna.seed_id.as_str() {
-                "daylight-editorial" | "cold-open-doc" | "tactile-cutout" => 0.78,
-                "ui-as-cinema" => 0.85,
-                _ => 0.96,
-            };
-            (
-                end_text,
-                treatment,
-                is_frame_cut,
-                min_hold,
-                start,
-                end,
-                closing_scale,
-            )
-        });
-
-    let end_start = closing_spec
-        .as_ref()
-        .map(|(_, _, _, _, start, _, _)| *start)
-        .unwrap_or(duration_s);
+    let end_start = closing.as_ref().map_or(duration_s, |words| words.start_s);
 
     let captions = caption_runs(
         input.voice.as_ref(),
@@ -2740,35 +2663,31 @@ pub fn compile_direction_dna(input: &DnaCompileInput) -> Result<DnaCompiledPlan,
         }
     }
 
-    if let Some((end_text, treatment, is_frame_cut, min_hold, start, end, closing_scale)) =
-        closing_spec
-        && end <= duration_s + 0.01
-        && end - start >= min_hold + 0.2
-    {
-        let faces = compiled_slots
-            .last()
-            .and_then(|s| input.clips.iter().find(|c| c.id == s.clip_id))
-            .map(|c| c.faces.as_slice())
-            .unwrap_or(&[]);
+    if let Some(words) = &closing {
+        let closing_scale = match input.dna.seed_id.as_str() {
+            "daylight-editorial" | "cold-open-doc" | "tactile-cutout" => 0.78,
+            "ui-as-cinema" => 0.85,
+            _ => 0.96,
+        };
         operations.extend(build_kinetic_text_ops(
             &input.scene_id,
             "dna-end",
-            end_text,
+            words.text,
             "headline",
-            start,
-            end,
-            is_frame_cut,
+            words.start_s,
+            words.end_s,
+            cut_to(words.treatment),
             scene_w,
             scene_h,
             closing_scale,
-            treatment,
+            words.treatment,
             input.dna.grade.polarity,
             &input.dna.typography,
             &input.typography,
             &world_bg,
             &text_color,
             &accent_color,
-            faces,
+            faces_in(compiled_slots.last()),
         ));
     }
 
@@ -3022,6 +2941,7 @@ mod tests {
                 grain: 0.12,
                 polarity: GradePolarity::Light,
                 per_act: vec![],
+                own_colors: false,
             },
             typography: TypeDna {
                 weight: 0.11,
@@ -3124,6 +3044,7 @@ mod tests {
                 grain: 0.34,
                 polarity: GradePolarity::Dark,
                 per_act: vec![],
+                own_colors: false,
             },
             typography: TypeDna {
                 weight: 0.22,

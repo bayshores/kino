@@ -194,7 +194,8 @@ pub(super) fn cut_hits(
     if input.sfx.is_empty() {
         return operations;
     }
-    for (index, slot) in slots.iter().skip(1).enumerate() {
+    // The shot that opens the cut has no cut before it; one after a title card has.
+    for (index, slot) in slots.iter().filter(|s| s.start_s > 0.0).enumerate() {
         let target = &input.sfx[index % input.sfx.len()];
         let land_at =
             (slot.start_s + f64::from(target.offset_from_cut_s)).clamp(0.05, duration_s - 0.15);

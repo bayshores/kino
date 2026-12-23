@@ -408,6 +408,7 @@ pub fn extract_grade_dna_from_frames(
         grain,
         polarity,
         per_act,
+        own_colors: false,
     };
     (grade, samples)
 }

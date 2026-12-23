@@ -1038,6 +1038,11 @@ pub(crate) async fn apply_agent_ops_all(
             } else {
                 op
             };
+            if runs == Some(Runner::Scene)
+                && let Some(fonts) = font_registry.as_mut()
+            {
+                crate::font_catalog::load_named_font(svc, &working_doc, op, fonts).await;
+            }
             let dealt;
             let op = if op_type == "variants"
                 && op.get("vary").and_then(Value::as_str) == Some("deck")

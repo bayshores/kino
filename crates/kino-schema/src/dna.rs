@@ -348,6 +348,9 @@ pub struct GradeDna {
     pub grain: f32,
     pub polarity: GradePolarity,
     pub per_act: Vec<GradeActTint>,
+    /// Nobody asked for this look: footage keeps its own colors under a light touch of it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub own_colors: bool,
 }
 
 /// Ink-geometry typography vector, hierarchy scale, placement, and reveal signature.
@@ -979,6 +982,7 @@ mod tests {
                     chroma: 0.14,
                     contrast_s: 0.8,
                 }],
+                own_colors: false,
             },
             typography: TypeDna {
                 weight: if dark { 0.35 } else { 0.88 },

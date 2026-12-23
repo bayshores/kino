@@ -1060,6 +1060,7 @@ pub(crate) fn editorial_grammars() -> Vec<EditorialGrammar> {
             grain: 0.09,
             polarity: GradePolarity::Light,
             per_act: Vec::new(),
+            own_colors: false,
         },
         typography: TypeDna {
             weight: 0.62,
@@ -1195,6 +1196,7 @@ pub(crate) fn editorial_grammars() -> Vec<EditorialGrammar> {
             grain: 0.24,
             polarity: GradePolarity::Dark,
             per_act: Vec::new(),
+            own_colors: false,
         },
         typography: TypeDna {
             weight: 0.72,
@@ -1330,6 +1332,7 @@ pub(crate) fn editorial_grammars() -> Vec<EditorialGrammar> {
             grain: 0.06,
             polarity: GradePolarity::Light,
             per_act: Vec::new(),
+            own_colors: false,
         },
         typography: TypeDna {
             weight: 0.86,
@@ -1464,6 +1467,7 @@ pub(crate) fn editorial_grammars() -> Vec<EditorialGrammar> {
             grain: 0.24,
             polarity: GradePolarity::Neutral,
             per_act: Vec::new(),
+            own_colors: false,
         },
         typography: TypeDna {
             weight: 0.48,
@@ -1599,6 +1603,7 @@ pub(crate) fn editorial_grammars() -> Vec<EditorialGrammar> {
             grain: 0.03,
             polarity: GradePolarity::Chromatic,
             per_act: Vec::new(),
+            own_colors: false,
         },
         typography: TypeDna {
             weight: 0.44,
@@ -1746,6 +1751,7 @@ pub(crate) fn editorial_grammars() -> Vec<EditorialGrammar> {
             grain: 0.12,
             polarity: GradePolarity::Dark,
             per_act: Vec::new(),
+            own_colors: false,
         },
         typography: TypeDna {
             weight: 0.92,
@@ -1882,6 +1888,7 @@ pub(crate) fn editorial_grammars() -> Vec<EditorialGrammar> {
             grain: 0.26,
             polarity: GradePolarity::Chromatic,
             per_act: Vec::new(),
+            own_colors: false,
         },
         typography: TypeDna {
             weight: 0.86,
@@ -2066,6 +2073,7 @@ pub(crate) fn editorial_grammars() -> Vec<EditorialGrammar> {
                     contrast_s: 0.86,
                 },
             ],
+            own_colors: false,
         },
         typography: TypeDna {
             weight: 0.68,
@@ -2364,125 +2372,12 @@ pub(crate) fn grammar_by_id(raw: &str) -> Option<EditorialGrammar> {
         .find(|g| g.id == key || g.name.to_ascii_lowercase().replace(' ', "-") == key)
 }
 
-/// Derive a varied, grammar-appropriate closing beat (brand wordmark solo, minimal URL/tag,
-/// brief-derived headline, silent visual hold, or varied concise action line; never repeating
-/// "Try it today" across consecutive trailers).
-pub(crate) fn derive_closing_copy(
-    grammar: Option<&EditorialGrammar>,
-    title: Option<&str>,
-    ask: &str,
-    seed: u64,
-) -> Option<String> {
-    let clean_title = title
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("Kino");
-    let slug: String = clean_title
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .map(|c| c.to_ascii_lowercase())
-        .collect();
-    let slug = if slug.is_empty() {
-        "launch".to_string()
-    } else {
-        slug
-    };
-
-    // Extract a crisp domain/action keyword from the brief ask when available.
-    let lower_ask = ask.to_ascii_lowercase();
-    let brief_verb = if lower_ask.contains("deploy")
-        || lower_ask.contains("release")
-        || lower_ask.contains("ci")
-    {
-        "Deploy on cue"
-    } else if lower_ask.contains("postgres")
-        || lower_ask.contains("database")
-        || lower_ask.contains("storage")
-    {
-        "Query at zero lag"
-    } else if lower_ask.contains("design")
-        || lower_ask.contains("canvas")
-        || lower_ask.contains("component")
-    {
-        "Review in sync"
-    } else if lower_ask.contains("docs") || lower_ask.contains("search") {
-        "Find it instantly"
-    } else if lower_ask.contains("contract") || lower_ask.contains("legal") {
-        "Close cleanly"
-    } else if lower_ask.contains("incident") || lower_ask.contains("on-call") {
-        "Stay calm on call"
-    } else if lower_ask.contains("cache")
-        || lower_ask.contains("monorepo")
-        || lower_ask.contains("build")
-    {
-        "Build in seconds"
-    } else if lower_ask.contains("edge")
-        || lower_ask.contains("telemetry")
-        || lower_ask.contains("routing")
-    {
-        "Route at the edge"
-    } else {
-        let fallbacks = ["Ship clean", "Live now", "Built to move", "Ready on cue"];
-        fallbacks[(seed as usize) % fallbacks.len()]
-    };
-
-    match grammar.map(|g| g.id) {
-        Some("daylight-editorial") => {
-            // Minimal editorial domain colophon.
-            let tlds = ["dev", "io", "co"];
-            let tld = tlds[(seed as usize) % tlds.len()];
-            Some(format!("{slug}.{tld}"))
-        }
-        Some("nocturnal-architecture") => {
-            // Monumental solo brand wordmark lockup.
-            Some(clean_title.to_string())
-        }
-        Some("swiss-kinetic-print") => {
-            // Brief-derived sharp 2-3 word poster headline.
-            Some(brief_verb.to_string())
-        }
-        Some("cold-open-doc") => {
-            // Documentary silent visual hold (no closing text card).
-            None
-        }
-        Some("ui-as-cinema") => {
-            // Minimal product URL mark.
-            Some(format!("{slug}.app"))
-        }
-        Some("sound-led-montage") => {
-            // Punchy 2-word action snap varied by seed.
-            let snaps = ["Go live", "Ship now", "Run faster", "Move first"];
-            Some(snaps[(seed as usize) % snaps.len()].to_string())
-        }
-        Some("tactile-cutout") => {
-            // Tactile editorial colophon stamp.
-            let stamps = [
-                format!("Meet {clean_title}"),
-                format!("{clean_title} 1.0"),
-                "Now open".to_string(),
-            ];
-            Some(stamps[(seed as usize) % stamps.len()].clone())
-        }
-        Some("contrast-cut-teaser") => {
-            // Stark high-contrast closing hook.
-            let hooks = [
-                format!("See {clean_title}"),
-                brief_verb.to_string(),
-                "Live now".to_string(),
-            ];
-            Some(hooks[(seed as usize) % hooks.len()].clone())
-        }
-        _ => {
-            // Non-grammar reference DNA fallback: rotate cleanly across varied concise lines.
-            let pool = [
-                format!("{slug}.dev"),
-                clean_title.to_string(),
-                brief_verb.to_string(),
-                "Live now".to_string(),
-            ];
-            Some(pool[(seed as usize) % pool.len()].clone())
-        }
-    }
+/// The closing words when none were given: the title again, or none for a grammar that ends on its
+/// picture. kino never makes up a web address, a version or a claim for someone's video.
+pub(crate) fn closing_words(grammar: Option<&EditorialGrammar>, title: &str) -> Option<String> {
+    let title = title.trim();
+    let silent = grammar.is_some_and(|g| g.id == "cold-open-doc");
+    (!silent && !title.is_empty()).then(|| title.to_string())
 }
 
 /// Compact multi-axis summary extracted from the last 15 to 20 `HouseMemoryRecord`s.
@@ -3727,31 +3622,12 @@ mod tests {
     }
 
     #[test]
-    fn derive_closing_copy_varies_across_grammars_and_never_uses_cliche() {
-        let grammars = editorial_grammars();
-        let mut distinct: HashSet<Option<String>> = HashSet::new();
-        for (i, g) in grammars.iter().enumerate() {
-            let line = derive_closing_copy(
-                Some(g),
-                Some("PulseDB"),
-                "Launch trailer for instant serverless Postgres",
-                i as u64 + 1,
-            );
-            if let Some(ref text) = line {
-                assert!(
-                    !text.eq_ignore_ascii_case("try it today"),
-                    "cliche closing copy must never be emitted"
-                );
-            }
-            distinct.insert(line);
+    fn closing_words_say_only_the_title() {
+        for g in editorial_grammars() {
+            let words = closing_words(Some(&g), "PulseDB");
+            let ends_on_picture = g.id == "cold-open-doc";
+            assert_eq!(words.as_deref(), (!ends_on_picture).then_some("PulseDB"));
         }
-        assert!(
-            distinct.contains(&None),
-            "cold-open-doc should support silent visual hold"
-        );
-        assert!(
-            distinct.len() >= 7,
-            "expected varied closing beats across 8 grammars, got {distinct:?}"
-        );
+        assert_eq!(closing_words(None, " "), None);
     }
 }

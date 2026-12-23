@@ -199,3 +199,45 @@ fn a_cropped_clip_keeps_its_subject_in_the_frame() {
     let face = number("x") + 0.8 * number("width");
     assert!((face - 540.0).abs() < 2.0, "the face is at {face}");
 }
+
+#[test]
+fn no_shot_plays_under_a_full_card() {
+    let mut input = input();
+    input.dna.seed_id = "swiss-kinetic-print".into();
+    input.typography.title_text = Some("Open".into());
+    input.typography.end_text = Some("Open".into());
+    let plan = compile_direction_dna(&input).unwrap();
+    let time_of = |id: &str| {
+        let anims = &layer(&plan, id)["animations"];
+        [&anims[0]["start"], &anims[1]["start"]].map(Value::as_f64)
+    };
+    let [_, Some(title_ends)] = time_of("dna-title-card") else {
+        panic!("the title card never leaves");
+    };
+    let [Some(end_starts), _] = time_of("dna-end-card") else {
+        panic!("no end card");
+    };
+    assert_eq!(plan.slots[0].start_s, title_ends);
+    assert_eq!(plan.slots.last().unwrap().end_s, end_starts);
+}
+
+#[test]
+fn a_look_nobody_asked_for_hardly_touches_the_footage() {
+    let mut grade = GradeDna {
+        shadows: OklabBand::new(0.3, 0.1, 0.1),
+        midtones: OklabBand::new(0.5, 0.15, 0.1),
+        highlights: OklabBand::new(0.8, 0.1, 0.1),
+        chroma: 0.3,
+        contrast_s: 1.0,
+        ..GradeDna::default()
+    };
+    let strongest = |grade: &GradeDna| {
+        let (wheels, saturation, contrast) = grade_dna_wheel_params(grade, None);
+        (wheels.values().filter_map(Value::as_f64))
+            .chain([saturation - 1.0, contrast - 1.0])
+            .fold(0.0, |most: f64, v| most.max(v.abs()))
+    };
+    assert!(strongest(&grade) > 0.25);
+    grade.own_colors = true;
+    assert!(strongest(&grade) < 0.1);
+}

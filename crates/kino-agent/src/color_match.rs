@@ -686,8 +686,10 @@ fn apply_to_grade_dna(
     state: Option<&kino_store::AgentState>,
     active_dna: Option<&kino_schema::DirectionDna>,
 ) -> Result<Reached, String> {
-    let (grade, source_label) =
+    let (mut grade, source_label) =
         crate::footage_compose::resolve_grade_dna(svc, state, op, to, active_dna)?;
+    // Here the look is asked for.
+    grade.own_colors = false;
     let optics = op.get("optics").and_then(Value::as_bool).unwrap_or(false);
 
     let scene = &doc.scenes[si];

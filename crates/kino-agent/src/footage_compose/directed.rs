@@ -61,7 +61,9 @@ async fn choose_direction(
             Err(_) => {
                 let grammar = draw_grammar(svc, doc, state, house).await;
                 let label = format!("grammar:{}", grammar.id);
-                (grammar.dna.clone(), label, Some(grammar))
+                let mut dna = grammar.dna.clone();
+                dna.grade.own_colors = true;
+                (dna, label, Some(grammar))
             }
         };
     let cached = |id: Option<&str>| {
@@ -160,7 +162,7 @@ fn only_brand(doc: &Document) -> Option<&Brand> {
 }
 
 /// The title: the asked one, the brand's logo words or name, else the project's name.
-fn title_of(doc: &Document, asked: &Map<String, Value>) -> String {
+fn title_of(doc: &Document, asked: &Map<String, Value>) -> Option<String> {
     let brand = only_brand(doc);
     let logo = brand
         .and_then(|b| (b.logos.iter().flatten()).find_map(|l| l.text.clone()))
@@ -172,7 +174,6 @@ fn title_of(doc: &Document, asked: &Map<String, Value>) -> String {
     .or(logo)
     .or_else(|| brand.map(|b| b.name.clone()))
     .or_else(|| project_title(&doc.name))
-    .unwrap_or_else(|| "Ship faster".to_string())
 }
 
 /// The fonts and words of the cut. A brand's own fonts go before the direction's.
@@ -182,7 +183,6 @@ fn type_of(
     asked: &Map<String, Value>,
     direction: &Direction,
     recent_fonts: &HashSet<String>,
-    closing_for: (&str, u64),
 ) -> kino_blocks::ResolvedTypeTarget {
     let grammar = direction.grammar.as_ref();
     let (display, body) = resolve_foundry_pair_excluding(
@@ -205,16 +205,13 @@ fn type_of(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
-        .or_else(|| {
-            let (ask, seed) = closing_for;
-            crate::treatments::derive_closing_copy(grammar, Some(&title), ask, seed)
-        });
+        .or_else(|| crate::treatments::closing_words(grammar, title.as_deref()?));
     kino_blocks::ResolvedTypeTarget {
         display_family: display.0,
         display_weight: display.1,
         body_family: body.0,
         body_weight: body.1,
-        title_text: Some(title),
+        title_text: title,
         end_text,
         beat_headlines: parse_beat_headlines(asked),
     }
@@ -342,15 +339,7 @@ pub(super) async fn apply(
         .unwrap_or_else(|| clips.iter().map(|c| c.dur_s).sum::<f64>().clamp(8.0, 16.0));
     let seed = (asked.get("seed").and_then(Value::as_f64))
         .map_or_else(|| u64::from(project_seed(&doc.id)), |seed| seed as u64);
-    let closing_for = (&*brief_ask_summary(&state, Some(doc)), seed);
-    let typography = type_of(
-        svc,
-        doc,
-        &asked,
-        &direction,
-        &recent.recent_fonts,
-        closing_for,
-    );
+    let typography = type_of(svc, doc, &asked, &direction, &recent.recent_fonts);
     let has_song = music.src.is_some();
     let mut compiled = kino_blocks::compile_direction_dna(&DnaCompileInput {
         scene_id: scene_id.clone(),
