@@ -103,96 +103,88 @@ pub fn sync_dir_handle(handle: &File) -> io::Result<()> {
     }
 }
 
-/// Atomically write `bytes` to `target` using:
-/// `O_CREAT | O_EXCL | O_WRONLY` temp file `.{name}.{pid}.{uuid}.tmp` (`0o600`)
-/// -> `write_all` -> `sync_all` -> `stat` stamp -> close -> `rename` -> parent dir `sync_all`.
+// Saving a whole file. Nobody ever reads half of one: the bytes go to a temporary file with a name
+// of its own beside the target, which is then renamed over the target. Never write that by hand
+// (`every_save_goes_through_this_file` below fails). Pick by who owns the folder:
+//
+// | function                | folder                | survives a power cut | for                 |
+// | ----------------------- | --------------------- | -------------------- | ------------------- |
+// | [`write_atomic`]        | kino's own (`0o700`)  | yes                  | what people made    |
+// | [`write_atomic_fast`]   | kino's own (`0o700`)  | no                   | caches, bookkeeping |
+// | [`write_atomic_shared`] | the person's, as it is | yes                 | configs, exports    |
+
+/// Saves `bytes` as `target` in one of kino's own folders: the folder is made private (`0o700`),
+/// the file is `0o600`, and both are on the disk before this returns.
 pub fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<FileStamp> {
-    let parent = target.parent().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "target path has no parent directory",
-        )
-    })?;
-    ensure_private_dir(parent)?;
-
-    let file_name = target
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("file");
-    let temp_name = format!(".{file_name}.{}.{}.tmp", std::process::id(), Uuid::new_v4());
-    let temp_path = parent.join(temp_name);
-
-    let write_res = (|| -> io::Result<FileStamp> {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(FILE_MODE)
-            .custom_flags(O_NOFOLLOW)
-            .open(&temp_path)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        let stamp = FileStamp::from_metadata(&file.metadata()?);
-        drop(file);
-        fs::rename(&temp_path, target)?;
-        sync_dir_best_effort(parent);
-        Ok(stamp)
-    })();
-
-    if write_res.is_err() {
-        let _ = fs::remove_file(&temp_path);
-    }
-    write_res
+    ensure_private_dir(parent_of(target)?)?;
+    save(target, FILE_MODE, true, |file| file.write_all(bytes))
 }
 
-/// Atomically write `bytes` to `target` without per-call kernel `F_FULLFSYNC` or directory
-/// `fsync`, used as the fast atomic write path for ephemeral agent bookkeeping
-/// (`agent/projects/*.json`, `agent/dashboard.json`, etc.).
-///
-/// Preserves all security and crash-consistency guarantees:
-/// - Ensures parent directory exists (`0o700`) and rejects symlinked parent or target paths.
-/// - Creates a sibling temp file with `O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW` and `mode`.
-/// - Writes all bytes, reads `FileStamp`, closes, and atomically `rename`s over `target`.
-/// - Removes the temp file on any error so partial writes are never visible.
+/// [`write_atomic`] without waiting for the disk, for files kino can make again: caches and agent
+/// bookkeeping (`agent/projects/*.json`, `agent/dashboard.json`). The file gets `mode`. Refuses a
+/// folder or a target that is a symbolic link.
 pub fn write_atomic_fast(target: &Path, bytes: &[u8], mode: u32) -> io::Result<FileStamp> {
-    let parent = target.parent().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "target path has no parent directory",
-        )
-    })?;
+    let parent = parent_of(target)?;
+    let refused = |why: &str| Err(io::Error::new(io::ErrorKind::InvalidInput, why));
     match fs::symlink_metadata(parent) {
         Ok(meta) => {
             if meta.file_type().is_symlink() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "target parent directory must not be a symbolic link.",
-                ));
+                return refused("target parent directory must not be a symbolic link.");
             }
             if !meta.is_dir() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "target parent path is not a directory.",
-                ));
+                return refused("target parent path is not a directory.");
             }
             if (meta.mode() & 0o777) != DIR_MODE {
                 fs::set_permissions(parent, fs::Permissions::from_mode(DIR_MODE))?;
             }
         }
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            ensure_private_dir(parent)?;
-        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => ensure_private_dir(parent)?,
         Err(err) => return Err(err),
     }
-
-    if let Ok(meta) = fs::symlink_metadata(target)
-        && meta.file_type().is_symlink()
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "target path must not be a symbolic link.",
-        ));
+    if fs::symlink_metadata(target).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return refused("target path must not be a symbolic link.");
     }
+    save(target, mode, false, |file| file.write_all(bytes))
+}
 
+/// Saves what `fill` writes as `target` in a folder that is not kino's: an agent's config, an
+/// export. The folder's permissions stay as they are, a file that is already there keeps its own,
+/// and a target that is a symbolic link stays one: the file it points to is written. A new file
+/// gets `mode`.
+pub fn write_atomic_shared(
+    target: &Path,
+    mode: u32,
+    fill: impl FnOnce(&mut File) -> io::Result<()>,
+) -> io::Result<FileStamp> {
+    let real = fs::canonicalize(target);
+    let target = real.as_deref().unwrap_or(target);
+    let kept = fs::metadata(target).ok().map(|meta| meta.permissions());
+    save(target, mode, true, |file| {
+        if let Some(kept) = kept {
+            file.set_permissions(kept)?;
+        }
+        fill(file)
+    })
+}
+
+fn parent_of(target: &Path) -> io::Result<&Path> {
+    target.parent().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "target path has no parent directory",
+        )
+    })
+}
+
+/// The one save: a new temporary file (`O_EXCL`, `O_NOFOLLOW`) beside `target`, filled, renamed
+/// over it, and removed when any step fails.
+fn save(
+    target: &Path,
+    mode: u32,
+    sync: bool,
+    fill: impl FnOnce(&mut File) -> io::Result<()>,
+) -> io::Result<FileStamp> {
+    let parent = parent_of(target)?;
     let file_name = target
         .file_name()
         .and_then(|n| n.to_str())
@@ -207,10 +199,16 @@ pub fn write_atomic_fast(target: &Path, bytes: &[u8], mode: u32) -> io::Result<F
             .mode(mode)
             .custom_flags(O_NOFOLLOW)
             .open(&temp_path)?;
-        file.write_all(bytes)?;
+        fill(&mut file)?;
+        if sync {
+            file.sync_all()?;
+        }
         let stamp = FileStamp::from_metadata(&file.metadata()?);
         drop(file);
         fs::rename(&temp_path, target)?;
+        if sync {
+            sync_dir_best_effort(parent);
+        }
         Ok(stamp)
     })();
 
@@ -471,6 +469,55 @@ impl<K: Eq + Hash + Clone, V> LruMap<K, V> {
         if let Some(pos) = self.order.iter().position(|k| k == key) {
             self.order.remove(pos);
             self.order.push_back(key.clone());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Files that may call `fs::rename`, because they MOVE something finished (a rendered clip, a
+    /// download, a folder) or save once and never replace. A new save uses the functions above.
+    const MOVES: &[&str] = &[
+        "kino-store/src/atomic.rs",
+        // Writes each revision once, and never over another.
+        "kino-store/src/history.rs",
+        "kino-server/src/stage_themes.rs",
+        "kino-agent/src/connections.rs",
+        "kino-agent/src/depth_file.rs",
+        "kino-agent/src/inspire_sounds.rs",
+        "kino-agent/src/local_models.rs",
+        "kino-agent/src/look.rs",
+        "kino-agent/src/ref_fetch.rs",
+        "kino-agent/src/render.rs",
+        "kino-agent/src/setup.rs",
+        "kino-agent/src/soundtrack_finder.rs",
+        "kino-agent/src/transcripts.rs",
+        "kino-agent/src/voice_cache.rs",
+        // Saves by hand still to be replaced (#238).
+        "kino-agent/src/check_facts.rs",
+        "kino-agent/src/references.rs",
+        "kino-agent/src/sound_library.rs",
+    ];
+
+    #[test]
+    fn every_save_goes_through_this_file() {
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        for name in ["store", "agent", "ml", "audio", "mcp", "cli", "server"] {
+            let folder = format!("kino-{name}/src");
+            for entry in fs::read_dir(crates.join(&folder)).unwrap().flatten() {
+                let file = format!("{folder}/{}", entry.file_name().to_string_lossy());
+                if !file.ends_with(".rs") || MOVES.contains(&file.as_str()) {
+                    continue;
+                }
+                assert!(
+                    !fs::read_to_string(entry.path())
+                        .unwrap()
+                        .contains("fs::rename("),
+                    "{file} saves by hand: use kino_store::atomic (or add it to MOVES when it moves a finished file)"
+                );
+            }
         }
     }
 }

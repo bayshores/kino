@@ -301,13 +301,8 @@ pub(crate) fn measure(
         open: open.into_iter().map(|v| v.map(round)).collect(),
         looks,
     };
-    if std::fs::create_dir_all(cache).is_ok()
-        && let Ok(text) = serde_json::to_vec(&curve)
-    {
-        let temp = cache.join(format!(".{key}.tmp"));
-        if std::fs::write(&temp, text).is_ok() {
-            let _ = std::fs::rename(&temp, &kept);
-        }
+    if let Ok(text) = serde_json::to_vec(&curve) {
+        let _ = kino_store::atomic::write_atomic_fast(&kept, &text, kino_store::atomic::FILE_MODE);
         prune(cache, MOST_KEPT);
     }
     Ok(curve)

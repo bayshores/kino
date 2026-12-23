@@ -3788,6 +3788,7 @@ dependencies = [
  "image",
  "kino-audio-plan",
  "kino-schema",
+ "kino-store",
  "nnnoiseless",
  "ort",
  "serde",

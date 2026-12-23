@@ -113,7 +113,12 @@ pub fn remember_lag(cache: &Path, key: &str, lag: usize) {
     }
     lags.insert(key.to_string(), json!(lag));
     if let Ok(text) = serde_json::to_string_pretty(&Value::Object(lags)) {
-        let _ = fs::write(cache.join("engine-lags.json"), format!("{text}\n"));
+        let file = cache.join("engine-lags.json");
+        let _ = kino_store::atomic::write_atomic_fast(
+            &file,
+            format!("{text}\n").as_bytes(),
+            kino_store::atomic::FILE_MODE,
+        );
     }
 }
 
@@ -143,19 +148,19 @@ pub fn media_slots(folder: &Path) -> Map<String, Value> {
 }
 
 /// Names `id` as the library file of `slot`, read again just before writing (another stem of
-/// the folder may have been added meanwhile) and written under its own temporary name.
+/// the folder may have been added meanwhile).
 pub fn remember_media(folder: &Path, slot: &str, id: &str) {
     let mut list = media_slots(folder);
     list.insert(slot.to_string(), json!(id));
     let Ok(text) = serde_json::to_string_pretty(&Value::Object(list)) else {
         return;
     };
-    let temporary = folder.join(format!(".media.json.{}.tmp", uuid::Uuid::new_v4()));
-    if fs::write(&temporary, format!("{text}\n")).is_ok()
-        && fs::rename(&temporary, folder.join("media.json")).is_err()
-    {
-        let _ = fs::remove_file(&temporary);
-    }
+    let file = folder.join("media.json");
+    let _ = kino_store::atomic::write_atomic_fast(
+        &file,
+        format!("{text}\n").as_bytes(),
+        kino_store::atomic::FILE_MODE,
+    );
 }
 
 fn folder_bytes(folder: &Path) -> u64 {

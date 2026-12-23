@@ -342,17 +342,9 @@ fn write_sound(data_dir: &Path, record: &SoundRef) {
     let Some(video) = video_of(&record.id) else {
         return;
     };
-    let dir = sounds_dir(data_dir);
-    if fs::create_dir_all(&dir).is_err() {
-        return;
-    }
-    let path = dir.join(format!("{video}.json"));
-    let temporary = dir.join(format!(".{video}.{}.tmp", uuid::Uuid::new_v4()));
-    if let Ok(bytes) = serde_json::to_vec(record)
-        && fs::write(&temporary, bytes).is_ok()
-        && fs::rename(&temporary, &path).is_err()
-    {
-        let _ = fs::remove_file(&temporary);
+    let path = sounds_dir(data_dir).join(format!("{video}.json"));
+    if let Ok(bytes) = serde_json::to_vec(record) {
+        let _ = kino_store::atomic::write_atomic_fast(&path, &bytes, kino_store::atomic::FILE_MODE);
     }
 }
 

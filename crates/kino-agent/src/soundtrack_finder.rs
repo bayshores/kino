@@ -2221,14 +2221,7 @@ pub(crate) fn taste_entry(candidate: &Value) -> Value {
 }
 
 fn write_json_atomic(file: &Path, value: &Value) -> std::io::Result<()> {
-    if let Some(dir) = file.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    let tmp = file.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-    fs::write(&tmp, serde_json::to_vec_pretty(value).unwrap_or_default())?;
-    fs::rename(&tmp, file).inspect_err(|_| {
-        let _ = fs::remove_file(&tmp);
-    })
+    kino_store::write_atomic(file, &serde_json::to_vec_pretty(value)?).map(drop)
 }
 
 fn mark_song_taste(data_dir: &Path, liked: bool, candidate: &Value) -> SongTaste {

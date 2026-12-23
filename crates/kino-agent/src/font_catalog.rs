@@ -1216,24 +1216,11 @@ fn write_face(
     })
 }
 
-/// Written whole to a temporary file, readable only by this user, then renamed.
+/// Saves a font file or its record for good, readable only by this user.
 pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    use std::io::Write as _;
-    let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-    let written = (|| -> std::io::Result<()> {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let mut out = options.open(&temp)?;
-        out.write_all(bytes)?;
-        out.sync_all()?;
-        std::fs::rename(&temp, path)
-    })();
-    written.map_err(|e| {
-        let _ = std::fs::remove_file(&temp);
-        format!("kino could not keep the font: {e}")
-    })
+    kino_store::write_atomic(path, bytes)
+        .map(drop)
+        .map_err(|e| format!("kino could not keep the font: {e}"))
 }
 
 /// The faces folder stays under `limit`: past it the oldest font files (by modified time) go,

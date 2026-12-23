@@ -245,51 +245,17 @@ fn set_within(
     entries: usize,
     bytes: u64,
 ) -> std::io::Result<()> {
-    create_private_dir(dir)?;
-    let file = file_of(dir, key);
-    let temporary = dir.join(format!("{key}.json.{}.tmp", std::process::id()));
     let mut saved = Map::new();
     saved.insert("key".into(), json!(key));
     saved.insert("mix".into(), mix_json(mix));
-    write_private(&temporary, &serde_json::to_vec(&Value::Object(saved))?)?;
-    if let Err(error) = fs::rename(&temporary, &file) {
-        let _ = fs::remove_file(&temporary);
-        return Err(error);
-    }
+    let saved = serde_json::to_vec(&Value::Object(saved))?;
+    kino_store::atomic::write_atomic_fast(
+        &file_of(dir, key),
+        &saved,
+        kino_store::atomic::FILE_MODE,
+    )?;
     prune(dir, entries, bytes);
     Ok(())
-}
-
-#[cfg(unix)]
-fn create_private_dir(dir: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
-}
-
-#[cfg(not(unix))]
-fn create_private_dir(dir: &Path) -> std::io::Result<()> {
-    fs::create_dir_all(dir)
-}
-
-#[cfg(unix)]
-fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)?;
-    file.write_all(bytes)
-}
-
-#[cfg(not(unix))]
-fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    fs::write(path, bytes)
 }
 
 /// Keeps the most recently used files: at most `entries` and `bytes` in all, oldest deleted first.
