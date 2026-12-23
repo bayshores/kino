@@ -7,7 +7,7 @@ use gpui::{Div, FontWeight, RenderImage, SharedString, div, prelude::*, px};
 
 use crate::cinema::{self, ButtonSize};
 use crate::lettering::Ink;
-use crate::stage::{StageEvent, StageEventHandler, TRANSPORT_SIDE};
+use crate::stage::{FILM_SIDE, StageEvent, StageEventHandler};
 use crate::state::DecisionPayload;
 use crate::theme::{KinoTheme, hexa};
 
@@ -29,7 +29,7 @@ pub struct ChoiceParts {
 /// Width and height of a choice's picture in an area of `(w, h)` with `count` choices.
 fn picture_size((w, h): (f32, f32), count: usize, ask_here: bool) -> (f32, f32) {
     let count = count.max(1) as f32;
-    let room = w - TRANSPORT_SIDE - 28.0 - GAP * (count - 1.0);
+    let room = w - 2.0 * FILM_SIDE - GAP * (count - 1.0);
     // Two choices do not get larger than three would: the film above stays the big picture.
     let width = (room / count).clamp(60.0, 420.0);
     let words = if ask_here { 34.0 } else { 0.0 };
@@ -148,7 +148,7 @@ pub fn choices(
         .bottom_0()
         .w(px(w))
         .h(px(h))
-        .px(px(TRANSPORT_SIDE))
+        .px(px(FILM_SIDE))
         .pt(px(12.0))
         .opacity(t)
         .occlude()
@@ -172,12 +172,15 @@ pub fn choices(
 
 #[cfg(test)]
 mod tests {
-    use super::picture_size;
+    use super::{FILM_SIDE, picture_size};
 
     #[test]
     fn three_choices_stand_side_by_side_in_every_window() {
         // The timeline's room at 1440x940, and what a small window leaves.
-        assert_eq!(picture_size((1120.0, 310.0), 3, false), (348.0, 195.75));
+        assert_eq!(
+            picture_size((1120.0, 310.0), 3, false),
+            ((1120.0 - 2.0 * FILM_SIDE - 2.0 * 16.0) / 3.0, 196.0)
+        );
         let (w, h) = picture_size((540.0, 250.0), 3, true);
         assert!(w * 3.0 + 2.0 * 16.0 < 540.0 && h > 80.0);
     }

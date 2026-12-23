@@ -1040,8 +1040,9 @@ impl Geometry {
     );
     /// Left edge of the first thing beside the window buttons: past their pill and a gap.
     pub const MAC_LEFT_PAD: f32 =
-        crate::cinema::TRAFFIC_PILL.0 + crate::cinema::TRAFFIC_PILL.2 + 10.0;
-    /// Space between a menu's top and the top of the window: under the panel's title row.
+        crate::cinema::TRAFFIC_PILL.0 + crate::cinema::TRAFFIC_PILL.2 + 8.0;
+    /// Space between a menu's top and the top of the window: under the row with the
+    /// title and Export.
     pub const HEAD_MENU_TOP: f32 = 60.0;
     /// Space between the side panel's edges and what is inside it.
     pub const PANEL_PAD: f32 = 12.0;
@@ -1084,7 +1085,7 @@ impl Geometry {
     pub const STAGE_MIN_W_WIDE: f32 = 440.0;
     pub const STAGE_MIN_W_MED: f32 = 360.0;
     pub const TIMELINE_MIN_H: f32 = 140.0;
-    pub const EDITOR_TIMELINE_MIN_H: f32 = 200.0;
+    pub const EDITOR_TIMELINE_MIN_H: f32 = 190.0;
     pub const STAGE_MIN_H_WIDE: f32 = 220.0;
     pub const STAGE_MIN_H_MED: f32 = 200.0;
     pub const STACKED_DRAWER_MIN_H: f32 = 180.0;
@@ -1215,14 +1216,26 @@ impl Geometry {
         (inner_w * 2.0 / 9.0).round().clamp(320.0, 440.0)
     }
 
+    /// The side panel's width in a window `w` by `h` until the person drags it: what a 16:9
+    /// picture leaves that is as tall as the window allows over the smallest timeline, so the
+    /// picture fills its column from side to side.
+    pub fn drawer_width_beside_film(w: f32, h: f32) -> f32 {
+        let around = crate::stage::FILM_TOP + crate::stage::TRANSPORT_BELOW_H;
+        let picture_h = h - around - Self::EDITOR_TIMELINE_MIN_H;
+        let column = picture_h * 16.0 / 9.0 + 2.0 * crate::stage::FILM_SIDE;
+        (w - column)
+            .ceil()
+            .clamp(Self::drawer_width_for_inner(w), 440.0)
+    }
+
     /// The open timeline's height in the editor: what a 16:9 picture in a column `left_w` wide,
     /// the room around it and the transport row under it leave of the window.
     /// A low, wide window keeps `EDITOR_TIMELINE_MIN_H`; its picture is then narrower.
     pub fn editor_timeline_height(body_h: f32, left_w: f32) -> f32 {
-        let picture_w = left_w - 2.0 * crate::stage::film_side(left_w);
+        let picture_w = left_w - 2.0 * crate::stage::FILM_SIDE;
         let around = crate::stage::FILM_TOP + crate::stage::TRANSPORT_BELOW_H;
         (body_h - around - picture_w * 9.0 / 16.0)
-            .round()
+            .floor()
             .max(Self::EDITOR_TIMELINE_MIN_H)
     }
 
@@ -1457,6 +1470,9 @@ mod tests {
         assert_eq!(Geometry::drawer_width_for_inner(1440.0), 320.0);
         assert_eq!(Geometry::drawer_width_for_inner(1120.0), 320.0);
         assert_eq!(Geometry::drawer_width_for_inner(2400.0), 440.0);
+        assert_eq!(Geometry::drawer_width_beside_film(1280.0, 800.0), 385.0);
+        assert_eq!(Geometry::drawer_width_beside_film(1440.0, 1000.0), 320.0);
+        assert_eq!(Geometry::drawer_width_beside_film(1600.0, 500.0), 440.0);
         assert_eq!(Geometry::page_margin_for_width(1440.0), 20.0);
         assert_eq!(Geometry::page_margin_for_width(800.0), 14.0);
 

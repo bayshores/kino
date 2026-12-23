@@ -1267,6 +1267,10 @@ where
     F: Fn(OverlayEvent, &mut Window, &mut App) + Clone + 'static,
 {
     let pop_w = (window_w - 2.0 * Geometry::PANEL_PAD).clamp(248.0, 320.0);
+    let left = crate::motion::place_on_screen(crate::topbar::TITLE_PLACE)
+        .map_or(Geometry::MAC_LEFT_PAD, |place| f32::from(place.left()))
+        .min(window_w - pop_w - Geometry::PANEL_PAD)
+        .max(Geometry::PANEL_PAD);
 
     let mut recent: Vec<&ProjectMeta> = state
         .projects
@@ -1442,13 +1446,13 @@ where
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             on_backdrop(OverlayEvent::Close, window, cx);
         })
-        // The menu unfolds under the title, in the side panel's place at the window's right.
+        // The menu unfolds under the title.
         .child(crate::motion::unfold(
             "switcher-unfold",
             overlay_glass_sheet(theme, 18.0, travel_y)
                 .absolute()
                 .top(px(Geometry::HEAD_MENU_TOP))
-                .right(px(Geometry::PANEL_PAD))
+                .left(px(left))
                 .w(px(pop_w))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(list)

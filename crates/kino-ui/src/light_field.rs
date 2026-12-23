@@ -4,8 +4,8 @@
 //!
 //! How it flows: `mood_of` reads the state, `LightField` asks a background task for that mood's
 //! picture (drawn once, then kept), and `layer` paints it over the full window, fading each new
-//! picture in above the ones already showing. `spill_color` and `Glow` join the video to it: the
-//! video's own color tints the field around it, and its edge pixels fade outward into the field.
+//! picture in above the ones already showing. It runs on behind the video with no dark hole, and
+//! `spill_color` joins the two: the video's own color tints the whole field a little.
 
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -282,67 +282,21 @@ fn works_on_sound(state: &AppState) -> bool {
     says(&state.voice.work_phase) || says(&state.voice.headline)
 }
 
-/// Where the video sits, as fractions of the window. Give the place it settles at, not every step
-/// of a move: a new place asks for a new picture.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct StageRect {
-    pub left: f32,
-    pub top: f32,
-    pub right: f32,
-    pub bottom: f32,
-}
-
-impl Default for StageRect {
-    fn default() -> Self {
-        Self {
-            left: 0.0,
-            top: 0.0,
-            right: 1120.0 / SPACE_W,
-            bottom: 630.0 / SPACE_H,
-        }
-    }
-}
-
-impl StageRect {
-    /// The rectangle of `bounds` in a window of `window_w` by `window_h`.
-    pub fn of_window(bounds: [f32; 4], window_w: f32, window_h: f32) -> Self {
-        let (w, h) = (window_w.max(1.0), window_h.max(1.0));
-        let [x, y, width, height] = bounds;
-        Self {
-            left: x / w,
-            top: y / h,
-            right: (x + width) / w,
-            bottom: (y + height) / h,
-        }
-    }
-
-    /// Whole percents: smaller moves keep the same picture.
-    fn percents(self) -> [i16; 4] {
-        [self.left, self.top, self.right, self.bottom]
-            .map(|v| (v.clamp(-1.0, 2.0) * 100.0).round() as i16)
-    }
-}
-
 /// What one field picture depends on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct FieldKey {
     mood: Mood,
     light: bool,
-    /// The video's color and its place in percents of the window.
-    spill: Option<([u8; 3], [i16; 4])>,
+    /// The video's color.
+    spill: Option<[u8; 3]>,
 }
 
 impl FieldKey {
-    fn new(mood: Mood, light: bool, spill: Option<[u8; 3]>, stage: StageRect) -> Self {
-        let place = if mood == Mood::Play {
-            [0; 4]
-        } else {
-            stage.percents()
-        };
+    fn new(mood: Mood, light: bool, spill: Option<[u8; 3]>) -> Self {
         Self {
             mood,
             light,
-            spill: spill.filter(|_| mood.takes_spill()).map(|c| (c, place)),
+            spill: spill.filter(|_| mood.takes_spill()),
         }
     }
 }
@@ -412,6 +366,15 @@ const PALE_RED: [Ramp; 2] = [
     [0xf3eceb, 0xf2dddc, 0xf1c8c8, 0xf0b3b4],
     [0xf2ecec, 0xefdcdc, 0xecc6c9, 0xe9b1b6],
 ];
+
+/// How much of a mood's own dim color lies everywhere in the editor and Settings, so the field
+/// runs on behind the video and is nowhere black.
+const AIR: f32 = 0.34;
+/// How much of the video's color the whole dark field takes, and the whole light one.
+const SPILL_DARK: f32 = 0.05;
+const SPILL_LIGHT: f32 = 0.1;
+/// A dark field this bright takes no more of the video's color, so white words stay readable.
+const SPILL_FULL: f32 = 0.05;
 
 /// The dim blue air over Home's dark light (its rain picture's own average color).
 const HOME_AIR: u32 = 0x061119;
@@ -733,6 +696,7 @@ fn field(mood: Mood, light: bool) -> Vec<[f32; 3]> {
     let gain = if light { 1.0 } else { shape.gain };
     let air = match mood {
         Mood::Home | Mood::Line | Mood::Tools if !light => linear(HOME_AIR).map(|v| v * 0.62),
+        _ if !light => blend(near[1], far[1], 0.5).map(|v| v * AIR),
         _ => [0.0; 3],
     };
     grid()
@@ -743,14 +707,15 @@ fn field(mood: Mood, light: bool) -> Vec<[f32; 3]> {
                 ramp_color(&far, v),
                 drift(x, y, shape.seed),
             );
-            std::array::from_fn(|i| color[i] * gain + air[i])
+            // The air fills the dark parts; the brightest spots stay as they are for the words.
+            std::array::from_fn(|i| color[i] * gain + air[i] * (1.0 - v))
         })
         .collect()
 }
 
-/// Adds the video's color around it, or, for Play, all over.
+/// Tints the field with the video's color: a little in the editor, more while the film plays.
 fn spill(colors: &mut [[f32; 3]], key: &FieldKey) {
-    let Some((rgb, place)) = key.spill else {
+    let Some(rgb) = key.spill else {
         return;
     };
     let mut tint = linear_rgb(rgb);
@@ -772,7 +737,6 @@ fn spill(colors: &mut [[f32; 3]], key: &FieldKey) {
             tint = tint.map(|v| v * most / bright);
         }
     }
-    let [left, top, right, bottom] = place.map(|v| f32::from(v) / 100.0);
     for ((x, y), color) in grid().zip(colors) {
         if key.mood == Mood::Play {
             let across = 0.8 + 0.2 * drift(x, y, 3.9);
@@ -784,13 +748,11 @@ fn spill(colors: &mut [[f32; 3]], key: &FieldKey) {
             };
             continue;
         }
-        let past_side = (left * SPACE_W - x).max(x - right * SPACE_W).max(0.0);
-        let past_end = (top * SPACE_H - y).max(y - bottom * SPACE_H).max(0.0);
-        let near = 1.0 - smoother(past_side.hypot(past_end) / 190.0);
         *color = if key.light {
-            blend(*color, tint, near * 0.3 * amount)
+            blend(*color, tint, SPILL_LIGHT * amount)
         } else {
-            std::array::from_fn(|i| tint[i] * near * 0.36 + color[i] * (1.0 - near * 0.86))
+            let room = 1.0 - (luminance(*color) / SPILL_FULL).min(1.0);
+            std::array::from_fn(|i| color[i] + tint[i] * SPILL_DARK * room)
         };
     }
 }
@@ -999,7 +961,6 @@ fn light_here((image, alpha): &(Arc<RenderImage>, f32)) -> Div {
 pub struct LightField {
     mood: Mood,
     spill: Option<[u8; 3]>,
-    stage: StageRect,
     /// The newest used last.
     kept: Vec<FieldPicture>,
     stack: FadeStack<FieldPicture>,
@@ -1023,7 +984,6 @@ impl LightField {
         Self {
             mood: Mood::Home,
             spill: None,
-            stage: StageRect::default(),
             kept: Vec::new(),
             stack: FadeStack { items: Vec::new() },
             job: None,
@@ -1131,11 +1091,6 @@ impl LightField {
         self.spill = rgb;
     }
 
-    /// Where the video sits when the layout is at rest.
-    pub fn set_stage(&mut self, stage: StageRect) {
-        self.stage = stage;
-    }
-
     /// The light over the full window: the root's first child. Call it on every draw; it asks for
     /// frames only while it fades, and redraws the view `cx` belongs to when a picture is ready.
     pub fn layer<V: 'static>(
@@ -1145,7 +1100,7 @@ impl LightField {
         cx: &mut Context<V>,
     ) -> AnyElement {
         let light = theme.mode == ThemeMode::Light;
-        let wanted = FieldKey::new(self.mood, light, self.spill, self.stage);
+        let wanted = FieldKey::new(self.mood, light, self.spill);
         let length = if motion_reduced(cx) {
             REDUCED_FADE
         } else {
@@ -1316,143 +1271,6 @@ impl StageFade {
     }
 }
 
-/// Longest side of a glow picture. Over 512 px, like `FIELD_W`, for the same reason.
-const GLOW_LONG: usize = 560;
-/// How far a glow reaches past the picture, as a part of the picture's longer side.
-const GLOW_REACH: f32 = 0.056;
-/// How strong it is right at the frame: under 1, so where the frame ends stays clear.
-const GLOW_NEAR: f32 = 0.62;
-/// How much of its strength a white edge's light loses.
-const GLOW_TAMED: f32 = 0.6;
-
-/// The soft light around a frame: the blurred colors of its own edges, carried outward and fading
-/// to nothing, so the whole frame shows and nothing hard surrounds it. The middle, where the frame
-/// stands, is empty. Lay it out as `glow_rect` says.
-pub struct Glow {
-    pub width: usize,
-    pub height: usize,
-    /// In the frame's own channel order, straight alpha.
-    pub pixels: Vec<u8>,
-}
-
-/// Where the glow of a picture at `[x, y, w, h]` goes.
-pub fn glow_rect([x, y, w, h]: [f32; 4]) -> [f32; 4] {
-    let reach = w.max(h) * GLOW_REACH;
-    [x - reach, y - reach, w + 2.0 * reach, h + 2.0 * reach]
-}
-
-impl Glow {
-    /// Reads only the frame's outermost pixels and writes only the band around it.
-    pub fn around(frame: &[u8], w: usize, h: usize) -> Option<Self> {
-        if w == 0 || h == 0 || frame.len() < w * h * 4 {
-            return None;
-        }
-        let scale = GLOW_LONG as f32 / (w.max(h) as f32 * (1.0 + 2.0 * GLOW_REACH));
-        let reach = w.max(h) as f32 * GLOW_REACH * scale;
-        let (across, down) = (w as f32 * scale, h as f32 * scale);
-        let width = (across + 2.0 * reach).round() as usize;
-        let height = (down + 2.0 * reach).round() as usize;
-        // One color for each glow pixel along a side: the mean of what lies under it, a little
-        // way into the frame.
-        let deep = (w.min(h) / 24).max(1);
-        let step = (deep / 6).max(1);
-        let side = |count: usize, along: usize, at: &dyn Fn(usize, usize) -> usize| {
-            let mut line = Vec::with_capacity(count);
-            for i in 0..count {
-                let from = i * along / count;
-                let to = ((i + 1) * along / count).clamp(from + 1, along.max(from + 1));
-                let mut sum = [0.0_f32; 3];
-                for a in from..to {
-                    for d in (0..deep).step_by(step) {
-                        let px = at(a.min(along - 1), d) * 4;
-                        for (total, v) in sum.iter_mut().zip(&frame[px..px + 3]) {
-                            *total += f32::from(*v);
-                        }
-                    }
-                }
-                line.push(sum.map(|v| v / ((to - from) * deep.div_ceil(step)) as f32));
-            }
-            // Twice, so no step in the frame is seen as one in its light.
-            soften(&soften(&line, reach as usize), reach as usize)
-        };
-        let (cols, rows) = (across.round() as usize, down.round() as usize);
-        let top = side(cols, w, &|a, d| d.min(h - 1) * w + a);
-        let bottom = side(cols, w, &|a, d| (h - 1 - d.min(h - 1)) * w + a);
-        let left = side(rows, h, &|a, d| a * w + d.min(w - 1));
-        let right = side(rows, h, &|a, d| a * w + w - 1 - d.min(w - 1));
-
-        let mut pixels = vec![0_u8; width * height * 4];
-        for y in 0..height {
-            // Distance past the frame's side, below zero inside it.
-            let v = y as f32 + 0.5 - reach;
-            let past_y = (-v).max(v - down);
-            let row = (v.max(0.0) as usize).min(rows - 1);
-            for x in 0..width {
-                let u = x as f32 + 0.5 - reach;
-                let past_x = (-u).max(u - across);
-                // One pixel stays under the frame's edge, so no gap shows between the two.
-                if past_x < -1.5 && past_y < -1.5 {
-                    continue;
-                }
-                let far = past_x.max(0.0).hypot(past_y.max(0.0)) / reach;
-                let alpha = GLOW_NEAR * (1.0 - far).max(0.0).powf(GLOW_FALL);
-                let col = (u.max(0.0) as usize).min(cols - 1);
-                let flat = if v < down * 0.5 {
-                    top[col]
-                } else {
-                    bottom[col]
-                };
-                let tall = if u < across * 0.5 {
-                    left[row]
-                } else {
-                    right[row]
-                };
-                // At a corner the two sides meet: each counts by how near it is.
-                let (a, b) = (past_x.max(0.0) + 0.5, past_y.max(0.0) + 0.5);
-                let color = if past_x > 0.0 && past_y > 0.0 {
-                    blend(flat, tall, a / (a + b))
-                } else if past_x > past_y {
-                    tall
-                } else {
-                    flat
-                };
-                // A white frame would light the room like a lamp: bright edges glow less.
-                let bright = luminance(color) / 255.0;
-                let alpha = alpha * (1.0 - GLOW_TAMED * bright);
-                let at = (y * width + x) * 4;
-                for (to, from) in pixels[at..at + 3].iter_mut().zip(color) {
-                    *to = from.round() as u8;
-                }
-                pixels[at + 3] = (alpha * 255.0).round() as u8;
-            }
-        }
-        Some(Self {
-            width,
-            height,
-            pixels,
-        })
-    }
-}
-
-/// How fast a glow falls: higher keeps it closer to the frame.
-const GLOW_FALL: f32 = 2.0;
-
-/// Each color averaged with `around` of its neighbors on both sides.
-fn soften(line: &[[f32; 3]], around: usize) -> Vec<[f32; 3]> {
-    (0..line.len())
-        .map(|i| {
-            let near = &line[i.saturating_sub(around)..(i + around + 1).min(line.len())];
-            let mut sum = [0.0_f32; 3];
-            for color in near {
-                for (total, v) in sum.iter_mut().zip(color) {
-                    *total += v;
-                }
-            }
-            sum.map(|v| v / near.len() as f32)
-        })
-        .collect()
-}
-
 fn fade_row(rgba: &mut [u8], w: usize, y: usize, k: u8) {
     for px in rgba[y * w * 4..(y + 1) * w * 4].as_chunks_mut::<4>().0 {
         px[3] = scale_alpha(px[3], k);
@@ -1472,7 +1290,7 @@ mod tests {
     use kino_agent::swarm::{SwarmSession, SwarmWorkerState};
 
     fn key(mood: Mood, light: bool, spill: Option<[u8; 3]>) -> FieldKey {
-        FieldKey::new(mood, light, spill, StageRect::default())
+        FieldKey::new(mood, light, spill)
     }
 
     /// Contrast of `ink` on the field color `spot` with boxes of `fills` in between, one on the
@@ -1742,40 +1560,6 @@ mod tests {
     }
 
     #[test]
-    fn a_glow_carries_the_frames_edge_color_outward_and_leaves_the_frame_alone() {
-        let (w, h) = (320, 180);
-        // Red on the left half, blue on the right.
-        let frame: Vec<u8> = (0..w * h)
-            .flat_map(|i| {
-                if i % w < w / 2 {
-                    [200, 0, 0, 255]
-                } else {
-                    [0, 0, 200, 255]
-                }
-            })
-            .collect();
-        let glow = Glow::around(&frame, w, h).expect("a glow");
-        let at = |x: usize, y: usize| {
-            let i = (y * glow.width + x) * 4;
-            <[u8; 4]>::try_from(&glow.pixels[i..i + 4]).expect("four")
-        };
-        let (mid_x, mid_y) = (glow.width / 2, glow.height / 2);
-        assert_eq!(at(mid_x, mid_y)[3], 0, "nothing under the frame");
-        let reach = (glow.width as f32 * GLOW_REACH / (1.0 + 2.0 * GLOW_REACH)) as usize;
-        let near = at(reach - 1, mid_y);
-        assert_eq!(near[..3], [200, 0, 0]);
-        let full = GLOW_NEAR * 255.0;
-        assert!(f32::from(near[3]) > full * 0.75, "strongest at the frame");
-        assert_eq!(at(glow.width - reach, mid_y)[..3], [0, 0, 200]);
-        assert!(f32::from(at(reach / 2, mid_y)[3]) < full * 0.4);
-        assert_eq!(at(0, 0)[3], 0);
-        assert!(
-            at(0, mid_y)[3] < 2 && at(mid_x, 0)[3] < 2,
-            "gone at its rim"
-        );
-    }
-
-    #[test]
     fn a_frame_stays_whole_and_only_the_saved_film_loses_its_foot() {
         let (w, h) = (224, 126);
         let mut px = vec![255_u8; w * h * 4];
@@ -1817,11 +1601,6 @@ mod tests {
         }
         let (w, h) = (1920, 1080);
         let frame = vec![200_u8; w * h * 4];
-        let began = Instant::now();
-        for _ in 0..50 {
-            std::hint::black_box(Glow::around(&frame, w, h));
-        }
-        println!("Glow::around 1920x1080: {:?}", began.elapsed() / 50);
         let began = Instant::now();
         for _ in 0..50 {
             std::hint::black_box(spill_color(&frame, w, h));

@@ -296,7 +296,7 @@ const RULER_H: f32 = 24.0;
 const OVERVIEW_H: f32 = 21.0;
 const OVERVIEW_GAP: f32 = 7.0;
 /// Space the overview keeps at both ends.
-const SIDE: f32 = 16.0;
+const SIDE: f32 = crate::stage::FILM_SIDE;
 
 /// Row sizes for one density step, roomiest first:
 /// `(film, lane, sound, gap between groups, gap between lanes)`.

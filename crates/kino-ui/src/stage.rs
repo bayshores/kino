@@ -26,18 +26,17 @@ use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hex, hexa};
 
 /// Height kept under the video for the transport row.
 pub const TRANSPORT_BELOW_H: f32 = 64.0;
+/// Room the agent's caption leaves at the right of its line for Pause, Stop and Export.
+const CAPTION_LEAVES: f32 = 340.0;
 /// Room above the video for the window buttons, and what stands on their line.
 pub const FILM_TOP: f32 = 58.0;
 
 /// The video's corners in its place are this round; a grown one has none.
-const FILM_CORNER: f32 = 8.0;
+pub const FILM_CORNER: f32 = 14.0;
 
-/// Room at the video's left and right, for its light to fade in.
-pub fn film_side(stage_w: f32) -> f32 {
-    if stage_w < 720.0 { 16.0 } else { 24.0 }
-}
-/// Space left and right of the transport row.
-pub const TRANSPORT_SIDE: f32 = 16.0;
+/// Room at the left and right of the video, of the transport row and of the timeline, so their
+/// edges stand on one line. The window buttons' pill starts there too.
+pub const FILM_SIDE: f32 = 14.0;
 
 /// Interactive events emitted by controls inside the Morphing Stage.
 #[derive(Clone, Debug, PartialEq)]
@@ -390,8 +389,7 @@ fn mode_panel(stage_w: f32, stage_h: f32, pad: f32) -> Div {
 }
 
 /// Where the film sits in the stage: left, top, width and height. In its place it stands whole
-/// between the window buttons and the transport row, with room for its light on every side; grown
-/// it covers the window when that cuts little, and else sits in the middle. A saved film goes to
+/// between the window buttons and the transport row; grown it covers the window when that cuts little, and else sits in the middle. A saved film goes to
 /// the top.
 fn film_place(
     (stage_w, stage_h): (f32, f32),
@@ -408,7 +406,7 @@ fn film_place(
     };
     let rest = {
         let room = stage_h - TRANSPORT_BELOW_H - FILM_TOP;
-        let (w, h) = fit(stage_w - 2.0 * film_side(stage_w), room);
+        let (w, h) = fit(stage_w - 2.0 * FILM_SIDE, room);
         // The frame is asked for in whole pixels.
         let (w, h) = (w.floor(), h.floor());
         let y = FILM_TOP + ((room - h) * 0.5).max(0.0);
@@ -446,11 +444,6 @@ pub fn render_live_stage(
     video_image: Option<Arc<RenderImage>>,
     options: &StageOptions,
 ) -> AnyElement {
-    let inset = if options.compact_under_stage {
-        10.0
-    } else {
-        18.0
-    };
     let (frame_x, frame_y, frame_w, frame_h) = film_place(
         (stage_w, stage_h),
         options.grow,
@@ -530,8 +523,26 @@ pub fn render_live_stage(
         ))
         .child(
             crate::motion::presence_keep("stage-word-moment", stage_word, move |(word, ink), t| {
-                let room = (stage_w, desk_h);
-                crate::stage_word::render_stage_word(word, ink, room, word_on_dark, t)
+                // Over the film it stays inside the film, shade and all.
+                let (x, y, w, h) = if show_prep {
+                    (0.0, 0.0, stage_w, desk_h)
+                } else {
+                    (frame_x, frame_y, frame_w, frame_h)
+                };
+                div()
+                    .absolute()
+                    .left(px(x))
+                    .top(px(y))
+                    .w(px(w))
+                    .h(px(h))
+                    .overflow_hidden()
+                    .child(crate::stage_word::render_stage_word(
+                        word,
+                        ink,
+                        (w, h),
+                        word_on_dark,
+                        t,
+                    ))
             })
             .durations(crate::stage_word::WORD_IN, crate::stage_word::WORD_OUT),
         );
@@ -551,14 +562,23 @@ pub fn render_live_stage(
             "stage-voice-caption",
         );
     }
-    // On the window buttons' line, right of their pill.
-    let caption_left = Geometry::MAC_LEFT_PAD.max(frame_x + inset);
-    let caption_top = crate::cinema::TRAFFIC_PILL.1 + 4.0;
+    // On the window buttons' line, between the title and what stands at the right.
+    let caption_left = Geometry::MAC_LEFT_PAD + crate::topbar::title_w(options.window_w) + 12.0;
+    let caption_top = crate::cinema::TRAFFIC_PILL.1 + 6.0;
+    let caption_w = options.window_w - caption_left - CAPTION_LEAVES;
+    let caption = caption.filter(|_| caption_w >= 120.0);
     panel = panel.child(crate::motion::presence_keep(
         "voice-caption",
         caption,
         move |caption, t| {
-            render_voice_caption(caption, &dark_theme, frame_w, caption_left, caption_top, t)
+            render_voice_caption(
+                caption,
+                &dark_theme,
+                caption_w,
+                caption_left,
+                caption_top,
+                t,
+            )
         },
     ));
 
@@ -581,10 +601,10 @@ pub fn render_live_stage(
     if row_shown <= 0.004 {
         return panel.into_any_element();
     }
-    let row_w = (stage_w - 2.0 * TRANSPORT_SIDE).max(200.0);
+    let row_w = (stage_w - 2.0 * FILM_SIDE).max(200.0);
     let mut row = div()
         .absolute()
-        .left(px(TRANSPORT_SIDE))
+        .left(px(FILM_SIDE))
         .bottom(px((TRANSPORT_BELOW_H - TRANSPORT_ROW_H) * 0.5))
         .w(px(row_w))
         .h(px(TRANSPORT_ROW_H))
@@ -643,7 +663,7 @@ fn caption_mark(
 fn render_voice_caption(
     caption: VoiceCaption,
     theme: &KinoTheme,
-    frame_w: f32,
+    most_w: f32,
     left: f32,
     top_base: f32,
     t: f32,
@@ -670,7 +690,7 @@ fn render_voice_caption(
             .left(px(left))
             .top(px(top))
             .opacity(t)
-            .max_w(px((frame_w * 0.62).max(180.0)))
+            .max_w(px(most_w.min(520.0)))
             .h(px(26.0))
             .px(px(9.0))
             .rounded(px(6.0))
@@ -699,7 +719,7 @@ fn render_voice_caption(
         .left(px(left))
         .top(px(top))
         .opacity(t)
-        .max_w(px((frame_w * 0.62).max(180.0)))
+        .max_w(px(most_w.min(520.0)))
         .h(px(34.0))
         .px(px(13.0))
         .rounded(px(999.0))
@@ -740,8 +760,8 @@ fn render_video_canvas(
 ) -> Div {
     options.frame_size.set((frame_w, frame_h));
     let awaiting_visuals = state.stage_awaiting_visuals();
-    // There is no frame, box or fill: the whole picture shows, its own light around it is part of
-    // the light behind the window (`shell_light.rs`), and the first one fades in. While the video has no visual layers built yet, the desk shows
+    // There is no frame, box or fill: the whole picture shows, its shadow lies on the light behind
+    // the window (`shell_light.rs`), and the first one fades in. While the video has no visual layers built yet, the desk shows
     // what the agent opens.
     let video_image = video_image.filter(|_| !awaiting_visuals);
     let corner = px(FILM_CORNER * (1.0 - options.grow).clamp(0.0, 1.0));

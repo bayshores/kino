@@ -11,10 +11,11 @@ use crate::drawer::{
 use crate::input::ActiveTextField;
 use crate::live_bridge::UiCommand;
 use crate::motion::{MotionSpec, entrance};
+use crate::stage::FILM_SIDE;
 use crate::state::StageMode;
 use crate::theme::{Geometry, KinoTheme};
 use crate::tool_browser::{BrowserView, ToolClip};
-use crate::topbar::render_panel_head;
+use crate::topbar::{render_panel_head, render_title_pill, title_w};
 
 /// How far the light of a button reaches under it.
 const GLOW_ROOM: f32 = 30.0;
@@ -34,7 +35,7 @@ pub(super) fn gliding_drawer_layout(shown_w: f32, full_w: f32, rail: bool) -> (f
 #[derive(Clone, Copy)]
 pub(super) struct PanelRoom {
     pub(super) height: f32,
-    /// The title and Export are in it; else they float over the video.
+    /// Edits and Export are in it; else they float at the window's top right.
     pub(super) head: bool,
     /// Pause and Stop are in it; else they are in the floating row.
     pub(super) controls: bool,
@@ -110,7 +111,7 @@ impl KinoWorkspaceView {
             )
     }
 
-    /// The side panel: the title and Export, the agent's state, an open question, and the
+    /// The side panel: Edits and Export, the agent's state, an open question, and the
     /// conversation with the composer; or only the rail while it is folded. See
     /// `PanelRoom` for `room`.
     /// `body_reveal` is the fade and rise of the conversation while it changes.
@@ -258,7 +259,7 @@ impl KinoWorkspaceView {
         self.begin_render_to(label, format, quality, out);
     }
 
-    /// The title and Export; see `topbar::render_panel_head`.
+    /// Edits and Export; see `topbar::render_panel_head`.
     pub(super) fn panel_head(
         &self,
         theme: &KinoTheme,
@@ -271,6 +272,40 @@ impl KinoWorkspaceView {
                 view.handle_topbar_event(event, window, cx);
                 cx.notify();
             });
+        })
+    }
+
+    /// The project's title beside the window buttons, `shown` (0 to 1) while a film grows over it.
+    pub(super) fn title_pill(
+        &self,
+        theme: &KinoTheme,
+        window_w: f32,
+        shown: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Div> {
+        let entity = cx.entity().clone();
+        let left = if self.fullscreen {
+            FILM_SIDE
+        } else {
+            Geometry::MAC_LEFT_PAD
+        };
+        (shown > 0.01).then(|| {
+            div()
+                .absolute()
+                .top(px(Geometry::PANEL_PAD))
+                .left(px(left))
+                .when(shown < 1.0, |el| el.opacity(shown))
+                .child(render_title_pill(
+                    &self.state,
+                    theme,
+                    title_w(window_w),
+                    move |event, window, cx| {
+                        entity.update(cx, |view, cx| {
+                            view.handle_topbar_event(event, window, cx);
+                            cx.notify();
+                        });
+                    },
+                ))
         })
     }
 

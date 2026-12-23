@@ -153,7 +153,14 @@ pub(crate) fn soft_shade(color: Hsla, strength: f32) -> impl IntoElement + use<>
         |_, _, _| (),
         move |bounds, (), window, cx| {
             if let Some(shade) = light_picture(color, window, cx) {
-                let _ = window.paint_image(bounds, bounds, Corners::default(), shade, 0, false);
+                // Its outermost pixels mix with whatever picture lies next to it in memory, which
+                // shows as a thin line: they are left out.
+                let texel = bounds.size.width.max(bounds.size.height) / LIGHT_SIDE as f32;
+                let picture = bounds.dilate(texel);
+                window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+                    let _ =
+                        window.paint_image(picture, picture, Corners::default(), shade, 0, false);
+                });
             }
         },
     )
@@ -1235,7 +1242,7 @@ pub fn reply(words: impl IntoElement, theme: &KinoTheme) -> Div {
 }
 
 /// The place of the traffic pill in the window: left, top, width, height.
-pub const TRAFFIC_PILL: (f32, f32, f32, f32) = (14.0, 14.0, 80.0, 34.0);
+pub const TRAFFIC_PILL: (f32, f32, f32, f32) = (14.0, 12.0, 80.0, 38.0);
 
 /// The pill behind the window's own close, minimize and zoom buttons, so they read on any picture.
 /// Add it to the window's root; it takes no clicks. It is dark in both themes `over_picture`, and

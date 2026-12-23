@@ -12,7 +12,7 @@ use kino_schema::Document;
 use kino_store::MediaLibrary;
 use tokio::sync::mpsc;
 
-use crate::light_field::{Glow, StageFade, spill_color};
+use crate::light_field::{StageFade, spill_color};
 use crate::shell::{bgra_to_render_image, rgba_to_bgra};
 use crate::shot_pictures::FreePicture;
 
@@ -248,11 +248,9 @@ fn tell(tx: &mpsc::UnboundedSender<StageFrame>, told: &mut Vec<String>, now: Vec
     *told = now;
 }
 
-/// A frame ready for the stage, and the light around it.
+/// A frame ready for the stage, and its color for the light behind the window.
 pub struct LitPicture {
     pub image: Arc<RenderImage>,
-    /// Drawn behind and around `image` (`light_field::glow_rect`).
-    pub glow: Arc<RenderImage>,
     /// The color of its right and bottom edge, red first, for the light behind the window.
     pub spill: [u8; 3],
 }
@@ -267,11 +265,9 @@ pub(crate) fn lit_picture(
     let (w, h) = (width as usize, height as usize);
     // The colors are worked out per channel, so their order is the bytes' order.
     let [blue, green, red] = spill_color(&bgra, w, h);
-    let glow = Glow::around(&bgra, w, h)?;
     fade.apply(&mut bgra, w, h);
     Some(LitPicture {
         image: bgra_to_render_image(width, height, bgra)?,
-        glow: bgra_to_render_image(glow.width as u32, glow.height as u32, glow.pixels)?,
         spill: [red, green, blue],
     })
 }

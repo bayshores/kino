@@ -143,7 +143,7 @@ pub use theme::{
     KinoTheme, ThemeMode, ThemePreference, hex, hexa, register_bundled_fonts,
 };
 pub use timeline::TimelineEvent;
-pub use topbar::{TopbarEvent, render_page_strip, render_panel_head};
+pub use topbar::{TopbarEvent, render_page_strip, render_panel_head, render_title_pill};
 
 /// Errors returned by `kino-ui` rendering and offscreen snapshot helpers.
 #[derive(Debug, Error)]

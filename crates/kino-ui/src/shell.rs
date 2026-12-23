@@ -3213,6 +3213,11 @@ impl KinoWorkspaceView {
                 self.state.drawer_tab = DrawerTab::Activity;
                 self.sync_ambient_player(cx);
             }
+            TopbarEvent::ToggleEdits => {
+                crate::drawer::toggle_edits_history(&mut self.state);
+                // A narrow window shows the panel at the foot of its page.
+                self.narrow_scroll.scroll_to_bottom();
+            }
             TopbarEvent::ToggleRenderMenu => {
                 let was_open = matches!(self.state.overlay, OverlayState::RenderMenu)
                     || matches!(self.overlay_at_press.take(), Some(OverlayState::RenderMenu));
@@ -7426,7 +7431,7 @@ impl Render for KinoWorkspaceView {
             })
             .child(raw_body);
         let page_move = self.page_move_layer(&theme, (viewport_w, viewport_h), window);
-        let light = self.light_layer(&theme, (viewport_w, viewport_h), window, cx);
+        let light = self.light_layer(&theme, window, cx);
 
         let overlay_entity = cx.entity().clone();
         let active_overlay_el = if !matches!(self.state.overlay, OverlayState::None) {
@@ -8578,7 +8583,7 @@ mod tests {
         // The editor has no page margin and no gap: the panel ends at the window's edge.
         let (margin, gap, inner_w) = (0.0, 0.0, vw);
         let default_drawer_w = match Geometry::breakpoint_for_width(vw) {
-            Breakpoint::Wide => Geometry::clamp_drawer_width_wide(None, inner_w, gap),
+            Breakpoint::Wide => Geometry::drawer_width_beside_film(vw, vh),
             _ => Geometry::clamp_drawer_width_medium(None, inner_w, gap),
         };
         let handle_x = vw - margin - default_drawer_w;
@@ -8708,14 +8713,14 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
-        let (vw, _vh) = cx.update(|window, _| {
+        let (vw, vh) = cx.update(|window, _| {
             let vp = window.viewport_size();
             (f32::from(vp.width), f32::from(vp.height))
         });
         // The editor has no page margin and no gap: the panel ends at the window's edge.
         let (margin, gap, inner_w) = (0.0, 0.0, vw);
         let default_drawer_w = match Geometry::breakpoint_for_width(vw) {
-            Breakpoint::Wide => Geometry::clamp_drawer_width_wide(None, inner_w, gap),
+            Breakpoint::Wide => Geometry::drawer_width_beside_film(vw, vh),
             _ => Geometry::clamp_drawer_width_medium(None, inner_w, gap),
         };
         // Drag starting from the middle of the gap seam between stage and sidebar.

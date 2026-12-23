@@ -12,7 +12,7 @@ use gpui::{
 use crate::cinema::{self, ButtonSize, SlabTone};
 use crate::lettering::{Ink, Word, render_word, word_height};
 use crate::motion::lerp;
-use crate::stage::{StageEvent, StageEventHandler, TRANSPORT_SIDE, play_button};
+use crate::stage::{FILM_SIDE, StageEvent, StageEventHandler, play_button};
 use crate::state::{
     ActiveRender, AppState, ReactionKind, RenderDoneCard, format_short_time, render_folder,
 };
@@ -311,8 +311,7 @@ fn grid_cols(w: f32) -> usize {
 /// How many rows of pictures fit under the words, and how wide and high each is.
 fn grid_rows(w: f32, h: f32, aspect: f32) -> (usize, f32, f32) {
     let cols = grid_cols(w);
-    let cell_w =
-        (w - 2.0 * TRANSPORT_SIDE - GRID_GAP * (cols as f32 - 1.0)).max(90.0) / cols as f32;
+    let cell_w = (w - 2.0 * FILM_SIDE - GRID_GAP * (cols as f32 - 1.0)).max(90.0) / cols as f32;
     let room = (h - GRID_TOP - GRID_FOOT).max(24.0);
     // A tall film's pictures are cropped, or two of them would fill the room.
     let cell_h = (cell_w / aspect.max(1.4)).min(room);
@@ -407,7 +406,7 @@ pub fn saving_screen(
         .bottom_0()
         .w(px(w))
         .h(px(h))
-        .px(px(TRANSPORT_SIDE))
+        .px(px(FILM_SIDE))
         .opacity(t)
         .occlude()
         .text_color(ink)

@@ -14,7 +14,7 @@ use gpui::{AnyElement, Bounds, Context, Pixels, RenderImage, Window, canvas, div
 use super::{KinoWorkspaceView, rgba_to_render_image};
 use crate::motion::{self, MotionSpec, SoftRect, SoftValue};
 use crate::projects::{cached_poster, card_picture_key};
-use crate::stage::picture_rect;
+use crate::stage::{FILM_CORNER, picture_rect};
 use crate::state::{AppScreen, AppState, DrawerTab, SettingsSection, StageMode};
 use crate::theme::{KinoTheme, ThemeMode};
 
@@ -40,7 +40,7 @@ pub(super) const PANEL_SETTLE_PX: f32 = 28.0;
 pub(super) const POINTER_GROW_W: f32 = 240.0;
 pub(super) const POINTER_GROW_H: f32 = 135.0;
 
-/// The corner radius of a card picture, which the flying picture loses on the way to the stage.
+/// The corner radius of a card picture, which the flying picture trades for the stage's on the way there.
 const CARD_RADIUS: f32 = 10.0;
 /// Frames a flying picture waits for its card to be laid out before it fades where it is.
 const CARD_WAIT_FRAMES: u8 = 3;
@@ -233,7 +233,11 @@ impl Film {
     fn new(project: String, to_stage: bool, from: Bounds<Pixels>, turned: Option<Film>) -> Self {
         let now = motion::now();
         let hole = whole_points(from);
-        let radius = if to_stage { 0.0 } else { CARD_RADIUS };
+        let (start, radius) = if to_stage {
+            (CARD_RADIUS, FILM_CORNER)
+        } else {
+            (FILM_CORNER, CARD_RADIUS)
+        };
         let mut film = Film {
             project,
             to_stage,
@@ -242,7 +246,7 @@ impl Film {
             hole,
             clean: None,
             old_look: SoftValue::fade(1.0, MotionSpec::TRAVEL),
-            radius: SoftValue::new(CARD_RADIUS - radius, MotionSpec::TRAVEL),
+            radius: SoftValue::new(start, MotionSpec::TRAVEL),
             here: SoftValue::fade(1.0, MotionSpec::LEAVE),
             waited: 0,
             over: false,

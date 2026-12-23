@@ -918,6 +918,20 @@ fn format_live_elapsed(started_at_ms: Option<i64>) -> Option<String> {
     }
 }
 
+/// The edit history stands in the chat's place.
+fn edits_history_open(state: &AppState) -> bool {
+    state.open_steps.contains(EDITS_HISTORY_ID)
+        || state.reviewed_turn.is_some()
+        || !state.activity_filter.is_empty()
+}
+
+/// How many edits there are and whether their history is open, for the button that switches
+/// between it and the chat. `None` when one of the two is empty.
+pub(crate) fn edits_toggle(state: &AppState) -> Option<(usize, bool)> {
+    let both = !state.activity_turns.is_empty() && !state.chat_messages.is_empty();
+    both.then(|| (state.activity_turns.len(), edits_history_open(state)))
+}
+
 fn render_chat_view<F>(
     state: &AppState,
     theme: &KinoTheme,
@@ -932,17 +946,12 @@ where
 {
     let any_working = state.voice.working || state.crew.iter().any(|c| c.working);
 
-    // Frame notes and Edits: in sight while the pointer is over the panel or one of them is on.
+    // Frame notes: in sight while the pointer is over the panel or it is on.
     let on_notes = on_event.clone();
     let notes_only = state.chat_notes_only;
     // The filter is offered only when there is a frame note to filter to.
     let show_filter = notes_only || state.chat_messages.iter().any(|m| m.is_frame_note);
-    // When both chat messages and edit turns exist, a quiet Edits toggle switches cleanly to
-    // the dedicated Edit history view without interrupting the chat stream.
-    let edits_open = state.open_steps.contains(EDITS_HISTORY_ID)
-        || state.reviewed_turn.is_some()
-        || !state.activity_filter.is_empty();
-    let show_edits_toggle = !state.activity_turns.is_empty() && !state.chat_messages.is_empty();
+    let edits_open = edits_history_open(state);
     let chip_r = 10.0;
     let filter_chip = note_chip(if notes_only { 1 } else { 0 }, theme, fonts)
         .id("chat-filter-notes")
@@ -955,38 +964,14 @@ where
             on_notes(DrawerEvent::SetChatNotesOnly(!notes_only), window, cx);
         })
         .child("Frame notes");
-    let turn_count = state.activity_turns.len();
-    let on_edits = on_event.clone();
-    let edits_chip = note_chip(if edits_open { 1 } else { 0 }, theme, fonts)
-        .id("chat-toggle-edits")
-        .role(gpui::Role::Button)
-        .aria_label(if edits_open {
-            "Close edit history".to_string()
-        } else {
-            format!("Open edit history ({turn_count})")
-        })
-        .aria_expanded(edits_open)
-        .tab_index(0)
-        .cursor_pointer()
-        .child(crate::components::control_wash(chip_r, false, theme))
-        .on_click(move |_, window, cx| {
-            on_edits(
-                DrawerEvent::ToggleWorkSteps(EDITS_HISTORY_ID.to_string()),
-                window,
-                cx,
-            );
-        })
-        .child(format!("Edits {turn_count}"));
-    let header_has_content = show_filter || show_edits_toggle;
-    let header_on = notes_only || edits_open;
-    // They fade in while the pointer is in the panel, while one is on, and when Tab reaches one.
-    // Their row has its room at the top all the time; they stand in a layer over the whole panel,
+    // It fades in while the pointer is in the panel, while it is on, and when Tab reaches it.
+    // Its row has its room at the top all the time; it stands in a layer over the whole panel,
     // which is what the pointer has to be over.
-    let header = header_has_content.then(|| div().w_full().flex_shrink_0().h(px(38.0)));
-    let chips = header_has_content.then(|| {
+    let header = show_filter.then(|| div().w_full().flex_shrink_0().h(px(38.0)));
+    let chips = show_filter.then(|| {
         crate::motion::hover_tween("chat-chips", move |over| {
             let seen = move |chip: Stateful<Div>| {
-                chip.when(!header_on, |d| {
+                chip.when(!notes_only, |d| {
                     d.opacity(over)
                         .focus_visible(|s| s.opacity(1.0).underline())
                 })
@@ -1001,8 +986,7 @@ where
                     .items_center()
                     .justify_end()
                     .gap(px(6.0))
-                    .children(show_filter.then(|| seen(filter_chip)))
-                    .children(show_edits_toggle.then(|| seen(edits_chip))),
+                    .child(seen(filter_chip)),
             )
         })
     });
@@ -1099,7 +1083,8 @@ where
                                 .child(total.to_string()),
                         ),
                 )
-                .child(
+                // Without a chat to switch to, Edits is not in the row above and this is the way out.
+                .children(edits_toggle(state).is_none().then(|| {
                     note_chip(0, theme, fonts)
                         .id("edits-back-to-chat")
                         .role(gpui::Role::Button)
@@ -1113,8 +1098,8 @@ where
                                 cx,
                             );
                         })
-                        .child("Back to chat"),
-                ),
+                        .child("Back to chat")
+                })),
         );
     }
 
@@ -1135,20 +1120,23 @@ where
         } else {
             for turn in turns {
                 list = list.child(
-                    crate::motion::entrance(
-                        SharedString::from(format!("activity-turn-{}", turn.id)),
-                        render_activity_turn(
-                            turn,
-                            state.reviewed_turn.as_deref() == Some(turn.id.as_str()),
-                            state.activity_raw_calls,
-                            state.show_crew_bar(),
-                            theme,
-                            fonts,
-                            on_event.clone(),
-                        ),
-                    )
-                    .duration(crate::motion::MotionSpec::ITEM_ENTER)
-                    .rise(crate::motion::MotionSpec::ITEM_RISE_PX),
+                    // Rows keep their height and the list scrolls.
+                    div().w_full().flex_none().child(
+                        crate::motion::entrance(
+                            SharedString::from(format!("activity-turn-{}", turn.id)),
+                            render_activity_turn(
+                                turn,
+                                state.reviewed_turn.as_deref() == Some(turn.id.as_str()),
+                                state.activity_raw_calls,
+                                state.show_crew_bar(),
+                                theme,
+                                fonts,
+                                on_event.clone(),
+                            ),
+                        )
+                        .duration(crate::motion::MotionSpec::ITEM_ENTER)
+                        .rise(crate::motion::MotionSpec::ITEM_RISE_PX),
+                    ),
                 );
             }
         }
@@ -4213,9 +4201,7 @@ where
 /// Toggles the dedicated Edit history view, clearing stale review/filter state on close and
 /// clearing Frame notes filter on open.
 pub(crate) fn toggle_edits_history(state: &mut AppState) {
-    let was_open = state.open_steps.contains(EDITS_HISTORY_ID)
-        || state.reviewed_turn.is_some()
-        || !state.activity_filter.is_empty();
+    let was_open = edits_history_open(state);
     if was_open {
         state.open_steps.remove(EDITS_HISTORY_ID);
         state.reviewed_turn = None;

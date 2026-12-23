@@ -1,8 +1,8 @@
-//! What was the top bar. The editor has none: the video starts at the window's top left corner.
+//! What was the top bar. The editor has none: its controls stand on the light above the video.
 //!
-//! - The editor: `render_panel_head`, the project's title (its menu holds the rest) and Export.
-//!   It is the side panel's first row. While the panel is shut or stands under the stage, the
-//!   same row floats over the video's top right corner.
+//! - The editor: `render_title_pill`, the project's title beside the window buttons (its menu
+//!   holds the rest), and `render_panel_head`, Edits and Export at the window's top right. That
+//!   row is the side panel's first; while the panel is shut or stands under the stage it floats.
 //! - Home, Settings and the videos page: `render_page_strip`, a strip of a few plain buttons.
 //! - The menu under the title is in `overlays.rs` (`render_project_switcher`); Pause and Stop are
 //!   with the agent's state in `drawer.rs` (`render_panel_status`).
@@ -37,10 +37,12 @@ pub enum TopbarEvent {
     ToggleRecorderPopover,
     StopRecording,
     OpenNeeds,
+    /// Shows the edit history in the side panel, or the chat again.
+    ToggleEdits,
 }
 
-/// The project's title and Export. `alone` is true while the side panel is shut: what the panel
-/// would show (a question that waits, Pause and Stop) then stands before the title.
+/// Edits and Export. `alone` is true while the side panel is shut: what the panel
+/// would show (a question that waits, Pause and Stop) then stands before Export.
 pub fn render_panel_head<F>(state: &AppState, theme: &KinoTheme, alone: bool, on_event: F) -> Div
 where
     F: Fn(TopbarEvent, &mut Window, &mut App) + Clone + 'static,
@@ -85,18 +87,27 @@ where
         ));
     }
 
+    // In a narrow window the panel stands under the stage, open while the row floats.
+    if !alone || state.drawer_open {
+        let edits = crate::drawer::edits_toggle(state);
+        let (count, open) = edits.unwrap_or_default();
+        let on_edits = on_event.clone();
+        let toggle = button("chat-toggle-edits", format!("Edits {count}"), theme)
+            .glow(crate::drawer::state_ink(state).accent)
+            .lit(if open { 0.62 } else { 0.0 })
+            .spoken(if open {
+                "Close edit history".to_string()
+            } else {
+                format!("Open edit history ({count})")
+            })
+            .on_click(move |_, window, cx| on_edits(TopbarEvent::ToggleEdits, window, cx));
+        row = row.child(presence_w("chat-edits-in", edits.is_some(), move |t| {
+            div().opacity(t).child(toggle)
+        }));
+    }
+
     claim_control(ControlRole::ExportVideo, "topbar-render");
-    row.child(
-        div()
-            .min_w(px(0.0))
-            .map(|d| if alone { d } else { d.flex_1() })
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(8.0))
-            .child(render_title_box(state, theme, alone, on_event.clone()))
-            .child(export_button(state, theme, on_event)),
-    )
+    row.child(export_button(state, theme, on_event))
 }
 
 /// How many things wait for the person.
@@ -108,8 +119,17 @@ fn needs_count(state: &AppState) -> usize {
     }
 }
 
-/// The project's title. A click opens the menu with everything the top bar used to hold.
-fn render_title_box<F>(state: &AppState, theme: &KinoTheme, alone: bool, on_event: F) -> Div
+/// The `motion::remember_place` key of the title: its menu opens under it.
+pub const TITLE_PLACE: &str = "title-pill";
+
+/// How wide the title is in a window `window_w` wide: the row's other buttons keep their room.
+pub fn title_w(window_w: f32) -> f32 {
+    (window_w * 0.2).clamp(110.0, 204.0)
+}
+
+/// The project's title, `width` wide. A click opens the menu with everything the top bar used to
+/// hold.
+pub fn render_title_pill<F>(state: &AppState, theme: &KinoTheme, width: f32, on_event: F) -> Div
 where
     F: Fn(TopbarEvent, &mut Window, &mut App) + Clone + 'static,
 {
@@ -120,15 +140,15 @@ where
         state.project.title.clone(),
         theme,
     )
-    .size(ButtonSize::Large)
     .menu(open)
     .wide()
     .glow(crate::drawer::state_ink(state).accent)
     .spoken(format!("{}, video menu", state.project.title))
     .on_click(move |_, window, cx| on_event(TopbarEvent::ToggleProjectSwitcher, window, cx));
     div()
-        .min_w(px(0.0))
-        .map(|d| if alone { d.w(px(186.0)) } else { d.flex_1() })
+        .relative()
+        .w(px(width))
+        .child(crate::motion::remember_place(TITLE_PLACE))
         .child(title)
 }
 
@@ -145,7 +165,6 @@ where
     };
     let busy = running.is_some();
     button("topbar-render", "Export", theme)
-        .size(ButtonSize::Large)
         .glow(crate::drawer::state_ink(state).accent)
         .lit(0.62)
         .spoken(spoken)

@@ -8,6 +8,8 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 ## 2026-12-22
 
 - The whole video shows, also when paused.
+- One background runs behind the video and the panel.
+- Your video's name sits by the window buttons.
 - Steer reaches your agent without restarting it.
 - Your agent always edits the kino you asked it in.
 - Buttons are dark glass that lights where you point.

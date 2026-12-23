@@ -9,12 +9,14 @@ use super::timeline::SHOT_STRIP_TOTAL_H;
 use super::{ActiveResize, KinoWorkspaceView, PanelResizeDrag, PanelResizeKind};
 use crate::input::ActiveTextField;
 use crate::stage::{
-    FILM_TOP, StageOptions, TRANSPORT_BELOW_H, film_side, render_stage_with_options,
+    FILM_SIDE, FILM_TOP, StageOptions, TRANSPORT_BELOW_H, render_stage_with_options,
 };
 use crate::theme::{Breakpoint, Geometry, KinoTheme};
 
 /// Space between the boxes of the scrolling page of a narrow window.
 const NARROW_GAP: f32 = 10.0;
+/// How near the timeline's height has to be to the one that fits the picture to snap to it.
+const TIMELINE_SNAP: f32 = 16.0;
 
 impl KinoWorkspaceView {
     pub(super) fn apply_panel_resize(
@@ -195,7 +197,13 @@ impl KinoWorkspaceView {
         let sizes = &self.state.panel_sizes;
         let (full_drawer_w, min_stage_h) = if wide {
             (
-                Geometry::clamp_drawer_width_wide(sizes.drawer_width, viewport_w, 0.0),
+                Geometry::clamp_drawer_width_wide(
+                    Some(sizes.drawer_width.unwrap_or_else(|| {
+                        Geometry::drawer_width_beside_film(viewport_w, viewport_h)
+                    })),
+                    viewport_w,
+                    0.0,
+                ),
                 Geometry::STAGE_MIN_H_WIDE,
             )
         } else {
@@ -204,13 +212,17 @@ impl KinoWorkspaceView {
                 Geometry::STAGE_MIN_H_MED,
             )
         };
+        let fits_film = Geometry::editor_timeline_height(viewport_h, viewport_w - full_drawer_w);
         let open_timeline_h = Geometry::clamp_timeline_height(
-            sizes.timeline_height,
+            // A height close to the one that lets the picture fill its column snaps to it.
+            sizes
+                .timeline_height
+                .filter(|h| (h - fits_film).abs() > TIMELINE_SNAP),
             viewport_h,
             viewport_h,
             0.0,
             min_stage_h,
-            Geometry::editor_timeline_height(viewport_h, viewport_w - full_drawer_w),
+            fits_film,
         );
         let max_timeline_h = Geometry::max_timeline_height(viewport_h, 0.0, min_stage_h);
         let timeline_h = self.timeline_height(open_timeline_h, max_timeline_h, window);
@@ -242,7 +254,7 @@ impl KinoWorkspaceView {
             reduce_motion,
         );
         let redo_popover_t = self.redo_popover_anim.sample(window, reduce_motion);
-        // The title and Export stay in the panel while it glides and come up over the video as
+        // Edits and Export stay in the panel while it glides and come up at its place as
         // the last of it goes, so they never jump from one place to the other.
         let side = ((drawer_w - Geometry::DRAWER_RAIL_W)
             / (full_drawer_w * keep.max(0.01) - Geometry::DRAWER_RAIL_W).max(1.0))
@@ -386,7 +398,7 @@ impl KinoWorkspaceView {
         let head_shown = head_shown * shown;
         if head_shown > 0.01 {
             let mut build = || self.floating_head(theme, drawer_w, left_col_w, false, cx);
-            // The panel's own title still counts until the last of it is gone.
+            // The panel's own row still counts until the last of it is gone.
             let head = if drawer_w > 1.0 && !idle_rail {
                 crate::ui_rules::without_claims(&mut build)
             } else {
@@ -394,7 +406,8 @@ impl KinoWorkspaceView {
             };
             row = row.child(head.when(head_shown < 1.0, |el| el.opacity(head_shown)));
         }
-        row.children(self.film_overlay(theme, (viewport_w, viewport_h), window, cx))
+        row.children(self.title_pill(theme, viewport_w, shown, cx))
+            .children(self.film_overlay(theme, (viewport_w, viewport_h), window, cx))
             .into_any_element()
     }
 
@@ -403,8 +416,8 @@ impl KinoWorkspaceView {
         self.state.voice.working || self.state.held
     }
 
-    /// The title, Export and what needs the person, over the video's top right corner: for when
-    /// the side panel, their usual place, is shut, folded or under the stage. `right` is what the
+    /// Edits, Export and what needs the person, at the window's top right: for when the side
+    /// panel, their usual place, is shut, folded or under the stage. `right` is what the
     /// panel's rail takes there.
     fn floating_head(
         &self,
@@ -415,7 +428,8 @@ impl KinoWorkspaceView {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let (left, _, pill_w, _) = crate::cinema::TRAFFIC_PILL;
-        let max_w = (room_w - left - pill_w - 2.0 * Geometry::PANEL_PAD).max(200.0);
+        let taken = left + pill_w + crate::topbar::title_w(room_w + right);
+        let max_w = (room_w - taken - 2.0 * Geometry::PANEL_PAD).max(200.0);
         div()
             .absolute()
             .top(px(Geometry::PANEL_PAD))
@@ -425,7 +439,7 @@ impl KinoWorkspaceView {
     }
 
     /// Narrow windows (`w < 720px`): the video, timeline and side panel under each other on one
-    /// page that scrolls; the title and Export stay in the top right corner.
+    /// page that scrolls; the title and Export stay at the top.
     pub(super) fn render_narrow_stage(
         &mut self,
         theme: &KinoTheme,
@@ -438,8 +452,7 @@ impl KinoWorkspaceView {
         let (body_h, col_w) = (viewport_h, viewport_w);
         self.stage_origin = (0.0, f32::from(self.narrow_scroll.offset().y));
         let around_film_h = FILM_TOP + TRANSPORT_BELOW_H;
-        let natural_frame_h = (col_w - 2.0 * film_side(col_w))
-            * (self.state.project.height.max(1) as f32)
+        let natural_frame_h = (col_w - 2.0 * FILM_SIDE) * (self.state.project.height.max(1) as f32)
             / (self.state.project.width.max(1) as f32);
         let frame_h = natural_frame_h.clamp(160.0, (body_h * 0.44).max(200.0));
         // A film that plays grows over the timeline and the panel; `keep` is what is left of them.
@@ -600,6 +613,7 @@ impl KinoWorkspaceView {
                 let head = self.floating_head(theme, 0.0, col_w, drawer_open, cx);
                 el.child(head.when(shown < 1.0, |el| el.opacity(shown)))
             })
+            .children(self.title_pill(&theme.over_picture(), viewport_w, shown, cx))
             .children(self.film_overlay(theme, (viewport_w, viewport_h), window, cx))
             .into_any_element()
     }
