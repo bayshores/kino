@@ -1,7 +1,4 @@
 //! Style, craft, restraint, seams, signature, and effect-fit rules (17 rules).
-//!
-//! Ported from `engine/quality/rules/style.js`, `restraint.js`, `seams.js`,
-//! `effectFit.js`, and `signature.js`.
 
 use std::collections::{HashMap, HashSet};
 
@@ -111,7 +108,7 @@ pub fn check_text_slides(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Findi
     if total_slide / view.duration > 0.25 || long_card.is_some() || cards_12 >= 3 {
         let mut f = Finding::new(
             "text_slides",
-            Severity::Warn,
+            Severity::Info,
             format!(
                 "Text over still flat frames covers {:.0}% of the edit ({} cards >= 1.2s).",
                 (total_slide / view.duration) * 100.0,
@@ -145,7 +142,7 @@ pub fn check_few_techniques(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Fi
         return vec![
             Finding::new(
                 "few_techniques",
-                Severity::Warn,
+                Severity::Info,
                 format!(
                     "Video uses {} designed techniques (need at least {} for {:.0}s runtime).",
                     designed.len(),
@@ -211,13 +208,12 @@ pub fn check_plain_beats(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findin
         }
     }
 
-    let all_plain = !plain.is_empty() && plain.len() == key_windows.len();
     plain
         .into_iter()
         .map(|(name, from, to)| {
-            let mut f = Finding::new(
+            Finding::new(
                 "plain_beats",
-                Severity::Warn,
+                Severity::Info,
                 format!(
                     "Key beat \"{}\" ({:.2}s to {:.2}s) has no designed technique.",
                     name, from, to
@@ -226,11 +222,7 @@ pub fn check_plain_beats(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findin
             .with_span(from, to)
             .with_fix(FixSpec::hint(
                 "Add a designed move, reveal, or transition on the key beat.",
-            ));
-            if all_plain {
-                f.final_gate = true;
-            }
-            f
+            ))
         })
         .collect()
 }
@@ -261,7 +253,7 @@ pub fn check_technique_repeat(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<F
                     out.push(
                         Finding::new(
                             "technique_repeat",
-                            Severity::Warn,
+                            Severity::Info,
                             format!(
                                 "Transition \"{}\" repeats {} times (over 75% of transitions).",
                                 kind, cnt
@@ -284,7 +276,7 @@ pub fn check_technique_repeat(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<F
             out.push(
                 Finding::new(
                     "technique_repeat",
-                    Severity::Warn,
+                    Severity::Info,
                     format!(
                         "Loud accent \"{}\" fires {} times (limit {} for {:.0}s).",
                         acc, cnt, accent_limit, view.duration
@@ -321,7 +313,7 @@ pub fn check_technique_repeat(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<F
                 out.push(
                     Finding::new(
                         "technique_repeat",
-                        Severity::Warn,
+                        Severity::Info,
                         format!(
                             "Text entrance \"{}\" is used on {} of {} texts (>= 75%).",
                             kind,
@@ -636,8 +628,8 @@ pub fn check_style_wanted(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findi
     out
 }
 
-/// The deck's cards and set piece as used and unused by the scene (engine/deck.js deckUse over
-/// deckInPlay): when the references, the spec's moments or the picked idea's signature already
+/// Classifies the deck's cards and set piece into used and unused by the scene:
+/// when the references, the spec's moments or the picked idea's signature already
 /// name the type, a type card that was only drawn is left out. A made card counts when the scene
 /// holds it; the set piece when one of its tags shows or the scene holds it. check's made line
 /// counts the same cards.
@@ -799,7 +791,7 @@ fn filter_look(name: &str) -> Option<&str> {
     Some(look)
 }
 
-/// `restraint`: stray transition, stacked color grades, reused footage moments, or letterboxed footage (`rules/restraint.js:175-283`).
+/// `restraint`: stray transition, stacked color grades, reused footage moments, or letterboxed footage.
 pub fn check_restraint(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     const GRADES: &[&str] = &[
         "curves",
@@ -959,6 +951,14 @@ pub fn check_restraint(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding>
     // 4. Letterboxed video footage
     let video_items: Vec<&ViewItem> = view.items.iter().filter(|i| i.kind == "video").collect();
     for &item in &video_items {
+        // A cut-out or a clean background has its clip's shape: only the clip is told.
+        let cut = item
+            .src
+            .as_ref()
+            .is_some_and(|src| ctx.cutouts.contains_key(src));
+        if cut || item.cutout_of.is_some() || item.background_of.is_some() {
+            continue;
+        }
         if video_items
             .iter()
             .any(|other| other.id != item.id && other.src.is_some() && other.src == item.src)
@@ -1166,7 +1166,7 @@ pub fn check_signature_missing(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<
     if style.signature_ranges.is_empty() {
         return vec![Finding::new(
             "signature_missing",
-            Severity::Warn,
+            Severity::Info,
             "Style spec defines an idea, but no signature range (spine signature beat or signatures[].at) is set.",
         )
         .with_fix(FixSpec::hint(
@@ -1195,7 +1195,7 @@ pub fn check_signature_missing(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<
         let r = &style.signature_ranges[0];
         return vec![Finding::new(
             "signature_missing",
-            Severity::Warn,
+            Severity::Info,
             format!(
                 "Signature range ({:.2}s to {:.2}s) lacks a designed technique or full-frame visual.",
                 r.from, r.to

@@ -17,42 +17,90 @@ use crate::brief_save::{brief_call, has_brief, truthy};
 /// Past this many layers a video is more than a rough first pass.
 pub(crate) const ROUGH_LAYERS: usize = 30;
 /// Number of most recent house-memory projects to steer fonts away from.
-pub(crate) const RECENT_HOUSE_PROJECTS: usize = 3;
+pub(crate) const RECENT_HOUSE_PROJECTS: usize = 15;
 const IDEA_SPINE: [&str; 6] = ["hook", "problem", "turn", "signature", "payoff", "end"];
 const APPROVING: &str = "<their words approving it>";
 
-/// The faces each kind of edit offers (engine/typeKinds.js KIND_FACES): what the kind is, and its
-/// pairs as (display, caption) families.
+/// The faces each kind of edit offers: what the kind is, and its
+/// curated pairs as (display, caption) families drawn from the open-foundry catalog
+/// (`assets/foundry-fonts.json`, `font_catalog.rs`) paired with clean readable body faces.
 struct KindFaces {
     about: &'static str,
-    pairs: [(&'static str, &'static str); 2],
+    pairs: &'static [(&'static str, &'static str)],
 }
 
 const ALL_KIND_NAMES: [&str; 4] = ["music", "lyric", "captions", "product"];
+
+const MUSIC_PAIRS: &[(&str, &str)] = &[
+    ("Big Shoulders", "Instrument Sans"),
+    ("Anybody", "Schibsted Grotesk"),
+    ("Commune Nuit Debout", "Absans"),
+    ("Mattone", "Commit Mono"),
+    ("Lment", "Necto Mono"),
+    ("Boeticher", "Ronzino"),
+    ("Trickster", "Apfel Grotezk"),
+    ("Typefesse", "Departure Mono"),
+];
+
+const LYRIC_PAIRS: &[(&str, &str)] = &[
+    ("Bodoni Moda", "Syne"),
+    ("Young Serif", "Familjen Grotesk"),
+    ("Mazius Display", "Absans"),
+    ("Ortica", "Ronzino"),
+    ("Sinistre", "Apfel Grotezk"),
+    ("Daubenton", "Commit Mono"),
+    ("Victorianna", "Sporting Grotesque"),
+    ("Mourier", "Necto Mono"),
+];
+
+const CAPTIONS_PAIRS: &[(&str, &str)] = &[
+    ("Syne", "Familjen Grotesk"),
+    ("Gloock", "Schibsted Grotesk"),
+    ("Apfel Grotezk", "Absans"),
+    ("Ronzino", "Commit Mono"),
+    ("Sporting Grotesque", "Necto Mono"),
+    ("Ribes", "Instrument Sans"),
+];
+
+/// Curated display+body pairings for product, SaaS, app, and trailer edits: 16 non-overlapping
+/// pairs drawing display and mono/grotesk faces from the 41-face open-foundry catalog
+/// (`assets/foundry-fonts.json`) so consecutive trailers do not recycle the same 2 pairs.
+const PRODUCT_PAIRS: &[(&str, &str)] = &[
+    ("Sporting Grotesque", "Absans"),
+    ("Apfel Grotezk", "Commit Mono"),
+    ("Ronzino", "Necto Mono"),
+    ("Ribes", "Instrument Sans"),
+    ("Mattone", "Hanken Grotesk"),
+    ("Mazius Display", "Schibsted Grotesk"),
+    ("Ortica", "Familjen Grotesk"),
+    ("Coconat", "DM Sans"),
+    ("Sprat", "Work Sans"),
+    ("Format 1452", "Manrope"),
+    ("Messapia", "Karla"),
+    ("Aujournuit Condensed", "Plus Jakarta Sans"),
+    ("Halibut", "Geist"),
+    ("Sneaky Times", "Departure Mono"),
+    ("Unbounded", "Courrrier"),
+    ("Syne", "Space Grotesk"),
+];
 
 fn kind_faces(kind: &str) -> Option<KindFaces> {
     Some(match kind {
         "music" => KindFaces {
             about: "a hard music edit (cut on the beat, AMV, hype)",
-            pairs: [
-                ("Big Shoulders", "Bricolage Grotesque"),
-                ("Anybody", "Schibsted Grotesk"),
-            ],
+            pairs: MUSIC_PAIRS,
         },
         "lyric" => KindFaces {
             about: "a lyric or kinetic type video",
-            pairs: [("Bodoni Moda", "Syne"), ("Young Serif", "Familjen Grotesk")],
+            pairs: LYRIC_PAIRS,
         },
         "captions" => KindFaces {
             about: "spoken-word captions (podcast, talk, interview)",
-            pairs: [
-                ("Syne", "Bricolage Grotesque"),
-                ("Gloock", "Schibsted Grotesk"),
-            ],
+            pairs: CAPTIONS_PAIRS,
         },
         "product" => KindFaces {
             about: "a product, car or app spot, or a trailer",
-            pairs: [("Unbounded", "Instrument Sans"), ("Syne", "Hanken Grotesk")],
+            pairs: PRODUCT_PAIRS,
         },
         _ => return None,
     })
@@ -124,13 +172,21 @@ pub(crate) fn ranked_kind_pairs(
     if !fresh_in_kind.is_empty() {
         return Some((entry.about, fresh_in_kind));
     }
+    let fresh_display_in_kind: Vec<(&'static str, &'static str)> = pairs
+        .iter()
+        .copied()
+        .filter(|p| !recent_fonts.contains(&p.0.to_ascii_lowercase()))
+        .collect();
+    if !fresh_display_in_kind.is_empty() {
+        return Some((entry.about, fresh_display_in_kind));
+    }
     let mut fresh_other: Vec<(&'static str, &'static str)> = Vec::new();
     for other_kind in ALL_KIND_NAMES {
         if other_kind == kind {
             continue;
         }
         if let Some(other) = kind_faces(other_kind) {
-            for pair in other.pairs {
+            for &pair in other.pairs {
                 if overlap(&pair) == 0 && !fresh_other.contains(&pair) {
                     fresh_other.push(pair);
                 }
@@ -297,7 +353,7 @@ pub(crate) fn sketch_picked_fonts(state: &AgentState) -> Option<(String, Option<
     None
 }
 
-/// The kind of edit words describe (typeKinds.js editKind), tried in the original's order.
+/// The kind of edit words describe, tried in the original's order.
 fn edit_kind(text: &str) -> Option<&'static str> {
     static KIND_WORDS: LazyLock<Vec<(&str, Regex)>> = LazyLock::new(|| {
         [
@@ -316,7 +372,7 @@ fn edit_kind(text: &str) -> Option<&'static str> {
         .map(|(kind, _)| *kind)
 }
 
-/// The brief's own words, joined (typeKinds.js briefWords).
+/// The brief's own words, joined.
 pub(crate) fn brief_words(brief: &Value) -> String {
     [
         "ask",
@@ -345,7 +401,7 @@ fn has_text(value: &Value) -> bool {
     value.as_str().is_some_and(|text| !text.trim().is_empty())
 }
 
-/// The first value that is not missing (JavaScript's `a ?? b`).
+/// Returns the first non-null value in `values`.
 fn first_set<'a>(values: &[&'a Value]) -> &'a Value {
     values
         .iter()
@@ -354,10 +410,18 @@ fn first_set<'a>(values: &[&'a Value]) -> &'a Value {
         .unwrap_or(&Value::Null)
 }
 
+/// A film asks its style bible for fonts once it has words: a text layer (or no project to read).
+pub(crate) fn has_words(doc: Option<&Document>) -> bool {
+    doc.is_none_or(|doc| {
+        (doc.scenes.iter().flat_map(|scene| &scene.layers))
+            .any(|layer| layer.layer_type == kino_schema::LayerType::Text)
+    })
+}
+
 /// "missing" (no spine, fonts, or idea and signature when the idea rule holds), "unapproved", or
 /// "locked" (the person's quote, or a waiver with a reason).
-pub(crate) fn direction_lock(spec: &Value, brief: &Value) -> &'static str {
-    if !non_empty_list(&spec["spine"]) || !non_empty_map(&spec["fonts"]) {
+pub(crate) fn direction_lock(spec: &Value, brief: &Value, words: bool) -> &'static str {
+    if !non_empty_list(&spec["spine"]) || (words && !non_empty_map(&spec["fonts"])) {
         return "missing";
     }
     let idea_rule = truthy(&brief["treatments"]["picked"])
@@ -509,6 +573,7 @@ pub(crate) fn lock_call_with_house(
             "<font: the face your references show; else for {about}: {}>",
             pairs
                 .iter()
+                .take(2)
                 .map(|(display, cap)| if caption { *cap } else { *display })
                 .collect::<Vec<_>>()
                 .join(" or ")
@@ -590,12 +655,13 @@ pub(crate) fn lock_call_with_house(
 /// Everything the lock still needs, in one list (lockNeeded's `left`): with the direction missing,
 /// the idea, its signature, the spine and the fonts the bible lacks; then always the person's
 /// approval or a waiver with a reason.
-pub(crate) fn lock_left(state: &AgentState) -> Vec<&'static str> {
+pub(crate) fn lock_left(state: &AgentState, doc: Option<&Document>) -> Vec<&'static str> {
     let empty = Value::Null;
     let brief = state.brief.as_ref().unwrap_or(&empty);
     let style = &brief["style"];
     let mut left = Vec::new();
-    if direction_lock(style, brief) == "missing" {
+    let words = has_words(doc);
+    if direction_lock(style, brief, words) == "missing" {
         let no_idea = !truthy(first_set(&[
             &style["idea"],
             &brief["fields"]["idea"]["text"],
@@ -610,7 +676,7 @@ pub(crate) fn lock_left(state: &AgentState) -> Vec<&'static str> {
         if !non_empty_list(&style["spine"]) {
             left.push("spine");
         }
-        if !non_empty_map(&style["fonts"]) {
+        if words && !non_empty_map(&style["fonts"]) {
             left.push("fonts");
         }
     }
@@ -641,7 +707,8 @@ pub(crate) fn lock_needed_with_house(
         return None;
     }
     let style = &brief["style"];
-    let lock = direction_lock(style, brief);
+    let words = has_words(doc);
+    let lock = direction_lock(style, brief, words);
     if lock == "locked" {
         return None;
     }
@@ -657,7 +724,8 @@ pub(crate) fn lock_needed_with_house(
         &brief["fields"]["idea"]["text"],
         &brief["treatments"]["picked"],
     ]));
-    let only_idea = no_idea || (non_empty_list(&style["spine"]) && non_empty_map(&style["fonts"]));
+    let fonts_done = !words || non_empty_map(&style["fonts"]);
+    let only_idea = no_idea || (non_empty_list(&style["spine"]) && fonts_done);
     let what = if only_idea {
         "idea + signature"
     } else if non_empty_list(&style["spine"]) {
@@ -665,10 +733,133 @@ pub(crate) fn lock_needed_with_house(
     } else {
         "spine + style bible"
     };
+    let mut call = lock_call_with_house(state, subject, false, house);
+    if !words && let Some(style) = call.pointer_mut("/input/fields/style") {
+        style.as_object_mut().map(|style| style.remove("fonts"));
+    }
     Some((
         format!("lock direction: {what} ({layers} layers built)"),
-        lock_call_with_house(state, subject, false, house),
+        call,
     ))
+}
+
+/// Resolve a `(display, body)` open-foundry font pair matched to `type_dna`, excluding families
+/// used in recent `HouseMemory` projects for `doc`.
+pub(crate) fn resolve_dna_font_pair(
+    svc: &crate::AgentService,
+    doc: &Document,
+    type_dna: &kino_schema::TypeDna,
+    kept_fonts: Option<&kino_text::FontRegistry>,
+) -> (
+    crate::font_like::FoundryTypeMatch,
+    crate::font_like::FoundryTypeMatch,
+) {
+    let house = svc.house().others(&doc.id, Some(&doc.name));
+    let recent = recent_house_fonts(&house, RECENT_HOUSE_PROJECTS);
+    let foundry = crate::font_like::load_foundry_catalog(svc);
+    crate::font_like::match_foundry_pair_for_type_dna(type_dna, &foundry, kept_fonts, &recent)
+}
+
+/// Rewrite a `set_font {from:"dna", ref?, layers?, scene?}` op into concrete `set_font` ops
+/// targeting the scene's display and/or body text layers with ink-matched open-foundry faces.
+pub(crate) fn expand_set_font_from_dna(
+    svc: &crate::AgentService,
+    doc: &Document,
+    op: &Value,
+    state: &AgentState,
+    active_dna: Option<&kino_schema::DirectionDna>,
+    kept_fonts: Option<&kino_text::FontRegistry>,
+) -> Result<(Vec<Value>, String), String> {
+    let (dna, source_label) =
+        crate::footage_compose::resolve_direction_dna(svc, state, op, active_dna)?;
+    let (display, body) = resolve_dna_font_pair(svc, doc, &dna.typography, kept_fonts);
+
+    let scene_id = op
+        .get("sceneId")
+        .or_else(|| op.get("scene"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| doc.scenes.first().map(|s| s.id.clone()))
+        .ok_or_else(|| "set_font {from:\"dna\"}: project has no scene.".to_string())?;
+    let scene = doc
+        .scenes
+        .iter()
+        .find(|s| s.id == scene_id)
+        .ok_or_else(|| format!("set_font {{from:\"dna\"}}: no scene \"{scene_id}\"."))?;
+
+    // Explicit layers if provided; otherwise split all text layers in the scene into display vs body.
+    let explicit_layers: Vec<String> = op
+        .get("layerIds")
+        .or_else(|| op.get("layers"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_else(|| {
+            op.get("layerId")
+                .or_else(|| op.get("layer"))
+                .and_then(Value::as_str)
+                .map(|id| vec![id.to_string()])
+                .unwrap_or_default()
+        });
+
+    let mut out_ops = Vec::new();
+    if !explicit_layers.is_empty() {
+        out_ops.push(json!({
+            "type": "set_font",
+            "sceneId": scene.id,
+            "layerIds": explicit_layers,
+            "family": display.family,
+            "weight": display.weight,
+            "style": display.style,
+        }));
+    } else {
+        let mut display_ids = Vec::new();
+        let mut body_ids = Vec::new();
+        for layer in &scene.layers {
+            if layer.layer_type != kino_schema::LayerType::Text {
+                continue;
+            }
+            let is_body = matches!(
+                layer.role,
+                Some(kino_schema::LayerRole::Caption | kino_schema::LayerRole::Body)
+            ) || (layer.role.is_none() && layer.font_size < 44.0);
+            if is_body {
+                body_ids.push(layer.id.clone());
+            } else {
+                display_ids.push(layer.id.clone());
+            }
+        }
+        if !display_ids.is_empty() {
+            out_ops.push(json!({
+                "type": "set_font",
+                "sceneId": scene.id,
+                "layerIds": display_ids,
+                "family": display.family,
+                "weight": display.weight,
+                "style": display.style,
+            }));
+        }
+        if !body_ids.is_empty() {
+            out_ops.push(json!({
+                "type": "set_font",
+                "sceneId": scene.id,
+                "layerIds": body_ids,
+                "family": body.family,
+                "weight": body.weight,
+                "style": body.style,
+            }));
+        }
+    }
+
+    let note = format!(
+        "set_font from {source_label}: display {} {} (distance {}), body {} {}",
+        display.family, display.weight as i64, display.distance, body.family, body.weight as i64
+    );
+    Ok((out_ops, note))
 }
 
 #[cfg(test)]
@@ -823,7 +1014,8 @@ mod tests {
     }
 
     #[test]
-    fn house_memory_rotates_kind_faces_using_last_three_projects() {
+    fn house_memory_rotates_kind_faces_using_recent_window_and_product_catalog_does_not_repeat() {
+        assert_eq!(RECENT_HOUSE_PROJECTS, 15);
         let rec = |id: &str, saved_at: &str, fonts: Vec<&str>| HouseMemoryRecord {
             project_id: id.to_string(),
             name: id.to_string(),
@@ -838,42 +1030,97 @@ mod tests {
             type_sig: Some(json!({ "family": fonts[0] })),
             extra: std::iter::once(("fonts".to_string(), json!(fonts))).collect(),
         };
-        let house = vec![
-            rec("old-1", "2026-01-01T00:00:00Z", vec!["big shoulders"]),
-            rec("p2", "2026-02-01T00:00:00Z", vec!["anybody"]),
-            rec("p3", "2026-03-01T00:00:00Z", vec!["syne"]),
-            rec("p4", "2026-04-01T00:00:00Z", vec!["gloock"]),
-        ];
+
+        // 16th-oldest project ages out once RECENT_HOUSE_PROJECTS (15) newer projects exist.
+        let mut house = vec![rec("oldest", "2026-01-01T00:00:00Z", vec!["big shoulders"])];
+        for i in 1..=RECENT_HOUSE_PROJECTS {
+            house.push(rec(
+                &format!("p{i}"),
+                &format!("2026-02-{:02}T00:00:00Z", i),
+                vec!["anybody"],
+            ));
+        }
         let recent = recent_house_fonts(&house, RECENT_HOUSE_PROJECTS);
         assert!(
             !recent.contains("big shoulders"),
-            "4th-oldest project should age out"
+            "16th-oldest project should age out"
         );
         assert!(recent.contains("anybody"));
         let (_, pairs) = ranked_kind_pairs("music", &recent).expect("music pairs");
-        assert_eq!(pairs, vec![("Big Shoulders", "Bricolage Grotesque")]);
+        assert_eq!(pairs[0], ("Big Shoulders", "Instrument Sans"));
 
-        // If every pair in `music` was used in the last 3 projects, fall back to fresh pairs from other kinds.
-        let both_used = vec![
-            rec(
-                "r1",
-                "2026-04-01T00:00:00Z",
-                vec!["big shoulders", "bricolage grotesque"],
-            ),
-            rec(
-                "r2",
-                "2026-04-02T00:00:00Z",
-                vec!["anybody", "schibsted grotesk"],
-            ),
-        ];
-        let recent_both = recent_house_fonts(&both_used, RECENT_HOUSE_PROJECTS);
-        let (_, fallback) = ranked_kind_pairs("music", &recent_both).expect("fallback pairs");
+        // If every pair in `music` was used in the recent window, fall back to fresh pairs from
+        // other kinds.
+        let all_music_used: Vec<HouseMemoryRecord> = MUSIC_PAIRS
+            .iter()
+            .enumerate()
+            .map(|(idx, (d, c))| {
+                rec(
+                    &format!("m{idx}"),
+                    &format!("2026-04-{:02}T00:00:00Z", idx + 1),
+                    vec![d, c],
+                )
+            })
+            .collect();
+        let recent_music = recent_house_fonts(&all_music_used, RECENT_HOUSE_PROJECTS);
+        let (_, fallback) = ranked_kind_pairs("music", &recent_music).expect("fallback pairs");
         assert!(
             fallback
                 .iter()
-                .all(|(d, c)| !recent_both.contains(&d.to_ascii_lowercase())
-                    && !recent_both.contains(&c.to_ascii_lowercase())),
+                .all(|(d, c)| !recent_music.contains(&d.to_ascii_lowercase())
+                    && !recent_music.contains(&c.to_ascii_lowercase())),
             "expected unused fallback pairs, got {fallback:?}"
+        );
+
+        // Across 12 consecutive product/SaaS trailers, direction_lock produces >= 10 distinct
+        // non-repeating (display, body) font pairs.
+        let mut prod_house: Vec<HouseMemoryRecord> = Vec::new();
+        let mut picked_pairs: Vec<(&'static str, &'static str)> = Vec::new();
+        let mut unique_pairs: HashSet<(&'static str, &'static str)> = HashSet::new();
+        for i in 1..=12usize {
+            let recent_prod = recent_house_fonts(&prod_house, RECENT_HOUSE_PROJECTS);
+            let (_, candidates) =
+                ranked_kind_pairs("product", &recent_prod).expect("product pairs");
+            let pair = candidates[0];
+            assert!(
+                unique_pairs.insert(pair),
+                "project {i} repeated font pair {pair:?} after {picked_pairs:?}"
+            );
+            picked_pairs.push(pair);
+            prod_house.push(rec(
+                &format!("saas-{i}"),
+                &format!("2026-05-{:02}T00:00:00Z", i),
+                vec![pair.0, pair.1],
+            ));
+        }
+        assert!(
+            unique_pairs.len() >= 10,
+            "expected >= 10 distinct product pairs across 12 projects, got {}",
+            unique_pairs.len()
+        );
+        assert_eq!(unique_pairs.len(), 12);
+
+        // Confirm open-foundry pairings match real families in assets/foundry-fonts.json.
+        let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+            .expect("repo root");
+        let foundry = crate::font_catalog::foundry(Some(repo_root));
+        assert!(
+            !foundry.is_empty(),
+            "expected foundry-fonts.json to load from repo root"
+        );
+        let foundry_names: HashSet<String> = foundry
+            .iter()
+            .map(|f| f.family.to_ascii_lowercase())
+            .collect();
+        let foundry_backed_product = PRODUCT_PAIRS
+            .iter()
+            .filter(|(d, _)| foundry_names.contains(&d.to_ascii_lowercase()))
+            .count();
+        assert!(
+            foundry_backed_product >= 12,
+            "expected >= 12 open-foundry display families in PRODUCT_PAIRS, got {foundry_backed_product}"
         );
     }
 }

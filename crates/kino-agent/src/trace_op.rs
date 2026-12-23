@@ -1,4 +1,4 @@
-//! `trace_image` (`backend/agent/trace-image.mjs`): a region of a picture becomes a group of
+//! `trace_image`: converts a picture region into a group of
 //! flat-color vector paths, one per color region, largest first, at the region's place and size in
 //! the scene. `kino_blocks::trace` traces; `kino_ops::import_svg_to_layers` makes the layers.
 
@@ -19,9 +19,9 @@ const WORK_PIXELS: f64 = 1920.0 * 1080.0;
 const OUTLINE_WIDTH: f64 = 2.0;
 
 /// Names the group and chooses its id before the edit runs, so later ops of the same edit can
-/// name it (`translate.mjs`): "trace", then "trace-2" when the scene has one.
+/// name it: "trace", then "trace-2" when the scene has one.
 pub fn prepare(obj: &mut Map<String, Value>, resolver: &mut RefResolver) {
-    // lines:true makes one path layer, "lines" (`line-art.mjs`), so no "<name> 1" to avoid.
+    // lines:true makes one path layer, "lines", so no "<name> 1" to avoid.
     let lines = obj.get("lines").and_then(Value::as_bool) == Some(true);
     let base = obj
         .get("name")

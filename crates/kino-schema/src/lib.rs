@@ -3,6 +3,8 @@
 
 pub mod animation;
 pub mod board;
+pub mod data_lists;
+pub mod dna;
 pub mod document;
 pub mod fps;
 pub mod layer;
@@ -23,30 +25,44 @@ use thiserror::Error;
 
 pub use animation::{
     AmountSpec, AnimatedValues, Animation, AnimationFillMode, AnimationKey, AudioBand,
-    AudioBehavior, BehaviorSpec, ComposedAnimation, CounterAnimation, DiscreteSpec, EasingSpec,
-    EffectAnimation, FollowBehavior, Handle2D, KeepStill, LoopBehavior, LoopMode, MotionPath,
-    MotionPathPoint, OscillateBehavior, OvershootBehavior, PresetMetadata, RampBehavior,
-    RandomizeBehavior, RandomizeMode, ResizeAnchor, ScatterSpec, ShadowChannel,
-    TextChangeAnimation, TextEffect, TextUnit, TextUnitOrder, TimedAnimation, VisibilityAnimation,
-    WaveShape, WiggleBehavior,
+    AudioBehavior, BehaviorSpec, ComposedAnimation, CounterAnimation, DiscreteSpec, EASING_FORMS,
+    EasingSpec, EffectAnimation, FollowBehavior, Handle2D, KeepStill, LoopBehavior, LoopMode,
+    MotionPath, MotionPathPoint, OscillateBehavior, OvershootBehavior, PresetMetadata,
+    RampBehavior, RandomizeBehavior, RandomizeMode, ResizeAnchor, ScatterSpec, ShadowChannel,
+    SpringPhysicsSpec, TextChangeAnimation, TextEffect, TextUnit, TextUnitOrder, TimedAnimation,
+    VARIABLE_FONT_AXIS_CHANNELS, VisibilityAnimation, WaveShape, WiggleBehavior,
+    animated_variable_font_axes, is_variable_font_axis_channel, variable_font_axis_bounds,
+    variable_font_axis_property, variable_font_axis_tag,
 };
 pub use board::{
     Board, BoardAlt, BoardCrop, BoardFollow, BoardInPoint, BoardLift, BoardMove, BoardMoveKind,
     BoardPacing, BoardShot, BoardSound, BoardSoundKeep, BoardSoundSpec, BoardSubject,
     BoardSubjectDetail, BoardText, BoardTextLine, BoardTextSpec, HoldUntil, normalize_board_value,
 };
+pub use data_lists::{MAX_DATA_LISTS, MAX_DATA_ROWS, is_list_name, read_rows};
+pub use dna::{
+    AccentDna, ActDna, ActRole, CameraCurveDna, CameraMoveKind, DNA_STYLE_DIM, DirectionDna,
+    DnaStyleVector, ExtractedMove, GradeActTint, GradeDna, GradePolarity, OklabBand,
+    REF_DNA_VERSION, RefDna, ShotDna, ShotScale, SoundDna, TransitionDna, TransitionKind,
+    TypeAnchorZone, TypeBackdropStyle, TypeDna, TypeRevealKind, camera_distribution,
+    transition_distribution,
+};
 pub use document::{
-    Brand, BrandColors, BrandFont, BrandLogo, BulkVariant, CheckWaiver, ClipLink,
+    Brand, BrandColors, BrandFont, BrandLogo, BulkVariant, CheckWaiver, ClipLink, ColorSpace,
     ComponentPlayback, Cue, CueBand, CueKind, Document, MotionFeel, Rhythm, Scene, SceneAssertion,
-    SceneFinish, SceneMove, SceneRest, SceneTemplate, SceneTrack, SceneVariant, SourceEntry,
-    TemplateField, VideoType, create_document, create_scene, create_scene_with_id,
+    SceneBend, SceneFinish, SceneMove, SceneRest, SceneTemplate, SceneTrack, SceneVariant,
+    SourceEntry, TemplateField, VideoType, create_document, create_scene, create_scene_with_id,
 };
 pub use fps::{FPS_HELP, FrameRate, NTSC_DEN, NTSC_NUMERATORS, NTSC_TOLERANCE};
 pub use layer::{
-    BoxStyleKind, ComponentVisibility, FillRule, FontStyle, Layer, LayerMove, LayerPin,
-    LayerRecipe, LayerRole, LayerType, LetterJitter, MaskMode, MediaFreeze, MediaInterpolation,
-    MediaPitch, PathBounds, PlaybackWindow, TextAlign, TextCase, TextLoop, TextRangeStyle,
-    TextResize, TextStyleRange, VerticalAlign, create_layer, create_layer_with_id,
+    AudioFxRack, BoxStyleKind, CameraSpec, ComponentVisibility, DelayFx, DepthCutSpec, EqBand,
+    FillRule, FontStyle, Layer, LayerMaterialKind, LayerMaterialSpec, LayerMove, LayerPin,
+    LayerRecipe, LayerRole, LayerType, LetterJitter, MAX_STEM_DROPOUT_WINDOWS,
+    MAX_TEXT_PATH_POINTS, MaskMode, MediaFreeze, MediaInterpolation, MediaPitch, ParametricEq4,
+    PathBounds, PlaybackWindow, ProceduralBackdropPreset, ProceduralBackdropSpec, ReverbFx,
+    SaturationFx, SidechainDuckFx, StandSpec, StemMixSpec, TextAlign, TextCase, TextLoop,
+    TextPathKind, TextPathSpec, TextRangeStyle, TextResize, TextStyleRange, TimeBend,
+    TransientShaperFx, VerticalAlign, create_layer, create_layer_with_id,
 };
 pub use limits::*;
 pub use migrate::{migrate_document_value, migrate_layers_value, migrate_scene_value};

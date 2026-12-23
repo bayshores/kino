@@ -1,5 +1,4 @@
-//! Animation, easing, behavior, motion path, text effect, and composed group types,
-//! ported 1:1 from `engine/schema.js`, `engine/easing.js`, `engine/behavior.js`, and `engine/modelAnimations.js`.
+//! Animation, easing, behavior, motion path, text effect, and composed group types.
 
 use std::collections::BTreeMap;
 
@@ -20,8 +19,97 @@ impl Default for EasingSpec {
     }
 }
 
+/// Every way to write an easing, for refusals and `library {topic:"easings"}`.
+pub const EASING_FORMS: &str = "linear, smooth, natural, ease-in, ease-out, in-out, quart-out, expo-out, back-out, overshoot, elastic, bounce, impulse, swing, spring, steps; the CSS names ease, easeIn/easeOut/easeInOut + Sine, Quad, Cubic, Quart, Quint, Expo, Circ or Back (easeOutCubic); \"cubic-bezier(0.35,0.12,0.2,1)\" or [0.35,0.12,0.2,1]";
+
+/// `cubic-bezier(x1, y1, x2, y2)` as CSS writes it; None when the text is something else.
+fn css_bezier(raw: &str) -> Option<Result<[f64; 4], String>> {
+    let lower = raw.trim().to_ascii_lowercase();
+    let inside = lower
+        .strip_prefix("cubic-bezier")
+        .or_else(|| lower.strip_prefix("cubicbezier"))
+        .or_else(|| lower.strip_prefix("bezier"))?
+        .trim()
+        .strip_prefix('(')?
+        .strip_suffix(')')?;
+    let points: Option<Vec<f64>> = inside.split(',').map(|n| n.trim().parse().ok()).collect();
+    Some(
+        points
+            .and_then(|points| <[f64; 4]>::try_from(points).ok())
+            .ok_or_else(|| {
+                format!(
+                    "easing \"{raw}\" needs four numbers, like cubic-bezier(0.35, 0.12, 0.2, 1)"
+                )
+            }),
+    )
+}
+
+/// The easing names CSS and animation libraries share (easeOutCubic, cubic.inOut, power2.out),
+/// from letters and digits only, as the curve each one stands for.
+fn common_easing(token: &str) -> Option<EasingSpec> {
+    let named = |name: &str| Some(EasingSpec::Named(name.to_string()));
+    if token == "ease" {
+        return Some(EasingSpec::CubicBezier([0.25, 0.1, 0.25, 1.0]));
+    }
+    let rest = token.replacen("ease", "", 1);
+    let (direction, family) = ["inout", "in", "out"]
+        .iter()
+        .enumerate()
+        .find_map(|(i, d)| {
+            let family = rest.strip_prefix(d).or_else(|| rest.strip_suffix(d))?;
+            Some((i, family))
+        })?;
+    // In and out, in, out.
+    let curves = match family {
+        "sine" => [
+            [0.37, 0.0, 0.63, 1.0],
+            [0.12, 0.0, 0.39, 0.0],
+            [0.61, 1.0, 0.88, 1.0],
+        ],
+        "quad" | "power1" => [
+            [0.45, 0.0, 0.55, 1.0],
+            [0.11, 0.0, 0.5, 0.0],
+            [0.5, 1.0, 0.89, 1.0],
+        ],
+        "cubic" | "power2" => [
+            [0.65, 0.0, 0.35, 1.0],
+            [0.32, 0.0, 0.67, 0.0],
+            [0.33, 1.0, 0.68, 1.0],
+        ],
+        "quart" | "power3" => [
+            [0.76, 0.0, 0.24, 1.0],
+            [0.5, 0.0, 0.75, 0.0],
+            [0.25, 1.0, 0.5, 1.0],
+        ],
+        "quint" | "power4" => [
+            [0.83, 0.0, 0.17, 1.0],
+            [0.64, 0.0, 0.78, 0.0],
+            [0.22, 1.0, 0.36, 1.0],
+        ],
+        "expo" => [
+            [0.87, 0.0, 0.13, 1.0],
+            [0.7, 0.0, 0.84, 0.0],
+            [0.16, 1.0, 0.3, 1.0],
+        ],
+        "circ" => [
+            [0.85, 0.0, 0.15, 1.0],
+            [0.55, 0.0, 1.0, 0.45],
+            [0.0, 0.55, 0.45, 1.0],
+        ],
+        "back" => [
+            [0.68, -0.6, 0.32, 1.6],
+            [0.36, 0.0, 0.66, -0.56],
+            [0.34, 1.56, 0.64, 1.0],
+        ],
+        "elastic" if direction == 2 => return named("elastic"),
+        "bounce" if direction == 2 => return named("bounce"),
+        _ => return None,
+    };
+    Some(EasingSpec::CubicBezier(curves[direction]))
+}
+
 impl EasingSpec {
-    /// Canonicalize an easing name or cubic bezier curve, matching `engine/easing.js`.
+    /// Canonicalize an easing name or cubic bezier curve.
     pub fn normalize(&self) -> Result<Self, String> {
         match self {
             Self::CubicBezier(curve) => {
@@ -69,10 +157,17 @@ impl EasingSpec {
                     "overshoot" => "overshoot",
                     "impulse" => "impulse",
                     "swing" => "swing",
-                    "spring" => "spring",
+                    "spring" | "springphysics" => "spring",
                     "steps" | "stepped" => "steps",
                     "backout" | "easeoutback" | "outback" => "back-out",
-                    _ => return Err(format!("unsupported easing \"{raw}\"")),
+                    other => {
+                        if let Some(points) = css_bezier(raw) {
+                            return points.and_then(|curve| Self::CubicBezier(curve).normalize());
+                        }
+                        return common_easing(other).ok_or_else(|| {
+                            format!("unsupported easing \"{raw}\": use {EASING_FORMS}")
+                        });
+                    }
                 };
                 Ok(Self::Named(canonical.to_string()))
             }
@@ -108,9 +203,157 @@ impl EasingSpec {
             Self::CubicBezier(curve) => serde_json::json!(curve),
         }
     }
+
+    /// Construct the canonical `"spring"` named easing spec.
+    pub fn spring() -> Self {
+        Self::Named("spring".to_string())
+    }
+
+    /// True when this easing uses the spring physics solver (`"spring"`).
+    pub fn is_spring(&self) -> bool {
+        matches!(self, Self::Named(name) if name == "spring")
+    }
 }
 
-/// Map of animated property names to their JSON values (`Values` in `engine/schema.js`).
+fn default_spring_stiffness() -> f64 {
+    180.0
+}
+
+fn default_spring_damping() -> f64 {
+    22.0
+}
+
+fn default_spring_mass() -> f64 {
+    1.0
+}
+
+/// Continuous-velocity damped harmonic oscillator spring physics parameters.
+///
+/// Can be attached to `BehaviorSpec::spring` or top-level `"spring"` on a `TimedAnimation`
+/// (typically paired with `EasingSpec::Named("spring")`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpringPhysicsSpec {
+    #[serde(default = "default_spring_stiffness")]
+    pub stiffness: f64,
+    #[serde(default = "default_spring_damping")]
+    pub damping: f64,
+    #[serde(default = "default_spring_mass")]
+    pub mass: f64,
+    #[serde(default)]
+    pub initial_velocity: f64,
+}
+
+impl Default for SpringPhysicsSpec {
+    fn default() -> Self {
+        Self {
+            stiffness: default_spring_stiffness(),
+            damping: default_spring_damping(),
+            mass: default_spring_mass(),
+            initial_velocity: 0.0,
+        }
+    }
+}
+
+impl SpringPhysicsSpec {
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.stiffness.is_finite() || self.stiffness < 1.0 || self.stiffness > 10_000.0 {
+            return Err("spring.stiffness must be a number between 1 and 10000".to_string());
+        }
+        if !self.damping.is_finite() || self.damping < 0.1 || self.damping > 1_000.0 {
+            return Err("spring.damping must be a number between 0.1 and 1000".to_string());
+        }
+        if !self.mass.is_finite() || self.mass < 0.05 || self.mass > 100.0 {
+            return Err("spring.mass must be a number between 0.05 and 100".to_string());
+        }
+        if !self.initial_velocity.is_finite()
+            || self.initial_velocity < -10_000.0
+            || self.initial_velocity > 10_000.0
+        {
+            return Err(
+                "spring.initialVelocity must be a number between -10000 and 10000".to_string(),
+            );
+        }
+        Ok(())
+    }
+
+    pub fn from_value(value: &Value) -> Result<Self, String> {
+        let spec: Self =
+            serde_json::from_value(value.clone()).map_err(|e| format!("spring: {e}"))?;
+        spec.validate()?;
+        Ok(spec)
+    }
+
+    pub fn to_value(&self) -> Value {
+        serde_json::to_value(self).expect("SpringPhysicsSpec serializes")
+    }
+
+    /// Dimensionless damping ratio `zeta = c / (2 * sqrt(k * m))`.
+    pub fn damping_ratio(&self) -> f64 {
+        let denom = 2.0 * (self.stiffness.max(1e-6) * self.mass.max(1e-6)).sqrt();
+        self.damping / denom
+    }
+}
+
+/// Supported animatable variable-font axis property names in `AnimatedValues` (`from`/`to`/`keys`).
+pub const VARIABLE_FONT_AXIS_CHANNELS: [&str; 4] = ["fontWght", "fontWdth", "fontOpsz", "fontSlnt"];
+
+/// Map an animatable variable-font property name (`fontWght`, `fontWdth`, `fontOpsz`, `fontSlnt`)
+/// to its four-character OpenType variation axis tag (`wght`, `wdth`, `opsz`, `slnt`).
+pub fn variable_font_axis_tag(property: &str) -> Option<&'static str> {
+    match property {
+        "fontWght" => Some("wght"),
+        "fontWdth" => Some("wdth"),
+        "fontOpsz" => Some("opsz"),
+        "fontSlnt" => Some("slnt"),
+        _ => None,
+    }
+}
+
+/// Map a four-character OpenType variation axis tag (`wght`, `wdth`, `opsz`, `slnt`)
+/// to its animatable property channel name.
+pub fn variable_font_axis_property(tag: &str) -> Option<&'static str> {
+    match tag {
+        "wght" => Some("fontWght"),
+        "wdth" => Some("fontWdth"),
+        "opsz" => Some("fontOpsz"),
+        "slnt" => Some("fontSlnt"),
+        _ => None,
+    }
+}
+
+/// Inclusive valid numeric range `(min, max)` for an animatable variable-font axis channel.
+pub fn variable_font_axis_bounds(property: &str) -> Option<(f64, f64)> {
+    match property {
+        "fontWght" => Some((1.0, 1000.0)),
+        "fontWdth" => Some((25.0, 200.0)),
+        "fontOpsz" => Some((6.0, 144.0)),
+        "fontSlnt" => Some((-90.0, 90.0)),
+        _ => None,
+    }
+}
+
+/// True when `property` is one of the supported animated variable-font axis channels.
+pub fn is_variable_font_axis_channel(property: &str) -> bool {
+    variable_font_axis_tag(property).is_some()
+}
+
+/// Extract finite animated variable-font axis overrides from an `AnimatedValues` map keyed by
+/// their four-character OpenType axis tag (`wght`, `wdth`, `opsz`, `slnt`).
+pub fn animated_variable_font_axes(values: &AnimatedValues) -> BTreeMap<&'static str, f64> {
+    let mut out = BTreeMap::new();
+    for (key, val) in values {
+        if let Some(tag) = variable_font_axis_tag(key)
+            && let Some(num) = val.as_f64()
+            && num.is_finite()
+        {
+            out.insert(tag, num);
+        }
+    }
+    out
+}
+
+/// Map of animated property names to their JSON values.
 pub type AnimatedValues = BTreeMap<String, Value>;
 
 /// One keyframe in a custom animation's `keys` array (`3..=64` entries).
@@ -155,7 +398,7 @@ pub struct MotionPath {
     pub extra: BTreeMap<String, Value>,
 }
 
-/// Anchor point for a Resize animation (`engine/resizeAnchor.js`).
+/// Anchor point for a Resize animation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ResizeAnchor {
@@ -181,7 +424,7 @@ pub enum TextUnit {
     Lines,
 }
 
-/// Ordering of per-unit staggered text animations (`engine/textTiming.js`).
+/// Ordering of per-unit staggered text animations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TextUnitOrder {
@@ -209,7 +452,7 @@ pub struct ScatterSpec {
     pub seed: Option<f64>,
 }
 
-/// Shadow channel selector (`engine/shadowChannels.js`).
+/// Shadow channel selector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ShadowChannel {
@@ -250,7 +493,7 @@ pub struct PresetMetadata {
     pub extra: BTreeMap<String, Value>,
 }
 
-/// Scalar or per-property amount used by declarative behaviors (`engine/behavior.js`).
+/// Scalar or per-property amount used by declarative behaviors.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum AmountSpec {
@@ -411,7 +654,7 @@ pub struct LoopBehavior {
     pub mode: LoopMode,
 }
 
-/// Declarative motion behavior attached to a timed or effect animation (`engine/behavior.js`).
+/// Declarative motion behavior attached to a timed or effect animation.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BehaviorSpec {
@@ -429,6 +672,8 @@ pub struct BehaviorSpec {
     pub audio: Option<AudioBehavior>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overshoot: Option<OvershootBehavior>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spring: Option<SpringPhysicsSpec>,
     #[serde(rename = "loop", default, skip_serializing_if = "Option::is_none")]
     pub loop_mode: Option<LoopBehavior>,
     #[serde(flatten)]
@@ -523,6 +768,35 @@ pub struct TimedAnimation {
     pub extra: BTreeMap<String, Value>,
 }
 
+impl TimedAnimation {
+    /// Return spring physics parameters from `behavior.spring` or top-level `extra["spring"]`.
+    pub fn spring_physics(&self) -> Option<SpringPhysicsSpec> {
+        if let Some(spec) = self.behavior.as_ref().and_then(|b| b.spring) {
+            return Some(spec);
+        }
+        self.extra
+            .get("spring")
+            .and_then(|v| SpringPhysicsSpec::from_value(v).ok())
+    }
+
+    /// Set or clear spring physics parameters on this animation (`behavior.spring`).
+    pub fn set_spring_physics(&mut self, spec: Option<SpringPhysicsSpec>) {
+        self.extra.remove("spring");
+        match spec {
+            Some(s) => {
+                self.behavior
+                    .get_or_insert_with(BehaviorSpec::default)
+                    .spring = Some(s);
+            }
+            None => {
+                if let Some(ref mut behavior) = self.behavior {
+                    behavior.spring = None;
+                }
+            }
+        }
+    }
+}
+
 /// Instant visibility toggle (`hide` or `show`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -599,7 +873,7 @@ pub struct ComposedAnimation {
     pub extra: BTreeMap<String, Value>,
 }
 
-/// Ranged effect hold mode (`engine/schema.js`).
+/// Ranged effect hold mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum KeepStill {
@@ -625,6 +899,19 @@ pub struct EffectAnimation {
     pub from: Option<BTreeMap<String, Value>>,
     #[serde(default)]
     pub to: BTreeMap<String, Value>,
+    /// The GPU program an effect of kind `program` runs (WGSL, see `kino-program`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    /// The layers that program reads: its input name to a layer id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub inputs: BTreeMap<String, String>,
+    /// The lists of numbers it reads: the name in its code to the list's own (`set_data`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub data: BTreeMap<String, String>,
+    /// For effect `program`: the 3D model files the code reads, by the names it gives them
+    /// (`//! model bust`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub models: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_still: Option<KeepStill>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -721,5 +1008,13 @@ impl Animation {
             Self::Effect(a) => a.enabled,
         };
         flag != Some(false)
+    }
+
+    /// Return spring physics parameters if this is a timed animation with spring settings.
+    pub fn spring_physics(&self) -> Option<SpringPhysicsSpec> {
+        match self {
+            Self::In(a) | Self::Out(a) | Self::Custom(a) => a.spring_physics(),
+            _ => None,
+        }
     }
 }

@@ -14,10 +14,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-/// Estimated Claude characters per token for JSON payloads (matches `backend/meter.mjs`).
+/// Estimated Claude characters per token for JSON payloads.
 pub const JSON_CHARS_PER_TOKEN: f64 = 2.1;
 
-/// Estimated Claude characters per token for prose or markdown (matches `backend/meter.mjs`).
+/// Estimated Claude characters per token for prose or markdown.
 pub const PROSE_CHARS_PER_TOKEN: f64 = 2.5;
 
 /// Environment variable naming an explicit agent session.
@@ -96,7 +96,7 @@ pub struct ResolvedSession {
     pub parent_program: Option<String>,
 }
 
-/// Validate or normalize an explicit `KINO_AGENT_SESSION` value (matches `agent-session.mjs`).
+/// Validate or normalize an explicit `KINO_AGENT_SESSION` value.
 ///
 /// Valid names (3 to 32 of `A-Z`, `a-z`, `0-9`, `_`, `-`) stay unchanged; anything else is
 /// sanitized, and names outside 3..=32 characters keep up to 23 characters plus an 8-hex-char

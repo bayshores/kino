@@ -25,7 +25,7 @@ pub struct LiveConnection {
     pub explicit: bool,
 }
 
-/// Default `runtime.json` location matching `backend/agent/client.mjs`.
+/// Default `runtime.json` location.
 pub fn default_runtime_file() -> PathBuf {
     if let Ok(explicit) = std::env::var("KINO_RUNTIME_FILE")
         && !explicit.is_empty()
@@ -296,8 +296,8 @@ pub async fn dispatch_verb(
     by_you: bool,
     data_dir_opt: Option<&Path>,
 ) -> Result<ToolResponse, CliError> {
-    // CLI `look` saves images to disk and prints paths instead of inline blobs.
-    if verb == ToolVerb::Look
+    // CLI `look` and `library` save images to disk and print paths instead of inline blobs.
+    if matches!(verb, ToolVerb::Look | ToolVerb::Library)
         && let Value::Object(ref mut map) = input
     {
         map.entry("inline".to_string())
@@ -340,18 +340,22 @@ pub async fn dispatch_verb(
         }
     }
 
-    // With no kino running, the render runs in this process and would end with it: wait for it.
+    // A render typed in a terminal waits for its file, unless the call says wait:false: the job
+    // then goes on in its own process.
     if verb == ToolVerb::Render
         && let Value::Object(ref mut map) = input
     {
-        map.insert("wait".to_string(), Value::Bool(true));
+        map.entry("wait").or_insert(Value::Bool(true));
     }
     let data_dir = data_dir_opt
         .map(Path::to_path_buf)
         .unwrap_or_else(default_data_dir);
+    kino_agent::background::ends_with_the_call();
     let service = AgentService::open(ServiceConfig::new(data_dir))?;
     let caller = build_caller_context(project, by_you, session_id);
-    Ok(dispatch_in_process(&service, verb, input, caller).await)
+    let answer = dispatch_in_process(&service, verb, input, caller).await;
+    kino_agent::background::settled().await;
+    Ok(answer)
 }
 
 /// Checks whether a live server responds to `/api/health`.

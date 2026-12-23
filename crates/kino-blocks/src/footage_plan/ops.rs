@@ -1,4 +1,4 @@
-//! The edit ops for a footage plan (`engine/footage/ops.js`): plain kino ops (add_layer,
+//! The edit ops for a footage plan: plain kino ops (add_layer,
 //! group_layers, add_animation, duck_audio) and building blocks (move, recipe), in the order they
 //! stack: shots, transitions, hits, title, captions, end card, sound. compose {footage} runs them
 //! as one edit, so every layer is a normal layer an agent can change afterwards.
@@ -11,7 +11,7 @@ use super::{jmax, jmin, round, whole};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 
-/// A number as the original's JSON carries it: whole numbers as integers, NaN and infinities as null.
+/// Formats a floating-point number for plan JSON: whole numbers as integers, non-finite values as null.
 pub fn num(value: f64) -> Value {
     if !value.is_finite() {
         return Value::Null;
@@ -90,7 +90,12 @@ fn move_lead(name: &str) -> f64 {
     match name {
         "zoom-through" => 0.5,
         "whip-pan" => 0.25,
+        "whip-zoom" | "whip-spin" => 0.28,
         "mask-through-shape" => 0.2,
+        "subject-matte-wipe" => 0.32,
+        "shape-wipe" => 0.3,
+        "film-burn" | "light-leak" => 0.3,
+        "match-motion" => 0.2,
         _ => f64::NAN,
     }
 }
@@ -289,6 +294,7 @@ pub fn footage_ops(plan: &Value, clips: &Map<String, Value>, scene: Option<&str>
     let null = Value::Null;
     let clip_of = |key: &str| clips.get(key).unwrap_or(&null);
     let title = present(plan, "title");
+    let palette = super::treatments::resolve_palette(Some(plan), 1.0);
 
     for shot in shots {
         let clip = clip_of(&text(shot, "clip"));
@@ -424,12 +430,16 @@ pub fn footage_ops(plan: &Value, clips: &Map<String, Value>, scene: Option<&str>
             && title.get("kind").and_then(Value::as_str) == Some("push-through-type")
         {
             let at = f(title, "at");
-            push(
-                &mut ops,
-                json!({"op": "add_layer", "layerType": "rectangle", "name": "title-card",
-                       "properties": {"x": 0, "y": 0, "width": num(w), "height": num(h), "fill": "#0A0A0C"},
-                       "animations": [show(at), hide(at + f(title, "dur"))]}),
-            );
+            let skip_card = palette.as_ref().is_some_and(|p| p.transparent_title_card);
+            if !skip_card {
+                let card_fill = palette.as_ref().map(|p| p.bg.as_str()).unwrap_or("#0A0A0C");
+                push(
+                    &mut ops,
+                    json!({"op": "add_layer", "layerType": "rectangle", "name": "title-card",
+                           "properties": {"x": 0, "y": 0, "width": num(w), "height": num(h), "fill": card_fill},
+                           "animations": [show(at), hide(at + f(title, "dur"))]}),
+                );
+            }
         }
         let accents: Vec<f64> = shot
             .get("accents")
@@ -698,12 +708,29 @@ pub fn footage_ops(plan: &Value, clips: &Map<String, Value>, scene: Option<&str>
             op["from"] = json!(from);
             op["to"] = json!(to);
             let focus = match name.as_str() {
-                "mask-through-shape" => point(shot),
-                "zoom-through" => point(previous),
+                "mask-through-shape" | "subject-matte-wipe" => point(shot),
+                "zoom-through" | "whip-zoom" => point(previous),
                 _ => None,
             };
             if let Some(point) = focus {
                 op["point"] = point;
+            }
+            if name == "shape-wipe" {
+                let shape = match kind.as_str() {
+                    "clock-wipe" => "clock",
+                    "diamond-wipe" => "diamond",
+                    "barn-wipe" => "barn",
+                    _ => "iris",
+                };
+                op["shape"] = json!(shape);
+                op["edge"] = json!("glow");
+            }
+            if matches!(
+                name.as_str(),
+                "film-burn" | "light-leak" | "subject-matte-wipe"
+            ) && let Some(p) = &palette
+            {
+                op["color"] = json!(p.accent);
             }
             push(&mut ops, op);
             continue;
@@ -796,7 +823,7 @@ pub fn footage_ops(plan: &Value, clips: &Map<String, Value>, scene: Option<&str>
                 }
             }
             "flash" => {
-                // Sized by the leaving shot's brightness (plan.js flashPeak).
+                // Sized by the leaving shot's brightness.
                 let peak = present(into, "peak").cloned().unwrap_or(json!(0.9));
                 push(
                     &mut ops,
@@ -830,7 +857,7 @@ pub fn footage_ops(plan: &Value, clips: &Map<String, Value>, scene: Option<&str>
                     }
                 };
                 let (from_x, to_x) = (box_of(previous), box_of(shot));
-                // The way the incoming footage moves, measured (plan.js), else one steady way.
+                // The way the incoming footage moves, measured, else one steady way.
                 let direction = present(into, "direction")
                     .and_then(Value::as_f64)
                     .unwrap_or(-1.0);
@@ -1181,11 +1208,13 @@ pub fn footage_ops(plan: &Value, clips: &Map<String, Value>, scene: Option<&str>
         let dur = f(title, "dur");
         let words = title.get("text").cloned().unwrap_or(Value::Null);
         if title.get("kind").and_then(Value::as_str) == Some("push-through-type") {
-            push(
-                &mut ops,
-                json!({"op": "move", "name": "push-through-type", "id": "title", "text": words,
-                       "next": format!("shot-{}", super::js_num(f(title, "over"))), "at": num(at), "dur": num(dur)}),
-            );
+            let mut op = json!({"op": "move", "name": "push-through-type", "id": "title", "text": words,
+                       "next": format!("shot-{}", super::js_num(f(title, "over"))), "at": num(at), "dur": num(dur)});
+            if let Some(p) = &palette {
+                op["color"] = json!(p.text);
+                op["accent"] = json!(p.accent);
+            }
+            push(&mut ops, op);
         } else {
             let mut op = json!({"op": "recipe", "name": "headline-reveal", "id": "title", "text": words,
                                 "at": num(round(at + 0.1)), "dur": num(round(dur + 0.4))});
@@ -1254,7 +1283,7 @@ pub fn footage_ops(plan: &Value, clips: &Map<String, Value>, scene: Option<&str>
         op["at"] = num(round(at));
         push(&mut ops, op);
     }
-    // ---- the deck's made graphics (cards.js) ------------------------------------------------------
+    // ---- the deck's made graphics ------------------------------------------------------
     let cards = plan
         .get("cards")
         .and_then(|c| c.get("ops"))

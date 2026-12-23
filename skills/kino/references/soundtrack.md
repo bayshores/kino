@@ -2,9 +2,9 @@
 
 Pick music for the story's emotional shape, not genre alone: tone and lane first (driving
 electronic, hip-hop, cinematic...), then the song whose shape fits the cut. kino finds, measures
-and lines up songs against story beats; you pick and say why. Licensed Creative Commons music
-(Openverse, Internet Archive) is default when web search is on, plus built-in CC BY 4.0 tracks
-(sound-library guide). Optional YouTube search via yt-dlp runs only when asked.
+and lines up songs against story beats; you pick and say why. Creative Commons songs
+from Wikimedia Commons are always there, plus built-in CC BY 4.0 tracks (sound-library guide);
+Openverse and Internet Archive join when the person turns on "Find music and clips online" in Settings. Optional YouTube search via yt-dlp runs only when asked.
 
 Contents: Principles · Named song · Search · Measure and compare · Note your verdict · No music · Hear the mix · More like a song · Brief and lanes
 
@@ -19,26 +19,28 @@ Contents: Principles · Named song · Search · Measure and compare · Note your
 - Speech needs room: quieter under a spoken line.
 - Cut the song to the edit's beats (start it later, end on a section change) when the
   story needs its own timing; cut the edit to the song only when the music is the story.
-- Prefer the person's own tracks or CC music. If they ask for a YouTube track (`source:"youtube"`,
-  `song:"..."` or `yt:<id>`), `project {action:"import", file:"yt:<id>"}` imports WAV with source
-  metadata so they can verify rights before publishing.
+- Prefer the person's own tracks or CC music. A YouTube track they ask for keeps its source, so they
+  can check its rights before publishing.
 
 ## Named song
 
 A song the person names is the song: `library {topic:"soundtrack", song:"Night Drive by Example Artist"}`
 ("Artist - Title", a YouTube link or `yt:<id>` too) finds the upload ("- Topic" first), marks it
-picked and measures it in the background; then import it.
+picked and measures it in the background; then `project {action:"import", file:"yt:<id>"}` brings in the
+whole song with its credit.
 
 ## Search
 
-Openverse and Internet Archive (CC music) are searched by default when Settings web search is on
-(cached a day). Pass `source:"youtube"` only when asked to search YouTube via optional yt-dlp.
+Wikimedia Commons is searched always, Openverse and Internet Archive too with "Find music and clips
+online" on in Settings (the person's switch; cached a day). A tempo in the words ("170 bpm") puts the
+styles that run near it first; measure to know the real tempo. Commons is often busy: kino asks again for about 10 s, then
+uses an older answer; a search that finds no song with all the words lists the closest of kino's own tracks. Pass `source:"youtube"` only when asked to search YouTube via optional yt-dlp.
 
 ```json
 {"tool":"library","topic":"soundtrack","search":"tense cinematic build, 120 bpm"}
 ```
 
-`source:"openverse"`, `"archive"` or `"youtube"` asks only one. Ids are `openverse:<id>`,
+`source:"commons"`, `"openverse"`, `"archive"` or `"youtube"` asks only one. Ids are `commons:<id>`, `openverse:<id>`,
 `archive:<item>/<file>` or `yt:<id>`.
 YouTube results (`source:"youtube"`) skip reviews, live sets, lyric, slowed and mix uploads (unless
 asked), repeats, and non-songs (type beats, BPM drills, gameplay, hour mixes). A video keeps 24
@@ -51,7 +53,7 @@ candidates; measured, noted and picked songs stay.
 ```
 
 kino downloads one song at a time (4 min max), finds tempo and beat grid ("130 bpm (or 65)" is the
-other octave), loudness curve (0 to 100/s), sections (intro, build, drop, break, outro), `sound:`
+other octave), loudness (LUFS, and 0 to 100 for each part), sections (intro, build, drop, break, outro), `sound:`
 fingerprint (groove; bass, brightness, density, dynamics, vocals 0-100) and vocal spans
 (whisper.cpp; a guess without it), then deletes it, keeping a short preview (whole song, or 90 s
 build through drop). The reply lines it up to beats: start window holding fit_music's drop with
@@ -84,22 +86,26 @@ the best song least like those above it, so the top 3 cover several lanes. Fit r
 verdict is `pick`, `maybe` or `no`. The person sees the candidates on the inspire screen (source,
 tempo, fit, energy curve, your verdict and why) and marks songs "use" or "no"
 (only they can; you hear it in your inbox); both are kept as their taste. Then
-import it: `project {action:"import", file:"<yt:, openverse: or archive: id>"}`.
+import it: `project {action:"import", file:"<the song's id>"}`.
 
 ## No music, and the sound stop
 
 A video of 10 s or more with no song under it is never silent by accident:
 - `check` warns `no_music` (no audio layer kino hears a beat in, and none playing 30% of the
   video that is not a transcribed voice). Its fix is the next call: a named song, a search or explore.
-- The sound stop refuses (`music_first`) until you found and measured 2 songs when web search is on.
-  With web search off, use kino's built-in library (`library {topic:"music"}`) or ask: "No music yet:
+- The sound stop refuses (`music_first`) until you found and measured 2 songs when that switch is on.
+  With it off, use a Commons song, kino's built-in library (`library {topic:"music"}`) or ask: "No music yet:
   name a song or artist, send a track, or keep it silent." A plain approval ("your call", "ok") passes it as
   "silent by the person's call": say exactly that in your final message, never that they asked for silence.
 - Search found nothing: `waive_check {code:"no_music", target:"*", reason}`. The person asked
   for silence: add `quote` (their words). Your own waiver never skips measuring found songs.
 
-## Hear the mix in numbers
+## See the mix, and hear it in numbers
 
+`look {mode:"audio", from?, to?, layer?}` draws it: frames, every pitch of the mix under them, a row for
+each layer, and in words the cuts nothing starts on. Does it fill, thin out and stop where the story does?
+A whole song, placed or not: `look {mode:"motion", ref:"sound", layer:"<the import's id or name, or a layer>"}`
+gives its tempo, parts with energy, drops, loudest hits, quiet parts and where two pieces join on the beat.
 `look {mode:"motion", ref:"sound"}` (the CLI also takes `mode:"sound"`) measures the mix (nothing
 is played): short-term loudness every 0.5 s (`st:`), each beat's level, each spoken line in LU over
 the music (under 6 is flagged; 8 to 10 is good), the songs' sections and the ducking dips, one graph.
@@ -144,7 +150,6 @@ the background.
 {"tool":"library","topic":"soundtrack","explore":true}
 ```
 
-`explore:{lanes:4..6, per:2..3}` sets how many. The answer lists each queued song with its lane and
-tag; about a minute. Measuring runs one song at a time (about 20 s each): wait, then
+`explore:{lanes:4..6, per:2..3}` sets how many; the answer lists them in about a minute. Measuring runs one song at a time (about 20 s each): wait, then
 `library {topic:"soundtrack"}` ranks them (a song still "not measured" is not done). Exploring again
 skips songs already kept. The person picks the lane on the music tab.

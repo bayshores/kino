@@ -1,12 +1,12 @@
-//! Reference edits saved to a project with their frames, as the original's inspire, strips and
-//! versus do: `library {topic:"inspire", name:"save <ref> [as <key>]", take}` and `unsave`,
+//! Reference edits saved to a project with contact-sheet strips:
+//! `library {topic:"inspire", name:"save <ref> [as <key>]", take}` and `unsave`,
 //! `look {mode:"reference"}`, `look {mode:"versus"}` and the final render's `reference_needed`
 //! gate.
 //!
 //! A reference saved from a video file on this Mac gets frame strips: 6 frames 1/12 s apart from
 //! 0.25 s before each cut or picture change, 240 px wide, one ffmpeg run at a time. A YouTube
 //! reference is downloaded once with yt-dlp (`crate::ref_fetch`) and studied the same way; offline
-//! (no_outside) it is saved with its take but no strips. Records and strips live under
+//! (no_outside) or when the download fails it is not saved. Records and strips live under
 //! `<data_dir>/inspire/`; at most `KEPT_RECORDS` references keep them, the oldest deleted first.
 //! A project's saved list is in its agent state.
 
@@ -15,7 +15,7 @@ use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use kino_render_gpu::FfmpegPipeConfig;
 use kino_render_gpu::ffmpeg_pipe::{RgbaFrameBuffer, probe_media};
@@ -29,6 +29,7 @@ use sha2::{Digest, Sha256};
 
 use crate::AgentService;
 use crate::inspire::{extract_ref_id, list_cached_refs};
+use crate::ref_purpose::{Purpose, has_footage};
 use crate::stage_media::StageMedia;
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
@@ -57,7 +58,7 @@ const MAX_EDGE: u32 = 1920;
 /// How much of a reference is scanned for cuts, and how often.
 const SCAN_SECONDS: f64 = 600.0;
 const SCAN_FPS: f64 = 12.0;
-/// A frame with a mean luma under this is dark (`fingerprint.mjs` darkShare).
+/// A frame with a mean luma under this is dark.
 const DARK_LUMA: f64 = 0.15;
 const VERSUS_ROWS: usize = 6;
 const VERSUS_EDGE: u32 = 320;
@@ -173,13 +174,15 @@ pub(crate) fn saved_refs(state: &AgentState) -> SavedRefs {
         .unwrap_or_default()
 }
 
-/// The saved references' loudness in save order, as a render's "auto" reads it (`inspire.mjs`
-/// savedLoudness): the LUFS its sound measure kept (`heard.lufs`), `None` for one measured without
+/// Saved references' measured loudness in save order (used by render `"auto"` loudness):
+/// reads `heard.lufs`, `None` for one measured without
 /// it; one not measured yet (no record) is left out. Reads one small record file per reference.
+/// One saved for another part, or after the film was built, is listed with why it does not count.
 pub(crate) fn saved_loudness(
     data_dir: &Path,
     state: &AgentState,
 ) -> Vec<crate::loudness::RefLoudness> {
+    let late = built_before_references(state).is_some();
     saved_refs(state)
         .saved
         .into_iter()
@@ -191,7 +194,14 @@ pub(crate) fn saved_loudness(
                 .and_then(|heard| heard.get("lufs"))
                 .and_then(serde_json::Value::as_f64)
                 .filter(|lufs| lufs.is_finite());
-            Some(crate::loudness::RefLoudness { id, lufs })
+            let left = if late {
+                Some("saved after the film was built")
+            } else if !Purpose::saved(state, &id, true).sound {
+                Some("saved for another part, not its sound")
+            } else {
+                None
+            };
+            Some(crate::loudness::RefLoudness { id, lufs, left })
         })
         .collect()
 }
@@ -229,8 +239,8 @@ pub fn studied_refs(data_dir: &Path, state: &AgentState, limit: usize) -> Vec<St
             let key = saved.keys.iter().find(|(_, v)| *v == id).map(|(k, _)| k);
             let title = record
                 .as_ref()
-                .map(|r| r.title.trim().to_string())
-                .filter(|t| !t.is_empty())
+                .filter(|r| !r.title.trim().is_empty())
+                .map(|r| crate::ref_names::short_name(&r.title, &r.channel))
                 .or_else(|| key.cloned())
                 .unwrap_or_else(|| id.clone());
             StudiedRef {
@@ -286,6 +296,10 @@ pub(crate) struct RefRecord {
     /// Its measured cut times in seconds (records saved before kept only the shot count).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cuts: Option<Vec<f64>>,
+    /// When its picture became a really different one, in seconds (`picture_pace`); a record
+    /// saved before gets it from its file when versus asks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pictures: Option<Vec<f64>>,
     /// Its frame rate, when the file says it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fps: Option<f64>,
@@ -302,9 +316,12 @@ pub(crate) struct RefRecord {
     /// seconds, vision, text), read once by Apple Vision when it is measured (`ref_text`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fingerprint: Option<crate::ref_text::RefFingerprint>,
+    /// File `(size, mtime_epoch_s)` stamp matching the cached `RefDna` under `inspire/dna/`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dna_stamp: Option<(u64, i64)>,
 }
 
-/// A reference's look as the original's fingerprint keeps it (`fingerprint.mjs look`): the
+/// Reference visual look summary stored in its fingerprint: the
 /// median frame brightness (mean display luma) and contrast (2 x the spread of its 16 x 9 cell
 /// lumas), 0 to 1, 2 decimals. Read on the strip frames, so a saved reference costs no other
 /// decode. Its dark share (`darkShare`: the share of all its frames, 12 a second, with a mean
@@ -318,7 +335,7 @@ pub(crate) struct RefLook {
     pub dark_share: Option<f64>,
 }
 
-/// The middle value, the mean of the two middle ones for an even count (`fingerprint.mjs median`).
+/// The middle value, the mean of the two middle ones for an even count.
 fn middle_of(values: &mut [f64]) -> Option<f64> {
     values.sort_by(f64::total_cmp);
     let half = values.len() / 2;
@@ -452,7 +469,7 @@ pub(crate) fn strips_ready(record: &RefRecord) -> bool {
             .all(|strip| Path::new(&strip.file).is_file())
 }
 
-/// A local reference's id, as the original's: `file:` and 16 hex of a hash of its size and its
+/// Local reference ID: `file:` plus 16 hex chars hashed from its size and its
 /// first and last MiB, so the same file has the same id wherever it is.
 pub(crate) fn file_ref_id(path: &Path) -> std::io::Result<String> {
     let mut file = fs::File::open(path)?;
@@ -517,21 +534,82 @@ fn clean_take(text: &str) -> String {
         .to_string()
 }
 
-/// A take names structure, pacing, type, transitions or sound, in 3 words or more.
-fn take_says_what(take: &str) -> bool {
-    const WORDS: [&str; 7] = [
-        "structure",
-        "pacing",
-        "type",
-        "typography",
-        "transition",
-        "transitions",
-        "sound",
+/// A take with the part of the edit it is about in front (structure, pacing, type, color,
+/// transitions or sound): kept as it is when it names one, else sorted by its words, structure when none tells.
+fn sorted_take(take: &str) -> String {
+    const PARTS: [(&str, &[&str]); 5] = [
+        (
+            "transitions",
+            &[
+                "transition",
+                "wipe",
+                "wipes",
+                "dissolve",
+                "dissolves",
+                "morph",
+                "morphs",
+                "whip",
+            ],
+        ),
+        (
+            "type",
+            &[
+                "typography",
+                "font",
+                "fonts",
+                "typeface",
+                "lettering",
+                "text",
+                "title",
+                "titles",
+                "caption",
+                "captions",
+                "words",
+            ],
+        ),
+        (
+            "pacing",
+            &[
+                "pace", "cut", "cuts", "cutting", "rhythm", "beat", "beats", "tempo", "fast",
+                "slow", "speed", "hold", "holds",
+            ],
+        ),
+        (
+            "sound",
+            &[
+                "music", "song", "audio", "sfx", "sounds", "voice", "foley", "silence", "mix",
+            ],
+        ),
+        (
+            "color",
+            &[
+                "color", "colors", "palette", "grade", "grading", "light", "lighting", "bright",
+                "contrast",
+            ],
+        ),
     ];
-    take.split_whitespace().count() >= 3
-        && take
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .any(|word| WORDS.contains(&word.to_ascii_lowercase().as_str()))
+    let words: Vec<String> = take
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let says = |word: &str| words.iter().any(|one| one == word);
+    if says("structure") || PARTS.iter().any(|(part, _)| says(part)) {
+        return take.to_string();
+    }
+    let part = PARTS
+        .iter()
+        .find(|(_, known)| known.iter().any(|word| says(word)))
+        .map_or("structure", |(part, _)| *part);
+    format!("{part}: {take}")
+}
+
+/// The input of the one call that saves these references.
+pub(crate) fn save_input(ids: &[String]) -> Value {
+    json!({
+        "topic": "inspire",
+        "name": format!("save {}", ids.join(" ")),
+        "take": "<what this edit takes from them: structure, pacing, type, color, transitions or sound>",
+    })
 }
 
 /// Up to `count` items spread evenly over a list.
@@ -603,6 +681,7 @@ struct Scan {
     shots: usize,
     cuts: Vec<f64>,
     changes: Vec<f64>,
+    pictures: Vec<f64>,
     fps: Option<f64>,
     /// The share of its frames that are dark, 2 decimals.
     dark_share: f64,
@@ -645,6 +724,7 @@ fn scan_reference(path: &Path) -> Result<Scan, String> {
     let mut frame = [0u8; 32 * 18];
     let mut count = 0usize;
     let mut dark = 0usize;
+    let mut pictures = crate::picture_pace::Pictures::default();
     if let Some(mut out) = child.stdout.take() {
         while out.read_exact(&mut frame).is_ok() {
             if detector
@@ -654,6 +734,7 @@ fn scan_reference(path: &Path) -> Result<Scan, String> {
                 break;
             }
             count += 1;
+            pictures.push(&frame);
             if is_dark_frame(&frame) {
                 dark += 1;
             }
@@ -678,6 +759,7 @@ fn scan_reference(path: &Path) -> Result<Scan, String> {
             .iter()
             .flat_map(|shot| shot.picture_changes.iter().copied())
             .collect(),
+        pictures: pictures.times(),
         fps: probe.fps.filter(|fps| *fps > 0.0),
         dark_share: round2(dark as f64 / count as f64),
         size: (f64::from(width), f64::from(height)),
@@ -685,7 +767,7 @@ fn scan_reference(path: &Path) -> Result<Scan, String> {
     })
 }
 
-/// A frame whose mean luma is under 0.15 (`fingerprint.mjs` darkShare). The scan's gray frames
+/// A frame whose mean luma is under 0.15. The scan's gray frames
 /// are full-range luma, so their mean stands for the mean display luma the original reads.
 fn is_dark_frame(gray: &[u8]) -> bool {
     let sum: u64 = gray.iter().map(|&v| u64::from(v)).sum();
@@ -714,8 +796,34 @@ fn strip_command(file: &Path, at: f64, out: &Path) -> Command {
     cmd
 }
 
+/// Bounded handoff stash transferring the just-extracted single-pass 7-flag `VisionExtract`
+/// from `measure_file` (called directly or via `ref_fetch::study_youtube`) to `study_reference`
+/// without decoding the video twice.
+fn vision_stash() -> &'static Mutex<HashMap<String, crate::ref_text::VisionExtract>> {
+    static STASH: OnceLock<Mutex<HashMap<String, crate::ref_text::VisionExtract>>> =
+        OnceLock::new();
+    STASH.get_or_init(Mutex::default)
+}
+
+fn stash_vision_extract(id: &str, extract: crate::ref_text::VisionExtract) {
+    if let Ok(mut map) = vision_stash().lock() {
+        if map.len() >= 4 {
+            map.clear();
+        }
+        map.insert(id.to_string(), extract);
+    }
+}
+
+fn take_vision_extract(id: &str) -> crate::ref_text::VisionExtract {
+    vision_stash()
+        .lock()
+        .ok()
+        .and_then(|mut map| map.remove(id))
+        .unwrap_or_default()
+}
+
 /// Measures a local video and makes its strips, one ffmpeg run after another, then reads its
-/// text with `helper` (`ref_text::text_helper`, or why there is none). Blocking.
+/// 7-flag Vision stream with `helper` (`ref_text::text_helper`, or why there is none). Blocking.
 pub(crate) fn measure_file(
     data_dir: &Path,
     id: &str,
@@ -734,12 +842,14 @@ pub(crate) fn measure_file(
         duration: 0.0,
         shots: 0,
         strips: Vec::new(),
+        pictures: None,
         no_strips: None,
         cuts: None,
         fps: None,
         look: None,
         heard: None,
         fingerprint: None,
+        dna_stamp: None,
     };
     let scan = match scan_reference(path) {
         Ok(scan) => scan,
@@ -756,6 +866,7 @@ pub(crate) fn measure_file(
             .map(|cut| (cut * 1000.0).round() / 1000.0)
             .collect(),
     );
+    record.pictures = Some(scan.pictures);
     record.fps = scan.fps;
     let mut moments = strip_moments(&scan.cuts, &scan.changes);
     if moments.is_empty() {
@@ -799,13 +910,15 @@ pub(crate) fn measure_file(
         ..look
     });
     record.strips = strips;
-    record.fingerprint = Some(crate::ref_text::measure_text(
+    let (fp, vision_extract) = crate::ref_text::measure_text_and_vision(
         path,
         scan.size,
         scan.duration.min(crate::ref_text::MEASURE_SECONDS),
         (scan.frames, &scan.cuts),
         helper,
-    ));
+    );
+    record.fingerprint = Some(fp);
+    stash_vision_extract(id, vision_extract);
     record
 }
 
@@ -897,8 +1010,8 @@ pub(crate) fn auto_label_reference(
 
 fn ocr_cue_at(record: &RefRecord, moment: f64) -> Option<String> {
     let fp = record.fingerprint.as_ref()?;
-    let best_hit = fp
-        .text_hits
+    let hits = crate::ref_text::clear_text(&fp.text_hits);
+    let best_hit = hits
         .iter()
         .filter(|h| !h.text.trim().is_empty() && (h.t - moment).abs() <= 1.2)
         .min_by(|a, b| (a.t - moment).abs().total_cmp(&(b.t - moment).abs()));
@@ -1181,8 +1294,10 @@ pub(crate) async fn study_reference(
         text("maker"),
     );
     let repo_root = svc.config().repo_root.clone();
+    let audio_data_dir = data_dir.clone();
+    let audio_repo_root = repo_root.clone();
     let _job = crate::ref_fetch::job_lock().lock().await;
-    tokio::task::spawn_blocking(move || {
+    let mut record = tokio::task::spawn_blocking(move || {
         let helper = crate::ref_text::text_helper(repo_root);
         match local {
             Some(file) => Ok(measure_file(&data_dir, &rid, &file, helper)),
@@ -1197,7 +1312,68 @@ pub(crate) async fn study_reference(
         }
     })
     .await
-    .map_err(|e| format!("its measure stopped: {e}"))?
+    .map_err(|e| format!("its measure stopped: {e}"))??;
+
+    // Immediately run serialized audio/CLAP/J-L extraction and assemble + cache full RefDna
+    // while still holding job_lock (strictly serialized, never parallel ffmpeg/Whisper).
+    let vision = take_vision_extract(&record.id);
+    if record.duration > 0.0
+        && let Some(clip_path) = record
+            .file
+            .as_deref()
+            .map(PathBuf::from)
+            .filter(|p| p.is_file())
+    {
+        let cuts = record.cuts.clone().unwrap_or_default();
+        let (sound_dna, music_sections) = match crate::ref_heard::measure_heard_and_sound_dna(
+            &clip_path,
+            record.duration,
+            &cuts,
+            &audio_data_dir,
+            audio_repo_root,
+        )
+        .await
+        {
+            Ok((heard, sound_dna, sections)) => {
+                record.heard = Some(heard);
+                (sound_dna, sections)
+            }
+            Err(_) => (kino_schema::SoundDna::default(), Vec::new()),
+        };
+
+        let (source_size, source_mtime) = crate::ref_dna::file_stamp(&clip_path);
+        record.dna_stamp = Some((source_size, source_mtime));
+        let strips = record.strips.clone();
+        let ref_id = record.id.clone();
+        let duration_s = record.duration;
+        let fps = record.fps.unwrap_or(24.0);
+        let ref_text = record.fingerprint.as_ref().and_then(|f| f.text.clone());
+        let dna_dir = audio_data_dir.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            let strip_frames = crate::ref_dna::decode_strip_midframes(&strips);
+            let static_loop = crate::inspire::check_frames_static_loop(&strip_frames);
+            let mut dna = crate::ref_dna::build_ref_dna(crate::ref_dna::RefDnaBuildInput {
+                ref_id: &ref_id,
+                source_size,
+                source_mtime,
+                duration_s,
+                fps,
+                cuts: &cuts,
+                vision: &vision,
+                ref_text: ref_text.as_ref(),
+                strip_frames: &strip_frames,
+                sound: sound_dna,
+                music_sections: &music_sections,
+            });
+            if static_loop {
+                dna.richness_score = dna.richness_score.min(0.15);
+            }
+            let _ = crate::ref_dna::save_ref_dna_cached(&dna_dir, &dna);
+        })
+        .await;
+    }
+
+    Ok(record)
 }
 
 fn project_of(
@@ -1213,12 +1389,118 @@ fn call_text(tool: &str, input: Value) -> String {
     format!("{tool} {input}")
 }
 
-/// `library {topic:"inspire", name:"save <ref> [as <key>]" | "unsave <ref>", take}`.
+/// The references of `save yt:<a> yt:<b>`, or None for one reference (a path may hold spaces, and
+/// a key belongs to one).
+fn several_refs(name: &str) -> Option<Vec<String>> {
+    let rest = name.strip_prefix("save ")?.trim();
+    if rest.contains(" as ") || local_path(rest).is_some() {
+        return None;
+    }
+    let mut refs: Vec<String> = Vec::new();
+    for one in rest
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|one| !one.is_empty() && *one != "and")
+    {
+        extract_ref_id(one)?;
+        if !refs.iter().any(|have| have == one) {
+            refs.push(one.to_string());
+        }
+    }
+    (refs.len() > 1).then_some(refs)
+}
+
+/// `library {topic:"inspire", name:"save <ref> [as <key>]" | "save <ref> <ref>" | "unsave <ref>",
+/// take}`. Several references share the take, or each has its own, split by "|".
 pub(crate) async fn handle_save(
     svc: &AgentService,
     caller: &CallerContext,
     input: &Value,
     name: &str,
+) -> Result<ToolResponse, AgentError> {
+    let Some(refs) = several_refs(name) else {
+        return save_one(svc, caller, input, name, &[]).await;
+    };
+    let take = input["take"].as_str().unwrap_or("");
+    let own: Vec<&str> = take.split('|').map(str::trim).collect();
+    let mut answers = Vec::new();
+    for (at, one) in refs.iter().enumerate() {
+        let mut input = input.clone();
+        if own.len() == refs.len() {
+            input["take"] = json!(own[at]);
+        }
+        let others: Vec<String> = refs.iter().filter_map(|one| extract_ref_id(one)).collect();
+        answers.push(save_one(svc, caller, &input, &format!("save {one}"), &others).await?);
+    }
+    let text = answers
+        .iter()
+        .map(|answer| answer.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    // A reference that could not be saved names the call that saves another: that comes first.
+    let next = (answers.iter().find(|answer| !answer.ok))
+        .or(answers.first())
+        .and_then(|answer| answer.next.clone());
+    let mut both = match answers.iter().rposition(|answer| answer.ok) {
+        Some(at) => answers.swap_remove(at),
+        None => answers.swap_remove(0),
+    };
+    both.text = text;
+    both.next = next;
+    Ok(both)
+}
+
+/// The refusal of a save whose video could not be downloaded: nothing was saved, and the next
+/// result of the project's searches that was not tried yet, with the same take.
+fn not_downloaded(
+    data_dir: &Path,
+    state: &AgentState,
+    id: &str,
+    why: &str,
+    take: Option<&str>,
+    others: &[String],
+) -> ToolResponse {
+    let saved = saved_refs(state).saved;
+    let failed = |id: &str| read_record(data_dir, id).is_some_and(|r| r.no_strips.is_some());
+    let another = (state.extra.get("refSearches").and_then(Value::as_array))
+        .into_iter()
+        .flatten()
+        .rev()
+        .filter(|search| search["kind"] != "sounds")
+        .flat_map(|search| search["ids"].as_array().into_iter().flatten())
+        .filter_map(Value::as_str)
+        .find(|one| {
+            *one != id
+                && !others.iter().any(|other| other == one)
+                && !saved.iter().any(|have| have == one)
+                && !failed(one)
+        });
+    let input = match another {
+        Some(one) => json!({ "topic": "inspire", "name": format!("save {one}"), "take": take }),
+        None => json!({ "topic": "inspire", "search": DEFAULT_SEARCH }),
+    };
+    let or = if another.is_some() {
+        "Another result of your search is next."
+    } else {
+        "Search again and save another one."
+    };
+    ToolResponse::error(
+        "reference_unavailable",
+        format!(
+            "{id} was not saved, kino has no frame of it ({}). {or}",
+            why.trim_end_matches('.')
+        ),
+    )
+    .with_next(call_text("library", input))
+}
+
+/// One save or unsave. `others` are the references the same call saves too: choosing several of a
+/// search's results is comparing them.
+async fn save_one(
+    svc: &AgentService,
+    caller: &CallerContext,
+    input: &Value,
+    name: &str,
+    others: &[String],
 ) -> Result<ToolResponse, AgentError> {
     let (unsave, rest) = match name.strip_prefix("unsave ") {
         Some(rest) => (true, rest.trim()),
@@ -1281,10 +1563,14 @@ pub(crate) async fn handle_save(
         .get("take")
         .and_then(Value::as_str)
         .map(clean_take)
-        .filter(|take| !take.is_empty());
+        .filter(|take| !take.is_empty())
+        .map(|take| sorted_take(&take));
     if !saved.saved.contains(&id) && caller.channel != "desktop" && caller.approved.is_none() {
         // An agent's new save comes after comparing (the original's saveGate), then its take.
-        if let Some((message, call)) = crate::order::compare_refusal(&state, &entry.document, &id) {
+        if others.is_empty()
+            && let Some((message, call)) =
+                crate::order::compare_refusal(&state, &entry.document, &id)
+        {
             let mut refused = ToolResponse::error("bad_input", message);
             refused.data["nextCall"] = call;
             return Ok(refused);
@@ -1293,7 +1579,7 @@ pub(crate) async fn handle_save(
     }
 
     let youtube = local.is_none() && id.starts_with("yt:");
-    let record = match read_record(&data_dir, &id) {
+    let mut record = match read_record(&data_dir, &id) {
         // A record saved before cut times were kept is measured again.
         Some(record)
             if (local.is_some() || youtube) && strips_ready(&record) && record.cuts.is_some() =>
@@ -1320,18 +1606,53 @@ pub(crate) async fn handle_save(
                         shots: 0,
                         strips: Vec::new(),
                         no_strips: Some(why),
+                        pictures: None,
                         cuts: None,
                         fps: None,
                         look: None,
                         heard: None,
                         fingerprint: None,
+                        dna_stamp: None,
                     }
                 }
             };
             write_record(&data_dir, &record)?;
+            if let Some(why) = record.no_strips.as_deref()
+                && !strips_ready(&record)
+                && !saved.saved.contains(&id)
+            {
+                return Ok(not_downloaded(
+                    &data_dir,
+                    &state,
+                    &id,
+                    why,
+                    take.as_deref(),
+                    others,
+                ));
+            }
             record
         }
     };
+
+    // Never silently omit RefDna when a cached record already has strips and cuts.
+    let mut cached_dna = crate::ref_dna::load_cached_ref_dna_for_record(&data_dir, &record);
+    if cached_dna.is_none() && strips_ready(&record) && record.cuts.is_some() {
+        let clip_available = local.is_some()
+            || record
+                .file
+                .as_deref()
+                .map(Path::new)
+                .is_some_and(Path::is_file);
+        if clip_available && let Ok(rebuilt) = study_reference(svc, &id, local.clone(), false).await
+        {
+            record = rebuilt;
+            let _ = write_record(&data_dir, &record);
+            cached_dna = crate::ref_dna::load_cached_ref_dna_for_record(&data_dir, &record);
+        }
+        if cached_dna.is_none() {
+            cached_dna = crate::ref_dna::rebuild_ref_dna_from_record(&data_dir, &record);
+        }
+    }
 
     if !saved.saved.contains(&id) {
         saved.saved.push(id.clone());
@@ -1366,17 +1687,23 @@ pub(crate) async fn handle_save(
     } else {
         format!("\n{}", no_strips_line(&record))
     };
-    let mut answer = ToolResponse::ok(
-        json!({
-            "topic": "inspire",
-            "id": id,
-            "saved": count,
-            "strips": record.strips.len(),
-            "take": take,
-            "key": key,
-        }),
-        format!("Saved {id}{as_key} in {project_id} ({count} saved).{takes}{frames}"),
-    );
+    let mut resp_data = json!({
+        "topic": "inspire",
+        "id": id,
+        "saved": count,
+        "strips": record.strips.len(),
+        "take": take,
+        "key": key,
+    });
+    let mut text = format!("Saved {id}{as_key} in {project_id} ({count} saved).{takes}{frames}");
+    if let Some(dna) = cached_dna.as_ref() {
+        let (dna_text, dna_json) =
+            crate::ref_dna::format_compact_dna_summary_with_record(dna, Some(&record));
+        text.push('\n');
+        text.push_str(&dna_text);
+        resp_data["dna"] = dna_json;
+    }
+    let mut answer = ToolResponse::ok(resp_data, text);
     if strips_ready(&record) {
         answer = answer.with_next(format!("look {{mode:\"reference\", ref:\"{id}\"}}"));
     }
@@ -1406,7 +1733,6 @@ fn take_gate(id: &str, key: Option<&str>, take: Option<&str>) -> Result<(), Agen
     match take {
         None => faults.push("a save says what this edit takes from it (one line; status, the study and look versus show it back)"),
         Some(_) if placeholder => faults.push("the take still has a <...> to fill in with your own words"),
-        Some(t) if !take_says_what(t) => faults.push("a take names one of structure, pacing, type, transitions or sound and says what the edit takes, in a few words"),
         Some(_) => {}
     }
     if faults.is_empty() {
@@ -1422,7 +1748,8 @@ fn take_gate(id: &str, key: Option<&str>, take: Option<&str>) -> Result<(), Agen
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" "),
-        _ => "<structure, pacing, type, transitions or sound: what this edit takes>".to_string(),
+        _ => "<structure, pacing, type, color, transitions or sound: what this edit takes>"
+            .to_string(),
     };
     let call = call_text(
         "library",
@@ -1434,7 +1761,7 @@ fn take_gate(id: &str, key: Option<&str>, take: Option<&str>) -> Result<(), Agen
     )))
 }
 
-fn ref_name(record: Option<&RefRecord>, saved: &SavedRefs, id: &str) -> String {
+pub(crate) fn ref_name(record: Option<&RefRecord>, saved: &SavedRefs, id: &str) -> String {
     let key = saved
         .keys
         .iter()
@@ -1547,13 +1874,15 @@ pub(crate) async fn look_reference(
             .iter()
             .map(|id| {
                 let record = read_record(&data_dir, id);
-                let title = record.as_ref().map_or(id.as_str(), |r| r.title.as_str());
+                let title = record.as_ref().map_or(format!("\"{id}\""), |r| {
+                    crate::ref_names::name_by(&r.title, &r.channel)
+                });
                 let take = saved
                     .takes
                     .get(id)
                     .map(|t| format!(" · takes: {t}"))
                     .unwrap_or_default();
-                format!("{id} \"{title}\" · {}{take}", numbers_line(record.as_ref()))
+                format!("{id} {title} · {}{take}", numbers_line(record.as_ref()))
             })
             .collect();
         return Ok(ToolResponse::ok(
@@ -1680,13 +2009,20 @@ pub(crate) async fn look_reference(
         }
         None => (String::new(), None),
     };
-    let answer = ToolResponse::ok(
-        json!({ "mode": "reference", "rev": rev, "ref": id, "strips": times, "path": path }),
-        format!(
-            "reference {id} strips ({where_words}): {}. Each row: 6 frames 1/12 s apart from 0.25 s before the moment, 240 px wide.{take}\n{REFERENCE_LOOKUP}{labeled}",
-            rows.join(" · ")
-        ),
+    let mut data =
+        json!({ "mode": "reference", "rev": rev, "ref": id, "strips": times, "path": path });
+    let mut text = format!(
+        "reference {id} strips ({where_words}): {}. Each row: 6 frames 1/12 s apart from 0.25 s before the moment, 240 px wide.{take}\n{REFERENCE_LOOKUP}{labeled}",
+        rows.join(" · ")
     );
+    if let Some(dna) = crate::ref_dna::load_cached_ref_dna_for_record(&data_dir, &record) {
+        let (dna_text, dna_json) =
+            crate::ref_dna::format_compact_dna_summary_with_record(&dna, Some(&record));
+        text.push('\n');
+        text.push_str(&dna_text);
+        data["dna"] = dna_json;
+    }
+    let answer = ToolResponse::ok(data, text);
     Ok(match labeled_next.or(label_call) {
         Some(call) => with_call(answer, call),
         None => answer,
@@ -1772,7 +2108,7 @@ const SEEN_NEAR: f64 = 1.0;
 const SEEN_WORDS: usize = 40;
 
 /// What the reference shows on screen near `at`, from its saved labels: `type, overlay "WORDS"`,
-/// or `None` without a label within a second (the original's seenAt in versus.mjs).
+/// or `None` without a label within a second.
 fn seen_at(labels: &[SeenLabel], at: f64) -> Option<String> {
     if !at.is_finite() {
         return None;
@@ -1822,7 +2158,7 @@ fn seen_at(labels: &[SeenLabel], at: f64) -> Option<String> {
 }
 
 /// `look {mode:"versus"}`: rows of yours (left) beside a saved reference's moment (right) at the
-/// same place, as the original's versus.mjs pairs them: the opening, the loudest change and the
+/// same place: the opening, the loudest change and the
 /// ending beside theirs, the rest by position, the same kind of shot first, a board shot's pinned
 /// moment (`move.ref "key@3.13"`) on its own row. Same-kind and pinned rows say the hero-fill and
 /// contrast gaps; the softness and accent lines read every row. Records `versus {rev}`.
@@ -1930,12 +2266,31 @@ pub(crate) async fn look_versus(look: VersusLook<'_>) -> Result<ToolResponse, Ag
         files.insert(shot.media.clone(), file);
     }
     // The drift, range and skeleton gap lines, read before the rows' frames.
-    let above = reference_lines(svc, project_id, rev, &doc, state, &records).await?;
+    let first = doc.scenes.iter().find(|scene| !scene.is_component);
+    let cuts = match first {
+        Some(scene) => crate::check::drawn_cuts_for(svc, &doc, scene).await,
+        None => Vec::new(),
+    };
+    let above = reference_lines(svc, project_id, rev, &doc, &cuts, state, &records).await?;
+    let paced: Vec<(String, String)> = (saved.saved.iter())
+        .filter(|id| Purpose::saved(state, id, has_footage(&doc)).pacing)
+        .map(|id| (id.clone(), name(id)))
+        .collect();
     let seen_labels = saved.seen.clone();
+    // Softness and accent are light: read only beside references saved for it.
+    let footage = has_footage(&doc);
+    let for_light: Vec<bool> = (saved.saved.iter())
+        .map(|id| Purpose::saved(state, id, footage).color)
+        .collect();
     let media = StageMedia::new(svc.media());
     let pid = project_id.to_string();
     let dir = data_dir.clone();
+    let versus_doc = Arc::clone(&doc);
+    let drawn_cuts = cuts.clone();
+    let programs = first.is_some_and(|scene| kino_quality::has_program(&doc, scene));
     let plan = tokio::task::spawn_blocking(move || -> Result<VersusPlan, AgentError> {
+        let (pace, slowest) =
+            crate::picture_pace::versus_pace(&media, &dir, &versus_doc, (&pid, rev), &paced)?;
         let scene_refs: Vec<&Scene> = scenes.iter().collect();
         let refs: Vec<VersusRef> = refs
             .into_iter()
@@ -1970,13 +2325,22 @@ pub(crate) async fn look_versus(look: VersusLook<'_>) -> Result<ToolResponse, Ag
                 if !shot.cue.is_finite() || shot.dur.is_nan() || shot.dur <= 0.0 {
                     continue;
                 }
-                moments.push(Moment {
-                    start: shot.cue,
-                    end: shot.cue + shot.dur,
-                    at: round2(shot.cue + shot.dur / 2.0),
-                    shot: Some(index + 1),
-                });
-                kinds.insert(index + 1, board_shot_kind(board, index, &file_of));
+                // One moment for each picture its programs draw.
+                for (start, end) in
+                    crate::skeleton::cut_at(shot.cue, shot.cue + shot.dur, &drawn_cuts)
+                {
+                    moments.push(Moment {
+                        start,
+                        end,
+                        at: round2((start + end) / 2.0),
+                        shot: Some(index + 1),
+                    });
+                }
+                // A shot without media is type on a card, unless a program draws it: then its
+                // pixels say.
+                if shot.media != "none" || !programs {
+                    kinds.insert(index + 1, board_shot_kind(board, index, &file_of));
+                }
             }
             let pin_of = |shot: Option<usize>| pins.iter().find(|pin| Some(pin.shot) == shot);
             // One row for each pinned moment (the first shot that pins it).
@@ -2010,7 +2374,9 @@ pub(crate) async fn look_versus(look: VersusLook<'_>) -> Result<ToolResponse, Ag
                     _ => row.moment.at,
                 };
                 let kind = row.moment.shot.and_then(|shot| kinds.get(&shot).copied());
-                let pin = if row.extra {
+                // A pin is on the first picture of its shot.
+                let first = moments.iter().find(|m| m.shot == row.moment.shot);
+                let pin = if row.extra || first.is_none_or(|m| m.start < row.moment.start) {
                     None
                 } else {
                     pin_of(row.moment.shot).cloned()
@@ -2054,7 +2420,7 @@ pub(crate) async fn look_versus(look: VersusLook<'_>) -> Result<ToolResponse, Ag
                 .map(|t| (*t, VERSUS_EDGE))
                 .chain(times.iter().map(|t| (*t, crate::versus_pairs::SOFT_EDGE)))
                 .collect();
-            let frames = crate::look::render_sized(&media, &doc, scene, &wanted)?;
+            let frames = crate::look::render_sized(&media, &versus_doc, scene, &wanted)?;
             let (small, big) = frames.split_at(mine.len());
             for (k, &i) in mine.iter().enumerate() {
                 tiles[i] = small.get(k).cloned();
@@ -2096,16 +2462,23 @@ pub(crate) async fn look_versus(look: VersusLook<'_>) -> Result<ToolResponse, Ag
             .iter()
             .map(|f| soft_accent(&f.data, f.width as usize, f.height as usize))
             .collect();
-        let theirs: Vec<Vec<_>> = refs
-            .iter()
-            .map(|one| {
+        let theirs: Vec<Vec<_>> = (refs.iter().zip(&for_light))
+            .filter(|(_, light)| **light)
+            .map(|(one, _)| {
                 one.moments
                     .iter()
                     .filter_map(|m| m.stats.map(|s| s.soft))
                     .collect()
             })
             .collect();
-        let soft = soft_accent_lines(&mine, &theirs);
+        let glows = (versus_doc.scenes.iter())
+            .flat_map(|scene| &scene.layers)
+            .flat_map(|layer| kino_anim::animation_tree_entries(&layer.animations, true, false))
+            .flatten()
+            .any(|entry| {
+                matches!(&entry.animation, kino_schema::Animation::Effect(e) if e.effect == "glow")
+            });
+        let soft = soft_accent_lines(&mine, &theirs, glows);
         let seen: Vec<Option<String>> = pairs
             .iter()
             .map(|pair| {
@@ -2158,6 +2531,16 @@ pub(crate) async fn look_versus(look: VersusLook<'_>) -> Result<ToolResponse, Ag
             .collect();
         let shown: Vec<RgbaFrameBuffer> =
             pairs.iter().map(|pair| tiles[pair.slot].clone()).collect();
+        let edit_tiles_rgba: Vec<kino_quality::pixels::RgbaFrame> = shown
+            .iter()
+            .map(|f| kino_quality::pixels::RgbaFrame {
+                width: f.width,
+                height: f.height,
+                pixels: f.data.clone(),
+                cover: None,
+                script_issues: Vec::new(),
+            })
+            .collect();
         let stills: Vec<Option<String>> = pairs.iter().map(|pair| pair.still.clone()).collect();
         let (w, h) = tiles.first().map_or((1, 1), |f| (f.width, f.height));
         let image = versus_image(&shown, w, h, &stills, &labels)?;
@@ -2170,8 +2553,11 @@ pub(crate) async fn look_versus(look: VersusLook<'_>) -> Result<ToolResponse, Ag
             missing,
             waiting,
             soft,
+            pace,
+            slowest,
             path,
             pool: refs.iter().any(|one| !one.moments.is_empty()),
+            edit_tiles: edit_tiles_rgba,
         })
     })
     .await
@@ -2185,8 +2571,11 @@ pub(crate) async fn look_versus(look: VersusLook<'_>) -> Result<ToolResponse, Ag
         missing,
         waiting,
         soft,
+        pace,
+        slowest,
         path,
         pool,
+        edit_tiles,
     } = plan;
     let same = pairs.iter().filter(|p| p.still.is_some() && p.same).count();
     let other = pairs
@@ -2215,6 +2604,7 @@ pub(crate) async fn look_versus(look: VersusLook<'_>) -> Result<ToolResponse, Ag
     )];
     lines.extend(above);
     lines.extend(soft);
+    lines.extend(pace);
     if !missing.is_empty() {
         lines.push(format!(
             "not pinned, no saved reference by that key: {} (library inspire name:\"save yt:<id> as <key>\", take:\"<what this edit takes>\").",
@@ -2298,13 +2688,43 @@ pub(crate) async fn look_versus(look: VersusLook<'_>) -> Result<ToolResponse, Ag
             one
         })
         .collect();
-    Ok(ToolResponse::ok(
-        json!({ "mode": "versus", "rev": rev, "path": path, "rows": data_rows }),
-        lines.join("\n"),
-    ))
+
+    // Structural DNA deltas paired with ready 1-call transfer ops when cached RefDna exists.
+    let ref_dnas: Vec<kino_schema::RefDna> = records
+        .iter()
+        .filter_map(|(_, rec)| {
+            rec.as_ref()
+                .and_then(|r| crate::ref_dna::load_cached_ref_dna_for_record(&data_dir, r))
+        })
+        .collect();
+    let (dna_lines, dna_deltas) = crate::ref_dna::format_versus_dna_deltas(
+        &doc,
+        &cuts,
+        &edit_tiles,
+        &ref_dnas,
+        ref_dnas.first().map_or(Purpose::ALL, |dna| {
+            Purpose::saved(state, &dna.ref_id, has_footage(&doc))
+        }),
+    );
+    if !dna_lines.is_empty() {
+        lines.extend(dna_lines);
+    }
+
+    let mut payload = json!({ "mode": "versus", "rev": rev, "path": path, "rows": data_rows });
+    if !dna_deltas.is_null() {
+        payload["dnaDeltas"] = dna_deltas;
+    }
+    let answer = ToolResponse::ok(payload, lines.join("\n"));
+    Ok(match slowest {
+        Some((from, to, one)) => with_call(
+            answer,
+            json!({ "tool": "look", "input": { "mode": "versus", "from": from as u32, "to": to as u32, "ref": one } }),
+        ),
+        None => answer,
+    })
 }
 
-/// The craft rows of a reference_drift finding versus reads (`versus.mjs craftRow`).
+/// The craft rows of a reference_drift finding versus reads.
 const CRAFT_ROWS: [&str; 6] = [
     "big type on screen ",
     "text entrances word by word ",
@@ -2325,19 +2745,24 @@ async fn reference_lines(
     project_id: &str,
     rev: u64,
     doc: &Arc<Document>,
+    drawn_cuts: &[f64],
     state: &AgentState,
     records: &[(String, Option<RefRecord>)],
 ) -> Result<Vec<String>, AgentError> {
-    // The saved references with a measured look (the original's savedFingerprints with a
-    // brightness), from the records this call already read.
-    let measured = records
+    // The saved references with a measure of what they were saved for (check_facts.rs keeps only
+    // those), from the records this call already read.
+    let footage = has_footage(doc);
+    let purposes: Vec<Purpose> = records
         .iter()
         .filter(|(_, record)| {
             record
                 .as_ref()
                 .is_some_and(|r| r.duration > 0.0 && r.look.is_some())
         })
-        .count();
+        .map(|(id, _)| Purpose::saved(state, id, footage))
+        .filter(|purpose| purpose.color || purpose.words || purpose.pacing)
+        .collect();
+    let measured = purposes.len();
     let (job_svc, pid, job_doc, job_state) = (
         svc.clone(),
         project_id.to_string(),
@@ -2399,11 +2824,26 @@ async fn reference_lines(
         }
     }
     if measured >= 2 && range_measured && range.is_empty() {
-        range.push(format!(
-            "inside your {measured} references in brightness, contrast, dark share, text per 10 s, voice."
-        ));
+        let compared: Vec<&str> = [
+            (
+                purposes.iter().filter(|p| p.color).count() >= 2,
+                "brightness, contrast, dark share",
+            ),
+            (purposes.iter().any(|p| p.words), "text per 10 s"),
+            (purposes.iter().any(|p| p.sound), "voice"),
+        ]
+        .into_iter()
+        .filter(|(on, _)| *on)
+        .map(|(_, what)| what)
+        .collect();
+        if !compared.is_empty() {
+            range.push(format!(
+                "inside your {measured} references in {}.",
+                compared.join(", ")
+            ));
+        }
     }
-    let ours = crate::skeleton::edit_shots(doc);
+    let ours = crate::skeleton::edit_shots(doc, drawn_cuts);
     for (id, record) in records.iter().take(SKELETON_REFS) {
         let Some(record) = record else {
             continue;
@@ -2431,6 +2871,9 @@ async fn reference_lines(
                     .collect();
                 crate::skeleton::skeleton_text(&skeleton, &reveals, Some(text.share))
             });
+        if !(Purpose::saved(state, id, footage)).cutting() {
+            continue;
+        }
         if let Some(line) = crate::skeleton::skeleton_gap(id, &skeleton, text.as_ref(), &ours) {
             range.push(line);
         }
@@ -2462,14 +2905,19 @@ struct VersusPlan {
     missing: Vec<String>,
     waiting: Vec<String>,
     soft: Vec<String>,
+    /// How often the picture is a new one, beside the references, and the stretch furthest apart.
+    pace: Vec<String>,
+    slowest: Option<crate::picture_pace::Next>,
     path: PathBuf,
     /// Some saved reference has moments.
     pool: bool,
+    /// Rendered tiles of the edit for structural Oklab DNA delta comparison.
+    edit_tiles: Vec<kino_quality::pixels::RgbaFrame>,
 }
 
 /// The loudest change of an edit cut without fit_music, in seconds: each heard music layer's saved
 /// song shape has its played section with the most weight (not the intro or outro), the earliest
-/// of those, in the video's time over its scenes one after another (versus.mjs shapeLoudest).
+/// of those, in the video's time over its scenes one after another.
 fn shape_loudest(svc: &AgentService, scenes: &[&Scene]) -> Option<f64> {
     let mut best: Option<f64> = None;
     let mut offset = 0.0;
@@ -2612,11 +3060,23 @@ fn saved_before_build(state: &AgentState, saved: &[String]) -> bool {
     early("saved") || early("studied")
 }
 
-/// The final gate's step when no saved reference counts (service-next.mjs): the waiver call.
+/// The final gate's step when the video was built with no reference saved or studied first, so
+/// none saved now can count: the waiver call, whose reason is what happened.
 pub(crate) fn built_before_references(state: &AgentState) -> Option<Value> {
     let saved = saved_refs(state).saved;
-    (!saved.is_empty() && !saved_before_build(state, &saved)).then(|| {
-        json!({ "tool": "edit", "input": { "ops": [{ "op": "waive_check", "code": REFERENCE_WAIVER, "target": "*", "reason": "<built before the references; the person knows>" }] } })
+    let none_early = || {
+        let first = &state.extra["firstBuild"];
+        ["saved", "studied"]
+            .iter()
+            .all(|key| first[*key].as_array().is_none_or(Vec::is_empty))
+    };
+    let late = if saved.is_empty() {
+        state.extra.contains_key("firstBuild") && none_early()
+    } else {
+        !saved_before_build(state, &saved)
+    };
+    late.then(|| {
+        json!({ "tool": "edit", "input": { "ops": [{ "op": "waive_check", "code": REFERENCE_WAIVER, "target": "*", "reason": "built before any reference was saved" }] } })
     })
 }
 
@@ -2628,10 +3088,80 @@ fn versus_seen(state: &AgentState, rev: u64) -> bool {
         .is_some_and(|seen| rev >= seen && rev - seen <= VIEWER_RECENT)
 }
 
+/// The reference gate's rules the project's own state answers, without a look: no saved
+/// references, or references saved after the edit was built. None when they are met or skipped.
+pub(crate) fn reference_refusal(
+    state: &AgentState,
+    caller: &CallerContext,
+    doc: &Document,
+    scene: &Scene,
+    still: bool,
+    duration: Option<f64>,
+) -> Option<ToolResponse> {
+    if references_skipped(caller, doc, scene, still, duration) {
+        return None;
+    }
+    let late = built_before_references(state);
+    if saved_refs(state).saved.is_empty() {
+        if scene.duration < REFERENCE_SKIP_UNDER {
+            return None;
+        }
+        if late.is_none() {
+            return Some(ToolResponse::error(
+            "reference_needed",
+            format!(
+                "No saved reference edits: a final render needs {REFERENCES_WANTED}+ reference edits like this one, saved and studied, so the video is held to something finished."
+            ),
+        )
+        .with_next(format!(
+            "library {{topic:\"inspire\", search:\"{DEFAULT_SEARCH}\"}}, then library {{topic:\"inspire\", name:\"save yt:<id>\", take:\"<what this edit takes from it>\"}}; save {REFERENCES_WANTED}, study their strips, then render final again. {SKIP_REFERENCES}"
+        )));
+        }
+    }
+    // A briefed video: only references saved before its first build, or studied before it, held
+    // the edit to something finished. Ones saved afterwards to pass this gate do not count.
+    if let Some(call) = late {
+        let first = &state.extra["firstBuild"];
+        let mut refused = ToolResponse::error(
+            "reference_needed",
+            format!(
+                "This edit was built without references: none was saved or studied before the first build (rev {}), and one saved now does not count.",
+                first["rev"]
+            ),
+        )
+        .with_next(format!(
+            "{} (say it in your last message too). A draft render is allowed now.",
+            crate::brief_save::call_text(&call)
+        ));
+        refused.data["nextCall"] = call;
+        return Some(refused);
+    }
+    None
+}
+
+const SKIP_REFERENCES: &str = "A deliberate skip: edit waive_check {code:\"reference\", target:\"*\", reason}. A draft render is allowed now.";
+
+/// The person's own renders, stills, cut-short renders and a waiver skip the reference gate.
+fn references_skipped(
+    caller: &CallerContext,
+    doc: &Document,
+    scene: &Scene,
+    still: bool,
+    duration: Option<f64>,
+) -> bool {
+    caller.channel == "desktop"
+        || still
+        || duration.is_some_and(|d| d < scene.duration - 0.01)
+        || doc.check_waivers.iter().flatten().any(|waiver| {
+            waiver.code == REFERENCE_WAIVER && (waiver.target == "*" || waiver.target == scene.id)
+        })
+}
+
 /// The final render's reference gate, run last as the original does: no saved reference on a
 /// scene of 5 s or more refuses `reference_needed`; saved but this revision not yet seen beside
-/// them runs look versus inside the call and returns its lines for the receipt. The person's own
-/// calls, stills, cut-short renders and a `reference` waiver skip it.
+/// them runs look versus inside the call and says where the picture is: what differs is said only
+/// when look versus is asked for. The person's own calls, stills, cut-short renders and a
+/// `reference` waiver skip it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn reference_gate(
     svc: &AgentService,
@@ -2643,51 +3173,15 @@ pub(crate) async fn reference_gate(
     still: bool,
     duration: Option<f64>,
 ) -> Result<Result<String, ToolResponse>, AgentError> {
-    if caller.channel == "desktop" || caller.approved.is_some() || still {
+    if references_skipped(caller, doc, scene, still, duration) {
         return Ok(Ok(String::new()));
     }
-    if duration.is_some_and(|d| d < scene.duration - 0.01) {
-        return Ok(Ok(String::new()));
-    }
-    let waived = doc.check_waivers.iter().flatten().any(|waiver| {
-        waiver.code == REFERENCE_WAIVER && (waiver.target == "*" || waiver.target == scene.id)
-    });
-    if waived {
-        return Ok(Ok(String::new()));
-    }
-    let skip = "A deliberate skip: edit waive_check {code:\"reference\", target:\"*\", reason}. A draft render is allowed now.";
     let state = svc.agent_state().read(project_id).await?;
-    if saved_refs(&state).saved.is_empty() {
-        if scene.duration < REFERENCE_SKIP_UNDER {
-            return Ok(Ok(String::new()));
-        }
-        return Ok(Err(ToolResponse::error(
-            "reference_needed",
-            format!(
-                "No saved reference edits: a final render needs {REFERENCES_WANTED}+ reference edits like this one, saved and studied, so the video is held to something finished."
-            ),
-        )
-        .with_next(format!(
-            "library {{topic:\"inspire\", search:\"{DEFAULT_SEARCH}\"}}, then library {{topic:\"inspire\", name:\"save yt:<id>\", take:\"<what this edit takes from it>\"}}; save {REFERENCES_WANTED}, study their strips, then render final again. {skip}"
-        ))));
-    }
-    // A briefed video: only references saved before its first build, or studied before it, held
-    // the edit to something finished. Ones saved afterwards to pass this gate do not count.
-    if let Some(call) = built_before_references(&state) {
-        let first = &state.extra["firstBuild"];
-        let mut refused = ToolResponse::error(
-            "reference_needed",
-            format!(
-                "References saved after building do not count: none of the {} saved was saved or studied before the first build (rev {}), so none shaped this edit.",
-                saved_refs(&state).saved.len(),
-                first["rev"]
-            ),
-        )
-        .with_next(format!(
-            "Tell the person the edit was built without references. {skip}"
-        ));
-        refused.data["nextCall"] = call;
+    if let Some(refused) = reference_refusal(&state, caller, doc, scene, still, duration) {
         return Ok(Err(refused));
+    }
+    if saved_refs(&state).saved.is_empty() {
+        return Ok(Ok(String::new()));
     }
     if versus_seen(&state, rev) {
         return Ok(Ok(String::new()));
@@ -2704,8 +3198,8 @@ pub(crate) async fn reference_gate(
         Ok(answer) => {
             record_versus(svc, project_id, rev).await?;
             Ok(Ok(format!(
-                "\nkino ran look versus for rev {rev} (the reference gate):\n{}",
-                answer.text
+                "\nrev {rev} beside your saved references: {}. look {{mode:\"versus\"}} says what differs.",
+                answer.data["path"].as_str().unwrap_or_default()
             )))
         }
         Err(error) => Ok(Err(ToolResponse::error(
@@ -2714,7 +3208,7 @@ pub(crate) async fn reference_gate(
                 "rev {rev} was not seen beside the saved references, and kino could not run look versus for it ({error})."
             ),
         )
-        .with_next(format!("look {{mode:\"versus\"}}, then render final again. {skip}")))),
+        .with_next(format!("look {{mode:\"versus\"}}, then render final again. {SKIP_REFERENCES}")))),
     }
 }
 
@@ -2761,10 +3255,28 @@ mod tests {
             "{none}"
         );
         assert!(none.contains("a save says what this edit takes"), "{none}");
-        let vague = take_gate("yt:abc", None, Some("nice"))
-            .unwrap_err()
-            .to_string();
-        assert!(vague.contains("names one of structure, pacing"), "{vague}");
+        // Plain words are sorted by kino, not refused.
+        for (said, kept) in [
+            ("nice", "structure: nice"),
+            ("hard cuts on the snare", "pacing: hard cuts on the snare"),
+            ("big serif titles", "type: big serif titles"),
+            (
+                "the foley under the hands",
+                "sound: the foley under the hands",
+            ),
+            ("pacing: slow holds", "pacing: slow holds"),
+            ("its warm light", "color: its warm light"),
+        ] {
+            assert_eq!(sorted_take(said), kept);
+        }
+        assert_eq!(
+            several_refs("save yt:ePwOqvJm1ec, yt:F_lQqcT2mVo"),
+            Some(vec![
+                "yt:ePwOqvJm1ec".to_string(),
+                "yt:F_lQqcT2mVo".to_string()
+            ])
+        );
+        assert_eq!(several_refs("save yt:ePwOqvJm1ec as launch"), None);
         assert_eq!(
             clean_take("  big   type,  hard cuts. "),
             "big type,  hard cuts".replace("  ", " ")
@@ -2802,6 +3314,15 @@ mod tests {
         );
         let call = built_before_references(&state).expect("saved after the build");
         assert_eq!(call["input"]["ops"][0]["code"], REFERENCE_WAIVER);
+        // Built with none at all: saving now would not count either, so it is the same step.
+        state.extra.insert(
+            "firstBuild".to_string(),
+            json!({ "rev": 3, "saved": [], "studied": [] }),
+        );
+        state
+            .extra
+            .insert(STATE_KEY.to_string(), json!({ "saved": [], "studied": [] }));
+        assert_eq!(built_before_references(&state), Some(call));
     }
 
     #[test]
@@ -2859,6 +3380,7 @@ mod tests {
                 },
             ],
             no_strips: None,
+            pictures: None,
             cuts: Some(vec![1.0, 6.0]),
             fps: Some(30.0),
             look: Some(RefLook {
@@ -2873,13 +3395,16 @@ mod tests {
             fingerprint: Some(crate::ref_text::RefFingerprint {
                 version: 1,
                 seconds: 12.0,
-                text_hits: vec![crate::ref_text::TextHit {
-                    t: 1.0,
-                    text: "BIG TITLE".to_string(),
-                    plain: false,
-                }],
+                text_hits: [1.0, 1.25]
+                    .map(|t| crate::ref_text::TextHit {
+                        t,
+                        text: "BIG TITLE".to_string(),
+                        plain: false,
+                    })
+                    .to_vec(),
                 ..Default::default()
             }),
+            dna_stamp: None,
         };
 
         let mut saved = SavedRefs::default();
@@ -2929,6 +3454,81 @@ mod tests {
         saved.seen.get_mut(&record.id).unwrap()[pos].words = "user override".to_string();
         assert!(!auto_label_reference(&record, &mut saved, &record.id, None));
         assert_eq!(saved.seen[&record.id][pos].words, "user override");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn backfill_ref_dna_from_cached_record_writes_cache_and_enriches_summary() {
+        let dir = std::env::temp_dir().join(format!("kino-dna-backfill-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let strip_path = dir.join("01.jpg");
+        let mut img = image::RgbImage::new(STRIP_FRAMES * 64, 64);
+        for (x, y, px) in img.enumerate_pixels_mut() {
+            *px = if (x + y) % 2 == 0 {
+                image::Rgb([220, 210, 195])
+            } else {
+                image::Rgb([35, 40, 52])
+            };
+        }
+        img.save(&strip_path).unwrap();
+
+        let record = RefRecord {
+            id: "yt:backfill001".to_string(),
+            title: "Launch Reel".to_string(),
+            channel: "Studio".to_string(),
+            file: None,
+            duration: 12.0,
+            shots: 4,
+            strips: vec![
+                Strip {
+                    at: 1.0,
+                    kinds: vec!["cut".into()],
+                    file: strip_path.to_string_lossy().into_owned(),
+                },
+                Strip {
+                    at: 5.0,
+                    kinds: vec!["cut".into()],
+                    file: strip_path.to_string_lossy().into_owned(),
+                },
+            ],
+            no_strips: None,
+            pictures: None,
+            cuts: Some(vec![1.1, 2.4, 7.2]),
+            fps: Some(24.0),
+            look: None,
+            heard: Some(json!({ "bpm": 124.0, "beatLock": 0.78, "lufs": -14.0 })),
+            fingerprint: Some(crate::ref_text::RefFingerprint {
+                text_hits: [0.7, 0.95]
+                    .map(|t| crate::ref_text::TextHit {
+                        t,
+                        text: "Built to ship".to_string(),
+                        plain: true,
+                    })
+                    .to_vec(),
+                ..Default::default()
+            }),
+            dna_stamp: None,
+        };
+
+        assert!(crate::ref_dna::load_cached_ref_dna_for_record(&dir, &record).is_none());
+        let rebuilt = crate::ref_dna::rebuild_ref_dna_from_record(&dir, &record)
+            .expect("backfill should succeed from strips and cuts");
+        assert_eq!(rebuilt.shots.len(), 4);
+        assert!(crate::ref_dna::load_cached_ref_dna_for_record(&dir, &record).is_some());
+
+        let (summary, data) =
+            crate::ref_dna::format_compact_dna_summary_with_record(&rebuilt, Some(&record));
+        assert!(summary.contains("hook(0-3.5s): 2 cuts"), "{summary}");
+        assert!(summary.contains("storyboard:"), "{summary}");
+        assert!(
+            summary.contains("text beats: @0.7s \"Built to ship\""),
+            "{summary}"
+        );
+        assert!(summary.contains("steal:"), "{summary}");
+        assert!(data.get("hook").is_some());
+        assert!(data.get("pacingCv").is_some());
+        assert!(data.get("storyboard").is_some());
 
         let _ = fs::remove_dir_all(&dir);
     }

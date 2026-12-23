@@ -1,8 +1,5 @@
-//! Where a mix passes the master limiter, and the words that say so, ported from
-//! `backend/audio-levels.mjs` (limiterPlaces, placeText, describeMixPeaks, describeMixFix,
-//! restCallFor, dipCall, peakOver), `backend/export-audio.mjs` (shiftedLimiterSummary) and
-//! `backend/agent/service-edit-sound.mjs` (roomLine). The measuring itself (the mix's 0.1 s peaks)
-//! is the app's; everything here reads those peaks.
+//! Where a mix passes the master limiter and how to report or dip those peaks.
+//! The measuring itself (the mix's 0.1 s peaks) is produced upstream; everything here reads those peaks.
 
 use kino_anim::volume_at;
 use kino_schema::Layer;
@@ -115,14 +112,14 @@ impl MixPeaks {
     }
 }
 
-/// JavaScript's Math.round to `places` decimals (halves toward +infinity), without a -0.
+/// Round to `places` decimals with halves rounded toward +infinity, without `-0.0`.
 pub fn js_round(value: f64, places: i32) -> f64 {
     let scale = 10f64.powi(places);
     let r = (value * scale + 0.5).floor() / scale;
     if r == 0.0 { 0.0 } else { r }
 }
 
-/// A number with its sign when over 0 (`signed` in audio-levels.mjs).
+/// A number with its sign when over 0.
 pub fn signed(value: f64) -> String {
     if value > 0.0 {
         format!("+{value}")
@@ -234,9 +231,9 @@ pub fn place_text(place: &LimiterPlace) -> String {
 /// does to it. `limit` places are named; `tail` follows them when some are left out.
 pub fn describe_mix_peaks(mix: &MixPeaks, limit: usize, tail: &str, label: &str) -> String {
     let limited = match (mix.limited_lufs, mix.integrated_lufs) {
-        (Some(limited), Some(_)) if limited.is_finite() => format!(
-            " (after the limiter {limited} LUFS, the file's level at \"off\" unless the encode pushes peaks over -1 dBTP and the ceiling drops: the render receipt measures the file)"
-        ),
+        (Some(limited), Some(_)) if limited.is_finite() => {
+            format!(" (after the limiter {limited} LUFS, the file's level at \"off\")")
+        }
         _ => String::new(),
     };
     let level = format!(
@@ -570,16 +567,6 @@ pub fn trim_place(place: &LimiterPlace) -> PeakPlace {
     }
 }
 
-/// A dip place_sounds put under a new effect: how deep, how long, where, and on which layers.
-#[derive(Debug, Clone, PartialEq)]
-pub struct RoomDip {
-    pub db: f64,
-    pub seconds: f64,
-    pub from: f64,
-    pub to: f64,
-    pub layers: Vec<String>,
-}
-
 /// One new effect's room in the mix (`roomForPlaced`'s entries).
 #[derive(Debug, Clone, PartialEq)]
 pub struct RoomEntry {
@@ -591,14 +578,14 @@ pub struct RoomEntry {
     pub over_db: Option<f64>,
     pub factor: f64,
     pub volume: f64,
-    pub dip: Option<RoomDip>,
-    pub why: Option<String>,
+    /// Why the effect came down.
+    pub why: String,
 }
 
 impl RoomEntry {
-    /// The receipt's stored shape: `{layer, at, ownDbfs, restDbfs, overDb, factor, volume, dip?, why?}`.
+    /// The receipt's stored shape: `{layer, at, ownDbfs, restDbfs, overDb, factor, volume, why}`.
     pub fn to_json(&self) -> Value {
-        let mut out = json!({
+        json!({
             "layer": self.layer,
             "at": self.at,
             "ownDbfs": self.own_dbfs,
@@ -606,17 +593,8 @@ impl RoomEntry {
             "overDb": self.over_db,
             "factor": self.factor,
             "volume": self.volume,
-        });
-        if let Some(dip) = &self.dip {
-            out["dip"] = json!({
-                "db": dip.db, "seconds": dip.seconds, "from": dip.from, "to": dip.to,
-                "layers": dip.layers,
-            });
-        }
-        if let Some(why) = &self.why {
-            out["why"] = json!(why);
-        }
-        out
+            "why": self.why,
+        })
     }
 }
 
@@ -735,29 +713,8 @@ pub fn room_line(entry: &RoomEntry) -> String {
             if over > 0.0 { "+" } else { "" }
         ),
     };
-    let dip = entry.dip.as_ref().map_or(String::new(), |dip| {
-        format!(
-            "{} {} {} dB for {} s ({}-{} s), ",
-            dip.layers.join(", "),
-            if dip.layers.len() == 1 { "dips" } else { "dip" },
-            dip.db,
-            dip.seconds,
-            dip.from,
-            dip.to
-        )
-    });
-    let down = if entry.factor < 1.0 {
-        format!(
-            "x{} -> volume {}{}",
-            entry.factor,
-            entry.volume,
-            entry
-                .why
-                .as_ref()
-                .map_or(String::new(), |why| format!(" ({why})"))
-        )
-    } else {
-        format!("it keeps volume {}", entry.volume)
-    };
-    format!("{} {level} at {} s: {dip}{down}", entry.layer, entry.at)
+    format!(
+        "{} {level} at {} s: x{} -> volume {} ({})",
+        entry.layer, entry.at, entry.factor, entry.volume, entry.why
+    )
 }

@@ -2,13 +2,14 @@
 //! `linear_motion`, `spring_on_fade`, `same_motion`, `easing_repeat`, `bouncy_layers`,
 //! `duration_band`, `exit_ratio`, `stagger_long`, `stagger_order`, `first_entrance`,
 //! `speed_jump`, `judder`, `held_static`, `static_scene`, `scene_lengths`, `no_rhythm`,
-//! `transitions_dense`, `off_beat`, `rhythm_arc`, `promo_basics`, `assertions`.
+//! `transitions_dense`, `off_beat`, `rhythm_arc`, `promo_basics`, `assertions`,
+//! `repetitive_motion`.
 
 use std::collections::{BTreeMap, HashSet};
 
-use kino_anim::{media_playback_range, volume_at};
-use kino_schema::VideoType;
-use serde_json::json;
+use kino_anim::{animation_tree_entries, media_playback_range, volume_at};
+use kino_schema::{Animation, EasingSpec, Layer, TimedAnimation, VideoType};
+use serde_json::{Value, json};
 
 use crate::check_view::{
     CheckView, FADE_KEYS, MotionGroup, ViewItem, area, at_full_opacity, box_at, fill_colors_at,
@@ -242,7 +243,7 @@ pub fn linear_motion(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     findings
 }
 
-/// `spring_on_fade`: no bounce or overshoot on opacity or color (`rules/motion.js`).
+/// `spring_on_fade`: no bounce or overshoot on opacity or color.
 pub fn spring_on_fade(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut findings = Vec::new();
     for tw in &view.tweens {
@@ -300,7 +301,7 @@ pub fn spring_on_fade(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> 
     findings
 }
 
-/// `same_motion`: 4+ animated layers do not all share one easing and duration (`rules/motion.js`).
+/// `same_motion`: 4+ animated layers do not all share one easing and duration.
 pub fn same_motion(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
     let list = judged_motions(view);
     let animated: HashSet<&str> = list.iter().map(|m| m.item_id.as_str()).collect();
@@ -317,7 +318,7 @@ pub fn same_motion(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
     let first = &list[0];
     vec![Finding::new(
         "same_motion",
-        Severity::Error,
+        Severity::Info,
         format!(
             "All {} animated layers in \"{}\" move with the same easing ({}) and duration ({}s), which reads as machine-made.",
             animated.len(),
@@ -405,7 +406,7 @@ pub fn easing_repeat(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     findings
 }
 
-/// `bouncy_layers`: at most one bouncy or elastic layer (`rules/motion.js`).
+/// `bouncy_layers`: at most one bouncy or elastic layer.
 pub fn bouncy_layers(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut ids = Vec::new();
     for tw in &view.tweens {
@@ -490,7 +491,7 @@ fn band_of(view: &CheckView, item: &ViewItem, m: &MotionGroup) -> (&'static str,
     }
 }
 
-/// `duration_band`: animation durations within size-appropriate bands (`rules/motion.js`).
+/// `duration_band`: animation durations within size-appropriate bands.
 pub fn duration_band(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut findings = Vec::new();
     let cut_times = view.cuts();
@@ -600,7 +601,7 @@ pub fn duration_band(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     findings
 }
 
-/// `exit_ratio`: exits 55-75% of entrance duration (info advice) (`rules/motion.js`).
+/// `exit_ratio`: exits 55-75% of entrance duration (info advice).
 pub fn exit_ratio(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let list = judged_motions(view);
     let mut findings = Vec::new();
@@ -690,7 +691,7 @@ fn layer_staggers(view: &CheckView) -> Vec<Vec<MotionGroup>> {
     groups
 }
 
-/// `stagger_long`: per-unit or sibling stagger spread stays within 0.5 s (`rules/motion.js`).
+/// `stagger_long`: per-unit or sibling stagger spread stays within 0.5 s.
 pub fn stagger_long(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut findings = Vec::new();
     for tw in &view.tweens {
@@ -802,7 +803,7 @@ pub fn stagger_long(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     findings
 }
 
-/// `stagger_order`: entrances in role order (headline -> subhead -> body -> cta) (`rules/motion.js`).
+/// `stagger_order`: entrances in role order (headline -> subhead -> body -> cta).
 pub fn stagger_order(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let rank_of = |role: Option<&str>| -> Option<u8> {
         match role? {
@@ -859,7 +860,7 @@ pub fn stagger_order(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     findings
 }
 
-/// `first_entrance`: first entrance after a cut falls in 0.1-0.3s window (`rules/motion.js`).
+/// `first_entrance`: first entrance after a cut falls in 0.1-0.3s window.
 pub fn first_entrance(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut findings = Vec::new();
     let timed = view.speech_timed();
@@ -1036,7 +1037,7 @@ fn tween_travel(view: &CheckView, item: &ViewItem, tw: &ViewTween, radius: f64) 
     path
 }
 
-/// `speed_jump`: no speed jump over 5% where adjacent moves join (`rules/motion.js:598-653`).
+/// `speed_jump`: no speed jump over 5% where adjacent moves join.
 pub fn speed_jump(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     const JOIN_GROUPS: [(&[&str], &[usize], usize); 3] = [
         (&["x", "y"], &[0, 1], 0),
@@ -1254,6 +1255,10 @@ fn motion_at(view: &CheckView, idx: usize, creep: bool) -> bool {
 /// a playing video, a moving mark, an effect animating, a fade of 0.08 or travel fast enough
 /// over the last half second.
 fn layer_moving_at(view: &CheckView, item: &ViewItem, index: usize, creep: bool) -> bool {
+    // A program's motion is seen in the finished picture, so nothing covers it.
+    if crate::programs::moves_at(view, item, index) {
+        return true;
+    }
     // A covered layer never counts: asked last, as it is the costly test.
     moves_if_shown(view, item, index, creep) && !crate::techniques::covered_at(view, item, index)
 }
@@ -1298,7 +1303,10 @@ fn moves_if_shown(view: &CheckView, item: &ViewItem, index: usize, creep: bool) 
     }
     if opacity >= 0.05
         && view.tweens_of(&item.id).iter().any(|tween| {
-            tween.keys.iter().any(|key| key.starts_with("effect."))
+            tween
+                .keys
+                .iter()
+                .any(|key| key.starts_with("effect.") && !key.starts_with("effect.program."))
                 && time > tween.start
                 && time < tween.end
         })
@@ -1321,7 +1329,7 @@ fn moves_if_shown(view: &CheckView, item: &ViewItem, index: usize, creep: bool) 
     speed >= 0.01 || (creep && share >= 0.3 && speed >= 0.004)
 }
 
-/// `held_static`'s limits (`rules/polishStatic.js`).
+/// Static hold limits for `held_static`.
 const STILL_SECONDS: f64 = 1.5;
 const END_HOLD: f64 = 3.0;
 const END_FROZEN: f64 = 4.5;
@@ -2030,7 +2038,7 @@ fn held_finding(
     finding
 }
 
-/// `static_scene`: something changes within the recommended hold + 2 s (`rules/pacing.js`).
+/// `static_scene`: something changes within the recommended hold + 2 s.
 pub fn static_scene(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
     let count = view.times.len();
     if count < 2 {
@@ -2054,6 +2062,7 @@ pub fn static_scene(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
                 || s.text_index.as_ref().is_some_and(|ti| ti[idx] != ti[last]);
             if (is_vid && s.opacity[idx] >= 0.05)
                 || s.moving.as_ref().is_some_and(|m| m[idx] > 0)
+                || crate::programs::moves_at(view, item, idx)
                 || differs
             {
                 changed[idx] = true;
@@ -2106,7 +2115,7 @@ pub fn static_scene(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
     findings
 }
 
-/// `scene_lengths`: sections not all the same length (`rules/pacing.js`).
+/// `scene_lengths`: sections not all the same length.
 pub fn scene_lengths(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
     let list = view.sections();
     if list.len() < 3 {
@@ -2136,28 +2145,42 @@ pub fn scene_lengths(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> 
     ))]
 }
 
-/// `no_rhythm`: a rhythm is declared when there is sound (`rules/pacing.js`).
-pub fn no_rhythm(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
+/// `no_rhythm`: a rhythm is declared when there is music.
+pub fn no_rhythm(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
+    let music = |layer: &Layer| super::audio::plays_music(view, ctx, layer);
     if !view.audio || view.rhythm.is_some() {
         return Vec::new();
     }
+    let Some(song) = view.audio_layers.iter().find(|layer| music(layer)) else {
+        return Vec::new();
+    };
+    // The song as an op can name it: by its name when no other layer has it.
+    let named = (view.scene.layers.iter())
+        .filter(|layer| layer.name == song.name)
+        .count();
+    let song = if named == 1 && !song.name.trim().is_empty() {
+        &song.name
+    } else {
+        &song.id
+    };
     vec![
         Finding::new(
             "no_rhythm",
             Severity::Warn,
             format!(
-                "\"{}\" has sound but no rhythm, so motion cannot be checked against the beat.",
+                "\"{}\" has music but no rhythm, so motion cannot be checked against the beat.",
                 view.scene_name
             ),
         )
         .with_measured("none", "a declared beat")
-        .with_fix(FixSpec::hint(
-            "Set the project's rhythm {bpm, offset} to the music's tempo and first beat.",
-        )),
+        .with_fix(FixSpec::hint(format!(
+            "edit {{ops:[{{op:\"detect_beats\", layer:{}, rhythm:true}}]}} finds the tempo and the first beat and sets them; edit {{ops:[{{op:\"update_project\", properties:{{rhythm:{{bpm:120, offset:0}}}}}}]}} sets numbers you know.",
+            Value::from(song.as_str())
+        ))),
     ]
 }
 
-/// `transitions_dense`: at most 2 large transitions per 6 beats (`rules/pacing.js`).
+/// `transitions_dense`: at most 2 large transitions per 6 beats.
 pub fn transitions_dense(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
     let frame_a = view.frame_area();
     let beat = 60.0 / view.rhythm.as_ref().map_or(120.0, |r| r.bpm.max(1.0));
@@ -2237,7 +2260,7 @@ pub fn transitions_dense(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Findi
     Vec::new()
 }
 
-/// `off_beat`: accents near a beat (1 frame to 70 ms off) land on it (`rules/pacing.js`).
+/// `off_beat`: accents near a beat (1 frame to 70 ms off) land on it.
 pub fn off_beat(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let Some(rhythm) = &view.rhythm else {
         return Vec::new();
@@ -2358,7 +2381,7 @@ pub fn off_beat(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     findings
 }
 
-/// `rhythm_arc`: with a rhythm, not 3 equally busy 2-bar phrases in a row (`rules/rhythmArc.js`).
+/// `rhythm_arc`: with a rhythm, not 3 equally busy 2-bar phrases in a row.
 pub fn rhythm_arc(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
     let Some(rhythm) = &view.rhythm else {
         return Vec::new();
@@ -2434,7 +2457,7 @@ fn ends_on_black(view: &CheckView) -> bool {
         && dark_paint(&paint_colors(view.background.as_ref()))
 }
 
-/// `promo_basics`: promo/ad requires logo and headline by 5s, >=30% hero, and CTA in last 20% (`rules/pacing.js`).
+/// `promo_basics`: promo/ad requires logo and headline by 5s, >=30% hero, and CTA in last 20%.
 pub fn promo_basics(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     if !matches!(view.video_type, Some(VideoType::Promo | VideoType::Ad)) {
         return Vec::new();
@@ -2443,7 +2466,7 @@ pub fn promo_basics(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let by = view.duration.min(5.0);
     let by_idx = view.frame_at(by);
     let mut add_part = |part: &str, msg: String, fix_text: &str| {
-        let mut f = Finding::new("promo_basics", Severity::Error, msg)
+        let mut f = Finding::new("promo_basics", Severity::Info, msg)
             .with_measured("missing", part)
             .with_fix(FixSpec::hint(fix_text));
         f.part = Some(part.to_string());
@@ -2622,7 +2645,7 @@ pub fn promo_basics(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     findings
 }
 
-/// `assertions`: verifies `scene.assertions` and `ctx.length` promises (`rules/pacing.js`).
+/// `assertions`: verifies `scene.assertions` and `ctx.length` promises.
 pub fn assertions(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut findings = Vec::new();
     for (pos, a) in view.assertions.iter().enumerate() {
@@ -2746,12 +2769,21 @@ pub fn assertions(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
             Finding::new(
                 "assertions",
                 Severity::Error,
-                format!(
-                    "The video is {} s, but the brief asks for {} s (within {} s).",
-                    sec(len.video),
-                    len.seconds,
-                    len.tolerance
-                ),
+                if len.tolerance > len.seconds * 0.101 {
+                    format!(
+                        "The video is {} s, but the brief asks for {} to {} s.",
+                        sec(len.video),
+                        sec(len.seconds - len.tolerance),
+                        sec(len.seconds + len.tolerance)
+                    )
+                } else {
+                    format!(
+                        "The video is {} s, but the brief asks for {} s (within {} s).",
+                        sec(len.video),
+                        len.seconds,
+                        len.tolerance
+                    )
+                },
             )
             .with_measured(
                 format!("{} s", sec(len.video)),
@@ -2764,4 +2796,464 @@ pub fn assertions(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
         );
     }
     findings
+}
+
+const REPETITIVE_MOTION_FIX: &str = "Repetitive slow zoom/drift across shots (kino already scales from layer center width/2, height/2 so do not shift x/y when zooming). Hold most shots still, and let what is in the shot move. Move the camera only where the story asks for it, in a way that fits that shot.";
+
+fn is_slow_drift_easing(easing: &EasingSpec) -> bool {
+    match easing {
+        EasingSpec::Named(raw) => {
+            let norm: String = raw
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric())
+                .map(|c| c.to_ascii_lowercase())
+                .collect();
+            matches!(
+                norm.as_str(),
+                "smooth"
+                    | "linear"
+                    | "none"
+                    | "easein"
+                    | "easeout"
+                    | "accelerate"
+                    | "slowdown"
+                    | "inout"
+                    | "easeinout"
+            )
+        }
+        EasingSpec::CubicBezier(_) => false,
+    }
+}
+
+fn anim_has_oscillating_behavior(anim: &TimedAnimation) -> bool {
+    let Some(b) = anim.behavior.as_ref() else {
+        return false;
+    };
+    b.wiggle.is_some()
+        || b.oscillate.is_some()
+        || b.randomize.is_some()
+        || b.audio.is_some()
+        || b.loop_mode.is_some()
+}
+
+fn finite_num(map: &BTreeMap<String, Value>, key: &str) -> Option<f64> {
+    map.get(key)
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite())
+}
+
+fn monotonic_values_delta(vals: &[f64]) -> Option<(f64, f64)> {
+    if vals.len() < 2 {
+        return None;
+    }
+    let first = vals[0];
+    let last = *vals.last()?;
+    let total = last - first;
+    if total.abs() <= 1e-6 {
+        return None;
+    }
+    let increasing = total > 0.0;
+    for w in vals.windows(2) {
+        let step = w[1] - w[0];
+        if increasing && step < -1e-6 {
+            return None;
+        }
+        if !increasing && step > 1e-6 {
+            return None;
+        }
+    }
+    Some((first, last))
+}
+
+fn timed_single_key_delta(anim: &TimedAnimation, key: &str, rest_val: f64) -> Option<f64> {
+    if anim_has_oscillating_behavior(anim) {
+        return None;
+    }
+    if let Some(kfs) = anim.keys.as_ref()
+        && kfs.len() >= 2
+    {
+        let vals: Vec<f64> = kfs
+            .iter()
+            .filter_map(|kf| finite_num(&kf.value, key))
+            .collect();
+        if vals.len() >= 2 {
+            let (first, last) = monotonic_values_delta(&vals)?;
+            return Some(last - first);
+        }
+    }
+    let from_v = finite_num(&anim.from, key);
+    let to_v = finite_num(&anim.to, key);
+    if from_v.is_none() && to_v.is_none() {
+        return None;
+    }
+    let start_v = from_v.unwrap_or(rest_val);
+    let end_v = to_v.unwrap_or(rest_val);
+    let delta = end_v - start_v;
+    if delta.abs() <= 1e-6 {
+        None
+    } else {
+        Some(delta)
+    }
+}
+
+fn timed_scale_delta(anim: &TimedAnimation, layer: &Layer) -> Option<f64> {
+    let rest_scale = if layer.scale_x.is_finite() && layer.scale_x > 0.0 {
+        layer.scale_x
+    } else {
+        1.0
+    };
+    if let Some(d) = timed_single_key_delta(anim, "scale", rest_scale) {
+        return Some(d);
+    }
+    let dx = timed_single_key_delta(anim, "scaleX", rest_scale);
+    let rest_y = if layer.scale_y.is_finite() && layer.scale_y > 0.0 {
+        layer.scale_y
+    } else {
+        1.0
+    };
+    let dy = timed_single_key_delta(anim, "scaleY", rest_y);
+    match (dx, dy) {
+        (Some(a), Some(b)) if a.signum() == b.signum() => Some((a + b) * 0.5),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        _ => None,
+    }
+}
+
+fn layer_has_3d_tilt(view: &CheckView, item: &ViewItem, layer: &Layer) -> bool {
+    const TILT_KEYS: &[&str] = &["tiltX", "tiltY", "rotateX", "rotateY"];
+
+    let check_layer = |l: &Layer| -> bool {
+        if l.rotate_x.unwrap_or(0.0).abs() > 0.5 || l.rotate_y.unwrap_or(0.0).abs() > 0.5 {
+            return true;
+        }
+        for key in ["tiltX", "tiltY"] {
+            if l.extra
+                .get(key)
+                .and_then(Value::as_f64)
+                .is_some_and(|v| v.is_finite() && v.abs() > 0.5)
+            {
+                return true;
+            }
+        }
+        let flat = animation_tree_entries(&l.animations, true, false).unwrap_or_default();
+        for entry in flat {
+            match &entry.animation {
+                Animation::In(t) | Animation::Out(t) | Animation::Custom(t) => {
+                    for key in TILT_KEYS {
+                        if finite_num(&t.from, key).is_some_and(|v| v.abs() > 0.5)
+                            || finite_num(&t.to, key).is_some_and(|v| v.abs() > 0.5)
+                        {
+                            return true;
+                        }
+                        if let Some(kfs) = t.keys.as_ref()
+                            && kfs
+                                .iter()
+                                .any(|kf| finite_num(&kf.value, key).is_some_and(|v| v.abs() > 0.5))
+                        {
+                            return true;
+                        }
+                    }
+                }
+                Animation::Effect(e) if e.effect == "3d-orbit" => return true,
+                _ => {}
+            }
+        }
+        false
+    };
+
+    if check_layer(layer) {
+        return true;
+    }
+    if view
+        .effects
+        .iter()
+        .any(|e| e.item_id == item.id && e.effect == "3d-orbit")
+    {
+        return true;
+    }
+    for ancestor in view.chain_of(item).into_iter().skip(1) {
+        if let Some(al) = view.layer_of(&ancestor.id)
+            && check_layer(al)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+struct MediaShotMotion<'a> {
+    item: &'a ViewItem,
+    start: f64,
+    end: f64,
+    is_slow_zoom_drift: bool,
+    zoom_x_drift_sign: Option<i8>,
+}
+
+fn spans_overlap_ratio(a_start: f64, a_end: f64, b_start: f64, b_end: f64) -> f64 {
+    let overlap = (a_end.min(b_end) - a_start.max(b_start)).max(0.0);
+    let shorter = (a_end - a_start).min(b_end - b_start).max(1e-6);
+    overlap / shorter
+}
+
+fn analyze_media_shot<'a>(
+    view: &'a CheckView,
+    item: &'a ViewItem,
+    start: f64,
+    end: f64,
+) -> MediaShotMotion<'a> {
+    let Some(layer) = view.layer_of(&item.id) else {
+        return MediaShotMotion {
+            item,
+            start,
+            end,
+            is_slow_zoom_drift: false,
+            zoom_x_drift_sign: None,
+        };
+    };
+
+    let has_tilt = layer_has_3d_tilt(view, item, layer);
+    let flat = animation_tree_entries(&layer.animations, true, false).unwrap_or_default();
+
+    let mut is_slow_zoom_drift = false;
+    let mut scale_up_spans: Vec<(f64, f64)> = Vec::new();
+    let mut x_drift_spans: Vec<(f64, f64, i8)> = Vec::new();
+
+    for entry in &flat {
+        let (Animation::Custom(t) | Animation::In(t) | Animation::Out(t)) = &entry.animation else {
+            continue;
+        };
+        if !t.duration.is_finite() || t.duration < 0.45 {
+            continue;
+        }
+        let anim_start = if t.start.is_finite() { t.start } else { 0.0 };
+        let anim_end = anim_start + t.duration;
+
+        if let Some(ds) = timed_scale_delta(t, layer) {
+            if t.duration >= 0.65
+                && !has_tilt
+                && (0.025..=0.35).contains(&ds.abs())
+                && is_slow_drift_easing(&t.easing)
+            {
+                is_slow_zoom_drift = true;
+            }
+            if ds >= 0.03 {
+                scale_up_spans.push((anim_start, anim_end));
+            }
+        }
+
+        if let Some(dx) = timed_single_key_delta(t, "x", layer.x)
+            && dx.abs() >= 18.0
+        {
+            let sign = if dx > 0.0 { 1 } else { -1 };
+            x_drift_spans.push((anim_start, anim_end, sign));
+        }
+    }
+
+    let mut zoom_x_drift_sign = None;
+    'outer: for &(ss, se) in &scale_up_spans {
+        for &(xs, xe, sign) in &x_drift_spans {
+            if spans_overlap_ratio(ss, se, xs, xe) >= 0.5 {
+                zoom_x_drift_sign = Some(sign);
+                break 'outer;
+            }
+        }
+    }
+
+    MediaShotMotion {
+        item,
+        start,
+        end,
+        is_slow_zoom_drift,
+        zoom_x_drift_sign,
+    }
+}
+
+/// `repetitive_motion`: blocks robotic Ken-Burns zoom-drift spam and the center-pivot
+/// diagonal x-drift bug across visual media shots.
+pub fn repetitive_motion(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
+    let min_w = view.width * 0.40;
+    let min_h = view.height * 0.40;
+
+    let mut shots: Vec<MediaShotMotion<'_>> = Vec::new();
+    for item in &view.items {
+        if !matches!(item.kind.as_str(), "video" | "image")
+            || item.is_mask
+            || view.is_helper_layer(item)
+            || item.scene_background
+            || matches!(item.role.as_deref(), Some("background" | "decor"))
+            || item.blend_mode != "normal"
+        {
+            continue;
+        }
+        let mut first_vis: Option<usize> = None;
+        let mut last_vis: usize = 0;
+        let mut max_w = 0.0_f64;
+        let mut max_h = 0.0_f64;
+        for i in 0..view.times.len() {
+            if item.samples.opacity[i] > 0.4 {
+                if first_vis.is_none() {
+                    first_vis = Some(i);
+                }
+                last_vis = i;
+                let b = box_at(item, i);
+                max_w = max_w.max(b.width());
+                max_h = max_h.max(b.height());
+            }
+        }
+        let Some(first_idx) = first_vis else {
+            continue;
+        };
+        if max_w < min_w || max_h < min_h {
+            continue;
+        }
+        shots.push(analyze_media_shot(
+            view,
+            item,
+            view.times[first_idx],
+            view.times[last_vis],
+        ));
+    }
+
+    if shots.len() < 3 {
+        return Vec::new();
+    }
+    shots.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.item.z.cmp(&b.item.z)));
+
+    // Pattern A: Ken-Burns slow zoom-drift spam (>= 4 consecutive, or >= 5 total with >= 65% drift).
+    let mut best_run_start = 0usize;
+    let mut best_run_len = 0usize;
+    let mut cur_run_start = 0usize;
+    let mut cur_run_len = 0usize;
+    let mut total_drifts = 0usize;
+
+    for (idx, shot) in shots.iter().enumerate() {
+        if shot.is_slow_zoom_drift {
+            total_drifts += 1;
+            if cur_run_len == 0 {
+                cur_run_start = idx;
+            }
+            cur_run_len += 1;
+            if cur_run_len > best_run_len {
+                best_run_start = cur_run_start;
+                best_run_len = cur_run_len;
+            }
+        } else {
+            cur_run_len = 0;
+        }
+    }
+    let drift_share = total_drifts as f64 / shots.len() as f64;
+    let pattern_a = best_run_len >= 4 || (shots.len() >= 5 && drift_share >= 0.65);
+
+    // Pattern B: Center-pivot diagonal drift bug (>= 3 shots zooming upward while shifting x same sign).
+    let neg_x: Vec<&MediaShotMotion<'_>> = shots
+        .iter()
+        .filter(|s| s.zoom_x_drift_sign == Some(-1))
+        .collect();
+    let pos_x: Vec<&MediaShotMotion<'_>> = shots
+        .iter()
+        .filter(|s| s.zoom_x_drift_sign == Some(1))
+        .collect();
+    let (pattern_b_shots, drift_dir) = if neg_x.len() >= pos_x.len() {
+        (neg_x, "left")
+    } else {
+        (pos_x, "right")
+    };
+    let pattern_b = pattern_b_shots.len() >= 3;
+
+    if !pattern_a && !pattern_b {
+        return Vec::new();
+    }
+
+    let mut offenders: Vec<&MediaShotMotion<'_>> = Vec::new();
+    if pattern_a {
+        if best_run_len >= 4 {
+            for s in &shots[best_run_start..best_run_start + best_run_len] {
+                offenders.push(s);
+            }
+        } else {
+            for s in shots.iter().filter(|s| s.is_slow_zoom_drift) {
+                offenders.push(s);
+            }
+        }
+    }
+    if pattern_b {
+        for s in &pattern_b_shots {
+            if !offenders.iter().any(|o| o.item.id == s.item.id) {
+                offenders.push(s);
+            }
+        }
+    }
+
+    let item_ids: Vec<String> = offenders.iter().map(|s| s.item.id.clone()).collect();
+    let first_start = offenders
+        .iter()
+        .map(|s| s.start)
+        .fold(f64::INFINITY, f64::min);
+    let last_end = offenders.iter().map(|s| s.end).fold(0.0_f64, f64::max);
+
+    let (message, measured, required) = match (pattern_a, pattern_b) {
+        (true, true) => (
+            format!(
+                "Repetitive slow Ken-Burns zoom-drift ({} of {} shots, {} consecutive) with {} shots shifting x {} while scaling up in \"{}\".",
+                total_drifts,
+                shots.len(),
+                best_run_len,
+                pattern_b_shots.len(),
+                drift_dir,
+                view.scene_name
+            ),
+            format!(
+                "{}/{} slow zoom drifts ({} consecutive), {} same-sign x-drifts while zooming",
+                total_drifts,
+                shots.len(),
+                best_run_len,
+                pattern_b_shots.len()
+            ),
+            "< 4 consecutive slow zoom drifts, < 65% overall, and < 3 shots shifting x while zooming",
+        ),
+        (true, false) => (
+            format!(
+                "Repetitive slow Ken-Burns zoom-drift across {} of {} shots ({} consecutive, {:.0}%) in \"{}\".",
+                total_drifts,
+                shots.len(),
+                best_run_len,
+                drift_share * 100.0,
+                view.scene_name
+            ),
+            format!(
+                "{}/{} slow zoom drifts ({} consecutive, {:.0}%)",
+                total_drifts,
+                shots.len(),
+                best_run_len,
+                drift_share * 100.0
+            ),
+            "< 4 consecutive slow zoom drifts and < 65% of 5+ shots",
+        ),
+        (false, true) => (
+            format!(
+                "{} shots animate scale upward while shifting x {} in \"{}\" (kino already scales from layer center width/2, height/2).",
+                pattern_b_shots.len(),
+                drift_dir,
+                view.scene_name
+            ),
+            format!(
+                "{} shots shifting x {} while scaling up",
+                pattern_b_shots.len(),
+                drift_dir
+            ),
+            "< 3 shots shifting x in the same direction while scaling up",
+        ),
+        (false, false) => unreachable!(),
+    };
+
+    let mut finding = Finding::new("repetitive_motion", Severity::Error, message)
+        .with_items(item_ids.clone())
+        .with_span(sec(first_start), sec(last_end))
+        .with_measured(measured, required)
+        .with_fix(FixSpec::hint(REPETITIVE_MOTION_FIX));
+    if let Some(first_id) = item_ids.first() {
+        finding = finding.with_item(first_id.clone());
+    }
+    vec![finding]
 }

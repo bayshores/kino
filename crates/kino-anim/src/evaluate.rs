@@ -2,11 +2,11 @@
 //! stagger planning, reveal/wipe math, tracked pins, scene background, scene finish,
 //! text timing/loops, and audio/speed samplers.
 //!
-//! Ported 1:1 from `engine/animation.js`, `engine/animationTree.js`,
-//! `engine/animationEnabled.js`, `engine/visibilityOps.js`, `engine/resizeAnchor.js`,
-//! `engine/stagger.js`, `engine/sceneBackground.js`, `engine/sceneFinish.js`,
-//! `engine/wipe.js`, `engine/reveal.js`, `engine/pin.js`, `engine/boxStyles.js`,
-//! `engine/shadowChannels.js`, `engine/textLoop.js`, and `engine/textTiming.js`.
+//! Equal-power audio fades are ported from ArtCraft SoundCraft
+//! (`soundcraft/crates/model/src/clip.rs`: `FadeShape::gain`, `Fade::gain`), and quintic octave
+//! wiggle noise evaluation follows ArtCraft EffectCraft (`effectcraft/crates/expr/src/noise.rs`:
+//! `wiggle`, `noise1`), <https://github.com/storytold>, MIT OR Apache-2.0, Copyright (c) the
+//! ArtCraft authors (`assets/licenses/artcraft-LICENSE-MIT.txt`).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::f64::consts::PI;
@@ -21,11 +21,14 @@ use kino_geom::path::{
     MotionPath as GeomMotionPath, MotionPathNode, interpolate_path, motion_path_at,
 };
 use kino_geom::prng::{Mulberry32, behavior_hash_u32};
+use kino_geom::surface::lay_on_surface;
+use kino_geom::tilt::{DEFAULT_PERSPECTIVE, TiltState};
 use kino_schema::{
-    Animation, AnimationFillMode, AnimationKey, BoxStyleKind, EasingSpec, EffectAnimation,
-    KeepStill, Layer, LayerType, MAX_TIME, MaskMode, Paint, ResizeAnchor, ScatterSpec, Scene,
-    SceneFinish, ShadowChannel, TextLoop, TextResize, TextStyleRange, TextUnit, TextUnitOrder,
-    TimedAnimation, create_layer_with_id,
+    Animation, AnimationFillMode, AnimationKey, BoxStyleKind, CameraSpec, EasingSpec,
+    EffectAnimation, KeepStill, Layer, LayerType, MAX_TIME, MaskMode, Paint, ResizeAnchor,
+    ScatterSpec, Scene, SceneFinish, ShadowChannel, StandSpec, TextLoop, TextResize,
+    TextStyleRange, TextUnit, TextUnitOrder, TimedAnimation, VARIABLE_FONT_AXIS_CHANNELS,
+    create_layer_with_id, variable_font_axis_bounds, variable_font_axis_tag,
 };
 use kino_text::{
     FontRegistry, RangeMode, RangeShape, SweepValue, TextRangeSelector, interpolate_axes,
@@ -38,30 +41,32 @@ use crate::AnimError;
 use crate::behavior::{
     behavior_jumps, behavior_offset, behavior_time, has_offsets, overshoot_offset,
 };
-use crate::easing::easing_at_or_linear;
+use crate::easing::{easing_at_or_linear, solve_spring, spring_progress};
 use crate::playback::{
-    MAX_MEDIA_SPEED, MAX_VOLUME, layer_to_text_style, media_frame_state, resolve_playback,
+    MAX_MEDIA_SPEED, MAX_VOLUME, layer_to_text_style, media_shown, resolve_playback, resolve_sound,
 };
 use crate::presets::{discrete_progress, preset_values};
 
-/// Maximum nesting depth for `composed` animation groups (`engine/animationTree.js`).
+/// Maximum nesting depth for `composed` animation groups.
 pub const MAX_ANIMATION_GROUP_DEPTH: usize = 8;
-/// Tolerance for Hide/Show visibility boundaries (`engine/visibilityOps.js`).
+/// Tolerance for Hide/Show visibility boundaries.
 pub const VISIBILITY_TIME_TOLERANCE: f64 = 1e-3;
-/// Low-pass filter constants (`engine/lowpass.js`).
+/// Where an evaluated layer says which step its stepped moves are on.
+pub(crate) const STEPS_AT: &str = "_stepsAt";
+/// Low-pass filter constants.
 pub const LOWPASS_MIN: f64 = 20.0;
 pub const LOWPASS_OPEN: f64 = 20_000.0;
-/// High-pass filter constants (`engine/highpass.js`).
+/// High-pass filter constants.
 pub const HIGHPASS_MIN: f64 = 20.0;
 pub const HIGHPASS_MAX: f64 = 20_000.0;
 pub const HIGHPASS_OPEN: f64 = HIGHPASS_MIN;
-/// Synthetic owner ID for scene background animations (`engine/sceneBackground.js`).
+/// Synthetic owner ID for scene background animations.
 pub const BACKGROUND_OWNER_ID: &str = "#scene-background";
-/// Pin tracking confidence threshold (`engine/pin.js`).
+/// Pin tracking confidence threshold.
 pub const LOW_CONFIDENCE: f64 = 0.5;
 pub const MAX_PIN_SAMPLES: usize = 3_600;
 pub const MAX_TRACKS: usize = 32;
-/// Default text loop ramp in seconds (`engine/textLoop.js`).
+/// Default text loop ramp in seconds.
 pub const TEXT_LOOP_RAMP: f64 = 0.3;
 
 const END_TIME: f64 = 1.0 / 60.0;
@@ -76,7 +81,7 @@ const ALL_SHADOW_CHANNELS: [ShadowChannel; 5] = [
 
 // ---- Animation tree flattening & enabled filtering ----
 
-/// One entry produced by `animation_tree_entries` (`engine/animationTree.js`).
+/// One entry produced by `animation_tree_entries`.
 #[derive(Debug, Clone)]
 pub struct AnimationTreeEntry {
     pub animation: Animation,
@@ -196,15 +201,62 @@ pub fn animation_tree_entries(
     Ok(entries)
 }
 
+/// A leaf animation where it is stored, with its scene time and whether it and its groups are on.
+#[derive(Clone, Copy)]
+struct Leaf<'a> {
+    stored: &'a Animation,
+    offset: f64,
+    on: bool,
+}
+
+impl Leaf<'_> {
+    fn start(&self) -> f64 {
+        self.stored.start() + self.offset
+    }
+}
+
+/// The leaves of `list` in stored order, nothing copied: a film asks for them at every frame.
+fn leaves_of<'a>(
+    list: &'a [Animation],
+    enabled_only: bool,
+    (offset, enabled, depth): (f64, bool, usize),
+    leaves: &mut Vec<Leaf<'a>>,
+) -> Result<(), AnimError> {
+    if depth > MAX_ANIMATION_GROUP_DEPTH {
+        return Err(AnimError::InvalidParameter(
+            "Animation group nesting exceeds 8 levels.".to_string(),
+        ));
+    }
+    for stored in list {
+        let on = enabled && stored.is_enabled();
+        if enabled_only && !on {
+            continue;
+        }
+        if let Animation::Composed(group) = stored {
+            let inside = (offset + group.start, on, depth + 1);
+            leaves_of(&group.animations, enabled_only, inside, leaves)?;
+        } else {
+            leaves.push(Leaf { stored, offset, on });
+        }
+    }
+    Ok(())
+}
+
 /// Returns leaf animations at absolute scene times (flattening `composed` groups).
 pub fn flatten_animations(
     animations: &[Animation],
     enabled_only: bool,
 ) -> Result<Vec<Animation>, AnimError> {
-    Ok(animation_tree_entries(animations, enabled_only, false)?
-        .into_iter()
-        .map(|e| e.animation)
-        .collect())
+    let mut leaves = Vec::new();
+    leaves_of(animations, enabled_only, (0.0, true, 0), &mut leaves)?;
+    let copies = leaves.iter().map(|leaf| {
+        if leaf.offset == 0.0 && leaf.on == leaf.stored.is_enabled() {
+            leaf.stored.clone()
+        } else {
+            with_absolute_start_and_enabled(leaf.stored, leaf.offset, leaf.on)
+        }
+    });
+    Ok(copies.collect())
 }
 
 /// Returns `true` unless the operation has `enabled: false`.
@@ -212,12 +264,12 @@ pub fn is_animation_enabled(animation: &Animation) -> bool {
     animation.is_enabled()
 }
 
-/// Flattened list of enabled animations in stored order (`engine/animationEnabled.js`).
+/// Flattened list of enabled animations in stored order.
 pub fn enabled_animations(animations: &[Animation]) -> Result<Vec<Animation>, AnimError> {
     flatten_animations(animations, true)
 }
 
-// ---- Visibility operations (`engine/visibilityOps.js`) ----
+// ---- Visibility operations ----
 
 /// One resolved Hide/Show event sorted by `(start, list_index)`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -227,8 +279,8 @@ pub struct OrderedVisibilityOp {
     pub index: usize,
 }
 
-fn kept_start(anim: &Animation, by_id: &HashMap<&str, &Animation>) -> Option<f64> {
-    let extra = match anim {
+fn kept_start(anim: &Leaf<'_>, by_id: &HashMap<&str, Leaf<'_>>) -> Option<f64> {
+    let extra = match anim.stored {
         Animation::Hide(v) | Animation::Show(v) => &v.extra,
         _ => return Some(anim.start()),
     };
@@ -242,11 +294,11 @@ fn kept_start(anim: &Animation, by_id: &HashMap<&str, &Animation>) -> Option<f64
         return Some(anim.start());
     }
     let hold = hold?;
-    if !matches!(hold, Animation::Hide(_)) || !hold.is_enabled() || !hold.start().is_finite() {
+    if !matches!(hold.stored, Animation::Hide(_)) || !hold.on || !hold.start().is_finite() {
         return None;
     }
     let end = match move_op {
-        Some(m) if m.is_enabled() && m.start().is_finite() => m.start(),
+        Some(m) if m.on && m.start().is_finite() => m.start(),
         _ => f64::INFINITY,
     };
     let lead = extra.get("lead").and_then(|v| v.as_f64());
@@ -266,34 +318,44 @@ fn kept_start(anim: &Animation, by_id: &HashMap<&str, &Animation>) -> Option<f64
 
 /// Enabled Hide/Show operations sorted by `(start, index)`.
 pub fn ordered_visibility_operations(animations: &[Animation]) -> Vec<OrderedVisibilityOp> {
-    let Ok(all) = flatten_animations(animations, false) else {
-        return Vec::new();
-    };
-    let by_id: HashMap<&str, &Animation> = all.iter().map(|a| (a.id(), a)).collect();
+    visibility_operations(animations, false).unwrap_or_default()
+}
+
+fn visibility_operations(
+    animations: &[Animation],
+    enabled_only: bool,
+) -> Result<Vec<OrderedVisibilityOp>, AnimError> {
+    let mut all = Vec::new();
+    leaves_of(animations, enabled_only, (0.0, true, 0), &mut all)?;
+    let shows = |leaf: &Leaf<'_>| matches!(leaf.stored, Animation::Hide(_) | Animation::Show(_));
+    if !all.iter().any(shows) {
+        return Ok(Vec::new());
+    }
+    let by_id: HashMap<&str, Leaf<'_>> = all.iter().map(|a| (a.stored.id(), *a)).collect();
     let mut ops: Vec<OrderedVisibilityOp> = all
         .iter()
         .enumerate()
-        .filter(|(_, a)| {
-            matches!(a, Animation::Hide(_) | Animation::Show(_))
-                && a.start().is_finite()
-                && a.is_enabled()
-        })
+        .filter(|(_, a)| shows(a) && a.start().is_finite() && a.on)
         .filter_map(|(index, a)| {
             let start = kept_start(a, &by_id)?;
             Some(OrderedVisibilityOp {
-                is_show: matches!(a, Animation::Show(_)),
+                is_show: matches!(a.stored, Animation::Show(_)),
                 start,
                 index,
             })
         })
         .collect();
     ops.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.index.cmp(&b.index)));
-    ops
+    Ok(ops)
 }
 
-/// Returns whether Hide/Show operations leave a layer visible at `time` (`engine/visibilityOps.js`).
+/// Returns whether Hide/Show operations leave a layer visible at `time`.
 pub fn visible_by_operations(animations: &[Animation], time: f64) -> bool {
-    let ops = ordered_visibility_operations(animations);
+    shown_by(&ordered_visibility_operations(animations), time)
+}
+
+/// The same with the operations already in order.
+pub(crate) fn shown_by(ops: &[OrderedVisibilityOp], time: f64) -> bool {
     if ops.is_empty() {
         return true;
     }
@@ -342,7 +404,7 @@ pub fn hidden_ranges(animations: &[Animation], duration: f64) -> Vec<(f64, f64)>
     ranges
 }
 
-// ---- Mask visibility & style (`engine/maskVisibility.js`) ----
+// ---- Mask visibility & style ----
 
 /// True when a mask layer masks nothing at `time` (eye button off or hidden by Hide/Show).
 pub fn mask_switched_off(layer: &Layer, time: f64, design: bool) -> bool {
@@ -368,14 +430,13 @@ pub fn mask_style(mask: &Layer, group: Option<&Layer>) -> (bool, MaskMode) {
     (invert, mode)
 }
 
-// ---- Box styles (`engine/boxStyles.js`) ----
+// ---- Box styles ----
 
 pub fn legacy_box_styles(layer_type: LayerType) -> Vec<BoxStyleKind> {
     layer_type.legacy_box_styles().to_vec()
 }
 
-/// Returns a drawing copy of `layer` with any dormant `inactiveBoxStyles` hidden
-/// (`engine/boxStyles.js effectiveBoxStyle`).
+/// Returns a drawing copy of `layer` with any dormant `inactiveBoxStyles` hidden.
 pub fn effective_box_style(layer: &Layer) -> Layer {
     if !matches!(
         layer.layer_type,
@@ -412,7 +473,7 @@ fn box_style_keys(kind: BoxStyleKind) -> &'static [&'static str] {
     }
 }
 
-/// Adds `inactiveBoxStyles` activation updates to an edit patch (`engine/boxStyles.js boxStylePatch`).
+/// Adds `inactiveBoxStyles` activation updates to an edit patch.
 pub fn box_style_patch(layer: &Layer, patch: &BTreeMap<String, Value>) -> BTreeMap<String, Value> {
     if !matches!(
         layer.layer_type,
@@ -456,7 +517,7 @@ pub fn is_legacy_style_override(layer: &Layer, key: &str) -> bool {
         || (layer.layer_type == LayerType::Group && key == "clipContent")
 }
 
-// ---- Resize anchors (`engine/resizeAnchor.js`) ----
+// ---- Resize anchors ----
 
 /// Returns `(u, v)` fractions for a `ResizeAnchor`.
 pub fn resize_anchor_uv(anchor: ResizeAnchor) -> (f64, f64) {
@@ -491,8 +552,7 @@ pub fn resizable_sides(layer: &Layer) -> (bool, bool) {
     (true, true)
 }
 
-/// Computes `(dx, dy)` shift keeping `anchor` fixed under a `(dw, dh)` size change
-/// (`engine/resizeAnchor.js resizeAnchorShift`).
+/// Computes `(dx, dy)` shift keeping `anchor` fixed under a `(dw, dh)` size change.
 #[allow(clippy::too_many_arguments)]
 pub fn resize_anchor_shift(
     anchor: ResizeAnchor,
@@ -531,14 +591,25 @@ pub fn resize_anchor_shift(
     (-pu * dw - (a * px + c * py), -pv * dh - (b * px + d * py))
 }
 
-// ---- Reveal & Wipe (`engine/reveal.js`, `engine/wipe.js`) ----
+// ---- Reveal & Wipe ----
 
-/// Normalized reveal/wipe parameters (`engine/reveal.js`).
+fn default_reveal_progress() -> f64 {
+    1.0
+}
+
+fn default_reveal_direction() -> String {
+    "up".to_string()
+}
+
+/// Normalized reveal/wipe parameters.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RevealState {
+    #[serde(default = "default_reveal_progress")]
     pub progress: f64,
+    #[serde(default = "default_reveal_direction")]
     pub direction: String,
+    #[serde(default)]
     pub softness: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shape: Option<String>,
@@ -585,7 +656,7 @@ impl RevealState {
     }
 }
 
-/// Fully filled wipe geometry settings (`engine/reveal.js wipeSettings`).
+/// Fully filled wipe geometry settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WipeSettings {
@@ -623,7 +694,7 @@ pub fn wipe_settings(reveal: &RevealState) -> WipeSettings {
     }
 }
 
-/// Evaluated wipe field over a `width x height` box (`engine/wipe.js wipeField`).
+/// Evaluated wipe field over a `width x height` box.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WipeField {
@@ -683,6 +754,44 @@ pub fn wipe_field(width: f64, height: f64, reveal: &RevealState) -> WipeField {
             length: k * w.max(h),
         };
     }
+    if s.shape == "diamond" {
+        let reach = corners
+            .iter()
+            .map(|[x, y]| (x - cx).abs() + (y - cy).abs())
+            .fold(1e-6_f64, f64::max);
+        return WipeField {
+            settings: s,
+            w,
+            h,
+            u: [1.0, 0.0],
+            m0: 0.0,
+            cx,
+            cy,
+            k: 1.0,
+            reach,
+            length: reach,
+        };
+    }
+    if s.shape == "barn" {
+        let radians = s.angle * PI / 180.0;
+        let u = [radians.cos(), radians.sin()];
+        let reach = corners
+            .iter()
+            .map(|[x, y]| ((x - cx) * u[0] + (y - cy) * u[1]).abs())
+            .fold(1e-6_f64, f64::max);
+        return WipeField {
+            settings: s,
+            w,
+            h,
+            u,
+            m0: 0.0,
+            cx,
+            cy,
+            k: 1.0,
+            reach,
+            length: reach,
+        };
+    }
     let reach = corners
         .iter()
         .map(|[x, y]| (x - cx).hypot(y - cy))
@@ -702,12 +811,14 @@ pub fn wipe_field(width: f64, height: f64, reveal: &RevealState) -> WipeField {
     }
 }
 
-/// Evaluates wipe field scalar `f` at `(x, y)` inside the box (`engine/wipe.js wipeFieldAt`).
+/// Evaluates wipe field scalar `f` at `(x, y)` inside the box.
 pub fn wipe_field_at(field: &WipeField, x: f64, y: f64) -> f64 {
     match field.settings.shape.as_str() {
         "linear" => (x * field.u[0] + y * field.u[1] - field.m0) / field.length,
         "radial" => ((x - field.cx) / field.w).hypot((y - field.cy) / field.h) / field.k,
-        "iris" => (x - field.cx).hypot(y - field.cy) / field.reach,
+        "iris" | "circle" => (x - field.cx).hypot(y - field.cy) / field.reach,
+        "diamond" => ((x - field.cx).abs() + (y - field.cy).abs()) / field.reach,
+        "barn" => ((x - field.cx) * field.u[0] + (y - field.cy) * field.u[1]).abs() / field.reach,
         _ => {
             let turn =
                 ((y - field.cy).atan2(x - field.cx) * 180.0 / PI - field.settings.angle) / 360.0;
@@ -794,9 +905,9 @@ pub fn interpolate_reveal(from: &RevealState, to: &RevealState, progress: f64) -
     out
 }
 
-// ---- Tracked pins (`engine/pin.js`) ----
+// ---- Tracked pins ----
 
-/// Replaces frames below `LOW_CONFIDENCE` with the last good position (`engine/pin.js holdLowFrames`).
+/// Replaces frames below `LOW_CONFIDENCE` with the last good position.
 pub fn hold_low_frames(samples: &[[f64; 6]]) -> Vec<[f64; 6]> {
     if samples.is_empty() {
         return Vec::new();
@@ -820,7 +931,7 @@ pub fn hold_low_frames(samples: &[[f64; 6]]) -> Vec<[f64; 6]> {
         .collect()
 }
 
-/// Samples `[cx, cy, w, h]` along a pin path at scene time `t` (`engine/pin.js pathAt`).
+/// Samples `[cx, cy, w, h]` along a pin path at scene time `t`.
 pub fn path_at(path: &[[f64; 6]], t: f64) -> Option<[f64; 4]> {
     if path.is_empty() {
         return None;
@@ -857,7 +968,7 @@ pub fn path_at(path: &[[f64; 6]], t: f64) -> Option<[f64; 4]> {
     ])
 }
 
-/// Applies a tracked pin's translation and optional scale to `evaluated` (`engine/pin.js applyPin`).
+/// Applies a tracked pin's translation and optional scale to `evaluated`.
 pub fn apply_pin(evaluated: &mut Layer, saved_layer: &Layer, t: f64) {
     let Some(pin) = &saved_layer.pin else {
         return;
@@ -866,6 +977,10 @@ pub fn apply_pin(evaluated: &mut Layer, saved_layer: &Layer, t: f64) {
         return;
     };
     let [dx, dy] = pin.offset;
+    if let Some(rows) = &pin.surface {
+        lay_on_pinned_surface(evaluated, saved_layer, rows, t);
+        return;
+    }
     evaluated.x += at[0] + dx - (saved_layer.x + saved_layer.width / 2.0);
     evaluated.y += at[1] + dy - (saved_layer.y + saved_layer.height / 2.0);
     if pin.scale
@@ -879,6 +994,69 @@ pub fn apply_pin(evaluated: &mut Layer, saved_layer: &Layer, t: f64) {
             evaluated.scale_y *= grow;
         }
     }
+}
+
+/// Lays the layer on the surface its pin follows: its middle on the surface's middle plus the
+/// pin's offset and however far its own moves took it. Out of sight behind the eye it is hidden.
+fn lay_on_pinned_surface(evaluated: &mut Layer, saved_layer: &Layer, rows: &[[f64; 8]], t: f64) {
+    let Some(pin) = &saved_layer.pin else {
+        return;
+    };
+    let Some(surface) = surface_at(&pin.path, rows, t) else {
+        return;
+    };
+    if let Some([w, h]) = pin.fill {
+        evaluated.scale_x *= w / saved_layer.width.max(1.0);
+        evaluated.scale_y *= h / saved_layer.height.max(1.0);
+    }
+    let own = TiltState {
+        rotate_x: evaluated.rotate_x.unwrap_or(0.0),
+        rotate_y: evaluated.rotate_y.unwrap_or(0.0),
+        perspective: evaluated.perspective.unwrap_or(DEFAULT_PERSPECTIVE),
+    };
+    let on_page = LayerTransform {
+        x: evaluated.x,
+        y: evaluated.y,
+        width: evaluated.width,
+        height: evaluated.height,
+        rotation: evaluated.rotation,
+        scale_x: evaluated.scale_x,
+        scale_y: evaluated.scale_y,
+        skew_x: evaluated.skew_x,
+        skew_y: evaluated.skew_y.unwrap_or(0.0),
+        anchor: evaluated.anchor,
+    };
+    let middle = layer_matrix(&on_page).transform_point(on_page.width / 2.0, on_page.height / 2.0);
+    let place = (
+        middle.x - (saved_layer.x + saved_layer.width / 2.0) + pin.offset[0],
+        middle.y - (saved_layer.y + saved_layer.height / 2.0) + pin.offset[1],
+    );
+    let Some((flat, tilt)) = lay_on_surface(&surface, &on_page, &own, place) else {
+        evaluated.visible = false;
+        return;
+    };
+    (evaluated.x, evaluated.y) = (flat.x, flat.y);
+    evaluated.rotation = flat.rotation;
+    (evaluated.scale_x, evaluated.scale_y) = (flat.scale_x, flat.scale_y);
+    (evaluated.skew_x, evaluated.skew_y) = (flat.skew_x, None);
+    evaluated.anchor = None;
+    evaluated.rotate_x = Some(tilt.rotate_x);
+    evaluated.rotate_y = Some(tilt.rotate_y);
+    evaluated.perspective = Some(tilt.perspective);
+}
+
+/// The surface at `t`, straight between the rows beside it.
+fn surface_at(path: &[[f64; 6]], rows: &[[f64; 8]], t: f64) -> Option<[f64; 8]> {
+    let after = path.partition_point(|p| p[0] <= t).min(rows.len());
+    let (a, b) = (after.saturating_sub(1), after.min(rows.len().max(1) - 1));
+    let (from, to) = (rows.get(a)?, rows.get(b)?);
+    let long = path.get(b)?[0] - path.get(a)?[0];
+    let share = if long > 0.0 {
+        ((t - path[a][0]) / long).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    Some(std::array::from_fn(|i| from[i] + (to[i] - from[i]) * share))
 }
 
 /// Runs of low-confidence samples lasting longer than `seconds`.
@@ -957,7 +1135,7 @@ fn order_position(anim: &TimedAnimation, index: usize, units: usize) -> f64 {
     }
 }
 
-/// Delay before one text unit (`engine/textTiming.js unitDelay`).
+/// Delay before one text unit.
 pub fn unit_delay(anim: &TimedAnimation, index: usize, count: usize) -> f64 {
     if anim.range.is_some() {
         return 0.0;
@@ -993,7 +1171,7 @@ pub fn unit_delay(anim: &TimedAnimation, index: usize, count: usize) -> f64 {
     eased.clamp(0.0, 1.0) * stagger * span as f64
 }
 
-/// Maximum delay before the last unit (`engine/textTiming.js totalUnitDelay`).
+/// Maximum delay before the last unit.
 pub fn total_unit_delay(anim: &TimedAnimation, count: usize) -> f64 {
     if anim.range.is_some() {
         return 0.0;
@@ -1027,7 +1205,7 @@ fn unit_noise(seed: i32, index: i32, channel: i32) -> f64 {
     (out as f64 / 4_294_967_295.0) * 2.0 - 1.0
 }
 
-/// Seeded per-unit scatter offsets (`engine/textTiming.js unitScatter`).
+/// Seeded per-unit scatter offsets.
 pub fn unit_scatter(scatter: &ScatterSpec, index: usize) -> (f64, f64, f64, f64) {
     let seed = scatter.seed.unwrap_or(1.0).floor() as i64 as i32;
     let idx = index as i32;
@@ -1187,7 +1365,7 @@ pub fn text_range_progress(range: &Value, progress: f64, index: usize, count: us
     text_crate_range_progress(&selectors, progress, index, count)
 }
 
-/// Text loop unit offset `{ x, y, rotation, scale }` (`engine/textLoop.js`).
+/// Text loop unit offset `{ x, y, rotation, scale }`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextLoopOffset {
     pub x: f64,
@@ -1368,7 +1546,8 @@ pub fn is_animation_compatible(layer: &Layer, animation: &Animation) -> bool {
                         }
                     }
                     "repeatCopies" | "repeatX" | "repeatY" | "repeatRotation" | "repeatScale"
-                    | "repeatOpacity" | "repeatAnchor" => {
+                    | "repeatOpacity" | "repeatAnchor" | "repeatAnchorX" | "repeatAnchorY"
+                    | "repeatStartOpacity" | "repeatEndOpacity" => {
                         if !matches!(
                             layer.layer_type,
                             LayerType::Rectangle
@@ -1399,8 +1578,21 @@ pub fn is_animation_compatible(layer: &Layer, animation: &Animation) -> bool {
                             return false;
                         }
                     }
-                    "letterSpacing" | "lineHeight" | "axes" => {
+                    "letterSpacing" | "lineHeight" | "axes" | "fontWght" | "fontWdth"
+                    | "fontOpsz" | "fontSlnt" | "textPath" | "textPathOffset" => {
                         if layer.layer_type != LayerType::Text {
+                            return false;
+                        }
+                    }
+                    "camera" | "panDeg" | "tiltDeg" | "rollDeg" | "fovDeg" | "focalLengthMm"
+                    | "focusDistance" | "apertureFstop" | "dofStrength" | "handheldShake"
+                    | "handheldFreqHz" => {
+                        if layer.layer_type != LayerType::Camera {
+                            return false;
+                        }
+                    }
+                    key if StandSpec::CHANNELS.contains(&key) => {
+                        if layer.stand.is_none() {
                             return false;
                         }
                     }
@@ -1417,6 +1609,7 @@ pub fn is_animation_compatible(layer: &Layer, animation: &Animation) -> bool {
                     {
                         return false;
                     }
+                    "clipTime" if layer.layer_type != LayerType::Video => return false,
                     _ => {}
                 }
             }
@@ -1613,7 +1806,7 @@ fn equal_power_progress(from: f64, progress: f64) -> f64 {
     }
 }
 
-// ---- Core animation evaluator (`engine/animation.js`) ----
+// ---- Core animation evaluator ----
 
 /// Per-unit group index/count used when an animation opts into per-op unit timing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1622,7 +1815,7 @@ pub struct UnitGroupPosition {
     pub count: usize,
 }
 
-/// Evaluation context passed to `evaluate_layer` (`engine/animation.js evaluateLayer` options).
+/// Evaluation context passed to `evaluate_layer`.
 #[derive(Default)]
 pub struct EvalContext<'a> {
     pub unit_index: usize,
@@ -1631,6 +1824,8 @@ pub struct EvalContext<'a> {
     pub unit_groups: Option<HashMap<TextUnit, UnitGroupPosition>>,
     pub text_unit_bounds: Option<HashMap<TextUnit, kino_geom::BoundingBox>>,
     pub fonts: Option<&'a FontRegistry>,
+    /// Where the scene ends, when known: see `media_shown`.
+    pub scene_end: Option<f64>,
 }
 
 impl<'a> EvalContext<'a> {
@@ -1642,6 +1837,7 @@ impl<'a> EvalContext<'a> {
             unit_groups: None,
             text_unit_bounds: None,
             fonts: None,
+            scene_end: None,
         }
     }
 }
@@ -1682,7 +1878,7 @@ fn operation_unit_count(anim: &TimedAnimation, ctx: &EvalContext<'_>) -> usize {
     ctx.unit_count.max(1)
 }
 
-/// Computes an animation's stagger offset for the unit being evaluated (`engine/animation.js operationStagger`).
+/// Computes an animation's stagger offset for the unit being evaluated.
 pub fn operation_stagger(anim: &TimedAnimation, ctx: &EvalContext<'_>) -> f64 {
     let stagger = anim.stagger.unwrap_or(0.0);
     if has_per_op_unit_opt_in(anim)
@@ -2021,6 +2217,19 @@ fn interpolate_channel(
         "values" => {
             let mut merged = target
                 .get("values")
+                .and_then(|v| v.as_object())
+                .cloned()
+                .unwrap_or_default();
+            if let Value::Object(interp) = interpolate_json_value(from_v, to_v, eased) {
+                for (k, v) in interp {
+                    merged.insert(k, v);
+                }
+            }
+            Value::Object(merged)
+        }
+        "camera" | "textPath" => {
+            let mut merged = target
+                .get(key)
                 .and_then(|v| v.as_object())
                 .cloned()
                 .unwrap_or_default();
@@ -2407,6 +2616,7 @@ fn apply_operations(
             );
         }
 
+        let spring_spec = anim.spring_physics();
         let mut progress = if duration <= 0.0 {
             1.0
         } else {
@@ -2415,7 +2625,11 @@ fn apply_operations(
         if progress > 1.0 - 1e-12 {
             progress = 1.0;
         }
-        let raw_eased = easing_at_or_linear(Some(&anim.easing), progress, anim.intensity);
+        let raw_eased = if let Some(sp) = spring_spec {
+            spring_progress(sp, local.max(0.0), sp.initial_velocity).value
+        } else {
+            easing_at_or_linear(Some(&anim.easing), progress, anim.intensity)
+        };
         let mut eased = discrete_progress(anim.discrete.as_ref(), raw_eased);
         let step = anim
             .keys
@@ -2433,25 +2647,19 @@ fn apply_operations(
         };
 
         if step_ease_is_steps {
-            let prev = target
-                .get("_stepsAt")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
+            let prev = target.get(STEPS_AT).and_then(|v| v.as_str()).unwrap_or("");
             let idx_prefix = step_idx.map(|i| format!("{i}/")).unwrap_or_default();
             target.insert(
-                "_stepsAt".to_string(),
+                STEPS_AT.to_string(),
                 Value::String(format!("{prev}{}:{idx_prefix}{eased};", anim.id)),
             );
         }
         if let Some(off) = offsets {
             let jumps = behavior_jumps(Some(off), local, duration);
             if !jumps.is_empty() {
-                let prev = target
-                    .get("_stepsAt")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
+                let prev = target.get(STEPS_AT).and_then(|v| v.as_str()).unwrap_or("");
                 target.insert(
-                    "_stepsAt".to_string(),
+                    STEPS_AT.to_string(),
                     Value::String(format!("{prev}{}:{jumps};", anim.id)),
                 );
             }
@@ -2491,16 +2699,31 @@ fn apply_operations(
                 .or_else(|| target.get(key))
                 .cloned()
                 .unwrap_or(Value::Null);
-            let mut next_val = interpolate_channel(
-                key,
-                target,
-                &anim,
-                &from_val,
-                &to_val,
-                eased,
-                progress,
-                step.is_some(),
-            );
+            let mut next_val = if let (Some(sp), None, Some(fv), Some(tv)) =
+                (spring_spec, &step, from_val.as_f64(), to_val.as_f64())
+                && anim.range.is_none()
+                && anim.discrete.is_none()
+            {
+                let v_in =
+                    compute_incoming_velocity_at(layer, layer_map, ordered, index, start, key, ctx);
+                let mut val =
+                    solve_spring(sp, fv, tv, local.max(0.0), v_in + sp.initial_velocity).value;
+                if key == "opacity" {
+                    val = val.clamp(0.0, 1.0);
+                }
+                json!(val)
+            } else {
+                interpolate_channel(
+                    key,
+                    target,
+                    &anim,
+                    &from_val,
+                    &to_val,
+                    eased,
+                    progress,
+                    step.is_some(),
+                )
+            };
             if let (Some(off), Some(mut n)) = (offsets, next_val.as_f64()) {
                 n += behavior_offset(Some(off), key, local.min(duration), duration);
                 if key == "opacity" {
@@ -2705,6 +2928,87 @@ fn record_resize_if_needed(
     });
 }
 
+fn animation_touches_key(anim: &Animation, key: &str) -> bool {
+    match anim {
+        Animation::In(t) | Animation::Out(t) | Animation::Custom(t) => {
+            t.from.contains_key(key)
+                || t.to.contains_key(key)
+                || t.keys
+                    .as_ref()
+                    .is_some_and(|ks| ks.iter().any(|k| k.value.contains_key(key)))
+        }
+        _ => false,
+    }
+}
+
+/// Computes the instantaneous incoming velocity `d(key)/dt` at `start` produced by
+/// preceding animations `ordered[..index]` for continuous-velocity spring handoff.
+#[allow(clippy::too_many_arguments)]
+fn compute_incoming_velocity_at(
+    layer: &Layer,
+    layer_map: &Map<String, Value>,
+    ordered: &[OrderedAnim],
+    index: usize,
+    start: f64,
+    key: &str,
+    ctx: &EvalContext<'_>,
+) -> f64 {
+    if index == 0 || !start.is_finite() || start <= 1e-5 {
+        return 0.0;
+    }
+    let earlier: Vec<OrderedAnim> = ordered[..index]
+        .iter()
+        .filter(|item| item.animation.is_enabled() && animation_touches_key(&item.animation, key))
+        .cloned()
+        .collect();
+    if earlier.is_empty() {
+        return 0.0;
+    }
+    let dt = 1e-4_f64.min(start * 0.5);
+    if dt <= 1e-9 {
+        return 0.0;
+    }
+    let only = [key];
+    let mut state_a = layer_map.clone();
+    let mut inits_a = HashMap::new();
+    apply_operations(
+        &mut state_a,
+        layer,
+        layer_map,
+        &earlier,
+        start - dt,
+        ctx,
+        Some(&only),
+        false,
+        &mut inits_a,
+        None,
+        None,
+    );
+    let mut state_b = layer_map.clone();
+    let mut inits_b = HashMap::new();
+    apply_operations(
+        &mut state_b,
+        layer,
+        layer_map,
+        &earlier,
+        start,
+        ctx,
+        Some(&only),
+        false,
+        &mut inits_b,
+        None,
+        None,
+    );
+    let (Some(va), Some(vb)) = (
+        state_a.get(key).and_then(Value::as_f64),
+        state_b.get(key).and_then(Value::as_f64),
+    ) else {
+        return 0.0;
+    };
+    let vel = (vb - va) / dt;
+    if vel.is_finite() { vel } else { 0.0 }
+}
+
 fn compute_initial_state(
     layer: &Layer,
     layer_map: &Map<String, Value>,
@@ -2741,7 +3045,7 @@ fn compute_initial_state(
 }
 
 /// Resolves `fromCurrent: true` animations against earlier enabled operations at their staggered
-/// start times (`engine/animation.js resolveInitialAnimations`).
+/// start times.
 pub fn resolve_initial_animations(
     layer: &Layer,
     ctx: &EvalContext<'_>,
@@ -2818,7 +3122,18 @@ fn range_rest_fill(
         .collect()
 }
 
-/// Evaluates `layer` at scene `time` with context `ctx` (`engine/animation.js evaluateLayer`).
+/// Whether `layer` shows at scene `time`, without working out anything else about it.
+pub fn layer_shows(layer: &Layer, time: f64, scene_end: Option<f64>) -> Result<bool, AnimError> {
+    let playback = resolve_playback(layer, time);
+    Ok(playback.visible
+        && media_shown(layer, playback.time, scene_end)
+        && shown_by(
+            &visibility_operations(&layer.animations, true)?,
+            playback.time,
+        ))
+}
+
+/// Evaluates `layer` at scene `time` with context `ctx`.
 pub fn evaluate_layer(layer: &Layer, time: f64, ctx: &EvalContext<'_>) -> Result<Layer, AnimError> {
     if !time.is_finite() {
         return Err(AnimError::InvalidParameter(
@@ -2831,24 +3146,41 @@ pub fn evaluate_layer(layer: &Layer, time: f64, ctx: &EvalContext<'_>) -> Result
             "unitIndex and unitCount must identify an available unit".to_string(),
         ));
     }
-    let styled = effective_box_style(layer);
-    let mut target = serde_json::to_value(&styled)?
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
-    let layer_map = target.clone();
-
+    let mut styled = effective_box_style(layer);
     let playback = resolve_playback(&styled, time);
-    let pin_time = time;
+    let pin_time = playback.scene.time;
     let clock = playback.time;
 
     let enabled = enabled_animations(&styled.animations)?;
     let visible = playback.visible
-        && media_frame_state(&styled, clock).visible
+        && media_shown(&styled, clock, ctx.scene_end)
         && visible_by_operations(&enabled, clock);
-    target.insert("visible".to_string(), Value::Bool(visible));
 
-    let ordered = ordered_animations(enabled.clone());
+    // Turning a layer into a map of values and back is most of a frame's work in a film of many
+    // layers: one that nothing moves keeps the values it has.
+    let moves = (enabled.iter()).any(|a| {
+        matches!(
+            a,
+            Animation::In(_) | Animation::Out(_) | Animation::Custom(_)
+        )
+    });
+    let mut target = Map::new();
+    if moves {
+        // The animations (with the code of their programs) go around the map, not through it.
+        let animations = std::mem::take(&mut styled.animations);
+        if let Value::Object(values) = serde_json::to_value(&styled)? {
+            target = values;
+        }
+        styled.animations = animations;
+        target.insert("visible".to_string(), Value::Bool(visible));
+    }
+    let layer_map = target.clone();
+
+    let ordered = if moves {
+        ordered_animations(enabled.clone())
+    } else {
+        Vec::new()
+    };
     let mut initial_states = HashMap::new();
     let mut resizes = Vec::new();
     let mut pivots = Vec::new();
@@ -2868,7 +3200,8 @@ pub fn evaluate_layer(layer: &Layer, time: f64, ctx: &EvalContext<'_>) -> Result
     );
 
     // Styled text runs evaluate `fill` and `letterSpacing` with `rangeRestFill`.
-    if styled.layer_type == LayerType::Text
+    if moves
+        && styled.layer_type == LayerType::Text
         && let Some(ranges) = &styled.text_style_ranges
         && !ranges.is_empty()
     {
@@ -2921,7 +3254,120 @@ pub fn evaluate_layer(layer: &Layer, time: f64, ctx: &EvalContext<'_>) -> Result
         );
     }
 
-    let mut evaluated: Layer = serde_json::from_value(Value::Object(target))?;
+    let mut evaluated: Layer = if moves {
+        serde_json::from_value(Value::Object(target))?
+    } else {
+        Layer {
+            visible,
+            ..styled.clone()
+        }
+    };
+    if moves {
+        evaluated.animations.clone_from(&styled.animations);
+    }
+
+    // Sync animated variable-font axis channels (`fontWght`, `fontWdth`, `fontOpsz`, `fontSlnt`)
+    // into `evaluated.axes` (and `font_weight` for `fontWght`) so `kino-text` applies real
+    // OpenType variation coordinates per frame and per unit.
+    if styled.layer_type == LayerType::Text {
+        let mut has_animated_axes = enabled.iter().any(|a| {
+            matches!(
+                a,
+                Animation::In(t) | Animation::Out(t) | Animation::Custom(t)
+                    if t.from.keys().chain(t.to.keys()).any(|k| {
+                        k == "axes" || VARIABLE_FONT_AXIS_CHANNELS.contains(&k.as_str())
+                    })
+            )
+        });
+        for prop in VARIABLE_FONT_AXIS_CHANNELS {
+            if let Some(raw) = evaluated.extra.get(prop).and_then(Value::as_f64)
+                && raw.is_finite()
+                && let Some(tag) = variable_font_axis_tag(prop)
+            {
+                let clamped = if let Some((lo, hi)) = variable_font_axis_bounds(prop) {
+                    raw.clamp(lo, hi)
+                } else {
+                    raw
+                };
+                evaluated
+                    .axes
+                    .get_or_insert_with(BTreeMap::new)
+                    .insert(tag.to_string(), clamped);
+                if prop == "fontWght" {
+                    evaluated.font_weight = clamped;
+                }
+                has_animated_axes = true;
+            }
+        }
+        if has_animated_axes {
+            evaluated
+                .extra
+                .insert("_animatedAxes".to_string(), Value::Bool(true));
+        }
+        if let Some(off) = evaluated
+            .extra
+            .get("textPathOffset")
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite())
+            && let Some(ref mut tp) = evaluated.text_path
+        {
+            tp.offset = off.clamp(-10.0, 10.0);
+        }
+    }
+
+    // Sync flat animated camera channels (`panDeg`, `tiltDeg`, `rollDeg`, `fovDeg`, etc.)
+    // into `evaluated.camera` (`CameraSpec`).
+    if styled.layer_type == LayerType::Camera {
+        let cam = evaluated.camera.get_or_insert_with(CameraSpec::default);
+        let read_extra = |key: &str| {
+            evaluated
+                .extra
+                .get(key)
+                .and_then(Value::as_f64)
+                .filter(|v| v.is_finite())
+        };
+        if let Some(v) = read_extra("panDeg") {
+            cam.pan_deg = v.clamp(-360.0, 360.0);
+        }
+        if let Some(v) = read_extra("tiltDeg") {
+            cam.tilt_deg = v.clamp(-180.0, 180.0);
+        }
+        if let Some(v) = read_extra("rollDeg") {
+            cam.roll_deg = v.clamp(-360.0, 360.0);
+        }
+        if let Some(v) = read_extra("fovDeg") {
+            cam.fov_deg = v.clamp(5.0, 150.0);
+        }
+        if let Some(v) = read_extra("focalLengthMm") {
+            cam.focal_length_mm = v.clamp(8.0, 400.0);
+        }
+        if let Some(v) = read_extra("focusDistance") {
+            cam.focus_distance = v.clamp(-100_000.0, 100_000.0);
+        }
+        if let Some(v) = read_extra("apertureFstop") {
+            cam.aperture_fstop = v.clamp(0.7, 32.0);
+        }
+        if let Some(v) = read_extra("dofStrength") {
+            cam.dof_strength = v.clamp(0.0, 1.0);
+        }
+        if let Some(v) = read_extra("handheldShake") {
+            cam.handheld_shake = v.clamp(0.0, 1.0);
+        }
+        if let Some(v) = read_extra("handheldFreqHz") {
+            cam.handheld_freq_hz = v.clamp(0.0, 20.0);
+        }
+    }
+
+    if let Some(stand) = evaluated.stand.as_mut() {
+        for name in StandSpec::CHANNELS {
+            if let Some(now) = evaluated.extra.get(name).and_then(Value::as_f64)
+                && now.is_finite()
+                && let Some((value, [least, most])) = stand.channel(name)
+            {
+                *value = now.clamp(least, most);
+            }
+        }
+    }
 
     // Auto-height text reflow height delta for resize anchor shifts.
     if styled.layer_type == LayerType::Text
@@ -3012,7 +3458,7 @@ pub fn evaluate_layer(layer: &Layer, time: f64, ctx: &EvalContext<'_>) -> Result
         }
     }
 
-    // Per-unit text loop (`engine/textLoop.js`).
+    // Per-unit text loop.
     if styled.layer_type == LayerType::Text
         && let (Some(text_loop), Some(groups)) = (&styled.text_loop, &ctx.unit_groups)
     {
@@ -3323,7 +3769,7 @@ pub fn apply_scene_drift(
     layer.scale_y = new_sy;
 }
 
-/// Evaluates all layers of `scene` at `time` (`engine/animation.js evaluateScene`),
+/// Evaluates all layers of `scene` at `time`,
 /// applying subtle `scene.drift` hold motion to eligible media layers when enabled.
 pub fn evaluate_scene(scene: &Scene, time: f64) -> Result<Scene, AnimError> {
     evaluate_scene_with_reduced_motion(scene, time, false)
@@ -3351,6 +3797,7 @@ pub fn evaluate_scene_with_reduced_motion(
             unit_groups: None,
             text_unit_bounds: None,
             fonts: None,
+            scene_end: Some(scene.duration),
         };
         let mut state = evaluate_layer(layer, time, &ctx)?;
         apply_scene_drift(&mut state, scene, unit_index, time, reduced_motion);
@@ -3360,7 +3807,7 @@ pub fn evaluate_scene_with_reduced_motion(
     Ok(evaluated)
 }
 
-// ---- Scene background & finish (`engine/sceneBackground.js`, `engine/sceneFinish.js`) ----
+// ---- Scene background & finish ----
 
 /// Builds the synthetic rectangle layer representing `scene`'s background paint.
 pub fn background_layer(scene: &Scene) -> Layer {
@@ -3393,11 +3840,14 @@ pub fn background_paint_at(
         return Ok(Some(scene.background.clone()));
     }
     let bg = background_layer(scene);
+    let time = crate::bend::background_bend(scene).map_or(time, |bend| {
+        crate::bend::Bent::straight(time).by(&bend.knots).time
+    });
     let eval = evaluate_layer(&bg, time, &EvalContext::layer_default())?;
     Ok(Some(eval.fill))
 }
 
-/// Computes each letterbox bar's height in scene pixels (`engine/sceneFinishFields.js`).
+/// Computes each letterbox bar's height in scene pixels.
 pub fn letterbox_bar(width: f64, height: f64, ratio: Option<f64>) -> f64 {
     let Some(r) = ratio else {
         return 0.0;
@@ -3424,6 +3874,10 @@ fn finish_fx(id: &str, effect: &str, to: BTreeMap<String, Value>, duration: f64)
         intensity: None,
         from: None,
         to,
+        code: None,
+        inputs: BTreeMap::new(),
+        data: BTreeMap::new(),
+        models: BTreeMap::new(),
         keep_still: Some(KeepStill::Both),
         behavior: None,
         peak: None,
@@ -3445,7 +3899,7 @@ fn finish_plate(part: &str, scene: &Scene) -> Layer {
     layer
 }
 
-/// Generates synthetic finish and letterbox overlay layers bottom-to-top (`engine/sceneFinish.js`).
+/// Generates synthetic finish and letterbox overlay layers bottom-to-top.
 pub fn scene_finish_layers(scene: &Scene) -> Vec<Layer> {
     let duration = if scene.duration.is_finite() && scene.duration > 0.0 {
         scene.duration
@@ -3617,7 +4071,7 @@ pub fn with_scene_finish(scene: &Scene) -> Scene {
     out
 }
 
-// ---- Sound & speed channel samplers (`engine/animation.js`) ----
+// ---- Sound & speed channel samplers ----
 
 fn animates_sound_key(layer: &Layer, key: &str) -> bool {
     if !matches!(layer.layer_type, LayerType::Video | LayerType::Audio) {
@@ -3661,7 +4115,7 @@ pub fn volume_at(layer: &Layer, time: f64) -> f64 {
         layer,
         &layer_map,
         &ordered,
-        resolve_playback(layer, time).time,
+        resolve_sound(layer, time),
         &EvalContext::layer_default(),
         Some(&["volume"]),
         true,
@@ -3750,7 +4204,7 @@ fn filter_cutoff_at(
         layer,
         &layer_map,
         &ordered,
-        resolve_playback(layer, time).time,
+        resolve_sound(layer, time),
         &EvalContext::layer_default(),
         Some(&[key]),
         true,
@@ -3813,7 +4267,19 @@ pub fn speed_animations(layer: &Layer) -> Vec<Animation> {
 }
 
 pub fn animates_speed(layer: &Layer) -> bool {
-    !speed_animations(layer).is_empty()
+    names_key(&layer.animations, "speed") && !speed_animations(layer).is_empty()
+}
+
+/// Whether any animation here names `key`, read in place: most clips have none, and copying a
+/// layer's animations (with the code of its programs) to find that out is the slow part.
+fn names_key(animations: &[Animation], key: &str) -> bool {
+    animations.iter().any(|a| match a {
+        Animation::In(t) | Animation::Out(t) | Animation::Custom(t) => {
+            t.from.contains_key(key) || t.to.contains_key(key)
+        }
+        Animation::Composed(group) => names_key(&group.animations, key),
+        _ => false,
+    })
 }
 
 /// Evaluates clip speed in `0.0..=MAX_MEDIA_SPEED` at layer clock `time`.
@@ -3874,7 +4340,44 @@ impl SpeedCurve {
     }
 }
 
-// ---- Stagger planning (`engine/stagger.js`) ----
+// ---- Clip time ----
+
+/// True when keys on a video layer say which second of its file shows (`"clipTime"`). They move
+/// the picture only: the clip's own sound keeps playing as it did.
+pub fn animates_clip_time(layer: &Layer) -> bool {
+    layer.layer_type == LayerType::Video
+        && names_key(&layer.animations, "clipTime")
+        && animates_sound_key(layer, "clipTime")
+}
+
+/// The file second a `clipTime` animation shows at layer clock `time`; `plain` is what the clip
+/// would show without one, and still shows before the first key.
+pub(crate) fn clip_time_at(layer: &Layer, time: f64, plain: f64) -> f64 {
+    let Ok(enabled) = enabled_animations(&layer.animations) else {
+        return plain;
+    };
+    let ordered = ordered_animations(enabled);
+    let mut state = Map::new();
+    state.insert("clipTime".to_string(), json!(plain));
+    let layer_map = state.clone();
+    apply_operations(
+        &mut state,
+        layer,
+        &layer_map,
+        &ordered,
+        time,
+        &EvalContext::layer_default(),
+        Some(&["clipTime"]),
+        true,
+        &mut HashMap::new(),
+        None,
+        None,
+    );
+    let shown = state.get("clipTime").and_then(Value::as_f64);
+    shown.filter(|v| v.is_finite()).unwrap_or(plain).max(0.0)
+}
+
+// ---- Stagger planning ----
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StaggerOrder {
@@ -3919,7 +4422,7 @@ pub struct StaggerPlanResult {
     pub item_count: usize,
 }
 
-/// Assigns cascade slot indices to items (`engine/stagger.js staggerSlots`).
+/// Assigns cascade slot indices to items.
 pub fn stagger_slots(items: &[StaggerItem], order: StaggerOrder, seed: u32) -> Vec<(usize, usize)> {
     let mut by_timeline: Vec<usize> = (0..items.len()).collect();
     by_timeline.sort_by(|&a, &b| items[a].position.cmp(&items[b].position).then(a.cmp(&b)));
@@ -3964,7 +4467,7 @@ pub fn stagger_slots(items: &[StaggerItem], order: StaggerOrder, seed: u32) -> V
     }
 }
 
-/// Computes millisecond-rounded stagger start patches within `scene_duration` (`engine/stagger.js staggerPlan`).
+/// Computes millisecond-rounded stagger start patches within `scene_duration`.
 pub fn stagger_plan(
     items: &[StaggerItem],
     delay: f64,

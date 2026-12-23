@@ -2,8 +2,8 @@
 //! falling streaks, a rim light on the subject and a small punch-in. The edit passes the shot's
 //! cut-out as `subject`; without one the field tints the shot instead, and a note says so.
 //!
-//! The default numbers come from a frame by frame study of flashes; `engine/blocks/moves/backdrop.js`
-//! says where each one was measured. Also here: the hue of a shot, for every move that takes its
+//! Default flash timings and weights come from frame-by-frame reference measurements.
+//! Also includes shot hue sampling for moves that pull their color from the picture.
 //! color from the picture.
 use super::fields::Input;
 use super::kit::{LINEAR, box_of, center_of, effect, hide, mix, motion, scaled_about, show, span};

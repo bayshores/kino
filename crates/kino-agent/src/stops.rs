@@ -1,5 +1,4 @@
-//! Checkpoint stop state machine (ask, hold, approve, reject, clear) matching
-//! `backend/agent/stops.mjs` and `stops-steps.mjs`.
+//! Checkpoint stop state machine (ask, hold, approve, reject, clear).
 //!
 //! While a project has a waiting stop (or the workspace has an active hold), non-read edits are
 //! blocked until the person answers or the caller explicitly passes `force_stop` / `allow_held`.
@@ -62,6 +61,8 @@ pub enum StopStatus {
     Lapsed,
     /// Passed by the person's settings or the brief's controls ([`settle_waiting`]).
     Allowed,
+    /// Passed because the task says nobody can answer: no person saw it, so it is never approved.
+    NoPerson,
 }
 
 impl StopStatus {
@@ -74,6 +75,7 @@ impl StopStatus {
             Self::Cleared => "cleared",
             Self::Lapsed => "lapsed",
             Self::Allowed => "allowed",
+            Self::NoPerson => NO_PERSON_STATUS,
         }
     }
 
@@ -84,9 +86,31 @@ impl StopStatus {
     pub fn is_passing(self) -> bool {
         matches!(
             self,
-            Self::Approved | Self::ApprovedWithNotes | Self::Allowed
+            Self::Approved | Self::ApprovedWithNotes | Self::Allowed | Self::NoPerson
         )
     }
+}
+
+/// The stored status of a stop no person saw.
+pub(crate) const NO_PERSON_STATUS: &str = "no_person";
+/// How such a stop reads in every answer.
+pub(crate) const UNSEEN: &str = "not seen by a person";
+
+/// The stops of this video that went on without a person: the latest round of each kind, as
+/// "board (C1)".
+pub(crate) fn unseen_stops(state: &AgentState) -> Vec<String> {
+    crate::order::STOP_KINDS
+        .iter()
+        .filter_map(|kind| {
+            let round = state
+                .stops
+                .iter()
+                .rev()
+                .find(|round| round["kind"] == *kind)?;
+            (round["status"] == NO_PERSON_STATUS)
+                .then(|| format!("{kind} ({})", round["id"].as_str().unwrap_or("")))
+        })
+        .collect()
 }
 
 /// Decision passed when answering a waiting stop.
@@ -132,18 +156,19 @@ pub struct StopRecord {
     pub reason: Option<String>,
 }
 
-/// Compute a compact fingerprint of a document's structure so stale stops can detect work changes.
+/// A compact fingerprint of everything that shows or sounds, so a passed or waiting stop can tell
+/// that the work changed. A new name, the credits list and check waivers do not count.
 pub fn work_print(doc: &Document) -> String {
-    let summary = json!({
-        "scenes": doc.scenes.iter().map(|s| json!({
-            "id": s.id,
-            "duration": s.duration,
-            "layers": s.layers.len(),
-        })).collect::<Vec<_>>(),
-        "boardRev": doc.board.as_ref().map(|b| b.rev),
-    });
+    let work = (
+        (&doc.scenes, doc.version, &doc.fps, doc.shutter_angle),
+        (&doc.video_type, &doc.rhythm, &doc.cues, &doc.clip_links),
+        (&doc.brands, doc.board.as_ref().map(|b| b.rev)),
+        (&doc.data_lists, &doc.code_pieces),
+    );
     let mut hasher = Sha256::new();
-    hasher.update(summary.to_string().as_bytes());
+    // Streamed into the hash, so no second copy of the project is made. It cannot fail: a hasher
+    // takes every byte and the document saves as JSON.
+    let _ = serde_json::to_writer(&mut hasher, &work);
     let hex = format!("{:x}", hasher.finalize());
     hex[..16].to_string()
 }
@@ -294,8 +319,8 @@ pub fn clear_stop(
     cleared
 }
 
-/// What the brief's controls, else the person's settings, say for one stop kind (stops-steps.mjs
-/// rulesOf with controls.mjs withControls): the skip-under length in seconds (None: never
+/// Resolves the effective rule for one stop kind from brief controls or user settings:
+/// skip-under length in seconds (`None`: never
 /// skipped), whether the stop is allowed without the person, and who said so.
 pub(crate) fn stop_rule(
     state: &AgentState,
@@ -324,7 +349,7 @@ pub(crate) fn stop_rule(
     }
 }
 
-/// What only the person can answer in a stop's ask (stops-steps.mjs forThePerson): the
+/// Returns true when a stop's ask contains items only the user can answer: the
 /// treatments to pick (until one is picked) and, on the storyboard, the bans the agent guessed.
 pub(crate) fn for_the_person(state: &AgentState, kind: &str) -> bool {
     let Some(brief) = state.brief.as_ref() else {
@@ -356,7 +381,7 @@ pub(crate) fn for_the_person(state: &AgentState, kind: &str) -> bool {
 }
 
 /// Closes the waiting round when it no longer stands for what the person would answer, and
-/// returns it (else None), as stops-steps.mjs settleWaiting: the project moved on from the work it
+/// returns it (else `None`): if the project moved on from the work it
 /// showed (`work` is the project's workPrint now, so Trash and back or a new name do not count),
 /// or the video has no such stop now (shorter than the skip-under length): lapsed; or the brief's
 /// controls or the person's settings now allow it and nothing in its ask is theirs alone to
@@ -430,8 +455,8 @@ pub(crate) fn settle_waiting(
     Some(state.stops[index].clone())
 }
 
-/// A stop as the dashboard names it: "rough cut", "color pass" (stops-steps.mjs labelOf).
-fn label_of(kind: &str) -> &str {
+/// A stop as the dashboard names it: "rough cut", "color pass".
+pub(crate) fn label_of(kind: &str) -> &str {
     match kind {
         "board" => "storyboard",
         "rough" => "rough cut",
@@ -444,6 +469,9 @@ fn label_of(kind: &str) -> &str {
 
 /// How a round the person can no longer answer passed, in their words (answeredFor).
 fn answered_for(round: &Value) -> String {
+    if round["status"] == NO_PERSON_STATUS {
+        return UNSEEN.to_string();
+    }
     if round["status"] == "allowed" {
         return match round["allowedBy"].as_str() {
             Some("chat") => "allowed by \"stop asking\"".to_string(),
@@ -510,9 +538,8 @@ pub struct AnsweredOn<'a> {
     pub work: Option<&'a str>,
 }
 
-/// The person answers the waiting stop `id` in the app (stops-steps.mjs dashboardAnswerStep): the
-/// waiting round settles first, as for the agent's answer (settle_waiting), and a round that no
-/// longer waits is refused in the original's words. Otherwise the answer is recorded, a board
+/// Records the user's dashboard answer to waiting stop `id`: settles the waiting round first
+/// (`settle_waiting`), refusing if it is no longer waiting. Otherwise records the answer, a board
 /// answer freezes or keeps the board (by "dashboard") and names the shots the note names, and the
 /// agent hears it in its inbox.
 pub fn dashboard_answer(
@@ -523,6 +550,7 @@ pub fn dashboard_answer(
     decision: StopDecision,
     words: Option<&str>,
 ) -> Result<StopRecord, String> {
+    crate::nobody::person_is_here(state);
     settle_waiting(state, settings, on.doc, on.rev, on.work);
     let Some(index) = state.stops.iter().position(|round| {
         round["id"]
@@ -637,14 +665,37 @@ pub fn stops_summary(state: &AgentState) -> Option<String> {
         ));
     }
     let stops = parse_stops(state);
-    let approved: Vec<&str> = stops
+    let approved: Vec<String> = stops
         .iter()
         .filter(|s| s.status.is_passing())
-        .map(|s| s.kind.as_str())
+        .map(|s| match s.status {
+            StopStatus::NoPerson => format!("{} ({UNSEEN})", s.kind.as_str()),
+            _ => s.kind.as_str().to_string(),
+        })
         .collect();
     if approved.is_empty() {
         None
     } else {
         Some(format!("stops passed: {}", approved.join(", ")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stop_sees_a_new_color_but_not_a_new_name() {
+        let doc = |name: &str, red: f64| {
+            let mut doc = kino_schema::create_document();
+            (doc.id, doc.scenes[0].id) = ("d".into(), "s".into());
+            doc.name = name.into();
+            doc.scenes[0].background =
+                kino_schema::Paint::Solid(if red > 0.0 { "#ff0000" } else { "#000000" }.into());
+            doc
+        };
+        let first = work_print(&doc("a", 0.0));
+        assert_eq!(first, work_print(&doc("b", 0.0)));
+        assert_ne!(first, work_print(&doc("a", 1.0)));
     }
 }

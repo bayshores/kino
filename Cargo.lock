@@ -3621,6 +3621,8 @@ version = "0.2.2"
 dependencies = [
  "base64 0.23.1",
  "chrono",
+ "flate2",
+ "half",
  "image",
  "kino-anim",
  "kino-audio",
@@ -3630,6 +3632,7 @@ dependencies = [
  "kino-ml",
  "kino-ops",
  "kino-platform",
+ "kino-program",
  "kino-quality",
  "kino-render-gpu",
  "kino-schema",
@@ -3637,6 +3640,8 @@ dependencies = [
  "kino-text",
  "libc",
  "lru",
+ "memmap2",
+ "rayon",
  "regex",
  "regex-lite",
  "reqwest",
@@ -3660,6 +3665,7 @@ name = "kino-anim"
 version = "0.2.2"
 dependencies = [
  "kino-geom",
+ "kino-program",
  "kino-schema",
  "kino-text",
  "serde",
@@ -3797,6 +3803,7 @@ dependencies = [
  "ort",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "thiserror 2.0.21",
  "tokenizers",
  "tokio",
@@ -3809,6 +3816,7 @@ dependencies = [
  "kino-anim",
  "kino-audio-plan",
  "kino-geom",
+ "kino-program",
  "kino-schema",
  "kino-text",
  "serde",
@@ -3866,6 +3874,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "kino-program"
+version = "0.2.2"
+dependencies = [
+ "naga",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "kino-quality"
 version = "0.2.2"
 dependencies = [
@@ -3873,6 +3889,7 @@ dependencies = [
  "kino-audio-plan",
  "kino-blocks",
  "kino-geom",
+ "kino-program",
  "kino-schema",
  "kino-text",
  "rayon",
@@ -3891,12 +3908,15 @@ dependencies = [
  "flate2",
  "gif 0.14.2",
  "gifski",
+ "half",
  "image",
  "kino-anim",
  "kino-geom",
+ "kino-program",
  "kino-quality",
  "kino-schema",
  "kino-text",
+ "libc",
  "lru",
  "objc2 0.6.5",
  "objc2-core-foundation",

@@ -1,5 +1,5 @@
 //! `project {action:"manage", options:{resource:"exports", action, ...}}`: an export queue of one
-//! or more scenes saved into a folder (backend/agent/reach-exports.mjs). Each scene is one render
+//! or more scenes saved into a folder. Each scene is one render
 //! job of the `render` verb, so an export passes the same gates, approvals and checks; the queue
 //! groups them under one batch id for status, wait, cancel, resume, zip and close.
 
@@ -16,7 +16,7 @@ use uuid::Uuid;
 use crate::AgentService;
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
-/// The longest one wait answers in, as the original's (WAIT_LIMIT_MS).
+/// Maximum duration a single export wait call blocks before returning.
 const WAIT_LIMIT: Duration = Duration::from_secs(55);
 /// Open queues kept in memory; the oldest goes first past this.
 const MAX_BATCHES: usize = 64;

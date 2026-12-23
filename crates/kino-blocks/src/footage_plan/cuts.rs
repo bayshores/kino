@@ -1,4 +1,4 @@
-//! Where compose {footage} cuts (`engine/footage/cuts.js`): on word edges for speech, on the
+//! Where compose {footage} cuts: on word edges for speech, on the
 //! music's beats for everything else. Every beat time comes from its index, never from adding a
 //! rounded beat length again and again.
 

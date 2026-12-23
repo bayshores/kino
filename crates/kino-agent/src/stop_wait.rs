@@ -55,10 +55,12 @@ pub(crate) async fn notes_wait(
     loop {
         let state = svc.agent_state().read(project_id).await?;
         let round = match asked_id {
+            // The id (C1), or the stop's name (rough): its latest round.
             Some(id) => state.stops.iter().rev().find(|round| {
-                round["id"]
-                    .as_str()
-                    .is_some_and(|sid| sid.eq_ignore_ascii_case(id))
+                [&round["id"], &round["kind"]]
+                    .iter()
+                    .filter_map(|name| name.as_str())
+                    .any(|name| name.eq_ignore_ascii_case(id))
             }),
             None => state
                 .stops

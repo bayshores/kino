@@ -1,4 +1,4 @@
-//! The footage finder's local ears (`backend/footage-finder/spoken.mjs`, index.mjs `spoken`): what
+//! The footage finder's local ears: what
 //! is SAID in the scanned stretches of a found video that has no captions. footage_words.rs reads
 //! YouTube's captions; when there are none and the agent asked for words (library footage
 //! said:"..."), this listens to the scanned stretches on this computer with kino's own whisper path
@@ -373,7 +373,7 @@ pub(crate) async fn spoken(
                 windows: windows.to_vec(),
             };
             let running = Arc::clone(&job);
-            tokio::spawn(async move {
+            crate::background::spawn(async move {
                 let heard = listen_to_video(ask).await;
                 *running.finished.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
                 running.done.send_replace(Some(heard));

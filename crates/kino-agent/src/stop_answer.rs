@@ -1,12 +1,11 @@
-//! `notes {action:"answer", id, rev, words, read_as}`: the person's chat reply, as the agent records
-//! it (the original's notesStop answer path). An approval id (Q1) is answered as on the dashboard
-//! (answerApproval); "your call" leaves the treatment pick or the board's open items to the agent
-//! (stops-board.mjs yourCallAnswer); any other id answers a stop round (stops-steps.mjs answerStep).
+//! `notes {action:"answer", id, rev, words, read_as}`: records the user's chat reply to a
+//! checkpoint or approval. An approval id (Q1) answers the pending approval; "your call" leaves
+//! the treatment pick or board open items to the agent; any other id answers a stop round.
 //!
 //! A round this app asked (`stops::StopRecord`) keeps its own shape, so the write gate, the
 //! dashboard and the board gate read the answer: approve is `approved`, approve with notes
 //! `approved_with_notes`, redo `rejected` and stop asking `approved`, with `answer` holding the
-//! words and `readAs` the reading. Any other round (a critique stop) takes the original's shape:
+//! words and `readAs` the reading. Any other round (a critique stop) stores:
 //! `status:"answered"` and `answer:{via, words, read_as, at, client, afterSeconds}`.
 //!
 //! A waiting round that no longer stands closes before the answer (stops::settle_waiting), and a
@@ -16,13 +15,12 @@
 //! built video with no stop left open ends with the final gates line (final_gates.rs).
 //!
 //! A board round that put the footage's shape to the person saves their answer as the brief's
-//! plays_on line (save_shape, the original's saveShape); kino then gives the scene that shape
-//! itself, update_scene plus frame_shot as one edit, and re-frames a saved board's crops, an
-//! approved board keeping its approval (follow_shape and reframe_board_to, the original's
-//! followShape and reframeBoardTo).
+//! `plays_on` line (`save_shape`); kino then resizes the scene (`update_scene` plus `frame_shot`
+//! in one edit) and reframes a saved board's crops while keeping an approved board's approval
+//! (`follow_shape` and `reframe_board_to`).
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use kino_store::{AgentState, ApprovalAnswer, ApprovalRecord, StoreError};
+use kino_store::{AgentState, ApprovalAnswer, ApprovalRecord, ReadonlyProjectEntry, StoreError};
 use serde_json::{Value, json};
 
 use crate::AgentService;
@@ -34,7 +32,17 @@ pub(crate) const WORDS_LIMIT: usize = 2000;
 /// An answer sooner than this after the ask was not read by anyone (ANSWER_GAP_MS).
 const ANSWER_GAP_MS: i64 = 5000;
 /// How the agent may read a reply (READ_AS).
-const READ_AS: [&str; 4] = ["approve", "approve with notes", "redo", "stop asking"];
+const READ_AS: [&str; 5] = [
+    "approve",
+    "approve with notes",
+    "redo",
+    "stop asking",
+    NO_PERSON,
+];
+/// Nobody can answer (the task says so): the work goes on and the stop is kept as not seen.
+pub(crate) const NO_PERSON: &str = "no person";
+/// A line of a task that says so has at least this many words; "ok" or "go on" is a reply.
+const NO_PERSON_WORDS: usize = 4;
 const SILENT: &str = "silent by the person's call";
 pub(crate) const DECIDE_BOARD: &str = "decide each, write your decisions in calls and empty open (edit board), then ask again: notes checkpoint {id:\"board\", fresh}.";
 
@@ -109,13 +117,38 @@ pub(crate) async fn notes_answer(
             };
             // A stop that passed: the state as saved, for the final gates after it.
             let passed = matches!(&answered, Ok(answered) if answered.data["passed"] == true);
+            let nobody = answered
+                .as_ref()
+                .is_ok_and(|answered| answered.data["read_as"] == NO_PERSON);
+            if passed && !nobody && state.plan.approved_at.is_none() {
+                state.plan.approved_at = Some(chrono::Utc::now().to_rfc3339());
+            }
             (answered, passed.then(|| state.clone()))
         })
         .await?;
-    let mut answered = match answered {
-        Ok(answered) => answered,
-        Err(refused) => return Ok(crate::notes::refusal_response(refused)),
-    };
+    match answered {
+        Ok(answered) => {
+            Box::pin(finish_answer(
+                svc, project_id, caller, answered, after, entry,
+            ))
+            .await
+        }
+        Err(refused) => Ok(crate::notes::refusal_response(refused)),
+    }
+}
+
+/// What follows a recorded answer: the scene takes the shape it settled, the last stop of a built
+/// video lists the final gates, and the app hears it. `after` is the state saved with an answer
+/// that passed, `entry` the project it was asked on.
+pub(crate) async fn finish_answer(
+    svc: &AgentService,
+    project_id: &str,
+    caller: &CallerContext,
+    mut answered: Answered,
+    after: Option<AgentState>,
+    entry: Option<ReadonlyProjectEntry>,
+) -> Result<ToolResponse, AgentError> {
+    let settings = svc.dashboard_state().settings();
     // The person's answer settled the shape: kino gives the scene that shape itself, in one
     // revision (after the answer is saved, since the edit saves through it), then says what is left.
     let mut reshaped = false;
@@ -166,7 +199,7 @@ pub(crate) async fn notes_answer(
             "type": "stop_answered",
             "projectId": project_id,
             "id": stop,
-            "approved": answered.data["passed"] == true,
+            "approved": answered.data["passed"] == true && answered.data["read_as"] != NO_PERSON,
         });
         svc.emit_event(event.clone());
         events.push(event);
@@ -195,6 +228,13 @@ pub(crate) struct Answered {
     shape_follow: Follow,
 }
 
+impl Answered {
+    /// "C1 rough: approve, ...": the answer without its steps.
+    pub(crate) fn first_line(&self) -> &str {
+        self.text.lines().next().unwrap_or("")
+    }
+}
+
 /// An approval (Q1) the person answered in the chat counts as their answer on the dashboard: an
 /// allowed call runs now. Their words are kept with it.
 async fn answer_approval(
@@ -214,15 +254,44 @@ async fn answer_approval(
         .as_str()
         .map(|r| r.trim().to_lowercase())
         .unwrap_or_default();
+    let asked = approval.input.as_ref().unwrap_or(&Value::Null);
+    let may_go_on = crate::nobody::may_go_on(&approval.kinds, asked, &svc.config().data_dir);
+    // A final approval "given" in the chat of a job nobody can answer is no one's.
+    let away = svc.agent_state().read(project_id).await?;
+    let away = crate::nobody::words(&away).map(str::to_string);
+    let unseen = may_go_on && read.starts_with("approve") && away.is_some();
+    let words = match &away {
+        Some(away) if unseen => away.as_str(),
+        _ => words,
+    };
+    let nobody = unseen || read_as_words(&input["read_as"]) == NO_PERSON;
     let decision = match read.as_str() {
+        _ if unseen => kino_store::GO_ON,
         "approve" | "approve with notes" | "allow" | "yes" => "allow",
         "deny" | "redo" | "no" => "deny",
+        _ if nobody => kino_store::GO_ON,
         _ => {
             return Err(AgentError::InvalidInput(format!(
-                "read_as for {id} is approve or deny: what the person's words mean."
+                "read_as for {id} is approve or deny: what the person's words mean{}.",
+                if may_go_on {
+                    ", or no_person when your task says nobody can answer (words: that line of the task)"
+                } else {
+                    ""
+                }
             )));
         }
     };
+    if nobody && !may_go_on {
+        let free = if approval.kinds.iter().any(|kind| kind == "overwrite-export") {
+            " Render to a name no file has (out) instead."
+        } else {
+            ""
+        };
+        return Err(AgentError::InvalidInput(format!(
+            "{id} needs a person ({}): with nobody there, leave it and say so in your last message.{free}",
+            approval.summary
+        )));
+    }
     if let Some(owner) = approval.project_id.as_deref()
         && owner != project_id
     {
@@ -230,10 +299,30 @@ async fn answer_approval(
             "{id} is for project {owner}, not {project_id}."
         )));
     }
+    // Kept before the call runs, so what it asks next goes on by itself too; a person's answer
+    // ends that.
+    let state = svc.agent_state().read(project_id).await?;
+    if nobody {
+        if let Some(refused) = refuse_no_person(&state, words) {
+            return Ok(crate::notes::refusal_response(refused));
+        }
+        // Answered already, perhaps by a person in the app just now: they are there.
+        if approval.status != "pending" {
+            let why = format!("{id} was already answered ({}).", approval.status);
+            return Ok(ToolResponse::error("answered", why));
+        }
+        svc.agent_state()
+            .update(project_id, |state| {
+                crate::nobody::remember(state, words, &id);
+            })
+            .await?;
+    } else {
+        crate::nobody::person_answered(svc, project_id).await;
+    }
     let answer = ApprovalAnswer {
         decision: decision.to_string(),
         always: false,
-        note: if read == "approve with notes" {
+        note: if read == "approve with notes" && !unseen {
             words.to_string()
         } else {
             String::new()
@@ -261,14 +350,18 @@ async fn answer_approval(
         }
         Err(other) => return Err(other.into()),
     };
-    let allowed = answered.status == "allowed";
+    let allowed = answered.status == "allowed" || nobody;
     let job = answered.result.as_ref().and_then(|r| r.job.clone());
     let what = if allowed {
         let result = answered
             .result
             .as_ref()
             .map_or(answered.summary.as_str(), |r| r.text.as_str());
-        format!("{} allowed in the chat: {result}", answered.id)
+        if nobody {
+            format!("{}\n{result}", crate::nobody::approval_line(&answered.id))
+        } else {
+            format!("{} allowed in the chat: {result}", answered.id)
+        }
     } else {
         format!("{} denied in the chat: {}", answered.id, answered.summary)
     };
@@ -284,7 +377,11 @@ async fn answer_approval(
         data["job"] = json!(job);
     }
     let event = json!({
-        "type": if allowed { "approval_allowed" } else { "approval_denied" },
+        "type": match (nobody, allowed) {
+            (true, _) => "approval_not_seen",
+            (false, true) => "approval_allowed",
+            (false, false) => "approval_denied",
+        },
         "projectId": project_id,
         "approval": answered,
     });
@@ -395,6 +492,9 @@ pub(crate) fn your_call_answer(
 /// How an answered round passed (howPassed), for the refusal of a second answer.
 pub(crate) fn how_passed(round: &Value) -> String {
     let status = round["status"].as_str().unwrap_or("");
+    if status == crate::stops::NO_PERSON_STATUS {
+        return format!("{}, {}", crate::stops::UNSEEN, clock(&round["answeredAt"]));
+    }
     if status == "allowed" {
         let at = if round["allowedAt"].is_null() {
             &round["askedAt"]
@@ -437,7 +537,13 @@ pub(crate) fn how_passed(round: &Value) -> String {
     } else {
         &answer["at"]
     };
-    format!("{read}{in_kino}{silent}, {}", clock(at))
+    // A chat answer is the agent's report: kino saw nobody.
+    let told = if via == Some("chat") {
+        ", told by the agent from chat"
+    } else {
+        ""
+    };
+    format!("{read}{in_kino}{told}{silent}, {}", clock(at))
 }
 
 fn closest_read(read: &str) -> Option<&'static str> {
@@ -451,8 +557,7 @@ fn closest_read(read: &str) -> Option<&'static str> {
 
 /// The person's chat reply to a stop round (answerStep). `rev` and `work` are the project's
 /// revision and workPrint now.
-/// The reply split as the original's sentence split: after ".", "!" or "?" and white space, or at
-/// line breaks (`/(?<=[.!?])\s+|\n+/`).
+/// Splits a reply into sentences after `.`, `!`, or `?` followed by whitespace, or at line breaks.
 fn sentences(words: &str) -> Vec<&str> {
     let chars: Vec<(usize, char)> = words.char_indices().collect();
     let mut parts = Vec::new();
@@ -563,8 +668,8 @@ fn save_shape(
 type Follow = Option<Option<&'static str>>;
 
 /// The scene takes `named` (a shape the person named) or, with None, the shape most of its
-/// footage has, plus frame_shot on every footage layer, as one edit (service-stops.mjs
-/// followShape). Returns the receipt line, or "" when the scene already has that shape; Err holds
+/// footage has, plus `frame_shot` on every footage layer, in one edit.
+/// Returns the receipt line, or "" when the scene already has that shape; `Err` holds
 /// why the edit failed.
 async fn follow_shape(
     svc: &AgentService,
@@ -677,8 +782,7 @@ async fn follow_shape(
 /// After kino gave the scene `size` (follow_shape): each board crop becomes the widest window of
 /// the new shape around its old center, kept inside its file (board::reframe_board), in one save.
 /// An approved board keeps its approval: its copy takes the same crops and the change is logged
-/// as one revision line (board::reframe_approved). Returns the answer's line, or ""
-/// (service-stops.mjs reframeBoardTo).
+/// as one revision line (`board::reframe_approved`). Returns the answer's line, or "".
 async fn reframe_board_to(
     svc: &AgentService,
     project_id: &str,
@@ -739,7 +843,32 @@ async fn reframe_board_to(
     ))
 }
 
-fn answer_step(
+/// Why a stop cannot go on as "nobody can answer", or None: the words are too short to be the
+/// task's own line, or a person already answered a stop of this video in kino.
+fn refuse_no_person(state: &AgentState, words: &str) -> Option<Refusal> {
+    if let Some(seen) = state.stops.iter().rev().find(|round| {
+        let via = round["via"]
+            .as_str()
+            .or_else(|| round["answer"]["via"].as_str());
+        matches!(via, Some("dashboard" | "desktop"))
+    }) {
+        return Some(Refusal::new(
+            "bad_input",
+            format!(
+                "A person answered {} in kino, so there is somebody to ask: notes {{action:\"wait\"}}.",
+                seen["id"].as_str().unwrap_or("a stop")
+            ),
+        ));
+    }
+    (words.split_whitespace().count() < NO_PERSON_WORDS).then(|| {
+        Refusal::new(
+            "bad_input",
+            "no_person needs words: the line of your task that says nobody can answer, word for word. With a person there, wait for their answer.",
+        )
+    })
+}
+
+pub(crate) fn answer_step(
     state: &mut AgentState,
     input: &Value,
     found: (u64, Option<&kino_schema::Document>),
@@ -802,7 +931,12 @@ fn answer_step(
     // This app's answered rounds: approved, approved with notes and rejected (a redo).
     if matches!(
         status,
-        "answered" | "allowed" | "approved" | "approved_with_notes" | "rejected"
+        "answered"
+            | "allowed"
+            | "approved"
+            | "approved_with_notes"
+            | "rejected"
+            | crate::stops::NO_PERSON_STATUS
     ) {
         let passed = how_passed(&round).replace("allowed by the person's settings", "allowed");
         return Err(Refusal::new(
@@ -862,17 +996,33 @@ fn answer_step(
             ),
         ));
     }
-    let read_as = read_as_words(&input["read_as"]);
+    let mut read_as = read_as_words(&input["read_as"]);
     if !READ_AS.contains(&read_as.as_str()) {
         let mut refused = Refusal::new(
             "bad_input",
-            "read_as is approve, approve with notes, redo or stop asking: how you read their reply.",
+            "read_as is approve, approve with notes, redo or stop asking (how you read their reply), or no_person when your task says nobody can answer (words: that line of the task).",
         );
         if let Some(near) = closest_read(&read_as) {
             refused = refused.with("didYouMean", json!(near));
         }
         return Err(refused);
     }
+    // With the job on record as one nobody can answer, an approval from the chat is no one's: it
+    // is kept as not seen, under the task's own line.
+    let away = crate::nobody::words(state).map(str::to_string);
+    let unseen = read_as.starts_with("approve") && away.is_some();
+    let words = match &away {
+        Some(away) if unseen => away.as_str(),
+        _ => words,
+    };
+    if unseen {
+        read_as = NO_PERSON.to_string();
+    } else if read_as == NO_PERSON
+        && let Some(refused) = refuse_no_person(state, words)
+    {
+        return Err(refused);
+    }
+    let nobody = read_as == NO_PERSON;
     // A round this app asked with the notes stop action has no revision: nothing to compare.
     if let Some(round_rev) = round_rev {
         let given = input["rev"]
@@ -910,6 +1060,7 @@ fn answer_step(
         .and_then(|at| DateTime::parse_from_rfc3339(at).ok());
     let waited = asked_at.map(|at| (now - at.with_timezone(&Utc)).num_milliseconds());
     if let Some(waited) = waited
+        && !nobody
         && waited < ANSWER_GAP_MS
     {
         let seconds = waited.max(0) / 1000;
@@ -963,6 +1114,7 @@ fn answer_step(
         stored["status"] = json!(match read_as.as_str() {
             "approve with notes" => "approved_with_notes",
             "redo" => "rejected",
+            NO_PERSON => crate::stops::NO_PERSON_STATUS,
             _ => "approved",
         });
         stored["answer"] = json!(words);
@@ -1010,8 +1162,20 @@ fn answer_step(
             "undoneAt": null,
         }));
     }
-    // The ask also put the footage's shape to the person: their answer is the plays_on line.
-    let (shape_said, shape_follow) = if round["shape"].is_object() {
+    let by_itself = nobody && crate::nobody::words(state).is_some();
+    if nobody {
+        crate::nobody::remember(state, words, &id);
+    } else {
+        crate::nobody::person_is_here(state);
+    }
+    // The ask also put the footage's shape to the person: their answer is the plays_on line. With
+    // nobody there the scene follows the footage, and no line says a person chose that.
+    let (shape_said, shape_follow) = if round["shape"].is_object() && nobody {
+        (
+            String::new(),
+            (round["shape"]["followed"] != true).then_some(None),
+        )
+    } else if round["shape"].is_object() {
         save_shape(state, &round["shape"], words.trim(), client)?
     } else {
         (String::new(), None)
@@ -1027,12 +1191,15 @@ fn answer_step(
         "redo" => format!(
             "say \"Read as: redo (<what>)\" in one line; fix only what they named{which}, {check_first}then ask again: notes {{action:\"checkpoint\", id:\"{kind}\"}}."
         ),
+        NO_PERSON => "go on. Your last message says which stops no person saw.".to_string(),
         _ => "say in one line that you go on without stopping for rough, color and sound; go on."
             .to_string(),
     };
     // The critique stop: a fix is made once (no critic round after), a keep stands as their waiver.
     let said = if kind == "critique" {
-        if read_as == "redo" {
+        if nobody {
+            "leave those lines as they are and go on; your last message names them.".to_string()
+        } else if read_as == "redo" {
             "make each change they asked for (only those), then check and go on: their answer clears the lines.".to_string()
         } else {
             "the lines stay as they are, in their words; go on to the final render.".to_string()
@@ -1040,9 +1207,20 @@ fn answer_step(
     } else {
         next
     };
-    let mut lines = vec![format!(
-        "{id} {kind}: {read_as}, recorded {after_seconds} s after asking \u{b7} replies {count} of {limit}"
-    )];
+    let mut lines = vec![if nobody {
+        format!("{id} {kind}: {}, never approved.", crate::stops::UNSEEN)
+    } else {
+        format!(
+            "{id} {kind}: {read_as}, recorded {after_seconds} s after asking \u{b7} replies {count} of {limit}"
+        )
+    }];
+    if unseen {
+        lines.push("Not recorded as approve: nobody can answer during this job, so no person said it. A person here now answers in kino.".to_string());
+    } else if by_itself {
+        lines.push("Recorded by itself: nobody can answer during this job.".to_string());
+    } else if nobody {
+        lines.push("From here on this project's stops and its final approval are recorded the same way by themselves, until a person writes or answers in the app.".to_string());
+    }
     if read_as == "stop asking" {
         lines.push("rough, color and sound are set to allow for this video (set in chat, recorded by the agent; the person can undo it in kino).".to_string());
     }
@@ -1066,7 +1244,7 @@ fn answer_step(
         "kind": kind,
         "rev": round["rev"],
         "read_as": read_as,
-        "passed": matches!(read_as.as_str(), "approve" | "approve with notes" | "stop asking"),
+        "passed": matches!(read_as.as_str(), "approve" | "approve with notes" | "stop asking" | NO_PERSON),
         "afterSeconds": after_seconds,
         "replies": { "count": count, "limit": limit, "questions": questions, "playbacks": playbacks, "stops": stops },
         "next": said,
@@ -1151,7 +1329,7 @@ mod tests {
             )
         );
 
-        // The reshape's sizes and ops (shape.js sizeOfShape, sizeLikeFootage and followOps).
+        // Verify aspect-reshape sizing and follow-up ops.
         use crate::board_ask::{follow_ops, size_like_footage, size_of_shape};
         assert_eq!(size_of_shape((1280.0, 720.0), "portrait"), (720, 1280));
         assert_eq!(size_of_shape((1080.0, 1920.0), "square"), (1920, 1920));
@@ -1172,8 +1350,8 @@ mod tests {
         );
 
         // A board re-framed to 9:16: each boxed crop becomes the widest window around its old
-        // center inside its file (board.js reframeCrop); an approved copy takes the same crops,
-        // logged as one revision line (board.mjs reframeApproved).
+        // center inside its file; an approved copy takes the same crops,
+        // logged as one revision line.
         assert_eq!(
             crate::board::reframe_crop(
                 [0.0, 0.0, 100.0, 100.0],

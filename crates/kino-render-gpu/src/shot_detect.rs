@@ -1,4 +1,4 @@
-//! Streaming low-resolution grayscale frame shot detector matching `backend/shot-detection.mjs`
+//! Streaming low-resolution grayscale frame shot detector
 //! (version 5: `scdet`/MAD cut detection, dip-to-black detection, flash merging, seam flashes,
 //! too-short shot merging, shot edge detection, residual montage picture-change detection,
 //! and held-frame / camera-drift pattern analysis).
@@ -11,6 +11,7 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
+use crate::ffmpeg_pipe::{BACKGROUND_THREADS, lower_priority};
 use crate::{FfmpegPipeConfig, RenderError};
 
 /// `scdet` score (0..100) threshold that always starts a new shot.
@@ -323,6 +324,17 @@ pub fn find_shots_ffmpeg(
     file_path: impl AsRef<Path>,
     options: ShotDetectionOptions,
 ) -> Result<ShotDetectionResult, RenderError> {
+    find_shots_telling(config, file_path, options, |_| {})
+}
+
+/// [`find_shots_ffmpeg`], telling `looked` how many frames it has seen so far. FFmpeg runs at low
+/// priority on [`BACKGROUND_THREADS`]: it decodes every frame of the file.
+pub fn find_shots_telling(
+    config: &FfmpegPipeConfig,
+    file_path: impl AsRef<Path>,
+    options: ShotDetectionOptions,
+    mut looked: impl FnMut(usize),
+) -> Result<ShotDetectionResult, RenderError> {
     let started = Instant::now();
     if let Some(dur) = options.duration
         && dur > options.max_seconds
@@ -337,8 +349,11 @@ pub fn find_shots_ffmpeg(
         "scale={ANALYSIS_WIDTH}:-2,scdet=threshold={SCDET_THRESHOLD},metadata=mode=print:key=lavfi.scd.score,scale={THUMBNAIL_WIDTH}:{THUMBNAIL_HEIGHT}:flags=area,format=gray"
     );
 
-    let mut child = Command::new(&config.ffmpeg_path)
-        .args(["-hide_banner", "-nostdin", "-nostats", "-v", "info", "-i"])
+    let mut command = Command::new(&config.ffmpeg_path);
+    lower_priority(&mut command);
+    let mut child = command
+        .args(["-hide_banner", "-nostdin", "-nostats", "-v", "info"])
+        .args(["-filter_threads", "1", "-threads", BACKGROUND_THREADS, "-i"])
         .arg(file_path)
         .args([
             "-map",
@@ -392,6 +407,7 @@ pub fn find_shots_ffmpeg(
             break;
         }
         thumbnails.extend_from_slice(&chunk[..n]);
+        looked(thumbnails.len() / THUMBNAIL_BYTES);
     }
 
     let status = child.wait()?;
@@ -452,7 +468,7 @@ pub fn parse_scdet_stderr(stderr: &str) -> (Vec<f64>, Vec<f64>) {
 }
 
 // ============================================================================
-// Core Shot-Detection Algorithms (1:1 port of `backend/shot-detection.mjs`)
+// Core Shot-Detection Algorithms
 // ============================================================================
 
 #[inline]

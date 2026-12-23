@@ -9,14 +9,18 @@
 //! - [`embeddings`]: exact JS-compatible base64 float16 vector codec, CLAP (512-d) and
 //!   SigLIP (768-d) preprocessing, and `ort 2.0` + `tokenizers 0.22` inference wrappers.
 //! - [`catalogs`]: loader and cosine top-K vector search over all 6 bundled JSON catalogs.
+//! - [`inpaint`]: paints the marked part of a picture from what is around it (LaMa).
 //! - [`transcribe`]: async `Transcriber` trait and `WhisperCliTranscriber` wrapping
 //!   `whisper-cli` with Metal acceleration, `--dtw`, silence chunking, onset snapping,
 //!   loop marking, and name-hint prompting, returning `kino_audio_plan::speech`-compatible
 //!   word-timed transcripts.
 
 pub mod catalogs;
+pub mod depth;
 pub mod embeddings;
+pub mod inpaint;
 pub mod onnx;
+pub mod stems;
 pub mod transcribe;
 pub mod voice;
 
@@ -61,6 +65,11 @@ pub use catalogs::{
     MUSIC_LANES, MoveBankCatalog, MoveEntry, MoveRef, MusicTrackEntry, ScoredMatch,
     SoundEffectEntry, SoundLibraryCatalog, SoundSource, VectorEntry, VectorIndex,
 };
+pub use depth::{
+    DepthBackend, DepthEstimateResult, DepthEstimator, DepthMap, depth_cache_dir, depth_cache_path,
+    depth_models_dir, discover_depth_model, estimate_depth_pure_rust, load_depth_cache,
+    save_depth_cache,
+};
 pub use embeddings::{
     CLAP_DIM, CLAP_MODEL, ClapEmbedder, ClapModelPaths, SIGLIP_DIM, SIGLIP_MODEL, SiglipEmbedder,
     SiglipModelPaths, StoredEmbedding, centered_cosine, clap_log_mel_spectrogram,
@@ -71,6 +80,12 @@ pub use embeddings::{
 pub use onnx::{
     DEFAULT_INTRA_THREADS, OnnxRuntimeManager, OnnxSessionConfig, discover_onnx_dylib,
     onnx_dylib_candidates,
+};
+pub use stems::{
+    STEM_SAMPLE_RATE, SeparatedStems, StemBackend, StemCachePaths, StemSeparationResult,
+    StemSeparator, StereoStem, discover_stems_model, load_stems_cache, read_stereo_wav,
+    save_stems_cache, separate_stems_pure_rust, stem_cache_paths, stems_cache_dir,
+    stems_models_dir, write_stereo_wav_pcm16,
 };
 pub use transcribe::{
     COARSE_CHUNKS, ChunkConfig, FINE_CHUNKS, RawWhisperWord, SPEECH_SAMPLE_RATE, SnappedWord,

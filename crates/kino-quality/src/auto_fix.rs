@@ -1,11 +1,11 @@
 //! Translates tool-neutral quality checker fixes (`FixSpec`) into concrete `kino_ops` JSON
-//! operation lists (`backend/agent/quality-fixes.mjs`) and guards `split_image` layouts (`index.js keepLayouts`).
+//! operation lists and guards `split_image` layouts.
 
 use std::collections::{BTreeMap, HashSet};
 
 use kino_anim::{EvalContext, evaluate_layer, shift_animation};
 use kino_geom::move_layer_by_world_delta;
-use kino_schema::{Animation, Document, Layer, Scene};
+use kino_schema::{Animation, Document, Layer, LayerType, Scene};
 use serde_json::{Map, Value, json};
 
 use crate::check_view::{CheckView, ViewItem};
@@ -18,7 +18,7 @@ fn round3(v: f64) -> f64 {
 }
 
 /// True when `item` belongs to a `split_image` layout group (`<group>-px` child), so placement
-/// fixes should not auto-move it (`engine/quality/index.js laidOut`).
+/// fixes should not auto-move it.
 pub fn is_laid_out_piece(view: &CheckView, item: &ViewItem) -> bool {
     let is_piece = |entry: &ViewItem| {
         entry.kind == "group"
@@ -219,9 +219,8 @@ fn world_delta_to_local(layer: &Layer, scene: &Scene, dx: f64, dy: f64) -> (f64,
 
 type Values = BTreeMap<String, Value>;
 
-/// What a hold motion changes in the starting values of an animation after it
-/// (quality-fixes.mjs layerFix motion `change`): scale times `scale`, x and y plus `offset`,
-/// letter spacing plus `spacing`.
+/// What a hold motion changes in the starting values of an animation after it:
+/// scale times `scale`, x and y plus `offset`, letter spacing plus `spacing`.
 #[derive(Default)]
 struct HoldChange {
     scale: Option<f64>,
@@ -265,7 +264,7 @@ fn starting_values(
     }
 }
 
-/// Whether two value sets say the same (numbers by value, as the original's JSON compare).
+/// Whether two value sets are equal (comparing numbers by numeric value).
 fn same_values(a: &Values, b: &Values) -> bool {
     a.len() == b.len()
         && a.iter().all(|(key, value)| {
@@ -278,7 +277,7 @@ fn same_values(a: &Values, b: &Values) -> bool {
 }
 
 /// New starting values as update_animation properties: a keyed animation gets them on its first
-/// key, as its `from` is not what plays (overridden-values.mjs keyedProperties).
+/// key, as its `from` is not what plays.
 fn keyed_properties(keys: Option<&Vec<kino_schema::AnimationKey>>, from: Values) -> Value {
     let Some(keys) = keys.filter(|keys| !keys.is_empty()) else {
         return json!({ "from": from });
@@ -582,13 +581,44 @@ fn translate_fix(
         FixSpec::Fades { changes, auto } => {
             let mut ops = Vec::new();
             for ch in changes {
-                let Some((scene, layer)) = find_editable_layer(&ch.item_id, view, doc) else {
+                // A sound is drawn nowhere, so it has no item in the view: look in the scene.
+                let sound = || {
+                    let scene = doc.scenes.iter().find(|s| s.id == view.scene.id)?;
+                    let layer = scene.layers.iter().find(|l| l.id == ch.item_id)?;
+                    (layer.layer_type == LayerType::Audio).then_some((scene, layer))
+                };
+                let Some((scene, layer)) =
+                    find_editable_layer(&ch.item_id, view, doc).or_else(sound)
+                else {
                     return (
                         Vec::new(),
                         false,
                         Some("Add a fade animation in the component scene.".to_string()),
                     );
                 };
+                if layer.layer_type == LayerType::Audio && ch.mode == "out" {
+                    // From the level it plays at there, not the layer's own: its volume may move.
+                    let level = round3(kino_anim::volume_at(layer, ch.start));
+                    let mut fade = json!({
+                        "op": "add_animation",
+                        "layerId": layer.id,
+                        "animation": {
+                            "id": free_anim_id(scene, &format!("{}.fade-out", layer.id)),
+                            "kind": "out",
+                            "name": "Fade out",
+                            "start": round3(ch.start),
+                            "duration": round3((ch.end - ch.start).max(0.05)),
+                            "easing": "ease-out",
+                            "from": { "volume": level },
+                            "to": { "volume": 0 }
+                        }
+                    });
+                    if let Some(sid) = scene_field(&scene.id) {
+                        fade["sceneId"] = json!(sid);
+                    }
+                    ops.push(fade);
+                    continue;
+                }
                 let mut fade = json!({
                     "op": "add_animation",
                     "layerId": layer.id,
@@ -1204,6 +1234,7 @@ fn translate_fix(
                     obj.insert("kind".to_string(), json!("effect"));
                     obj.insert("effect".to_string(), json!("directional-blur"));
                     obj.insert("name".to_string(), json!("Motion blur"));
+                    obj.entry("easing").or_insert_with(|| json!("linear"));
                     json!({
                         "op": "add_animation",
                         "layerId": layer.id,

@@ -1,5 +1,4 @@
-//! The text part of a reference's fingerprint, as the original measures it (`measure.mjs
-//! measureVideo`, `fingerprint.mjs` text): Apple Vision reads the text on every 3rd frame of 12 a
+//! Reference fingerprint text measurement: Apple Vision reads text on every 3rd frame of 12 a
 //! second (4 a second) of the first 90 s, at most 640 px on the long side; kino follows each line
 //! across those samples (`trackText`), says how each appeared (`classifyReveals`) and keeps the
 //! shares, counts and limits on the reference's record (`fingerprint.text`), so reference_range's
@@ -9,13 +8,15 @@
 //! kept), both at low priority, stopped after `READ_LIMIT`. Without the helper (not macOS, not
 //! built, KINO_MEASURE_HELPER=none) the text is null and `vision.text` says why.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock, mpsc};
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use kino_platform::helpers::{
     HelperDiscovery, HelperKind, MeasureAbilities, MeasureFrameAnswer, MeasureJobs,
 };
@@ -178,9 +179,13 @@ impl Track {
     fn last(&self) -> &Sighting {
         &self.seen[self.seen.len() - 1]
     }
+    /// Observed on-screen duration of this tracked text line.
+    pub(crate) fn hold_seconds(&self, spacing: f64) -> f64 {
+        (self.last().t - self.first().t).max(0.0) + spacing
+    }
 }
 
-// ---- text math (fingerprint.mjs) ----------------------------------------------------------
+// ---- text math ----------------------------------------------------------
 
 /// Lowercase letters, digits and single spaces (`normalize`), as UTF-16 code units so lengths and
 /// slices match the original's.
@@ -697,7 +702,7 @@ impl kino_quality::flow::FlowSession for HelperFlowSession {
             return false;
         };
         // The helper reads BGRA: the first frame with no job, the second with the flow from it.
-        for (jobs, rgba) in [(0u8, first), (MeasureJobs::FLOW, second)] {
+        for (jobs, rgba) in [(0u16, first), (MeasureJobs::FLOW, second)] {
             self.frame.clear();
             self.frame.extend(
                 rgba.as_chunks::<4>()
@@ -705,7 +710,9 @@ impl kino_quality::flow::FlowSession for HelperFlowSession {
                     .iter()
                     .flat_map(|&[r, g, b, a]| [b, g, r, a]),
             );
-            if input.write_all(&[jobs]).is_err() || input.write_all(&self.frame).is_err() {
+            if input.write_all(&jobs.to_le_bytes()).is_err()
+                || input.write_all(&self.frame).is_err()
+            {
                 self.input = None;
                 return false;
             }
@@ -772,6 +779,59 @@ fn watchdog(pids: Vec<u32>, limit: Duration) -> (mpsc::Sender<()>, std::thread::
     (done, handle)
 }
 
+/// Maximum keyframes per reference receiving heavy Vision flags
+/// (`SALIENCY | FACES | PEOPLE | FOREGROUND`) and `PRINT` in the single-pass stream.
+pub(crate) const MAX_HEAVY_KEYFRAMES: usize = 120;
+
+/// Per-keyframe Vision detections extracted in the single-pass 12 fps decode stream.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct VisionKeyframe {
+    pub t: f64,
+    pub frame_index: usize,
+    pub saliency: Vec<[f64; 4]>,
+    pub faces: Vec<[f64; 4]>,
+    pub people: Vec<[f64; 4]>,
+    pub foreground: Vec<[f64; 4]>,
+    pub foreground_cover: f64,
+    pub feature_print: Option<Vec<f32>>,
+}
+
+/// Rich in-memory Vision and optical-flow extraction from the single 12 fps reference pass,
+/// consumed directly by `ref_dna` to assemble `RefDna` without extra video decodes.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct VisionExtract {
+    pub fps: f64,
+    pub transforms: Vec<kino_quality::flow::FlowTransform>,
+    pub frame_lumas: Vec<f64>,
+    pub text_samples: Vec<Sample>,
+    pub keyframes: Vec<VisionKeyframe>,
+    pub cut_feature_sims: Vec<Option<f64>>,
+}
+
+/// Raw line emitted by `kino-measure` including `cover` alongside all 7 Vision request outputs.
+#[derive(Debug, Clone, Deserialize)]
+struct RawMeasureAnswer {
+    pub i: usize,
+    #[serde(default)]
+    pub flow: Option<Value>,
+    #[serde(default)]
+    pub text: Option<Value>,
+    #[serde(default)]
+    pub print: Option<Value>,
+    #[serde(default)]
+    pub saliency: Option<Value>,
+    #[serde(default)]
+    pub faces: Option<Value>,
+    #[serde(default)]
+    pub people: Option<Value>,
+    #[serde(default)]
+    pub foreground: Option<Value>,
+    #[serde(default)]
+    pub cover: Option<f64>,
+    #[serde(default)]
+    pub errors: serde_json::Map<String, Value>,
+}
+
 /// Reads the text of the first `seconds` of a video (`width` x `height`) with the helper, every
 /// 3rd frame of 12 a second. `frames` is how many frames of 12 a second the video has (the cut
 /// scan's count), so the measured seconds are the original's (`records.length / SAMPLE_FPS`).
@@ -783,6 +843,20 @@ pub(crate) fn measure_text(
     (frames, cuts): (usize, &[f64]),
     helper: Result<PathBuf, String>,
 ) -> RefFingerprint {
+    measure_text_and_vision(file, (width, height), seconds, (frames, cuts), helper).0
+}
+
+/// Single-pass 7-flag Apple Vision extraction (`FLOW` @ 12 fps, `TEXT` @ 4 fps,
+/// `SALIENCY | FACES | PEOPLE | FOREGROUND` capped at <= 120 keyframes, `PRINT` at shot
+/// midpoints and cut boundaries) returning both the compact [`RefFingerprint`] and the full
+/// in-memory [`VisionExtract`] for `RefDna` assembly. Blocking.
+pub(crate) fn measure_text_and_vision(
+    file: &Path,
+    (width, height): (f64, f64),
+    seconds: f64,
+    (frames, cuts): (usize, &[f64]),
+    helper: Result<PathBuf, String>,
+) -> (RefFingerprint, VisionExtract) {
     let measured = seconds.min(frames as f64 / SAMPLE_FPS);
     let mut print = RefFingerprint {
         version: 1,
@@ -790,37 +864,55 @@ pub(crate) fn measure_text(
         vision: serde_json::Map::new(),
         ..RefFingerprint::default()
     };
-    let read = helper.and_then(|helper| read_samples(file, (width, height), seconds, &helper));
+    let size = measure_size(width, height);
+    let mut extract = VisionExtract {
+        fps: SAMPLE_FPS,
+        ..VisionExtract::default()
+    };
+    let cuts_in_span: Vec<f64> = cuts.iter().copied().filter(|c| *c < measured).collect();
+    let expected_frames = ((measured * SAMPLE_FPS).ceil() as usize).max(frames.min(1200));
+    let read = helper.and_then(|helper| {
+        read_samples(
+            file,
+            (width, height),
+            seconds,
+            expected_frames,
+            &cuts_in_span,
+            &helper,
+        )
+    });
     match read {
-        Ok((samples, flows)) => {
+        Ok(measured_out) => {
+            let MeasuredStream {
+                samples,
+                flows,
+                frame_lumas,
+                keyframes,
+            } = measured_out;
             print.vision.insert("text".into(), json!(true));
-            let size = measure_size(width, height);
             // No frame read stays null text, as the original (`if (samples.length)`).
             print.text = (!samples.is_empty())
                 .then(|| text_of(&samples, measured, (size.0 as f64, size.1 as f64)));
             print.text_hits = collect_text_hits(&samples, MAX_TEXT_HITS);
-            // The motion of every frame against the one before (`fingerprint` motion, camera,
-            // handoff): pairs across a hard cut measure the cut and are left out.
-            let cuts: Vec<f64> = cuts.iter().copied().filter(|c| *c < measured).collect();
             let dt = 1.0 / SAMPLE_FPS;
-            let pairs: Vec<kino_quality::flow::FlowPair> = flows
+            let fsize = (size.0 as f64, size.1 as f64);
+            let transforms: Vec<kino_quality::flow::FlowTransform> = flows
                 .iter()
                 .enumerate()
                 .skip(1)
                 .filter_map(|(index, flow)| {
                     let t = index as f64 / SAMPLE_FPS;
-                    if kino_quality::flow::spans_cut(t, dt, &cuts) {
-                        return Some(kino_quality::flow::FlowPair {
-                            t,
-                            dt: None,
-                            speed: 0.0,
-                            kind: kino_quality::flow::PairKind::Cut,
-                        });
+                    if kino_quality::flow::spans_cut(t, dt, &cuts_in_span) {
+                        return Some(kino_quality::flow::FlowTransform::cut(t, dt));
                     }
-                    let size = (size.0 as f64, size.1 as f64);
                     flow.as_ref()
-                        .map(|grid| kino_quality::flow::pair_motion(grid, size, t, dt))
+                        .map(|grid| kino_quality::flow::pair_transform(grid, fsize, t, dt))
                 })
+                .collect();
+            let pairs: Vec<kino_quality::flow::FlowPair> = transforms
+                .iter()
+                .copied()
+                .map(|tr| tr.to_flow_pair())
                 .collect();
             let flowed = flows.iter().any(Option::is_some);
             print.vision.insert(
@@ -833,14 +925,117 @@ pub(crate) fn measure_text(
             );
             if flowed {
                 (print.motion, print.camera, print.handoff) =
-                    kino_quality::flow::flow_facts(&pairs, &cuts);
+                    kino_quality::flow::flow_facts(&pairs, &cuts_in_span);
             }
+            if keyframes.iter().any(|k| !k.saliency.is_empty()) {
+                print.vision.insert("saliency".into(), json!(true));
+            }
+            if keyframes.iter().any(|k| !k.faces.is_empty()) {
+                print.vision.insert("faces".into(), json!(true));
+            }
+            if keyframes.iter().any(|k| !k.people.is_empty()) {
+                print.vision.insert("people".into(), json!(true));
+            }
+            if keyframes
+                .iter()
+                .any(|k| !k.foreground.is_empty() || k.foreground_cover > 0.0)
+            {
+                print.vision.insert("foreground".into(), json!(true));
+            }
+            if keyframes.iter().any(|k| k.feature_print.is_some()) {
+                print.vision.insert("print".into(), json!(true));
+            }
+            extract.cut_feature_sims = compute_cut_feature_sims(&keyframes, &cuts_in_span);
+            extract.transforms = transforms;
+            extract.frame_lumas = frame_lumas;
+            extract.text_samples = samples;
+            extract.keyframes = keyframes;
         }
         Err(why) => {
             print.vision.insert("text".into(), json!(why));
         }
     }
-    print
+    (print, extract)
+}
+
+/// Whether a word read from a picture reads as a word: letters that can be said, in a case people
+/// write. Stray marks and half-drawn letters come back as "hN" or "lJ4ihnk".
+fn reads_as_word(word: &str) -> bool {
+    let core = word.trim_matches(|c: char| !c.is_alphanumeric());
+    let letters: Vec<char> = (core.chars())
+        .filter(|c| !matches!(c, '\'' | '\u{2019}' | '-' | '.' | '&'))
+        .collect();
+    let bare = (letters.iter().collect::<String>())
+        .trim_matches(|c: char| c.is_numeric())
+        .to_string();
+    let count = bare.chars().count();
+    if !bare.chars().all(char::is_alphabetic) || count == 0 {
+        return false;
+    }
+    if !bare.is_ascii() {
+        return true;
+    }
+    if count < 2 {
+        return false;
+    }
+    let caps = bare.chars().all(|c| c.is_ascii_uppercase());
+    let low = bare.to_ascii_lowercase();
+    let vowel = |c: char| "aeiouy".contains(c);
+    if !low.contains(vowel) {
+        // NBA and CSS, not hnk.
+        return caps && count <= 5;
+    }
+    // A capital inside a word follows two small letters (YouTube) or opens a name (iPhone).
+    let kinds: Vec<bool> = bare.chars().map(|c| c.is_ascii_uppercase()).collect();
+    let cased = caps
+        || (1..kinds.len()).all(|at| {
+            !kinds[at]
+                || (at >= 2 && !kinds[at - 1] && !kinds[at - 2])
+                || (at == 1 && count >= 4 && (low.starts_with('i') || low.starts_with('e')))
+        });
+    let run = low.split(vowel).map(str::len).max().unwrap_or(0);
+    let tail = low.rsplit(vowel).next().unwrap_or("");
+    cased && run <= 5 && !(tail.len() >= 3 && tail.starts_with('h'))
+}
+
+/// The hits with only the words that read as words and were read in more than one frame. Numbers
+/// stay beside such a word.
+pub(crate) fn clear_text(hits: &[TextHit]) -> Vec<TextHit> {
+    let key = |word: &str| {
+        (word.chars().filter(|c| c.is_alphanumeric()))
+            .flat_map(char::to_lowercase)
+            .collect::<String>()
+    };
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    for hit in hits {
+        let words: HashSet<String> = hit.text.split_whitespace().map(key).collect();
+        for word in words {
+            *seen.entry(word).or_default() += 1;
+        }
+    }
+    let twice = |word: &str| seen.get(&key(word)).is_some_and(|count| *count >= 2);
+    (hits.iter())
+        .map(|hit| {
+            let words = || hit.text.split_whitespace().filter(|word| twice(word));
+            let small = |word: &str| {
+                let key = key(word);
+                matches!(key.as_str(), "a" | "i")
+                    || (!key.is_empty() && key.chars().all(char::is_numeric))
+            };
+            let text = if words().any(reads_as_word) {
+                words()
+                    .filter(|word| reads_as_word(word) || small(word))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            } else {
+                String::new()
+            };
+            TextHit {
+                text,
+                ..hit.clone()
+            }
+        })
+        .collect()
 }
 
 /// Keep a bounded list of sampled OCR hits (and plain-frame markers) for auto Reel Study labeling.
@@ -874,16 +1069,214 @@ fn collect_text_hits(samples: &[Sample], limit: usize) -> Vec<TextHit> {
     hits
 }
 
-/// The text samples (every 3rd frame of 12 a second) and each frame's flow from the frame before
-/// (the first frame has none), as the original's measureVideo asks the helper.
-type Measured = (Vec<Sample>, Vec<Option<kino_quality::flow::FlowGrid>>);
+/// Output of the single-pass 7-flag Vision stream over the reference video.
+struct MeasuredStream {
+    samples: Vec<Sample>,
+    flows: Vec<Option<kino_quality::flow::FlowGrid>>,
+    frame_lumas: Vec<f64>,
+    keyframes: Vec<VisionKeyframe>,
+}
+
+/// Schedule frame indices for heavy Vision flags (`SALIENCY | FACES | PEOPLE | FOREGROUND`) and
+/// `PRINT` within `<= MAX_HEAVY_KEYFRAMES` (120) each: shot midpoints first, then 1 fps fill for
+/// heavy flags, and shot midpoints + cut-boundary pairs (`cut - 2`, `cut + 2`) for `PRINT`.
+pub(crate) fn schedule_vision_keyframes(
+    total_frames: usize,
+    cuts: &[f64],
+    fps: f64,
+) -> (HashSet<usize>, HashSet<usize>) {
+    if total_frames == 0 || fps <= 0.0 {
+        return (HashSet::new(), HashSet::new());
+    }
+    let last = total_frames.saturating_sub(1);
+    let mut edges = Vec::with_capacity(cuts.len() + 2);
+    edges.push(0.0);
+    let dur_s = total_frames as f64 / fps;
+    for &c in cuts {
+        if c.is_finite() && c > 0.02 && c < dur_s - 0.02 {
+            edges.push(c);
+        }
+    }
+    edges.push(dur_s);
+    edges.sort_by(f64::total_cmp);
+
+    let mut midpoints: Vec<usize> = edges
+        .windows(2)
+        .map(|w| (((w[0] + w[1]) * 0.5 * fps).round() as usize).min(last))
+        .collect();
+    midpoints.sort_unstable();
+    midpoints.dedup();
+
+    let mut heavy = HashSet::new();
+    // 1. Prioritize shot midpoints (evenly thinned if > MAX_HEAVY_KEYFRAMES).
+    if midpoints.len() <= MAX_HEAVY_KEYFRAMES {
+        heavy.extend(midpoints.iter().copied());
+    } else {
+        for i in 0..MAX_HEAVY_KEYFRAMES {
+            let pick = (i * (midpoints.len() - 1)) / (MAX_HEAVY_KEYFRAMES - 1);
+            heavy.insert(midpoints[pick]);
+        }
+    }
+    // 2. Fill remaining budget up to MAX_HEAVY_KEYFRAMES at <= 1 fps.
+    let one_fps_step = fps.round().max(1.0) as usize;
+    let one_fps_candidates: Vec<usize> = (0..total_frames)
+        .step_by(one_fps_step)
+        .filter(|idx| !heavy.contains(idx))
+        .collect();
+    let room = MAX_HEAVY_KEYFRAMES.saturating_sub(heavy.len());
+    if one_fps_candidates.len() <= room {
+        heavy.extend(one_fps_candidates);
+    } else if room > 0 {
+        for i in 0..room {
+            let pick = (i * (one_fps_candidates.len() - 1)) / (room.saturating_sub(1).max(1));
+            heavy.insert(one_fps_candidates[pick]);
+        }
+    }
+
+    // PRINT at shot midpoints + +/-2 frame pairs around cuts (capped at MAX_HEAVY_KEYFRAMES).
+    let mut prints = HashSet::new();
+    let mut cut_pairs = Vec::new();
+    for &c in cuts {
+        if c.is_finite() && c > 0.02 && c < dur_s - 0.02 {
+            let center = (c * fps).round() as usize;
+            let pre = center.saturating_sub(2).min(last);
+            let post = (center + 2).min(last);
+            cut_pairs.push((pre, post));
+        }
+    }
+    let max_cut_pairs = (MAX_HEAVY_KEYFRAMES / 3).max(1);
+    if cut_pairs.len() <= max_cut_pairs {
+        for (pre, post) in cut_pairs {
+            prints.insert(pre);
+            prints.insert(post);
+        }
+    } else {
+        for i in 0..max_cut_pairs {
+            let pick = (i * (cut_pairs.len() - 1)) / (max_cut_pairs - 1).max(1);
+            let (pre, post) = cut_pairs[pick];
+            prints.insert(pre);
+            prints.insert(post);
+        }
+    }
+    let print_room = MAX_HEAVY_KEYFRAMES.saturating_sub(prints.len());
+    if midpoints.len() <= print_room {
+        prints.extend(midpoints);
+    } else if print_room > 0 {
+        for i in 0..print_room {
+            let pick = (i * (midpoints.len() - 1)) / (print_room.saturating_sub(1).max(1));
+            prints.insert(midpoints[pick]);
+        }
+    }
+
+    (heavy, prints)
+}
+
+fn mean_luma_bgra(frame: &[u8], w: usize, h: usize) -> f64 {
+    if w == 0 || h == 0 || frame.len() < w * h * 4 {
+        return 0.0;
+    }
+    let step = ((w.min(h)) / 64).max(1);
+    let (mut sum, mut count) = (0.0, 0usize);
+    for y in (0..h).step_by(step) {
+        for x in (0..w).step_by(step) {
+            let at = (y * w + x) * 4;
+            let b = f64::from(frame[at]);
+            let g = f64::from(frame[at + 1]);
+            let r = f64::from(frame[at + 2]);
+            sum += (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0;
+            count += 1;
+        }
+    }
+    if count > 0 { sum / count as f64 } else { 0.0 }
+}
+
+fn boxes_of(value: Option<&Value>) -> Vec<[f64; 4]> {
+    let Some(list) = value.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    list.iter()
+        .filter_map(|item| {
+            let arr = item
+                .as_array()
+                .or_else(|| item.get("box").and_then(Value::as_array))?;
+            let n = |i: usize| arr.get(i).and_then(Value::as_f64);
+            Some([n(0)?, n(1)?, n(2)?, n(3)?])
+        })
+        .collect()
+}
+
+pub(crate) fn decode_feature_print(value: &Value) -> Option<Vec<f32>> {
+    let b64 = value.get("b64").and_then(Value::as_str)?;
+    let bytes = BASE64_STANDARD.decode(b64).ok()?;
+    let kind = value.get("type").and_then(Value::as_str).unwrap_or("f32");
+    let vec: Vec<f32> = if kind == "f64" {
+        bytes
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|chunk| f64::from_le_bytes(*chunk) as f32)
+            .collect()
+    } else {
+        bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|chunk| f32::from_le_bytes(*chunk))
+            .collect()
+    };
+    (!vec.is_empty()).then_some(vec)
+}
+
+pub(crate) fn feature_print_cosine(a: &[f32], b: &[f32]) -> Option<f64> {
+    if a.is_empty() || a.len() != b.len() {
+        return None;
+    }
+    let (mut dot, mut na, mut nb) = (0.0_f64, 0.0_f64, 0.0_f64);
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        let (xf, yf) = (f64::from(x), f64::from(y));
+        dot += xf * yf;
+        na += xf * xf;
+        nb += yf * yf;
+    }
+    let denom = (na * nb).sqrt();
+    if denom <= 1e-12 || !denom.is_finite() {
+        None
+    } else {
+        Some((dot / denom).clamp(-1.0, 1.0))
+    }
+}
+
+fn compute_cut_feature_sims(keyframes: &[VisionKeyframe], cuts: &[f64]) -> Vec<Option<f64>> {
+    let printed: Vec<(f64, &[f32])> = keyframes
+        .iter()
+        .filter_map(|k| Some((k.t, k.feature_print.as_deref()?)))
+        .collect();
+    if printed.is_empty() {
+        return vec![None; cuts.len()];
+    }
+    cuts.iter()
+        .map(|&cut| {
+            let before = printed
+                .iter()
+                .filter(|(t, _)| *t < cut - 1e-3 && cut - *t <= 0.55)
+                .min_by(|a, b| (cut - a.0).total_cmp(&(cut - b.0)))?;
+            let after = printed
+                .iter()
+                .filter(|(t, _)| *t > cut + 1e-3 && *t - cut <= 0.55)
+                .min_by(|a, b| (a.0 - cut).total_cmp(&(b.0 - cut)))?;
+            feature_print_cosine(before.1, after.1)
+        })
+        .collect()
+}
 
 fn read_samples(
     file: &Path,
     (width, height): (f64, f64),
     seconds: f64,
+    expected_frames: usize,
+    cuts: &[f64],
     helper: &Path,
-) -> Result<Measured, String> {
+) -> Result<MeasuredStream, String> {
     let (w, h) = measure_size(width, height);
     let mut decode = Command::new(kino_render_gpu::FfmpegPipeConfig::default().ffmpeg_path);
     decode
@@ -920,7 +1313,7 @@ fn read_samples(
     let (done, watch) = watchdog(vec![decode.id(), reader.id()], READ_LIMIT);
     let stdout = reader.stdout.take();
     let answers = std::thread::spawn(move || {
-        let mut found: Vec<Option<MeasureFrameAnswer>> = Vec::new();
+        let mut found: Vec<Option<RawMeasureAnswer>> = Vec::new();
         let mut unreadable = false;
         if let Some(stdout) = stdout {
             for line in BufReader::new(stdout).lines() {
@@ -928,7 +1321,7 @@ fn read_samples(
                 if line.trim().is_empty() {
                     continue;
                 }
-                match serde_json::from_str::<MeasureFrameAnswer>(line.trim()) {
+                match serde_json::from_str::<RawMeasureAnswer>(line.trim()) {
                     Ok(answer) => {
                         let at = answer.i;
                         if found.len() <= at {
@@ -950,20 +1343,33 @@ fn read_samples(
         }
         text.trim().lines().last().unwrap_or_default().to_string()
     });
-    // Flow on every frame after the first, text on every 3rd (whether it is a plain background
-    // read there too).
+    let (heavy_frames, print_frames) =
+        schedule_vision_keyframes(expected_frames.max(1), cuts, SAMPLE_FPS);
+    // Single pass @ 12 fps: FLOW on every frame > 0, TEXT every 3rd frame (4 fps),
+    // SALIENCY|FACES|PEOPLE|FOREGROUND on <= 120 keyframes, PRINT on shot midpoints & cut pairs.
     let mut plain = Vec::new();
+    let mut frame_lumas = Vec::with_capacity(expected_frames.min(1200));
     let mut frames = 0usize;
     let mut frame = vec![0u8; w * h * 4];
     if let (Some(mut picture), Some(mut input)) = (decode.stdout.take(), reader.stdin.take()) {
         while picture.read_exact(&mut frame).is_ok() {
+            frame_lumas.push(mean_luma_bgra(&frame, w, h));
             let mut jobs = if frames > 0 { MeasureJobs::FLOW } else { 0 };
             if frames.is_multiple_of(TEXT_EVERY) {
                 plain.push(kino_quality::flow::plain_frame(&frame, w, h, true));
                 jobs |= MeasureJobs::TEXT;
             }
+            if heavy_frames.contains(&frames) {
+                jobs |= MeasureJobs::SALIENCY
+                    | MeasureJobs::FACES
+                    | MeasureJobs::PEOPLE
+                    | MeasureJobs::FOREGROUND;
+            }
+            if print_frames.contains(&frames) {
+                jobs |= MeasureJobs::PRINT;
+            }
             frames += 1;
-            if input.write_all(&[jobs]).is_err() || input.write_all(&frame).is_err() {
+            if input.write_all(&jobs.to_le_bytes()).is_err() || input.write_all(&frame).is_err() {
                 break;
             }
         }
@@ -1022,9 +1428,47 @@ fn read_samples(
             kino_quality::flow::FlowGrid::from_json(answer.flow.as_ref()?)
         })
         .collect();
+    let mut keyframes = Vec::new();
+    for index in 0..frames {
+        if !heavy_frames.contains(&index) && !print_frames.contains(&index) {
+            continue;
+        }
+        let Some(answer) = found.get(index).and_then(Option::as_ref) else {
+            continue;
+        };
+        let saliency = boxes_of(answer.saliency.as_ref());
+        let faces = boxes_of(answer.faces.as_ref());
+        let people = boxes_of(answer.people.as_ref());
+        let foreground = boxes_of(answer.foreground.as_ref());
+        let foreground_cover = answer.cover.unwrap_or(0.0).clamp(0.0, 1.0);
+        let feature_print = answer.print.as_ref().and_then(decode_feature_print);
+        if !saliency.is_empty()
+            || !faces.is_empty()
+            || !people.is_empty()
+            || !foreground.is_empty()
+            || foreground_cover > 0.0
+            || feature_print.is_some()
+        {
+            keyframes.push(VisionKeyframe {
+                t: index as f64 / SAMPLE_FPS,
+                frame_index: index,
+                saliency,
+                faces,
+                people,
+                foreground,
+                foreground_cover,
+                feature_print,
+            });
+        }
+    }
     match failure {
         Some(why) if samples.is_empty() => Err(format!("Vision could not: {why}")),
-        _ => Ok((samples, flows)),
+        _ => Ok(MeasuredStream {
+            samples,
+            flows,
+            frame_lumas,
+            keyframes,
+        }),
     }
 }
 
@@ -1047,8 +1491,37 @@ mod tests {
         }
     }
 
-    /// The original's own cases (fingerprint.test.mjs): a title in place, a line typed on, a
-    /// caption that swaps words, counted and timed as the original counts them.
+    /// Text track and reveal counting cases: a title in place, a line typed on, and a
+    /// caption that swaps words.
+    #[test]
+    fn only_words_that_read_as_words_and_stay_are_kept() {
+        let hits = |texts: &[&str]| -> Vec<String> {
+            let hits: Vec<TextHit> = (texts.iter().enumerate())
+                .map(|(i, text)| TextHit {
+                    t: i as f64 * 0.25,
+                    text: text.to_string(),
+                    plain: true,
+                })
+                .collect();
+            clear_text(&hits).into_iter().map(|hit| hit.text).collect()
+        };
+        let noise = [
+            "hN", "hN", "hlk", "hlk", "'A hnk", "'A hnk", ".L Thnk", ".L Thnk", ".lJ4ihnk",
+            ".lJ4ihnk", ".hiihlk", ".hiihlk",
+        ];
+        assert_eq!(hits(&noise), [""; 12]);
+        let title = "Made by a friend, 3 YouTube tips";
+        assert_eq!(hits(&["Mxde", title, title]), ["", title, title]);
+        assert_eq!(hits(&["Strengths", "NBA", "NBA"]), ["", "NBA", "NBA"]);
+        assert_eq!(
+            hits(&["\u{6771}\u{4eac}", "\u{6771}\u{4eac}"])
+                .concat()
+                .chars()
+                .count(),
+            4
+        );
+    }
+
     #[test]
     fn text_tracks_and_reveals_count_as_the_original() {
         assert!(same_line("Hello world", "hello worl"));
@@ -1071,8 +1544,8 @@ mod tests {
         }
         let text = text_of(&samples, 10.0, (640.0, 360.0));
         let counts = &text.counts;
-        // The same samples through the original (node, fingerprint.mjs): whole 1, words 4, the
-        // run's words first; lowercase 0.69; limits hold 1.5, height 0.05, edge 0.1, 2 lines.
+        // Expected counts for these samples: whole 1, words 4 (the run's words first);
+        // lowercase 0.69; limits hold 1.5, height 0.05, edge 0.1, 2 lines.
         assert_eq!(
             (counts.whole, counts.words, counts.letters),
             (1, 4, 0),
@@ -1105,7 +1578,7 @@ mod tests {
         assert!(plain_frame(&vec![40u8; 320 * 180 * 4]));
         let noisy: Vec<u8> = (0..320 * 180 * 4).map(|i| ((i * 37) % 251) as u8).collect();
         assert!(!plain_frame(&noisy));
-        // The motion part (fingerprint.mjs pairMotion, then motion, camera and handoff), from
+        // Motion classification (pair motion, camera movement, and cut handoff) from
         // flow grids at 12 a second: a still second, then a pan of 4 px a frame, a cut at 1.5 s.
         use kino_quality::flow::{FlowGrid, PairKind, flow_facts, pair_motion, spans_cut};
         let grid = |u: f64| FlowGrid {
@@ -1148,5 +1621,44 @@ mod tests {
         // 4 px a frame over a 734 px diagonal is 0.065 a second: the cut lands in motion.
         let handoff = handoff.expect("handoff");
         assert_eq!((handoff.cuts, handoff.in_motion), (1, 1));
+    }
+
+    #[test]
+    fn vision_keyframe_schedule_respects_120_frame_cap_and_decodes_feature_prints() {
+        // 90 s @ 12 fps = 1080 frames with 180 rapid cuts: both heavy and print sets stay <= 120.
+        let cuts: Vec<f64> = (1..=180).map(|i| f64::from(i) * 0.48).collect();
+        let (heavy, prints) = schedule_vision_keyframes(1080, &cuts, 12.0);
+        assert!(!heavy.is_empty() && heavy.len() <= MAX_HEAVY_KEYFRAMES);
+        assert!(!prints.is_empty() && prints.len() <= MAX_HEAVY_KEYFRAMES);
+
+        // Short 6 s clip with 2 cuts includes shot midpoints and cut-boundary pairs.
+        let (heavy_short, prints_short) = schedule_vision_keyframes(72, &[2.0, 4.0], 12.0);
+        assert!(heavy_short.contains(&12)); // midpoint of 0..2s = 1.0s = frame 12
+        assert!(heavy_short.contains(&36)); // midpoint of 2..4s = 3.0s = frame 36
+        assert!(prints_short.contains(&22) && prints_short.contains(&26)); // +/-2 around frame 24
+
+        // Feature print base64 f32 roundtrip + cosine similarity.
+        let bytes_a: Vec<u8> = [1.0f32, 0.0, 0.0, 0.0]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let bytes_b: Vec<u8> = [0.0f32, 1.0, 0.0, 0.0]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let pa = decode_feature_print(&json!({
+            "type": "f32",
+            "n": 4,
+            "b64": BASE64_STANDARD.encode(&bytes_a),
+        }))
+        .expect("decode a");
+        let pb = decode_feature_print(&json!({
+            "type": "f32",
+            "n": 4,
+            "b64": BASE64_STANDARD.encode(&bytes_b),
+        }))
+        .expect("decode b");
+        assert!((feature_print_cosine(&pa, &pa).unwrap() - 1.0).abs() < 1e-6);
+        assert!(feature_print_cosine(&pa, &pb).unwrap().abs() < 1e-6);
     }
 }

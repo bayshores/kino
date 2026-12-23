@@ -1,4 +1,4 @@
-//! Three-way document merge (`engine/documentMerge.js` and `engine/mergeOrder.js`).
+//! Three-way document merge.
 //!
 //! Flattens ownership separately from properties so moving an item does not lose another edit.
 //! `ours` (current) wins conflicting property values; deleting an existing item wins over editing
@@ -56,7 +56,7 @@ pub struct MergeResult {
     pub conflicts: Vec<MergeConflict>,
 }
 
-/// Result of merging three ID orderings (`engine/mergeOrder.js`).
+/// Result of merging three ID orderings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MergeOrderResult {
     pub ids: Vec<String>,
@@ -83,7 +83,7 @@ fn is_atomic_property(key: Option<&str>) -> bool {
     }
 }
 
-/// Canonical deep equality matching JS `sameDocument`: JSON object keys compared order-independently,
+/// Canonical deep JSON equality: object keys compared order-independently,
 /// numbers compared numerically (`0.0 == -0.0`, integer `1` == float `1.0`).
 pub fn same_json_value(left: &Value, right: &Value) -> bool {
     match (left, right) {
@@ -246,7 +246,7 @@ fn apply_side_moves(
     }
 }
 
-/// Merge collection ordering from a saved `base`, local `ours`, and remote `theirs` (`mergeOrder.js`).
+/// Merge collection ordering from a saved `base`, local `ours`, and remote `theirs`.
 pub fn merge_id_order(
     base: &[String],
     ours: &[String],
@@ -782,7 +782,7 @@ fn merge_entity_map(
     merged
 }
 
-/// Three-way document merge (`engine/documentMerge.js`).
+/// Three-way document merge.
 ///
 /// `current` (ours) is the later/local save and wins conflicting values; deleting an existing
 /// item wins over editing it. Returns the merged normalized `Document` and all detected conflicts.
@@ -816,7 +816,9 @@ pub fn merge_documents_with_options(
 
     let (merged_val, conflicts) =
         merge_document_values(&base_val, &current_val, &incoming_val, options)?;
-    let document = parse_document_value(merged_val)?;
+    let mut document = parse_document_value(merged_val)?;
+    // One side may have changed a piece of code that a program of the other side uses.
+    crate::settle(&mut document);
     Ok(MergeResult {
         document,
         conflicts,

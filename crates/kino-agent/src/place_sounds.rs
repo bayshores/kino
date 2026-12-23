@@ -1,11 +1,11 @@
-//! place_sounds' agent front end (`service-edit-sound.mjs` runPlaceSounds): `at` (action ids,
+//! place_sounds' agent front end: `at` (action ids,
 //! seconds, `{at, sound, what, kind, under}` or "all") becomes the engine's `sounds`, each with the
 //! file's peaks, its loudness curve (an effect of 3 s or less measured with 0.4 s of silence after
 //! it), its catalog level, the louder pool of its kind and what it was heard to be; with the scene's
 //! beds and their levels. at:"all" is the sound pass: every visible action without an effect near
 //! it, on the song's hit, each sound as bright as the song there, never twice in a row.
 //!
-//! The built-in library's offers (`sound-library.mjs` offerSounds, searchSounds, nearestKinds) are
+//! Built-in sound library offers are
 //! read from the catalog (`sound_library::load_catalog`), once per call. A chosen library sound is
 //! imported into the media library with its credit the first time (`sound_library`), then reused.
 
@@ -15,11 +15,13 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 use kino_anim::media_playback_range;
 use kino_audio_plan::sfx::{
-    CentroidTrack, ClipActionEvent, HeardRecord, HitCandidate, MATCH_BRIGHTNESS, THEMED_FAMILIES,
-    TechniqueUse, ThemesResult, VisibleAction, catalog_level, centroid_at, centroid_track,
-    edit_kinds_for, family_of_sound, kind_words, pick_for_hit, plan_sound_pass, themes_called_for,
-    transient_of, visible_actions,
+    CentroidTrack, ClipActionEvent, HeardRecord, HitCandidate, MATCH_BRIGHTNESS,
+    SfxChoreographySpec, THEMED_FAMILIES, TechniqueUse, ThemesResult, VisibleAction,
+    build_layered_sfx_hit, catalog_level, centroid_at, centroid_track, edit_kinds_for,
+    family_of_sound, is_editorial_sfx_allowed, is_game_pack_sfx_id, is_game_pack_sfx_source,
+    kind_words, pick_for_hit, plan_sound_pass, themes_called_for, transient_of, visible_actions,
 };
+use kino_audio_plan::shown_with_groups;
 use kino_ml::catalogs::{SoundEffectEntry, SoundLibraryCatalog};
 use kino_schema::{Document, Layer, LayerType, Scene};
 use kino_store::{MediaRecord, parse_media_source};
@@ -48,19 +50,30 @@ const SONG_BRIGHTNESS_LIMIT: usize = 8;
 const PASS_EXCLUDED: [&str; 2] = ["kenney-interface", "kenney-scifi"];
 /// Words of low sounds, offered for impacts only (`LOW_WORDS`).
 const LOW_WORDS: [&str; 3] = ["sub", "low", "rumble"];
-/// Words a held sound's name is not matched on (`sound-find.mjs` SKIP).
+/// Words a held sound's name is not matched on.
 const HELD_SKIP: [&str; 11] = [
     "the", "and", "for", "with", "from", "sound", "sounds", "effect", "effects", "sfx", "audio",
 ];
 
-/// place_sounds sent with `at` (the agent's form) is resolved here.
+/// The resolved op's note on the sounds it could not find; the edit moves it to the receipt.
+pub(crate) const LEFT_OUT: &str = "leftOut";
+
+/// place_sounds sent with `at` (the agent's form) or `from:"dna"` is resolved here.
 pub(crate) fn needs_resolving(op: &Value) -> bool {
-    op.get("at").is_some_and(|at| !at.is_null())
+    op.get("at").is_some_and(|at| !at.is_null()) || is_dna_op(op)
+}
+
+/// True when `place_sounds` asks to transfer accents and dropouts from `SoundDna`.
+pub(crate) fn is_dna_op(op: &Value) -> bool {
+    op.get("from").and_then(Value::as_str).is_some_and(|from| {
+        let lower = from.trim().to_ascii_lowercase();
+        lower == "dna" || lower.starts_with("yt:") || lower.starts_with("file:")
+    })
 }
 
 // ------------------------------------------------------------------------- the library
 
-/// Search words of each measured effect kind (`sound-library.mjs` KIND_WORDS).
+/// Search words of each measured effect kind.
 fn kind_terms(kind: &str) -> &'static str {
     match kind {
         "whoosh" => "whoosh swoosh swish transition",
@@ -226,6 +239,21 @@ impl Library {
         kept
     }
 
+    /// Up to `count` effects closest to some words: those with a word of it, else one of each
+    /// near kind.
+    fn nearest_sounds(&self, text: &str, count: usize) -> Vec<&SoundEffectEntry> {
+        let mut found = self.search(text, 3.0).unwrap_or_default();
+        if found.is_empty() {
+            found = self
+                .nearest_kinds(text, count)
+                .iter()
+                .filter_map(|kind| self.search(kind, 3.0)?.first().copied())
+                .collect();
+        }
+        found.truncate(count);
+        found
+    }
+
     /// The library's kinds closest to some words (`nearestKinds`).
     fn nearest_kinds(&self, text: &str, count: usize) -> Vec<String> {
         let asked: Vec<String> = words(text)
@@ -385,6 +413,71 @@ fn held_sound_for<'a>(
     best.map(|(item, _)| item)
 }
 
+/// The built-in effects for some search words, best match first, and whether any has one of the
+/// words (else the nearest ones).
+pub(crate) fn library_sounds(
+    catalog: SoundLibraryCatalog,
+    search: &str,
+) -> (Vec<SoundEffectEntry>, bool) {
+    let library = Library { catalog };
+    match library.search(search, 60.0) {
+        None => (library.catalog.sounds, true),
+        Some(found) if found.is_empty() => {
+            let near = library.nearest_sounds(search, 5);
+            (near.into_iter().cloned().collect(), false)
+        }
+        Some(found) => (found.into_iter().cloned().collect(), true),
+    }
+}
+
+/// A sound place_sounds could not find: where it goes, what was asked and the refusal on its own.
+struct Missing {
+    at: f64,
+    asked: String,
+    text: String,
+}
+
+/// The receipt's words for the sounds left out: the nearest ones there are, and the call that
+/// places only those.
+fn left_out_text(library: Option<&Library>, scene: &str, missing: &[Missing]) -> String {
+    let mut said = Vec::new();
+    let mut again = Vec::new();
+    for miss in missing {
+        let near = library.map_or(Vec::new(), |lib| lib.nearest_sounds(&miss.asked, 3));
+        let names: Vec<String> = near
+            .iter()
+            .map(|s| crate::library_sounds::sound_line(s))
+            .collect();
+        said.push(format!(
+            "{} at {} (nearest: {})",
+            json!(miss.asked),
+            round2(miss.at),
+            names.join("; ")
+        ));
+        if let Some(first) = near.first() {
+            again.push(format!(
+                "{{at:{}, sound:\"sfx:{}\"}}",
+                round2(miss.at),
+                first.id
+            ));
+        }
+    }
+    let find = missing
+        .first()
+        .map(|m| {
+            format!(
+                " A real recording: library {{topic:\"inspire\", search:{}, kind:\"sounds\"}}.",
+                json!(m.asked)
+            )
+        })
+        .unwrap_or_default();
+    format!(
+        "not placed, no such sound: {}. Place only these: edit {{ops:[{{op:\"place_sounds\", scene:\"{scene}\", at:[{}]}}]}}.{find}",
+        said.join(", "),
+        again.join(", ")
+    )
+}
+
 /// The not_found answer (`missingSoundText`): nearest library kinds, then the sound finders filled
 /// in with the same words (Openverse too when sound search is on in Settings).
 fn missing_sound_text(words: &str, nearest: &[String], search_on: bool) -> String {
@@ -403,7 +496,7 @@ fn missing_sound_text(words: &str, nearest: &[String], search_on: bool) -> Strin
         String::new()
     };
     format!(
-        "place_sounds: no library sound for {asked}.{near} To find one: library {{topic:\"inspire\", search:{asked}, kind:\"sounds\"}}{openverse}, then project {{action:\"import\", file:\"<its id>\"}} and place_sounds {{at, sound:\"<its name>\"}}."
+        "place_sounds: no library sound for {asked}.{near} To find one: library {{topic:\"inspire\", search:{asked}, kind:\"sounds\"}}{openverse}, then project {{action:\"import\", file:\"<its id>\"}} and place_sounds {{at, sound:\"<its name>\"}}. Or write it as code: make_sound {{name, code, at, dur}} (library {{topic:\"guide\", name:\"sound-code\"}})."
     )
 }
 
@@ -1047,6 +1140,7 @@ pub(crate) async fn resolve(
         None
     };
     let mut taken: HashSet<String> = HashSet::new();
+    let mut missing: Vec<Missing> = Vec::new();
     for entry in &entries {
         let mut at_value = entry.at.clone();
         let mut kind = entry.kind.clone();
@@ -1089,8 +1183,8 @@ pub(crate) async fn resolve(
         let file: MediaRecord;
         if let Some(wanted) = &entry.sound {
             let wanted = wanted.trim();
-            file = if is_library_id(wanted) {
-                run.library_media(wanted).await?
+            let found = if is_library_id(wanted) {
+                run.library_media(wanted).await
             } else {
                 run.media
                     .iter()
@@ -1108,7 +1202,15 @@ pub(crate) async fn resolve(
                         format!(
                             "place_sounds: no sound \"{wanted}\" in the media library. sfx:<id> (library sounds) or an imported file's name."
                         )
-                    })?
+                    })
+            };
+            file = match found {
+                Ok(found) => found,
+                Err(text) => {
+                    let asked = wanted.trim_start_matches("sfx:").to_string();
+                    missing.push(Missing { at, asked, text });
+                    continue;
+                }
             };
         } else {
             let Some(words_asked) = entry
@@ -1178,7 +1280,12 @@ pub(crate) async fn resolve(
                             .map(|lib| lib.nearest_kinds(&words_asked, 3))
                             .unwrap_or_default();
                         let search_on = crate::sound_search::search_on(run.svc);
-                        return Err(missing_sound_text(&words_asked, &nearest, search_on));
+                        missing.push(Missing {
+                            at,
+                            text: missing_sound_text(&words_asked, &nearest, search_on),
+                            asked: words_asked,
+                        });
+                        continue;
                     }
                 }
             };
@@ -1202,8 +1309,21 @@ pub(crate) async fn resolve(
         };
         sounds.push(run.sound_of(&file, ask).await);
     }
+    if sounds.is_empty()
+        && let [first, rest @ ..] = missing.as_slice()
+    {
+        return Err(if rest.is_empty() {
+            first.text.clone()
+        } else {
+            left_out_text(run.library(), &scene.id, &missing)
+        });
+    }
     let levels = crate::speech_measure::levels_of(svc, doc, &beds).await;
     let mut resolved = Map::new();
+    if !missing.is_empty() {
+        let text = left_out_text(run.library(), &scene.id, &missing);
+        resolved.insert(LEFT_OUT.into(), json!(text));
+    }
     resolved.insert("type".into(), json!("place_sounds"));
     resolved.insert("sceneId".into(), json!(scene.id));
     resolved.insert("sounds".into(), Value::Array(sounds));
@@ -1388,6 +1508,606 @@ async fn sound_pass(
     Ok(pass)
 }
 
+// ------------------------------------------------------------------------- DNA SFX transfer
+
+#[derive(Debug, Clone)]
+struct DnaSfxCandidate {
+    id: String,
+    src: String,
+    name: String,
+    words_text: String,
+    duration_s: f64,
+    peak_offset_s: f64,
+    onsets: u32,
+    clap_vec: Option<Vec<f32>>,
+}
+
+fn decode_media_clap_vec(record: &MediaRecord) -> Option<Vec<f32>> {
+    // Support either raw float arrays (`clapVec`) or encoded `{model, vector}` (`embedding`).
+    if let Some(arr) = record
+        .extra
+        .get("clapVec")
+        .or_else(|| record.extra.get("clap_vec"))
+        .and_then(Value::as_array)
+    {
+        let vec: Vec<f32> = arr
+            .iter()
+            .filter_map(Value::as_f64)
+            .map(|v| v as f32)
+            .collect();
+        if !vec.is_empty() {
+            return Some(vec);
+        }
+    }
+    let emb = record
+        .extra
+        .get("embedding")
+        .or_else(|| record.extra.get("heard").and_then(|h| h.get("embedding")))?;
+    let encoded = emb.get("vector")?.as_str()?;
+    kino_ml::embeddings::decode_vector(encoded).ok()
+}
+
+fn collect_editorial_dna_candidates(
+    svc: &AgentService,
+    media: &[MediaRecord],
+) -> Vec<DnaSfxCandidate> {
+    let mut out = Vec::new();
+    let mut seen_ids = HashSet::new();
+
+    // 1. Project media library short audio SFX (excluding music beds and Kenney game packs).
+    for item in media {
+        let kind = item
+            .mime
+            .clone()
+            .or_else(|| {
+                item.extra
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .unwrap_or_default();
+        if !kind.starts_with("audio") {
+            continue;
+        }
+        let dur = record_duration(item).unwrap_or(0.6);
+        let credit = credit_id(item);
+        if dur > 6.0 || credit.starts_with("music:") {
+            continue;
+        }
+        let source = item
+            .extra
+            .get("source")
+            .and_then(Value::as_str)
+            .or_else(|| {
+                item.extra
+                    .get("credit")
+                    .and_then(|c| c.get("source"))
+                    .and_then(Value::as_str)
+            });
+        let family = item
+            .extra
+            .get("heard")
+            .and_then(|h| h.get("family"))
+            .and_then(Value::as_str);
+        if !is_editorial_sfx_allowed(&item.id, source, family, None, &[])
+            || !is_editorial_sfx_allowed(&credit, source, family, None, &[])
+            || is_game_pack_sfx_id(item.name.as_deref().unwrap_or(""))
+        {
+            continue;
+        }
+        let tags = item
+            .extra
+            .get("tags")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .unwrap_or_default();
+        let name = item.name.clone().unwrap_or_else(|| item.id.clone());
+        let peak_offset_s = item
+            .extra
+            .get("peakAt")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.04)
+            .clamp(0.0, dur.max(0.05));
+        let onsets = item
+            .extra
+            .get("onsets")
+            .and_then(Value::as_u64)
+            .unwrap_or(1) as u32;
+        if seen_ids.insert(item.id.clone()) {
+            out.push(DnaSfxCandidate {
+                id: item.id.clone(),
+                src: record_src(item),
+                name: name.clone(),
+                words_text: format!("{} {} {}", item.id, name, tags),
+                duration_s: dur.clamp(0.15, 4.0),
+                peak_offset_s,
+                onsets: onsets.max(1),
+                clap_vec: decode_media_clap_vec(item),
+            });
+        }
+    }
+
+    // 2. Cached `inspire kind:"sounds"` records with 512-d CLAP vectors.
+    for (sound_ref, vec) in crate::sound_rank::list_inspired_sound_entries(&svc.config().data_dir) {
+        if is_game_pack_sfx_id(&sound_ref.id) || is_game_pack_sfx_id(&sound_ref.title) {
+            continue;
+        }
+        let dur = sound_ref
+            .sound
+            .as_ref()
+            .map(|s| s.length)
+            .unwrap_or(sound_ref.duration)
+            .clamp(0.18, 4.0);
+        let peak_offset_s = sound_ref
+            .sound
+            .as_ref()
+            .map(|s| (s.peak_at - s.start).max(0.0))
+            .unwrap_or(0.04);
+        let onsets = sound_ref.sound.as_ref().map_or(1, |s| s.onsets.max(1));
+        let src = crate::inspire_sounds::preview_file(&svc.config().data_dir, &sound_ref.id)
+            .map(|p| format!("file://{}", p.display()))
+            .unwrap_or_else(|| format!("/api/media/{}", sound_ref.id));
+        if seen_ids.insert(sound_ref.id.clone()) {
+            out.push(DnaSfxCandidate {
+                id: sound_ref.id.clone(),
+                src,
+                name: sound_ref.title.clone(),
+                words_text: format!("{} {} {}", sound_ref.id, sound_ref.title, sound_ref.channel),
+                duration_s: dur,
+                peak_offset_s,
+                onsets,
+                clap_vec: vec,
+            });
+        }
+    }
+
+    // 3. Built-in SoundLibraryCatalog entries, strictly excluding Kenney game packs.
+    if let Some(lib) = Library::load(svc) {
+        for s in &lib.catalog.sounds {
+            let heard = heard_of(s);
+            let family = heard.as_ref().map(|h| h.family.as_str());
+            if is_game_pack_sfx_source(&s.source)
+                || is_game_pack_sfx_id(&s.id)
+                || !is_editorial_sfx_allowed(&s.id, Some(&s.source), family, None, &[])
+                || s.seconds > 4.0
+            {
+                continue;
+            }
+            let key = format!("sfx:{}", s.id);
+            if seen_ids.insert(key.clone()) {
+                out.push(DnaSfxCandidate {
+                    id: key.clone(),
+                    src: key,
+                    name: s.id.clone(),
+                    words_text: format!(
+                        "{} {} {}",
+                        s.id,
+                        s.words,
+                        heard.as_ref().map_or("", |h| h.words.as_str())
+                    ),
+                    duration_s: s.seconds.clamp(0.18, 4.0),
+                    peak_offset_s: 0.04,
+                    onsets: 1,
+                    clap_vec: None,
+                });
+            }
+        }
+    }
+
+    out
+}
+
+fn keyword_match_score(label: &str, candidate_words: &str) -> usize {
+    let want: Vec<String> = words(label).into_iter().map(|w| stem(&w)).collect();
+    if want.is_empty() {
+        return 0;
+    }
+    let have: HashSet<String> = words(candidate_words)
+        .into_iter()
+        .map(|w| stem(&w))
+        .collect();
+    want.iter().filter(|w| have.contains(*w)).count()
+}
+
+fn is_heavy_impact_label(label: &str) -> bool {
+    let lower = label.to_ascii_lowercase();
+    ["impact", "sub", "boom", "riser", "drop", "swell", "hit"]
+        .iter()
+        .any(|kw| lower.contains(kw))
+}
+
+/// Resolve CLAP-matched non-game editorial SFX targets for `sound_dna.accents`.
+pub(crate) fn resolve_dna_sfx_targets(
+    svc: &AgentService,
+    sound_dna: &kino_schema::SoundDna,
+    media: &[MediaRecord],
+) -> Vec<kino_blocks::ResolvedSfxTarget> {
+    let candidates = collect_editorial_dna_candidates(svc, media);
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    let taste = crate::sound_rank::read_taste(&svc.config().data_dir);
+    let mut accents = sound_dna.accents.clone();
+    if accents.is_empty() {
+        accents.push(kino_schema::AccentDna {
+            offset_from_cut_s: 0.0,
+            dur_s: 0.4,
+            rel_db: -4.0,
+            label: if sound_dna.bpm >= 120.0 {
+                "impact whoosh".to_string()
+            } else {
+                "foley click".to_string()
+            },
+            clap_vec: Vec::new(),
+        });
+    }
+
+    let entries: Vec<crate::sound_rank::Entry> = candidates
+        .iter()
+        .map(|c| crate::sound_rank::Entry {
+            id: c.id.clone(),
+            vector: c.clap_vec.clone(),
+            seconds: c.duration_s,
+            onsets: c.onsets,
+        })
+        .collect();
+
+    // Find optional riser / sub companion sources for multi-layer impact hits.
+    let riser_cand = candidates
+        .iter()
+        .find(|c| keyword_match_score("riser swell", &c.words_text) > 0)
+        .map(|c| c.src.clone());
+    let sub_cand = candidates
+        .iter()
+        .find(|c| keyword_match_score("sub bass low boom", &c.words_text) > 0)
+        .map(|c| c.src.clone());
+
+    let mut targets = Vec::new();
+    let mut used_ids: HashSet<String> = HashSet::new();
+
+    for accent in &accents {
+        let mut chosen: Option<&DnaSfxCandidate> = None;
+
+        // 1. Primary path: 512-d CLAP prototype cosine ranking against candidates with CLAP vectors.
+        if !accent.clap_vec.is_empty() && entries.iter().any(|e| e.vector.is_some()) {
+            let ranked = crate::sound_rank::rank_sounds_by_clap_vector(
+                &entries,
+                &accent.clap_vec,
+                &taste,
+                &accent.label,
+            );
+            chosen = ranked
+                .iter()
+                .find(|r| !used_ids.contains(&r.id))
+                .or_else(|| ranked.first())
+                .and_then(|r| candidates.iter().find(|c| c.id == r.id));
+        }
+
+        // 2. Fallback: editorial keyword match against non-game local/library pool.
+        if chosen.is_none() {
+            let mut scored: Vec<(&DnaSfxCandidate, usize)> = candidates
+                .iter()
+                .map(|c| (c, keyword_match_score(&accent.label, &c.words_text)))
+                .collect();
+            scored.sort_by(|a, b| {
+                used_ids
+                    .contains(&a.0.id)
+                    .cmp(&used_ids.contains(&b.0.id))
+                    .then(b.1.cmp(&a.1))
+                    .then(a.0.id.cmp(&b.0.id))
+            });
+            chosen = scored.first().map(|(c, _)| *c);
+        }
+
+        if let Some(pick) = chosen {
+            used_ids.insert(pick.id.clone());
+            let heavy = is_heavy_impact_label(&accent.label);
+            targets.push(kino_blocks::ResolvedSfxTarget {
+                label: accent.label.clone(),
+                src: pick.src.clone(),
+                name: pick.name.clone(),
+                duration_s: pick.duration_s,
+                peak_offset_s: pick.peak_offset_s,
+                offset_from_cut_s: accent.offset_from_cut_s,
+                rel_db: accent.rel_db,
+                riser_src: if heavy {
+                    riser_cand.clone().filter(|s| s != &pick.src)
+                } else {
+                    None
+                },
+                sub_src: if heavy {
+                    sub_cand.clone().filter(|s| s != &pick.src)
+                } else {
+                    None
+                },
+            });
+        }
+    }
+
+    targets
+}
+
+/// Extract visual cut/transition timestamps in a scene for `place_sounds {from:"dna"}`.
+fn scene_cut_times(scene: &Scene) -> Vec<f64> {
+    let mut cuts: Vec<f64> = Vec::new();
+    for layer in &scene.layers {
+        if layer.layer_type != LayerType::Video || !shown_with_groups(&scene.layers, layer) {
+            continue;
+        }
+        let start = layer
+            .animations
+            .iter()
+            .find_map(|a| match a {
+                kino_schema::Animation::Show(s) => Some(s.start),
+                _ => None,
+            })
+            .unwrap_or(layer.media_start);
+        if start > 0.12
+            && start < scene.duration - 0.15
+            && !cuts.iter().any(|&c| (c - start).abs() < 0.12)
+        {
+            cuts.push(round2(start));
+        }
+    }
+    cuts.sort_by(f64::total_cmp);
+    cuts
+}
+
+/// Apply `place_sounds {from:"dna", ref?, scene?}` directly onto `doc`, placing CLAP-matched
+/// multi-layer `Align::Land` editorial SFX hits at learned cut/transition offsets and applying
+/// learned music dropouts/swells (strictly excluding Kenney game-pack defaults).
+pub(crate) async fn apply_from_dna(
+    svc: &AgentService,
+    doc: &Document,
+    op: &Value,
+    state: &kino_store::AgentState,
+    active_dna: Option<&kino_schema::DirectionDna>,
+) -> Result<crate::reach_ops::Reached, String> {
+    let (mut dna, source_label) =
+        crate::footage_compose::resolve_direction_dna(svc, state, op, active_dna)?;
+    // Reload full RefDna from dna_cache when sound_ref is known so 512-d CLAP prototype vectors
+    // stripped by compact_for_state() are available for CLAP ranking.
+    if dna.sound.accents.iter().all(|a| a.clap_vec.is_empty())
+        && let Some(sound_ref) = dna.sound_ref.as_deref()
+        && let Some(full_ref) = crate::footage_compose::load_cached_ref_dna(svc, sound_ref)
+    {
+        dna.sound = full_ref.sound;
+    }
+
+    let scene_id = op
+        .get("sceneId")
+        .or_else(|| op.get("scene"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| {
+            doc.scenes
+                .iter()
+                .find(|s| !s.is_component)
+                .map(|s| s.id.clone())
+        })
+        .ok_or_else(|| "place_sounds {from:\"dna\"}: project has no scene.".to_string())?;
+    let si = doc
+        .scenes
+        .iter()
+        .position(|s| s.id == scene_id)
+        .ok_or_else(|| format!("place_sounds {{from:\"dna\"}}: no scene \"{scene_id}\"."))?;
+
+    let mut media = svc.media().read_all_records().unwrap_or_default();
+    let mut targets = resolve_dna_sfx_targets(svc, &dna.sound, &media);
+    // Import any built-in `sfx:<id>` library sound cleanly into project media when available.
+    let lib_catalog = Library::load(svc).map(|l| l.catalog);
+    for target in &mut targets {
+        if is_library_id(&target.src)
+            && let Ok(rec) = crate::sound_library::library_sound_media(
+                svc,
+                lib_catalog.as_ref(),
+                &target.src,
+                &mut media,
+            )
+            .await
+        {
+            target.src = record_src(&rec);
+            if let Some(name) = rec.name {
+                target.name = name;
+            }
+        }
+    }
+    if targets.is_empty() {
+        return Err(
+            "place_sounds {from:\"dna\"}: no non-game editorial SFX candidates found in project media, inspire sounds, or sound library."
+                .to_string(),
+        );
+    }
+
+    let mut next = doc.clone();
+    let fps = fps_of(doc);
+    let scene = &mut next.scenes[si];
+    let scene_dur = scene.duration;
+
+    // Detect dense tracks (fast DnB/EDM/rock or wall-of-sound loudness) and switch to sparse,
+    // attenuated song-led accents so SFX never fight the drums/bass.
+    let music_maps = crate::music_maps::music_maps_for(svc, scene);
+    let music_lufs: Vec<f64> = scene
+        .layers
+        .iter()
+        .filter(|l| l.layer_type == LayerType::Audio && !l.id.starts_with("sfx-"))
+        .filter_map(|l| {
+            let file = crate::audio_measure::library_file(svc, l)?;
+            let raw = std::fs::read_to_string(format!("{}.lufs", file.display())).ok()?;
+            let val: Value = serde_json::from_str(&raw).ok()?;
+            if let Some(i) = val
+                .get("integrated")
+                .or_else(|| val.get("integratedLufs"))
+                .and_then(Value::as_f64)
+            {
+                return Some(i);
+            }
+            let curve = val.get("lufs")?.as_array()?;
+            let loud: Vec<f64> = curve
+                .iter()
+                .filter_map(Value::as_f64)
+                .filter(|v| v.is_finite() && *v > -50.0)
+                .collect();
+            (!loud.is_empty()).then(|| loud.iter().sum::<f64>() / loud.len() as f64)
+        })
+        .collect();
+    let dense_track = detect_dense_track(&music_maps, &music_lufs);
+
+    // Replace previous DNA SFX layers idempotently.
+    scene.layers.retain(|l| !l.id.starts_with("sfx-dna-"));
+
+    let mut cuts = scene_cut_times(scene);
+    if cuts.is_empty() && scene_dur > 1.5 {
+        cuts.push(round2(scene_dur * 0.35));
+        if scene_dur > 4.0 {
+            cuts.push(round2(scene_dur * 0.70));
+        }
+    }
+    let selected_cuts: Vec<f64> = if dense_track && cuts.len() > 4 {
+        (0..4).map(|i| cuts[(i * (cuts.len() - 1)) / 3]).collect()
+    } else {
+        cuts.iter().copied().take(MAX_ACTIONS).collect()
+    };
+    let dense_gain = if dense_track { 0.63 } else { 1.0 };
+
+    let mut placed_names: Vec<String> = Vec::new();
+    let mut total_layers = 0usize;
+    for (idx, cut_at) in selected_cuts.into_iter().enumerate() {
+        let target = &targets[idx % targets.len()];
+        let land_at = (cut_at + f64::from(target.offset_from_cut_s))
+            .clamp(0.05, (scene_dur - 0.12).max(0.06));
+        let base_vol =
+            (0.85 * 10_f64.powf(f64::from(target.rel_db.clamp(-18.0, 3.0)) / 20.0) * dense_gain)
+                .clamp(0.14, 0.95);
+        let spec = SfxChoreographySpec {
+            id_prefix: format!("sfx-dna-{}", idx + 1),
+            land_at,
+            fps,
+            transient_src: target.src.clone(),
+            transient_peak_offset_s: target.peak_offset_s,
+            transient_duration_s: target.duration_s.clamp(0.18, 1.6),
+            riser_src: target.riser_src.clone(),
+            riser_duration_s: 0.42,
+            riser_reverse: false,
+            sub_body_src: target.sub_src.clone(),
+            sub_duration_s: 0.60,
+            reverb_tail: None,
+            room_tone_src: None,
+            room_tone_span: None,
+            room_tone_volume: 0.08,
+            base_volume: round2(base_vol),
+        };
+        if let Ok(built) = build_layered_sfx_hit(&spec, scene_dur) {
+            total_layers += built.layers.len();
+            scene.layers.extend(built.layers);
+            if !placed_names.contains(&target.name) {
+                placed_names.push(target.name.clone());
+            }
+        }
+    }
+
+    // Apply learned pre-drop music dropout/swell when SoundDna requests it.
+    let mut dropout_applied = false;
+    if dna.sound.dropout_before_drop > 0.05
+        && let Some(music_layer) = scene.layers.iter_mut().find(|l| {
+            l.layer_type == LayerType::Audio && !l.id.starts_with("sfx-") && l.volume > 0.0
+        })
+    {
+        let already = music_layer
+            .animations
+            .iter()
+            .any(|a| a.id().ends_with(".dropout"));
+        let drop_at = cuts
+            .iter()
+            .copied()
+            .find(|&t| t >= scene_dur * 0.25)
+            .unwrap_or(scene_dur * 0.5);
+        let dip_len = f64::from(dna.sound.dropout_before_drop).clamp(0.2, 0.75);
+        let dip_start = (drop_at - dip_len).max(0.1);
+        let vocal_in_dropout = dense_track
+            && music_maps.get(&music_layer.src).is_some_and(|map| {
+                if !map.vocals_measured {
+                    return false;
+                }
+                let song_dip = music_layer.media_offset + (dip_start - music_layer.media_start);
+                let song_end = song_dip + dip_len;
+                map.voice
+                    .iter()
+                    .any(|&[from, to]| song_end > from + 0.2 && song_dip < to - 0.2)
+            });
+        if !already && !vocal_in_dropout {
+            let base_vol = music_layer.volume;
+            if let Ok(dip_anim) = serde_json::from_value::<kino_schema::Animation>(json!({
+                "id": format!("{}.dropout", music_layer.id),
+                "name": "DNA pre-drop dropout",
+                "kind": "custom",
+                "start": round2(dip_start),
+                "duration": round2(dip_len * 0.65),
+                "easing": [0.4, 0.0, 0.2, 1.0],
+                "from": { "volume": base_vol },
+                "to": { "volume": round2((base_vol * 0.18).max(0.08)) },
+            })) {
+                music_layer.animations.push(dip_anim);
+                dropout_applied = true;
+            }
+            if let Ok(swell_anim) = serde_json::from_value::<kino_schema::Animation>(json!({
+                "id": format!("{}.swell", music_layer.id),
+                "name": "DNA drop swell",
+                "kind": "custom",
+                "start": round2(dip_start + dip_len * 0.65),
+                "duration": round2(dip_len * 0.35 + 0.12),
+                "easing": [0.22, 1.0, 0.36, 1.0],
+                "from": { "volume": round2((base_vol * 0.18).max(0.08)) },
+                "to": { "volume": round2((base_vol * 1.08).min(0.95)) },
+            })) {
+                music_layer.animations.push(swell_anim);
+            }
+        }
+    }
+
+    let note = format!(
+        "place_sounds from {source_label}: placed {total_layers} Align::Land SFX layer(s) ({}){}{}",
+        placed_names.join(", "),
+        if dense_track {
+            "; song-led dense-track mix (sparse accents, -4 dB)"
+        } else {
+            ""
+        },
+        if dropout_applied {
+            "; applied pre-drop music dropout/swell"
+        } else {
+            ""
+        }
+    );
+    Ok(crate::reach_ops::Reached {
+        document: next,
+        notes: vec![note],
+    })
+}
+
+/// True when the scene's music track is dense enough that heavy SFX layering fights the mix
+/// (fast BPM >= 145 such as DnB/hard EDM/fast rock, mean energy >= 72, or loudness >= -11.5 LUFS).
+pub(crate) fn detect_dense_track(
+    maps: &HashMap<String, std::sync::Arc<kino_audio_plan::MusicMap>>,
+    measured_lufs: &[f64],
+) -> bool {
+    if measured_lufs.iter().any(|&l| l.is_finite() && l >= -11.5) {
+        return true;
+    }
+    maps.values().any(|map| {
+        let fast = map.bpm.is_finite() && map.bpm >= 145.0;
+        let loud = !map.energy.is_empty()
+            && (map.energy.iter().map(|&e| e as f64).sum::<f64>() / map.energy.len() as f64)
+                >= 72.0;
+        fast || loud
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1484,11 +2204,45 @@ mod tests {
         assert_eq!(library.nearest_kinds("lasers", 3), ["laser"]);
         assert_eq!(
             missing_sound_text("zzqx", &library.nearest_kinds("zzqx", 3), false),
-            "place_sounds: no library sound for \"zzqx\". Nearest library kinds: swish, click, impact (library {topic:\"sounds\", search:\"swish\"}). To find one: library {topic:\"inspire\", search:\"zzqx\", kind:\"sounds\"}, then project {action:\"import\", file:\"<its id>\"} and place_sounds {at, sound:\"<its name>\"}."
+            "place_sounds: no library sound for \"zzqx\". Nearest library kinds: swish, click, impact (library {topic:\"sounds\", search:\"swish\"}). To find one: library {topic:\"inspire\", search:\"zzqx\", kind:\"sounds\"}, then project {action:\"import\", file:\"<its id>\"} and place_sounds {at, sound:\"<its name>\"}. Or write it as code: make_sound {name, code, at, dur} (library {topic:\"guide\", name:\"sound-code\"})."
         );
         // Sound search on in Settings: Openverse is the other finder.
         assert!(
             missing_sound_text("zzqx", &[], true).contains(" To find one: library {topic:\"inspire\", search:\"zzqx\", kind:\"sounds\"} or library {topic:\"sounds\", name:\"openverse\", search:\"zzqx\"}, then ")
         );
+    }
+
+    #[test]
+    fn detect_dense_track_flags_fast_or_loud_tracks_and_skips_calm_ones() {
+        let calm_map = kino_audio_plan::MusicMap {
+            name: "calm".into(),
+            bpm: 96.0,
+            bar: 2.5,
+            lines: Vec::new(),
+            energy: vec![40, 48, 52],
+            key: None,
+            voice: Vec::new(),
+            vocals_measured: false,
+            phrase: kino_audio_plan::music::PhraseGrid { four: 0, eight: 0 },
+            sections: Vec::new(),
+            chroma: None,
+            seconds: 120.0,
+        };
+        let fast_map = kino_audio_plan::MusicMap {
+            bpm: 170.0,
+            ..calm_map.clone()
+        };
+        let loud_map = kino_audio_plan::MusicMap {
+            energy: vec![75, 80, 74],
+            ..calm_map.clone()
+        };
+        let mut maps = HashMap::new();
+        maps.insert("m".to_string(), std::sync::Arc::new(calm_map));
+        assert!(!detect_dense_track(&maps, &[-15.2]));
+        assert!(detect_dense_track(&maps, &[-10.9]));
+        maps.insert("m".to_string(), std::sync::Arc::new(fast_map));
+        assert!(detect_dense_track(&maps, &[-15.2]));
+        maps.insert("m".to_string(), std::sync::Arc::new(loud_map));
+        assert!(detect_dense_track(&maps, &[-15.2]));
     }
 }

@@ -1,5 +1,5 @@
 //! `project {action:"manage", options:{resource, action, ...}}`: workspace actions that are not
-//! document edits (backend/agent/reach-workspace.mjs). Folders, the project list, Trash, comments,
+//! document edits. Folders, the project list, Trash, comments,
 //! saved easings and text effects, and media credits.
 
 use kino_render_gpu::ffmpeg_pipe::{RenderCredit, clean_render_credits};
@@ -363,7 +363,7 @@ pub async fn manage(
         }
         ("csv", _) => crate::manage_files::csv_action(svc, options, &action, project.clone()).await,
         ("exports", _) => {
-            // An export's action is start when none is given (reach-exports.mjs).
+            // An export's action is start when none is given.
             let action = text(options, "action").unwrap_or_else(|| "start".to_string());
             crate::manage_exports::exports_action(svc, options, &action, &need_project()?, caller)
                 .await
@@ -379,8 +379,7 @@ pub async fn manage(
     }
 }
 
-/// The fields a saved text effect keeps from its animation and from its text layer at rest
-/// (`engine/savedTextEffects.js`): no id, start, name, text or place in a project.
+/// Fields preserved on a saved text effect (excluding id, start, name, text, and placement).
 const EFFECT_ANIMATION_FIELDS: &[&str] = &[
     "duration",
     "easing",
@@ -512,8 +511,12 @@ async fn comments(
         let layer = match from.get("layer") {
             Some(Value::Null) => Some(None),
             Some(Value::String(s)) => {
+                let near = scene
+                    .as_ref()
+                    .and_then(Option::as_deref)
+                    .unwrap_or_default();
                 let id = resolver
-                    .resolve(s, RefKind::Layer)
+                    .resolve_near(near, s, RefKind::Layer)
                     .map_err(|e| bad(e.to_string()))?;
                 if scene.is_none() {
                     scene = resolver.scene_of_layer(&id).map(|s| Some(s.to_string()));
@@ -608,7 +611,7 @@ async fn comments(
     answer(comment, words)
 }
 
-/// The credit line a file keeps (publish.mjs creditFromFields): later fields win, a missing line
+/// The credit line a file keeps: later fields win, a missing line
 /// is written from the title, creator, license and page.
 fn credit_from_fields(fields: &Map<String, Value>, was: Option<&Value>) -> Value {
     let clip = |value: &Value, size: usize| -> String {
@@ -633,10 +636,16 @@ fn credit_from_fields(fields: &Map<String, Value>, was: Option<&Value>) -> Value
         out.trim().chars().take(size).collect()
     };
     let mut given = fields.clone();
-    if let Some(author) = given.get("author").cloned()
-        && !given.contains_key("creator")
-    {
-        given.insert("creator".into(), author);
+    for (word, field) in [
+        ("maker", "creator"),
+        ("author", "creator"),
+        ("link", "page"),
+    ] {
+        if let Some(value) = given.get(word).cloned()
+            && !given.contains_key(field)
+        {
+            given.insert(field.into(), value);
+        }
     }
     if let Some(source) = given.get("source").and_then(Value::as_str)
         && !given.contains_key("page")
@@ -691,9 +700,191 @@ fn credit_from_fields(fields: &Map<String, Value>, was: Option<&Value>) -> Value
     Value::Object(credit)
 }
 
+/// A credit as a call gives it: {title, maker, license, link}, "own" (made by the person or their
+/// agent), or either as the command line's text. None when none was given.
+pub(crate) fn given_credit(
+    credit: &Value,
+    was: Option<&Value>,
+) -> Result<Option<Value>, AgentError> {
+    let parsed: Option<Value> = credit.as_str().and_then(|s| serde_json::from_str(s).ok());
+    match parsed.as_ref().unwrap_or(credit) {
+        Value::Null => Ok(None),
+        Value::String(word) if ["own", crate::publish::OWN_WORK].contains(&word.trim()) => {
+            Ok(Some(own_work()))
+        }
+        Value::Object(fields)
+            if ["title", "maker", "creator", "author", "license", "line"]
+                .iter()
+                .any(|field| fields.get(*field).is_some_and(Value::is_string)) =>
+        {
+            Ok(Some(credit_from_fields(fields, was)))
+        }
+        _ => Err(bad(
+            "credit is {title, maker, license, link} for a file somebody else made, or \"own\".",
+        )),
+    }
+}
+
+fn own_work() -> Value {
+    json!({ "license": crate::publish::OWN_WORK, "source": "set by hand", "line": "own work" })
+}
+
+/// The credit kept for a file, with what a new import of it says laid over it.
+pub(crate) fn merged_credit(kept: &Value, given: Option<&Value>) -> Value {
+    let Some(given) = given.and_then(Value::as_object) else {
+        return kept.clone();
+    };
+    if given.get("license").and_then(Value::as_str) == Some(crate::publish::OWN_WORK) {
+        return Value::Object(given.clone());
+    }
+    let named = ["title", "creator", "license", "licenseUrl", "page"];
+    if !named.iter().any(|key| given.contains_key(*key)) {
+        // Only a line of its own.
+        let mut credit = kept.as_object().cloned().unwrap_or_default();
+        credit.extend(given.iter().map(|(k, v)| (k.clone(), v.clone())));
+        return Value::Object(credit);
+    }
+    let mut fields = given.clone();
+    fields.retain(|key, _| named.contains(&key.as_str()));
+    let mut credit = kept.clone();
+    if let Some(credit) = credit.as_object_mut() {
+        credit.remove("line");
+    }
+    credit_from_fields(&fields, Some(&credit))
+}
+
+/// The files a `credit` op names: what its layers play, or `media` (one or a list, by id, src or
+/// file name).
+pub(crate) fn credited_files(
+    svc: &AgentService,
+    doc: &kino_schema::Document,
+    op: &Value,
+) -> Result<Vec<String>, AgentError> {
+    let words = |key: &str| -> Vec<&str> {
+        let one = op[key].as_str();
+        let list = op[key].as_array().into_iter().flatten();
+        one.into_iter()
+            .chain(list.filter_map(Value::as_str))
+            .collect()
+    };
+    let mut files = Vec::new();
+    for id in words("layerId").into_iter().chain(words("layerIds")) {
+        let mut layers = doc.scenes.iter().flat_map(|scene| &scene.layers);
+        let layer = layers.find(|layer| layer.id == id);
+        let file = layer.and_then(|layer| kino_ops::media_id_from_source(&layer.src));
+        files.push(file.ok_or_else(|| {
+            let name = layer.map_or(id, |layer| layer.name.as_str());
+            bad(format!(
+                "credit: \"{name}\" plays no file of the media library."
+            ))
+        })?);
+    }
+    let by_name = words("media");
+    if !by_name.is_empty() {
+        let all = svc.media().read_all_records()?;
+        for word in by_name {
+            let word = word.trim().trim_start_matches("/api/media/");
+            let found = named(&all, word, "media", |m| &m.id, |m| m.name.as_deref())?;
+            files.push(found.id.clone());
+        }
+    }
+    files.sort();
+    files.dedup();
+    if files.is_empty() {
+        return Err(bad(
+            "credit needs layer, layers or media: whose credit it is.",
+        ));
+    }
+    Ok(files)
+}
+
+/// Writes a `credit` op's credit into its files' records.
+pub(crate) async fn keep_credit(
+    svc: &AgentService,
+    doc: &kino_schema::Document,
+    op: &Value,
+) -> Result<(), AgentError> {
+    for mut id in credited_files(svc, doc, op)? {
+        // A copy kino made (a cut-out) has its source's credit, so the source gets it.
+        while let Some(from) = (svc.media().read_record(&id)?).and_then(|r| {
+            let from = crate::publish::source_file(&r)?;
+            (from != id && svc.media().read_record(&from).ok()?.is_some()).then_some(from)
+        }) {
+            id = from;
+        }
+        let was = svc.media().read_record(&id)?;
+        let was = was.as_ref().and_then(|record| record.extra.get("credit"));
+        let Some(credit) = given_credit(&op["credit"], was)? else {
+            continue;
+        };
+        svc.media()
+            .update_record(&id, |was| {
+                let mut record = was.clone();
+                record.extra.insert("credit".into(), credit.clone());
+                Some(record)
+            })
+            .await?;
+    }
+    Ok(())
+}
+
+pub(crate) const CREDIT_HELP: &str = "credit {layer | layers | media, credit:{title, maker, license, link} | \"own\"}: who made a file already in the project (a clip, picture or song imported from disk). The credits file beside every render that plays it lists it; \"own\" is work by the person or you. The video does not change.";
+
+/// media credit {id: one or a list, credit: "own"}: files the person or their agent made need no
+/// credit, marked in one call.
+async fn media_own_work(svc: &AgentService, options: &Value) -> Result<ToolResponse, AgentError> {
+    let given = options.get("id").or_else(|| options.get("media"));
+    let wanted: Vec<&str> = match given {
+        Some(Value::String(one)) => vec![one],
+        Some(Value::Array(list)) => list.iter().filter_map(Value::as_str).collect(),
+        _ => Vec::new(),
+    };
+    if wanted.is_empty() {
+        return Err(bad(
+            "credit:\"own\" needs id: one media id, or a list of them.",
+        ));
+    }
+    let all = svc.media().read_all_records()?;
+    let mut files = Vec::new();
+    // Every name is looked up before the first file is changed.
+    for value in wanted {
+        let value = value.trim().trim_start_matches("/api/media/");
+        files.push(named(
+            &all,
+            value,
+            "media",
+            |m| &m.id,
+            |m| m.name.as_deref(),
+        )?);
+    }
+    let own = own_work();
+    for file in &files {
+        svc.media()
+            .update_record(&file.id, |was| {
+                let mut record = was.clone();
+                record.extra.insert("credit".into(), own.clone());
+                Some(record)
+            })
+            .await?;
+    }
+    let names: Vec<&str> = files
+        .iter()
+        .map(|f| f.name.as_deref().unwrap_or(&f.id))
+        .collect();
+    let ids: Vec<&str> = files.iter().map(|f| f.id.as_str()).collect();
+    answer(
+        json!({ "ids": ids, "credit": own }),
+        format!("Own work, no credit needed: {}.", names.join(", ")),
+    )
+}
+
 /// media credit {id, credit?, credits?, from?}: sets, fixes or clears who made a file, and what a
 /// kino render's file carries.
 async fn media_credit(svc: &AgentService, options: &Value) -> Result<ToolResponse, AgentError> {
+    let own = options.get("credit").and_then(Value::as_str);
+    if own.is_some_and(|w| ["own", crate::publish::OWN_WORK].contains(&w.trim())) {
+        return media_own_work(svc, options).await;
+    }
     let wanted = text(options, "id")
         .or_else(|| text(options, "media"))
         .ok_or_else(|| bad("credit needs id (the media file)."))?;
@@ -713,7 +904,11 @@ async fn media_credit(svc: &AgentService, options: &Value) -> Result<ToolRespons
         Some(Value::Object(fields)) => {
             Some(Some(credit_from_fields(fields, item.extra.get("credit"))))
         }
-        Some(_) => return Err(bad("credit is an object: {title, creator, license, url}.")),
+        Some(_) => {
+            return Err(bad(
+                "credit is \"own\" (made by you or the person), or {title, creator, license, url}.",
+            ));
+        }
     };
     let new_sources = match credits {
         None => None,
@@ -798,7 +993,8 @@ async fn media_credits(svc: &AgentService, project_id: &str) -> Result<ToolRespo
         .iter()
         .map(|s| s.id.as_str())
         .collect();
-    let facts = sources_of(&entry.document, &media, &scenes, None);
+    let catalog = crate::font_catalog::kept_licenses(&svc.config().data_dir);
+    let facts = sources_of(&entry.document, &media, &catalog, &scenes, None);
     let lines: Vec<String> = facts
         .sources
         .iter()
@@ -821,18 +1017,20 @@ async fn media_credits(svc: &AgentService, project_id: &str) -> Result<ToolRespo
             line
         })
         .collect();
+    let unknown = crate::publish::unknown_words(&facts.unknown);
     let words = if lines.is_empty() {
-        "No third-party sources in this project.".to_string()
+        unknown.unwrap_or_else(|| "No third-party sources in this project.".to_string())
     } else {
         format!(
             "{} credit{} in {project_id}:\n{}\nFix one: project {{action:\"manage\", options:{{resource:\"media\", action:\"credit\", id:\"<media id>\", credit:{{title, creator, license, url}}}}}}.",
             lines.len(),
             if lines.len() == 1 { "" } else { "s" },
             lines.join("\n")
-        )
+        ) + &unknown.map(|line| format!("\n{line}")).unwrap_or_default()
     };
     answer(
-        json!({ "credits": facts.sources, "fonts": facts.fonts }),
+        json!({ "credits": facts.sources, "fonts": facts.fonts, "otherFonts": facts.other_fonts,
+            "unknown": facts.unknown.iter().map(|(id, name)| json!({ "id": id, "name": name })).collect::<Vec<_>>() }),
         words,
     )
 }

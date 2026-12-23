@@ -51,6 +51,8 @@ pub enum ActiveTextField {
     SettingsFreesoundKey,
     /// The words the Activity log is narrowed to (`/`).
     ActivityFilter,
+    /// Inline mark label input inside the Screen Recorder popover.
+    RecorderMark,
 }
 
 impl ActiveTextField {
@@ -71,6 +73,7 @@ impl ActiveTextField {
         Self::SettingsExportFolder,
         Self::SettingsFreesoundKey,
         Self::ActivityFilter,
+        Self::RecorderMark,
     ];
 
     /// Exhaustive helper so adding a new `ActiveTextField` variant requires adding it to `ALL`.
@@ -90,7 +93,8 @@ impl ActiveTextField {
             | Self::SettingsPackPath
             | Self::SettingsExportFolder
             | Self::SettingsFreesoundKey
-            | Self::ActivityFilter => Self::ALL.contains(&self),
+            | Self::ActivityFilter
+            | Self::RecorderMark => Self::ALL.contains(&self),
         }
     }
 
@@ -112,6 +116,7 @@ impl ActiveTextField {
                 | Self::SettingsExportFolder
                 | Self::SettingsFreesoundKey
                 | Self::ActivityFilter
+                | Self::RecorderMark
         )
     }
 }

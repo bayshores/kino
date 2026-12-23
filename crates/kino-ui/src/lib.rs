@@ -6,19 +6,23 @@
 pub mod components;
 pub mod decision;
 pub mod desk;
+mod desk_cards;
 mod desk_view;
+mod desk_wordmark;
 pub mod drawer;
 pub mod drive;
 pub mod input;
 pub mod lanes;
 pub mod live_bridge;
 pub mod markdown;
+pub mod model_switch;
 pub mod motion;
 pub mod new_video;
 pub mod notices;
 pub mod overlays;
 pub mod permissions;
 pub mod projects;
+pub mod recorder_popover;
 pub mod reference;
 pub mod rewind_inline;
 pub mod select_text;
@@ -34,6 +38,7 @@ pub mod stage_sound;
 pub mod state;
 pub mod statusbar;
 pub mod storyboard;
+pub mod swarm_sheet;
 pub mod theme;
 pub mod timeline;
 pub mod tool_browser;
@@ -65,6 +70,7 @@ pub use components::{
     top_button, voice_banner, yellow_button,
 };
 pub use decision::{render_decision, render_decision_with_focus};
+pub use desk_wordmark::capture_wordmark_qa_pngs;
 pub use drawer::{
     DrawerEvent, DrawerInputState, render_drawer, render_drawer_rail, render_drawer_with,
 };
@@ -107,13 +113,14 @@ pub use state::{
     MinimizeWindow, NeedOption, NeedsItem, NewVideoPopover, NoteRow, NoteStatus, NotesView,
     OpenLicenses, OpenPalette, OpenPermissions, OpenProjectPage, OpenReleaseNotes, OpenTools,
     OverlayState, PanelSizes, PasteText, PinnedStageNote, ProjectMeta, ProjectsFilter,
-    QualityCheck, ReactionKind, ReactionMark, RedoTurn, ReferencePayload, RenderRecord,
-    STAGE_THEMES, SceneSummary, SelectAll, SettingsSection, SettingsState, ShareLinkItem,
-    ShowAllApps, StageBackgroundMode, StageMode, StageMotionMode, StageThemeMeta, StartRender,
-    StepBack, StepForward, StopCheckpoint, StoppedEdit, StoryboardShot, TimelineLayer,
-    ToggleDrawer, ToggleFollowAgent, ToggleFullScreen, TogglePlay, ToggleShortcuts, ToggleTheme,
-    ToggleTimeline, ToolCallItem, UiSnapshot, UndoTurn, ViewerComment, VoiceState, WorkStep,
-    ZoomWindow, format_agent_label, format_short_time, format_timecode, stage_theme_by_id,
+    QualityCheck, QueuedChatItem, ReactionKind, ReactionMark, RedoTurn, ReferencePayload,
+    RenderRecord, STAGE_THEMES, SceneSummary, SelectAll, SettingsSection, SettingsState,
+    ShareLinkItem, ShowAllApps, StageBackgroundMode, StageMode, StageMotionMode, StageThemeMeta,
+    StartRender, StepBack, StepForward, StopCheckpoint, StoppedEdit, StoryboardShot,
+    SwarmPickerField, SwarmPreset, SwarmSlotDraft, SwarmSlotPicker, TimelineLayer, ToggleDrawer,
+    ToggleFollowAgent, ToggleFullScreen, TogglePlay, ToggleShortcuts, ToggleTheme, ToggleTimeline,
+    ToolCallItem, UiSnapshot, UndoTurn, ViewerComment, VoiceState, WorkStep, ZoomWindow,
+    format_agent_label, format_short_time, format_timecode, stage_theme_by_id,
 };
 pub use statusbar::render_status_toast;
 pub use storyboard::{render_storyboard, render_storyboard_with_draft};

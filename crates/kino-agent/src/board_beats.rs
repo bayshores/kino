@@ -1,13 +1,12 @@
-//! board {snap:"beats"}: the song's turn and the measured beat times after it
-//! (`backend/agent/board-pace.mjs boardPaceFacts`), and the board's cuts after the turn moved onto
-//! them (`engine/cutFacts.js cutsOnBeats`).
+//! `board {snap:"beats"}`: finds the song's turn and measured beat times after it,
+//! then snaps the board's cuts after the turn onto those beats.
 //!
 //! The turn is the heaviest drop section start of the music layer's saved song shape (`.song`),
-//! read through every piece of the scene that plays the file (`engine/footage/pace.js
-//! songSections`), inside the board's span. The beat times run from the turn along the measured
+//! read through every piece of the scene that plays the file inside the board's span.
+//! The beat times run from the turn along the measured
 //! grid of the file's saved `.beats`, to the board's end, every so many beats: the nearest of 1,
-//! 2, 4 or 8 to the project's measured references' median shot (`refPace.js defaultPace`), or 2
-//! beats a shot without measured references (the section's own range, as the original does).
+//! 2, 4 or 8 to the project's measured references' median shot, or 2
+//! beats a shot without measured references.
 
 use kino_audio_plan::music::{SongPlay, fade_length, song_plays};
 use kino_schema::Scene;
@@ -17,7 +16,7 @@ use serde_json::{Value, json};
 /// section's range at middle energy (`sectionBeats(0.5)[0]`; the original reads no loudness curve
 /// here either).
 pub(crate) const BEATS_A_SHOT: usize = 2;
-/// A shot after the turn never lasts longer than this (`refPace.js SHOT_SECONDS.most`).
+/// A shot after the turn never lasts longer than this.
 const LONGEST_SHOT: f64 = 8.0;
 /// One frame at 30 fps, the tolerance `cutsOnBeats` uses.
 const FRAME: f64 = 1.0 / 30.0;
@@ -36,8 +35,7 @@ pub(crate) struct BeatFacts {
     pub period: f64,
 }
 
-/// The middle of a list, the mean of the two middle ones when the count is even
-/// (`refPace.js medianOf`); `None` when empty.
+/// The median of a slice (mean of the two middle values when even); `None` when empty.
 fn middle(values: &[f64]) -> Option<f64> {
     let mut sorted: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
     sorted.sort_by(f64::total_cmp);
@@ -49,8 +47,8 @@ fn middle(values: &[f64]) -> Option<f64> {
     }
 }
 
-/// A measured reference's median shot in seconds, from its cut times and length
-/// (`refPace.js shotStats`), or `None` without a length.
+/// A measured reference's median shot length in seconds from its cut times and duration,
+/// or `None` without a length.
 pub(crate) fn ref_median(cuts: &[f64], seconds: f64) -> Option<f64> {
     if seconds.is_nan() || seconds <= 0.0 {
         return None;
@@ -90,7 +88,7 @@ pub(crate) fn ref_beats(medians: &[f64], period: f64) -> usize {
     beats
 }
 
-/// The file second at which a piece's fade in reaches full volume (`songPlay.js` `full`).
+/// The file second at which a piece's fade in reaches full volume.
 pub(crate) fn full_of(scene: &Scene, play: &SongPlay) -> f64 {
     let Some(range) = kino_anim::playback::media_playback_range(play.layer, scene.duration) else {
         return play.from;
@@ -140,7 +138,7 @@ fn turn_of(
     best.map(|(at, _)| (at, "drop".to_string()))
 }
 
-/// The least-squares beat grid of a saved `.beats` (`engine/footage/cuts.js beatGrid`):
+/// The least-squares beat grid of a saved `.beats`:
 /// (first, period) in file seconds, or `None` without a steady beat.
 fn beat_grid(analysis: &Value) -> Option<(f64, f64)> {
     let beats: Vec<f64> = analysis["beats"]

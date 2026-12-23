@@ -1,71 +1,71 @@
-# Inspire
+# Inspire (`RefDna` Extraction & Transfer)
 
-How other edits are cut and move: kino searches YouTube (the person's yt-dlp; no account or cookies), measures a 360p copy of each result's first 90 s, deletes it and keeps the numbers, a thumbnail and frame strips. Songs: `library {topic:"soundtrack"}`.
+How kino studies real edits and transfers their directing craft into your footage. kino searches YouTube via `yt-dlp` (no account or cookies) or reads a local file (`name:"save /abs/path/edit.mp4"` -> `file:<hash>`), measures a 360p copy of the first 90 s in one low-priority pass, deletes the temp clip, and caches versioned `RefDna` in `<data>/inspire/dna/` (bounded LRU). Songs: `library {topic:"soundtrack"}`.
 
-## What is measured
+## What `RefDna` extracts
 
-- Cuts: shots, cuts a second, median and longest shot (in beats too), the bpm and cuts on the beat (within 0.08 s).
-- The fingerprint (Apple Vision, Mac only; elsewhere named as not measured): motion and holds, camera moves, cuts in motion, blur dips, dissolves, text on screen, what stays in place, palette and brightness. Text numbers are reliable; motion numbers advise (handheld reads as camera moves).
-- A measured reference lists words heard in it (a voice or the song) and a footage `said:` call; a scan of a captionless video offers that line as `library {"topic":"footage","scan":"F1","said":"<line>"}`.
-- One video is measured at a time. Searches and saved references belong to the project; the numbers are shared.
-- yt-dlp missing: the search says how to install it (`KINO_YTDLP`). Downloads need deno, node or bun (`KINO_YTDLP_JS`). On YouTube's "not a bot" sign-in, kino pauses 15 minutes.
+Saving or measuring a reference runs a single <=640p 12 fps Vision pass plus an immediate serialized audio pass (never deferred to `check`):
 
-## Before the plan
+- **7 Apple Vision signals (`kino-measure.swift`, Mac)**:
+  1. `FLOW` (12 fps): per-frame similarity `(tx, ty, scale, rot)` + per-shot `CameraCurveDna` (`static`, `push`, `pull`, `pan`, `whip`, `handheld`, `speed-ramp`) and cut transition classification (`hard-cut`, `cut-in-motion`, `dip-black`, `flash`, `dissolve`, `whip-pan`, `zoom-through`, `mask-wipe`, `match-cut`).
+  2. `TEXT` (4 fps): tracked on-screen text lines, share, holds, and reveal style.
+  3. `SALIENCY`, `FACES`, `PEOPLE`, `FOREGROUND` (shot midpoints + 1 fps fill, capped at <=120 keyframes): shot scale (`ECU`/`CU`/`MS`/`WS`), subject framing, eye-trace continuity, and graphic-vs-footage ratio.
+  4. `PRINT` (shot midpoints and cut boundaries): feature-print cosine similarity for match-cuts and continuity.
+- **Oklab 3-band `GradeDna` & optics**: shadow/midtone/highlight Oklab `(L, a, b)`, chroma, contrast, split-tone hue, polarity (`dark`/`light`/`chromatic`/`neutral`), per-act tints, softness, halation, and film grain.
+- **OCR ink-font geometry (`TypeDna`)**: measures ink crops from reference strips (height fraction, weight, width, contrast, case, anchor zone, backdrop style, dominant reveal, hold median) and matches all 41 open-foundry faces in `assets/foundry-fonts.json`, rotating away from recent `HouseMemory` families.
+- **Serialized audio, J/L-cuts & CLAP accents (`SoundDna`)**: runs during `save`, extracting BPM, beat grid, cut-to-beat lock ratio and median `beatPhaseMs`, pre-drop silence dropout, Whisper J/L-cut `jlLeadMs`/`jlTrailMs`, integrated LUFS/dynamic range, Apple SoundAnalysis labels, and up to 8 cut-aligned transient accents with optional 512-d CLAP prototype vectors.
 
-- After the brief, `step:` asks for 2+ saved references, each studied (`look {mode:"reference"}`) and labeled (`name:"seen …"`), before `set_plan`. Its search comes from the brief's names, quotes and song (`Or without the song` is in both). Results far longer than the video and song releases are dropped (`Dropped N:` names 3; `name:"yt:<id>"` opens one); `shared:` lists words many titles have, dropped ones too. Until then the first edit that adds layers or animations is refused (`order_needed`). A final render of 5 s or more with none saved is refused (`reference_needed`), as is one whose references were all saved after its first build. `waive_check {code:"reference", target:"*", reason}` skips all.
-- Saving the brief's `about` line searches its quote (and the quote with up to 6 words beside it in their message) and keeps what the subject is known for in `state.origin`. With a word and none of their footage, `next:` leads to a footage search for `<about quote> <word>`, then a scan with `want:"<word>"`.
-- Best first: views, verified channel, 2 a channel, then frames (SigLIP) against the words and taste (saved = liked, unsaved = rejected). Copies collapse (`N copies hidden`). `doubt:` is slop from the title (AI, SEO, tutorial, template, stock, hashtags, few views, under 6 s) or kino's measure (a patch in place 60%+, almost no cuts, text on plain, 10 min+); `same frames`: an AI loop or a still. `fit:` holds it to the brief (`3:08 for a 20 s edit: name the stretch you take`; 9:16 once measured). Reject AI imagery or voice, templates, stock, reuploads.
-- Compare first: one search (same words again = one) and under 3 results read (a study or look): `step:` and a save lead to a second search with new results. A save needs `take:"<structure, pacing, type, transitions or sound: what>"`, plus `1:02 to 1:20` for a reference 3x the video; a longer take is cut at a whole word (stretch kept; it says so).
+## Slop vetting & ranking (`doubt:`, `richnessScore`)
 
-## Borrowing a rhythm from YouTube
+- **Static-loop detection**: `kino_ml::embeddings::same_frames` (SigLIP cosine >= 0.90, with deterministic spatial fallback when weights are absent) flags stills and AI loops as `doubt: same frames (static loop)`.
+- **Slop flags & ranking**: Generic title, maker, template, stock, duration, or talking-head/commentary tells (`reaction`, `reacts to`, `unboxing`, `first impressions`, `podcast`, `interview`, `walkthrough`, `screen recording`, `top 10`, `tier list`, `full keynote`, `explained`) add `doubt:` warnings, as do review, how-to and list or "vs" titles and channel names (not titles that say trailer, teaser, official or ad). Tight `20-95s` launch-film/trailer/reel craft candidates rank first by `richnessScore`, `doubt:` penalties strictly dominate boosts, and active novelty repulsion steers away from recent `HouseMemory` DNA vectors.
+- **Edits before raw clips**: a search reads 20 rows and lists the best 5 (`limit` up to 10): the search's words, edit words in the title (edit, AMV, trailer, launch film), views, length, and measured cuts of videos kino knows. Live or raw recordings, lessons about editing and one long take get a `doubt:`. Lines show a short name and the maker; `title` in the data is the original.
+- `yt-dlp` missing: the search explains how to install it (`KINO_YTDLP`); downloads use deno, node, or bun (`KINO_YTDLP_JS`).
 
-- `library {topic:"inspire", search:"walking tour edit"}` lists what it found, with ids like `yt:tgEWNHVbk3U`. `library {topic:"inspire"}` lists the project's searches and saved ones.
-- `library {topic:"inspire", name:"yt:…"}` waits for its numbers, prints a `skeleton:` line (shots, holds, fast runs, change point, lettering, motion, beat cuts) and lists its cut times (`*` on the beat); `full:true` lists all.
-- It also prints up to 3 public "most replayed" humps with kino's shot count and median shot inside each. Facts only: `check` and the defaults never read them.
-- A linked video needs no search: `name:"yt:<id>"` or `name:"measure yt:<id>"`, or the whole link in `search` (watch, youtu.be or `/shorts/`).
-- A video file on this computer works too: `name:"save /abs/path/edit.mp4"` (or an imported `/api/media/<id>.mp4`) gives `file:<hash>`, measured where it sits (no copy kept); `look reference`, `versus` and `borrow_rhythm` take it.
-- `name:"save yt:…"` (`"save yt:… as launch"` keys it for a board `move.ref` `"launch@3.1"`), `"unsave yt:…"`, `"measure yt:…"` (after a failure), `"cancel"` and `"copy <project>"` (its saved references) work as named. A saved one keeps a still a second for `look versus`.
-- `borrow_rhythm {ref, seed?, order?, fit?}` lends the skeleton as cue marks `rhythm-1`, … (`at:"cue:rhythm-3"`), scaled to the scene (`fit:false` keeps its seconds). Sections are shuffled by a seed from the project id (`seed:<n>` changes it, `order:"exact"` keeps the reference's order); the receipt prints the seed and the scale. `reference_closeness` warns on copied cut timing.
-- Search, read, borrow:
+## Search, save & compact `RefDna` readout
 
-```json
-{"tool":"library","topic":"inspire","search":"fast cut walking edit"}
-{"tool":"library","topic":"inspire","name":"yt:tgEWNHVbk3U"}
-{"tool":"edit","ops":[{"op":"borrow_rhythm","ref":"yt:tgEWNHVbk3U","fit":true}]}
-```
-
-## Short vertical edits (YouTube Shorts)
-
-- `kind:"shorts"` searches YouTube's Shorts, then videos of 60 s or less; `Short 9:16` (`vertical:true`) marks a tall one. Links from other short-video apps are refused.
+- `library {topic:"inspire", search:"product launch edit"}` searches and scores candidates (`yt:<id>`, `richnessScore`, `doubt:`). `library {topic:"inspire"}` lists project searches and saved refs.
+- Two in one call, before the first build (later saves do not count): `library {topic:"inspire", name:"save yt:<a> yt:<b>", take:"<from a> | <from b>"}`. `take` says in plain words what your edit takes from each; kino files it under structure, pacing, type, color, transitions or sound (or start it with one or more: "pacing, sound: ..."), and the checks, versus and the loudness target compare your film with it on those parts only. A video that could not be downloaded is not saved (`reference_unavailable`, `next:` names another result).
+- `library {topic:"inspire", name:"save yt:<id>", take}` (or `name:"save yt:<id> as launch"`, `name:"save /abs/path/edit.mp4"`, `"unsave yt:..."`, `"measure yt:..."`, `"copy <project>"`) extracts and caches `RefDna` (and backfills it from cached strips/cuts/fingerprint/heard if missing so `save` never silently skips DNA), returning a compact summary (~250-850 tokens) without raw shot arrays or 512-d vectors:
+  - Hook anatomy (`0-3.5s` cut count and opening shot sequence), pacing `cv` contrast label (`high-contrast bursts & holds`, `varied rhythm`, or `WARNING: monotonous pacing`), and min/p50/max shot durations.
+  - Chronological storyboard recipe (up to 6 structural shots with `start-end [scale/camera via transition]`).
+  - Typography layout (`anchor_zone`, `backdrop_style`, `lowercase_share`) plus up to 4 deduplicated OCR text beats (`@t "line"`).
+  - Synthesized `steal:` / `caution:` craft diagnosis highlighting borrowable traits and warning against flat pacing, low camera variety, or low richness.
+- `look {mode:"reference", ref, t?}` shows 6-frame 240 px motion strips around cuts/peaks (up to 24 strips, `page` 1, 2, ...) alongside the DNA summary.
+- `borrow_rhythm {ref, seed?, order?, fit?}` projects reference cut timing onto cue marks `rhythm-1`, ... (`at:"cue:rhythm-3"`) with anti-copy timing variation (`order:"exact"` keeps raw timing).
 
 ```json
-{"tool":"library","topic":"inspire","search":"app launch animation","kind":"shorts","count":6}
-```
-
-## Fingerprint and frame strips
-
-- A read also gives the fingerprint and 3 to 6 suggested style lines, each with its time and technique tags (`[slow-push]`, `[type-words]`). They are guesses: look at the strips, then keep the ones you confirm in the brief's style (with `ref` and `at`).
-- A reference with text asks for its type: read the family class (serif, sans, mono, script), size, case and reveal off the strips; save `"type: <family class>, <size>, <case>, <reveal>"` with `ref` and `at`. A type label is measured only where kino's text reader reads its own words in a kept frame within 0.5 s: put the on-screen lettering in the label's words, quoted or in capitals ("the lyric word KNOW"). Up to 6 saved labels are tried. Else the receipt says 'type label <ref> @<s> not used: <why>' (once per project, by a saved edit; a dry run repeats it) and an `add_layer` text with a `role` and no font takes the face of the project's own text doing that job (same role, else the largest text or the smallest reading line), else an installed face with the weight ('face from ...'). Its fill and subtitle edge follow the picture behind the text box at its show time (receipt: color, layer, contrast).
-- `look {mode:"reference", ref, t}` shows the strip nearest `t` and its neighbors: 6 frames 1/12 s apart from 0.25 s before the moment, 240 px wide. Without `t`, `page` 1, 2, … of 6. Without `ref`: the saved references.
-- Strips are kept around cuts, motion peaks and suggested lines (24 at most).
-- `seen` takes a comma after the time (`@1.8, frame, color: ...` or `@1.8,frame`), an `s` after the second, and commas, `+`, `&` or `/` between kinds; a line that does not parse names the missing part. A seen time is a moment or a strip time a look printed.
-- A full check with saved references runs `reference_drift` (text far from theirs warns; motion advises) and `reference_range` (brightness, contrast, dark share, text entrances, a clip's own speech where theirs have a voice).
-
-```json
-{"tool":"library","topic":"inspire","name":"yt:tgEWNHVbk3U"}
+{"tool":"library","topic":"inspire","search":"fast editorial launch film"}
+{"tool":"library","topic":"inspire","name":"save yt:tgEWNHVbk3U","take":"pacing: short cuts, then one long hold"}
 {"tool":"look","mode":"reference","ref":"yt:tgEWNHVbk3U","t":2}
 ```
 
-## Proposing ideas to the person
+## Structural `look {mode:"versus"}` deltas
 
-- After a read, propose what to take: `library {topic:"inspire", ideas:{ref, take:[{title, from, to?, what, why, use, place?:{at, to?}, tags?}], skip?:[{title, why}]}}`. At most 6 takes and 4 skips; `from`/`to` are times in their video, `place` in yours.
-- F3 shows them as numbered cards on their video's film strip, each with an on/off switch; the person allows them (with a note) or says not yet. Only the person switches or allows; your next inbox says which. Then add each to the brief's style (`notes {action:"brief"}`, with `ref` and `at`) and make them.
+`look {mode:"versus"}` compares your edit directly against saved `RefDna` across structural craft axes:
+
+- **Pacing, hook & contrast**: your `cuts/10s`, median shot length, `0-3.5s` hook cut count, and `shot_len_cv` vs the reference's hook, pacing contrast, and act-by-act arc.
+- **Camera motion variety**: counts slow scale-only drags vs 3D `rotateX`/`rotateY` tilts vs `< 0.45s` fast snaps vs static holds on visual media layers, flagging repetitive slow zoom drift against the reference's camera distribution.
+- **Framing, graphics & typography layout**: your graphic ratio and full-bleed title cards vs corner-clustered captions compared with the reference's shot-scale mix, `TextCard` share, `anchor_zone`, `backdrop_style`, and optical transitions.
+- **Oklab palette, optics & sound lock**: polarity, `L`, chroma, contrast deltas (`dL`, `dC`, `dK`), halation/grain, reference BPM, beat-lock ratio, beat phase ms, J/L-cut lead/trail ms vs your J/L layer count, and accent count.
+- **New pictures a second**: how often the whole frame really changes (a cut, a place, a size, the light), per stretch, beside each reference saved for its pacing. A slow camera move over one picture counts as none. `next:` opens the stretch furthest under the reference.
+- `look {mode:"versus", from:6, to:12, ref:"<name>@20"}` runs both films in rows, 6 tiles a second, up to 8 s. Without `@`, theirs starts at its busiest stretch. Name what each new picture of theirs changes, then change that in yours.
+- Every `look versus` reply ends with ready 1-call transfer ops tailored to the largest structural gaps.
+
+## 1-call executable transfer ops
+
+Apply studied `RefDna` directly to your imported footage in one `edit` call (all fold into existing ops):
+
+- `compose {from:"dna", ref?, footage:[...], optics?:true}`: compiles `DirectionDna` onto your clips and music (act-to-music projection, phrase contrast `CV >= 0.45`, anti-copy cut offsets, unused-clip casting by scale/motion/face/luma, `colorSpace:"linear-hdr"` + optical finish, cubic-bezier camera curves, optical transitions, J/L-cuts `audioLead`/`audioTrail`, WCAG >= 4.5:1 safe-zone kinetic type, pre-drop dropouts, and `Align::Land` SFX).
+- `color_match {to:"dna"|"yt:<id>"|"file:<hash>", optics?:true}` (alias `match_color`): solves Oklab 3-band lift/gamma/gain with <=8 deg skin-hue protection and optional `linear-hdr` grain, halation, and highlight rolloff.
+- `set_font {from:"dna", ref?, layers?}`: picks an ink-matched open-foundry display/body pair from `assets/foundry-fonts.json`, skipping recently used families.
+- `place_sounds {from:"dna", ref?}`: queries local and inspired SFX by 512-d CLAP prototype vectors (excluding game-UI packs), placing layered `Align::Land` hits and pre-drop music dropouts/swells.
 
 ```json
-{"tool":"library","topic":"inspire","ideas":{"ref":"yt:tgEWNHVbk3U","take":[{"title":"cut on the third beat","from":1,"to":2,"what":"a hard cut lands on the beat","why":"the cut feels earned","use":"cut the title in on rhythm-3","place":{"at":1}}],"skip":[{"title":"their logo","why":"their brand, not a style"}]}}
+{"tool":"edit","ops":[{"op":"compose","from":"dna","ref":"yt:tgEWNHVbk3U","footage":["M1","M2","M3"]},{"op":"color_match","to":"dna","optics":true},{"op":"set_font","from":"dna"},{"op":"place_sounds","from":"dna"}]}
 ```
 
-## Sound effects from YouTube
+## Short vertical edits & YouTube SFX
 
-- `library {topic:"inspire", search:"soft whoosh card slide", kind:"sounds"}`: YouTube sound effects of 60 s or less, junk left out (packs, meme sounds), each measured. Search the visible action in words. `name:"sounds 3"` ranks search 3 by match to the words and the person's taste.
-- `project {action:"import", file:"yt:<id>"}` brings its short preview in with its credit (as metadata). A song: `library {topic:"soundtrack", song:"yt:<id>"}`; a video: footage guide. `name:"forget 3"` drops search 3 from the project; measured references stay in kino's cache.
+- **Shorts (`kind:"shorts"`)**: `library {topic:"inspire", search:"app launch motion", kind:"shorts", count:6}` searches YouTube Shorts and <=60 s clips (`Short 9:16` marks vertical cuts).
+- **Sound effects (`kind:"sounds"`)**: `library {topic:"inspire", search:"soft camera shutter paper slide", kind:"sounds"}` finds <=60 s SFX, filters out packs/memes, measures onsets/LUFS + 512-d CLAP embeddings, and ranks by text-audio match and taste (`name:"sounds 3"`). Import chosen SFX with `project {action:"import", file:"yt:<id>"}` (credit kept in metadata); `name:"forget 3"` clears a search from the project.

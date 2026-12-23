@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::f64::consts::PI;
 
 use kino_schema::{
-    Cue, CueKind, Document, Layer, LayerType, Rhythm, create_document, create_layer,
-    create_scene_with_id,
+    Animation, Cue, CueKind, Document, Layer, LayerRole, LayerType, Rhythm, create_document,
+    create_layer, create_scene_with_id,
 };
 
 use crate::beats::{
@@ -20,7 +20,7 @@ use crate::captions::{
     parse_vtt, phrases_of, placeholder_text, placeholders_in, readable_phrases, repair_sung_words,
     split_into_pages, subtitle_format, sung_lines, wrap_caption,
 };
-use crate::common::{CueReplace, SetCueInput, SetCuesOp, apply_set_cues, cue_slug};
+use crate::common::{CueReplace, SetCueInput, SetCuesOp, apply_set_cues, cue_slug, is_music_layer};
 use crate::keep_line::{
     KeepLineOp, LINE_DOWN_NAME, LINE_MUTE_NAME, LINE_UP_NAME, apply_keep_line, find_line,
     kept_ranges, lower_kept_line, match_key,
@@ -527,7 +527,7 @@ fn mix_levels_ducking_and_readout_compute_accurate_lufs_and_envelopes() {
         .collect();
     let rise = cue_rise(&windows, 2.0, "drop", &[], Some(song_after));
     assert!(rise.rise.unwrap() > 5.0);
-    // Two kept lines as loud as each other: the first one is named, as the original's reduce.
+    // Two kept lines as loud as each other: the first one is named on ties.
     let line = |name: &str| crate::mix::NamedLineSpan {
         name: name.to_string(),
         start: 1.0,
@@ -553,7 +553,7 @@ fn end_on_hit_ops_rings_a_late_hit_and_holds_the_shot_at_its_seam() {
     // A hit 0.3 s after a 10 s end: the end moves to 10.6 s, the song plays on to it, the shot
     // plays on only to its file's next shot change and holds that frame (`endOnHitOps`).
     let (mut doc, _) = make_doc_with_scene(10.0);
-    let song = make_audio_layer("song", "Song", "media:song", 0.0, 10.0);
+    let mut song = make_audio_layer("song", "Song", "media:song", 0.0, 10.0);
     let mut shot = make_video_layer("shot", "Shot", "media:shot", 0.0, 10.0);
     shot.media_offset = 2.0;
     doc.scenes[0].layers = vec![song.clone(), shot];
@@ -580,6 +580,50 @@ fn end_on_hit_ops_rings_a_late_hit_and_holds_the_shot_at_its_seam() {
         crate::music::holds_text(&call.holds),
         " (Shot plays to its file's next shot change (its saved shots) at 10.17 s, then holds that frame)"
     );
+
+    // A song that stops and comes back for its last hit is an ending of its own, and an ending
+    // on another hit brings the song back for it: never a ring from 0 to 0.
+    song.animations = serde_json::from_value(serde_json::json!([
+        { "id": "stop", "kind": "custom", "name": "stop", "start": 5.9, "duration": 0.1,
+          "easing": "linear", "from": { "volume": 0.8 }, "to": { "volume": 0 } },
+        { "id": "back", "kind": "custom", "name": "back", "start": 9.0, "duration": 0.02,
+          "easing": "linear", "from": { "volume": 0 }, "to": { "volume": 0.8 } },
+        { "id": "last", "kind": "out", "name": "last", "start": 9.3, "duration": 0.7,
+          "easing": "linear", "from": { "volume": 0.8 }, "to": { "volume": 0 } }
+    ]))
+    .unwrap();
+    (song.volume, song.media_duration) = (0.8, 10.0);
+    let mut scene = doc.scenes[0].clone();
+    scene.duration = 10.0;
+    scene.layers = vec![song.clone()];
+    let (stop, back) = crate::music::hit_after_silence(&scene, &[&song]).unwrap();
+    assert!((stop - 6.0).abs() < 0.05 && (back - 9.0).abs() < 0.05);
+    let hit = crate::music::HitAround { at: 8.0, ..hit };
+    let ops = crate::music::end_on_hit_ops(&scene, &song, &hit, 0.8, &HashMap::new()).ops_text();
+    assert!(
+        ops.contains(r#""name":"Hit","start":7.98,"duration":0.02"#),
+        "{ops}"
+    );
+    assert!(
+        ops.contains(r#""from":{"volume":0.8},"to":{"volume":0}"#),
+        "{ops}"
+    );
+    // The fade kino gives every new song is no last hit, though it sounds after the stop.
+    let faded = |name: &str| {
+        let mut song = song.clone();
+        song.animations = serde_json::from_value(serde_json::json!([
+            { "id": "stop", "kind": "custom", "name": "stop", "start": 5.9, "duration": 0.1,
+              "easing": "linear", "from": { "volume": 0.8 }, "to": { "volume": 0 } },
+            { "id": "tail", "kind": "out", "name": name, "start": 9.75, "duration": 0.25,
+              "easing": "ease-out", "from": { "volume": 0.8 }, "to": { "volume": 0 } }
+        ]))
+        .unwrap();
+        crate::music::hit_after_silence(&scene, &[&song]).is_some()
+    };
+    assert!(faded("last") && !faded("Auto tail fade"));
+    // Without the silence it is a plain fade.
+    song.animations.drain(..2);
+    assert!(crate::music::hit_after_silence(&scene, &[&song]).is_none());
 }
 
 // ============================================================================
@@ -648,6 +692,133 @@ fn beats_analyze_synthetic_120_bpm_click_track_and_bar_grid() {
     doc.scenes[0].layers[0].media_start = 1.0;
     let moved = move_beat_cues(&mut doc, "s1", &starts_before, 8.0, None);
     assert!(moved.is_some());
+}
+
+#[test]
+fn beats_three_two_harmonic_locks_fast_dnb_without_promoting_slow_grooves() {
+    let sr = 22_050.0;
+    let dur = 12.0;
+    let total = (sr * dur) as usize;
+
+    let synth_groove = |bpm: f64,
+                        subdivisions: usize,
+                        kicks: &[usize],
+                        snares: &[usize],
+                        hats: &[usize],
+                        seed: u64| {
+        let mut samples = vec![0.0_f32; total];
+        let step_s = (60.0 / bpm) / subdivisions as f64;
+        let bar_steps = 4 * subdivisions;
+        let mut state = seed;
+        let mut next_noise = || {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            ((state >> 33) as f64 / (1u64 << 31) as f64) * 2.0 - 1.0
+        };
+        let mut t = 0.1;
+        let mut idx = 0usize;
+        while t < dur - 0.1 {
+            let step = idx % bar_steps;
+            let start = (t * sr) as usize;
+            if kicks.contains(&step) {
+                for i in 0..1800 {
+                    if start + i < total {
+                        let env = (-(i as f64) / 450.0).exp();
+                        let freq = 55.0 + 95.0 * (-(i as f64) / 250.0).exp();
+                        samples[start + i] +=
+                            (0.9 * env * (2.0 * PI * freq * i as f64 / sr).sin()) as f32;
+                    }
+                }
+            }
+            if snares.contains(&step) {
+                for i in 0..1500 {
+                    if start + i < total {
+                        let env = (-(i as f64) / 350.0).exp();
+                        let body = (2.0 * PI * 210.0 * i as f64 / sr).sin();
+                        samples[start + i] +=
+                            (0.85 * env * (0.6 * body + 0.4 * next_noise())) as f32;
+                    }
+                }
+            }
+            if hats.contains(&step) {
+                for i in 0..350 {
+                    if start + i < total {
+                        let env = (-(i as f64) / 85.0).exp();
+                        let n = next_noise();
+                        samples[start + i] += (0.24 * env * n) as f32;
+                    }
+                }
+            }
+            t += step_s;
+            idx += 1;
+        }
+        samples
+    };
+
+    // Classic 170 BPM DnB 2-step breakbeat (kick on 1 and 3.5, snare on 2 and 4, 8th hats):
+    // must lock onto ~170 BPM instead of the 113.33 BPM (2/3) dotted-quarter sub-harmonic.
+    let dnb_170 = synth_groove(
+        170.0,
+        2,
+        &[0, 5],
+        &[2, 6],
+        &[0, 1, 2, 3, 4, 5, 6, 7],
+        123_456_789,
+    );
+    let r170 = analyze_beats(&dnb_170, sr);
+    let bpm170 = r170.bpm.expect("expected BPM for 170 BPM DnB");
+    assert!(
+        (bpm170 - 170.0).abs() <= 1.5,
+        "expected ~170 BPM for DnB breakbeat, got {bpm170}"
+    );
+    assert!(r170.confidence >= 0.8);
+
+    // 174 BPM DnB breakbeat must lock onto ~174 BPM, not 116 BPM.
+    let dnb_174 = synth_groove(
+        174.0,
+        2,
+        &[0, 5],
+        &[2, 6],
+        &[0, 1, 2, 3, 4, 5, 6, 7],
+        223_456_789,
+    );
+    let r174 = analyze_beats(&dnb_174, sr);
+    let bpm174 = r174.bpm.expect("expected BPM for 174 BPM DnB");
+    assert!(
+        (bpm174 - 174.0).abs() <= 1.5,
+        "expected ~174 BPM for DnB breakbeat, got {bpm174}"
+    );
+
+    // Genuine 115 BPM 4/4 track must stay ~115 BPM (not falsely promoted to 172.5 BPM).
+    let groove_115 = synth_groove(
+        115.0,
+        2,
+        &[0, 4],
+        &[2, 6],
+        &[0, 1, 2, 3, 4, 5, 6, 7],
+        987_654_321,
+    );
+    let r115 = analyze_beats(&groove_115, sr);
+    let bpm115 = r115.bpm.expect("expected BPM for 115 BPM 4/4");
+    assert!(
+        (bpm115 - 115.0).abs() <= 1.5,
+        "expected ~115 BPM for 4/4 groove, got {bpm115}"
+    );
+
+    // Genuine 120 BPM 12/8 triplet shuffle must stay ~120 BPM (not promoted to 180 BPM).
+    let shuffle_120 = synth_groove(
+        120.0,
+        3,
+        &[0, 6, 8],
+        &[3, 9],
+        &[0, 2, 3, 5, 6, 8, 9, 11],
+        555_555_555,
+    );
+    let r120 = analyze_beats(&shuffle_120, sr);
+    let bpm120 = r120.bpm.expect("expected BPM for 120 BPM shuffle");
+    assert!(
+        (bpm120 - 120.0).abs() <= 1.5,
+        "expected ~120 BPM for triplet shuffle, got {bpm120}"
+    );
 }
 
 #[test]
@@ -825,6 +996,34 @@ fn music_fit_music_map_keys_song_moves_and_peak_trim() {
     };
     assert!(peak_causes(&both_hot).is_none());
 
+    // With the layers known, the effect gives way and the song keeps its level.
+    let mut scene = create_scene_with_id("mix");
+    scene.duration = 5.0;
+    scene.layers = vec![
+        make_audio_layer("song", "Song", "song.mp3", 0.0, 5.0),
+        make_audio_layer("sfx", "SFX", "sfx.wav", 0.5, 1.0),
+    ];
+    let loud_effect = PeakPlace {
+        playing: vec![
+            PeakPlayingClip {
+                layer_id: "song".into(),
+                name: Some("Song".into()),
+                peak_dbfs: Some(-6.0),
+            },
+            PeakPlayingClip {
+                layer_id: "sfx".into(),
+                name: Some("SFX".into()),
+                peak_dbfs: Some(-3.0),
+            },
+        ],
+        ..both_hot
+    };
+    let trims = crate::music::peak_trims(&scene, &[loud_effect]);
+    let turned: Vec<&str> = (trims.trimmed[0].layers.iter())
+        .map(|layer| layer.name.as_str())
+        .collect();
+    assert_eq!(turned, ["SFX"], "{:?}", trims.trimmed);
+
     let layer_for_dip = make_audio_layer("d1", "D1", "d1.mp3", 0.0, 5.0);
     let dip_anims = dip_at(&layer_for_dip, 1.0, 1.5, 0.5, 5.0).unwrap();
     assert!(!dip_anims.is_empty());
@@ -834,7 +1033,7 @@ fn music_fit_music_map_keys_song_moves_and_peak_trim() {
 
     // The mix's limiter places (limiterPlaces): windows over the ceiling under 0.3 s apart are one
     // place, at its loudest window, with the factor that clears it; "auto"'s gain shifts them.
-    use crate::peaks::{self, PeakWindow, RoomDip, RoomEntry};
+    use crate::peaks::{self, PeakWindow, RoomEntry};
     let windows: Vec<PeakWindow> = [(0.0, -5.5), (0.1, 1.3), (0.2, 0.1), (0.3, -8.5), (1.0, 2.5)]
         .iter()
         .map(|&(t, peak)| PeakWindow { t, peak, m: -20.0 })
@@ -907,18 +1106,11 @@ fn music_fit_music_map_keys_song_moves_and_peak_trim() {
         over_db: Some(25.0),
         factor: 0.91,
         volume: 0.91,
-        dip: Some(RoomDip {
-            db: 8.0,
-            seconds: 0.2,
-            from: 0.4,
-            to: 0.6,
-            layers: vec!["Bed".into()],
-        }),
-        why: Some("alone it passes the ceiling".into()),
+        why: "alone it passes the ceiling".into(),
     };
     assert_eq!(
         peaks::room_line(&entry),
-        "sfx-hit-1 -1 dBFS, +25 dB over the rest of the mix (-26 dBFS) at 0.5 s: Bed dips 8 dB for 0.2 s (0.4-0.6 s), x0.91 -> volume 0.91 (alone it passes the ceiling)"
+        "sfx-hit-1 -1 dBFS, +25 dB over the rest of the mix (-26 dBFS) at 0.5 s: x0.91 -> volume 0.91 (alone it passes the ceiling)"
     );
     // keep_line's peak cap (capLinePeak): the line's share of the peak over the ceiling, none
     // when the rest of the mix alone is over it; and its ways clause (linePeakText).
@@ -1087,8 +1279,11 @@ fn sfx_features_classification_families_and_place_sounds() {
         seconds_per_peak: 0.05,
     };
     assert_eq!(transient_of(Some(&peaks)), 0.1);
-    let room = effect_room(1.3, 0.8, 0.7, 0.95).unwrap();
-    assert!(room.gain <= 1.0 && room.factor <= 1.0);
+    // 0.3 of room for a share of 0.5; a rest that leaves none keeps the effect 12 dB under it.
+    let room = effect_room(1.2, 0.7, 1.0).unwrap();
+    assert!((0.599..=0.6).contains(&room.factor) && !room.tight);
+    let room = effect_room(1.5, 1.0, 0.9).unwrap();
+    assert!((0.5..0.503).contains(&room.factor) && room.tight);
     assert_eq!(catalog_level(None, Some(-2.0)), Some(-14.0));
 
     let (mut doc, sid) = make_doc_with_scene(10.0);
@@ -1366,6 +1561,76 @@ fn broll_footage_cues_set_cues_and_sequence_work_end_to_end() {
     assert_eq!(seq_doc.scenes.len(), 3);
     assert!(seq_doc.scenes[0].is_component);
     assert!(seq_doc.scenes[1].is_component);
+}
+
+#[test]
+fn a_sequence_joins_its_scenes_with_a_program() {
+    use serde_json::{Value, json};
+    let mut doc = create_document();
+    doc.scenes = vec![
+        kino_schema::create_scene_with_id("s1"),
+        kino_schema::create_scene_with_id("s2"),
+    ];
+    let plan = |transition: Value| {
+        let op = json!({ "scenes": ["s1", "s2"], "transition": transition });
+        plan_sequence(&doc, &serde_json::from_value(op).expect("an op"))
+    };
+    let code = "//! param heat 0..4 = 2\nfn paint(uv: vec2f) -> vec4f { return mix(from_shot(uv), to_shot(uv) * heat, progress); }";
+    let made =
+        plan(json!({ "type": "program", "code": code, "params": { "heat": 3 }, "duration": 0.6 }))
+            .expect("a sequence");
+    let [first, second] = &made.scene.layers[..] else {
+        panic!("two parts");
+    };
+    let effect = |layer: &Layer| {
+        layer.animations.iter().find_map(|a| match a {
+            Animation::Effect(effect) => Some(effect.clone()),
+            _ => None,
+        })
+    };
+    assert!(effect(first).is_none(), "the arriving part carries it");
+    let effect = effect(second).expect("a program");
+    let begins = doc.scenes[0].duration - 0.6;
+    assert_eq!((effect.start, effect.duration), (begins, 0.6));
+    assert_eq!(effect.inputs["from_shot"], first.id);
+    assert_eq!(effect.to["heat"], 3.0);
+
+    let with_model = |file: &str| {
+        plan(
+            json!({ "type": "program", "code": format!("//! model bust\n{code}"),
+            "models": { "bust": file } }),
+        )
+    };
+    let made = with_model("/api/media/a.glb").expect("a sequence");
+    let models = made.scene.layers[1]
+        .animations
+        .iter()
+        .find_map(|a| match a {
+            Animation::Effect(effect) => Some(effect.models.clone()),
+            _ => None,
+        });
+    assert_eq!(models.expect("a program")["bust"], "/api/media/a.glb");
+    let error = with_model("bust").expect_err("not a file").to_string();
+    assert!(error.contains("models.bust"), "{error}");
+
+    for (transition, words) in [
+        (json!("program"), "needs code"),
+        (
+            json!({ "type": "program", "code": code, "ease": "linear" }),
+            "leave out ease",
+        ),
+        (
+            json!({ "type": "program", "code": "fn paint(uv: vec2f) -> vec4f { return layer(uv); }" }),
+            "from_shot(uv)",
+        ),
+        (
+            json!({ "type": "program", "code": "fn paint(uv: vec2f) -> vec4f {\n  return from_shot(uv) * wrong;\n}" }),
+            "line 2",
+        ),
+    ] {
+        let error = plan(transition).expect_err("refused").to_string();
+        assert!(error.contains(words), "{error}");
+    }
 }
 
 // ============================================================================
@@ -2021,4 +2286,319 @@ fn auto_mix_plan_levels_voice_sets_music_bed_ducks_and_respects_locks() {
 
     // Invalid scene_id returns an error cleanly.
     assert!(crate::auto_mix_plan(&mut doc, "no-such-scene", &Default::default()).is_err());
+}
+
+#[test]
+fn editorial_sfx_excludes_kenney_game_packs_and_flash_never_picks_laser() {
+    use crate::sfx::{
+        EditorialHitCandidate, is_editorial_sfx_allowed, is_game_pack_sfx_id, kind_words,
+        pick_for_editorial_hit,
+    };
+
+    // flash kind words must never map to zap/laser.
+    let flash_words = kind_words("flash").expect("flash kind words");
+    assert!(
+        !flash_words.contains("zap") && !flash_words.contains("laser"),
+        "flash search words must not map to zap/laser: {flash_words}"
+    );
+
+    // Kenney game-UI and sci-fi SFX IDs are recognized as game packs.
+    assert!(is_game_pack_sfx_id("sfx:laser-small-1"));
+    assert!(is_game_pack_sfx_id("laser-small-1"));
+    assert!(is_game_pack_sfx_id("click-1"));
+    assert!(is_game_pack_sfx_id("glitch-2"));
+    assert!(!is_game_pack_sfx_id("camera-shutter"));
+    assert!(!is_game_pack_sfx_id("air-whoosh"));
+    assert!(!is_game_pack_sfx_id("cinematic-flash-boom"));
+
+    // Automatic pick_for_hit skips laser-small-1 even when its centroid is an exact match.
+    let raw_cands = vec![
+        HitCandidate {
+            id: "laser-small-1".to_string(),
+            centroid: Some(1000.0),
+        },
+        HitCandidate {
+            id: "sfx:laser-small-2".to_string(),
+            centroid: Some(1000.0),
+        },
+        HitCandidate {
+            id: "cinematic-flash-boom".to_string(),
+            centroid: Some(420.0),
+        },
+    ];
+    let picked = pick_for_hit(&raw_cands, 1000.0, &HashMap::new(), None, 2).unwrap();
+    assert_eq!(picked.id, "cinematic-flash-boom");
+
+    // Rich editorial picker excludes all Kenney packs by default for flash,
+    // and only allows them when explicitly requested by exact ID or sci-fi/game tag.
+    let editorial_cands = vec![
+        EditorialHitCandidate {
+            id: "laser-small-1".to_string(),
+            centroid: Some(1000.0),
+            source: Some("kenney-scifi".to_string()),
+            family: Some("sci-fi".to_string()),
+        },
+        EditorialHitCandidate {
+            id: "error-5".to_string(),
+            centroid: Some(1000.0),
+            source: Some("kenney-interface".to_string()),
+            family: Some("game".to_string()),
+        },
+        EditorialHitCandidate {
+            id: "cinematic-impact-1".to_string(),
+            centroid: Some(350.0),
+            source: Some("editorial-kit".to_string()),
+            family: Some("impact".to_string()),
+        },
+    ];
+    let auto_flash = pick_for_editorial_hit(
+        &editorial_cands,
+        "flash",
+        1000.0,
+        &HashMap::new(),
+        None,
+        2,
+        None,
+        &["flash"],
+    )
+    .expect("editorial impact picked");
+    assert_eq!(auto_flash.id, "cinematic-impact-1");
+
+    // If only Kenney candidates exist, automatic flash selection returns None rather than laser.
+    let only_kenney = &editorial_cands[..2];
+    assert!(
+        pick_for_editorial_hit(
+            only_kenney,
+            "flash",
+            1000.0,
+            &HashMap::new(),
+            None,
+            2,
+            None,
+            &["flash"],
+        )
+        .is_none()
+    );
+
+    // Explicit exact ID or sci-fi tag opts back in.
+    assert!(is_editorial_sfx_allowed(
+        "laser-small-1",
+        Some("kenney-scifi"),
+        Some("sci-fi"),
+        Some("sfx:laser-small-1"),
+        &[],
+    ));
+    let explicit_pick = pick_for_editorial_hit(
+        only_kenney,
+        "flash",
+        1000.0,
+        &HashMap::new(),
+        None,
+        2,
+        None,
+        &["sci-fi"],
+    )
+    .expect("sci-fi tag allows sci-fi pack");
+    assert_eq!(explicit_pick.id, "laser-small-1");
+}
+
+#[test]
+fn layered_sfx_choreography_and_echo_out_dsp_delay() {
+    use crate::sfx::{SfxChoreographySpec, apply_layered_sfx_hit};
+
+    let (mut doc, sid) = make_doc_with_scene(10.0);
+    doc.rhythm = Some(Rhythm {
+        bpm: 120.0,
+        offset: 0.0,
+    });
+    let song = make_audio_layer("song", "Track", "/media/song.wav", 0.0, 10.0);
+    doc.scenes[0].layers.push(song);
+
+    // 1. Multi-layer SFX choreography macro: riser -> Align::Land transient -> sub body + reverb -> room tone.
+    let choreo = apply_layered_sfx_hit(
+        &mut doc,
+        &sid,
+        &SfxChoreographySpec {
+            id_prefix: "sfx-drop-1".to_string(),
+            land_at: 2.01, // snaps cleanly to 30 fps frame boundary (2.0s)
+            fps: 30.0,
+            transient_src: "/sfx/impact-crack.wav".to_string(),
+            transient_peak_offset_s: 0.04,
+            transient_duration_s: 0.45,
+            riser_src: Some("/sfx/breath-riser.wav".to_string()),
+            riser_duration_s: 0.5,
+            riser_reverse: false,
+            sub_body_src: Some("/sfx/sub-boom.wav".to_string()),
+            sub_duration_s: 0.7,
+            reverb_tail: Some(kino_schema::ReverbFx {
+                mix: 0.35,
+                decay_s: 1.4,
+                damping: 0.35,
+                pre_delay_ms: 12.0,
+                room_size: 1.1,
+                tail_s: Some(1.6),
+            }),
+            room_tone_src: Some("/sfx/room-air.wav".to_string()),
+            room_tone_span: Some((0.0, 10.0)),
+            room_tone_volume: 0.07,
+            base_volume: 0.85,
+        },
+    )
+    .expect("apply_layered_sfx_hit");
+
+    assert_eq!(choreo.layers.len(), 4);
+    assert!((choreo.land_at - 2.0).abs() < 0.02);
+    let riser = &choreo.layers[0];
+    let transient = &choreo.layers[1];
+    let sub = &choreo.layers[2];
+    let room = &choreo.layers[3];
+    assert_eq!(riser.extra["sfxRole"], "riser");
+    assert!((riser.media_start + riser.media_duration - choreo.land_at).abs() < 0.01);
+    assert_eq!(transient.extra["sfxRole"], "transient");
+    assert_eq!(transient.extra["align"], "land");
+    assert!((transient.media_start + 0.04 - choreo.land_at).abs() < 0.01);
+    assert!(
+        transient
+            .audio_fx
+            .as_ref()
+            .and_then(|fx| fx.reverb)
+            .is_some()
+    );
+    assert_eq!(sub.extra["sfxRole"], "sub-body");
+    assert!((sub.media_start - choreo.land_at).abs() < 0.01);
+    assert_eq!(room.extra["sfxRole"], "room-tone");
+    assert!(room.animations.len() >= 2);
+
+    // 2. song_move echo_out emits a single tempo-synced DSP delay layer instead of duplicate slices.
+    let echo_res = apply_song_moves(
+        &mut doc,
+        &SongMoveOp {
+            scene_id: sid.clone(),
+            layer_id: Some("song".to_string()),
+            auto: false,
+            moves: vec![SongMoveSpec {
+                r#move: SongMoveKind::EchoOut,
+                at: 4.0,
+                beats: Some(4.0),
+                slice: Some("1/8".to_string()),
+                snap: Some(false),
+                why: None,
+            }],
+            actions: Vec::new(),
+            fps: Some(30.0),
+        },
+    )
+    .expect("echo_out song move");
+    assert_eq!(echo_res.moves.len(), 1);
+    let echo_layers: Vec<&Layer> = doc.scenes[0]
+        .layers
+        .iter()
+        .filter(|l| l.id.starts_with("song-echo-"))
+        .collect();
+    assert_eq!(
+        echo_layers.len(),
+        1,
+        "echo_out should emit a single DSP-delay layer"
+    );
+    let delay = echo_layers[0]
+        .audio_fx
+        .as_ref()
+        .and_then(|fx| fx.delay)
+        .expect("echo_out layer must carry real DelayFx");
+    assert!(delay.ping_pong);
+    assert_eq!(delay.beats, Some(0.5));
+    assert_eq!(delay.bpm, Some(120.0));
+    assert!(delay.tail_s.unwrap_or(0.0) >= 0.5);
+}
+
+#[test]
+fn words_whisper_writes_on_noise_are_not_speech() {
+    // What it wrote on trains, wind and traffic, with its own times and probabilities.
+    let line = |text: &str, each: f64, p: f64| -> Vec<TranscriptWord> {
+        let words = text.split(' ').enumerate();
+        words
+            .map(|(at, word)| {
+                let start = at as f64 * each;
+                make_word(word, start, start + each, p)
+            })
+            .collect()
+    };
+    let speech = |words: Vec<TranscriptWord>| {
+        let mut heard = Transcript {
+            words,
+            ..Transcript::default()
+        };
+        let count = heard.words.len();
+        heard.doubt_noise();
+        assert_eq!(heard.words.len(), count, "cut words are positions here");
+        heard.has_speech()
+    };
+    let good = "I think it's going to be a good one for you.";
+    for (text, each, p) in [
+        ("Mhm.", 14.96, 0.14),
+        ("Yeah.", 1.0, 0.41),
+        ("you.", 0.4, 0.25),
+        (good, 0.05, 0.37),
+        (good, 0.05, 0.94),
+        ("[wind howling]", 1.0, 0.9),
+        ("[BLANK_AUDIO]", 1.0, 0.9),
+    ] {
+        assert!(!speech(line(text, each, p)), "{text} {each} {p}");
+    }
+    for (text, each, p) in [
+        (good, 0.2, 0.9),
+        ("Stop.", 0.4, 0.5),
+        ("Yeah.", 0.4, 0.9),
+        ("Bear right a little!", 0.05, 0.7),
+    ] {
+        assert!(speech(line(text, each, p)), "{text} {each} {p}");
+    }
+}
+
+#[test]
+fn a_made_sound_is_music_only_when_something_says_so() {
+    let mut scene = create_scene_with_id("Scene");
+    scene.duration = 20.0;
+    let mut layer = make_audio_layer("a", "Paper", "/api/media/paper.wav", 0.0, 20.0);
+    let long = is_music_layer(&layer, &scene, None, false);
+    assert!(long, "a long found sound without words");
+    layer
+        .extra
+        .insert("soundCode".to_string(), serde_json::json!("fn sound() {}"));
+    assert!(!is_music_layer(&layer, &scene, Some(false), false));
+    assert!(
+        !is_music_layer(&layer, &scene, Some(true), false),
+        "bites keep a steady beat too"
+    );
+    layer.name = "Night theme".to_string();
+    assert!(is_music_layer(&layer, &scene, Some(false), false));
+    layer.role = Some(LayerRole::Sfx);
+    assert!(!is_music_layer(&layer, &scene, Some(true), false));
+
+    // Beside a song it is a second song only with the role music.
+    layer.name = "what he hits".to_string();
+    let song = make_audio_layer("b", "Song", "/api/media/song.mp3", 0.0, 20.0);
+    let map = crate::MusicMap {
+        name: "map".into(),
+        bpm: 120.0,
+        seconds: 20.0,
+        bar: 2.0,
+        phrase: crate::music::PhraseGrid { four: 0, eight: 0 },
+        lines: (0..10).map(|i| f64::from(i) * 2.0).collect(),
+        energy: vec![50; 20],
+        key: None,
+        sections: Vec::new(),
+        voice: Vec::new(),
+        vocals_measured: true,
+        chroma: None,
+    };
+    let maps = HashMap::from([layer.src.clone(), song.src.clone()].map(|src| (src, map.clone())));
+    let mut joins = |role: Option<LayerRole>| {
+        layer.role = role;
+        scene.layers = vec![layer.clone(), song.clone()];
+        crate::music::song_joins(&scene, &maps).len()
+    };
+    assert_eq!(joins(None), 0);
+    assert_eq!(joins(Some(LayerRole::Sfx)), 0);
+    assert_eq!(joins(Some(LayerRole::Music)), 1);
 }

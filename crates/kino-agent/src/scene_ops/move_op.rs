@@ -1,7 +1,6 @@
 //! The `move` op: a set piece built from the scene's layers (the moves in
 //! `kino_blocks::scene::moves`). The same id again takes away what the move made before and makes
 //! it again from its saved settings plus the changes; `remove:true` takes it away.
-//! Port of the move steps in `backend/agent/blocks.mjs` and `backend/agent/blocks-translate.mjs`.
 
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
@@ -607,8 +606,8 @@ impl SceneBuilder<'_> {
         Ok(DocExpansion { operations, notes })
     }
 
-    /// What was measured in the project's files, for the moves that read it (`blocks.mjs`
-    /// `applyMove`): file sizes, hold patterns, picture/cutout alpha grids (`pictureAlpha`),
+    /// Collects cached media measurements needed by moves: file sizes, hold patterns,
+    /// picture/cutout alpha grids (`pictureAlpha`),
     /// saved subject/people boxes (`subjectSamples`), shot colors + luma splits (`shotColor`),
     /// and saved clip events (`cueFactsOf`). Never decodes 4K; caches are bounded.
     fn move_facts(
@@ -961,7 +960,6 @@ const ALPHA_CELLS: u32 = 64;
 const ALPHA_SOLID_MIN: u8 = 160;
 const SHOT_COLOR_WIDTH: u32 = 48;
 const HUE_BINS: usize = 24;
-const MAX_VIDEO_DECODE_EDGE: f64 = 1920.0;
 const MEASUREMENT_CACHE_LIMIT: usize = 64;
 
 type AlphaCacheKey = (PathBuf, u64, u128, i64);
@@ -1049,7 +1047,7 @@ fn cache_put<K: PartialEq, V>(cache: &Mutex<Vec<(K, V)>>, key: K, value: V) {
     guard.push((key, value));
 }
 
-/// Builds an `AlphaGrid` from RGBA bytes (`picture-alpha.mjs` `pictureAlpha`).
+/// Builds an `AlphaGrid` from RGBA bytes.
 pub(crate) fn alpha_grid_from_rgba(rgba: &[u8], width: u32, height: u32) -> Option<AlphaGrid> {
     if width == 0 || height == 0 {
         return None;
@@ -1146,23 +1144,14 @@ fn decode_small_video_frame(
         || !vid_h.is_finite()
         || vid_w <= 0.0
         || vid_h <= 0.0
-        || vid_w.max(vid_h) > MAX_VIDEO_DECODE_EDGE
+        || crate::footage_measure::over_1080p(vid_w, vid_h)
     {
         return None;
     }
-    let decoder = if need_alpha {
-        match probe
-            .as_ref()
-            .filter(|p| p.has_alpha)
-            .and_then(|p| p.video_codec.as_deref())
-        {
-            Some("vp9") => Some("libvpx-vp9"),
-            Some("vp8") => Some("libvpx"),
-            _ => None,
-        }
-    } else {
-        None
-    };
+    let decoder = probe
+        .as_ref()
+        .filter(|_| need_alpha)
+        .and_then(|p| p.alpha_decoder());
     let (out_w, out_h) = if fit_long_edge {
         let long = vid_w.max(vid_h).max(1.0);
         let w = ((f64::from(target_edge) * vid_w / long).round() as u32).max(1);
@@ -1217,7 +1206,7 @@ fn video_alpha_grid(
     records: &[MediaRecord],
 ) -> Option<AlphaGrid> {
     let known_dims = saved_video_dimensions(records, library, &layer.src);
-    if known_dims.is_some_and(|(w, h)| w.max(h) > MAX_VIDEO_DECODE_EDGE) {
+    if known_dims.is_some_and(|(w, h)| crate::footage_measure::over_1080p(w, h)) {
         return None;
     }
     let path = media_file_path(library, &layer.src)?;
@@ -1234,8 +1223,7 @@ fn video_alpha_grid(
     grid
 }
 
-/// `{h, s, l}` of the strongest hue in RGBA bytes, or `None` for a gray picture
-/// (`shot-color.mjs` `dominantHue`).
+/// `{h, s, l}` of the strongest hue in RGBA bytes, or `None` for a gray picture.
 pub(crate) fn dominant_hue(data: &[u8]) -> Option<(f64, f64, f64)> {
     let mut weight = [0.0f64; HUE_BINS];
     let mut sat = [0.0f64; HUE_BINS];
@@ -1280,8 +1268,8 @@ pub(crate) fn dominant_hue(data: &[u8]) -> Option<(f64, f64, f64)> {
     ))
 }
 
-/// Where the picture's Rec.709 luma splits into its darkest, middle and lightest thirds
-/// (`shot-color.mjs` `lumaSplit`): `{ at: [low, high], gaps: [g1, g2] }`.
+/// Where the picture's Rec.709 luma splits into its darkest, middle, and lightest thirds:
+/// `{ at: [low, high], gaps: [g1, g2] }`.
 pub(crate) fn luma_split(data: &[u8]) -> Option<Value> {
     let mut bins = [0u32; 256];
     let mut total = 0u64;
@@ -1334,7 +1322,7 @@ pub(crate) fn luma_split(data: &[u8]) -> Option<Value> {
     Some(json!({ "at": [at1, at2], "gaps": [g1, g2] }))
 }
 
-/// Dominant hue + luma thirds from RGBA bytes (`shot-color.mjs` `shotColor`).
+/// Dominant hue + luma thirds from RGBA bytes.
 pub(crate) fn shot_color_from_rgba(data: &[u8]) -> Value {
     let tones = luma_split(data).unwrap_or(Value::Null);
     match dominant_hue(data) {
@@ -1377,7 +1365,7 @@ fn measure_shot_color(
         return None;
     }
     let known_dims = saved_video_dimensions(records, library, &layer.src);
-    if known_dims.is_some_and(|(w, h)| w.max(h) > MAX_VIDEO_DECODE_EDGE) {
+    if known_dims.is_some_and(|(w, h)| crate::footage_measure::over_1080p(w, h)) {
         return None;
     }
     let source_time = media_frame_state(layer, time).source_time.max(0.0);
@@ -1400,7 +1388,7 @@ fn measure_shot_color(
 }
 
 /// Reads saved `.footage-v2` impact and light events for up to 12 video layers in `scene` and
-/// maps them onto scene time (`blocks.mjs` `cueFactsOf`). Never runs a new heavy decode.
+/// maps them onto scene time. Never runs a new heavy decode.
 fn cue_events_of(library: &MediaLibrary, scene: &Scene) -> Vec<Value> {
     let mut events = Vec::new();
     for layer in scene

@@ -209,13 +209,28 @@ pub fn extract_glyph_outline_unscaled(
     Ok(pen.finish())
 }
 
+/// The box a glyph's ink fills once it is placed, `None` when it has none. Drawing asks this for
+/// every letter of every frame, so it never writes the outline out as text.
+pub fn placed_ink(glyph: &ShapedGlyph) -> Option<TextBox> {
+    contours_tight_bounds(&placed_contours(glyph))
+}
+
 /// Places a font-unit (Y-up) glyph outline into canvas (Y-down) coordinates,
-/// applying scale, baseline shift, per-glyph stretch (`scale_x`/`scale_y`), and rotation,
-/// matching `textLayout.js` `glyphContours()`.
+/// applying scale, baseline shift, per-glyph stretch (`scale_x`/`scale_y`), and rotation.
 pub fn place_glyph_outline(glyph: &ShapedGlyph) -> GlyphOutline {
     if glyph.outline.contours.is_empty() {
         return GlyphOutline::empty();
     }
+    let contours = placed_contours(glyph);
+    GlyphOutline {
+        svg_path: serialize_contours(&contours),
+        ink_box: contours_tight_bounds(&contours),
+        contours,
+    }
+}
+
+/// `place_glyph_outline`'s curves alone.
+pub fn placed_contours(glyph: &ShapedGlyph) -> Vec<OutlineContour> {
     let lift = glyph.shift;
     let turn = glyph.rotation.to_radians();
     let sx = glyph.stretch_x;
@@ -243,7 +258,7 @@ pub fn place_glyph_outline(glyph: &ShapedGlyph) -> GlyphOutline {
         ]
     };
 
-    let contours: Vec<OutlineContour> = glyph
+    glyph
         .outline
         .contours
         .iter()
@@ -260,15 +275,7 @@ pub fn place_glyph_outline(glyph: &ShapedGlyph) -> GlyphOutline {
                 })
                 .collect(),
         })
-        .collect();
-
-    let svg_path = serialize_contours(&contours);
-    let ink_box = contours_tight_bounds(&contours);
-    GlyphOutline {
-        svg_path,
-        contours,
-        ink_box,
-    }
+        .collect()
 }
 
 /// Serializes cubic Bezier contours to an SVG `d` string.
@@ -397,10 +404,9 @@ pub struct OutlinedShape {
     pub ink_box: TextBox,
 }
 
-/// Converts a slice of placed `ShapedGlyph`s into a single origin-normalized `OutlinedShape`,
-/// mirroring `outlineText.js` `outlinePath()`.
+/// Converts a slice of placed `ShapedGlyph`s into a single origin-normalized `OutlinedShape`.
 pub fn outline_glyphs(glyphs: &[ShapedGlyph]) -> Option<OutlinedShape> {
-    let mut placed_contours = Vec::new();
+    let mut all = Vec::new();
     let mut left = f64::INFINITY;
     let mut top = f64::INFINITY;
     let mut right = f64::NEG_INFINITY;
@@ -410,26 +416,26 @@ pub fn outline_glyphs(glyphs: &[ShapedGlyph]) -> Option<OutlinedShape> {
         if glyph.outline.is_empty() {
             continue;
         }
-        let placed = place_glyph_outline(glyph);
-        if let Some(b) = placed.ink_box
+        let placed = placed_contours(glyph);
+        if let Some(b) = contours_tight_bounds(&placed)
             && (b.width > 0.0 || b.height > 0.0)
         {
             left = left.min(b.x);
             top = top.min(b.y);
             right = right.max(b.x + b.width);
             bottom = bottom.max(b.y + b.height);
-            placed_contours.extend(placed.contours);
+            all.extend(placed);
         }
     }
 
-    if !left.is_finite() || placed_contours.is_empty() {
+    if !left.is_finite() || all.is_empty() {
         return None;
     }
 
     let width = (right - left).max(0.0);
     let height = (bottom - top).max(0.0);
 
-    let shifted: Vec<OutlineContour> = placed_contours
+    let shifted: Vec<OutlineContour> = all
         .into_iter()
         .map(|c| OutlineContour {
             start: [c.start[0] - left, c.start[1] - top],
@@ -462,8 +468,7 @@ pub fn outline_glyphs(glyphs: &[ShapedGlyph]) -> Option<OutlinedShape> {
     })
 }
 
-/// Built-in replacement box outline in 1000-UPM design space for missing glyphs,
-/// matching `textLayout.js` `missingRun()`.
+/// Built-in replacement box outline in 1000-UPM design space for missing glyphs.
 pub fn missing_glyph_outline() -> GlyphOutline {
     let outer = OutlineContour {
         start: [100.0, 0.0],

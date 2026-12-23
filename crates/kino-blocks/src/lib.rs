@@ -3,12 +3,14 @@
 
 pub mod creative;
 pub mod deck;
+pub mod dna_compile;
 pub mod draw;
 pub mod footage;
 pub mod footage_plan;
 pub mod formats;
 pub mod line_trace;
 pub mod looks;
+pub mod match_cut;
 pub mod scene;
 pub mod splatter;
 pub mod trace;
@@ -72,6 +74,12 @@ pub use deck::{
     DealOptions, DealtDeck, DeckUsage, LOUD_TAGS, MADE_CARDS, PLAIN_TAGS, TECHNIQUES,
     TechniqueCard, apply_swap, deal_deck, deal_seed, deck_line, deck_use, material_of,
     project_seed, shares_material, swap_problem, technique_by_id,
+};
+pub use dna_compile::{
+    CompiledShotSlot, DnaClipMeta, DnaCompileInput, DnaCompiledPlan, MusicPlan, MusicSection,
+    Operation, ResolvedSfxTarget, ResolvedTypeTarget, compile_direction_dna,
+    grade_dna_wheel_params, oklab_to_srgb, optical_transition_name, pacing_curve_from_slots,
+    pearson_correlation, shot_duration_cv, world_palette_from_grade,
 };
 pub use draw::{
     DOODLE_KINDS, DoodleOptions, DrawPoint, EdgeMap, HatchOptions, PenOptions, PenSample,

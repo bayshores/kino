@@ -1,10 +1,8 @@
 //! All 17 bespoke easing curves, cubic-bezier solver, bounce breakpoints, and bell curve.
-//!
-//! Ported 1:1 from `engine/easing.js`.
 
 use std::f64::consts::PI;
 
-use kino_schema::EasingSpec;
+use kino_schema::{EasingSpec, SpringPhysicsSpec};
 
 use crate::AnimError;
 
@@ -285,7 +283,7 @@ fn bounce_at(time: f64, intensity: u32) -> f64 {
 
 /// Exact interval boundaries where known curves change direction; `None` otherwise.
 ///
-/// Only `"bounce"` returns breakpoints, mirroring `engine/easing.js` `easingBreakpoints`.
+/// Only `"bounce"` returns breakpoints.
 pub fn easing_breakpoints(
     easing: &EasingSpec,
     intensity: u32,
@@ -442,7 +440,7 @@ fn swing_at(time: f64, intensity: u32) -> f64 {
 }
 
 // Spring and back-out, ported from ArtCraft FilmCraft (`spring`, `back_out`;
-// MIT OR Apache-2.0, (c) the ArtCraft authors), matching `engine/easing.js`.
+// MIT OR Apache-2.0, (c) the ArtCraft authors).
 fn spring_at(time: f64, intensity: u32) -> f64 {
     let bounce = interpolate_intensity_anchors(0.0, 0.4, 0.8, intensity);
     let wave = (2.0 + 4.0 * bounce) * PI;
@@ -533,6 +531,126 @@ pub fn easing_at_or_linear(easing: Option<&EasingSpec>, time: f64, intensity: Op
     easing_at(spec, time, strength).unwrap_or_else(|_| time.clamp(0.0, 1.0))
 }
 
+/// Instantaneous position and velocity produced by the analytical spring physics solver.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpringSample {
+    pub value: f64,
+    pub velocity: f64,
+}
+
+/// Exact analytical damped harmonic oscillator solving
+/// `m * u''(t) + c * u'(t) + k * u(t) = 0` for `u(t) = value(t) - to` with
+/// `u(0) = from - to` and `u'(0) = initial_velocity`.
+///
+/// Handles all three physical regimes smoothly:
+/// - Underdamped (`zeta < 1`): oscillatory decay with natural overshoot
+/// - Critically damped (`zeta ~= 1`): fastest non-oscillating settle
+/// - Overdamped (`zeta > 1`): dual-exponential sluggish decay
+pub fn solve_spring(
+    spec: SpringPhysicsSpec,
+    from: f64,
+    to: f64,
+    t_secs: f64,
+    initial_velocity: f64,
+) -> SpringSample {
+    let from = if from.is_finite() { from } else { 0.0 };
+    let to = if to.is_finite() { to } else { from };
+    let v0 = if initial_velocity.is_finite() {
+        initial_velocity
+    } else {
+        0.0
+    };
+    if !t_secs.is_finite() || t_secs <= 0.0 {
+        return SpringSample {
+            value: from,
+            velocity: v0,
+        };
+    }
+
+    let k = if spec.stiffness.is_finite() {
+        spec.stiffness.clamp(1.0, 10_000.0)
+    } else {
+        180.0
+    };
+    let c = if spec.damping.is_finite() {
+        spec.damping.clamp(0.1, 1_000.0)
+    } else {
+        22.0
+    };
+    let m = if spec.mass.is_finite() {
+        spec.mass.clamp(0.05, 100.0)
+    } else {
+        1.0
+    };
+
+    let u0 = from - to;
+    if u0.abs() <= 1e-12 && v0.abs() <= 1e-12 {
+        return SpringSample {
+            value: to,
+            velocity: 0.0,
+        };
+    }
+
+    let omega0 = (k / m).sqrt();
+    let zeta = c / (2.0 * (k * m).sqrt());
+    let t = t_secs.min(60.0);
+
+    let (u, v) = if zeta < 1.0 - 1e-6 {
+        // Underdamped oscillator
+        let gamma = zeta * omega0;
+        let omega_d = omega0 * (1.0 - zeta * zeta).sqrt();
+        let a = u0;
+        let b = (v0 + gamma * u0) / omega_d;
+        let decay = (-gamma * t).exp();
+        let (sin_t, cos_t) = (omega_d * t).sin_cos();
+        let disp = decay * (a * cos_t + b * sin_t);
+        let vel = decay * ((-gamma * a + omega_d * b) * cos_t + (-gamma * b - omega_d * a) * sin_t);
+        (disp, vel)
+    } else if (zeta - 1.0).abs() <= 1e-6 {
+        // Critically damped oscillator
+        let a = u0;
+        let b = v0 + omega0 * u0;
+        let decay = (-omega0 * t).exp();
+        let disp = decay * (a + b * t);
+        let vel = decay * (b - omega0 * (a + b * t));
+        (disp, vel)
+    } else {
+        // Overdamped oscillator
+        let s = omega0 * (zeta * zeta - 1.0).sqrt();
+        let r1 = -zeta * omega0 + s;
+        let r2 = -zeta * omega0 - s;
+        let denom = (r1 - r2).max(1e-12);
+        let c1 = (v0 - r2 * u0) / denom;
+        let c2 = u0 - c1;
+        let e1 = (r1 * t).exp();
+        let e2 = (r2 * t).exp();
+        let disp = c1 * e1 + c2 * e2;
+        let vel = c1 * r1 * e1 + c2 * r2 * e2;
+        (disp, vel)
+    };
+
+    if u.abs() < 1e-6 && v.abs() < 1e-6 {
+        SpringSample {
+            value: to,
+            velocity: 0.0,
+        }
+    } else {
+        SpringSample {
+            value: to + u,
+            velocity: v,
+        }
+    }
+}
+
+/// Evaluates a normalized `[0 -> 1]` spring progress and velocity at elapsed time `t_secs`.
+pub fn spring_progress(
+    spec: SpringPhysicsSpec,
+    t_secs: f64,
+    normalized_initial_velocity: f64,
+) -> SpringSample {
+    solve_spring(spec, 0.0, 1.0, t_secs, normalized_initial_velocity)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -595,5 +713,62 @@ mod tests {
     fn intensity_validation_rejects_above_100() {
         assert!(normalize_intensity(101).is_err());
         assert!(easing_at(&EasingSpec::Named("smooth".to_string()), 0.5, 101).is_err());
+    }
+
+    #[test]
+    fn spring_solver_covers_underdamped_critical_and_overdamped_regimes() {
+        // Underdamped (zeta < 1): overshoots target 100.0
+        let under = SpringPhysicsSpec {
+            stiffness: 200.0,
+            damping: 10.0,
+            mass: 1.0,
+            initial_velocity: 0.0,
+        };
+        let mut max_under = 0.0_f64;
+        for step in 1..=100 {
+            let s = solve_spring(under, 0.0, 100.0, step as f64 * 0.01, 0.0);
+            max_under = max_under.max(s.value);
+        }
+        assert!(
+            max_under > 110.0,
+            "underdamped spring should overshoot target, max={max_under}"
+        );
+        let settled = solve_spring(under, 0.0, 100.0, 3.0, 0.0);
+        assert!((settled.value - 100.0).abs() < 0.1);
+
+        // Critically damped (zeta == 1): approaches 100 without overshoot
+        let critical = SpringPhysicsSpec {
+            stiffness: 100.0,
+            damping: 20.0,
+            mass: 1.0,
+            initial_velocity: 0.0,
+        };
+        for step in 1..=100 {
+            let s = solve_spring(critical, 0.0, 100.0, step as f64 * 0.01, 0.0);
+            assert!(
+                s.value <= 100.001,
+                "critically damped should not overshoot: {}",
+                s.value
+            );
+        }
+
+        // Overdamped (zeta > 1): approaches more slowly than critically damped
+        let over = SpringPhysicsSpec {
+            stiffness: 100.0,
+            damping: 40.0,
+            mass: 1.0,
+            initial_velocity: 0.0,
+        };
+        let s_crit = solve_spring(critical, 0.0, 100.0, 0.25, 0.0);
+        let s_over = solve_spring(over, 0.0, 100.0, 0.25, 0.0);
+        assert!(s_over.value < s_crit.value && s_over.value > 0.0);
+
+        // Non-zero initial velocity preserves initial momentum even when target reverses
+        let rev = solve_spring(critical, 100.0, 0.0, 0.02, 800.0);
+        assert!(
+            rev.value > 100.0,
+            "positive incoming velocity should carry past 100 before reversing, got {}",
+            rev.value
+        );
     }
 }

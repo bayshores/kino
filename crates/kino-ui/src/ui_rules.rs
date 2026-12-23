@@ -25,6 +25,8 @@ pub enum ControlRole {
     NewVideoAction,
     ShortcutsAccess,
     AgentActivityStatus,
+    ModelSwitcher,
+    ScreenRecorder,
 }
 
 impl ControlRole {
@@ -44,6 +46,8 @@ impl ControlRole {
             Self::NewVideoAction => "new video action",
             Self::ShortcutsAccess => "keyboard shortcuts button",
             Self::AgentActivityStatus => "live agent status meter",
+            Self::ModelSwitcher => "active model switcher",
+            Self::ScreenRecorder => "screen recorder control",
         }
     }
 }
@@ -820,6 +824,220 @@ mod tests {
             check_input_edit_surface("self.active_text_mut().map(std::mem::take)", "", "")
                 .iter()
                 .any(|e| e.contains("std::mem::take"))
+        );
+    }
+
+    /// R9: detect banned 4-corner frame brackets / registration ticks in stage wordmark SVGs or UI code.
+    fn check_corner_frame_brackets_svg(name: &str, svg: &str) -> Vec<String> {
+        let mut bad = Vec::new();
+        if svg.contains("{TICK}") {
+            bad.push(format!(
+                "  {name}: contains banned `{{TICK}}` corner-tick placeholder"
+            ));
+        }
+        for ch in ['\u{250c}', '\u{2510}', '\u{2514}', '\u{2518}'] {
+            if svg.contains(ch) {
+                bad.push(format!(
+                    "  {name}: contains banned corner-bracket glyph `{ch}`"
+                ));
+            }
+        }
+        // Detect banned registration/corner-bracket IDs.
+        let lower = svg.to_ascii_lowercase();
+        for banned_id in [
+            "id=\"corner",
+            "id=\"bracket",
+            "id=\"tick",
+            "id=\"registration",
+        ] {
+            if lower.contains(banned_id) {
+                bad.push(format!(
+                    "  {name}: contains banned corner-bracket group/element `{banned_id}`"
+                ));
+            }
+        }
+        // Detect 4+ open L-shaped corner tick `<path d="M ... L ... L ..."/>` paths (no close/curves).
+        // Legitimate 2D vector motif strokes (open curves/waves/slices inside `motif-paths`) are allowed.
+        let mut open_l_paths = 0usize;
+        for line in svg.lines() {
+            let trimmed = line.trim();
+            if let Some(start) = trimmed.find("d=\"") {
+                let rest = &trimmed[start + 3..];
+                if let Some(end) = rest.find('"') {
+                    let d = &rest[..end];
+                    let has_close = d.contains(['Z', 'z']);
+                    let has_curve = d.contains(['C', 'c', 'Q', 'q', 'A', 'a']);
+                    let l_count = d.matches('L').count() + d.matches('l').count();
+                    if !has_close && !has_curve && d.starts_with('M') && l_count == 2 {
+                        open_l_paths += 1;
+                    }
+                }
+            }
+        }
+        if open_l_paths >= 4 {
+            bad.push(format!(
+                "  {name}: contains {open_l_paths} open L-corner bracket paths"
+            ));
+        }
+        bad
+    }
+
+    /// R9: detect `{TICK}` or Unicode corner-bracket glyphs in Rust UI production code.
+    fn check_corner_frame_brackets_rs(file: &str, text: &str) -> Vec<String> {
+        let mut bad = Vec::new();
+        for (idx, line) in text.lines().enumerate() {
+            if line.trim_start().starts_with("#[cfg(test)]") {
+                break;
+            }
+            if is_comment(line) {
+                continue;
+            }
+            if line.contains("{TICK}") {
+                bad.push(format!(
+                    "  {file}:{}: contains banned `{{TICK}}` corner-tick replacement",
+                    idx + 1
+                ));
+            }
+            for ch in ['\u{250c}', '\u{2510}', '\u{2514}', '\u{2518}'] {
+                if line.contains(ch) {
+                    bad.push(format!(
+                        "  {file}:{}: contains banned corner-bracket glyph `{ch}`",
+                        idx + 1
+                    ));
+                }
+            }
+        }
+        bad
+    }
+
+    #[test]
+    fn no_corner_frame_brackets() {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let svg_dir = manifest.join("assets").join("stage-wordmarks");
+        let mut svgs: Vec<_> = fs::read_dir(&svg_dir)
+            .expect("read assets/stage-wordmarks")
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|x| x == "svg"))
+            .collect();
+        svgs.sort();
+        assert!(
+            !svgs.is_empty(),
+            "R9: expected stage-wordmark SVGs in {}",
+            svg_dir.display()
+        );
+
+        let mut bad = Vec::new();
+        for path in svgs {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let text = fs::read_to_string(&path).expect("read stage-wordmark svg");
+            bad.extend(check_corner_frame_brackets_svg(&name, &text));
+        }
+        for source in sources() {
+            let joined = source.lines.join("\n");
+            bad.extend(check_corner_frame_brackets_rs(&source.file, &joined));
+        }
+        assert_none(
+            "R9: four-corner frame brackets and registration ticks are permanently banned in kino UI \
+             and stage-wordmark SVGs.",
+            bad,
+        );
+
+        // Synthetic checks proving R9 catches banned patterns and passes clean filled glyph SVGs.
+        let bad_tick_svg =
+            "<svg><g fill=\"none\" stroke=\"{TICK}\"><path d=\"M 6 14 L 6 7 L 13 7\"/></g></svg>";
+        assert!(!check_corner_frame_brackets_svg("bad.svg", bad_tick_svg).is_empty());
+        let bad_four_l_svg = concat!(
+            "<svg>\n",
+            "  <path d=\"M 6 14 L 6 7 L 13 7\"/>\n",
+            "  <path d=\"M 90 7 L 97 7 L 97 14\"/>\n",
+            "  <path d=\"M 6 40 L 6 47 L 13 47\"/>\n",
+            "  <path d=\"M 90 47 L 97 47 L 97 40\"/>\n",
+            "</svg>"
+        );
+        assert!(!check_corner_frame_brackets_svg("corners.svg", bad_four_l_svg).is_empty());
+        assert!(
+            !check_corner_frame_brackets_rs(
+                "desk_wordmark.rs",
+                "raw.replace(\"{TICK}\", \"#fff\")"
+            )
+            .is_empty()
+        );
+        assert!(
+            !check_corner_frame_brackets_rs("desk_view.rs", "let s = \"\u{250c} title \u{2518}\";")
+                .is_empty()
+        );
+        let clean_svg = concat!(
+            "<svg viewBox=\"0 0 520 210\">",
+            "<g id=\"motif-paths\"><path id=\"m0\" d=\"M 20 100 C 120 40 240 160 460 95\" fill=\"none\" stroke=\"#ffffff\"/></g>",
+            "<g id=\"hero-glyphs\"><path id=\"h0\" d=\"M10 10L90 10L90 90Z\" fill=\"#ffffff\"/></g>",
+            "</svg>"
+        );
+        assert!(check_corner_frame_brackets_svg("clean.svg", clean_svg).is_empty());
+    }
+
+    /// R10: detect banned CSS-looking glowy radial-gradient orb backgrounds in stage/canvas views.
+    fn check_glowy_orb_backgrounds(file: &str, text: &str) -> Vec<String> {
+        let mut bad = Vec::new();
+        for (idx, line) in text.lines().enumerate() {
+            if line.trim_start().starts_with("#[cfg(test)]") {
+                break;
+            }
+            if is_comment(line) {
+                continue;
+            }
+            if line.contains("RadialGradient") {
+                bad.push(format!(
+                    "  {file}:{}: banned RadialGradient orb shader in stage/canvas background",
+                    idx + 1
+                ));
+            }
+            if file == "desk_view.rs"
+                && [
+                    "studio_atmosphere_image",
+                    "ATMOSPHERE_DARK",
+                    "ATMOSPHERE_LIGHT",
+                ]
+                .iter()
+                .any(|needle| line.contains(needle))
+            {
+                bad.push(format!(
+                    "  {file}:{}: banned glowy atmosphere orb helper",
+                    idx + 1
+                ));
+            }
+        }
+        bad
+    }
+
+    #[test]
+    fn no_glowy_orb_backgrounds() {
+        let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut bad = Vec::new();
+        for file in ["desk_view.rs", "stage.rs", "new_video.rs", "projects.rs"] {
+            let text = fs::read_to_string(src_dir.join(file)).expect("read ui source");
+            bad.extend(check_glowy_orb_backgrounds(file, &text));
+        }
+        assert_none(
+            "R10: CSS-looking glowy RadialGradient background orbs are permanently banned in kino UI. \
+             Use clean matte cinema surfaces and real moving content instead.",
+            bad,
+        );
+
+        // Synthetic checks proving R10 catches banned orb shaders and passes clean matte code.
+        assert!(
+            !check_glowy_orb_backgrounds("desk_view.rs", "let g = RadialGradient::new();")
+                .is_empty()
+        );
+        assert!(
+            !check_glowy_orb_backgrounds(
+                "desk_view.rs",
+                "let img = studio_atmosphere_image(true);"
+            )
+            .is_empty()
+        );
+        assert!(
+            check_glowy_orb_backgrounds("desk_view.rs", "div().size_full().bg(pal.surface)")
+                .is_empty()
         );
     }
 }

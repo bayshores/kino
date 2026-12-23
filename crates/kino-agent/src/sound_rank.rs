@@ -1,6 +1,5 @@
-//! Found sound effects ranked by how they sound, and the person's sound taste, as the original's
-//! `sfx-rank.mjs` (rankSounds), `inspire.mjs` (soundRanks) and `songTaste.mjs` (createSongTaste,
-//! kept for sounds in `<data>/sound-taste.json`).
+//! Ranks found sound effects by audio similarity and user sound taste (persisted in
+//! `<data>/sound-taste.json`).
 //!
 //! Each measured sound effect carries CLAP's vector of its sounding stretch (inspire_sounds.rs,
 //! when the model is installed). A search's words become a CLAP text prompt ("door knock" becomes
@@ -50,7 +49,7 @@ static RANKS: Mutex<VecDeque<(String, Value)>> = Mutex::new(VecDeque::new());
 /// One taste or word-cache write at a time.
 static WRITES: Mutex<()> = Mutex::new(());
 
-/// JavaScript's `Math.round`.
+/// Rounds to the nearest integer with halves rounded toward +infinity.
 fn js_round(value: f64) -> i64 {
     (value + 0.5).floor() as i64
 }
@@ -308,7 +307,7 @@ pub(crate) fn rank_sounds(
     kept.into_iter().map(|(row, _)| row).collect()
 }
 
-/// Ranked rows as the original's ranks: `{id: {id, match, taste, score, alike?, why?, order}}`.
+/// Serializes ranked rows as `{id: {id, match, taste, score, alike?, why?, order}}`.
 fn ranks_value(rows: &[Ranked]) -> Value {
     let mut out = Map::new();
     for (index, row) in rows.iter().enumerate() {
@@ -497,6 +496,65 @@ pub(crate) fn sound_ranks(data_dir: &Path, query: &str, ids: &[String]) -> Value
     ranks
 }
 
+/// Cosine similarity between two CLAP embedding vectors (returns `0.0` for empty or mismatched
+/// dimensions).
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn clap_vector_similarity(a: &[f32], b: &[f32]) -> f32 {
+    if a.is_empty() || a.len() != b.len() {
+        return 0.0;
+    }
+    let na = l2_normalize(a);
+    let nb = l2_normalize(b);
+    dot(&na, &nb).clamp(-1.0, 1.0)
+}
+
+/// Rank candidate sounds directly against a 512-d CLAP audio prototype vector from
+/// `SoundDna.accents`, preserving user taste (`use`/`no`), near-duplicate folding, and hit-shape
+/// penalties.
+pub(crate) fn rank_sounds_by_clap_vector(
+    entries: &[Entry],
+    prototype: &[f32],
+    taste: &Taste,
+    label_hint: &str,
+) -> Vec<Ranked> {
+    if prototype.is_empty() {
+        return rank_sounds(entries, None, taste, label_hint);
+    }
+    rank_sounds(entries, Some(prototype), taste, label_hint)
+}
+
+/// Read all measured `inspire kind:"sounds"` records cached under `<data_dir>/inspire/sounds/`,
+/// decoded with their optional 512-d CLAP embedding vectors.
+pub(crate) fn list_inspired_sound_entries(
+    data_dir: &Path,
+) -> Vec<(crate::inspire_sounds::SoundRef, Option<Vec<f32>>)> {
+    let dir = data_dir.join("inspire").join("sounds");
+    let Ok(read_dir) = fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for entry in read_dir.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(bytes) = fs::read(&path) else {
+            continue;
+        };
+        let Ok(record) = serde_json::from_slice::<crate::inspire_sounds::SoundRef>(&bytes) else {
+            continue;
+        };
+        let vector = record
+            .sound
+            .as_ref()
+            .and_then(|s| s.embedding.as_ref())
+            .and_then(|emb| stored_vector(&json!(emb)));
+        found.push((record, vector));
+    }
+    found.sort_by(|a, b| a.0.id.cmp(&b.0.id));
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -547,5 +605,44 @@ mod tests {
             (rows.len(), rows[0].alike.clone()),
             (1, vec!["yt:d".to_string()])
         );
+    }
+
+    #[test]
+    fn clap_prototype_vector_ranks_contrasting_sfx_profiles() {
+        let mut foley_proto = vec![0.0_f32; 512];
+        foley_proto[0] = 1.0;
+        foley_proto[1] = 0.25;
+        let mut sub_proto = vec![0.0_f32; 512];
+        sub_proto[256] = 1.0;
+        sub_proto[257] = 0.35;
+
+        let mut foley_cand = vec![0.0_f32; 512];
+        foley_cand[0] = 0.96;
+        foley_cand[1] = 0.28;
+        let mut sub_cand = vec![0.0_f32; 512];
+        sub_cand[256] = 0.95;
+        sub_cand[257] = 0.31;
+
+        let entries = [
+            Entry {
+                id: "sfx:paper-click".into(),
+                vector: Some(foley_cand),
+                seconds: 0.35,
+                onsets: 1,
+            },
+            Entry {
+                id: "sfx:sub-impact".into(),
+                vector: Some(sub_cand),
+                seconds: 0.70,
+                onsets: 1,
+            },
+        ];
+        let ranked_a =
+            rank_sounds_by_clap_vector(&entries, &foley_proto, &Taste::default(), "foley click");
+        let ranked_b =
+            rank_sounds_by_clap_vector(&entries, &sub_proto, &Taste::default(), "sub impact");
+        assert_eq!(ranked_a[0].id, "sfx:paper-click");
+        assert_eq!(ranked_b[0].id, "sfx:sub-impact");
+        assert!(clap_vector_similarity(&foley_proto, &sub_proto).abs() < 0.05);
     }
 }

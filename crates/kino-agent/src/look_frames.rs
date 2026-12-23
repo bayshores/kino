@@ -12,8 +12,9 @@ use kino_ops::world_matrix_of;
 use kino_quality::check_view::ink_box;
 use kino_render_gpu::ffmpeg_pipe::RgbaFrameBuffer;
 use kino_render_gpu::fit;
+use kino_render_gpu::key_frames::key_frames;
 use kino_render_gpu::look::{
-    CropRect, FRAMES_MOST, LookCanvas, LookTile, PAGE_WIDTH, SHEET_FRAMES, STRIP_TILES,
+    CropRect, FRAMES_MOST, LookCanvas, LookTile, PAGE_WIDTH, SHEET_FRAMES, STRIP_TILES, TILE_GAP,
     TILE_LONG_EDGE, TIMES_MOST, ZOOM_EDGE, changed_pixels, compose_sheet, even_times,
     render_single_frame, sheet_times, tile_size,
 };
@@ -25,8 +26,8 @@ use serde_json::{Value, json};
 
 use crate::look::cache_picture;
 use crate::look_plan::{
-    Crop, SHOT_MOST_TILES, Span, clip_to_unit, columns_for, every_nth, grid_cells, probe_times,
-    sec, shot_tiles, span_picks, spans_of_flags, times_edge, times_plan, times_tile,
+    Crop, Every, SHOT_MOST_TILES, Span, clip_to_unit, columns_for, every_nth, grid_cells,
+    probe_times, sec, shot_tiles, span_picks, spans_of_flags, times_edge, times_plan, times_tile,
 };
 use crate::refs::{RefKind, RefResolver, document_objects, ref_name};
 use crate::stage_media::StageMedia;
@@ -38,10 +39,19 @@ pub(crate) const FRAME_MODES: [&str; 9] = [
 
 /// Two pictures differ when at least this many pixels do (fewer is the renderer's own noise).
 const CHANGED_PIXELS: usize = 8;
-/// The longest edge `frame` draws.
-const FRAME_EDGE: u32 = 1280;
+/// The longest edge `frame` and `zoom` draw: a 1080p video at its full size.
+const FRAME_EDGE: u32 = 1920;
+/// The longest edge `source` draws.
+const SOURCE_EDGE: u32 = 1280;
 /// Clips on one page of `source`, and the height of their pictures.
 const CLIPS_A_PAGE: usize = 7;
+/// The most chosen times `source` draws of one file in one picture.
+const SOURCE_TIMES: usize = 24;
+/// A film this long is shown whole on one sheet, from its key frames.
+const FILM_SECONDS: f64 = 60.0;
+/// The pictures of that sheet (whole rows of them) and their long edge: 8 across a 16:9 page.
+const FILM_FRAMES: usize = 96;
+const FILM_EDGE: u32 = 192;
 const CLIP_HEIGHT: u32 = 120;
 const CLIP_FRAMES: usize = 6;
 const WHITE: [u8; 4] = [0xff, 0xff, 0xff, 0xff];
@@ -165,6 +175,7 @@ impl<'a> LookAt<'a> {
             "sheet" => self.sheet(),
             "frame" => self.frame(),
             "frames" => self.frames(),
+            "zoom" if self.text("layer").is_none() && !self.input["crop"].is_null() => self.frame(),
             "zoom" => self.zoom(),
             "strip" => self.strip(),
             "compare" => self.compare(),
@@ -225,6 +236,22 @@ impl<'a> LookAt<'a> {
             .map(|w| w.round().clamp(2.0, 4096.0) as u32)
     }
 
+    /// The part of the scene `crop` asks for.
+    fn asked_crop(&self, scene: &Scene) -> Result<Option<Crop>, AgentError> {
+        if self.input["crop"].is_null() {
+            return Ok(None);
+        }
+        let size = (scene.width, scene.height);
+        Crop::asked(&self.input["crop"], size)
+            .map(Some)
+            .ok_or_else(|| {
+                bad(format!(
+                    "crop is [x, y, width, height] in the scene's pixels, inside {}x{}.",
+                    size.0, size.1
+                ))
+            })
+    }
+
     /// `times` as a list, or as the text `1, 1.5, 2` the command sends.
     fn asked_times(&self) -> Result<Option<Vec<f64>>, AgentError> {
         let times: Option<Vec<f64>> = match &self.input["times"] {
@@ -255,8 +282,12 @@ impl<'a> LookAt<'a> {
     }
 
     fn resolve(&self, raw: &str, kind: RefKind) -> Result<String, AgentError> {
-        RefResolver::new(self.doc, self.codes)
-            .resolve(raw, kind)
+        let resolver = RefResolver::new(self.doc, self.codes);
+        let near = (self.text("scene").or_else(|| self.text("sceneId")))
+            .and_then(|scene| resolver.resolve(scene, RefKind::Scene).ok())
+            .unwrap_or_default();
+        resolver
+            .resolve_near(&near, raw, kind)
             .map_err(|e| AgentError::NotFound(e.message))
     }
 
@@ -518,21 +549,49 @@ impl<'a> LookAt<'a> {
             Some(_) => ((asked * self.rate()).round() / self.rate()).min(scene.duration),
             None => asked,
         };
+        let shots = [Shot::new(scene, time)];
+        let long = scene.width.max(scene.height);
+        if let Some(crop) = self.asked_crop(scene)? {
+            // At 100 percent, so its pixels are the exported file's, unless a width is asked for.
+            let scale = self
+                .width()
+                .map_or(1.0, |width| f64::from(width) / crop.width)
+                .min(2.0)
+                .min(f64::from(FRAME_EDGE) / crop.width.max(crop.height))
+                .min(4096.0 / long);
+            let edge = (long * scale).round().max(2.0) as u32;
+            let frame = self.draw(self.doc, &shots, |_| edge)?.remove(0);
+            let part = crop.in_frame(&frame, scene.width);
+            let mut canvas = LookCanvas::dark(part.width, part.height)?;
+            canvas.draw_rgba(&frame, Some(part), 0, 0, part.width, part.height)?;
+            let text = format!(
+                "frame {} @{}s crop {crop} at {}%",
+                self.name(&scene.id),
+                sec(time),
+                (scale * 100.0).round()
+            );
+            let extra = json!({ "at": time, "crop": crop.json() });
+            return Ok(Looked {
+                answer: self.answer("frame", &[canvas.into_rgba()], text, extra)?,
+                seen: self.seen(&scene.id, "frame", &shots),
+            });
+        }
         let most = (f64::from(FRAME_EDGE) * (scene.width / scene.height).min(1.0)) as u32;
         let wanted = self
             .width()
             .unwrap_or(scene.width.min(480.0) as u32)
             .max(64);
         let width = wanted.min(most);
-        let edge = (f64::from(width) * scene.width.max(scene.height) / scene.width).round() as u32;
-        let shots = [Shot::new(scene, time)];
+        let edge = (f64::from(width) * long / scene.width).round() as u32;
         let frames = self.draw(self.doc, &shots, |_| edge)?;
         let text = format!(
             "frame {} @{}s {width}px{}",
             self.name(&scene.id),
             sec(time),
             if wanted > width {
-                format!(" (at most {FRAME_EDGE} px on the long edge; zoom {{layer}} shows detail)")
+                format!(
+                    " (at most {FRAME_EDGE} px on the long edge; crop:[x,y,w,h] shows a part at 100%)"
+                )
             } else {
                 String::new()
             }
@@ -543,7 +602,7 @@ impl<'a> LookAt<'a> {
         })
     }
 
-    /// Every output frame of a stretch, 6 to a row.
+    /// Every output frame of a stretch, 6 to a row (as many as fit at the asked `width`).
     fn frames(&self) -> Result<Looked, AgentError> {
         let scene = self.scene;
         let rate = self.rate();
@@ -563,13 +622,12 @@ impl<'a> LookAt<'a> {
         if to < from {
             return Err(bad("from must be before to."));
         }
-        if self.text("layer").is_some() {
+        if self.text("layer").is_some() || self.width().is_some() || !self.input["crop"].is_null() {
             return self.times("frames");
         }
         let (times, rest) = every_nth(from, to, 1, FRAMES_MOST, rate);
         let shots = labeled_frames(scene, &times, rate);
-        let edge = self.width().unwrap_or(TILE_LONG_EDGE).clamp(96, 480);
-        let page = self.page(&shots, edge, Some(6))?;
+        let page = self.page(&shots, TILE_LONG_EDGE, Some(6))?;
         let mut text = format!(
             "frames {} {}-{}s: {} frames at {} fps, 6 a row",
             self.name(&scene.id),
@@ -596,7 +654,7 @@ impl<'a> LookAt<'a> {
     }
 
     /// Chosen times (`times`, or every n-th frame), on as few pages as fit, cropped to a layer
-    /// when one is named.
+    /// when one is named, or to `crop`.
     fn times(&self, mode: &str) -> Result<Looked, AgentError> {
         let (scene, layer) = match self.text("layer") {
             Some(raw) => {
@@ -614,17 +672,21 @@ impl<'a> LookAt<'a> {
             }
             None => {
                 let every = match &self.input["every"] {
-                    Value::Null | Value::Bool(true) => 1,
-                    value => value.as_f64().filter(|n| *n >= 1.0).ok_or_else(|| {
-                        bad("every is a whole number of frames, 1 or more: every:4 draws every 4th frame from from to to.")
-                    })? as usize,
+                    Value::Null => Every::Frames(1),
+                    value => Every::of(value).ok_or_else(|| bad(Every::HELP))?,
                 };
                 let from = match self.seconds("from", scene)? {
                     Some(from) => from,
                     None => self.moment(scene)?.unwrap_or(0.0),
                 };
-                let to = self.seconds("to", scene)?.unwrap_or(scene.duration);
-                every_nth(from, to.max(from), every, usize::MAX, rate).0
+                let to = match self.seconds("to", scene)? {
+                    Some(to) => to,
+                    None if self.input["every"].is_null() => {
+                        (from + (FRAMES_MOST - 1) as f64 / rate).min(scene.duration)
+                    }
+                    None => scene.duration,
+                };
+                every.times(from, to.max(from), usize::MAX, rate).0
             }
         };
         if times.len() > TIMES_MOST {
@@ -632,21 +694,24 @@ impl<'a> LookAt<'a> {
         }
         let crop = match layer {
             Some(layer) => Some(self.crop_of(scene, layer, &times)?),
-            None => None,
+            None => self.asked_crop(scene)?,
         };
 
         let size = (scene.width, scene.height);
         let (tile_px, scale) = if mode == "frame" && times.len() <= 4 {
             let gaps = 4 * (times.len() as u32 - 1);
-            let fit = (PAGE_WIDTH - gaps) / times.len() as u32;
+            let fit = match times.len() {
+                1 => FRAME_EDGE,
+                count => (PAGE_WIDTH - gaps) / count as u32,
+            };
             let wanted = self.width().unwrap_or(scene.width.min(480.0) as u32);
             times_tile(size, crop, Err(wanted.max(64).min(fit).min(FRAME_EDGE)))
         } else {
-            let edge = match self.width() {
-                Some(width) => width.clamp(96, 480),
-                None => times_edge(times.len(), size, crop),
+            let asked = match self.width() {
+                Some(width) => Err(width.clamp(64, PAGE_WIDTH)),
+                None => Ok(times_edge(times.len(), size, crop)),
             };
-            times_tile(size, crop, Ok(edge))
+            times_tile(size, crop, asked)
         };
         let plan = times_plan(times.len(), tile_px);
         let mut not_drawn = times.split_off(plan.shown);
@@ -673,11 +738,13 @@ impl<'a> LookAt<'a> {
             .collect::<Result<Vec<_>, _>>()?;
 
         let mut text = format!("{mode} {}", self.name(&scene.id));
-        if let (Some(layer), Some(crop)) = (layer, crop) {
-            text.push_str(&format!(
+        match (layer, crop) {
+            (Some(layer), Some(crop)) => text.push_str(&format!(
                 " cropped to {} ({crop}, its part on screen at any of the times)",
                 self.name(&layer.id)
-            ));
+            )),
+            (None, Some(crop)) => text.push_str(&format!(" crop {crop}")),
+            _ => {}
         }
         text.push_str(&format!(
             ": {} on {}, tiles {}x{}, each labeled time and frame number at {} fps: {}",
@@ -690,12 +757,14 @@ impl<'a> LookAt<'a> {
         ));
         let mut next = None;
         if !not_drawn.is_empty() {
-            let layer = self
-                .text("layer")
-                .map_or(String::new(), |raw| format!(", layer:{}", json!(raw)));
+            let kept: String = ["layer", "crop", "width"]
+                .iter()
+                .filter(|key| !self.input[**key].is_null())
+                .map(|key| format!(", {key}:{}", self.input[*key]))
+                .collect();
             let count = not_drawn.len();
             let call = format!(
-                "look {{mode:\"frames\", times:[{}]{layer}}}",
+                "look {{mode:\"frames\", times:[{}]{kept}}}",
                 listed(&not_drawn[..count.min(TIMES_MOST)]).replace(' ', ", ")
             );
             text.push_str(&format!(
@@ -724,7 +793,8 @@ impl<'a> LookAt<'a> {
         };
         let crop = self.crop_of(scene, layer, &[time])?;
         let long = crop.width.max(crop.height);
-        let detail = (f64::from(ZOOM_EDGE) / long).max(scene.width.min(480.0) / scene.width);
+        // Never under the video's own size, unless the layer is too big for one picture.
+        let detail = (f64::from(ZOOM_EDGE) / long).max(1.0);
         let scale = detail
             .min(2.0)
             .min(4096.0 / scene.width.max(scene.height))
@@ -780,7 +850,13 @@ impl<'a> LookAt<'a> {
         let raw = self.text("anim").ok_or_else(|| {
             bad("strip needs anim (an animation name, code, or layer.kind such as cta.in).")
         })?;
-        let id = self.resolve(raw, RefKind::Animation)?;
+        let layer = match self.text("layer") {
+            Some(layer) => Some(self.resolve(layer, RefKind::Layer)?),
+            None => None,
+        };
+        let id = RefResolver::new(self.doc, self.codes)
+            .resolve_animation(raw, layer.as_deref())
+            .map_err(|e| AgentError::NotFound(e.message))?;
         let objects = document_objects(self.doc);
         let (scene, layer, animation, _, offset) = objects
             .animations
@@ -1039,7 +1115,10 @@ impl<'a> LookAt<'a> {
             })
             .map(|variant| variant.set.clone())
             .ok_or_else(|| {
-                AgentError::NotFound(format!("{} has no variants.", self.name(&self.scene.id)))
+                AgentError::NotFound(format!(
+                    "{} has no variants. To try GPU programs on a layer: look {{mode:\"variants\", layer, programs:[{{code}}, ...]}}.",
+                    self.name(&self.scene.id)
+                ))
             })?;
         let members: Vec<(&Scene, &kino_schema::SceneVariant)> = self
             .doc
@@ -1115,7 +1194,10 @@ impl<'a> LookAt<'a> {
                 Ok((scene, layer))
                     if matches!(layer.layer_type, LayerType::Video | LayerType::Image) =>
                 {
-                    if layer.layer_type == LayerType::Video && !self.input["times"].is_null() {
+                    let asks = |key: &str| !self.input[key].is_null();
+                    if layer.layer_type == LayerType::Video
+                        && ["times", "from", "to"].into_iter().any(asks)
+                    {
                         self.one_clip(&self.record(&layer.src)?)?
                     } else {
                         self.layer_source(scene, layer)?
@@ -1161,12 +1243,93 @@ impl<'a> LookAt<'a> {
         )
     }
 
+    /// The part of a clip `from` and `to` name, else all of it.
+    fn part_of(&self, clip: &Clip) -> Result<(f64, f64), AgentError> {
+        let time = |key: &str, other: f64| {
+            crate::footage_finder::number(self.input.get(key))
+                .map_or(other, |t| t.clamp(0.0, clip.duration))
+        };
+        let (from, to) = (time("from", 0.0), time("to", clip.duration));
+        if to - from < 0.1 {
+            return Err(bad(format!(
+                "from {from} to {to} is no part of {}: from comes before to, in seconds of the file.",
+                clip.described()
+            )));
+        }
+        Ok((from, to))
+    }
+
+    /// A long film, or a part of it, as one sheet of its key frames: every moment of it in one
+    /// picture without decoding the film. `None` when it has too few key frames for that.
+    fn whole_film(
+        &self,
+        clip: &Clip,
+        (from, to): (f64, f64),
+    ) -> Result<Option<ToolResponse>, AgentError> {
+        let (w, h, _) = tile_size(clip.width, clip.height, FILM_EDGE);
+        let fit = |side: u32| ((PAGE_WIDTH + TILE_GAP) / (side + TILE_GAP)).max(1) as usize;
+        let columns = fit(w);
+        let most = columns * FILM_FRAMES.div_ceil(columns).min(fit(h));
+        let id = clip.src.rsplit('/').next().unwrap_or(clip.src);
+        let file = self.media.library().media_path(id);
+        // A file FFmpeg cannot read this way is drawn like any other clip.
+        let config = kino_render_gpu::FfmpegPipeConfig::default();
+        let frames = key_frames(&config, &file, (from, to), (w, h), most).unwrap_or_default();
+        if frames.len() <= SHEET_FRAMES {
+            return Ok(None);
+        }
+        let tenth = |t: f64| (t * 10.0).round() / 10.0;
+        let times: Vec<f64> = frames.iter().map(|(time, _)| tenth(*time)).collect();
+        let tiles = frames
+            .into_iter()
+            .zip(&times)
+            .map(|((_, frame), time)| tile(frame, format!("{time}s"), (w, h)))
+            .collect::<Result<Vec<_>, _>>()?;
+        let page = compose_sheet(&tiles, columns, w, h)?;
+        let every = tenth((to - from) / tiles.len() as f64);
+        let whole = from <= 0.0 && to >= clip.duration;
+        let next = format!(
+            "look {{mode:\"source\", layer:{}, from:{}, to:{}}}",
+            json!(clip.name),
+            tenth(from + (to - from) / 4.0),
+            tenth(from + (to - from) / 2.0)
+        );
+        let text = format!(
+            "source {}: {} on one sheet, {} frames, one about every {every} s, each marked with its second in the file.\nExact frames: times:[...] (file seconds). A closer look at one part: {next}",
+            clip.described(),
+            if whole {
+                "the whole film".to_string()
+            } else {
+                format!("{} to {} s", tenth(from), tenth(to))
+            },
+            tiles.len()
+        );
+        let data = json!({ "file": clip.json(), "times": times });
+        self.answer("source", &[page], text, data).map(Some)
+    }
+
     fn one_clip(&self, clip: &Clip) -> Result<ToolResponse, AgentError> {
         let last = (clip.duration - 1.0 / 30.0).max(0.0);
+        let (from, to) = match clip.video {
+            true => self.part_of(clip)?,
+            false => (0.0, clip.duration),
+        };
+        if clip.video
+            && self.input["times"].is_null()
+            && to - from >= FILM_SECONDS / 2.0
+            && clip.duration >= FILM_SECONDS
+            && let Some(sheet) = self.whole_film(clip, (from, to))?
+        {
+            return Ok(sheet);
+        }
+        let mut not_drawn = Vec::new();
         let times: Vec<f64> = match self.asked_times()? {
-            Some(times) => times.iter().take(24).map(|t| sec(t.min(last))).collect(),
+            Some(mut times) => {
+                not_drawn = times.split_off(times.len().min(SOURCE_TIMES));
+                times.iter().map(|t| sec(t.min(last))).collect()
+            }
             None if clip.video => (0..SHEET_FRAMES)
-                .map(|i| sec((i as f64 + 0.5) / SHEET_FRAMES as f64 * clip.duration))
+                .map(|i| sec(from + (i as f64 + 0.5) / SHEET_FRAMES as f64 * (to - from)))
                 .collect(),
             None => vec![0.0],
         };
@@ -1181,17 +1344,32 @@ impl<'a> LookAt<'a> {
             .map(|(frame, shot)| tile(frame, shot.label.clone(), (w, h)))
             .collect::<Result<Vec<_>, _>>()?;
         let page = compose_sheet(&tiles, columns_for(tiles.len(), w, h), w, h)?;
-        let text = format!(
+        let mut text = format!(
             "source {}: file {} s.\nExact frames: times:[...] (file seconds). For a crop, add it as a layer and look {{mode:\"source\", layer, t}}.",
             clip.described(),
             listed(&times).replace(' ', ", ")
         );
-        self.answer(
-            "source",
-            &[page],
-            text,
-            json!({ "file": clip.json(), "times": times }),
-        )
+        let mut data = json!({ "file": clip.json(), "times": times });
+        let mut next = None;
+        if !not_drawn.is_empty() {
+            let left = &not_drawn[..not_drawn.len().min(SOURCE_TIMES)];
+            let call = format!(
+                "look {{mode:\"source\", layer:{}, times:[{}]}}",
+                json!(clip.name),
+                listed(left).replace(' ', ", ")
+            );
+            text.push_str(&format!(
+                "\nnot drawn: {} ({SOURCE_TIMES} a picture); {call}",
+                plural(not_drawn.len(), "more time")
+            ));
+            data["notDrawn"] = json!(rounded(&not_drawn));
+            next = Some(call);
+        }
+        let mut answer = self.answer("source", &[page], text, data)?;
+        if next.is_some() {
+            answer.next = next;
+        }
+        Ok(answer)
     }
 
     /// source {ref:"F1"} (or `F1.3` for one shot): a scanned video's saved shot sheet
@@ -1199,8 +1377,8 @@ impl<'a> LookAt<'a> {
     /// is opened: the scan keeps the stills.
     fn footage_sheet(&self, asked: &str) -> Result<ToolResponse, AgentError> {
         use crate::footage_finder::{
-            Ref, SHEET_COLUMNS, SHEET_ROWS, call_text, candidates_of, clean_shot, footage_of,
-            parse_ref, scan_call, shot_line, stamp, text_of,
+            Ref, SHEET_COLUMNS, SHEET_SHOTS, call_text, candidates_of, clean_shot, cut_still,
+            footage_of, parse_ref, scan_call, shot_line, stamp, still_numbers, text_of,
         };
         // If `asked` is a found clip shot code already imported (e.g. `F1.3`), show that clip.
         if let Some(record) = self.record_named(asked)
@@ -1263,12 +1441,47 @@ impl<'a> LookAt<'a> {
         };
         let shots: Vec<&Value> = scan["shots"].as_array().into_iter().flatten().collect();
         let by_number = |n: u64| shots.iter().find(|s| s["n"].as_u64() == Some(n)).copied();
-        let order: Vec<u64> = scan["sheet"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_u64)
-            .collect();
+        let order = still_numbers(&scan);
+        // What the sheet shows: the shot asked, a page of every shot in time order, or the best.
+        let mut by_time = shots.clone();
+        by_time.sort_by(|a, b| {
+            let start = |s: &Value| s["start"].as_f64().unwrap_or(0.0);
+            start(a).total_cmp(&start(b))
+        });
+        let pages = by_time.len().div_ceil(SHEET_SHOTS).max(1);
+        let asked_page = self.input["page"]
+            .as_u64()
+            .map(|p| (p as usize).clamp(1, pages));
+        let shown: Vec<&Value> = if let Some(shot) = focus_shot.and_then(by_number) {
+            vec![shot]
+        } else if let Some(page) = asked_page {
+            by_time
+                .iter()
+                .skip((page - 1) * SHEET_SHOTS)
+                .take(SHEET_SHOTS)
+                .copied()
+                .collect()
+        } else {
+            scan["sheet"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_u64)
+                .filter_map(by_number)
+                .take(SHEET_SHOTS)
+                .collect()
+        };
+        let unfinished = scan["partial"].is_object().then(|| {
+            let time = |key: &str| {
+                crate::footage_finder::clock_of(scan["partial"][key].as_f64().unwrap_or(0.0))
+            };
+            format!(
+                "Scan unfinished: {} of {} measured, {} shots ready. Send library {{topic:\"footage\", scan:\"{code}\"}} again for the rest.",
+                time("looked"),
+                time("of"),
+                shots.len()
+            )
+        });
         let picture = (order.iter().any(|n| by_number(*n).is_some()))
             .then(|| crate::footage_scans::sheet_path(self.data_dir, &id))
             .flatten()
@@ -1305,83 +1518,105 @@ impl<'a> LookAt<'a> {
         .take(70)
         .collect();
         let Some(picture) = picture else {
-            let best: Vec<&&Value> = shots.iter().take(SHEET_COLUMNS * SHEET_ROWS).collect();
+            let best: Vec<&&Value> = if asked_page.is_some() {
+                shown.iter().collect()
+            } else {
+                shots.iter().take(SHEET_SHOTS).collect()
+            };
             let mut lines = vec![format!(
-                "{code} \"{title}\" has no saved shot sheet (its stills could not be drawn). Its best shots:"
+                "{code} \"{title}\" has no saved shot sheet (its stills could not be drawn). {}:",
+                match asked_page {
+                    Some(page) => format!("Page {page} of {pages}, every shot in time order"),
+                    None => "Its best shots".to_string(),
+                }
             )];
             lines.extend(best.iter().map(|s| shot_line(&code, s)));
             let numbers: Vec<Value> = best.iter().map(|s| s["n"].clone()).collect();
             let data = json!({ "mode": "source", "rev": self.rev, "ref": code, "id": id, "shots": numbers });
             return Ok(ToolResponse::ok(data, lines.join("\n")).with_next(next));
         };
-        // scan.sheet lists the shot of each still in the jpg, in order; one with no shot is left out.
-        let (tile_w, tile_h) = (
-            picture.width() / SHEET_COLUMNS as u32,
-            picture.height() / SHEET_ROWS as u32,
-        );
         let mut tiles = Vec::new();
         let mut lines = Vec::new();
         let mut labels = Vec::new();
-        for (index, n) in order.iter().enumerate().take(SHEET_COLUMNS * SHEET_ROWS) {
-            if let Some(wanted_n) = focus_shot
-                && *n != wanted_n
-            {
-                continue;
-            }
-            let Some(shot) = by_number(*n) else {
+        let mut size = (0, 0);
+        for shot in &shown {
+            let Some(n) = shot["n"].as_u64() else {
                 continue;
             };
-            let (x, y) = (
-                (index % SHEET_COLUMNS) as u32 * tile_w,
-                (index / SHEET_COLUMNS) as u32 * tile_h,
-            );
-            let cut = image::imageops::crop_imm(&picture, x, y, tile_w, tile_h).to_image();
+            lines.push(shot_line(&code, shot));
+            let Some(index) = order.iter().position(|k| *k == n) else {
+                continue;
+            };
+            let cut = cut_still(&picture, index, order.len());
+            size = cut.dimensions();
             let frame = RgbaFrameBuffer {
-                width: tile_w,
-                height: tile_h,
+                width: size.0,
+                height: size.1,
                 data: cut.into_raw(),
             };
             let start = shot["start"].as_f64().unwrap_or(0.0);
             let label = format!("{code}.{n} {}", stamp(start));
-            tiles.push(tile(frame, label.clone(), (tile_w, tile_h))?);
-            lines.push(shot_line(&code, shot));
+            tiles.push(tile(frame, label.clone(), size)?);
             labels.push(label);
         }
         let count = tiles.len();
-        if count == 0
-            && let Some(wanted_n) = focus_shot
+        if let Some(wanted_n) = focus_shot
+            && count == 0
         {
-            let matched = by_number(wanted_n);
             let mut text = vec![format!(
                 "{code}.{wanted_n} \"{title}\": shot {wanted_n} is not in the saved shot sheet."
             )];
-            if let Some(shot) = matched {
-                text.push(shot_line(&code, shot));
-            }
+            text.extend(lines);
             return Ok(ToolResponse::ok(
                 json!({ "mode": "source", "rev": self.rev, "ref": format!("{code}.{wanted_n}"), "id": id }),
                 text.join("\n"),
             )
             .with_next(next));
         }
-        let page = compose_sheet(&tiles, SHEET_COLUMNS.min(count.max(1)), tile_w, tile_h)?;
-        let mut text = vec![format!(
-            "{code} \"{title}\" shot sheet: the best {count} shot{}, each labeled with its code and start in the video:",
-            if count == 1 { "" } else { "s" }
-        )];
+        let plural = if count == 1 { "" } else { "s" };
+        let mut text = vec![match asked_page {
+            Some(page) if focus_shot.is_none() => format!(
+                "{code} \"{title}\" every shot in time order, page {page} of {pages} ({} shots in all){}:",
+                shots.len(),
+                if page < pages {
+                    format!("; next page:{}", page + 1)
+                } else {
+                    String::new()
+                }
+            ),
+            _ => format!(
+                "{code} \"{title}\" shot sheet: the best {count} shot{plural}, each labeled with its code and start in the video:"
+            ),
+        }];
+        text.extend(unfinished);
         text.extend(lines);
+        if asked_page.is_none() && focus_shot.is_none() && shots.len() > count {
+            text.push(format!(
+                "All {} shots in time order: page:1 to page:{pages}.",
+                shots.len()
+            ));
+        }
         text.push("Import the ones that fit by code (options {shots:[n, …]}).".into());
+        let drawn = if tiles.is_empty() {
+            Vec::new()
+        } else {
+            vec![compose_sheet(
+                &tiles,
+                SHEET_COLUMNS.min(count),
+                size.0,
+                size.1,
+            )?]
+        };
+        let mut extra = json!({ "ref": code, "id": id, "labels": labels });
+        if let Some(page) = asked_page {
+            extra["page"] = json!(page);
+            extra["pageCount"] = json!(pages);
+        }
         Ok(self
-            .answer(
-                "source",
-                &[page],
-                text.join("\n"),
-                json!({ "ref": code, "id": id, "labels": labels }),
-            )?
+            .answer("source", &drawn, text.join("\n"), extra)?
             .with_next(next))
     }
 
-    /// Every clip and picture of the project, one row each.
     fn every_clip(&self) -> Result<ToolResponse, AgentError> {
         if let Some(found) = self.text("ref") {
             return self.footage_sheet(found);
@@ -1407,6 +1642,17 @@ impl<'a> LookAt<'a> {
                 "No clips or pictures in this project yet: project {action:\"import\", file} brings one in."
                     .to_string(),
             ));
+        }
+        // One film and nothing else: all of it, not six frames of it.
+        if let [film] = clips.as_slice()
+            && film.video
+            && film.duration >= FILM_SECONDS
+        {
+            let mut answer = self.one_clip(film)?;
+            for line in self.heroes {
+                answer.text.push_str(&format!("\n{line}"));
+            }
+            return Ok(answer);
         }
         clips.sort_by_key(|clip| clip.name.to_lowercase());
         let pages = clips.len().div_ceil(CLIPS_A_PAGE);
@@ -1474,7 +1720,7 @@ impl<'a> LookAt<'a> {
         // The best moments, ranked once the clips are measured (look {mode:"heroes"}).
         lines.extend(self.heroes.iter().cloned());
         let mut text = format!(
-            "source: {}{}\n{}\nOne clip: look {{mode:\"source\", layer:\"<file or layer>\", times:[...]}} (file seconds).",
+            "source: {}{}\n{}\nOne clip: look {{mode:\"source\", layer:\"<file or layer>\"}} (a film of a minute or more whole on one sheet), or its times:[...] (file seconds).",
             plural(clips.len(), "file"),
             if pages > 1 {
                 format!(", page {page} of {pages}")
@@ -1488,7 +1734,21 @@ impl<'a> LookAt<'a> {
         }
         let files: Vec<Value> = clips.iter().map(Clip::json).collect();
         let extra = json!({ "files": files, "page": page, "pageCount": pages });
-        self.answer("source", &[canvas.into_rgba()], text, extra)
+        // Two or more videos may hold a matching cut.
+        let videos = || clips.iter().filter(|clip| clip.video);
+        let names: Vec<&str> = videos().map(|clip| clip.name).collect();
+        let fit = |clip: &&Clip| {
+            crate::match_cuts::can_pair(clip.name, (clip.width, clip.height), &names)
+        };
+        let pairs = videos().filter(fit).count() >= 2;
+        if pairs {
+            text.push_str("\nMatching cuts between these clips (the same outline, place or movement): pairs:true.");
+        }
+        let answer = self.answer("source", &[canvas.into_rgba()], text, extra)?;
+        Ok(match pairs {
+            true => answer.with_next(r#"look {"mode":"source","pairs":true}"#),
+            false => answer,
+        })
     }
 
     /// A layer's whole file at that moment with the part the video shows outlined, beside the
@@ -1551,14 +1811,14 @@ impl<'a> LookAt<'a> {
         let (y0, y1) = (edge(|c| c.1, f64::min), edge(|c| c.1, f64::max));
 
         let doc = clip.document();
-        let edge = self.width().unwrap_or(640).clamp(320, FRAME_EDGE);
+        let edge = self.width().unwrap_or(640).clamp(320, SOURCE_EDGE);
         let file = self
             .draw(&doc, &[Shot::new(&doc.scenes[0], file_time)], |_| edge)?
             .remove(0);
         let result_edge = scene.width.max(scene.height) / scene.height * f64::from(file.height);
         let result = self
             .draw(self.doc, &[Shot::new(scene, time)], |_| {
-                (result_edge.round() as u32).clamp(2, FRAME_EDGE)
+                (result_edge.round() as u32).clamp(2, SOURCE_EDGE)
             })?
             .remove(0);
         let gap = 8;
@@ -2302,6 +2562,40 @@ mod tests {
                 .contains("F1 \"City Night Reel\" shot sheet"),
             "{}",
             f1_via_layer.text
+        );
+
+        // Every shot by page, in time order, of a scan that is still going: 14 shots listed best
+        // first (the reverse of time), so page 2 holds the last two of the video.
+        let shots: Vec<Value> = (1..=14)
+            .rev()
+            .map(|n| json!({ "n": n, "start": 15 - n, "end": 16 - n, "flags": [] }))
+            .collect();
+        let many = json!({ "version": crate::footage_scans::SCAN_VERSION, "id": "yt-demo",
+            "shots": shots, "stills": (1..=14).rev().collect::<Vec<u64>>(), "sheet": [14, 13],
+            "partial": { "looked": 15.0, "of": 90.0 } });
+        crate::footage_scans::keep_scan(dir.path(), "yt-demo", &many, &[]).expect("scan");
+        image::RgbImage::new(1280, 720)
+            .save(crate::footage_scans::sheet_path(dir.path(), "yt-demo").expect("path"))
+            .expect("stills jpg");
+        let page = svc
+            .call(
+                ToolVerb::Look,
+                json!({ "project": pid, "mode": "source", "ref": "F1", "page": 2, "inline": false }),
+                caller.clone(),
+            )
+            .await
+            .expect("page 2");
+        assert_eq!(
+            page.data["labels"],
+            json!(["F1.2 0:13.0", "F1.1 0:14.0"]),
+            "{}",
+            page.text
+        );
+        assert!(
+            page.text.contains("page 2 of 2 (14 shots in all)")
+                && page.text.contains("0:15 of 1:30 measured, 14 shots ready"),
+            "{}",
+            page.text
         );
 
         // 2. Imported found clip resolved directly by shot code `F1.2`.

@@ -5,8 +5,50 @@ changes reached main (YYYY-MM-DD). The app shows the newest day once on Home aft
 and every day in Settings > Updates. One line per change, under 54 characters (one line on the card), about something
 people can see or do. Programmers' notes go in CHANGELOG.md.
 
+## 2026-12-22
+
+- Steer reaches your agent without restarting it.
+- kino fetches its own sound model: no Homebrew.
+- Agents find free 3D objects and import STL and OBJ.
+- Camera flights go straight unless asked to curve.
+- Counting numbers no longer shake sideways.
+- Motion can freeze while the camera keeps moving.
+- Agents pick camera spots in 3D places, then cut.
+- 3D scenes export about a third faster.
+- Doodles are drawn as lines, each in its own shape.
+
+## 2026-12-21
+
+- Final videos are about half the size.
+- New full-screen videos fade in from black.
+- Stops nobody saw say so, never "approved".
+- Exports replace their own older file without asking.
+
+## 2026-12-20
+
+- Stricter song cuts, real SFX checks, sound auditions.
+- Enforced Stops checkpoints and half-size drafts.
+- Unified Swarm team picker in Home and chat composers.
+- 20 animated custom 2D SVG stage titles per project.
+- Fixed audio glitch when scrubbing the timeline.
+- Active model indicator and safe mid-chat switcher.
+- Multi-provider Swarm panel inside the chat drawer.
+- Unified Screen Recorder topbar button and controls.
+- Recent videos appear first in the project switcher.
+- Live stage shows active steps while researching.
+- Queue next prompts or steer the agent mid-turn.
+- Single-focus crafting stage with looping flipbooks.
+- Empty timeline hides starter Scene 1 until clips land.
+- Sidebar resize works before the first clip is added.
+
 ## 2026-12-19
 
+- Spatial light table for real files and strips.
+- Draft plans pause for your OK before building.
+- Calm working monitor with real files and strips.
+- Removed Bricolage Grotesque from app and presets.
+- Grouped, smoother activity feed with no duplicates.
+- Timeline opens as soon as editing begins.
 - One live status meter and a cleaner Edits view.
 - The stage shows what the agent opens as it works.
 - Steps say why, and which Mac folders they reach.

@@ -310,8 +310,49 @@ fn blur(amount: f64, at: Option<Point>) -> Value {
     }
 }
 
+fn edge_fill(when: Span) -> Object {
+    with(
+        effect(
+            "Edge mirror",
+            "edge-fill",
+            when,
+            super::kit::LINEAR,
+            json!({ "mode": "mirror", "extend": 0.5 }),
+            json!({ "mode": "mirror", "extend": 0.5 }),
+        ),
+        "keepStill",
+        "off",
+    )
+}
+
+fn chromatic_fringe(
+    name: &str,
+    when: Span,
+    easing: Curve,
+    from_amount: f64,
+    to_amount: f64,
+    direction: f64,
+) -> Object {
+    with(
+        effect(
+            name,
+            "rgb-shift",
+            when,
+            easing,
+            json!({ "amount": round(from_amount), "direction": direction, "overflow": false }),
+            json!({ "amount": round(to_amount), "direction": direction, "overflow": false }),
+        ),
+        "keepStill",
+        "off",
+    )
+}
+
 fn zoom_blur(name: &str, when: Span, easing: Curve, from: Value, to: Value) -> Object {
     effect(name, "zoom-blur", when, easing, from, to)
+}
+
+fn spin_blur(name: &str, when: Span, easing: Curve, from: Value, to: Value) -> Object {
+    effect(name, "spin-blur", when, easing, from, to)
 }
 
 fn pose(x: f64, y: f64, scales: (f64, f64), rotation: f64) -> Value {
@@ -618,6 +659,12 @@ fn zoom_through(ctx: &mut Ctx, input: &Object) -> Built {
         json!({ "x": landed.x, "y": landed.y, "scaleX": amount, "scaleY": amount }),
     );
     ctx.animate_layer(from, "from", "push", pushes);
+    ctx.animate_layer(
+        from,
+        "from",
+        "edge-fill",
+        edge_fill(pace.span(start, (push + 0.04).max(0.08))),
+    );
     if !sharp {
         let blurs = zoom_blur(
             "Zoom blur",
@@ -627,6 +674,19 @@ fn zoom_through(ctx: &mut Ctx, input: &Object) -> Built {
             blur(0.9, center),
         );
         ctx.animate_layer(from, "from", "blur", blurs);
+        ctx.animate_layer(
+            from,
+            "from",
+            "fringe",
+            chromatic_fringe(
+                "Chromatic fringe",
+                pace.span(start + push * 0.35, push * 0.65),
+                ACCELERATE,
+                0.0,
+                0.16,
+                0.0,
+            ),
+        );
     }
     let fades = motion(
         "Fade",
@@ -663,6 +723,12 @@ fn zoom_through(ctx: &mut Ctx, input: &Object) -> Built {
         scaled(rest, 1.0),
     );
     ctx.animate_layer(to, "to", "settle", settles);
+    ctx.animate_layer(
+        to,
+        "to",
+        "edge-fill",
+        edge_fill(pace.span((cut - 0.12).max(0.0), (arrive + 0.14).max(0.1))),
+    );
     if !sharp {
         let clears = zoom_blur(
             "Zoom blur",
@@ -672,6 +738,19 @@ fn zoom_through(ctx: &mut Ctx, input: &Object) -> Built {
             blur(0.0, Some(point(0.5, 0.5))),
         );
         ctx.animate_layer(to, "to", "blur", clears);
+        ctx.animate_layer(
+            to,
+            "to",
+            "fringe",
+            chromatic_fringe(
+                "Chromatic fringe clears",
+                pace.span(cut, (arrive * 0.75).max(0.06)),
+                SETTLE,
+                0.16,
+                0.0,
+                0.0,
+            ),
+        );
     }
     let flash_end = if flashes(input) {
         flash_at(ctx, cut, pace)
@@ -898,11 +977,60 @@ fn whip_pan(ctx: &mut Ctx, input: &Object) -> Built {
         (whip.spot(at, lead, shift), whip.spot(at, lead + 1.0, shift))
     };
     let none = point(0.0, 0.0);
+    let whip_span = whip
+        .pace
+        .span(whip.begin, (whip.finish - whip.begin).max(0.02));
+    let half = ((whip.finish - whip.begin) / 2.0).max(0.01);
     for (name, step) in whip.steps(path(leaves, 0.0, none), false) {
         ctx.animate_layer(from, "from", name, step);
     }
+    ctx.animate_layer(from, "from", "edge-fill", edge_fill(whip_span));
+    ctx.animate_layer(
+        from,
+        "from",
+        "fringe-up",
+        chromatic_fringe(
+            "Chromatic fringe",
+            whip.pace.span(whip.begin, half),
+            SMEAR_UP,
+            0.0,
+            0.14,
+            whip.angle,
+        ),
+    );
     for (name, step) in whip.steps(path(arrives, -1.0, none), true) {
         ctx.animate_layer(to, "to", name, step);
+    }
+    ctx.animate_layer(to, "to", "edge-fill", edge_fill(whip_span));
+    ctx.animate_layer(
+        to,
+        "to",
+        "fringe-down",
+        chromatic_fringe(
+            "Chromatic fringe clears",
+            whip.pace.span(whip.begin + half, half),
+            SMEAR_DOWN,
+            0.14,
+            0.0,
+            whip.angle,
+        ),
+    );
+    if !whip.short {
+        let inertia_px = round(distance * 0.018);
+        let overshoot = whip.spot(
+            arrives,
+            0.0,
+            point(whip.ux * inertia_px, whip.uy * inertia_px),
+        );
+        let settled = whip.spot(arrives, 0.0, none);
+        let carry = motion(
+            "Camera inertia settle",
+            span(whip.pace.at(whip.finish), 0.14),
+            SETTLE,
+            overshoot,
+            settled,
+        );
+        ctx.animate_layer(to, "to", "inertia", carry);
     }
     if direction.is_none() {
         if [from, to].iter().any(|shot| shot.string("type") == "group") {
@@ -953,8 +1081,367 @@ fn fill_corner(
     for (name, step) in whip.steps(path, false) {
         ctx.animate(copy, name, step);
     }
+    ctx.animate(
+        copy,
+        "edge-fill",
+        edge_fill(
+            whip.pace
+                .span(whip.begin, (whip.finish - whip.begin).max(0.02)),
+        ),
+    );
     ctx.animate(copy, "show", show(whip.pace.at(whip.begin)));
     ctx.animate(copy, "hide", hide(whip.pace.at(whip.finish)));
+}
+
+// ---- whip-zoom -----------------------------------------------------------------------------
+
+pub const WHIP_ZOOM: Behavior = Behavior::new(whip_zoom).lands(|_, _| 0.5);
+
+fn whip_zoom(ctx: &mut Ctx, input: &Object) -> Built {
+    let from = ctx.named("from")?;
+    let to = ctx.named("to")?;
+    if id_of(from) == id_of(to) {
+        return ctx.refuse("needs two different layers.");
+    }
+    if ctx.reduced {
+        cross_fade(ctx, Some(from), to);
+        return Ok(Finish::default());
+    }
+    let area = box_of(from);
+    let aim = point_in(area, input.pair("point"));
+    let punch = input.amount("amount").unwrap_or(2.1);
+    let peak_blur = input.amount("blur").unwrap_or(0.72);
+    let (start, duration, end) = (ctx.start, ctx.duration, ctx.end);
+    let cut = start + duration * 0.5;
+    let overlap = (duration * 0.18).clamp(0.05, 0.12);
+    let pace = ctx.pace(cut);
+    let in_start = (cut - overlap).max(start);
+    let out_end = (cut + overlap).min(end);
+    let center = Some(point(
+        round((aim.x - area.x) / area.width.max(1.0)),
+        round((aim.y - area.y) / area.height.max(1.0)),
+    ));
+
+    let now = ctx.state_at(id_of(from), start)?;
+    let landed = scaled_about(area, aim, punch);
+    let out_span = pace.span(start, (out_end - start).max(0.08));
+    let push_out = motion(
+        "Whip zoom out",
+        out_span,
+        ctx.ease(ACCELERATE),
+        drawn(&now),
+        json!({
+            "x": landed.x, "y": landed.y,
+            "scaleX": round_to(now.scale_x * punch, 4),
+            "scaleY": round_to(now.scale_y * punch, 4),
+        }),
+    );
+    ctx.animate_layer(from, "from", "push", push_out);
+    ctx.animate_layer(from, "from", "edge-fill", edge_fill(out_span));
+    ctx.animate_layer(
+        from,
+        "from",
+        "blur",
+        zoom_blur(
+            "Whip zoom blur",
+            pace.span(start, (cut - start).max(0.06)),
+            ACCELERATE,
+            blur(0.0, center),
+            blur(peak_blur, center),
+        ),
+    );
+    ctx.animate_layer(
+        from,
+        "from",
+        "fringe",
+        chromatic_fringe(
+            "Chromatic fringe",
+            pace.span(start, (cut - start).max(0.06)),
+            ACCELERATE,
+            0.0,
+            0.18,
+            0.0,
+        ),
+    );
+    let fade_out = motion(
+        "Whip zoom fade out",
+        pace.span((cut - overlap * 0.4).max(start), (overlap * 1.4).max(0.04)),
+        FADE,
+        opacity(1.0),
+        opacity(0.0),
+    );
+    ctx.animate_layer(from, "from", "fade", fade_out);
+    let hidden = pace.at(out_end) + 0.02;
+    ctx.hide_from(from, hidden);
+    ctx.animate_layer(
+        from,
+        "from",
+        "unblur",
+        zoom_blur(
+            "Whip zoom blur rests",
+            span(hidden, 0.04),
+            FADE,
+            blur(peak_blur, center),
+            blur(0.0, center),
+        ),
+    );
+
+    start_clips(ctx, id_of(to), pace.at(in_start));
+    appear(ctx, to, pace.span(in_start, (overlap * 1.4).max(0.05)));
+    let in_span = pace.span(in_start, (end - in_start).max(0.12));
+    let rest = scales(to);
+    let settle_scale = input.amount("settle").unwrap_or(1.32);
+    let settles = motion(
+        "Whip zoom inertia settle",
+        in_span,
+        ctx.ease(SETTLE),
+        scaled(rest, settle_scale),
+        scaled(rest, 1.0),
+    );
+    ctx.animate_layer(to, "to", "settle", settles);
+    ctx.animate_layer(to, "to", "edge-fill", edge_fill(in_span));
+    ctx.animate_layer(
+        to,
+        "to",
+        "blur",
+        zoom_blur(
+            "Whip zoom blur clears",
+            pace.span(in_start, ((end - in_start) * 0.85).max(0.08)),
+            SETTLE,
+            blur(round(peak_blur * 0.78), Some(point(0.5, 0.5))),
+            blur(0.0, Some(point(0.5, 0.5))),
+        ),
+    );
+    ctx.animate_layer(
+        to,
+        "to",
+        "fringe",
+        chromatic_fringe(
+            "Chromatic fringe clears",
+            pace.span(in_start, ((end - in_start) * 0.75).max(0.06)),
+            SETTLE,
+            0.18,
+            0.0,
+            0.0,
+        ),
+    );
+    Ok(Finish::at(round(end)))
+}
+
+// ---- whip-spin -----------------------------------------------------------------------------
+
+pub const WHIP_SPIN: Behavior = Behavior::new(whip_spin).lands(|_, _| 0.5);
+
+fn whip_spin(ctx: &mut Ctx, input: &Object) -> Built {
+    let from = ctx.named("from")?;
+    let to = ctx.named("to")?;
+    if id_of(from) == id_of(to) {
+        return ctx.refuse("needs two different layers.");
+    }
+    if ctx.reduced {
+        cross_fade(ctx, Some(from), to);
+        return Ok(Finish::default());
+    }
+    let dir = match input.text("direction") {
+        Some("ccw") | Some("left") => -1.0,
+        _ => 1.0,
+    };
+    let turn = input.amount("angle").unwrap_or(42.0) * dir;
+    let peak_blur = input.amount("blur").unwrap_or(32.0);
+    let (start, duration, end) = (ctx.start, ctx.duration, ctx.end);
+    let cut = start + duration * 0.5;
+    let overlap = (duration * 0.18).clamp(0.05, 0.12);
+    let pace = ctx.pace(cut);
+    let in_start = (cut - overlap).max(start);
+    let out_end = (cut + overlap).min(end);
+
+    let now = ctx.state_at(id_of(from), start)?;
+    let out_span = pace.span(start, (out_end - start).max(0.08));
+    let spin_out = motion(
+        "Whip spin out",
+        out_span,
+        ctx.ease(ACCELERATE),
+        json!({
+            "rotation": round_to(now.rotation, 2),
+            "scaleX": round_to(now.scale_x, 4),
+            "scaleY": round_to(now.scale_y, 4),
+        }),
+        json!({
+            "rotation": round_to(now.rotation + turn, 2),
+            "scaleX": round_to(now.scale_x * 1.14, 4),
+            "scaleY": round_to(now.scale_y * 1.14, 4),
+        }),
+    );
+    ctx.animate_layer(from, "from", "spin", spin_out);
+    ctx.animate_layer(from, "from", "edge-fill", edge_fill(out_span));
+    ctx.animate_layer(
+        from,
+        "from",
+        "blur",
+        spin_blur(
+            "Whip spin blur",
+            pace.span(start, (cut - start).max(0.06)),
+            ACCELERATE,
+            json!({ "angle": 0.0, "centerX": 0.5, "centerY": 0.5 }),
+            json!({ "angle": peak_blur, "centerX": 0.5, "centerY": 0.5 }),
+        ),
+    );
+    ctx.animate_layer(
+        from,
+        "from",
+        "fringe",
+        chromatic_fringe(
+            "Chromatic fringe",
+            pace.span(start, (cut - start).max(0.06)),
+            ACCELERATE,
+            0.0,
+            0.15,
+            0.0,
+        ),
+    );
+    let fade_out = motion(
+        "Whip spin fade out",
+        pace.span((cut - overlap * 0.4).max(start), (overlap * 1.4).max(0.04)),
+        FADE,
+        opacity(1.0),
+        opacity(0.0),
+    );
+    ctx.animate_layer(from, "from", "fade", fade_out);
+    let hidden = pace.at(out_end) + 0.02;
+    ctx.hide_from(from, hidden);
+    ctx.animate_layer(
+        from,
+        "from",
+        "unblur",
+        spin_blur(
+            "Whip spin blur rests",
+            span(hidden, 0.04),
+            FADE,
+            json!({ "angle": peak_blur, "centerX": 0.5, "centerY": 0.5 }),
+            json!({ "angle": 0.0, "centerX": 0.5, "centerY": 0.5 }),
+        ),
+    );
+
+    start_clips(ctx, id_of(to), pace.at(in_start));
+    appear(ctx, to, pace.span(in_start, (overlap * 1.4).max(0.05)));
+    let in_span = pace.span(in_start, (end - in_start).max(0.12));
+    let rest = scales(to);
+    let rest_rot = to.number("rotation");
+    let spin_in = motion(
+        "Whip spin inertia settle",
+        in_span,
+        ctx.ease(SETTLE),
+        json!({
+            "rotation": round_to(rest_rot - turn * 0.82, 2),
+            "scaleX": round_to(rest.0 * 1.14, 4),
+            "scaleY": round_to(rest.1 * 1.14, 4),
+        }),
+        json!({
+            "rotation": rest_rot,
+            "scaleX": rest.0,
+            "scaleY": rest.1,
+        }),
+    );
+    ctx.animate_layer(to, "to", "settle", spin_in);
+    ctx.animate_layer(to, "to", "edge-fill", edge_fill(in_span));
+    ctx.animate_layer(
+        to,
+        "to",
+        "blur",
+        spin_blur(
+            "Whip spin blur clears",
+            pace.span(in_start, ((end - in_start) * 0.85).max(0.08)),
+            SETTLE,
+            json!({ "angle": round(peak_blur * 0.8), "centerX": 0.5, "centerY": 0.5 }),
+            json!({ "angle": 0.0, "centerX": 0.5, "centerY": 0.5 }),
+        ),
+    );
+    ctx.animate_layer(
+        to,
+        "to",
+        "fringe",
+        chromatic_fringe(
+            "Chromatic fringe clears",
+            pace.span(in_start, ((end - in_start) * 0.75).max(0.06)),
+            SETTLE,
+            0.15,
+            0.0,
+            0.0,
+        ),
+    );
+    Ok(Finish::at(round(end)))
+}
+
+// ---- match-motion --------------------------------------------------------------------------
+
+pub const MATCH_MOTION: Behavior = Behavior::new(match_motion).lands(|_, _| 0.45);
+
+fn match_motion(ctx: &mut Ctx, input: &Object) -> Built {
+    let from = ctx.named("from")?;
+    let to = ctx.named("to")?;
+    if id_of(from) == id_of(to) {
+        return ctx.refuse("needs two different layers.");
+    }
+    if ctx.reduced {
+        cross_fade(ctx, Some(from), to);
+        return Ok(Finish::default());
+    }
+    let direction = input.text("direction").unwrap_or("up");
+    let (ux, uy) = STEPS
+        .iter()
+        .find(|(name, ..)| *name == direction)
+        .map_or((0.0, -1.0), |(_, x, y)| (*x, *y));
+    let scale_delta = input.amount("scale").unwrap_or(0.08);
+    let (start, duration, end) = (ctx.start, ctx.duration, ctx.end);
+    let cut = start + duration * 0.45;
+    let pace = ctx.pace(cut);
+    let shift_x = whole(ctx.frame.width * 0.06 * ux);
+    let shift_y = whole(ctx.frame.height * 0.06 * uy);
+
+    let now = ctx.state_at(id_of(from), start)?;
+    let out_span = pace.span(start, (cut - start).max(0.06));
+    let carry_out = motion(
+        "Match motion out",
+        out_span,
+        ctx.ease(ACCELERATE),
+        drawn(&now),
+        json!({
+            "x": round_to(now.x + shift_x, 1),
+            "y": round_to(now.y + shift_y, 1),
+            "scaleX": round_to(now.scale_x * (1.0 + scale_delta), 4),
+            "scaleY": round_to(now.scale_y * (1.0 + scale_delta), 4),
+        }),
+    );
+    ctx.animate_layer(from, "from", "carry", carry_out);
+    ctx.animate_layer(from, "from", "edge-fill", edge_fill(out_span));
+    // Zero-frame invisible cut: outgoing holds full opacity until `cut`, then hides cleanly.
+    ctx.hide_from(from, pace.at(cut));
+
+    let in_start = pace.at(cut);
+    start_clips(ctx, id_of(to), in_start);
+    ctx.animate_layer(to, "to", "show", show(in_start));
+    let rest = scales(to);
+    let in_span = pace.span(cut, (end - cut).max(0.1));
+    let carry_in = motion(
+        "Match motion settle",
+        in_span,
+        ctx.ease(SETTLE),
+        json!({
+            "x": round_to(to.number("x") - shift_x, 1),
+            "y": round_to(to.number("y") - shift_y, 1),
+            "scaleX": round_to(rest.0 * (1.0 - scale_delta * 0.85), 4),
+            "scaleY": round_to(rest.1 * (1.0 - scale_delta * 0.85), 4),
+        }),
+        json!({
+            "x": to.number("x"),
+            "y": to.number("y"),
+            "scaleX": rest.0,
+            "scaleY": rest.1,
+        }),
+    );
+    ctx.animate_layer(to, "to", "settle", carry_in);
+    ctx.animate_layer(to, "to", "edge-fill", edge_fill(in_span));
+    Ok(Finish::at(round(end)))
 }
 
 // ---- mask-through-shape --------------------------------------------------------------------

@@ -17,7 +17,7 @@ use uuid::Uuid;
 use crate::ServerState;
 use crate::auth::require_project;
 
-/// Exact 10 non-purple peer colors from `backend/presence.mjs`.
+/// Ten non-purple peer presence palette colors.
 pub const PRESENCE_COLORS: [&str; 10] = [
     "#0E7490", "#1D4ED8", "#0F766E", "#15803D", "#B45309", "#C2410C", "#BE123C", "#4D7C0F",
     "#475569", "#854D0E",

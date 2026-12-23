@@ -13,14 +13,14 @@ use crate::{
     AudioError, LOUDNESS_BROADCAST, LOUDNESS_PODCAST, LOUDNESS_WEB, TRUE_PEAK_TARGET_DBTP,
 };
 
-/// Schema version matching `engine/audioPeaks.js` (`AUDIO_PEAK_VERSION`).
+/// Schema version for `.peaks` waveform sidecars (`AUDIO_PEAK_VERSION`).
 pub const AUDIO_PEAK_VERSION: u32 = 2;
 /// Default waveform peak bins per second (`AUDIO_PEAKS_PER_SECOND`).
 pub const AUDIO_PEAKS_PER_SECOND: usize = 100;
 /// Maximum waveform peak bins kept per file (`MAX_AUDIO_PEAKS`).
 pub const MAX_AUDIO_PEAKS: usize = 120_000;
 
-/// Schema version matching `engine/audioLevels.js` (`AUDIO_LEVELS_VERSION`).
+/// Schema version for audio level and onset sidecars (`AUDIO_LEVELS_VERSION`).
 pub const AUDIO_LEVELS_VERSION: u32 = 3;
 /// Default multi-band envelope sample rate in frames per second (`LEVELS_PER_SECOND`).
 pub const LEVELS_PER_SECOND: usize = 30;
@@ -30,7 +30,7 @@ const BAND_RANGE_DB: f64 = 48.0;
 const BAND_STRONG_SHARE: f64 = 0.02;
 const BAND_HIT_FLOOR: f64 = 0.1;
 
-/// Maximum plain loudness boost in dB (`MAX_GAIN_DB` in `backend/audio-levels.mjs`).
+/// Maximum plain loudness boost in dB.
 pub const MAX_GAIN_DB: f64 = 20.0;
 /// Maximum sustained limiting in dB before loudness gain holds (`MAX_LIMITING_DB`).
 pub const MAX_LIMITING_DB: f64 = 6.0;
@@ -281,7 +281,7 @@ pub fn plan_loudness_gain(
     })
 }
 
-/// Waveform peak sidecar payload matching `engine/audioPeaks.js` and `backend/audio-peaks.mjs`.
+/// Waveform peak sidecar payload.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AudioPeaksSidecar {
@@ -307,7 +307,7 @@ impl AudioPeaksSidecar {
         }
     }
 
-    /// Validates sidecar invariants (matching `validAudioPeaks` in `engine/audioPeaks.js`).
+    /// Validates sidecar invariants.
     pub fn is_valid(&self) -> bool {
         self.version == AUDIO_PEAK_VERSION
             && self.duration.is_finite()
@@ -331,7 +331,7 @@ impl AudioPeaksSidecar {
     }
 }
 
-/// On-disk `.peaks` JSON wrapper (`{ "data": ..., "retryAt": 0 }`) written by `backend/audio-peaks.mjs`.
+/// On-disk `.peaks` JSON wrapper (`{ "data": ..., "retryAt": 0 }`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AudioPeaksEnvelope {
@@ -348,8 +348,7 @@ impl AudioPeaksEnvelope {
 /// Extracts normalized waveform peaks from `audio` in kino's `.peaks` format (version 2).
 ///
 /// Opposite-phase channels cannot cancel peaks because each bin takes `max(|L|, |R|)`.
-/// If the number of bins exceeds `max_peaks`, adjacent pairs are merged cleanly just like
-/// `backend/audio-peaks.mjs`.
+/// If the number of bins exceeds `max_peaks`, adjacent pairs are merged cleanly.
 pub fn extract_waveform_peaks(
     audio: &StereoAudio,
     peaks_per_second: usize,
@@ -424,7 +423,7 @@ fn downsample_peaks_by_2(peaks: &[f32]) -> Vec<f32> {
     out
 }
 
-/// Onset / spectral-flux hit curves (`0.0..=1.0`) per frequency band (`engine/audioLevels.js`).
+/// Onset / spectral-flux hit curves (`0.0..=1.0`) per frequency band.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BandHits {
@@ -449,7 +448,7 @@ pub struct AudioBands {
     pub hits: BandHits,
 }
 
-/// Computes FFT bin boundaries `(low_end, mid_end)` for `150 Hz` and `2500 Hz` (`engine/audioLevels.js`).
+/// Computes FFT bin boundaries `(low_end, mid_end)` for `150 Hz` and `2500 Hz`.
 pub fn band_edges(sample_rate: u32) -> (usize, usize) {
     let sr = sample_rate.max(1) as f64;
     let low_end = ((150.0 * BAND_FFT_FRAME as f64) / sr).ceil().max(2.0) as usize;
@@ -457,7 +456,7 @@ pub fn band_edges(sample_rate: u32) -> (usize, usize) {
     (low_end, mid_end)
 }
 
-/// Computes `0.0..=1.0` onset hit strength from a band's level curve (`hitsOf` in `engine/audioLevels.js`).
+/// Computes `0.0..=1.0` onset hit strength from a band's level curve.
 pub fn hits_of(levels: &[f64]) -> Vec<f64> {
     if levels.is_empty() {
         return Vec::new();
@@ -496,7 +495,7 @@ pub fn hits_of(levels: &[f64]) -> Vec<f64> {
 }
 
 /// Extracts four-band energy envelopes (`all`, `low < 150 Hz`, `mid 150..2500 Hz`, `high >= 2500 Hz`)
-/// and onset `hits` at `rate` frames/second (default `30`), matching `engine/audioLevels.js` 1:1.
+/// and onset `hits` at `rate` frames/second (default `30`).
 pub fn extract_audio_bands(audio: &StereoAudio, rate: usize) -> AudioBands {
     let mono = audio.to_mono();
     extract_audio_bands_mono(&mono, audio.sample_rate, rate)

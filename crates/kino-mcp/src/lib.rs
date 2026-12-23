@@ -500,7 +500,7 @@ mod tests {
             .collect();
         assert_eq!(destructive, vec!["render", "project"]);
 
-        // Wire token budget check matching `scripts/mcp-budget.mjs`
+        // Wire token budget check
         let report = measure_tool_definitions(&default_agent_tools());
         assert!(report.definition_tokens <= TOOL_LIST_TOKEN_BUDGET);
 

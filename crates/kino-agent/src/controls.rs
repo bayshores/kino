@@ -1,5 +1,5 @@
-//! The person's controls for one video (brief.controls), as the original's controls.mjs checks
-//! and stores them: whether each stop waits for them or goes on ({stops}), from what length each
+//! Per-video checkpoint controls (`brief.controls`): validates and stores whether each stop
+//! waits for the user or proceeds (`{stops}`), from what length each
 //! stop is asked ({skipUnder}), and the person's words that let a stop ask less ({quote}). The
 //! board gate (order.rs) reads stops.board and skipUnder.board.
 //! Plain functions over JSON; nothing is read or written here.
@@ -36,7 +36,7 @@ fn bad(message: impl AsRef<str>) -> Refusal {
     )
 }
 
-/// Whole seconds as the original's Number.isSafeInteger takes them.
+/// Extracts a safe non-negative whole number of seconds from JSON.
 fn whole(value: &Value) -> Option<f64> {
     value
         .as_f64()

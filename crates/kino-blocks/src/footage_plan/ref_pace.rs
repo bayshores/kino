@@ -1,5 +1,4 @@
-//! How fast a video should cut by default, from the references it studied
-//! (`engine/footage/refPace.js`): the median shot and the longest hold.
+//! Default cut pacing derived from studied references: median shot length and longest hold.
 
 use super::input::num;
 use super::json::J;

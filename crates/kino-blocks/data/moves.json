@@ -410,11 +410,12 @@
    "fields": [
     {"key":"from","kind":"layer","required":true,"about":"the shot that leaves"},
     {"key":"to","kind":"layer","required":true,"about":"the shot that arrives"},
-    {"key":"shape","kind":"choice","values":["circle","rounded","diamond","clock"],"about":"circle, rounded, diamond, or clock (a hand sweeps around the point) (default circle)"},
+    {"key":"shape","kind":"choice","values":["circle","rounded","diamond","clock","barn","iris"],"about":"circle, rounded, diamond, clock, barn, or iris (default circle)"},
     {"key":"angle","kind":"number","low":-360,"high":360,"about":"clock only: where the hand starts, degrees (default -90, 12 o'clock)"},
-    {"key":"color","kind":"color","shared":true,"about":"the shape's color, hex (default the brand accent)"},
+    {"key":"softness","kind":"number","low":0,"high":100,"about":"optical wipe feather softness (default 14)"},
+    {"key":"color","kind":"color","shared":true,"about":"the shape's or glowing edge color, hex (default the brand accent)"},
     {"key":"point","kind":"point","about":"[x, y] in % of to's box where the shape grows from (default the center)"},
-    {"key":"edge","kind":"choice","values":["clean","brush"],"about":"clean (default) or brush: a rough dry-brush edge that boils on twos (the roughen shape modifier)"},
+    {"key":"edge","kind":"choice","values":["clean","brush","glow"],"about":"clean (default), glow (feathered GPU optical wipe with glowing edge), or brush (rough dry-brush edge)"},
     {"key":"ease","kind":"ease","shared":true,"about":"the curve of the shape and the opening growing (default a strong ease-out): linear, accelerate, settle, whip, fly, arrive, drift, leave, fade, [x1, y1, x2, y2] or steps-n"},
     {"key":"speed","kind":"number","low":0.5,"high":4,"shared":true,"about":"how quick its motion runs inside dur, about its key moment: 2 = twice as quick, then still; below 1 its short beats last longer, never past dur (default 1)"}
    ]},

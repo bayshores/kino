@@ -1,4 +1,4 @@
-//! Login-PATH and environment readiness probes matching `backend/agent/ready.mjs`:
+//! Login-PATH and environment readiness probes:
 //! detects `ffmpeg`, `ffprobe`, `gifski`, `whisper-cli`, `yt-dlp`, `claude`, `codex`, `agy`,
 //! bundled macOS Swift helpers (`kino_platform::helpers`), ONNX runtime & local ML models
 //! (`kino_ml`), and font availability (`kino_platform::fonts`), with bounded TTL caching and
@@ -25,7 +25,7 @@ use tokio::sync::RwLock;
 use crate::AgentService;
 use crate::providers::ProviderKind;
 
-/// Default cache TTL (60 s) matching `backend/agent/ready.mjs`.
+/// Default cache TTL (60 s).
 pub const DEFAULT_READY_TTL_MS: i64 = 60_000;
 
 /// Maximum cached readiness entries kept in memory.
@@ -787,14 +787,13 @@ fn probe_ml_models(data_dir: &Path, workspace_root: Option<&Path>) -> MlModelsPr
     let siglip_flat = SiglipModelPaths::from_dir(&model_root);
     let siglip_ready = (siglip_hf.vision_model.is_file() && siglip_hf.text_model.is_file())
         || (siglip_flat.vision_model.is_file() && siglip_flat.text_model.is_file());
-    let fix_hint = if dylib.is_none() {
-        Some(
-            "ONNX Runtime library (libonnxruntime) was not found. Local CLAP/SigLIP/DPDFNet models stay optional until libonnxruntime is installed."
-                .to_string(),
-        )
-    } else {
-        None
-    };
+    let fix_hint = dylib.is_none().then(|| {
+        let what = "ONNX Runtime, which runs the local sound and picture models, is not here";
+        match kino_ml::onnx::ONNX_RUNTIME {
+            Some(_) => format!("{what} yet. kino fetches it (37 MB) with the first make_sound or search of a film by words."),
+            None => format!("{what}, and there is no ready-made one for this computer. Set ORT_DYLIB_PATH to one you built."),
+        }
+    });
 
     MlModelsProbe {
         onnx_runtime_found: dylib.is_some(),

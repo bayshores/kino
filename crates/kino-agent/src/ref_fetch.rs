@@ -1,5 +1,4 @@
-//! YouTube references downloaded for study, as the original's inspire does
-//! (`inspire-ytdlp.mjs runYtDlp` and `downloadArgs`, `inspire-measure.mjs keepClip`): yt-dlp with
+//! YouTube reference clip downloads for study: runs yt-dlp with
 //! its own user agent, no config, cookies or cache, a copy of the first 90 s at 360p when it can
 //! (never over 1080p), kept as `<data_dir>/inspire/clips/<video id>.<ext>` (512 MiB in all, the
 //! oldest deleted first) and studied like a video on this Mac (`references::measure_file`).
@@ -18,7 +17,7 @@ use kino_render_gpu::FfmpegPipeConfig;
 
 use crate::references::{RefRecord, measure_file};
 
-/// The original's words when yt-dlp is not there (`inspire-ytdlp.mjs NO_YTDLP`).
+/// Error message returned when yt-dlp is not installed.
 pub(crate) const NO_YTDLP: &str = "yt-dlp is not installed, so kino cannot search YouTube. Install it (brew install yt-dlp) or set KINO_YTDLP to its path.";
 /// Added to a failed download when kino found no JavaScript runtime for yt-dlp.
 pub(crate) const NO_JS_RUNTIME: &str = "yt-dlp needs a JavaScript runtime (deno, node or bun) to download from YouTube, and kino found none. Install deno (brew install deno) or set KINO_YTDLP_JS to one.";
@@ -28,7 +27,7 @@ pub(crate) const BOT_CHECK: &str = "YouTube asked to sign in to prove this is no
 const MEASURE_SECONDS: u32 = 90;
 const WANTED_HEIGHT: u32 = 360;
 const MAX_HEIGHT: u32 = 1080;
-/// Downloaded copies kept on disk; the oldest are deleted first (`inspire.mjs CLIPS_KEPT_BYTES`).
+/// Downloaded copies kept on disk; the oldest are deleted first.
 pub(crate) const CLIPS_KEPT_BYTES: u64 = 512 * 1024 * 1024;
 const DOWNLOAD_SECONDS: u64 = 180;
 /// A page read (`--dump-json`) is stopped after 60 s, or past 4,000,000 bytes printed
@@ -46,8 +45,7 @@ const TOOL_FOLDERS: [&str; 2] = ["/opt/homebrew/bin", "/usr/local/bin"];
 const HOME_TOOL_FOLDERS: [&str; 3] = [".deno/bin", ".bun/bin", ".local/bin"];
 const JS_RUNTIMES: [&str; 3] = ["deno", "node", "bun"];
 
-/// After YouTube's bot check, kino downloads nothing for this long unless asked to
-/// (`process-slots.mjs BOT_CHECK_PAUSE_MS`).
+/// Cooldown after YouTube's bot check during which automatic downloads pause.
 const BOT_CHECK_PAUSE: Duration = Duration::from_secs(15 * 60);
 
 /// The one reference job at a time: a download and its study, or a local file's study.
@@ -173,6 +171,9 @@ pub(crate) fn download_args(
         "--no-mtime",
         "--no-write-thumbnail",
         "--no-write-info-json",
+        // The download's one read of the page also says what the page says.
+        "--dump-json",
+        "--no-simulate",
         "-f",
         &format!("b{capped}/bv*{capped}+ba/w{capped}"),
         "-S",
@@ -206,7 +207,7 @@ fn kept_clip(data_dir: &Path, video_id: &str) -> Option<PathBuf> {
         .find(|path| fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > 0))
 }
 
-/// Why yt-dlp can never play a video from here, or None (`inspire-ytdlp.mjs cannotPlayReason`).
+/// Why yt-dlp can never play a video from here, or None.
 fn cannot_play(line: &str) -> Option<&'static str> {
     let lower = line.to_ascii_lowercase();
     let any = |words: &[&str]| words.iter().any(|w| lower.contains(w));
@@ -239,23 +240,70 @@ fn cannot_play(line: &str) -> Option<&'static str> {
     }
 }
 
-/// Runs yt-dlp at low priority in its own process group, stopped after `limit`; its standard
-/// output (at most `STDOUT_MOST` bytes, past that it is stopped). The error is the original's
-/// plain reason.
+/// A download YouTube turned down, twice.
+pub(crate) const YOUTUBE_REFUSED: &str = "YouTube answered with an error when kino asked for the \
+     video's picture, twice. That usually passes: try it again in a few minutes.";
+
+/// Why the ffmpeg yt-dlp ran for a part of a video stopped, from all they wrote; `None` when
+/// yt-dlp gave another reason. ffmpeg stops with code 8 when the server answers with an error.
+fn ffmpeg_reason(line: &str, lines: &[&str]) -> Option<String> {
+    let (_, code) = line.split_once("ffmpeg exited with code ")?;
+    let said = lines
+        .iter()
+        .rev()
+        .find(|l| !l.starts_with("ERROR") && l.contains("Error"));
+    let server = said.is_none_or(|l| l.contains("Server returned") || l.contains("HTTP error"));
+    if code.trim() == "8" && server {
+        return Some(YOUTUBE_REFUSED.to_string());
+    }
+    let said: String = said?.chars().take(200).collect();
+    Some(format!("ffmpeg could not read the video: {said}"))
+}
+
+/// Runs yt-dlp, and once more when YouTube turned a link of its down: a new run gets new links.
 pub(crate) fn run_ytdlp(
     command: &Path,
     args: &[OsString],
     limit: Duration,
 ) -> Result<String, String> {
+    let ran = run_once(command, args, limit);
+    if ran.as_ref().is_err_and(|why| why == YOUTUBE_REFUSED) {
+        // The stopped run may have left half a file, which yt-dlp would take as downloaded.
+        let mut again: Vec<OsString> = vec!["--force-overwrites".into()];
+        again.extend_from_slice(args);
+        return run_once(command, &again, limit);
+    }
+    ran
+}
+
+/// Runs yt-dlp, and ends its whole process group (the ffmpeg it started too) once standard input
+/// closes: kino holds the other end, so it closes when kino ends, however it ended (killed by an
+/// agent's own time limit, say).
+const ENDS_WITH_KINO: &str = "exec 3<&0 </dev/null
+(read -r _ <&3; kill -9 0) >/dev/null 2>&1 &
+watch=$!
+\"$@\" 3<&-
+code=$?
+kill $watch 2>/dev/null
+exit $code";
+/// The shell's exit code for a program that is not there.
+const NOT_FOUND: i32 = 127;
+
+/// Runs yt-dlp at low priority in its own process group, stopped after `limit`; its standard
+/// output (at most `STDOUT_MOST` bytes, past that it is stopped). The error is the original's
+/// plain reason.
+fn run_once(command: &Path, args: &[OsString], limit: Duration) -> Result<String, String> {
     let folders = tool_folders();
-    let mut cmd = Command::new(command);
-    cmd.args(PRIVATE_ARGS)
+    let mut cmd = Command::new("/bin/sh");
+    cmd.args(["-c", ENDS_WITH_KINO, "yt-dlp"])
+        .arg(command)
+        .args(PRIVATE_ARGS)
         .args(args)
         .env(
             "PATH",
             std::env::join_paths(&folders).unwrap_or_else(|_| OsString::from("/usr/bin:/bin")),
         )
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     crate::audio_peaks::lower_priority(&mut cmd);
@@ -264,13 +312,11 @@ pub(crate) fn run_ytdlp(
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
-    let mut child = cmd.spawn().map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            NO_YTDLP.to_string()
-        } else {
-            format!("yt-dlp could not start: {e}")
-        }
-    })?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("yt-dlp could not start: {e}"))?;
+    // Held until this call is over: `ENDS_WITH_KINO` reads its end as kino's.
+    let _alive = child.stdin.take();
     let stderr = child.stderr.take();
     let reader = std::thread::spawn(move || {
         let mut said = Vec::new();
@@ -327,6 +373,9 @@ pub(crate) fn run_ytdlp(
     if status.success() && !over.load(std::sync::atomic::Ordering::Relaxed) {
         return Ok(String::from_utf8_lossy(&printed).into_owned());
     }
+    if status.code() == Some(NOT_FOUND) {
+        return Err(NO_YTDLP.to_string());
+    }
     let lines: Vec<&str> = said
         .lines()
         .map(str::trim)
@@ -345,6 +394,9 @@ pub(crate) fn run_ytdlp(
     }
     if line.to_ascii_lowercase().contains("sign in to confirm") {
         return Err(BOT_CHECK.to_string());
+    }
+    if let Some(reason) = ffmpeg_reason(line, &lines) {
+        return Err(reason);
     }
     let line: String = line
         .trim_start_matches("ERROR:")
@@ -409,12 +461,12 @@ pub(crate) fn fetch_clip(
     video_id: &str,
     command: &Path,
     force: bool,
-) -> Result<PathBuf, String> {
+) -> Result<(PathBuf, serde_json::Value), String> {
     if let Some(kept) = kept_clip(data_dir, video_id) {
         if let Ok(file) = fs::File::options().write(true).open(&kept) {
             let _ = file.set_modified(SystemTime::now());
         }
-        return Ok(kept);
+        return Ok((kept, serde_json::Value::Null));
     }
     let pause = paused_until();
     if !force
@@ -439,7 +491,7 @@ pub(crate) fn fetch_clip(
         let mut until = pause.lock().unwrap_or_else(|e| e.into_inner());
         *until = pause_after_check(*until, Instant::now());
     }
-    let made = ran.and_then(|_| {
+    let made = ran.and_then(|printed| {
         let file = fs::read_dir(&work)
             .map_err(|e| e.to_string())?
             .flatten()
@@ -454,19 +506,29 @@ pub(crate) fn fetch_clip(
         let ext = file.extension().map(|e| e.to_string_lossy().into_owned());
         let kept = dir.join(format!("{video_id}.{}", ext.unwrap_or_default()));
         fs::rename(&file, &kept).map_err(|e| format!("its copy could not be kept: {e}"))?;
-        Ok(kept)
+        Ok((kept, page_in(&printed, video_id)))
     });
     let _ = fs::remove_dir_all(&work);
     match made {
-        Ok(kept) => {
+        Ok((kept, page)) => {
             prune_clips(&dir, CLIPS_KEPT_BYTES, &kept);
-            Ok(kept)
+            Ok((kept, page))
         }
         Err(why) if runtime.is_none() && why.starts_with("yt-dlp failed") => {
             Err(format!("{why} {NO_JS_RUNTIME}"))
         }
         Err(why) => Err(why),
     }
+}
+
+/// The page's description of this video among the lines yt-dlp printed, or null.
+fn page_in(printed: &str, video_id: &str) -> serde_json::Value {
+    printed
+        .lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|entry| entry["id"].as_str() == Some(video_id))
+        .unwrap_or_default()
 }
 
 /// The yt-dlp arguments that read one video's page, downloading nothing (`lookupYouTube`).
@@ -516,10 +578,23 @@ pub(crate) fn study_youtube(
     let video_id = id
         .strip_prefix("yt:")
         .ok_or_else(|| format!("{id} is not a YouTube reference"))?;
-    let clip = fetch_clip(data_dir, video_id, command, force)?;
+    let (clip, read) = fetch_clip(data_dir, video_id, command, force)?;
+    // A video no search found (saved by its link) has no name yet: its page says it. The
+    // download read the page; it is asked again only when a kept copy was used.
+    let known = title.as_ref().is_some_and(|title| title != id);
+    let page = match (known, read.is_null()) {
+        (false, true) => lookup_video(command, video_id).unwrap_or_default(),
+        _ => read,
+    };
+    if !page.is_null() {
+        crate::ref_replay::keep_replay(data_dir, id, page.get("heatmap"));
+    }
+    let said = |key: &str| page[key].as_str().map(str::to_string);
     let mut record = measure_file(data_dir, id, &clip, helper);
-    record.title = title.unwrap_or_else(|| id.to_string());
-    record.channel = maker.unwrap_or_else(|| "YouTube".to_string());
+    record.title = said("title").or(title).unwrap_or_else(|| id.to_string());
+    record.channel = said("channel")
+        .or(maker)
+        .unwrap_or_else(|| "YouTube".to_string());
     Ok(record)
 }
 
@@ -563,6 +638,64 @@ mod tests {
             pause_after_check(until, after),
             Some(after + BOT_CHECK_PAUSE)
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_youtube_turns_down_is_asked_for_again_and_said_in_words() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("kino-ytdlp-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).expect("dir");
+        let run = |name: &str, script: &str| {
+            let tool = dir.join(name);
+            fs::write(&tool, format!("#!/bin/sh\n{script}\n")).expect("script");
+            fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).expect("mode");
+            run_ytdlp(&tool, &["-x".into()], Duration::from_secs(20))
+        };
+        let refuse = "echo 'ERROR: ffmpeg exited with code 8' >&2; exit 1";
+        let once =
+            format!("case \"$*\" in *--force-overwrites*) echo got it; exit 0;; esac\n{refuse}");
+        assert_eq!(run("once", &once), Ok("got it\n".to_string()));
+        assert_eq!(run("always", refuse), Err(YOUTUBE_REFUSED.to_string()));
+        let other = "echo 'Error opening output files: No space left on device' >&2\n\
+                     echo 'ERROR: ffmpeg exited with code 228' >&2; exit 1";
+        assert_eq!(
+            run("full", other).unwrap_err(),
+            "ffmpeg could not read the video: Error opening output files: No space left on device"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_yt_dlp_started_ends_when_kino_does() {
+        use std::io::BufRead;
+        use std::os::unix::process::CommandExt;
+        // The stub starts a helper of its own, as yt-dlp starts ffmpeg, and says its id.
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", ENDS_WITH_KINO, "yt-dlp", "/bin/sh", "-c"])
+            .arg("sleep 30 & echo $!; wait")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .expect("shell");
+        let mut line = String::new();
+        std::io::BufReader::new(child.stdout.take().expect("stdout"))
+            .read_line(&mut line)
+            .expect("id");
+        let helper: i32 = line.trim().parse().expect("a process id");
+        // SAFETY: signal 0 only asks whether the process is there.
+        let runs = || unsafe { libc::kill(helper, 0) } == 0;
+        assert!(runs());
+        // A kino that is killed closes its end of the pipe, as this does.
+        drop(child.stdin.take());
+        let _ = child.wait();
+        let since = Instant::now();
+        while runs() && since.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!runs(), "the helper outlived kino");
     }
 
     #[test]

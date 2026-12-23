@@ -1,18 +1,19 @@
-//! What in a video is someone else's, read from the credit each imported file keeps: a port of
-//! `classify`, `sourcesOf`, `renderCreditsFile` and `creditsText` in backend/publish.mjs.
+//! Third-party media credit classification and `.credits.json`/`.credits.txt` generation.
 //! No network and no decoding. Every render of one picture or video file writes the sources it
 //! plays to a `.credits.json` beside it; a final video also gets a `.credits.txt` to paste.
 
 use std::collections::{BTreeSet, HashMap};
 
-use kino_anim::playback::media_playback_range;
+use kino_anim::{playback::media_playback_range, runs_on};
 use kino_render_gpu::ffmpeg_pipe::RenderCredit;
-use kino_schema::{Document, LayerType};
+use kino_schema::{Animation, Document, Layer, LayerType};
 use kino_store::media::MediaRecord;
 use serde_json::Value;
 
 /// A found sound this short is an effect, not a song.
 const SOUND_SECONDS: f64 = 10.0;
+/// What a file the person or their agent made says for its license: it needs no credit.
+pub(crate) const OWN_WORK: &str = "own work";
 /// Fonts kino carries, all free for video (SIL OFL).
 const OPEN_FONTS: [&str; 6] = [
     "Inter",
@@ -20,17 +21,23 @@ const OPEN_FONTS: [&str; 6] = [
     "Noto Serif",
     "JetBrains Mono",
     "DM Mono",
-    "Bricolage Grotesque",
+    "Plus Jakarta Sans",
 ];
 const MAX_CREDITS: usize = 60;
 
-/// The sources a render plays, each once, and the open fonts its text uses.
+/// The sources a render plays, each once, and the fonts its text uses.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Sources {
     pub sources: Vec<RenderCredit>,
+    /// The open fonts: kino's own and the catalog's (SIL OFL).
     pub fonts: Vec<String>,
+    /// Every other font with its license, "Roboto (Apache-2.0)" or "Brand Sans (license not known)".
+    pub other_fonts: Vec<String>,
     /// The media src each source plays from, at the same index as `sources`.
     pub srcs: Vec<String>,
+    /// Played files from outside with no recorded credit, as (id, name): whose they are and their
+    /// license are not known.
+    pub unknown: Vec<(String, String)>,
 }
 
 fn text(value: Option<&Value>) -> String {
@@ -66,6 +73,59 @@ fn has_word(text: &str, word: &str) -> bool {
         .any(|w| w.eq_ignore_ascii_case(word))
 }
 
+/// The library file a copy was made from.
+pub(crate) fn source_file(item: &MediaRecord) -> Option<String> {
+    let from = item.extra.get(crate::media_import::MADE_FROM)?;
+    from.as_str().map(str::to_string)
+}
+
+/// The record that knows who made `item`: a copy kino made of another file (a cut-out, a steadied
+/// clip, a voice out of its sound) is that file's.
+fn credited_record<'a>(item: &'a MediaRecord, media: &'a [MediaRecord]) -> &'a MediaRecord {
+    let mut at = item;
+    // A cut-out of a steadied clip is two steps. The limit only guards against a loop.
+    for _ in 0..8 {
+        if at.extra.contains_key("credit") {
+            break;
+        }
+        let Some(from) = source_file(at) else { break };
+        let Some(source) = media.iter().find(|other| other.id == from) else {
+            break;
+        };
+        at = source;
+    }
+    at
+}
+
+/// True for the person's own recording: kino's screen recorder made it, or the file names the
+/// camera or phone it was filmed with.
+fn is_recording(item: &MediaRecord) -> bool {
+    ["recording", "camera"]
+        .iter()
+        .any(|key| item.extra.get(*key).is_some_and(|value| !value.is_null()))
+}
+
+/// "No credit: ...": what a final render's answer says about the files in it that came from
+/// outside and name no maker. Files kino made, own work and own recordings are not listed.
+pub(crate) fn no_credit_line(files: &[(String, String)]) -> Option<String> {
+    files.first()?;
+    let shown: Vec<String> = (files.iter().take(8))
+        .map(|(_, name)| format!("\"{name}\""))
+        .collect();
+    let more = match files.len() - shown.len() {
+        0 => String::new(),
+        n => format!(" (+{n} more)"),
+    };
+    let op = serde_json::json!({ "op": "credit", "media": files[0].0,
+        "credit": { "title": "...", "maker": "...", "license": "...", "link": "..." } });
+    Some(format!(
+        "No credit: {}{more} came from outside and the credits file cannot say who made {}. Add it, then render again: {} (media takes a list when several share one maker; credit:\"own\" for the person's or your own work).",
+        shown.join(", "),
+        if files.len() == 1 { "it" } else { "them" },
+        crate::footage_finder::call_text("edit", &[("ops", serde_json::json!([op]))]),
+    ))
+}
+
 /// One media record's kind and detail, from its stored credit. No credit: the person's own file.
 pub fn classify(item: &MediaRecord) -> (&'static str, Option<&'static str>) {
     let Some(credit) = item.extra.get("credit").filter(|c| c.is_object()) else {
@@ -74,7 +134,11 @@ pub fn classify(item: &MediaRecord) -> (&'static str, Option<&'static str>) {
     let license = text(credit.get("license"));
     let lower = license.to_ascii_lowercase();
     let source = text(credit.get("source"));
-    if lower.contains("made by kino") {
+    // make_sound's own sounds say they were made here.
+    if lower == OWN_WORK
+        || lower.contains("made by kino")
+        || (source == "kino" && lower == "made in this project")
+    {
         return ("made", None);
     }
     if source == "kino edit kit" {
@@ -119,45 +183,152 @@ pub fn classify(item: &MediaRecord) -> (&'static str, Option<&'static str>) {
         let nc = has_word(&lower, "nc")
             || lower.contains("noncommercial")
             || lower.contains("non-commercial");
-        return ("ccby", nc.then_some("non-commercial"));
+        return (
+            "ccby",
+            nc.then_some("non-commercial")
+                .or_else(|| music_detail(credit)),
+        );
     }
     if source == "kino library" {
         let sfx = text(credit.get("id")).starts_with("sfx:");
         return (if sfx { "cc0" } else { "other" }, None);
     }
-    ("other", None)
+    ("other", music_detail(credit))
+}
+
+/// "music" for a credit from a music library: only that is credited as "Music:".
+fn music_detail(credit: &Value) -> Option<&'static str> {
+    let id = text(credit.get("id"));
+    let from = format!(
+        "{} {}",
+        text(credit.get("source")),
+        text(credit.get("page"))
+    );
+    let known = id.starts_with("music:")
+        || id.starts_with("archive:")
+        || from.contains("jamendo")
+        || from.contains("ccmixter");
+    known.then_some("music")
+}
+
+/// The call that records a credit for files by id: one id, or a list of them.
+fn record_credit_call(id: Value, credit: Value) -> String {
+    crate::footage_finder::call_text(
+        "project",
+        &[
+            ("action", serde_json::json!("manage")),
+            (
+                "options",
+                serde_json::json!({ "resource": "media", "action": "credit", "id": id, "credit": credit }),
+            ),
+        ],
+    )
+}
+
+/// "License unknown ...": the files with no recorded credit, the call that marks them all as own
+/// work, and the one that names somebody else's.
+pub(crate) fn unknown_words(files: &[(String, String)]) -> Option<String> {
+    let (first, _) = files.first()?;
+    let shown: Vec<String> = files
+        .iter()
+        .take(8)
+        .map(|(_, name)| format!("\"{name}\""))
+        .collect();
+    let ids: Vec<&str> = files.iter().take(8).map(|(id, _)| id.as_str()).collect();
+    let more = match files.len() - shown.len() {
+        0 => String::new(),
+        n => format!(" (+{n} more)"),
+    };
+    Some(format!(
+        "License unknown (none recorded): {}{more}. Made by you or the person: {}. Somebody else's: {}",
+        shown.join(", "),
+        record_credit_call(serde_json::json!(ids), serde_json::json!("own")),
+        record_credit_call(
+            serde_json::json!(first),
+            serde_json::json!({ "title": "...", "creator": "...", "license": "..." })
+        )
+    ))
 }
 
 fn tenths(seconds: f64) -> f64 {
     (seconds * 10.0).round() / 10.0
 }
 
+/// Whether the layer itself plays or shows a file.
+pub(crate) fn plays_file(layer: &Layer) -> bool {
+    let kinds = [LayerType::Audio, LayerType::Video, LayerType::Image];
+    kinds.contains(&layer.layer_type) && !layer.src.is_empty()
+}
+
+/// The 3D model files the layer's programs read, each with the seconds from and to which its
+/// program draws.
+pub(crate) fn models_of(layer: &Layer) -> impl Iterator<Item = (&str, f64, f64)> {
+    let programs = layer.animations.iter().filter_map(|animation| {
+        let Animation::Effect(program) = animation else {
+            return None;
+        };
+        animation.is_enabled().then_some(program)
+    });
+    programs.flat_map(|program| {
+        let (from, to) = (program.start, program.start + program.duration);
+        let to = if runs_on(program) { f64::MAX } else { to };
+        (program.models.values()).map(move |src| (src.as_str(), from, to))
+    })
+}
+
 /// The sources the given scenes play (only inside `range`, from and to in seconds, for media
-/// that runs in time), each once, plus the open fonts their text uses.
+/// that runs in time), each once, plus the fonts their text uses. `catalog_fonts` holds the catalog
+/// families kept on this computer, each with its license.
 pub fn sources_of(
     doc: &Document,
     media: &[MediaRecord],
+    catalog_fonts: &[(String, String)],
     scene_ids: &[&str],
     range: Option<(f64, f64)>,
 ) -> Sources {
     let mut uses: HashMap<String, f64> = HashMap::new();
-    let mut fonts = BTreeSet::new();
+    let (mut fonts, mut other_fonts) = (BTreeSet::new(), BTreeSet::new());
+    let license_of = |family: &str| {
+        if OPEN_FONTS
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(family))
+        {
+            return "OFL-1.1";
+        }
+        let kept = catalog_fonts.iter();
+        kept.filter(|(name, license)| name.eq_ignore_ascii_case(family) && !license.is_empty())
+            .map(|(_, license)| license.as_str())
+            .next()
+            .unwrap_or("license not known")
+    };
     for scene in doc
         .scenes
         .iter()
         .filter(|s| scene_ids.contains(&s.id.as_str()))
     {
         for layer in &scene.layers {
-            if layer.layer_type == LayerType::Text
-                && OPEN_FONTS.contains(&layer.font_family.as_str())
-            {
-                fonts.insert(layer.font_family.clone());
+            if layer.layer_type == LayerType::Text {
+                let ranges = layer.text_style_ranges.iter().flatten();
+                let ranged = ranges.filter_map(|r| r.style.font_family.as_deref());
+                for family in std::iter::once(layer.font_family.as_str()).chain(ranged) {
+                    // "Name, sans-serif": the first family is the one drawn.
+                    let family = family.split(',').next().unwrap_or_default();
+                    let family = family.trim().trim_matches(['"', '\'']);
+                    if family.is_empty() {
+                        continue;
+                    }
+                    match license_of(family) {
+                        "OFL-1.1" => fonts.insert(family.to_string()),
+                        license => other_fonts.insert(format!("{family} ({license})")),
+                    };
+                }
             }
-            let plays = matches!(
-                layer.layer_type,
-                LayerType::Audio | LayerType::Video | LayerType::Image
-            );
-            if !plays || layer.src.is_empty() {
+            for (src, from, to) in models_of(layer) {
+                if range.is_none_or(|(first, last)| to > first && from < last) {
+                    *uses.entry(src.to_string()).or_default() += to - from;
+                }
+            }
+            if !plays_file(layer) {
                 continue;
             }
             if let Some((from, to)) = range
@@ -178,11 +349,13 @@ pub fn sources_of(
     }
 
     let mut sources = Vec::new();
+    let mut unknown = Vec::new();
     for item in media {
         let src = src_of(item);
         let Some(&used) = uses.get(&src) else {
             continue;
         };
+        let item = credited_record(item, media);
         // A kino render imported here: the credits it carried.
         if let Some(list) = item
             .extra
@@ -203,6 +376,13 @@ pub fn sources_of(
             }
         }
         let (kind, detail) = classify(item);
+        if kind == "own" && !item.extra.contains_key("renderCredits") && !is_recording(item) {
+            let name = item.name.clone().unwrap_or_else(|| item.id.clone());
+            let file = (item.id.clone(), name);
+            if !unknown.contains(&file) {
+                unknown.push(file);
+            }
+        }
         if kind == "own" || kind == "made" {
             continue;
         }
@@ -234,7 +414,9 @@ pub fn sources_of(
     Sources {
         sources,
         fonts: fonts.into_iter().collect(),
+        other_fonts: other_fonts.into_iter().collect(),
         srcs,
+        unknown,
     }
 }
 
@@ -326,16 +508,18 @@ pub fn credits_text(facts: &Sources) -> String {
     }
     let mut lines = Vec::new();
     lines.extend(of(facts, &["song"]).map(|e| line("Song", e)));
-    lines.extend(of(facts, &["ccby", "other"]).map(|e| {
-        let label = if !e.audio {
+    let label = |e: &RenderCredit| {
+        if !e.audio {
             "Clip"
-        } else if e.seconds > SOUND_SECONDS {
+        } else if e.detail.as_deref() == Some("music") {
             "Music"
+        } else if e.seconds > SOUND_SECONDS {
+            "Audio"
         } else {
             "Sound"
-        };
-        line(label, e)
-    }));
+        }
+    };
+    lines.extend(of(facts, &["ccby", "other"]).map(|e| line(label(e), e)));
     lines.extend(of(facts, &["studio", "fan"]).map(|e| line("Clip", e)));
     let mut effects: Vec<&str> = Vec::new();
     for e in of(facts, &["sfx"]) {
@@ -360,6 +544,27 @@ pub fn credits_text(facts: &Sources) -> String {
     if !facts.fonts.is_empty() {
         lines.push(format!("Fonts: {} (SIL OFL)", facts.fonts.join(", ")));
     }
+    if !facts.other_fonts.is_empty() {
+        lines.push(format!("Other fonts: {}", facts.other_fonts.join(", ")));
+    }
+    lines.extend(unknown_words(&facts.unknown));
+    // CC0 needs no credit: listed all the same, after the ones that do.
+    lines.extend(of(facts, &["cc0"]).map(|e| {
+        let creator = if e.creator.is_empty() {
+            String::new()
+        } else {
+            format!(" by {}", e.creator)
+        };
+        let license = if e.license.is_empty() {
+            "CC0"
+        } else {
+            &e.license
+        };
+        let link = link(e);
+        format!("{}: \"{}\"{creator}, {license} {link}", label(e), e.title)
+            .trim_end()
+            .to_string()
+    }));
     if lines.is_empty() {
         return "No third-party sources.\n".to_string();
     }
@@ -367,13 +572,13 @@ pub fn credits_text(facts: &Sources) -> String {
     format!("{}\n", lines.join("\n"))
 }
 
-// ---- notes {action:"publish"}: engine/platforms.js, publishLine's words, publish-options.mjs ----
+// ---- notes {action:"publish"}: platform policies and swap options ----
 
 /// Seconds of official footage that count as a long stretch.
 const LONG_STRETCH: f64 = 20.0;
 
-/// What a platform usually does with someone else's music and footage (engine/platforms.js,
-/// checked 2026-11-22). `confirmed` and `reported` are (field, url) pairs in the table's order.
+/// Platform copyright and content policy notes (checked 2026-11-22).
+/// `confirmed` and `reported` are `(field, url)` pairs in table order.
 pub(crate) struct Platform {
     pub id: &'static str,
     pub name: &'static str,
@@ -825,7 +1030,7 @@ pub(crate) struct Swap {
     pub more: Vec<String>,
 }
 
-/// The swap calls for what the video plays (publish-options.mjs swapCalls). `layer_of` names the
+/// Builds swap calls for third-party music and footage used by the video. `layer_of` names the
 /// first layer playing a source; `music` is the library's nearest tracks by `tempo`. A song is
 /// swapped for the nearest track (imported by its id, then set as the layer's src), and a long
 /// official clip is trimmed or replaced by a shot of another scanned video.
@@ -917,8 +1122,8 @@ fn track_bpm(track: &kino_ml::catalogs::MusicTrackEntry) -> String {
     }
 }
 
-/// The library's tracks nearest a song's tempo (sound-library.mjs listMusic with bpm
-/// "tempo-12 tempo+12" and the project as seed, then sorted by the distance to the tempo): those
+/// Finds built-in library tracks nearest a song's tempo (within +/-12 BPM, seeded by project
+/// and sorted by tempo distance): those
 /// within the range, nearest first, ties in the project's own order.
 pub(crate) fn nearest_music<'a>(
     music: &'a [kino_ml::catalogs::MusicTrackEntry],
@@ -960,8 +1165,7 @@ pub(crate) fn nearest_music<'a>(
     fits.into_iter().map(|(track, _)| track).collect()
 }
 
-/// A song layer's tempo from its saved beats (audio-analysis.mjs saved: the kept `.beats` at this
-/// analysis version), rounded; never a decode here.
+/// Reads a song layer's rounded tempo from its saved `.beats` sidecar without decoding.
 fn saved_tempo(file: &std::path::Path) -> Option<i64> {
     let kept: Value =
         serde_json::from_slice(&std::fs::read(crate::audio_measure::sidecar(file, ".beats")).ok()?)
@@ -991,6 +1195,9 @@ pub(crate) fn publish_text(
             "Fonts: {} (SIL OFL, free for video).",
             facts.fonts.join(", ")
         ));
+    }
+    if !facts.other_fonts.is_empty() {
+        lines.push(format!("Other fonts: {}.", facts.other_fonts.join(", ")));
     }
     let full = named && platforms.len() == 1;
     for platform in platforms {
@@ -1076,7 +1283,8 @@ pub(crate) async fn notes_publish(
         Vec::new()
     };
     let scene_ids: Vec<&str> = doc.scenes.iter().map(|s| s.id.as_str()).collect();
-    let facts = sources_of(doc, &media, &scene_ids, None);
+    let catalog = crate::font_catalog::kept_licenses(&svc.config().data_dir);
+    let facts = sources_of(doc, &media, &catalog, &scene_ids, None);
     let codes = crate::refs::assign_codes(&state.codes, doc, &Default::default());
     let layer_of = |src: &str| {
         doc.scenes
@@ -1168,17 +1376,63 @@ mod tests {
             ),
             record("mine", "video/mp4", json!({})),
         ];
-        let facts = sources_of(&doc, &media, &[doc.scenes[0].id.as_str()], None);
+        // A make_sound sound is made here; a CC0 recording is listed and is not "Music:".
+        for (credit, kind) in [
+            (
+                json!({ "source": "kino", "license": "made in this project" }),
+                "made",
+            ),
+            (json!({ "license": "own work" }), "made"),
+            (
+                json!({ "source": "commons", "license": "CC0", "id": "commons:9" }),
+                "cc0",
+            ),
+        ] {
+            let item = record("s", "audio/wav", json!({ "credit": credit }));
+            assert_eq!(classify(&item).0, kind);
+        }
+        // Every font is named: kino's own, the catalog's and a range's; the rest say so.
+        for family in ["Inter", "Anton"] {
+            let mut line = create_layer(LayerType::Text);
+            line.font_family = family.into();
+            line.text = "Words".into();
+            doc.scenes[0].layers.push(line);
+        }
+        let catalog = [("Anton".to_string(), "OFL-1.1".to_string())];
+        let facts = sources_of(&doc, &media, &catalog, &[doc.scenes[0].id.as_str()], None);
+        assert_eq!(facts.fonts, ["Anton", "Inter"]);
+        let facts = sources_of(&doc, &media, &[], &[doc.scenes[0].id.as_str()], None);
+        assert_eq!(facts.other_fonts, ["Anton (license not known)"]);
         let kinds: Vec<_> = facts
             .sources
             .iter()
             .map(|s| (s.kind.as_str(), s.seconds))
             .collect();
         assert_eq!(kinds, [("song", 30.0), ("ccby", 7.0)]);
+        // Only a file from outside is named: not a camera's or the screen recorder's own file. A
+        // copy kino made of a file (a cut-out) goes by that file.
+        let mine = |extra: Value| {
+            let mut media = media.to_vec();
+            media[2] = record("mine", "video/mp4", extra);
+            let facts = sources_of(&doc, &media, &catalog, &[doc.scenes[0].id.as_str()], None);
+            (facts.unknown.len(), facts.sources.len())
+        };
+        assert_eq!(mine(json!({})), (1, 2));
+        assert_eq!(mine(json!({ "camera": "Apple iPhone 15" })), (0, 2));
+        assert_eq!(mine(json!({ "recording": { "fps": 60 } })), (0, 2));
+        assert_eq!(mine(json!({ "madeFrom": "photo" })), (0, 2));
+        assert_eq!(mine(json!({ "madeFrom": "gone" })), (1, 2));
         assert_eq!(
             credits_text(&facts),
             "Song: \"Night Drive\" (Some Band - Topic) https://example.com/v\n\
-             Clip: \"Pier\" by A. Person, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)\n"
+             Clip: \"Pier\" by A. Person, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)\n\
+             Fonts: Inter (SIL OFL)\n\
+             Other fonts: Anton (license not known)\n\
+             License unknown (none recorded): \"mine.file\". Made by you or the person: project \
+             {\"action\":\"manage\",\"options\":{\"resource\":\"media\",\"action\":\"credit\",\
+             \"id\":[\"mine\"],\"credit\":\"own\"}}. Somebody else's: project \
+             {\"action\":\"manage\",\"options\":{\"resource\":\"media\",\"action\":\"credit\",\
+             \"id\":\"mine\",\"credit\":{\"title\":\"...\",\"creator\":\"...\",\"license\":\"...\"}}}\n"
         );
         // A stretch with no sound in it credits only the pictures.
         let mut quiet = doc.clone();
@@ -1186,10 +1440,29 @@ mod tests {
         let stretch = sources_of(
             &quiet,
             &media,
+            &[],
             &[quiet.scenes[0].id.as_str()],
             Some((0.0, 5.0)),
         );
         assert_eq!(stretch.sources.len(), 1);
+        // A 3D model that a program reads is a source too, while that program draws.
+        let program = json!({ "kind": "effect", "id": "p", "name": "bust", "effect": "program",
+            "start": 6, "duration": 4, "easing": "linear", "code": "x",
+            "models": { "bust": "/api/media/photo" } });
+        let mut shelf = create_layer(LayerType::Rectangle);
+        shelf.animations = vec![serde_json::from_value(program).expect("a program")];
+        quiet.scenes[0].layers = vec![shelf];
+        let scene = [quiet.scenes[0].id.as_str()];
+        let credited = |range| {
+            let facts = sources_of(&quiet, &media, &[], &scene, range);
+            facts
+                .sources
+                .iter()
+                .map(|s| (s.title.clone(), s.seconds))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(credited(None), [("Pier".to_string(), 4.0)]);
+        assert!(credited(Some((0.0, 5.0))).is_empty());
     }
 
     #[test]
@@ -1219,7 +1492,9 @@ mod tests {
                 credit("studio", "verified channel", "Trailer", 25.0),
             ],
             fonts: vec!["Inter".into()],
+            other_fonts: Vec::new(),
             srcs: vec!["/api/media/song".into(), "/api/media/trailer".into()],
+            unknown: Vec::new(),
         };
         let layer_of = |src: &str| match src {
             "/api/media/trailer" => Some("Trailer clip".to_string()),
@@ -1248,8 +1523,7 @@ mod tests {
         assert_eq!(ids, ["newer-wave", "upbeat"]);
         let swaps = swap_calls(&facts, layer_of, &music, Some(120));
         let (named, platforms) = platforms_for("youtube");
-        // The texts engine/platforms.js and publish-options.mjs answer (scratch run of the
-        // original).
+        // Canonical publish-note text formatting assertions.
         assert_eq!(
             publish_text(&facts, named, &platforms, &swaps),
             "Third-party in this video: 1 song (label's Topic channel), 1 clip from verified channels (25 s, a long stretch).
@@ -1271,7 +1545,7 @@ Swaps kino can make (none is applied until you send it; say so to the person fir
   edit {\"ops\":[{\"op\":\"update_layer\",\"layer\":\"Trailer clip\",\"properties\":{\"mediaDuration\":10}}]}
   library {\"topic\":\"footage\",\"scan\":\"all\"}"
         );
-        // The final render's publish line (publish.test.mjs): the brief's platform only, else the
+        // Final render publish line: uses the brief's platform only, else the
         // three most common; nothing found, nothing said.
         let line = publish_line(&facts, "for youtube a YouTube video", "x.credits.txt");
         assert!(

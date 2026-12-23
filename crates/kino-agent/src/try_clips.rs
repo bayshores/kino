@@ -17,7 +17,7 @@ use crate::AgentService;
 use crate::edit::apply_agent_ops;
 use crate::look::{cache_picture, render_times};
 use crate::look_frames::tile;
-use crate::look_plan::{columns_for, every_nth, sec};
+use crate::look_plan::{Every, columns_for, sec};
 use crate::refs::{RefKind, RefResolver, assign_codes};
 use crate::render::{DRAFT_FPS, draft_size, level_stretch, render_stretch};
 use crate::stage_media::StageMedia;
@@ -41,8 +41,33 @@ pub fn clips_dir(data_dir: &Path, project_id: &str) -> PathBuf {
     data_dir.join("agent").join("try").join(project_id)
 }
 
-/// The project with `ops` applied, as edit applies them, without saving. `Err`: the refusal's
-/// first line.
+/// True when every op in `ops` is already a canonical Layer-1 `kino_ops` engine operation
+/// (such as operations emitted by `kino_blocks::compile_direction_dna`).
+pub(crate) fn is_canonical_engine_ops(ops: &[Value]) -> bool {
+    const ENGINE_TYPES: &[&str] = &[
+        "add_scene",
+        "update_scene",
+        "delete_scene",
+        "add_layer",
+        "update_layer",
+        "delete_layer",
+        "add_animation",
+        "update_animation",
+        "delete_animation",
+        "set_cues",
+    ];
+    !ops.is_empty()
+        && ops.iter().all(|op| {
+            op.get("op").is_none()
+                && op
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| ENGINE_TYPES.contains(&t))
+        })
+}
+
+/// The project with `ops` applied, as edit applies them, without saving, and the fonts they name
+/// loaded. `Err`: the refusal's first line.
 pub(crate) async fn document_with(
     svc: &AgentService,
     doc: &Document,
@@ -53,9 +78,43 @@ pub(crate) async fn document_with(
     if ops.is_empty() {
         return Ok(doc.clone());
     }
+    if is_canonical_engine_ops(ops) {
+        let mut working = doc.clone();
+        if let Some(scene) = working.scenes.iter_mut().find(|s| s.id == scene_id) {
+            scene.layers.retain(|l| {
+                !l.id.starts_with("dna-")
+                    && !l.id.starts_with("sfx-dna-")
+                    && !l.id.starts_with("sound-audition-")
+            });
+        }
+        let applied =
+            kino_ops::apply_operations(&working, ops, &kino_ops::OperationContext::default())
+                .map_err(|e| first_line(&e.to_string()))?;
+        return Ok(crate::face_at_call::with_faces(svc, doc, applied.document).await);
+    }
     let codes = assign_codes(&state.codes, doc, &Default::default());
     let mut resolver = RefResolver::new(doc, &codes);
-    let translated = translate_operations(doc, &mut resolver, scene_id, ops)
+    let mut normalized = Vec::with_capacity(ops.len());
+    for raw in ops {
+        if let Some(mut obj) = raw.as_object().cloned()
+            && obj
+                .get("op")
+                .or_else(|| obj.get("type"))
+                .and_then(Value::as_str)
+                == Some("compose")
+            && obj
+                .get("from")
+                .and_then(Value::as_str)
+                .is_some_and(|f| f.eq_ignore_ascii_case("dna"))
+        {
+            crate::footage_compose::prepare_dna(&mut obj, doc, &mut resolver)
+                .map_err(|e| first_line(&e))?;
+            normalized.push(Value::Object(obj));
+        } else {
+            normalized.push(raw.clone());
+        }
+    }
+    let translated = translate_operations(doc, &mut resolver, scene_id, &normalized)
         .map_err(|e| first_line(&e.to_string()))?;
     let applied = Box::pin(apply_agent_ops(
         svc,
@@ -68,7 +127,7 @@ pub(crate) async fn document_with(
     ))
     .await
     .map_err(|refused| first_line(&refused.message))?;
-    Ok(applied.document)
+    Ok(crate::face_at_call::with_faces(svc, doc, applied.document).await)
 }
 
 fn first_line(text: &str) -> String {
@@ -90,6 +149,8 @@ pub(crate) struct PreparedRound {
     pub to: f64,
     pub sound: bool,
     pub documents: Vec<Arc<Document>>,
+    /// The fonts the options name that could not be loaded, as the end of the answer's text.
+    pub missing_fonts: String,
 }
 
 /// Reads the scene and stretch of a try or sketch round and applies each option's ops to a copy
@@ -105,9 +166,16 @@ pub(crate) async fn prepare_round(
         .and_then(Value::as_array);
     let sketch = input.get("from").is_some() && input.get("to").is_some();
     let kind = input.get("kind").and_then(Value::as_str);
-    let has_ops = options.is_some_and(|o| o.iter().any(|o| o.get("ops").is_some()));
+    let has_ops = options.is_some_and(|o| {
+        o.iter().any(|o| {
+            o.get("ops")
+                .and_then(Value::as_array)
+                .is_some_and(|arr| !arr.is_empty())
+                || (kind != Some("sound") && o.get("ops").is_some())
+        })
+    });
     let try_kind = match kind {
-        Some(kind) => kind == "try" || kind == "sketch",
+        Some(kind) => kind == "try" || kind == "sketch" || (kind == "sound" && has_ops),
         None => sketch || has_ops,
     };
     let Some(options) = options.filter(|_| try_kind) else {
@@ -121,41 +189,6 @@ pub(crate) async fn prepare_round(
     let doc = &entry.document;
     let state = svc.agent_state().read(project_id).await?;
     let scene = round_scene(doc, &state, input)?;
-    let (at, from, to) = if sketch {
-        let from = input["from"]
-            .as_f64()
-            .unwrap_or(0.0)
-            .clamp(0.0, scene.duration);
-        let to = input["to"]
-            .as_f64()
-            .unwrap_or(scene.duration)
-            .clamp(from, scene.duration);
-        if to - from < 1.0 / DRAFT_FPS {
-            return Err(AgentError::InvalidInput(format!(
-                "from and to are a stretch of the scene in seconds, 0 to {} (the scene's length), to after from.",
-                sec(scene.duration)
-            )));
-        }
-        (from, from, to)
-    } else {
-        let at = input
-            .get("at")
-            .or_else(|| input.get("time"))
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0);
-        if !(0.0..=scene.duration).contains(&at) {
-            return Err(AgentError::InvalidInput(format!(
-                "at is the moment in seconds, 0 to {} (the scene's length).",
-                sec(scene.duration)
-            )));
-        }
-        // 2 s around the moment, moved inside the scene near its start or end.
-        let from = (at - TRY_AROUND)
-            .min(scene.duration - TRY_AROUND * 2.0)
-            .max(0.0);
-        let to = scene.duration.min(from + TRY_AROUND * 2.0);
-        (at, from, to)
-    };
     let mut documents = Vec::with_capacity(options.len());
     for (index, option) in options.iter().enumerate() {
         let ops = match option.get("ops") {
@@ -176,13 +209,56 @@ pub(crate) async fn prepare_round(
             })?;
         documents.push(Arc::new(made));
     }
+    let effective_duration = documents
+        .iter()
+        .filter_map(|d| d.scenes.iter().find(|s| s.id == scene.id))
+        .map(|s| s.duration)
+        .fold(scene.duration, f64::max);
+    let (at, from, to) = if sketch {
+        let from = input["from"]
+            .as_f64()
+            .unwrap_or(0.0)
+            .clamp(0.0, effective_duration);
+        let to = input["to"]
+            .as_f64()
+            .unwrap_or(effective_duration)
+            .clamp(from, effective_duration);
+        if to - from < 1.0 / DRAFT_FPS {
+            return Err(AgentError::InvalidInput(format!(
+                "from and to are a stretch of the scene in seconds, 0 to {} (the scene's length), to after from.",
+                sec(effective_duration)
+            )));
+        }
+        (from, from, to)
+    } else {
+        let at = input
+            .get("at")
+            .or_else(|| input.get("time"))
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0);
+        if !(0.0..=effective_duration).contains(&at) {
+            return Err(AgentError::InvalidInput(format!(
+                "at is the moment in seconds, 0 to {} (the scene's length).",
+                sec(effective_duration)
+            )));
+        }
+        // 2 s around the moment, moved inside the scene near its start or end.
+        let from = (at - TRY_AROUND)
+            .min(effective_duration - TRY_AROUND * 2.0)
+            .max(0.0);
+        let to = effective_duration.min(from + TRY_AROUND * 2.0);
+        (at, from, to)
+    };
+    let missing_fonts = crate::face_at_call::missing_line(svc, doc, documents.iter().map(|d| &**d))
+        .map_or_else(String::new, |line| format!(" {line}"));
     Ok(Some(PreparedRound {
+        missing_fonts,
         rev: entry.revision,
         scene_id: scene.id.clone(),
         at: sec(at),
         from: sec(from),
         to: sec(to),
-        sound: sketch,
+        sound: sketch || kind == Some("sound"),
         documents,
     }))
 }
@@ -233,7 +309,10 @@ pub(crate) fn spawn_render(
     prepared: PreparedRound,
 ) -> tokio::task::JoinHandle<()> {
     let svc = svc.clone();
-    tokio::spawn(async move {
+    crate::background::spawn(async move {
+        if !svc.config().data_dir.is_dir() {
+            return;
+        }
         let folder = clips_dir(&svc.config().data_dir, &project_id);
         sweep(&svc, &project_id, &folder).await;
         // Sketches with sound play at the saved references' loudness when one is measured, as a
@@ -364,8 +443,7 @@ pub(crate) fn spawn_render(
     })
 }
 
-/// A sketch this many LU under the round's level is rendered again at it (`tries.mjs`
-/// SAME_LOUDNESS_LU).
+/// Loudness tolerance (LU) within which a sketch clip does not need re-leveling.
 const SAME_LOUDNESS_LU: f64 = 0.5;
 
 /// The level a round without a measured reference levels its sketches to: the loudest heard one,
@@ -381,7 +459,7 @@ pub(crate) fn loudest_level(heard: &[Option<f64>]) -> Option<f64> {
         .map(|loudest| loudest.clamp(low, high))
 }
 
-/// The loudness a sketch round asks its clips for, as the original's sketchLoudness: the saved
+/// Target loudness for a sketch round's clips: the saved
 /// references' lead (`{lufs, why}`, their median as a render's "auto"), none when none is measured.
 pub(crate) fn asked_loudness(refs: &[crate::loudness::RefLoudness]) -> Option<Value> {
     let lead = crate::loudness::reference_lead(refs)?;
@@ -421,6 +499,9 @@ async fn update_round(
 
 /// Keeps only the clips of rounds still kept (12 at most), so the folder never grows past them.
 async fn sweep(svc: &AgentService, project_id: &str, folder: &Path) {
+    if !svc.config().data_dir.is_dir() {
+        return;
+    }
     let _ = std::fs::create_dir_all(folder);
     let Ok(state) = svc.agent_state().read(project_id).await else {
         return;
@@ -657,7 +738,9 @@ pub(crate) async fn look_try(
             .collect();
         let text = format!(
             "try {round_id} ({}, {} s{scene_span}): one row per ready option at 10/35/65/90%: {}. look {{mode:\"try\", option:\"{}\"}} shows 12 frames of one (or t, from/to, times, every).",
-            if round["sketch"] == true {
+            if round["kind"] == "sound" {
+                "sound auditions"
+            } else if round["sketch"] == true {
                 "sketches"
             } else {
                 "options"
@@ -744,7 +827,10 @@ pub(crate) async fn look_try(
     let mut extra = json!({ "round": round_id, "option": letter });
 
     let times_given = input.get("times").and_then(Value::as_array);
-    let every = input.get("every").and_then(Value::as_f64);
+    let every = match input.get("every").filter(|v| !v.is_null()) {
+        Some(value) => Some(Every::of(value).ok_or_else(|| bad(Every::HELP))?),
+        None => None,
+    };
     let (times, edge, text_of_times): (Vec<f64>, u32, Words) = if times_given.is_some()
         || every.is_some()
     {
@@ -769,13 +855,7 @@ pub(crate) async fn look_try(
             };
             (times, rest, asked, None)
         } else {
-            let n = every.unwrap_or(1.0).round();
-            if n < 1.0 {
-                return Err(bad(
-                    "every is a whole number of frames, 1 or more: every:2 draws every 2nd frame.",
-                ));
-            }
-            let n = n as usize;
+            let every = every.unwrap_or(Every::Frames(1));
             let start = input
                 .get("from")
                 .or_else(|| input.get("t"))
@@ -787,17 +867,17 @@ pub(crate) async fn look_try(
                 .and_then(Value::as_f64)
                 .unwrap_or(last)
                 .clamp(start, last);
-            let (times, rest) = every_nth(start, end, n, TIMES_MOST, DRAFT_FPS);
-            let asked = if n == 1 {
-                "every frame".to_string()
-            } else {
-                format!("every {n}th frame")
+            let (times, rest) = every.times(start, end, TIMES_MOST, DRAFT_FPS);
+            let (asked, step) = match every {
+                Every::Frames(1) => ("every frame".to_string(), json!(1)),
+                Every::Frames(n) => (format!("every {n}th frame"), json!(n)),
+                Every::Seconds(s) => (format!("every {s}s"), json!(format!("{s}s"))),
             };
             (
                 times,
                 rest.into_iter().collect(),
                 asked,
-                Some((n, sec(end))),
+                Some((step, sec(end))),
             )
         };
         let mut next = None;
@@ -806,11 +886,11 @@ pub(crate) async fn look_try(
             if let Some(id) = &round_field {
                 call["round"] = json!(id);
             }
-            match every_n {
-                Some((n, end)) => {
+            match &every_n {
+                Some((step, end)) => {
                     call["from"] = json!(rest[0]);
                     call["to"] = json!(end);
-                    call["every"] = json!(n);
+                    call["every"] = step.clone();
                 }
                 None => call["times"] = json!(rest),
             }
@@ -819,7 +899,7 @@ pub(crate) async fn look_try(
             }
             next = Some(json!(format!("look {call}")));
         }
-        let not_drawn = match (&next, every_n) {
+        let not_drawn = match (&next, &every_n) {
             (None, _) => String::new(),
             (Some(_), Some(_)) => format!(
                 "\nnot drawn: the frames from {}s on; next draws the rest",
@@ -859,7 +939,7 @@ pub(crate) async fn look_try(
         extra["t"] = json!(time);
         (
             vec![time],
-            edge.min(1280),
+            edge.min(1920),
             Box::new(move |_: &[f64]| format!("try {title} @{time}s {edge}px")),
         )
     } else {

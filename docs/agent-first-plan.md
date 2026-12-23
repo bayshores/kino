@@ -30,7 +30,8 @@ The section numbers below are kept because code comments cite them (for example 
 
 1. You ask your agent for a video in its own terminal.
 2. The agent loads the kino skill and calls kino tools (MCP or the `kino` CLI). Both call
-   `POST /api/agent/<verb>` on the running server (`backend/agent/service.mjs`).
+   `POST /api/agent/<verb>` on the running server (`crates/kino-agent/src/service.rs` via
+   `crates/kino-server/src/routes.rs`).
 3. The server applies the changes, checks them, renders frames and answers with short receipts.
 4. Every call and every image the agent gets also goes to the dashboard as a live event.
 5. Your notes, approvals and undos reach the agent in its next tool answer (the inbox).
@@ -54,9 +55,9 @@ The section numbers below are kept because code comments cite them (for example 
 `status`, `edit`, `check`, `look`, `inspect`, `render`, `library`, `history`, `notes`, `project`.
 What each does: [connect-an-agent.md](connect-an-agent.md).
 
-- **Budget, enforced by `npm run mcp:budget`:** the ten tool definitions stay at or under 5,800
-  estimated tokens (`TOOL_LIST_TOKEN_BUDGET` in `backend/agent/tools.mjs`; JSON counted at 2.1
-  characters a token, `backend/meter.mjs`); the server instructions stay under 4,096 characters;
+- **Budget, enforced by `cargo test --locked -p kino-mcp default_ten_tools_match_exact_catalog_and_token_budget`:** the ten tool definitions stay at or under 5,800
+  estimated tokens (`TOOL_LIST_TOKEN_BUDGET` in `crates/kino-mcp/src/tools.rs`, metered by
+  `crates/kino-mcp/src/session.rs`); the server instructions stay under 4,096 characters;
   no answer is over 8,000 tokens (a longer one is saved to `<data>/agent/out/<project>/` and the
   agent gets its first 3 lines and the path).
 - **Small input schemas.** The `edit` schema lists op names and shared fields; the server checks
@@ -116,11 +117,12 @@ size, motion blur, dithering). `render` starts a background job and answers at o
 calls `render wait`. A final render is refused while a gate fails (unless waived with a reason)
 and while a stop is open (§5.7). After a render kino reads the file back and compares it with
 the renderer's own frames: length, unexpected black, frozen or flickering frames
-(`backend/render-output-audit.mjs`).
+(`crates/kino-agent/src/render_checks.rs`).
 
 ### 3.8 Skill, plugin and setup
 
-- `skills/kino/SKILL.md` is short (under 7,000 characters, checked by `backend/skill.test.mjs`);
+- `skills/kino/SKILL.md` is short (under 7,000 characters), with op coverage checked by
+  `cargo test --locked -p kino-cli skill_fields_reference_lists_all_agent_operations`;
   details are in `skills/kino/references/`, read only when needed.
 - Claude Code installs kino as a plugin (`.claude-plugin/`); Codex finds the skill at
   `.agents/skills/kino`; other agents read the same text with `library {topic:"guide"}`.
@@ -169,8 +171,8 @@ Shorter than the recommended hold; durations outside their band; exits not 55 to
 entrance; stagger groups over 0.5 s or out of role order; repeated easings; more than one bouncy
 layer; scenes all the same length; everything centered; generic looks (gradient text, neon on
 dark, pure black or white frames, default fonts the brand does not name); speed jumps, banding
-and judder; static scenes; accents off the beat. The current list (26 gates and 78 warnings in
-`engine/quality/` on 2026-10-30) is printed by `library {topic:"rules", name:"quality"}`.
+and judder; static scenes; accents off the beat. The current catalog (162 rules: 30 errors, 86
+warnings, and 46 info in `crates/kino-quality/`) is printed by `library {topic:"rules", name:"quality"}`.
 
 ### 4.5 The building blocks
 
@@ -179,7 +181,7 @@ and judder; static scenes; accents off the beat. The current list (26 gates and 
   0.2, 0, 0, 1; `hero` 0.4, 0.14, 0.3, 1. Springs only on position, scale and rotation.
 - **Looks:** `crisp`, `editorial`, `bold`, `calm`, `data`. Each sets a type scale, color roles,
   motion feel and background.
-- **Recipes:** 24 recipes and 3 transitions (`engine/blocks/recipes/`) for promos, vertical clips,
+- **Recipes:** 24 recipes and 3 transitions (`crates/kino-blocks/src/scene/recipes/`) for promos, vertical clips,
   explainers and logo or kinetic type. Each passes every gate at 5 seeds and 3 formats.
 - **Brand kits:** colors mapped to roles, up to 2 font families, logos.
 - **Templates with protected timing:** intro and outro keep their timing; the middle stretches.
@@ -193,8 +195,9 @@ and judder; static scenes; accents off the beat. The current list (26 gates and 
 
 ### 4.7 Proving it
 
-`evals/briefs.json` (32 briefs) runs with `npm run eval` ([testing.md](testing.md)); model-dependent
-results are run 10 times.
+Pure-Rust parity, craft, and hypothesis suites run with `cargo test --locked -p kino-parity` and
+`cargo test --locked -p kino-agent` (see [testing.md](testing.md)); end-to-end desktop snapshots
+run headless through Metal via `cargo test --locked -p kino-ui --test headless_render`.
 
 ## 5) The dashboard
 
@@ -259,7 +262,7 @@ never instructions.
 Single keys, no prefix, and everything is also clickable. `?` lists all keys; `:` or Cmd+K opens
 the command list; `space` plays; `,` and `.` step a frame; `[` `]` move by turn and `{` `}` by
 scene; F1, F2 and F3 open the stage, crew and inspire screens. Never bound: Ctrl+B and Ctrl+C.
-The key map is `frontend/dashboard/keys.js`.
+The key map is handled in `crates/kino-ui/src/input.rs` and `crates/kino-ui/src/shell.rs`.
 
 ### 5.9 Settings
 
@@ -270,11 +273,11 @@ notifications.
 
 ### 5.10 Visual system
 
-Dark only. One monospace font (JetBrains Mono, bundled). Color tokens on `.dash` in
-`frontend/dashboard/dashboard.css` (backgrounds `--bg0` `--well` `--bg1` `--bg2`, text `--fg0`
-`--fg-mid` `--fg1` `--fg2`, accents `--accent` `--urgent` `--agent` `--ok`) with `--warn` and
-`--err` from `frontend/base.css`. Quiet text keeps 4.5:1 contrast. Only the stage and thumbnails are
-images; everything else is text.
+Dark and Light themes with zero purple, bundled typefaces (`Plus Jakarta Sans`, `Inter`, `DM Mono`,
+and `JetBrains Mono`), and WCAG AA contrast tokens centralized in `crates/kino-ui/src/theme.rs`
+(backgrounds `bg0`, `well`, `bg1`, `bg2`; inks `fg0`, `fg_mid`, `fg1`, `fg2`; accents `yellow`,
+`accent`, `ok`, `err`, plus fixed `on_yellow` and `on_who` inks). Full layout and visual tokens:
+[rust-gpui-ux-spec.md](rust-gpui-ux-spec.md).
 
 ### 5.11 Where the dashboard runs
 
@@ -298,11 +301,11 @@ agent went quiet while the window is in the background), is off by default.
 
 ### 5.14 Watching the agent work (LIVE)
 
-Each agent session gets a name and a color (`backend/agent/live.mjs`); every call gets a
-plain-words label (`backend/agent/labels.mjs`) and shows on the stage and timeline while it runs
-(`frontend/dashboard/presence.jsx`). Layers an agent changed but has not looked at since get a striped
-"building" outline. **Not verified:** a real agent's build order in the eval, and six real agents
-at once in the Mac app.
+Each agent session gets an identity and color (`crates/kino-agent/src/crew.rs`); every call gets a
+plain-words label and shows on the stage and timeline while it runs (`crates/kino-ui/src/live_bridge.rs`,
+`crates/kino-ui/src/lanes.rs`, `crates/kino-ui/src/stage.rs`). Layers an agent changed but has not
+looked at since get a striped "building" outline. **Not verified:** a real agent's build order in
+live runs, and six real agents at once in the Mac app.
 
 ## 6) Ideas borrowed
 
@@ -312,10 +315,12 @@ only from Apache-2.0 or MIT projects, with attribution.
 
 ## 7) The existing code
 
-### 7.1 Kept as the engine
+### 7.1 Native Rust engine
 
-The document model, operations, animation, renderer, text, fonts, media, every export format,
-Lottie, bulk create, components, sharing, comments and recovery (`engine/`, `backend/`).
+The document model, operations, animation, GPU renderer, text, fonts, media, every export format,
+Lottie, bulk create, components, sharing, comments and recovery live across the 5-layer Rust
+workspace (`crates/kino-schema/` through `crates/kino-app/`; archived JS reference at tag
+`archive/js-reference`).
 
 ### 7.2 The rule for the feature checklist
 
@@ -336,8 +341,9 @@ The older one-tool-per-feature set (29 tools, `KINO_MCP_LEGACY=1`) was removed o
 
 ## 8) Roadmap
 
-Every milestone ships on its own, keeps the browser and Mac app working, passes `npm test` and
-`npm run build`, and ends with a real agent session. Evidence for each is in COMPATIBILITY.md.
+Every milestone ships on its own, keeps the native Mac app and share viewer working, passes
+`cargo test --locked --workspace` and `cargo clippy --locked --no-deps --workspace --all-targets -- -D warnings`,
+and records its evidence in [COMPATIBILITY.md](../COMPATIBILITY.md).
 
 **Done:** A0 baseline, A1 token fixes, A2 the ten tools, A3 checker and final-render gate, A4
 building blocks (2026-10-17 to 18); A5 dashboard and editor removal, A6 faster rendering, A7

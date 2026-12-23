@@ -1,5 +1,5 @@
-//! Paint splatter and ink splash shapes as plain path data (`engine/splatter.js`): the
-//! `splatter` layer shorthand. The same options and seed draw the same path the original draws.
+//! Paint splatter and ink splash shapes as plain SVG path data for the `splatter` layer shorthand.
+//! Deterministic for a given option set and seed.
 //!
 //! style "splat" (round blot, arms all around), "splash" (thrown along angle), "drip" (blot with
 //! runs downward) or "spray" (a small blot in a mist of fine dots); seed 0..9999; count 0..80
@@ -500,7 +500,7 @@ mod tests {
 
     #[test]
     fn splatter_draws_the_originals_paths_and_checks_its_fields() {
-        // Lengths and ends of `engine/splatter.js` splatterPath(given, 200, 100).
+        // Canonical path lengths and endpoints for splatter_path(given, 200, 100).
         for (given, length, end) in [
             (
                 json!({ "style": "splash", "seed": 7, "count": 3 }),

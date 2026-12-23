@@ -1,5 +1,5 @@
-//! Line art traced from a picture: the engine part of `trace_image {lines:true}`, ported from
-//! `engine/lineArt.js` (`draw.rs` has a simpler, different line art for drawn shapes). On a small
+//! Line art traced from a picture (`trace_image {lines:true}`; `draw.rs` handles simpler line art
+//! for drawn shapes). On a small
 //! gray frame (and the cut-out's alpha as a matte, so only the subject is traced), the steps are
 //! the Canny edge detector's, then thinning and chain following:
 //!   1. a 3x3 binomial blur (sensor and JPEG noise),
@@ -395,7 +395,7 @@ fn distance_to_segment(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
     (p.0 - a.0 - t * dx).hypot(p.1 - a.1 - t * dy)
 }
 
-/// Douglas-Peucker on an open polyline: the points kept within `tolerance` (traceImage.js).
+/// Douglas-Peucker on an open polyline: the points kept within `tolerance`.
 fn simplify_open(points: &[(f64, f64)], tolerance: f64) -> Vec<(f64, f64)> {
     if points.len() < 3 {
         return points.to_vec();

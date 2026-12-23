@@ -1,24 +1,29 @@
-//! How much of a scene kino made, as a fact beside check's returns line (engine/quality/madeShare.js
-//! madeTime, referenceMade and madeLine). Never a rule, a warning or a target: the agent sees its
+//! How much of a scene kino made, reported as a fact beside check's returns line.
+//! Never a rule, a warning or a target: the agent sees its
 //! own number, the deck's unused cards, and the saved references' labels where they have them.
 //!
 //! The share is read at every sampled frame, by screen time and by frame area. Made: lettering
 //! that is not a caption, drawn shapes and paths (not a letterbox bar, not the background), every
 //! layer a move placed, a cut-out on a new plate (its own clip hidden under it) or with a look on
-//! it, particles and drawn overlays, and footage shown only through lettering (a matte). Imported
-//! footage and found clips never count, whatever they show; a caption and its pill count under
-//! caption.
+//! it, particles and drawn overlays, footage shown only through lettering (a matte), and what a GPU
+//! program draws on a shape: as much of the frame as the program changes. Words a program prints
+//! from a hidden text count as type while the drawn picture shows them, on a clip too. Imported
+//! footage and found clips never count, whatever they show, nor does a program on one of them that
+//! prints no words (a look); a caption and its pill count under caption.
 
 use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
+use kino_anim::PROGRAM_EFFECT;
+
 use crate::check_view::{CheckView, ViewItem, area, intersection};
+use crate::programs::{changes_near, prints_at};
 use crate::types::{CheckContext, Rect, ReferenceSpec, ViewEffect};
 
 /// An item at this opacity or more is shown.
 const SHOWN: f32 = 0.5;
-/// The particle looks (engine/effects/particles.js PARTICLE_LOOKS) but light leaks.
+/// The particle looks but light leaks.
 const PARTICLES: [&str; 8] = [
     "embers", "sparks", "snow", "dust", "rain", "streaks", "bokeh", "fog",
 ];
@@ -28,8 +33,9 @@ const SUBTITLE_ROLES: [&str; 2] = ["caption", "speech"];
 const GRID_X: usize = 48;
 const GRID_Y: usize = 27;
 /// A guess, not measured: particles and drawn lines ink about a quarter of the layer box they are
-/// drawn over, and so does a look on a cut-out over its own clip. Their time counts in full; only
-/// their area is weighed by this, and the line says so when it did.
+/// drawn over, and so does a look on a cut-out over its own clip or a program over what it reads of
+/// other pictures. Their time counts in full; only their area is weighed by this, and the line says
+/// so when it did.
 const SPARSE_INK: f64 = 0.25;
 /// Effects that grade or clean a picture: a cut-out carrying only these still shows its source.
 const CLEANUP: [&str; 12] = [
@@ -84,6 +90,9 @@ pub struct MadeShare {
     pub caption_area: f64,
     /// Whether thin ink (particles, drawn lines, a look on a cut-out) was weighed by a guess.
     pub guessed: bool,
+    /// Whether the check drew no program, so the words one prints count while the program is on.
+    #[serde(default)]
+    pub undrawn: bool,
     /// The saved references with labeled moments.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refs: Vec<ReferenceMade>,
@@ -147,7 +156,7 @@ fn subject_box_at(item: &ViewItem, index: usize) -> Option<Rect> {
     ))
 }
 
-/// A box turned by `turn` radians, as its own rectangle (engine/quality/pixels.js turnedBox):
+/// A box turned by `turn` radians, as its own rectangle:
 /// (cx, cy, w, h, cos, sin), or `None` when it is upright or too near 45 degrees to solve.
 fn turned_box(rect: Rect, turn: f64) -> Option<(f64, f64, f64, f64, f64, f64)> {
     if !turn.is_finite() || turn.sin().abs() < 0.02 {
@@ -172,6 +181,47 @@ fn turned_box(rect: Rect, turn: f64) -> Option<(f64, f64, f64, f64, f64, f64)> {
         cos,
         sin,
     ))
+}
+
+/// How solidly the programs on a shape cover its box with what they draw, and whether that is a
+/// guess because they draw over other pictures; None when they draw nothing there, or only a look on
+/// a layer that has a picture of its own.
+fn drawn_by_program(
+    view: &CheckView,
+    item: &ViewItem,
+    live: &[&ViewEffect],
+    index: usize,
+    prints: bool,
+) -> Option<(f64, bool)> {
+    let look = matches!(item.kind.as_str(), "video" | "image" | "group");
+    if item.kind == "text" || (look && !prints) {
+        return None;
+    }
+    let boxed = view.frame_share(view.visible_box_at(item, index));
+    let programs = live.iter().filter(|e| e.effect == PROGRAM_EFFECT);
+    let (weight, borrows) = programs
+        .map(|effect| {
+            let drawn = changes_near(view, effect, view.times[index]).unwrap_or(boxed);
+            let weight = if boxed > 0.0 {
+                (drawn / boxed).min(1.0)
+            } else {
+                0.0
+            };
+            // Layers under a drawn place stand in it, but its own picture is solid.
+            (weight, effect.see_through && !effect.place)
+        })
+        .max_by(|a, b| a.0.total_cmp(&b.0))?;
+    let reads_footage = (view.program_inputs.iter())
+        .filter(|(reader, _)| *reader == item.id)
+        .filter_map(|(_, read)| view.item_by_id(read))
+        .any(|read| read.kind == "video" || read.kind == "image");
+    if weight <= 0.0 {
+        None
+    } else if look || borrows || reads_footage {
+        Some((weight * SPARSE_INK, true))
+    } else {
+        Some((weight, false))
+    }
 }
 
 /// Marks the cells whose centers `rect` holds (inside its turned rectangle when it is turned)
@@ -213,7 +263,12 @@ fn mean(grid: &[f64]) -> f64 {
 
 /// The made share by screen time and frame area, read at every sampled frame (`madeTime`).
 pub fn made_time(view: &CheckView) -> MadeShare {
-    let frames = view.times.len();
+    // The view also samples the moment the scene ends, which is no frame of the film.
+    let end = view
+        .times
+        .last()
+        .is_some_and(|&t| t >= view.duration - 1e-6);
+    let frames = (view.times.len() - usize::from(end)).max(view.times.len().min(1));
     let mut out = MadeShare {
         frames,
         fps: view.fps,
@@ -236,27 +291,16 @@ pub fn made_time(view: &CheckView) -> MadeShare {
     let mut guessed = false;
     let mut counts = [0usize; 5];
     let (mut made_frames, mut made_area, mut caption_frames, mut caption_area) = (0, 0.0, 0, 0.0);
-    for (index, &time) in view.times.iter().enumerate() {
+    for (index, &time) in view.times.iter().enumerate().take(frames) {
         made.fill(0.0);
         said.fill(0.0);
         let mut has = [false; 5];
         let mut captioned = false;
         for item in &view.items {
-            if item.is_mask
-                || item.scene_background
-                || item.role.as_deref() == Some("background")
-                || opacity_at(item, index) < SHOWN
-            {
+            if item.is_mask || opacity_at(item, index) < SHOWN {
                 continue;
             }
             let shown = view.visible_box_at(item, index);
-            if captions.contains(&item.id) {
-                if item.kind == "text" || item.painted {
-                    captioned = true;
-                    paint(&mut said, view, shown, 1.0, 0.0);
-                }
-                continue;
-            }
             let live: Vec<&ViewEffect> = effects
                 .get(item.id.as_str())
                 .map(|list| {
@@ -266,6 +310,25 @@ pub fn made_time(view: &CheckView) -> MadeShare {
                         .collect()
                 })
                 .unwrap_or_default();
+            let prints = prints_at(view, item, time);
+            if let Some((weight, guess)) = drawn_by_program(view, item, &live, index, prints) {
+                has[0] |= prints;
+                // Words over other pictures are all it draws there; else the picture is its own too.
+                has[1] |= !(prints && guess);
+                paint(&mut made, view, shown, weight, 0.0);
+                guessed |= guess;
+                continue;
+            }
+            if item.scene_background || item.role.as_deref() == Some("background") {
+                continue;
+            }
+            if captions.contains(&item.id) {
+                if item.kind == "text" || item.painted {
+                    captioned = true;
+                    paint(&mut said, view, shown, 1.0, 0.0);
+                }
+                continue;
+            }
             let sparse = if live.iter().any(|e| PARTICLES.contains(&e.effect.as_str())) {
                 Some(3)
             } else if live.iter().any(|e| DRAWN.contains(&e.effect.as_str())) {
@@ -339,6 +402,7 @@ pub fn made_time(view: &CheckView) -> MadeShare {
     out.caption_time = caption_frames as f64 / all;
     out.caption_area = caption_area / all;
     out.guessed = guessed;
+    out.undrawn = view.programs.is_none() && !view.program_prints.is_empty();
     out
 }
 
@@ -414,10 +478,10 @@ pub fn made_line(own: &MadeShare) -> String {
         "made: {} of the time, {} of the frame area{} ({} frames at {} fps; footage and found clips never count; {by_time})",
         pct(own.time),
         pct(own.area),
-        if own.guessed {
-            " (thin ink at a guessed quarter of its box)"
-        } else {
-            ""
+        match (own.guessed, own.undrawn) {
+            (_, true) => " (programs not drawn: a full check says when their words show)",
+            (true, false) => " (thin ink at a guessed quarter of its box)",
+            (false, false) => "",
         },
         own.frames,
         own.fps,

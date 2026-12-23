@@ -1,0 +1,190 @@
+Scatter bodies: where the dots go. `main` runs them; `dress` says what one dot looks like.
+
+//# main
+fn scatter(dot_in: Dot) -> Dot {
+  var d = dot_in;
+  let c = pixel(d.home);
+  d.color = c;
+  let a = clamp(when(d.home) * 1.25 - d.pick.x * 0.25, 0.0, 1.0)[[gently]];
+  // A dot at rest stays its own square of the picture, so the layer comes back whole.
+  if (a < 0.01) { return d; }
+  let rest = d.pos;
+  d = away(d, a);
+  d = dress(d, a, d.pos - rest);
+  let n = turn(vec3f(0.0, 0.0, 1.0), d.turn);
+  let facing = n * select(-1.0, 1.0, n.z >= 0.0);
+  let other_side = select(0.75, 0.0, n.z >= 0.0);
+  let made = finish(tint(c.rgb, max(other_side, a * (0.05 + 0.65 * pattern(plane(d.home))))), facing, d.home);
+  d.color = vec4f(mix(c.rgb, made, smoothstep(0.0, 0.15, a)), c.a);
+  d.image = 0.0;
+  d.pos = turn(d.pos, vec3f([[-0.5..0.6]], [[-0.5..0.5]], 0.0) * a);
+  return d;
+}
+
+//# dress
+// dots: small flat tiles that tumble
+//! dots 90000
+fn dress(d0: Dot, a: f32, moved: vec3f) -> Dot {
+  var d = d0;
+  d.turn += (d.pick - 0.5) * [[tumble! 2..8 of 0..30]] * a;
+  return d;
+}
+//# dress
+// dots: round beads, big where the pattern is high
+//! dots 90000
+fn dress(d0: Dot, a: f32, moved: vec3f) -> Dot {
+  var d = d0;
+  d.size *= mix(1.3, [[bead_size 1.1..2.2 of 0.3..8]] * (0.4 + 1.4 * pattern(plane(d.home))), a);
+  d.round = smoothstep(0.0, 0.2, a);
+  return d;
+}
+//# dress
+// dots: strokes drawn out along the way they went
+//! dots 80000
+fn dress(d0: Dot, a: f32, moved: vec3f) -> Dot {
+  var d = d0;
+  let far = length(moved.xy);
+  d.turn.z = atan2(moved.y, moved.x);
+  d.stretch = vec2f(1.0 + min(far * [[stroke 0.02..0.06 of 0..0.3]], 14.0), 1.0);
+  d.size *= 1.0 + 0.4 * a;
+  d.round = 0.4 * a;
+  return d;
+}
+//# dress
+// dots: big scraps of paper that turn over
+//! dots 9000
+fn dress(d0: Dot, a: f32, moved: vec3f) -> Dot {
+  var d = d0;
+  d.turn += vec3f(d.pick.x - 0.5, d.pick.y - 0.5, (d.pick.z - 0.5) * 0.6) * [[turning! 4..10 of 0..30]] * a;
+  d.size *= 1.0 + 0.5 * a * d.pick.z;
+  return d;
+}
+//# dress
+// dots: thin fibers, all combed one way by the pattern
+//! dots 60000
+fn dress(d0: Dot, a: f32, moved: vec3f) -> Dot {
+  var d = d0;
+  d.turn.z = pattern(plane(d.home)) * [[comb 2..6 of 0..20]] + d.pick.y * 0.4;
+  d.stretch = mix(vec2f(1.2), vec2f([[long 6..13 of 1..40]], 0.8), smoothstep(0.0, 0.4, a));
+  return d;
+}
+
+//# body
+// idea: its dots ride off on a slow current
+fn away(d0: Dot, a: f32) -> Dot {
+  var d = d0;
+  var q = plane(d.home);
+  for (var i = 0; i < 10; i++) { q += curl(q * [[eddies 1.2..3 of 0.2..10]] + vec2f(d.pick.z * 0.25, time * 0.1)) * [[far! 0.02..0.045 of 0..0.2]] * a; }
+  d.pos = vec3f(q * size.y, (d.pick.y - 0.5) * size.y * [[0.3..1.4]] * a);
+  return d;
+}
+//# body
+// idea: its dots wrap into a turning globe
+fn away(d0: Dot, a: f32) -> Dot {
+  var d = d0;
+  let around = (d.home.x - 0.5) * TAU + time * [[spin 0.3..0.9 of -3..3]];
+  let up = (d.home.y - 0.5) * PI;
+  let r = min(size.x, size.y * 1.6) * [[globe 0.3..0.42 of 0.05..1]] * (1.0 + 0.25 * (pattern(plane(d.home)) - 0.5));
+  d.pos = mix(d.pos, vec3f(sin(around) * cos(up), sin(up), cos(around) * cos(up)) * r, a);
+  d.turn += vec3f(-up, around, 0.0) * a;
+  return d;
+}
+//# body
+// idea: it is wound down a whirlpool
+fn away(d0: Dot, a: f32) -> Dot {
+  var d = d0;
+  let p = plane(d.home);
+  let far = length(p);
+  let q = rot(a * [[winding! 1.2..3 of 0..12]] / (0.25 + far)) * p * (1.0 - 0.45 * a * d.pick.y);
+  d.pos = vec3f(q * size.y, -a * size.y * [[hole! 0.12..0.35 of 0..2]] / (0.2 + far * far));
+  return d;
+}
+//# body
+// idea: its dots drop, bounce and heap up on the floor
+fn away(d0: Dot, a: f32) -> Dot {
+  var d = d0;
+  // What was high lands last and lies on top, so the heap keeps the picture's bands.
+  let place_in_heap = mix(d.pick.z, 1.0 - d.home.y, 0.8);
+  let ground = size.y * 0.5 + 40.0 - place_in_heap * size.y * [[heap 0.3..0.6 of 0..1]] * (0.35 + 1.3 * noise(vec2f(d.home.x * [[5..9]], 1.0)));
+  let t = a * (1.3 + 0.7 * d.pick.y);
+  let fallen = d.pos.y + size.y * 1.5 * t * t;
+  let after = max(t - sqrt(max(ground - d.pos.y, 0.0) / (size.y * 1.5)), 0.0);
+  let bounce = abs(sin(after * 9.0)) * exp(-after * 5.0) * size.y * [[bounce! 0.2..0.5 of 0..2]];
+  let y = min(fallen, ground - bounce * smoothstep(0.0, 0.1, after));
+  d.pos = vec3f(d.pos.x + (d.pick.x - 0.5) * size.y * [[0.05..0.3]] * t, max(y, min(d.pos.y, y)), (d.pick.y - 0.5) * size.y * 0.6 * t);
+  return d;
+}
+//# body
+// idea: it gathers into a row of standing rods
+fn away(d0: Dot, a: f32) -> Dot {
+  var d = d0;
+  let n = floor(aspect * [[rods 3..6 of 1..20]]);
+  let middle = (floor(d.home.x * n) + 0.5) / n;
+  let round_at = d.pick.y * TAU + time * [[0.5..1.5]];
+  let r = size.x / n * [[thick 0.14..0.3 of 0.02..0.8]] * (0.6 + 0.8 * pattern(vec2f(middle * 7.0, d.home.y * 2.0)));
+  let rod = vec3f((middle - 0.5) * size.x + cos(round_at) * r, d.pos.y * [[1..1.5]], sin(round_at) * r);
+  d.pos = mix(d.pos, rod, a);
+  return d;
+}
+//# body
+// idea: it is wrung like a rope
+fn away(d0: Dot, a: f32) -> Dot {
+  var d = d0;
+  let turn_by = (d.home.x - 0.5) * TAU * [[turns! 0.8..2 of 0..8]] * a + time * 0.4 * a;
+  let y = d.pos.y * (1.0 - 0.35 * a);
+  let off = (d.pick.y - 0.5) * size.y * [[0.05..0.25]] * a;
+  d.pos = vec3f(d.pos.x, y * cos(turn_by) - off * sin(turn_by), y * sin(turn_by) + off * cos(turn_by));
+  d.turn.x += turn_by;
+  return d;
+}
+//# body
+// idea: it rises into a country of hills, seen from the side
+fn away(d0: Dot, a: f32) -> Dot {
+  var d = d0;
+  let high = pattern(plane(d.home)) * [[hills! 0.35..0.8 of 0..3]] * size.y;
+  d.pos.z += (high - size.y * 0.2) * a;
+  d.pos = turn(d.pos, vec3f([[0.7..1.05]], 0.0, 0.3 * sin(time * 0.4)) * a);
+  return d;
+}
+//# body
+// idea: it breaks into solid pieces that fly apart as wholes
+fn away(d0: Dot, a: f32) -> Dot {
+  var d = d0;
+  let bit = piece(plane(d.home));
+  let own = hash3(vec2f(bit.z * 91.0, 5.0)) - 0.5;
+  let middle = vec3f(bit.xy * size.y, 0.0);
+  let turned = own * [[turning! 2..5 of 0..15]] * a;
+  d.pos = middle * (1.0 + [[apart! 0.2..0.6 of 0..3]] * a) + turn(d.pos - middle, turned) + vec3f(own.xy * 0.5, own.z * 2.0) * size.y * a * [[0.3..0.7]];
+  d.turn += turned;
+  return d;
+}
+//# body calm
+// idea: it splits into sheets that hang one behind the other
+fn away(d0: Dot, a: f32) -> Dot {
+  var d = d0;
+  let layer_no = floor(fract(d.pick.z * 0.5 + pattern(plane(d.home))) * [[sheets 4..7 whole of 2..20]]);
+  d.pos.z += (layer_no - 2.0) * size.y * [[gap! 0.12..0.3 of 0..1.5]] * a;
+  d.pos = turn(d.pos, vec3f([[-0.3..0.3]], [[0.5|-0.5]] + 0.35 * sin(time * 0.6), 0.0) * a);
+  return d;
+}
+//# body
+// idea: its dots are threaded onto one endless knot
+fn away(d0: Dot, a: f32) -> Dot {
+  var d = d0;
+  let s = (d.home.x + d.pick.y * 0.03 + progress * [[0.2..0.5]]) * TAU;
+  let knot = vec3f(sin(s) + 2.0 * sin([[2.0|2.0|3.0]] * s), cos(s) - 2.0 * cos(2.0 * s), -sin(3.0 * s) * 1.4) * size.y * [[knot 0.13..0.19 of 0.03..0.5]];
+  let round_at = d.home.y * TAU + s * 2.0;
+  let off = vec3f(cos(round_at), sin(round_at), sin(round_at * 0.5)) * size.y * [[rope 0.04..0.1 of 0..0.4]] * (0.5 + pattern(plane(d.home)));
+  d.pos = mix(d.pos, knot + off, a);
+  return d;
+}
+//# body input
+// idea: its dots leave and land as the other layer
+//! input other
+fn away(d0: Dot, a: f32) -> Dot {
+  var d = d0;
+  let goal = flat_at(other_spot(d.id));
+  let on_the_way = vec3f(curl(d.home * 3.0 + d.pick.z * 0.2) * size.y * [[wander! 0.15..0.4 of 0..2]], (d.pick.y - 0.5) * size.y);
+  d.pos = mix(d.pos, goal, a) + on_the_way * sin(a * PI);
+  return d;
+}

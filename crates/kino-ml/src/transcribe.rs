@@ -1,8 +1,6 @@
 //! Local speech transcription via `whisper-cli` (Homebrew `whisper.cpp` with Apple Silicon Metal).
 //!
-//! Ported from `backend/speech/transcribe.mjs`, `backend/speech/words.mjs`, and
-//! `backend/speech/name-hint.mjs`, returning word-timed transcripts compatible with
-//! `kino_audio_plan::speech::Transcript`.
+//! Returns word-timed transcripts compatible with `kino_audio_plan::speech::Transcript`.
 
 use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
@@ -27,9 +25,9 @@ pub const SPEECH_SAMPLE_RATE: u32 = 16_000;
 pub const FRAME_SECONDS: f64 = 0.01;
 /// Samples per 10 ms frame at 16 kHz.
 pub const FRAME_SAMPLES: usize = 160;
-/// Whisper attention DTW shift measured against forced alignment (`words.mjs`).
+/// Whisper attention DTW shift measured against forced alignment.
 pub const DTW_SHIFT: f64 = -0.14;
-/// Onset snap search window before/after shifted start (`words.mjs`).
+/// Onset snap search window before/after shifted start.
 pub const SNAP_BEFORE: f64 = 0.15;
 pub const SNAP_AFTER: f64 = 0.10;
 /// Clips shorter than this return an empty transcript without invoking `whisper-cli`.
@@ -40,21 +38,21 @@ pub const MIN_CHUNK_SECONDS: f64 = 1.0;
 pub const MAX_WHISPER_RUNS: usize = 2;
 /// Verbatim prompt encouraging Whisper to transcribe fillers and restarts.
 pub const VERBATIM_PROMPT: &str = "Um, uh, I I mean, like, we we went there.";
-/// Current transcript schema version matching `backend/speech/transcribe.mjs`.
+/// Current transcript schema version.
 pub const TRANSCRIPT_VERSION: u32 = 2;
 /// Minimum language detection confidence to switch off English.
 pub const LANG_SURE: f64 = 0.5;
 
 /// Pinned metadata for the multilingual Whisper model (`ggml-small.bin`).
 #[derive(Debug, Clone, Copy)]
-pub struct WhisperModelSpec {
-    pub file: &'static str,
-    pub url: &'static str,
+pub struct WhisperModelSpec<'a> {
+    pub file: &'a str,
+    pub url: &'a str,
     pub bytes: u64,
-    pub sha256: &'static str,
+    pub sha256: &'a str,
 }
 
-pub const MULTILINGUAL_MODEL: WhisperModelSpec = WhisperModelSpec {
+pub const MULTILINGUAL_MODEL: WhisperModelSpec<'static> = WhisperModelSpec {
     file: "ggml-small.bin",
     url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin",
     bytes: 487_601_967,
@@ -115,7 +113,7 @@ pub struct TranscribeRequest {
     pub model_path: Option<PathBuf>,
     pub language: Option<String>,
     pub threads: Option<usize>,
-    /// Project proper names to inject into Whisper's prompt (`name-hint.mjs`).
+    /// Project proper names to inject into Whisper's prompt.
     pub names: Vec<String>,
     /// Timeout for each `whisper-cli` invocation (default: 5 minutes).
     pub timeout: Duration,
@@ -224,7 +222,7 @@ pub trait Transcriber: Send + Sync {
     fn transcribe<'a>(&'a self, request: &'a TranscribeRequest) -> TranscribeFuture<'a>;
 }
 
-// ---- Loudness, Silence Chunking, Onsets, Snapping, Loop Detection (`words.mjs`) -------------
+// ---- Loudness, Silence Chunking, Onsets, Snapping, Loop Detection -------------
 
 /// Time interval `[start, end]` in seconds.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -233,7 +231,7 @@ pub struct TimeSpan {
     pub end: f64,
 }
 
-/// Silence-chunking parameters (`COARSE` and `FINE` passes in `transcribe.mjs`).
+/// Silence-chunking parameters for coarse and fine transcription passes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ChunkConfig {
     pub min_silence: f64,
@@ -334,7 +332,7 @@ pub fn silences(db: &[f32], level: f32, min_sec: f64) -> Vec<TimeSpan> {
 }
 
 /// Sound onset times in seconds: crossing above `level` after >= 30 ms silence, or a >= 9 dB
-/// rise within 40 ms out of an internal speech dip (`words.mjs onsets()`).
+/// rise within 40 ms out of an internal speech dip.
 pub fn onsets(db: &[f32], level: f32) -> Vec<f64> {
     let mut found = Vec::new();
     let mut quiet_for = 0usize;
@@ -415,7 +413,7 @@ pub fn chunks(duration: f64, quiet: &[TimeSpan], config: ChunkConfig) -> Vec<Tim
         .collect()
 }
 
-/// Remove filler words and adjacent 1..=3 word repeats (`words.mjs withoutSlips`).
+/// Remove filler words and adjacent 1..=3 word repeats.
 pub fn without_slips(texts: &[&str]) -> String {
     let mut list: Vec<String> = texts
         .iter()
@@ -470,7 +468,7 @@ fn is_opening_bracket_token(trimmed: &str) -> bool {
     !trimmed.is_empty() && trimmed.chars().all(|c| matches!(c, '[' | '(' | '*'))
 }
 
-/// Parse words from `whisper-cli -ojf` JSON output (`transcribe.mjs wordsFromWhisper`).
+/// Parse words from `whisper-cli -ojf` JSON output.
 ///
 /// Tokens starting with whitespace begin a new word; punctuation and word pieces join the
 /// previous word. Special tokens (`[_BEG_]`, `<|...|>`), are skipped. Opening bracket tokens
@@ -639,7 +637,7 @@ pub fn segments_from_whisper_json(json: &Value) -> Vec<WhisperSegment> {
         .collect()
 }
 
-/// Merge coarse and fine chunk passes (`words.mjs mergePasses`).
+/// Merge coarse and fine chunk passes.
 pub fn merge_passes(
     coarse: &[RawWhisperWord],
     fine: &[Vec<RawWhisperWord>],
@@ -685,7 +683,7 @@ pub struct SnappedWord {
     pub index: Option<usize>,
 }
 
-/// Snap word starts to nearest audio onsets and trim word ends to silence (`words.mjs snapWords`).
+/// Snap word starts to nearest audio onsets and trim word ends to silence.
 pub fn snap_words(words: &[RawWhisperWord], sound: &SoundEnvelope) -> Vec<SnappedWord> {
     let starts = onsets(&sound.db, sound.level);
     let silent_at = |time: f64| -> bool {
@@ -774,7 +772,7 @@ pub fn said_to_end(
     snapped
 }
 
-/// Insert `(unclear)` spans for loud un-transcribed stretches >= 0.25 s (`words.mjs withUnclear`).
+/// Insert `(unclear)` spans for loud un-transcribed stretches >= 0.25 s.
 pub fn with_unclear(words: Vec<SnappedWord>, sound: &SoundEnvelope) -> Vec<SnappedWord> {
     let mut loud = Vec::new();
     let mut from = 0.0_f64;
@@ -819,7 +817,7 @@ pub fn with_unclear(words: Vec<SnappedWord>, sound: &SoundEnvelope) -> Vec<Snapp
     out
 }
 
-/// Compute quietest cut point before each word and tail cut point (`words.mjs withCuts`).
+/// Compute quietest cut point before each word and tail cut point.
 pub fn with_cuts(words: &[SnappedWord], db: &[f32], duration: f64) -> (Vec<TranscriptWord>, f64) {
     let quietest = |from: f64, to: f64| -> f64 {
         if db.is_empty() {
@@ -835,7 +833,8 @@ pub fn with_cuts(words: &[SnappedWord], db: &[f32], duration: f64) -> (Vec<Trans
                 best = frame as f64 * FRAME_SECONDS + FRAME_SECONDS * 0.5;
             }
         }
-        best.clamp(from, to)
+        // A word heard up to (or a little past) the end of the file leaves no room after it.
+        best.clamp(from.min(to), to)
     };
 
     let mut out = Vec::with_capacity(words.len());
@@ -871,7 +870,7 @@ pub fn with_cuts(words: &[SnappedWord], db: &[f32], duration: f64) -> (Vec<Trans
     (out, tail)
 }
 
-/// Mark Whisper hallucination loops as unclear without changing word positions (`words.mjs markLoops`).
+/// Mark Whisper hallucination loops as unclear without changing word positions.
 pub fn mark_loops(words: &[TranscriptWord]) -> Vec<TranscriptWord> {
     let mut out = words.to_vec();
     let keys: Vec<String> = words
@@ -946,7 +945,7 @@ pub fn mark_loops(words: &[TranscriptWord]) -> Vec<TranscriptWord> {
     out
 }
 
-/// Candidate unsure sentence to rehear alone (`words.mjs unsureSentences`).
+/// Candidate unsure sentence to rehear alone.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UnsureSentence {
     pub start: f64,
@@ -1029,7 +1028,7 @@ pub fn unsure_sentences(words: &[SnappedWord], duration: f64) -> Vec<UnsureSente
     out
 }
 
-/// Replace unsure sentences with higher-confidence second readings (`words.mjs betterReadings`).
+/// Replace unsure sentences with higher-confidence second readings.
 pub fn better_readings(
     heard: &[RawWhisperWord],
     sentences: &[UnsureSentence],
@@ -1128,9 +1127,9 @@ pub fn better_readings(
     (words, reheard)
 }
 
-// ---- Name-Hint Prompting (`name-hint.mjs`) --------------------------------------------------
+// ---- Name-Hint Prompting --------------------------------------------------
 
-/// Extract up to 12 proper names from project text for Whisper prompting (`name-hint.mjs namesIn`).
+/// Extract up to 12 proper names from project text for Whisper prompting.
 pub fn names_in(texts: &[&str]) -> Vec<String> {
     struct Entry {
         text: String,
@@ -1307,7 +1306,7 @@ fn strip_possessive_s(word: &str) -> &str {
     word
 }
 
-/// Build Whisper's `--prompt` string (`transcribe.mjs whisperPrompt`).
+/// Build Whisper's `--prompt` string.
 pub fn whisper_prompt(names: &[String], verbatim: bool) -> String {
     let list = if names.is_empty() {
         String::new()
@@ -1373,7 +1372,7 @@ fn clip_wav_bytes(samples: &[f32], part: TimeSpan) -> Vec<u8> {
 // ---- Whisper CLI Configuration & Model Discovery --------------------------------------------
 
 /// Extract the `--dtw` model identifier (`tiny`, `base`, `small`, `medium`, `large-v1..3`,
-/// with optional `.en`) from a ggml model filename (`transcribe.mjs whisperSetup`).
+/// with optional `.en`) from a ggml model filename.
 pub fn dtw_model_name(model_path: &Path) -> Option<String> {
     let name = model_name_from_path(model_path);
     for base in [
@@ -1403,7 +1402,7 @@ pub fn model_name_from_path(model_path: &Path) -> String {
         .to_string()
 }
 
-/// Default English Whisper model search paths (`transcribe.mjs defaultModelPaths`).
+/// Default English Whisper model search paths.
 pub fn default_english_model_paths(home: Option<&Path>) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     if let Some(h) = home {
@@ -1422,7 +1421,7 @@ pub fn default_english_model_paths(home: Option<&Path>) -> Vec<PathBuf> {
     paths
 }
 
-/// Default multilingual Whisper model search paths (`transcribe.mjs languageModelPaths`).
+/// Default multilingual Whisper model search paths.
 pub fn default_multilingual_model_paths(home: Option<&Path>) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     if let Some(h) = home {
@@ -2256,6 +2255,9 @@ mod tests {
         assert_eq!(final_words.len(), 3);
         assert!(final_words[0].cut_sec.unwrap() <= final_words[0].start_sec);
         assert!(tail >= final_words[2].end_sec);
+        // A last word that ends past the end of the file still has a tail.
+        let (_, tail) = with_cuts(&with_unc, &env.db, with_unc[2].end - 0.02);
+        assert!(tail <= with_unc[2].end);
 
         // Verify conversion to kino_audio_plan::speech::Transcript.
         let result = TranscriptResult {

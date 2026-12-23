@@ -1,5 +1,5 @@
-//! Which moves fit one storyboard shot, and the board stop's `move_needed` refusal, as the
-//! original's engine/movePicks.js and board.js movesNeeded: a screen recording gets a UI move, a
+//! Recommends moves for storyboard shots and enforces the board stop's `move_needed` gate:
+//! a screen recording gets a UI move, a
 //! typed prompt a typing move, a name a type move, and so on, each with the reference moment it
 //! copies. Most shots are a plain cut on the voice or the beat, so only the key beats (the hook,
 //! the reveal and the payoff) need a designed move; once the board uses a device, a shot of the
@@ -68,7 +68,7 @@ fn shot_picks(kind: &str) -> Vec<Pick> {
             "type",
             "logo-settle",
             "agent-launch@50.4",
-            "a quiet end",
+            "as a quiet end",
         )],
         "change" => vec![
             pick("transition", "whip", "calendar-launch@19.95", ""),
@@ -370,6 +370,7 @@ fn kind_text(kind: BoardMoveKind) -> &'static str {
         BoardMoveKind::Transition => "transition",
         BoardMoveKind::Camera => "camera",
         BoardMoveKind::Ui => "ui",
+        BoardMoveKind::Drawn => "drawn",
     }
 }
 
@@ -507,8 +508,8 @@ fn pick_words(entry: &Pick) -> String {
     format!("{} {}{note}{reference}", entry.kind, entry.name)
 }
 
-/// Why the board cannot be approved yet for want of a designed move, or None (board.js
-/// movesNeeded): the board is refused while none of its key beats (the hook, the reveal and the
+/// Checks whether the board lacks a designed move on its key beats (hook, reveal, payoff):
+/// returns `Some` refusal details if none of those key beats names a designed move.
 /// payoff) names a designed move. The message names each role once (a run of payoff shots as
 /// "shots 3-6") with moves that fit it. `names` maps a shot's media src to its file's name;
 /// `spine` is the style spec's beats. Returns the message and the shot numbers to fix.
@@ -524,7 +525,13 @@ pub(crate) fn moves_needed(
         .filter(|(_, entry)| entry.role.is_some_and(|role| KEY_ROLES.contains(&role)))
         .map(|(index, _)| index + 1)
         .collect();
-    let plain = |n: usize| matches!(shots[n - 1].move_spec, None | Some(BoardMove::Plain { .. }));
+    // A key shot kept plain with a written reason (a quiet or documentary film) is a choice; the
+    // bare "cut" is not one.
+    let plain = |n: usize| match &shots[n - 1].move_spec {
+        None => true,
+        Some(BoardMove::Plain { none }) => none.split_whitespace().count() < 3,
+        Some(_) => false,
+    };
     if keys.is_empty() || keys.iter().any(|n| !plain(*n)) {
         return None;
     }
@@ -576,7 +583,7 @@ pub(crate) fn moves_needed(
     let s = if keys.len() == 1 { "" } else { "s" };
     Some((
         format!(
-            "no designed move on the {named} (shot{s} {}). Give {which} a designed move {{kind, name, ref}} (library {{topic:\"moves\"}}), then ask again; every other shot can stay a plain cut (move {{none:\"cut\"}}). Fits: {}.",
+            "no designed move on the {named} (shot{s} {}). Give {which} a move of its own {{kind:\"drawn\", own:\"<what happens, made of what>\"}} (built as a GPU program), or a designed one {{kind, name, ref}} (library {{topic:\"moves\"}}), then ask again; every other shot can stay a plain cut (move {{none:\"cut\"}}). A film meant to be plain says why on one of them instead (move {{none:\"<3 words or more>\"}}). Fits: {}.",
             numbers.join(", "),
             each.join("; ")
         ),

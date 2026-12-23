@@ -1,8 +1,6 @@
 //! Speech transcript indexing, filler/repeat/pause/foreign-language detection,
 //! non-destructive clip splitting (`cut_speech`), ripple scene shifting (`shift_scene`),
 //! clip sound readouts, and caption word preparation.
-//!
-//! Ported 1:1 from `engine/speech.js`, `engine/speechRead.js`, and `engine/speechCut.js`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -133,6 +131,99 @@ pub struct Transcript {
     pub reheard: Option<Vec<ReheardEntry>>,
 }
 
+/// Lines whisper writes on wind, trains and hiss when nobody speaks.
+const NOISE_LINES: &[&str] = &[
+    "mhm",
+    "yeah",
+    "you",
+    "oh",
+    "hmm",
+    "bye",
+    "okay",
+    "thank you",
+    "thanks for watching",
+    "thank you for watching",
+];
+/// A line whisper itself gives less than this on average was not said; one of [`NOISE_LINES`]
+/// needs `LINE_SURE`.
+const NOISE_SURE: f64 = 0.3;
+/// Whisper gives the words of an invented line no length of their own: most of a line of this
+/// many words or more at `NO_LENGTH` seconds each is faster than anybody speaks.
+const RUSHED_LEAST: usize = 6;
+const RUSHED_SHARE: f64 = 0.75;
+const NO_LENGTH: f64 = 0.06;
+/// No spoken word or two lasts this long.
+const WORD_LONGEST: f64 = 4.0;
+
+impl Transcript {
+    /// Marks the lines whisper made up out of noise as unclear sound, by its own doubt. The words
+    /// keep their place (cut words are positions in this list), and nothing takes them for speech.
+    pub fn doubt_noise(&mut self) {
+        let mut from = 0;
+        while from < self.words.len() {
+            let mut to = from + 1;
+            while to < self.words.len()
+                && self.words[to - 1].unclear == self.words[to].unclear
+                && !ends_line(&self.words[to - 1].text)
+                && self.words[to].start - self.words[to - 1].end < LONG_PAUSE
+            {
+                to += 1;
+            }
+            let line = &mut self.words[from..to];
+            if made_of_noise(line) {
+                line.iter_mut().for_each(|word| word.unclear = true);
+            }
+            from = to;
+        }
+    }
+
+    /// The words somebody says: no unclear sound and no sound notes such as `[wind howling]`.
+    pub fn said(&self) -> impl Iterator<Item = &TranscriptWord> {
+        let mut noted = false;
+        self.words.iter().filter(move |word| {
+            let text = word.text.as_str();
+            let opened = text.rfind(['[', '(']);
+            let closed = text.rfind([']', ')']);
+            let note = noted || is_tag_word(text);
+            noted = match (opened, closed) {
+                (Some(open), Some(close)) => open > close,
+                (Some(_), None) => true,
+                (None, Some(_)) => false,
+                (None, None) => noted && !word.unclear,
+            };
+            !note && !word.unclear && text.chars().any(char::is_alphanumeric)
+        })
+    }
+
+    /// Whether anybody speaks here.
+    pub fn has_speech(&self) -> bool {
+        self.said().next().is_some()
+    }
+}
+
+/// Whether one line of a transcript is noise whisper put words to.
+fn made_of_noise(line: &[TranscriptWord]) -> bool {
+    if line.is_empty() || line[0].unclear || line.iter().any(|word| is_tag_word(&word.text)) {
+        return false;
+    }
+    let count = line.len() as f64;
+    let sure = line.iter().map(|word| word.p).sum::<f64>() / count;
+    let words: Vec<String> = line.iter().map(|word| plain_word(&word.text)).collect();
+    let least = if NOISE_LINES.contains(&words.join(" ").as_str()) {
+        LINE_SURE
+    } else {
+        NOISE_SURE
+    };
+    let rushed = line
+        .iter()
+        .filter(|word| word.end - word.start <= NO_LENGTH)
+        .count() as f64;
+    let seconds = line[line.len() - 1].end - line[0].start;
+    sure < least
+        || (line.len() >= RUSHED_LEAST && rushed / count >= RUSHED_SHARE)
+        || (line.len() <= 2 && seconds / count > WORD_LONGEST)
+}
+
 /// A played word mapped onto the scene clock (or file clock for `file_words`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -157,7 +248,7 @@ pub struct PauseFlag {
     pub seconds: f64,
 }
 
-/// Slip flags detected in played words (`engine/speechRead.js speechFlags`).
+/// Slip flags detected in played words.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpeechFlags {
@@ -300,7 +391,7 @@ pub struct CutSpan {
     pub to: f64,
 }
 
-/// Parameters for `cut_speech` (`engine/speechCut.js applyCutSpeech`).
+/// Parameters for `cut_speech`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CutSpeechOp {
@@ -366,7 +457,7 @@ fn fail(op_type: &str, message: impl AsRef<str>) -> AudioPlanError {
     AudioPlanError::Plan(format!("{op_type}: {}", message.as_ref()))
 }
 
-/// Lowercase letters, numbers, and ASCII apostrophe only (`engine/speechRead.js plainWord`).
+/// Lowercase letters, numbers, and ASCII apostrophe only.
 pub fn plain_word(text: &str) -> String {
     text.chars()
         .flat_map(|c| c.to_lowercase())
@@ -754,7 +845,7 @@ pub struct SpeechTextOptions<'a> {
     pub file: bool,
 }
 
-/// Render the speech inspect readout (`engine/speechRead.js speechText`).
+/// Render the speech inspect readout.
 pub fn speech_text(opts: &SpeechTextOptions<'_>) -> String {
     let text_of: HashMap<usize, &str> = opts
         .words
@@ -1756,7 +1847,7 @@ pub fn caption_words_from_speech(
     })
 }
 
-// ---------------------------------------------------------------- speechCut.js
+// ---------------------------------------------------------------- Speech cutting
 
 fn merged_intervals(list: &[TimeSpan]) -> Vec<TimeSpan> {
     let mut sorted: Vec<TimeSpan> = list

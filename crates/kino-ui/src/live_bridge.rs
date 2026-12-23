@@ -19,7 +19,8 @@ use kino_agent::connections::{ConnectOutcome, ConnectionManager, Connections};
 use kino_agent::media_import::import_for_project;
 use kino_agent::provider_models::{BinaryKey, ModelCache, ask_models, now_secs};
 use kino_agent::providers::{
-    McpServerSpec, ProviderConfig, ProviderKind, ProviderToolsMode, run_provider_turn,
+    ChatStreamEvent, McpServerSpec, ProviderConfig, ProviderKind, ProviderToolsMode, restart_note,
+    run_provider_turn,
 };
 use kino_agent::ready::resolve_login_path;
 use kino_agent::setup::{SetupClient, SetupOptions, SingleClient, home_data_dir};
@@ -49,11 +50,11 @@ use crate::state::{
     CrewCallChip, CrewMember, DecisionKind, DecisionOption, DecisionPayload, DockLayout, DrawerTab,
     FoundRef, InspectedFrame, InstalledStagePack, LayerKind, MaterialNeed, MediaItem, NeedOption,
     NeedsItem, NewVideoPopover, NoteRow, NoteStatus, NotesView, OverlayState, PinnedStageNote,
-    PlanProgress, PlanStepItem, ProjectMeta, ProjectsFilter, QualityCheck, REACTION_MARK_LAG_SECS,
-    ReactionKind, ReactionMark, RenderRecord, SavedRefView, SceneSummary, SettingsState,
-    ShareLinkItem, StageBackgroundMode, StageMode, StageMotionMode, StopCheckpoint, StoppedEdit,
-    StoryboardShot, StudyingView, TimelineLayer, ToolCallItem, ViewerComment, VoiceState, WorkStep,
-    format_short_time,
+    PlanProgress, PlanStepItem, ProjectMeta, ProjectsFilter, QualityCheck, QueuedChatItem,
+    REACTION_MARK_LAG_SECS, ReactionKind, ReactionMark, RenderRecord, SavedRefView, SceneSummary,
+    SettingsState, ShareLinkItem, StageBackgroundMode, StageMode, StageMotionMode, StopCheckpoint,
+    StoppedEdit, StoryboardShot, StudyingView, TimelineLayer, ToolCallItem, ViewerComment,
+    VoiceState, WorkStep, format_short_time,
 };
 use crate::theme::{ThemeMode, ThemePreference};
 
@@ -87,6 +88,8 @@ pub enum UiCommand {
         fps: u32,
         starter: Option<String>,
         attachments: Vec<String>,
+        /// When set, launches a multi-provider swarm immediately after creating the project.
+        swarm_slots: Option<Vec<crate::state::SwarmSlotDraft>>,
     },
     OpenProject {
         project_id: String,
@@ -107,6 +110,28 @@ pub enum UiCommand {
         text: String,
         frame_time: Option<f64>,
     },
+    /// Queue a prompt to run automatically once the active agent turn finishes.
+    QueueChat {
+        text: String,
+        frame_time: Option<f64>,
+        range: Option<(f64, f64)>,
+        spot: Option<(i64, i64)>,
+    },
+    /// Interrupt the active turn and immediately steer the agent with this prompt.
+    SteerChat {
+        text: String,
+        frame_time: Option<f64>,
+        range: Option<(f64, f64)>,
+        spot: Option<(i64, i64)>,
+    },
+    /// Promote a queued prompt to run now (steering if the agent is working).
+    SendQueuedChatNow {
+        queued_id: String,
+    },
+    /// Remove a queued prompt without sending it.
+    RemoveQueuedChat {
+        queued_id: String,
+    },
     /// A note about the stretch of time the person pointed at on the timeline.
     SendRangeNote {
         text: String,
@@ -119,6 +144,8 @@ pub enum UiCommand {
         scope: crate::state::RewindScope,
     },
     StopAgent,
+    /// Approves the active project's draft plan so the agent may tick steps done and build.
+    ApprovePlan,
     /// Start the agent app again on the open video's last note (after it was not found).
     RetryAgent,
     UndoLastEdit,
@@ -182,6 +209,49 @@ pub enum UiCommand {
     },
     /// The person's Stop on the top bar's recording button: the agent is told at its next step.
     StopRecording,
+    /// Probes macOS Screen Recording permission and open windows/displays.
+    ProbeRecorder,
+    /// Starts a screen recording from the topbar popover.
+    StartRecording {
+        target: Value,
+        audio: bool,
+        mic: bool,
+        name: Option<String>,
+    },
+    /// Pauses or resumes the active screen recording.
+    PauseResumeRecording {
+        pause: bool,
+    },
+    /// Drops a named cue mark into the active screen recording.
+    MarkRecording {
+        label: String,
+    },
+    /// Dismisses the last saved recording notice inside the popover.
+    DismissLastRecording,
+    /// Safely switches the active chat thread's provider, model, effort, or session.
+    SwitchChatModel {
+        provider: String,
+        model: Option<String>,
+        effort: Option<String>,
+        reset_session: bool,
+        stop_active: bool,
+    },
+    /// Launches a concurrent multi-provider Swarm session on the open project.
+    LaunchSwarm {
+        goal: String,
+        slots: Vec<crate::state::SwarmSlotDraft>,
+    },
+    /// Sends a steer coordination note to active swarm workers.
+    SteerSwarm {
+        worker_id: Option<String>,
+        note: String,
+    },
+    /// Cancels a single worker in the open project's active swarm.
+    StopSwarmWorker {
+        worker_id: String,
+    },
+    /// Cancels every active worker in the open project's swarm.
+    StopAllSwarm,
     CreateShare {
         role: String,
         label: String,
@@ -309,6 +379,7 @@ pub struct WorkspaceSyncPayload {
     pub desk: Vec<crate::desk::DeskEntry>,
     pub plan_progress: Option<PlanProgress>,
     pub chat_messages: Vec<ChatMessage>,
+    pub queued_messages: Vec<QueuedChatItem>,
     pub activity_turns: Vec<ActivityTurn>,
     pub crew: Vec<CrewMember>,
     pub checks: Vec<QualityCheck>,
@@ -331,6 +402,16 @@ pub struct WorkspaceSyncPayload {
     pub held: bool,
     /// Seconds the screen recording has run, while one runs (`project {action:"record"}`).
     pub recording_secs: Option<u64>,
+    /// Live snapshot of the screen recorder (active/paused/clock/marks/last saved).
+    pub recording_snapshot: kino_agent::recorder::RecordingSnapshot,
+    /// Provider key that owns the active chat thread (`claude-code`, `codex`, `agy`).
+    pub active_chat_provider: Option<String>,
+    /// True when the active chat thread holds a CLI resume session id.
+    pub active_chat_has_session: bool,
+    /// Message count in the active chat thread.
+    pub active_chat_message_count: usize,
+    /// Active or most recent persisted swarm session for the open project.
+    pub swarm_session: Option<kino_agent::swarm::SwarmSession>,
     pub share_links: Vec<ShareLinkItem>,
     pub last_created_share_url: Option<String>,
     pub stage_theme_id: String,
@@ -371,8 +452,17 @@ impl WorkspaceSyncPayload {
         state.folders = self.folders.clone();
         state.held = self.held;
         state.agent_missing = self.agent_missing.clone();
-        state.recording = self.recording_secs.is_some();
-        state.recording_elapsed_secs = self.recording_secs.unwrap_or(0);
+        state.recording = self.recording_secs.is_some() || self.recording_snapshot.active;
+        state.recording_elapsed_secs = if self.recording_snapshot.active {
+            self.recording_snapshot.elapsed_secs
+        } else {
+            self.recording_secs.unwrap_or(0)
+        };
+        state.recorder_snapshot = self.recording_snapshot.clone();
+        state.active_chat_provider = self.active_chat_provider.clone();
+        state.active_chat_has_session = self.active_chat_has_session;
+        state.active_chat_message_count = self.active_chat_message_count;
+        state.swarm_session = self.swarm_session.clone();
 
         let prev_reduce_motion = state.settings.reduce_motion;
         let prev_reduce_transparency = state.settings.reduce_transparency;
@@ -459,6 +549,7 @@ impl WorkspaceSyncPayload {
             state.desk = self.desk.clone();
             state.plan_progress = self.plan_progress.clone();
             state.chat_messages = self.chat_messages.clone();
+            state.queued_messages = self.queued_messages.clone();
             state.activity_turns = self.activity_turns.clone();
             state.crew = self.crew.clone();
             state.checks = self.checks.clone();
@@ -549,6 +640,7 @@ impl WorkspaceSyncPayload {
             state.desk.clear();
             state.plan_progress = None;
             state.chat_messages.clear();
+            state.queued_messages.clear();
             state.activity_turns.clear();
             state.crew = self.crew.clone();
             state.checks.clear();
@@ -613,6 +705,13 @@ pub enum LiveEvent {
         rev: u64,
         path: Option<PathBuf>,
     },
+    /// Results of probing macOS Screen Recording permissions and capture targets.
+    RecorderProbe {
+        screen_permission: Option<bool>,
+        windows: Vec<crate::state::RecorderTargetOption>,
+        displays: Vec<crate::state::RecorderTargetOption>,
+        error: Option<String>,
+    },
 }
 
 /// Persisted macOS permissions onboarding state (`<data_dir>/agent/ui-prefs.json`).
@@ -660,6 +759,28 @@ pub struct LiveDesktopBridge {
     cmd_tx: mpsc::UnboundedSender<UiCommand>,
     event_rx: Arc<Mutex<VecDeque<LiveEvent>>>,
     notify_tx: broadcast::Sender<()>,
+}
+
+#[cfg(test)]
+impl LiveDesktopBridge {
+    /// Lightweight test bridge that captures outgoing `UiCommand`s without running background tasks.
+    pub(crate) fn new_test_capture(
+        service: Arc<AgentService>,
+        rt: tokio::runtime::Handle,
+    ) -> (Self, mpsc::UnboundedReceiver<UiCommand>) {
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        let (notify_tx, _) = broadcast::channel(8);
+        (
+            Self {
+                service,
+                rt,
+                cmd_tx,
+                event_rx: Arc::new(Mutex::new(VecDeque::new())),
+                notify_tx,
+            },
+            cmd_rx,
+        )
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -712,6 +833,466 @@ struct BridgeRuntimeState {
     desk_files: crate::desk::FileCache,
     /// When the desk first saw a song or reference.
     desk_seen: crate::desk::SeenClock,
+    /// Bounded cache of measured waveform bars for `DeskItem::Sound` keyed by path, size and mtime.
+    desk_sound_peaks: DeskSoundPeaksCache,
+    /// Non-blocking background peak extractor for desk audio files without a `.peaks` sidecar yet.
+    desk_peaks_worker: Option<DeskPeaksWorker>,
+    /// Bounded cache of saved reference strips and sound marks under `inspire/` keyed by file mtime.
+    studying_cache: StudyingCache,
+}
+
+/// Maximum number of desk sound waveform peak entries kept in memory.
+const MAX_DESK_SOUND_PEAKS: usize = 32;
+
+/// Non-blocking background worker that runs `kino_agent::audio_peaks::sound_peaks` (off the
+/// 2-worker Tokio runtime via `spawn_blocking`, one decode at a time, low OS priority) when a
+/// desk audio file has no `.peaks` sidecar on disk yet.
+#[derive(Clone)]
+struct DeskPeaksWorker {
+    service: Arc<AgentService>,
+    rt: tokio::runtime::Handle,
+    queue: Arc<Mutex<VecDeque<LiveEvent>>>,
+    notify: broadcast::Sender<()>,
+    in_flight: Arc<Mutex<HashSet<String>>>,
+}
+
+impl DeskPeaksWorker {
+    fn new(
+        service: &Arc<AgentService>,
+        rt: &tokio::runtime::Handle,
+        queue: &Arc<Mutex<VecDeque<LiveEvent>>>,
+        notify: &broadcast::Sender<()>,
+    ) -> Self {
+        Self {
+            service: Arc::clone(service),
+            rt: rt.clone(),
+            queue: Arc::clone(queue),
+            notify: notify.clone(),
+            in_flight: Arc::new(Mutex::new(HashSet::new())),
+        }
+    }
+
+    fn schedule(&self, src: String) {
+        {
+            let Ok(mut set) = self.in_flight.lock() else {
+                return;
+            };
+            if set.contains(&src) || set.len() >= MAX_DESK_SOUND_PEAKS {
+                return;
+            }
+            set.insert(src.clone());
+        }
+        let service = Arc::clone(&self.service);
+        let queue = Arc::clone(&self.queue);
+        let notify = self.notify.clone();
+        let in_flight = Arc::clone(&self.in_flight);
+        self.rt.spawn(async move {
+            let peaks = kino_agent::audio_peaks::sound_peaks(&service, &src)
+                .await
+                .map(Arc::new);
+            if let Ok(mut set) = in_flight.lock() {
+                set.remove(&src);
+            }
+            push_event(&queue, &notify, LiveEvent::SoundPeaks { src, peaks });
+        });
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum PeaksLookup {
+    /// Fresh sidecar read (or cached); empty means no audio or unavailable sidecar.
+    Ready(Vec<f32>),
+    /// Managed audio file exists on disk with no fresh `.peaks` sidecar yet; decode async.
+    NeedsAsync,
+    /// Missing file, symlink escaping `data_dir`, or macOS-guarded folder.
+    Blocked,
+}
+
+#[derive(Clone, Debug)]
+struct CachedDeskSoundPeaks {
+    path: PathBuf,
+    len: u64,
+    modified: Option<SystemTime>,
+    bars: Vec<f32>,
+}
+
+/// Bounded cache for measured waveform peaks shown on the stage's desk (`DeskItem::Sound`).
+/// Keyed by `(path, size, mtime)`, canonicalizes paths to block symlink escapes and macOS-guarded
+/// folders, and never runs blocking audio decodes on the Tokio sync path.
+#[derive(Default)]
+struct DeskSoundPeaksCache {
+    entries: VecDeque<CachedDeskSoundPeaks>,
+}
+
+impl DeskSoundPeaksCache {
+    fn get_cached(&self, path: &Path, len: u64, modified: Option<SystemTime>) -> Option<Vec<f32>> {
+        self.entries
+            .iter()
+            .find(|e| e.path == path && e.len == len && e.modified == modified)
+            .map(|e| e.bars.clone())
+    }
+
+    fn put(&mut self, path: PathBuf, len: u64, modified: Option<SystemTime>, bars: Vec<f32>) {
+        self.entries.retain(|e| e.path != path);
+        self.entries.push_back(CachedDeskSoundPeaks {
+            path,
+            len,
+            modified,
+            bars,
+        });
+        while self.entries.len() > MAX_DESK_SOUND_PEAKS {
+            self.entries.pop_front();
+        }
+    }
+
+    /// Reads real measured waveform bars (`0.0..=1.0`) from `<media_path>.peaks` when fresh and
+    /// safely confined inside `data_dir` outside macOS-guarded folders. Never blocks on audio
+    /// decoding: returns `PeaksLookup::NeedsAsync` when no fresh `.peaks` sidecar exists yet.
+    fn peaks_for(&mut self, data_dir: &Path, media_path: &Path) -> PeaksLookup {
+        let Some(canon_data_dir) = canonical_dir_outside_guarded(data_dir) else {
+            return PeaksLookup::Blocked;
+        };
+        let Some(canon_media) = canonical_file_within(&canon_data_dir, media_path) else {
+            return PeaksLookup::Blocked;
+        };
+        let Ok(media_meta) = std::fs::metadata(&canon_media) else {
+            return PeaksLookup::Blocked;
+        };
+        let media_mtime = media_meta.modified().ok();
+
+        let sidecar_raw = PathBuf::from(format!("{}.peaks", canon_media.display()));
+        let Some(canon_sidecar) = canonical_file_within(&canon_data_dir, &sidecar_raw) else {
+            return PeaksLookup::NeedsAsync;
+        };
+        let Ok(sc_meta) = std::fs::metadata(&canon_sidecar) else {
+            return PeaksLookup::NeedsAsync;
+        };
+        let sc_len = sc_meta.len();
+        let sc_mtime = sc_meta.modified().ok();
+        let fresh = match (sc_mtime, media_mtime) {
+            (Some(s), Some(m)) => s >= m,
+            _ => true,
+        };
+        if !fresh {
+            return PeaksLookup::NeedsAsync;
+        }
+        if let Some(hit) = self.get_cached(&canon_sidecar, sc_len, sc_mtime) {
+            return PeaksLookup::Ready(hit);
+        }
+        let bars = read_peaks_sidecar_bars(&canon_sidecar).unwrap_or_default();
+        self.put(canon_sidecar, sc_len, sc_mtime, bars.clone());
+        PeaksLookup::Ready(bars)
+    }
+}
+
+fn canonical_dir_outside_guarded(dir: &Path) -> Option<PathBuf> {
+    let canon = fs::canonicalize(dir).ok()?;
+    let text = canon.to_string_lossy();
+    kino_agent::tool_target::protected_places(&text)
+        .is_empty()
+        .then_some(canon)
+}
+
+fn canonical_file_within(canon_root: &Path, candidate: &Path) -> Option<PathBuf> {
+    let canon = fs::canonicalize(candidate).ok()?;
+    if !canon.is_file() || !canon.starts_with(canon_root) {
+        return None;
+    }
+    let text = canon.to_string_lossy();
+    kino_agent::tool_target::protected_places(&text)
+        .is_empty()
+        .then_some(canon)
+}
+
+fn read_peaks_sidecar_bars(sidecar_path: &Path) -> Option<Vec<f32>> {
+    let bytes = std::fs::read(sidecar_path).ok()?;
+    let env: kino_audio::AudioPeaksEnvelope = serde_json::from_slice(&bytes).ok()?;
+    if !env.data.available || env.data.peaks.is_empty() {
+        return None;
+    }
+    Some(crate::desk::wave_bars(
+        &env.data.peaks,
+        crate::desk::WAVE_BARS,
+    ))
+}
+
+/// Maximum number of saved reference metadata entries kept in memory.
+const MAX_STUDYING_REF_CACHE: usize = 32;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some(FileStamp {
+        len: meta.len(),
+        modified: meta.modified().ok(),
+    })
+}
+
+fn dir_mtime(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path)
+        .ok()
+        .filter(|m| m.is_dir())
+        .and_then(|m| m.modified().ok())
+}
+
+#[derive(Clone, Debug)]
+struct CachedStudyingRef {
+    id: String,
+    record_stamp: Option<FileStamp>,
+    strips_dir_mtime: Option<SystemTime>,
+    key_strips_dir_mtime: Option<SystemTime>,
+    title: Option<String>,
+    strip_path: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+struct CachedSoundMarks {
+    sound_ids: Vec<String>,
+    taste_stamp: Option<FileStamp>,
+    record_stamps: Vec<Option<FileStamp>>,
+    marks: Vec<(bool, Option<bool>)>,
+}
+
+/// Bounded cache for `studying_view` so repeated bridge ticks do zero extra JSON parses
+/// when reference records and strip folders under `inspire/` have not changed.
+#[derive(Default)]
+struct StudyingCache {
+    refs: VecDeque<CachedStudyingRef>,
+    sound_marks: Option<CachedSoundMarks>,
+    #[cfg(test)]
+    record_parses: usize,
+}
+
+impl StudyingCache {
+    fn resolve_ref(
+        &mut self,
+        data_dir: &Path,
+        id: &str,
+        key: Option<&str>,
+    ) -> (Option<String>, Option<String>) {
+        let safe_id = safe_ref_name(id);
+        let record_path = data_dir
+            .join("inspire")
+            .join("records")
+            .join(format!("{safe_id}.json"));
+        let strips_dir = data_dir.join("inspire").join("strips").join(&safe_id);
+        let key_strips_dir = key
+            .map(safe_ref_name)
+            .filter(|k| k != &safe_id)
+            .map(|k| data_dir.join("inspire").join("strips").join(k));
+
+        let record_stamp = file_stamp(&record_path);
+        let strips_dir_mtime = dir_mtime(&strips_dir);
+        let key_strips_dir_mtime = key_strips_dir.as_deref().and_then(dir_mtime);
+
+        if let Some(hit) = self.refs.iter().find(|entry| {
+            entry.id == id
+                && entry.record_stamp == record_stamp
+                && entry.strips_dir_mtime == strips_dir_mtime
+                && entry.key_strips_dir_mtime == key_strips_dir_mtime
+                && entry
+                    .strip_path
+                    .as_deref()
+                    .is_none_or(|p| Path::new(p).is_file())
+        }) {
+            return (hit.title.clone(), hit.strip_path.clone());
+        }
+
+        let (title, strip_path) = parse_ref_title_and_strip(
+            data_dir,
+            &record_path,
+            &strips_dir,
+            key_strips_dir.as_deref(),
+            #[cfg(test)]
+            &mut self.record_parses,
+        );
+
+        self.refs.retain(|e| e.id != id);
+        self.refs.push_back(CachedStudyingRef {
+            id: id.to_string(),
+            record_stamp,
+            strips_dir_mtime,
+            key_strips_dir_mtime,
+            title: title.clone(),
+            strip_path: strip_path.clone(),
+        });
+        while self.refs.len() > MAX_STUDYING_REF_CACHE {
+            self.refs.pop_front();
+        }
+        (title, strip_path)
+    }
+
+    fn sound_marks_for(
+        &mut self,
+        data_dir: &Path,
+        sound_ids: &[String],
+    ) -> Vec<(bool, Option<bool>)> {
+        if sound_ids.is_empty() {
+            return Vec::new();
+        }
+        let taste_stamp = file_stamp(&data_dir.join("sound-taste.json"));
+        let sounds_dir = data_dir.join("inspire").join("sounds");
+        let record_stamps: Vec<Option<FileStamp>> = sound_ids
+            .iter()
+            .map(|id| {
+                let stem = id.strip_prefix("yt:").unwrap_or(id);
+                let safe = safe_ref_name(stem);
+                file_stamp(&sounds_dir.join(format!("{safe}.json")))
+            })
+            .collect();
+        if let Some(cached) = &self.sound_marks
+            && cached.sound_ids == sound_ids
+            && cached.taste_stamp == taste_stamp
+            && cached.record_stamps == record_stamps
+        {
+            return cached.marks.clone();
+        }
+        let marks = kino_agent::inspire::sound_marks(data_dir, sound_ids);
+        self.sound_marks = Some(CachedSoundMarks {
+            sound_ids: sound_ids.to_vec(),
+            taste_stamp,
+            record_stamps,
+            marks: marks.clone(),
+        });
+        marks
+    }
+}
+
+fn safe_ref_name(id: &str) -> String {
+    id.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect()
+}
+
+fn is_strip_image_path(path: &Path) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase());
+    matches!(ext.as_deref(), Some("jpg" | "jpeg" | "png" | "webp"))
+}
+
+fn first_strip_in_dir(canon_data_dir: &Path, dir: &Path) -> Option<PathBuf> {
+    let entries = fs::read_dir(dir).ok()?;
+    let mut files: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| is_strip_image_path(p))
+        .filter_map(|p| canonical_file_within(canon_data_dir, &p))
+        .collect();
+    files.sort();
+    files.into_iter().next()
+}
+
+fn has_parent_dir_component(path: &Path) -> bool {
+    path.components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+}
+
+fn validated_strip_path(canon_data_dir: &Path, candidate: &Path) -> Option<PathBuf> {
+    if !is_strip_image_path(candidate) {
+        return None;
+    }
+    let canon = canonical_file_within(canon_data_dir, candidate)?;
+    is_strip_image_path(&canon).then_some(canon)
+}
+
+fn resolve_strip_candidate(
+    data_dir: &Path,
+    canon_data_dir: &Path,
+    strips_dir: &Path,
+    raw_file: &str,
+) -> Option<PathBuf> {
+    let trimmed = raw_file.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let direct = PathBuf::from(trimmed);
+    if direct.is_absolute() {
+        if let Some(valid) = validated_strip_path(canon_data_dir, &direct) {
+            return Some(valid);
+        }
+        // Relocated data_dir fallback: look up only the file's basename inside `strips_dir`.
+        if let Some(file_name) = direct.file_name() {
+            return validated_strip_path(canon_data_dir, &strips_dir.join(file_name));
+        }
+        return None;
+    }
+    if has_parent_dir_component(&direct) {
+        return None;
+    }
+    if let Some(valid) = validated_strip_path(canon_data_dir, &data_dir.join(&direct)) {
+        return Some(valid);
+    }
+    if let Some(valid) = validated_strip_path(canon_data_dir, &strips_dir.join(&direct)) {
+        return Some(valid);
+    }
+    direct
+        .file_name()
+        .and_then(|name| validated_strip_path(canon_data_dir, &strips_dir.join(name)))
+}
+
+fn parse_ref_title_and_strip(
+    data_dir: &Path,
+    record_path: &Path,
+    strips_dir: &Path,
+    key_strips_dir: Option<&Path>,
+    #[cfg(test)] record_parses: &mut usize,
+) -> (Option<String>, Option<String>) {
+    #[derive(Deserialize)]
+    struct MinimalStrip {
+        #[serde(default)]
+        file: String,
+    }
+    #[derive(Deserialize)]
+    struct MinimalRefRecord {
+        #[serde(default)]
+        title: String,
+        #[serde(default)]
+        strips: Vec<MinimalStrip>,
+    }
+
+    let canon_data_dir = canonical_dir_outside_guarded(data_dir);
+    let mut title = None;
+    let mut strip = None;
+
+    if let Ok(bytes) = fs::read(record_path) {
+        #[cfg(test)]
+        {
+            *record_parses += 1;
+        }
+        if let Ok(rec) = serde_json::from_slice::<MinimalRefRecord>(&bytes) {
+            let trimmed = rec.title.trim();
+            if !trimmed.is_empty() {
+                title = Some(trimmed.to_string());
+            }
+            if let Some(ref canon_root) = canon_data_dir {
+                strip = rec.strips.iter().find_map(|s| {
+                    resolve_strip_candidate(data_dir, canon_root, strips_dir, &s.file)
+                });
+            }
+        }
+    }
+
+    if strip.is_none()
+        && let Some(ref canon_root) = canon_data_dir
+    {
+        strip = first_strip_in_dir(canon_root, strips_dir)
+            .or_else(|| key_strips_dir.and_then(|d| first_strip_in_dir(canon_root, d)));
+    }
+
+    (title, strip.map(|p| p.display().to_string()))
 }
 
 /// Maximum other projects whose waiting stop is remembered (cleared when full).
@@ -801,6 +1382,9 @@ impl BridgeRuntimeState {
             links: None,
             desk_files: Default::default(),
             desk_seen: Default::default(),
+            desk_sound_peaks: Default::default(),
+            desk_peaks_worker: None,
+            studying_cache: Default::default(),
         }
     }
 
@@ -931,6 +1515,8 @@ impl LiveDesktopBridge {
             let links = ConnectionWork::new(&svc_bg, &queue_bg, &notify_bg);
             rt_bg.spawn(links.clone().run(ConnectionJob::Launch));
             bridge_state.links = Some(links);
+            bridge_state.desk_peaks_worker =
+                Some(DeskPeaksWorker::new(&svc_bg, &rt_bg, &queue_bg, &notify_bg));
             // The kept model lists, so the agent button names a chosen model before the menu
             // opens (one small file read; no agent app is asked here).
             let kept = ModelCache::load(&ModelCache::path_in(&svc_bg.config().data_dir));
@@ -1179,6 +1765,7 @@ pub fn build_clean_empty_state(
             work_phase: String::new(),
         },
         chat_messages: Vec::new(),
+        queued_messages: Vec::new(),
         activity_turns: Vec::new(),
         crew: Vec::new(),
         checks: Vec::new(),
@@ -1250,6 +1837,32 @@ pub fn build_clean_empty_state(
         permissions_active_step: None,
         permissions_active_folder: None,
         permissions_hint: None,
+        model_switch_open: false,
+        model_switch_provider: None,
+        model_switch_pending: None,
+        active_chat_provider: None,
+        active_chat_has_session: false,
+        active_chat_message_count: 0,
+        swarm_mode: false,
+        swarm_picker: None,
+        swarm_slots: Vec::new(),
+        swarm_session: None,
+        swarm_expanded_worker: None,
+        swarm_steer_target: None,
+        swarm_strip_dismissed_id: None,
+        recorder_popover_open: false,
+        recorder_snapshot: kino_agent::recorder::RecordingSnapshot::default(),
+        recorder_permission_screen: None,
+        recorder_target_mode: crate::state::RecorderTargetMode::Window,
+        recorder_windows: Vec::new(),
+        recorder_displays: Vec::new(),
+        recorder_selected_target_id: None,
+        recorder_system_audio: true,
+        recorder_mic: false,
+        recorder_mark_draft: String::new(),
+        recorder_name_draft: String::new(),
+        recorder_loading: false,
+        recorder_error: None,
     }
 }
 
@@ -1911,6 +2524,207 @@ async fn handle_timeline_edit(
     }
 }
 
+async fn launch_swarm_on_project(
+    service: &AgentService,
+    rt: &tokio::runtime::Handle,
+    pid: &str,
+    goal: &str,
+    slots: Vec<crate::state::SwarmSlotDraft>,
+) -> Result<usize, String> {
+    let clean_goal = goal.trim().to_string();
+    if clean_goal.is_empty() {
+        return Err("Enter a goal for the swarm first.".to_string());
+    }
+    let specs: Vec<kino_agent::swarm::SwarmWorkerSpec> = slots
+        .into_iter()
+        .map(|slot| {
+            let provider = ProviderKind::parse(&slot.provider).unwrap_or(ProviderKind::ClaudeCode);
+            let focus = if slot.focus.trim().is_empty() {
+                kino_agent::swarm::SwarmRolePreset::parse(&slot.role)
+                    .map(|p| p.ownership_hint().to_string())
+                    .unwrap_or_default()
+            } else {
+                slot.focus
+            };
+            kino_agent::swarm::SwarmWorkerSpec {
+                id: slot.id,
+                role: slot.role,
+                provider,
+                model: slot.model.filter(|m| !m.trim().is_empty()),
+                effort: slot.effort.filter(|e| !e.trim().is_empty()),
+                focus,
+            }
+        })
+        .collect();
+    let (session, receivers) = service
+        .swarm()
+        .create_session(pid, &clean_goal, specs)
+        .map_err(|err| format!("Could not start swarm: {err}"))?;
+    let all_specs: Vec<_> = session.workers.iter().map(|w| w.spec.clone()).collect();
+    let agent_env = service.ready_probe().effective_env().await;
+    let model_cache = ModelCache::load(&ModelCache::path_in(&service.config().data_dir));
+    let settings = service.dashboard_state().settings();
+    let kino_bin = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.to_str().map(ToString::to_string))
+        .unwrap_or_else(|| "kino".to_string());
+    let mut cancel_map: std::collections::HashMap<_, _> = receivers.into_iter().collect();
+
+    for worker in &session.workers {
+        let Some(cancel_rx) = cancel_map.remove(&worker.spec.id) else {
+            continue;
+        };
+        let Some(program) = find_provider_binary(worker.spec.provider, &agent_env) else {
+            service.swarm().update_worker_status(
+                pid,
+                &worker.spec.id,
+                kino_agent::swarm::SwarmWorkerStatus::Failed,
+                Some("App not installed"),
+                None,
+                Some(&format!(
+                    "{} is not installed on this Mac.",
+                    worker.spec.provider.label()
+                )),
+            );
+            continue;
+        };
+        let launch = model_cache.launch(
+            worker.spec.provider,
+            worker.spec.model.as_deref(),
+            worker.spec.effort.as_deref(),
+        );
+        let watches_video = model_cache.watches_video(
+            worker.spec.provider,
+            launch.model.as_deref(),
+            worker.spec.model.as_deref(),
+        );
+        let prompt = kino_agent::swarm::build_worker_prompt(&clean_goal, &worker.spec, &all_specs);
+        let worker_dir = service
+            .config()
+            .data_dir
+            .join("agent")
+            .join("swarms")
+            .join(format!("{}-{}", session.id, worker.spec.id));
+        let _ = std::fs::create_dir_all(&worker_dir);
+        let mut env_overrides = std::collections::BTreeMap::new();
+        if let Some(p) = agent_env.get("PATH") {
+            env_overrides.insert("PATH".to_string(), p.clone());
+        }
+        env_overrides.insert("KINO_AGENT_NAME".to_string(), worker.agent_name.clone());
+        env_overrides.insert(
+            "KINO_AGENT_APP".to_string(),
+            worker.spec.provider.label().to_string(),
+        );
+        env_overrides.insert("KINO_AGENT_ROLE".to_string(), worker.spec.role.clone());
+        if let Some(m) = launch.model.as_deref().or(worker.spec.model.as_deref()) {
+            env_overrides.insert("KINO_AGENT_MODEL".to_string(), m.to_string());
+        }
+        let config = ProviderConfig {
+            kind: worker.spec.provider,
+            program,
+            cwd: worker_dir.clone(),
+            folder: worker_dir,
+            mcp: McpServerSpec {
+                command: kino_bin.clone(),
+                args: agent_mcp_args(&service.config().data_dir, agent_env.get("HOME")),
+                env: env_overrides.clone(),
+            },
+            session: None,
+            model: launch.model,
+            effort: launch.effort,
+            tools: match settings.agents.tools {
+                kino_schema::AgentTools::Read => ProviderToolsMode::Read,
+                kino_schema::AgentTools::Kino => ProviderToolsMode::KinoOnly,
+            },
+            stream: true,
+            watches_video,
+            env_overrides,
+        };
+        service.swarm().update_worker_status(
+            pid,
+            &worker.spec.id,
+            kino_agent::swarm::SwarmWorkerStatus::Running,
+            Some("Starting"),
+            None,
+            None,
+        );
+        let svc_bg = service.clone();
+        let pid_bg = pid.to_string();
+        let wid_bg = worker.spec.id.clone();
+        rt.spawn(async move {
+            let outcome = run_provider_turn(
+                &config,
+                &prompt,
+                |ev| {
+                    if let ChatStreamEvent::Tool { name, said, .. } = ev {
+                        let brief = said.unwrap_or(name);
+                        svc_bg.swarm().update_worker_status(
+                            &pid_bg,
+                            &wid_bg,
+                            kino_agent::swarm::SwarmWorkerStatus::Running,
+                            Some(&brief),
+                            None,
+                            None,
+                        );
+                    }
+                },
+                cancel_rx,
+                &mut tokio::sync::mpsc::unbounded_channel().1,
+            )
+            .await;
+            match outcome {
+                Ok(res) if res.cancelled => {
+                    svc_bg.swarm().update_worker_status(
+                        &pid_bg,
+                        &wid_bg,
+                        kino_agent::swarm::SwarmWorkerStatus::Stopped,
+                        Some("Stopped"),
+                        None,
+                        None,
+                    );
+                }
+                Ok(res) if res.ok => {
+                    let summary = if res.text.trim().is_empty() {
+                        "Finished"
+                    } else {
+                        res.text.lines().next().unwrap_or("Finished")
+                    };
+                    svc_bg.swarm().update_worker_status(
+                        &pid_bg,
+                        &wid_bg,
+                        kino_agent::swarm::SwarmWorkerStatus::Done,
+                        Some(summary),
+                        Some(&res.text),
+                        None,
+                    );
+                }
+                Ok(res) => {
+                    svc_bg.swarm().update_worker_status(
+                        &pid_bg,
+                        &wid_bg,
+                        kino_agent::swarm::SwarmWorkerStatus::Failed,
+                        Some("Failed"),
+                        Some(&res.text),
+                        Some("Worker exited with an error."),
+                    );
+                }
+                Err(err) => {
+                    svc_bg.swarm().update_worker_status(
+                        &pid_bg,
+                        &wid_bg,
+                        kino_agent::swarm::SwarmWorkerStatus::Failed,
+                        Some("Failed"),
+                        None,
+                        Some(&err.to_string()),
+                    );
+                }
+            }
+            svc_bg.emit_event(json!({ "type": "swarm", "project": pid_bg }));
+        });
+    }
+    Ok(session.workers.len())
+}
+
 async fn handle_ui_command(
     service: &AgentService,
     rt: &tokio::runtime::Handle,
@@ -1926,6 +2740,7 @@ async fn handle_ui_command(
             fps,
             starter,
             attachments,
+            swarm_slots,
         } => {
             let (width, height) = parse_aspect_dimensions(&aspect_label);
             let mut full_prompt = combine_prompt(&prompt, starter.as_deref());
@@ -1985,23 +2800,39 @@ async fn handle_ui_command(
                                 desktop_caller(Some(pid.clone())),
                             )
                             .await;
-                        match send_chat_message_live(
-                            service,
-                            rt,
-                            &pid,
-                            &full_prompt,
-                            None,
-                            None,
-                            None,
-                        )
-                        .await
-                        {
-                            Ok((note, start)) => {
-                                bridge_state.note_agent_start(&pid, &start);
-                                flash = format!("Created \"{title}\". {note}");
+                        if let Some(slots) = swarm_slots.filter(|s| !s.is_empty()) {
+                            match launch_swarm_on_project(service, rt, &pid, &full_prompt, slots)
+                                .await
+                            {
+                                Ok(count) => {
+                                    flash = format!(
+                                        "Created \"{title}\". Launched swarm with {count} agents."
+                                    );
+                                }
+                                Err(err) => {
+                                    push_event(queue, notify, LiveEvent::ErrorFlash(err));
+                                }
                             }
-                            Err(err) => {
-                                push_event(queue, notify, LiveEvent::ErrorFlash(err));
+                        } else {
+                            match send_chat_message_live(
+                                service,
+                                rt,
+                                &pid,
+                                &full_prompt,
+                                None,
+                                None,
+                                None,
+                                false,
+                            )
+                            .await
+                            {
+                                Ok((note, start)) => {
+                                    bridge_state.note_agent_start(&pid, &start);
+                                    flash = format!("Created \"{title}\". {note}");
+                                }
+                                Err(err) => {
+                                    push_event(queue, notify, LiveEvent::ErrorFlash(err));
+                                }
                             }
                         }
                     }
@@ -2176,15 +3007,22 @@ async fn handle_ui_command(
 
         UiCommand::SendChat { .. }
         | UiCommand::SendRangeNote { .. }
-        | UiCommand::SendSpotNote { .. } => {
-            let (text, frame_time, range, spot) = match cmd {
+        | UiCommand::SendSpotNote { .. }
+        | UiCommand::SteerChat { .. } => {
+            let (text, frame_time, range, spot, steer) = match cmd {
                 UiCommand::SendRangeNote { text, start, end } => {
-                    (text, Some(start), Some((start, end)), None)
+                    (text, Some(start), Some((start, end)), None, false)
                 }
-                UiCommand::SendChat { text, frame_time } => (text, frame_time, None, None),
+                UiCommand::SendChat { text, frame_time } => (text, frame_time, None, None, false),
                 UiCommand::SendSpotNote { text, time, x, y } => {
-                    (text, Some(time), None, Some((x, y)))
+                    (text, Some(time), None, Some((x, y)), false)
                 }
+                UiCommand::SteerChat {
+                    text,
+                    frame_time,
+                    range,
+                    spot,
+                } => (text, frame_time, range, spot, true),
                 _ => return,
             };
             let trimmed = text.trim();
@@ -2201,7 +3039,8 @@ async fn handle_ui_command(
                 );
                 return;
             };
-            match send_chat_message_live(service, rt, &pid, trimmed, frame_time, range, spot).await
+            match send_chat_message_live(service, rt, &pid, trimmed, frame_time, range, spot, steer)
+                .await
             {
                 Ok((flash, start)) => {
                     bridge_state.note_agent_start(&pid, &start);
@@ -2213,6 +3052,105 @@ async fn handle_ui_command(
                     push_event(queue, notify, LiveEvent::ErrorFlash(err));
                 }
             }
+        }
+
+        UiCommand::QueueChat {
+            text,
+            frame_time,
+            range,
+            spot,
+        } => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                return;
+            }
+            let Some(pid) = service.current_project().read() else {
+                push_event(
+                    queue,
+                    notify,
+                    LiveEvent::ErrorFlash(
+                        "Create or open a video before queueing a message.".to_string(),
+                    ),
+                );
+                return;
+            };
+            match queue_chat_message_live(service, rt, &pid, trimmed, frame_time, range, spot).await
+            {
+                Ok((flash, maybe_start)) => {
+                    if let Some(start) = maybe_start {
+                        bridge_state.note_agent_start(&pid, &start);
+                    }
+                    bridge_state.mark_storage_dirty();
+                    emit_full_sync(service, bridge_state, queue, notify).await;
+                    push_event(queue, notify, LiveEvent::StatusFlash(flash));
+                }
+                Err(err) => {
+                    push_event(queue, notify, LiveEvent::ErrorFlash(err));
+                }
+            }
+        }
+
+        UiCommand::SendQueuedChatNow { queued_id } => {
+            let Some(pid) = service.current_project().read() else {
+                return;
+            };
+            let thread = match service.chat().thread_for_project(service, &pid).await {
+                Ok(Some(t)) => t,
+                _ => return,
+            };
+            let was_running = thread.state.is_alive() || service.chat().is_running(&thread.id);
+            let removed = match service
+                .chat()
+                .remove_queued(service, &thread.id, &queued_id)
+            {
+                Ok(Some(item)) => item,
+                Ok(None) => {
+                    emit_full_sync(service, bridge_state, queue, notify).await;
+                    return;
+                }
+                Err(err) => {
+                    push_event(
+                        queue,
+                        notify,
+                        LiveEvent::ErrorFlash(format!("Could not send queued message: {err}")),
+                    );
+                    return;
+                }
+            };
+            match send_chat_message_live(
+                service,
+                rt,
+                &pid,
+                &removed.text,
+                removed.frame_time_secs(),
+                removed.range_secs(),
+                removed.spot,
+                was_running,
+            )
+            .await
+            {
+                Ok((flash, start)) => {
+                    bridge_state.note_agent_start(&pid, &start);
+                    bridge_state.mark_storage_dirty();
+                    emit_full_sync(service, bridge_state, queue, notify).await;
+                    push_event(queue, notify, LiveEvent::StatusFlash(flash));
+                }
+                Err(err) => {
+                    push_event(queue, notify, LiveEvent::ErrorFlash(err));
+                }
+            }
+        }
+
+        UiCommand::RemoveQueuedChat { queued_id } => {
+            let Some(pid) = service.current_project().read() else {
+                return;
+            };
+            if let Ok(Some(thread)) = service.chat().thread_for_project(service, &pid).await {
+                let _ = service
+                    .chat()
+                    .remove_queued(service, &thread.id, &queued_id);
+            }
+            emit_full_sync(service, bridge_state, queue, notify).await;
         }
 
         UiCommand::RetryAgent => {
@@ -2230,6 +3168,33 @@ async fn handle_ui_command(
                 scope,
             ))
             .await;
+        }
+
+        UiCommand::ApprovePlan => {
+            let Some(pid) = service.current_project().read() else {
+                push_event(
+                    queue,
+                    notify,
+                    LiveEvent::ErrorFlash("No open project to approve.".to_string()),
+                );
+                return;
+            };
+            let res = service
+                .call(
+                    ToolVerb::Notes,
+                    json!({ "project": pid, "action": "approve_plan" }),
+                    desktop_caller(Some(pid.clone())),
+                )
+                .await;
+            emit_full_sync(service, bridge_state, queue, notify).await;
+            match res {
+                Ok(_) => push_event(
+                    queue,
+                    notify,
+                    LiveEvent::StatusFlash("Plan approved. Agent can build now.".to_string()),
+                ),
+                Err(err) => push_event(queue, notify, LiveEvent::ErrorFlash(err.to_string())),
+            }
         }
 
         UiCommand::StopAgent => {
@@ -2456,7 +3421,7 @@ async fn handle_ui_command(
                 .call(
                     ToolVerb::Render,
                     json!({
-                        "action": "queue",
+                        "action": "start",
                         "project": pid,
                         "format": fmt,
                         "quality": qual,
@@ -2673,6 +3638,369 @@ async fn handle_ui_command(
             };
             emit_full_sync(service, bridge_state, queue, notify).await;
             push_event(queue, notify, flash);
+        }
+
+        UiCommand::ProbeRecorder => {
+            let mut probe_err: Option<String> = None;
+            let screen_permission = match service
+                .recorder()
+                .step(service, &json!({ "step": "permissions" }), None, true)
+                .await
+            {
+                Ok((data, _)) => data.get("screen").and_then(Value::as_bool),
+                Err(err) => {
+                    probe_err = Some(err.to_string());
+                    None
+                }
+            };
+            let mut windows = Vec::new();
+            let mut displays = Vec::new();
+            if screen_permission != Some(false) && probe_err.is_none() {
+                if let Ok((data, _)) = service
+                    .recorder()
+                    .step(service, &json!({ "step": "windows" }), None, true)
+                    .await
+                    && let Some(items) = data.get("windows").and_then(Value::as_array)
+                {
+                    for item in items {
+                        let Some(id) = item.get("id").and_then(Value::as_u64).or_else(|| {
+                            item.get("id")
+                                .and_then(Value::as_f64)
+                                .map(|v| v.round() as u64)
+                        }) else {
+                            continue;
+                        };
+                        let app = item
+                            .get("app")
+                            .and_then(Value::as_str)
+                            .unwrap_or("Window")
+                            .trim();
+                        let win_title = item
+                            .get("title")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim();
+                        let title = if win_title.is_empty() {
+                            app.to_string()
+                        } else {
+                            format!("{app} - {win_title}")
+                        };
+                        let w = item.get("width").and_then(Value::as_f64).unwrap_or(0.0);
+                        let h = item.get("height").and_then(Value::as_f64).unwrap_or(0.0);
+                        let subtitle = if w > 0.0 && h > 0.0 {
+                            format!("{}x{}", w.round() as u64, h.round() as u64)
+                        } else {
+                            String::new()
+                        };
+                        windows.push(crate::state::RecorderTargetOption {
+                            id,
+                            is_display: false,
+                            title,
+                            subtitle,
+                            main: false,
+                        });
+                    }
+                }
+                if let Ok((data, _)) = service
+                    .recorder()
+                    .step(service, &json!({ "step": "displays" }), None, true)
+                    .await
+                    && let Some(items) = data.get("displays").and_then(Value::as_array)
+                {
+                    for item in items {
+                        let Some(id) = item.get("id").and_then(Value::as_u64).or_else(|| {
+                            item.get("id")
+                                .and_then(Value::as_f64)
+                                .map(|v| v.round() as u64)
+                        }) else {
+                            continue;
+                        };
+                        let main = item.get("main").and_then(Value::as_bool) == Some(true);
+                        let w = item.get("width").and_then(Value::as_f64).unwrap_or(0.0);
+                        let h = item.get("height").and_then(Value::as_f64).unwrap_or(0.0);
+                        let title = if main {
+                            format!("Display {id} (Main)")
+                        } else {
+                            format!("Display {id}")
+                        };
+                        let subtitle = if w > 0.0 && h > 0.0 {
+                            format!("{}x{}", w.round() as u64, h.round() as u64)
+                        } else {
+                            String::new()
+                        };
+                        displays.push(crate::state::RecorderTargetOption {
+                            id,
+                            is_display: true,
+                            title,
+                            subtitle,
+                            main,
+                        });
+                    }
+                }
+            }
+            push_event(
+                queue,
+                notify,
+                LiveEvent::RecorderProbe {
+                    screen_permission,
+                    windows,
+                    displays,
+                    error: probe_err,
+                },
+            );
+            emit_full_sync(service, bridge_state, queue, notify).await;
+        }
+
+        UiCommand::StartRecording {
+            target,
+            audio,
+            mic,
+            name,
+        } => {
+            let pid = service.current_project().read();
+            let mut opts = json!({
+                "step": "start",
+                "target": target,
+                "audio": audio,
+                "mic": mic,
+            });
+            if let Some(clean_name) = name.filter(|s| !s.trim().is_empty())
+                && let Some(obj) = opts.as_object_mut()
+            {
+                obj.insert("name".to_string(), json!(clean_name.trim()));
+            }
+            let flash = match service.recorder().step(service, &opts, pid, true).await {
+                Ok(_) => LiveEvent::StatusFlash("Recording started.".to_string()),
+                Err(err) => LiveEvent::ErrorFlash(format!("Could not start recording: {err}")),
+            };
+            emit_full_sync(service, bridge_state, queue, notify).await;
+            push_event(queue, notify, flash);
+        }
+
+        UiCommand::PauseResumeRecording { pause } => {
+            let step = if pause { "pause" } else { "resume" };
+            let flash = match service
+                .recorder()
+                .step(service, &json!({ "step": step }), None, true)
+                .await
+            {
+                Ok(_) => LiveEvent::StatusFlash(
+                    if pause {
+                        "Recording paused."
+                    } else {
+                        "Recording resumed."
+                    }
+                    .to_string(),
+                ),
+                Err(err) => LiveEvent::ErrorFlash(format!("Could not {step} recording: {err}")),
+            };
+            emit_full_sync(service, bridge_state, queue, notify).await;
+            push_event(queue, notify, flash);
+        }
+
+        UiCommand::MarkRecording { label } => {
+            let clean = label.trim();
+            if clean.is_empty() {
+                return;
+            }
+            let flash = match service
+                .recorder()
+                .step(
+                    service,
+                    &json!({ "step": "mark", "label": clean }),
+                    None,
+                    true,
+                )
+                .await
+            {
+                Ok(_) => LiveEvent::StatusFlash(format!("Marked \"{clean}\".")),
+                Err(err) => LiveEvent::ErrorFlash(format!("Could not add mark: {err}")),
+            };
+            emit_full_sync(service, bridge_state, queue, notify).await;
+            push_event(queue, notify, flash);
+        }
+
+        UiCommand::DismissLastRecording => {
+            service.recorder().clear_last_saved();
+            emit_full_sync(service, bridge_state, queue, notify).await;
+        }
+
+        UiCommand::SwitchChatModel {
+            provider,
+            model,
+            effort,
+            reset_session,
+            stop_active,
+        } => {
+            let Some(new_provider) = ProviderKind::parse(&provider) else {
+                push_event(
+                    queue,
+                    notify,
+                    LiveEvent::ErrorFlash(format!("Unknown agent app: {provider}.")),
+                );
+                return;
+            };
+            let app_key = new_provider.as_str().to_string();
+            let mut next = service.dashboard_state().settings();
+            next.agents.app = app_key.clone();
+            match model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+                Some(m) => {
+                    next.agents.models.insert(app_key.clone(), m.to_string());
+                }
+                None => {
+                    next.agents.models.remove(&app_key);
+                }
+            }
+            match effort.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
+                Some(e) => {
+                    next.agents.efforts.insert(app_key.clone(), e.to_string());
+                }
+                None => {
+                    next.agents.efforts.remove(&app_key);
+                }
+            }
+            if let Err(err) = service.dashboard_state().replace_settings(next).await {
+                push_event(
+                    queue,
+                    notify,
+                    LiveEvent::ErrorFlash(format!("Could not save model settings: {err}")),
+                );
+                return;
+            }
+            if let Some(pid) = service.current_project().read()
+                && let Ok(Some(thread)) = service.chat().thread_for_project(service, &pid).await
+            {
+                if stop_active {
+                    let _ = service.chat().cancel_run(service, &thread.id);
+                }
+                let model_word = model
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|m| !m.is_empty())
+                    .unwrap_or("Default");
+                let effort_word = effort
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|e| !e.is_empty())
+                    .map(|e| format!(", {e}"))
+                    .unwrap_or_default();
+                let note = if reset_session || thread.app != new_provider {
+                    format!(
+                        "Switched to {} ({model_word}{effort_word}) in a fresh session.",
+                        new_provider.label()
+                    )
+                } else {
+                    format!(
+                        "Switched to {} ({model_word}{effort_word}).",
+                        new_provider.label()
+                    )
+                };
+                if let Err(err) = service.chat().switch_thread_provider_or_session(
+                    service,
+                    &thread.id,
+                    new_provider,
+                    reset_session,
+                    Some(&note),
+                ) {
+                    push_event(
+                        queue,
+                        notify,
+                        LiveEvent::ErrorFlash(format!("Could not switch chat model: {err}")),
+                    );
+                    return;
+                }
+            }
+            emit_full_sync(service, bridge_state, queue, notify).await;
+            push_event(
+                queue,
+                notify,
+                LiveEvent::StatusFlash(format!("Switched to {}.", new_provider.label())),
+            );
+        }
+
+        UiCommand::LaunchSwarm { goal, slots } => {
+            let Some(pid) = service.current_project().read() else {
+                push_event(
+                    queue,
+                    notify,
+                    LiveEvent::ErrorFlash("Open a project before launching a swarm.".to_string()),
+                );
+                return;
+            };
+            match launch_swarm_on_project(service, rt, &pid, &goal, slots).await {
+                Ok(count) => {
+                    emit_full_sync(service, bridge_state, queue, notify).await;
+                    push_event(
+                        queue,
+                        notify,
+                        LiveEvent::StatusFlash(format!("Launched swarm with {count} agents.")),
+                    );
+                }
+                Err(err) => {
+                    push_event(queue, notify, LiveEvent::ErrorFlash(err));
+                }
+            }
+        }
+
+        UiCommand::SteerSwarm { worker_id, note } => {
+            let Some(pid) = service.current_project().read() else {
+                return;
+            };
+            let clean = note.trim();
+            if clean.is_empty() {
+                return;
+            }
+            let _ = service
+                .call(
+                    ToolVerb::Notes,
+                    json!({
+                        "action": "add",
+                        "project": pid,
+                        "text": format!("Swarm steer: {clean}"),
+                    }),
+                    desktop_caller(Some(pid.clone())),
+                )
+                .await;
+            if let Some(wid) = worker_id {
+                service.swarm().update_worker_status(
+                    &pid,
+                    &wid,
+                    kino_agent::swarm::SwarmWorkerStatus::Running,
+                    Some(clean),
+                    None,
+                    None,
+                );
+            }
+            emit_full_sync(service, bridge_state, queue, notify).await;
+            push_event(
+                queue,
+                notify,
+                LiveEvent::StatusFlash("Sent steer note to swarm.".to_string()),
+            );
+        }
+
+        UiCommand::StopSwarmWorker { worker_id } => {
+            if let Some(pid) = service.current_project().read() {
+                service.swarm().cancel_worker(&pid, &worker_id);
+                emit_full_sync(service, bridge_state, queue, notify).await;
+                push_event(
+                    queue,
+                    notify,
+                    LiveEvent::StatusFlash("Stopped swarm worker.".to_string()),
+                );
+            }
+        }
+
+        UiCommand::StopAllSwarm => {
+            if let Some(pid) = service.current_project().read() {
+                let count = service.swarm().cancel_all(&pid);
+                emit_full_sync(service, bridge_state, queue, notify).await;
+                push_event(
+                    queue,
+                    notify,
+                    LiveEvent::StatusFlash(format!("Stopped {count} swarm workers.")),
+                );
+            }
         }
 
         UiCommand::CreateShare { role, label } => {
@@ -3236,6 +4564,7 @@ async fn retry_agent(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn send_chat_message_live(
     service: &AgentService,
     rt: &tokio::runtime::Handle,
@@ -3244,10 +4573,11 @@ async fn send_chat_message_live(
     frame_time: Option<f64>,
     range: Option<(f64, f64)>,
     spot: Option<(i64, i64)>,
+    steer: bool,
 ) -> Result<(String, AgentStart), String> {
     // A pointed range starts where the note's time is.
     let frame_time = range.map(|(start, _)| start).or(frame_time);
-    // A spot clicked on the frame: the note points at that 1×1 area of the scene.
+    // A spot clicked on the frame: the note points at that 1x1 area of the scene.
     let area = spot.map(|(x, y)| json!({ "x": x, "y": y, "width": 1, "height": 1 }));
     // 1. If pinned to a frame timestamp, persist as a real frame-pinned note + store comment.
     let mut note_id: Option<String> = None;
@@ -3283,10 +4613,10 @@ async fn send_chat_message_live(
             .map(ToString::to_string);
     }
 
-    // 2. Ensure a persisted ChatThread exists for this project and append the user message.
+    // 2. Ensure a persisted ChatThread exists for this project.
     let settings = service.dashboard_state().settings();
     let provider = ProviderKind::parse(&settings.agents.app).unwrap_or(ProviderKind::ClaudeCode);
-    let thread = match service.chat().thread_for_project(service, project_id).await {
+    let mut thread = match service.chat().thread_for_project(service, project_id).await {
         Ok(Some(existing)) => existing,
         Ok(None) => service
             .chat()
@@ -3301,6 +4631,18 @@ async fn send_chat_message_live(
         (None, Some(t)) => format!("[{}] {}", format_short_time(t), text),
         (None, None) => text.to_string(),
     };
+
+    // Steering hands the note to the working agent, which keeps its place. An app that cannot
+    // listen mid-turn is stopped, and its chat starts again with the note.
+    let heard = steer && service.chat().tell_running_agent(&thread.id, &display_text);
+    let mut stopped = false;
+    if steer && !heard {
+        stopped = matches!(service.chat().cancel_run(service, &thread.id), Ok(true));
+        if let Ok(Some(fresh)) = service.chat().load_thread(&thread.id) {
+            thread = fresh;
+        }
+    }
+
     let project_rev = service
         .store()
         .get_project_readonly(project_id)
@@ -3321,9 +4663,10 @@ async fn send_chat_message_live(
     let _ = service
         .agent_state()
         .update(project_id, |st| {
+            kino_agent::nobody::person_is_here(st);
             let id = format!("M{}", st.inbox.len() + 1);
             // noteId lets the agent's next call mark the note as being worked on.
-            st.inbox.push(json!({
+            let mut entry = json!({
                 "id": id,
                 "from": "You",
                 "text": inbox_text,
@@ -3331,19 +4674,79 @@ async fn send_chat_message_live(
                 "range": range.map(|(start, end)| json!([start, end])),
                 "area": area,
                 "noteId": note_id,
-            }));
+            });
+            if steer {
+                entry["steer"] = json!(true);
+            }
+            st.inbox.push(entry);
         })
         .await;
 
+    if heard {
+        let label = thread.routing.target_provider.unwrap_or(provider).label();
+        let flash = format!("{label} has your note and keeps working.");
+        return Ok((flash, AgentStart::Started(label.to_string())));
+    }
+
     // 4. Start the agent app's turn on this note, when it can run here.
-    let start = Box::pin(start_agent_run(service, rt, &thread, &display_text)).await?;
-    let flash = match (&start, frame_time) {
-        (AgentStart::Started(label), _) => format!("Sent to {label}."),
-        (AgentStart::Missing(label), _) => format!("{label} is not set up on this Mac."),
-        (AgentStart::Off, Some(t)) => format!("Pinned note at {}.", format_short_time(t)),
-        (AgentStart::Off, None) => "Message saved for Agent.".to_string(),
+    let prompt = if stopped {
+        restart_note(&display_text)
+    } else {
+        display_text
+    };
+    let start = start_agent_run(service, rt, &thread, &prompt).await?;
+    let flash = match (&start, frame_time, steer) {
+        (AgentStart::Started(label), _, true) => format!("Steering {label} now."),
+        (AgentStart::Started(label), _, false) => format!("Sent to {label}."),
+        (AgentStart::Missing(label), _, _) => format!("{label} is not set up on this Mac."),
+        (AgentStart::Off, _, true) => "Steer note saved for Agent.".to_string(),
+        (AgentStart::Off, Some(t), false) => format!("Pinned note at {}.", format_short_time(t)),
+        (AgentStart::Off, None, false) => "Message saved for Agent.".to_string(),
     };
     Ok((flash, start))
+}
+
+/// Queue a prompt to run automatically once the active agent turn finishes. If the agent already
+/// became idle before the command arrived, sends it right away so nothing gets stranded.
+async fn queue_chat_message_live(
+    service: &AgentService,
+    rt: &tokio::runtime::Handle,
+    project_id: &str,
+    text: &str,
+    frame_time: Option<f64>,
+    range: Option<(f64, f64)>,
+    spot: Option<(i64, i64)>,
+) -> Result<(String, Option<AgentStart>), String> {
+    let settings = service.dashboard_state().settings();
+    let provider = ProviderKind::parse(&settings.agents.app).unwrap_or(ProviderKind::ClaudeCode);
+    let thread = match service.chat().thread_for_project(service, project_id).await {
+        Ok(Some(existing)) => existing,
+        Ok(None) => service
+            .chat()
+            .create_thread(service, provider, Some(project_id))
+            .await
+            .map_err(|e| format!("Could not create chat thread: {e}"))?,
+        Err(err) => return Err(format!("Could not load chat thread: {err}")),
+    };
+    let crew_working = service.crew().snapshot().live.iter().any(|p| {
+        p.name != "Desktop"
+            && p.project_id.as_deref() == Some(project_id)
+            && (p.running > 0 || p.phase == "working")
+    });
+    let agent_busy =
+        thread.state.is_alive() || service.chat().is_running(&thread.id) || crew_working;
+    if !agent_busy {
+        let (flash, start) = send_chat_message_live(
+            service, rt, project_id, text, frame_time, range, spot, false,
+        )
+        .await?;
+        return Ok((flash, Some(start)));
+    }
+    service
+        .chat()
+        .enqueue_message(service, &thread.id, text, frame_time, range, spot)
+        .map_err(|e| format!("Could not queue message: {e}"))?;
+    Ok(("Queued for after this turn.".to_string(), None))
 }
 
 /// What happened to the agent app when a note was sent.
@@ -3360,97 +4763,179 @@ enum AgentStart {
 /// Starts a background turn of the chosen agent app on `prompt`, streaming into `ChatManager`.
 /// The app is looked up across the login shell's PATH and common tool folders, because an app
 /// opened from Finder gets only `/usr/bin:/bin:/usr/sbin:/sbin`.
-async fn start_agent_run(
-    service: &AgentService,
-    rt: &tokio::runtime::Handle,
-    thread: &kino_agent::chat::ChatThread,
-    prompt: &str,
-) -> Result<AgentStart, String> {
-    if service.config().no_outside || kino_platform::is_outside_blocked() {
-        return Ok(AgentStart::Off);
-    }
-    let settings = service.dashboard_state().settings();
-    let provider = ProviderKind::parse(&settings.agents.app).unwrap_or(ProviderKind::ClaudeCode);
-    let target_provider = thread.routing.target_provider.unwrap_or(provider);
-    let agent_env = service.ready_probe().effective_env().await;
-    let Some(program) = find_provider_binary(target_provider, &agent_env) else {
-        return Ok(AgentStart::Missing(target_provider.label().to_string()));
-    };
-    let cancel_rx = service
-        .chat()
-        .start_run(service, &thread.id)
-        .map_err(|e| format!("Could not start agent turn: {e}"))?;
-
-    let chat_dir = service
-        .config()
-        .data_dir
-        .join("agent")
-        .join("chat")
-        .join(&thread.id);
-    let work_dir = chat_dir.join("work");
-    let kino_bin = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.to_str().map(ToString::to_string))
-        .unwrap_or_else(|| "kino".to_string());
-    let app_key = target_provider.as_str();
-    let model_cache = ModelCache::load(&ModelCache::path_in(&service.config().data_dir));
-    let saved_model = settings.agents.models.get(app_key).map(String::as_str);
-    let launch = model_cache.launch(
-        target_provider,
-        saved_model,
-        settings.agents.efforts.get(app_key).map(String::as_str),
-    );
-    let watches_video =
-        model_cache.watches_video(target_provider, launch.model.as_deref(), saved_model);
-
-    let config = ProviderConfig {
-        kind: target_provider,
-        program,
-        cwd: work_dir,
-        folder: chat_dir,
-        mcp: McpServerSpec {
-            command: kino_bin,
-            args: agent_mcp_args(&service.config().data_dir, agent_env.get("HOME")),
-            env: std::collections::BTreeMap::new(),
-        },
-        session: thread.session.clone(),
-        // The chosen model and effort while the app still lists them; otherwise its own.
-        model: launch.model,
-        effort: launch.effort,
-        tools: match settings.agents.tools {
-            kino_schema::AgentTools::Read => ProviderToolsMode::Read,
-            kino_schema::AgentTools::Kino => ProviderToolsMode::KinoOnly,
-        },
-        stream: true,
-        watches_video,
-        // The agent gets the same wide PATH, so its own node, ffmpeg and tools resolve.
-        env_overrides: agent_env
-            .get("PATH")
-            .map(|p| std::collections::BTreeMap::from([("PATH".to_string(), p.clone())]))
-            .unwrap_or_default(),
-    };
-
-    let svc_bg = service.clone();
-    let thread_id = thread.id.clone();
-    let prompt_owned = prompt.to_string();
-    rt.spawn(async move {
-        let outcome = run_provider_turn(
-            &config,
-            &prompt_owned,
-            |ev| {
-                let _ = svc_bg.chat().apply_provider_event(&svc_bg, &thread_id, &ev);
-            },
-            cancel_rx,
-        )
-        .await;
-        if let Err(err) = outcome {
-            let _ =
-                svc_bg
-                    .chat()
-                    .finish_run(&svc_bg, &thread_id, false, None, Some(&err.to_string()));
+fn start_agent_run<'a>(
+    service: &'a AgentService,
+    rt: &'a tokio::runtime::Handle,
+    thread: &'a kino_agent::chat::ChatThread,
+    prompt: &'a str,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<AgentStart, String>> + Send + 'a>> {
+    Box::pin(async move {
+        if service.config().no_outside || kino_platform::is_outside_blocked() {
+            return Ok(AgentStart::Off);
         }
-    });
-    Ok(AgentStart::Started(target_provider.label().to_string()))
+        let settings = service.dashboard_state().settings();
+        let provider =
+            ProviderKind::parse(&settings.agents.app).unwrap_or(ProviderKind::ClaudeCode);
+        let target_provider = thread.routing.target_provider.unwrap_or(provider);
+        let agent_env = service.ready_probe().effective_env().await;
+        let Some(program) = find_provider_binary(target_provider, &agent_env) else {
+            return Ok(AgentStart::Missing(target_provider.label().to_string()));
+        };
+        let (run_id, cancel_rx) = service
+            .chat()
+            .start_run_tracked(service, &thread.id)
+            .map_err(|e| format!("Could not start agent turn: {e}"))?;
+        let mut notes = service
+            .chat()
+            .open_notes(&thread.id, run_id, target_provider);
+
+        let chat_dir = service
+            .config()
+            .data_dir
+            .join("agent")
+            .join("chat")
+            .join(&thread.id);
+        let work_dir = chat_dir.join("work");
+        let kino_bin = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.to_str().map(ToString::to_string))
+            .unwrap_or_else(|| "kino".to_string());
+        let app_key = target_provider.as_str();
+        let model_cache = ModelCache::load(&ModelCache::path_in(&service.config().data_dir));
+        let saved_model = settings.agents.models.get(app_key).map(String::as_str);
+        let launch = model_cache.launch(
+            target_provider,
+            saved_model,
+            settings.agents.efforts.get(app_key).map(String::as_str),
+        );
+        let watches_video =
+            model_cache.watches_video(target_provider, launch.model.as_deref(), saved_model);
+
+        let config = ProviderConfig {
+            kind: target_provider,
+            program,
+            cwd: work_dir,
+            folder: chat_dir,
+            mcp: McpServerSpec {
+                command: kino_bin,
+                args: agent_mcp_args(&service.config().data_dir, agent_env.get("HOME")),
+                env: std::collections::BTreeMap::new(),
+            },
+            session: thread.session.clone(),
+            // The chosen model and effort while the app still lists them; otherwise its own.
+            model: launch.model,
+            effort: launch.effort,
+            tools: match settings.agents.tools {
+                kino_schema::AgentTools::Read => ProviderToolsMode::Read,
+                kino_schema::AgentTools::Kino => ProviderToolsMode::KinoOnly,
+            },
+            stream: true,
+            watches_video,
+            // The agent gets the same wide PATH, so its own node, ffmpeg and tools resolve.
+            env_overrides: agent_env
+                .get("PATH")
+                .map(|p| std::collections::BTreeMap::from([("PATH".to_string(), p.clone())]))
+                .unwrap_or_default(),
+        };
+
+        let svc_bg = service.clone();
+        let rt_bg = rt.clone();
+        let thread_id = thread.id.clone();
+        let project_id = thread.project_id.clone();
+        let prompt_owned = prompt.to_string();
+        rt.spawn(async move {
+            let mut ended_cleanly = false;
+            let outcome = run_provider_turn(
+                &config,
+                &prompt_owned,
+                |ev| {
+                    let is_ok_end = matches!(ev, ChatStreamEvent::End { ok: true, .. });
+                    if let Ok(applied) = svc_bg
+                        .chat()
+                        .apply_provider_event_for_run(&svc_bg, &thread_id, run_id, &ev)
+                        && applied
+                        && is_ok_end
+                    {
+                        ended_cleanly = true;
+                    }
+                },
+                cancel_rx,
+                &mut notes,
+            )
+            .await;
+            match outcome {
+                Ok(result) => {
+                    // Guard against providers that exit cleanly without emitting an End event.
+                    if result.ok
+                        && !result.cancelled
+                        && !ended_cleanly
+                        && svc_bg.chat().is_active_run(&thread_id, run_id)
+                        && let Ok(Some(_)) = svc_bg.chat().finish_run_for_run(
+                            &svc_bg,
+                            &thread_id,
+                            run_id,
+                            true,
+                            (!result.text.is_empty()).then_some(result.text.as_str()),
+                            None,
+                        )
+                    {
+                        ended_cleanly = true;
+                    }
+                    if result.cancelled {
+                        ended_cleanly = false;
+                    }
+                }
+                Err(err) => {
+                    ended_cleanly = false;
+                    let _ = svc_bg.chat().finish_run_for_run(
+                        &svc_bg,
+                        &thread_id,
+                        run_id,
+                        false,
+                        None,
+                        Some(&err.to_string()),
+                    );
+                }
+            }
+            // A note that arrived just as the turn ended was not read: it gets the next turn.
+            notes.close();
+            let mut missed = Vec::new();
+            while let Ok(text) = notes.try_recv() {
+                missed.push(text);
+            }
+            if ended_cleanly
+                && !missed.is_empty()
+                && !svc_bg.chat().is_running(&thread_id)
+                && let Ok(Some(thread)) = svc_bg.chat().load_thread(&thread_id)
+            {
+                let _ = start_agent_run(&svc_bg, &rt_bg, &thread, &missed.join("\n\n")).await;
+                return;
+            }
+            // Auto-drain the next queued prompt only after a clean, uncancelled completion.
+            if ended_cleanly
+                && let Some(pid) = project_id
+                && !svc_bg.chat().is_running(&thread_id)
+                && matches!(
+                    svc_bg.chat().load_thread(&thread_id),
+                    Ok(Some(ref t)) if t.state == ChatRunState::Ended
+                )
+                && let Ok(Some(next)) = svc_bg.chat().take_next_queued(&svc_bg, &thread_id)
+            {
+                let _ = send_chat_message_live(
+                    &svc_bg,
+                    &rt_bg,
+                    &pid,
+                    &next.text,
+                    next.frame_time_secs(),
+                    next.range_secs(),
+                    next.spot,
+                    false,
+                )
+                .await;
+            }
+        });
+        Ok(AgentStart::Started(target_provider.label().to_string()))
+    })
 }
 
 /// Removes a leading frame timestamp or range tag added when a note was pinned.
@@ -3923,6 +5408,10 @@ async fn build_workspace_snapshot_inner(
         .and_then(|pid| bridge_state.agent_missing.get(pid).cloned());
 
     let mut active_doc: Option<Document> = None;
+    let mut active_chat_provider_sync: Option<String> = None;
+    let mut active_chat_has_session_sync = false;
+    let mut active_chat_message_count_sync = 0usize;
+    let mut swarm_session_sync: Option<kino_agent::swarm::SwarmSession> = None;
     let mut active_project: Option<ProjectMeta> = None;
     let mut layers = Vec::new();
     let mut spoken: Vec<SpokenLine> = Vec::new();
@@ -3930,6 +5419,7 @@ async fn build_workspace_snapshot_inner(
     let mut brief_summary = String::new();
     let mut plan_steps = Vec::new();
     let mut chat_messages = Vec::new();
+    let mut queued_messages = Vec::new();
     let mut activity_turns = Vec::new();
     let mut checks = Vec::new();
     let mut stops = Vec::new();
@@ -3992,7 +5482,7 @@ async fn build_workspace_snapshot_inner(
         viewer_comments = project_viewer_comments(&agent_state);
         stage_notes = project_stage_notes(&agent_state, meta.width, meta.height);
         reactions = project_reaction_marks(&agent_state);
-        studying = studying_view(data_dir, &agent_state);
+        studying = studying_view_cached(&mut bridge_state.studying_cache, data_dir, &agent_state);
 
         let thread = service
             .chat()
@@ -4000,6 +5490,12 @@ async fn build_workspace_snapshot_inner(
             .await
             .ok()
             .flatten();
+        if let Some(ref t) = thread {
+            active_chat_provider_sync = Some(t.app.as_str().to_string());
+            active_chat_has_session_sync = t.session.is_some();
+            active_chat_message_count_sync = t.messages.len();
+        }
+        swarm_session_sync = service.swarm().list_recent_summaries(&pid);
         if let Some(ref t) = thread
             && t.state.is_alive()
         {
@@ -4008,6 +5504,7 @@ async fn build_workspace_snapshot_inner(
                 .run_started_at_ms
                 .or_else(|| last_user_at_ms(thread.as_ref()));
             let running_kino = running_call_line(&crew_snap, &pid);
+            let running_kino_verb = running_call_verb(&crew_snap, &pid);
             // The running agent-app call in the agent's own words ("Look for the song"), else
             // the plain words for its tool.
             let running_said = t
@@ -4017,17 +5514,18 @@ async fn build_workspace_snapshot_inner(
                 .find(|tc| tc.status == "running" && !is_kino_wrapper_tool(&tc.name))
                 .and_then(|tc| tc.summary.clone())
                 .filter(|said| !said.trim().is_empty());
-            let active_provider = running_said.or_else(|| {
-                t.active_tool
-                    .as_deref()
-                    .filter(|name| !is_kino_wrapper_tool(name))
-                    .and_then(known_tool_words)
-                    .map(str::to_string)
-            });
-            work_phase = running_kino
+            let active_provider_verb = t
+                .active_tool
                 .as_deref()
-                .map(|s| s.trim_end_matches("...").to_string())
-                .or_else(|| active_provider.clone())
+                .filter(|name| !is_kino_wrapper_tool(name))
+                .and_then(known_tool_words)
+                .map(str::to_string);
+            let active_provider = running_said.or_else(|| active_provider_verb.clone());
+            // Keep the header status pill compact (verb only, <= 24 chars) so long tool reasons
+            // never wrap `Edits` onto a second row and bounce the chat feed.
+            work_phase = running_kino_verb
+                .or(active_provider_verb)
+                .or_else(|| active_provider.as_deref().map(|s| truncate_line(s, 24)))
                 .unwrap_or_else(|| match t.state {
                     ChatRunState::Starting => format!("Starting {}", t.app.label()),
                     _ => "Thinking".to_string(),
@@ -4045,15 +5543,36 @@ async fn build_workspace_snapshot_inner(
                     _ => Some("Thinking...".to_string()),
                 });
         }
+        let agent_active_work = !hold_state.on
+            && (chat_working
+                || crew_snap.live.iter().any(|p| {
+                    p.name != "Desktop"
+                        && p.project_id.as_deref() == Some(pid.as_str())
+                        && (p.running > 0 || p.phase == "working")
+                }));
         live_steps = live_work_steps(
             &crew_snap,
             thread.as_ref(),
             &pid,
             last_user_at_ms(thread.as_ref()),
         );
+        append_soundtrack_steps(&mut live_steps, &agent_state, agent_active_work);
 
         chat_messages =
             project_chat_messages(thread.as_ref(), &agent_state, &crew_snap.calls, &pid);
+        queued_messages = thread
+            .as_ref()
+            .map(|t| {
+                t.queued
+                    .iter()
+                    .map(|q| QueuedChatItem {
+                        id: q.id.clone(),
+                        text: q.text.clone(),
+                        frame_time_secs: q.frame_time_secs(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         notes_view = project_notes_view(&agent_state, &chat_messages);
         // What waits for the person here leads the needs list.
         for need in notes_view.needs.iter().filter(|n| n.answered.is_none()) {
@@ -4097,6 +5616,8 @@ async fn build_workspace_snapshot_inner(
                 &crew_snap,
                 thread.as_ref(),
                 &pid,
+                &agent_state,
+                agent_active_work,
                 &studying,
                 &media_records,
                 service,
@@ -4175,6 +5696,8 @@ async fn build_workspace_snapshot_inner(
                 .or_else(|| presence.focused_layer.clone())
                 .unwrap_or_default(),
             app: agent_app_label(&presence.kind).to_string(),
+            model: presence.model.clone().unwrap_or_default(),
+            role: presence.role.clone().unwrap_or_default(),
             recent: recent_call_chips(&crew_snap.calls, &presence.agent_id),
         });
     }
@@ -4303,6 +5826,7 @@ async fn build_workspace_snapshot_inner(
         desk,
         plan_progress,
         chat_messages,
+        queued_messages,
         activity_turns,
         crew,
         checks,
@@ -4321,6 +5845,11 @@ async fn build_workspace_snapshot_inner(
         voice,
         held: hold_state.on,
         recording_secs: service.recorder().active_seconds(),
+        recording_snapshot: service.recorder().snapshot(),
+        active_chat_provider: active_chat_provider_sync,
+        active_chat_has_session: active_chat_has_session_sync,
+        active_chat_message_count: active_chat_message_count_sync,
+        swarm_session: swarm_session_sync,
         share_links,
         last_created_share_url: bridge_state.last_created_share_url.clone(),
         stage_theme_id: active_stage_theme_id,
@@ -4644,11 +6173,15 @@ fn known_tool_words(name: &str) -> Option<&'static str> {
 /// True when a provider tool name is a kino MCP wrapper already tracked in detail by `crew_snap`.
 fn is_kino_wrapper_tool(name: &str) -> bool {
     let trimmed = name.trim();
+    let lower = trimmed.to_ascii_lowercase();
     trimmed == "call_mcp_tool"
         || trimmed == "tool"
         || kino_verb(trimmed).is_some()
-        || trimmed.starts_with("mcp__kino")
-        || trimmed.starts_with("mcp_kino")
+        || lower.starts_with("mcp__kino")
+        || lower.starts_with("mcp_kino")
+        || lower
+            .strip_prefix("mcp tool ")
+            .is_some_and(|rest| kino_verb(rest.trim()).is_some() || !rest.trim().is_empty())
 }
 
 /// Plain words for a call: the known words, else its name without underscores.
@@ -4696,13 +6229,22 @@ fn provider_step(tc: &kino_agent::chat::ToolCallSummary) -> Option<WorkStep> {
     if is_kino_wrapper_tool(&tc.name) {
         return None;
     }
-    let said = tc.summary.clone().unwrap_or_default();
-    let target = tc.target.clone().unwrap_or_default();
+    let mut said = tc.summary.clone().unwrap_or_default();
+    let mut target = tc.target.clone().unwrap_or_default();
     let summary = match known_tool_words(&tc.name) {
         Some(words) => words.to_string(),
         None if !said.is_empty() || !target.is_empty() => tool_words(&tc.name),
         None => return None,
     };
+    let summary_norm = summary.trim().to_ascii_lowercase();
+    if said.trim().to_ascii_lowercase() == summary_norm {
+        said.clear();
+    }
+    if target.trim().to_ascii_lowercase() == summary_norm
+        || (!said.is_empty() && target.trim().eq_ignore_ascii_case(said.trim()))
+    {
+        target.clear();
+    }
     let places = kino_agent::tool_target::protected_places(&target)
         .into_iter()
         .map(str::to_string)
@@ -4728,6 +6270,159 @@ fn stage_awaiting_visuals(layers: &[TimelineLayer]) -> bool {
     !layers.iter().any(|l| l.kind != LayerKind::Audio)
 }
 
+/// Real status of one candidate in `agent_state.extra["soundtrack"]["candidates"]`.
+#[derive(Clone, Debug, PartialEq)]
+struct SoundtrackCandidateStatus {
+    id: String,
+    title: String,
+    named: Option<String>,
+    failed: Option<String>,
+    queued: bool,
+    measured_bpm: Option<u32>,
+    picked: bool,
+    energy: Vec<f32>,
+}
+
+fn extract_soundtrack_candidates(agent_state: &AgentState) -> Vec<SoundtrackCandidateStatus> {
+    let Some(list) = agent_state
+        .extra
+        .get("soundtrack")
+        .and_then(|s| s.get("candidates"))
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in list {
+        let Some(id) = entry
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let failed = entry
+            .get("failed")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| truncate_line(s, 140));
+        let rejected = match entry.get("rejected") {
+            Some(Value::Bool(b)) => *b,
+            Some(Value::String(s)) => !s.trim().is_empty(),
+            _ => false,
+        };
+        if rejected && failed.is_none() {
+            continue;
+        }
+        let title = entry
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(id)
+            .to_string();
+        let named = entry
+            .get("named")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let queued = entry
+            .get("queued")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let measured_bpm = entry
+            .get("measure")
+            .and_then(|m| m.get("bpm"))
+            .and_then(Value::as_f64)
+            .filter(|b| b.is_finite() && *b > 0.0)
+            .map(|b| b.round() as u32);
+        let picked = entry
+            .get("picked")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let energy = entry
+            .get("measure")
+            .and_then(|m| m.get("energy"))
+            .and_then(Value::as_array)
+            .map(|arr| {
+                let raw: Vec<f32> = arr
+                    .iter()
+                    .filter_map(Value::as_f64)
+                    .filter(|v| v.is_finite() && *v >= 0.0)
+                    .map(|v| (v as f32 / 100.0).clamp(0.0, 1.0))
+                    .collect();
+                crate::desk::wave_bars(&raw, 72)
+            })
+            .unwrap_or_default();
+        out.push(SoundtrackCandidateStatus {
+            id: id.to_string(),
+            title,
+            named,
+            failed,
+            queued,
+            measured_bpm,
+            picked,
+            energy,
+        });
+    }
+    out
+}
+
+/// Appends real soundtrack candidate errors and active background measurements to `live_steps`
+/// so failures like `yt-dlp failed: ...` are never hidden behind silence. `queued` candidates
+/// only render as running (`done: false`) while the agent is actively working and not held.
+fn append_soundtrack_steps(
+    steps: &mut Vec<WorkStep>,
+    agent_state: &AgentState,
+    agent_active_work: bool,
+) {
+    let candidates = extract_soundtrack_candidates(agent_state);
+    if candidates.is_empty() {
+        return;
+    }
+    let mut added = 0usize;
+    for cand in candidates.iter().filter(|c| c.failed.is_some()) {
+        if added >= 3 {
+            break;
+        }
+        let err = cand.failed.as_deref().unwrap_or_default();
+        let detail = if cand.title.eq_ignore_ascii_case(&cand.id) {
+            err.to_string()
+        } else {
+            format!("{}: {err}", cand.title)
+        };
+        steps.push(WorkStep {
+            summary: "Soundtrack".to_string(),
+            done: true,
+            detail,
+            result: "Failed".to_string(),
+            failed: true,
+            ..Default::default()
+        });
+        added += 1;
+    }
+    if agent_active_work {
+        for cand in candidates
+            .iter()
+            .filter(|c| c.failed.is_none() && c.queued && c.measured_bpm.is_none())
+        {
+            if added >= 3 {
+                break;
+            }
+            steps.push(WorkStep {
+                summary: "Measuring soundtrack".to_string(),
+                done: false,
+                detail: format!("Measuring {}", cand.title),
+                ..Default::default()
+            });
+            added += 1;
+        }
+    }
+}
+
 /// The desk for this turn: the person's note, then each file, picture, command or search the
 /// agent app opened, each kino call, and the songs, pictures and references brought in.
 #[allow(clippy::too_many_arguments)]
@@ -4736,6 +6431,8 @@ fn desk_entries(
     snap: &kino_agent::crew::CrewSnapshot,
     thread: Option<&kino_agent::chat::ChatThread>,
     project_id: &str,
+    agent_state: &AgentState,
+    agent_active_work: bool,
     studying: &StudyingView,
     media: &[kino_store::MediaRecord],
     service: &AgentService,
@@ -4792,6 +6489,58 @@ fn desk_entries(
             },
         ));
     }
+    // Surface only active soundtrack failures (e.g. `yt-dlp failed: ...`) and active queued
+    // measurements on the desk so stale measured/picked candidates never hijack the stage headline.
+    let soundtrack_cands = extract_soundtrack_candidates(agent_state);
+    let mut st_added = 0usize;
+    for cand in soundtrack_cands.iter().filter(|c| c.failed.is_some()) {
+        if st_added >= 2 {
+            break;
+        }
+        let err = cand.failed.as_deref().unwrap_or_default();
+        let key = format!("soundtrack-failed-{}", cand.id);
+        let at = bridge_state.desk_seen.at(&key, now);
+        let said = if cand.title.eq_ignore_ascii_case(&cand.id) {
+            err.to_string()
+        } else {
+            format!("{}: {err}", cand.title)
+        };
+        moments.push((
+            at,
+            DeskEntry {
+                key,
+                item: DeskItem::Words {
+                    said,
+                    target: "Soundtrack".to_string(),
+                },
+            },
+        ));
+        st_added += 1;
+    }
+    if agent_active_work {
+        for cand in soundtrack_cands
+            .iter()
+            .filter(|c| c.failed.is_none() && c.queued && c.measured_bpm.is_none())
+        {
+            if st_added >= 2 {
+                break;
+            }
+            let key = format!("soundtrack-measuring-{}", cand.id);
+            let at = bridge_state.desk_seen.at(&key, now);
+            moments.push((
+                at,
+                DeskEntry {
+                    key,
+                    item: DeskItem::Words {
+                        said: format!("Measuring {}", cand.title),
+                        target: "Soundtrack".to_string(),
+                    },
+                },
+            ));
+            st_added += 1;
+        }
+    }
+    let data_dir = &service.config().data_dir;
     for rec in media
         .iter()
         .filter(|rec| kino_store::media_allowed_in(rec, project_id))
@@ -4799,20 +6548,27 @@ fn desk_entries(
         let mime = rec.mime.as_deref().unwrap_or_default();
         let name = rec.name.clone().unwrap_or_else(|| rec.id.clone());
         let key = format!("media-{}", rec.id);
+        let media_path = service.media().media_path(&rec.id);
         let item = if mime.starts_with("audio/") {
-            DeskItem::Sound {
-                name,
-                src: format!("/api/media/{}", rec.id),
-                peaks: Vec::new(),
-            }
+            let src = format!("/api/media/{}", rec.id);
+            let peaks = match bridge_state
+                .desk_sound_peaks
+                .peaks_for(data_dir, &media_path)
+            {
+                PeaksLookup::Ready(bars) => bars,
+                PeaksLookup::NeedsAsync => {
+                    if let Some(worker) = &bridge_state.desk_peaks_worker {
+                        worker.schedule(src.clone());
+                    }
+                    Vec::new()
+                }
+                PeaksLookup::Blocked => Vec::new(),
+            };
+            DeskItem::Sound { name, src, peaks }
         } else if mime.starts_with("image/") && !mime.contains("svg") {
             DeskItem::Picture {
                 name,
-                path: service
-                    .media()
-                    .media_path(&rec.id)
-                    .to_string_lossy()
-                    .into_owned(),
+                path: media_path.to_string_lossy().into_owned(),
             }
         } else {
             continue;
@@ -4820,10 +6576,45 @@ fn desk_entries(
         let at = bridge_state.desk_seen.at(&key, now);
         moments.push((at, DeskEntry { key, item }));
     }
+    // Surface picked or measured soundtrack candidates with real `measure.energy` bars directly
+    // onto the desk as `DeskItem::Sound`, so the Spatial Light Table shows the real song waveform
+    // even before the track is imported into `project.media`.
+    let has_media_sound = moments
+        .iter()
+        .any(|(_, e)| matches!(e.item, DeskItem::Sound { .. }));
+    if !has_media_sound
+        && let Some(cand) = soundtrack_cands
+            .iter()
+            .rev()
+            .find(|c| c.picked && !c.energy.is_empty())
+            .or_else(|| {
+                soundtrack_cands
+                    .iter()
+                    .rev()
+                    .find(|c| c.failed.is_none() && !c.energy.is_empty())
+            })
+    {
+        let key = format!("soundtrack-wave-{}", cand.id);
+        let at = bridge_state.desk_seen.at(&key, now);
+        let label = cand.named.clone().unwrap_or_else(|| cand.title.clone());
+        moments.push((
+            at,
+            DeskEntry {
+                key,
+                item: DeskItem::Sound {
+                    name: label,
+                    src: format!("soundtrack:{}", cand.id),
+                    peaks: cand.energy.clone(),
+                },
+            },
+        ));
+    }
+    let mut has_ref_strip = false;
     for saved in &studying.saved {
         let Some(strip) = saved.strip_path.clone() else {
             continue;
         };
+        has_ref_strip = true;
         let key = format!("ref-{}", saved.id);
         let at = bridge_state.desk_seen.at(&key, now);
         moments.push((
@@ -4836,6 +6627,31 @@ fn desk_entries(
                 },
             },
         ));
+    }
+    // If the agent is browsing references (`Searching library`) and a found item already has a
+    // local strip file cached in kino's library, surface it on the stage right away.
+    if !has_ref_strip {
+        for found in &studying.found {
+            let (record_title, strip_path) = bridge_state
+                .studying_cache
+                .resolve_ref(data_dir, &found.id, None);
+            let Some(strip) = strip_path else {
+                continue;
+            };
+            let key = format!("found-ref-{}", found.id);
+            let at = bridge_state.desk_seen.at(&key, now);
+            moments.push((
+                at,
+                DeskEntry {
+                    key,
+                    item: DeskItem::Reference {
+                        title: record_title.unwrap_or_else(|| found.title.clone()),
+                        strip,
+                    },
+                },
+            ));
+            break;
+        }
     }
     crate::desk::arrange(brief, moments)
 }
@@ -4914,6 +6730,16 @@ fn live_work_steps(
 }
 
 /// The running kino call on the project as one line ("Editing: fade the title in...").
+fn running_call_verb(snap: &kino_agent::crew::CrewSnapshot, project_id: &str) -> Option<String> {
+    let presence = snap.live.iter().find(|p| {
+        p.name != "Desktop"
+            && p.project_id.as_deref() == Some(project_id)
+            && p.running > 0
+            && p.active_tool.is_some()
+    })?;
+    Some(tool_words(presence.active_tool.as_deref()?))
+}
+
 fn running_call_line(snap: &kino_agent::crew::CrewSnapshot, project_id: &str) -> Option<String> {
     let presence = snap.live.iter().find(|p| {
         p.name != "Desktop"
@@ -5631,6 +7457,11 @@ pub(crate) fn storyboard_from_document(doc: &Document) -> Vec<StoryboardShot> {
             })
             .collect();
     }
+    // Hide the auto-created empty starter scene until a storyboard, a second scene, or a real
+    // layer exists so the timeline tracks stay cleanly empty before editing starts.
+    if doc.scenes.len() <= 1 && doc.scenes.iter().all(|s| s.layers.is_empty()) {
+        return Vec::new();
+    }
     doc.scenes
         .iter()
         .enumerate()
@@ -5683,10 +7514,25 @@ fn extract_plan_progress(state: &AgentState) -> Option<PlanProgress> {
             done: done_flags.get(i).copied().unwrap_or(false),
         })
         .collect();
+    let board_passed = state.stops.iter().any(|s| {
+        s.get("kind").and_then(Value::as_str) == Some("board")
+            && matches!(
+                s.get("status").and_then(Value::as_str),
+                Some("approved" | "approved_with_notes" | "allowed" | "no_person")
+            )
+    });
+    let has_brief = state.brief.as_ref().is_some_and(|b| {
+        b.get("rev")
+            .and_then(Value::as_f64)
+            .is_some_and(|r| r != 0.0)
+    });
+    let awaiting_approval =
+        has_brief && done == 0 && state.plan.approved_at.is_none() && !board_passed;
     Some(PlanProgress {
         done,
         total,
         current,
+        awaiting_approval,
         steps: items,
     })
 }
@@ -5864,7 +7710,18 @@ fn recent_call_chips(calls: &[kino_agent::crew::CrewCall], agent_id: &str) -> Ve
 const STUDYING_SAVED_SHOWN: usize = 4;
 
 /// What the agent studies: the newest turn's inspire finds, and the project's saved references.
+#[cfg(test)]
 fn studying_view(data_dir: &Path, agent_state: &AgentState) -> StudyingView {
+    studying_view_cached(&mut StudyingCache::default(), data_dir, agent_state)
+}
+
+/// Cached version of `studying_view` used on every bridge sync tick: reuses parsed reference
+/// records and strip paths keyed by file size/mtime so idle ticks perform zero extra JSON parses.
+fn studying_view_cached(
+    cache: &mut StudyingCache,
+    data_dir: &Path,
+    agent_state: &AgentState,
+) -> StudyingView {
     let mut found: Vec<FoundRef> = agent_state
         .turns
         .last()
@@ -5911,19 +7768,62 @@ fn studying_view(data_dir: &Path, agent_state: &AgentState) -> StudyingView {
         .filter(|f| f.sound)
         .map(|f| f.id.clone())
         .collect();
-    let marks = kino_agent::inspire::sound_marks(data_dir, &sound_ids);
-    for (found, (measured, taste)) in found.iter_mut().filter(|f| f.sound).zip(marks) {
-        found.sound = measured;
-        found.taste = taste;
+    if !sound_ids.is_empty() {
+        let marks = cache.sound_marks_for(data_dir, &sound_ids);
+        for (found, (measured, taste)) in found.iter_mut().filter(|f| f.sound).zip(marks) {
+            found.sound = measured;
+            found.taste = taste;
+        }
     }
-    let saved = kino_agent::references::studied_refs(data_dir, agent_state, STUDYING_SAVED_SHOWN)
-        .into_iter()
-        .map(|r| SavedRefView {
-            id: r.id,
-            title: r.title,
-            take: r.take.unwrap_or_default(),
-            strip_path: r.strip.map(|p| p.display().to_string()),
-            studied: r.studied,
+
+    let refs_obj = agent_state.extra.get("references");
+    let saved_ids: Vec<String> = refs_obj
+        .and_then(|r| r.get("saved"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(ToString::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let keys_map = refs_obj
+        .and_then(|r| r.get("keys"))
+        .and_then(Value::as_object);
+    let takes_map = refs_obj
+        .and_then(|r| r.get("takes"))
+        .and_then(Value::as_object);
+    let studied_list = refs_obj
+        .and_then(|r| r.get("studied"))
+        .and_then(Value::as_array);
+
+    let saved = saved_ids
+        .iter()
+        .rev()
+        .take(STUDYING_SAVED_SHOWN)
+        .map(|id| {
+            let key = keys_map.and_then(|map| {
+                map.iter()
+                    .find(|(_, v)| v.as_str() == Some(id.as_str()))
+                    .map(|(k, _)| k.as_str())
+            });
+            let (record_title, strip_path) = cache.resolve_ref(data_dir, id, key);
+            let title = record_title
+                .or_else(|| key.map(ToString::to_string))
+                .unwrap_or_else(|| id.clone());
+            let take = takes_map
+                .and_then(|map| map.get(id))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let studied = studied_list
+                .is_some_and(|list| list.iter().any(|v| v.as_str() == Some(id.as_str())));
+            SavedRefView {
+                id: id.clone(),
+                title,
+                take,
+                strip_path,
+                studied,
+            }
         })
         .collect();
     StudyingView { found, saved }
@@ -6921,6 +8821,9 @@ mod tests {
         assert_eq!(known_tool_words("call_mcp_tool"), None);
         assert_eq!(tool_words("kino.edit"), "Editing");
         assert_eq!(tool_words("mcp_kino_app_check"), "Checking the video");
+        assert!(is_kino_wrapper_tool("MCP Tool notes"));
+        assert!(is_kino_wrapper_tool("MCP Tool edit"));
+        assert!(!is_kino_wrapper_tool("Bash"));
         assert_eq!(
             crate::markdown::parse_inline("**Look:** `hello`").plain,
             "Look: hello"
@@ -7380,6 +9283,7 @@ mod tests {
                     fps: 30,
                     starter: None,
                     attachments: Vec::new(),
+                    swarm_slots: None,
                 });
                 let (patch, doc) = wait_for_sync_until(&bridge, &mut wake, |p, d| {
                     d.is_some() && !p.chat_messages.is_empty()
@@ -7673,6 +9577,7 @@ mod tests {
             desk: state.desk.clone(),
             plan_progress: state.plan_progress.clone(),
             chat_messages: state.chat_messages.clone(),
+            queued_messages: state.queued_messages.clone(),
             activity_turns: state.activity_turns.clone(),
             crew: state.crew.clone(),
             checks: state.checks.clone(),
@@ -7691,6 +9596,11 @@ mod tests {
             agent_missing: None,
             held: false,
             recording_secs: Some(65),
+            recording_snapshot: kino_agent::recorder::RecordingSnapshot::default(),
+            active_chat_provider: None,
+            active_chat_has_session: false,
+            active_chat_message_count: 0,
+            swarm_session: None,
             share_links: Vec::new(),
             last_created_share_url: None,
             stage_theme_id: state.settings.stage_theme_id.clone(),
@@ -7939,6 +9849,8 @@ mod tests {
                 running: 1,
                 at: String::new(),
                 why: Some("see the cut".into()),
+                model: None,
+                role: None,
             }],
             activity: Vec::new(),
             calls: vec![
@@ -7976,6 +9888,7 @@ mod tests {
             created_at: "2026-12-18T10:00:00Z".into(),
             updated_at: "2026-12-18T10:00:00Z".into(),
             messages: Vec::new(),
+            queued: Vec::new(),
             permissions: Vec::new(),
             routing: Default::default(),
             state: ChatRunState::Running,
@@ -7986,6 +9899,7 @@ mod tests {
             waiting: 0,
             next_message: 1,
             next_permission: 1,
+            next_queued: 1,
             live_tools: vec![
                 kino_agent::chat::ToolCallSummary {
                     name: "read_file".into(),
@@ -8363,5 +10277,513 @@ mod tests {
             );
             assert_eq!(PerfPreset::of(&synced), Some(preset));
         }
+    }
+
+    #[test]
+    fn desk_sound_peaks_reads_sidecar_nonblocking_and_blocks_escapes() {
+        let temp = TempDir::new("desk-sound-peaks");
+        let outside = TempDir::new("desk-sound-outside");
+        let mut cache = DeskSoundPeaksCache::default();
+
+        // 1. Existing `.peaks` sidecar next to a managed audio file produces real normalized bars.
+        let song = temp.path.join("track.m4a");
+        fs::write(&song, b"fake-m4a-bytes").expect("write song");
+        let sidecar_path = PathBuf::from(format!("{}.peaks", song.display()));
+        let env = kino_audio::AudioPeaksEnvelope {
+            data: kino_audio::AudioPeaksSidecar {
+                version: kino_audio::AUDIO_PEAK_VERSION,
+                available: true,
+                reason: None,
+                duration: 2.0,
+                seconds_per_peak: 0.01,
+                peaks: vec![0.1, 0.25, 0.5, 1.0, 0.4, 0.2],
+            },
+            retry_at: 0,
+        };
+        fs::write(
+            &sidecar_path,
+            serde_json::to_vec(&env).expect("serialize peaks"),
+        )
+        .expect("write sidecar");
+        let PeaksLookup::Ready(bars) = cache.peaks_for(&temp.path, &song) else {
+            panic!("expected ready bars from fresh sidecar");
+        };
+        assert_eq!(bars.len(), crate::desk::WAVE_BARS);
+        assert!(bars.iter().any(|&b| (b - 1.0).abs() < 1e-4));
+        assert!(bars.iter().any(|&b| b < 0.3));
+        // Second call hits the bounded cache with identical values.
+        assert_eq!(cache.peaks_for(&temp.path, &song), PeaksLookup::Ready(bars));
+
+        // 2. Fresh unavailable sidecar (`no-audio`) returns Ready(empty) immediately without
+        // requesting async decode.
+        let silent = temp.path.join("silent.m4a");
+        fs::write(&silent, b"silent-bytes").expect("write silent");
+        let silent_sc = PathBuf::from(format!("{}.peaks", silent.display()));
+        let unavail = kino_audio::AudioPeaksEnvelope {
+            data: kino_audio::AudioPeaksSidecar::unavailable("no-audio"),
+            retry_at: 0,
+        };
+        fs::write(
+            &silent_sc,
+            serde_json::to_vec(&unavail).expect("serialize unavail"),
+        )
+        .expect("write unavail sidecar");
+        assert_eq!(
+            cache.peaks_for(&temp.path, &silent),
+            PeaksLookup::Ready(Vec::new())
+        );
+
+        // 3. Audio file with no sidecar yet returns NeedsAsync (never blocks the Tokio runtime).
+        let unmeasured = temp.path.join("new-song.m4a");
+        fs::write(&unmeasured, b"unmeasured-song").expect("write unmeasured");
+        assert_eq!(
+            cache.peaks_for(&temp.path, &unmeasured),
+            PeaksLookup::NeedsAsync
+        );
+
+        // 4. Symlinks escaping `data_dir` and macOS-guarded folders are strictly blocked.
+        let external_file = outside.path.join("escape.m4a");
+        fs::write(&external_file, b"outside").expect("write external");
+        let link = temp.path.join("escape-link.m4a");
+        std::os::unix::fs::symlink(&external_file, &link).expect("create symlink");
+        assert_eq!(cache.peaks_for(&temp.path, &link), PeaksLookup::Blocked);
+        if let Some(home) = std::env::var_os("HOME") {
+            let guarded = PathBuf::from(home).join("Downloads").join("song.wav");
+            assert_eq!(cache.peaks_for(&temp.path, &guarded), PeaksLookup::Blocked);
+        }
+    }
+
+    #[test]
+    fn soundtrack_candidate_failures_and_status_surface_in_live_steps_and_desk() {
+        let mut agent_state = AgentState::default();
+        agent_state.extra.insert(
+            "soundtrack".into(),
+            json!({
+                "candidates": [
+                    {
+                        "id": "yt:bad123",
+                        "title": "Scorned - Rawthing",
+                        "failed": "yt-dlp failed: HTTP Error 429: Too Many Requests"
+                    },
+                    {
+                        "id": "yt:scan456",
+                        "title": "Night Drive Synth",
+                        "queued": true
+                    },
+                    {
+                        "id": "yt:old789",
+                        "title": "Stale Measured Song",
+                        "picked": true,
+                        "measure": { "bpm": 128.0 }
+                    }
+                ]
+            }),
+        );
+
+        // While actively working, both failures and queued measurements surface.
+        let mut active_steps = Vec::new();
+        append_soundtrack_steps(&mut active_steps, &agent_state, true);
+        assert_eq!(active_steps.len(), 2);
+        assert!(active_steps[0].failed && active_steps[0].done);
+        assert!(active_steps[0].detail.contains("Scorned - Rawthing"));
+        assert!(
+            active_steps[0]
+                .detail
+                .contains("yt-dlp failed: HTTP Error 429")
+        );
+        assert_eq!(active_steps[0].result, "Failed");
+        assert!(!active_steps[1].done && !active_steps[1].failed);
+        assert!(active_steps[1].detail.contains("Night Drive Synth"));
+
+        // While idle or held, queued measurements do not stay stuck as running steps, while real
+        // failures still surface.
+        let mut idle_steps = Vec::new();
+        append_soundtrack_steps(&mut idle_steps, &agent_state, false);
+        assert_eq!(idle_steps.len(), 1);
+        assert!(idle_steps[0].failed && idle_steps[0].done);
+
+        let temp = TempDir::new("soundtrack-desk");
+        let service =
+            AgentService::open(kino_agent::ServiceConfig::new(&temp.path)).expect("open service");
+        let mut runtime = BridgeRuntimeState::new();
+        let snap = kino_agent::crew::CrewSnapshot {
+            rules: Default::default(),
+            members: Vec::new(),
+            live: Vec::new(),
+            locks: Vec::new(),
+            activity: Vec::new(),
+            calls: Vec::new(),
+        };
+        let desk = desk_entries(
+            &mut runtime,
+            &snap,
+            None,
+            "p1",
+            &agent_state,
+            true,
+            &StudyingView::default(),
+            &[],
+            &service,
+        );
+        assert!(desk.iter().any(|e| matches!(
+            &e.item,
+            crate::desk::DeskItem::Words { said, target }
+                if target == "Soundtrack" && said.contains("yt-dlp failed: HTTP Error 429")
+        )));
+        assert!(desk.iter().any(|e| matches!(
+            &e.item,
+            crate::desk::DeskItem::Words { said, target }
+                if target == "Soundtrack" && said.contains("Measuring Night Drive Synth")
+        )));
+        // Stale picked/measured soundtrack candidates must NOT hijack the stage DeskItem::Words.
+        assert!(!desk.iter().any(|e| matches!(
+            &e.item,
+            crate::desk::DeskItem::Words { said, .. } if said.contains("Stale Measured Song")
+        )));
+    }
+
+    #[test]
+    fn studying_cache_attaches_inspire_strips_without_reparsing_each_tick() {
+        let temp = TempDir::new("studying-cache");
+        let outside = TempDir::new("studying-outside");
+        let records_dir = temp.path.join("inspire/records");
+        let strips_a = temp.path.join("inspire/strips/file-aaa");
+        let strips_b = temp.path.join("inspire/strips/file-bbb");
+        let strips_bad = temp.path.join("inspire/strips/file-bad");
+        fs::create_dir_all(&records_dir).expect("records dir");
+        fs::create_dir_all(&strips_a).expect("strips_a");
+        fs::create_dir_all(&strips_b).expect("strips_b");
+        fs::create_dir_all(&strips_bad).expect("strips_bad");
+
+        let strip_a_path = strips_a.join("000.jpg");
+        let strip_b_path = strips_b.join("001.jpg");
+        fs::write(&strip_a_path, b"jpg-a").expect("write strip a");
+        fs::write(&strip_b_path, b"jpg-b").expect("write strip b");
+
+        // Traversal, non-image, and symlink escape candidates must all be rejected.
+        let secret_outside = outside.path.join("escape.jpg");
+        fs::write(&secret_outside, b"outside-jpg").expect("write outside jpg");
+        let bad_symlink = strips_bad.join("link.jpg");
+        std::os::unix::fs::symlink(&secret_outside, &bad_symlink).expect("symlink");
+        let non_image = strips_bad.join("notes.txt");
+        fs::write(&non_image, b"not an image").expect("write txt");
+        let canon_root = fs::canonicalize(&temp.path).expect("canon temp");
+        assert!(
+            resolve_strip_candidate(&temp.path, &canon_root, &strips_bad, "../../escape.jpg")
+                .is_none()
+        );
+        assert!(
+            resolve_strip_candidate(
+                &temp.path,
+                &canon_root,
+                &strips_bad,
+                &non_image.to_string_lossy()
+            )
+            .is_none()
+        );
+        assert!(
+            resolve_strip_candidate(
+                &temp.path,
+                &canon_root,
+                &strips_bad,
+                &bad_symlink.to_string_lossy()
+            )
+            .is_none()
+        );
+
+        // Record A points to a stale/relocated path whose basename lives in inspire/strips/file-aaa/.
+        let rec_a = json!({
+            "id": "file:aaa",
+            "title": "05-raycast-new.mp4",
+            "strips": [{ "at": 1.0, "file": "/nonexistent/old-dir/000.jpg" }]
+        });
+        fs::write(records_dir.join("file-aaa.json"), rec_a.to_string()).expect("write rec a");
+        // Reference B has no record file yet, only a strip image inside inspire/strips/file-bbb/.
+
+        let mut agent_state = AgentState::default();
+        agent_state.extra.insert(
+            "references".into(),
+            json!({
+                "saved": ["file:aaa", "file:bbb"],
+                "keys": { "linear-ref": "file:bbb" },
+                "takes": {
+                    "file:aaa": "slow push per shot",
+                    "file:bbb": "tilted dark glass"
+                },
+                "studied": ["file:aaa"]
+            }),
+        );
+
+        let canon_a = fs::canonicalize(&strip_a_path).expect("canon a");
+        let canon_b = fs::canonicalize(&strip_b_path).expect("canon b");
+        let mut cache = StudyingCache::default();
+        let first = studying_view_cached(&mut cache, &temp.path, &agent_state);
+        assert_eq!(first.saved.len(), 2);
+        // Saved refs are newest-first: file:bbb then file:aaa.
+        assert_eq!(
+            first.saved[0].strip_path.as_deref(),
+            Some(canon_b.to_string_lossy().as_ref())
+        );
+        assert_eq!(first.saved[0].title, "linear-ref");
+        assert_eq!(
+            first.saved[1].strip_path.as_deref(),
+            Some(canon_a.to_string_lossy().as_ref())
+        );
+        assert_eq!(first.saved[1].title, "05-raycast-new.mp4");
+        assert_eq!(cache.record_parses, 1);
+
+        // Second tick with unchanged files does zero additional JSON parses!
+        let second = studying_view_cached(&mut cache, &temp.path, &agent_state);
+        assert_eq!(second, first);
+        assert_eq!(cache.record_parses, 1);
+    }
+
+    #[test]
+    fn storyboard_from_document_hides_empty_starter_scene_until_real_content_lands() {
+        let mut doc = kino_schema::create_document();
+        // Brand-new default document has one empty starter Scene 1 -> hidden from Film track.
+        assert!(storyboard_from_document(&doc).is_empty());
+
+        // Changing duration/background alone (still 0 layers, no board) stays hidden.
+        doc.scenes[0].duration = 6.0;
+        doc.scenes[0].background = kino_schema::Paint::Solid("#07090c".into());
+        assert!(storyboard_from_document(&doc).is_empty());
+
+        // Adding a real layer makes Scene 1 appear in the Film track.
+        doc.scenes[0]
+            .layers
+            .push(kino_schema::create_layer(kino_schema::LayerType::Text));
+        let with_layer = storyboard_from_document(&doc);
+        assert_eq!(with_layer.len(), 1);
+        assert_eq!(with_layer[0].title, "Scene 1");
+
+        // Adding a second scene also shows scenes even if layers are empty.
+        doc.scenes[0].layers.clear();
+        doc.scenes.push(kino_schema::create_scene());
+        assert_eq!(storyboard_from_document(&doc).len(), 2);
+
+        // Explicit storyboard shots always appear even before any layers exist.
+        let mut board_doc = kino_schema::create_document();
+        board_doc.board = Some(
+            serde_json::from_value(json!({
+                "rev": 1,
+                "music": "track-1",
+                "shots": [{
+                    "id": "shot-1",
+                    "cue": 0.0,
+                    "dur": 2.5,
+                    "pacing": "beat_cut",
+                    "media": "clip-1",
+                    "in": 0.0,
+                    "crop": "center",
+                    "subject": "center",
+                    "follow": "none",
+                    "text": "none",
+                    "sound": "music",
+                    "why": "Cold open"
+                }]
+            }))
+            .expect("valid board json"),
+        );
+        let with_board = storyboard_from_document(&board_doc);
+        assert_eq!(with_board.len(), 1);
+        assert_eq!(with_board[0].title, "Cold open");
+    }
+
+    #[tokio::test]
+    async fn queue_steer_promote_and_remove_live_commands_work_end_to_end() {
+        let temp = TempDir::new("queue-steer-live");
+        let mut cfg = kino_agent::ServiceConfig::new(&temp.path);
+        cfg.no_outside = true;
+        let service = AgentService::open(cfg).expect("open service");
+        let mut bridge_state = BridgeRuntimeState::new();
+        let queue = Arc::new(Mutex::new(VecDeque::new()));
+        let (notify, _) = broadcast::channel(16);
+        let rt = tokio::runtime::Handle::current();
+
+        let created = service
+            .call(
+                ToolVerb::Project,
+                json!({ "action": "create", "name": "Queue Test", "width": 1920, "height": 1080 }),
+                desktop_caller(None),
+            )
+            .await
+            .expect("create project");
+        let pid = created.data["project"].as_str().unwrap().to_string();
+        let thread = service
+            .chat()
+            .create_thread(&service, ProviderKind::ClaudeCode, Some(&pid))
+            .await
+            .expect("create thread");
+
+        // Start an active run so QueueChat holds prompts instead of sending immediately.
+        let _run0 = service
+            .chat()
+            .start_run_tracked(&service, &thread.id)
+            .expect("start run 1");
+
+        handle_ui_command(
+            &service,
+            &rt,
+            UiCommand::QueueChat {
+                text: "tighten intro pacing".to_string(),
+                frame_time: Some(2.0),
+                range: None,
+                spot: None,
+            },
+            &mut bridge_state,
+            &queue,
+            &notify,
+        )
+        .await;
+        handle_ui_command(
+            &service,
+            &rt,
+            UiCommand::QueueChat {
+                text: "boost bass on drop".to_string(),
+                frame_time: None,
+                range: None,
+                spot: None,
+            },
+            &mut bridge_state,
+            &queue,
+            &notify,
+        )
+        .await;
+
+        let (snap, _) = build_workspace_snapshot(&service).await;
+        assert_eq!(snap.queued_messages.len(), 2);
+        assert_eq!(snap.queued_messages[0].text, "tighten intro pacing");
+        assert_eq!(snap.queued_messages[0].frame_time_secs, Some(2.0));
+        assert_eq!(snap.queued_messages[1].text, "boost bass on drop");
+        // Queued prompts must not leak into agent_state.inbox while waiting.
+        let agent_st = service.agent_state().read(&pid).await.unwrap();
+        assert!(agent_st.inbox.is_empty());
+
+        // Remove the second queued prompt.
+        let second_id = snap.queued_messages[1].id.clone();
+        handle_ui_command(
+            &service,
+            &rt,
+            UiCommand::RemoveQueuedChat {
+                queued_id: second_id,
+            },
+            &mut bridge_state,
+            &queue,
+            &notify,
+        )
+        .await;
+        let (snap_after_remove, _) = build_workspace_snapshot(&service).await;
+        assert_eq!(snap_after_remove.queued_messages.len(), 1);
+
+        // An agent that can listen mid-turn gets the note and keeps running.
+        let (run_live, mut cancel_live) = service
+            .chat()
+            .start_run_tracked(&service, &thread.id)
+            .expect("start live run");
+        let mut notes = service
+            .chat()
+            .open_notes(&thread.id, run_live, ProviderKind::Agy);
+        handle_ui_command(
+            &service,
+            &rt,
+            UiCommand::SteerChat {
+                text: "warmer light".to_string(),
+                frame_time: None,
+                range: None,
+                spot: None,
+            },
+            &mut bridge_state,
+            &queue,
+            &notify,
+        )
+        .await;
+        assert_eq!(notes.try_recv().as_deref(), Ok("warmer light"));
+        assert!(!*cancel_live.borrow_and_update());
+        assert!(service.chat().is_active_run(&thread.id, run_live));
+        // A note for another app is not handed to this one.
+        assert!(
+            !service
+                .chat()
+                .tell_running_agent(&thread.id, "@codex take over")
+        );
+        let (_run1, mut cancel1) = service
+            .chat()
+            .start_run_tracked(&service, &thread.id)
+            .expect("start run without an ear");
+
+        // Steer immediately cancels run 1, appends to chat + inbox with steer=true, and keeps queue intact.
+        handle_ui_command(
+            &service,
+            &rt,
+            UiCommand::SteerChat {
+                text: "use high contrast black and white".to_string(),
+                frame_time: None,
+                range: None,
+                spot: None,
+            },
+            &mut bridge_state,
+            &queue,
+            &notify,
+        )
+        .await;
+        assert!(*cancel1.borrow_and_update());
+        let agent_st = service.agent_state().read(&pid).await.unwrap();
+        assert_eq!(agent_st.inbox.len(), 2);
+        assert_eq!(agent_st.inbox[1]["steer"], json!(true));
+        let (snap_after_steer, _) = build_workspace_snapshot(&service).await;
+        assert_eq!(snap_after_steer.queued_messages.len(), 1);
+        assert!(
+            snap_after_steer
+                .chat_messages
+                .iter()
+                .any(|m| m.text.contains("high contrast black and white"))
+        );
+
+        // Promote the remaining queued prompt immediately.
+        let first_id = snap_after_steer.queued_messages[0].id.clone();
+        handle_ui_command(
+            &service,
+            &rt,
+            UiCommand::SendQueuedChatNow {
+                queued_id: first_id,
+            },
+            &mut bridge_state,
+            &queue,
+            &notify,
+        )
+        .await;
+        let (snap_after_promote, _) = build_workspace_snapshot(&service).await;
+        assert!(snap_after_promote.queued_messages.is_empty());
+        assert!(
+            snap_after_promote
+                .chat_messages
+                .iter()
+                .any(|m| m.text.contains("tighten intro pacing"))
+        );
+
+        // QueueChat when idle falls through and sends immediately so nothing gets stranded.
+        handle_ui_command(
+            &service,
+            &rt,
+            UiCommand::QueueChat {
+                text: "export preview".to_string(),
+                frame_time: None,
+                range: None,
+                spot: None,
+            },
+            &mut bridge_state,
+            &queue,
+            &notify,
+        )
+        .await;
+        let (snap_idle, _) = build_workspace_snapshot(&service).await;
+        assert!(snap_idle.queued_messages.is_empty());
+        assert!(
+            snap_idle
+                .chat_messages
+                .iter()
+                .any(|m| m.text.contains("export preview"))
+        );
     }
 }

@@ -872,12 +872,14 @@ pub struct PlanStepItem {
 }
 
 /// Where the agent is in its plan: steps ticked off, steps in all, the next step's words,
-/// and the full ordered checklist.
+/// whether the draft plan is waiting for the person's approval, and the full ordered checklist.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanProgress {
     pub done: usize,
     pub total: usize,
     pub current: String,
+    #[serde(default)]
+    pub awaiting_approval: bool,
     #[serde(default)]
     pub steps: Vec<PlanStepItem>,
 }
@@ -903,6 +905,15 @@ pub struct ChatMessage {
     /// Project revision saved when the user sent this note, for rewind checkpoints.
     #[serde(default)]
     pub project_rev: Option<u64>,
+}
+
+/// One prompt waiting in the queue to run automatically after the active agent turn finishes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct QueuedChatItem {
+    pub id: String,
+    pub text: String,
+    #[serde(default)]
+    pub frame_time_secs: Option<f64>,
 }
 
 /// Single tool call inside Drawer -> `Activity`.
@@ -968,6 +979,12 @@ pub struct CrewMember {
     /// The app the agent runs in ("Claude Code", "Codex"); empty when it did not say.
     #[serde(default)]
     pub app: String,
+    /// Optional model identifier reported by the agent (`KINO_AGENT_MODEL`).
+    #[serde(default)]
+    pub model: String,
+    /// Optional role label reported by the agent (`KINO_AGENT_ROLE`).
+    #[serde(default)]
+    pub role: String,
     /// Its recent finished calls, newest first (at most `CREW_RECENT_SHOWN`).
     #[serde(default)]
     pub recent: Vec<CrewCallChip>,
@@ -1326,6 +1343,78 @@ pub struct AgentModelChoice {
     pub watches_video: bool,
 }
 
+/// Pending target configuration in the mid-chat model switcher popover.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingModelSwitch {
+    pub provider: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+/// Which field picker is currently open inside one Swarm worker slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SwarmPickerField {
+    Role,
+    Provider,
+    Model,
+}
+
+/// Identifies which Swarm worker slot and field currently shows its inline picker list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SwarmSlotPicker {
+    pub slot_id: String,
+    pub field: SwarmPickerField,
+}
+
+/// One-click starter team presets for Swarm mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SwarmPreset {
+    Auto,
+    Duo,
+    Full,
+}
+
+impl SwarmPreset {
+    pub const ALL: [Self; 3] = [Self::Auto, Self::Duo, Self::Full];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Duo => "Duo",
+            Self::Full => "Full",
+        }
+    }
+}
+
+/// Editable draft for one worker slot inside the Swarm team editor.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SwarmSlotDraft {
+    pub id: String,
+    pub role: String,
+    pub provider: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub focus: String,
+}
+
+/// Whether the Screen Recorder target list shows windows or displays.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RecorderTargetMode {
+    #[default]
+    Window,
+    Display,
+}
+
+/// Selectable window or display returned by the `kino-recorder` helper.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecorderTargetOption {
+    pub id: u64,
+    pub is_display: bool,
+    pub title: String,
+    pub subtitle: String,
+    pub main: bool,
+}
+
 /// An agent app's menu list: its models, and the levels it takes with its own default model.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentModelList {
@@ -1398,6 +1487,9 @@ pub struct AppState {
     pub lanes: crate::lanes::TimelineLanes,
     pub voice: VoiceState,
     pub chat_messages: Vec<ChatMessage>,
+    /// Prompts waiting to run automatically after the current agent turn finishes.
+    #[serde(default)]
+    pub queued_messages: Vec<QueuedChatItem>,
     pub activity_turns: Vec<ActivityTurn>,
     pub crew: Vec<CrewMember>,
     /// What the agent studies now (found and saved references), shown in the activity view.
@@ -1539,6 +1631,84 @@ pub struct AppState {
     /// Short live instruction shown in the header while walking a step.
     #[serde(default)]
     pub permissions_hint: Option<String>,
+    /// Active-project composer model switcher popover state.
+    #[serde(default)]
+    pub model_switch_open: bool,
+    /// Provider key currently browsed inside the model switcher popover.
+    #[serde(default)]
+    pub model_switch_provider: Option<String>,
+    /// Pending target waiting for confirmation inside the model switcher popover.
+    #[serde(default)]
+    pub model_switch_pending: Option<PendingModelSwitch>,
+    /// Provider key that owns the active chat thread (synced from `ChatThread::app`).
+    #[serde(default)]
+    pub active_chat_provider: Option<String>,
+    /// True when the active chat thread has a CLI resume session id.
+    #[serde(default)]
+    pub active_chat_has_session: bool,
+    /// Total message count in the active chat thread.
+    #[serde(default)]
+    pub active_chat_message_count: usize,
+    /// True when the unified prompt composer is in multi-agent Swarm mode.
+    #[serde(default)]
+    pub swarm_mode: bool,
+    /// Open inline picker (Role / Provider / Model) inside the Swarm team editor.
+    #[serde(default)]
+    pub swarm_picker: Option<SwarmSlotPicker>,
+    /// Editable worker slots (2..=4) in the Swarm team editor.
+    #[serde(default)]
+    pub swarm_slots: Vec<SwarmSlotDraft>,
+    /// Active or most recent persisted swarm session for the open project.
+    #[serde(default)]
+    pub swarm_session: Option<kino_agent::swarm::SwarmSession>,
+    /// Worker id currently expanded inside the compact live Swarm strip above chat.
+    #[serde(default)]
+    pub swarm_expanded_worker: Option<String>,
+    /// Optional worker id targeted by the bottom chat composer (`None` steers all active agents).
+    #[serde(default)]
+    pub swarm_steer_target: Option<String>,
+    /// Session id dismissed from the live Swarm strip once all workers finish.
+    #[serde(default)]
+    pub swarm_strip_dismissed_id: Option<String>,
+    /// Screen Recorder popover open state (anchored below `topbar-record`).
+    #[serde(default)]
+    pub recorder_popover_open: bool,
+    /// Live recorder state snapshot from `Recorder::snapshot`.
+    #[serde(default)]
+    pub recorder_snapshot: kino_agent::recorder::RecordingSnapshot,
+    /// Screen Recording permission status (`None` until probed).
+    #[serde(default)]
+    pub recorder_permission_screen: Option<bool>,
+    /// Selected tab in the Screen Recorder setup popover.
+    #[serde(default)]
+    pub recorder_target_mode: RecorderTargetMode,
+    /// Probed windows available for recording.
+    #[serde(default)]
+    pub recorder_windows: Vec<RecorderTargetOption>,
+    /// Probed displays available for recording.
+    #[serde(default)]
+    pub recorder_displays: Vec<RecorderTargetOption>,
+    /// Selected window or display id.
+    #[serde(default)]
+    pub recorder_selected_target_id: Option<u64>,
+    /// Record system audio when starting from the popover.
+    #[serde(default)]
+    pub recorder_system_audio: bool,
+    /// Record microphone audio when starting from the popover.
+    #[serde(default)]
+    pub recorder_mic: bool,
+    /// Inline mark label draft while recording.
+    #[serde(default)]
+    pub recorder_mark_draft: String,
+    /// Optional recording name draft.
+    #[serde(default)]
+    pub recorder_name_draft: String,
+    /// True while probing targets/permissions.
+    #[serde(default)]
+    pub recorder_loading: bool,
+    /// Last recorder probe or action error message shown inline in the popover.
+    #[serde(default)]
+    pub recorder_error: Option<String>,
 }
 
 /// Alias used by headless snapshot harnesses and backend projections.
@@ -1567,13 +1737,10 @@ impl AppState {
         !has_visual_layer && (self.voice.working || self.crew.iter().any(|c| c.working))
     }
 
-    /// True when the open video has timeline content ready to show.
-    /// Stays false while a new project is still empty or waiting on the agent's first build
-    /// with no layers, storyboard shots, or timeline lanes yet.
+    /// True when the open video has timeline content ready to show, or the agent has started
+    /// editing the project (non-default duration, storyboard, audio/visual layers, plan, or an
+    /// active editing call). Stays false only for a brand-new idle empty scene before editing.
     pub fn timeline_ready(&self) -> bool {
-        if self.video_empty() {
-            return false;
-        }
         let has_timeline_items = !self.layers.is_empty()
             || !self.storyboard.is_empty()
             || !self.lanes.voice.is_empty()
@@ -1582,8 +1749,22 @@ impl AppState {
         if has_timeline_items {
             return true;
         }
-        if self.scenes.is_empty() || self.stage_awaiting_visuals() {
+        if self.scenes.is_empty() {
             return false;
+        }
+        let working = self.voice.working || self.crew.iter().any(|c| c.working);
+        let agent_editing = working
+            && (self.plan_progress.is_some()
+                || self
+                    .scenes
+                    .iter()
+                    .any(|s| (s.duration_secs - 5.0).abs() > 0.1)
+                || self.live_steps.iter().any(|step| {
+                    let s = step.summary.as_str();
+                    s == "Editing" || s == "Setting up the project"
+                }));
+        if agent_editing {
+            return true;
         }
         self.scenes.iter().any(|s| !s.empty)
     }
@@ -1686,6 +1867,7 @@ impl AppState {
                 work_phase: String::new(),
             },
             chat_messages: Vec::new(),
+            queued_messages: Vec::new(),
             activity_turns: Vec::new(),
             crew: Vec::new(),
             studying: StudyingView::default(),
@@ -1762,6 +1944,32 @@ impl AppState {
             permissions_active_step: None,
             permissions_active_folder: None,
             permissions_hint: None,
+            model_switch_open: false,
+            model_switch_provider: None,
+            model_switch_pending: None,
+            active_chat_provider: None,
+            active_chat_has_session: false,
+            active_chat_message_count: 0,
+            swarm_mode: false,
+            swarm_picker: None,
+            swarm_slots: Vec::new(),
+            swarm_session: None,
+            swarm_expanded_worker: None,
+            swarm_steer_target: None,
+            swarm_strip_dismissed_id: None,
+            recorder_popover_open: false,
+            recorder_snapshot: kino_agent::recorder::RecordingSnapshot::default(),
+            recorder_permission_screen: None,
+            recorder_target_mode: RecorderTargetMode::Window,
+            recorder_windows: Vec::new(),
+            recorder_displays: Vec::new(),
+            recorder_selected_target_id: None,
+            recorder_system_audio: true,
+            recorder_mic: false,
+            recorder_mark_draft: String::new(),
+            recorder_name_draft: String::new(),
+            recorder_loading: false,
+            recorder_error: None,
         }
     }
 
@@ -2099,6 +2307,8 @@ impl AppState {
                 watched: true,
                 task_summary: "Timing typography to beat".to_string(),
                 app: "Claude Code".to_string(),
+                model: String::new(),
+                role: String::new(),
                 recent: ["edit", "look", "check"]
                     .iter()
                     .map(|verb| CrewCallChip {
@@ -2117,6 +2327,8 @@ impl AppState {
                 watched: false,
                 task_summary: "Adjusting rim light angle".to_string(),
                 app: "Codex".to_string(),
+                model: String::new(),
+                role: String::new(),
                 recent: vec![CrewCallChip {
                     verb: "inspect".to_string(),
                     ok: true,
@@ -2434,7 +2646,7 @@ mod tests {
         s.scenes.clear();
         assert!(!s.timeline_ready());
 
-        // Scene background changed while agent is still working with zero layers is not ready.
+        // Scene duration changed while agent is actively editing opens the timeline early.
         s.scenes = vec![SceneSummary {
             id: "s1".into(),
             name: "Scene 1".into(),
@@ -2442,7 +2654,7 @@ mod tests {
             empty: false,
         }];
         s.voice.working = true;
-        assert!(!s.timeline_ready());
+        assert!(s.timeline_ready());
 
         // Adding a layer (even audio while visuals are still being built) makes it ready.
         s.layers.push(TimelineLayer {
@@ -2459,7 +2671,7 @@ mod tests {
         });
         assert!(s.timeline_ready());
 
-        // Storyboard shots alone stay hidden while the video is still empty, then show once ready.
+        // Storyboard shots alone open the timeline even before layers land.
         s.layers.clear();
         s.scenes[0].empty = true;
         s.storyboard.push(StoryboardShot {
@@ -2470,9 +2682,20 @@ mod tests {
             selected: false,
             note: None,
         });
-        assert!(!s.timeline_ready());
-        s.scenes[0].empty = false;
         assert!(s.timeline_ready());
+
+        // Active Editing call opens the timeline even on an empty 5s scene.
+        s.storyboard.clear();
+        s.scenes[0].duration_secs = 5.0;
+        s.live_steps.push(WorkStep {
+            summary: "Editing".into(),
+            done: false,
+            ..Default::default()
+        });
+        assert!(s.timeline_ready());
+        s.live_steps.clear();
+        s.voice.working = false;
+        assert!(!s.timeline_ready());
     }
 
     #[test]

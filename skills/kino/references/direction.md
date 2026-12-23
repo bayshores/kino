@@ -28,7 +28,8 @@ answer or settings let one pass.
    - `key_moment` (optional): "What's the one moment that should make someone stop scrolling?"
    - `idea` (optional, yours, not asked): the one idea (ideas reference); stops show it.
    Under 8 s: only the open question. A named length: `project create {duration}` plus
-   `fields:{length:30}`, a gate (`{seconds, tolerance}`; default 2%, min 0.5 s).
+   `fields:{length:30}`, a gate (`{seconds, tolerance}`; default 2%, min 0.5 s). A range stays
+   one: `"30-40 s"`, `{from:30, to:40}`, `"about 35 s"`, `"under a minute"`.
 3. Don't ask what they can't judge yet (loudness, colors). Before the playback, check
    for clashes ("dark and moody" against "faces readable on a phone").
 4. "Just start": save what you have not heard as guessed, with `no_playback:"just start"`;
@@ -77,6 +78,7 @@ studied reference prints a `skeleton:` line (its shots, holds, fast runs and cha
 
 ## Sketch rounds
 
+- Ideas from your own sheet (`look {mode:"variants", ideas}`): `notes {action:"tries", ideas:["V1","V3"]}`.
 - One small call per treatment, kino builds each 6 s sketch on a fresh copy:
   `notes {action:"try", options:[{treatment:"A", song:"music:<id>", font:"<family>", move:"push"},
   {treatment:"B", song:"<title> by <artist>", move:"whip-pan"}, ...], seconds?}`. `song` is a
@@ -103,7 +105,7 @@ studied reference prints a `skeleton:` line (its shots, holds, fast runs and cha
   set of treatments; without a pick the pick is yours, with why.
 - The receipt prints per sketch: render seconds per sketch second, picture changes, median
   shot (beside the saved references'), lettering share, LUFS and top colors, then the closest
-  pair. Facts: kino never warns on them. Details: `library {topic:"rules", name:"sketches"}`.
+  pair. Facts: kino never warns on them.
 
 ## Replies
 

@@ -407,8 +407,7 @@ async fn rust_created_store_with_receipts_and_comments_matches_legacy_format() {
         .unwrap();
     assert_eq!(applied.entry.revision, 2);
 
-    // Verify Rust produces the exact same SHA-256 fingerprint as legacy Node's
-    // `backend/operation-request.mjs` for this payload.
+    // Verify the canonical SHA-256 fingerprint for this operations request payload.
     let req = create_operation_request(Some("rust-req-42"), "owner", 1, &ops)
         .unwrap()
         .unwrap();

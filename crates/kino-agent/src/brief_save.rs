@@ -1,7 +1,6 @@
-//! The brief save, as the original's notes brief (brief.mjs briefChanges, applyBrief and
-//! savedText). One call's lines, the person's message (ask), the length, style, treatments and
-//! controls, the replies (log) and no_playback are checked all or nothing, then stored where the
-//! original stores them: each line in brief.fields with its revision, client and time; their
+//! Brief save handler for `notes {action:"brief"}`. One call's lines, the person's message
+//! (`ask`), length, style, treatments, controls, replies (`log`), and `no_playback` are validated
+//! all-or-nothing, then stored: each line in `brief.fields` with its revision, client, and time; their
 //! messages in brief.fields.ask as typed ([{text, at}], or [{none:true, at}]); no_playback as
 //! {reason, rev, client, at}; the confirmed revision in confirmedRev. A line, style, treatments
 //! or length that changes raises the revision once; a line sent again as it is changes nothing.
@@ -9,8 +8,7 @@
 //! and the notes they typed (a log reply is the agent's note, so it never counts).
 //!
 //! The style spec is checked, merged and stored by style_spec.rs, the controls by controls.rs.
-//! Not ported yet: the direction-lock lapse line, the style line of the receipt and the person's
-//! origin search.
+//! Plain validation and state-update logic (direction-lock lapse and receipt formatting happen in callers).
 //! Plain functions over the agent state; no file is read or written here.
 
 use chrono::Utc;
@@ -49,7 +47,7 @@ const QUESTION_LIMIT: usize = 3;
 const SHORT_VIDEO_SECONDS: f64 = 8.0;
 const NOT_LINES: [&str; 5] = ["style", "treatments", "length", "controls", "ask"];
 
-/// A refused save, as the original's BriefError: its code, message and details.
+/// A refused brief save with its error code, message, and details.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Refusal {
     pub code: String,
@@ -308,7 +306,7 @@ fn sentences(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut last = 0;
     for found in SPLIT.find_iter(text) {
-        // Keep the sentence's own end mark, as the original's look-behind split does.
+        // Keep each sentence's own terminal punctuation mark.
         let end = if found.as_str().starts_with('\n') {
             found.start()
         } else {
@@ -341,7 +339,9 @@ fn closest_sentence(quote: &str, texts: &[String]) -> String {
 
 /// What the person said outside the brief's messages: their stop answers and the notes they typed.
 pub(crate) fn said_elsewhere(state: &AgentState) -> Vec<String> {
-    let stops = state.stops.iter().filter_map(|round| {
+    // A stop no person saw holds the task's words, not a person's answer.
+    let answered = state.stops.iter().filter(|round| !unseen(round));
+    let stops = answered.filter_map(|round| {
         let answer = &round["answer"];
         answer
             .as_str()
@@ -357,6 +357,11 @@ pub(crate) fn said_elsewhere(state: &AgentState) -> Vec<String> {
         .chain(notes)
         .filter(|w| !w.trim().is_empty())
         .collect()
+}
+
+/// A stop that went on without a person.
+fn unseen(round: &Value) -> bool {
+    round["status"] == crate::stops::NO_PERSON_STATUS
 }
 
 /// What the person is known to have said, for the quote check.
@@ -456,34 +461,45 @@ fn yours_problem(name: &str, current: &Value) -> Refusal {
     )
 }
 
-/// The problem with one line, or None (the original's lineProblem).
-fn line_problem(name: &str, line: &Value, current: &Value, said: &Said) -> Option<Refusal> {
+/// Every problem with one line: each limit it breaks, so one resend fixes them all.
+fn line_problems(name: &str, line: &Value, current: &Value, said: &Said) -> Vec<Refusal> {
     if name == "pick" {
-        return Some(Refusal::new("bad_input", "pick goes inside treatments: fields:{treatments:{pick:\"A\", why:\"<why a viewer would retell it, 1 to 80 characters>\"}} for your own pick, or {pick:\"A\", quote:\"<their words>\"} for theirs.").with("didYouMean", json!(["treatments"])));
+        return vec![Refusal::new("bad_input", "pick goes inside treatments: fields:{treatments:{pick:\"A\", why:\"<why a viewer would retell it, 1 to 80 characters>\"}} for your own pick, or {pick:\"A\", quote:\"<their words>\"} for theirs.").with("didYouMean", json!(["treatments"]))];
+    }
+    if ["spine", "signature", "signatures", "fonts", "moments"].contains(&name) {
+        return vec![Refusal::new(
+            "bad_input",
+            format!(
+                "{name} goes inside fields.style, for example: {}",
+                crate::style_spec::STYLE_EXAMPLE
+            ),
+        )];
     }
     if !BRIEF_FIELDS.contains(&name) && name != "about" {
         let mut all: Vec<&str> = BRIEF_FIELDS.to_vec();
         all.extend(["about", "ask", "style", "treatments", "length", "controls"]);
-        return Some(Refusal::new("bad_input", format!("{name} is not a brief line; the lines are {}, about, ask (their message), style (the style spec), treatments, length (seconds) and controls.", BRIEF_FIELDS.join(", "))).with("didYouMean", closest(name, &all)));
+        return vec![Refusal::new("bad_input", format!("{name} is not a brief line; the lines are {}, about, ask (their message), style (the style spec), treatments, length (seconds) and controls.", BRIEF_FIELDS.join(", "))).with("didYouMean", closest(name, &all))];
     }
     if line.is_null() {
-        return (current["by"] == "you").then(|| yours_problem(name, current));
+        let yours = (current["by"] == "you").then(|| yours_problem(name, current));
+        return yours.into_iter().collect();
     }
     let Some(obj) = line.as_object() else {
-        return Some(Refusal::new(
+        return vec![Refusal::new(
             "bad_input",
             format!(
                 "{name} is text (your guess), {{text, by:\"you\"|\"guessed\", quote?}}, or null to remove it."
             ),
-        ));
+        )];
     };
+    let mut found = Vec::new();
     let extra: Vec<&str> = obj
         .keys()
         .map(String::as_str)
         .filter(|k| !LINE_KEYS.contains(k))
         .collect();
     if let Some(first) = extra.first() {
-        return Some(
+        found.push(
             Refusal::new(
                 "bad_input",
                 format!("{name} takes text, by and quote, not {}.", extra.join(", ")),
@@ -493,15 +509,14 @@ fn line_problem(name: &str, line: &Value, current: &Value, said: &Said) -> Optio
     }
     let by = obj.get("by").and_then(Value::as_str).unwrap_or("");
     if by != "you" && by != "guessed" {
-        return Some(Refusal::new(
+        found.push(Refusal::new(
             "bad_input",
             format!(
                 "{name}.by is \"you\" (the person said it; send quote) or \"guessed\" (your call)."
             ),
         ));
-    }
-    if name == "about" && by != "you" && !said.none {
-        return Some(Refusal::new(
+    } else if name == "about" && by != "you" && !said.none {
+        found.push(Refusal::new(
             "bad_input",
             "about is who or what the video is about, in their words: by:\"you\" with quote (by:\"guessed\" only when ask is \"none\"). Quote the part of their message that says what it is for.",
         ));
@@ -519,7 +534,7 @@ fn line_problem(name: &str, line: &Value, current: &Value, said: &Said) -> Optio
         } else {
             "Keep".to_string()
         };
-        return Some(Refusal::new(
+        found.push(Refusal::new(
             "bad_input",
             format!("{problem} {keep} the line short; the quote holds their words."),
         ));
@@ -528,10 +543,11 @@ fn line_problem(name: &str, line: &Value, current: &Value, said: &Said) -> Optio
     if by == "you" {
         let quote = &line["quote"];
         if !has_text(quote) {
-            return Some(Refusal::new("quote_needed", format!("{name} is by:\"you\", so it needs quote: the person's exact words from the chat, copied, not retold. If they did not say it, send by:\"guessed\".")).with("example", json!({ name: { "text": text, "by": "you", "quote": "<their exact words>" } })));
+            found.push(Refusal::new("quote_needed", format!("{name} is by:\"you\", so it needs quote: the person's exact words from the chat, copied, not retold. If they did not say it, send by:\"guessed\".")).with("example", json!({ name: { "text": text, "by": "you", "quote": "<their exact words>" } })));
+            return found;
         }
         if let Some(problem) = text_problem(&format!("{name}.quote"), quote, QUOTE_LIMIT) {
-            return Some(Refusal::new(
+            found.push(Refusal::new(
                 "bad_input",
                 format!("{problem} Copy the part of their message that says it."),
             ));
@@ -539,10 +555,10 @@ fn line_problem(name: &str, line: &Value, current: &Value, said: &Said) -> Optio
         let quote = quote.as_str().unwrap_or("").trim();
         let same = current["by"] == "you" && current["text"] == text && current["quote"] == quote;
         if !same {
-            return quote_problem(&format!("{name}.quote"), quote, said);
+            found.extend(quote_problem(&format!("{name}.quote"), quote, said));
         }
-    } else if has_text(&line["quote"]) {
-        return Some(Refusal::new(
+    } else if by == "guessed" && has_text(&line["quote"]) {
+        found.push(Refusal::new(
             "bad_input",
             format!(
                 "{name} is by:\"guessed\", so it has no quote. If the person said it, send by:\"you\" with the quote."
@@ -550,9 +566,9 @@ fn line_problem(name: &str, line: &Value, current: &Value, said: &Said) -> Optio
         ));
     }
     if current["by"] == "you" && by == "guessed" {
-        return Some(yours_problem(name, current));
+        found.push(yours_problem(name, current));
     }
-    None
+    found
 }
 
 // ---- length and ask ----------------------------------------------------------------------------
@@ -570,10 +586,95 @@ fn seconds_of(value: &Value) -> Value {
     }
 }
 
+/// The first length `text` states, as (seconds, tolerance, its bytes). A range stays a range:
+/// "30 to 40 s" is 35 within 5, "under a minute" 30 within 30, "about 35 s" 35 within 3.5.
+fn stated_length(text: &str) -> Option<(f64, Option<f64>, std::ops::Range<usize>)> {
+    static SAID: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?i)(?:(?:\b(?P<q>under|less than|at most|no (?:more|longer) than|up to",
+            r"|max(?:imum)?(?: of)?|about|around|roughly|approximately)\s+|(?P<near>~)\s*))?",
+            r"(?:\b(?P<between>between)\s+)?",
+            r"\b(?P<a>\d{1,3}(?:\.\d+)?|a|one)",
+            r"(?:\s*(?:s|sec|secs|seconds?)?\s*(?P<joint>-|\x{2013}|\bto\b|\band\b)\s*",
+            r"(?P<b>\d{1,3}(?:\.\d+)?))?",
+            r"\s*(?P<unit>s|sec|secs|seconds?|min|mins|minutes?)\b",
+        ))
+        .unwrap()
+    });
+    SAID.captures_iter(text).find_map(|said| {
+        let unit = if said["unit"].to_ascii_lowercase().starts_with('m') {
+            60.0
+        } else {
+            1.0
+        };
+        let q = said.name("q").map(|q| q.as_str().to_ascii_lowercase());
+        let near = said.name("near").is_some()
+            || matches!(
+                q.as_deref(),
+                Some("about" | "around" | "roughly" | "approximately")
+            );
+        let most = q.is_some() && !near;
+        let a = match said["a"].parse::<f64>() {
+            Ok(a) => a * unit,
+            // "a minute" is a length only where a word says how to read it.
+            Err(_) if unit == 60.0 && (near || most) => unit,
+            Err(_) => return None,
+        };
+        let b = said
+            .name("b")
+            .and_then(|b| b.as_str().parse::<f64>().ok())
+            .map(|b| b * unit);
+        let joined_by_and = said
+            .name("joint")
+            .is_some_and(|j| j.as_str().eq_ignore_ascii_case("and"));
+        let (seconds, tolerance) = match b {
+            Some(b) if b > a && (!joined_by_and || said.name("between").is_some()) => {
+                ((a + b) / 2.0, Some((b - a) / 2.0))
+            }
+            // "6 and 30 s" are two lengths: the second one.
+            Some(b) => (b, None),
+            None if most => (a / 2.0, Some(a / 2.0)),
+            None if near => (a, Some((a * 0.1).max(2.0).min(a))),
+            None => (a, None),
+        };
+        let whole = said.get(0)?.range();
+        (seconds > 0.0 && seconds <= LENGTH_MAX).then_some((seconds, tolerance, whole))
+    })
+}
+
+/// A length as people read it: a wide tolerance is said as its two ends.
+fn length_words(seconds: f64, tolerance: f64) -> String {
+    let round = |n: f64| crate_number((n * 1000.0).round() / 1000.0);
+    if tolerance > seconds * 0.101 {
+        format!(
+            "{} to {} s",
+            round(seconds - tolerance),
+            round(seconds + tolerance)
+        )
+    } else {
+        format!("{} s (within {} s)", round(seconds), round(tolerance))
+    }
+}
+
 fn clean_length(value: &Value) -> Result<Value, String> {
-    let how = "length is the video's length in seconds (30), or {seconds:30, tolerance:1}; null removes it.";
-    let sent = if value.is_number() || value.is_string() {
+    let how = "length is the video's length in seconds (30), a range (\"30-40 s\", {from:30, to:40}) or {seconds:30, tolerance:1}; null removes it.";
+    let worded = value.as_str().and_then(|text| {
+        let text = text.trim();
+        let (seconds, tolerance, at) = stated_length(text)?;
+        (at == (0..text.len())).then(|| json!({ "seconds": seconds, "tolerance": tolerance }))
+    });
+    let sent = if let Some(worded) = worded {
+        worded
+    } else if value.is_number() || value.is_string() {
         json!({ "seconds": seconds_of(value) })
+    } else if let (Some(from), Some(to)) = (
+        value["from"].as_f64(),
+        value["to"]
+            .as_f64()
+            .filter(|_| value.as_object().is_some_and(|o| o.len() == 2)),
+    ) && to >= from
+    {
+        json!({ "seconds": (from + to) / 2.0, "tolerance": (to - from) / 2.0 })
     } else {
         value.clone()
     };
@@ -590,10 +691,10 @@ fn clean_length(value: &Value) -> Result<Value, String> {
     let tolerance = match obj.get("tolerance").map(seconds_of) {
         None | Some(Value::Null) => None,
         Some(t) => match t.as_f64() {
-            Some(t) if t.is_finite() && t >= 0.0 && t < seconds => Some(t),
+            Some(t) if t.is_finite() && t >= 0.0 && t <= seconds => Some(t),
             _ => {
                 return Err(format!(
-                    "{how} tolerance is 0 or more seconds, under the length."
+                    "{how} tolerance is 0 or more seconds, at most the length."
                 ));
             }
         },
@@ -721,13 +822,35 @@ pub(crate) fn seed_from_ask(
     media_hint: Option<&str>,
     doc_duration: Option<f64>,
 ) -> (Vec<(String, Value)>, Option<Value>) {
-    static LENGTH_RE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\b(\d{1,3}(?:\.\d+)?)\s*(?:s|sec|secs|second|seconds)\b").unwrap()
-    });
     static NEVER_RE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)(?:^|[.!?\n,;]\s*)(?:no|don't|do not|avoid|without)\s+([a-z0-9 '-]{2,48}?)(?:[.!?\n,;]|$)")
-            .unwrap()
+        Regex::new(r"(?i)^\s*(?:no|don't|do not|avoid|without)\s+([a-z0-9 '-]{2,48})$").unwrap()
     });
+    // After "no" or "don't": the form of the film ("no cut anywhere") or how to work ("no person
+    // is available", "don't ask"), neither of them a thing in the picture or the sound.
+    static NOT_SEEN_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"^(?:(?:a|an|any|single|visible|hard|jump|more|other|the)\s+)*(?:cuts?|cutting|edits?|splices?)",
+            r"(?:\s+(?:anywhere|at all|between|in|inside|during|until|away|to)\b.*)?$",
+            r"|^(?:any\s+|more\s+|follow-up\s+)?(?:questions?|approvals?|confirmations?|permission|need|hurry|deadline|budget|time limit)\b",
+            r"|^(?:ask|wait|install|download|hurry|bother|forget|spend|guess|assume)\b",
+            r"|^stop\s+(?:until|to|and ask|for)\b",
+            r"|\b(?:is|are|will be)\s+(?:available|here|around|online|reachable|there to|needed|required)\b",
+            r"|\b(?:can|will|to)\s+(?:answer|reply|approve|ask|help)\b",
+        ))
+        .unwrap()
+    });
+    // "no footage", "without photos or video clips": what the film is not made from.
+    static LEFT_OUT_RE: LazyLock<Regex> = LazyLock::new(|| {
+        let kinds = "(?:footage|photos?|images?|clips?|videos?|music|songs?|voiceover|voice|screenshots?|recordings?)";
+        Regex::new(&format!(
+            r"\b(?:no|without|avoid|don't use|do not use|never use)\s+(?:any\s+)?(?:\w+\s+)?{kinds}(?:\s+{kinds})?(?:\s+(?:or|and|nor)\s+(?:\w+\s+)?{kinds})*"
+        ))
+        .unwrap()
+    });
+
+    // "our launch video" is a file; "make a video" is the job.
+    static THEIR_VIDEO_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\b(?:my|our|these|those)\s+(?:\w+\s+)?videos?\b").unwrap());
 
     let cleaned = ask.split_whitespace().collect::<Vec<_>>().join(" ");
     let first_sentence = cleaned
@@ -769,24 +892,40 @@ pub(crate) fn seed_from_ask(
         trim_to_limit(hint, TEXT_LIMIT)
     } else {
         let mut parts: Vec<&str> = Vec::new();
+        let used = LEFT_OUT_RE.replace_all(&lower, " ");
+        if THEIR_VIDEO_RE.is_match(&used) {
+            parts.push("video footage");
+        }
         for (kw, label) in [
             ("clip", "video clips"),
             ("footage", "video footage"),
-            ("video", "video footage"),
             ("photo", "photos"),
             ("image", "images"),
             ("screenshot", "screenshots"),
-            ("screen", "screen recordings"),
+            ("screen rec", "screen recordings"),
+            ("screencast", "screen recordings"),
             ("song", "music track"),
             ("music", "music track"),
             ("beat", "music track"),
             ("voice", "voiceover"),
         ] {
-            if lower.contains(kw) && !parts.contains(&label) {
+            if used.contains(kw) && !parts.contains(&label) {
                 parts.push(label);
             }
         }
-        if parts.is_empty() {
+        let left_out: Vec<&str> = (LEFT_OUT_RE.find_iter(&lower))
+            .map(|found| found.as_str())
+            .filter(|found| {
+                (["footage", "photo", "image", "clip", "video", "recording"].iter())
+                    .any(|kind| found.contains(kind))
+            })
+            .collect();
+        if parts.is_empty() && !left_out.is_empty() {
+            trim_to_limit(
+                &format!("made in kino: {}", left_out.join(", ")),
+                TEXT_LIMIT,
+            )
+        } else if parts.is_empty() {
             "project media (clips, stills, or audio)".to_string()
         } else {
             trim_to_limit(&parts.join(", "), TEXT_LIMIT)
@@ -809,10 +948,26 @@ pub(crate) fn seed_from_ask(
         "hype",
         "moody",
         "bright",
+        "daylight",
+        "sunlit",
+        "paper",
+        "light",
+        "airy",
+        "chromatic",
+        "cobalt",
+        "terracotta",
+        "forest",
+        "sage",
+        "vibrant",
         "dark",
         "crisp",
         "smooth",
         "snappy",
+        "tactile",
+        "kinetic",
+        "documentary",
+        "technical",
+        "playful",
     ] {
         if lower.contains(kw) && !tones.contains(&kw) {
             tones.push(kw);
@@ -827,10 +982,11 @@ pub(crate) fn seed_from_ask(
         )
     };
 
-    let never = NEVER_RE
-        .captures_iter(&cleaned)
+    let never: Vec<String> = cleaned
+        .split(['.', '!', '?', ',', ';', ':'])
+        .filter_map(|clause| NEVER_RE.captures(clause))
         .filter_map(|c| c.get(1).map(|m| m.as_str().trim().to_string()))
-        .find(|phrase| {
+        .filter(|phrase| {
             let low = phrase.to_ascii_lowercase();
             !phrase.is_empty()
                 && ![
@@ -846,10 +1002,14 @@ pub(crate) fn seed_from_ask(
                 ]
                 .iter()
                 .any(|filler| low == *filler || low.starts_with(&format!("{filler} ")))
+                && !NOT_SEEN_RE.is_match(&low)
         })
-        .map(|phrase| trim_to_limit(&format!("avoid {phrase}"), TEXT_LIMIT))
-        .filter(|s| s.len() > 6)
-        .unwrap_or_else(|| "none said (no clashing overlays or clutter)".to_string());
+        .collect();
+    let never = if never.is_empty() {
+        "none said (no clashing overlays or clutter)".to_string()
+    } else {
+        trim_to_limit(&format!("avoid {}", never.join(", ")), TEXT_LIMIT)
+    };
 
     let mut plays_line = json!({ "text": plays_text, "by": "guessed" });
     if let Some(shape) = named {
@@ -880,13 +1040,16 @@ pub(crate) fn seed_from_ask(
         ),
     ];
 
-    let parsed_len = LENGTH_RE
-        .captures(&cleaned)
-        .and_then(|c| c.get(1))
-        .and_then(|m| m.as_str().parse::<f64>().ok())
-        .filter(|s| *s > 0.0 && *s <= LENGTH_MAX)
-        .or_else(|| doc_duration.filter(|s| *s > 0.0 && *s <= LENGTH_MAX));
-    let length = parsed_len.map(|s| json!({ "seconds": s, "tolerance": Value::Null }));
+    let length = stated_length(&cleaned)
+        .map(|(seconds, tolerance, _)| (seconds, tolerance))
+        .or_else(|| {
+            doc_duration
+                .filter(|s| *s > 0.0 && *s <= LENGTH_MAX)
+                .map(|s| (s, None))
+        })
+        .map(|(seconds, tolerance)| {
+            json!({ "seconds": crate_number(seconds), "tolerance": tolerance.map(crate_number) })
+        });
 
     (lines, length)
 }
@@ -1071,35 +1234,40 @@ pub fn brief_changes(
         problems.push(("controls".into(), problem));
     }
     for (name, line) in &lines {
-        if let Some(problem) = line_problem(name, line, &current["fields"][name], &said) {
-            problems.push((name.clone(), problem));
-        }
+        let found = line_problems(name, line, &current["fields"][name], &said);
+        problems.extend(found.into_iter().map(|problem| (name.clone(), problem)));
     }
     let mut merged_style: Option<Value> = None;
     if sent("style") {
         let saved = current["style"].as_object().map(|_| &current["style"]);
         let checked = crate::style_spec::merge_style(&fields["style"], saved).and_then(|merged| {
             match crate::style_spec::style_problem(&merged, saved, subject) {
-                Some(problem) => Err(problem),
+                Some(mut problem) => {
+                    let shape = ["spine", "signatures", "fonts"];
+                    if shape.iter().any(|part| problem.message.contains(part)) {
+                        problem.message = format!(
+                            "{} For example: {}",
+                            problem.message,
+                            crate::style_spec::STYLE_EXAMPLE
+                        );
+                    }
+                    Err(problem)
+                }
                 None => Ok(merged),
             }
         });
+        let quote = (fields["style"]["by"] == "you")
+            .then(|| fields["style"]["quote"].as_str().map(str::trim))
+            .flatten()
+            .filter(|q| !q.is_empty());
+        let unsaid = quote
+            .filter(|quote| current["style"]["quote"].as_str() != Some(*quote))
+            .and_then(|quote| quote_problem("style.quote", quote, &said));
         match checked {
-            Ok(merged) => {
-                let quote = (merged["by"] == "you")
-                    .then(|| merged["quote"].as_str().map(str::trim))
-                    .flatten()
-                    .filter(|q| !q.is_empty());
-                if let Some(quote) = quote
-                    && current["style"]["quote"].as_str() != Some(quote)
-                    && let Some(problem) = quote_problem("style.quote", quote, &said)
-                {
-                    problems.push(("style".into(), problem));
-                }
-                merged_style = Some(merged);
-            }
+            Ok(merged) => merged_style = Some(merged),
             Err(problem) => problems.push(("style".into(), problem)),
         }
+        problems.extend(unsaid.map(|problem| ("style".into(), problem)));
     }
     if sent("treatments") && !fields["treatments"].is_null() {
         let sent_t = &fields["treatments"];
@@ -1124,10 +1292,11 @@ pub fn brief_changes(
                     && !sent("idea")
                     && let Some(idea) = crate::treatments::picked_idea(&cleaned)
                 {
-                    match line_problem("idea", &idea, &current["fields"]["idea"], &said) {
-                        Some(problem) => problems.push(("idea".into(), problem)),
-                        None => lines.push(("idea".into(), idea)),
+                    let found = line_problems("idea", &idea, &current["fields"]["idea"], &said);
+                    if found.is_empty() {
+                        lines.push(("idea".into(), idea));
                     }
+                    problems.extend(found.into_iter().map(|problem| ("idea".into(), problem)));
                 }
                 if Some(&cleaned) != saved {
                     changes.treatments = Some(cleaned);
@@ -1625,7 +1794,7 @@ pub(crate) fn reply_count(state: &AgentState) -> (usize, usize, usize, usize) {
     let stops = state
         .stops
         .iter()
-        .filter(|round| truthy(&round["answer"]))
+        .filter(|round| truthy(&round["answer"]) && !unseen(round))
         .count();
     (
         log.len() + stops,
@@ -1701,7 +1870,7 @@ pub(crate) struct Video<'a> {
 }
 
 impl Video<'_> {
-    fn layers(&self) -> usize {
+    pub(crate) fn layers(&self) -> usize {
         self.doc
             .map_or(0, |d| d.scenes.iter().map(|s| s.layers.len()).sum())
     }
@@ -1862,10 +2031,165 @@ pub(crate) fn next_move(
     {
         return (step, Some(call));
     }
-    // Minimal-intent briefs on an empty project go straight to compose (status.rs supplies the
-    // media-aware edit compose call via empty_scene_next).
-    if crate::order::is_minimal_brief(state) && video.doc.is_some() && video.layers() == 0 {
-        return ("build the video (edit compose)".into(), None);
+    // Minimal-intent briefs avoid the 5-8 line playback gauntlet while still steering through
+    // reference study -> 3-way sound audition (when music is picked/imported) -> A/B/C sketches
+    // (wait for the person's pick) -> storyboard approval -> build and remaining Stops checkpoints.
+    if crate::order::is_minimal_brief(state) {
+        // Only references saved before the first build count: they come before the sketches, the
+        // storyboard and the build, unless the person has something to answer.
+        let asked = crate::stops::waiting_stop(state).is_some()
+            || (state.extra.get("tries").and_then(Value::as_array))
+                .is_some_and(|rounds| rounds.iter().any(|round| round["status"] == "waiting"));
+        if !asked
+            && let Some(first) = video
+                .doc
+                .and_then(|doc| crate::order::references_first(state, doc))
+        {
+            let call = json!({ "tool": first.tool, "input": first.input });
+            return (first.step, Some(call));
+        }
+        if video.layers() == 0 {
+            let has_music = state
+                .extra
+                .get("soundtrack")
+                .and_then(|s| s.get("candidates"))
+                .and_then(Value::as_array)
+                .is_some_and(|c| c.iter().any(|x| x["picked"] == true))
+                || video.doc.is_some_and(|d| {
+                    d.scenes.iter().any(|s| {
+                        s.layers.iter().any(|l| {
+                            l.layer_type == kino_schema::LayerType::Audio
+                                && !l.id.starts_with("sfx-")
+                        })
+                    })
+                });
+            let latest_sound = state
+                .extra
+                .get("tries")
+                .and_then(Value::as_array)
+                .and_then(|rounds| rounds.iter().rev().find(|r| r["kind"] == "sound"));
+            let latest_sketch = state
+                .extra
+                .get("tries")
+                .and_then(Value::as_array)
+                .and_then(|rounds| rounds.iter().rev().find(|r| r["kind"] == "sketch"));
+            if has_music {
+                match latest_sound {
+                    None => {
+                        if let Some(doc) = video.doc
+                            && let Some(order) =
+                                crate::order::order_steps_with(state, doc, false, video.picture)
+                                    .into_iter()
+                                    .next()
+                        {
+                            let call = json!({ "tool": order.tool, "input": order.input });
+                            return (order.step, Some(call));
+                        }
+                        return (
+                            "run 3 sound auditions so the person can pick the audio direction by ear in kino".into(),
+                            Some(
+                                json!({ "tool": "notes", "input": { "action": "tries", "kind": "sound" } }),
+                            ),
+                        );
+                    }
+                    Some(round) if round["status"] == "waiting" => {
+                        let round_id = round["id"].as_str().unwrap_or("T1");
+                        return (
+                            format!(
+                                "wait for the person to pick a sound direction in kino ({round_id})"
+                            ),
+                            Some(
+                                json!({ "tool": "notes", "input": { "action": "wait", "id": round_id } }),
+                            ),
+                        );
+                    }
+                    Some(_) => {}
+                }
+            }
+            match latest_sketch {
+                None => {
+                    if let Some(doc) = video.doc
+                        && let Some(order) =
+                            crate::order::order_steps_with(state, doc, false, video.picture)
+                                .into_iter()
+                                .next()
+                    {
+                        let call = json!({ "tool": order.tool, "input": order.input });
+                        return (order.step, Some(call));
+                    }
+                    // Its own ideas first: the sketches the person picks from are the best of them.
+                    if let Some((step, call)) = crate::idea_sheet::sketch_step(state, video.doc) {
+                        return (step, Some(call));
+                    }
+                    if let Some(call) = crate::idea_sheet::show_call(state) {
+                        return (
+                            "show the ideas worth building to the person as clips, for them to pick in kino".into(),
+                            Some(call),
+                        );
+                    }
+                    return (
+                        "build 3 contrasting 6s sketches for the person to pick in kino".into(),
+                        Some(
+                            json!({ "tool": "notes", "input": { "action": "tries", "kind": "sketch", "auto": true } }),
+                        ),
+                    );
+                }
+                Some(round) if round["status"] == "waiting" => {
+                    let round_id = round["id"].as_str().unwrap_or("T1");
+                    return (
+                        format!("wait for the person to pick a sketch in kino ({round_id})"),
+                        Some(
+                            json!({ "tool": "notes", "input": { "action": "wait", "id": round_id } }),
+                        ),
+                    );
+                }
+                Some(_) => {
+                    if stop == Some("board") {
+                        if video.doc.is_some_and(|d| d.board.is_some()) {
+                            return (
+                                "ask the person to approve the storyboard in kino".into(),
+                                Some(
+                                    json!({ "tool": "notes", "input": { "action": "checkpoint", "id": "board" } }),
+                                ),
+                            );
+                        }
+                        return (
+                            "save the storyboard and ask the person to approve it".into(),
+                            Some(json!({
+                                "tool": "edit",
+                                "input": { "ops": [{ "op": "board", "music": "<song layer or file>", "shots": [{ "<library {topic:\"op\", name:\"board\"}>": "" }] }] }
+                            })),
+                        );
+                    }
+                    return ("build the video (edit compose)".into(), None);
+                }
+            }
+        }
+        if let Some(waiting) = crate::stops::waiting_stop(state) {
+            return (
+                format!(
+                    "wait for the person's answer on {} ({})",
+                    waiting.id,
+                    waiting.kind.as_str()
+                ),
+                Some(json!({ "tool": "notes", "input": { "action": "wait", "id": waiting.id } })),
+            );
+        }
+        if stop == Some("board") {
+            return (
+                "ask the person to approve the storyboard in kino".into(),
+                Some(
+                    json!({ "tool": "notes", "input": { "action": "checkpoint", "id": "board" } }),
+                ),
+            );
+        }
+        if let Some(kind) = stop {
+            return (
+                format!("build on, then ask {kind}"),
+                Some(json!({ "tool": "notes", "input": { "action": "checkpoint", "id": kind } })),
+            );
+        }
+        return ("build on".into(), None);
     }
     if !settled && !out_of_replies && !past_playback {
         if saved["autoSeeded"] == true
@@ -1913,8 +2237,17 @@ pub(crate) fn next_move(
             .into_iter()
             .next()
     {
+        // The stories are written from ideas already seen on real frames, not before them.
+        let written = order.tool == "notes" && !built;
+        let ideas = written.then(|| crate::idea_sheet::sketch_step(state, video.doc));
+        if let Some((step, call)) = ideas.flatten() {
+            return (step, Some(call));
+        }
         let call = json!({ "tool": order.tool, "input": order.input });
         return (order.step, Some(call));
+    }
+    if !built && let Some((step, call)) = crate::idea_sheet::sketch_step(state, video.doc) {
+        return (step, Some(call));
     }
     // The material against the story, before planning.
     if let Some((step, call)) = video.doc.and_then(|doc| {
@@ -2046,11 +2379,7 @@ fn length_line(brief: &Value) -> Option<String> {
     let tolerance = brief["length"]["tolerance"]
         .as_f64()
         .unwrap_or_else(|| ((seconds * 0.02).max(0.5) * 1000.0).round() / 1000.0);
-    Some(format!(
-        "length: {} s (within {} s)",
-        crate_number(seconds),
-        crate_number(tolerance)
-    ))
+    Some(format!("length: {}", length_words(seconds, tolerance)))
 }
 
 /// The answer to notes {action:"brief"} with nothing to save (the original's briefText, without
@@ -2307,7 +2636,161 @@ pub(crate) fn saved_text(
     if count_n >= REPLY_LIMIT {
         lines.push(format!("replies: {count_n} of {REPLY_LIMIT}; make the remaining calls yourself and say \"my call\"."));
     }
+    if let Some(sheet) = pre_action_cheat_sheet(state, video, step) {
+        lines.push(sheet);
+    }
     lines.join("\n")
+}
+
+const BRIEF_CHEAT_SHEET_MAX_CHARS: usize = 1650;
+
+/// Compact pre-action Creative Cheat Sheet appended to `notes {action:"brief"}` saves before the
+/// first build (`video.layers() == 0`). Steers palette, open-foundry font pair, and narrative
+/// device away from recent `HouseMemory` projects via 6-axis farthest-point repulsion, includes
+/// safe contrast/sizing/framing/speech reminders and audio beat/section targets, and stays strictly
+/// under ~410 tokens (`BRIEF_CHEAT_SHEET_MAX_CHARS = 1650`).
+pub(crate) fn pre_action_cheat_sheet(
+    state: &AgentState,
+    video: &Video,
+    step: &str,
+) -> Option<String> {
+    if video.layers() > 0 {
+        return None;
+    }
+    let picture = video.picture.picture();
+    let song = video.picture.song(state);
+    let has_dna = state.extra.contains_key("directionDna");
+    if video.doc.is_none() && picture.is_none() && song.is_none() && !has_dna {
+        return None;
+    }
+
+    let doc_id = video.doc.map_or("project", |d| d.id.as_str());
+    let house = video.picture.house(video.doc);
+    let novel = crate::deck_variant::choose_novel_direction(
+        doc_id,
+        &house,
+        crate::deck_variant::RECENT_PROJECTS,
+    );
+
+    let (canvas_w, canvas_h) = video
+        .doc
+        .and_then(|d| d.scenes.first())
+        .map(|s| (s.width.max(360.0), s.height.max(360.0)))
+        .unwrap_or((1920.0, 1080.0));
+    let scale = (canvas_h / 1080.0).clamp(0.5, 2.0);
+    let disp_min = (64.0 * scale).round() as u32;
+    let disp_max = (136.0 * scale).round() as u32;
+    let body_min = (26.0 * scale).round().max(20.0) as u32;
+    let body_max = (44.0 * scale).round() as u32;
+    let margin_x = (canvas_w * 0.05).round() as u32;
+    let margin_y = (canvas_h * 0.05).round() as u32;
+
+    let mut lines = Vec::new();
+    lines.push("creative cheat sheet (first-try right):".to_string());
+
+    if let Some(pic) = picture {
+        lines.push(format!(
+            "  media: lead asset '{pic}' | keep face headroom >=10%, safe margin >={margin_x}x{margin_y}px, cut outside spoken words"
+        ));
+    } else {
+        lines.push(format!(
+            "  framing: safe margin >={margin_x}x{margin_y}px, keep face headroom >=10%, cut outside spoken words"
+        ));
+    }
+
+    let dir_dna: Option<kino_schema::dna::DirectionDna> = state
+        .extra
+        .get("directionDna")
+        .and_then(|v| serde_json::from_value(v.clone()).ok());
+    let contrast =
+        crate::deck_variant::wcag_contrast_ratio(novel.palette.bg_hex, novel.palette.fg_hex);
+    if let Some(ref dna) = dir_dna {
+        let form = if dna.narrative_form.is_empty() {
+            novel.narrative_form
+        } else {
+            dna.narrative_form.as_str()
+        };
+        lines.push(format!(
+            "  direction: active DirectionDna ({form}, {}) | palette {} bg {} fg {} accent {} (contrast {contrast:.1}:1)",
+            dna.world_polarity.as_str(),
+            novel.palette.name,
+            novel.palette.bg_hex,
+            novel.palette.fg_hex,
+            novel.palette.accent_hex,
+        ));
+    } else {
+        lines.push(format!(
+            "  direction: yours, from the ideas you sketch | if the material gives no colors: {} ({}) bg {} fg {} accent {} (contrast {contrast:.1}:1)",
+            novel.palette.name,
+            novel.palette.polarity,
+            novel.palette.bg_hex,
+            novel.palette.fg_hex,
+            novel.palette.accent_hex,
+        ));
+    }
+
+    lines.push(format!(
+        "  type: display '{}' {disp_min}-{disp_max}px, body '{}' {body_min}-{body_max}px",
+        novel.display_font, novel.body_font
+    ));
+
+    if let Some(song) = song {
+        let bpm = if song.grid.beat > 0.0 {
+            format!("{:.0} BPM", 60.0 / song.grid.beat)
+        } else {
+            "measured track".to_string()
+        };
+        let secs: Vec<String> = song
+            .sections
+            .iter()
+            .take(3)
+            .map(|s| format!("{} @{:.1}s", s.kind, s.at))
+            .collect();
+        let sec_note = if secs.is_empty() {
+            String::new()
+        } else {
+            format!(" | targets {}", secs.join(", "))
+        };
+        lines.push(format!(
+            "  audio: {bpm} ({:.1}s){sec_note} | fade out >=0.4s (prevents music_hard_stop)",
+            song.seconds
+        ));
+    }
+
+    lines.push(
+        "  avoid: fake UI cards or void text monologues; scale/rotation pivot at layer center (w/2,h/2) (never shift x/y to re-center a zoom); no repeated slow Ken-Burns scale pushes (repetitive_motion), no 4+ same-corner titles (monotone_caption_layout), no wildcard * waivers on off_beat/craft errors."
+            .to_string(),
+    );
+    lines.push(
+        "  craft: what people remember is made for this video, from its own subject (effect:\"program\", make_sound), with plain cuts around it; the idea decides the shape, not a standard order of hook, features and end card; footage cuts from saved RefDna (compose {from:\"dna\"}) + real screens."
+            .to_string(),
+    );
+
+    let (_, call) = next_move(state, video, None);
+    let ready_next = call.as_ref().map(call_text).unwrap_or_else(|| {
+        if step.contains("compose") {
+            "edit {\"ops\":[{\"op\":\"compose\",\"footage\":[\"<clip-id>\"]}]}".to_string()
+        } else {
+            "notes {\"action\":\"tries\",\"kind\":\"sketch\",\"auto\":true}".to_string()
+        }
+    });
+    // A long call (the idea sheet's) is in the answer's own `next:`, whole.
+    if ready_next.len() <= 250 {
+        lines.push(format!("  ready next: {ready_next}"));
+    }
+
+    let mut out = lines.join("\n");
+    if out.len() > BRIEF_CHEAT_SHEET_MAX_CHARS {
+        let cut = out
+            .char_indices()
+            .take_while(|(i, _)| *i < BRIEF_CHEAT_SHEET_MAX_CHARS - 20)
+            .last()
+            .map(|(i, c)| i + c.len_utf8())
+            .unwrap_or(BRIEF_CHEAT_SHEET_MAX_CHARS - 20);
+        out.truncate(cut);
+        out.push_str("\n  ...");
+    }
+    Some(out)
 }
 
 #[cfg(test)]
@@ -2418,6 +2901,43 @@ mod tests {
     }
 
     #[test]
+    fn every_limit_a_brief_breaks_comes_in_one_refusal() {
+        let current = normalized(Some(
+            &json!({ "rev": 1, "fields": { "ask": [{ "text": "Cut a skate edit.", "at": "" }] } }),
+        ));
+        let long = "x".repeat(400);
+        let input = json!({ "fields": {
+            "idea": { "text": long, "by": "you", "quote": "make it loud", "why": "no" },
+            "style": { "by": "you", "quote": "make it quick", "idea": long,
+                "wants": ["whip"],
+                "spine": [{ "role": "hook", "from": 0, "to": 3, "purpose": "a question" }],
+                "signatures": [{ "beat": 7, "what": long, "source": "a clip", "why": long, "how": "x" }],
+                "moments": [{ "tag": "whip", "beat": 9, "what": long }] },
+        } });
+        let refused = brief_changes(&current, &input, &[], false, None).unwrap_err();
+        for part in [
+            "idea takes text, by and quote, not why",
+            "idea.text is 1",
+            "idea.quote is not in anything they said",
+            "style.wants: \"whip\"",
+            "style.idea is one sentence, 1 to 120 characters (it has 400)",
+            "style.signatures[0] is {",
+            "style.signatures[0].beat",
+            "style.signatures[0].what is 1 to 80 characters (it has 400)",
+            "style.signatures[0].why",
+            "style.moments[0]",
+            "style.moments[0].tag: \"whip\"",
+            "style.quote is not in anything they said",
+        ] {
+            assert!(
+                refused.message.contains(part),
+                "{part}: {}",
+                refused.message
+            );
+        }
+    }
+
+    #[test]
     fn the_next_step_plays_the_brief_back_then_boards_and_follows_the_latest_stop() {
         let mut fields = Map::new();
         fields.insert("ask".into(), json!([{ "text": "a bus edit", "at": "" }]));
@@ -2517,6 +3037,29 @@ mod tests {
     }
 
     #[test]
+    fn a_length_said_as_a_range_stays_a_range() {
+        let read = |text: &str| stated_length(text).map(|(s, t, _)| (s, t));
+        let range = Some((35.0, Some(5.0)));
+        assert_eq!(read("make it 30 to 40 seconds"), range);
+        assert_eq!(read("a 30-40 s trailer"), range);
+        assert_eq!(read("between 30 and 40 seconds"), range);
+        assert_eq!(read("about 35 s please"), Some((35.0, Some(3.5))));
+        assert_eq!(read("under a minute"), Some((30.0, Some(30.0))));
+        assert_eq!(read("a 30 s ad"), Some((30.0, None)));
+        assert_eq!(read("wait a second"), None);
+        let kept = json!({ "seconds": 35, "tolerance": 5 });
+        assert_eq!(clean_length(&json!("30-40 s")), Ok(kept.clone()));
+        assert_eq!(
+            clean_length(&json!({ "from": 30, "to": 40 })),
+            Ok(kept.clone())
+        );
+        assert_eq!(
+            length_line(&json!({ "length": kept })).as_deref(),
+            Some("length: 30 to 40 s")
+        );
+    }
+
+    #[test]
     fn minimal_intent_ask_seeds_fields_without_quote_refusal() {
         let mut state = AgentState::default();
         let input = json!({
@@ -2553,12 +3096,37 @@ mod tests {
         assert_eq!(brief2["fields"]["plays_on"]["named"], "landscape");
         assert!(missing_lines(Some(brief2)).is_empty());
 
+        // What the ask rules out is not what the film is made of, and "a video" is not footage.
+        let ask = "Make a 20 second video that stands on its own. No footage, no photos: you make \
+            every picture and every sound.";
+        let (lines, _) = seed_from_ask(ask, None, None);
+        let said = |key: &str| {
+            let found = lines.iter().find(|(k, _)| k == key).unwrap();
+            found.1["text"].as_str().unwrap().to_string()
+        };
+        assert_eq!(said("made_from"), "made in kino: no footage, no photos");
+        assert_eq!(said("never"), "avoid footage, photos");
+        let ask = "A 15 s film. No app recording. The name must be on screen by the end.";
+        let (lines, _) = seed_from_ask(ask, None, None);
+        let made = lines.iter().find(|(k, _)| k == "made_from").unwrap();
+        assert_eq!(made.1["text"], "made in kino: no app recording");
+
         // Conversational "no idea, ..." must not pollute `never`.
         let (conv_lines, _) = seed_from_ask("I have no idea, make a cool trailer", None, None);
         let conv_never = conv_lines.iter().find(|(k, _)| k == "never").unwrap().1["text"]
             .as_str()
             .unwrap();
         assert_eq!(conv_never, "none said (no clashing overlays or clutter)");
+
+        // The form of the film and how to work are no bans; what is seen or heard still is.
+        let ask = "A 40 s film in one take. No cut anywhere. No person is available. Don't ask \
+            questions. Without any cuts. No people, no drum loops. Don't start with a logo.";
+        let (lines, _) = seed_from_ask(ask, None, None);
+        let never = lines.iter().find(|(k, _)| k == "never").unwrap();
+        assert_eq!(
+            never.1["text"],
+            "avoid people, drum loops, start with a logo"
+        );
 
         // Unbriefed empty project emits the minimal-intent notes brief ask call (valid JSON).
         let (unbriefed_step, unbriefed_call) = next_move(
@@ -2581,10 +3149,15 @@ mod tests {
         let (_, json_part) = unbriefed_text.split_once(' ').expect("verb json");
         assert!(serde_json::from_str::<Value>(json_part).is_ok());
 
-        // Minimal brief on an empty document returns None so status.rs emits empty_scene_next.
+        // Minimal brief on an empty 15s document steers constructively:
+        // 1) reference study (library inspire) when < 2 refs saved,
+        // 2) A/B/C auto-sketches once refs are saved (or doc is short / None),
+        // 3) look try while sketch round is waiting,
+        // 4) build (None -> status.rs emits empty_scene_next) once sketch is picked.
         let mut empty_doc = kino_schema::create_document();
+        empty_doc.scenes[0].duration = 15.0;
         empty_doc.scenes[0].layers.clear();
-        let (min_step, min_call) = next_move(
+        let (ref_step, ref_call) = next_move(
             &state,
             &Video {
                 doc: Some(&empty_doc),
@@ -2592,10 +3165,96 @@ mod tests {
             },
             Some("board"),
         );
+        assert!(ref_step.contains("reference"), "{ref_step}");
+        assert_eq!(ref_call.as_ref().unwrap()["tool"], "library");
+        assert_eq!(ref_call.unwrap()["input"]["topic"], "inspire");
+
+        // After 2 references are saved, sketch generation is reachable BEFORE the first build.
+        let mut with_refs = state.clone();
+        with_refs.extra.insert(
+            "references".into(),
+            json!({ "saved": ["yt:ref1", "yt:ref2"] }),
+        );
+        let (sketch_step, sketch_call) = next_move(
+            &with_refs,
+            &Video {
+                doc: Some(&empty_doc),
+                picture: &crate::order::NoFiles,
+            },
+            Some("board"),
+        );
+        // Its own ideas come first: a sheet of them, then the ones worth showing as clips.
+        assert!(sketch_step.contains("sketch 4 ideas"), "{sketch_step}");
+        let ideas = sketch_call.unwrap();
+        assert!(ideas["input"]["ideas"].to_string().contains("12 in all"));
+        let mut with_ideas = with_refs.clone();
+        with_ideas.extra.insert(
+            "ideas".into(),
+            json!({ "sheet": 1, "variants": ["V1", "V2", "V3", "V4"] }),
+        );
+        let (_, show) = next_move(
+            &with_ideas,
+            &Video {
+                doc: Some(&empty_doc),
+                picture: &crate::order::NoFiles,
+            },
+            Some("board"),
+        );
+        assert_eq!(
+            show.unwrap()["input"],
+            json!({ "action": "tries", "kind": "sketch", "ideas": ["V1", "V2", "V3"] })
+        );
+
+        // Waiting sketch round steers to waiting for the person's pick in kino.
+        let mut with_waiting_sketch = with_refs.clone();
+        with_waiting_sketch.extra.insert(
+            "tries".into(),
+            json!([{ "id": "T1", "kind": "sketch", "status": "waiting" }]),
+        );
+        let (wait_step, wait_call) = next_move(
+            &with_waiting_sketch,
+            &Video {
+                doc: Some(&empty_doc),
+                picture: &crate::order::NoFiles,
+            },
+            None,
+        );
+        assert!(wait_step.contains("sketch"), "{wait_step}");
+        let wait_call = wait_call.unwrap();
+        assert_eq!(wait_call["tool"], "notes");
+        assert_eq!(wait_call["input"]["action"], "wait");
+        assert_eq!(wait_call["input"]["id"], "T1");
+
+        // Once sketch is picked and board stop is open, steers to save/approve storyboard.
+        let mut with_picked_sketch = with_refs.clone();
+        with_picked_sketch.extra.insert(
+            "tries".into(),
+            json!([{ "id": "T1", "kind": "sketch", "status": "picked", "pick": "A" }]),
+        );
+        let (board_step, board_call) = next_move(
+            &with_picked_sketch,
+            &Video {
+                doc: Some(&empty_doc),
+                picture: &crate::order::NoFiles,
+            },
+            Some("board"),
+        );
+        assert!(board_step.contains("storyboard"), "{board_step}");
+        assert!(board_call.is_some());
+
+        // When no board stop blocks, proceeds to build the video.
+        let (min_step, min_call) = next_move(
+            &with_picked_sketch,
+            &Video {
+                doc: Some(&empty_doc),
+                picture: &crate::order::NoFiles,
+            },
+            None,
+        );
         assert!(min_step.contains("compose"), "{min_step}");
         assert!(min_call.is_none());
 
-        // next_move routes minimal briefs straight to auto A/B/C sketches before playback.
+        // Without a doc, minimal brief also routes straight to auto A/B/C sketches.
         let (step, call) = next_move(
             &state,
             &Video {
@@ -2604,8 +3263,80 @@ mod tests {
             },
             None,
         );
-        assert!(step.contains("A/B/C sketches"), "{step}");
+        assert!(step.contains("sketches"), "{step}");
         assert_eq!(call.unwrap()["input"]["auto"], true);
+    }
+
+    #[test]
+    fn minimal_brief_with_picked_soundtrack_steers_to_sound_audition_first() {
+        let mut state = AgentState::default();
+        let input = json!({
+            "action": "brief",
+            "ask": "Cut a 40s trailer"
+        });
+        let mut changes =
+            brief_changes(&normalized(None), &input, &[], false, None).expect("minimal save");
+        apply_changes(&mut state, &mut changes, &input["fields"], Some("cli")).expect("apply");
+        state.extra.insert(
+            "references".into(),
+            json!({ "saved": ["yt:ref1", "yt:ref2"] }),
+        );
+        state.extra.insert(
+            "soundtrack".into(),
+            json!({ "candidates": [{ "id": "yt:song1", "picked": true }] }),
+        );
+        let mut empty_doc = kino_schema::create_document();
+        empty_doc.scenes[0].layers.clear();
+        empty_doc.scenes[0].duration = 40.0;
+
+        let (step, call) = next_move(
+            &state,
+            &Video {
+                doc: Some(&empty_doc),
+                picture: &crate::order::NoFiles,
+            },
+            Some("board"),
+        );
+        assert!(step.contains("sound audition"), "{step}");
+        let call = call.unwrap();
+        assert_eq!(call["tool"], "notes");
+        assert_eq!(call["input"]["action"], "tries");
+        assert_eq!(call["input"]["kind"], "sound");
+
+        // Waiting sound round pauses for the person's pick in kino before sketches or building.
+        state.extra.insert(
+            "tries".into(),
+            json!([{ "id": "S1", "kind": "sound", "status": "waiting" }]),
+        );
+        let (wait_step, wait_call) = next_move(
+            &state,
+            &Video {
+                doc: Some(&empty_doc),
+                picture: &crate::order::NoFiles,
+            },
+            Some("board"),
+        );
+        assert!(wait_step.contains("sound direction"), "{wait_step}");
+        let wait_call = wait_call.unwrap();
+        assert_eq!(wait_call["tool"], "notes");
+        assert_eq!(wait_call["input"]["action"], "wait");
+        assert_eq!(wait_call["input"]["id"], "S1");
+
+        // Once sound direction is picked, moves on to its own ideas.
+        state.extra.insert(
+            "tries".into(),
+            json!([{ "id": "S1", "kind": "sound", "status": "picked", "pick": "A" }]),
+        );
+        let (sketch_step, sketch_call) = next_move(
+            &state,
+            &Video {
+                doc: Some(&empty_doc),
+                picture: &crate::order::NoFiles,
+            },
+            Some("board"),
+        );
+        assert!(sketch_step.contains("sketch 4 ideas"), "{sketch_step}");
+        assert_eq!(sketch_call.unwrap()["tool"], "look");
     }
 
     #[test]
@@ -2656,8 +3387,8 @@ mod tests {
             struct_version: None,
             structure: None,
             type_version: Some(1),
-            type_sig: Some(json!({ "family": "Unbounded" })),
-            extra: std::iter::once(("fonts".to_string(), json!(["Unbounded", "Instrument Sans"])))
+            type_sig: Some(json!({ "family": "Sporting Grotesque" })),
+            extra: std::iter::once(("fonts".to_string(), json!(["Sporting Grotesque", "Absans"])))
                 .collect(),
         }]);
         let (_, call) = next_move(
@@ -2672,13 +3403,13 @@ mod tests {
             .as_str()
             .unwrap()
             .to_string();
-        let syne_at = display_offer
-            .find("Syne")
-            .unwrap_or_else(|| panic!("expected Syne first in {display_offer}"));
-        let unbounded_at = display_offer.find("Unbounded").unwrap_or(usize::MAX);
         assert!(
-            syne_at < unbounded_at,
-            "expected Syne ranked ahead of recently used Unbounded: {display_offer}"
+            !display_offer.contains("Sporting Grotesque"),
+            "recently used Sporting Grotesque should be rotated out: {display_offer}"
+        );
+        assert!(
+            display_offer.contains("Apfel Grotezk"),
+            "expected next fresh open-foundry pair Apfel Grotezk in {display_offer}"
         );
     }
 
@@ -2740,6 +3471,114 @@ mod tests {
         assert!(
             brief_changes(&normalized(None), &bad_len, &[], false, None).is_err(),
             "invalid fields.length must return an error"
+        );
+    }
+
+    #[test]
+    fn brief_saved_text_includes_compact_pre_action_cheat_sheet_steered_by_house() {
+        struct MediaFixture {
+            house: Vec<kino_store::HouseMemoryRecord>,
+        }
+        impl crate::order::ProjectReads for MediaFixture {
+            fn picture(&self) -> Option<String> {
+                Some("demo-clip.mp4".to_string())
+            }
+            fn song(&self, _state: &AgentState) -> Option<crate::audio_measure::SongFacts> {
+                Some(crate::audio_measure::SongFacts {
+                    sections: vec![
+                        kino_audio_plan::beats::SongSection {
+                            kind: "turn".to_string(),
+                            at: 6.4,
+                            weight: Some(0.8),
+                            bar: Some(4),
+                        },
+                        kino_audio_plan::beats::SongSection {
+                            kind: "drop".to_string(),
+                            at: 12.8,
+                            weight: Some(1.0),
+                            bar: Some(8),
+                        },
+                    ],
+                    seconds: 32.0,
+                    whole: false,
+                    grid: kino_audio_plan::beats::BarGrid {
+                        bar: 2.0,
+                        beat: 0.5,
+                        downbeat: 0.0,
+                    },
+                })
+            }
+            fn house(
+                &self,
+                _doc: Option<&kino_schema::Document>,
+            ) -> Vec<kino_store::HouseMemoryRecord> {
+                self.house.clone()
+            }
+        }
+
+        let mut doc = kino_schema::create_document();
+        doc.id = "p-brief-sheet".to_string();
+        doc.scenes[0].layers.clear();
+        doc.scenes[0].width = 1920.0;
+        doc.scenes[0].height = 1080.0;
+
+        let mut prev = kino_store::HouseMemoryRecord {
+            project_id: "prev-dark".to_string(),
+            name: "Prev Dark".to_string(),
+            family: "prev dark".to_string(),
+            rev: 1,
+            sig_version: 2,
+            saved_at: "2026-12-19T10:00:00Z".to_string(),
+            moments: Vec::new(),
+            struct_version: None,
+            structure: None,
+            type_version: Some(1),
+            type_sig: Some(json!({ "family": "Sporting Grotesque" })),
+            extra: Default::default(),
+        };
+        prev.set_fingerprint(&kino_store::agent_state::HouseFingerprint {
+            world_polarity: Some("dark".to_string()),
+            primary_bg_hex: Some("#0F1115".to_string()),
+            display_fonts: vec!["Sporting Grotesque".to_string()],
+            body_fonts: vec!["Absans".to_string()],
+            ..kino_store::agent_state::HouseFingerprint::default()
+        });
+
+        let mut state = AgentState::default();
+        let input = json!({ "action": "brief", "ask": "Make a 20s SaaS launch film" });
+        let mut changes = brief_changes(&normalized(None), &input, &[], false, None).unwrap();
+        apply_changes(&mut state, &mut changes, &Value::Null, Some("cli")).unwrap();
+
+        let fixture = MediaFixture { house: vec![prev] };
+        let video = Video {
+            doc: Some(&doc),
+            picture: &fixture,
+        };
+        let text = saved_text(&state, &changes, "build sketches", &video);
+
+        assert!(text.contains("creative cheat sheet"), "{text}");
+        assert!(text.contains("demo-clip.mp4"), "{text}");
+        assert!(text.contains("120 BPM"), "{text}");
+        assert!(text.contains("turn @6.4s"), "{text}");
+        assert!(text.contains("drop @12.8s"), "{text}");
+        assert!(text.contains("contrast"), "{text}");
+        assert!(text.contains("layer center (w/2,h/2)"), "{text}");
+        assert!(text.contains("repetitive_motion"), "{text}");
+        assert!(text.contains("monotone_caption_layout"), "{text}");
+        assert!(text.contains("the idea decides the shape"), "{text}");
+        assert!(
+            !text.contains("ready next:"),
+            "the long ideas call is only in next: {text}"
+        );
+        // Must steer away from dark polarity and Sporting Grotesque from prev house entry.
+        assert!(
+            !text.contains("display 'Sporting Grotesque'"),
+            "should repel recent display font: {text}"
+        );
+        let approx_tokens = text.len() / 4;
+        assert!(
+            approx_tokens < 600,
+            "brief saved_text with cheat sheet exceeded 600 tokens: ~{approx_tokens}"
         );
     }
 }

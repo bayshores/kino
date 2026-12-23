@@ -1,5 +1,4 @@
-//! Persisted workspace store schema (`store.json`), ported 1:1 from
-//! `backend/store-validation.mjs` and `backend/comments.mjs`.
+//! Persisted workspace store schema (`store.json`).
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -29,7 +28,7 @@ pub struct FolderRecord {
     pub extra: BTreeMap<String, Value>,
 }
 
-/// Stored comment or reply attached to a project in `store.json` (`backend/comments.mjs`).
+/// Stored comment or reply attached to a project in `store.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CommentRecord {
@@ -281,7 +280,7 @@ pub fn parse_store_file(input: &str) -> Result<StoreFile, SchemaError> {
     parse_store_value(raw)
 }
 
-/// Validate and parse a persisted `store.json` value (`backend/store-validation.mjs validateLoadedState`).
+/// Validate and parse a persisted `store.json` value.
 pub fn parse_store_value(mut value: Value) -> Result<StoreFile, SchemaError> {
     validate_json_tree(&value)?;
 

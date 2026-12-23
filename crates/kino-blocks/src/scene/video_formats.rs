@@ -1,7 +1,6 @@
 //! Whole-video formats: a named video the agent fills with typed slots (text, lists, pictures or
 //! recordings, a logo, music, a brand kit). Each is a plan for `compose`: a fixed frame, look, feel
 //! and video type, and a list of beats with set lengths, transitions and named cues.
-//! Port of `engine/blocks/videoFormats.js`.
 
 use serde_json::{Value, json};
 

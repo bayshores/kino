@@ -1,5 +1,5 @@
 //! `manage pieces`: layers or a whole scene saved in the workspace to use again in any project
-//! (`edit use_piece`), and passed on as one `.kinopiece` file (`reach-workspace.mjs` pieces).
+//! (`edit use_piece`), and passed on as one `.kinopiece` file.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -17,9 +17,8 @@ fn bad(message: impl Into<String>) -> AgentError {
     AgentError::InvalidInput(message.into())
 }
 
-/// The types a piece's media file may be, and the ending each is kept under (the original's
-/// http-utils.mjs MEDIA_TYPES).
-const PIECE_TYPES: [(&str, &str); 22] = [
+/// Allowed media MIME types for a piece and their canonical file extensions.
+const PIECE_TYPES: [(&str, &str); 24] = [
     ("image/png", "png"),
     ("image/jpeg", "jpg"),
     ("image/webp", "webp"),
@@ -42,6 +41,8 @@ const PIECE_TYPES: [(&str, &str); 22] = [
     ("application/x-cube-lut", "cube"),
     (crate::model_files::MODEL_MIME, "glb"),
     (crate::model_files::RIVE_MIME, "riv"),
+    (crate::mesh_files::STL_MIME, "stl"),
+    (crate::mesh_files::OBJ_MIME, "obj"),
 ];
 
 /// A piece's media file is checked before anything is written (`importPieceMedia` with its
@@ -54,23 +55,34 @@ pub(crate) fn piece_media_check(
     mime: &str,
     bytes: &[u8],
 ) -> Result<BTreeMap<String, Value>, String> {
-    use crate::model_files::{MODEL_MIME, RIVE_MIME, check_glb_model, check_rive_file};
+    use crate::mesh_files::{OBJ_MIME, STL_MIME, check_obj, check_stl};
+    use crate::model_files::{
+        MAX_MODEL_BYTES, MODEL_MIME, RIVE_MIME, check_glb_model, check_rive_file, model_too_large,
+    };
     const LUT_MIME: &str = "application/x-cube-lut";
     let ending = id.rsplit('.').next().unwrap_or("");
     if !PIECE_TYPES.iter().any(|(m, e)| *m == mime && *e == ending) {
         let kind: String = mime.chars().take(40).collect();
         return Err(format!(
-            "The piece file's media/{id} is not a kind kino accepts ({kind}). Pieces hold images, video, audio, fonts, .cube LUTs, .glb models and .riv files."
+            "The piece file's media/{id} is not a kind kino accepts ({kind}). Pieces hold images, video, audio, fonts, .cube LUTs, .glb, .stl and .obj models and .riv files."
         ));
     }
-    let limit = kino_schema::MAX_UPLOAD_BYTES;
+    // A clip may be as large as an import keeps it (the archive has its own limit in all).
+    let limit = if mime.starts_with("video/") {
+        crate::media_import::MAX_CLIP_BYTES as usize
+    } else {
+        kino_schema::MAX_UPLOAD_BYTES
+    };
     if bytes.len() > limit {
         return Err(format!(
             "The piece file's media/{id} is larger than {limit} bytes."
         ));
     }
     let plain = mime.starts_with("font/")
-        || matches!(mime, "image/svg+xml" | LUT_MIME | MODEL_MIME | RIVE_MIME);
+        || matches!(
+            mime,
+            "image/svg+xml" | LUT_MIME | MODEL_MIME | RIVE_MIME | STL_MIME | OBJ_MIME
+        );
     if !plain && !crate::media_import::media_signature_matches(mime, &bytes[..bytes.len().min(64)])
     {
         return Err(format!(
@@ -100,8 +112,15 @@ pub(crate) fn piece_media_check(
             Ok(BTreeMap::from([("lut".to_string(), facts)]))
         }
         RIVE_MIME => check_rive_file(bytes).map(|_| BTreeMap::new()),
-        MODEL_MIME => {
-            let facts = check_glb_model(bytes)?;
+        MODEL_MIME | STL_MIME | OBJ_MIME => {
+            if bytes.len() > MAX_MODEL_BYTES {
+                return Err(model_too_large(bytes.len()));
+            }
+            let facts = match mime {
+                STL_MIME => check_stl(bytes)?,
+                OBJ_MIME => check_obj(bytes)?,
+                _ => check_glb_model(bytes)?,
+            };
             Ok(BTreeMap::from([("model".to_string(), facts)]))
         }
         _ => Ok(BTreeMap::new()),
@@ -124,7 +143,7 @@ fn answer(data: Value, text: String) -> Result<ToolResponse, AgentError> {
     Ok(ToolResponse::ok(data, text))
 }
 
-/// The uploaded files the layers use, fonts included (`engine/piece.js pieceMedia`).
+/// The uploaded files the layers use, fonts included.
 fn piece_media(layers: &[Layer], declared: &[kino_ops::ClipboardMediaRef]) -> Vec<PieceMedia> {
     let mut seen = std::collections::HashSet::new();
     media_references(layers)
@@ -142,7 +161,7 @@ fn piece_media(layers: &[Layer], declared: &[kino_ops::ClipboardMediaRef]) -> Ve
         .collect()
 }
 
-/// From the layers' first Show to their last animation's end (`engine/piece.js layersLength`).
+/// From the layers' first Show to their last animation's end.
 fn layers_length(layers: &[Layer]) -> f64 {
     let refs: Vec<&Layer> = layers.iter().collect();
     let start = selection_start(&refs).unwrap_or(0.0);
@@ -218,9 +237,13 @@ pub async fn manage(
             let doc = &entry.document;
             let state = svc.agent_state().read(&project_id).await?;
             let codes = assign_codes(&state.codes, doc, &Default::default());
-            let resolver = RefResolver::new(doc, &codes);
-            let resolve = |raw: &str, kind| resolver.resolve(raw, kind).map_err(|e| bad(e.message));
+            let mut resolver = RefResolver::new(doc, &codes);
             let scene_ref = text("scene");
+            let from = scene_ref
+                .as_deref()
+                .map(|raw| resolver.resolve(raw, RefKind::Scene));
+            resolver.look_in(from.and_then(Result::ok));
+            let resolve = |raw: &str, kind| resolver.resolve(raw, kind).map_err(|e| bad(e.message));
             let (envelope, scene) = if let Some(list) = options.get("layers") {
                 let raws: Vec<&str> = list
                     .as_array()

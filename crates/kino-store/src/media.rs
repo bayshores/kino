@@ -1,6 +1,5 @@
 //! Media library metadata, sidecar tracking, share-link access checks, and reference-counted
-//! retention, ported 1:1 from `backend/media-library.mjs`, `backend/media-records.mjs`,
-//! `backend/media-use.mjs`, `backend/project-media-retention.mjs`, and `backend/derived-media.mjs`.
+//! retention.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
@@ -31,10 +30,12 @@ pub const MEDIA_SIDECAR_SUFFIXES: [&str; 10] = [
 ];
 
 /// Dynamic sidecar suffix prefixes (such as `.footage-v2`, `.loudness-v1`, `.lang-base`, `.words-base`).
-const DYNAMIC_SIDECAR_PREFIXES: [&str; 5] = [
+const DYNAMIC_SIDECAR_PREFIXES: [&str; 7] = [
+    ".looks-v",
     ".footage-v",
     ".loudness-v",
     ".heroes-v",
+    ".music-v",
     ".lang-",
     ".words-",
 ];
@@ -89,7 +90,7 @@ pub struct ReleaseMediaReport {
     pub cleanup_errors: Vec<String>,
 }
 
-/// What knowledge a derived stem/file inherits from its source (`backend/derived-media.mjs`).
+/// What knowledge a derived stem/file inherits from its source.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CarryHolds {
     pub picture: bool,
@@ -123,7 +124,7 @@ fn is_valid_share_query_val(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'~' | b'-'))
 }
 
-/// Parse `/api/media/<id>` or `/api/media/<id>.gif/frames/<n>.png` (`engine/mediaSource.js`).
+/// Parse `/api/media/<id>` or `/api/media/<id>.gif/frames/<n>.png`.
 pub fn parse_media_source(source: &str) -> Option<ParsedMediaSource> {
     let rest = source.strip_prefix("/api/media/")?;
     let (path_part, query_part) = match rest.split_once('?') {
@@ -210,7 +211,8 @@ fn collect_media_ids_from_value(val: &Value, ids: &mut BTreeSet<String>) {
     }
 }
 
-/// Media an animation reads: a LUT effect's `.cube` file, a picture used as a fill.
+/// Media an animation reads: a LUT effect's `.cube` file, a program's 3D models, a picture used
+/// as a fill.
 fn collect_media_ids_from_animations(animations: &[Animation], ids: &mut BTreeSet<String>) {
     for animation in animations {
         match animation {
@@ -222,6 +224,11 @@ fn collect_media_ids_from_animations(animations: &[Animation], ids: &mut BTreeSe
                 {
                     collect_media_ids_from_value(value, ids);
                 }
+                let models = effect
+                    .models
+                    .values()
+                    .filter_map(|src| parse_media_source(src));
+                ids.extend(models.map(|media| media.id));
             }
             Animation::In(timed) | Animation::Out(timed) | Animation::Custom(timed) => {
                 for value in timed.from.values().chain(timed.to.values()) {
@@ -236,12 +243,13 @@ fn collect_media_ids_from_animations(animations: &[Animation], ids: &mut BTreeSe
     }
 }
 
-/// Extract every uploaded media ID referenced anywhere in `document` (`backend/media-use.mjs`).
+/// Extract every uploaded media ID referenced anywhere in `document`.
 /// Includes layer `src`, `fontSource`, `textStyleRanges`, `lineArt.src`, LUT `.cube` effects,
 /// script layer image inputs, and `componentOverrides`.
 pub fn document_media_ids(document: &Document) -> BTreeSet<String> {
     let mut ids = BTreeSet::new();
     for scene in &document.scenes {
+        collect_media_ids_from_animations(&scene.background_animations, &mut ids);
         for layer in &scene.layers {
             if let Some(parsed) = parse_media_source(&layer.src) {
                 ids.insert(parsed.id);
@@ -309,8 +317,7 @@ pub fn record_project_use(entry: &MediaRecord, project_id: &str) -> Option<Media
     Some(updated)
 }
 
-/// Plan retention or deletion of a media record after `project_id` is permanently deleted
-/// (`backend/project-media-retention.mjs releasedMediaRecord`).
+/// Plan retention or deletion of a media record after `project_id` is permanently deleted.
 pub fn released_media_record(
     entry: &MediaRecord,
     project_id: &str,
@@ -678,8 +685,7 @@ impl MediaLibrary {
         Ok(report)
     }
 
-    /// Copy valid picture/language/word sidecars and fields from `from_id` to `to_id`
-    /// (`backend/derived-media.mjs carryKnowledge`).
+    /// Copy valid picture/language/word sidecars and fields from `from_id` to `to_id`.
     pub fn carry_knowledge(
         &self,
         from_id: &str,

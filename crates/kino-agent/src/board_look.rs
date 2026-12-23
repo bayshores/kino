@@ -1,4 +1,4 @@
-//! `look {mode:"board", page?}` (`backend/agent/board-look.mjs`): the storyboard
+//! `look {mode:"board", page?}`: the storyboard
 //! (`document.board`) as pictures, 4 shots a page, so the person sees every shot before anything
 //! is built. A row per shot: the source frame at the shot's in-point with the crop, the subject
 //! boxes and the eye line, the cropped still with the real font and text (the phone app's covered
@@ -7,8 +7,7 @@
 //! the image gets every measured meaning; the shot's text and sound are quoted as far as the
 //! page's token budget allows.
 //!
-//! Also the ports of `engine/boardMeasure.js shotMeasures` and of `engine/board.js isPlainShot`,
-//! `isUnplannedShot`, `moveWords` and `shotTexts`.
+//! Also includes shot measurement and plain/unplanned shot classification helpers.
 
 use std::collections::HashMap;
 
@@ -43,7 +42,7 @@ const MUSIC_NAME: usize = 24;
 const TEXT_WIDTH: f64 = 0.86;
 /// Quoted texts in the look's text are cut to this many characters.
 const QUOTE: usize = 32;
-/// Prose is about 2.5 characters a token (`backend/meter.mjs estimateTextTokens`).
+/// Prose is about 2.5 characters a token.
 const PROSE_CHARS_PER_TOKEN: f64 = 2.5;
 
 /// Below this share of a box inside the crop, the subject is cut (flag).
@@ -68,7 +67,7 @@ fn js_round(value: f64) -> i64 {
     (value + 0.5).floor() as i64
 }
 
-/// A number as JavaScript prints it in a template string.
+/// Formats a finite float cleanly (whole numbers without trailing `.0`).
 pub(crate) fn num(value: f64) -> String {
     if value == 0.0 {
         "0".to_string()
@@ -151,7 +150,10 @@ pub(crate) fn shot_texts(shot: &BoardShot) -> Vec<ShotText<'_>> {
 
 /// Whether a shot is plain, "footage plus words": no designed move, or none named.
 pub(crate) fn is_plain_shot(shot: &BoardShot) -> bool {
-    !matches!(shot.move_spec, Some(BoardMove::Designed { .. }))
+    !matches!(
+        shot.move_spec,
+        Some(BoardMove::Designed { .. } | BoardMove::Own { .. })
+    )
 }
 
 /// Whether a shot names no move at all: neither a designed move nor a chosen plain cut.
@@ -165,6 +167,7 @@ fn kind_word(kind: BoardMoveKind) -> &'static str {
         BoardMoveKind::Transition => "transition",
         BoardMoveKind::Camera => "camera",
         BoardMoveKind::Ui => "ui",
+        BoardMoveKind::Drawn => "drawn",
     }
 }
 
@@ -174,6 +177,9 @@ pub(crate) fn move_words(shot: &BoardShot, most: usize) -> String {
     match &shot.move_spec {
         None => "unknown".to_string(),
         Some(BoardMove::Plain { none }) => format!("none: {}", clip(none, most)),
+        Some(BoardMove::Own { kind, own }) => {
+            format!("{} of its own: {}", kind_word(*kind), clip(own, most))
+        }
         Some(BoardMove::Designed {
             kind,
             name,
@@ -225,7 +231,7 @@ fn inside_share(area: [f64; 4], bounds: [f64; 4]) -> f64 {
     }
 }
 
-/// The numbers for one shot on a video of `width` x `height` (`engine/boardMeasure.js`). A shot
+/// The numbers for one shot on a video of `width` x `height`. A shot
 /// with no media has no numbers, only the text flag; a shot whose crop is not a box is measured
 /// against the whole source frame.
 pub(crate) fn shot_measures(shot: &BoardShot, width: f64, height: f64) -> Measures {
@@ -437,7 +443,10 @@ fn shot_line(entry: &Entry) -> String {
     let flagged = |key: &str| flags.iter().any(|f| f.numbers.contains(&key));
     let mut picture: Vec<String> = Vec::new();
     if !has_media(shot) {
-        picture.push("no footage".to_string());
+        // A shot with a move of its own is told by its move, below.
+        if !matches!(shot.move_spec, Some(BoardMove::Own { .. })) {
+            picture.push("no footage".to_string());
+        }
     } else if *missing {
         picture.push("media missing".to_string());
     } else if let Some(least) = measures.inside.iter().min() {
@@ -452,10 +461,15 @@ fn shot_line(entry: &Entry) -> String {
         }
     }
     let mut parts = vec![picture.join(", ")];
+    parts.retain(|part| !part.is_empty() || has_media(shot));
     if let Some(BoardMove::Designed { name, .. }) = &shot.move_spec
         && most.mv > 0
     {
         parts.push(format!("move {name}"));
+    } else if let Some(BoardMove::Own { own, .. }) = &shot.move_spec
+        && most.mv > 0
+    {
+        parts.push(format!("move of its own: {}", clip(own, 60)));
     }
     if most.quote > 0 {
         parts.push(match &shot.text {
@@ -760,7 +774,7 @@ fn still_scene(shot: &BoardShot, record: Option<&FileFacts>, main: &Scene) -> Sc
 
 // ---- the style frame ---------------------------------------------------------------------------
 // At a storyboard ask, one still of the picked type direction over a real frame of the board's
-// first footage shot (board-look.mjs styleFrameFacts and styleFrameImage). kino has no default
+// first footage shot. kino has no default
 // type, so the person sees the look they pick before anything is built. It uses the board's own
 // type (the first text the board names), else the style spec's fonts with the brief's message, and
 // cases the words as the direction says. No footage, no type direction or no face: no frame.
@@ -1069,6 +1083,8 @@ pub(crate) fn plan_page(
             ),
             note: if missing {
                 "media missing"
+            } else if matches!(shot.move_spec, Some(BoardMove::Own { .. })) {
+                "drawn by kino"
             } else {
                 "no footage"
             }
@@ -1111,7 +1127,7 @@ pub(crate) fn plan_page(
         };
         format!("more: {which} on page {}", page + 1)
     } else {
-        "step: ask the person (notes checkpoint board)".to_string()
+        ASK_BOARD.to_string()
     };
     let next = if page < pages {
         format!("look {{mode:\"board\", page:{}}}", page + 1)
@@ -1225,6 +1241,9 @@ fn pace_and_bank_lines(
     lines
 }
 
+/// The last page's step.
+const ASK_BOARD: &str = "step: ask the person (notes checkpoint board)";
+
 /// `look {mode:"board", page?}`. Page 1 of a board with shots also says where the picked heroes
 /// are in the edit (kept moments only). A read-only look: nothing is written to the project.
 pub(crate) async fn look_board(
@@ -1291,7 +1310,19 @@ pub(crate) async fn look_board(
     for (key, value) in plan.data.as_object().into_iter().flatten() {
         data[key] = value.clone();
     }
-    Ok(ToolResponse::ok(data, text).with_next(plan.next))
+    // The last page leads to asking the person; while references still count, to those first.
+    let mut next = plan.next;
+    if next.starts_with("notes")
+        && let Some(first) = crate::order::references_first(state, doc)
+    {
+        text = text.replacen(
+            ASK_BOARD,
+            &format!("step: {}, then ask board", first.step),
+            1,
+        );
+        next = format!("{} {}", first.tool, first.input);
+    }
+    Ok(ToolResponse::ok(data, text).with_next(next))
 }
 
 #[cfg(test)]

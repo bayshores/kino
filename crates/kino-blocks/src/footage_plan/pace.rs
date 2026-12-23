@@ -1,4 +1,4 @@
-//! Music-led pacing (`engine/footage/pace.js`): shot lengths planned as runs, accents on the
+//! Music-led pacing: shot lengths planned as runs, accents on the
 //! downbeats, seam-locked song sections, and an optional burst over an onset-dense passage.
 
 use super::input::num;
@@ -363,7 +363,7 @@ fn marks_of(shape: &Value, key: &str) -> Vec<(f64, String, Option<f64>)> {
     list
 }
 
-/// One stretch of the song file the edit plays (`engine/songPlay.js songPlays`): file seconds
+/// One stretch of the song file the edit plays: file seconds
 /// `from..to`, `full` the file second its fade in reaches full volume, and `at` the edit second
 /// of a file second inside it.
 pub struct PlayWindow<'a> {

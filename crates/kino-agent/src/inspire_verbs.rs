@@ -1,10 +1,10 @@
-//! The `library {topic:"inspire", name:"<verb> ..."}` verbs besides save and unsave, as the
-//! original's service-library.mjs answers them: `seen` (label what a reference's moment shows on
+//! `library {topic:"inspire", name:"<verb> ..."}` verbs beyond save/unsave: `seen` (label what a
+//! reference's moment shows on
 //! screen), `measure`, `copy` (another project's saved references), `cancel`, `forget`, `use`
 //! and `no`.
 //!
-//! `seen` labels are kept beside the project's saved list (references.rs `SavedRefs.seen`, the
-//! original's inspire project state `seen`), `{at, kinds, words}` per reference, and feed check's
+//! `seen` labels are stored beside the project's saved list (`references::SavedRefs::seen`),
+//! `{at, kinds, words}` per reference, and feed `check`'s
 //! type rules (check_facts.rs) and the order's label step (order.rs). What this app cannot do is
 //! refused with the reason: it measures a reference inside the call that saves or measures it (so
 //! nothing runs in the background to cancel). `forget <n>` takes a search off the project's
@@ -155,7 +155,7 @@ async fn copy(
                 String::new()
             };
             format!(
-                " Say what this edit takes from {first}{more}: library {{topic:\"inspire\", name:\"save {first}\", take:\"<structure, pacing, type, transitions or sound: what this edit takes>\"}}."
+                " Say what this edit takes from {first}{more}: library {{topic:\"inspire\", name:\"save {first}\", take:\"<structure, pacing, type, color, transitions or sound: what this edit takes>\"}}."
             )
         }
         None => String::new(),
@@ -487,7 +487,7 @@ pub(crate) async fn label_seen(
 }
 
 /// Where status goes next for this project (the original's buildNext): its step's call, else status.
-async fn build_next(
+pub(crate) async fn build_next(
     svc: &AgentService,
     caller: &CallerContext,
     project_id: &str,
@@ -499,8 +499,14 @@ async fn build_next(
     };
     let doc = &entry.document;
     let settings = svc.dashboard_state().settings();
-    let stop = crate::order::board_gate(state, &settings, caller, doc, doc.board.is_some())
-        .map(|_| "board");
+    let stop = if crate::order::by_person(caller) {
+        None
+    } else {
+        crate::order::open_stops(state, &settings, doc)
+            .into_iter()
+            .next()
+            .map(|(kind, _)| kind)
+    };
     let picture = crate::order::ProjectFiles { svc, project_id };
     let video = crate::brief_save::Video {
         doc: Some(doc),

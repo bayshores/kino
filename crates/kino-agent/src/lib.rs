@@ -2,10 +2,15 @@
 //! `inspect`, `look`, `render`, `notes`, `library`, `project`, `history`) over `kino-store` and
 //! the engine/render crates.
 
+#![recursion_limit = "256"]
+
+mod ahead;
 pub mod approvals;
 mod audio_measure;
 pub mod audio_peaks;
+pub mod background;
 mod bare_gaps;
+mod bend_op;
 pub mod blocks_bridge;
 pub mod board;
 mod board_ask;
@@ -16,11 +21,14 @@ mod board_pace;
 mod borrow_rhythm;
 pub mod brief;
 pub mod brief_save;
+mod camera_op;
 pub mod chat;
 pub mod check;
 pub mod check_facts;
+mod clean_background;
 mod clip_sounds;
 mod color_match;
+mod commons;
 pub mod connections;
 mod controls;
 pub mod crew;
@@ -28,15 +36,22 @@ mod critique;
 mod cut_list;
 mod cutout_clear;
 mod cutout_matte;
+mod cutout_mend;
 mod cutout_op;
 mod cutout_outline;
 mod cutout_pick;
 mod deck_notes;
 mod deck_variant;
+mod depth_file;
+mod depth_op;
 mod direction_lock;
 mod doc_ops;
+mod drawn_film;
 pub mod edit;
+mod explore;
+mod explore_grow;
 mod face_at_call;
+mod film_words;
 mod final_gates;
 mod font_catalog;
 mod font_help;
@@ -52,24 +67,34 @@ mod footage_shots;
 mod footage_spoken;
 mod footage_take;
 mod footage_words;
+mod found_sheet;
 pub mod frame_op;
 mod frame_shot_op;
 mod glyph_fallback;
 mod heard_speech;
 mod heroes;
 pub mod history;
+mod idea_sheet;
+mod import_jobs;
 pub mod inspect;
 mod inspect_lists;
+mod inspect_stored;
 pub mod inspire;
 mod inspire_sounds;
 mod inspire_verbs;
+mod kept_pictures;
 pub mod kit_ops;
+mod layer_span;
 pub mod layout_ops;
 pub mod library;
 mod library_media;
+mod library_sounds;
 pub mod line_art;
 mod line_peak;
 mod lines_heard;
+mod lip_look;
+mod lip_sync_op;
+mod local_models;
 pub mod look;
 mod look_frames;
 mod look_plan;
@@ -78,22 +103,39 @@ mod lyrics_lookup;
 pub mod manage;
 pub mod manage_exports;
 pub mod manage_files;
+mod match_cut_op;
+mod match_cuts;
 pub mod media_import;
+mod mesh_files;
 mod mix_peaks;
 mod mix_readout;
 mod mix_store;
 pub mod model_files;
+mod model_finder;
+mod model_pack;
+mod model_sources;
+mod moment;
 mod motion_trace;
+mod mouth_curve;
 mod move_cutout;
 mod move_picks;
 mod music_maps;
 pub mod needs;
+pub mod nobody;
 pub mod notes;
 mod op_fields;
+mod open_films;
 mod order;
 mod origin;
+mod picture_pace;
 pub mod pieces;
 mod place_sounds;
+mod pose_op;
+mod pose_rig;
+mod pose_shape;
+mod program_models;
+pub mod program_music;
+mod program_prints;
 pub mod project;
 pub mod provider_models;
 pub mod providers;
@@ -102,8 +144,12 @@ pub mod reach_ops;
 pub mod reactions;
 pub mod ready;
 pub mod recorder;
+pub mod ref_dna;
 mod ref_fetch;
+mod ref_fit;
 mod ref_heard;
+mod ref_names;
+mod ref_purpose;
 mod ref_replay;
 mod ref_said;
 mod ref_text;
@@ -111,32 +157,42 @@ pub mod references;
 pub mod refs;
 pub mod render;
 pub mod render_checks;
+mod render_jobs;
 mod returns;
 mod review;
 mod scene_cues;
 mod scene_ops;
+mod scout;
 mod script_frames;
 mod seen_names;
 pub mod service;
 pub mod setup;
+mod shoot_op;
 mod shot_fix_ops;
 mod skeleton;
+mod sound_code;
 mod sound_heard;
 mod sound_library;
 mod sound_map;
 mod sound_rank;
 mod sound_search;
+mod sound_sheet;
 mod soundtrack_finder;
 mod speech_measure;
 mod stabilize_op;
 pub mod stage_media;
+mod stage_op;
 pub mod status;
 mod stop_answer;
+mod stop_ask;
 mod stop_lines;
 mod stop_wait;
 pub mod stops;
 mod style_spec;
 pub mod subject_op;
+mod surface_track;
+pub mod swarm;
+mod text_wrap;
 pub mod timeline_edit;
 mod timeline_ops;
 mod times;
@@ -154,6 +210,7 @@ mod viewer;
 mod voice_cache;
 pub mod voice_lane;
 mod voice_op;
+mod waiver_ops;
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
@@ -243,6 +300,7 @@ pub struct AgentService {
     taste_log: Arc<TasteLog>,
     crew: Arc<crew::CrewRegistry>,
     chat: Arc<chat::ChatManager>,
+    swarm: Arc<swarm::SwarmManager>,
     ready_probe: Arc<ready::ReadyProbe>,
     event_tx: broadcast::Sender<Value>,
     app_streams: Arc<AtomicUsize>,
@@ -284,6 +342,7 @@ impl AgentService {
     /// Construct an `AgentService` around an already-opened [`Store`] and [`ServiceConfig`].
     pub fn new(store: Arc<Store>, config: ServiceConfig) -> Result<Self, AgentError> {
         let data_dir = &config.data_dir;
+        kino_ml::onnx::use_data_dir(data_dir);
         let agent_dir = data_dir.join("agent");
         let media_dir = data_dir.join("media");
         let pieces_dir = data_dir.join("pieces");
@@ -300,6 +359,7 @@ impl AgentService {
         let taste_log = Arc::new(TasteLog::new(taste_dir));
         let crew_reg = Arc::new(crew::CrewRegistry::open(&agent_dir));
         let chat_mgr = Arc::new(chat::ChatManager::new(data_dir));
+        let swarm_mgr = Arc::new(swarm::SwarmManager::new(data_dir.clone()));
         let ready_probe = Arc::new(ready::ReadyProbe::new(
             data_dir.clone(),
             config.repo_root.clone(),
@@ -319,6 +379,7 @@ impl AgentService {
             taste_log,
             crew: crew_reg,
             chat: chat_mgr,
+            swarm: swarm_mgr,
             ready_probe,
             event_tx,
             app_streams: Arc::new(AtomicUsize::new(0)),
@@ -383,7 +444,7 @@ impl AgentService {
         &self.pieces
     }
 
-    /// Deletes a trashed project forever, as the original's `deleteProjectForever` does: revokes
+    /// Permanently deletes a trashed project: revokes
     /// its share links, forgets its agent state, and deletes the media files and sidecars no other
     /// project or saved piece still uses. Returns the deleted id and the media ids removed.
     pub async fn delete_project_forever(
@@ -564,6 +625,7 @@ impl AgentService {
         &self,
         project_id: &str,
         revision: u64,
+        doc: &Document,
         scene_id: &str,
         sample_fps: Option<f64>,
         facts: &check_facts::CheckFacts,
@@ -576,7 +638,23 @@ impl AgentService {
             facts: facts.fingerprint(),
             pixels: true,
         };
-        self.check_cache.lock().ok()?.get(&key)
+        if let Some(kept) = self.check_cache.lock().ok()?.get(&key) {
+            return Some(kept);
+        }
+        // An earlier call of the command line, which is a process of its own.
+        let kept = self.report_file(&key).load(doc)?;
+        self.check_cache.lock().ok()?.insert(key, kept.clone());
+        Some(kept)
+    }
+
+    /// Where the last full check of the key's scene is kept (`cache/checks`).
+    fn report_file(&self, key: &CheckCacheKey) -> kept_pictures::ReportFile {
+        let scene = (
+            key.project_id.as_str(),
+            key.scene_id.as_str(),
+            key.sample_fps_bits,
+        );
+        kept_pictures::ReportFile::new(self.media(), scene, key)
     }
 
     /// The newest full check kept for this revision and scene, whatever facts it was checked
@@ -604,11 +682,22 @@ impl AgentService {
             .and_then(|key| guard.get(key))
     }
 
+    /// The newest full check kept for this scene, of whatever revision.
+    pub(crate) fn last_full_check(&self, project_id: &str, scene_id: &str) -> Option<CheckReport> {
+        let guard = self.check_cache.lock().ok()?;
+        let last =
+            guard.order.iter().rev().find(|key| {
+                key.pixels && key.project_id == project_id && key.scene_id == scene_id
+            })?;
+        guard.get(last)
+    }
+
     /// Keeps a full check's report for [`Self::cached_full_check`].
     pub(crate) fn keep_full_check(
         &self,
         project_id: &str,
         revision: u64,
+        doc: &Document,
         sample_fps: Option<f64>,
         facts: &check_facts::CheckFacts,
         report: &CheckReport,
@@ -621,9 +710,11 @@ impl AgentService {
             facts: facts.fingerprint(),
             pixels: true,
         };
-        if !facts.drawing_unfinished()
-            && let Ok(mut guard) = self.check_cache.lock()
-        {
+        if facts.drawing_unfinished() {
+            return;
+        }
+        self.report_file(&key).keep(doc, report);
+        if let Ok(mut guard) = self.check_cache.lock() {
             guard.insert(key, report.clone());
         }
     }
@@ -646,6 +737,11 @@ impl AgentService {
     /// Access the per-project chat thread manager.
     pub fn chat(&self) -> &Arc<chat::ChatManager> {
         &self.chat
+    }
+
+    /// Access the per-project multi-agent swarm manager.
+    pub fn swarm(&self) -> &swarm::SwarmManager {
+        &self.swarm
     }
 
     /// Access the cached environment readiness prober.
@@ -777,6 +873,195 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn every_recipe_on_a_field_page_applies() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("field-pages");
+        let svc = ws.service();
+        let pid = create_sample_project(&svc, "Field pages").await;
+        let call = |verb, input| svc.call(verb, input, CallerContext::for_channel("test"));
+        let base = json!([
+            { "op": "add_layer", "layerType": "rectangle", "name": "footage", "properties": { "x": 0, "y": 0, "width": 1280, "height": 720 } },
+            { "op": "add_layer", "layerType": "text", "name": "title", "properties": { "text": "Night", "x": 200, "y": 200, "width": 800, "height": 200 } },
+            { "op": "add_layer", "layerType": "ellipse", "name": "sun", "properties": { "x": 900, "y": 80, "width": 90, "height": 90 } },
+            { "op": "add_layer", "layerType": "rectangle", "name": "panel", "properties": { "x": 560, "y": 200, "width": 300, "height": 300 } },
+            { "op": "set_cue", "name": "beat-8", "at": 2 },
+        ]);
+        let saved = call(ToolVerb::Edit, json!({ "project": pid, "ops": base }))
+            .await
+            .expect("base layers");
+        assert!(saved.ok, "{}", saved.text);
+        let mut ran = 0;
+        for line in include_str!("field_pages.md").lines() {
+            let Some((name, ops)) = line
+                .strip_prefix("- ")
+                .and_then(|line| line.split_once(": ["))
+                .filter(|(_, ops)| ops.starts_with("{\"op\""))
+            else {
+                continue;
+            };
+            let ops: Value = serde_json::from_str(&format!("[{ops}"))
+                .unwrap_or_else(|why| panic!("{name}: {why}"));
+            let tried = call(
+                ToolVerb::Edit,
+                json!({ "project": pid, "ops": ops, "dry_run": true }),
+            )
+            .await;
+            match tried {
+                Ok(answer) => assert!(answer.ok, "{name}: {}", answer.text),
+                Err(why) => panic!("{name}: {why}"),
+            }
+            ran += 1;
+        }
+        assert_eq!(ran, 28);
+        let page = call(
+            ToolVerb::Library,
+            json!({ "topic": "rules", "name": "light", "search": "god-rays" }),
+        )
+        .await
+        .expect("light page");
+        assert!(page.text.contains("centerX") && !page.text.contains("rim-light: a thin"));
+    }
+
+    #[tokio::test]
+    async fn a_name_made_in_an_edit_works_for_its_later_ops_and_programs() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("names-in-one-edit");
+        let svc = ws.service();
+        let pid = create_sample_project(&svc, "Names").await;
+        let caller = CallerContext::for_channel("test");
+        let word = |name: &str| json!({ "op": "add_layer", "layerType": "text", "name": name, "properties": { "text": name, "z": -1 } });
+        let ops = json!([
+            word("a"), word("b"), word("tag"),
+            { "op": "set_code", "name": "ink", "code": "fn ink(c: vec4f) -> vec4f { return c; }" },
+            { "op": "add_layer", "layerType": "rectangle", "name": "page", "properties": { "width": 1280, "height": 720 } },
+            { "op": "group_layers", "layers": ["a", "b"], "name": "note" },
+            { "op": "update_layer", "layer": "note", "properties": { "opacity": 0.5 } },
+            { "op": "add_animation", "layer": "note", "preset": "preset-fade", "start": 0, "duration": 0.5 },
+            { "op": "add_animation", "layer": "page", "effect": "program", "start": 0, "duration": 5,
+              "code": "//! input note\n//! input tag\n//! use ink\nfn paint(uv: vec2f) -> vec4f { return ink(note(uv)) + tag(uv); }",
+              "inputs": { "note": "note", "tag": "tag" } },
+        ]);
+        let made = svc
+            .call(
+                ToolVerb::Edit,
+                json!({ "project": pid, "ops": ops }),
+                caller,
+            )
+            .await
+            .expect("one edit");
+        assert!(made.ok, "{}", made.text);
+        assert!(made.text.contains("ignored z on \"tag\""), "{}", made.text);
+        let saved = svc.store().get_project_readonly(&pid).await;
+        let doc = &saved.expect("read").expect("project").document;
+        let layer = |name: &str| {
+            let found = doc.scenes[0].layers.iter().find(|l| l.name == name);
+            found.unwrap_or_else(|| panic!("{name}"))
+        };
+        assert_eq!(
+            (layer("note").opacity, layer("note").animations.len()),
+            (0.5, 1)
+        );
+        let program = serde_json::to_value(&layer("page").animations[0]).expect("program");
+        let ids = json!({ "note": layer("note").id, "tag": layer("tag").id });
+        assert_eq!(program["inputs"], ids, "{program}");
+
+        // A group made as a layer, an empty scene made as long as its layer, a layer moved in
+        // time, and a group read by a program with everything in it hidden.
+        let send = async |ops: Value| {
+            let input = json!({ "project": pid, "ops": ops });
+            let caller = CallerContext::for_channel("test");
+            svc.call(ToolVerb::Edit, input, caller).await.expect("edit")
+        };
+        let said = send(json!([
+            { "op": "add_scene", "name": "water", "properties": { "id": "water", "duration": 5 } },
+            { "op": "add_layer", "scene": "water", "layerType": "text", "name": "drop", "duration": 15,
+              "properties": { "text": "drop", "x": 200, "y": 100, "visible": false } },
+            { "op": "add_layer", "scene": "water", "layerType": "text", "name": "drip",
+              "properties": { "text": "drip", "x": 200, "y": 300, "visible": false } },
+            { "op": "add_layer", "scene": "water", "layerType": "group", "name": "words",
+              "properties": { "children": ["drop", "drip"], "opacity": 0.5 } },
+            { "op": "update_layer", "layer": "drop", "properties": { "x": 10, "y": 20 } },
+            { "op": "update_layer", "layer": "drop", "start": 2, "duration": 3 },
+            { "op": "add_layer", "scene": "water", "layerType": "rectangle", "name": "sea" },
+            { "op": "add_animation", "layer": "sea", "effect": "program", "start": 0, "duration": 5,
+              "inputs": { "words": "words" }, "code": "//! input words\nfn paint(uv: vec2f) -> vec4f { return words(uv); }" },
+        ]))
+        .await;
+        for line in [
+            "the scene is 15 s long now (was 5 s)",
+            "drop is on screen 2-5 s (was 0-15 s)",
+            "add_layer group with children -> group_layers",
+            "drop is inside the group words, so its x and y count from the group's corner: in the frame it is at 210, 120",
+            "words is read by a program but draws nothing",
+        ] {
+            assert!(said.text.contains(line), "{line}: {}", said.text);
+        }
+        // letterSpacing is a percentage of the font size, so a pixel value comes out huge.
+        let wide = json!([{ "op": "update_layer", "layer": "tag",
+            "properties": { "letterSpacing": 60, "fontSize": 200 } }]);
+        let said = send(wide).await.text;
+        assert!(said.contains("120 px after every letter"), "{said}");
+        assert!(said.contains("For 60 px write 30"), "{said}");
+        let look = json!({ "project": pid, "targets": ["drop"] });
+        let listed = svc.call(ToolVerb::Inspect, look, CallerContext::for_channel("test"));
+        let listed = listed.await.expect("inspect").text;
+        assert!(listed.contains("2 animations:"), "{listed}");
+        assert!(listed.contains("Hide (hide) at 5 s"), "{listed}");
+
+        // A shared piece that changes in a later edit changes the program, and is read back alone.
+        let new = json!([{ "op": "set_code", "name": "ink", "code": "fn ink(c: vec4f) -> vec4f { return c * 0.5; }" }]);
+        for (verb, input, says) in [
+            (
+                ToolVerb::Edit,
+                json!({ "project": pid, "ops": new }),
+                "the piece ink changed, and with it the programs on page",
+            ),
+            (
+                ToolVerb::Inspect,
+                json!({ "project": pid, "targets": ["code:ink"] }),
+                "return c * 0.5;",
+            ),
+            (
+                ToolVerb::Library,
+                json!({ "topic": "op", "name": "velocity" }),
+                "\"op\":\"move\"",
+            ),
+        ] {
+            let answer = svc
+                .call(verb, input, CallerContext::for_channel("test"))
+                .await;
+            let answer = answer.expect("an answer");
+            assert!(answer.text.contains(says), "{}", answer.text);
+        }
+
+        // A new version of a piece that its program cannot use: refused, unless a later op of the
+        // same edit gives the layer another program. The old piece may go in that edit too.
+        let try_edit = async |ops: Value| {
+            let input = json!({ "project": pid, "ops": ops });
+            let caller = CallerContext::for_channel("test");
+            match svc.call(ToolVerb::Edit, input, caller).await {
+                Ok(answer) => (answer.ok, answer.text),
+                Err(e) => (false, e.to_string()),
+            }
+        };
+        let other = json!({ "op": "set_code", "name": "ink", "code": "fn dye(c: vec4f) -> vec4f { return c; }" });
+        let (ok, said) = try_edit(json!([other])).await;
+        assert!(!ok && said.contains("A later op of this edit"), "{said}");
+        let gone = json!({ "op": "delete_layer", "layer": "page" });
+        let page = json!({ "op": "add_layer", "scene": "s1", "layerType": "rectangle", "name": "sheet",
+            "properties": { "width": 1280, "height": 720 } });
+        let drawn = json!({ "op": "add_animation", "layer": "sheet", "effect": "program", "start": 0,
+            "duration": 5, "code": "//! use ink\nfn paint(uv: vec2f) -> vec4f { return dye(vec4f(uv, 1.0, 1.0)); }" });
+        let (ok, said) = try_edit(json!([other, gone, page, drawn])).await;
+        assert!(ok, "{said}");
+        let none = json!({ "op": "set_code", "name": "ink", "code": null });
+        let (ok, said) = try_edit(json!([none, page])).await;
+        assert!(!ok && said.contains("still used by sheet"), "{said}");
+        let (ok, said) = try_edit(json!([none, { "op": "delete_layer", "layer": "sheet" }])).await;
+        assert!(ok, "{said}");
+    }
+
+    #[tokio::test]
     async fn status_edit_inspect_check_history_pipeline() {
         let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("pipeline");
@@ -851,6 +1136,9 @@ mod tests {
         assert!(ins.ok);
         assert_eq!(ins.data["layer"]["name"], "Hero Title");
         assert_eq!(ins.data["at"], 0.5);
+        let fade = &ins.data["layer"]["animations"][0];
+        assert_eq!(fade["code"], "A1", "{}", ins.data);
+        assert!(fade["from"].is_object() && fade["to"].is_object(), "{fade}");
 
         // 3b. inspect target forms: filtered cues beside a name (a comma inside [...] stays),
         // selectors, globs, and the original's refusals.
@@ -872,6 +1160,11 @@ mod tests {
         assert_eq!(
             (data["cues"].as_u64(), data["matched"].as_u64()),
             (Some(2), Some(1))
+        );
+        let (ok, text, _) = inspect(json!({ "project": pid, "ref": "Hero Title" })).await;
+        assert!(
+            ok && text.contains("inspect has no ref: it takes targets"),
+            "{text}"
         );
         let (_, text, _) = inspect(json!({ "project": pid, "target": "cues[from=5]" })).await;
         assert!(text.ends_with("no cues in that time"), "{text}");
@@ -1405,7 +1698,7 @@ mod tests {
         let timed = edit_call(
             &svc,
             json!({ "project": pid, "ops": [
-                { "op": "update_layer", "layer": "Title", "properties": { "startTime": 3 } }
+                { "op": "update_layers", "layers": ["Title"], "properties": { "startTime": 3 } }
             ] }),
         )
         .await;
@@ -1447,6 +1740,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_waiver_that_matches_nothing_says_where_its_code_is() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("idle-waiver");
+        let svc = ws.service();
+        let pid = create_sample_project(&svc, "Waivers").await;
+        let words = "Many more words than anyone could ever read in a fifth of a second";
+        let made = edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [
+                { "op": "add_text", "name": "Quick", "text": words, "start": 1, "duration": 0.2 },
+                { "op": "add_text", "name": "Slow", "text": "Hi", "y": 200 }
+            ] }),
+        )
+        .await;
+        assert!(made.ok, "{}", made.text);
+        let waive = async |code: &str, target: &str| {
+            let op =
+                json!({ "op": "waive_check", "code": code, "target": target, "reason": "meant" });
+            let done = edit_call(&svc, json!({ "project": pid, "ops": [op] })).await;
+            assert!(done.ok, "{}", done.text);
+            done.text
+        };
+        let text = waive("reading_time", "Slow").await;
+        assert!(
+            text.contains("waive_check reading_time on L2 waives nothing: reading_time is on L1"),
+            "{text}"
+        );
+        let text = waive("jump_cut", "Slow").await;
+        assert!(text.contains("no finding has jump_cut now"), "{text}");
+        let text = waive("reading_time", "Quick").await;
+        assert!(!text.contains("waives nothing"), "{text}");
+    }
+
+    #[tokio::test]
     async fn edit_retry_applies_fix_by_op_number() {
         let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("retry-fix");
@@ -1456,7 +1783,7 @@ mod tests {
         let ops_for = |name: &str| {
             json!([
                 { "op": "add_rect", "name": name, "width": 200, "height": 100 },
-                { "op": "update_layer", "layer": name, "properties": { "startTime": 3 } }
+                { "op": "update_layers", "layers": [name], "properties": { "startTime": 3 } }
             ])
         };
         let two_ops = ops_for("Card");
@@ -1467,7 +1794,7 @@ mod tests {
         let code = bad.data["retryId"].as_str().expect("retryId").to_string();
         assert_eq!(
             bad.next.as_deref(),
-            Some(r#"library {"topic":"op","name":"update_layer"}"#)
+            Some(r#"library {"topic":"op","name":"update_layers"}"#)
         );
         // The `kino` command is a new process for every call, so the retry uses a new service.
         let fixed = edit_call(
@@ -1755,7 +2082,7 @@ mod tests {
         ))
         .expect("test font");
         let jsdelivr = "https://cdn.jsdelivr.net/fontsource/fonts/stub-sans@5.0.1";
-        *crate::font_catalog::tests::FONT_HOST.lock().unwrap() = Some(
+        let stub_host: std::collections::HashMap<String, Vec<u8>> =
             [
                 (
                     crate::fontsource::CATALOG_URL.to_string(),
@@ -1777,8 +2104,42 @@ mod tests {
                 (format!("{jsdelivr}/cyrillic-400-normal.ttf"), other.clone()),
             ]
             .into_iter()
-            .collect(),
-        );
+            .collect();
+        *crate::font_catalog::tests::FONT_HOST.lock().unwrap() = Some(stub_host);
+        // A sketch loads the faces it names before it is drawn, and says which it could not.
+        {
+            let ws = TempWorkspace::new("sketch-font");
+            let svc = AgentService::open(ServiceConfig::new(&ws.dir)).expect("open AgentService");
+            let pid = create_sample_project(&svc, "Sketch").await;
+            let kept = svc
+                .store()
+                .get_project_readonly(&pid)
+                .await
+                .unwrap()
+                .unwrap()
+                .document;
+            let state = svc.agent_state().read(&pid).await.unwrap();
+            let mut sketches = Vec::new();
+            for family in ["Stub Sans", "Nofont"] {
+                let op = json!({ "op": "add_layer", "layerType": "text", "name": "Idea",
+                "properties": { "text": "Hi", "fontFamily": family } });
+                let scene = &kept.scenes[0].id;
+                let made = crate::try_clips::document_with(&svc, &kept, &state, scene, &[op]).await;
+                sketches.push(made.expect("a sketch"));
+            }
+            let idea = sketches[0].scenes[0]
+                .layers
+                .iter()
+                .find(|l| l.name == "Idea");
+            assert_eq!(
+                idea.map(|l| l.font_source.as_str()),
+                Some("/api/fonts/fs-stub-sans--5.0.1--400-normal.ttf")
+            );
+            assert_eq!(
+                crate::face_at_call::missing_line(&svc, &kept, sketches.iter()).as_deref(),
+                Some("Fonts that could not be loaded: Nofont 400 (drawn in Inter 400).")
+            );
+        }
         // A layer naming a catalog face at a weight it has: the face is fetched and set at once.
         let named = json!({ "op": "add_layer", "layerType": "text", "name": "Sub",
             "properties": { "text": "Hi", "fontFamily": "Stub Sans" } });
@@ -2305,7 +2666,7 @@ mod tests {
         assert_ne!(decks[0]["seed"], decks[1]["seed"]);
 
         // Picking a deck variant makes its deal the project's at the next check, locked by the
-        // pick (service-check.mjs deckFor).
+        // pick.
         let deck_pick = doc
             .document
             .scenes
@@ -2479,7 +2840,10 @@ mod tests {
         let kept = format!("{}.beats", wav.display());
         let saved: Value =
             serde_json::from_slice(&std::fs::read(&kept).expect("beats kept")).unwrap();
-        assert_eq!(saved["version"], json!(8));
+        assert_eq!(
+            saved["version"],
+            json!(kino_audio_plan::beats::BEAT_ANALYSIS_VERSION)
+        );
         assert!(
             (saved["bpm"].as_f64().expect("bpm") - 100.0).abs() < 3.0,
             "{saved}"
@@ -2797,7 +3161,7 @@ mod tests {
                 "duration": 12.0, "look": { "brightness": look, "contrast": 0.3 } });
             if id == "r1" {
                 record["heard"] = heard.clone();
-                // The text Vision read on it, as the original's fingerprint keeps it.
+                // Vision OCR text recorded in the reference fingerprint.
                 record["fingerprint"] = json!({ "version": 1, "seconds": 12.0,
                     "vision": { "text": true }, "text": { "share": 0.4, "onPlain": 0.5,
                     "counts": { "whole": 2, "words": 4 } } });
@@ -2809,7 +3173,8 @@ mod tests {
         }
         svc.agent_state()
             .update(&pid, |state| {
-                let refs = json!({ "saved": ["r1", "r2"] });
+                let take = "color, type, sound: the whole look";
+                let refs = json!({ "saved": ["r1", "r2"], "takes": { "r1": take, "r2": take } });
                 state.extra.insert("references".into(), refs);
             })
             .await
@@ -3180,9 +3545,10 @@ mod tests {
         let record = json!({ "id": "r1", "title": "r1", "channel": "local file",
             "duration": 12.0, "heard": { "lufs": -20.0 } });
         std::fs::write(records.join("r1.json"), record.to_string()).expect("record");
+        std::fs::write(records.join("r2.json"), record.to_string()).expect("record");
         svc.agent_state()
             .update(&pid, |state| {
-                let refs = json!({ "saved": ["r1"] });
+                let refs = json!({ "saved": ["r1", "r2"] });
                 state.extra.insert("references".into(), refs);
             })
             .await
@@ -3203,7 +3569,7 @@ mod tests {
         assert!(
             !mix_line(&checked.text).contains(" references")
                 && mix_line(&led.text).contains(
-                    "loudness \"auto\" (the render default, target -20 references: median of 1 saved reference (r1 -20)) adds "
+                    "loudness \"auto\" (the render default, target -18 references: median of 2 saved references (r1 -20, r2 -20) (-20 kept inside -18 to -9)) adds "
                 ),
             "{}",
             led.text
@@ -3214,9 +3580,18 @@ mod tests {
         let refs = crate::references::saved_loudness(&svc.config().data_dir, &state);
         assert_eq!(
             crate::try_clips::asked_loudness(&refs),
-            Some(json!({ "lufs": -20.0, "why": "median of 1 saved reference (r1 -20)" }))
+            Some(json!({ "lufs": -18.0,
+                "why": "median of 2 saved references (r1 -20, r2 -20) (-20 kept inside -18 to -9)" }))
         );
         assert_eq!(crate::try_clips::asked_loudness(&[]), None);
+        // References saved after the film was built leave its level alone.
+        let mut late = state.clone();
+        late.extra.insert(
+            "firstBuild".into(),
+            json!({ "rev": 1, "saved": [], "studied": [] }),
+        );
+        let late = crate::references::saved_loudness(&svc.config().data_dir, &late);
+        assert_eq!(crate::try_clips::asked_loudness(&late), None);
         // Without one, the round levels to its loudest sketch, inside -30 to -6 LUFS.
         let loudest = crate::try_clips::loudest_level;
         assert_eq!(loudest(&[Some(-19.0), None, Some(-15.3)]), Some(-15.3));
@@ -3297,7 +3672,7 @@ mod tests {
             sketch_lufs(Vec::new(), Some(-24.0), "level.mp4").await,
         );
         assert!(
-            (led + 20.0).abs() < 1.0 && (own - led).abs() > 3.0 && (quieter + 24.0).abs() < 1.0,
+            (led + 18.0).abs() < 1.0 && (own - led).abs() > 3.0 && (quieter + 24.0).abs() < 1.0,
             "{led} {own} {quieter}"
         );
         // A stretch from 0.6 s plays the scene's sound from 0.6 s (the original's audioStart): the
@@ -3424,6 +3799,26 @@ mod tests {
             "{}",
             placed.text
         );
+        // An unknown name beside a known one: the known sound is placed, and the receipt gives the
+        // nearest names and the call for the other.
+        let partly = Box::pin(edit_call(
+            &svc,
+            json!({ "project": pid, "dryRun": true, "ops": [{ "op": "place_sounds", "scene": scene,
+                "at": [{ "at": 0.6, "sound": "tone.wav" }, { "at": 1.2, "sound": "sfx:clickk" }] }] }),
+        ))
+        .await;
+        let retry = format!(
+            "Place only these: edit {{ops:[{{op:\"place_sounds\", scene:\"{scene}\", at:[{{at:1.2, sound:\"sfx:click-"
+        );
+        assert!(
+            partly.ok
+                && partly
+                    .text
+                    .contains("not placed, no such sound: \"clickk\" at 1.2 (nearest: sfx:click-")
+                && partly.text.contains(&retry),
+            "{}",
+            partly.text
+        );
         // Refusals in the original's words: an unknown action, a time without a sound, words no
         // sound has.
         for (at, says) in [
@@ -3464,8 +3859,8 @@ mod tests {
         println!("at:\"all\" with nothing to place: {:?}", started.elapsed());
 
         // A loud click over a quiet bed passes the limiter, even after "auto" (held by the
-        // click's peak): the bed dips 8 dB under it (the most a dip goes), the click comes down
-        // for the rest, and the receipt says both.
+        // click's peak): the click comes down to the room the bed leaves, and the bed keeps
+        // its level.
         let wave = |name: &str, seconds: f32, amplitude: f32| {
             let samples: Vec<f32> = (0..(rate as f32 * seconds) as u32)
                 .map(|i| amplitude * (i as f32 * 440.0 * std::f32::consts::TAU / rate as f32).sin())
@@ -3521,11 +3916,7 @@ mod tests {
             hit.ok
                 && summary.contains(" · peak: sfx-")
                 && summary.contains(" dB over the rest of the mix (-26 dBFS) at 0.")
-                && summary.contains(": Bed dips 8 dB for 0.")
-                && summary.contains(
-                    " (alone it passes the ceiling); so the mix stays under the limiter (-1 dBFS)"
-                )
-                && receipt["peaks"][0]["dip"]["layers"] == json!(["Bed"]),
+                && summary.contains(" (the rest of the mix leaves room for -"),
             "{receipt}"
         );
         let doc = svc
@@ -3546,11 +3937,14 @@ mod tests {
             .find(|l| l.id.starts_with("sfx-"))
             .expect("hit");
         assert!(
-            bed.animations.iter().any(|a| a.name() == "Peak down") && effect.volume < 1.0,
+            bed.animations.iter().all(|a| a.name() == "Auto tail fade") && effect.volume < 1.0,
             "{:?} {}",
             bed.animations,
             effect.volume
         );
+        let mix = crate::mix_peaks::mix_peaks_of(&svc, &doc.scenes[0], false, &[]).await;
+        let mix = mix.expect("a mix");
+        assert!(mix.places.is_empty(), "{:?}", mix.places);
         // The same click put down by hand at twice its level passes the limiter: check names the
         // place on its "mix:" line, and check {fix:"auto"} turns it down and measures the mix
         // before and after.
@@ -3730,7 +4124,10 @@ mod tests {
             svc.config().repo_root.is_none()
                 && sounds.data["sounds"]
                     .as_array()
-                    .is_some_and(|list| !list.is_empty()),
+                    .is_some_and(|list| !list.is_empty())
+                && sounds
+                    .text
+                    .contains("\nsfx:swish-1 to swish-13 0.1-0.2s: swish whoosh"),
             "{}",
             sounds.text
         );
@@ -3789,9 +4186,34 @@ mod tests {
                 .expect("door");
             std::fs::read(&path).expect("door bytes")
         };
+        // The same stub as Wikimedia Commons: one recording, and a busy answer.
+        let commons = json!({ "query": { "pages": { "9": { "pageid": 9, "index": 1,
+            "title": "File:Harbor foghorn.wav", "videoinfo": [{ "duration": 0.5, "size": 100,
+                "mime": "audio/wav", "url": format!("{base}/files/door.wav"),
+                "descriptionurl": "https://commons.wikimedia.org/wiki/File:Harbor_foghorn.wav",
+                "extmetadata": { "LicenseShortName": { "value": "CC0" },
+                    "Artist": { "value": "<b>Cy</b>" } } }] } } } });
+        let older = commons.clone();
+        // A clip with a small picture, found on the second try of a busy search.
+        let clips = json!({ "query": { "pages": { "8": { "pageid": 8, "index": 1,
+            "title": "File:Harbor.webm", "videoinfo": [{ "duration": 9, "size": 100,
+                "mime": "video/webm", "width": 640, "height": 360,
+                "url": format!("{base}/files/harbor.webm"),
+                "thumburl": format!("{base}/files/thumb.png"),
+                "extmetadata": { "LicenseShortName": { "value": "CC0" } } }] } } } });
+        let too_busy = json!({ "error": { "code": "cirrussearch-too-busy-error",
+            "info": "Search is currently too busy. Please try again later." } });
+        let thumb = {
+            let mut png = std::io::Cursor::new(Vec::new());
+            image::RgbImage::from_pixel(330, 186, image::Rgb([200, 40, 40]))
+                .write_to(&mut png, image::ImageFormat::Png)
+                .expect("thumb");
+            png.into_inner()
+        };
         let seen = heads.clone();
         let server = tokio::spawn(async move {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut crowded = 1;
             loop {
                 let Ok((mut socket, _)) = listener.accept().await else {
                     return;
@@ -3807,12 +4229,31 @@ mod tests {
                 let head = String::from_utf8_lossy(&head).to_lowercase();
                 let path = head.split_whitespace().nth(1).unwrap_or("").to_string();
                 seen.lock().expect("heads").push(head);
-                let (kind, body) = if path.starts_with("/v1/audio/?") {
+                if path.contains("busy") {
+                    let _ = socket
+                        .write_all(b"HTTP/1.1 429 Too Many Requests\r\nretry-after: 75\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+                        .await;
+                    continue;
+                }
+                let (kind, body) = if path.starts_with("/w/api.php?") {
+                    if path.contains("web") {
+                        ("text/html", b"<html>".to_vec())
+                    } else if path.contains("filetype%3avideo") && crowded > 0 {
+                        crowded -= 1;
+                        ("application/json", too_busy.to_string().into_bytes())
+                    } else if path.contains("filetype%3avideo") {
+                        ("application/json", clips.to_string().into_bytes())
+                    } else {
+                        ("application/json", commons.to_string().into_bytes())
+                    }
+                } else if path.starts_with("/v1/audio/?") {
                     ("application/json", listing.to_string().into_bytes())
                 } else if path == format!("/v1/audio/{id}/") {
                     ("application/json", record.to_string().into_bytes())
                 } else if path == "/files/door.wav" {
                     ("audio/wav", door.clone())
+                } else if path == "/files/thumb.png" {
+                    ("image/png", thumb.clone())
                 } else {
                     ("text/plain", Vec::new())
                 };
@@ -3860,7 +4301,97 @@ mod tests {
             brought.text
         );
         crate::sound_search::stub_api(None);
+        crate::commons::stub_api(Some(format!("{base}/w/api.php")));
+        let ask = |search: &str| {
+            library(json!({ "topic": "sounds", "name": "commons", "search": search }))
+        };
+        let found = ask("foghorn").await.expect("commons search");
+        assert!(
+            found
+                .text
+                .ends_with("\ncommons:9 \"Harbor foghorn\" 0:01 1 MB, CC0, Cy"),
+            "{}",
+            found.text
+        );
+        assert_eq!(
+            found.next.as_deref(),
+            Some(r#"project {"action":"import","file":"commons:9"}"#)
+        );
+        let brought = Box::pin(svc.call(
+            ToolVerb::Project,
+            json!({ "action": "import", "file": "commons:9" }),
+            caller.clone(),
+        ))
+        .await
+        .expect("commons import");
+        assert_eq!(
+            brought.data["media"]["credit"]["creator"], "Cy",
+            "{}",
+            brought.text
+        );
+        for (search, said) in [
+            ("web", "sent a web page instead of data"),
+            ("busy", "asked kino to wait 75 s (HTTP 429)"),
+        ] {
+            let refused = ask(search).await.expect("answer");
+            assert!(
+                !refused.ok && refused.text.contains(said),
+                "{}",
+                refused.text
+            );
+        }
+        // The wait Commons named holds the next search back: it is not sent. (A test's second
+        // is a millisecond.)
+        let held = ask("another").await.expect("answer");
+        assert!(held.text.contains("so it was not asked"), "{}", held.text);
+        // An answer kept longer than a day is still given while Commons does not answer.
+        let kept = crate::footage_finder::search_cache_file(
+            &svc.config().data_dir,
+            "commons\naudio\nold busy horn",
+        );
+        std::fs::create_dir_all(kept.parent().expect("folder")).expect("cache");
+        std::fs::write(&kept, json!({ "at": 1, "results": older }).to_string()).expect("kept");
+        let old = ask("old busy horn").await.expect("answer");
+        assert!(old.text.contains("commons:9 "), "{}", old.text);
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        // A song search that finds none names kino's own tracks.
+        let songs = library(json!({ "topic": "soundtrack", "source": "commons",
+            "search": "calm piano" }))
+        .await
+        .expect("songs");
+        assert!(
+            songs.text.contains("0 songs for") && songs.text.contains("\nmusic:"),
+            "{}",
+            songs.text
+        );
+        let clips = library(json!({ "topic": "footage", "search": "harbor" }))
+            .await
+            .expect("clips");
+        assert!(
+            clips.text.contains("commons:8 \"Harbor\""),
+            "{}",
+            clips.text
+        );
+        // A busy search is asked again, and a full answer is kept: no new request.
+        ask("foghorn").await.expect("kept answer");
+        let asked = |words: &str| -> Vec<String> {
+            let heads = heads.lock().expect("heads");
+            let found = heads.iter().filter(|h| h.contains(words)).cloned();
+            found.collect()
+        };
+        let tries = asked("filetype%3avideo+harbor");
+        assert_eq!(tries.len(), 2, "{tries:?}");
+        assert_eq!(asked("another").len(), 0);
+        assert_eq!(asked("filetype%3aaudio+foghorn").len(), 1);
+        // Its small picture, drawn on one sheet and kept for the next search.
+        let sheet = &clips.data["images"][0];
+        let drawn = image::open(sheet["path"].as_str().expect("path")).expect("sheet");
+        assert!(sheet["data"].is_string() && drawn.to_rgb8().get_pixel(120, 60)[0] > 150);
+        let thumbs = std::fs::read_dir(ws.dir.join("footage/thumbs")).expect("thumbs");
+        assert_eq!(thumbs.count(), 1);
+        crate::commons::stub_api(None);
         server.abort();
+        heads.lock().expect("heads").truncate(3);
         // Each request named kino and asked for nothing about the person.
         let heads = heads.lock().expect("heads").clone();
         assert!(
@@ -4548,6 +5079,101 @@ done
         }
     }
 
+    #[tokio::test]
+    async fn a_layer_lies_on_a_flat_rectangle_of_a_moving_shot() {
+        let ws = TempWorkspace::new("surface");
+        let svc = ws.service();
+        // A still picture seen by a camera that slides 44 pixels right and 14 down in a second.
+        let file = ws.dir.join("wall.mp4");
+        let made = std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "nullsrc=s=480x270:d=2:r=30",
+            ])
+            .args([
+                "-vf",
+                "geq=lum='128+90*sin(X/9)*cos(Y/7+X/31)':cb=128:cr=128,loop=-1:1,crop=320:180:x='20+n*1.5':y='20+n/2',trim=duration=2",
+            ])
+            .args(["-pix_fmt", "yuv444p"])
+            .arg(&file)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !made {
+            eprintln!("skipping the surface: no ffmpeg here");
+            return;
+        }
+        let call = async |tool: ToolVerb, args: Value| {
+            let answer = svc.call(tool, args, CallerContext::for_channel("test"));
+            let answer = Box::pin(answer).await.expect("an answer");
+            assert!(answer.ok, "{}", answer.text);
+            answer
+        };
+        let made = svc.store().create_project(create_document(), None).await;
+        let id = made.expect("a project").document.id;
+        let import = json!({ "action": "import", "file": file, "project": id });
+        let imported = call(ToolVerb::Project, import).await;
+        let src = &imported.data["media"]["src"];
+        let ops = json!([
+            { "op": "add_layer", "layerType": "video", "name": "Wall",
+              "properties": { "src": src, "x": 0, "y": 0, "width": 1920, "height": 1080 } },
+            { "op": "add_layer", "layerType": "text", "name": "Tag",
+              "properties": { "text": "Tag", "x": 100, "y": 100, "width": 200, "height": 80 } },
+            { "op": "track", "layer": "Wall", "at": 0, "name": "page",
+              "corners": [[40, 30], [90, 30], [90, 80], [40, 80]] },
+            { "op": "pin", "layer": "Tag", "to": "page", "fill": true },
+        ]);
+        let edited = call(ToolVerb::Edit, json!({ "project": id, "ops": ops })).await;
+        let said = "\"Tag\" lies on \"page\" in perspective";
+        assert!(edited.text.contains(said), "{}", edited.text);
+        let document = svc
+            .store()
+            .get_project(&id)
+            .await
+            .unwrap()
+            .unwrap()
+            .document;
+        let scene = &document.scenes[0];
+        let tag = scene.layers.iter().find(|l| l.name == "Tag").expect("tag");
+        let context = kino_anim::evaluate::EvalContext::layer_default();
+        for (t, wanted) in [(0.0, (1248.0, 594.0)), (1.0, (984.0, 510.0))] {
+            let now = kino_anim::evaluate::evaluate_layer(tag, t, &context).expect("a place");
+            let center = (now.x + tag.width / 2.0, now.y + tag.height / 2.0);
+            let off = (center.0 - wanted.0).hypot(center.1 - wanted.1);
+            assert!(off < 2.0, "{t} s: {center:?}, not {wanted:?}");
+            assert!((now.scale_x * tag.width - 960.0).abs() < 12.0);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_part_with_no_subject_is_tried_once() {
+        let ws = TempWorkspace::new("cutout-tried");
+        let svc = ws.service();
+        let media = format!("{}.webm", uuid::Uuid::new_v4());
+        let mut layer = kino_schema::create_layer(kino_schema::LayerType::Video);
+        layer.src = format!("/api/media/{media}");
+        layer.media_source_duration = 10.0;
+        let part = json!({
+            "media": media, "range": [0, 5], "fps": 10.0, "frames": 100, "settings": {},
+        });
+        layer.extra.insert("cutoutPart".into(), part);
+        let mut doc = kino_schema::create_document();
+        let mut scene = kino_schema::create_scene_with_id("s1");
+        scene.duration = 2.0;
+        scene.layers = vec![layer];
+        doc.scenes = vec![scene];
+        // It plays 0-2 s and holds 0.5 s: every edit asks for the rest until it was tried.
+        let notes = crate::cutout_op::grow(&svc, &mut doc).await.expect("asked");
+        assert!(notes[0].contains("could not be"), "{notes:?}");
+        let part = doc.scenes[0].layers[0].extra.get_mut("cutoutPart");
+        part.expect("the part")["tried"] = json!([0, 21]);
+        let notes = crate::cutout_op::grow(&svc, &mut doc).await.expect("kept");
+        assert!(notes.is_empty(), "{notes:?}");
+    }
+
     /// cut_out with the helper: a red square on navy, as a picture and as a clip. The picture's
     /// subject and matte become PNGs; the clip's subject a WebM whose copy sits above the text
     /// that behind names, and a later op of the same edit names the new layer.
@@ -4684,6 +5310,43 @@ done
             "{}",
             clip.text
         );
+        // drop mends that cut-out in place: same ID, nothing right of 40% is left, and a mark that
+        // found nothing is named.
+        let entry = svc.store().get_project(clips).await.expect("read");
+        let layers = entry.expect("project").document.scenes[0].layers.clone();
+        let old = layers.iter().find(|l| l.name == "Box-subject");
+        let old = old.expect("Box-subject").clone();
+        let mended = edit(json!([
+            { "op": "cut_out", "layer": "Box", "drop": [[40, 0, 60, 100], { "point": [5, 5], "to": 0.5 }] }
+        ]))
+        .await;
+        assert!(
+            mended.ok
+                && mended.text.contains("replaced the cut-out \"Box-subject\"")
+                && mended.text.contains("drop [5, 5] found no"),
+            "{}",
+            mended.text
+        );
+        let entry = svc.store().get_project(clips).await.expect("read");
+        let layers = entry.expect("project").document.scenes[0].layers.clone();
+        let now = layers.iter().filter(|l| l.name.starts_with("Box-subject"));
+        let now: Vec<_> = now.collect();
+        assert_eq!((now.len(), &now[0].id, now[0].opacity), (1, &old.id, 0.9));
+        assert_ne!(now[0].src, old.src);
+        let right = |l: &kino_schema::Layer| {
+            let rows = l.extra["subjectPath"].as_array().expect("path").clone();
+            rows.iter()
+                .filter_map(|r| r[3].as_f64())
+                .fold(0.0, f64::max)
+        };
+        assert!(
+            right(now[0]) < right(&old),
+            "{:?}",
+            now[0].extra["subjectPath"]
+        );
+        // An empty list goes back to the cut-out with no marks, kept from before.
+        let back = edit(json!([{ "op": "cut_out", "layer": "Box", "keep": [] }])).await;
+        assert!(back.ok && back.text.contains("cached"), "{}", back.text);
         let again = edit(json!([{ "op": "cut_out", "layer": "Box", "name": "Box again" }])).await;
         assert!(again.ok && again.text.contains("cached"), "{}", again.text);
         // Past the wait (none here, 50 s in the app) the edit answers that the cut-out is still
@@ -4694,9 +5357,11 @@ done
         crate::cutout_op::NO_WAIT.with(|wait| wait.set(false));
         assert!(
             !early.ok
-                && early.text.contains("the cut-out of \"Box\" is still being made (0% done); nothing was changed. Send the same edit again in a minute: the finished cut-out is kept, so it then answers at once."),
-            "{}",
-            early.text
+                && early.text.contains("the cut-out of \"Box\" is still being made (0% done); nothing was changed. Send the same edit again in a minute: the finished cut-out is kept, so it then answers at once.")
+                && early.next.as_deref().is_some_and(|n| n.starts_with("edit {") && n.contains("\"retry\"")),
+            "{} | {:?}",
+            early.text,
+            early.next
         );
         // With other ops, those are saved; the cut_out and the op that uses its copy are put off
         // with the call that sends them again.
@@ -4776,6 +5441,92 @@ done
             .output()
             .expect("ffprobe");
         assert_eq!(String::from_utf8_lossy(&counted.stdout).trim(), "13");
+        // A short shot of a longer clip cuts out only what it plays. Asked again it is the kept
+        // one, and an edit that makes the copy play a later part cuts that part out too.
+        let long = ws.dir.join("long.mp4");
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+            .arg("color=c=0x19285a:s=320x180:r=10:d=8")
+            .args(["-vf", square, "-pix_fmt", "yuv420p"])
+            .arg(&long)
+            .status();
+        assert!(made.is_ok_and(|s| s.success()), "ffmpeg made long.mp4");
+        let import = json!({ "action": "import", "file": long, "project": clips });
+        let caller = CallerContext::for_channel("test");
+        let imported = svc.call(ToolVerb::Project, import, caller).await;
+        let long_src = imported.expect("import").data["media"]["src"].clone();
+        let part = edit(json!([
+            { "op": "add_layer", "layerType": "video", "name": "Long",
+              "properties": { "src": long_src, "x": 640, "y": 360, "width": 640, "height": 360,
+                              "mediaDuration": 1 } },
+            { "op": "cut_out", "layer": "Long" },
+        ]))
+        .await;
+        assert!(
+            part.ok && part.text.contains("only the clip's 0-1.6 s were cut out"),
+            "{}",
+            part.text
+        );
+        let kept = edit(json!([{ "op": "cut_out", "layer": "Long", "name": "Long again" }])).await;
+        assert!(kept.ok && kept.text.contains("cached"), "{}", kept.text);
+        let slipped = edit(json!([
+            { "op": "update_layer", "layer": "Long-subject", "properties": { "mediaOffset": 5 } }
+        ]))
+        .await;
+        assert!(
+            slipped.ok
+                && slipped
+                    .text
+                    .contains("\"Long-subject\" now plays the clip's 5-6"),
+            "{}",
+            slipped.text
+        );
+        let quiet = edit(json!([
+            { "op": "update_layer", "layer": "Long-subject", "properties": { "opacity": 0.8 } }
+        ]))
+        .await;
+        assert!(
+            quiet.ok && !quiet.text.contains("now plays"),
+            "{}",
+            quiet.text
+        );
+        // The picture and the clip without their subject: navy where the red square was, in a
+        // copy right above the layer, and the subject goes on top of that.
+        let cleaned = edit(json!([
+            { "op": "cut_out", "layer": "Card", "output": "background" },
+            { "op": "cut_out", "layer": "Late", "output": "background" },
+        ]))
+        .await;
+        assert!(
+            cleaned.ok && cleaned.text.contains("\"Late-background\" hides \"Late\""),
+            "{}",
+            cleaned.text
+        );
+        let entry = svc.store().get_project(clips).await.expect("read");
+        let layers = entry.expect("project").document.scenes[0].layers.clone();
+        let place = |name: &str| layers.iter().position(|l| l.name == name).expect("layer");
+        // Asked for again it takes the first one's place, which would hide it.
+        let again =
+            edit(json!([{ "op": "cut_out", "layer": "Card", "output": "background" }])).await;
+        assert!(
+            again.ok
+                && (again.text).contains("replaced the cut-out \"Card-background\" (same place"),
+            "{}",
+            again.text
+        );
+        assert_eq!(place("Late-background"), place("Late") + 1);
+        assert_eq!(place("Late-subject"), place("Late") + 2);
+        for name in ["Card-background", "Late-background"] {
+            let (_, file) = crate::track_op::library_file(svc, &layers[place(name)]).expect("file");
+            let seen = std::process::Command::new("ffmpeg")
+                .args(["-v", "error", "-i"])
+                .arg(&file)
+                .args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+                .output()
+                .expect("ffmpeg");
+            let square = &seen.stdout[(90 * 320 + 130) * 3..][..3];
+            assert!(square[0] < 60 && square[2] > 60, "{name}: {square:?}");
+        }
         // points keep the object under them (followed through the clip); a point on the navy
         // background finds none, and points must be in % of the picture.
         let picked = edit(json!([
@@ -4809,6 +5560,14 @@ done
                 "points must be 1 to 8 points",
             ),
             (json!({ "exclude": [[5, 5]] }), "exclude goes with points"),
+            (
+                json!({ "drop": [{ "box": [90, 0, 30, 10] }] }),
+                "drop must be a list of up to 24 places in % of the clip's own picture",
+            ),
+            (
+                json!({ "keep": [[5, 5]], "output": "outline" }),
+                "does not apply to output \"outline\"",
+            ),
             (
                 json!({ "points": [[40, 50]], "engine": "person" }),
                 "points pick among",
@@ -6060,17 +6819,52 @@ done
             credits.text
         );
 
+        // Two files with one name: the printed call names their ids and marks them as own work.
+        for id in ["abc-2.png", "abc-3.png"] {
+            let src = format!("/api/media/{id}");
+            let record: kino_store::MediaRecord = serde_json::from_value(
+                json!({ "id": id, "src": src, "name": "eat.png", "mime": "image/png", "projectId": pid }),
+            )
+            .expect("record");
+            svc.media().write_record(id, &record).await.expect("write");
+            let placed = edit_call(
+                &svc,
+                json!({ "project": pid, "ops": [{ "op": "add_layer", "layerType": "image", "name": id,
+                    "properties": { "src": src, "width": 100, "height": 100 } }] }),
+            )
+            .await;
+            assert!(placed.ok, "{}", placed.text);
+        }
+        let credits = manage(json!({ "resource": "media", "action": "credits" })).await;
+        let (_, call) = credits
+            .text
+            .split_once("Made by you or the person: project ")
+            .expect("the call");
+        let (call, _) = call
+            .split_once(". Somebody else's")
+            .expect("the call's end");
+        let call: Value = serde_json::from_str(call).expect("a call that parses");
+        assert_eq!(call["options"]["id"], json!(["abc-3.png", "abc-2.png"]));
+        let marked = manage(call["options"].clone()).await;
+        assert_eq!(marked.text, "Own work, no credit needed: eat.png, eat.png.");
+        let credits = manage(json!({ "resource": "media", "action": "credits" })).await;
+        assert!(
+            !credits.text.contains("License unknown"),
+            "{}",
+            credits.text
+        );
+
         // An agent's archive and delete forever wait for the person; allowing runs the call.
         let agent = CallerContext::for_channel("mcp");
         let approve = |id: String| {
             let svc = &svc;
-            let caller = caller.clone();
+            let person = CallerContext::for_channel("desktop");
             let pid = pid.clone();
             async move {
                 svc.call(
                     ToolVerb::Notes,
                     json!({ "action": "approve", "project": pid, "id": id }),
-                    caller,
+                    person,
                 )
                 .await
                 .expect("approve")
@@ -6155,14 +6949,32 @@ done
             "{}",
             asked.text
         );
+        // It says first that nothing was rendered, offers a free name, and fails in a shell.
+        assert!(
+            asked
+                .text
+                .starts_with("Nothing was rendered; the file there is the old one."),
+            "{}",
+            asked.text
+        );
+        assert!(asked.text.contains("taken-2.png"), "{}", asked.text);
+        assert_eq!(asked.exit_code, 1);
+        assert_eq!(std::fs::read(&taken).expect("taken"), b"old");
         let mut settings = svc.dashboard_state().settings();
         settings.limits.import_megabytes = 1;
         svc.dashboard_state()
             .replace_settings(settings)
             .await
             .expect("limits");
-        let big = ws.dir.join("big.mp4");
-        std::fs::write(&big, vec![0u8; 2 * 1024 * 1024]).expect("big");
+        let big = ws.dir.join("big.svg");
+        let padding = " ".repeat(2 * 1024 * 1024);
+        std::fs::write(
+            &big,
+            format!(
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"8\">{padding}</svg>"
+            ),
+        )
+        .expect("big");
         let asked = svc
             .call(
                 ToolVerb::Project,
@@ -6179,6 +6991,28 @@ done
             "{}",
             asked.text
         );
+        // With nobody there, a file of this Mac goes on while the drive has room, and says so.
+        let answer = json!({ "project": pid, "action": "answer", "id": asked.data["id"],
+            "words": "nobody can answer during this run", "read_as": "no_person" });
+        let gone = svc
+            .call(ToolVerb::Notes, answer, agent.clone())
+            .await
+            .expect("answer");
+        assert!(gone.ok, "{}", gone.text);
+        let again = json!({ "action": "import", "id": pid, "path": big });
+        let second = svc
+            .call(ToolVerb::Project, again, agent.clone())
+            .await
+            .expect("second import");
+        assert!(
+            second
+                .text
+                .contains("large file: 2 MB, over the 1 MB limit"),
+            "{}",
+            second.text
+        );
+        // Back to a person, so the share link below is asked as before.
+        crate::nobody::person_answered(&svc, &pid).await;
 
         // A share link waits too; once allowed, the app holds its URL and the agent never sees it.
         std::fs::write(
@@ -6318,14 +7152,14 @@ done
         )
         .await;
         assert!(fixed.ok, "{}", fixed.text);
-        // A warning holds a final render only in a real edit (brief-direction.mjs realEdit: a
-        // brief and 30+ layers): this short sample with no brief is held by errors alone. The gate
-        // reads the full check (pixel rules on) that check kept for this revision.
+        // A warning holds a final render only in a real edit (a
+        // brief and 30+ layers): this short sample with no brief is held by objective errors
+        // alone. The gate reads the full check (pixel rules on) that check kept for this revision.
         let checked = svc
             .call(ToolVerb::Check, json!({ "project": pid }), caller.clone())
             .await
             .expect("check");
-        assert!(checked.text.contains("pure_frame"), "{}", checked.text);
+        assert!(checked.text.contains("default_font"), "{}", checked.text);
         let saved = svc
             .store()
             .get_project(&pid)
@@ -6339,12 +7173,117 @@ done
             saved.revision,
             &saved.document,
             &scene,
-            false,
-            None,
+            &Default::default(),
         )
         .await
         .expect("gate");
         assert_eq!(gate, None);
+
+        // An objective pixel blocking defect (low text contrast on the white background) holds
+        // the final render until fixed.
+        let low_contrast = edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [{ "op": "update_layer", "layer": "Line", "properties": { "color": "#f5f5f5" } }] }),
+        )
+        .await;
+        assert!(low_contrast.ok, "{}", low_contrast.text);
+        let checked_contrast = svc
+            .call(ToolVerb::Check, json!({ "project": pid }), caller.clone())
+            .await
+            .expect("check contrast");
+        assert!(
+            checked_contrast.text.contains("contrast"),
+            "{}",
+            checked_contrast.text
+        );
+        let saved_bad = svc
+            .store()
+            .get_project(&pid)
+            .await
+            .expect("get")
+            .expect("p");
+        let bad_scene = saved_bad.document.scenes[0].clone();
+        let bad_gate = crate::check::final_render_blockers(
+            &svc,
+            &pid,
+            saved_bad.revision,
+            &saved_bad.document,
+            &bad_scene,
+            &Default::default(),
+        )
+        .await
+        .expect("contrast gate");
+        assert!(
+            bad_gate.as_deref().is_some_and(|m| m.contains("contrast")),
+            "expected contrast to block final render, got {bad_gate:?}"
+        );
+        // Another process, as each call of the command line is, reads what this check found.
+        let known = crate::check::final_render_blockers(
+            &ws.service(),
+            &pid,
+            saved_bad.revision,
+            &saved_bad.document,
+            &bad_scene,
+            &crate::check::FinalGate {
+                only_known: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("the kept check");
+        assert!(
+            known.as_deref().is_some_and(|m| m.contains("contrast")),
+            "{known:?}"
+        );
+
+        // A program that cannot run holds it too, and one that runs does not. Without a graphics
+        // adapter neither can be told, so both are refused.
+        for (code, holds) in [
+            ("return vec4f(vec3f(depth(uv)), 1.0);", true),
+            ("return vec4f(0.1, uv.x * 0.1, 0.1, layer(uv).a);", false),
+        ] {
+            let mut document = saved.document.clone();
+            let line = document.scenes[0]
+                .layers
+                .iter_mut()
+                .find(|layer| layer.name == "Line")
+                .expect("the line");
+            let code = format!("fn paint(uv: vec2f) -> vec4f {{ {code} }}");
+            let made = kino_anim::create_program_animation(
+                &code,
+                Default::default(),
+                line,
+                scene.duration,
+                "fx",
+                &Default::default(),
+            );
+            line.animations
+                .push(kino_schema::Animation::Effect(made.expect("a program")));
+            let scene = document.scenes[0].clone();
+            // A revision no check kept: the gate draws the scene itself.
+            let rev = saved_bad.revision + 1000 + u64::from(holds);
+            let gate = crate::check::final_render_blockers(
+                &svc,
+                &pid,
+                rev,
+                &document,
+                &scene,
+                &Default::default(),
+            )
+            .await
+            .expect("program gate");
+            let named = gate
+                .as_deref()
+                .is_some_and(|words| words.contains("program"));
+            let drawn = kino_render_gpu::GpuCompositor::new().is_ok();
+            assert_eq!(named, holds || !drawn, "{code}: {gate:?}");
+        }
+        let restored = edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [{ "op": "update_layer", "layer": "Line", "properties": { "color": "#111111" } }] }),
+        )
+        .await;
+        assert!(restored.ok, "{}", restored.text);
         // The files themselves need FFmpeg, which the agent CI job does not install.
         if std::process::Command::new("ffmpeg")
             .arg("-version")
@@ -6450,6 +7389,17 @@ done
         let carried = std::fs::read_to_string(ws.dir.join("again.credits.json")).expect("carried");
         assert!(carried.contains("\"Pier\""), "{carried}");
         assert!(!ws.dir.join("again.srt").exists() && !ws.dir.join("again.credits.txt").exists());
+        // kino's own file, unchanged, is replaced without asking; a changed one still asks.
+        let agent = CallerContext::for_channel("mcp");
+        let same = json!({ "project": pid, "out": again, "wait": true, "captions": false });
+        let replaced = svc
+            .call(ToolVerb::Render, same.clone(), agent.clone())
+            .await
+            .expect("again");
+        assert!(replaced.text.starts_with("Rendered "), "{}", replaced.text);
+        std::fs::write(&again, b"their own cut").expect("changed");
+        let asked = svc.call(ToolVerb::Render, same, agent).await.expect("asks");
+        assert_eq!(asked.data["status"], json!("awaiting_approval"));
         // A final render that plays a CC BY item says the original's publish line once, with
         // the credits file to paste.
         let waived = edit_call(
@@ -6870,6 +7820,41 @@ done
             "{}",
             board.text
         );
+        // The next call is a board that saves as it stands.
+        let mut ready = board.data["nextCall"]["input"].clone();
+        ready["project"] = json!(pid);
+        ready["dryRun"] = json!(true);
+        let sent = Box::pin(svc.call(ToolVerb::Edit, ready, caller.clone()))
+            .await
+            .expect("the ready board");
+        assert!(sent.ok, "{} | {:?}", sent.text, board.next);
+        // So is the one for a build that also changes the length, longer or shorter.
+        for (length, said) in [(15.0, true), (9.0, false)] {
+            let mut longer = build.clone();
+            longer["ops"].as_array_mut().expect("ops").insert(
+                0,
+                json!({ "op": "update_scene", "properties": { "duration": length } }),
+            );
+            let refused = Box::pin(svc.call(ToolVerb::Edit, longer, caller.clone()))
+                .await
+                .expect("a build of another length");
+            assert_eq!(refused.error_code.as_deref(), Some("board_needed"));
+            let mut ready = refused.data["nextCall"]["input"].clone();
+            ready["project"] = json!(pid);
+            ready["dryRun"] = json!(true);
+            let sent = Box::pin(svc.call(ToolVerb::Edit, ready, caller.clone()))
+                .await
+                .expect("the ready board of another length");
+            assert!(sent.ok, "{} | {:?}", sent.text, refused.next);
+            assert_eq!(
+                sent.data["notes"]
+                    .to_string()
+                    .contains("the scene is now 15 s long, like the board (it was 10 s)"),
+                said,
+                "{}",
+                sent.data["notes"]
+            );
+        }
         let draft = json!({ "project": pid, "quality": "draft", "format": "png" });
         let held = Box::pin(svc.call(ToolVerb::Render, draft, caller.clone()))
             .await
@@ -6910,7 +7895,7 @@ done
         assert!(checked.data.get(crate::check::CHECKED_KEY).is_none());
         let state = svc.agent_state().read(&pid).await.expect("state");
         assert_eq!(state.checked.as_ref().unwrap()["rev"], checked.data["rev"]);
-        // Pixel checks run by default, as the original's; the header says so only when they did not.
+        // Pixel checks run by default; the header notes it only when skipped.
         assert_eq!(checked.data["pixels"], true, "{}", checked.text);
         assert!(checked.text.starts_with("rev "), "{}", checked.text);
         assert!(!checked.text.contains("pixels off"), "{}", checked.text);
@@ -7220,7 +8205,7 @@ done
             .scenes[0];
         assert_eq!((scene.width, scene.height), (720.0, 1280.0));
         // The board's crop takes the new shape: the widest 9:16 window around its old center,
-        // inside its file (service-stops.mjs reframeBoardTo), in one more board revision.
+        // inside its file, in one more board revision.
         assert!(
             redo.text.contains("\nboard: 1 shot (1) re-framed to 9:16, each the widest window around its old crop's center (board r2, rev "),
             "{}",
@@ -7264,6 +8249,7 @@ done
         let pending = svc
             .dashboard_state()
             .request_approval(kino_store::ApprovalRequest {
+                nobody: None,
                 kinds: vec![kino_store::ApprovalKindSpec {
                     kind: "test-kind".to_string(),
                     summary: "a test call".to_string(),
@@ -7326,6 +8312,347 @@ done
         assert!(crate::treatments::pick_left_to_agent(
             state.brief.as_ref().expect("brief")
         ));
+    }
+
+    #[tokio::test]
+    async fn a_stop_nobody_can_answer_goes_on_and_is_never_called_approved() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("no-person");
+        let svc = ws.service();
+        let caller = CallerContext::for_channel("mcp");
+        let pid = create_sample_project(&svc, "Nobody").await;
+        let longer = json!({ "op": "update_scene", "properties": { "duration": 20.0 } });
+        edit_call(&svc, json!({ "project": pid, "ops": [longer] })).await;
+        svc.agent_state()
+            .update(&pid, |draft| {
+                draft
+                    .stops
+                    .push(json!({ "id": "C1", "kind": "rough", "status": "waiting",
+                    "question": "", "askedAt": "", "rev": 2 }));
+            })
+            .await
+            .expect("stop");
+        let answer = |words: &str| {
+            let input = json!({ "project": pid, "action": "answer", "id": "rough", "words": words,
+                "rev": 2, "read_as": "no_person" });
+            svc.call(ToolVerb::Notes, input, caller.clone())
+        };
+        // It needs the task's own line.
+        let short = answer("nobody").await.expect("short");
+        assert!(
+            !short.ok && short.text.contains("word for word"),
+            "{}",
+            short.text
+        );
+        let gone_on = answer("nobody can answer during this run")
+            .await
+            .expect("answer");
+        assert!(gone_on.ok, "{}", gone_on.text);
+        assert_eq!(gone_on.data["read_as"], "no person", "{}", gone_on.data);
+        let state = svc.agent_state().read(&pid).await.expect("state");
+        assert_eq!(crate::stops::unseen_stops(&state), ["rough (C1)"]);
+        assert!(crate::brief_save::said_elsewhere(&state).is_empty());
+        let status = svc
+            .call(ToolVerb::Status, json!({ "project": pid }), caller.clone())
+            .await
+            .expect("status");
+        assert!(
+            status.text.contains("not seen by a person") && !status.text.contains("approved"),
+            "{}",
+            status.text
+        );
+        // No storyboard is saved, so status does not say to ask about one.
+        assert!(!status.text.contains("\"id\":\"board\""), "{}", status.text);
+        // The next stop is recorded by itself, until the person writes in the app.
+        svc.agent_state()
+            .update(&pid, |draft| {
+                draft.brief = Some(json!({ "rev": 1, "fields": {} }));
+                draft.next_stop = 2;
+            })
+            .await
+            .expect("brief");
+        let checkpoint = |kind: &str| {
+            let input = json!({ "project": pid, "action": "checkpoint", "id": kind });
+            svc.call(ToolVerb::Notes, input, caller.clone())
+        };
+        let color = checkpoint("color").await.expect("color");
+        assert!(
+            color.ok && color.text.contains("not seen by a person"),
+            "{}",
+            color.text
+        );
+        let state = svc.agent_state().read(&pid).await.expect("state");
+        assert_eq!(crate::stops::unseen_stops(&state).len(), 2);
+        let note = json!({ "project": pid, "action": "add", "text": "I am back" });
+        let person = CallerContext::for_channel("desktop");
+        let note = svc.call(ToolVerb::Notes, note, person).await.expect("note");
+        assert!(note.ok, "{}", note.text);
+        let sound = checkpoint("sound").await.expect("sound");
+        assert_eq!(sound.data["status"], "waiting_for_you", "{}", sound.text);
+        // A final passes the stops nobody can answer, but not the person's own from the app.
+        svc.agent_state()
+            .update(&pid, |draft| {
+                draft.stops.retain(|stop| stop["kind"] != "sound");
+                crate::nobody::remember(draft, "nobody can answer during this run", "C1");
+            })
+            .await
+            .expect("away");
+        let film = svc.store().get_project(&pid).await.expect("get");
+        let film = film.expect("film");
+        let mut settings = svc.dashboard_state().settings();
+        settings.limits.skip_board_under = 60;
+        for (channel, passed) in [("desktop", 0), ("mcp", 1)] {
+            let caller = CallerContext::for_channel(channel);
+            let on = (film.revision, &film.document);
+            let lines = crate::nobody::pass_open_stops(&svc, &pid, &settings, on, &caller).await;
+            assert_eq!(lines.expect("stops").len(), passed, "{channel}");
+        }
+    }
+
+    /// A long final asks before any check, its answer starts the job and returns, a second start
+    /// joins it, and with nobody there the next one goes on by itself.
+    #[tokio::test]
+    async fn a_long_final_asks_first_and_its_answer_starts_one_job() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("long-final");
+        let svc = ws.service();
+        let mut settings = svc.dashboard_state().settings();
+        settings.limits.final_render_frames = 10;
+        svc.dashboard_state()
+            .replace_settings(settings)
+            .await
+            .expect("settings");
+        let agent = CallerContext::for_channel("mcp");
+        let pid = create_sample_project(&svc, "Long").await;
+        let logo = place_logo(&ws, &svc, &pid).await;
+        let set_up = json!({ "project": pid, "ops": [
+            { "op": "update_scene", "properties": { "duration": 1.0, "width": 320, "height": 180, "background": "#203040" } },
+            { "op": "add_layer", "layerType": "text", "name": "Line", "properties": {
+                "text": "Hello there", "fontFamily": "Inter", "fontSize": 24, "color": "#ffffff" } },
+            { "op": "add_layer", "layerType": "text", "name": "Fine", "properties": {
+                "text": "Fine print", "fontFamily": "Inter", "fontSize": 3, "x": 40, "y": 140 } },
+        ] });
+        assert!(edit_call(&svc, set_up).await.ok);
+        let out = ws.dir.join("long.mp4");
+        let render = json!({ "project": pid, "quality": "final", "out": out });
+        let start = || svc.call(ToolVerb::Render, render.clone(), agent.clone());
+        // A finding the check would refuse is open: the approval is still asked first.
+        let asked = start().await.expect("ask");
+        assert_eq!(asked.data["status"], "awaiting_approval", "{}", asked.text);
+        let next = asked.next.as_deref().unwrap_or_default();
+        assert!(next.contains("no_person"), "{next}");
+        let fix = json!({ "project": pid, "ops": [
+            { "op": "delete_layer", "layer": "Fine" },
+            { "op": "waive_check", "code": "default_font", "target": "*", "reason": "the brand font is Inter" },
+        ] });
+        assert!(edit_call(&svc, fix).await.ok);
+        if std::process::Command::new("ffmpeg")
+            .arg("-version")
+            .output()
+            .is_err()
+        {
+            eprintln!("skipping the render half: no ffmpeg on PATH");
+            return;
+        }
+        let asked = start().await.expect("ask again");
+        let on_approval = |action: &str, id: &Value| {
+            let input = json!({ "project": pid, "action": action, "job": id });
+            svc.call(ToolVerb::Render, input, agent.clone())
+        };
+        // `wait` and `cancel` take the approval's id: it still waits, then it is withdrawn.
+        let waiting = on_approval("wait", &asked.data["id"]).await.expect("wait");
+        assert_eq!(waiting.data["status"], "pending", "{}", waiting.text);
+        let gone = on_approval("cancel", &asked.data["id"])
+            .await
+            .expect("cancel");
+        assert_eq!(gone.data["status"], "canceled", "{}", gone.text);
+        let answer = |id: &Value| {
+            json!({ "project": pid, "action": "answer", "id": id,
+                "words": "nobody can answer during this run", "read_as": "no_person" })
+        };
+        // An approval that no longer waits does not record that nobody is there.
+        let late = svc
+            .call(ToolVerb::Notes, answer(&asked.data["id"]), agent.clone())
+            .await
+            .expect("late answer");
+        assert!(!late.ok, "{}", late.text);
+        let asked = start().await.expect("ask a third time");
+        assert_eq!(asked.data["status"], "awaiting_approval", "{}", asked.text);
+        let answer = answer(&asked.data["id"]);
+        let going = svc
+            .call(ToolVerb::Notes, answer, agent.clone())
+            .await
+            .expect("answer");
+        assert!(
+            going.ok && going.text.contains("not seen by a person"),
+            "{}",
+            going.text
+        );
+        let (_, job) = (going.text)
+            .split_once(r#"render {action:"wait", job:""#)
+            .expect("the job's call");
+        let (job, _) = job.split_once('"').expect("its id");
+        let joined = start().await.expect("join");
+        assert!(joined.text.contains(job), "{job}: {}", joined.text);
+        let wait = json!({ "project": pid, "action": "wait", "job": job });
+        let done = svc
+            .call(ToolVerb::Render, wait, agent.clone())
+            .await
+            .expect("wait");
+        assert!(done.ok && done.text.contains(", 1.0 s, "), "{}", done.text);
+        assert!(
+            done.text.contains("No person saw: ") && done.text.contains("the final approval (Q"),
+            "{}",
+            done.text
+        );
+        let known = svc.dashboard_state().approvals(Some(&pid));
+        assert!(known.iter().all(|a| a.status != "approved"), "{known:?}");
+        // The approval's id finds the job it started.
+        let same = on_approval("wait", &asked.data["id"]).await.expect("wait");
+        assert_eq!(same.data["job"]["id"], job, "{}", same.text);
+        // The person is back and allows the same revision again: that film was seen.
+        let state = svc.agent_state();
+        state
+            .update(&pid, crate::nobody::person_is_here)
+            .await
+            .expect("back");
+        let again = start().await.expect("ask the person");
+        let allow = json!({ "project": pid, "action": "approve", "id": again.data["id"] });
+        let person = CallerContext::for_channel("desktop");
+        let allowed = svc
+            .call(ToolVerb::Notes, allow, person)
+            .await
+            .expect("allow");
+        assert!(allowed.ok, "{}", allowed.text);
+        let seen = on_approval("wait", &again.data["id"]).await.expect("wait");
+        assert!(
+            seen.ok && !seen.text.contains("the final approval (Q"),
+            "{}",
+            seen.text
+        );
+        // The answer names the picture from disk nobody credited, with the call that does it.
+        assert!(
+            done.text
+                .contains(r#"No credit: "logo.svg" came from outside"#)
+                && done.text.contains(&logo),
+            "{}",
+            done.text
+        );
+    }
+
+    /// Imports a picture from disk with no credit and puts it in the video: its media id.
+    async fn place_logo(ws: &TempWorkspace, svc: &AgentService, pid: &str) -> String {
+        let file = ws.dir.join("logo.svg");
+        let square = r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" fill="#fff"/></svg>"##;
+        std::fs::write(&file, square).expect("svg");
+        let made = crate::media_import::import_for_project(svc, &file, None, Some(pid.to_string()))
+            .await
+            .expect("import");
+        let place = json!({ "op": "add_layer", "layerType": "image", "name": "Logo", "properties":
+            { "src": made.record.src, "x": 250, "y": 20, "width": 40, "height": 40 } });
+        let placed = edit_call(svc, json!({ "project": pid, "ops": [place] })).await;
+        assert!(placed.ok, "{}", placed.text);
+        made.record.id
+    }
+
+    #[tokio::test]
+    async fn a_file_from_disk_takes_its_credit_at_import_or_in_an_edit() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("disk-credit");
+        let svc = ws.service();
+        let pid = create_sample_project(&svc, "Credit").await;
+        let logo = place_logo(&ws, &svc, &pid).await;
+        let song = ws.dir.join("song.wav");
+        let quiet = vec![0.1; 4_800];
+        let audio = kino_audio::StereoAudio::new(quiet.clone(), quiet, 48_000, 4_800, 2);
+        kino_audio::write_wav_file(&song, &audio, kino_audio::WavSampleFormat::Pcm16).expect("wav");
+        let who = json!({ "title": "Night Drive", "maker": "A. Person", "license": "CC BY 4.0",
+            "link": "https://example.com/v" });
+        let import = json!({ "project": pid, "action": "import", "file": song, "credit": who });
+        let agent = CallerContext::for_channel("mcp");
+        let made = svc
+            .call(ToolVerb::Project, import, agent)
+            .await
+            .expect("import");
+        assert!(
+            made.text.contains("credit kept with the file: "),
+            "{}",
+            made.text
+        );
+        let place = json!({ "op": "add_layer", "layerType": "audio", "name": "Song",
+            "properties": { "src": made.data["media"]["src"] } });
+        assert!(
+            edit_call(&svc, json!({ "project": pid, "ops": [place] }))
+                .await
+                .ok
+        );
+
+        let credits = || async {
+            let saved = svc
+                .store()
+                .get_project(&pid)
+                .await
+                .expect("get")
+                .expect("p");
+            let media = svc.media().read_all_records().expect("media");
+            let scene = saved.document.scenes[0].id.as_str();
+            let facts = crate::publish::sources_of(&saved.document, &media, &[], &[scene], None);
+            let unknown: Vec<String> = facts.unknown.iter().map(|(id, _)| id.clone()).collect();
+            (
+                saved.revision,
+                unknown,
+                crate::publish::credits_text(&facts),
+            )
+        };
+        // The same file imported again keeps its credit, and takes what the new call adds.
+        for (more, line) in [
+            (json!(null), "\"Night Drive\" by A. Person, CC BY 4.0"),
+            (
+                json!({ "maker": "A. N. Person" }),
+                "\"Night Drive\" by A. N. Person, CC BY 4.0",
+            ),
+        ] {
+            let again = json!({ "project": pid, "action": "import", "file": song, "credit": more });
+            let made = svc
+                .call(ToolVerb::Project, again, CallerContext::for_channel("mcp"))
+                .await
+                .expect("import again");
+            assert_eq!(
+                made.data["media"]["credit"]["line"],
+                format!("{line} (https://example.com/v)"),
+                "{}",
+                made.text
+            );
+        }
+        let (rev, unknown, text) = credits().await;
+        assert_eq!(unknown, [logo]);
+        assert!(
+            text.contains("\"Night Drive\" by A. Person, CC BY 4.0")
+                && text.contains("https://example.com/v"),
+            "{text}"
+        );
+        // An edit credits what a layer plays. The video did not change, so its revision stays.
+        let add = json!({ "op": "credit", "layer": "Logo",
+            "credit": { "title": "Mark", "maker": "B. Person", "license": "CC BY 4.0" } });
+        let dry = json!({ "project": pid, "dry_run": true, "ops": [add] });
+        assert!(edit_call(&svc, dry).await.ok);
+        assert_eq!(credits().await.1.len(), 1);
+        let added = edit_call(&svc, json!({ "project": pid, "ops": [add] })).await;
+        assert!(added.ok, "{}", added.text);
+        let (same_rev, unknown, text) = credits().await;
+        assert_eq!((same_rev, unknown.len()), (rev, 0), "{}", added.text);
+        assert!(text.contains("\"Mark\" by B. Person"), "{text}");
+        // The same edit may delete the layer it credits: the file keeps the credit.
+        let own = json!({ "op": "credit", "layer": "Logo", "credit": "own" });
+        let gone = json!({ "op": "delete_layer", "layer": "Logo" });
+        let both = edit_call(&svc, json!({ "project": pid, "ops": [own, gone] })).await;
+        assert!(both.ok, "{}", both.text);
+        let media = svc.media().read_all_records().expect("media");
+        let kept = media.iter().find(|m| m.name.as_deref() == Some("logo.svg"));
+        assert_eq!(
+            kept.expect("logo").extra["credit"]["license"],
+            crate::publish::OWN_WORK
+        );
     }
 
     #[tokio::test]
@@ -7510,8 +8837,7 @@ done
         let shown = status(pid.clone()).await.expect("status");
         let line = crate::deck_notes::deck_line(&deck);
         assert!(shown.text.lines().any(|one| one == line), "{}", shown.text);
-        // With a settled brief and its treatment picked, status deals the deck and the call's one
-        // bookkeeping write keeps it; the next status shows the same hand.
+        // Nobody is dealt a hand they did not ask for; once asked for, every status shows it.
         let fresh = create_sample_project(&svc, "Deck Status").await;
         let brief =
             json!({ "rev": 1, "confirmedRev": 1, "treatments": { "picked": { "index": 0 } } });
@@ -7519,10 +8845,15 @@ done
             .update(&fresh, |state| state.brief = Some(brief))
             .await
             .expect("brief");
+        let none = status(fresh.clone()).await.expect("status");
+        assert!(!none.text.contains("deck ("), "{}", none.text);
+        notes(json!({ "project": fresh, "action": "deck" }))
+            .await
+            .expect("asked for a deck");
         let first = status(fresh.clone()).await.expect("status");
         assert!(first.data.get(crate::deck_notes::DEALT_KEY).is_none());
         let dealt_now = svc.agent_state().read(&fresh).await.expect("state");
-        let dealt_now = dealt_now.deck.expect("status dealt a deck");
+        let dealt_now = dealt_now.deck.expect("the deck asked for");
         let line = crate::deck_notes::deck_line(&dealt_now);
         assert!(first.text.lines().any(|one| one == line), "{}", first.text);
         let second = status(fresh.clone()).await.expect("status");
@@ -7531,7 +8862,7 @@ done
             "{}",
             second.text
         );
-        // A brief read deals the deck the same way (notesBrief) and reads back with it.
+        // A brief reads back with the deck its project asked for.
         let briefed = create_sample_project(&svc, "Deck Brief").await;
         let settled =
             json!({ "rev": 1, "confirmedRev": 1, "treatments": { "picked": { "index": 0 } } });
@@ -7539,11 +8870,14 @@ done
             .update(&briefed, |state| state.brief = Some(settled))
             .await
             .expect("brief");
+        notes(json!({ "project": briefed, "action": "deck" }))
+            .await
+            .expect("asked for a deck");
         let read = notes(json!({ "project": briefed, "action": "brief" }))
             .await
             .expect("brief read");
         let kept = svc.agent_state().read(&briefed).await.expect("state");
-        let kept = kept.deck.expect("the brief read dealt a deck");
+        let kept = kept.deck.expect("the deck asked for");
         let line = crate::deck_notes::deck_line(&kept);
         assert!(read.text.lines().any(|one| one == line), "{}", read.text);
         assert_eq!(read.data["deck"]["line"], json!(line));
@@ -7866,9 +9200,15 @@ done
             (refused.code.as_str(), refused.message.as_str()),
             (
                 "move_needed",
-                "board refused: no designed move on the hook or payoff (shots 1, 3). Give one of shots 1, 3 a designed move {kind, name, ref} (library {topic:\"moves\"}), then ask again; every other shot can stay a plain cut (move {none:\"cut\"}). Fits: shot 1 (hook, footage): camera window-punch-in (phone-film@3.13) or camera frame reframe (agent-launch@11.25); shot 3 (payoff, last shot): type logo-settle a quiet end (agent-launch@50.4) or transition whip (calendar-launch@19.95)."
+                "board refused: no designed move on the hook or payoff (shots 1, 3). Give one of shots 1, 3 a move of its own {kind:\"drawn\", own:\"<what happens, made of what>\"} (built as a GPU program), or a designed one {kind, name, ref} (library {topic:\"moves\"}), then ask again; every other shot can stay a plain cut (move {none:\"cut\"}). A film meant to be plain says why on one of them instead (move {none:\"<3 words or more>\"}). Fits: shot 1 (hook, footage): camera window-punch-in (phone-film@3.13) or camera frame reframe (agent-launch@11.25); shot 3 (payoff, last shot): type logo-settle as a quiet end (agent-launch@50.4) or transition whip (calendar-launch@19.95)."
             )
         );
+        // A written reason to stay plain is a choice made, as a documentary makes it.
+        let mut quiet = board_a.shots.clone();
+        quiet[0].move_spec = Some(kino_schema::BoardMove::Plain {
+            none: "quiet documentary, plain cuts".into(),
+        });
+        assert!(crate::move_picks::moves_needed(&quiet, &Default::default(), None).is_none());
         let mut board_a = board_a;
         board_a.shots[0].move_spec = Some(kino_schema::BoardMove::Designed {
             kind: kino_schema::BoardMoveKind::Camera,
@@ -8177,10 +9517,15 @@ done
         let borrow = json!({ "ops": [{ "op": "borrow_rhythm", "ref": id }] });
         let missing = call(ToolVerb::Library, save.clone()).await.expect("save");
         assert!(
-            missing.text.contains("(yt-dlp is not installed") && missing.data["strips"] == 0,
+            !missing.ok
+                && missing
+                    .text
+                    .contains("was not saved, kino has no frame of it (yt-dlp is not installed"),
             "{}",
             missing.text
         );
+        let state = svc.agent_state().read(&pid).await.expect("state");
+        assert!(crate::references::saved_refs(&state).saved.is_empty());
         let refused = call(ToolVerb::Library, measure.clone()).await.unwrap_err();
         assert!(
             refused
@@ -8239,13 +9584,13 @@ done
             })
             .collect();
         let page = ws.dir.join("page.json");
-        let described =
-            json!({ "id": "dQw4w9WgXcQ", "title": "Never", "duration": 200.0, "heatmap": heatmap });
+        let described = json!({ "id": "dQw4w9WgXcQ", "title": "Never", "channel": "Rick", "duration": 200.0, "heatmap": heatmap });
         std::fs::write(&page, described.to_string()).expect("page");
         let script = format!(
-            "#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = --dump-json ]; then echo page >> '{log}'; cat '{}'; exit 0; fi\ndone\necho run >> '{log}'\nprev=''\nfor a in \"$@\"; do\n  if [ \"$prev\" = -o ]; then out=\"$a\"; fi\n  prev=\"$a\"\ndone\ncp '{}' \"$(dirname \"$out\")/clip.mp4\"\n",
+            "#!/bin/sh\ncase \"$*\" in *--no-simulate*) ;; *) echo page >> '{log}'; cat '{}'; exit 0;; esac\necho run >> '{log}'\nprev=''\nfor a in \"$@\"; do\n  if [ \"$prev\" = -o ]; then out=\"$a\"; fi\n  prev=\"$a\"\ndone\ncp '{}' \"$(dirname \"$out\")/clip.mp4\"\ncat '{}'\n",
             page.display(),
             clip.display(),
+            page.display(),
             log = log.display(),
         );
         std::fs::write(&stub, script).expect("stub");
@@ -8253,6 +9598,9 @@ done
         let saved = call(ToolVerb::Library, save).await.expect("save");
         assert!(saved.data["strips"].as_u64() >= Some(1), "{}", saved.text);
         assert!(ws.dir.join("inspire/clips/dQw4w9WgXcQ.mp4").is_file());
+        // No search found it first, so its name and maker come from its page.
+        let named = crate::references::read_record(&ws.dir, id).expect("record");
+        assert_eq!((&*named.title, &*named.channel), ("Never", "Rick"));
         // The scan keeps its dark share (darkShare): the blue half is dark, the red half is not.
         let look = crate::references::read_record(&ws.dir, id).and_then(|r| r.look);
         let dark = look.and_then(|look| look.dark_share).expect("dark share");
@@ -8288,7 +9636,8 @@ done
             again.text
         );
         let runs = std::fs::read_to_string(&log).expect("log");
-        assert_eq!(runs.lines().count(), 1, "downloaded once");
+        let downloads = runs.lines().filter(|l| *l == "run").count();
+        assert_eq!(downloads, 1, "downloaded once");
         let lent = call(ToolVerb::Edit, borrow).await.expect("edit");
         assert!(
             lent.ok && lent.text.contains("borrow_rhythm from yt:dQw4w9WgXcQ"),
@@ -8331,7 +9680,12 @@ done
         for _ in 0..2 {
             let view = call(ToolVerb::Library, read.clone()).await.expect("read");
             let lines: Vec<&str> = view.text.lines().collect();
-            assert_eq!(lines.len(), 3, "{}", view.text);
+            assert!(lines.len() >= 3, "{}", view.text);
+            assert!(
+                view.text.contains("dna yt:dQw4w9WgXcQ"),
+                "expected compact RefDna readout in {}",
+                view.text
+            );
             assert_eq!(
                 lines[1],
                 "most replayed (viewers' public graph, 100 parts of 2 s, graph median 0.2, a hump rises 0.1 over it (a starting guess), it spans 200 s, the video 212 s): 102-108 s top 0.9 (past the 1.8 s kino measured) · at the start, apart: 0-2 s top 1 (kino measured 0-1.8 s of it: 2 shots, median 0.92 s)"
@@ -8343,10 +9697,31 @@ done
         assert_eq!(
             runs.lines().filter(|l| *l == "page").count(),
             1,
-            "asked once"
+            "the downloads say the name; the graph is asked once"
         );
         let entry = &crate::inspire::list_cached_refs(&ws.dir)[0];
         assert!(entry["replayAt"].is_string() && entry["replay"]["values"].as_array().is_some());
+
+        // One call saves two references, each with its own plain-word take.
+        let two = json!({ "topic": "inspire", "name": format!("save {id} yt:aqz-KE-bpKQ"),
+            "take": "hard cut in the middle | big block letters" });
+        let both = call(ToolVerb::Library, two).await.expect("two");
+        assert!(both.ok, "{}", both.text);
+        let state = svc.agent_state().read(&pid).await.expect("state");
+        let kept = crate::references::saved_refs(&state);
+        assert_eq!(kept.saved, [id, "yt:aqz-KE-bpKQ"]);
+        assert!(kept.takes["yt:aqz-KE-bpKQ"].ends_with("big block letters"));
+        // The plain list names what this video saved, each with its maker.
+        let list = call(ToolVerb::Library, json!({ "topic": "inspire" }))
+            .await
+            .expect("list");
+        let saved = list.text.split("saved for this video:").nth(1);
+        let saved = saved.unwrap_or_default().lines().skip(1).take(2);
+        assert!(
+            saved.clone().count() == 2 && saved.clone().all(|line| line.contains("\" by ")),
+            "{}",
+            list.text
+        );
     }
 
     /// inspire {kind:"sounds"} asks yt-dlp (a stub here) for 20 "<words> sound effect" results,
@@ -8751,6 +10126,27 @@ done
         );
         let chosen = look(json!({ "mode": "frame", "times": "1, 2" })).await;
         assert_eq!(chosen.expect("times").data["times"], json!([1.0, 2.0]));
+        // Full detail: a frame at the video's own width, and a part of it at 100 percent.
+        let size = |shown: &ToolResponse| {
+            image::image_dimensions(shown.data["path"].as_str().expect("path")).expect("size")
+        };
+        let whole = look(json!({ "mode": "frame", "t": 2, "width": 1920 })).await;
+        assert_eq!(size(&whole.expect("whole")), (1920, 1080));
+        let part = json!({ "mode": "frame", "t": 2, "crop": [90, 90, 220, 121] });
+        let part = look(part).await.expect("part");
+        assert_eq!(size(&part), (220, 121), "{}", part.text);
+        let pixels = image::open(part.data["path"].as_str().expect("path")).expect("png");
+        let pixels = pixels.to_rgba8();
+        let red = |x| {
+            let [r, g, b, _] = pixels.get_pixel(x, 50).0;
+            r > 200 && g < 60 && b < 60
+        };
+        assert!(!red(6) && red(13), "the box starts at 10");
+        // Tiles as wide as asked, every 1.5 seconds.
+        let wide = json!({ "mode": "frames", "from": 0, "to": 3, "every": 1.5, "width": 900 });
+        let wide = look(wide).await.expect("wide");
+        assert_eq!(wide.data["times"], json!([0.0, 1.5, 3.0]));
+        assert!(wide.text.contains("tiles 900x506"), "{}", wide.text);
         let strip = look(json!({ "mode": "strip", "anim": "box.in" })).await;
         let strip = strip.expect("strip");
         assert_eq!(strip.data["times"], json!([1.0, 1.1, 1.2, 1.3, 1.4, 1.5]));
@@ -8781,6 +10177,12 @@ done
             assert!(sound.text.contains("\nmix check: passed"), "{}", sound.text);
             assert!(sound.data["images"][0]["data"].is_string());
         }
+        let silent = look(json!({ "mode": "audio" })).await.expect("no sound");
+        assert!(
+            silent.text.starts_with("nothing sounds here"),
+            "{}",
+            silent.text
+        );
         let lines = look(json!({ "mode": "motion", "ref": "lines" }))
             .await
             .expect("lines heard");
@@ -9002,7 +10404,7 @@ done
         }))
         .expect("report");
         let other_facts = crate::check_facts::CheckFacts::default();
-        svc.keep_full_check(&pid, rev, None, &other_facts, &report);
+        svc.keep_full_check(&pid, rev, &entry.document, None, &other_facts, &report);
         let drift_of = async |checked: u64| {
             let set = |state: &mut kino_store::AgentState| {
                 state.checked = Some(json!({ "rev": checked }));
@@ -9032,13 +10434,36 @@ done
             "{}",
             versus.text
         );
+        // The two shots of the reference are one change of picture in 2 s, and a stretch of the
+        // edit runs beside it.
+        assert!(
+            versus.text.contains("two-shots 0.5 (0.5)"),
+            "{}",
+            versus.text
+        );
+        let running = json!({ "mode": "versus", "from": 0, "to": 2, "ref": "two-shots@0" });
+        let running = look(running).await.expect("running versus");
+        assert_eq!(
+            running.data["newPictures"]["theirs"],
+            json!(0.5),
+            "{}",
+            running.text
+        );
+        assert!(
+            running
+                .text
+                .contains("two-shots 0.0 to 2.0 s: 0.5 new pictures a second, at 1.00."),
+            "{}",
+            running.text
+        );
+        assert!(running.data["images"][0]["data"].is_string());
         // Versus reads the whole video: a moment past the first scene is drawn in the next one.
         let (mut one, mut two) = (scene.clone(), scene.clone());
         (one.duration, two.duration) = (2.0, 3.0);
         assert_eq!(references::scene_at(&[&one, &two], 3.5), (1, 1.5));
         assert_eq!(references::scene_at(&[&one, &two], 1.0), (0, 1.0));
-        // Rows paired by place and kind of shot (versus.mjs): the header counts them, each row
-        // says why its moment; their flat red and blue frames have no edges to compare softness.
+        // Rows paired by place and kind of shot: the header counts them, each row
+        // says why its moment; a reference saved for its pacing is not compared on its light.
         assert!(
             versus
                 .text
@@ -9048,8 +10473,7 @@ done
             versus.text
         );
         assert!(
-            versus.text.contains("\nsoftness: not compared, ")
-                && versus.text.contains("\naccent: "),
+            !versus.text.contains("\nsoftness: ") && !versus.text.contains("\naccent: "),
             "{}",
             versus.text
         );
@@ -9089,7 +10513,7 @@ done
         let late = gate("test").await.expect_err("saved after the build");
         assert_eq!(
             late.text,
-            "References saved after building do not count: none of the 1 saved was saved or studied before the first build (rev 2), so none shaped this edit."
+            "This edit was built without references: none was saved or studied before the first build (rev 2), and one saved now does not count."
         );
         assert_eq!(
             late.data["nextCall"]["input"]["ops"][0]["op"],
@@ -9258,6 +10682,35 @@ done
             { "text": "friend.", "start": 1.3, "end": 1.8, "p": 0.95 },
         ] });
         crate::audio_measure::keep(&file, &format!(".words-{model}"), &words);
+        // More chosen times than one picture holds: the rest is named, with the call that draws it.
+        let times: Vec<f64> = (0..30).map(|i| f64::from(i) / 10.0).collect();
+        let many = look(json!({ "mode": "source", "layer": "moving.mp4", "times": times })).await;
+        let many = many.expect("source at times");
+        let rest =
+            "look {mode:\"source\", layer:\"moving.mp4\", times:[2.4, 2.5, 2.6, 2.7, 2.8, 2.9]}";
+        assert_eq!(many.next.as_deref(), Some(rest));
+        assert!(
+            many.text
+                .contains("not drawn: 6 more times (24 a picture); look {"),
+            "{}",
+            many.text
+        );
+        // Words over an imported film: without the image model it says what is missing, and the
+        // next call shows the film's pictures.
+        let words = json!({ "topic": "footage", "scan": "moving.mp4", "want": "a red square" });
+        let words = call(ToolVerb::Library, words).await.expect("words");
+        assert_eq!(words.error_code.as_deref(), Some("unavailable"));
+        assert!(
+            words
+                .text
+                .contains("\"a red square\" was not looked for in moving.mp4. The image model "),
+            "{}",
+            words.text
+        );
+        assert_eq!(
+            words.next.as_deref(),
+            Some("look {\"mode\":\"source\",\"layer\":\"moving.mp4\"}")
+        );
         let said = look(json!({ "mode": "source", "layer": "moving.mp4" }))
             .await
             .expect("source of one clip");
@@ -9518,6 +10971,30 @@ done
             .await
             .expect("board in the edit");
         assert!(board.text.contains(" s at "), "{}", board.text);
+        // A film of a minute or more: all of it on one sheet of its key frames, or a part of it.
+        let film = ws.dir.join("film.mp4");
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "lavfi", "-i"])
+            .args(["testsrc2=s=160x90:d=80:r=5", "-g", "5"])
+            .args(["-pix_fmt", "yuv420p"])
+            .arg(&film)
+            .status();
+        assert!(made.is_ok_and(|status| status.success()));
+        let import = json!({ "action": "import", "file": film });
+        call(ToolVerb::Project, import).await.expect("import");
+        for (from, to) in [(0.0, 80.0), (20.0, 60.0)] {
+            let mut ask = json!({ "mode": "source", "layer": "film.mp4" });
+            if to < 80.0 {
+                ask["from"] = json!(from);
+                ask["to"] = json!(to);
+            }
+            let sheet = look(ask).await.expect("film");
+            let times: Vec<f64> = serde_json::from_value(sheet.data["times"].clone()).unwrap();
+            assert!(sheet.text.contains(" on one sheet, "), "{}", sheet.text);
+            assert!(times.len() > 30 && times.is_sorted(), "{times:?}");
+            assert!((times[0] - from).abs() < 2.0, "{times:?}");
+            assert!((times[times.len() - 1] - to).abs() < 2.0, "{times:?}");
+        }
     }
 
     #[tokio::test]
@@ -9574,7 +11051,7 @@ done
         let text = std::fs::read_to_string(critique.data["packet"].as_str().expect("packet.txt"));
         let text = text.expect("read");
         assert!(text.starts_with("Video s1, 5 s"));
-        // The motion trace from the model ends the packet, as the original's does.
+        // The motion trace from the quality model ends the critique packet.
         let trace = text
             .split_once("Motion trace (from the model, 0.5 s a line):\nmotion s1 0\u{2013}5s")
             .map(|(_, rest)| rest);
@@ -9684,6 +11161,76 @@ done
             .iter()
             .filter_map(|f| f["rule"].as_str().map(str::to_string))
             .collect()
+    }
+
+    /// `look source` names the pairs once there are two videos, the pairs come as a picture with
+    /// codes, and `match_cut` puts one in the scene. Two clips with the same lines in other
+    /// colors match without the kino-measure helper too.
+    #[tokio::test]
+    async fn two_clips_that_line_up_are_found_and_cut_together() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("match-cut");
+        let svc = &ws.service();
+        let created = svc.store().create_project(create_document(), None).await;
+        let pid = created.expect("project").document.id;
+        let call = |verb: ToolVerb, mut input: Value| {
+            input["project"] = json!(pid);
+            async move {
+                let caller = CallerContext::for_channel("test");
+                svc.call(verb, input, caller).await.expect("an answer")
+            }
+        };
+        let pairs_call = r#"look {"mode":"source","pairs":true}"#;
+        for (name, hue) in [("red", 0), ("blue", 140)] {
+            let file = ws.dir.join(format!("{name}.mp4"));
+            let picture = format!("testsrc=s=320x180:d=4:r=12,hue=h={hue}");
+            let made = std::process::Command::new("ffmpeg")
+                .args(["-v", "error", "-f", "lavfi", "-i", &picture])
+                .args(["-pix_fmt", "yuv420p"])
+                .arg(&file)
+                .status();
+            assert!(made.is_ok_and(|status| status.success()));
+            call(
+                ToolVerb::Project,
+                json!({ "action": "import", "file": file }),
+            )
+            .await;
+            let source = call(ToolVerb::Look, json!({ "mode": "source" })).await;
+            let named = source.next.as_deref() == Some(pairs_call);
+            assert_eq!(named, name == "blue", "{:?}", source.next);
+        }
+        let found = call(ToolVerb::Look, json!({ "mode": "source", "pairs": true })).await;
+        assert!(found.text.contains("\nC1 "), "{}", found.text);
+        let picture = found.data["path"].as_str().expect("a picture");
+        assert!(std::path::Path::new(picture).is_file());
+        assert!(found.next.is_some_and(|next| next.contains("match_cut")));
+
+        let ops = json!([
+            { "op": "add_layer", "layerType": "text", "name": "title", "text": "Hi" },
+            { "op": "match_cut", "pair": "C1", "at": 1 },
+            { "op": "match_cut", "from": { "layer": "c1-in" }, "to": { "clip": "red.mp4", "t": 1 }, "at": 2 },
+        ]);
+        let made = call(ToolVerb::Edit, json!({ "ops": ops })).await;
+        assert!(made.ok, "{}", made.text);
+        let saved = svc.store().get_project(&pid).await.expect("read");
+        let scene = saved.expect("project").document.scenes.remove(0);
+        let layers: Vec<(&str, f64, f64)> = scene
+            .layers
+            .iter()
+            .map(|l| (l.name.as_str(), l.media_start, l.media_duration))
+            .collect();
+        assert_eq!(layers.len(), 4, "{layers:?}");
+        assert_eq!((layers[0].0, layers[0].1 + layers[0].2), ("c1-out", 1.0));
+        assert_eq!(layers[1], ("c1-in", 1.0, 1.0));
+        // The second cut leaves the first one as it was, though that one needed no correction.
+        assert_eq!(
+            found.data["pairs"][0]["to"]["t"],
+            scene.layers[1].media_offset
+        );
+        assert_eq!((layers[2].0, layers[2].1), ("red-in", 2.0));
+        assert_eq!(layers[3].0, "title");
+        let seen = json!({ "mode": "frame", "times": [0.9667, 1, 1.9667, 2] });
+        assert!(call(ToolVerb::Look, seen).await.ok);
     }
 
     #[tokio::test]
@@ -9831,7 +11378,7 @@ done
             json!([{ "at": 3.0, "kinds": ["type", "made"], "words": words }])
         );
         assert_eq!(state.extra["references"]["labelsRev"], 1);
-        // The check's line carries the fix with its ready calls, as the original's finding line.
+        // The check finding line carries the auto-fix with ready calls.
         let text = svc
             .call(
                 ToolVerb::Check,
@@ -9876,7 +11423,7 @@ done
             svc.call(ToolVerb::Library, input, CallerContext::for_channel("test"))
         };
         let copied = copy(format!("copy {pid}")).await.expect("copy");
-        let take = "library {topic:\"inspire\", name:\"save r1\", take:\"<structure, pacing, type, transitions or sound: what this edit takes>\"}";
+        let take = "library {topic:\"inspire\", name:\"save r1\", take:\"<structure, pacing, type, color, transitions or sound: what this edit takes>\"}";
         assert_eq!(
             copied.text,
             format!(
@@ -10160,7 +11707,7 @@ done
             "Hold the line!",
             "hold the LINE"
         ));
-        // Accents fold as the original's NFKD: "cafe" finds "Café", and the other way round.
+        // NFKD accent folding: "cafe" matches "Café" and vice versa.
         assert!(crate::footage_words::said_matches(
             "Un café, señor",
             "cafe senor"
@@ -10359,7 +11906,7 @@ done
             "{}",
             unmeasured.text
         );
-        // The video's song: its saved beats and shape say how many shots it needs (needs.mjs).
+        // The video's song: its saved beats and shape say how many shots it needs.
         assert_eq!(crate::footage_needs::song_needs(&svc, &pid).await, None);
         let song_id = "60-0001.wav";
         let song_record: kino_store::MediaRecord = serde_json::from_value(json!({
@@ -10398,7 +11945,7 @@ done
             "The song (120 bpm) needs about 18 shots: 10 on the drop (a cut every 2 beats, high motion), 8 on builds and lyrics (every 4 to 8 beats, calm faces). Import 1.5x: about 27."
         );
 
-        // The scan needs a JavaScript runtime for yt-dlp, as the original's does.
+        // YouTube scans require a runtime (deno, node, or bun) for yt-dlp.
         let runtime = crate::ref_fetch::js_runtime(&crate::ref_fetch::tool_folders());
         if runtime.is_some() {
             let scanned = Box::pin(call(json!({ "topic": "footage", "scan": "F3" }))).await;
@@ -10413,7 +11960,8 @@ done
             );
             let asked = std::fs::read_to_string(&log).expect("log");
             assert!(
-                asked.contains("-S res:360") && asked.contains("--download-sections *0-6 "),
+                // The whole video is one plain download, not a stretch read through ffmpeg.
+                asked.contains("-S res:360") && !asked.contains("--download-sections"),
                 "{asked}"
             );
             let saved = crate::footage_scans::read_scan(&ws.dir, "yt-vidAAAAAAA1").expect("scan");
@@ -10431,6 +11979,7 @@ done
                     && ws.dir.join("footage/scans/yt-vidAAAAAAA1.jpg").is_file(),
                 "{saved}"
             );
+            assert_eq!(saved["stills"].as_array().map(Vec::len), Some(shots.len()));
             let look = json!({ "mode": "source", "ref": "F3", "project": pid });
             let looked = svc
                 .call(ToolVerb::Look, look, CallerContext::for_channel("test"))
@@ -10882,7 +12431,7 @@ done
         assert!(!text.contains("is waived 6 times"), "{text}");
         assert!(text.contains("\ntechniques: "), "{text}");
         assert!(
-            text.contains("\nreturns: shot Clip 1 (file 0s) at 0 3 ×2 · first 1 s and last frame share: shot Clip 1 (file 0s)\nmade: 0% of the time, 0% of the frame area (151 frames at 30 fps; footage and found clips never count; no lettering, drawn graphic, cut-out on a new plate, particle or matte)\n"),
+            text.contains("\nreturns: shot Clip 1 (file 0s) at 0 3 ×2 · first 1 s and last frame share: shot Clip 1 (file 0s)\nmade: 0% of the time, 0% of the frame area (150 frames at 30 fps; footage and found clips never count; no lettering, drawn graphic, cut-out on a new plate, particle or matte)\n"),
             "{text}"
         );
         if lines.len() > 8 {
@@ -11145,6 +12694,98 @@ done
     }
 
     #[tokio::test]
+    async fn a_programs_default_name_and_layer_scope_the_animation_name() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("program-names");
+        let svc = ws.service();
+        let caller = CallerContext::for_channel("test");
+        let pid = create_sample_project(&svc, "Program Names").await;
+        let code = "fn paint(uv: vec2f) -> vec4f { return layer(uv); }";
+        let edit = |ops: Value| {
+            svc.call(
+                ToolVerb::Edit,
+                json!({ "project": pid, "ops": ops }),
+                caller.clone(),
+            )
+        };
+        let added = edit(json!([
+            { "op": "add_text", "id": "bot6", "name": "bot6 word", "text": "Six" },
+            { "op": "add_text", "id": "top1", "name": "top1 word", "text": "One" },
+            { "op": "add_animation", "layer": "bot6", "effect": "program", "code": code },
+            { "op": "add_animation", "layer": "top1", "effect": "program", "code": code },
+            // The effect's own name, which both layers' programs answer to.
+            { "op": "update_animation", "layer": "bot6", "animation": "program", "properties": { "duration": 1.5 } }
+        ]))
+        .await
+        .expect("add");
+        assert!(added.ok, "{}", added.text);
+        let later = edit(json!([
+            { "op": "update_animation", "layer": "top1", "animation": "program", "properties": { "duration": 2 } }
+        ]))
+        .await
+        .expect("update");
+        assert!(later.ok, "{}", later.text);
+        let entry = svc
+            .store()
+            .get_project_readonly(&pid)
+            .await
+            .unwrap()
+            .unwrap();
+        let programs: Vec<(String, f64)> = entry.document.scenes[0]
+            .layers
+            .iter()
+            .flat_map(|layer| &layer.animations)
+            .map(|a| serde_json::to_value(a).unwrap())
+            .map(|a| {
+                (
+                    a["name"].as_str().unwrap().to_string(),
+                    a["duration"].as_f64().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            programs,
+            [
+                ("bot6 program".to_string(), 1.5),
+                ("top1 program".to_string(), 2.0)
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn outline_text_reads_a_bundled_face() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("outline-bundled");
+        let svc = ws.service();
+        let pid = create_sample_project(&svc, "Outline").await;
+        let edit = svc
+            .call(
+                ToolVerb::Edit,
+                json!({ "project": pid, "ops": [
+                    { "op": "add_text", "id": "word", "name": "word", "text": "HEAVY" },
+                    { "op": "set_font", "layers": ["word"], "family": "Montserrat" },
+                    { "op": "outline_text", "layer": "word" }
+                ] }),
+                CallerContext::for_channel("test"),
+            )
+            .await
+            .expect("edit");
+        assert!(edit.ok, "{}", edit.text);
+        let entry = svc
+            .store()
+            .get_project_readonly(&pid)
+            .await
+            .unwrap()
+            .unwrap();
+        let layers = &entry.document.scenes[0].layers;
+        assert!(
+            layers.iter().any(|layer| layer.name == "word outlines"),
+            "{}",
+            edit.text
+        );
+    }
+
+    #[tokio::test]
     async fn refs_short_codes_layer_job_and_gone_tracking() {
         let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("refs");
@@ -11221,6 +12862,74 @@ done
                 .map(String::as_str),
             Some("L1")
         );
+    }
+
+    #[tokio::test]
+    async fn names_are_looked_up_in_the_ops_scene_first_and_a_rebuilt_layer_keeps_its_code() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("scene-first");
+        let svc = ws.service();
+        let caller = CallerContext::for_channel("test");
+        let pid = create_sample_project(&svc, "Scene First").await;
+        let edit = |ops: Value| {
+            svc.call(
+                ToolVerb::Edit,
+                json!({ "project": pid, "ops": ops }),
+                caller.clone(),
+            )
+        };
+        let first = edit(json!([
+            { "op": "add_rect", "scene": "s1", "name": "card", "x": 100 },
+            { "op": "add_scene", "id": "hall", "name": "Hall", "duration": 4 }
+        ]))
+        .await
+        .expect("two scenes");
+        assert!(first.ok, "{}", first.text);
+
+        // The copy made earlier in the call, not the layer it came from.
+        let copied = edit(json!([
+            { "op": "copy_layers", "layers": ["card"], "fromScene": "s1", "scene": "hall" },
+            { "op": "update_layer", "scene": "hall", "layer": "card", "x": 500 }
+        ]))
+        .await
+        .expect("copy and move");
+        assert!(copied.ok, "{}", copied.text);
+        // Now the name is in both scenes: the scene the op gives decides.
+        let moved = edit(json!([
+            { "op": "update_layer", "scene": "s1", "layer": "card", "x": 700 },
+            { "op": "waive_check", "code": "overlap", "scene": "s1", "targets": ["card"],
+              "reason": "meant" }
+        ]))
+        .await
+        .expect("the first scene's card");
+        assert!(moved.ok, "{}", moved.text);
+        let read = async || {
+            let store = svc.store();
+            let entry = store.get_project_readonly(&pid).await.unwrap().unwrap();
+            let card = |scene: usize| {
+                let layers = &entry.document.scenes[scene].layers;
+                layers.iter().find(|l| l.name == "card").unwrap().clone()
+            };
+            let codes = svc.agent_state().read(&pid).await.unwrap().codes;
+            (card(0), card(1), codes)
+        };
+        let (card, copy, codes) = read().await;
+        assert_eq!((card.x, copy.x), (700.0, 500.0));
+        let code = codes.by_id[&card.id].clone();
+
+        // Deleted and added again under its name in one edit: a new layer with the old code.
+        let rebuilt = edit(json!([
+            { "op": "delete_layer", "scene": "s1", "layer": "card" },
+            { "op": "add_rect", "scene": "s1", "name": "card", "x": 300 }
+        ]))
+        .await
+        .expect("rebuild");
+        assert!(rebuilt.ok, "{}", rebuilt.text);
+        assert!(rebuilt.text.contains("waivers kept"), "{}", rebuilt.text);
+        let (again, copy, codes) = read().await;
+        assert_ne!(again.id, card.id);
+        assert_eq!(codes.by_id[&again.id], code);
+        assert_ne!(codes.by_id[&copy.id], code);
     }
 
     #[tokio::test]
@@ -11461,7 +13170,7 @@ done
         let mut check_ms = Vec::with_capacity(iters);
         let mut edit_ms = Vec::with_capacity(iters);
 
-        // Sequential batches matching scripts/perf.mjs methodology (10 timed runs each after warmup).
+        // Sequential benchmark batches (10 timed runs each after warmup).
         for _ in 0..iters {
             let t0 = std::time::Instant::now();
             assert!(
@@ -11953,11 +13662,11 @@ done
             "expected viewer open note for speech-only video: {open_notes}"
         );
 
-        // Recording notes needs items:[] clears needs_unchecked.
+        // With nothing open, the plain call records the check and clears needs_unchecked.
         let checked_needs = svc
             .call(
                 ToolVerb::Notes,
-                json!({ "project": pid, "action": "needs", "items": [] }),
+                json!({ "project": pid, "action": "needs" }),
                 agent.clone(),
             )
             .await

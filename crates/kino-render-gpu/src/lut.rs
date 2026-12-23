@@ -20,7 +20,7 @@ pub enum CubeLutKind {
     Lut3D,
 }
 
-/// Parsed Adobe `.cube` LUT (`engine/effects/colorMath.js parseCubeLut`).
+/// Parsed Adobe `.cube` LUT.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CubeLut {
     pub title: String,
@@ -223,7 +223,7 @@ impl CubeLut {
     }
 }
 
-/// Parses an Adobe `.cube` LUT file string (`engine/effects/colorMath.js parseCubeLut`).
+/// Parses an Adobe `.cube` LUT file string.
 pub fn parse_cube_lut(text: &str) -> Result<CubeLut, RenderError> {
     if text.contains('\0') {
         return Err(RenderError::Render(
@@ -475,7 +475,7 @@ pub fn linear_to_srgb(v: f32) -> f32 {
     }
 }
 
-/// Named look color transforms matching `engine/effects/colorLook.js` looks.
+/// Named look color transforms
 pub fn apply_named_look_rgb(look: &str, rgb: [f32; 3]) -> [f32; 3] {
     let [r, g, b] = rgb;
     let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
@@ -547,7 +547,7 @@ pub fn apply_named_look_rgb(look: &str, rgb: [f32; 3]) -> [f32; 3] {
     }
 }
 
-/// Evaluates a PCHIP monotone cubic curve (`engine/effects/colorMath.js curveFunction`).
+/// Evaluates a PCHIP monotone cubic curve.
 pub fn eval_pchip_curve(points: &[[f64; 2]], value: f64) -> f64 {
     let n = points.len();
     if n < 2 {
@@ -609,8 +609,7 @@ pub fn eval_pchip_curve(points: &[[f64; 2]], value: f64) -> f64 {
     res.clamp(0.0, 1.0)
 }
 
-/// Builds a 256-entry RGBA8 lookup table encoding `(R, G, B, 255)` for the `curves` effect
-/// (`engine/effects/colorMath.js curvesTables`).
+/// Builds a 256-entry RGBA8 lookup table encoding `(R, G, B, 255)` for the `curves` effect.
 pub fn build_curves_lut_256(
     master: &[[f64; 2]],
     red: &[[f64; 2]],

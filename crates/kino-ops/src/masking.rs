@@ -1,4 +1,4 @@
-//! Mask creation, mask removal, and mask field validation (`engine/masking.js`).
+//! Mask creation, mask removal, and mask field validation.
 
 use std::collections::{HashMap, HashSet};
 
@@ -19,7 +19,7 @@ fn label(layer: &Layer) -> String {
     format!("\u{201C}{name}\u{201D}")
 }
 
-/// True when the layer is a mask group (`engine/masking.js isMaskGroup`).
+/// True when the layer is a mask group.
 pub fn is_mask_group(layer: &Layer) -> bool {
     layer.layer_type == LayerType::Group && layer.is_mask_group
 }
@@ -32,7 +32,7 @@ pub struct CreateMaskResult {
     pub mask_id: String,
 }
 
-/// Wrap the selected layers into a new mask group without moving them (`engine/masking.js`).
+/// Wrap the selected layers into a new mask group without moving them.
 pub fn create_mask(
     document: &Document,
     scene_id: &str,
@@ -212,7 +212,7 @@ pub struct RemoveMasksResult {
     pub notice: String,
 }
 
-/// Remove the masks of one or more mask groups (`engine/masking.js removeMasks`).
+/// Remove the masks of one or more mask groups.
 pub fn remove_masks(
     document: &Document,
     scene_id: &str,
@@ -309,7 +309,7 @@ pub fn remove_masks(
     })
 }
 
-/// Validate `maskInvert` and `maskMode` properties (`operations.js validateMaskFields`).
+/// Validate `maskInvert` and `maskMode` properties.
 pub fn validate_mask_fields(
     layers: &[&Layer],
     properties: Option<&Map<String, Value>>,

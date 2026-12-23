@@ -1,5 +1,4 @@
-//! `cut_out {layer, engine:"color", color?, keepInside?}` (`backend/cutout/clear-background.mjs`,
-//! `backend/agent/clear-background-operation.mjs`): clears the flat background of a picture cut
+//! `cut_out {layer, engine:"color", color?, keepInside?}`: clears the flat background of a picture cut
 //! from an app's screenshot (a tile, a logo, a settings row), so it no longer shows as a rectangle
 //! on another backdrop. The background color (the most common color of the picture's 2 px border,
 //! or one the agent gives) becomes transparency by color-to-alpha: each pixel gets the least
@@ -468,13 +467,9 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
                     return Err(e);
                 }
             };
-            let imported = crate::media_import::import_for_project(
-                svc,
-                &target,
-                Some(&made_name),
-                Some(doc.id.clone()),
-            )
-            .await;
+            let imported =
+                crate::media_import::import_made_from(svc, &target, &made_name, &doc.id, &media_id)
+                    .await;
             let _ = std::fs::remove_dir_all(&work);
             let record = imported.map_err(|e| e.to_string())?.record;
             let facts = json!({

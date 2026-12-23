@@ -1,6 +1,5 @@
-//! `frame_shot {layer | layers}` (`backend/agent/blocks-ops.mjs applyFrameShot`): kino's own
-//! framing for video layers placed by hand, through the parity port of `frameShot`
-//! (`kino_blocks::footage_plan::layout::frame_shot`). The file's size comes from its media
+//! `frame_shot {layer | layers}`: automatic framing for hand-placed video layers via
+//! `kino_blocks::footage_plan::layout::frame_shot`. The file's size comes from its media
 //! record, the faces from the people scan saved beside it, and the logos burned into it from the
 //! record's `footage.marks`, so the agent names only the layer. A layer kino already framed is
 //! said so in the receipt, not refused.

@@ -15,7 +15,7 @@ Contents: The move op · The moves · Moves example (trim paths and dashes: beha
 - A transition move (`from`, `to`) keeps a held text card until the move hides it (the show it adds is `<move>.from-hide-keep`).
 - Cues `<id>.1`… mark a move's steps (roll, type-on, stream) for sound.
 - A refused move's `next` is your op with the fix filled in when the refusal says so (a number out of range goes to the nearest end); else the failing field is `"<your field>"` to fill in.
-- Status and the deck show `for your words: "aura" -> energy-aura`: moves your stored ask names.
+- After `notes deck`, status shows `for your words: "aura" -> energy-aura`: moves your stored ask names.
 
 ## The moves
 

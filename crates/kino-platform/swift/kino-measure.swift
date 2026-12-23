@@ -10,8 +10,8 @@
 //                     Apple's built-in sound classifier, labels at 0.1 or more, at most 5)
 //        kino-measure --version
 //
-// Standard input gets the pictures one after another. Each picture is one byte of jobs, then
-// w × h × 4 bytes of BGRA (kino decodes the video with FFmpeg). The jobs byte adds up:
+// Standard input gets the pictures one after another. Each picture is two bytes of jobs (low byte first), then
+// w × h × 4 bytes of BGRA (kino decodes the video with FFmpeg). The jobs add up:
 //    1  flow        optical flow from the previous picture to this one (VNGenerateOpticalFlowRequest,
 //                   macOS 11+), averaged into a 16 × 9 grid of arrows, in pixels of this picture
 //    2  text        text recognition, fast level (VNRecognizeTextRequest): each line's box and words
@@ -31,6 +31,14 @@
 //                   picture's pixels in the mask. It finds drawn figures the body detector
 //                   misses (backend/footage-finder/score.mjs). Asked with 32, it runs only on
 //                   pictures where the body detector found nobody.
+//  128  shape       the largest of those subjects as a coarse outline, for matching cuts:
+//                   {"cols", "rows", "box", "cover", "bits"}, one bit a cell (1: the subject fills
+//                   at least half of it), row by row, 4 cells a hex digit; null when no subject
+//                   stands out
+//  256  lips        each face's mouth (VNDetectFaceLandmarksRequest): "box" the face, "mouth" a box
+//                   around the outer lips, "open" the gap between the inner lips as a share of
+//                   the face's height, "c" how sure Vision is, for lip sync
+//                   (crates/kino-agent/src/mouth_curve.rs)
 // (Apple's image aesthetics score is left out on purpose: measured on kino's references, it called
 // 24 of 30 good screen-recording frames "utility" pictures, so it says nothing about design.)
 // For each picture, standard output gets one JSON line: {"i": n, "flow": …, "text": […], …}.
@@ -46,9 +54,11 @@ import Foundation
 import SoundAnalysis
 import Vision
 
-let version = "6"
+let version = "7"
 let gridColumns = 16
 let gridRows = 9
+let shapeColumns = 48
+let shapeRows = 27
 
 func fail(_ message: String, code: Int32 = 1) -> Never {
     FileHandle.standardError.write(Data("kino-measure: \(message)\n".utf8))
@@ -73,7 +83,7 @@ if arguments == ["--abilities"] {
     var foreground = false
     if #available(macOS 14.0, *) { foreground = true }
     // Apple's sound classifier (SoundAnalysis, macOS 12+) for --sounds.
-    print("{\"version\":\"\(version)\",\"macOS\":\"\(osVersion())\",\"flow\":\(flow),\"text\":true,\"print\":true,\"saliency\":true,\"faces\":true,\"people\":\(people),\"foreground\":\(foreground),\"sounds\":\(people)}")
+    print("{\"version\":\"\(version)\",\"macOS\":\"\(osVersion())\",\"flow\":\(flow),\"text\":true,\"print\":true,\"saliency\":true,\"faces\":true,\"people\":\(people),\"foreground\":\(foreground),\"shape\":\(foreground),\"lips\":true,\"sounds\":\(people)}")
     exit(0)
 }
 
@@ -251,13 +261,65 @@ func instanceBoxes(_ mask: CVPixelBuffer) -> (boxes: [[Double]], cover: Double) 
     return (sorted, r3(Double(covered) / Double(max(1, w * h))))
 }
 
+/// The largest instance of a foreground instance mask as a coarse grid of filled cells, its box
+/// and the share of the picture it covers; nil when the mask is empty.
+func largestShape(_ mask: CVPixelBuffer) -> [String: Any]? {
+    CVPixelBufferLockBaseAddress(mask, .readOnly)
+    defer { CVPixelBufferUnlockBaseAddress(mask, .readOnly) }
+    let w = CVPixelBufferGetWidth(mask), h = CVPixelBufferGetHeight(mask)
+    let stride = CVPixelBufferGetBytesPerRow(mask)
+    let base = CVPixelBufferGetBaseAddress(mask)!.assumingMemoryBound(to: UInt8.self)
+    var sizes = [Int](repeating: 0, count: 256)
+    for y in 0..<h { for x in 0..<w { sizes[Int(base[y * stride + x])] += 1 } }
+    guard let label = (1..<256).max(by: { sizes[$0] < sizes[$1] }), sizes[label] > 0 else { return nil }
+    var filled = [Int](repeating: 0, count: shapeColumns * shapeRows)
+    var seen = filled
+    var (left, top, right, bottom) = (w, h, -1, -1)
+    for y in 0..<h {
+        for x in 0..<w {
+            let cell = min(shapeRows - 1, y * shapeRows / h) * shapeColumns + min(shapeColumns - 1, x * shapeColumns / w)
+            seen[cell] += 1
+            if Int(base[y * stride + x]) != label { continue }
+            filled[cell] += 1
+            (left, top, right, bottom) = (min(left, x), min(top, y), max(right, x), max(bottom, y))
+        }
+    }
+    var bits = ""
+    for start in Swift.stride(from: 0, to: filled.count, by: 4) {
+        var digit = 0
+        for cell in start..<start + 4 { digit = digit * 2 + (seen[cell] > 0 && filled[cell] * 2 >= seen[cell] ? 1 : 0) }
+        bits += String(digit, radix: 16)
+    }
+    let box = [r3(Double(left) / Double(w)), r3(Double(top) / Double(h)),
+               r3(Double(right + 1 - left) / Double(w)), r3(Double(bottom + 1 - top) / Double(h))]
+    return ["cols": shapeColumns, "rows": shapeRows, "box": box, "cover": r3(Double(sizes[label]) / Double(w * h)), "bits": bits]
+}
+
+/// One face's mouth: how far its inner lips are apart, measured across the line of the mouth so a
+/// tilted head counts the same.
+func lips(_ face: VNFaceObservation) -> [String: Any]? {
+    guard let marks = face.landmarks, let inner = marks.innerLips, let outer = marks.outerLips,
+          inner.pointCount >= 4, outer.pointCount >= 4 else { return nil }
+    let size = CGSize(width: width, height: height)
+    let gap = inner.pointsInImage(imageSize: size), edge = outer.pointsInImage(imageSize: size)
+    // The mouth's own line runs between the two outer points furthest apart.
+    guard let left = edge.min(by: { $0.x < $1.x }), let right = edge.max(by: { $0.x < $1.x }) else { return nil }
+    let along = CGVector(dx: right.x - left.x, dy: right.y - left.y)
+    let length = max(0.001, (along.dx * along.dx + along.dy * along.dy).squareRoot())
+    let across = gap.map { Double((-along.dy * $0.x + along.dx * $0.y) / length) }
+    let open = (across.max()! - across.min()!) / max(1, Double(face.boundingBox.height) * Double(height))
+    let xs = edge.map { Double($0.x) / Double(width) }, ys = edge.map { 1 - Double($0.y) / Double(height) }
+    let box = [r3(xs.min()!), r3(ys.min()!), r3(xs.max()! - xs.min()!), r3(ys.max()! - ys.min()!)]
+    return ["box": topLeftBox(face.boundingBox), "mouth": box, "open": (open * 10000).rounded() / 10000, "c": r3(Double(marks.confidence))]
+}
+
 let picture = UnsafeMutablePointer<UInt8>.allocate(capacity: pictureBytes)
-var jobs: UInt8 = 0
+var jobs: UInt16 = 0
 var index = 0
 var previous: CVPixelBuffer?
 
-while fread(&jobs, 1, 1, stdin) == 1 {
-    guard readExactly(picture, pictureBytes) else { fail("the input ended after a jobs byte, before its picture") }
+while fread(&jobs, 2, 1, stdin) == 1 {
+    guard readExactly(picture, pictureBytes) else { fail("the input ended after the jobs, before its picture") }
     autoreleasepool {
         let buffer = pixelBuffer(from: picture)
         var line: [String: Any] = ["i": index]
@@ -379,16 +441,30 @@ while fread(&jobs, 1, 1, stdin) == 1 {
         // With people (32) asked too, the mask runs only where the body detector found nobody: a
         // found body is the figure, and the mask cost about 50% more measuring time.
         let bodyFound = jobs & 32 != 0 && ((line["people"] as? [Any])?.isEmpty == false)
-        if jobs & 64 != 0 && !bodyFound {
+        let boxesAsked = jobs & 64 != 0 && !bodyFound, shapeAsked = jobs & 128 != 0
+        if boxesAsked || shapeAsked {
+            let asked = shapeAsked ? "shape" : "foreground"
             if #available(macOS 14.0, *) {
                 let request = VNGenerateForegroundInstanceMaskRequest()
                 do {
                     try handler.perform([request])
-                    let found = request.results?.first.map { instanceBoxes($0.instanceMask) }
-                    line["foreground"] = found?.boxes ?? []
-                    line["cover"] = found?.cover ?? 0
-                } catch { errors["foreground"] = error.localizedDescription }
-            } else { errors["foreground"] = "the subject mask needs macOS 14 or later" }
+                    let mask = request.results?.first?.instanceMask
+                    if boxesAsked {
+                        let found = mask.map { instanceBoxes($0) }
+                        line["foreground"] = found?.boxes ?? []
+                        line["cover"] = found?.cover ?? 0
+                    }
+                    if shapeAsked { line["shape"] = mask.flatMap { largestShape($0) } ?? NSNull() }
+                } catch { errors[asked] = error.localizedDescription }
+            } else { errors[asked] = "the subject mask needs macOS 14 or later" }
+        }
+
+        if jobs & 256 != 0 {
+            let request = VNDetectFaceLandmarksRequest()
+            do {
+                try handler.perform([request])
+                line["lips"] = (request.results ?? []).compactMap(lips)
+            } catch { errors["lips"] = error.localizedDescription }
         }
 
         if !errors.isEmpty { line["errors"] = errors }

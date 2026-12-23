@@ -1,10 +1,10 @@
 //! Short-code reference table (`s1` scenes, `L1` layers, `A1` animations/assets, `N1` notes,
-//! `T1` tracks) and multi-strategy resolver matching `backend/agent/refs.mjs`.
+//! `T1` tracks) and multi-strategy resolver.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use kino_anim::animation_tree_entries;
-use kino_schema::{Animation, Document, Layer, Scene};
+use kino_schema::{Animation, Document, Layer, LayerType, Scene};
 use kino_store::AgentCodes;
 use serde::{Deserialize, Serialize};
 use strsim::osa_distance;
@@ -65,6 +65,74 @@ impl std::fmt::Display for RefError {
 }
 
 impl std::error::Error for RefError {}
+
+impl RefError {
+    /// The one item that was surely meant, safe to fill into a retry.
+    pub fn meant(&self) -> Option<&String> {
+        match &self.suggestions[..] {
+            [one] if !self.ambiguous && looks_like(&self.reference, one) => Some(one),
+            _ => None,
+        }
+    }
+}
+
+/// The layers an op can work on, so a wrong name is answered with one that would do.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum WorksOn {
+    #[default]
+    Any,
+    Seen,
+    Heard,
+}
+
+impl WorksOn {
+    pub fn of(op: &str) -> Self {
+        match op {
+            "fly_to" | "focus_on" | "stand" | "add_side" | "align" | "align_layers"
+            | "distribute" | "stack" | "fit" | "place" | "create_mask" | "apply_text_effect"
+            | "track" | "pin" | "stabilize" | "cut_out" | "depth" | "pose" | "frame_shot"
+            | "match_color" | "match_cut" | "lift_dark" | "splatter" | "hatch" | "doodle" => {
+                Self::Seen
+            }
+            "fit_music" | "song_move" | "duck_audio" | "detect_beats" | "keep_line"
+            | "cut_speech" | "sync_clips" | "isolate_voice" => Self::Heard,
+            _ => Self::Any,
+        }
+    }
+
+    fn fits(self, kind: Option<LayerType>) -> bool {
+        match (self, kind) {
+            (Self::Any, _) | (_, None) => true,
+            (Self::Seen, Some(kind)) => kind != LayerType::Audio,
+            (Self::Heard, Some(kind)) => matches!(
+                kind,
+                LayerType::Audio | LayerType::Video | LayerType::Component
+            ),
+        }
+    }
+}
+
+/// Whether one word is probably the other misspelled: most letters are the same.
+pub(crate) fn looks_like(bad: &str, good: &str) -> bool {
+    let (bad, good) = (bad.to_lowercase(), good.to_lowercase());
+    let (longest, shortest) = (bad.len().max(good.len()), bad.len().min(good.len()));
+    let within = (bad.contains(&good) || good.contains(&bad)) && shortest * 3 >= longest;
+    within || osa_distance(&bad, &good) * 3 <= longest
+}
+
+/// How far a name is from what was written, when it is like it at all: nearly the same letters, or
+/// a whole word in common.
+fn likeness(written: &str, name: &str) -> Option<usize> {
+    let words = |text: &str| -> HashSet<String> {
+        let words = text.split(|c: char| !c.is_alphanumeric());
+        words
+            .filter(|w| w.chars().count() > 3)
+            .map(str::to_lowercase)
+            .collect()
+    };
+    let alike = looks_like(written, name) || !words(written).is_disjoint(&words(name));
+    alike.then(|| osa_distance(&written.to_lowercase(), &name.to_lowercase()))
+}
 
 /// Return a freshly initialized short-code counter map (`s: 1`, `L: 1`, `A: 1`, `N: 1`, `T: 1`).
 pub fn empty_codes() -> AgentCodes {
@@ -236,8 +304,15 @@ pub fn assign_codes(
         next.insert(k.clone(), *v);
     }
 
-    let in_use: HashSet<&str> = existing.by_id.values().map(String::as_str).collect();
     let objects = document_objects(doc);
+    // A layer that is gone leaves its code free for the one rebuilt under its name.
+    let there: HashSet<&str> = objects.layers.iter().map(|(_, l)| l.id.as_str()).collect();
+    let in_use: HashSet<&str> = existing
+        .by_id
+        .iter()
+        .filter(|(id, code)| !code.starts_with('L') || there.contains(id.as_str()))
+        .map(|(_, code)| code.as_str())
+        .collect();
 
     let promised = |id: &str, prefix: &str| -> Option<String> {
         if existing.by_id.contains_key(id) {
@@ -321,8 +396,9 @@ pub fn assign_codes(
     }
 
     let mut gone_map: BTreeMap<String, String> = existing.gone.clone().unwrap_or_default();
+    let taken: HashSet<&String> = by_id.values().collect();
     for (id, code) in &existing.by_id {
-        if !by_id.contains_key(id) {
+        if !by_id.contains_key(id) && !taken.contains(code) {
             gone_map.insert(id.clone(), code.clone());
         }
     }
@@ -368,6 +444,8 @@ struct AnimInfo {
 pub struct RefResolver {
     scenes: HashMap<String, String>,             // id -> name
     layers: HashMap<String, (String, String)>,   // id -> (scene_id, name)
+    kinds: HashMap<String, LayerType>,           // layer id -> what it is, when known
+    works_on: WorksOn,                           // the layers the op being read can use
     animations: HashMap<String, AnimInfo>,       // id -> info
     assets: HashMap<String, String>,             // id -> name/src
     notes: HashMap<String, String>,              // id -> text
@@ -381,6 +459,10 @@ pub struct RefResolver {
     layer_order: Vec<String>,
     move_ids: HashSet<String>,             // move ids taken in this batch
     layer_prefixes: Vec<(String, String)>, // <move id>- -> scene_id
+    new_layers: HashSet<String>,           // layers made earlier in this batch
+    parents: HashMap<String, String>,      // layer id -> the group it is in
+    gone_with: HashSet<String>,            // layers that went with a deleted group
+    scope: Option<String>,                 // the scene the op being read names
 }
 
 impl RefResolver {
@@ -388,6 +470,7 @@ impl RefResolver {
     pub fn new(doc: &Document, codes: &AgentCodes) -> Self {
         let mut scenes = HashMap::new();
         let mut layers = HashMap::new();
+        let mut kinds = HashMap::new();
         let mut animations = HashMap::new();
         let mut tracks = HashMap::new();
         let mut scene_order = Vec::new();
@@ -398,8 +481,13 @@ impl RefResolver {
             scenes.insert(scene.id.clone(), scene.name.clone());
             scene_order.push(scene.id.clone());
         }
+        let mut parents = HashMap::new();
         for (scene, layer) in &objects.layers {
+            if let Some(parent) = &layer.parent_id {
+                parents.insert(layer.id.clone(), parent.clone());
+            }
             layers.insert(layer.id.clone(), (scene.id.clone(), layer.name.clone()));
+            kinds.insert(layer.id.clone(), layer.layer_type);
             layer_order.push(layer.id.clone());
         }
         for (scene, layer_opt, anim, parents, _) in &objects.animations {
@@ -448,6 +536,8 @@ impl RefResolver {
         Self {
             scenes,
             layers,
+            kinds,
+            works_on: WorksOn::Any,
             animations,
             assets: HashMap::new(),
             notes: HashMap::new(),
@@ -461,7 +551,83 @@ impl RefResolver {
             layer_order,
             move_ids: HashSet::new(),
             layer_prefixes: Vec::new(),
+            new_layers: HashSet::new(),
+            parents,
+            gone_with: HashSet::new(),
+            scope: None,
         }
+    }
+
+    /// Looks names up in this scene first, and elsewhere only when it has none of that name.
+    /// An op that gives a scene sets it before its other names are read.
+    pub fn look_in(&mut self, scene: Option<String>) {
+        self.scope = scene;
+    }
+
+    /// The scene `look_in` set.
+    pub fn looked_in(&self) -> Option<&str> {
+        self.scope.as_deref()
+    }
+
+    /// Says which layers the op being read can use.
+    pub fn works_on(&mut self, layers: WorksOn) {
+        self.works_on = layers;
+    }
+
+    /// What a layer is, when that is known.
+    pub fn kind_of(&self, layer_id: &str) -> Option<LayerType> {
+        self.kinds.get(layer_id).copied()
+    }
+
+    /// Notes what a layer made in this batch is.
+    pub fn set_kind(&mut self, layer_id: &str, kind: LayerType) {
+        self.kinds.insert(layer_id.to_string(), kind);
+    }
+
+    /// `resolve` for one name, with this scene looked in first.
+    pub fn resolve_near(&self, scene: &str, raw: &str, kind: RefKind) -> Result<String, RefError> {
+        self.resolve_in(scene, raw.trim(), kind)
+            .unwrap_or_else(|| self.resolve(raw, kind))
+    }
+
+    /// Notes the group a layer is in now (none: it is in no group), so it goes when that does.
+    pub fn put_in_group(&mut self, id: &str, group: Option<&str>) {
+        match group {
+            Some(group) => self.parents.insert(id.to_string(), group.to_string()),
+            None => self.parents.remove(id),
+        };
+    }
+
+    /// The layers a group holds, and those inside them.
+    pub fn layers_inside(&self, group: &str) -> Vec<String> {
+        let mut found: Vec<String> = vec![group.to_string()];
+        let mut at = 0;
+        while at < found.len() {
+            for id in &self.layer_order {
+                if self.parents.get(id) == Some(&found[at]) && !found.contains(id) {
+                    found.push(id.clone());
+                }
+            }
+            at += 1;
+        }
+        found.remove(0);
+        found
+    }
+
+    // The deleted layer of this batch that a new layer of the same name and scene stands for.
+    fn rebuilt(&self, scene_id: &str, name: &str) -> Option<&str> {
+        let removed = self.removed.get(&RefKind::Layer);
+        let gone =
+            |id: &str| removed.is_some_and(|r| r.contains(id)) || self.gone_with.contains(id);
+        self.layer_order
+            .iter()
+            .filter(|id| gone(id) && self.codes_by_id.contains_key(*id))
+            .find(|id| {
+                self.layers
+                    .get(*id)
+                    .is_some_and(|(scene, n)| scene == scene_id && n == name && !n.is_empty())
+            })
+            .map(String::as_str)
     }
 
     /// Mark a move id as taken in the current batch.
@@ -532,9 +698,21 @@ impl RefResolver {
         name: impl Into<String>,
     ) -> String {
         let id = id.into();
+        let (scene_id, name) = (scene_id.into(), name.into());
+        // Made again under the name of one deleted in this batch, it takes that one's code, so a
+        // note or a waiver that says L3 still means it.
+        if !self.codes_by_id.contains_key(&id)
+            && let Some(old) = self.rebuilt(&scene_id, &name).map(str::to_string)
+            && let Some(code) = self.codes_by_id.remove(&old)
+        {
+            self.by_code
+                .insert(code.to_ascii_lowercase(), (RefKind::Layer, id.clone()));
+            self.reserved.insert(id.clone(), code.clone());
+            self.codes_by_id.insert(id.clone(), code);
+        }
         self.removed_mut(RefKind::Layer).remove(&id);
-        self.layers
-            .insert(id.clone(), (scene_id.into(), name.into()));
+        self.new_layers.insert(id.clone());
+        self.layers.insert(id.clone(), (scene_id, name));
         if !self.layer_order.contains(&id) {
             self.layer_order.push(id.clone());
         }
@@ -592,6 +770,10 @@ impl RefResolver {
 
     /// Mark an entity as deleted in the current batch.
     pub fn mark_removed(&mut self, kind: RefKind, id: &str) {
+        if kind == RefKind::Layer {
+            let inside = self.layers_inside(id);
+            self.gone_with.extend(inside);
+        }
         self.removed_mut(kind).insert(id.to_string());
     }
 
@@ -614,6 +796,16 @@ impl RefResolver {
             .iter()
             .filter(|id| !self.is_removed(RefKind::Scene, id))
             .filter_map(|id| Some((id.as_str(), self.scenes.get(id)?.as_str())))
+            .collect()
+    }
+
+    /// The layers whose name or ID a wildcard names (`named`), in order: those still there, the
+    /// ones made earlier in this batch among them.
+    pub fn layers_named(&self, named: impl Fn(&str) -> bool) -> Vec<String> {
+        self.all_ids(RefKind::Layer)
+            .into_iter()
+            .filter(|id| !self.gone_with.contains(id))
+            .filter(|id| named(id) || self.layer_name(id).is_some_and(&named))
             .collect()
     }
 
@@ -675,6 +867,13 @@ impl RefResolver {
             return Err(self.missing_error(raw, kind));
         }
 
+        // 0. The op's own scene comes first: its ids and names, before those of other scenes.
+        if let Some(scene) = &self.scope
+            && let Some(found) = self.resolve_in(scene, trimmed, kind)
+        {
+            return found;
+        }
+
         // 1. Exact ID match.
         if self.exists(kind, trimmed) {
             return Ok(trimmed.to_string());
@@ -697,50 +896,10 @@ impl RefResolver {
         {
             let layer_ref = &trimmed[..dot];
             let job = trimmed[dot + 1..].to_ascii_lowercase();
-            if let Ok(layer_id) = self.resolve(layer_ref, RefKind::Layer) {
-                let own: Vec<&AnimInfo> = self
-                    .animations
-                    .values()
-                    .filter(|a| {
-                        a.layer_id.as_deref() == Some(layer_id.as_str())
-                            && a.top_level
-                            && !self.is_removed(RefKind::Animation, &a.id)
-                    })
-                    .collect();
-                let by_kind_or_name: Vec<&AnimInfo> = own
-                    .iter()
-                    .copied()
-                    .filter(|a| a.kind == job || a.name.to_ascii_lowercase() == job)
-                    .collect();
-                let matches = if !by_kind_or_name.is_empty() {
-                    by_kind_or_name
-                } else {
-                    own.into_iter()
-                        .filter(|a| {
-                            a.effect
-                                .as_deref()
-                                .is_some_and(|e| e.to_ascii_lowercase() == job)
-                        })
-                        .collect()
-                };
-                if matches.len() == 1 {
-                    return Ok(matches[0].id.clone());
-                }
-                if matches.len() > 1 {
-                    let codes: Vec<String> =
-                        matches.iter().map(|a| self.display_id(&a.id)).collect();
-                    return Err(RefError {
-                        message: format!(
-                            "\"{trimmed}\" matches {} animations ({}). Use its short code instead.",
-                            matches.len(),
-                            codes.join(", ")
-                        ),
-                        reference: trimmed.to_string(),
-                        kind,
-                        suggestions: codes,
-                        ambiguous: true,
-                    });
-                }
+            if let Ok(layer_id) = self.resolve(layer_ref, RefKind::Layer)
+                && let Some(found) = self.own_animation(&layer_id, &job, trimmed)
+            {
+                return found;
             }
         }
 
@@ -754,24 +913,8 @@ impl RefResolver {
         }
 
         // 5. Case-insensitive human name/label match.
-        let name_matches = self.match_by_name(kind, &lower);
-        if name_matches.len() == 1 {
-            return Ok(name_matches[0].clone());
-        }
-        if name_matches.len() > 1 {
-            let codes: Vec<String> = name_matches.iter().map(|id| self.display_id(id)).collect();
-            return Err(RefError {
-                message: format!(
-                    "{} name \"{trimmed}\" matches {} items ({}). Use a short code or ID.",
-                    kind.label(),
-                    name_matches.len(),
-                    codes.join(", ")
-                ),
-                reference: trimmed.to_string(),
-                kind,
-                suggestions: codes,
-                ambiguous: true,
-            });
+        if let Some(found) = self.one_named(self.match_by_name(kind, &lower), kind, trimmed) {
+            return found;
         }
 
         // 6. A layer a move of this edit makes (<move id>-<part>): its parts are known only
@@ -783,6 +926,153 @@ impl RefResolver {
         }
 
         Err(self.missing_error(trimmed, kind))
+    }
+
+    // What one scene has by this id or name: `None` when it has nothing, so the search goes on.
+    fn resolve_in(
+        &self,
+        scene: &str,
+        trimmed: &str,
+        kind: RefKind,
+    ) -> Option<Result<String, RefError>> {
+        if trimmed.is_empty() || kind == RefKind::Scene {
+            return None;
+        }
+        let here = |id: &str| match kind {
+            RefKind::Layer => self.layers.get(id).is_some_and(|(s, _)| s == scene),
+            RefKind::Animation => self.animations.get(id).is_some_and(|a| a.scene_id == scene),
+            RefKind::Track => self.tracks.get(id).is_some_and(|(s, _)| s == scene),
+            _ => false,
+        };
+        if self.exists(kind, trimmed) && here(trimmed) {
+            return Some(Ok(trimmed.to_string()));
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        // A short code means one thing in the whole project.
+        if (self.by_code.get(&lower)).is_some_and(|(k, id)| *k == kind && self.exists(kind, id)) {
+            return None;
+        }
+        if kind == RefKind::Animation
+            && let Some((layer, job)) = lower.rsplit_once('.')
+            && let Some(Ok(layer)) = self.resolve_in(scene, layer, RefKind::Layer)
+            && let Some(found) = self.own_animation(&layer, job, trimmed)
+        {
+            return Some(found);
+        }
+        let mut named = self.match_by_name(kind, &lower);
+        named.retain(|id| here(id));
+        self.one_named(named, kind, trimmed)
+    }
+
+    // The one these ids of one name mean. A name this edit has just given means the new layer,
+    // not an older one that shares it.
+    fn one_named(
+        &self,
+        named: Vec<String>,
+        kind: RefKind,
+        trimmed: &str,
+    ) -> Option<Result<String, RefError>> {
+        if named.len() < 2 {
+            return named.into_iter().next().map(Ok);
+        }
+        let mut made = named.iter().filter(|id| self.new_layers.contains(*id));
+        if let (Some(id), None) = (made.next(), made.next()) {
+            return Some(Ok(id.clone()));
+        }
+        let codes: Vec<String> = named.iter().map(|id| self.display_id(id)).collect();
+        Some(Err(RefError {
+            message: format!(
+                "{} name \"{trimmed}\" matches {} items ({}). Use a short code or ID.",
+                kind.label(),
+                named.len(),
+                codes.join(", ")
+            ),
+            reference: trimmed.to_string(),
+            kind,
+            suggestions: codes,
+            ambiguous: true,
+        }))
+    }
+
+    /// Whether this animation (an id or a code) is an effect or a program.
+    pub fn is_effect(&self, animation: &str) -> bool {
+        self.resolve(animation, RefKind::Animation)
+            .ok()
+            .and_then(|id| self.animations.get(&id))
+            .is_some_and(|info| info.effect.is_some())
+    }
+
+    /// An animation named by an op that also names its layer: the name, kind or effect is looked
+    /// for on that layer first, so "program" there is that layer's program.
+    pub fn resolve_animation(&self, raw: &str, layer_id: Option<&str>) -> Result<String, RefError> {
+        let trimmed = raw.trim();
+        let job = trimmed.to_ascii_lowercase();
+        match layer_id.and_then(|layer| self.own_animation(layer, &job, trimmed)) {
+            Some(found) => found,
+            None => self.resolve(raw, RefKind::Animation),
+        }
+    }
+
+    // The layer's one animation of this name, kind or effect.  when it has none.
+    fn own_animation(
+        &self,
+        layer_id: &str,
+        job: &str,
+        shown: &str,
+    ) -> Option<Result<String, RefError>> {
+        let own: Vec<&AnimInfo> = self
+            .animations
+            .values()
+            .filter(|a| {
+                a.layer_id.as_deref() == Some(layer_id)
+                    && a.top_level
+                    && !self.is_removed(RefKind::Animation, &a.id)
+            })
+            .collect();
+        let by_kind_or_name: Vec<&AnimInfo> = own
+            .iter()
+            .copied()
+            .filter(|a| a.kind == job || a.name.to_ascii_lowercase() == job)
+            .collect();
+        let matches = if !by_kind_or_name.is_empty() {
+            by_kind_or_name
+        } else {
+            own.into_iter()
+                .filter(|a| {
+                    a.effect
+                        .as_deref()
+                        .is_some_and(|e| e.to_ascii_lowercase() == job)
+                })
+                .collect()
+        };
+        match matches.as_slice() {
+            [] => None,
+            [one] => Some(Ok(one.id.clone())),
+            many => {
+                let mut codes: Vec<String> = many.iter().map(|a| self.display_id(&a.id)).collect();
+                codes.sort();
+                Some(Err(RefError {
+                    message: format!(
+                        "\"{shown}\" matches {} animations ({}). Use its short code instead.",
+                        many.len(),
+                        codes.join(", ")
+                    ),
+                    reference: shown.to_string(),
+                    kind: RefKind::Animation,
+                    suggestions: codes,
+                    ambiguous: true,
+                }))
+            }
+        }
+    }
+
+    /// Whether an animation of this scene that is still there has this name.
+    pub fn animation_name_taken(&self, scene_id: &str, name: &str) -> bool {
+        self.animations.values().any(|a| {
+            a.scene_id == scene_id
+                && a.name.eq_ignore_ascii_case(name)
+                && !self.is_removed(RefKind::Animation, &a.id)
+        })
     }
 
     fn removed_mut(&mut self, kind: RefKind) -> &mut HashSet<String> {
@@ -890,63 +1180,72 @@ impl RefResolver {
         out
     }
 
-    fn candidates(&self, kind: RefKind) -> Vec<String> {
-        let mut list = Vec::new();
-        for id in self.all_ids(kind) {
-            if !is_uuid_like(&id) {
-                list.push(id.clone());
-            }
-            if let Some(code) = self.codes_by_id.get(&id) {
-                list.push(code.clone());
-            }
-            match kind {
-                RefKind::Scene => {
-                    if let Some(name) = self.scenes.get(&id)
-                        && !name.is_empty()
-                    {
-                        list.push(name.clone());
-                    }
-                }
-                RefKind::Layer => {
-                    if let Some((_, name)) = self.layers.get(&id)
-                        && !name.is_empty()
-                    {
-                        list.push(name.clone());
-                    }
-                }
-                RefKind::Animation => {
-                    if let Some(info) = self.animations.get(&id)
-                        && !info.name.is_empty()
-                    {
-                        list.push(info.name.clone());
-                    }
-                }
-                RefKind::Asset => {
-                    if let Some(label) = self.assets.get(&id)
-                        && !label.is_empty()
-                    {
-                        list.push(label.clone());
-                    }
-                }
-                RefKind::Track => {
-                    if let Some((_, name)) = self.tracks.get(&id)
-                        && !name.is_empty()
-                    {
-                        list.push(name.clone());
-                    }
-                }
-                RefKind::Note => {}
-            }
+    /// What an item can be called: its own name first, then its id when somebody chose it.
+    fn names_of(&self, kind: RefKind, id: &str) -> Vec<String> {
+        let name = match kind {
+            RefKind::Scene => self.scenes.get(id),
+            RefKind::Layer => self.layers.get(id).map(|(_, name)| name),
+            RefKind::Animation => self.animations.get(id).map(|info| &info.name),
+            RefKind::Asset => self.assets.get(id),
+            RefKind::Track => self.tracks.get(id).map(|(_, name)| name),
+            RefKind::Note => None,
+        };
+        let mut names: Vec<String> = name
+            .filter(|n| !n.is_empty())
+            .cloned()
+            .into_iter()
+            .collect();
+        if !is_uuid_like(id) && !is_generated(id) && !names.iter().any(|n| n == id) {
+            names.push(id.to_string());
         }
-        list
+        names
     }
 
     fn missing_error(&self, reference: &str, kind: RefKind) -> RefError {
-        let suggestions = closest(reference, &self.candidates(kind), 3);
-        let hint = if suggestions.is_empty() {
-            String::new()
-        } else {
+        const SHOWN: usize = 6;
+        let fits = |id: &String| kind != RefKind::Layer || self.works_on.fits(self.kind_of(id));
+        let ids: Vec<String> = self.all_ids(kind).into_iter().filter(fits).collect();
+        let mut near: Vec<(usize, String)> = Vec::new();
+        for id in &ids {
+            let names = self.names_of(kind, id);
+            let like = |name: &String| Some((likeness(reference, name)?, name.clone()));
+            if let Some((far, name)) = names.iter().filter_map(like).min() {
+                // Two items of one name are told apart by their codes.
+                let shared = self.match_by_name(kind, &name.to_ascii_lowercase()).len() > 1;
+                near.push((far, if shared { self.display_id(id) } else { name }));
+            }
+        }
+        near.sort();
+        near.dedup();
+        let suggestions: Vec<String> = near.into_iter().take(3).map(|(_, name)| name).collect();
+        let hint = if !suggestions.is_empty() {
             format!(" Did you mean {}?", suggestions.join(", "))
+        } else if matches!(kind, RefKind::Layer | RefKind::Scene) && !ids.is_empty() {
+            // Nothing is like it, so a guess would point at the wrong one: say what is there.
+            let shown: Vec<String> = ids
+                .iter()
+                .take(SHOWN)
+                .map(|id| {
+                    let code = self.codes_by_id.get(id).cloned().unwrap_or_default();
+                    match self.names_of(kind, id).into_iter().next() {
+                        Some(name) if code.is_empty() || name == code => name,
+                        Some(name) => format!("{name} ({code})"),
+                        None => self.display_id(id),
+                    }
+                })
+                .collect();
+            let more = match ids.len().saturating_sub(SHOWN) {
+                0 => String::new(),
+                more => format!(" and {more} more"),
+            };
+            let which = match (kind, self.works_on) {
+                (RefKind::Layer, WorksOn::Any) => "The layers are",
+                (RefKind::Layer, _) => "Layers this can use:",
+                _ => "The scenes are",
+            };
+            format!(" {which} {}{more}.", shown.join(", "))
+        } else {
+            String::new()
         };
         RefError {
             message: format!("Unknown {} \"{reference}\".{hint}", kind.label()),

@@ -1,6 +1,4 @@
 //! House memory signatures: layout signature, structure signature, and type signature.
-//!
-//! Ports `engine/quality/layoutSignature.js`, `structureSignature.js`, and `typeSignature.js`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -14,7 +12,7 @@ use crate::techniques::techniques_used;
 use crate::types::ReferenceFingerprint;
 
 // ============================================================================
-// 1. Layout Signature (`engine/quality/layoutSignature.js`)
+// 1. Layout Signature
 // ============================================================================
 
 pub const SIGNATURE_VERSION: u32 = 2;
@@ -109,7 +107,7 @@ pub struct LayoutSigItem {
     pub o: Option<u8>,
 }
 
-/// Spatial layout signature of one moment (`layoutSignature.js`).
+/// Spatial layout signature of one moment.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct LayoutSignature {
     pub backdrop: f64,
@@ -576,7 +574,7 @@ pub fn reference_signature(fp: &ReferenceFingerprint) -> Option<LayoutSignature>
 }
 
 // ============================================================================
-// 2. Structure Signature (`engine/quality/structureSignature.js`)
+// 2. Structure Signature
 // ============================================================================
 
 pub const STRUCTURE_VERSION: u32 = 1;
@@ -645,7 +643,7 @@ pub struct StructureTitle {
     pub size: f64,
 }
 
-/// Cut-edit structure signature (`structureSignature.js`).
+/// Cut-edit structure signature.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StructureSignature {
     pub sections: Vec<StructureSection>,
@@ -1106,13 +1104,13 @@ pub fn same_structure(cmp: &StructureComparison) -> bool {
 }
 
 // ============================================================================
-// 3. Type Signature (`engine/quality/typeSignature.js`)
+// 3. Type Signature
 // ============================================================================
 
 pub const TYPE_VERSION: u32 = 1;
 pub const TYPE_PARTS: &[&str] = &["family", "weight", "case", "size", "reveal"];
 
-/// Type-look signature of a video (`typeSignature.js`).
+/// Type-look signature of a video.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TypeSignature {
     pub family: String,

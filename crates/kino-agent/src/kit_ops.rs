@@ -1,6 +1,6 @@
-//! Ops that keep the project's own kit (`backend/agent/blocks-ops.mjs`): brand kits
+//! Ops that keep the project's own kit: brand kits
 //! (`set_brand`, `remove_brand`), saved source material (`source`), and `split_image`, which cuts
-//! a picture layer into clipping groups of its real pixels (`engine/splitImage.js`).
+//! a picture layer into clipping groups of its real pixels.
 
 use std::path::Path;
 
@@ -23,10 +23,11 @@ pub const KIT_OP_TYPES: &[&str] = &[
     "match_references",
     "board",
     "match_color",
+    "match_cut",
     "isolate_voice",
 ];
 
-/// `engine/sources.js SOURCE_LIMITS`.
+/// Maximum source count and size limits for project brand kits.
 const SOURCE_COUNT: usize = 12;
 const SOURCE_NAME: usize = 60;
 const SOURCE_TEXT: usize = 8000;
@@ -43,6 +44,7 @@ pub fn help(op_type: &str) -> Option<&'static str> {
         "frame_shot" => crate::frame_shot_op::HELP,
         "board" => crate::board_op::help(),
         "match_color" => crate::color_match::HELP,
+        "match_cut" => crate::match_cut_op::HELP,
         "isolate_voice" => crate::voice_op::HELP,
         "remove_brand" => "remove_brand {name}: removes a brand kit (scenes keep their colors).",
         "source" => {
@@ -64,6 +66,7 @@ fn round(value: f64) -> f64 {
 pub fn prepare(obj: &mut Map<String, Value>, resolver: &mut RefResolver) {
     match obj.get("type").and_then(Value::as_str) {
         Some("split_image") => {}
+        Some("match_cut") => return crate::match_cut_op::prepare(obj, resolver),
         Some("match_color") => {
             // to: the reference layer, by name or code (a ref that does not resolve is kept, so
             // apply says which layer is missing).

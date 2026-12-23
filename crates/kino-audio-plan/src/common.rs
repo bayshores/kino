@@ -4,13 +4,13 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use kino_anim::{
-    EvalContext, MIN_PLAY_SECONDS, MediaPlaybackRange, effective_media_duration,
+    EvalContext, MIN_PLAY_SECONDS, MediaPlaybackRange, constant_speed, effective_media_duration,
     enabled_animations, evaluate_layer, is_reversed, media_playback_range, media_sound_time,
     volume_at,
 };
 use kino_schema::{
-    AnimatedValues, Animation, Cue, CueKind, Document, EasingSpec, Layer, LayerType, MediaFreeze,
-    Scene, TimedAnimation, VisibilityAnimation, create_layer,
+    AnimatedValues, Animation, Cue, CueKind, Document, EasingSpec, Layer, LayerRole, LayerType,
+    MediaFreeze, Scene, TimedAnimation, VisibilityAnimation, create_layer,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -411,7 +411,7 @@ pub fn make_cue(name: impl Into<String>, time: f64, kind: CueKind) -> Cue {
     }
 }
 
-/// Lowercase ASCII slug from any text: `"Ship faster!" -> "ship-faster"` (`engine/cues.js cueSlug`).
+/// Lowercase ASCII slug from any text: `"Ship faster!" -> "ship-faster"`.
 pub fn cue_slug(text: &str, max: usize) -> String {
     let mut out = String::new();
     let mut prev_dash = true;
@@ -494,7 +494,7 @@ pub struct SetCueInput {
     pub media: Option<f64>,
 }
 
-/// Parameters for the `set_cues` operation (`engine/cues.js applySetCues`).
+/// Parameters for the `set_cues` operation.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SetCuesOp {
@@ -506,7 +506,7 @@ pub struct SetCuesOp {
     pub remove: Vec<String>,
 }
 
-/// Apply `set_cues` to `document` in place (`engine/cues.js applySetCues`).
+/// Apply `set_cues` to `document` in place.
 pub fn apply_set_cues(document: &mut Document, op: &SetCuesOp) -> Result<(), AudioPlanError> {
     let existing = document.cues.as_deref().unwrap_or(&[]);
     let missing: Vec<&str> = op
@@ -573,7 +573,7 @@ pub fn apply_set_cues(document: &mut Document, op: &SetCuesOp) -> Result<(), Aud
     Ok(())
 }
 
-// ---------------------------------------------------------------- videoSound.js
+// ---------------------------------------------------------------- Video sound
 
 /// Walk layer outward through parent groups (cycle-safe).
 fn layer_chain<'a>(layers: &'a [Layer], layer: &'a Layer) -> Vec<&'a Layer> {
@@ -600,6 +600,17 @@ fn chain_drawn_at(chain: &[&Layer], time: f64) -> bool {
         if !item.visible {
             return false;
         }
+        // Sound goes by the scene's own clock, whatever bends time for the picture.
+        let straight;
+        let item = if item.time_bends.is_empty() {
+            item
+        } else {
+            straight = Layer {
+                time_bends: Vec::new(),
+                ..(*item).clone()
+            };
+            &straight
+        };
         evaluate_layer(item, time, &ctx).is_ok_and(|l| l.visible)
     })
 }
@@ -638,7 +649,7 @@ fn switch_times(chain: &[&Layer]) -> Vec<f64> {
     times
 }
 
-/// Stretches `[start, end]` where `layer` (or an ancestor group) is hidden (`engine/videoSound.js`).
+/// Stretches `[start, end]` where `layer` (or an ancestor group) is hidden.
 pub fn hidden_spans(layers: &[Layer], layer: &Layer, start: f64, end: f64) -> Vec<(f64, f64)> {
     if end.partial_cmp(&start) != Some(std::cmp::Ordering::Greater) {
         return Vec::new();
@@ -669,7 +680,8 @@ pub fn hidden_spans(layers: &[Layer], layer: &Layer, start: f64, end: f64) -> Ve
     spans
 }
 
-/// True when the layer and every group around it have `visible == true`.
+/// True when the layer and every group around it have `visible == true`. A clip that is not only
+/// feeds a program: its start and end are no cut of the film.
 pub fn shown_with_groups(layers: &[Layer], layer: &Layer) -> bool {
     layer_chain(layers, layer).iter().all(|item| item.visible)
 }
@@ -679,7 +691,73 @@ pub fn heard_at(ranges: &[MediaPlaybackRange], time: f64) -> bool {
     ranges.iter().any(|r| time >= r.start && time < r.end)
 }
 
-/// Parts of a video layer's playback range in which its sound is heard (`engine/videoSound.js`).
+/// Shifts a clip's audio playback range by its first-class J-cut (`audio_lead_s`) and
+/// L-cut (`audio_trail_s`) handles, clamping cleanly to `[0, scene_duration]` and
+/// `layer.media_source_duration` when known.
+pub fn apply_jl_cut_range(
+    layer: &Layer,
+    range: MediaPlaybackRange,
+    scene_duration: f64,
+) -> MediaPlaybackRange {
+    let lead = if layer.audio_lead_s.is_finite() && layer.audio_lead_s > 0.0 {
+        layer.audio_lead_s
+    } else {
+        0.0
+    };
+    let trail = if layer.audio_trail_s.is_finite() && layer.audio_trail_s > 0.0 {
+        layer.audio_trail_s
+    } else {
+        0.0
+    };
+    if lead == 0.0 && trail == 0.0 {
+        return range;
+    }
+
+    let speed = constant_speed(layer).max(0.01);
+    let scene_limit = if scene_duration.is_finite() && scene_duration > 0.0 {
+        scene_duration
+    } else {
+        f64::INFINITY
+    };
+
+    let new_start = (range.start - lead).max(0.0);
+    let actual_lead = (range.start - new_start).max(0.0);
+    let new_offset = if is_reversed(layer) {
+        range.offset
+    } else {
+        (range.offset - actual_lead * speed).max(0.0)
+    };
+
+    let mut new_end = (range.end + trail).min(scene_limit);
+    if layer.media_source_duration.is_finite() && layer.media_source_duration > 0.0 {
+        let max_play = ((layer.media_source_duration - new_offset).max(0.0)) / speed;
+        new_end = new_end.min(new_start + max_play);
+    }
+    let new_end = new_end.max(new_start);
+
+    MediaPlaybackRange {
+        start: new_start,
+        end: new_end,
+        offset: new_offset,
+        duration: (new_end - new_start).max(0.0),
+        remapped: range.remapped,
+    }
+}
+
+/// Computes the scheduled audio playback window for an `Audio` or `Video` layer,
+/// honoring first-class J/L-cut `audio_lead_s` and `audio_trail_s` handles.
+pub fn audio_playback_range(layer: &Layer, scene_duration: f64) -> Option<MediaPlaybackRange> {
+    let base = media_playback_range(layer, scene_duration)?;
+    let adjusted = apply_jl_cut_range(layer, base, scene_duration);
+    if adjusted.duration >= MIN_SOUND_SECONDS {
+        Some(adjusted)
+    } else {
+        None
+    }
+}
+
+/// Parts of a video layer's playback range in which its sound is heard,
+/// extended by first-class J-cut (`audio_lead_s`) and L-cut (`audio_trail_s`) handles.
 pub fn audible_ranges(
     layers: &[Layer],
     layer: &Layer,
@@ -716,6 +794,56 @@ pub fn audible_ranges(
         from = span_end;
     }
     push_part(&mut parts, from, range.end);
+
+    if parts.is_empty() {
+        return parts;
+    }
+
+    let lead = if layer.audio_lead_s.is_finite() && layer.audio_lead_s > 0.0 {
+        layer.audio_lead_s
+    } else {
+        0.0
+    };
+    let trail = if layer.audio_trail_s.is_finite() && layer.audio_trail_s > 0.0 {
+        layer.audio_trail_s
+    } else {
+        0.0
+    };
+    if lead > 0.0 || trail > 0.0 {
+        let speed = constant_speed(layer).max(0.01);
+        let scene_limit = if scene_duration.is_finite() && scene_duration > 0.0 {
+            scene_duration
+        } else {
+            f64::INFINITY
+        };
+        if lead > 0.0 {
+            let first = &mut parts[0];
+            let new_start = (first.start - lead).max(0.0);
+            let actual_lead = (first.start - new_start).max(0.0);
+            if !is_reversed(layer) {
+                first.offset = (first.offset - actual_lead * speed).max(0.0);
+            }
+            first.start = new_start;
+            if layer.media_source_duration.is_finite() && layer.media_source_duration > 0.0 {
+                let max_play = ((layer.media_source_duration - first.offset).max(0.0)) / speed;
+                first.end = first.end.min(first.start + max_play);
+            }
+            first.duration = (first.end - first.start).max(0.0);
+        }
+        if trail > 0.0
+            && let Some(last) = parts.last_mut()
+        {
+            let mut new_end = (last.end + trail).min(scene_limit);
+            if layer.media_source_duration.is_finite() && layer.media_source_duration > 0.0 {
+                let max_play = ((layer.media_source_duration - last.offset).max(0.0)) / speed;
+                new_end = new_end.min(last.start + max_play);
+            }
+            last.end = new_end.max(last.start);
+            last.duration = (last.end - last.start).max(0.0);
+        }
+        parts.retain(|p| p.duration >= MIN_SOUND_SECONDS);
+    }
+
     parts
 }
 
@@ -773,7 +901,7 @@ fn without_ducks(samples: &[(f64, f64)], effects: &[MediaPlaybackRange]) -> Vec<
     out
 }
 
-/// Direction turns of `layer`'s volume over `[start, end]` (`engine/quality/rules/soundMix.js`).
+/// Direction turns of `layer`'s volume over `[start, end]`.
 pub fn volume_turns(
     layer: &Layer,
     start: f64,
@@ -821,7 +949,7 @@ pub fn volume_turns(
     turns
 }
 
-/// Returns the worst churn run (>= 3 turns within 10 s), or `None` (`soundMix.js churnRun`).
+/// Returns the worst churn run (>= 3 turns within 10 s), or `None`.
 pub fn churn_run(layer: &Layer, scene: &Scene) -> Option<Vec<VolumeTurn>> {
     let range = media_playback_range(layer, scene.duration)?;
     if range.end - range.start < BED_SECONDS {
@@ -875,7 +1003,66 @@ pub fn churn_run(layer: &Layer, scene: &Scene) -> Option<Vec<VolumeTurn>> {
     worst
 }
 
-/// Whether `layer` is a music/bed layer in `scene` (`engine/quality/rules/sound.js isMusicLayer`).
+/// Words in a sound layer's name that say what it is.
+const MUSIC_WORDS: [&str; 9] = [
+    "music",
+    "song",
+    "soundtrack",
+    "bgm",
+    "instrumental",
+    "score",
+    "tune",
+    "theme",
+    "melody",
+];
+const EFFECT_WORDS: [&str; 7] = [
+    "sfx", "foley", "ambience", "ambient", "atmos", "effect", "effects",
+];
+
+/// Whether a sound layer says it is music (`Some(true)`) or an effect (`Some(false)`): by its
+/// role `music` or `sfx`, else by the `sfx-` id kino gives the effects it places, else by a word
+/// in its name.
+pub fn told_music(layer: &Layer) -> Option<bool> {
+    match layer.role {
+        Some(LayerRole::Music) => return Some(true),
+        Some(LayerRole::Sfx) => return Some(false),
+        _ => {}
+    }
+    if layer.id.starts_with("sfx-") {
+        return Some(false);
+    }
+    let named = |words: &[&str]| {
+        layer
+            .name
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|part| words.iter().any(|word| part.eq_ignore_ascii_case(word)))
+    };
+    if named(&MUSIC_WORDS) {
+        return Some(true);
+    }
+    named(&EFFECT_WORDS).then_some(false)
+}
+
+/// Whether make_sound wrote the layer's sound. It is an effect until the layer says it is music.
+pub fn made_sound(layer: &Layer) -> bool {
+    layer.extra.contains_key("soundCode")
+}
+
+/// Whether a sound is an effect, not a song: it says so, or make_sound wrote it and nothing says
+/// it is music. A steady beat or a saved song shape does not make it a song.
+pub fn is_effect(layer: &Layer) -> bool {
+    told_music(layer).map_or_else(|| made_sound(layer), |music| !music)
+}
+
+/// Whether a layer's role says it is an effect, so nobody is listened for in it.
+pub fn only_effects(layer: &Layer) -> bool {
+    layer.role == Some(LayerRole::Sfx)
+}
+
+/// Whether `layer` is music in `scene`, the one answer every rule and report uses: what the layer
+/// says ([`told_music`]), else `is_music` (its file has a steady beat, or is a found song), else a
+/// long sound without words. A sound written by make_sound is an effect until it says it is music:
+/// steps, bites and ticks keep a steady beat too.
 pub fn is_music_layer(
     layer: &Layer,
     scene: &Scene,
@@ -885,7 +1072,10 @@ pub fn is_music_layer(
     if layer.layer_type != LayerType::Audio || layer.src.is_empty() || !layer_enabled(layer) {
         return false;
     }
-    if is_music == Some(true) {
+    if is_effect(layer) {
+        return false;
+    }
+    if told_music(layer) == Some(true) || is_music == Some(true) {
         return true;
     }
     if has_words {

@@ -1,4 +1,4 @@
-//! Project creative brief read, write, and checklist helpers matching `backend/agent/brief.mjs`.
+//! Project creative brief read, write, and checklist helpers.
 //!
 //! The brief is stored in the original's shape (brief_save.rs saves it): each line in
 //! `fields.<line>`, the person's messages in `fields.ask`, `confirmedRev` and `noPlayback`
@@ -61,10 +61,10 @@ pub struct BriefLength {
 }
 
 impl BriefLength {
-    /// Effective tolerance: explicit tolerance or max(2% of length, 0.5 s).
+    /// Effective tolerance: explicit tolerance or max(2% of length, 0.5 s), to the millisecond.
     pub fn effective_tolerance(&self) -> f64 {
-        self.tolerance
-            .unwrap_or_else(|| (self.seconds * 0.02).max(0.5))
+        let tolerance = (self.tolerance).unwrap_or_else(|| (self.seconds * 0.02).max(0.5));
+        (tolerance * 1000.0).round() / 1000.0
     }
 }
 
@@ -197,8 +197,8 @@ pub fn apply_brief_patch(
     Ok(changes)
 }
 
-/// Saves `fields.treatments` into a stored brief (JSON) as the original's briefChanges and
-/// applyBrief do: 5 treatments become {list, dropped, shown, picked:null}; a pick
+/// Saves `fields.treatments` into a stored brief (JSON): 5 treatments become
+/// `{list, dropped, shown, picked: null}`; a pick
 /// ({pick, quote?, why?}) is added to the saved ones and, unless the call sends its own, makes the
 /// idea line, and the style spec's idea and type (a new list drops the type the old pick saved).
 /// A change raises the brief's revision; treatments sent again as saved change nothing. Returns

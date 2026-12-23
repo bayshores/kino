@@ -330,13 +330,18 @@ fn compose_makes_the_scenes_the_original_makes() {
             assert!(made["layers"].as_array().is_some_and(|l| l.len() >= 3));
             assert!(made["assertions"].as_array().is_some_and(|a| !a.is_empty()));
             continue;
-        } else if ask_str.contains("\"type\":\"promo\"") && ask_str.contains("Hello") {
-            // P1 checks/promotes hero first, then asks for the required logo beat.
-            assert_eq!(
-                made["error"],
-                "A promo shows the logo by 5 s (promo_basics). Start with a logo-sting beat (or logo-build, wordmark-type)."
+        } else if (ask_str.contains("\"type\":\"promo\"") || ask_str.contains("\"type\":\"ad\""))
+            && ask_str.contains("Hello")
+            && !ask_str.contains("wordmark-type")
+        {
+            // Promo/ad no longer hard-refuses missing or late early logo beat (promo_basics demoted).
+            assert!(
+                made["error"].is_null(),
+                "expected promo/ad without early logo beat to compose cleanly: {made}"
             );
-            expected["error"] = made["error"].clone();
+            let expected_beats = if ask_str.contains("logo-sting") { 2 } else { 1 };
+            assert_eq!(made["beats"].as_array().map(Vec::len), Some(expected_beats));
+            continue;
         } else if ask_str.contains("\"duration\":2") && ask_str.contains("cta-end") {
             // P1 auto-stretches an undersized total duration instead of refusing.
             let needed = expected["needed"].as_f64().expect("fixture needed");
@@ -373,6 +378,13 @@ fn compose_makes_the_scenes_the_original_makes() {
             assert_eq!(
                 made["error"],
                 "Unknown look \"loud\". Looks: crisp, editorial, bold, calm, data, paper, daylight, linen, sage, cobalt, contrast, poster."
+            );
+            expected["error"] = made["error"].clone();
+        } else if ask_str.contains("\"headline\":\"Hello\"") {
+            // `program` is a beat field the original never had.
+            assert_eq!(
+                made["error"],
+                "beat 1 (headline-reveal) has no field \"headline\". Beat fields: recipe, dur, copy, media, slot, transition, program, id, seed, align, enter, hero, region, or its copy fields: text, sub, kicker."
             );
             expected["error"] = made["error"].clone();
         }

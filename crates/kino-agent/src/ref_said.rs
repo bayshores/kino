@@ -1,7 +1,5 @@
-//! The line a footage scan of a video without captions adds from the project's studied
-//! references (the original's referenceSaid in footage-finder/actions.mjs, with saidWords,
-//! offeredLine and heardLinesOnce from inspire.mjs and the line order of search.mjs knownEdits):
-//! a line one of them says, offered as a ready `said:` scan call.
+//! Suggests a ready `said:` scan call from studied references' spoken lines when a scanned
+//! video lacks captions.
 
 use serde_json::Value;
 
@@ -77,7 +75,7 @@ fn loops(text: &str) -> bool {
     words.windows(3).any(|three| !seen.insert(three.join(" ")))
 }
 
-/// How many pieces JavaScript's `text.split(/\s+/)` gives.
+/// Counts whitespace-delimited segments (preserving leading/trailing empties).
 fn js_split_count(text: &str) -> usize {
     let words = text.split_whitespace().count();
     let lead = text.starts_with(char::is_whitespace) as usize;

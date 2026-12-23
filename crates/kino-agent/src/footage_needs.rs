@@ -1,4 +1,4 @@
-//! Song to footage, as the original's needs.mjs and service-soundtrack.mjs `songNeeds`: how many
+//! Computes footage shot needs from a song's sections: how many
 //! shots the video's song asks for, and what each part of it should show. The drop cuts every 2
 //! beats on high-motion shots; builds and the parts in between (verses, where the lyrics sit) every
 //! 4 beats on calm shots of the characters; an intro, a break or an outro every 8. The scan answer

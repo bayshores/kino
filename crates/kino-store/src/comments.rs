@@ -1,5 +1,4 @@
-//! Comment rules, anonymous key-hash authorship, placement validation, and formatting,
-//! ported 1:1 from `backend/comments.mjs`.
+//! Comment rules, anonymous key-hash authorship, placement validation, and formatting.
 
 use std::collections::{BTreeMap, HashSet};
 

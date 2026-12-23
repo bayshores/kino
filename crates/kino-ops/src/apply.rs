@@ -1,5 +1,4 @@
-//! Main transactional editing dispatcher for all 55 `ENGINE_OPERATION_TYPES`
-//! (`engine/operations.js`).
+//! Main transactional editing dispatcher for all `ENGINE_OPERATION_TYPES`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -12,8 +11,9 @@ use kino_geom::{
     place_without_overlap, safe_area, seeded_style_for_project,
 };
 use kino_schema::{
-    Animation, Document, FillRule, FrameRate, Layer, LayerType, MAX_VOLUME, MaskMode, Paint, Scene,
-    create_layer, create_scene, is_valid_id, parse_document_value,
+    Animation, AudioFxRack, CameraSpec, DepthCutSpec, Document, FillRule, FrameRate, Layer,
+    LayerMaterialSpec, LayerType, MAX_VOLUME, MaskMode, Paint, ProceduralBackdropSpec, Scene,
+    StemMixSpec, TextPathSpec, create_layer, create_scene, is_valid_id, parse_document_value,
 };
 use kino_text::{FontRegistry, merge_axes, normalize_axes};
 use serde::{Deserialize, Serialize};
@@ -48,17 +48,20 @@ use crate::helpers::{
     without_waiver,
 };
 use crate::masking::{create_mask, remove_masks, validate_mask_fields};
+use crate::stand::settle_stand;
 use crate::transform::{
     ALIGNMENT_IDS, align_layers, alignment_frame, edit_layers, move_preset_animations,
 };
 
-/// All 55 supported `ENGINE_OPERATION_TYPES` matching `engine/operations.js`.
+/// All supported `ENGINE_OPERATION_TYPES`.
 pub const ENGINE_OPERATION_TYPES: &[&str] = &[
-    // Document ops (7)
+    // Document ops (9)
     "rename_project",
     "update_project",
     "waive_check",
     "unwaive_check",
+    "set_data",
+    "set_code",
     "color_filter",
     "add_scene",
     "create_component_from_layers",
@@ -124,6 +127,9 @@ pub struct OperationContext<'a> {
     pub media_by_src: HashMap<String, BulkMediaRecord>,
     pub media_by_id: HashMap<String, UploadedMediaRecord>,
     pub sound_levels: HashMap<String, SoundLevelData>,
+    /// These are the first operations of a longer edit, and a later one may replace or delete a
+    /// program that no longer works: the caller runs `check_programs` when all are in.
+    pub programs_later: bool,
 }
 
 /// Side-channel receipt report emitted by one operation or post-pass (`reports` Map in JS).
@@ -188,6 +194,354 @@ fn validate_path_fill_rule(
             "{op_name} fillRule must be \"nonzero\" or \"evenodd\"."
         )));
     }
+    Ok(())
+}
+
+fn check_finite_range(
+    value: f64,
+    min: f64,
+    max: f64,
+    op_name: &str,
+    field: &str,
+) -> Result<(), OpsError> {
+    if !value.is_finite() || value < min || value > max {
+        return Err(OpsError::Operation(format!(
+            "{op_name} {field} must be a number between {min} and {max}."
+        )));
+    }
+    Ok(())
+}
+
+fn validate_audio_cut_and_fx(
+    layers: &[&Layer],
+    properties: Option<&Map<String, Value>>,
+    op_name: &str,
+) -> Result<(), OpsError> {
+    let Some(props) = properties else {
+        return Ok(());
+    };
+    let has_lead = props.contains_key("audioLead");
+    let has_trail = props.contains_key("audioTrail");
+    let has_fx = props.contains_key("audioFx");
+    if !has_lead && !has_trail && !has_fx {
+        return Ok(());
+    }
+    if layers.is_empty()
+        || layers
+            .iter()
+            .any(|l| !matches!(l.layer_type, LayerType::Audio | LayerType::Video))
+    {
+        return Err(OpsError::Operation(format!(
+            "{op_name} audioLead, audioTrail, and audioFx can only be set on audio or video layers."
+        )));
+    }
+    for key in ["audioLead", "audioTrail"] {
+        if let Some(val) = props.get(key)
+            && !val.is_null()
+        {
+            let num = val.as_f64().ok_or_else(|| {
+                OpsError::Operation(format!("{op_name} {key} must be a number or null."))
+            })?;
+            check_finite_range(num, 0.0, 30.0, op_name, key)?;
+        }
+    }
+    if let Some(fx_val) = props.get("audioFx")
+        && !fx_val.is_null()
+    {
+        let rack: AudioFxRack = serde_json::from_value(fx_val.clone()).map_err(|e| {
+            OpsError::Operation(format!("{op_name} audioFx has an invalid shape: {e}"))
+        })?;
+        if let Some(eq) = rack.eq {
+            for (name, band) in [
+                ("audioFx.eq.lowShelf", eq.low_shelf),
+                ("audioFx.eq.lowMid", eq.low_mid),
+                ("audioFx.eq.highMid", eq.high_mid),
+                ("audioFx.eq.highShelf", eq.high_shelf),
+            ] {
+                check_finite_range(
+                    band.freq_hz,
+                    20.0,
+                    20_000.0,
+                    op_name,
+                    &format!("{name}.freqHz"),
+                )?;
+                check_finite_range(
+                    band.gain_db,
+                    -24.0,
+                    24.0,
+                    op_name,
+                    &format!("{name}.gainDb"),
+                )?;
+                check_finite_range(band.q, 0.1, 18.0, op_name, &format!("{name}.q"))?;
+            }
+        }
+        if let Some(rev) = rack.reverb {
+            check_finite_range(rev.mix, 0.0, 1.0, op_name, "audioFx.reverb.mix")?;
+            check_finite_range(rev.decay_s, 0.1, 10.0, op_name, "audioFx.reverb.decayS")?;
+            check_finite_range(rev.damping, 0.0, 1.0, op_name, "audioFx.reverb.damping")?;
+            check_finite_range(
+                rev.pre_delay_ms,
+                0.0,
+                200.0,
+                op_name,
+                "audioFx.reverb.preDelayMs",
+            )?;
+            check_finite_range(rev.room_size, 0.2, 2.5, op_name, "audioFx.reverb.roomSize")?;
+            if let Some(tail) = rev.tail_s {
+                check_finite_range(tail, 0.0, 12.0, op_name, "audioFx.reverb.tailS")?;
+            }
+        }
+        if let Some(del) = rack.delay {
+            check_finite_range(del.mix, 0.0, 1.0, op_name, "audioFx.delay.mix")?;
+            check_finite_range(del.feedback, 0.0, 0.95, op_name, "audioFx.delay.feedback")?;
+            if let Some(ms) = del.time_ms {
+                check_finite_range(ms, 5.0, 2500.0, op_name, "audioFx.delay.timeMs")?;
+            }
+            if let Some(beats) = del.beats {
+                check_finite_range(beats, 0.0625, 8.0, op_name, "audioFx.delay.beats")?;
+            }
+            if let Some(bpm) = del.bpm {
+                check_finite_range(bpm, 30.0, 300.0, op_name, "audioFx.delay.bpm")?;
+            }
+            if let Some(tone) = del.tone_hz {
+                check_finite_range(tone, 200.0, 20_000.0, op_name, "audioFx.delay.toneHz")?;
+            }
+            if let Some(tail) = del.tail_s {
+                check_finite_range(tail, 0.0, 10.0, op_name, "audioFx.delay.tailS")?;
+            }
+        }
+        if let Some(sat) = rack.saturation {
+            check_finite_range(sat.drive, 0.0, 1.0, op_name, "audioFx.saturation.drive")?;
+            check_finite_range(sat.mix, 0.0, 1.0, op_name, "audioFx.saturation.mix")?;
+            if let Some(tone) = sat.tone_hz {
+                check_finite_range(tone, 500.0, 20_000.0, op_name, "audioFx.saturation.toneHz")?;
+            }
+        }
+        if let Some(tr) = rack.transient {
+            check_finite_range(tr.attack, -1.0, 1.0, op_name, "audioFx.transient.attack")?;
+            check_finite_range(tr.sustain, -1.0, 1.0, op_name, "audioFx.transient.sustain")?;
+        }
+        if let Some(width) = rack.stereo_width {
+            check_finite_range(width, 0.0, 2.0, op_name, "audioFx.stereoWidth")?;
+        }
+        if let Some(sc) = rack.sidechain {
+            check_finite_range(
+                sc.threshold_db,
+                -60.0,
+                0.0,
+                op_name,
+                "audioFx.sidechain.thresholdDb",
+            )?;
+            check_finite_range(sc.ratio, 1.0, 20.0, op_name, "audioFx.sidechain.ratio")?;
+            check_finite_range(
+                sc.attack_ms,
+                0.5,
+                200.0,
+                op_name,
+                "audioFx.sidechain.attackMs",
+            )?;
+            check_finite_range(
+                sc.release_ms,
+                10.0,
+                2000.0,
+                op_name,
+                "audioFx.sidechain.releaseMs",
+            )?;
+            check_finite_range(
+                sc.max_reduction_db,
+                0.0,
+                24.0,
+                op_name,
+                "audioFx.sidechain.maxReductionDb",
+            )?;
+            check_finite_range(
+                sc.mid_low_hz,
+                100.0,
+                8000.0,
+                op_name,
+                "audioFx.sidechain.midLowHz",
+            )?;
+            check_finite_range(
+                sc.mid_high_hz,
+                sc.mid_low_hz + 50.0,
+                16_000.0,
+                op_name,
+                "audioFx.sidechain.midHighHz",
+            )?;
+            check_finite_range(
+                sc.fullband_mix,
+                0.0,
+                1.0,
+                op_name,
+                "audioFx.sidechain.fullbandMix",
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn normalize_phase5_layer_patch(
+    before: Option<&Layer>,
+    props: &mut Map<String, Value>,
+    op_name: &str,
+) -> Result<(), OpsError> {
+    // Shallow-merge partial `camera` patches onto the layer's existing `CameraSpec` so
+    // `update_layer` can adjust one field (e.g. `panDeg`) without resetting `fovDeg`/`dofStrength`.
+    if let Some(existing_cam) = before.and_then(|l| l.camera)
+        && let Some(Value::Object(cam_patch)) = props.get("camera")
+    {
+        let mut merged = serde_json::to_value(existing_cam)
+            .map_err(|e| OpsError::Operation(format!("{op_name} camera: {e}")))?;
+        if let Some(obj) = merged.as_object_mut() {
+            for (k, v) in cam_patch {
+                if v.is_null() {
+                    obj.remove(k);
+                } else {
+                    obj.insert(k.clone(), v.clone());
+                }
+            }
+        }
+        props.insert("camera".to_string(), merged);
+    }
+
+    // Normalize shorthand string material specs (e.g. "chrome") into canonical LayerMaterialSpec JSON.
+    if let Some(mat_val) = props.get("material")
+        && mat_val.is_string()
+    {
+        let spec = LayerMaterialSpec::from_value(mat_val)
+            .map_err(|e| OpsError::Operation(format!("{op_name} {e}.")))?;
+        props.insert("material".to_string(), spec.to_value());
+    }
+    Ok(())
+}
+
+fn validate_phase5_layer_fields(
+    layers: &[&Layer],
+    properties: Option<&Map<String, Value>>,
+    op_name: &str,
+) -> Result<(), OpsError> {
+    let Some(props) = properties else {
+        return Ok(());
+    };
+
+    if let Some(cam_val) = props.get("camera")
+        && !cam_val.is_null()
+    {
+        if layers.is_empty() || layers.iter().any(|l| l.layer_type != LayerType::Camera) {
+            return Err(OpsError::Operation(format!(
+                "{op_name} camera can only be set on camera layers."
+            )));
+        }
+        let spec: CameraSpec = serde_json::from_value(cam_val.clone()).map_err(|e| {
+            OpsError::Operation(format!("{op_name} camera has an invalid shape: {e}"))
+        })?;
+        spec.validate()
+            .map_err(|e| OpsError::Operation(format!("{op_name} {e}.")))?;
+    }
+
+    if let Some(z_val) = props.get("z")
+        && !z_val.is_null()
+    {
+        if layers.is_empty() || layers.iter().any(|l| l.layer_type == LayerType::Audio) {
+            return Err(OpsError::Operation(format!(
+                "{op_name} z cannot be set on audio layers."
+            )));
+        }
+        let z = z_val
+            .as_f64()
+            .ok_or_else(|| OpsError::Operation(format!("{op_name} z must be a number or null.")))?;
+        check_finite_range(z, -100_000.0, 100_000.0, op_name, "z")?;
+    }
+
+    if let Some(mat_val) = props.get("material")
+        && !mat_val.is_null()
+    {
+        if layers.is_empty()
+            || layers
+                .iter()
+                .any(|l| matches!(l.layer_type, LayerType::Audio | LayerType::Camera))
+        {
+            return Err(OpsError::Operation(format!(
+                "{op_name} material can only be set on drawn layers."
+            )));
+        }
+        LayerMaterialSpec::from_value(mat_val)
+            .map_err(|e| OpsError::Operation(format!("{op_name} {e}.")))?;
+    }
+
+    if let Some(proc_val) = props.get("procedural")
+        && !proc_val.is_null()
+    {
+        if layers.is_empty()
+            || layers
+                .iter()
+                .any(|l| matches!(l.layer_type, LayerType::Audio | LayerType::Camera))
+        {
+            return Err(OpsError::Operation(format!(
+                "{op_name} procedural can only be set on drawn layers."
+            )));
+        }
+        let spec: ProceduralBackdropSpec =
+            serde_json::from_value(proc_val.clone()).map_err(|e| {
+                OpsError::Operation(format!("{op_name} procedural has an invalid shape: {e}"))
+            })?;
+        spec.validate()
+            .map_err(|e| OpsError::Operation(format!("{op_name} {e}.")))?;
+    }
+
+    if let Some(tp_val) = props.get("textPath")
+        && !tp_val.is_null()
+    {
+        if layers.is_empty() || layers.iter().any(|l| l.layer_type != LayerType::Text) {
+            return Err(OpsError::Operation(format!(
+                "{op_name} textPath can only be set on text layers."
+            )));
+        }
+        let spec: TextPathSpec = serde_json::from_value(tp_val.clone()).map_err(|e| {
+            OpsError::Operation(format!("{op_name} textPath has an invalid shape: {e}"))
+        })?;
+        spec.validate()
+            .map_err(|e| OpsError::Operation(format!("{op_name} {e}.")))?;
+    }
+
+    if let Some(dc_val) = props.get("depthCut")
+        && !dc_val.is_null()
+    {
+        if layers.is_empty()
+            || layers
+                .iter()
+                .any(|l| matches!(l.layer_type, LayerType::Audio | LayerType::Camera))
+        {
+            return Err(OpsError::Operation(format!(
+                "{op_name} depthCut can only be set on drawn layers."
+            )));
+        }
+        let spec: DepthCutSpec = serde_json::from_value(dc_val.clone()).map_err(|e| {
+            OpsError::Operation(format!("{op_name} depthCut has an invalid shape: {e}"))
+        })?;
+        spec.validate()
+            .map_err(|e| OpsError::Operation(format!("{op_name} {e}.")))?;
+    }
+
+    if let Some(sm_val) = props.get("stemMix")
+        && !sm_val.is_null()
+    {
+        if layers.is_empty()
+            || layers
+                .iter()
+                .any(|l| !matches!(l.layer_type, LayerType::Audio | LayerType::Video))
+        {
+            return Err(OpsError::Operation(format!(
+                "{op_name} stemMix can only be set on audio or video layers."
+            )));
+        }
+        let spec: StemMixSpec = serde_json::from_value(sm_val.clone()).map_err(|e| {
+            OpsError::Operation(format!("{op_name} stemMix has an invalid shape: {e}"))
+        })?;
+        spec.validate()
+            .map_err(|e| OpsError::Operation(format!("{op_name} {e}.")))?;
+    }
+
     Ok(())
 }
 
@@ -288,7 +642,9 @@ fn semantic_stagger_priority(layer: &Layer) -> u8 {
             kino_schema::LayerRole::Caption | kino_schema::LayerRole::Label => 4,
             kino_schema::LayerRole::Decor
             | kino_schema::LayerRole::Background
-            | kino_schema::LayerRole::Ui => 5,
+            | kino_schema::LayerRole::Ui
+            | kino_schema::LayerRole::Music
+            | kino_schema::LayerRole::Sfx => 5,
         };
     }
     if let Some(role) = layer.extra.get("role").and_then(Value::as_str) {
@@ -585,6 +941,49 @@ fn apply_smart_add_layer_defaults(
             };
             added.fill = Paint::Solid(color.to_string());
         }
+        LayerType::Audio
+            if !props.contains_key("animations")
+                && added.animations.is_empty()
+                && !added.src.is_empty()
+                && added.volume >= 0.08 =>
+        {
+            let start = added.media_start.max(0.0);
+            let span = if added.media_duration > 0.0 {
+                added.media_duration
+            } else if added.media_source_duration > 0.0 {
+                (added.media_source_duration - added.media_offset.max(0.0)).max(0.0)
+            } else {
+                (scene.duration - start).max(0.0)
+            };
+            let end = (start + span + added.audio_trail_s.max(0.0)).min(scene.duration);
+            if end - start >= kino_audio_plan::common::BED_SECONDS && end > 0.3 {
+                let fade = ((end - start) * 0.1).clamp(0.15, 0.25);
+                let mut tail = kino_audio_plan::common::make_volume_anim(
+                    "Auto tail fade",
+                    (end - fade).max(start),
+                    fade,
+                    "ease-out",
+                    added.volume,
+                    0.0,
+                );
+                // Volume moves added later may have the song low or silent by then: the fade
+                // starts from the level it has there, never back up from full.
+                if let Animation::Custom(tail) = &mut tail {
+                    tail.from_current = Some(true);
+                }
+                added.animations.push(tail);
+            }
+        }
+        LayerType::Camera => {
+            let pos_omitted = !props.contains_key("x") && !props.contains_key("y");
+            let size_omitted = !props.contains_key("width") && !props.contains_key("height");
+            if pos_omitted && size_omitted {
+                added.x = 0.0;
+                added.y = 0.0;
+                added.width = scene.width;
+                added.height = scene.height;
+            }
+        }
         _ => {}
     }
 }
@@ -633,7 +1032,7 @@ fn apply_single_operation(
         OpsError::Operation("Each operation must have a string type.".to_string())
     })?;
 
-    // ---- 1. Document-level operations (7) ----
+    // ---- 1. Document-level operations (8) ----
     match op_type {
         "rename_project" => {
             let name = op.get("name").and_then(Value::as_str).ok_or_else(|| {
@@ -655,6 +1054,26 @@ fn apply_single_operation(
             let next = without_waiver(document.check_waivers.as_deref(), op)?;
             document.check_waivers = if next.is_empty() { None } else { Some(next) };
             return Ok(());
+        }
+        "set_data" => {
+            let (Some(name), Some(rows)) = (op.get("name").and_then(Value::as_str), op.get("rows"))
+            else {
+                return Err(OpsError::Operation(
+                    "set_data needs name and rows: {name: \"bites\", rows: [[1.2, 300, 80], [1.9, 420, 95]]}; rows: null removes the list."
+                        .to_string(),
+                ));
+            };
+            return crate::data_lists::set_data(document, name, rows);
+        }
+        "set_code" => {
+            let (Some(name), Some(code)) = (op.get("name").and_then(Value::as_str), op.get("code"))
+            else {
+                return Err(OpsError::Operation(
+                    "set_code needs name and code: {name: \"ink\", code: \"fn ink(uv: vec2f) -> vec4f { ... }\"}; a program pulls it in with a line `//! use ink`, and code: null removes it."
+                        .to_string(),
+                ));
+            };
+            return crate::code_pieces::set_code(document, name, code);
         }
         "color_filter" => {
             let steps = color_filter_steps(document, op)?;
@@ -1014,7 +1433,16 @@ fn apply_single_operation(
             if let Some(custom_id) = props.get("id").and_then(Value::as_str) {
                 base.id = custom_id.to_string();
             }
+            normalize_phase5_layer_patch(Some(&base), &mut props, "add_layer")?;
+            settle_stand(
+                &document.scenes[scene_idx],
+                Some(&base),
+                &mut props,
+                "add_layer",
+            )?;
+            validate_phase5_layer_fields(&[&base], Some(&props), "add_layer")?;
             let mut added = apply_json_patch_to_layer(&base, &props)?;
+            crate::animations::steady_counter_digits(&mut added);
             apply_smart_add_layer_defaults(
                 &mut added,
                 &props,
@@ -1034,6 +1462,7 @@ fn apply_single_operation(
             }
             validate_path_fill_rule(&[&added], Some(&props), "add_layer")?;
             validate_mask_fields(&[&added], Some(&props), "add_layer")?;
+            validate_audio_cut_and_fx(&[&added], Some(&props), "add_layer")?;
             let scene_dur = document.scenes[scene_idx].duration;
             if let Some(prob) = animation_list_problem(&added, &[], scene_dur) {
                 return Err(OpsError::Operation(prob));
@@ -1232,9 +1661,10 @@ fn apply_single_operation(
             return Ok(());
         }
         "reorder_layer" => {
-            let lid = op.get("layerId").and_then(Value::as_str).ok_or_else(|| {
-                OpsError::Operation("reorder_layer needs layerId: the ID of a layer.".to_string())
-            })?;
+            let lids = match op.get("layerId").and_then(Value::as_str) {
+                Some(lid) => vec![lid.to_string()],
+                None => parse_layer_id_list(op.get("layerIds"), "reorder_layer")?,
+            };
             let target = match op.get("to") {
                 Some(Value::String(s)) if ORDER_MOVES.contains(&s.as_str()) => match s.as_str() {
                     "front" => ReorderTarget::Front,
@@ -1248,16 +1678,13 @@ fn apply_single_operation(
                 }
                 _ => {
                     return Err(OpsError::Operation(
-                        "reorder_layer needs to: \"front\", \"back\", \"forward\", \"backward\", or a whole number (0 is the bottom of its group)."
+                        "reorder_layer needs to: \"front\", \"back\", \"forward\", \"backward\", or a whole number (0 is the bottom of its group); or above or below: another layer."
                             .to_string(),
                     ));
                 }
             };
-            if let Some(next) = reorder_layers(
-                &document.scenes[scene_idx].layers,
-                &[lid.to_string()],
-                &target,
-            )? {
+            if let Some(next) = reorder_layers(&document.scenes[scene_idx].layers, &lids, &target)?
+            {
                 document.scenes[scene_idx].layers = next;
             }
             return Ok(());
@@ -1362,7 +1789,7 @@ fn apply_single_operation(
         }
         "update_layers" => {
             let layer_ids = parse_layer_id_list(op.get("layerIds"), "update_layers")?;
-            let props = op
+            let mut props = op
                 .get("properties")
                 .and_then(Value::as_object)
                 .ok_or_else(|| {
@@ -1370,7 +1797,25 @@ fn apply_single_operation(
                         "update_layers needs properties: an object of layer properties, such as { \"opacity\": 0.5 }."
                             .to_string(),
                     )
-                })?;
+                })?
+                .clone();
+            normalize_phase5_layer_patch(None, &mut props, "update_layers")?;
+            if props.contains_key("stand") {
+                let scene = &document.scenes[scene_idx];
+                let mut settled: Option<Map<String, Value>> = None;
+                for layer in scene.layers.iter().filter(|l| layer_ids.contains(&l.id)) {
+                    let mut own = props.clone();
+                    settle_stand(scene, Some(layer), &mut own, "update_layers")?;
+                    if settled.as_ref().is_some_and(|first| *first != own) {
+                        return Err(OpsError::Operation(
+                            "update_layers stand: these layers stand on different things; change each with update_layer."
+                                .to_string(),
+                        ));
+                    }
+                    settled = Some(own);
+                }
+                props = settled.unwrap_or(props);
+            }
             let old_layers: HashMap<String, Layer> = {
                 let scene = &document.scenes[scene_idx];
                 let mut selected_refs = Vec::with_capacity(layer_ids.len());
@@ -1383,15 +1828,17 @@ fn apply_single_operation(
                     selected_refs.push(l);
                     old_map.insert(l.id.clone(), l.clone());
                 }
-                validate_path_fill_rule(&selected_refs, Some(props), "update_layers")?;
-                validate_mask_fields(&selected_refs, Some(props), "update_layers")?;
+                validate_path_fill_rule(&selected_refs, Some(&props), "update_layers")?;
+                validate_mask_fields(&selected_refs, Some(&props), "update_layers")?;
+                validate_audio_cut_and_fx(&selected_refs, Some(&props), "update_layers")?;
+                validate_phase5_layer_fields(&selected_refs, Some(&props), "update_layers")?;
                 old_map
             };
 
             let next_layers = edit_layers(
                 &document.scenes[scene_idx].layers,
                 &layer_ids,
-                props,
+                &props,
                 &document.scenes,
                 ctx.fonts,
             )?;
@@ -1700,8 +2147,17 @@ fn apply_single_operation(
                 raw_props.clone()
             };
             let poses = changes.remove("poses");
+            normalize_phase5_layer_patch(Some(&before), &mut changes, "update_layer")?;
+            settle_stand(
+                &document.scenes[scene_idx],
+                Some(&before),
+                &mut changes,
+                "update_layer",
+            )?;
             validate_path_fill_rule(&[&before], Some(&changes), "update_layer")?;
             validate_mask_fields(&[&before], Some(&changes), "update_layer")?;
+            validate_audio_cut_and_fx(&[&before], Some(&changes), "update_layer")?;
+            validate_phase5_layer_fields(&[&before], Some(&changes), "update_layer")?;
 
             // Merge font axes per axis (`mergeAxes`).
             if let Some(axes_val) = changes.get("axes").cloned()
@@ -1907,7 +2363,7 @@ fn apply_single_operation(
     }
 }
 
-/// Apply a batch of up to 1000 transactional editing operations to `source` (`engine/operations.js`).
+/// Apply a batch of up to 1000 transactional editing operations to `source`.
 ///
 /// Auto-follows board and scene length, prunes stale check waivers, validates and normalizes via
 /// `kino_schema::parse_document_value`, and refreshes `follow`/`audio` behavior links.
@@ -1933,7 +2389,9 @@ pub fn apply_operations(
 
     let mut batch_entrances: Vec<BatchEntrance> = Vec::new();
     for (op_index, given) in operations.iter().enumerate() {
-        for expanded in song_piece_operations(&document, given) {
+        let given = crate::data_lists::keep_rows(&mut document, given)?;
+        let given = crate::carry(document.code_pieces.as_ref(), given)?;
+        for expanded in song_piece_operations(&document, &given) {
             let obj = expanded.as_object().ok_or_else(|| {
                 OpsError::Operation("Each operation must be an object.".to_string())
             })?;
@@ -1984,6 +2442,7 @@ pub fn apply_operations(
         document.check_waivers = if kept.is_empty() { None } else { Some(kept) };
     }
 
+    crate::code_pieces::settle(&mut document);
     let normalized_val = serde_json::to_value(&document)
         .map_err(|e| OpsError::Operation(format!("Failed to serialize document: {e}")))?;
     let mut parsed = parse_document_value(normalized_val)?;
@@ -1993,6 +2452,9 @@ pub fn apply_operations(
         Some(&ctx.sound_levels)
     };
     refresh_behavior_links(&mut parsed, sound_opt)?;
+    if !ctx.programs_later {
+        crate::programs::check_programs(source, &parsed)?;
+    }
 
     Ok(ApplyResult {
         document: parsed,

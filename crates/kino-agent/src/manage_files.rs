@@ -1,4 +1,4 @@
-//! `manage` resources that move whole files in and out (`reach-workspace.mjs`): starter
+//! `manage` resources that move whole files in and out: starter
 //! templates, a project as a JSON document, a scene as a Bulk Create CSV, and a media file's
 //! original or waveform peaks.
 
@@ -16,11 +16,11 @@ use crate::AgentService;
 use crate::refs::{RefKind, RefResolver, assign_codes};
 use crate::types::{AgentError, ToolResponse};
 
-/// Original motion template artwork by the kino project contributors (AGPL-3.0-only), made by
-/// `engine/templates.js createTemplateDocument`. Each create gives every id a fresh one.
+/// Original motion template artwork by the kino project contributors (AGPL-3.0-only).
+/// Each instantiation assigns fresh IDs to every scene, layer, and animation.
 const TEMPLATES: &str = include_str!("templates.json");
 
-/// The Bulk Create input limit, bytes (`engine/csv.js MAX_CSV_BYTES`).
+/// The Bulk Create input limit, bytes.
 const MAX_CSV_BYTES: usize = 2 * 1024 * 1024;
 
 fn bad(message: impl Into<String>) -> AgentError {
@@ -206,7 +206,7 @@ fn media_map(svc: &AgentService) -> Result<HashMap<String, BulkMediaRecord>, Age
         .collect())
 }
 
-/// A one-row template of the scene (`engine/sceneCsv.js sceneCsvRows`).
+/// A one-row template of the scene.
 fn scene_rows(
     document: &Document,
     scene_id: &str,
@@ -285,7 +285,7 @@ fn scene_rows(
     Ok(rows)
 }
 
-/// Every original row with info_log filled in (`engine/bulkCreate.js bulkCreateSummary`).
+/// Returns every CSV row with `info_log` populated for the bulk-create summary.
 fn summary(header: &[String], rows: &[Vec<String>], plan: &BulkCreatePlan) -> Vec<Vec<String>> {
     let info = header
         .iter()

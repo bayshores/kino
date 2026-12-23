@@ -1,7 +1,10 @@
 //! Low-level `wgpu 31` device, compiled render pipelines, reusable offscreen render targets,
 //! and aligned readback staging buffers for `kino-render-gpu`.
 
+use std::sync::{Arc, Mutex};
+
 use bytemuck::{Pod, Zeroable};
+use kino_schema::ColorSpace;
 
 use crate::RenderError;
 
@@ -25,6 +28,10 @@ pub struct LayerUniforms {
     pub params1: [f32; 4],
     pub clip_rect: [f32; 4],
     pub clip_params: [f32; 4],
+    pub reveal_geom: [f32; 4],
+    pub reveal_edge_color: [f32; 4],
+    /// x = decode_srgb_src (0 or 1), y = is_linear_hdr (0 or 1), z = 0, w = 0
+    pub color_flags: [f32; 4],
 }
 
 #[repr(C)]
@@ -53,11 +60,56 @@ pub struct FinishUniforms {
     pub f0: [f32; 4],
     pub f1: [f32; 4],
     pub viewport: [f32; 4],
+    /// x = is_linear_hdr (0 or 1), y = bloom_strength, z = exposure_gain, w = 0
+    pub hdr: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Pod, Zeroable)]
+pub struct BloomUniforms {
+    /// x = texel_x, y = texel_y, z = threshold_or_radius, w = knee_or_weight
+    pub params: [f32; 4],
+    /// rgb = spectral tint, w = is_prefilter (1 on first downsample, 0 otherwise)
+    pub tint: [f32; 4],
 }
 
 #[repr(C)]
 #[derive(Debug, Copy, Clone, Pod, Zeroable)]
 pub struct AccumUniforms {
+    pub params: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Pod, Zeroable)]
+pub struct MaterialUniforms {
+    /// x = kind (0=extrude, 1=chrome, 2=glass, 3=ink-bleed), y = depth_px, z = bevel_px, w = light_angle_rad
+    pub p0: [f32; 4],
+    /// x = roughness, y = metallic, z = refraction, w = intensity
+    pub p1: [f32; 4],
+    /// rgb = tint, a = has_tint (0 or 1)
+    pub tint: [f32; 4],
+    /// x = 1/width, y = 1/height, z = raster_scale, w = is_linear_hdr
+    pub viewport: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Pod, Zeroable)]
+pub struct ProceduralUniforms {
+    pub color_a: [f32; 4],
+    pub color_b: [f32; 4],
+    pub color_c: [f32; 4],
+    /// x = preset_id (0..4), y = time * speed, z = scale, w = detail
+    pub p0: [f32; 4],
+    /// x = contrast, y = seed, z = intensity, w = is_linear_hdr
+    pub p1: [f32; 4],
+    /// x = width, y = height, z = aspect, w = 0
+    pub viewport: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Pod, Zeroable)]
+pub struct DepthCutUniforms {
+    /// x = z_threshold, y = feather, z = invert (0 or 1), w = dof_from_depth
     pub params: [f32; 4],
 }
 
@@ -138,39 +190,56 @@ impl StagingReadback {
     }
 }
 
+/// Format-matched render pipeline bundle for either `Srgb` (`Rgba8Unorm`) or `LinearHdr`
+/// (`Rgba16Float`) intermediate render targets.
+pub struct PipelineSet {
+    pub bg_pipeline: wgpu::RenderPipeline,
+    pub layer_normal_pipeline: wgpu::RenderPipeline,
+    pub layer_add_pipeline: wgpu::RenderPipeline,
+    pub layer_blend_pipeline: wgpu::RenderPipeline,
+    pub blur_pipeline: wgpu::RenderPipeline,
+    pub glass_pipeline: wgpu::RenderPipeline,
+    pub mask_pipeline: wgpu::RenderPipeline,
+    pub effect_pipeline: wgpu::RenderPipeline,
+    pub material_pipeline: wgpu::RenderPipeline,
+    pub procedural_pipeline: wgpu::RenderPipeline,
+    pub depth_cut_pipeline: wgpu::RenderPipeline,
+}
+
 /// Holds the initialized `wgpu 31` device, queue, samplers, bind group layouts, and render
 /// pipelines shared by `GpuCompositor`.
 pub struct GpuContext {
     pub adapter_name: String,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
+    /// The first GPU failure nobody was waiting for (out of memory, a rejected shader). The next
+    /// readback reports it; without this wgpu would end the whole app.
+    fault: Arc<Mutex<Option<String>>>,
     pub linear_sampler: wgpu::Sampler,
 
     pub bg_bgl: wgpu::BindGroupLayout,
-    pub bg_pipeline: wgpu::RenderPipeline,
-
     pub layer_bgl: wgpu::BindGroupLayout,
-    pub layer_normal_pipeline: wgpu::RenderPipeline,
-    pub layer_add_pipeline: wgpu::RenderPipeline,
-    pub layer_blend_pipeline: wgpu::RenderPipeline,
-
     pub blur_bgl: wgpu::BindGroupLayout,
-    pub blur_pipeline: wgpu::RenderPipeline,
-
     pub glass_bgl: wgpu::BindGroupLayout,
-    pub glass_pipeline: wgpu::RenderPipeline,
-
     pub mask_bgl: wgpu::BindGroupLayout,
-    pub mask_pipeline: wgpu::RenderPipeline,
-
     pub effect_bgl: wgpu::BindGroupLayout,
-    pub effect_pipeline: wgpu::RenderPipeline,
+    pub material_bgl: wgpu::BindGroupLayout,
+    pub procedural_bgl: wgpu::BindGroupLayout,
+    pub depth_cut_bgl: wgpu::BindGroupLayout,
+
+    pub srgb_pipes: PipelineSet,
+    pub hdr_pipes: PipelineSet,
 
     pub finish_bgl: wgpu::BindGroupLayout,
     pub finish_pipeline: wgpu::RenderPipeline,
 
+    pub bloom_bgl: wgpu::BindGroupLayout,
+    pub bloom_down_pipeline: wgpu::RenderPipeline,
+    pub bloom_up_pipeline: wgpu::RenderPipeline,
+
     pub accum_bgl: wgpu::BindGroupLayout,
     pub accum_pipeline: wgpu::RenderPipeline,
+    pub accum_resolve_pipeline: wgpu::RenderPipeline,
 
     pub dummy_2d: RenderTarget,
 }
@@ -197,11 +266,28 @@ impl GpuContext {
         .map_err(|e| RenderError::Render(format!("failed to acquire wgpu adapter: {e}")))?;
 
         let adapter_name = adapter.get_info().name.clone();
+        let usual = wgpu::Limits::default();
+        // A GPU program that draws a place has 26 pictures within reach.
+        let pictures = 28.min(adapter.limits().max_sampled_textures_per_shader_stage);
         let (device, queue) = block_on_simple(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("kino-render-gpu-device"),
+            // Tells what a GPU program costs, and that one was stopped.
+            required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
+            required_limits: wgpu::Limits {
+                max_sampled_textures_per_shader_stage:
+                    pictures.max(usual.max_sampled_textures_per_shader_stage),
+                ..usual
+            },
             ..Default::default()
         }))
         .map_err(|e| RenderError::Render(format!("failed to create wgpu device: {e}")))?;
+        let fault = Arc::new(Mutex::new(None));
+        let seen = Arc::clone(&fault);
+        device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
+            if let Ok(mut fault) = seen.lock() {
+                fault.get_or_insert_with(|| error.to_string());
+            }
+        }));
 
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -241,23 +327,11 @@ impl GpuContext {
             ..Default::default()
         });
 
-        // 1. Background
+        // 1. Bind group layouts shared across Srgb (Rgba8Unorm) and LinearHdr (Rgba16Float)
         let bg_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("bg-bgl"),
             entries: &[uniform_entry(0, wgpu::ShaderStages::FRAGMENT)],
         });
-        let bg_pipeline = create_pipe(
-            &device,
-            "bg-pipe",
-            &[&bg_bgl],
-            &shader,
-            "vs_fullscreen",
-            "fs_bg",
-            wgpu::TextureFormat::Rgba8Unorm,
-            None,
-        );
-
-        // 2. Layer quad (normal hardware alpha, additive hardware blend, programmable blend)
         let layer_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("layer-bgl"),
             entries: &[
@@ -267,50 +341,6 @@ impl GpuContext {
                 sampler_entry(3),
             ],
         });
-        let layer_normal_pipeline = create_pipe(
-            &device,
-            "layer-normal-pipe",
-            &[&layer_bgl],
-            &shader,
-            "vs_layer_quad",
-            "fs_layer_normal",
-            wgpu::TextureFormat::Rgba8Unorm,
-            Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-        );
-        let add_blend = wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Add,
-            },
-            alpha: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                operation: wgpu::BlendOperation::Add,
-            },
-        };
-        let layer_add_pipeline = create_pipe(
-            &device,
-            "layer-add-pipe",
-            &[&layer_bgl],
-            &shader,
-            "vs_layer_quad",
-            "fs_layer_normal",
-            wgpu::TextureFormat::Rgba8Unorm,
-            Some(add_blend),
-        );
-        let layer_blend_pipeline = create_pipe(
-            &device,
-            "layer-blend-pipe",
-            &[&layer_bgl],
-            &shader,
-            "vs_layer_quad",
-            "fs_layer_blend",
-            wgpu::TextureFormat::Rgba8Unorm,
-            None,
-        );
-
-        // 3. Separable Gaussian Blur
         let blur_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("blur-bgl"),
             entries: &[
@@ -319,18 +349,6 @@ impl GpuContext {
                 sampler_entry(2),
             ],
         });
-        let blur_pipeline = create_pipe(
-            &device,
-            "blur-pipe",
-            &[&blur_bgl],
-            &shader,
-            "vs_fullscreen",
-            "fs_blur",
-            wgpu::TextureFormat::Rgba8Unorm,
-            None,
-        );
-
-        // 4. Liquid Glass
         let glass_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("glass-bgl"),
             entries: &[
@@ -340,18 +358,6 @@ impl GpuContext {
                 sampler_entry(3),
             ],
         });
-        let glass_pipeline = create_pipe(
-            &device,
-            "glass-pipe",
-            &[&glass_bgl],
-            &shader,
-            "vs_fullscreen",
-            "fs_glass",
-            wgpu::TextureFormat::Rgba8Unorm,
-            None,
-        );
-
-        // 5. Mask compositing
         let mask_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("mask-bgl"),
             entries: &[
@@ -361,18 +367,6 @@ impl GpuContext {
                 sampler_entry(3),
             ],
         });
-        let mask_pipeline = create_pipe(
-            &device,
-            "mask-pipe",
-            &[&mask_bgl],
-            &shader,
-            "vs_fullscreen",
-            "fs_mask",
-            wgpu::TextureFormat::Rgba8Unorm,
-            None,
-        );
-
-        // 6. Unified Effect Uber-Shader
         let effect_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("effect-bgl"),
             entries: &[
@@ -383,18 +377,161 @@ impl GpuContext {
                 sampler_entry(4),
             ],
         });
-        let effect_pipeline = create_pipe(
-            &device,
-            "effect-uber-pipe",
-            &[&effect_bgl],
-            &shader,
-            "vs_fullscreen",
-            "fs_effect_uber",
-            wgpu::TextureFormat::Rgba8Unorm,
-            None,
-        );
+        let material_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("material-bgl"),
+            entries: &[
+                uniform_entry(0, wgpu::ShaderStages::FRAGMENT),
+                tex2d_entry(1),
+                tex2d_entry(2),
+                sampler_entry(3),
+            ],
+        });
+        let procedural_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("procedural-bgl"),
+            entries: &[uniform_entry(0, wgpu::ShaderStages::FRAGMENT)],
+        });
+        let depth_cut_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("depth-cut-bgl"),
+            entries: &[
+                uniform_entry(0, wgpu::ShaderStages::FRAGMENT),
+                tex2d_entry(1),
+                tex2d_entry(2),
+                tex2d_entry(3),
+                sampler_entry(4),
+            ],
+        });
 
-        // 7. Scene Finish + Letterbox + Dithering
+        let build_pipeline_set = |fmt: wgpu::TextureFormat, tag: &str| {
+            let add_blend = wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::One,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::One,
+                    dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                    operation: wgpu::BlendOperation::Add,
+                },
+            };
+            PipelineSet {
+                bg_pipeline: create_pipe(
+                    &device,
+                    &format!("bg-pipe-{tag}"),
+                    &[&bg_bgl],
+                    &shader,
+                    "vs_fullscreen",
+                    "fs_bg",
+                    fmt,
+                    None,
+                ),
+                layer_normal_pipeline: create_pipe(
+                    &device,
+                    &format!("layer-normal-pipe-{tag}"),
+                    &[&layer_bgl],
+                    &shader,
+                    "vs_layer_quad",
+                    "fs_layer_normal",
+                    fmt,
+                    Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                ),
+                layer_add_pipeline: create_pipe(
+                    &device,
+                    &format!("layer-add-pipe-{tag}"),
+                    &[&layer_bgl],
+                    &shader,
+                    "vs_layer_quad",
+                    "fs_layer_normal",
+                    fmt,
+                    Some(add_blend),
+                ),
+                layer_blend_pipeline: create_pipe(
+                    &device,
+                    &format!("layer-blend-pipe-{tag}"),
+                    &[&layer_bgl],
+                    &shader,
+                    "vs_layer_quad",
+                    "fs_layer_blend",
+                    fmt,
+                    None,
+                ),
+                blur_pipeline: create_pipe(
+                    &device,
+                    &format!("blur-pipe-{tag}"),
+                    &[&blur_bgl],
+                    &shader,
+                    "vs_fullscreen",
+                    "fs_blur",
+                    fmt,
+                    None,
+                ),
+                glass_pipeline: create_pipe(
+                    &device,
+                    &format!("glass-pipe-{tag}"),
+                    &[&glass_bgl],
+                    &shader,
+                    "vs_fullscreen",
+                    "fs_glass",
+                    fmt,
+                    None,
+                ),
+                mask_pipeline: create_pipe(
+                    &device,
+                    &format!("mask-pipe-{tag}"),
+                    &[&mask_bgl],
+                    &shader,
+                    "vs_fullscreen",
+                    "fs_mask",
+                    fmt,
+                    None,
+                ),
+                effect_pipeline: create_pipe(
+                    &device,
+                    &format!("effect-uber-pipe-{tag}"),
+                    &[&effect_bgl],
+                    &shader,
+                    "vs_fullscreen",
+                    "fs_effect_uber",
+                    fmt,
+                    None,
+                ),
+                material_pipeline: create_pipe(
+                    &device,
+                    &format!("material-pipe-{tag}"),
+                    &[&material_bgl],
+                    &shader,
+                    "vs_fullscreen",
+                    "fs_material",
+                    fmt,
+                    None,
+                ),
+                procedural_pipeline: create_pipe(
+                    &device,
+                    &format!("procedural-pipe-{tag}"),
+                    &[&procedural_bgl],
+                    &shader,
+                    "vs_fullscreen",
+                    "fs_procedural",
+                    fmt,
+                    None,
+                ),
+                depth_cut_pipeline: create_pipe(
+                    &device,
+                    &format!("depth-cut-pipe-{tag}"),
+                    &[&depth_cut_bgl],
+                    &shader,
+                    "vs_fullscreen",
+                    "fs_depth_cut",
+                    fmt,
+                    None,
+                ),
+            }
+        };
+
+        let srgb_pipes = build_pipeline_set(wgpu::TextureFormat::Rgba8Unorm, "srgb");
+        let hdr_pipes = build_pipeline_set(wgpu::TextureFormat::Rgba16Float, "hdr");
+
+        // 7. Scene Finish + AgX Tone-Map + Letterbox + Dithering -> Rgba8Unorm
         let finish_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("finish-bgl"),
             entries: &[
@@ -402,6 +539,7 @@ impl GpuContext {
                 tex2d_entry(1),
                 tex2d_entry(2),
                 sampler_entry(3),
+                tex2d_entry(4),
             ],
         });
         let finish_pipeline = create_pipe(
@@ -415,7 +553,49 @@ impl GpuContext {
             None,
         );
 
-        // 8. Multi-sample shutter accumulation (additive blend into Rgba16Float or Rgba8Unorm)
+        // 8. Pyramidal HDR Bloom & Optical Halation (Rgba16Float downsample + additive tent upsample)
+        let bloom_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("bloom-bgl"),
+            entries: &[
+                uniform_entry(0, wgpu::ShaderStages::FRAGMENT),
+                tex2d_entry(1),
+                sampler_entry(2),
+            ],
+        });
+        let bloom_add_blend = wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+        };
+        let bloom_down_pipeline = create_pipe(
+            &device,
+            "bloom-down-pipe",
+            &[&bloom_bgl],
+            &shader,
+            "vs_fullscreen",
+            "fs_bloom_down",
+            wgpu::TextureFormat::Rgba16Float,
+            None,
+        );
+        let bloom_up_pipeline = create_pipe(
+            &device,
+            "bloom-up-pipe",
+            &[&bloom_bgl],
+            &shader,
+            "vs_fullscreen",
+            "fs_bloom_up",
+            wgpu::TextureFormat::Rgba16Float,
+            Some(bloom_add_blend),
+        );
+
+        // 9. Multi-sample shutter accumulation (additive blend into Rgba16Float)
         let accum_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("accum-bgl"),
             entries: &[
@@ -443,8 +623,18 @@ impl GpuContext {
             &shader,
             "vs_fullscreen",
             "fs_accum",
-            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureFormat::Rgba16Float,
             Some(accum_blend),
+        );
+        let accum_resolve_pipeline = create_pipe(
+            &device,
+            "accum-resolve-pipe",
+            &[&accum_bgl],
+            &shader,
+            "vs_fullscreen",
+            "fs_accum_resolve",
+            wgpu::TextureFormat::Rgba8Unorm,
+            None,
         );
 
         let dummy_2d = RenderTarget::new(&device, 1, 1, wgpu::TextureFormat::Rgba8Unorm, "dummy");
@@ -453,27 +643,36 @@ impl GpuContext {
             adapter_name,
             device,
             queue,
+            fault,
             linear_sampler,
             bg_bgl,
-            bg_pipeline,
             layer_bgl,
-            layer_normal_pipeline,
-            layer_add_pipeline,
-            layer_blend_pipeline,
             blur_bgl,
-            blur_pipeline,
             glass_bgl,
-            glass_pipeline,
             mask_bgl,
-            mask_pipeline,
             effect_bgl,
-            effect_pipeline,
+            material_bgl,
+            procedural_bgl,
+            depth_cut_bgl,
+            srgb_pipes,
+            hdr_pipes,
             finish_bgl,
             finish_pipeline,
+            bloom_bgl,
+            bloom_down_pipeline,
+            bloom_up_pipeline,
             accum_bgl,
             accum_pipeline,
+            accum_resolve_pipeline,
             dummy_2d,
         })
+    }
+
+    pub fn pipes(&self, color_space: ColorSpace) -> &PipelineSet {
+        match color_space {
+            ColorSpace::Srgb => &self.srgb_pipes,
+            ColorSpace::LinearHdr => &self.hdr_pipes,
+        }
     }
 
     /// Reads back an `Rgba8Unorm` texture to a tightly-packed `width * height * 4` RGBA vector.
@@ -544,6 +743,11 @@ impl GpuContext {
         }
         drop(mapped);
         st.buffer.unmap();
+        if let Some(fault) = self.fault.lock().ok().and_then(|mut f| f.take()) {
+            return Err(RenderError::Render(format!(
+                "the GPU could not draw this frame: {fault}"
+            )));
+        }
         Ok(out)
     }
 }
@@ -641,7 +845,7 @@ fn create_pipe(
 }
 
 /// Minimal synchronous future executor avoiding nested tokio runtime issues.
-fn block_on_simple<F: std::future::Future>(fut: F) -> F::Output {
+pub(crate) fn block_on_simple<F: std::future::Future>(fut: F) -> F::Output {
     use std::task::{Context, Poll, Waker};
     let waker = Waker::noop();
     let mut cx = Context::from_waker(waker);

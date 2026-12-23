@@ -5,7 +5,7 @@
 **An open-source motion design engine that coding agents drive.**<br>
 Claude Code, Codex, Antigravity or any MCP client makes the video. You watch, approve, undo and leave notes.
 
-[![Alpha v0.2.0](https://img.shields.io/badge/alpha-v0.2.0-FF6B4A?style=flat-square&labelColor=111111)](https://github.com/bayshores/kino/releases/tag/v0.2.0)
+[![Alpha v0.2.2](https://img.shields.io/badge/alpha-v0.2.2-FF6B4A?style=flat-square&labelColor=111111)](https://github.com/bayshores/kino/releases/tag/v0.2.2)
 [![CI](https://github.com/bayshores/kino/actions/workflows/ci.yml/badge.svg)](https://github.com/bayshores/kino/actions/workflows/ci.yml)
 ![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-FF6B4A?style=flat-square&labelColor=111111)
 ![macOS arm64](https://img.shields.io/badge/macOS-arm64-FF6B4A?style=flat-square&labelColor=111111)
@@ -19,24 +19,24 @@ Claude Code, Codex, Antigravity or any MCP client makes the video. You watch, ap
 
 <table>
 <tr>
-<td colspan="2"><img width="100%" src="docs/demos/launch.gif" alt="kino's launch film: a prompt typed into a field, the kino dashboard tilting in 3D, an approval card lifting out of it, an orange word roll of promos, trailers, captions, explainers and stings, then the line motion design, by agents. and the kino logo"></td>
+<td colspan="2"><img width="100%" src="docs/demos/launch.gif" alt="Native macOS GPUI kino dashboard playing a motion graphics cut live on Metal, with the real-time timeline, layer tracks, transport controls, and agent activity drawer"></td>
 </tr>
 <tr>
-<td colspan="2"><b>Launch film.</b> A typed prompt (<code>type-on</code>), the real dashboard as a tilted plane (<code>ui-plane</code>), one card lifted out of it (<code>lift-focus</code>), a word roll and a logo settle (<code>logo-settle</code>).</td>
+<td colspan="2"><b>Native macOS GPUI dashboard.</b> Live Metal playback of a kino cut alongside the real-time timeline, layer tracks, and agent turn history.</td>
 </tr>
 <tr>
-<td width="50%"><img width="100%" src="docs/demos/ride.gif" alt="A board-sports spot from live-action stock: a board POV on a road, feet pushing, the word RIDE standing behind a skater in mid-air, a whip pan to surfers, then GO OUTSIDE. over a sunset wave"></td>
-<td width="50%"><img width="100%" src="docs/demos/reel.gif" alt="A sunset surf shot shrinks into a turning ring of tiles from eight clips, the title SUMMER '26 assembles from flying letters inside it, then the ring breaks into a wall of tiles"></td>
+<td width="50%"><img width="100%" src="docs/demos/ride.gif" alt="A kinetic typography and motion graphics spot rendered in kino: giant MOTION type pushing through into architectural light streaks, FRAME BY FRAME, a whip-pan into a chromatic ribbon shader behind CUT CLEAN., and a zoom-blur into MOVE FAST."></td>
+<td width="50%"><img width="100%" src="docs/demos/reel.gif" alt="A studio montage open rendered in kino: moonlit seascape breaks into a turning 3D ring of tiles from nine procedural Stage Theme loops while STUDIO '26 assembles inside it, then transitions into MADE WITH KINO"></td>
 </tr>
 <tr>
-<td><b>Footage spot.</b> Eight live-action shots. The skater is cut out on this Mac (<code>cut_out</code>) so the title stands behind him (<code>masked-type</code>), then a <code>whip-pan</code> and a <code>zoom-blur</code>.</td>
-<td><b>Montage open.</b> One shot breaks into a ring of every clip (<code>tile-ring</code>) while the title flies together (<code>assemble</code>).</td>
+<td><b>Kinetic spot.</b> Rendered natively in kino with <code>push-through-type</code>, <code>whip-pan</code>, a GPU <code>chromatic-ribbon</code> shader, <code>rgb-split-hit</code>, <code>zoom-blur</code>, and <code>light-sweep</code>.</td>
+<td><b>Montage open.</b> One shot breaks into a turning 3D ring of nine original Stage Theme loops (<code>tile-ring</code>) while the title flies together (<code>assemble</code>).</td>
 </tr>
 </table>
 
-Each clip is a kino final render made through the `kino` command line, the same verbs an agent
-calls. Footage: free stock clips from [Mixkit](https://mixkit.co) (Mixkit License); the brand is
-made up.
+Each clip is rendered natively with kino on macOS Metal from the `kino` command line (the same
+verbs an agent calls), using bundled SIL OFL fonts and kino's original procedural Stage Theme
+loops. No external stock footage.
 
 ## What you get
 
@@ -135,9 +135,11 @@ Agent instructions: [skills/kino/SKILL.md](skills/kino/SKILL.md).
 kino is a layered Rust workspace (`crates/`). Lower layers never import from higher layers.
 Full architecture guide: [docs/rust-architecture.md](docs/rust-architecture.md).
 
+<p align="center"><img width="100%" src="docs/architecture.png" alt="kino native Rust and GPUI 5-layer workspace architecture: AI coding agents and native macOS GPUI app over Layer 4 (MCP, CLI, agent service, server), Layer 3 (WGPU/Metal GPU, audio, local ML, macOS platform), Layer 2 (atomic store and parity), and Layer 1 (8 pure-Rust core crates)"></p>
+
 | Folder | What it holds |
 | --- | --- |
-| `crates/kino-schema` .. `kino-quality` | Pure-Rust core engine (8 crates): document schema, geometry, text shaping, animation, audio planning, edit ops, building blocks, and 155 quality rules |
+| `crates/kino-schema` .. `kino-quality` | Pure-Rust core engine (8 crates): document schema, geometry, text shaping, animation, audio planning, edit ops, building blocks, and 162 quality rules |
 | `crates/kino-store`, `kino-parity` | Atomic workspace storage (`store.json`, media, agent state, `.kinopiece`) and frozen parity fixtures |
 | `crates/kino-render-gpu`, `kino-audio`, `kino-ml`, `kino-platform` | WGPU/Metal compositor and streaming export, Symphonia/Rubato/cpal audio, local ONNX/voice ML, and macOS native Swift/CoreVideo bridges |
 | `crates/kino-agent`, `kino-server`, `kino-mcp`, `kino-cli` | The ten agent tools, Axum HTTP/SSE/WS server, stdio JSON-RPC MCP server, and CLI |
@@ -161,10 +163,10 @@ More: [docs/testing.md](docs/testing.md). Every feature and its evidence: [COMPA
 
 ## Status
 
-kino is in **alpha** (`v0.2.0`).
+kino is in **alpha** (`v0.2.2`).
 
 Built: the native Rust engine, Metal GPU renderer, audio DSP, local ML, all ten MCP agent tools,
-155 quality rules, building blocks, 63 moves, native GPUI dashboard, stops and storyboard,
+162 quality rules, building blocks, 63 moves, native GPUI dashboard, stops and storyboard,
 brief-driven soundtrack search, and live agent presence. The plan and what is left:
 [docs/agent-first-plan.md](docs/agent-first-plan.md). The pre-deletion JavaScript implementation
 is preserved in git history under tag `archive/js-reference`.
@@ -197,15 +199,16 @@ piece names its source file.
 ## License
 
 [AGPL-3.0-only](LICENSE). Full third-party license notices and source pointers live in
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Inter, Montserrat, Noto Serif, Bricolage Grotesque,
-DM Mono and JetBrains Mono keep their SIL Open Font Licenses ([assets/fonts](assets/fonts/README.md)).
-Gifski is a separate tool under the
-[AGPL](https://github.com/ImageOptim/gifski/blob/main/LICENSE). Voice isolation uses the DPDFNet
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Inter, Montserrat, Noto Serif, Plus Jakarta Sans,
+DM Mono, JetBrains Mono, Unbounded, and Bodoni Moda keep their SIL Open Font Licenses
+([assets/fonts](assets/fonts/README.md), [assets/licenses/Unbounded-OFL.txt](assets/licenses/Unbounded-OFL.txt),
+[assets/licenses/BodoniModa-OFL.txt](assets/licenses/BodoniModa-OFL.txt)).
+Animated GIF encoding links the [`gifski`](https://github.com/ImageOptim/gifski/blob/main/LICENSE)
+(AGPL-3.0-or-later) and `imagequant` (GPL-3.0-or-later, [assets/licenses/GPL-3.0.txt](assets/licenses/GPL-3.0.txt))
+Rust crates in `kino-render-gpu` (compatible with kino's AGPL-3.0-only), and the external `gifski`
+CLI is also supported. Voice isolation uses the DPDFNet
 model by Ceva and sherpa-onnx by k2-fsa (both Apache-2.0, the model downloaded on first use),
 ONNX Runtime (MIT) and the RNNoise model (BSD-3-Clause) ([assets/voice](assets/voice/README.md)).
-The README demo GIFs `docs/demos/ride.gif` and `docs/demos/reel.gif` incorporate stock video clips
-from [Mixkit](https://mixkit.co) under the Mixkit Stock Video Free License; those two GIF files are
-excluded from kino's AGPL-3.0 license and may not be redistributed as standalone stock.
 
 ## Legal notice
 

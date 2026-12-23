@@ -10,6 +10,7 @@ kino-schema = { workspace = true }
 kino-geom = { workspace = true }
 kino-text = { workspace = true }
 kino-anim = { workspace = true }
+kino-program = { workspace = true }
 kino-audio-plan = { workspace = true }
 uuid = { workspace = true }
 serde = { workspace = true }

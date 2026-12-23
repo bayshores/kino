@@ -1,6 +1,5 @@
-//! The order and board gates, as the original's (brief-direction.mjs orderSteps and
-//! service-versus-gates.mjs boardGate, refuseUnbuilt, refuseOutOfOrder, refuseBeforeBoard and
-//! refuseDraftBeforeBoard). A briefed video finds its idea before the template: its first build
+//! Direction-order and storyboard gates. A briefed video finds its idea before building:
+//! its first build
 //! waits for 2 saved references, each studied (`order_needed`). The storyboard comes before the
 //! cut: the first build or the first cut of a briefed video whose board stop is open waits for
 //! the board (`board_needed`), and so do its draft renders. The person's own calls pass.
@@ -9,8 +8,7 @@
 //! the pick drafts. The label part reads the moments and `seen` labels kept beside the saved list
 //! (references.rs). A words-only signature starts from the project's own picture
 //! (product_picture), and the drafted payoff sits on a measured song's drop (song_facts), each read
-//! only when that step is next. Not ported yet: the sketch round's app branches (this app has no
-//! sketch rounds).
+//! only when that step is next.
 //! Plain functions over the document and the agent state; only ProjectFiles reads files.
 
 use kino_schema::{Animation, ApprovalPolicy, DashboardSettings, Document, LayerType};
@@ -150,7 +148,7 @@ pub(crate) fn named_things(state: &AgentState) -> Vec<String> {
     names
 }
 
-/// The quoted runs of a line, as the original's pattern finds them: a quote at the start or after
+/// Extracts quoted runs from a line: a quote at the start or after
 /// a space or "(", closed by its pair within 2 to 40 characters; a straight single quote also
 /// needs the end, a space or punctuation after it (so "it's" is no quote).
 fn quoted(text: &str) -> Vec<String> {
@@ -540,7 +538,7 @@ pub(crate) fn compare_refusal(
         format!(" ({})", unread.join(", "))
     };
     let message = format!(
-        "{} first: nothing was compared yet ({done} of {need} results read, and no second search with results of its own). Search again with other words, or read {need} of the results{listed}, then save the 2 that fit this edit.",
+        "{} first: nothing was compared yet ({done} of {need} results read, and no second search with results of its own). Search again with other words, or read {need} of the results{listed}; or choose the 2 that fit this edit and save both in one call: name:\"save {id} yt:<id>\".",
         call_text(compare.tool, &compare.input)
     );
     Some((message, compare.next_call()))
@@ -554,12 +552,63 @@ pub(crate) fn is_minimal_brief(state: &AgentState) -> bool {
         .is_some_and(|b| b.get("autoSeeded").and_then(Value::as_bool) == Some(true))
 }
 
+/// The references step of a briefed video that has built nothing yet: only references saved before
+/// the first build count for the final render, so it comes before sketches, the storyboard and the
+/// build. A search, then one call that saves the two it chose. None once 2 are saved, after the
+/// first build, under 5 s or with references waived.
+pub(crate) fn references_first(state: &AgentState, doc: &Document) -> Option<Step> {
+    let saved = crate::references::saved_refs(state).saved;
+    if !brief_saved(state)
+        || saved.len() >= REFERENCES_WANTED
+        || state.extra.contains_key("firstBuild")
+        || seconds_of(doc) < REFERENCE_SKIP_UNDER
+        || waived(doc, "reference")
+    {
+        return None;
+    }
+    let left = REFERENCES_WANTED - saved.len();
+    let plural = if left == 1 { "" } else { "s" };
+    let found: Vec<String> = distinct_searches(state)
+        .iter()
+        .rev()
+        .flat_map(ids_of)
+        .filter(|id| !saved.contains(id))
+        .take(left)
+        .collect();
+    if found.len() == left {
+        return Some(Step::new(
+            format!(
+                "save the {left} reference{plural} that fit this edit best, before the first build (later ones do not count)"
+            ),
+            "library",
+            crate::references::save_input(&found),
+        ));
+    }
+    let search = reference_searches(state, &song_title(state))
+        .map_or_else(|| "<an edit like yours>".to_string(), |found| found.search);
+    Some(Step::new(
+        format!(
+            "find {left} reference{plural} and save them before the first build (later ones do not count)"
+        ),
+        "library",
+        json!({ "topic": "inspire", "search": search }),
+    ))
+}
+
 /// The parts of the order still open, without the person's message: find 2 references, then
-/// study each of the first 2 saved. None for a video without a saved brief, under 5 s, minimal
-/// intent (`autoSeeded`), or whose references are waived.
+/// study each of the first 2 saved. None for a video without a saved brief, under 5 s, or whose
+/// references are waived. For minimal-intent (`autoSeeded`) briefs, surfaces only the constructive
+/// reference-study step (never the regex `seen` labeling or 9-field treatment compliance gauntlet),
+/// while `refuse_out_of_order` keeps `edit` unblocked.
 fn open_parts(state: &AgentState, doc: &Document, picture: Picture) -> Vec<Step> {
-    if !brief_saved(state) || is_minimal_brief(state) || seconds_of(doc) < REFERENCE_SKIP_UNDER {
+    if !brief_saved(state) || seconds_of(doc) < REFERENCE_SKIP_UNDER {
         return Vec::new();
+    }
+    if is_minimal_brief(state) {
+        if waived(doc, "reference") {
+            return Vec::new();
+        }
+        return references_first(state, doc).into_iter().collect();
     }
     let mut open = if waived(doc, "reference") {
         Vec::new()
@@ -625,7 +674,7 @@ fn plain_number(n: f64) -> Value {
     }
 }
 
-/// Where the drafted payoff goes on a measured song (brief-direction.mjs dropPayoff): the payoff
+/// Where the drafted payoff goes on a measured song: the payoff
 /// fit_music chooses for it over the same length (songPayoff), when that leaves the end its
 /// tenth; 0 without a song.
 fn drop_payoff(song: Option<&crate::audio_measure::SongFacts>, total: f64) -> f64 {
@@ -862,15 +911,14 @@ impl ProjectReads for NoFiles {
 }
 
 /// A signature's source names the picture in this many characters at most: the style spec's
-/// short limit (80) less ", <the moment>" and 30 for the agent's words (brief-direction.mjs
-/// SOURCE_ROOM).
+/// short limit (80) less ", <the moment>" and 30 for the agent's words.
 const SOURCE_ROOM: usize = 36;
 
 static LOGO_NAME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)logo|icon|\b(word)?mark\b").unwrap());
 static FILE_EXT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\.[a-z0-9]{1,5}$").unwrap());
 
-/// The project's own picture for a signature (service-stops.mjs productPicture): its largest
+/// The project's own picture for a signature: its largest
 /// image (not an SVG, a logo or an icon), else its longest clip, by the library's name.
 pub(crate) fn product_picture(svc: &crate::AgentService, project_id: &str) -> Option<String> {
     let media = svc.media().read_all_records().ok()?;
@@ -1273,19 +1321,19 @@ pub(crate) fn cuts_video(doc: &Document) -> bool {
     })
 }
 
-fn by_person(caller: &CallerContext) -> bool {
+pub(crate) fn by_person(caller: &CallerContext) -> bool {
     caller.channel == "desktop" || caller.approved.is_some()
 }
 
 /// Whether this video has a board stop to wait for: a briefed video at least as long as the
 /// board's skip length (the brief's controls, else settings), unless the controls say "go" or the
 /// settings allow it.
-fn board_stop_applies(
+pub(crate) fn board_stop_applies(
     state: &AgentState,
     settings: &DashboardSettings,
     document: &Document,
 ) -> bool {
-    if !brief_saved(state) || is_minimal_brief(state) {
+    if !brief_saved(state) {
         return false;
     }
     let controls = state.brief.as_ref().map(|b| &b["controls"]);
@@ -1301,25 +1349,25 @@ fn board_stop_applies(
     }
 }
 
-/// The stops a video meets, in order (stops-steps.mjs STOP_KINDS), and the ones "stop asking"
+/// The stops a video meets, in order, and the ones "stop asking"
 /// switches off.
-const STOP_KINDS: [&str; 4] = ["board", "rough", "color", "sound"];
-const SWITCHABLE: [&str; 3] = ["rough", "color", "sound"];
+pub(crate) const STOP_KINDS: [&str; 4] = ["board", "rough", "color", "sound"];
+pub(crate) const SWITCHABLE: [&str; 3] = ["rough", "color", "sound"];
 
 /// The person's "stop asking" is on: given and not undone (stopAskingOn).
-fn stop_asking_on(state: &AgentState) -> bool {
+pub(crate) fn stop_asking_on(state: &AgentState) -> bool {
     state
         .stop_asking
         .as_ref()
         .is_some_and(|on| on.is_object() && on["undoneAt"].is_null())
 }
 
-/// A round passed (stops-steps.mjs roundPassed): the person's settings allowed it, or the person
+/// A round passed: the person's settings allowed it, or the person
 /// approved it. A storyboard round passes only while the board it froze stands; a round the
 /// brief's controls let through only while they still say "go"; one allowed in the chat only
 /// while "stop asking" is on; "stop asking" itself passes only rough, color and sound. This app
 /// stores an answer as approved or approved_with_notes with its readAs, the original as answered.
-fn round_passed(state: &AgentState, round: &Value) -> bool {
+pub(crate) fn round_passed(state: &AgentState, round: &Value) -> bool {
     let kind = round["kind"].as_str().unwrap_or("");
     if kind == "board" {
         let standing = state
@@ -1347,6 +1395,10 @@ fn round_passed(state: &AgentState, round: &Value) -> bool {
             by => by != "chat" || stop_asking_on(state),
         };
     }
+    // Nobody could answer: the work goes on, and every answer says no person saw it.
+    if status == crate::stops::NO_PERSON_STATUS {
+        return true;
+    }
     let read = round["answer"]["read_as"]
         .as_str()
         .or_else(|| round["readAs"].as_str());
@@ -1362,7 +1414,7 @@ fn round_passed(state: &AgentState, round: &Value) -> bool {
     }
 }
 
-/// The stops a final render waits for (stops-steps.mjs stopPlan and openStops): each kind this
+/// Computes open checkpoint stops blocking a final render: each kind this
 /// video meets (as long as its skip length or longer) whose latest round did not pass, or that was
 /// never asked; a switchable kind never asked passes once the person gave REPLY_LIMIT replies.
 /// A kind the settings or the brief's controls allow, or a switchable one "stop asking" switched
@@ -1397,7 +1449,7 @@ pub(crate) fn open_stops<'a>(
         .collect()
 }
 
-/// How an open stop stands (stops-steps.mjs openWords): "rough (C3 waiting)", "board (C1
+/// How an open stop stands: "rough (C3 waiting)", "board (C1
 /// changed since approved)", or just "color" when it was never asked.
 pub(crate) fn open_words(kind: &str, round: Option<&Value>) -> String {
     let Some(round) = round else {
@@ -1418,8 +1470,8 @@ pub(crate) fn open_words(kind: &str, round: Option<&Value>) -> String {
     format!("{kind} ({} {words})", round["id"].as_str().unwrap_or(""))
 }
 
-/// A final render waits for this video's open stops (service-stops.mjs refuseFinalWhileStopsOpen
-/// and stops-steps.mjs finalRefusal): board, rough, color and sound, never asked, waiting, a redo,
+/// Refuses a final render while checkpoint stops remain open (`stops_open`): board, rough,
+/// color, and sound stops that were never asked, are waiting, are in redo,
 /// or an approval that lapsed (`stops_open`). Drafts never wait. The person's own render is told
 /// to answer them; an agent asks them in order, or ends its turn while one waits.
 pub(crate) fn refuse_final_while_stops_open(
@@ -1482,6 +1534,48 @@ pub(crate) fn refuse_final_while_stops_open(
         .collect();
     response.data["stops"] = json!(stops);
     Some(response)
+}
+
+/// Whether a briefed non-minimal video's plan has been cleared to execute (either the person
+/// approved the plan directly or a storyboard round passed).
+pub(crate) fn plan_approved(state: &AgentState) -> bool {
+    if state
+        .plan
+        .approved_at
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        return true;
+    }
+    crate::stops::parse_stops(state)
+        .iter()
+        .any(|round| round.kind == crate::stops::StopKind::Board && round.status.is_passing())
+}
+
+/// Gate preventing an agent from ticking off plan steps before the person approves the draft
+/// plan (or passes the storyboard stop) on a briefed non-minimal video that qualifies for stops.
+pub(crate) fn plan_gate(
+    state: &AgentState,
+    settings: &DashboardSettings,
+    caller: &CallerContext,
+    document: &Document,
+) -> Option<Step> {
+    if by_person(caller) || !board_stop_applies(state, settings, document) || plan_approved(state) {
+        return None;
+    }
+    Some(if document.board.is_some() {
+        Step::new(
+            "ask board to approve the draft plan",
+            "notes",
+            json!({ "action": "checkpoint", "id": "board" }),
+        )
+    } else {
+        Step::new(
+            "save the storyboard and ask for approval",
+            "edit",
+            json!({ "ops": [{ "op": "board", "music": "<song layer or file>", "shots": [{ "<library {topic:\"op\", name:\"board\"}>": "" }] }] }),
+        )
+    })
 }
 
 /// The board stop as the board gate reads it: open on a briefed video at least as long as the
@@ -1604,6 +1698,139 @@ pub(crate) fn refuse_out_of_order(
     ))
 }
 
+/// A board op for what the refused edit was adding, ready to send: a shot from each time a new
+/// picture or text comes on, with its media and words, over the music it had. The agent corrects
+/// it instead of writing it from nothing.
+fn board_from(before: &Document, after: &Document) -> Value {
+    let none = json!({ "op": "board", "music": "none", "shots": [{ "cue": 0, "dur": 5 }] });
+    let Some(scene) = after.scenes.iter().find(|s| !s.is_component) else {
+        return none;
+    };
+    let placed: BTreeSet<&str> = before
+        .scenes
+        .iter()
+        .flat_map(|scene| scene.layers.iter().map(|layer| layer.id.as_str()))
+        .collect();
+    let music = scene
+        .layers
+        .iter()
+        .filter(|l| l.layer_type == LayerType::Audio && l.src.starts_with("/api/media/"))
+        .filter_map(|l| {
+            let range = kino_anim::playback::media_playback_range(l, scene.duration)?;
+            Some((l, range.start, range.end))
+        })
+        .max_by(|a, b| (a.2 - a.1).total_cmp(&(b.2 - b.1)));
+    // Sound the board itself adds plays from 0 s.
+    let (from, to) = music.map_or((0.0, scene.duration), |(layer, from, to)| {
+        let kept = placed.contains(layer.id.as_str());
+        (if kept { from } else { 0.0 }, to)
+    });
+    // A layer in a hidden group is hidden too, like the words a program reads and draws itself.
+    let by_id = scene.layers.iter().map(|l| (l.id.as_str(), l)).collect();
+    let shown = |l: &kino_schema::Layer| {
+        l.visible && (kino_ops::ancestors_of(l, &by_id).iter()).all(|group| group.visible)
+    };
+    let new: Vec<_> = scene
+        .layers
+        .iter()
+        .filter(|l| !placed.contains(l.id.as_str()) && shown(l))
+        .filter(|l| {
+            matches!(
+                l.layer_type,
+                LayerType::Video | LayerType::Image | LayerType::Text
+            )
+        })
+        .collect();
+    let tenth = |t: f64| (t * 10.0).round() / 10.0;
+    let mut cuts = vec![from];
+    for layer in &new {
+        let steps = ((to - from) * 10.0).ceil().max(0.0) as usize;
+        if let Some(on) = (0..steps)
+            .map(|i| from + i as f64 / 10.0)
+            .find(|t| crate::bare_gaps::visible_at(layer, *t + 0.01))
+        {
+            cuts.push(tenth(on));
+        }
+    }
+    let in_time = |t: &f64| *t > from && *t < to - 0.5;
+    cuts.extend(drawn_cuts(after, scene).into_iter().filter(in_time));
+    cuts.sort_by(f64::total_cmp);
+    cuts.dedup_by(|a, b| *a - *b < 0.5);
+    cuts.truncate(24);
+    let shots: Vec<Value> = (cuts.iter().enumerate())
+        .map(|(i, &cue)| {
+            let end = cuts.get(i + 1).copied().unwrap_or(to);
+            let mid = (cue + end) / 2.0;
+            let on = || new.iter().filter(|l| crate::bare_gaps::visible_at(l, mid));
+            let mut shot = json!({ "cue": cue, "dur": ((end - cue) * 1000.0).round() / 1000.0 });
+            let picture = on()
+                .filter(|l| l.src.starts_with("/api/media/"))
+                .max_by(|a, b| (a.width * a.height).total_cmp(&(b.width * b.height)));
+            if let Some(picture) = picture {
+                shot["media"] = json!(picture.src);
+                if picture.layer_type == LayerType::Video {
+                    shot["in"] = json!(tenth(picture.media_offset));
+                }
+            }
+            let words: Vec<&str> = on()
+                .filter(|l| l.layer_type == LayerType::Text)
+                .flat_map(|l| read_words(&l.text))
+                .collect();
+            if !words.is_empty() {
+                shot["text"] = json!(words[..words.len().min(BOARD_WORDS)].join(" "));
+            }
+            shot
+        })
+        .collect();
+    json!({ "op": "board", "music": music.map_or("none", |(l, ..)| l.src.as_str()), "shots": shots })
+}
+
+/// Words of a shot a suggested board repeats: enough to know the text by.
+const BOARD_WORDS: usize = 12;
+
+/// The words of a text layer that a person reads: none of a list of numbers a program reads.
+fn read_words(text: &str) -> Vec<&str> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let is_data = |word: &&&str| {
+        word.split([',', ';', ':', '|', '/'])
+            .filter(|part| !part.is_empty())
+            .all(|part| part.parse::<f64>().is_ok())
+    };
+    let data = words.iter().filter(is_data).count();
+    let longest = words.iter().map(|word| word.len()).max().unwrap_or(0);
+    // "2026" or "3 2 1" is something to read; a hundred values, or one endless word, is not.
+    if (data > 6 && data * 2 > words.len()) || longest > 60 {
+        return Vec::new();
+    }
+    words
+}
+
+/// Where a film drawn by programs changes shot: where each program starts, and the times of a list
+/// they read that divides the scene into shots (from 0, each row 0.5 s or more after the last).
+/// Empty for one drawn shot, however much happens in it.
+fn drawn_cuts(doc: &Document, scene: &kino_schema::Scene) -> Vec<f64> {
+    let mut cuts: Vec<f64> = (scene.layers.iter())
+        .flat_map(|layer| &layer.animations)
+        .filter_map(|animation| match animation {
+            kino_schema::Animation::Effect(effect) if effect.effect == "program" => {
+                Some(effect.start)
+            }
+            _ => None,
+        })
+        .collect();
+    for list in kino_ops::lists_read(scene) {
+        let rows = doc.data_rows(&scene.id, &list).unwrap_or_default();
+        let times: Vec<f64> = rows.iter().filter_map(|row| row.first().copied()).collect();
+        let shots = (2..=24).contains(&times.len())
+            && times[0].abs() < 0.05
+            && times.windows(2).all(|pair| pair[1] - pair[0] >= 0.5);
+        if shots {
+            cuts.extend(times);
+        }
+    }
+    cuts
+}
+
 /// The first build or the first cut before the storyboard: `board_needed`. The saved board is
 /// read from the document the edit started from, so an edit that saves the board and cuts in one
 /// call is refused whole.
@@ -1619,7 +1846,25 @@ pub(crate) fn refuse_before_board(
     {
         return None;
     }
-    let gate = board_gate(state, settings, caller, after, before.board.is_some())?;
+    let mut gate = board_gate(state, settings, caller, after, before.board.is_some())?;
+    if before.board.is_none() {
+        let mut ops = vec![board_from(before, after)];
+        // The refused edit also made the scene shorter: a board that short needs it to be.
+        let main = |doc: &Document| {
+            let scene = doc.scenes.iter().find(|s| !s.is_component)?;
+            Some((scene.id.clone(), scene.duration))
+        };
+        if let (Some((id, was)), Some((same, now))) = (main(before), main(after))
+            && id == same
+            && now < was
+        {
+            ops.insert(
+                0,
+                json!({ "op": "update_scene", "scene": id, "properties": { "duration": now } }),
+            );
+        }
+        gate.input = json!({ "ops": ops });
+    }
     let placed: BTreeSet<&str> = before
         .scenes
         .iter()
@@ -1630,7 +1875,10 @@ pub(crate) fn refuse_before_board(
             layer.layer_type == LayerType::Video && !placed.contains(layer.id.as_str())
         })
     });
-    let hear = if clips {
+    let drawn = (after.scenes.iter()).any(|scene| !drawn_cuts(after, scene).is_empty());
+    let hear = if drawn && before.board.is_none() && !clips {
+        " For a shot your program draws, add move {kind:\"drawn\", own:\"<what happens, made of what>\"}."
+    } else if clips {
         " To see a clip with its sound before the board, no layer needed: look {mode:\"source\", layer:\"<clip code>\"}."
     } else {
         ""
@@ -1641,7 +1889,14 @@ pub(crate) fn refuse_before_board(
             "Nothing was built: the storyboard comes before the cut, so the person can still change it. Next: {}.",
             gate.step
         ),
-        format!("Importing media, the board op, library, look, notes and inspect work now.{hear}"),
+        format!(
+            "{}Importing media, the board op, library, look, notes and inspect work now.{hear}",
+            references_first(state, after).map_or_else(String::new, |step| format!(
+                "Before it, {}: {}. ",
+                step.step,
+                call_text(step.tool, &step.input)
+            ))
+        ),
         &gate,
     ))
 }
@@ -1700,6 +1955,55 @@ mod tests {
     }
 
     #[test]
+    fn a_drawn_film_is_one_shot_until_its_programs_or_lists_divide_it() {
+        let (_, before) = briefed(20.0);
+        let mut after = before.clone();
+        let program = |start: f64, code: &str| {
+            serde_json::from_value(json!({ "id": format!("p{start}"), "name": "drawn", "kind": "effect", "easing": "linear", "effect": "program", "start": start, "duration": 20.0 - start, "code": code }))
+                .expect("an effect")
+        };
+        let mut film = kino_schema::create_layer_with_id(kino_schema::LayerType::Rectangle, "film");
+        film.animations = vec![program(
+            0.0,
+            "fn paint(uv: vec2f) -> vec4f { return layer(uv); }",
+        )];
+        // The words the program reads sit in a hidden group: nobody sees them as text.
+        let mut group = kino_schema::create_layer_with_id(kino_schema::LayerType::Group, "input");
+        group.visible = false;
+        let mut word = kino_schema::create_layer_with_id(kino_schema::LayerType::Text, "word");
+        word.parent_id = Some("input".to_string());
+        word.text = "R".to_string();
+        after.scenes[0].layers = vec![film, group, word];
+        let shots = |doc: &Document| {
+            board_from(&before, doc)["shots"]
+                .as_array()
+                .unwrap()
+                .clone()
+        };
+        let one = shots(&after);
+        assert_eq!(one.len(), 1, "{one:?}");
+        assert!(!json!(one).to_string().contains("\"R\""), "{one:?}");
+
+        after.scenes[0].layers[0].animations.push(program(
+            8.0,
+            "fn paint(uv: vec2f) -> vec4f { return layer(uv); }",
+        ));
+        assert_eq!(shots(&after).len(), 2);
+
+        // A visible layer that holds a program's numbers is not text; long words are cut short.
+        let mut numbers = kino_schema::create_layer_with_id(kino_schema::LayerType::Text, "values");
+        numbers.text = (0..170).map(|i| format!("0.{i} ")).collect();
+        let mut line = kino_schema::create_layer_with_id(kino_schema::LayerType::Text, "line");
+        line.text = format!("The 3 of us {}", "went on ".repeat(40));
+        after.scenes[0].layers.extend([numbers, line]);
+        let long = shots(&after);
+        assert_eq!(
+            long[0]["text"],
+            "The 3 of us went on went on went on went on"
+        );
+    }
+
+    #[test]
     fn quoted_names_fill_the_first_search_and_skip_apostrophes() {
         assert_eq!(
             quoted("it's \"Neon Rain\" (‘Kai’) and 'x' 'Sora'."),
@@ -1746,8 +2050,25 @@ mod tests {
             "compare: search again (1 of 3 read)"
         );
         let (message, call) = compare_refusal(&state, &doc, "yt:b").unwrap();
-        assert!(message.ends_with("first: nothing was compared yet (1 of 3 results read, and no second search with results of its own). Search again with other words, or read 3 of the results (library {topic:\"inspire\", name:\"yt:b\"}, library {topic:\"inspire\", name:\"yt:c\"}), then save the 2 that fit this edit."), "{message}");
+        assert!(message.ends_with("first: nothing was compared yet (1 of 3 results read, and no second search with results of its own). Search again with other words, or read 3 of the results (library {topic:\"inspire\", name:\"yt:b\"}, library {topic:\"inspire\", name:\"yt:c\"}); or choose the 2 that fit this edit and save both in one call: name:\"save yt:b yt:<id>\"."), "{message}");
         assert_eq!(call["tool"], "library");
+        // After the brief the next step is the references, before the first build: a search, then
+        // one call that saves two of what it found. Once something is built it is too late.
+        let first = references_first(&state, &doc).unwrap();
+        assert_eq!(first.input["name"], "save yt:a yt:b");
+        assert!(
+            first.step.contains("before the first build"),
+            "{}",
+            first.step
+        );
+        let (mut fresh, _) = briefed(10.0);
+        let search = references_first(&fresh, &doc).unwrap();
+        assert_eq!(search.input["topic"], "inspire");
+        assert!(search.input["search"].is_string());
+        fresh
+            .extra
+            .insert("firstBuild".into(), json!({ "saved": [] }));
+        assert!(references_first(&fresh, &doc).is_none());
         // A second search that found something new, or 3 reads, ends it.
         let mut later = state.clone();
         later
@@ -1881,7 +2202,7 @@ mod tests {
             "<a screenshot or clip of the product, and the moment>"
         );
         // A measured song puts the payoff where fit_music puts its drop (songPayoff over the
-        // same 10 s: 4.5 s), and the beats before it scale to fit (brief-direction.mjs numbers).
+        // same 10 s: 4.5 s), and the beats before it scale to fit.
         struct Song;
         impl ProjectReads for Song {
             fn picture(&self) -> Option<String> {
@@ -2071,7 +2392,7 @@ mod tests {
     }
 
     #[test]
-    fn minimal_brief_skips_order_needed_and_seen_regex_loops() {
+    fn minimal_brief_steers_to_references_without_blocking_edit_or_seen_regex_loops() {
         let (mut state, doc) = briefed(15.0);
         state
             .brief
@@ -2080,17 +2401,97 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .insert("autoSeeded".into(), json!(true));
+        state.brief.as_mut().unwrap()["fields"]["ask"] =
+            json!([{ "text": "Cut a 15s SaaS launch trailer", "at": "" }]);
         assert!(is_minimal_brief(&state));
+        // Constructive reference study is surfaced on minimal briefs (no silent bypass),
+        // without imposing regex `seen` labeling or 9-field treatment gates.
+        let min_steps = order_steps(&state, &doc, true);
+        assert_eq!(min_steps.len(), 1);
+        assert_eq!(min_steps[0].tool, "library");
+        assert_eq!(min_steps[0].input["topic"], "inspire");
+        // Once 2 references are saved, minimal briefs have zero remaining compliance gates.
+        state
+            .extra
+            .insert("references".into(), json!({ "saved": ["yt:r1", "yt:r2"] }));
         assert!(order_steps(&state, &doc, true).is_empty());
+        state.extra.remove("references");
+
+        // `refuse_out_of_order` stays skipped for minimal briefs (no `seen` regex or 9-field
+        // treatment gauntlet), while `board_stop_applies`, `board_gate`, `refuse_before_board`,
+        // `plan_gate`, and `refuse_draft_before_board` still honor Settings -> Stops.
         let settings = DashboardSettings::default();
-        assert!(!board_stop_applies(&state, &settings, &doc));
+        assert!(board_stop_applies(&state, &settings, &doc));
         let caller = CallerContext {
             channel: "mcp".into(),
             ..CallerContext::default()
         };
         assert!(refuse_out_of_order(&state, &caller, &doc, &NoFiles).is_none());
-        assert!(board_gate(&state, &settings, &caller, &doc, false).is_none());
-        assert!(refuse_draft_before_board(&state, &settings, &caller, &doc).is_none());
+        assert!(board_gate(&state, &settings, &caller, &doc, false).is_some());
+        assert!(plan_gate(&state, &settings, &caller, &doc).is_some());
+        let mut first_build = doc.clone();
+        first_build.scenes[0]
+            .layers
+            .push(kino_schema::create_layer_with_id(LayerType::Text, "min_t1"));
+        assert!(
+            refuse_before_board(
+                &state,
+                &settings,
+                &caller,
+                &kino_schema::create_document(),
+                &first_build,
+            )
+            .is_some()
+        );
+        assert!(refuse_draft_before_board(&state, &settings, &caller, &doc).is_some());
+
+        // Setting checkpoint-board to Allow releases all storyboard gates for minimal briefs.
+        let mut allowed_settings = settings.clone();
+        allowed_settings
+            .approvals
+            .insert("checkpoint-board".into(), ApprovalPolicy::Allow);
+        assert!(!board_stop_applies(&state, &allowed_settings, &doc));
+        assert!(board_gate(&state, &allowed_settings, &caller, &doc, false).is_none());
+        assert!(plan_gate(&state, &allowed_settings, &caller, &doc).is_none());
+        assert!(
+            refuse_before_board(
+                &state,
+                &allowed_settings,
+                &caller,
+                &kino_schema::create_document(),
+                &first_build,
+            )
+            .is_none()
+        );
+        assert!(refuse_draft_before_board(&state, &allowed_settings, &caller, &doc).is_none());
+
+        // Approving a board stop also releases the storyboard gates under Ask.
+        let mut approved_state = state.clone();
+        approved_state.stops.push(json!({
+            "id": "C1",
+            "kind": "board",
+            "status": "approved",
+            "question": "Approve storyboard?",
+            "askedAt": "2026-12-20T00:00:00Z",
+            "rev": 1
+        }));
+        approved_state.boards.push(json!({
+            "stop": "C1",
+            "lapsed": null
+        }));
+        assert!(board_gate(&approved_state, &settings, &caller, &doc, true).is_none());
+        assert!(plan_gate(&approved_state, &settings, &caller, &doc).is_none());
+        assert!(
+            refuse_before_board(
+                &approved_state,
+                &settings,
+                &caller,
+                &kino_schema::create_document(),
+                &first_build,
+            )
+            .is_none()
+        );
+        assert!(refuse_draft_before_board(&approved_state, &settings, &caller, &doc).is_none());
 
         // Classic briefs without autoSeeded still follow the full order.
         state
@@ -2133,5 +2534,42 @@ mod tests {
                 .unwrap_or_else(|e| panic!("next must be valid JSON ({e}): {next}"));
             assert!(parsed.is_object(), "next JSON must be object: {next}");
         }
+    }
+
+    #[test]
+    fn plan_gate_holds_until_plan_or_board_is_approved() {
+        let mut state = AgentState {
+            brief: Some(json!({ "rev": 1, "fields": { "ask": ["trailer"] } })),
+            ..Default::default()
+        };
+        let settings = DashboardSettings::default();
+        let agent = CallerContext::default();
+        let person = CallerContext {
+            channel: "desktop".into(),
+            ..Default::default()
+        };
+        let mut doc = kino_schema::create_document();
+        doc.scenes[0].duration = 46.0;
+
+        // Agent is gated before approval.
+        assert!(plan_gate(&state, &settings, &agent, &doc).is_some());
+        // Person bypasses the gate.
+        assert!(plan_gate(&state, &settings, &person, &doc).is_none());
+
+        // Approving the plan clears the gate.
+        state.plan.approved_at = Some("2026-12-19T22:00:00Z".into());
+        assert!(plan_gate(&state, &settings, &agent, &doc).is_none());
+
+        // Passing a board stop also clears the gate.
+        state.plan.approved_at = None;
+        state.stops.push(json!({
+            "id": "S1",
+            "kind": "board",
+            "status": "approved",
+            "question": "Approve storyboard?",
+            "askedAt": "2026-12-19T22:00:00Z",
+            "rev": 1
+        }));
+        assert!(plan_gate(&state, &settings, &agent, &doc).is_none());
     }
 }

@@ -1,5 +1,4 @@
-//! Every gate a final render still needs, as the original's finalGates, toFinalLine and
-//! withOpenGates (service-next.mjs), in the order that redoes the least work: a waiting stop, the
+//! Final-render readiness gates, ordered to redo the least work: a waiting stop, the
 //! direction lock, the needs, the stops the settings still ask, the critic round offered once, the
 //! check's open findings and the saved references. Each gate has the call that clears it. The
 //! gates show as one line in three places: after the last stop passes on a built video
@@ -7,8 +6,7 @@
 //! final"), and after a final render's refusal ("A final render still needs: 1) words: call ...").
 //!
 //! References saved after the first build (`firstBuild`, kept by the edit that built first) ask
-//! for the waiver. Not ported: the person's judge picking the references, as this app keeps no
-//! judge rounds. The check gate's call sends the first blocking error's own ops as an edit, else
+//! for the waiver. The check gate's call sends the first blocking error's own ops as an edit, else
 //! check {fix:"auto"}. The style bible's font gap (bibleFontGap) shows in the check's counts line
 //! and after the refusal, which ends with the waived count (waivedNote).
 //! Speech without footage does not count for needs_unchecked, as at the needs gate.
@@ -148,7 +146,7 @@ fn gates_of(
     if let Some((_, lock)) =
         crate::direction_lock::lock_needed_with_house(state, Some(doc), layers, &house)
     {
-        let left = crate::direction_lock::lock_left(state);
+        let left = crate::direction_lock::lock_left(state, Some(doc));
         gates.push(
             gate(
                 "direction_needed",
@@ -178,13 +176,7 @@ fn gates_of(
                 )
                 .named(format!("needs answered ({})", ids.join(" "))),
             );
-        } else if !crate::needs::needs_checked(state)
-            && crate::viewer::has_brief(state)
-            && whole.iter().any(|scene| {
-                scene.duration >= crate::needs::NEEDS_UNCHECKED_UNDER
-                    && crate::needs::has_footage_or_speech(svc, doc, state.brief.as_ref(), scene)
-            })
-        {
+        } else if crate::needs::unchecked(svc, doc, state) {
             let subject = crate::order::is_subject_edit(state, doc);
             let treatments = state.brief.as_ref().and_then(|b| b.get("treatments"));
             gates.push(
@@ -237,25 +229,23 @@ fn gates_of(
     let references_waived = whole
         .iter()
         .all(|scene| waived(doc, crate::references::REFERENCE_WAIVER, scene));
-    let late = (!whole.is_empty() && !references_waived)
+    let long = whole
+        .iter()
+        .any(|scene| scene.duration >= crate::references::REFERENCE_SKIP_UNDER);
+    let some_saved = !crate::references::saved_refs(state).saved.is_empty();
+    let late = (!whole.is_empty() && !references_waived && (long || some_saved))
         .then(|| crate::references::built_before_references(state))
         .flatten();
     if let Some(waive) = late {
         gates.push(
             gate(
                 "reference_needed",
-                "waive_check reference (references saved after the build)",
+                "waive_check reference (built before any reference was saved; one saved now does not count)",
                 Some(waive),
             )
-            .named("references saved before the build (or a waiver)"),
+            .named("a reference waiver (built before any reference was saved; one saved now does not count)"),
         );
-    } else if !whole.is_empty()
-        && !references_waived
-        && crate::references::saved_refs(state).saved.is_empty()
-        && whole
-            .iter()
-            .any(|scene| scene.duration >= crate::references::REFERENCE_SKIP_UNDER)
-    {
+    } else if !whole.is_empty() && !references_waived && !some_saved && long {
         let search = crate::order::reference_searches(state, &crate::order::song_title(state))
             .map_or_else(|| "<an edit like yours>".to_string(), |found| found.search);
         gates.push(
@@ -304,7 +294,8 @@ fn check_gate(
     let mut rules: Vec<String> = Vec::new();
     let mut fixable: Option<Vec<Value>> = None;
     for scene in &whole {
-        let report = match svc.cached_full_check(project_id, revision, &scene.id, None, facts) {
+        let report = match svc.cached_full_check(project_id, revision, doc, &scene.id, None, facts)
+        {
             Some(report) => report,
             None => svc.cached_data_check(project_id, revision, doc, scene, None, facts)?,
         };
@@ -338,8 +329,8 @@ fn check_gate(
     Ok(())
 }
 
-/// "49 waived (narrow_window 24, crop_no_subject 17, held_static all)" (stops-steps.mjs
-/// waivedLine): the waivers counted by rule, the top 3, most first, then by name; a rule waived on
+/// Formats waived rules (e.g. "49 waived (narrow_window 24, crop_no_subject 17, held_static all)"):
+/// top 3 rules by count then name; a rule waived on
 /// "*" says "all". "" when none.
 pub(crate) fn waived_line<'a>(waivers: impl IntoIterator<Item = &'a CheckWaiver>) -> String {
     let mut by_rule: Vec<(&str, usize, bool)> = Vec::new();
@@ -386,7 +377,7 @@ pub(crate) fn waivers_in_use(
     let reports: Vec<kino_quality::CheckReport> = whole_scenes(doc)
         .into_iter()
         .filter_map(|scene| {
-            svc.cached_full_check(project_id, revision, &scene.id, None, facts)
+            svc.cached_full_check(project_id, revision, doc, &scene.id, None, facts)
                 .or_else(|| {
                     svc.cached_data_check(project_id, revision, doc, scene, None, facts)
                         .ok()
@@ -830,7 +821,8 @@ pub(crate) fn with_open_gates(
     // Where the style bible's fonts and the screen differ, from the reports this revision kept.
     let mut findings: Vec<Finding> = Vec::new();
     for scene in whole_scenes(doc) {
-        let report = match svc.cached_full_check(project_id, revision, &scene.id, None, &facts) {
+        let report = match svc.cached_full_check(project_id, revision, doc, &scene.id, None, &facts)
+        {
             Some(report) => report,
             None => match svc.cached_data_check(project_id, revision, doc, scene, None, &facts) {
                 Ok(report) => report,

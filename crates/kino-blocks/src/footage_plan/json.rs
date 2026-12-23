@@ -1,5 +1,4 @@
-//! A JSON value that keeps its keys in the order they were set, as a JS object does, so a plan
-//! line that prints an object (`JSON.stringify`) reads the same as the original's.
+//! Insertion-ordered JSON value so serialized plan lines preserve deterministic key ordering.
 
 use super::js_num;
 use serde_json::{Map, Number, Value};

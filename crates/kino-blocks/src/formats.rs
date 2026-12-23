@@ -1,6 +1,4 @@
 //! Frame formats, aspect ratios, safe zones, 6x6 safe-area slot grid, and still/clip image facts.
-//! Ported from `engine/blocks/formats.js`, `engine/quality/rules/layout.js` (`SAFE_ZONES`),
-//! `engine/quality/analysis.js` (`recommendedHold`), and `engine/imageFacts.js`.
 
 use serde::{Deserialize, Serialize};
 
@@ -591,7 +589,7 @@ pub fn recommended_hold(text: &str) -> f64 {
 }
 
 // ---------------------------------------------------------------------------
-// Image & video clip facts (`engine/imageFacts.js`)
+// Image & video clip facts
 // ---------------------------------------------------------------------------
 
 pub const CLIP_FACTS_WIDTH: u32 = 384;

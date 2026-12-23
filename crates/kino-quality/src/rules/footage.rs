@@ -1,7 +1,4 @@
 //! Footage, camera, screen, subject, and clip-sync quality rules (20 rules).
-//!
-//! Ported from `engine/quality/rules/footage.js`, `camera.js`, `screens.js`, `people.js`,
-//! `sourcePixels.js` (`low_fps_motion`), and `sync.js`.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -85,14 +82,55 @@ fn object_fit_of(layer: Option<&Layer>) -> &str {
         .unwrap_or("cover")
 }
 
-/// `soft_upscale`: image or video drawn at >2x output pixels per file pixel (error) or >1.3x (warn).
+/// The least of the frame a picture shows in to be judged by how it looks there.
+const SHOWN_LEAST: f64 = 0.002;
+
+/// Whether `item`'s picture is in the frame at sample `idx`: a cut-out's own figure where kino
+/// knows its box, else the part of its box that nothing clips.
+fn in_frame(view: &CheckView, item: &ViewItem, idx: usize) -> bool {
+    let mut shown = view.visible_box_at(item, idx);
+    if let Some(s) = item.samples.subject.as_ref() {
+        let [x0, y0, x1, y1] = [&s.x0, &s.y0, &s.x1, &s.y1].map(|side| f64::from(side[idx]));
+        shown = intersection(shown, Rect::new(x0, y0, x1, y1));
+    }
+    view.frame_share(shown) >= SHOWN_LEAST
+}
+
+/// Whether `item` is a part cut out of a clip that shows under it in the same place: the clip
+/// frames it, and is told what is wrong with the picture they share.
+fn on_its_clip(view: &CheckView, item: &ViewItem, idx: usize) -> bool {
+    let Some(clip) = (item.cutout_of.as_deref()).and_then(|id| view.item_by_id(id)) else {
+        return false;
+    };
+    let (part, whole) = (box_at(item, idx), box_at(clip, idx));
+    [
+        part.x0 - whole.x0,
+        part.y0 - whole.y0,
+        part.x1 - whole.x1,
+        part.y1 - whole.y1,
+    ]
+    .iter()
+    .all(|off| off.abs() < 2.0)
+}
+
+/// A size shown for less than this is over before anyone sees it is soft (s).
+const SOFT_SEEN: f64 = 0.2;
+/// Layers of one file a finding names after the worst; the rest are counted.
+const SOFT_NAMED: usize = 8;
+
+/// `soft_upscale`: image or video drawn at >2x output pixels per file pixel (error) or >1.3x
+/// (warn), where it shows in the frame for long enough to see. A film too small for the frame is one
+/// fact, so its layers are named together, the worst first, cut-outs of it among them.
 pub fn check_soft_upscale(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     if ctx.media_sizes.is_empty() {
         return Vec::new();
     }
-    let mut best_by_key: BTreeMap<(String, i32), (f64, usize, &ViewItem)> = BTreeMap::new();
+    let mut films: BTreeMap<&str, Vec<(f64, usize, &ViewItem)>> = BTreeMap::new();
     for item in &view.items {
-        if !is_media(item) || view.is_helper_layer(item) {
+        // A clip with a cut-out of its own over it is judged, and the cut-out on it is that clip.
+        let clip_of_a_part = !view.in_mask(item)
+            && (view.items.iter()).any(|part| part.cutout_of.as_ref() == Some(&item.id));
+        if !is_media(item) || (view.is_helper_layer(item) && !clip_of_a_part) {
             continue;
         }
         let Some(src) = item.src.as_deref() else {
@@ -107,8 +145,13 @@ pub fn check_soft_upscale(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findi
         let fit = object_fit_of(view.layer_of(&item.id));
         let mut worst = 0.0_f64;
         let mut worst_idx = 0usize;
+        // A flash cut, or what the camera flies past, is large for a moment nobody can study: only
+        // a size it keeps for a while counts.
+        let kept = (if item.in_room { 0.3 } else { SOFT_SEEN } * view.fps).round() as usize;
+        let mut lately = std::collections::VecDeque::with_capacity(kept + 1);
         for (i, &op) in item.samples.opacity.iter().enumerate() {
             if op < 0.25 || has_heavy_blur(view, item, i) {
+                lately.clear();
                 continue;
             }
             let b = box_at(item, i);
@@ -124,35 +167,64 @@ pub fn check_soft_upscale(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findi
             } else {
                 rx.max(ry)
             };
-            if ratio > worst {
+            lately.push_back(ratio);
+            if lately.len() <= kept {
+                continue;
+            }
+            let ratio = lately.iter().copied().fold(f64::MAX, f64::min);
+            lately.pop_front();
+            if ratio > worst.max(1.3)
+                && in_frame(view, item, i)
+                && !on_its_clip(view, item, i)
+                && !covered_at(view, item, i)
+            {
                 worst = ratio;
                 worst_idx = i;
             }
         }
         if worst > 1.3 {
-            let bucket = (worst * 10.0).round() as i32;
-            let key = (src.to_string(), bucket);
-            let entry = best_by_key.entry(key).or_insert((worst, worst_idx, item));
-            if worst > entry.0 {
-                *entry = (worst, worst_idx, item);
-            }
+            let film = ctx.cutouts.get(src).map_or(src, String::as_str);
+            films
+                .entry(film)
+                .or_default()
+                .push((worst, worst_idx, item));
         }
     }
 
-    best_by_key
+    films
         .into_values()
-        .map(|(ratio, idx, item)| {
+        .map(|mut shots| {
+            shots.sort_by(|a, b| b.0.total_cmp(&a.0));
+            let layers: Vec<String> = shots.iter().map(|shot| shot.2.id.clone()).collect();
+            let at = |idx: usize| view.times.get(idx).copied().unwrap_or(0.0);
+            let (ratio, idx, item) = shots[0];
+            let rest = &shots[1..];
+            let mut more = match rest.len() {
+                0 => String::new(),
+                1 => ", and 1 more layer of that file is over 1.3x: ".to_string(),
+                n => format!(", and {n} more layers of that file are over 1.3x: "),
+            };
+            let named: Vec<String> = (rest.iter().take(SOFT_NAMED))
+                .map(|(ratio, idx, item)| {
+                    let name = ctx.format_item_name(Some(&item.name));
+                    format!("{name} {ratio:.2}x at {:.2}s", at(*idx))
+                })
+                .collect();
+            more.push_str(&named.join(", "));
+            if rest.len() > SOFT_NAMED {
+                more.push_str(&format!(", +{}", rest.len() - SOFT_NAMED));
+            }
             let sev = if ratio > 2.0 {
                 Severity::Error
             } else {
                 Severity::Warn
             };
-            let t = view.times.get(idx).copied().unwrap_or(0.0);
-            Finding::new(
+            let t = at(idx);
+            let finding = Finding::new(
                 "soft_upscale",
                 sev,
                 format!(
-                    "{} is upscaled to {:.2}x its source pixels at {:.2}s.",
+                    "{} is upscaled to {:.2}x its source pixels at {:.2}s{more}.",
                     ctx.format_item_name(Some(&item.name)),
                     ratio,
                     t
@@ -163,12 +235,17 @@ pub fn check_soft_upscale(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findi
             .with_measured(format!("{:.2}x", ratio), "<= 1.3x (gate 2.0x)")
             .with_fix(FixSpec::hint(
                 "Use a higher-resolution source or shrink the layer to stay near 1.0x.",
-            ))
+            ));
+            if layers.len() > 1 {
+                finding.with_items(layers)
+            } else {
+                finding
+            }
         })
         .collect()
 }
 
-/// `frozen_footage`: video clip filling >=30% of the frame stopped/held for >=0.3s (`rules/footageTiming.js:227-277`).
+/// `frozen_footage`: video clip filling >=30% of the frame stopped/held for >=0.3s.
 pub fn check_frozen_footage(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     const FREEZE_MIN: f64 = 0.3;
     const FREEZE_WINDOW: f64 = 0.25;
@@ -204,10 +281,15 @@ pub fn check_frozen_footage(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fin
             .iter()
             .map(|&t| media_frame_state(layer, t).source_time)
             .collect();
+        // How much of the file went by, back or forth: frames that step to and fro (lip sync) move.
         let stopped = |idx: usize| -> bool {
             let before = idx.saturating_sub(back);
             let passed = view.times[idx] - view.times[before];
-            passed > 0.0 && (source_times[idx] - source_times[before]).abs() < FREEZE_SPEED * passed
+            let moved: f64 = source_times[before..=idx]
+                .windows(2)
+                .map(|pair| (pair[1] - pair[0]).abs())
+                .sum();
+            passed > 0.0 && moved < FREEZE_SPEED * passed
         };
 
         let mut start_opt: Option<usize> = None;
@@ -285,7 +367,89 @@ pub fn check_frozen_footage(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fin
     out
 }
 
-/// `crop_no_subject`: heavily cropped full-frame footage needs a subject mark or in-frame face/saliency.
+/// How much more of the picture a crop loses than filling the frame from its shape needs: a wide
+/// film over a 16:9 frame always loses its ends, and that is no framing mistake.
+fn crop_beyond_fill(view: &CheckView, drawn: Rect, file_aspect: f64) -> f64 {
+    let lost = |from: f64, to: f64, end: f64| {
+        1.0 - (to.min(end) - from.max(0.0)).max(0.0) / (to - from).max(1.0)
+    };
+    let frame_aspect = view.width / view.height;
+    let across = lost(drawn.x0, drawn.x1, view.width) - (1.0 - frame_aspect / file_aspect).max(0.0);
+    let down = lost(drawn.y0, drawn.y1, view.height) - (1.0 - file_aspect / frame_aspect).max(0.0);
+    across.max(down)
+}
+
+/// The whole picture as a box draws it: a cover fit spreads past the box's own edges.
+fn drawn_picture(b: Rect, fit: &str, file_aspect: f64) -> Rect {
+    let (mut half_w, mut half_h) = (b.width() / 2.0, b.height() / 2.0);
+    if fit != "contain" && fit != "fill" {
+        (half_w, half_h) = (
+            half_w.max(half_h * file_aspect),
+            half_h.max(half_w / file_aspect),
+        );
+    }
+    let (cx, cy) = ((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0);
+    Rect::new(cx - half_w, cy - half_h, cx + half_w, cy + half_h)
+}
+
+/// A subject box counts this many seconds of the file around the frame it was marked on.
+const MARK_HOLDS: f64 = 0.25;
+
+/// The boxes `mark_subject` keeps for the file a layer plays: file time, then left, top, width and
+/// height in % of the picture.
+fn marks_of(layer: Option<&Layer>) -> Vec<(f64, [f64; 4])> {
+    let set = layer.and_then(|layer| Some((layer, layer.extra.get("subjectBoxes")?)));
+    let Some((_, set)) = set.filter(|(layer, set)| set["src"].as_str() == Some(&layer.src)) else {
+        return Vec::new();
+    };
+    let read = |entry: &serde_json::Value| {
+        let [x, y, w, h] = [0, 1, 2, 3].map(|side| entry["box"][side].as_f64());
+        Some((entry["at"].as_f64()?, [x?, y?, w?, h?]))
+    };
+    (set["boxes"].as_array().into_iter().flatten())
+        .filter_map(read)
+        .collect()
+}
+
+/// Where the frame cuts off a subject marked with `mark_subject`. One that fills half the frame or
+/// more is a close-up.
+fn marks_cut_off(
+    view: &CheckView,
+    item: &ViewItem,
+    marks: &[(f64, [f64; 4])],
+    file_aspect: f64,
+) -> Vec<SampleRun> {
+    let Some(layer) = view.layer_of(&item.id).filter(|_| !marks.is_empty()) else {
+        return Vec::new();
+    };
+    runs(view.times.len(), |i| {
+        if item.samples.opacity[i] < 0.5 {
+            return false;
+        }
+        let at = media_frame_state(layer, view.times[i]).source_time;
+        let mark = (marks.iter())
+            .filter(|mark| (mark.0 - at).abs() <= MARK_HOLDS)
+            .min_by(|a, b| (a.0 - at).abs().total_cmp(&(b.0 - at).abs()));
+        let Some((_, [x, y, w, h])) = mark else {
+            return false;
+        };
+        let whole = drawn_picture(box_at(item, i), object_fit_of(Some(layer)), file_aspect);
+        let (left, top) = (
+            whole.x0 + whole.width() * x / 100.0,
+            whole.y0 + whole.height() * y / 100.0,
+        );
+        let subject = Rect::new(
+            left,
+            top,
+            left + whole.width() * w / 100.0,
+            top + whole.height() * h / 100.0,
+        );
+        view.inside_share(subject) < 0.85 && view.frame_share(subject) < 0.5
+    })
+}
+
+/// `crop_no_subject`: a crop of full-frame footage that cuts off its marked subject or a face it
+/// shows, or that cuts closer than filling the frame needs with no subject marked.
 pub fn check_crop_no_subject(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut out = Vec::new();
     for item in &view.items {
@@ -303,6 +467,7 @@ pub fn check_crop_no_subject(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fi
         }
         let fit = object_fit_of(view.layer_of(&item.id));
         let mut cropped_idx = None;
+        let mut closer_idx = None;
         for i in 0..view.times.len() {
             if item.samples.opacity[i] < 0.5 || !view.covers_frame(item) {
                 continue;
@@ -327,36 +492,55 @@ pub fn check_crop_no_subject(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fi
                 || cut_bottom > 0.08
                 || cover_crop > 0.16
             {
-                cropped_idx = Some(i);
-                break;
+                cropped_idx = cropped_idx.or(Some(i));
+                if crop_beyond_fill(view, drawn_picture(b, fit, file_aspect), file_aspect) > 0.08 {
+                    closer_idx = Some(i);
+                    break;
+                }
             }
         }
         let Some(idx) = cropped_idx else {
             continue;
         };
+        // Moved alone, a part that lies on its clip would leave its place in the picture.
+        if on_its_clip(view, item, idx) {
+            continue;
+        }
         let t = view.times[idx];
-        let has_mark = item.subject_box.is_some() || item.samples.subject.is_some();
+        let marks = marks_of(view.layer_of(&item.id));
+        let has_mark =
+            item.subject_box.is_some() || item.samples.subject.is_some() || !marks.is_empty();
 
-        if let Some(subj) = item.samples.subject.as_ref() {
-            let clipped_runs = runs(view.times.len(), |i| {
-                if item.samples.opacity[i] < 0.5 {
-                    return false;
-                }
-                let sb = Rect::new(
-                    subj.x0[i] as f64,
-                    subj.y0[i] as f64,
-                    subj.x1[i] as f64,
-                    subj.y1[i] as f64,
-                );
-                sb.area() > 0.0 && view.inside_share(sb) < 0.85
+        let figure = item.samples.subject.as_ref();
+        if figure.is_some() || !marks.is_empty() {
+            let clipped_runs = figure.map(|subj| {
+                runs(view.times.len(), |i| {
+                    if item.samples.opacity[i] < 0.5 {
+                        return false;
+                    }
+                    let sb = Rect::new(
+                        subj.x0[i] as f64,
+                        subj.y0[i] as f64,
+                        subj.x1[i] as f64,
+                        subj.y1[i] as f64,
+                    );
+                    sb.area() > 0.0 && view.inside_share(sb) < 0.85
+                })
             });
+            // A cut-out's box is measured on every frame; a mark was put on one by eye.
+            let severity = match figure {
+                Some(_) => Severity::Error,
+                None => Severity::Warn,
+            };
+            let clipped_runs = clipped_runs
+                .unwrap_or_else(|| marks_cut_off(view, item, &marks, size.width / size.height));
             if let Some(r) = longest_run(&clipped_runs) {
                 let (start, end, dur) = run_times(view, r);
                 if dur >= 0.2 {
                     out.push(
                         Finding::new(
                             "crop_no_subject",
-                            Severity::Error,
+                            severity,
                             format!(
                                 "{} cuts off its marked subject (under 85% inside frame) at {:.2}s.",
                                 ctx.format_item_name(Some(&item.name)),
@@ -421,18 +605,18 @@ pub fn check_crop_no_subject(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fi
             }
         }
 
-        if !has_mark {
+        if let Some(idx) = closer_idx.filter(|_| !has_mark) {
             out.push(
                 Finding::new(
                     "crop_no_subject",
                     Severity::Warn,
                     format!(
-                        "{} crops off more than 8% of the source with no subject marked.",
+                        "{} crops off more than 8% of the source beyond filling the frame, with no subject marked.",
                         ctx.format_item_name(Some(&item.name))
                     ),
                 )
                 .with_item(item.id.clone())
-                .with_time(t)
+                .with_time(view.times[idx])
                 .with_fix(FixSpec::hint(
                     "Mark the subject with mark_subject so kino can verify framing.",
                 )),
@@ -442,7 +626,8 @@ pub fn check_crop_no_subject(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fi
     out
 }
 
-/// `source_cut`: info fact when a video layer spans an internal cut in its source file.
+/// `source_cut`: info fact when a video layer spans an internal cut in its source file. A clip that
+/// is off, or in a group that is, shows no picture of its own.
 pub fn check_source_cut(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     if ctx.source_shots.is_empty() {
         return Vec::new();
@@ -458,6 +643,10 @@ pub fn check_source_cut(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding
         let Some(shots) = ctx.source_shots.get(src) else {
             continue;
         };
+        let off = |up: &&ViewItem| view.layer_of(&up.id).is_some_and(|layer| !layer.visible);
+        if view.chain_of(item).iter().any(off) {
+            continue;
+        }
         let Some(layer) = view.layer_of(&item.id) else {
             continue;
         };
@@ -808,7 +997,7 @@ pub fn check_narrow_window(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Find
     out
 }
 
-/// `clip_reuse`: in >=15s video with 4+ full-frame files, same file moment fills frame 4+ times, repeats >35%, or one file >60% while another is unused (`rules/footageTiming.js:414-481`).
+/// `clip_reuse`: in >=15s video with 4+ full-frame files, same file moment fills frame 4+ times, repeats >35%, or one file >60% while another is unused.
 pub fn check_clip_reuse(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     if view.duration < 15.0 {
         return Vec::new();
@@ -1020,6 +1209,12 @@ pub fn check_jump_cut(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> 
         if (mb - ma) < 0.1 {
             continue;
         }
+        // Two different shots of one file are an ordinary cut.
+        let other_shot = (a.src.as_ref().and_then(|src| ctx.source_shots.get(src)))
+            .is_some_and(|shots| shots.iter().any(|s| s.start > ma && s.start <= mb));
+        if other_shot {
+            continue;
+        }
         let ba = box_at(a, al);
         let bb = box_at(b, bf);
         let size_diff = ((bb.width() - ba.width()).abs() / ba.width().max(1.0))
@@ -1106,7 +1301,7 @@ pub fn check_track_lost(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding
                     .with_item(layer.id.clone())
                     .with_span(start, last_bad)
                     .with_fix(FixSpec::hint(
-                        "Re-track or unpin during the low-confidence stretch.",
+                        "Track it again, or end or fade the pinned layer before that stretch.",
                     )),
                 );
                 break;
@@ -1129,7 +1324,7 @@ pub fn check_track_lost(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding
                 .with_item(layer.id.clone())
                 .with_span(start, last_bad)
                 .with_fix(FixSpec::hint(
-                    "Re-track or unpin during the low-confidence stretch.",
+                    "Track it again, or end or fade the pinned layer before that stretch.",
                 )),
             );
         }
@@ -1345,6 +1540,7 @@ pub fn check_lone_zoom(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding>
 }
 
 /// `edge_linger`: moving painted layer seen >=50% in frame at some time lingers as a sliver (<25% of it & <15% frame) for >=0.3s at <0.25 width/s.
+/// What stands still in a drawn place is at the edge because the camera goes by: no slide of its own.
 pub fn check_edge_linger(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut out = Vec::new();
     for item in &view.items {
@@ -1366,10 +1562,13 @@ pub fn check_edge_linger(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findin
                 return false;
             }
             let vis_share = view.shown_share(item, i);
-            if vis_share >= 0.15 {
+            if vis_share >= 0.15 || view.frame_share(view.visible_box_at(item, i)) >= 0.15 {
                 return false;
             }
-            view.speed_at(item, i) < view.width * 0.25
+            if item.in_room && !view.moving_at(item, view.times[i], None) {
+                return false;
+            }
+            view.speed_at(item, i) < 0.25
         });
         if let Some(r) = longest_run(&run_list) {
             let (start, end, dur) = run_times(view, r);
@@ -1397,7 +1596,7 @@ pub fn check_edge_linger(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findin
     out
 }
 
-/// `transition_dip`: dissolve fades both shots at once so <85% of the frame stays covered (`rules/camera.js:356-388`).
+/// `transition_dip`: dissolve fades both shots at once so <85% of the frame stays covered.
 pub fn check_transition_dip(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     const LO: f64 = 0.05;
     const HI: f64 = 0.95;

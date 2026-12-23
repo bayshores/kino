@@ -1,6 +1,5 @@
-//! A scan's shots narrowed and ordered, as the original's footage finder does (actions.mjs
-//! `framingOf`, `SHOT_FILTERS`, `SHOT_SORTS`, `narrowShots`, `unmeasuredOf`, `faceAndPlaceLine`
-//! and `scanAll`): library {topic:"footage", scan, filter, sort} lists only the shots asked for,
+//! Filters and sorts candidate shots across footage scans:
+//! `library {topic:"footage", scan, filter, sort}` lists matching shots,
 //! and scan:"all" answers from every saved scan of the project at once (nothing downloaded).
 
 use std::sync::{Arc, LazyLock};
@@ -50,7 +49,7 @@ fn num(value: Option<&Value>) -> Option<f64> {
     value.and_then(Value::as_f64).filter(|n| n.is_finite())
 }
 
-/// JavaScript truthiness of a field (`Boolean(x)`).
+/// Evaluates JSON field truthiness (null, false, 0, NaN, and empty string are falsy).
 fn truthy(value: Option<&Value>) -> bool {
     match value {
         None | Some(Value::Null) => false,
@@ -145,7 +144,7 @@ fn moving_of(shot: &Value) -> Option<String> {
         .map(|m| text_of(Some(m)))
 }
 
-/// `asNumber`: null, "" and true or false are not numbers; a string reads as JavaScript's Number.
+/// Parses a JSON number or numeric string (`null`, `""`, and booleans return `NaN`).
 fn as_number(value: &Value) -> f64 {
     match value {
         Value::Number(n) => n.as_f64().unwrap_or(f64::NAN),
@@ -160,7 +159,7 @@ fn as_number(value: &Value) -> f64 {
     }
 }
 
-/// How JavaScript writes a value with `${value}` (numbers without a trailing ".0").
+/// Formats a JSON value as compact text (numbers without a trailing ".0").
 fn js_text(value: &Value) -> String {
     match value {
         Value::String(s) => s.clone(),

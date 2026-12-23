@@ -12,7 +12,7 @@ not quietly make do. Say it, ask the person, and let them choose what happens.
   telling it with what exists). Look through the material first: kino refuses the draft until you
   fill what to make now from the files you found; or send `items:[]` when it is enough.
 - Software with no picture of it: the draft asks for the real screen. Record it (recording guide); draw an interface only when the person picks that.
-- With web search on, the draft also offers finding it: `library {topic:"footage", search,
+- With "Find music and clips online" on in Settings, the draft also offers finding it: `library {topic:"footage", search,
   want}`, then scan and import (cost: found clips, not your own shots). Fill its search and want words, or leave it out. Their
   files still lead: found clips fill the gap. Their clips without the pick's who: this is the path.
 - After the viewer test: a story bug the material cannot fix (the viewer never sees his face,
@@ -73,7 +73,8 @@ Only the person answers. When they answer in the chat, save their words:
 {"tool":"notes","action":"needs","items":[]}
 ```
 
-`items:[]` records that the material is enough. Say it only when it is.
+`items:[]` records that the material is enough. Say it only when it is. The plain call records
+it too, when nothing is open and the final render is waiting for this check.
 
 ## Never fake it
 
@@ -91,7 +92,7 @@ material was checked (`needs_unchecked`). A deliberate skip: `waive_check {code:
 - Each found clip keeps its creator and link as metadata. Put no credits on screen unless the
   person asks. A final render's answer has one `Sources` line: pass it on only when the person
   says they will publish.
-- Wikimedia Commons (`source:"commons"`, the default) requires the web search switch in Settings. Pass `source:"youtube"` (optional yt-dlp) only when the person explicitly asks for external YouTube clips and holds rights to use them.
+- Wikimedia Commons (`source:"commons"`, the default) needs no switch in Settings. Pass `source:"youtube"` (optional yt-dlp) only when the person explicitly asks for external YouTube clips and holds rights to use them.
 - No cookies are ever sent. When YouTube asks for a bot check, kino pauses YouTube for 15
   minutes: use the person's clips or Commons meanwhile.
 - A video that cannot play here (region, members only, age) is dropped.

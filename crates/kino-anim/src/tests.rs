@@ -265,6 +265,90 @@ fn playback_speed_integral_reverse_and_framerate_match_node_oracle() {
     approx(st.source_time, 4.8442562418696635, 1e-6);
     approx(media_sound_time(&vid, 2.25), 4.8442562418696635, 1e-6);
     approx(media_scene_time(&vid, 2.0).unwrap(), 3.4, 1e-6);
+    let clock = MediaClock::new(&vid);
+    for time in [0.0, 1.3, 2.25, 3.4, 9.0] {
+        assert_eq!(clock.sound_time(time), media_sound_time(&vid, time));
+        assert_eq!(clock.scene_time(time), media_scene_time(&vid, time));
+    }
+
+    // The kept speed map is not read for a clip whose speed changed.
+    if let Animation::Custom(ramp) = &mut vid.animations[0] {
+        ramp.from.insert("speed".into(), json!(1.0));
+        ramp.to.insert("speed".into(), json!(1.0));
+    }
+    approx(file_seconds_played(&vid, 1.5), 1.5, 1e-9);
+}
+
+/// 20 + 0.4 is a little more than 20.4, and frame 612 of a 30 fps film is at 20.4.
+#[test]
+fn clips_and_switches_that_meet_never_share_a_frame() {
+    let clip = |id: &str, start: f64, length: f64| {
+        let mut clip = create_layer_with_id(LayerType::Video, id);
+        clip.src = "/api/media/a.mp4".into();
+        clip.media_start = start;
+        clip.media_duration = length;
+        clip.media_source_duration = 60.0;
+        clip.media_freeze = MediaFreeze::None;
+        clip
+    };
+    let switched = |id: &str, kind: &str, at: f64| {
+        let mut card = create_layer_with_id(LayerType::Rectangle, id);
+        card.animations =
+            serde_json::from_value(json!([{"id": id, "name": id, "kind": kind, "start": at}]))
+                .unwrap();
+        card
+    };
+    let mut scene = create_scene_with_id("s1");
+    scene.duration = 21.0;
+    scene.layers = vec![
+        clip("first", 20.0, 0.4),
+        clip("next", 20.4, 0.6),
+        switched("before", "hide", 20.0 + 0.4),
+        switched("after", "show", 20.4),
+    ];
+    let shown = |time: f64| -> Vec<String> {
+        let states = evaluate_scene(&scene, time).unwrap();
+        let on = states.layers.iter().filter(|state| state.visible);
+        on.map(|state| state.id.clone()).collect()
+    };
+    assert_eq!(shown(611.0 / 30.0), ["first", "before"]);
+    assert_eq!(shown(612.0 / 30.0), ["next", "after"]);
+    // Nothing comes after the end of the scene, so what ends there stays.
+    assert_eq!(shown(21.0), ["next", "after"]);
+}
+
+#[test]
+fn clip_time_keys_choose_the_shown_file_second_and_leave_the_sound_alone() {
+    let mut clip = create_layer_with_id(LayerType::Video, "v1");
+    clip.media_start = 1.0;
+    clip.media_offset = 2.0;
+    clip.media_duration = 4.0;
+    clip.media_source_duration = 5.0;
+    clip.media_freeze = MediaFreeze::None;
+    let mut keys = timed(
+        "ct",
+        1.0,
+        2.0,
+        "linear",
+        BTreeMap::from([("clipTime".into(), json!(2.0))]),
+        BTreeMap::from([("clipTime".into(), json!(2.5))]),
+    );
+    keys.keys = serde_json::from_value(json!([
+        {"t": 0.0, "value": {"clipTime": 2.0}},
+        {"t": 0.5, "value": {"clipTime": 3.0}},
+        {"t": 1.0, "value": {"clipTime": 2.5}},
+    ]))
+    .unwrap();
+    clip.animations.push(Animation::Custom(keys));
+    // Forward to 3 s of the file, a step back to 2.5 s, and the last key holds after its end.
+    for (time, second) in [(1.0, 2.0), (1.5, 2.5), (2.0, 3.0), (2.5, 2.75), (3.5, 2.5)] {
+        let state = media_frame_state(&clip, time);
+        assert!(state.visible && state.playing);
+        approx(state.source_time, second, 1e-9);
+    }
+    // The file would run out after 3 s; the keys hold a frame, so the picture stays to its end.
+    assert!(media_frame_state(&clip, 4.9).visible);
+    approx(media_sound_time(&clip, 2.5), 3.5, 1e-9);
 }
 
 #[test]
@@ -380,6 +464,24 @@ fn linked_components_deterministic_ids_and_overrides_match_node_oracle() {
     doc.scenes[0].component_playback = Some(ComponentPlayback::Scene);
     let dur_scene = get_scene_playback_duration(&doc, "comp-1", None, None).unwrap();
     approx(dur_scene, 3.0, 1e-12);
+
+    // A program inside a component reads the instance's own copy of a layer.
+    let title = &mut doc.scenes[0].layers[0];
+    let program = crate::create_program_animation(
+        "//! input word\nfn paint(uv: vec2f) -> vec4f { return word(uv); }",
+        BTreeMap::from([("word".to_string(), "title".to_string())]),
+        title,
+        3.0,
+        "p",
+        &BTreeMap::new(),
+    )
+    .unwrap();
+    title.animations.push(Animation::Effect(program));
+    let expanded = expand_components(&doc, "main-1", &ExpandComponentsOptions::default()).unwrap();
+    let Animation::Effect(copy) = &expanded.layers[2].animations[1] else {
+        panic!("a program");
+    };
+    assert_eq!(copy.inputs["word"], expanded.layers[2].id);
 }
 
 #[test]
@@ -582,6 +684,8 @@ fn motion_path_auto_orient_pin_last_and_inactive_box_styles() {
             [0.0, 10.0, 10.0, 100.0, 100.0, 1.0],
             [2.0, 210.0, 110.0, 200.0, 200.0, 1.0],
         ],
+        surface: None,
+        fill: None,
         extra: BTreeMap::new(),
     });
 
@@ -594,6 +698,16 @@ fn motion_path_auto_orient_pin_last_and_inactive_box_styles() {
     approx(ev.rotation, 60.0, 1e-6);
     approx(ev.scale_x, 2.0, 1e-6);
     approx(ev.scale_y, 2.0, 1e-6);
+
+    // On a surface twice the size at (300, 200), the layer's own place is measured along it.
+    layer.animations.clear();
+    let pin = layer.pin.as_mut().unwrap();
+    pin.surface = Some(vec![[2.0, 0.0, 300.0, 0.0, 2.0, 200.0, 0.0, 0.0]; 2]);
+    let ev = evaluate_layer(&layer, 1.0, &EvalContext::layer_default()).unwrap();
+    approx(ev.scale_x, 2.0, 1e-6);
+    let center = (ev.x + layer.width / 2.0, ev.y + layer.height / 2.0);
+    approx(center.0, 310.0, 1e-6);
+    approx(center.1, 190.0, 1e-6);
 }
 
 #[test]
@@ -677,6 +791,10 @@ fn effects_at_value_chaining_hold_false_and_pulse() {
         intensity: None,
         from: Some(BTreeMap::from([("strength".into(), json!(0.0))])),
         to: BTreeMap::from([("strength".into(), json!(2.0))]),
+        code: None,
+        inputs: BTreeMap::new(),
+        data: BTreeMap::new(),
+        models: BTreeMap::new(),
         keep_still: Some(KeepStill::Off),
         behavior: None,
         peak: Some(0.5),
@@ -699,6 +817,26 @@ fn effects_at_value_chaining_hold_false_and_pulse() {
         1.0,
         1e-9,
     );
+}
+
+#[test]
+fn a_held_program_keeps_its_last_settings_while_its_clock_runs_on() {
+    let mut layer = create_layer_with_id(LayerType::Rectangle, "r");
+    let code = "//! param heat 0..4 = 0\nfn paint(uv: vec2f) -> vec4f { return layer(uv) * heat; }";
+    let to = BTreeMap::from([("heat".into(), json!(4.0))]);
+    let made = crate::create_program_animation(code, BTreeMap::new(), &layer, 6.0, "p", &to);
+    let mut made = made.unwrap();
+    (made.start, made.duration) = (1.0, 2.0);
+    made.from = Some(BTreeMap::from([("heat".into(), json!(0.0))]));
+    made.keep_still = Some(KeepStill::Off);
+    layer.animations = vec![Animation::Effect(made.clone())];
+    assert!(effects_at(&layer, 5.0).unwrap().is_empty(), "it stops");
+    made.extra.insert("hold".into(), json!(true));
+    layer.animations = vec![Animation::Effect(made)];
+    assert!(effects_at(&layer, 0.5).unwrap().is_empty(), "not before");
+    let held = &effects_at(&layer, 5.0).unwrap()[0];
+    assert_eq!(held.parameters["heat"], json!(4.0));
+    assert_eq!((held.time, held.progress), (4.0, 1.0));
 }
 
 #[test]
@@ -770,6 +908,20 @@ fn render_tree_covers_components_masks_tilt_wipes_finish_and_bounds() {
     doc.scenes = vec![scene];
 
     let tree = build_render_tree(&doc, "s1", 0.5, &RenderTreeOptions::render_default()).unwrap();
+
+    // For drawing, a layer that does not show within a moment is left out and the rest is as it was.
+    let opts = RenderTreeOptions::render_default();
+    let ready = ReadyScene::of(&doc, "s1", &opts, false).unwrap();
+    let drawn = ready.picture(0.7, 0.1, &opts).unwrap().nodes;
+    let mut whole = ready.tree(0.7, &opts).unwrap().nodes;
+    assert_eq!(whole.iter().filter(|n| n.id == "ghost1").count(), 1);
+    whole.retain(|n| n.id != "ghost1");
+    assert_eq!(json!(drawn), json!(whole));
+    let edge = ready.picture(0.55, 0.1, &opts).unwrap().nodes;
+    assert!(
+        edge.iter().any(|n| n.id == "ghost1"),
+        "it was there just now"
+    );
     assert_eq!(tree.width, 1920.0);
     assert_eq!(tree.height, 1080.0);
     assert!(tree.letterbox_bar_px > 100.0);
@@ -1022,4 +1174,557 @@ fn scene_drift_applies_only_to_large_media_and_respects_reduced_motion() {
     assert!(render_tree.nodes[0].transform.scale_x > 1.0);
     assert_eq!(reduced_tree.nodes[0].transform.scale_x, 1.0);
     assert_eq!(design_tree.nodes[0].transform.scale_x, 1.0);
+}
+
+#[test]
+fn per_unit_kinetic_text_stagger_scatter_clip_loop_and_change_text() {
+    use kino_schema::{CounterAnimation, ScatterSpec, TextChangeAnimation, TextEffect, TextLoop};
+    use kino_text::FontRegistry;
+
+    let fonts = FontRegistry::with_bundled();
+    let opts = RenderTreeOptions {
+        design: false,
+        include_finish: false,
+        fonts: Some(&fonts),
+        shape_text: true,
+    };
+
+    // 1. Per-letter stagger + scatter + textClip baseline polygons
+    let mut kinetic = create_layer_with_id(LayerType::Text, "kinetic");
+    kinetic.text = "KINO".into();
+    kinetic.font_family = "Inter".into();
+    kinetic.font_size = 64.0;
+    kinetic.x = 100.0;
+    kinetic.y = 120.0;
+    kinetic.width = 400.0;
+    kinetic.height = 100.0;
+    let mut anim = timed(
+        "letters-in",
+        0.0,
+        0.4,
+        "linear",
+        BTreeMap::from([("y".into(), json!(180.0)), ("opacity".into(), json!(0.0))]),
+        BTreeMap::from([("y".into(), json!(120.0)), ("opacity".into(), json!(1.0))]),
+    );
+    anim.unit = Some(TextUnit::Letters);
+    anim.stagger = Some(0.1);
+    anim.scatter = Some(ScatterSpec {
+        x: Some(15.0),
+        y: Some(10.0),
+        rotation: None,
+        scale: None,
+        seed: Some(7.0),
+    });
+    anim.text_clip = Some(true);
+    kinetic.animations.push(Animation::In(anim));
+
+    let mut scene = create_scene_with_id("s-kinetic");
+    scene.layers.push(kinetic);
+    let tree_early = build_render_tree_for_scene(&scene, 0.15, &opts).unwrap();
+    let tree_later = build_render_tree_for_scene(&scene, 0.35, &opts).unwrap();
+
+    let RenderNodeKind::Text(td_early) = &tree_early.nodes[0].kind else {
+        panic!("expected Text node");
+    };
+    let RenderNodeKind::Text(td_later) = &tree_later.nodes[0].kind else {
+        panic!("expected Text node");
+    };
+    assert_eq!(td_early.units.len(), 4);
+    assert!(
+        td_early.units[0].opacity > td_early.units[3].opacity + 0.1,
+        "first letter should lead last letter in stagger"
+    );
+    assert!(
+        !td_early.units[0].clip_polygons.is_empty(),
+        "textClip must emit baseline clip polygons"
+    );
+    assert!(
+        (td_early.units[1].opacity - td_later.units[1].opacity).abs() > 0.1,
+        "unit opacity must advance across time"
+    );
+
+    // 2. textLoop wave gives distinct vertical offsets per letter
+    let mut wave = create_layer_with_id(LayerType::Text, "wave");
+    wave.text = "WAVE".into();
+    wave.font_family = "Inter".into();
+    wave.font_size = 48.0;
+    wave.x = 50.0;
+    wave.y = 80.0;
+    wave.width = 300.0;
+    wave.height = 80.0;
+    wave.text_loop = Some(TextLoop {
+        style: "wave".into(),
+        amount: Some(20.0),
+        speed: Some(1.0),
+        unit: Some("letters".into()),
+        stagger: Some(0.2),
+        ramp: Some(0.0),
+        seed: None,
+        extra: BTreeMap::new(),
+    });
+    let mut wave_scene = create_scene_with_id("s-wave");
+    wave_scene.layers.push(wave);
+    let wave_tree = build_render_tree_for_scene(&wave_scene, 0.25, &opts).unwrap();
+    let RenderNodeKind::Text(td_wave) = &wave_tree.nodes[0].kind else {
+        panic!("expected Text node");
+    };
+    assert_eq!(td_wave.units.len(), 4);
+    let ys: Vec<f64> = td_wave.units.iter().map(|u| u.local_matrix.0[5]).collect();
+    assert!(
+        (ys[0] - ys[1]).abs() > 0.5 || (ys[1] - ys[2]).abs() > 0.5,
+        "textLoop wave should offset letters vertically by different amounts: {ys:?}"
+    );
+
+    // 3. ChangeText overlap + Counter + inline textStyleRanges
+    let mut change = create_layer_with_id(LayerType::Text, "change");
+    change.text = "OLD".into();
+    change.font_family = "Inter".into();
+    change.font_size = 48.0;
+    change.x = 50.0;
+    change.y = 50.0;
+    change.width = 300.0;
+    change.height = 80.0;
+    change
+        .animations
+        .push(Animation::ChangeText(TextChangeAnimation {
+            id: "ct1".into(),
+            name: "Swap".into(),
+            start: 0.5,
+            text: "NEW".into(),
+            overlap: true,
+            out: Some(TextEffect {
+                preset: "fade-out".into(),
+                duration: 0.4,
+                easing: EasingSpec::Named("linear".into()),
+                intensity: None,
+                unit: TextUnit::Layer,
+                stagger: 0.0,
+                order: TextUnitOrder::Forward,
+                order_seed: None,
+                smoothing: None,
+                smoothing_intensity: None,
+                range: None,
+                distance: None,
+                extra: BTreeMap::new(),
+            }),
+            in_effect: Some(TextEffect {
+                preset: "fade-in".into(),
+                duration: 0.4,
+                easing: EasingSpec::Named("linear".into()),
+                intensity: None,
+                unit: TextUnit::Layer,
+                stagger: 0.0,
+                order: TextUnitOrder::Forward,
+                order_seed: None,
+                smoothing: None,
+                smoothing_intensity: None,
+                range: None,
+                distance: None,
+                extra: BTreeMap::new(),
+            }),
+            enabled: Some(true),
+            extra: BTreeMap::new(),
+        }));
+    let mut counter = create_layer_with_id(LayerType::Text, "cnt");
+    counter.text = "$0".into();
+    counter.font_family = "Inter".into();
+    counter.font_size = 48.0;
+    counter.x = 50.0;
+    counter.y = 140.0;
+    counter.width = 300.0;
+    counter.height = 80.0;
+    counter
+        .animations
+        .push(Animation::Counter(CounterAnimation {
+            id: "cnt1".into(),
+            name: "Count".into(),
+            start: 0.0,
+            duration: 1.0,
+            easing: EasingSpec::Named("linear".into()),
+            intensity: None,
+            from: 0.0,
+            to: 100.0,
+            step: 1.0,
+            out: None,
+            in_effect: None,
+            enabled: Some(true),
+            extra: BTreeMap::new(),
+        }));
+    let mut styled = create_layer_with_id(LayerType::Text, "styled");
+    styled.text = "HI RED".into();
+    styled.font_family = "Inter".into();
+    styled.font_size = 48.0;
+    styled.fill = Paint::solid("#ffffff");
+    styled.text_style_ranges = Some(vec![TextStyleRange {
+        start: 3,
+        end: 6,
+        style: TextRangeStyle {
+            fill: Some(Paint::solid("#ff0000")),
+            font_weight: Some(700.0),
+            ..Default::default()
+        },
+    }]);
+
+    let mut mix_scene = create_scene_with_id("s-mix");
+    mix_scene.layers = vec![change, counter, styled];
+    let mix_tree = build_render_tree_for_scene(&mix_scene, 0.7, &opts).unwrap();
+
+    let RenderNodeKind::Text(td_change) = &mix_tree.nodes[0].kind else {
+        panic!("expected Text");
+    };
+    assert_eq!(
+        td_change.units.len(),
+        2,
+        "overlapping ChangeText should draw both outgoing OLD and incoming NEW"
+    );
+    assert_eq!(td_change.units[0].text, "OLD");
+    assert_eq!(td_change.units[1].text, "NEW");
+
+    let RenderNodeKind::Text(td_cnt) = &mix_tree.nodes[1].kind else {
+        panic!("expected Text");
+    };
+    assert_eq!(td_cnt.units.len(), 1);
+    assert_eq!(td_cnt.units[0].text, "$70");
+
+    let RenderNodeKind::Text(td_styled) = &mix_tree.nodes[2].kind else {
+        panic!("expected Text");
+    };
+    let li = td_styled
+        .layout_input
+        .as_ref()
+        .expect("layout_input present");
+    assert_eq!(li.text_style_ranges.len(), 1);
+    let shaped = td_styled.shaped.as_ref().expect("shaped present");
+    assert!(
+        shaped
+            .lines
+            .iter()
+            .flat_map(|l| l.glyphs.iter())
+            .any(|g| g.fill.as_deref() == Some("#ff0000")),
+        "inline textStyleRanges fill must propagate to shaped glyphs"
+    );
+}
+
+#[test]
+fn general_wipes_diamond_barn_and_repeater_bounds() {
+    let diamond = RevealState {
+        progress: 0.5,
+        shape: Some("diamond".into()),
+        center_x: Some(0.5),
+        center_y: Some(0.5),
+        edge_color: Some("#ff0000".into()),
+        edge_width: Some(12.0),
+        ..RevealState::default()
+    };
+    let df = wipe_field(200.0, 100.0, &diamond);
+    approx(wipe_field_at(&df, 100.0, 50.0), 0.0, 1e-9);
+    approx(wipe_field_at(&df, 0.0, 0.0), 1.0, 1e-9);
+
+    let barn = RevealState {
+        progress: 0.5,
+        shape: Some("barn".into()),
+        angle: Some(0.0),
+        center_x: Some(0.5),
+        center_y: Some(0.5),
+        ..RevealState::default()
+    };
+    let bf = wipe_field(200.0, 100.0, &barn);
+    approx(wipe_field_at(&bf, 100.0, 50.0), 0.0, 1e-9);
+    approx(wipe_field_at(&bf, 0.0, 50.0), 1.0, 1e-9);
+    approx(wipe_field_at(&bf, 200.0, 50.0), 1.0, 1e-9);
+
+    let mut rect = create_layer_with_id(LayerType::Rectangle, "rep");
+    rect.x = 10.0;
+    rect.y = 20.0;
+    rect.width = 30.0;
+    rect.height = 30.0;
+    rect.extra.insert("repeatCopies".into(), json!(4.0));
+    rect.extra.insert("repeatX".into(), json!(50.0));
+    let mut scene = create_scene_with_id("s-rep");
+    scene.layers.push(rect);
+    let tree =
+        build_render_tree_for_scene(&scene, 0.0, &RenderTreeOptions::render_default()).unwrap();
+    let wb = tree.nodes[0].world_bounds.expect("world bounds");
+    assert!(
+        wb.width >= 179.0,
+        "repeater world_bounds should cover all 4 copies (got width {})",
+        wb.width
+    );
+}
+
+#[test]
+fn continuous_velocity_spring_preserves_momentum_across_chained_targets() {
+    let mut layer = create_layer_with_id(LayerType::Rectangle, "spring-box");
+    layer.x = 0.0;
+    layer.y = 100.0;
+    let spring = kino_schema::SpringPhysicsSpec {
+        stiffness: 180.0,
+        damping: 14.0,
+        mass: 1.0,
+        initial_velocity: 0.0,
+    };
+    let mut anim1 = TimedAnimation {
+        id: "sp1".into(),
+        name: "Move Right".into(),
+        start: 0.0,
+        duration: 1.0,
+        easing: EasingSpec::spring(),
+        intensity: None,
+        from: BTreeMap::from([("x".into(), json!(0.0))]),
+        to: BTreeMap::from([("x".into(), json!(400.0))]),
+        unit: None,
+        stagger: None,
+        delays: None,
+        order: None,
+        order_seed: None,
+        scatter: None,
+        range: None,
+        smoothing: None,
+        smoothing_intensity: None,
+        text_anchor: None,
+        text_clip: None,
+        anchor: None,
+        motion_path: None,
+        enabled: Some(true),
+        shadow_channels: None,
+        from_current: None,
+        preset: None,
+        discrete: None,
+        keys: None,
+        behavior: None,
+        fill: None,
+        extra: BTreeMap::new(),
+    };
+    anim1.set_spring_physics(Some(spring));
+
+    // Interrupt mid-flight at t = 0.18s while moving briskly right, reversing target to x = 0.
+    let mut anim2 = anim1.clone();
+    anim2.id = "sp2".into();
+    anim2.name = "Reverse Left".into();
+    anim2.start = 0.18;
+    anim2.from = BTreeMap::new();
+    anim2.from_current = Some(true);
+    anim2.to = BTreeMap::from([("x".into(), json!(0.0))]);
+    layer.animations = vec![Animation::Custom(anim1), Animation::Custom(anim2)];
+
+    let ctx = EvalContext::default();
+    let x_before = evaluate_layer(&layer, 0.175, &ctx).unwrap().x;
+    let x_handoff = evaluate_layer(&layer, 0.18, &ctx).unwrap().x;
+    let x_after = evaluate_layer(&layer, 0.205, &ctx).unwrap().x;
+    let x_later = evaluate_layer(&layer, 2.5, &ctx).unwrap().x;
+
+    assert!(
+        x_handoff > x_before && x_handoff > 50.0,
+        "first spring should be moving right before handoff (before={x_before}, handoff={x_handoff})"
+    );
+    assert!(
+        x_after > x_handoff + 5.0,
+        "continuous velocity handoff must carry momentum past handoff point before reversing (handoff={x_handoff}, after={x_after})"
+    );
+    assert!(
+        x_later.abs() < 2.0,
+        "interrupted spring must settle cleanly at new target 0.0 (got {x_later})"
+    );
+}
+
+#[test]
+fn camera_rig_evaluation_and_component_camera_option() {
+    let mut cam = create_layer_with_id(LayerType::Camera, "main-cam");
+    cam.x = 0.0;
+    cam.y = 0.0;
+    cam.z = 0.0;
+    cam.camera = Some(kino_schema::CameraSpec {
+        fov_deg: 50.0,
+        focal_length_mm: 50.0,
+        focus_distance: 0.0,
+        aperture_fstop: 2.0,
+        dof_strength: 0.8,
+        handheld_shake: 0.35,
+        handheld_freq_hz: 2.0,
+        ..Default::default()
+    });
+    cam.animations.push(Animation::Custom(TimedAnimation {
+        id: "cam-move".into(),
+        name: "Pan".into(),
+        start: 0.0,
+        duration: 1.0,
+        easing: EasingSpec::Named("linear".into()),
+        intensity: None,
+        from: BTreeMap::from([
+            ("x".into(), json!(0.0)),
+            ("panDeg".into(), json!(0.0)),
+            ("focusDistance".into(), json!(0.0)),
+        ]),
+        to: BTreeMap::from([
+            ("x".into(), json!(200.0)),
+            ("panDeg".into(), json!(12.0)),
+            ("focusDistance".into(), json!(400.0)),
+        ]),
+        unit: None,
+        stagger: None,
+        delays: None,
+        order: None,
+        order_seed: None,
+        scatter: None,
+        range: None,
+        smoothing: None,
+        smoothing_intensity: None,
+        text_anchor: None,
+        text_clip: None,
+        anchor: None,
+        motion_path: None,
+        enabled: Some(true),
+        shadow_channels: None,
+        from_current: None,
+        preset: None,
+        discrete: None,
+        keys: None,
+        behavior: None,
+        fill: None,
+        extra: BTreeMap::new(),
+    }));
+
+    let mut near = create_layer_with_id(LayerType::Rectangle, "near");
+    near.z = 0.0;
+    let mut far = create_layer_with_id(LayerType::Rectangle, "far");
+    far.z = 400.0;
+
+    let mut scene = create_scene_with_id("s-cam");
+    scene.width = 1280.0;
+    scene.height = 720.0;
+    scene.layers = vec![cam, near, far];
+    let mut doc = create_document();
+    doc.scenes = vec![scene];
+
+    let no_cam = expand_components(
+        &doc,
+        "s-cam",
+        &ExpandComponentsOptions {
+            camera: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        !no_cam
+            .layers
+            .iter()
+            .any(|l| l.layer_type == LayerType::Camera),
+        "options.camera = false must exclude camera layers"
+    );
+
+    let opts = RenderTreeOptions::render_default();
+    let tree_reduced =
+        build_render_tree_with_reduced_motion(&doc, "s-cam", 0.5, &opts, true).unwrap();
+    let rc = tree_reduced.camera.expect("active camera evaluated");
+    approx(rc.state.x, 100.0, 1e-6);
+    approx(rc.state.pan_deg, 6.0, 1e-6);
+    approx(rc.state.focus_distance, 200.0, 1e-6);
+    approx(rc.state.dof_strength, 0.8, 1e-6);
+
+    let tree_live =
+        build_render_tree_with_reduced_motion(&doc, "s-cam", 0.5, &opts, false).unwrap();
+    let rc_live = tree_live.camera.expect("active camera evaluated");
+    assert!(
+        (rc_live.state.x - rc.state.x).abs() > 1e-3
+            || (rc_live.state.roll_deg - rc.state.roll_deg).abs() > 1e-3,
+        "handheld shake should perturb live camera while reduced_motion suppresses it"
+    );
+
+    let far_node = tree_reduced
+        .nodes
+        .iter()
+        .find(|n| n.id == "far")
+        .expect("far node");
+    approx(far_node.transform.world_z, 400.0, 1e-6);
+}
+
+#[test]
+fn variable_font_axes_and_text_path_flow_through_render_tree() {
+    let fonts = kino_text::FontRegistry::with_bundled();
+    let mut title = create_layer_with_id(LayerType::Text, "vf-title");
+    title.text = "WAVEFORM".into();
+    title.font_family = "Inter".into();
+    title.font_size = 48.0;
+    title.font_weight = 400.0;
+    title.width = 500.0;
+    title.height = 180.0;
+    title.text_path = Some(kino_schema::TextPathSpec {
+        kind: kino_schema::TextPathKind::Arc,
+        radius: 220.0,
+        align_to_tangent: true,
+        ..Default::default()
+    });
+    title.animations.push(Animation::Custom(TimedAnimation {
+        id: "vf1".into(),
+        name: "Weight Sweep".into(),
+        start: 0.0,
+        duration: 1.0,
+        easing: EasingSpec::Named("linear".into()),
+        intensity: None,
+        from: BTreeMap::from([
+            ("fontWght".into(), json!(400.0)),
+            ("fontWdth".into(), json!(85.0)),
+        ]),
+        to: BTreeMap::from([
+            ("fontWght".into(), json!(700.0)),
+            ("fontWdth".into(), json!(125.0)),
+        ]),
+        unit: None,
+        stagger: None,
+        delays: None,
+        order: None,
+        order_seed: None,
+        scatter: None,
+        range: None,
+        smoothing: None,
+        smoothing_intensity: None,
+        text_anchor: None,
+        text_clip: None,
+        anchor: None,
+        motion_path: None,
+        enabled: Some(true),
+        shadow_channels: None,
+        from_current: None,
+        preset: None,
+        discrete: None,
+        keys: None,
+        behavior: None,
+        fill: None,
+        extra: BTreeMap::new(),
+    }));
+
+    let mut scene = create_scene_with_id("s-vf");
+    scene.layers = vec![title];
+    let opts = RenderTreeOptions {
+        design: false,
+        include_finish: false,
+        fonts: Some(&fonts),
+        shape_text: true,
+    };
+    let t0 = build_render_tree_for_scene(&scene, 0.0, &opts).unwrap();
+    let t1 = build_render_tree_for_scene(&scene, 1.0, &opts).unwrap();
+
+    let RenderNodeKind::Text(td0) = &t0.nodes[0].kind else {
+        panic!("expected text");
+    };
+    let RenderNodeKind::Text(td1) = &t1.nodes[0].kind else {
+        panic!("expected text");
+    };
+    let li0 = td0.layout_input.as_ref().unwrap();
+    let li1 = td1.layout_input.as_ref().unwrap();
+    assert!(li0.font.animated_axes && li1.font.animated_axes);
+    approx(li0.font.axes["wght"], 400.0, 1e-6);
+    approx(li1.font.axes["wght"], 700.0, 1e-6);
+    approx(li0.font.axes["wdth"], 85.0, 1e-6);
+    approx(li1.font.axes["wdth"], 125.0, 1e-6);
+    assert!(td1.text_path.is_some());
+    let shaped1 = td1.shaped.as_ref().unwrap();
+    assert!(
+        shaped1.lines[0]
+            .glyphs
+            .iter()
+            .any(|g| g.rotation.abs() > 5.0),
+        "arc textPath should rotate glyphs along the curve tangent"
+    );
 }

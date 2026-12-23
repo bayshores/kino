@@ -1,8 +1,7 @@
 //! variants {vary:"deck"}: the project's next decks and a composition made again with each.
 //!
-//! The deal follows `engine/deck.js` dealDeck and `backend/agent/deck.mjs` newDeal: the same
-//! project, reroll, style spec, material and recent decks give the same hand. What each card
-//! changes in a composition follows `engine/blocks/deckVariant.js`:
+//! Deterministic deck dealing: the same project, reroll, style spec, material, and recent
+//! decks always yield the same hand. Each card family maps to composition changes:
 //!   transition  push-transition and mask-wipe become every beat's transition
 //!   type        type-words, type-letters, type-slide, type-pop, type-fade and type-mask-rise
 //!               become the beats' entrance (enter), on the beats whose recipe offers it
@@ -11,7 +10,7 @@
 //!               motion-blur hit each headline as it enters
 //! A card a composition cannot show is listed as left to build, never faked.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::LazyLock;
 
 use kino_anim::effects::{EffectKind, effect_definition};
@@ -37,8 +36,466 @@ const EVIDENCE_WEIGHT: f64 = 3.0;
 const MOST_MADE: usize = 2;
 // The moves that took an old name's place (engine/blocks/moves RENAMED_MOVES).
 const RENAMED_MOVES: [&str; 1] = ["headline-write"];
-/// The other projects whose decks the deal steers away from.
-pub(crate) const RECENT_PROJECTS: usize = 3;
+/// The other projects whose decks and 6-axis house fingerprints the deal steers away from.
+pub(crate) const RECENT_PROJECTS: usize = 18;
+
+/// Guaranteed-contrast studio palette spanning light, chromatic, neutral, and dark worlds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StudioPalette {
+    pub name: &'static str,
+    pub polarity: &'static str,
+    pub bg_hex: &'static str,
+    pub fg_hex: &'static str,
+    pub accent_hex: &'static str,
+}
+
+/// Curated studio palettes (60% non-dark worlds, all verified WCAG >= 7.0:1 fg/bg contrast).
+pub(crate) const STUDIO_PALETTES: [StudioPalette; 10] = [
+    StudioPalette {
+        name: "warm-paper",
+        polarity: "light",
+        bg_hex: "#F6F2EA",
+        fg_hex: "#18181B",
+        accent_hex: "#C84B31",
+    },
+    StudioPalette {
+        name: "deep-cobalt",
+        polarity: "chromatic",
+        bg_hex: "#142E63",
+        fg_hex: "#F7F8FA",
+        accent_hex: "#F2C14E",
+    },
+    StudioPalette {
+        name: "cool-mist",
+        polarity: "light",
+        bg_hex: "#EEF2F6",
+        fg_hex: "#12161C",
+        accent_hex: "#1D4ED8",
+    },
+    StudioPalette {
+        name: "forest-editorial",
+        polarity: "chromatic",
+        bg_hex: "#16382C",
+        fg_hex: "#F2F5EE",
+        accent_hex: "#E8985E",
+    },
+    StudioPalette {
+        name: "obsidian-studio",
+        polarity: "dark",
+        bg_hex: "#0F1115",
+        fg_hex: "#F5F3EE",
+        accent_hex: "#FF5A36",
+    },
+    StudioPalette {
+        name: "sand-stone",
+        polarity: "neutral",
+        bg_hex: "#E7DFD3",
+        fg_hex: "#1E1B18",
+        accent_hex: "#9A3412",
+    },
+    StudioPalette {
+        name: "terracotta-clay",
+        polarity: "chromatic",
+        bg_hex: "#8F341D",
+        fg_hex: "#FAF6F0",
+        accent_hex: "#F3D382",
+    },
+    StudioPalette {
+        name: "slate-architect",
+        polarity: "neutral",
+        bg_hex: "#262B34",
+        fg_hex: "#F4F5F7",
+        accent_hex: "#7DD3FC",
+    },
+    StudioPalette {
+        name: "ivory-swiss",
+        polarity: "light",
+        bg_hex: "#FAF8F5",
+        fg_hex: "#111317",
+        accent_hex: "#D9381E",
+    },
+    StudioPalette {
+        name: "charcoal-velvet",
+        polarity: "dark",
+        bg_hex: "#141318",
+        fg_hex: "#F3EFEA",
+        accent_hex: "#C084FC",
+    },
+];
+
+/// Open-foundry `(display, body, font_class)` triples from `assets/foundry-fonts.json`
+/// (zero Inter/Montserrat/Anton defaults).
+pub(crate) const OPEN_FOUNDRY_PAIRS: [(&str, &str, &str); 16] = [
+    ("Sporting Grotesque", "Absans", "grotesque"),
+    ("Mazius Display", "Schibsted Grotesk", "editorial-serif"),
+    ("Apfel Grotezk", "Commit Mono", "technical-mono"),
+    ("Ribes", "Instrument Sans", "condensed-impact"),
+    ("Mattone", "Hanken Grotesk", "geometric-display"),
+    ("Ortica", "Familjen Grotesk", "editorial-serif"),
+    ("Ronzino", "Necto Mono", "grotesque"),
+    ("Format 1452", "Manrope", "technical-mono"),
+    ("Coconat", "DM Sans", "editorial-serif"),
+    ("Big Shoulders", "Instrument Sans", "condensed-impact"),
+    ("Messapia", "Karla", "geometric-display"),
+    ("Sprat", "Work Sans", "editorial-serif"),
+    (
+        "Aujournuit Condensed",
+        "Plus Jakarta Sans",
+        "condensed-impact",
+    ),
+    ("Sneaky Times", "Departure Mono", "technical-mono"),
+    ("Unbounded", "Courrrier", "geometric-display"),
+    ("Halibut", "Geist", "editorial-serif"),
+];
+
+const NARRATIVE_FORMS: [&str; 8] = [
+    "daylight-editorial",
+    "cold-open-doc",
+    "swiss-kinetic-print",
+    "ui-as-cinema",
+    "sound-led-montage",
+    "tactile-cutout",
+    "contrast-cut-teaser",
+    "nocturnal-architecture",
+];
+
+const OPENING_DEVICES: [&str; 6] = [
+    "cold-open-footage",
+    "ui-macro",
+    "voice-lead",
+    "kinetic-headline",
+    "split-frame-hook",
+    "title-card",
+];
+
+const ENDING_DEVICES: [&str; 6] = [
+    "footage-hold",
+    "product-freeze",
+    "statement-card",
+    "cut-to-beat",
+    "split-outro",
+    "logo-lockup",
+];
+
+const REVEAL_GRAMMARS: [&str; 5] = ["words", "letters", "slides", "clip", "whole"];
+
+/// Compute sRGB WCAG 2.1 contrast ratio between two `#RRGGBB` hex colors (`1.0..=21.0`).
+pub(crate) fn wcag_contrast_ratio(hex_a: &str, hex_b: &str) -> f64 {
+    let parse = |hex: &str| -> (u8, u8, u8) {
+        let c = hex.trim().trim_start_matches('#');
+        if c.len() < 6 {
+            return (128, 128, 128);
+        }
+        (
+            u8::from_str_radix(&c[0..2], 16).unwrap_or(128),
+            u8::from_str_radix(&c[2..4], 16).unwrap_or(128),
+            u8::from_str_radix(&c[4..6], 16).unwrap_or(128),
+        )
+    };
+    let lin = |ch: u8| -> f64 {
+        let s = f64::from(ch) / 255.0;
+        if s <= 0.04045 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let lum = |(r, g, b): (u8, u8, u8)| 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+    let la = lum(parse(hex_a));
+    let lb = lum(parse(hex_b));
+    let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+/// Choose `#141418` or `#F7F6F2` foreground text color maximizing WCAG contrast on `bg_hex`.
+pub(crate) fn guaranteed_contrast_fg(bg_hex: &str) -> &'static str {
+    let dark_fg = "#141418";
+    let light_fg = "#F7F6F2";
+    if wcag_contrast_ratio(bg_hex, dark_fg) >= wcag_contrast_ratio(bg_hex, light_fg) {
+        dark_fg
+    } else {
+        light_fg
+    }
+}
+
+/// Zero-HouseMemory deterministic palette pick seeded by `project_id` (safe for `status` hot path).
+pub(crate) fn seeded_studio_palette(project_id: &str) -> &'static StudioPalette {
+    let idx = (project_seed(project_id) as usize) % STUDIO_PALETTES.len();
+    &STUDIO_PALETTES[idx]
+}
+
+/// Zero-HouseMemory deterministic open-foundry font pair seeded by `project_id` (safe for `status`).
+pub(crate) fn seeded_open_foundry_pair(project_id: &str) -> (&'static str, &'static str) {
+    let idx = (project_seed(project_id) as usize) % OPEN_FOUNDRY_PAIRS.len();
+    let (display, body, _) = OPEN_FOUNDRY_PAIRS[idx];
+    (display, body)
+}
+
+/// 6-axis novelty-repelled direction chosen via farthest-point sampling against recent `HouseMemory`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct NoveltyDirection {
+    pub palette: StudioPalette,
+    pub font_class: &'static str,
+    pub display_font: &'static str,
+    pub body_font: &'static str,
+    pub dominant_reveal: &'static str,
+    pub narrative_form: &'static str,
+    pub opening_device: &'static str,
+    pub ending_device: &'static str,
+    pub min_house_distance: f32,
+}
+
+impl NoveltyDirection {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "palette": self.palette.name,
+            "worldPolarity": self.palette.polarity,
+            "primaryBgHex": self.palette.bg_hex,
+            "fgHex": self.palette.fg_hex,
+            "accentHex": self.palette.accent_hex,
+            "fontClass": self.font_class,
+            "displayFont": self.display_font,
+            "bodyFont": self.body_font,
+            "dominantReveal": self.dominant_reveal,
+            "narrativeForm": self.narrative_form,
+            "openingDevice": self.opening_device,
+            "endingDevice": self.ending_device,
+            "minHouseDistance": ((self.min_house_distance * 100.0).round() / 100.0),
+        })
+    }
+
+    pub fn to_fingerprint(&self) -> kino_store::agent_state::HouseFingerprint {
+        let grade_l = match self.palette.polarity {
+            "light" => 0.88,
+            "neutral" => 0.55,
+            "chromatic" => 0.42,
+            _ => 0.14,
+        };
+        let style_vec = kino_schema::dna::DnaStyleVector {
+            grade_l,
+            chroma: if self.palette.polarity == "chromatic" {
+                0.22
+            } else {
+                0.04
+            },
+            ..kino_schema::dna::DnaStyleVector::default()
+        };
+        kino_store::agent_state::HouseFingerprint {
+            fingerprint_version: Some(kino_store::agent_state::HOUSE_FINGERPRINT_VERSION),
+            world_polarity: Some(self.palette.polarity.to_string()),
+            primary_bg_hex: Some(self.palette.bg_hex.to_string()),
+            display_fonts: vec![self.display_font.to_string()],
+            body_fonts: vec![self.body_font.to_string()],
+            dominant_reveal: Some(self.dominant_reveal.to_string()),
+            narrative_form: Some(self.narrative_form.to_string()),
+            opening_device: Some(self.opening_device.to_string()),
+            ending_device: Some(self.ending_device.to_string()),
+            dna_style_vec: Some(style_vec),
+            ..kino_store::agent_state::HouseFingerprint::default()
+        }
+    }
+}
+
+fn pick_farthest_label<'a>(
+    candidates: &[&'a str],
+    recent_values: &[Option<String>],
+    seed_offset: usize,
+) -> &'a str {
+    let n = candidates.len();
+    let mut best_idx = seed_offset % n;
+    let mut best_penalty = f64::INFINITY;
+    for step in 0..n {
+        let idx = (seed_offset + step) % n;
+        let cand = candidates[idx];
+        let mut penalty = 0.0_f64;
+        for (rank, val) in recent_values.iter().enumerate() {
+            if val.as_deref().is_some_and(|v| v.eq_ignore_ascii_case(cand)) {
+                // Stronger repulsion for immediate predecessors + linear count weight across window.
+                let recency_boost = if rank == 0 {
+                    4.0
+                } else {
+                    0.86_f64.powi(rank as i32)
+                };
+                penalty += 1.0 + recency_boost;
+            }
+        }
+        if penalty < best_penalty - 1e-9 {
+            best_penalty = penalty;
+            best_idx = idx;
+        }
+    }
+    candidates[best_idx]
+}
+
+/// Farthest-point / novelty repulsion direction selector across the last `max_projects` (15-20)
+/// `HouseMemory` projects. Actively pushes away from recent palettes/polarities, font families &
+/// classes, narrative forms, opening/ending devices, and reveal grammars.
+pub(crate) fn choose_novel_direction(
+    project_id: &str,
+    house: &[kino_store::HouseMemoryRecord],
+    max_projects: usize,
+) -> NoveltyDirection {
+    let seed = project_seed(project_id) as usize;
+    let sorted = crate::direction_lock::sort_house_newest_first(house);
+    let recent_fps: Vec<kino_store::agent_state::HouseFingerprint> = sorted
+        .into_iter()
+        .take(max_projects)
+        .map(kino_store::HouseMemoryRecord::fingerprint)
+        .collect();
+
+    // 1. Palette & polarity farthest-point pick (balancing non-dark >= 50% and repelling recent bg).
+    let recent_polarities: Vec<Option<String>> = recent_fps
+        .iter()
+        .map(|fp| fp.world_polarity.clone())
+        .collect();
+    let recent_hexes: Vec<Option<String>> = recent_fps
+        .iter()
+        .map(|fp| fp.primary_bg_hex.clone())
+        .collect();
+    let dark_count = recent_polarities
+        .iter()
+        .filter(|p| p.as_deref().is_some_and(|s| s.eq_ignore_ascii_case("dark")))
+        .count();
+    let mut best_pal_idx = seed % STUDIO_PALETTES.len();
+    let mut best_pal_penalty = f64::INFINITY;
+    for step in 0..STUDIO_PALETTES.len() {
+        let idx = (seed + step) % STUDIO_PALETTES.len();
+        let pal = STUDIO_PALETTES[idx];
+        let mut penalty = 0.0_f64;
+        for (rank, (pol, hex)) in recent_polarities
+            .iter()
+            .zip(recent_hexes.iter())
+            .enumerate()
+        {
+            let decay = if rank == 0 {
+                4.5
+            } else {
+                0.86_f64.powi(rank as i32)
+            };
+            if pol
+                .as_deref()
+                .is_some_and(|p| p.eq_ignore_ascii_case(pal.polarity))
+            {
+                penalty += 1.2 + decay;
+            }
+            if hex
+                .as_deref()
+                .is_some_and(|h| h.eq_ignore_ascii_case(pal.bg_hex))
+            {
+                penalty += 2.0 + decay;
+            }
+        }
+        // Prevent dark-world mode collapse whenever dark share reaches >= 30% of recent batch.
+        if pal.polarity == "dark"
+            && !recent_fps.is_empty()
+            && dark_count * 10 >= recent_fps.len() * 3
+        {
+            penalty += 3.5;
+        }
+        if penalty < best_pal_penalty - 1e-9 {
+            best_pal_penalty = penalty;
+            best_pal_idx = idx;
+        }
+    }
+    let palette = STUDIO_PALETTES[best_pal_idx];
+
+    // 2. Open-foundry font pair + font class farthest-point pick.
+    let recent_font_sets: Vec<Vec<String>> = recent_fps
+        .iter()
+        .map(kino_store::agent_state::HouseFingerprint::all_fonts_lower)
+        .collect();
+    let font_class_of = |font_lower: &str| -> Option<&'static str> {
+        OPEN_FOUNDRY_PAIRS
+            .iter()
+            .find(|(d, b, _)| {
+                d.eq_ignore_ascii_case(font_lower) || b.eq_ignore_ascii_case(font_lower)
+            })
+            .map(|(_, _, cls)| *cls)
+    };
+    let mut best_font_idx = seed % OPEN_FOUNDRY_PAIRS.len();
+    let mut best_font_penalty = f64::INFINITY;
+    for step in 0..OPEN_FOUNDRY_PAIRS.len() {
+        let idx = (seed + step) % OPEN_FOUNDRY_PAIRS.len();
+        let (disp, body, cls) = OPEN_FOUNDRY_PAIRS[idx];
+        let mut penalty = 0.0_f64;
+        for (rank, used) in recent_font_sets.iter().enumerate() {
+            let decay = if rank == 0 {
+                5.0
+            } else {
+                0.88_f64.powi(rank as i32)
+            };
+            if used.iter().any(|f| f.eq_ignore_ascii_case(disp)) {
+                penalty += 4.0 + decay * 2.0;
+            }
+            if used.iter().any(|f| f.eq_ignore_ascii_case(body)) {
+                penalty += 1.5 + decay;
+            }
+            if used.iter().any(|f| font_class_of(f) == Some(cls)) {
+                penalty += 0.6 + decay * 0.5;
+            }
+        }
+        if penalty < best_font_penalty - 1e-9 {
+            best_font_penalty = penalty;
+            best_font_idx = idx;
+        }
+    }
+    let (display_font, body_font, font_class) = OPEN_FOUNDRY_PAIRS[best_font_idx];
+
+    // 3. Narrative form, opening device, ending device, and dominant reveal farthest-point picks.
+    let narrative_form = pick_farthest_label(
+        &NARRATIVE_FORMS,
+        &recent_fps
+            .iter()
+            .map(|fp| fp.narrative_form.clone())
+            .collect::<Vec<_>>(),
+        seed,
+    );
+    let opening_device = pick_farthest_label(
+        &OPENING_DEVICES,
+        &recent_fps
+            .iter()
+            .map(|fp| fp.opening_device.clone())
+            .collect::<Vec<_>>(),
+        seed.wrapping_add(3),
+    );
+    let ending_device = pick_farthest_label(
+        &ENDING_DEVICES,
+        &recent_fps
+            .iter()
+            .map(|fp| fp.ending_device.clone())
+            .collect::<Vec<_>>(),
+        seed.wrapping_add(7),
+    );
+    let dominant_reveal = pick_farthest_label(
+        &REVEAL_GRAMMARS,
+        &recent_fps
+            .iter()
+            .map(|fp| fp.dominant_reveal.clone())
+            .collect::<Vec<_>>(),
+        seed.wrapping_add(11),
+    );
+
+    let mut chosen = NoveltyDirection {
+        palette,
+        font_class,
+        display_font,
+        body_font,
+        dominant_reveal,
+        narrative_form,
+        opening_device,
+        ending_device,
+        min_house_distance: 1.0,
+    };
+    if !recent_fps.is_empty() {
+        let cand_fp = chosen.to_fingerprint();
+        let min_d = recent_fps
+            .iter()
+            .filter_map(|other| cand_fp.six_axis_distance(other))
+            .fold(1.0_f32, f32::min);
+        chosen.min_house_distance = min_d;
+    }
+    chosen
+}
 // Transitions kino reads at a change of full-frame picture: likelier when there are pictures.
 const BETWEEN_PICTURES: [&str; 7] = [
     "dissolve",
@@ -136,7 +593,7 @@ const MADE_CARDS: [MadeCard; 10] = [
     },
 ];
 
-/// What the project is made of (engine/deck.js materialOf). `known` is false while there is
+/// What the project is made of. `known` is false while there is
 /// nothing to read: then nothing is filtered.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub(crate) struct Material {
@@ -159,7 +616,7 @@ pub(crate) struct Material {
 }
 
 /// What kino measured about the footage, from saved files only (never a new decode): the files
-/// with a face, the lines the clips say and the dark files (engine/deck.js materialOf facts).
+/// with a face, the lines the clips say, and the dark files.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub(crate) struct FootageFacts {
     pub face_clips: usize,
@@ -217,8 +674,7 @@ fn word<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
-/// The material a document, the brief's made_from words and the footage facts show
-/// (engine/deck.js materialOf).
+/// Classifies the material present across a document, the brief's `made_from` words, and footage facts.
 pub(crate) fn material_of(document: &Value, made_from: &str, facts: &FootageFacts) -> Material {
     let none = Vec::new();
     let list = |value: &Value, key: &str| {
@@ -330,7 +786,7 @@ pub(crate) fn material_of(document: &Value, made_from: &str, facts: &FootageFact
     }
 }
 
-/// The footage a document shows (video and image sources), sorted (engine/deck.js mediaKeys).
+/// The footage a document shows (video and image sources), sorted.
 pub(crate) fn media_keys(document: &Value) -> Vec<String> {
     let all = |value: &Value, key: &str| {
         value
@@ -349,7 +805,7 @@ pub(crate) fn media_keys(document: &Value) -> Vec<String> {
     files.into_iter().collect()
 }
 
-/// The project's next `count` decks after its current one (service-deck.mjs nextDecks): rerolls
+/// The project's next `count` decks after its current one: rerolls
 /// current + 1 to current + count, dealt from the brief's style, the material, the footage facts,
 /// the labeled references, recent decks, and the last `RECENT_PROJECTS` house memory entries.
 pub(crate) fn next_decks_with_house(
@@ -384,8 +840,9 @@ pub(crate) fn next_decks_with_house(
     );
     let asks: Vec<String> = brief.asks.iter().map(|ask| ask.text.clone()).collect();
     let asked = asked_moves(&asks);
-    let mut recent_set = recent_tags(recent, &media, &story);
-    recent_set.extend(house_tags(house, RECENT_PROJECTS));
+    let recent_set = recent_tags(recent, &media, &story);
+    let tag_weights = house_tag_weights(house, recent, &media, &story, RECENT_PROJECTS);
+    let novelty = choose_novel_direction(&document.id, house, RECENT_PROJECTS);
     let inputs = DealInputs {
         style: style.as_ref(),
         material: &material,
@@ -400,7 +857,16 @@ pub(crate) fn next_decks_with_house(
         .and_then(Value::as_u64)
         .unwrap_or(0);
     (1..=count as u64)
-        .map(|step| deal_deck(&document.id, (current + step) as u32, &inputs))
+        .map(|step| {
+            let mut dealt = deal_deck_with_weights(
+                &document.id,
+                (current + step) as u32,
+                &inputs,
+                &tag_weights,
+            );
+            dealt["novelty"] = novelty.to_json();
+            dealt
+        })
         .collect()
 }
 
@@ -474,7 +940,7 @@ fn group_of(tag: &str) -> &'static str {
     technique_of(tag).map_or("", |entry| entry.group)
 }
 
-// Mixes the bits of neighboring seeds (the MurmurHash3 finalizer), as engine/deck.js does.
+// Mixes the bits of neighboring seeds using the MurmurHash3 finalizer.
 fn scramble(seed: u32) -> u32 {
     let mut value = seed ^ 0x9e37_79b9;
     value = (value ^ (value >> 16)).wrapping_mul(0x85eb_ca6b);
@@ -516,8 +982,7 @@ pub(crate) struct Evidence {
     pub refs: Vec<String>,
 }
 
-/// What the project's labeled references show, as deck names, most references first
-/// (backend/agent/deck.mjs labelEvidence). `refs` is each saved reference's id and labels.
+/// Extracts deck-card evidence from the project's labeled references (most references first).
 pub(crate) fn label_evidence(
     refs: &[(String, Vec<crate::references::SeenLabel>)],
 ) -> Vec<Evidence> {
@@ -590,7 +1055,7 @@ fn dealt_moves() -> Vec<&'static Sheet> {
         .collect()
 }
 
-// Words too plain to point at one move (engine/askWords.js PLAIN).
+// Words too plain to point at one move.
 const PLAIN_WORDS: &[&str] = &[
     "about",
     "after",
@@ -702,7 +1167,7 @@ const PLAIN_WORDS: &[&str] = &[
     "app",
 ];
 
-// Lowercase words of 3 or more letters, plain words left out, each once (askWords.js askWords).
+// Lowercase words of 3 or more letters, plain words left out, each once.
 pub(crate) fn plain_ask_words(text: &str) -> Vec<String> {
     static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[a-z][a-z']*[a-z]").unwrap());
     let lower = text.to_lowercase();
@@ -717,7 +1182,7 @@ pub(crate) fn plain_ask_words(text: &str) -> Vec<String> {
     found
 }
 
-// A word and its plural or -ing form count as the same word (askWords.js forms).
+// A word and its plural or -ing form count as the same word.
 pub(crate) fn word_forms(word: &str) -> Vec<String> {
     let stem = word
         .strip_suffix("es")
@@ -734,7 +1199,7 @@ pub(crate) fn word_forms(word: &str) -> Vec<String> {
 }
 
 /// The moves the brief's stored ask names: `[{word, name, named?}]`, one per move in the ask's
-/// word order (deck.mjs askedMoves with engine/askWords.js askMatches). named: the word is in the
+/// word order. `named`: the word is in the
 /// move's own name, the strong match. A word found in more than 3 moves points at none of them.
 pub(crate) fn asked_moves(asks: &[String]) -> Vec<Value> {
     let text = asks.join(" ");
@@ -816,9 +1281,19 @@ impl<'a> Labels<'a> {
     }
 }
 
-/// One hand: `{seed, reroll, cards:[{tag, group, why, refs?}], setPiece:{kind, name, tags, why?}|null}`
-/// (engine/deck.js dealDeck).
+/// Deals one hand: `{seed, reroll, cards:[{tag, group, why, refs?}], setPiece:{kind, name, tags, why?}|null}`.
 pub(crate) fn deal_deck(project_id: &str, reroll: u32, inputs: &DealInputs) -> Value {
+    deal_deck_with_weights(project_id, reroll, inputs, &HashMap::new())
+}
+
+/// Same as [`deal_deck`], with optional recency-decayed per-tag multipliers (`0.05..=1.0`) across
+/// 15-20 recent projects so novelty repulsion never saturates into equal weights.
+pub(crate) fn deal_deck_with_weights(
+    project_id: &str,
+    reroll: u32,
+    inputs: &DealInputs,
+    tag_weights: &HashMap<String, f64>,
+) -> Value {
     let seed = project_seed(project_id).wrapping_add(reroll);
     let mut rng = Seeded::new(f64::from(scramble(seed)));
     let material = inputs.material;
@@ -853,6 +1328,16 @@ pub(crate) fn deal_deck(project_id: &str, reroll: u32, inputs: &DealInputs) -> V
         .map(|s| s.guessed.iter().map(String::as_str).collect())
         .unwrap_or_default();
     let recent = &inputs.recent;
+    let recent_mult = |name: &str| -> f64 {
+        let lower = name.to_ascii_lowercase();
+        if let Some(&w) = tag_weights.get(&lower) {
+            w
+        } else if recent.contains(&lower) {
+            RECENT_WEIGHT
+        } else {
+            1.0
+        }
+    };
     let weight_of = |tag: &str| {
         base_weight(tag, material)
             * if guessed.contains(tag) {
@@ -860,11 +1345,7 @@ pub(crate) fn deal_deck(project_id: &str, reroll: u32, inputs: &DealInputs) -> V
             } else {
                 1.0
             }
-            * if recent.contains(&tag.to_ascii_lowercase()) {
-                RECENT_WEIGHT
-            } else {
-                1.0
-            }
+            * recent_mult(tag)
             * if labels.borrow().open(tag) {
                 EVIDENCE_WEIGHT
             } else {
@@ -927,24 +1408,22 @@ pub(crate) fn deal_deck(project_id: &str, reroll: u32, inputs: &DealInputs) -> V
             let entries: Vec<(&str, f64)> = usable
                 .iter()
                 .map(|sheet| {
-                    let weight = if recent.contains(&sheet.name.to_ascii_lowercase()) {
-                        RECENT_WEIGHT
-                    } else {
-                        1.0
-                    } * if sheet.tags.iter().any(|tag| backed.contains(&tag.as_str()))
-                    {
-                        4.0
-                    } else {
-                        1.0
-                    } * if sheet.tags.iter().any(|tag| taken.contains(tag)) {
-                        0.3
-                    } else {
-                        1.0
-                    } * if asked.iter().any(|entry| asked_name(entry) == sheet.name) {
-                        4.0
-                    } else {
-                        1.0
-                    };
+                    let weight = recent_mult(&sheet.name)
+                        * if sheet.tags.iter().any(|tag| backed.contains(&tag.as_str())) {
+                            4.0
+                        } else {
+                            1.0
+                        }
+                        * if sheet.tags.iter().any(|tag| taken.contains(tag)) {
+                            0.3
+                        } else {
+                            1.0
+                        }
+                        * if asked.iter().any(|entry| asked_name(entry) == sheet.name) {
+                            4.0
+                        } else {
+                            1.0
+                        };
                     (sheet.name.as_str(), weight)
                 })
                 .collect();
@@ -971,16 +1450,7 @@ pub(crate) fn deal_deck(project_id: &str, reroll: u32, inputs: &DealInputs) -> V
         let entries: Vec<(&str, f64)> = dealable_tags("set-piece")
             .into_iter()
             .filter(|tag| !avoids.contains(tag) && fits(tag, material))
-            .map(|tag| {
-                (
-                    tag,
-                    if recent.contains(&tag.to_ascii_lowercase()) {
-                        RECENT_WEIGHT
-                    } else {
-                        1.0
-                    },
-                )
-            })
+            .map(|tag| (tag, recent_mult(tag)))
             .collect();
         let tag = pick_weighted(rng, &entries)?;
         Some(json!({ "kind": "technique", "name": tag, "tags": [tag] }))
@@ -1167,7 +1637,7 @@ pub(crate) fn deal_deck(project_id: &str, reroll: u32, inputs: &DealInputs) -> V
 }
 
 /// True when a recent project shares more than half of the smaller one's footage, or tells the
-/// same story (engine/deck.js sharesMaterial): the deal does not steer away from it.
+/// same story: the deal does not steer away from it.
 pub(crate) fn shares_material(recent: &RecentDeckEntry, media: &[String], story: &str) -> bool {
     let mine: HashSet<&str> = media.iter().map(String::as_str).collect();
     let theirs: HashSet<&str> = recent
@@ -1183,6 +1653,97 @@ pub(crate) fn shares_material(recent: &RecentDeckEntry, media: &[String], story:
         return true;
     }
     !story.is_empty() && recent.story.as_ref().and_then(Value::as_str) == Some(story)
+}
+
+/// Compute recency-decayed weight multipliers (`0.06..=1.0`) for tags and move names across
+/// the newest `max_projects` house memory entries and recent decks so 15-20 project repulsion
+/// preserves contrast between unused, old, and immediately repeated motifs.
+pub(crate) fn house_tag_weights(
+    house: &[kino_store::HouseMemoryRecord],
+    recent: &[RecentDeckEntry],
+    media: &[String],
+    story: &str,
+    max_projects: usize,
+) -> HashMap<String, f64> {
+    let mut usage: HashMap<String, f64> = HashMap::new();
+    let sorted = crate::direction_lock::sort_house_newest_first(house);
+    for (rank, record) in sorted.into_iter().take(max_projects).enumerate() {
+        let decay = 0.84_f64.powi(rank as i32);
+        let mut seen_in_project = HashSet::new();
+        if let Some(cards) = record.extra.get("deckCards").and_then(Value::as_array) {
+            for tag in cards.iter().filter_map(Value::as_str) {
+                let lower = tag.trim().to_ascii_lowercase();
+                if !lower.is_empty() && seen_in_project.insert(lower.clone()) {
+                    *usage.entry(lower).or_insert(0.0) += decay;
+                }
+            }
+        }
+        if let Some(effects) = record
+            .structure
+            .as_ref()
+            .and_then(|s| s.get("effects"))
+            .and_then(Value::as_array)
+        {
+            for eff in effects {
+                if let Some(tag) = eff
+                    .get("tag")
+                    .and_then(Value::as_str)
+                    .or_else(|| eff.as_str())
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .filter(|s| !s.is_empty())
+                    && seen_in_project.insert(tag.clone())
+                {
+                    *usage.entry(tag).or_insert(0.0) += decay;
+                }
+            }
+        }
+        // Also repel type entrance tags matching recent dominant_reveal.
+        let fp = record.fingerprint();
+        if let Some(rev) = fp.dominant_reveal.as_deref() {
+            let mapped = match rev {
+                "words" => Some("type-words"),
+                "letters" => Some("type-letters"),
+                "slides" => Some("type-slide"),
+                "grows" => Some("type-pop"),
+                "clip" => Some("type-mask-rise"),
+                _ => None,
+            };
+            if let Some(tag) = mapped
+                && seen_in_project.insert(tag.to_string())
+            {
+                *usage.entry(tag.to_string()).or_insert(0.0) += decay * 0.75;
+            }
+        }
+    }
+    for (rank, entry) in recent
+        .iter()
+        .filter(|e| !shares_material(e, media, story))
+        .take(max_projects)
+        .enumerate()
+    {
+        let decay = 0.84_f64.powi(rank as i32);
+        let mut seen_in_deck = HashSet::new();
+        for tag in entry
+            .cards
+            .iter()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .chain(
+                entry
+                    .used
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(|s| s.trim().to_ascii_lowercase()),
+            )
+        {
+            if !tag.is_empty() && seen_in_deck.insert(tag.clone()) {
+                *usage.entry(tag).or_insert(0.0) += decay;
+            }
+        }
+    }
+    usage
+        .into_iter()
+        .map(|(tag, u)| (tag, (1.0 / (1.0 + 4.0 * u)).clamp(0.06, 1.0)))
+        .collect()
 }
 
 /// Deck card and structure-effect tags from the newest `max_projects` house memory records,
@@ -1248,7 +1809,7 @@ pub(crate) fn recent_tags(
         .collect()
 }
 
-/// The brief's message, compared loosely: lowercase words only (backend/agent/deck.mjs storyOf).
+/// The brief's message, compared loosely: lowercase words only.
 pub(crate) fn story_of(message: &str) -> String {
     let lower = message.to_lowercase();
     let mut out = String::new();
@@ -1646,7 +2207,7 @@ mod tests {
                 .count()
                 <= 1
         );
-        // The same hands engine/deck.js dealDeck deals for words without pictures.
+        // Canonical dealt hands for words-only material.
         let words = Material {
             known: true,
             text: true,
@@ -1704,7 +2265,7 @@ mod tests {
                 json!("headline-write")
             )
         );
-        // The person's words name moves (deck.mjs askedMoves): a move named by the word is the set
+        // The person's words name moves: a move named by the word is the set
         // piece when it fits, a word only in a move's about weighs it 4x; the same as the original.
         let aura = asked_moves(&["Make an aura edit, glitchy and calm".to_string()]);
         assert_eq!(
@@ -1781,7 +2342,7 @@ mod tests {
                 ("whip-pan", 1)
             ]
         );
-        // The hands engine/deck.js dealDeck deals with them: at most 3 label cards, 2 per reference.
+        // Canonical dealt hands with reference labels: at most 3 label cards, 2 per reference.
         let material = Material {
             known: true,
             text: true,
@@ -1923,10 +2484,10 @@ mod tests {
             ),
             rec("p4", "2026-04-01T00:00:00Z", vec!["slow-push"], "particles"),
         ];
-        let tags = house_tags(&house, RECENT_PROJECTS);
+        let tags = house_tags(&house, 3);
         assert!(
             !tags.contains("whip-pan"),
-            "4th-oldest record should be excluded"
+            "4th-oldest record should be excluded when window is 3"
         );
         assert!(!tags.contains("film-burn"));
         assert!(tags.contains("mask-wipe"));
@@ -1934,12 +2495,20 @@ mod tests {
         assert!(tags.contains("type-words"));
         assert!(tags.contains("slow-push"));
         assert!(tags.contains("particles"));
+        // With the upgraded RECENT_PROJECTS (18) window, all 4 records are included.
+        assert!((15..=20).contains(&RECENT_PROJECTS));
+        let wide_tags = house_tags(&house, RECENT_PROJECTS);
+        assert!(wide_tags.contains("whip-pan"));
+        assert!(wide_tags.contains("film-burn"));
 
-        // Verify next_decks_with_house rotates away from Project A's cards across a batch of deals.
-        let doc = kino_schema::create_document();
+        // Verify next_decks_with_house rotates away from Project A's cards across a batch of deals
+        // using a deterministic pinned doc.id (eliminating random-UUID statistical flake).
+        let mut doc = kino_schema::create_document();
+        doc.id = "pinned-house-steer-deterministic-v1".to_string();
         let state = kino_store::AgentState::default();
         let found = (FootageFacts::default(), Vec::<Evidence>::new());
-        let plain = next_decks_with_house(&doc, &state, &[], &[], 12, (&found.0, &found.1));
+        let plain = next_decks_with_house(&doc, &state, &[], &[], 24, (&found.0, &found.1));
+        assert!(plain[0]["novelty"].is_object());
         let target_tag = plain[0]["cards"][0]["tag"]
             .as_str()
             .expect("card tag")
@@ -1963,12 +2532,112 @@ mod tests {
             "rgb-split",
         )];
         let steered =
-            next_decks_with_house(&doc, &state, &[], &heavy_house, 12, (&found.0, &found.1));
+            next_decks_with_house(&doc, &state, &[], &heavy_house, 24, (&found.0, &found.1));
         assert!(
             count_tag(&steered) < count_tag(&plain),
             "expected house memory to downweight {target_tag}: plain={} steered={}",
             count_tag(&plain),
             count_tag(&steered)
         );
+    }
+
+    #[test]
+    fn farthest_point_repulsion_steers_fifteen_sequential_projects_across_all_axes() {
+        // Verify every curated studio palette meets WCAG AA (>= 4.5:1) and AAA-grade contrast.
+        for pal in STUDIO_PALETTES {
+            let ratio = wcag_contrast_ratio(pal.bg_hex, pal.fg_hex);
+            assert!(
+                ratio >= 7.0,
+                "palette {} ({} on {}) contrast {:.2} < 7.0",
+                pal.name,
+                pal.fg_hex,
+                pal.bg_hex,
+                ratio
+            );
+        }
+
+        let mut house: Vec<kino_store::HouseMemoryRecord> = Vec::new();
+        let mut polarities: HashMap<String, usize> = HashMap::new();
+        let mut fonts: HashSet<String> = HashSet::new();
+        let mut forms: HashMap<String, usize> = HashMap::new();
+        let mut openings: HashMap<String, usize> = HashMap::new();
+        let mut endings: HashMap<String, usize> = HashMap::new();
+        let mut prev_polarity: Option<String> = None;
+
+        for i in 0..15usize {
+            let pid = format!("saas-trailer-{i:02}");
+            let dir = choose_novel_direction(&pid, &house, RECENT_PROJECTS);
+
+            if let Some(prev) = prev_polarity.as_deref() {
+                assert_ne!(
+                    dir.palette.polarity, prev,
+                    "project {i} repeated immediately preceding polarity {prev}"
+                );
+            }
+            prev_polarity = Some(dir.palette.polarity.to_string());
+
+            *polarities
+                .entry(dir.palette.polarity.to_string())
+                .or_insert(0) += 1;
+            fonts.insert(dir.display_font.to_string());
+            *forms.entry(dir.narrative_form.to_string()).or_insert(0) += 1;
+            *openings.entry(dir.opening_device.to_string()).or_insert(0) += 1;
+            *endings.entry(dir.ending_device.to_string()).or_insert(0) += 1;
+
+            // Zero banned generic default fonts.
+            let lower_disp = dir.display_font.to_ascii_lowercase();
+            assert!(
+                !matches!(lower_disp.as_str(), "inter" | "montserrat" | "anton"),
+                "unexpected default font {}",
+                dir.display_font
+            );
+
+            let mut rec = kino_store::HouseMemoryRecord {
+                project_id: pid.clone(),
+                name: format!("SaaS {i}"),
+                family: format!("saas {i}"),
+                rev: 1,
+                sig_version: 2,
+                saved_at: format!("2026-12-{:02}T12:00:00Z", i + 1),
+                moments: Vec::new(),
+                struct_version: None,
+                structure: None,
+                type_version: Some(1),
+                type_sig: Some(json!({ "family": dir.display_font })),
+                extra: Default::default(),
+            };
+            rec.set_fingerprint(&dir.to_fingerprint());
+            house.push(rec);
+        }
+
+        // All 15 projects get distinct display fonts (15/15 unique).
+        assert_eq!(
+            fonts.len(),
+            15,
+            "expected 15 distinct display fonts: {fonts:?}"
+        );
+
+        // >= 50% non-dark worlds and all 4 polarities represented.
+        let non_dark = 15 - polarities.get("dark").copied().unwrap_or(0);
+        assert!(
+            non_dark >= 10,
+            "expected >= 10/15 non-dark worlds, got {non_dark}: {polarities:?}"
+        );
+        assert_eq!(
+            polarities.len(),
+            4,
+            "expected all 4 polarities: {polarities:?}"
+        );
+
+        // Opening, ending, and narrative forms spread cleanly (max share <= 20% = 3/15).
+        let max_open = openings.values().copied().max().unwrap_or(0);
+        let max_end = endings.values().copied().max().unwrap_or(0);
+        let max_form = forms.values().copied().max().unwrap_or(0);
+        assert!(
+            max_open <= 3,
+            "opening device repeat too high: {openings:?}"
+        );
+        assert!(max_end <= 3, "ending device repeat too high: {endings:?}");
+        assert!(max_form <= 3, "narrative form repeat too high: {forms:?}");
     }
 }

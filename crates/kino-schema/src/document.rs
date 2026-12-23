@@ -1,6 +1,5 @@
 //! Document, Scene, SceneTrack, SceneFinish, Rhythm, Cue, ClipLink, Brand, and SourceEntry models,
-//! plus `create_scene` and `create_document` defaults (`engine/schema.js`, `engine/model.js`,
-//! `engine/qualityFields.js`, `engine/blockFields.js`, `engine/sceneFinishFields.js`, `engine/sources.js`).
+//! plus `create_scene` and `create_document` defaults.
 
 use std::collections::BTreeMap;
 
@@ -15,7 +14,7 @@ use crate::layer::Layer;
 use crate::limits::DOCUMENT_VERSION;
 use crate::paint::Paint;
 
-/// Video category for quality-checker pacing and duration rules (`engine/qualityFields.js`).
+/// Video category for quality-checker pacing and duration rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum VideoType {
@@ -49,7 +48,7 @@ pub struct CheckWaiver {
     pub extra: BTreeMap<String, Value>,
 }
 
-/// Cue kind (`engine/qualityFields.js`).
+/// Cue kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CueKind {
@@ -110,7 +109,7 @@ pub struct ClipLink {
     pub extra: BTreeMap<String, Value>,
 }
 
-/// Brand kit color palette roles (`engine/blockFields.js`).
+/// Brand kit color palette roles.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BrandColors {
@@ -177,7 +176,7 @@ pub struct Brand {
     pub extra: BTreeMap<String, Value>,
 }
 
-/// Source text entry (`document.sources` in `engine/sources.js`).
+/// Source text entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceEntry {
@@ -185,7 +184,7 @@ pub struct SourceEntry {
     pub text: String,
 }
 
-/// Object tracking record stored on `scene.tracks` (`engine/pin.js`).
+/// Object tracking record stored on `scene.tracks`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SceneTrack {
@@ -198,11 +197,17 @@ pub struct SceneTrack {
     pub at: Option<f64>,
     /// Samples `[t, cx, cy, w, h, confidence]`.
     pub samples: Vec<[f64; 6]>,
+    /// For a followed surface: where it shows, one row a sample (`kino_geom::Surface`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<Vec<[f64; 8]>>,
+    /// The surface's own width and height, when its four corners were given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<[f64; 2]>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
 
-/// Frame finish overlay settings on a scene (`engine/sceneFinishFields.js`).
+/// Frame finish overlay settings on a scene.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SceneFinish {
@@ -246,7 +251,7 @@ pub enum ComponentPlayback {
     Scene,
 }
 
-/// Bulk variant metadata on a scene (`engine/model.js`).
+/// Bulk variant metadata on a scene.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BulkVariant {
@@ -255,7 +260,7 @@ pub struct BulkVariant {
     pub instance_id: String,
 }
 
-/// Scene-level quality assertion (`engine/qualityFields.js`).
+/// Scene-level quality assertion.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SceneAssertion {
@@ -300,7 +305,7 @@ pub struct SceneTemplate {
     pub fields: Vec<TemplateField>,
 }
 
-/// Applied move record inside `scene.moves` (`engine/blockFields.js`).
+/// Applied move record inside `scene.moves`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SceneMove {
@@ -324,6 +329,20 @@ pub struct SceneMove {
     pub extra: BTreeMap<String, Value>,
 }
 
+/// Bent time in a scene (`bend_time`). Cameras and sounds always keep the scene's own clock.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneBend {
+    /// `[scene second, second of the motion, seconds of motion a second]`, in order of time.
+    pub knots: Vec<[f64; 3]>,
+    /// Bends these layers (and what is inside them), not the whole scene.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<Vec<String>>,
+    /// These layers go on as written.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keep: Vec<String>,
+}
+
 /// Variant metadata on a scene (`scene.variant`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -338,6 +357,24 @@ pub struct SceneVariant {
     pub deck: Option<Value>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
+}
+
+/// Scene rendering color space (`scene.colorSpace`).
+/// `Srgb` preserves legacy 8-bit sRGB compositing and frozen golden parity fixtures.
+/// `LinearHdr` runs intermediate GPU targets in 16-bit linear light (`Rgba16Float`)
+/// with pyramidal HDR bloom/halation and AgX filmic tone-mapping.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ColorSpace {
+    #[default]
+    Srgb,
+    LinearHdr,
+}
+
+impl ColorSpace {
+    pub fn is_default(&self) -> bool {
+        *self == Self::Srgb
+    }
 }
 
 /// One scene (artboard or main component) inside a kino document.
@@ -372,6 +409,8 @@ pub struct Scene {
     pub drift: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finish: Option<SceneFinish>,
+    #[serde(default, skip_serializing_if = "ColorSpace::is_default")]
+    pub color_space: ColorSpace,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub letterbox: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -390,6 +429,9 @@ pub struct Scene {
     pub variant: Option<SceneVariant>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template: Option<SceneTemplate>,
+    /// Bent time: the motion freezes, slows, runs back or jumps while cameras and sound go on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_bend: Option<SceneBend>,
     /// Preserves any unknown or future scene fields across round-trips.
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
@@ -423,12 +465,19 @@ pub struct Document {
     pub board: Option<Board>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sources: Option<Vec<SourceEntry>>,
+    /// Named lists of numbers that programs and sounds read (`set_data`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_lists: Option<BTreeMap<String, Vec<Vec<f64>>>>,
+    /// Named pieces of code that programs share (`set_code`, `//! use ink`). Every program carries
+    /// the text of those it uses, so it draws without looking here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_pieces: Option<BTreeMap<String, String>>,
     /// Preserves any unknown or future document fields across Node <-> Rust round-trips.
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
 
-/// Create a new default scene (`engine/model.js createScene`).
+/// Create a new default scene.
 pub fn create_scene() -> Scene {
     create_scene_with_id(Uuid::new_v4().to_string())
 }
@@ -454,6 +503,7 @@ pub fn create_scene_with_id(id: impl Into<String>) -> Scene {
         shutter_angle: None,
         drift: None,
         finish: None,
+        color_space: ColorSpace::Srgb,
         letterbox: None,
         tracks: None,
         assertions: None,
@@ -463,11 +513,12 @@ pub fn create_scene_with_id(id: impl Into<String>) -> Scene {
         footage: None,
         variant: None,
         template: None,
+        time_bend: None,
         extra: BTreeMap::new(),
     }
 }
 
-/// Create a new default version-6 document with one default scene (`engine/model.js createDocument`).
+/// Create a new default version-6 document with one default scene.
 pub fn create_document() -> Document {
     Document {
         version: DOCUMENT_VERSION,
@@ -484,6 +535,34 @@ pub fn create_document() -> Document {
         brands: None,
         board: None,
         sources: None,
+        data_lists: None,
+        code_pieces: None,
         extra: BTreeMap::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn color_space_defaults_to_srgb_and_roundtrips_linear_hdr() {
+        assert_eq!(ColorSpace::default(), ColorSpace::Srgb);
+        let scene = create_scene_with_id("s1");
+        assert_eq!(scene.color_space, ColorSpace::Srgb);
+        let json = serde_json::to_value(&scene).expect("serialize default scene");
+        assert!(
+            json.get("colorSpace").is_none(),
+            "default srgb colorSpace should omit key for legacy JSON parity"
+        );
+        let parsed: Scene = serde_json::from_value(json).expect("deserialize legacy scene");
+        assert_eq!(parsed.color_space, ColorSpace::Srgb);
+
+        let mut hdr_scene = create_scene_with_id("s2");
+        hdr_scene.color_space = ColorSpace::LinearHdr;
+        let hdr_json = serde_json::to_value(&hdr_scene).expect("serialize hdr scene");
+        assert_eq!(hdr_json["colorSpace"], "linear-hdr");
+        let parsed_hdr: Scene = serde_json::from_value(hdr_json).expect("deserialize hdr scene");
+        assert_eq!(parsed_hdr.color_space, ColorSpace::LinearHdr);
     }
 }

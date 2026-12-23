@@ -98,6 +98,24 @@ fn timeline_lanes_state() -> AppState {
 }
 
 fn main() {
+    if std::env::var_os("KINO_PEN_PARITY_QA").is_some() {
+        run_pen_parity_qa();
+        return;
+    }
+    if std::env::var_os("KINO_QUEUE_STEER_QA").is_some() {
+        let keep = std::env::var_os("KINO_KEEP_SNAPSHOT_DIR").map(PathBuf::from);
+        multi_prompt_queue_and_steer_renders_cleanly_dark_and_light(keep.as_deref());
+        return;
+    }
+    if let Some(dir) = std::env::var_os("KINO_WORDMARK_QA_DIR") {
+        let out_dir = PathBuf::from(dir);
+        kino_ui::capture_wordmark_qa_pngs(&out_dir);
+        return;
+    }
+    if std::env::var_os("KINO_MODEL_SWARM_RECORDER_QA").is_some() {
+        capture_model_swarm_recorder_qa_pngs();
+        return;
+    }
     let keep_dir = std::env::var_os("KINO_KEEP_SNAPSHOT_DIR").map(PathBuf::from);
     if let Some(dir) = &keep_dir {
         fs::create_dir_all(dir).expect("create keep dir");
@@ -547,6 +565,7 @@ fn main() {
                     done: 1,
                     total: 5,
                     current: "Find the song".into(),
+                    awaiting_approval: false,
                     steps: vec![
                         kino_ui::state::PlanStepItem {
                             text: "Read the brief and study references".into(),
@@ -629,6 +648,204 @@ fn main() {
         (
             "stage-startup-working-light",
             AppState::demo_agent_working(false),
+            1280,
+            800,
+            ThemeMode::Light,
+        ),
+        (
+            "slate-draft-plan-dark",
+            {
+                let mut s = AppState::demo_agent_working(true);
+                s.timeline_open = true;
+                s.project.duration_secs = 46.6;
+                s.scenes = vec![kino_ui::state::SceneSummary {
+                    id: "s1".into(),
+                    name: "Scene 1".into(),
+                    duration_secs: 46.6,
+                    empty: true,
+                }];
+                s.plan_progress = Some(kino_ui::state::PlanProgress {
+                    done: 0,
+                    total: 6,
+                    current: "Research top launch trailers & inspect godspeed captures".into(),
+                    awaiting_approval: true,
+                    steps: vec![
+                        kino_ui::state::PlanStepItem {
+                            text: "Research top launch trailers & inspect real app captures".into(),
+                            done: false,
+                        },
+                        kino_ui::state::PlanStepItem {
+                            text: "Draft 46s trailer audio master & SFX plan".into(),
+                            done: false,
+                        },
+                        kino_ui::state::PlanStepItem {
+                            text: "Import assets, fonts, footage & lock direction".into(),
+                            done: false,
+                        },
+                        kino_ui::state::PlanStepItem {
+                            text: "Build 3D scenes & kinetic type synced to the song".into(),
+                            done: false,
+                        },
+                        kino_ui::state::PlanStepItem {
+                            text: "Color grade, check & frame-by-frame review".into(),
+                            done: false,
+                        },
+                        kino_ui::state::PlanStepItem {
+                            text: "Render 1080p60 final MP4 & verify sync".into(),
+                            done: false,
+                        },
+                    ],
+                });
+                s.studying.saved = vec![
+                    kino_ui::state::SavedRefView {
+                        id: "ref-1".into(),
+                        title: "05-raycast-new.mp4".into(),
+                        take: "extreme close-up dark glass UI, slow push per shot".into(),
+                        strip_path: None,
+                        studied: true,
+                    },
+                    kino_ui::state::SavedRefView {
+                        id: "ref-2".into(),
+                        title: "02-linear-launch.mp4".into(),
+                        take: "3D tilted dark UI drifting on pure black, clean depth".into(),
+                        strip_path: None,
+                        studied: true,
+                    },
+                    kino_ui::state::SavedRefView {
+                        id: "ref-3".into(),
+                        title: "08-kinetic-cut.mp4".into(),
+                        take: "cursor leading the eye, crisp rhythmic cuts on hits".into(),
+                        strip_path: None,
+                        studied: true,
+                    },
+                ];
+                s.live_steps = vec![
+                    kino_ui::state::WorkStep {
+                        summary: "Running a command".into(),
+                        done: true,
+                        detail: "Inspect catalog fonts".into(),
+                        target: "/usr/bin/python3 -c 'import json'".into(),
+                        ..Default::default()
+                    },
+                    kino_ui::state::WorkStep {
+                        summary: "Running a command".into(),
+                        done: true,
+                        detail: "Check font availability".into(),
+                        target: "/usr/bin/python3 -c 'print(1)'".into(),
+                        ..Default::default()
+                    },
+                    kino_ui::state::WorkStep {
+                        summary: "Running a command".into(),
+                        done: true,
+                        detail: "Create clip preview sheets".into(),
+                        target: "mkdir -p /tmp/clipcheck && ls".into(),
+                        ..Default::default()
+                    },
+                    kino_ui::state::WorkStep {
+                        summary: "Editing".into(),
+                        done: true,
+                        detail: "Set 46.6s 1080p60 scene".into(),
+                        result: "3 changes".into(),
+                        ..Default::default()
+                    },
+                    kino_ui::state::WorkStep {
+                        summary: "Writing the plan".into(),
+                        done: false,
+                        detail: "Waiting for plan approval".into(),
+                        ..Default::default()
+                    },
+                ];
+                s
+            },
+            1280,
+            800,
+            ThemeMode::Dark,
+        ),
+        (
+            "slate-draft-plan-light",
+            {
+                let mut s = AppState::demo_agent_working(false);
+                s.timeline_open = true;
+                s.project.duration_secs = 46.6;
+                s.scenes = vec![kino_ui::state::SceneSummary {
+                    id: "s1".into(),
+                    name: "Scene 1".into(),
+                    duration_secs: 46.6,
+                    empty: true,
+                }];
+                s.plan_progress = Some(kino_ui::state::PlanProgress {
+                    done: 0,
+                    total: 6,
+                    current: "Research top launch trailers & inspect godspeed captures".into(),
+                    awaiting_approval: true,
+                    steps: vec![
+                        kino_ui::state::PlanStepItem {
+                            text: "Research top launch trailers & inspect real app captures".into(),
+                            done: false,
+                        },
+                        kino_ui::state::PlanStepItem {
+                            text: "Draft 46s trailer audio master & SFX plan".into(),
+                            done: false,
+                        },
+                        kino_ui::state::PlanStepItem {
+                            text: "Import assets, fonts, footage & lock direction".into(),
+                            done: false,
+                        },
+                        kino_ui::state::PlanStepItem {
+                            text: "Build 3D scenes & kinetic type synced to the song".into(),
+                            done: false,
+                        },
+                        kino_ui::state::PlanStepItem {
+                            text: "Color grade, check & frame-by-frame review".into(),
+                            done: false,
+                        },
+                        kino_ui::state::PlanStepItem {
+                            text: "Render 1080p60 final MP4 & verify sync".into(),
+                            done: false,
+                        },
+                    ],
+                });
+                s.studying.saved = vec![
+                    kino_ui::state::SavedRefView {
+                        id: "ref-1".into(),
+                        title: "05-raycast-new.mp4".into(),
+                        take: "extreme close-up dark glass UI, slow push per shot".into(),
+                        strip_path: None,
+                        studied: true,
+                    },
+                    kino_ui::state::SavedRefView {
+                        id: "ref-2".into(),
+                        title: "02-linear-launch.mp4".into(),
+                        take: "3D tilted dark UI drifting on pure black, clean depth".into(),
+                        strip_path: None,
+                        studied: true,
+                    },
+                ];
+                s.live_steps = vec![
+                    kino_ui::state::WorkStep {
+                        summary: "Running a command".into(),
+                        done: true,
+                        detail: "Inspect catalog fonts".into(),
+                        target: "/usr/bin/python3 -c 'import json'".into(),
+                        ..Default::default()
+                    },
+                    kino_ui::state::WorkStep {
+                        summary: "Running a command".into(),
+                        done: true,
+                        detail: "Create clip preview sheets".into(),
+                        target: "mkdir -p /tmp/clipcheck && ls".into(),
+                        ..Default::default()
+                    },
+                    kino_ui::state::WorkStep {
+                        summary: "Editing".into(),
+                        done: true,
+                        detail: "Set 46.6s 1080p60 scene".into(),
+                        result: "3 changes".into(),
+                        ..Default::default()
+                    },
+                ];
+                s
+            },
             1280,
             800,
             ThemeMode::Light,
@@ -1172,6 +1389,7 @@ ffmpeg -i out.mp4 -af ebur128 -f null -
 
     steady_menus();
     every_screen_has_no_redundant_controls();
+    multi_prompt_queue_and_steer_renders_cleanly_dark_and_light(keep_dir.as_deref());
 }
 
 /// The Home menus keep one place and size whatever the pointer rests on or picks (AGENTS.md,
@@ -1431,5 +1649,743 @@ fn every_screen_has_no_redundant_controls() {
                 let _ = fs::remove_file(&out_path);
             }
         }
+    }
+}
+
+fn run_pen_parity_qa() {
+    use gpui::{App, AppContext, HeadlessAppContext, px, size};
+    use kino_ui::desk::{DeskEntry, DeskItem};
+    use kino_ui::state::{PlanProgress, PlanStepItem, SavedRefView, WorkStep};
+    use kino_ui::theme::register_bundled_fonts;
+
+    let out_dir = std::env::var_os("KINO_KEEP_SNAPSHOT_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp/kino-pen-parity-qa"));
+    fs::create_dir_all(&out_dir).expect("create qa dir");
+
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("repo root")
+        .to_path_buf();
+    let refs_dir = repo_root.join(".scratch/whole-app-redesign/real-refs");
+    let raycast_strip = refs_dir.join("raycast_strip_mid.jpg");
+    let figma_strip = refs_dir.join("figma_strip_mid.jpg");
+    let apple_strip = refs_dir.join("apple_strip_mid.jpg");
+
+    // 1. Exact Pen-parity state (`g0x28F` Dark + `Awtog` Light) with real reference strips.
+    let pen_state = |mode: ThemeMode| {
+        let mut s = AppState::demo_agent_working(false);
+        s.settings.theme_mode = mode;
+        s.settings.theme_preference = match mode {
+            ThemeMode::Dark => ThemePreference::Dark,
+            ThemeMode::Light => ThemePreference::Light,
+        };
+        s.timeline_open = true;
+        s.project.duration_secs = 5.0;
+        s.scenes = vec![kino_ui::state::SceneSummary {
+            id: "s1".into(),
+            name: "Scene 1".into(),
+            duration_secs: 5.0,
+            empty: true,
+        }];
+        s.drawer_open = true;
+        s.drawer_idle_rail = false;
+        s.drawer_tab = DrawerTab::Chat;
+        s.layers.clear();
+        s.desk = vec![
+            DeskEntry {
+                key: "readme".into(),
+                item: DeskItem::FileText {
+                    name: "README.md".into(),
+                    lines: vec![
+                        "# godspeed".into(),
+                        "Focused learning workspace".into(),
+                        "with live source recall,".into(),
+                        "practice cards and review of".into(),
+                        "what you miss.".into(),
+                    ],
+                },
+            },
+            DeskEntry {
+                key: "words".into(),
+                item: DeskItem::Words {
+                    said: "Studying reference trailers".into(),
+                    target: "3 saved strips with notes".into(),
+                },
+            },
+        ];
+        s.studying.saved = vec![
+            SavedRefView {
+                id: "raycast".into(),
+                title: "Raycast launch".into(),
+                take: "Extreme close-up dark glass UI, slow push per shot, shallow focus edges."
+                    .into(),
+                strip_path: raycast_strip
+                    .is_file()
+                    .then(|| raycast_strip.to_string_lossy().into_owned()),
+                studied: true,
+            },
+            SavedRefView {
+                id: "figma".into(),
+                title: "Studio launch".into(),
+                take: "Macro pans over clean canvas surfaces.".into(),
+                strip_path: figma_strip
+                    .is_file()
+                    .then(|| figma_strip.to_string_lossy().into_owned()),
+                studied: true,
+            },
+            SavedRefView {
+                id: "apple".into(),
+                title: "Apple launch".into(),
+                take: "Bold editorial cuts on clean matte planes.".into(),
+                strip_path: apple_strip
+                    .is_file()
+                    .then(|| apple_strip.to_string_lossy().into_owned()),
+                studied: true,
+            },
+        ];
+        s.plan_progress = Some(PlanProgress {
+            done: 0,
+            total: 4,
+            current: "Research launch trailers and inspect app captures".into(),
+            awaiting_approval: true,
+            steps: vec![
+                PlanStepItem {
+                    text: "Research launch trailers and inspect app captures".into(),
+                    done: false,
+                },
+                PlanStepItem {
+                    text: "Import soundtrack, assets, and fonts".into(),
+                    done: false,
+                },
+                PlanStepItem {
+                    text: "Build kinetic scenes synced to the track".into(),
+                    done: false,
+                },
+                PlanStepItem {
+                    text: "Review frames across every act and render".into(),
+                    done: false,
+                },
+            ],
+        });
+        s.live_steps = vec![
+            WorkStep {
+                summary: "Read README.md".into(),
+                detail: "learnharness".into(),
+                done: true,
+                ..Default::default()
+            },
+            WorkStep {
+                summary: "Studying reference trailers".into(),
+                detail: "3 saved strips with notes".into(),
+                done: false,
+                ..Default::default()
+            },
+            WorkStep {
+                summary: "Fetching Scorned".into(),
+                detail: "Waiting on download retry".into(),
+                done: true,
+                failed: true,
+                ..Default::default()
+            },
+        ];
+        s
+    };
+
+    for (tag, mode) in [("dark", ThemeMode::Dark), ("light", ThemeMode::Light)] {
+        let path = out_dir.join(format!("pen-parity-{tag}.png"));
+        capture_workspace_png(pen_state(mode), 1440, 900, &path).expect("pen parity render");
+        println!("pen_parity_qa: wrote {}", path.display());
+    }
+
+    // 2. Re-verify Bug 1 (draft plan + waveform) and Bug 2 (startup working + playable audio).
+    for (tag, mode) in [("dark", ThemeMode::Dark), ("light", ThemeMode::Light)] {
+        let mut s = AppState::demo_agent_working(false);
+        s.settings.theme_mode = mode;
+        s.settings.theme_preference = match mode {
+            ThemeMode::Dark => ThemePreference::Dark,
+            ThemeMode::Light => ThemePreference::Light,
+        };
+        s.timeline_open = true;
+        s.layers.clear();
+        s.studying.saved = vec![
+            SavedRefView {
+                id: "r1".into(),
+                title: "Raycast".into(),
+                take: "extreme close-up dark glass UI, slow push per shot".into(),
+                strip_path: None,
+                studied: true,
+            },
+            SavedRefView {
+                id: "r2".into(),
+                title: "Linear".into(),
+                take: "3D tilted dark UI drifting on pure black, clean depth".into(),
+                strip_path: None,
+                studied: true,
+            },
+        ];
+        let p1 = out_dir.join(format!("verify-bug1-material-{tag}.png"));
+        capture_workspace_png(s, 1280, 800, &p1).expect("bug1 render");
+
+        let mut s2 = AppState::demo_agent_working(false);
+        s2.settings.theme_mode = mode;
+        s2.settings.theme_preference = match mode {
+            ThemeMode::Dark => ThemePreference::Dark,
+            ThemeMode::Light => ThemePreference::Light,
+        };
+        let p2 = out_dir.join(format!("verify-bug2-playable-audio-{tag}.png"));
+        capture_workspace_png(s2, 1280, 800, &p2).expect("bug2 render");
+    }
+
+    // 3. Real `godspeed`-style live working session with stationary mouse (`reduce_motion = false`),
+    // square 512x512 blue icon, `fly.py`, real `Rawthang - Scorned` energy waveform, and live steps.
+    let icon_path = out_dir.join("godspeed-square-icon.png");
+    {
+        let mut img_buf = image::RgbaImage::new(512, 512);
+        for (x, y, px_out) in img_buf.enumerate_pixels_mut() {
+            let fx = (x as f32 - 256.0) / 256.0;
+            let fy = (y as f32 - 256.0) / 256.0;
+            let r = (fx * fx + fy * fy).sqrt();
+            let ring = (r - 0.34).abs() < 0.085;
+            if ring {
+                *px_out = image::Rgba([242, 246, 255, 255]);
+            } else {
+                let g = (108.0 + (1.0 - fy * 0.5) * 38.0).clamp(0.0, 255.0) as u8;
+                let b = (212.0 + (1.0 - r * 0.4) * 35.0).clamp(0.0, 255.0) as u8;
+                *px_out = image::Rgba([54, g, b, 255]);
+            }
+        }
+        img_buf.save(&icon_path).expect("save square icon");
+    }
+
+    let mut live_state = AppState::demo_agent_working(false);
+    live_state.settings.theme_mode = ThemeMode::Dark;
+    live_state.settings.theme_preference = ThemePreference::Dark;
+    live_state.timeline_open = true;
+    live_state.layers.clear();
+    live_state.desk = vec![
+        DeskEntry {
+            key: "fly".into(),
+            item: DeskItem::FileText {
+                name: "fly.py".into(),
+                lines: vec![
+                    "# The hero loop, second cut.".into(),
+                    "# camera flies round the rim.".into(),
+                    "import csv, glob, math, os".into(),
+                    "import numpy as np".into(),
+                    "FILM = '/Users/seane/Code/learnharness'".into(),
+                ],
+            },
+        },
+        DeskEntry {
+            key: "icon".into(),
+            item: DeskItem::Picture {
+                name: "godspeed-icon.png".into(),
+                path: icon_path.to_string_lossy().into_owned(),
+            },
+        },
+        DeskEntry {
+            key: "scorned".into(),
+            item: DeskItem::Sound {
+                name: "Rawthang - Scorned".into(),
+                src: "soundtrack:yt:ZiWd1hcDQGM".into(),
+                peaks: (0..72)
+                    .map(|i| {
+                        let t = i as f32 / 72.0;
+                        let drop = if t > 0.58 { 0.96 } else { 0.62 };
+                        (drop * (0.45 + 0.55 * ((i * 7) % 11) as f32 / 10.0)).clamp(0.12, 1.0)
+                    })
+                    .collect(),
+            },
+        },
+        DeskEntry {
+            key: "step".into(),
+            item: DeskItem::Words {
+                said: "Save Apple Creator Studio kinetic morphing type reference".into(),
+                target: "Searching library".into(),
+            },
+        },
+    ];
+    live_state.live_steps = vec![
+        WorkStep {
+            summary: "Analyze Rawthang - Scorned loudness and structure".into(),
+            done: true,
+            ..Default::default()
+        },
+        WorkStep {
+            summary: "Searching library".into(),
+            detail: "Save Apple Creator Studio kinetic morphing type reference".into(),
+            done: false,
+            ..Default::default()
+        },
+    ];
+
+    let text_system = gpui_platform::current_platform(true).text_system();
+    let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(()), || {
+        gpui_platform::current_headless_renderer()
+    });
+    cx.update(|cx| cx.set_reduce_motion(false));
+    let win = cx
+        .open_window(size(px(1440.0), px(900.0)), move |_, cx: &mut App| {
+            let fonts = register_bundled_fonts(cx);
+            register_workspace_keybindings(cx);
+            cx.new(|cx| KinoWorkspaceView::new(live_state, fonts, None, cx))
+        })
+        .expect("open live animation window");
+
+    // Advance real wall-clock frames with ZERO mouse movement to verify visible continuous motion.
+    let mut prev_stage_bytes: Option<Vec<u8>> = None;
+    let mut moved_frames = 0usize;
+    for step_idx in 0..5 {
+        if step_idx > 0 {
+            for _ in 0..18 {
+                std::thread::sleep(std::time::Duration::from_millis(65));
+                cx.update_window(win.into(), |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                })
+                .expect("draw frame");
+            }
+        } else {
+            // Let initial entrance settle ~400ms first, then capture t=0..t=4 steady working motion.
+            for _ in 0..10 {
+                std::thread::sleep(std::time::Duration::from_millis(45));
+                cx.update_window(win.into(), |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                })
+                .expect("draw settle frame");
+            }
+        }
+        let img = cx
+            .capture_screenshot(win.into())
+            .expect("capture live frame");
+        let raw = img.as_raw().to_vec();
+        if let Some(prev) = &prev_stage_bytes {
+            let changed = prev
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(raw.as_chunks::<4>().0)
+                .filter(|(a, b)| {
+                    a[0].abs_diff(b[0]) > 4 || a[1].abs_diff(b[1]) > 4 || a[2].abs_diff(b[2]) > 4
+                })
+                .count();
+            let pct = (changed as f64 / (raw.len() as f64 / 4.0)) * 100.0;
+            println!("godspeed stationary-mouse frame {step_idx}: changed={pct:.2}%");
+            if pct > 0.25 {
+                moved_frames += 1;
+            }
+        }
+        prev_stage_bytes = Some(raw);
+        let p = out_dir.join(format!("godspeed-live-t{step_idx}.png"));
+        let file = fs::File::create(&p).expect("create png");
+        let mut enc = png::Encoder::new(std::io::BufWriter::new(file), img.width(), img.height());
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut w = enc.write_header().expect("png header");
+        w.write_image_data(img.as_raw()).expect("png data");
+    }
+    assert!(
+        moved_frames >= 3,
+        "stationary-mouse live session must visibly animate across frames (moved={moved_frames})"
+    );
+    let _ = fs::remove_file(&icon_path);
+}
+
+fn multi_prompt_queue_and_steer_renders_cleanly_dark_and_light(keep_dir: Option<&std::path::Path>) {
+    use kino_ui::state::QueuedChatItem;
+    use kino_ui::{DriveStep, drive_workspace};
+
+    let temp_dir = std::env::temp_dir().join("kino-queue-steer-qa");
+    let out_dir = keep_dir
+        .map(PathBuf::from)
+        .unwrap_or_else(|| temp_dir.clone());
+    fs::create_dir_all(&out_dir).expect("create qa out dir");
+
+    for (mode, suffix) in [(ThemeMode::Dark, "dark"), (ThemeMode::Light, "light")] {
+        let mut s = AppState::demo_populated();
+        s.settings.theme_mode = mode;
+        s.settings.theme_preference = match mode {
+            ThemeMode::Dark => ThemePreference::Dark,
+            ThemeMode::Light => ThemePreference::Light,
+        };
+        s.screen = AppScreen::YourVideo;
+        s.stage_mode = StageMode::Live;
+        s.drawer_open = true;
+        s.drawer_tab = DrawerTab::Chat;
+        s.voice.working = true;
+        s.voice.work_phase = "Editing".to_string();
+        s.voice.headline = "Editing the hero reveal...".to_string();
+        s.queued_messages = vec![
+            QueuedChatItem {
+                id: "q-1".to_string(),
+                text: "tighten intro pacing to hit the bass drop at 0:04".to_string(),
+                frame_time_secs: Some(4.0),
+            },
+            QueuedChatItem {
+                id: "q-2".to_string(),
+                text: "add subtle warm grain over the closing logo".to_string(),
+                frame_time_secs: None,
+            },
+        ];
+
+        // Click inside the composer field, type a prompt so Queue + Steer appear alongside Next up.
+        let steps = vec![
+            DriveStep::Wait(120),
+            DriveStep::Shot(format!("queue-steer-empty-{suffix}")),
+            DriveStep::Click(1100.0, 738.0),
+            DriveStep::Wait(40),
+            DriveStep::Type("switch to darker lighting now".to_string()),
+            DriveStep::Wait(120),
+            DriveStep::Shot(format!("queue-steer-typed-{suffix}")),
+        ];
+        let written = drive_workspace(s, 1280.0, 800.0, &steps, &out_dir).expect("drive workspace");
+        assert_eq!(written.len(), 2);
+        for path in &written {
+            let p = std::path::Path::new(path);
+            assert!(p.exists(), "expected rendered frame {}", p.display());
+            assert!(
+                fs::metadata(p).map(|m| m.len()).unwrap_or(0) > 10_000,
+                "rendered PNG should be non-trivial"
+            );
+        }
+    }
+
+    if keep_dir.is_none() {
+        let _ = fs::remove_dir_all(&temp_dir);
+    } else if let Some(dir) = keep_dir {
+        // Also verify the live research-phase crafting stage (before strips/peaks land) renders
+        // the studio cadence meter + real live step headline + quiet subtitle in Dark and Light,
+        // and that the right header stays on one single row without bouncing Edits 1.
+        for (mode, suffix) in [(ThemeMode::Dark, "dark"), (ThemeMode::Light, "light")] {
+            let mut s = AppState::demo_empty_1s();
+            s.settings.theme_mode = mode;
+            s.settings.theme_preference = match mode {
+                ThemeMode::Dark => ThemePreference::Dark,
+                ThemeMode::Light => ThemePreference::Light,
+            };
+            s.screen = AppScreen::YourVideo;
+            s.stage_mode = StageMode::Live;
+            s.drawer_open = true;
+            s.drawer_tab = DrawerTab::Chat;
+            s.timeline_open = false;
+            s.scenes = vec![kino_ui::state::SceneSummary {
+                id: "scene-1".into(),
+                name: "Scene 1".into(),
+                duration_secs: 5.0,
+                empty: true,
+            }];
+            s.voice.working = true;
+            s.voice.work_phase = "Searching library".to_string();
+            s.voice.headline =
+                "Searching library: Find the requested song Scorned by Rawthang...".to_string();
+            s.live_steps = vec![
+                kino_ui::state::WorkStep {
+                    summary: "Inspect godspeed site and app assets".into(),
+                    done: true,
+                    ..Default::default()
+                },
+                kino_ui::state::WorkStep {
+                    summary: "Searching library".into(),
+                    detail: "Find the requested song Scorned by Rawthang".into(),
+                    done: false,
+                    ..Default::default()
+                },
+            ];
+            let path = dir.join(format!("stage-live-research-{suffix}.png"));
+            capture_workspace_png(s, 1280, 800, &path).expect("capture live research stage");
+        }
+    }
+}
+
+fn capture_model_swarm_recorder_qa_pngs() {
+    use kino_agent::providers::ProviderKind;
+    use kino_agent::recorder::RecordingSnapshot;
+    use kino_agent::swarm::{SwarmSession, SwarmWorkerSpec, SwarmWorkerState, SwarmWorkerStatus};
+    use kino_ui::state::{
+        AgentModelChoice, AgentModelList, NewVideoPopover, PendingModelSwitch, RecorderTargetMode,
+        RecorderTargetOption, SwarmPickerField, SwarmSlotDraft, SwarmSlotPicker,
+    };
+
+    let out_dir = match std::env::var_os("KINO_MODEL_SWARM_RECORDER_QA") {
+        Some(v) if !v.is_empty() && v != "1" => PathBuf::from(v),
+        _ => std::env::temp_dir().join("kino-ui-qa"),
+    };
+    fs::create_dir_all(&out_dir).expect("create ui-qa dir");
+
+    let base_models = || {
+        let mut lists = std::collections::BTreeMap::new();
+        lists.insert(
+            "claude-code".to_string(),
+            AgentModelList {
+                models: vec![
+                    AgentModelChoice {
+                        id: "opus-4.6".into(),
+                        name: "Opus 4.6".into(),
+                        efforts: vec!["low".into(), "medium".into(), "high".into()],
+                        watches_video: true,
+                    },
+                    AgentModelChoice {
+                        id: "sonnet-4.6".into(),
+                        name: "Sonnet 4.6".into(),
+                        efforts: vec!["low".into(), "medium".into(), "high".into()],
+                        watches_video: false,
+                    },
+                ],
+                default_efforts: vec!["medium".into(), "high".into()],
+            },
+        );
+        lists.insert(
+            "codex".to_string(),
+            AgentModelList {
+                models: vec![AgentModelChoice {
+                    id: "gpt-5-codex".into(),
+                    name: "GPT-5 Codex".into(),
+                    efforts: vec!["medium".into(), "high".into(), "xhigh".into()],
+                    watches_video: false,
+                }],
+                default_efforts: vec!["medium".into(), "high".into()],
+            },
+        );
+        lists.insert(
+            "agy".to_string(),
+            AgentModelList {
+                models: vec![AgentModelChoice {
+                    id: "gemini-3-pro".into(),
+                    name: "Gemini 3 Pro".into(),
+                    efforts: vec!["low".into(), "high".into()],
+                    watches_video: true,
+                }],
+                default_efforts: vec!["low".into(), "high".into()],
+            },
+        );
+        lists
+    };
+
+    for (mode, suffix) in [(ThemeMode::Dark, "dark"), (ThemeMode::Light, "light")] {
+        let set_mode = |s: &mut AppState| {
+            s.settings.theme_mode = mode;
+            s.settings.theme_preference = match mode {
+                ThemeMode::Dark => ThemePreference::Dark,
+                ThemeMode::Light => ThemePreference::Light,
+            };
+            s.screen = AppScreen::YourVideo;
+            s.stage_mode = StageMode::Live;
+            s.drawer_open = true;
+            s.drawer_tab = DrawerTab::Chat;
+            s.agent_model_lists = base_models();
+            s.settings.selected_agent_app = "Claude Code".to_string();
+            s.settings
+                .agent_models
+                .insert("claude-code".to_string(), "opus-4.6".to_string());
+            s.settings
+                .agent_efforts
+                .insert("claude-code".to_string(), "medium".to_string());
+            s.active_chat_provider = Some("claude-code".to_string());
+            s.active_chat_has_session = true;
+            s.active_chat_message_count = 10;
+        };
+
+        // 1. Model Switcher popover with visible cache-reset & video-downgrade warning.
+        let mut s_model = AppState::demo_populated();
+        set_mode(&mut s_model);
+        s_model.model_switch_open = true;
+        s_model.model_switch_provider = Some("claude-code".to_string());
+        s_model.model_switch_pending = Some(PendingModelSwitch {
+            provider: "claude-code".to_string(),
+            model: Some("sonnet-4.6".to_string()),
+            effort: Some("high".to_string()),
+        });
+        capture_workspace_png(
+            s_model,
+            1440,
+            900,
+            &out_dir.join(format!("model-switch-{suffix}.png")),
+        )
+        .expect("model-switch png");
+
+        // 2a. Home screen with Agent popover open in Swarm mode (open Model dropdown list).
+        let sample_slots = vec![
+            SwarmSlotDraft {
+                id: "director-1".into(),
+                role: "director".into(),
+                provider: "claude-code".into(),
+                model: Some("opus-4.6".into()),
+                effort: Some("high".into()),
+                focus: "Pacing and scene flow".into(),
+            },
+            SwarmSlotDraft {
+                id: "motion-2".into(),
+                role: "motion".into(),
+                provider: "codex".into(),
+                model: Some("gpt-5-codex".into()),
+                effort: Some("high".into()),
+                focus: "Typography and transitions".into(),
+            },
+            SwarmSlotDraft {
+                id: "sound-3".into(),
+                role: "sound".into(),
+                provider: "agy".into(),
+                model: Some("gemini-3-pro".into()),
+                effort: Some("low".into()),
+                focus: "Beat sync and loudness".into(),
+            },
+        ];
+        let mut s_home_swarm = AppState::demo_new_video(DockLayout::TahoeGlass);
+        set_mode(&mut s_home_swarm);
+        s_home_swarm.stage_mode = StageMode::NewVideo;
+        s_home_swarm.drawer_open = false;
+        s_home_swarm.timeline_open = false;
+        s_home_swarm.agent_model_lists = base_models();
+        s_home_swarm.new_video_popover = NewVideoPopover::Agent;
+        s_home_swarm.swarm_mode = true;
+        s_home_swarm.swarm_slots = sample_slots.clone();
+        s_home_swarm.swarm_picker = Some(SwarmSlotPicker {
+            slot_id: "director-1".into(),
+            field: SwarmPickerField::Model,
+        });
+        capture_workspace_png(
+            s_home_swarm,
+            1440,
+            900,
+            &out_dir.join(format!("swarm-home-{suffix}.png")),
+        )
+        .expect("swarm-home png");
+
+        // 2b. Project chat composer popover open in Swarm mode.
+        let mut s_chat_swarm = AppState::demo_populated();
+        set_mode(&mut s_chat_swarm);
+        s_chat_swarm.agent_model_lists = base_models();
+        s_chat_swarm.model_switch_open = true;
+        s_chat_swarm.swarm_mode = true;
+        s_chat_swarm.swarm_slots = sample_slots.clone();
+        capture_workspace_png(
+            s_chat_swarm,
+            1440,
+            900,
+            &out_dir.join(format!("swarm-chat-popover-{suffix}.png")),
+        )
+        .expect("swarm-chat-popover png");
+
+        // 2c. Project chat with compact live Swarm strip (one worker expanded + steer target).
+        let mut s_live = AppState::demo_populated();
+        set_mode(&mut s_live);
+        s_live.agent_model_lists = base_models();
+        s_live.swarm_mode = true;
+        s_live.swarm_slots = sample_slots;
+        s_live.swarm_expanded_worker = Some("director-1".into());
+        s_live.swarm_steer_target = Some("director-1".into());
+        s_live.swarm_session = Some(SwarmSession {
+            id: "sw-qa".into(),
+            project_id: s_live.project.id.clone(),
+            goal: "Cut a punchy 40s teaser with beat-synced titles and tight SFX hits.".into(),
+            created_at: "2026-12-20T18:00:00Z".into(),
+            workers: vec![
+                SwarmWorkerState {
+                    spec: SwarmWorkerSpec {
+                        id: "director-1".into(),
+                        role: "director".into(),
+                        provider: ProviderKind::ClaudeCode,
+                        model: Some("opus-4.6".into()),
+                        effort: Some("high".into()),
+                        focus: "Pacing and scene flow".into(),
+                    },
+                    agent_name: "Agent 1".into(),
+                    status: SwarmWorkerStatus::Running,
+                    summary: Some("Locking storyboard beats around the 0:18 drop.".into()),
+                    output: None,
+                    error: None,
+                    started_at: Some("2026-12-20T18:00:01Z".into()),
+                    finished_at: None,
+                },
+                SwarmWorkerState {
+                    spec: SwarmWorkerSpec {
+                        id: "motion-2".into(),
+                        role: "motion".into(),
+                        provider: ProviderKind::Codex,
+                        model: Some("gpt-5-codex".into()),
+                        effort: Some("high".into()),
+                        focus: "Typography and transitions".into(),
+                    },
+                    agent_name: "Agent 2".into(),
+                    status: SwarmWorkerStatus::Paused,
+                    summary: Some("Waiting on title lock".into()),
+                    output: None,
+                    error: None,
+                    started_at: Some("2026-12-20T18:00:02Z".into()),
+                    finished_at: None,
+                },
+                SwarmWorkerState {
+                    spec: SwarmWorkerSpec {
+                        id: "sound-3".into(),
+                        role: "sound".into(),
+                        provider: ProviderKind::Agy,
+                        model: Some("gemini-3-pro".into()),
+                        effort: Some("low".into()),
+                        focus: "Beat sync and loudness".into(),
+                    },
+                    agent_name: "Agent 3".into(),
+                    status: SwarmWorkerStatus::Done,
+                    summary: Some("Beat grid mapped".into()),
+                    output: None,
+                    error: None,
+                    started_at: Some("2026-12-20T18:00:02Z".into()),
+                    finished_at: Some("2026-12-20T18:00:35Z".into()),
+                },
+            ],
+        });
+        capture_workspace_png(
+            s_live,
+            1440,
+            900,
+            &out_dir.join(format!("swarm-live-strip-{suffix}.png")),
+        )
+        .expect("swarm-live-strip png");
+
+        // 3. Unified Screen Recorder topbar pod + open setup popover with last-saved notice.
+        let mut s_rec = AppState::demo_populated();
+        set_mode(&mut s_rec);
+        s_rec.recorder_popover_open = true;
+        s_rec.recorder_permission_screen = Some(true);
+        s_rec.recorder_target_mode = RecorderTargetMode::Window;
+        s_rec.recorder_windows = vec![
+            RecorderTargetOption {
+                id: 101,
+                is_display: false,
+                title: "kino - Demo cut".into(),
+                subtitle: "1440x900".into(),
+                main: false,
+            },
+            RecorderTargetOption {
+                id: 102,
+                is_display: false,
+                title: "Safari - Docs".into(),
+                subtitle: "1280x820".into(),
+                main: false,
+            },
+            RecorderTargetOption {
+                id: 103,
+                is_display: false,
+                title: "Figma - Storyboard".into(),
+                subtitle: "1440x900".into(),
+                main: false,
+            },
+        ];
+        s_rec.recorder_selected_target_id = Some(101);
+        s_rec.recorder_system_audio = true;
+        s_rec.recorder_mic = true;
+        s_rec.recorder_snapshot = RecordingSnapshot {
+            last_saved_name: Some("walkthrough-take-1.mp4".into()),
+            last_saved_media_id: Some("media-rec-1".into()),
+            last_saved_src: Some("/api/media/media-rec-1".into()),
+            ..RecordingSnapshot::default()
+        };
+        capture_workspace_png(
+            s_rec,
+            1440,
+            900,
+            &out_dir.join(format!("recorder-popover-{suffix}.png")),
+        )
+        .expect("recorder-popover png");
     }
 }

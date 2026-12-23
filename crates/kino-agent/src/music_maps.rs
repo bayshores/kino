@@ -1,10 +1,10 @@
-//! The music map of each song a scene plays (`backend/music-map.mjs` and `musicMapsFor` in
-//! `service-soundtrack.mjs`): built from the song shape detect_beats and fit_music save beside the
+//! Builds music maps for songs played in a scene from saved `.song` sidecars (produced by
+//! `detect_beats` and `fit_music`), never decoding audio.
 //! file (`<file>.song`), never from a decode. A map is kept in memory by the `.song` file's size and
 //! modified time (the key), at most LIMIT maps, the oldest asked for going first; asking again
 //! costs one stat.
 //!
-//! `song_places` puts the maps' sections on the scene's clock (`songPlaces` in `footage/heroes.mjs`):
+//! `song_places` maps song sections onto the scene clock:
 //! the section under a scene second and where each section starts, for the board's heroes line.
 
 use std::collections::{HashMap, VecDeque};
@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use kino_audio_plan::MusicMap;
+use kino_audio_plan::common::is_effect;
 use kino_audio_plan::music::SongShape;
 use kino_schema::{LayerType, Scene};
 use serde_json::Value;
@@ -75,7 +76,7 @@ pub(crate) fn music_maps_for(svc: &AgentService, scene: &Scene) -> HashMap<Strin
         if layer.layer_type != LayerType::Audio
             || layer.src.is_empty()
             || maps.contains_key(&layer.src)
-            || layer.id.starts_with("sfx-")
+            || is_effect(layer)
             || seen >= MOST_SONGS
         {
             continue;
@@ -112,7 +113,7 @@ pub(crate) fn song_pieces(scene: &Scene, maps: &HashMap<String, Arc<MusicMap>>) 
             layer.layer_type == LayerType::Audio
                 && !layer.src.is_empty()
                 && layer.extra.get("enabled").and_then(Value::as_bool) != Some(false)
-                && !layer.id.starts_with("sfx-")
+                && !is_effect(layer)
                 && !kino_audio_plan::is_move_layer(layer)
                 && maps.contains_key(&layer.src)
                 && layer.volume > 0.0

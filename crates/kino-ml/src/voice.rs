@@ -1,7 +1,6 @@
 //! Local voice isolation: separates dialogue ("voice") from background sound.
 //!
-//! Matches `backend/voice/isolate.mjs`, `backend/voice/dpdfnet-runner.mjs`,
-//! `backend/voice/model.mjs`, and `backend/voice/lag.mjs`:
+//! Supported engines:
 //! - `Rnnoise`: pure-Rust `nnnoiseless 0.5.2` (48 kHz, 480-sample frames, zero external
 //!   model file needed, instant startup, works offline out of the box).
 //! - `Dpdfnet`: `ort 2.0` runner for the 10.6 MB `dpdfnet2_48khz_hr.onnx` model with
@@ -26,18 +25,18 @@ pub const VOICE_SAMPLE_RATE: u32 = 48_000;
 /// RNNoise frame length in samples (10 ms at 48 kHz).
 pub const RNNOISE_FRAME_SIZE: usize = DenoiseState::FRAME_SIZE;
 
-/// Chunking constants matching `backend/voice/dpdfnet-runner.mjs`.
+/// Chunking constants.
 pub const DPDFNET_PIECE_SAMPLES: usize = 30 * VOICE_SAMPLE_RATE as usize;
 pub const DPDFNET_BEFORE_SAMPLES: usize = VOICE_SAMPLE_RATE as usize;
 pub const DPDFNET_AFTER_SAMPLES: usize = (VOICE_SAMPLE_RATE as usize) / 5; // 0.2 s
 pub const DPDFNET_FADE_SAMPLES: usize = (VOICE_SAMPLE_RATE as usize) / 200; // 5 ms = 240 samples
 
-/// Default lag search limits in samples (matching `backend/voice/isolate.mjs MAX_LAG`).
+/// Default lag search limits in samples.
 pub const MAX_LAG_DPDFNET: usize = 4_800;
 pub const MAX_LAG_APPLE: usize = 24_000;
 pub const MAX_LAG_RNNOISE: usize = 4_800;
 
-/// Pinned metadata for the DPDFNet2 48 kHz HR model (matching `backend/voice/model.mjs`).
+/// Pinned metadata for the DPDFNet2 48 kHz HR model.
 #[derive(Debug, Clone, Copy)]
 pub struct DpdfnetModelSpec {
     pub name: &'static str,
@@ -130,7 +129,7 @@ pub struct VoiceIsolationResult {
     pub note: Option<String>,
     /// The engine's own output, kept only when its delay could not be measured (strength under
     /// 0.2, a silent output): the stems then use lag 0, and a caller that remembers this engine's
-    /// delay (`isolate.mjs engine-lags.json`) can line it up again with [`mix_stems`].
+    /// delay (`engine-lags.json`) can line it up again with [`mix_stems`].
     pub unaligned: Option<Vec<f32>>,
 }
 
@@ -293,8 +292,6 @@ impl Default for ChunkCrossfadeConfig {
 
 /// Process a mono signal in overlapping chunks with lookbehind, lookahead, linear 5 ms
 /// crossfade between adjacent pieces, cancellation, and progress reporting.
-///
-/// Mirrors `backend/voice/dpdfnet-runner.mjs` exactly.
 pub fn run_chunked_crossfade<F>(
     samples: &[f32],
     cfg: ChunkCrossfadeConfig,
@@ -484,7 +481,6 @@ pub struct LagMeasurement {
 }
 
 /// In-place radix-2 Cooley-Tukey FFT over complex arrays `(re, im)`.
-/// Matches `backend/voice/lag.mjs fft()`.
 pub(crate) fn fft_in_place(re: &mut [f64], im: &mut [f64], inverse: bool) {
     let n = re.len();
     debug_assert_eq!(n, im.len());
@@ -564,7 +560,6 @@ pub fn loudest_window(samples: &[f32], length: usize, step: usize) -> usize {
 }
 
 /// Measure how many samples `late` lags behind `reference`, from `0..=max_lag`.
-/// Ported directly from `backend/voice/lag.mjs measureLag()`.
 pub fn measure_lag(
     reference: &[f32],
     late: &[f32],
@@ -641,7 +636,7 @@ pub fn measure_lag(
 }
 
 /// Align `isolated` by dropping `lag` leading samples, then mix `voice` and `background` stems
-/// so `voice[i] + background[i] == original_mono[i]` (matching `backend/voice/isolate.mjs`).
+/// so `voice[i] + background[i] == original_mono[i]`.
 pub fn mix_stems(
     original_mono: &[f32],
     isolated: &[f32],

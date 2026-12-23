@@ -1,7 +1,9 @@
 //! Shape modifiers (round corners, bloat/pucker, twist, zig zag, roughen/wiggle, offset path)
 //! and repeater transforms.
 //!
-//! Ports `engine/shapeModifiers.js` and `engine/repeater.js`.
+//! Wiggly shape displacement math is ported from ArtCraft EffectCraft
+//! (<https://github.com/storytold>), MIT OR Apache-2.0, Copyright (c) the ArtCraft authors
+//! (`assets/licenses/artcraft-LICENSE-MIT.txt`).
 
 use serde::{Deserialize, Serialize};
 
@@ -304,8 +306,7 @@ fn signed_area(points: &[[f64; 2]]) -> f64 {
     area / 2.0
 }
 
-/// Computes the outward normal sign (`+1.0` or `-1.0`) for a set of contours,
-/// matching `shapeModifiers.js` `outwardSign`.
+/// Computes the outward normal sign (`+1.0` or `-1.0`) for a set of contours.
 pub fn outward_sign(contours: &[Contour]) -> f64 {
     let mut best = 0.0_f64;
     for contour in contours {
@@ -435,7 +436,7 @@ fn sub_cubic(p0: [f64; 2], s: CubicSegment, t0: f64, t1: f64) -> ([f64; 2], Cubi
 type MeasuredSegment = ([f64; 2], CubicSegment, Vec<(f64, f64)>);
 type SampledContour = (Vec<[f64; 2]>, bool, Option<Vec<usize>>);
 
-/// Rounds sharp corners of a contour by `radius`, matching `shapeModifiers.js` `roundCorners`.
+/// Rounds sharp corners of a contour by `radius`.
 pub fn round_corners(contour: &Contour, radius: f64) -> Contour {
     let parts: Vec<MeasuredSegment> = segments_of(contour)
         .into_iter()
@@ -536,8 +537,7 @@ pub fn round_corners(contour: &Contour, radius: f64) -> Contour {
     }
 }
 
-/// Applies pucker (`amount < 0`) or bloat (`amount > 0`) to a contour,
-/// matching `shapeModifiers.js` `bloat`.
+/// Applies pucker (`amount < 0`) or bloat (`amount > 0`) to a contour.
 pub fn bloat(contour: &Contour, amount: f64) -> Contour {
     let parts = segments_of(contour);
     if parts.is_empty() {
@@ -647,8 +647,7 @@ fn twist_internal(
         .collect()
 }
 
-/// Twists contours around `center` by `angle_rad` at the farthest point,
-/// matching `shapeModifiers.js` `twist`.
+/// Twists contours around `center` by `angle_rad` at the farthest point.
 pub fn twist(contours: &[Contour], angle_rad: f64, center: [f64; 2]) -> Vec<Contour> {
     twist_internal(contours, angle_rad, center)
         .into_iter()
@@ -802,7 +801,7 @@ fn zig_zag_internal(
     built.unwrap_or_else(|| contour.clone())
 }
 
-/// Applies zig zag teeth or wave to a contour, matching `shapeModifiers.js` `zigzag`.
+/// Applies zig zag teeth or wave to a contour.
 pub fn zig_zag(contour: &Contour, size: f64, count: usize, smooth: bool, sign: f64) -> Contour {
     zig_zag_internal(contour, None, size, count.clamp(1, 100), smooth, sign)
 }
@@ -879,7 +878,7 @@ fn brush_offset(
     )
 }
 
-/// Applies roughen / wiggle displacement to contours, matching `shapeModifiers.js` `roughen`.
+/// Applies roughen / wiggle displacement to contours.
 pub fn wiggle_paths(
     contours: &[Contour],
     size: f64,
@@ -1232,8 +1231,7 @@ fn offset_internal(
     polyline_contour(&out, closed)
 }
 
-/// Offsets a single contour outward (`amount > 0`) or inward (`amount < 0`),
-/// matching `shapeModifiers.js` `offset`.
+/// Offsets a single contour outward (`amount > 0`) or inward (`amount < 0`).
 pub fn offset_path(contour: &Contour, amount: f64, join: OffsetJoin, sign: f64) -> Option<Contour> {
     let cleaned = clean_contour(contour);
     let plan = flatten_plan(&cleaned);
@@ -1380,9 +1378,9 @@ pub fn modify_contours(
     within_limit(result)
 }
 
-// --- Repeater (repeater.js) ---
+// --- Repeater ---
 
-/// Repeater configuration matching `repeater.js`.
+/// Repeater configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct RepeaterConfig {
     pub width: f64,
@@ -1430,7 +1428,7 @@ pub struct RepeaterResult {
     pub copies: Vec<RepeaterCopy>,
 }
 
-/// Computes all repeater copy transforms and opacities, matching `repeater.js` `repeaterOf`.
+/// Computes all repeater copy transforms and opacities.
 ///
 /// Returns `None` when `copies <= 1`.
 pub fn repeater_of(config: &RepeaterConfig) -> Option<RepeaterResult> {
@@ -1491,7 +1489,7 @@ pub fn repeater_of(config: &RepeaterConfig) -> Option<RepeaterResult> {
     })
 }
 
-/// Computes the combined local bounding box of all repeater copies, matching `repeater.js` `repeatBounds`.
+/// Computes the combined local bounding box of all repeater copies.
 pub fn repeat_bounds(bounds: BoundingBox, config: &RepeaterConfig) -> BoundingBox {
     let Some(rep) = repeater_of(config) else {
         return bounds;

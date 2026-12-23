@@ -85,6 +85,17 @@ enum ShellSignal {
     PressEnded,
 }
 
+/// How a note submitted from the chat composer should be delivered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChatSendIntent {
+    /// Normal send when idle (falls back to queuing if a turn is already running).
+    Normal,
+    /// Queue to run automatically once the active agent turn finishes.
+    Queue,
+    /// Interrupt the active turn and immediately redirect the agent.
+    Steer,
+}
+
 /// Which editor split edge is being dragged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PanelResizeKind {
@@ -1610,6 +1621,45 @@ impl KinoWorkspaceView {
                 LiveEvent::AgentModels(lists) => {
                     self.state.agent_model_lists = lists;
                 }
+                LiveEvent::RecorderProbe {
+                    screen_permission,
+                    windows,
+                    displays,
+                    error,
+                } => {
+                    self.state.recorder_loading = false;
+                    self.state.recorder_permission_screen = screen_permission;
+                    self.state.recorder_error = error;
+                    self.state.recorder_windows = windows;
+                    self.state.recorder_displays = displays;
+                    let valid = match self.state.recorder_target_mode {
+                        crate::state::RecorderTargetMode::Window => self
+                            .state
+                            .recorder_windows
+                            .iter()
+                            .any(|t| Some(t.id) == self.state.recorder_selected_target_id),
+                        crate::state::RecorderTargetMode::Display => self
+                            .state
+                            .recorder_displays
+                            .iter()
+                            .any(|t| Some(t.id) == self.state.recorder_selected_target_id),
+                    };
+                    if !valid {
+                        self.state.recorder_selected_target_id =
+                            match self.state.recorder_target_mode {
+                                crate::state::RecorderTargetMode::Window => {
+                                    self.state.recorder_windows.first().map(|t| t.id)
+                                }
+                                crate::state::RecorderTargetMode::Display => self
+                                    .state
+                                    .recorder_displays
+                                    .iter()
+                                    .find(|d| d.main)
+                                    .or_else(|| self.state.recorder_displays.first())
+                                    .map(|t| t.id),
+                            };
+                    }
+                }
                 LiveEvent::QuitForUpdate => cx.quit(),
             }
         }
@@ -2597,6 +2647,12 @@ impl KinoWorkspaceView {
                 event,
                 clipboard.as_deref(),
             ),
+            ActiveTextField::RecorderMark => apply_key_down(
+                field,
+                &mut self.state.recorder_mark_draft,
+                event,
+                clipboard.as_deref(),
+            ),
         };
 
         match outcome {
@@ -2659,15 +2715,25 @@ impl KinoWorkspaceView {
                 }
                 cx.notify();
             }
-            TextKeyOutcome::Submit(submitted) | TextKeyOutcome::SubmitUrgent(submitted) => {
+            TextKeyOutcome::Submit(submitted) => {
                 cx.stop_propagation();
-                self.submit_active_field(submitted, cx);
+                self.submit_active_field(submitted, false, cx);
+                cx.notify();
+            }
+            TextKeyOutcome::SubmitUrgent(submitted) => {
+                cx.stop_propagation();
+                self.submit_active_field(submitted, true, cx);
                 cx.notify();
             }
         }
     }
 
-    fn submit_active_field(&mut self, field: ActiveTextField, cx: &mut Context<Self>) {
+    fn submit_active_field(
+        &mut self,
+        field: ActiveTextField,
+        urgent: bool,
+        cx: &mut Context<Self>,
+    ) {
         match field {
             ActiveTextField::None => {}
             ActiveTextField::NewVideoPrompt => {
@@ -2675,7 +2741,16 @@ impl KinoWorkspaceView {
                 self.submit_new_video(cx);
             }
             ActiveTextField::ChatComposer | ActiveTextField::StageNote => {
-                self.submit_chat(cx);
+                let intent = if self.any_agent_working() {
+                    if urgent {
+                        ChatSendIntent::Steer
+                    } else {
+                        ChatSendIntent::Queue
+                    }
+                } else {
+                    ChatSendIntent::Normal
+                };
+                self.submit_chat(intent, cx);
             }
             ActiveTextField::PaletteQuery => {
                 let query = if let OverlayState::Palette { query } = &self.state.overlay {
@@ -2745,6 +2820,13 @@ impl KinoWorkspaceView {
                 self.active_field = ActiveTextField::None;
                 self.send_settings_sync();
             }
+            ActiveTextField::RecorderMark => {
+                let label = std::mem::take(&mut self.state.recorder_mark_draft);
+                self.active_field = ActiveTextField::None;
+                if !label.trim().is_empty() {
+                    self.send_bridge_cmd(UiCommand::MarkRecording { label });
+                }
+            }
         }
     }
 
@@ -2787,6 +2869,7 @@ impl KinoWorkspaceView {
         // Clear any leftover state from the previously open video immediately so the new project
         // opens clean and responsive before the bridge sync arrives.
         self.state.chat_messages.clear();
+        self.state.queued_messages.clear();
         self.state.live_steps.clear();
         self.state.plan_progress = None;
         self.state.plan_steps.clear();
@@ -2808,8 +2891,16 @@ impl KinoWorkspaceView {
             .duration_since(std::time::UNIX_EPOCH)
             .ok()
             .and_then(|d| i64::try_from(d.as_millis()).ok());
+        let swarm_slots = if self.state.swarm_mode {
+            crate::swarm_sheet::ensure_default_slots(&mut self.state);
+            Some(self.state.swarm_slots.clone())
+        } else {
+            None
+        };
         let agent_label = self.state.settings.selected_agent_app.trim();
-        let start_phase = if agent_label.is_empty() {
+        let start_phase = if let Some(slots) = &swarm_slots {
+            format!("Starting {} swarm agents", slots.len())
+        } else if agent_label.is_empty() {
             "Starting agent".to_string()
         } else {
             format!("Starting {agent_label}")
@@ -2837,6 +2928,8 @@ impl KinoWorkspaceView {
                 project_rev: None,
             });
         }
+        self.state.swarm_strip_dismissed_id = None;
+        self.state.swarm_steer_target = None;
         self.sync_ambient_player(cx);
 
         self.send_bridge_cmd(UiCommand::CreateProject {
@@ -2845,10 +2938,11 @@ impl KinoWorkspaceView {
             fps,
             starter,
             attachments,
+            swarm_slots,
         });
     }
 
-    fn submit_chat(&mut self, _cx: &mut Context<Self>) {
+    fn submit_chat(&mut self, intent: ChatSendIntent, _cx: &mut Context<Self>) {
         let text = message_with_tools(&self.state.chat_tools, self.chat_draft.trim());
         if text.is_empty() {
             return;
@@ -2875,26 +2969,6 @@ impl KinoWorkspaceView {
             .then(|| self.state.pointed_spot.take())
             .flatten()
             .filter(|_| range.is_none());
-        let next_id = self.state.chat_messages.len() + 1;
-        self.state.chat_messages.push(ChatMessage {
-            id: format!("msg-local-{next_id}"),
-            sender: "You".to_string(),
-            is_user: true,
-            text: text.clone(),
-            timestamp_label: "Just now".to_string(),
-            frame_time_secs: frame_time,
-            is_frame_note: frame_time.is_some(),
-            work_steps: Vec::new(),
-            project_rev: Some(self.state.project.rev),
-        });
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()
-            .and_then(|d| i64::try_from(d.as_millis()).ok());
-        self.state.voice.working = true;
-        self.state.voice.work_started_at_ms = now_ms;
-        self.state.voice.work_phase = "Working on your note".to_string();
-        self.state.voice.headline = "Working on your note...".to_string();
         // Timeline items selected via "Ask Agent" accompany the note so the agent knows which
         // clips/shots to edit, while the user's bubble stays concise.
         let pointed = std::mem::take(&mut self.state.pointed_items);
@@ -2911,7 +2985,131 @@ impl KinoWorkspaceView {
             format!("[Selected on timeline: {}]\n{text}", refs.join(", "))
         };
         let (w, h) = (self.state.project.width, self.state.project.height);
-        match (range, spot, frame_time) {
+        let spot_px =
+            spot.map(|(x, y)| ((x * w as f32).round() as i64, (y * h as f32).round() as i64));
+
+        // Unified Swarm submit: when a swarm is active, typing in the bottom composer steers
+        // all active agents (or the single selected agent); when Swarm mode is selected and idle,
+        // typing launches a fresh swarm with the configured roster.
+        let active_swarm = crate::swarm_sheet::active_swarm_count(&self.state);
+        if active_swarm > 0 {
+            let worker_id = self.state.swarm_steer_target.clone();
+            let target_note = crate::swarm_sheet::active_steer_target_label(&self.state);
+            let next_id = self.state.chat_messages.len() + 1;
+            self.state.chat_messages.push(ChatMessage {
+                id: format!("msg-local-{next_id}"),
+                sender: "You".to_string(),
+                is_user: true,
+                text,
+                timestamp_label: "Just now".to_string(),
+                frame_time_secs: frame_time,
+                is_frame_note: frame_time.is_some(),
+                work_steps: Vec::new(),
+                project_rev: Some(self.state.project.rev),
+            });
+            self.state.status_flash = Some(match target_note {
+                Some(role) => format!("Steered {role}."),
+                None => "Steered all active swarm agents.".to_string(),
+            });
+            self.send_bridge_cmd(UiCommand::SteerSwarm {
+                worker_id,
+                note: agent_text,
+            });
+            return;
+        }
+        if self.state.swarm_mode {
+            crate::swarm_sheet::ensure_default_slots(&mut self.state);
+            let slots = self.state.swarm_slots.clone();
+            let next_id = self.state.chat_messages.len() + 1;
+            self.state.chat_messages.push(ChatMessage {
+                id: format!("msg-local-{next_id}"),
+                sender: "You".to_string(),
+                is_user: true,
+                text,
+                timestamp_label: "Just now".to_string(),
+                frame_time_secs: frame_time,
+                is_frame_note: frame_time.is_some(),
+                work_steps: Vec::new(),
+                project_rev: Some(self.state.project.rev),
+            });
+            self.state.model_switch_open = false;
+            self.state.swarm_picker = None;
+            self.state.swarm_strip_dismissed_id = None;
+            self.state.swarm_steer_target = None;
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()
+                .and_then(|d| i64::try_from(d.as_millis()).ok());
+            self.state.voice.working = true;
+            self.state.voice.work_started_at_ms = now_ms;
+            self.state.voice.work_phase = format!("Launching {} swarm agents", slots.len());
+            self.state.voice.headline = format!("Launching {} swarm agents...", slots.len());
+            self.send_bridge_cmd(UiCommand::LaunchSwarm {
+                goal: agent_text,
+                slots,
+            });
+            return;
+        }
+
+        let working = self.any_agent_working();
+        let effective = match (intent, working) {
+            (ChatSendIntent::Queue, true) | (ChatSendIntent::Normal, true) => ChatSendIntent::Queue,
+            (ChatSendIntent::Steer, _) => ChatSendIntent::Steer,
+            _ => ChatSendIntent::Normal,
+        };
+
+        if effective == ChatSendIntent::Queue {
+            let next_id = self.state.queued_messages.len() + 1;
+            self.state
+                .queued_messages
+                .push(crate::state::QueuedChatItem {
+                    id: format!("q-local-{next_id}"),
+                    text,
+                    frame_time_secs: frame_time,
+                });
+            self.state.status_flash = Some("Queued for after this turn.".to_string());
+            self.send_bridge_cmd(UiCommand::QueueChat {
+                text: agent_text,
+                frame_time,
+                range,
+                spot: spot_px,
+            });
+            return;
+        }
+
+        let next_id = self.state.chat_messages.len() + 1;
+        self.state.chat_messages.push(ChatMessage {
+            id: format!("msg-local-{next_id}"),
+            sender: "You".to_string(),
+            is_user: true,
+            text,
+            timestamp_label: "Just now".to_string(),
+            frame_time_secs: frame_time,
+            is_frame_note: frame_time.is_some(),
+            work_steps: Vec::new(),
+            project_rev: Some(self.state.project.rev),
+        });
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|d| i64::try_from(d.as_millis()).ok());
+        self.state.voice.working = true;
+        self.state.voice.work_started_at_ms = now_ms;
+        if effective == ChatSendIntent::Steer {
+            self.state.voice.work_phase = "Steering agent".to_string();
+            self.state.voice.headline = "Steering agent...".to_string();
+            self.state.status_flash = Some("Steering agent now.".to_string());
+            self.send_bridge_cmd(UiCommand::SteerChat {
+                text: agent_text,
+                frame_time,
+                range,
+                spot: spot_px,
+            });
+            return;
+        }
+        self.state.voice.work_phase = "Working on your note".to_string();
+        self.state.voice.headline = "Working on your note...".to_string();
+        match (range, spot_px, frame_time) {
             (Some((start, end)), _, _) => self.send_bridge_cmd(UiCommand::SendRangeNote {
                 text: agent_text,
                 start,
@@ -2920,8 +3118,8 @@ impl KinoWorkspaceView {
             (None, Some((x, y)), Some(time)) => self.send_bridge_cmd(UiCommand::SendSpotNote {
                 text: agent_text,
                 time,
-                x: (x * w as f32).round() as i64,
-                y: (y * h as f32).round() as i64,
+                x,
+                y,
             }),
             _ => self.send_bridge_cmd(UiCommand::SendChat {
                 text: agent_text,
@@ -3214,6 +3412,19 @@ impl KinoWorkspaceView {
                 self.state.overlay = OverlayState::None;
                 self.reveal_newest_render();
             }
+            TopbarEvent::ToggleRecorderPopover => {
+                self.state.recorder_popover_open = !self.state.recorder_popover_open;
+                if self.state.recorder_popover_open {
+                    self.state.model_switch_open = false;
+                    self.state.recorder_error = None;
+                    if !self.state.recorder_snapshot.active && !self.state.recording {
+                        self.state.recorder_loading = true;
+                        self.send_bridge_cmd(UiCommand::ProbeRecorder);
+                    }
+                } else if self.active_field == ActiveTextField::RecorderMark {
+                    self.active_field = ActiveTextField::None;
+                }
+            }
             TopbarEvent::StopRecording => {
                 self.send_bridge_cmd(UiCommand::StopRecording);
             }
@@ -3264,7 +3475,58 @@ impl KinoWorkspaceView {
                 self.focus_text_field(ActiveTextField::ChatComposer, window, cx);
             }
             DrawerEvent::SendChat => {
-                self.submit_chat(cx);
+                self.submit_chat(ChatSendIntent::Normal, cx);
+            }
+            DrawerEvent::QueueChat => {
+                self.submit_chat(ChatSendIntent::Queue, cx);
+            }
+            DrawerEvent::SteerChat => {
+                self.submit_chat(ChatSendIntent::Steer, cx);
+            }
+            DrawerEvent::SendQueuedNow(queued_id) => {
+                if self.engine_off() {
+                    return;
+                }
+                let was_working = self.any_agent_working();
+                if let Some(pos) = self
+                    .state
+                    .queued_messages
+                    .iter()
+                    .position(|q| q.id == queued_id)
+                {
+                    let item = self.state.queued_messages.remove(pos);
+                    let next_id = self.state.chat_messages.len() + 1;
+                    self.state.chat_messages.push(ChatMessage {
+                        id: format!("msg-local-{next_id}"),
+                        sender: "You".to_string(),
+                        is_user: true,
+                        text: item.text,
+                        timestamp_label: "Just now".to_string(),
+                        frame_time_secs: item.frame_time_secs,
+                        is_frame_note: item.frame_time_secs.is_some(),
+                        work_steps: Vec::new(),
+                        project_rev: Some(self.state.project.rev),
+                    });
+                    let now_ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .ok()
+                        .and_then(|d| i64::try_from(d.as_millis()).ok());
+                    self.state.voice.working = true;
+                    self.state.voice.work_started_at_ms = now_ms;
+                    if was_working {
+                        self.state.voice.work_phase = "Steering agent".to_string();
+                        self.state.voice.headline = "Steering agent...".to_string();
+                        self.state.status_flash = Some("Steering agent now.".to_string());
+                    } else {
+                        self.state.voice.work_phase = "Working on your note".to_string();
+                        self.state.voice.headline = "Working on your note...".to_string();
+                    }
+                }
+                self.send_bridge_cmd(UiCommand::SendQueuedChatNow { queued_id });
+            }
+            DrawerEvent::RemoveQueued(queued_id) => {
+                self.state.queued_messages.retain(|q| q.id != queued_id);
+                self.send_bridge_cmd(UiCommand::RemoveQueuedChat { queued_id });
             }
             DrawerEvent::ToggleCommentOnFrame => {
                 self.comment_on_frame = !self.comment_on_frame;
@@ -3404,6 +3666,10 @@ impl KinoWorkspaceView {
                     self.state.status_flash = Some("Link copied.".to_string());
                 }
             }
+            DrawerEvent::ApprovePlan => {
+                self.state.status_flash = Some("Approving plan.".to_string());
+                self.send_bridge_cmd(UiCommand::ApprovePlan);
+            }
             DrawerEvent::StopAgent => {
                 self.stop_active_agent();
             }
@@ -3505,6 +3771,358 @@ impl KinoWorkspaceView {
             }
             DrawerEvent::FocusActivityFilter => {
                 self.focus_text_field(ActiveTextField::ActivityFilter, window, cx);
+            }
+            DrawerEvent::ModelSwitch(ev) => {
+                self.handle_model_switch_event(ev, cx);
+            }
+            DrawerEvent::Swarm(ev) => {
+                self.handle_swarm_event(ev, cx);
+            }
+        }
+    }
+
+    fn handle_model_switch_event(
+        &mut self,
+        event: crate::model_switch::ModelSwitchEvent,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::model_switch::ModelSwitchEvent;
+        match event {
+            ModelSwitchEvent::TogglePopover => {
+                let next = !self.state.model_switch_open;
+                self.state.model_switch_open = next;
+                if next {
+                    self.state.recorder_popover_open = false;
+                    self.state.model_switch_provider =
+                        Some(crate::model_switch::active_provider_key(&self.state).to_string());
+                    self.state.model_switch_pending = None;
+                    self.send_bridge_cmd(UiCommand::RefreshAgentModels);
+                } else {
+                    self.state.model_switch_pending = None;
+                }
+            }
+            ModelSwitchEvent::ClosePopover => {
+                self.state.model_switch_open = false;
+                self.state.model_switch_pending = None;
+            }
+            ModelSwitchEvent::BrowseProvider(key) => {
+                self.state.model_switch_provider = Some(key);
+                self.state.model_switch_pending = None;
+            }
+            ModelSwitchEvent::OpenAgentSettings => {
+                self.state.model_switch_open = false;
+                self.state.model_switch_pending = None;
+                self.state.screen = AppScreen::Settings(SettingsSection::Agents);
+                self.sync_ambient_player(cx);
+            }
+            ModelSwitchEvent::PickTarget {
+                provider,
+                model,
+                effort,
+            } => {
+                let pending = crate::state::PendingModelSwitch {
+                    provider: provider.clone(),
+                    model: model.clone(),
+                    effort: effort.clone(),
+                };
+                let ctx = crate::model_switch::switch_context_for(&self.state, &pending);
+                let advisory = crate::model_switch::analyze_model_switch(&ctx);
+                if advisory.is_noop {
+                    self.state.model_switch_pending = None;
+                    return;
+                }
+                if !advisory.requires_confirm {
+                    self.state.model_switch_pending = None;
+                    self.state.model_switch_open = false;
+                    self.apply_local_model_choice(&provider, model.as_deref(), effort.as_deref());
+                    self.send_bridge_cmd(UiCommand::SwitchChatModel {
+                        provider,
+                        model,
+                        effort,
+                        reset_session: advisory.provider_changed,
+                        stop_active: false,
+                    });
+                } else {
+                    self.state.model_switch_pending = Some(pending);
+                }
+            }
+            ModelSwitchEvent::ConfirmSwitch {
+                reset_session,
+                stop_active,
+            } => {
+                if let Some(target) = self.state.model_switch_pending.take() {
+                    self.state.model_switch_open = false;
+                    self.apply_local_model_choice(
+                        &target.provider,
+                        target.model.as_deref(),
+                        target.effort.as_deref(),
+                    );
+                    self.send_bridge_cmd(UiCommand::SwitchChatModel {
+                        provider: target.provider,
+                        model: target.model,
+                        effort: target.effort,
+                        reset_session,
+                        stop_active,
+                    });
+                }
+            }
+            ModelSwitchEvent::CancelPending => {
+                self.state.model_switch_pending = None;
+            }
+            ModelSwitchEvent::Swarm(ev) => {
+                self.handle_swarm_event(ev, cx);
+            }
+        }
+    }
+
+    fn apply_local_model_choice(
+        &mut self,
+        provider_key: &str,
+        model: Option<&str>,
+        effort: Option<&str>,
+    ) {
+        let key = crate::model_switch::normalize_provider_key(provider_key).to_string();
+        self.state.settings.selected_agent_app =
+            crate::model_switch::provider_label(&key).to_string();
+        self.state.active_chat_provider = Some(key.clone());
+        match model.map(str::trim).filter(|m| !m.is_empty()) {
+            Some(m) => {
+                self.state
+                    .settings
+                    .agent_models
+                    .insert(key.clone(), m.to_string());
+            }
+            None => {
+                self.state.settings.agent_models.remove(&key);
+            }
+        }
+        match effort.map(str::trim).filter(|e| !e.is_empty()) {
+            Some(e) => {
+                self.state.settings.agent_efforts.insert(key, e.to_string());
+            }
+            None => {
+                self.state.settings.agent_efforts.remove(&key);
+            }
+        }
+    }
+
+    fn handle_swarm_event(
+        &mut self,
+        event: crate::swarm_sheet::SwarmEvent,
+        _cx: &mut Context<Self>,
+    ) {
+        use crate::swarm_sheet::SwarmEvent;
+        match event {
+            SwarmEvent::SetSwarmMode(enabled) => {
+                self.state.swarm_mode = enabled;
+                self.state.swarm_picker = None;
+                if enabled {
+                    self.state.model_switch_pending = None;
+                    crate::swarm_sheet::ensure_default_slots(&mut self.state);
+                    self.send_bridge_cmd(UiCommand::RefreshAgentModels);
+                }
+            }
+            SwarmEvent::ApplyPreset(preset) => {
+                crate::swarm_sheet::apply_swarm_preset(&mut self.state, preset);
+            }
+            SwarmEvent::TogglePicker { slot_id, field } => {
+                let closing = self
+                    .state
+                    .swarm_picker
+                    .as_ref()
+                    .is_some_and(|p| p.slot_id == slot_id && p.field == field);
+                self.state.swarm_picker = if closing {
+                    None
+                } else {
+                    Some(crate::state::SwarmSlotPicker { slot_id, field })
+                };
+            }
+            SwarmEvent::SelectRole { slot_id, role } => {
+                if let Some(slot) = self.state.swarm_slots.iter_mut().find(|s| s.id == slot_id) {
+                    crate::swarm_sheet::select_slot_role(slot, &role);
+                }
+                self.state.swarm_picker = None;
+            }
+            SwarmEvent::SelectProvider { slot_id, provider } => {
+                if let Some(slot) = self.state.swarm_slots.iter_mut().find(|s| s.id == slot_id) {
+                    crate::swarm_sheet::select_slot_provider(slot, &provider);
+                }
+                self.state.swarm_picker = None;
+            }
+            SwarmEvent::SelectModel { slot_id, model } => {
+                if let Some(slot) = self.state.swarm_slots.iter_mut().find(|s| s.id == slot_id) {
+                    crate::swarm_sheet::select_slot_model(slot, model);
+                }
+                self.state.swarm_picker = None;
+            }
+            SwarmEvent::AddAgent => {
+                crate::swarm_sheet::add_swarm_slot(&mut self.state);
+                self.state.swarm_picker = None;
+            }
+            SwarmEvent::RemoveAgent(slot_id) => {
+                crate::swarm_sheet::remove_swarm_slot(&mut self.state, &slot_id);
+            }
+            SwarmEvent::ToggleExpandWorker(worker_id) => {
+                let same = self.state.swarm_expanded_worker.as_deref() == Some(worker_id.as_str());
+                self.state.swarm_expanded_worker = if same { None } else { Some(worker_id) };
+            }
+            SwarmEvent::SetSteerTarget(target) => {
+                self.state.swarm_steer_target = target;
+            }
+            SwarmEvent::PauseWorker(worker_id) => {
+                self.send_bridge_cmd(UiCommand::SteerSwarm {
+                    worker_id: Some(worker_id),
+                    note: "Pause after current step.".to_string(),
+                });
+            }
+            SwarmEvent::StopWorker(worker_id) => {
+                if self.state.swarm_steer_target.as_deref() == Some(worker_id.as_str()) {
+                    self.state.swarm_steer_target = None;
+                }
+                self.send_bridge_cmd(UiCommand::StopSwarmWorker { worker_id });
+            }
+            SwarmEvent::StopAll => {
+                self.state.swarm_steer_target = None;
+                self.send_bridge_cmd(UiCommand::StopAllSwarm);
+            }
+            SwarmEvent::DismissFinished => {
+                if let Some(session) = &self.state.swarm_session {
+                    self.state.swarm_strip_dismissed_id = Some(session.id.clone());
+                }
+                self.state.swarm_expanded_worker = None;
+                self.state.swarm_steer_target = None;
+            }
+        }
+    }
+
+    fn handle_recorder_event(
+        &mut self,
+        event: crate::recorder_popover::RecorderEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::recorder_popover::RecorderEvent;
+        match event {
+            RecorderEvent::TogglePopover => {
+                self.state.recorder_popover_open = !self.state.recorder_popover_open;
+                if self.state.recorder_popover_open {
+                    self.state.model_switch_open = false;
+                    self.state.recorder_error = None;
+                    if !self.state.recorder_snapshot.active && !self.state.recording {
+                        self.state.recorder_loading = true;
+                        self.send_bridge_cmd(UiCommand::ProbeRecorder);
+                    }
+                }
+            }
+            RecorderEvent::ClosePopover => {
+                self.state.recorder_popover_open = false;
+                if self.active_field == ActiveTextField::RecorderMark {
+                    self.active_field = ActiveTextField::None;
+                }
+            }
+            RecorderEvent::RecheckPermissions => {
+                self.state.recorder_loading = true;
+                self.state.recorder_error = None;
+                self.send_bridge_cmd(UiCommand::ProbeRecorder);
+            }
+            RecorderEvent::OpenScreenSettings => {
+                let _ = kino_platform::open_permission_settings(
+                    kino_platform::PermissionKind::ScreenRecording,
+                );
+            }
+            RecorderEvent::SetTargetMode(mode) => {
+                self.state.recorder_target_mode = mode;
+                self.state.recorder_selected_target_id = match mode {
+                    crate::state::RecorderTargetMode::Window => {
+                        self.state.recorder_windows.first().map(|t| t.id)
+                    }
+                    crate::state::RecorderTargetMode::Display => self
+                        .state
+                        .recorder_displays
+                        .iter()
+                        .find(|d| d.main)
+                        .or_else(|| self.state.recorder_displays.first())
+                        .map(|t| t.id),
+                };
+            }
+            RecorderEvent::SelectTarget(id) => {
+                self.state.recorder_selected_target_id = Some(id);
+            }
+            RecorderEvent::ToggleSystemAudio => {
+                self.state.recorder_system_audio = !self.state.recorder_system_audio;
+            }
+            RecorderEvent::ToggleMic => {
+                self.state.recorder_mic = !self.state.recorder_mic;
+            }
+            RecorderEvent::StartRecording => {
+                let mode = self.state.recorder_target_mode;
+                let selected_id = self
+                    .state
+                    .recorder_selected_target_id
+                    .or_else(|| match mode {
+                        crate::state::RecorderTargetMode::Window => {
+                            self.state.recorder_windows.first().map(|t| t.id)
+                        }
+                        crate::state::RecorderTargetMode::Display => self
+                            .state
+                            .recorder_displays
+                            .iter()
+                            .find(|d| d.main)
+                            .or_else(|| self.state.recorder_displays.first())
+                            .map(|t| t.id),
+                    });
+                let target = match (mode, selected_id) {
+                    (crate::state::RecorderTargetMode::Window, Some(id)) => {
+                        serde_json::json!({ "window": id })
+                    }
+                    (crate::state::RecorderTargetMode::Display, Some(id)) => {
+                        serde_json::json!({ "display": id })
+                    }
+                    _ => serde_json::json!({ "display": "main" }),
+                };
+                let name = (!self.state.recorder_name_draft.trim().is_empty())
+                    .then(|| self.state.recorder_name_draft.trim().to_string());
+                self.send_bridge_cmd(UiCommand::StartRecording {
+                    target,
+                    audio: self.state.recorder_system_audio,
+                    mic: self.state.recorder_mic,
+                    name,
+                });
+            }
+            RecorderEvent::FocusMarkInput => {
+                self.focus_text_field(ActiveTextField::RecorderMark, window, cx);
+            }
+            RecorderEvent::SendMark => {
+                let label = std::mem::take(&mut self.state.recorder_mark_draft);
+                if !label.trim().is_empty() {
+                    self.send_bridge_cmd(UiCommand::MarkRecording { label });
+                }
+            }
+            RecorderEvent::PauseResume { pause } => {
+                self.send_bridge_cmd(UiCommand::PauseResumeRecording { pause });
+            }
+            RecorderEvent::StopRecording => {
+                self.send_bridge_cmd(UiCommand::StopRecording);
+            }
+            RecorderEvent::UseLastInChat => {
+                if let Some(name) = self.state.recorder_snapshot.last_saved_name.clone() {
+                    let mention = format!("Use the screen recording \"{name}\".");
+                    if self.chat_draft.trim().is_empty() {
+                        self.chat_draft = mention;
+                    } else {
+                        self.chat_draft.push_str(&format!(" {mention}"));
+                    }
+                    self.state.recorder_popover_open = false;
+                    self.state.drawer_open = true;
+                    self.state.drawer_idle_rail = false;
+                    self.focus_text_field(ActiveTextField::ChatComposer, window, cx);
+                }
+            }
+            RecorderEvent::DismissLastSaved => {
+                self.state.recorder_snapshot.last_saved_name = None;
+                self.state.recorder_snapshot.last_saved_media_id = None;
+                self.state.recorder_snapshot.last_saved_src = None;
+                self.send_bridge_cmd(UiCommand::DismissLastRecording);
             }
         }
     }
@@ -4416,6 +5034,10 @@ impl KinoWorkspaceView {
                 self.set_new_video_popover(NewVideoPopover::None);
                 self.state.screen = AppScreen::Settings(SettingsSection::Agents);
                 self.sync_ambient_player(cx);
+            }
+            StageEvent::Swarm(ev) => {
+                self.handle_swarm_event(ev, cx);
+                cx.notify();
             }
             StageEvent::DismissUnlockBanner => {
                 self.state.stage_unlock_banner = None;
@@ -6022,6 +6644,7 @@ impl KinoWorkspaceView {
             ActiveTextField::SettingsExportFolder => &mut self.state.settings.export_folder,
             ActiveTextField::SettingsFreesoundKey => &mut self.state.settings.freesound_key,
             ActiveTextField::ActivityFilter => &mut self.state.activity_filter,
+            ActiveTextField::RecorderMark => &mut self.state.recorder_mark_draft,
         })
     }
 
@@ -6991,7 +7614,9 @@ impl KinoWorkspaceView {
             } else {
                 row.child(drawer)
             };
-            if show_drawer && !idle_rail && !self.state.video_empty() && keep >= 0.99 {
+            if show_drawer && !idle_rail && keep >= 0.99 {
+                let hit_w =
+                    (side_gap + Geometry::SPLITTER_HIT_PX * 0.5).max(Geometry::SPLITTER_HIT_PX);
                 let splitter = self
                     .render_panel_splitter(
                         "wide-drawer-splitter",
@@ -7002,9 +7627,9 @@ impl KinoWorkspaceView {
                         cx,
                     )
                     .absolute()
-                    .left(px(left_col_w + side_gap - Geometry::SPLITTER_HIT_PX * 0.5))
+                    .left(px(left_col_w))
                     .top_0()
-                    .w(px(Geometry::SPLITTER_HIT_PX))
+                    .w(px(hit_w))
                     .h(px(aligned_row_h));
                 row = row.child(splitter);
             }
@@ -7268,7 +7893,9 @@ impl KinoWorkspaceView {
                     (viewport_w, viewport_h),
                     cx,
                 ));
-                if show_drawer && !idle_rail && !self.state.video_empty() && keep >= 0.99 {
+                if show_drawer && !idle_rail && keep >= 0.99 {
+                    let hit_w = (active_gap + Geometry::SPLITTER_HIT_PX * 0.5)
+                        .max(Geometry::SPLITTER_HIT_PX);
                     let splitter = self
                         .render_panel_splitter(
                             "medium-drawer-splitter",
@@ -7279,9 +7906,9 @@ impl KinoWorkspaceView {
                             cx,
                         )
                         .absolute()
-                        .left(px(left_col_w + active_gap - Geometry::SPLITTER_HIT_PX * 0.5))
+                        .left(px(left_col_w))
                         .top_0()
-                        .w(px(Geometry::SPLITTER_HIT_PX))
+                        .w(px(hit_w))
                         .h(px(aligned_row_h));
                     row = row.child(splitter);
                 }
@@ -7427,11 +8054,7 @@ impl KinoWorkspaceView {
                             .child(drawer_el),
                     ),
             );
-            if show_stacked_drawer
-                && stacked_open >= 0.99
-                && !self.state.video_empty()
-                && keep >= 0.99
-            {
+            if show_stacked_drawer && stacked_open >= 0.99 && keep >= 0.99 {
                 let splitter = self
                     .render_panel_splitter(
                         "compact-drawer-splitter",
@@ -7640,7 +8263,7 @@ impl KinoWorkspaceView {
                 .overflow_hidden()
                 .opacity(keep)
                 .child(div().w(px(col_w)).h(px(narrow_drawer_h)).child(drawer_el));
-            if !self.state.video_empty() && keep >= 0.99 {
+            if keep >= 0.99 {
                 let splitter = self
                     .render_panel_splitter(
                         "narrow-drawer-splitter",
@@ -7811,8 +8434,13 @@ impl KinoWorkspaceView {
             return;
         }
         // A song on the stage's desk first: the desk shows it while there is no picture yet.
+        // Skip songs whose peaks were already populated (for example from soundtrack measure.energy).
         let desk_song = self.state.desk.iter().find_map(|entry| match &entry.item {
-            crate::desk::DeskItem::Sound { src, .. } if !self.sound_peaks.has(src) => {
+            crate::desk::DeskItem::Sound { src, peaks, .. }
+                if peaks.is_empty()
+                    && !src.starts_with("soundtrack:")
+                    && !self.sound_peaks.has(src) =>
+            {
                 Some(src.clone())
             }
             _ => None,
@@ -8888,6 +9516,22 @@ impl Render for KinoWorkspaceView {
         if let Some(overlay_el) = overlay {
             root = root.child(overlay_el);
         }
+        let rec_entity = cx.entity().clone();
+        if let Some(rec_pop) = crate::recorder_popover::render_recorder_popover(
+            &self.state,
+            &theme,
+            &self.fonts,
+            viewport_w,
+            self.active_field == ActiveTextField::RecorderMark,
+            move |event, window, cx| {
+                rec_entity.update(cx, |view, cx| {
+                    view.handle_recorder_event(event, window, cx);
+                    cx.notify();
+                });
+            },
+        ) {
+            root = root.child(rec_pop);
+        }
         let wipe = self.theme_wipe_overlay(window, cx);
         self.last_frame_had_theme_wipe = wipe.is_some();
         if let Some(wipe) = wipe {
@@ -9582,6 +10226,111 @@ mod tests {
     }
 
     #[gpui::test]
+    fn drawer_splitter_works_on_empty_project_before_first_clip(cx: &mut gpui::TestAppContext) {
+        use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, point};
+        cx.update(register_workspace_keybindings);
+        let mut state = AppState::demo_agent_working(false);
+        state.scenes = vec![crate::state::SceneSummary {
+            id: "s1".into(),
+            name: "Scene 1".into(),
+            duration_secs: 5.0,
+            empty: true,
+        }];
+        state.settings.reduce_motion = true;
+        state.stage_mode = StageMode::Live;
+        state.drawer_open = true;
+        state.drawer_idle_rail = false;
+        state.timeline_open = true;
+        assert!(state.video_empty());
+
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            KinoWorkspaceView::with_exact_state(state, BundledFonts::default(), None, cx)
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let (vw, _vh) = cx.update(|window, _| {
+            let vp = window.viewport_size();
+            (f32::from(vp.width), f32::from(vp.height))
+        });
+        let margin = Geometry::page_margin_for_width(vw);
+        let gap = Geometry::panel_gap_for_width(vw);
+        let inner_w = (vw - 2.0 * margin).max(360.0);
+        let default_drawer_w = match Geometry::breakpoint_for_width(vw) {
+            Breakpoint::Wide => Geometry::clamp_drawer_width_wide(None, inner_w, gap),
+            _ => Geometry::clamp_drawer_width_medium(None, inner_w, gap),
+        };
+        // Drag starting from the middle of the gap seam between stage and sidebar.
+        let handle_x = vw - margin - default_drawer_w - gap * 0.5;
+        let handle_y = Geometry::TOPBAR_H + 160.0;
+
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::MouseMove(MouseMoveEvent {
+                    position: point(px(handle_x), px(handle_y)),
+                    pressed_button: None,
+                    modifiers: gpui::Modifiers::default(),
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                gpui::PlatformInput::MouseDown(MouseDownEvent {
+                    position: point(px(handle_x), px(handle_y)),
+                    modifiers: gpui::Modifiers::default(),
+                    button: MouseButton::Left,
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                gpui::PlatformInput::MouseMove(MouseMoveEvent {
+                    position: point(px(handle_x - 4.0), px(handle_y)),
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: gpui::Modifiers::default(),
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                gpui::PlatformInput::MouseMove(MouseMoveEvent {
+                    position: point(px(handle_x - 60.0), px(handle_y)),
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: gpui::Modifiers::default(),
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                gpui::PlatformInput::MouseUp(MouseUpEvent {
+                    position: point(px(handle_x - 60.0), px(handle_y)),
+                    modifiers: gpui::Modifiers::default(),
+                    button: MouseButton::Left,
+                    click_count: 1,
+                }),
+                cx,
+            );
+            window.draw(cx).clear(cx);
+        });
+
+        let expected_w = match Geometry::breakpoint_for_width(vw) {
+            Breakpoint::Wide => {
+                Geometry::clamp_drawer_width_wide(Some(default_drawer_w + 60.0), inner_w, gap)
+            }
+            _ => Geometry::clamp_drawer_width_medium(Some(default_drawer_w + 60.0), inner_w, gap),
+        };
+        view.read_with(cx, |v, _| {
+            let got = v
+                .state
+                .panel_sizes
+                .drawer_width
+                .expect("drawer_width set even when video_empty");
+            assert!(
+                (got - expected_w).abs() < 2.0,
+                "expected drawer_width ~{expected_w}, got {got}"
+            );
+        });
+    }
+
+    #[gpui::test]
     fn timeline_multi_select_and_shortcuts_edit_layers_and_shots(cx: &mut gpui::TestAppContext) {
         use crate::state::{LayerKind, TimelineLayer};
         cx.update(register_workspace_keybindings);
@@ -10015,5 +10764,118 @@ mod tests {
         view.read_with(cx, |v, _| {
             assert!(v.state.new_video_prompt.is_empty());
         });
+    }
+
+    #[gpui::test]
+    fn composer_queues_on_enter_and_steers_on_cmd_enter_while_working(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(register_workspace_keybindings);
+        let tmp =
+            std::env::temp_dir().join(format!("kino-shell-queue-steer-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio rt");
+        let mut cfg = kino_agent::ServiceConfig::new(&tmp);
+        cfg.no_outside = true;
+        let service = std::sync::Arc::new(kino_agent::AgentService::open(cfg).expect("service"));
+        let (bridge, mut cmd_rx) =
+            LiveDesktopBridge::new_test_capture(service, rt.handle().clone());
+
+        let mut state = AppState::demo_populated();
+        state.screen = AppScreen::YourVideo;
+        state.stage_mode = StageMode::Live;
+        state.drawer_open = true;
+        state.drawer_tab = DrawerTab::Chat;
+        state.voice.working = true;
+        state.voice.headline = "Working...".to_string();
+        let initial_msgs = state.chat_messages.len();
+
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut v =
+                KinoWorkspaceView::with_exact_state(state, BundledFonts::default(), None, cx);
+            v.live_bridge = Some(bridge);
+            v
+        });
+        view.update_in(cx, |v, window, cx| {
+            v.focus_text_field(ActiveTextField::ChatComposer, window, cx);
+            v.chat_draft = "add punchy beat cuts".to_string();
+            cx.notify();
+        });
+        cx.refresh().ok();
+
+        // Enter while working queues the prompt without interrupting the active turn.
+        cx.simulate_keystrokes("enter");
+        view.read_with(cx, |v, _| {
+            assert!(v.chat_draft.is_empty());
+            assert_eq!(v.state.chat_messages.len(), initial_msgs);
+            assert_eq!(v.state.queued_messages.len(), 1);
+            assert_eq!(v.state.queued_messages[0].text, "add punchy beat cuts");
+        });
+        assert!(matches!(
+            cmd_rx.try_recv().ok(),
+            Some(UiCommand::QueueChat { ref text, .. }) if text == "add punchy beat cuts"
+        ));
+
+        // Typing a second prompt and pressing Cmd+Enter immediately steers instead of queuing.
+        view.update(cx, |v, cx| {
+            v.chat_draft = "switch to darker lighting now".to_string();
+            cx.notify();
+        });
+        cx.simulate_keystrokes("cmd-enter");
+        view.read_with(cx, |v, _| {
+            assert!(v.chat_draft.is_empty());
+            assert_eq!(v.state.chat_messages.len(), initial_msgs + 1);
+            assert_eq!(
+                v.state.chat_messages.last().unwrap().text,
+                "switch to darker lighting now"
+            );
+            assert_eq!(v.state.voice.work_phase, "Steering agent");
+            // The previously queued item remains waiting in the queue.
+            assert_eq!(v.state.queued_messages.len(), 1);
+        });
+        assert!(matches!(
+            cmd_rx.try_recv().ok(),
+            Some(UiCommand::SteerChat { ref text, .. }) if text == "switch to darker lighting now"
+        ));
+
+        // Promoting the queued item removes it from queued_messages and sends SendQueuedChatNow.
+        let queued_id = view.read_with(cx, |v, _| v.state.queued_messages[0].id.clone());
+        view.update_in(cx, |v, window, cx| {
+            v.handle_drawer_event(DrawerEvent::SendQueuedNow(queued_id.clone()), window, cx);
+        });
+        view.read_with(cx, |v, _| {
+            assert!(v.state.queued_messages.is_empty());
+            assert_eq!(v.state.chat_messages.len(), initial_msgs + 2);
+            assert_eq!(
+                v.state.chat_messages.last().unwrap().text,
+                "add punchy beat cuts"
+            );
+        });
+        assert!(matches!(
+            cmd_rx.try_recv().ok(),
+            Some(UiCommand::SendQueuedChatNow { queued_id: ref id }) if id == &queued_id
+        ));
+
+        // Queueing and then removing drops the queued item cleanly and emits RemoveQueuedChat.
+        view.update_in(cx, |v, window, cx| {
+            v.chat_draft = "throwaway idea".to_string();
+            v.handle_drawer_event(DrawerEvent::QueueChat, window, cx);
+        });
+        let _ = cmd_rx.try_recv(); // QueueChat
+        let remove_id = view.read_with(cx, |v, _| v.state.queued_messages[0].id.clone());
+        view.update_in(cx, |v, window, cx| {
+            v.handle_drawer_event(DrawerEvent::RemoveQueued(remove_id.clone()), window, cx);
+        });
+        view.read_with(cx, |v, _| {
+            assert!(v.state.queued_messages.is_empty());
+        });
+        assert!(matches!(
+            cmd_rx.try_recv().ok(),
+            Some(UiCommand::RemoveQueuedChat { queued_id: ref id }) if id == &remove_id
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

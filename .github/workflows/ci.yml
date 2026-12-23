@@ -14,6 +14,8 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
+  # Nothing reads debug data here, and without it a build is quicker and its cache smaller.
+  CARGO_PROFILE_DEV_DEBUG: 0
 
 jobs:
   # Fast Linux checks: zero em dashes (U+2014), repo rules, and Rust formatting.
@@ -106,6 +108,7 @@ jobs:
           layers = {
               "kino-schema": 1,
               "kino-geom": 1,
+              "kino-program": 1,
               "kino-text": 1,
               "kino-anim": 1,
               "kino-audio-plan": 1,
@@ -207,6 +210,7 @@ jobs:
           cargo test --locked \
             -p kino-schema \
             -p kino-geom \
+            -p kino-program \
             -p kino-text \
             -p kino-anim \
             -p kino-audio-plan \
@@ -276,6 +280,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: agent-server-mcp-cli-macos-15
+          cache-on-failure: true
+
+      # Without it the tests of sounds and pictures written as code skip themselves.
+      - name: Build the script helper
+        run: |
+          mkdir -p target/debug
+          xcrun swiftc -O -framework AppKit -framework WebKit -framework CoreGraphics \
+            -framework Foundation -o target/debug/kino-script-host \
+            crates/kino-platform/swift/kino-script-host.swift
 
       - name: Test agent, server, MCP, and CLI crates
         run: |
@@ -286,9 +299,11 @@ jobs:
             -p kino-cli
 
       - name: Verify MCP 5,800-token budget and SHA-256 catalog hash
+        # The same crates as above, so nothing is built twice.
         run: |
-          cargo test --locked -p kino-mcp default_ten_tools_match_exact_catalog_and_token_budget -- --nocapture
-          cargo test --locked -p kino-mcp initialize_and_tools_list_return_exact_ten_tools_within_budget -- --nocapture
+          cargo test --locked -p kino-agent -p kino-server -p kino-mcp -p kino-cli --lib -- \
+            --nocapture default_ten_tools_match_exact_catalog_and_token_budget \
+            initialize_and_tools_list_return_exact_ten_tools_within_budget
 
   # Native GPUI desktop UI, unified binary dispatch, and headless Metal PNG snapshots.
   gpui-ui-snapshots:

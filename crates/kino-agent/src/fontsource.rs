@@ -1,5 +1,5 @@
-//! The Google (Fontsource) families of kino's font catalog (`backend/font-catalog.mjs`, Google
-//! part). The family list comes from `https://api.fontsource.org/v1/fonts?type=google` (12 MB at
+//! Google (Fontsource) families in kino's font catalog.
+//! The family list comes from `https://api.fontsource.org/v1/fonts?type=google` (12 MB at
 //! most) and is kept in `<data>/fonts/catalog.json` for a day (a failed refresh waits a day too,
 //! its error kept in the file); a family's faces and Unicode ranges come from
 //! `https://api.fontsource.org/v1/fonts/<id>` (8 MB at most), kept in
@@ -156,7 +156,7 @@ pub(crate) fn class_word(word: &str) -> Option<&'static str> {
         .or_else(|| CLASS_TAGS.iter().copied().find(|tag| *tag == lower))
 }
 
-/// `NAME_RULES` of `backend/font-classes.mjs`.
+/// Family-name pattern rules mapping font names to typographic classes.
 const NAME_RULES: &[(&str, &str)] = &[
     (
         "condensed",
@@ -194,7 +194,7 @@ const NAME_RULES: &[(&str, &str)] = &[
     ),
     (
         "grotesk",
-        r"grotesk|grotesque|archivo|schibsted|bricolage|hanken|instrument sans|familjen|host grotesk|anybody|darker grotesque",
+        r"grotesk|grotesque|archivo|schibsted|hanken|instrument sans|familjen|host grotesk|anybody|darker grotesque",
     ),
     (
         "humanist",
@@ -210,7 +210,7 @@ const NAME_RULES: &[(&str, &str)] = &[
     ),
     (
         "heavy",
-        r"\bblack\b|heavy|ultra|bowlby|alfa slab|dela gothic|rubik mono|climate crisis",
+        r"\bblack\b|heavy|ultra|\banton\b|bowlby|alfa slab|dela gothic|rubik mono|climate crisis",
     ),
 ];
 

@@ -1,5 +1,4 @@
-//! `track` and `pin` (`backend/agent/track-operation.mjs`, `backend/cutout/track.mjs`,
-//! `engine/pin.js`).
+//! `track` and `pin` object-tracking operations.
 //!
 //! track follows an object through a video layer's file with Apple Vision's VNTrackObjectRequest
 //! in the bundled kino-cutout helper: point or box is where it is at file second `at`, in % of the
@@ -19,6 +18,8 @@ use std::time::{Instant, UNIX_EPOCH};
 
 use kino_anim::playback::{media_frame_state, media_playback_range};
 use kino_anim::{EvalContext, evaluate_layer};
+use kino_geom::matrix::Affine2D;
+use kino_geom::{Surface, surface_point, surface_scale};
 use kino_ops::{media_id_from_source, world_matrix_of};
 use kino_platform::helpers::{CutoutEnginesInfo, HelperDiscovery, HelperKind, TrackedBox};
 use kino_schema::{Document, Layer, LayerPin, Scene, SceneTrack};
@@ -27,11 +28,20 @@ use sha2::{Digest, Sha256};
 
 use crate::AgentService;
 use crate::reach_ops::Reached;
+use crate::surface_track::{self, Followed, Pick};
 
 /// The footage ops that run on the kino-cutout helper (and pin, which follows a track).
-pub const FOOTAGE_OP_TYPES: &[&str] = &["track", "pin", "stabilize", "cut_out"];
+pub const FOOTAGE_OP_TYPES: &[&str] = &[
+    "track",
+    "pin",
+    "stabilize",
+    "cut_out",
+    "depth",
+    "lip_sync",
+    "pose",
+];
 
-/// Frames under this confidence hold the last good place (`engine/pin.js`).
+/// Frames under this confidence hold the last good place.
 pub const LOW_CONFIDENCE: f64 = 0.5;
 pub const MAX_PIN_SAMPLES: usize = 3600;
 pub const MAX_TRACKS: usize = 32;
@@ -49,23 +59,26 @@ const MAX_CACHED_TRACKS: usize = 200;
 pub fn help(op_type: &str) -> Option<&'static str> {
     Some(match op_type {
         "track" => {
-            "track {layer, at, point | box, name?}: follows an object through a video layer on this computer (Apple Vision, no download): point [x, y] or box [x, y, w, h] in % of the source frame where it is at file second at (look {mode:\"source\"} shows the frame); runs forward and back through the part of the file the layer plays and keeps the path on the scene as a track named name (default \"<layer> track\"); the receipt gives frames, confidence and where it fell under 0.5. Files up to 2048 px, 60 s a track."
+            "track {layer, at, point | box | surface | corners, name?}: follows an object through a video layer on this computer (Apple Vision, no download): point [x, y] or box [x, y, w, h] in % of the source frame where it is at file second at (look {mode:\"source\"} shows the frame); runs forward and back through the part of the file the layer plays and keeps the path on the scene as a track named name (default \"<layer> track\"); the receipt gives frames, confidence and where it fell under 0.5. Files up to 2048 px, 60 s a track. surface [x, y] is one spot on flat ground, a wall or a road (depth gives its lean), corners [[x, y] x4] the corners of a sign, screen, door or page, top left first and clockwise: these follow the flat surface itself in perspective, 30 s a track, and what is pinned to them lies on it."
         }
         "pin" => {
-            "pin {layer, to, offset?, scale?}: the layer follows the track named to: its center on the track's center plus offset [dx, dy] (scene pixels), growing with the object when scale is true; frames under 0.5 confidence hold the last good place (check track_lost names them); to null lets go."
+            "pin {layer, to, offset?, scale?, fill?}: the layer follows the track named to: its center on the track's center plus offset [dx, dy] (scene pixels), growing with the object when scale is true; frames under 0.5 confidence hold the last good place (check track_lost names them); to null lets go. On a surface track the layer is painted on the surface: its size, offset, rotation and moves are measured along it, and fill:true stretches it to the track's corners."
         }
         "stabilize" => crate::stabilize_op::help(),
         "cut_out" => crate::cutout_op::help(),
+        "depth" => crate::depth_op::help(),
+        "lip_sync" => crate::lip_sync_op::HELP,
+        "pose" => crate::pose_op::HELP,
         _ => return None,
     })
 }
 
-fn round(value: f64, places: i32) -> f64 {
+pub(crate) fn round(value: f64, places: i32) -> f64 {
     let scale = 10f64.powi(places);
     (value * scale).round() / scale
 }
 
-fn label(layer: &Layer) -> &str {
+pub(crate) fn label(layer: &Layer) -> &str {
     if layer.name.is_empty() {
         &layer.id
     } else {
@@ -93,6 +106,19 @@ pub fn hold_low_frames(samples: &[[f64; 6]]) -> Vec<[f64; 6]> {
             } else {
                 [s[0], last[1], last[2], last[3], last[4], s[5]]
             }
+        })
+        .collect()
+}
+
+/// A surface's rows with each unsure one replaced by the last sure one (the first one before any).
+fn hold_low_rows(samples: &[[f64; 6]], rows: &[Surface]) -> Vec<Surface> {
+    let sure = |i: usize| samples.get(i).is_some_and(|s| s[5] >= LOW_CONFIDENCE);
+    let first = (0..rows.len()).find(|i| sure(*i)).unwrap_or(0);
+    let mut last = first;
+    (0..rows.len())
+        .map(|i| {
+            last = if sure(i) { i } else { last };
+            rows[last]
         })
         .collect()
 }
@@ -134,7 +160,7 @@ fn at_scene(track: &SceneTrack) -> f64 {
 
 /// pin's copy of a track: its samples with low frames held, and the object's size at the
 /// track's start.
-fn pin_of(track: &SceneTrack, offset: [f64; 2], scale: bool) -> LayerPin {
+fn pin_of(track: &SceneTrack, offset: [f64; 2], scale: bool, fill: Option<[f64; 2]>) -> LayerPin {
     let start = at_scene(track);
     let base = track
         .samples
@@ -154,11 +180,13 @@ fn pin_of(track: &SceneTrack, offset: [f64; 2], scale: bool) -> LayerPin {
         scale,
         base,
         path: hold_low_frames(&track.samples),
+        surface: (track.surface.as_ref()).map(|rows| hold_low_rows(&track.samples, rows)),
+        fill,
         extra: Default::default(),
     }
 }
 
-fn scene_of<'a>(doc: &'a mut Document, op: &Value) -> Result<&'a mut Scene, String> {
+pub(crate) fn scene_of<'a>(doc: &'a mut Document, op: &Value) -> Result<&'a mut Scene, String> {
     let scene_id = op.get("sceneId").and_then(Value::as_str).unwrap_or("");
     doc.scenes
         .iter_mut()
@@ -166,7 +194,7 @@ fn scene_of<'a>(doc: &'a mut Document, op: &Value) -> Result<&'a mut Scene, Stri
         .ok_or_else(|| format!("No scene \"{scene_id}\"."))
 }
 
-fn layer_index(scene: &Scene, op: &Value, what: &str) -> Result<usize, String> {
+pub(crate) fn layer_index(scene: &Scene, op: &Value, what: &str) -> Result<usize, String> {
     let id = op
         .get("layerId")
         .and_then(Value::as_str)
@@ -231,8 +259,30 @@ pub fn pin(doc: &Document, op: &Value) -> Result<Reached, String> {
             label(layer)
         ));
     }
-    layer.pin = Some(pin_of(track, offset, op.get("scale") == Some(&json!(true))));
-    let mut note = format!("pin: \"{}\" follows track \"{}\"", label(layer), track.name);
+    let fill = match (op.get("fill") == Some(&json!(true)), track.page) {
+        (false, _) => None,
+        (true, Some(page)) => Some(page),
+        (true, None) => {
+            return Err(format!(
+                "pin fill needs a track made with corners [top left, top right, bottom right, bottom left]; \"{to}\" has none."
+            ));
+        }
+    };
+    layer.pin = Some(pin_of(
+        track,
+        offset,
+        op.get("scale") == Some(&json!(true)),
+        fill,
+    ));
+    let mut note = if track.surface.is_some() {
+        format!(
+            "pin: \"{}\" lies on \"{}\" in perspective; its own moves, size and rotation now happen on that surface",
+            label(layer),
+            track.name
+        )
+    } else {
+        format!("pin: \"{}\" follows track \"{}\"", label(layer), track.name)
+    };
     let low = low_runs(&track.samples, 0.3);
     if !low.is_empty() {
         note.push_str(&format!(
@@ -247,7 +297,7 @@ pub fn pin(doc: &Document, op: &Value) -> Result<Reached, String> {
 }
 
 /// The file box at file second `time`: straight between the track's frames.
-fn file_box_at(frames: &[[f64; 6]], time: f64) -> [f64; 6] {
+pub(crate) fn file_box_at(frames: &[[f64; 6]], time: f64) -> [f64; 6] {
     let first = frames[0];
     let last = frames[frames.len() - 1];
     if time <= first[0] {
@@ -272,6 +322,23 @@ fn subject_on_scene(
     rect: [f64; 4],
     source: (f64, f64),
 ) -> Option<[f64; 4]> {
+    let place = picture_on_scene(scene, layer, t, source)?;
+    let [x, y, w, h] = rect;
+    let corners = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)]
+        .map(|(u, v)| place.transform_point(u / 100.0, v / 100.0));
+    let xs = corners.map(|c| c.x);
+    let ys = corners.map(|c| c.y);
+    Some([
+        xs.iter().copied().fold(f64::INFINITY, f64::min),
+        ys.iter().copied().fold(f64::INFINITY, f64::min),
+        xs.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+        ys.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+    ])
+}
+
+/// Where the layer's picture is drawn on the scene at time `t`: takes shares of the picture (0 to
+/// 1 both ways) to scene pixels.
+fn picture_on_scene(scene: &Scene, layer: &Layer, t: f64, source: (f64, f64)) -> Option<Affine2D> {
     let ctx = EvalContext::layer_default();
     let eval = |l: &Layer| evaluate_layer(l, t, &ctx).unwrap_or_else(|_| l.clone());
     let at = eval(layer);
@@ -303,17 +370,7 @@ fn subject_on_scene(
     } else {
         (at.width, at.height, 0.0, 0.0)
     };
-    let [x, y, w, h] = rect;
-    let corners = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)]
-        .map(|(u, v)| matrix.transform_point(px + u / 100.0 * pw, py + v / 100.0 * ph));
-    let xs = corners.map(|c| c.x);
-    let ys = corners.map(|c| c.y);
-    Some([
-        xs.iter().copied().fold(f64::INFINITY, f64::min),
-        ys.iter().copied().fold(f64::INFINITY, f64::min),
-        xs.iter().copied().fold(f64::NEG_INFINITY, f64::max),
-        ys.iter().copied().fold(f64::NEG_INFINITY, f64::max),
-    ])
+    Some(matrix.multiply(Affine2D([pw, 0.0, 0.0, ph, px, py])))
 }
 
 /// The kino-cutout helper and what it can do, or the plain reason it cannot run here.
@@ -341,6 +398,7 @@ pub(crate) fn cutout_helper(
         "track" => info.track,
         "stabilize" => info.stabilize,
         "person" => info.person,
+        "depth" => info.depth,
         _ => info.subject,
     };
     if !able {
@@ -428,13 +486,13 @@ pub(crate) fn probe_video(path: &Path) -> Result<(u32, u32, f64), String> {
     }
 }
 
-fn track_size(width: u32, height: u32) -> (u32, u32) {
+pub(crate) fn track_size(width: u32, height: u32) -> (u32, u32) {
     let scale = (TRACK_SIDE / f64::from(width.max(height))).min(1.0);
     let even = |v: u32| (2.0 * (f64::from(v) * scale / 2.0).round()).max(2.0) as u32;
     (even(width), even(height))
 }
 
-fn decode_command(
+pub(crate) fn decode_command(
     source: &Path,
     seconds: f64,
     frames: usize,
@@ -606,9 +664,9 @@ fn backward(
         .collect())
 }
 
-struct MadeTrack {
+pub(crate) struct MadeTrack {
     fps: f64,
-    frames: Vec<[f64; 6]>,
+    pub(crate) frames: Vec<[f64; 6]>,
     seconds: f64,
     cached: bool,
 }
@@ -617,7 +675,7 @@ struct MadeTrack {
 /// `at`) from file second `from` to `to`, kept on disk by the file's size and modified time, the
 /// helper, the Mac and the request (`makeTrack`).
 #[allow(clippy::too_many_arguments)]
-fn make_track(
+pub(crate) fn make_track(
     helper: &Path,
     info: &CutoutEnginesInfo,
     source: &Path,
@@ -702,14 +760,233 @@ fn make_track(
     })
 }
 
-fn number_list(op: &Value, key: &str, len: usize) -> Option<Vec<f64>> {
+pub(crate) fn number_list(op: &Value, key: &str, len: usize) -> Option<Vec<f64>> {
     let items = op.get(key)?.as_array()?;
     let values: Vec<f64> = items.iter().filter_map(Value::as_f64).collect();
     (values.len() == len && items.len() == len && values.iter().all(|v| v.is_finite()))
         .then_some(values)
 }
 
-/// `track {layer, at, point | box, name?}` (`runTrack`).
+/// The spots that name a surface, in shares of the picture: one, or the four corners.
+fn surface_spots(op: &Value) -> Result<Option<Vec<[f64; 2]>>, String> {
+    let wrong = "track surface is one spot [x, y] on flat ground or a flat wall, and corners are the four corners [[x, y], ...] of a flat rectangle, top left first and clockwise, all in % of the source frame.";
+    let given = |key: &str| op.get(key).filter(|v| !v.is_null());
+    let spots = match (given("surface"), given("corners")) {
+        (None, None) => return Ok(None),
+        (Some(_), None) => {
+            let spot = number_list(op, "surface", 2).ok_or(wrong)?;
+            vec![[spot[0], spot[1]]]
+        }
+        (None, Some(corners)) => serde_json::from_value::<Vec<[f64; 2]>>(corners.clone())
+            .ok()
+            .filter(|c| c.len() == 4)
+            .ok_or(wrong)?,
+        (Some(_), Some(_)) => return Err("track takes surface or corners, not both.".into()),
+    };
+    if spots.iter().flatten().any(|v| !(-20.0..=120.0).contains(v)) {
+        return Err(wrong.into());
+    }
+    Ok(Some(
+        spots.iter().map(|[x, y]| [x / 100.0, y / 100.0]).collect(),
+    ))
+}
+
+/// Finds and follows the surface, or reads what the same request found before.
+async fn surface_rows(
+    svc: &AgentService,
+    file: PathBuf,
+    video: (u32, u32, f64),
+    spots: &[[f64; 2]],
+    [at, from, to]: [f64; 3],
+) -> Result<(f64, Followed), String> {
+    if to - from > surface_track::MAX_SECONDS {
+        return Err(format!(
+            "A surface is followed for at most {} s of the clip, and this layer plays {} s: split it and track the part that carries something.",
+            surface_track::MAX_SECONDS,
+            round(to - from, 1)
+        ));
+    }
+    let started = Instant::now();
+    let (w, h) = surface_track::small_size(video.0, video.1);
+    let small = |[x, y]: [f64; 2]| [x * w as f64, y * h as f64];
+    let pick = match spots {
+        [spot] => {
+            let near = crate::depth_op::nearness_at(svc, file.clone(), at).await;
+            Pick::Spot(
+                small(*spot),
+                near.map_err(|e| format!("track surface: {e}"))?,
+            )
+        }
+        _ => Pick::Corners(std::array::from_fn(|i| small(spots[i]))),
+    };
+    let rows = tokio::task::spawn_blocking(move || {
+        surface_track::follow_surface(&file, video, &pick, [at.clamp(from, to), from, to])
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| format!("track: {e}."))?;
+    Ok((round(started.elapsed().as_secs_f64(), 1), rows))
+}
+
+/// Places a followed surface on the scene and keeps it as a track.
+fn keep_surface(
+    mut document: Document,
+    op: &Value,
+    index: usize,
+    (at, source, seconds): (f64, (f64, f64), f64),
+    range: kino_anim::playback::MediaPlaybackRange,
+    spots: &[[f64; 2]],
+    followed: &Followed,
+) -> Result<Reached, String> {
+    let scene = scene_of(&mut document, op)?;
+    let layer = scene.layers[index].clone();
+    let source_at = |t: f64| media_frame_state(&layer, t).source_time;
+    let row_at = |second: f64| {
+        let begun = followed.rows.partition_point(|r| r.0 <= second + 0.0005);
+        followed.rows.get(begun.saturating_sub(1))
+    };
+    let shown = |t: f64, page: [f64; 2]| -> Option<(Surface, f64)> {
+        let (_, to, sure) = row_at(source_at(t))?;
+        let [a, b, c, d, e, f] = picture_on_scene(scene, &layer, t, source)?.0;
+        let (w, h) = (followed.size.0 as f64, followed.size.1 as f64);
+        let place = [a / w, b / w, c / h, d / h, e, f];
+        Some((surface_track::on_scene(to, place, page)?, *sure))
+    };
+    let fps = followed
+        .rows
+        .windows(2)
+        .next()
+        .map_or(30.0, |r| 1.0 / (r[1].0 - r[0].0));
+    let count = (((range.end - range.start) * fps).floor() as usize + 1).min(MAX_PIN_SAMPLES);
+    let times: Vec<f64> = (0..count).map(|i| range.start + i as f64 / fps).collect();
+    let off = |t: &f64| (source_at(*t) - at).abs();
+    let at_scene = (times.iter().copied())
+        .min_by(|a, b| off(a).total_cmp(&off(b)))
+        .unwrap_or(range.start);
+    // A pixel of the surface is a pixel of the scene where and when it was picked.
+    let big = shown(at_scene, [1.0, 1.0]).map_or(0.0, |(s, _)| surface_scale(&s));
+    if big <= 0.0 {
+        return Err(format!(
+            "\"{}\" has no size on the scene, so the surface has nowhere to go.",
+            label(&layer)
+        ));
+    }
+    let page = followed
+        .shape
+        .map_or([big, big], |shape| [big * shape.sqrt(), big / shape.sqrt()]);
+    let (mut samples, mut surface) = (Vec::with_capacity(count), Vec::with_capacity(count));
+    for t in times {
+        let Some((row, sure)) = shown(t, page) else {
+            continue;
+        };
+        let half = page.map(|v| {
+            if followed.shape.is_some() {
+                v / 2.0
+            } else {
+                50.0
+            }
+        });
+        let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+            .map(|(x, y)| surface_point(&row, x * half[0], y * half[1]));
+        let seen: Vec<(f64, f64)> = corners.iter().flatten().copied().collect();
+        let span = |of: fn(&(f64, f64)) -> f64| {
+            let (low, high) = seen
+                .iter()
+                .map(of)
+                .fold((f64::MAX, f64::MIN), |s, v| (s.0.min(v), s.1.max(v)));
+            (high - low).max(0.0)
+        };
+        samples.push([
+            round(t, 3),
+            round(row[2], 1),
+            round(row[5], 1),
+            round(span(|p| p.0), 1),
+            round(span(|p| p.1), 1),
+            round(sure, 2),
+        ]);
+        // Six figures: a hundredth of a pixel over a 2000 px layer.
+        surface.push(row.map(|v| format!("{v:.6e}").parse().unwrap_or(v)));
+    }
+    let name = track_name(op, &layer);
+    let track = SceneTrack {
+        name: name.clone(),
+        layer_id: Some(layer.id.clone()),
+        src: Some(layer.src.clone()),
+        at: Some(at),
+        samples: samples.clone(),
+        surface: Some(surface),
+        page: followed.shape.map(|_| page.map(|v| round(v, 1))),
+        extra: [("atScene".to_string(), json!(at_scene))].into(),
+    };
+    let pinned = keep_track(scene, track)?;
+    let mean = samples.iter().map(|s| s[5]).sum::<f64>() / samples.len().max(1) as f64;
+    let what = if spots.len() == 4 {
+        format!("a rectangle of {:.0} x {:.0} px", page[0], page[1])
+    } else {
+        "a flat surface".to_string()
+    };
+    let mut note = format!(
+        "track \"{name}\": {what} leaning {:.0} degrees from the camera, {} frames, confidence {}, {seconds} s; pin {{layer, to:\"{name}\"}} lays a layer on it, middle on the spot, {}",
+        followed.lean,
+        samples.len(),
+        round(mean, 2),
+        if spots.len() == 4 {
+            "and fill:true stretches it to the corners"
+        } else {
+            "at its own size there"
+        }
+    );
+    if !pinned.is_empty() {
+        note.push_str(&format!("; pinned {} follow it", pinned.join(", ")));
+    }
+    if followed.slides {
+        note.push_str("; the surface is nearly plain, so what lies on it can slide: watch it, or give corners with some of its edges inside");
+    }
+    let low = low_runs(&samples, 0.3);
+    if !low.is_empty() {
+        note.push_str(&format!(
+            "; lost at {}: what lies on it holds still there (it left the picture, or something covered it)",
+            low.join(", ")
+        ));
+    }
+    Ok(Reached {
+        document,
+        notes: vec![note],
+    })
+}
+
+fn track_name(op: &Value, layer: &Layer) -> String {
+    op.get("name")
+        .and_then(Value::as_str)
+        .filter(|n| !n.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("{} track", label(layer)))
+}
+
+/// Keeps the track in the scene, in place of one with its name, whose pins move over to it.
+/// Answers the names of those layers.
+fn keep_track(scene: &mut Scene, track: SceneTrack) -> Result<Vec<String>, String> {
+    let mut tracks = scene.tracks.take().unwrap_or_default();
+    tracks.retain(|t| t.name != track.name);
+    if tracks.len() >= MAX_TRACKS {
+        return Err(format!(
+            "A scene keeps at most {MAX_TRACKS} tracks; make one again under an old name to replace it."
+        ));
+    }
+    let mut pinned = Vec::new();
+    for item in scene.layers.iter_mut() {
+        if let Some(old) = item.pin.as_ref().filter(|p| p.track == track.name) {
+            let fill = old.fill.and(track.page);
+            item.pin = Some(pin_of(&track, old.offset, old.scale, fill));
+            pinned.push(format!("\"{}\"", label(item)));
+        }
+    }
+    tracks.push(track);
+    scene.tracks = Some(tracks);
+    Ok(pinned)
+}
+
+/// `track {layer, at, point | box | surface | corners, name?}` (`runTrack`).
 pub async fn track(svc: &AgentService, doc: &Document, op: &Value) -> Result<Reached, String> {
     let mut next = doc.clone();
     let scene = scene_of(&mut next, op)?;
@@ -727,7 +1004,9 @@ pub async fn track(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
         .and_then(Value::as_f64)
         .filter(|v| v.is_finite())
         .ok_or("track needs at: the second of the file where the object is.")?;
+    let spots = surface_spots(op)?;
     let rect = match (number_list(op, "box", 4), number_list(op, "point", 2)) {
+        _ if spots.is_some() => [0.0, 0.0, 100.0, 100.0],
         (Some(b), _) if b[2] > 0.0 && b[3] > 0.0 => [b[0], b[1], b[2], b[3]],
         (None, Some(p)) => {
             let x = (p[0] - POINT_BOX / 2.0).max(0.0);
@@ -782,6 +1061,13 @@ pub async fn track(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
             round(to, 2)
         ));
     }
+    let source = (f64::from(width), f64::from(height));
+    if let Some(spots) = spots {
+        let end = to.max(from + 0.05);
+        let video = (width, height, probed.2);
+        let (fps, rows) = surface_rows(svc, file, video, &spots, [at, from, end]).await?;
+        return keep_surface(next, op, index, (at, source, fps), range, &spots, &rows);
+    }
     let (helper, info) = cutout_helper(svc, "Object tracking", "track")?;
     let cache_dir = svc.config().data_dir.join("cache").join("tracks");
     let start_at = at.clamp(from, to);
@@ -808,7 +1094,7 @@ pub async fn track(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
             &layer,
             t,
             [x * 100.0, y * 100.0, w * 100.0, h * 100.0],
-            (f64::from(width), f64::from(height)),
+            source,
         ) else {
             continue;
         };
@@ -827,12 +1113,7 @@ pub async fn track(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
             label(&layer)
         ));
     }
-    let name = op
-        .get("name")
-        .and_then(Value::as_str)
-        .filter(|n| !n.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| format!("{} track", label(&layer)));
+    let name = track_name(op, &layer);
     // The scene time where the file shows `at` (the box the agent gave): the size pin scales from.
     let at_scene_time = samples
         .iter()
@@ -853,29 +1134,11 @@ pub async fn track(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
         src: Some(layer.src.clone()),
         at: Some(at),
         samples: samples.clone(),
+        surface: None,
+        page: None,
         extra,
     };
-    let mut tracks: Vec<SceneTrack> = scene
-        .tracks
-        .take()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|t| t.name != name)
-        .collect();
-    if tracks.len() >= MAX_TRACKS {
-        return Err(format!(
-            "A scene keeps at most {MAX_TRACKS} tracks; make one again under an old name to replace it."
-        ));
-    }
-    let mut pinned = Vec::new();
-    for item in scene.layers.iter_mut() {
-        if let Some(old) = item.pin.as_ref().filter(|p| p.track == name) {
-            item.pin = Some(pin_of(&track, old.offset, old.scale));
-            pinned.push(format!("\"{}\"", label(item)));
-        }
-    }
-    tracks.push(track);
-    scene.tracks = Some(tracks);
+    let pinned = keep_track(scene, track)?;
     let confidence = samples.iter().map(|s| s[5]).sum::<f64>() / samples.len() as f64;
     let mut note = format!(
         "track \"{name}\": {} frames at {} fps, confidence {}, {} s{}",

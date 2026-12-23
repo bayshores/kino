@@ -1,5 +1,5 @@
-//! The outline of a subject as vector paths, for cut_out output "outline"
-//! (`backend/cutout/outline.mjs`). Every `step`-th matte frame is made small (640 px on its long
+//! Vector path outline extraction for `cut_out` output `"outline"`. Every `step`-th matte
+//! frame is made small (640 px on its long
 //! side), the largest contour is traced by marching squares (the crossing placed by linear
 //! interpolation, so a steady matte gives a steady line) and simplified by Douglas-Peucker with
 //! the tolerance raised until it fits the point budget (240 by default), and the points become a

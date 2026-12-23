@@ -1,6 +1,6 @@
 # Footage: finding clips the person did not send
 
-Read when the person wants supplementary clips. kino searches Wikimedia Commons by default (needs Settings web search), scans shots and imports picks. Pass `source:"youtube"` (optional yt-dlp) or scan `yt:<id>` only when asked for external clips. Their own clips lead.
+Read when the person wants supplementary clips. kino searches Wikimedia Commons by default, scans shots and imports picks. Pass `source:"youtube"` (optional yt-dlp) or scan `yt:<id>` only when asked for external clips. Their own clips lead.
 
 ## Three calls
 
@@ -10,18 +10,28 @@ Read when the person wants supplementary clips. kino searches Wikimedia Commons 
 {"tool":"project","action":"import","file":"F1","options":{"shots":[1,2]}}
 ```
 
+Commons answers one line per clip (`commons:<id>`, title, length, size, license, author); `project {action:"import", file:"commons:<id>"}` adds it at 1080p or less with its credit (a Commons file page or file link works too; `.ogv` becomes MP4). Files Commons marks AI-made are left out. While Commons is busy, films of the Internet Archive are listed instead. A search that says animated, cartoon or 3D lists open animated films first (`archive:<item>`, whole films, its best copy up to 1080p, CC BY, credit kept): the place to get a character to cut out (cutout guide). Both searches come with one picture of the results, each tile marked with its code: look before you import or scan.
+
 1. `search`: Wikimedia Commons by default, or `source:"youtube"` when asked (up to 10 videos, `F1`, `F2`...). Edits, reactions, reviews, live and members-only drop; likely edits list last. `want` is saved.
-2. `scan` (`"top"`, `"F2"` or `"yt:<id>"`): downloads a 360p copy of the parts worth seeing (8 min; its most replayed parts and the chapters your words name; `from`/`to` one stretch; `whole:true` up to 30 min), then lists the 12 best shots. A scan past about 50 s answers with progress: send the call again. Saved shots rank against the newest `want`.
-3. `import`: the shots you pick become H.264 clips (1080p at most), each with its credit, ready for `compose {footage:[...]}` or `add_layer`. `F1.37` imports one shot; `from`/`to` a stretch of 60 s at most; 5 min a call, 15 min a project. A second import queues ("queued": repeat the call). One line per clip: its `clip:` reference, what it `says` or `heard`, or why none.
+2. `scan` (`"top"`, `"F2"` or `"yt:<id>"`): downloads a 360p copy of the parts worth seeing (8 min; its most replayed parts and the chapters your words name; `from`/`to` one stretch; `whole:true` up to 30 min), then lists the 12 best shots. A long scan answers `Not finished: 5:00 of 14:48 measured` with the shots so far: send the call again, it goes on from there. Saved shots rank against the newest `want`.
+3. `import`: the shots you pick become H.264 clips (1080p at most), each with its credit, ready for `compose {footage:[...]}` or `add_layer`. `F1.37` imports one shot; `from`/`to` a stretch of 180 s at most (1080p at most; each clip line gives its MB); 5 min a call, 15 min a project. A second import queues ("queued": repeat the call). One line per clip: its `clip:` reference, what it `says` or `heard`, or why none.
 
 Scans and clips are kept by video id and reused across projects; another project's F code or
-`clip:yt-<id>` imports under this project's own code. F numbers belong to one project, and a video found again keeps its number. An answer sent without `project=` starts with `Project <id> (the open one ...)`. `library {topic:"footage"}` lists found videos; `look {mode:"source", ref:"F1"}` shows a scan's stills (`F1.<shot>`): look before you pick.
+`clip:yt-<id>` imports under this project's own code. F numbers belong to one project, and a video found again keeps its number. An answer sent without `project=` starts with `Project <id> (the open one ...)`. `library {topic:"footage"}` lists found videos; `look {mode:"source", ref:"F1"}` shows the best 12 stills of a scan (`F1.<shot>`), and `page:1`, `page:2`, ... every shot in time order, 12 a page, also while the scan is unfinished: look before you pick.
+
+## 3D objects
+
+`library {"topic":"footage","kind":"model","search":"roman bust"}` finds free 3D models (statue, skull, car, shell) on Wikimedia Commons (scans, `.stl`), Smithsonian Open Access and Poly Haven (`.glb` with their colors), with one picture of them all. A line gives code, name, source, license, author, MB and triangles. Plain nouns work best, the thing last. `project {"action":"import","file":"polyhaven:marble_bust_01"}` (or `smithsonian:<id>`, `commons:<id>`, or its page) keeps the credit. Models over 64 MB are left out and counted.
+
+Then it goes into a GPU program with `models:{bust:"<its src>"}` ([models](models.md)), or a `.glb` into a script layer ([script-3d](script-3d.md)). Light it, cut it, melt it: a gray scan has a shape, the look is yours.
 
 ## Visual words, not names
 
 The image model never learned character names: `want:"<character>"` matches nothing. Describe what
 the camera sees (hair, clothes, the setting, the action: "white hair, dark coat, fight, close up") and put the names in `search`, where YouTube's titles carry them. A match shows only when the best shot clearly beats the rest; else
-the answer says "no visual match" and shots rank on motion, faces and clean frames.
+the answer says "No visual match" and shots rank on motion, faces and clean frames.
+
+An imported film is searched the same way: `library {"topic":"footage","scan":"film.mp4","want":"a man holding a long stick"}` answers its 6 best moments with file times, and `next:` draws 4 pictures around each. The model compares one still a second, so it finds who and what, not which way something moves: judge the movement on those pictures. The first search fetches the model (213 MB, once) and says so: send the same call again.
 
 ## Reading a scan
 

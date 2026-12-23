@@ -1,5 +1,4 @@
-//! Streaming PNG sequence encoder and deterministic ZIP archive builder (`zip` crate),
-//! matching `backend/zip.mjs` and `backend/png-sequence.mjs`.
+//! Streaming PNG sequence encoder and deterministic ZIP archive builder (`zip` crate).
 //!
 //! PNG frames are encoded in memory directly from `RgbaFrameBuffer` and streamed into the
 //! ZIP archive with zero temporary PNG files on disk.
@@ -22,7 +21,7 @@ pub const MAX_ZIP_ENTRIES: usize = 0xffff;
 /// Classic ZIP 4 GiB upper bound.
 pub const CLASSIC_ZIP_MAX_BYTES: u64 = 0x1_0000_0000;
 
-/// Deterministic DOS timestamp (`1980-01-01 00:00:00`) matching `backend/zip.mjs`.
+/// Deterministic DOS timestamp (`1980-01-01 00:00:00`).
 fn deterministic_zip_datetime() -> DateTime {
     DateTime::from_date_and_time(1980, 1, 1, 0, 0, 0).unwrap_or_default()
 }
@@ -374,7 +373,7 @@ where
     })
 }
 
-/// Stream existing files on disk into a deterministic uncompressed classic ZIP archive (`backend/zip.mjs`).
+/// Stream existing files on disk into a deterministic uncompressed classic ZIP archive.
 pub fn archive_files(
     entries: &[ZipFileEntry],
     output_path: impl AsRef<Path>,
@@ -471,7 +470,7 @@ pub fn archive_files(
     })
 }
 
-/// Archive rendered PNG frames `frame-000000.png..` from `directory` into `output_path` (`png-sequence.mjs`).
+/// Archive rendered PNG frames `frame-000000.png..` from `directory` into `output_path`.
 pub fn archive_png_sequence(
     directory: impl AsRef<Path>,
     frame_count: usize,

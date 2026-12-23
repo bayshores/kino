@@ -1,7 +1,5 @@
 //! Design tokens, all 5 looks (`crisp`, `editorial`, `bold`, `calm`, `data`), timing resolution,
 //! hold motion, backdrop builders, and shared layer/animation factories.
-//! Ported from `engine/blocks/tokens.js`, `engine/blocks/looks.js`, `engine/blocks/timing.js`,
-//! `engine/blocks/hold.js`, `engine/blocks/backdrop.js`, and `engine/blocks/build.js`.
 
 use std::collections::BTreeMap;
 
@@ -15,7 +13,7 @@ use crate::BlocksError;
 use crate::formats::{RectBox, frame_scale, is_portrait_frame, recommended_hold};
 
 // ---------------------------------------------------------------------------
-// Tokens (`engine/blocks/tokens.js`)
+// Tokens
 // ---------------------------------------------------------------------------
 
 pub const DURATION_MICRO: f64 = 0.14;
@@ -114,7 +112,7 @@ pub fn feel_of(feel: &str) -> f64 {
 }
 
 // ---------------------------------------------------------------------------
-// Looks (`engine/blocks/looks.js`)
+// Looks
 // ---------------------------------------------------------------------------
 
 /// All 5 classic built-in look names (kept for compatibility).
@@ -246,8 +244,7 @@ pub fn headline_floor(width: f64, height: f64) -> f64 {
     (base * frame_scale(width, height)).ceil().max(24.0)
 }
 
-/// Return one of the 5 built-in looks (`crisp`, `editorial`, `bold`, `calm`, `data`),
-/// matching `engine/blocks/looks.js` 1:1.
+/// Return one of the 5 built-in looks (`crisp`, `editorial`, `bold`, `calm`, `data`).
 pub fn look_of(name: Option<&str>) -> Result<LookSpec, BlocksError> {
     let key = name
         .map(str::trim)
@@ -818,7 +815,7 @@ pub fn look_of(name: Option<&str>) -> Result<LookSpec, BlocksError> {
     Ok(spec)
 }
 
-/// Deterministically pick a classic look from `seed`, matching `engine/blocks/looks.js` `seededLook`.
+/// Deterministically pick a classic look from `seed`.
 pub fn seeded_look(seed: u32) -> &'static str {
     let mut hash = (seed ^ 0x9e37_79b9).wrapping_mul(0x85eb_ca6b);
     hash = (hash ^ (hash >> 15)).wrapping_mul(0xc2b2_ae35);
@@ -919,7 +916,7 @@ pub fn style_for(
         };
     }
 
-    // Portrait scale overrides matching `engine/blocks/looks.js`
+    // Portrait scale overrides
     if is_portrait_frame(width, height) {
         let (p_disp, p_h1, p_h2, p_body, p_cap) = match spec.name.as_str() {
             "crisp" => (150.0, 112.0, 96.0, 44.0, 34.0),
@@ -962,7 +959,7 @@ pub fn style_for(
 }
 
 // ---------------------------------------------------------------------------
-// Timing (`engine/blocks/timing.js`)
+// Timing
 // ---------------------------------------------------------------------------
 
 /// Timing anchor parsed from `at` strings (`"1.5"`, `"2s"`, `"beat:4"`, `"cue:drop"`, `"after:0.2"`).
@@ -1099,7 +1096,7 @@ pub fn last_entrance_end(layers: &[Value]) -> f64 {
 }
 
 // ---------------------------------------------------------------------------
-// Hold & Backdrop (`engine/blocks/hold.js`, `engine/blocks/backdrop.js`)
+// Hold & Backdrop
 // ---------------------------------------------------------------------------
 
 /// Build a gentle continuous hold drift animation (slow zoom/float so beats never look frozen).
@@ -1260,7 +1257,7 @@ pub fn backdrop_layers(style: &ResolvedStyle, width: f64, height: f64, prefix: &
 }
 
 // ---------------------------------------------------------------------------
-// Shared build helpers (`engine/blocks/build.js`)
+// Shared build helpers
 // ---------------------------------------------------------------------------
 
 /// Round `v` to `digits` decimal places.
@@ -1269,7 +1266,7 @@ pub fn round_n(v: f64, digits: u32) -> f64 {
     (v * factor).round() / factor
 }
 
-/// Deterministic PRNG matching JS `seeded(seed)` (`(seed * 2654435761) >>> 0` then Mulberry32).
+/// Deterministic Mulberry32 PRNG seeded with Knuth multiplicative hashing (`seed.wrapping_mul(2654435761)`).
 pub fn seeded_rng(seed: u32) -> Mulberry32 {
     let mixed = seed.wrapping_mul(2654435761);
     Mulberry32::new(mixed)

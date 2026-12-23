@@ -1,4 +1,4 @@
-//! The face a text is really drawn in, said at the edit that names it (`face-at-call.mjs`). A family
+//! The face a text is really drawn in, said at the edit that names it. A family
 //! or weight that is not loaded draws in another face at the render (Inter, or the family's nearest
 //! weight). A face the project's imported fonts, kino's bundled fonts or kino's font cache already
 //! hold is set on the layer at once, a face kino's font catalog has at exactly the weight asked is
@@ -23,7 +23,7 @@ fn key(name: &str) -> String {
     name.trim().to_lowercase()
 }
 
-/// `familyKey` (textFacts.js): the first family of a list, unquoted, case ignored.
+/// `familyKey`: the first family of a list, unquoted, case ignored.
 fn family_key(family: &str) -> String {
     let first = family.split(',').next().unwrap_or_default().trim();
     let first = first.strip_prefix(['"', '\'']).unwrap_or(first);
@@ -52,7 +52,7 @@ fn style_word(style: kino_text::FontStyle) -> &'static str {
     }
 }
 
-/// A number as JavaScript prints it (800, 450.5).
+/// Formats a finite float cleanly (whole numbers without `.0`, e.g. `800`, `450.5`).
 fn js_number(n: f64) -> String {
     if n.fract() == 0.0 && n.abs() < 1e15 {
         format!("{}", n as i64)
@@ -306,16 +306,99 @@ pub(crate) fn face_at_call_notes<'a>(
     })
 }
 
+/// A sketch's document with the faces its edits name, fetched and set as a saved edit does, so an
+/// idea is judged in its own type.
+pub(crate) async fn with_faces(svc: &AgentService, before: &Document, after: Document) -> Document {
+    if !text_faces_changed(before, &after) {
+        return after;
+    }
+    let mut fonts = svc.base_fonts();
+    crate::stage_media::StageMedia::new(svc.media()).register_fonts(&mut fonts, &after);
+    let codes = AgentCodes::default();
+    let patches = Box::pin(load_faces(svc, before, &after, &mut fonts, &codes))
+        .await
+        .patches;
+    if patches.is_empty() {
+        return after;
+    }
+    let context = kino_ops::OperationContext::default();
+    kino_ops::apply_operations(&after, &patches, &context).map_or(after, |set| set.document)
+}
+
+/// The faces the sketches name that no font here draws, in one line, or None when all are here.
+pub(crate) fn missing_line<'a>(
+    svc: &AgentService,
+    before: &Document,
+    sketches: impl Iterator<Item = &'a Document>,
+) -> Option<String> {
+    let mut missing: Vec<String> = Vec::new();
+    for after in sketches.filter(|after| text_faces_changed(before, after)) {
+        let mut fonts = svc.base_fonts();
+        crate::stage_media::StageMedia::new(svc.media()).register_fonts(&mut fonts, after);
+        for (_, layer) in changed_faces(before, after) {
+            if let Some(off) = face_off(layer, &layer.font_family, &layer.font_source, &fonts) {
+                let one = format!("{} (drawn in {})", off.asked, off.drawn);
+                if !missing.contains(&one) {
+                    missing.push(one);
+                }
+            }
+        }
+    }
+    (!missing.is_empty())
+        .then(|| format!("Fonts that could not be loaded: {}.", missing.join(", ")))
+}
+
+/// What loading the changed faces came to: a line and an op for each one set, and the faces that
+/// are still missing with the layers that ask for them.
+#[derive(Default)]
+struct Loaded {
+    lines: Vec<String>,
+    patches: Vec<Value>,
+    missing: Vec<(String, Off, Vec<String>)>,
+}
+
 async fn notes_with(
     svc: &AgentService,
     before: &Document,
     after: &Document,
     fonts: &mut FontRegistry,
     codes: &AgentCodes,
-) -> (Vec<String>, Vec<Value>) {
-    let mut lines = Vec::new();
-    let mut patches = Vec::new();
-    let mut by_face: Vec<(String, Off, Vec<String>)> = Vec::new();
+) -> NotesAndPatches {
+    let Loaded {
+        mut lines,
+        patches,
+        missing,
+    } = load_faces(svc, before, after, fonts, codes).await;
+    for (_, off, refs) in missing {
+        let mut whose = refs.iter().take(4).cloned().collect::<Vec<_>>().join(", ");
+        if refs.len() > 4 {
+            whose.push_str(&format!(" and {} more", refs.len() - 4));
+        }
+        let verb = if refs.len() == 1 { "asks" } else { "ask" };
+        lines.push(format!(
+            "font: {whose} {verb} {}, not loaded: drawn in {} now{}; {}",
+            off.asked,
+            off.drawn,
+            loaded_weights(&off),
+            load_call(svc, &off, &refs).await
+        ));
+    }
+    lines.truncate(MOST_LINES);
+    (lines, patches)
+}
+
+async fn load_faces(
+    svc: &AgentService,
+    before: &Document,
+    after: &Document,
+    fonts: &mut FontRegistry,
+    codes: &AgentCodes,
+) -> Loaded {
+    let Loaded {
+        mut lines,
+        mut patches,
+        missing: mut by_face,
+    } = Loaded::default();
     for (scene, layer) in changed_faces(before, after) {
         let Some(off) = face_off(layer, &layer.font_family, &layer.font_source, fonts) else {
             continue;
@@ -384,20 +467,9 @@ async fn notes_with(
             None => by_face.push((face_key, off, vec![name])),
         }
     }
-    for (_, off, refs) in by_face {
-        let mut whose = refs.iter().take(4).cloned().collect::<Vec<_>>().join(", ");
-        if refs.len() > 4 {
-            whose.push_str(&format!(" and {} more", refs.len() - 4));
-        }
-        let verb = if refs.len() == 1 { "asks" } else { "ask" };
-        lines.push(format!(
-            "font: {whose} {verb} {}, not loaded: drawn in {} now{}; {}",
-            off.asked,
-            off.drawn,
-            loaded_weights(&off),
-            load_call(svc, &off, &refs).await
-        ));
+    Loaded {
+        lines,
+        patches,
+        missing: by_face,
     }
-    lines.truncate(MOST_LINES);
-    (lines, patches)
 }

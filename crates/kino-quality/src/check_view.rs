@@ -1,16 +1,19 @@
 //! Unified scene Check View with `rayon` parallel sampling, `stillKey` caching,
 //! linked component expansion, text `inkBox` calculation, and query/analysis helpers.
-//!
-//! Ports `engine/quality/checkView.js`, `checkViewQueries.js`, `textFacts.js`, and `analysis.js`.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use kino_anim::{
     AnimationTreeEntry, BACKGROUND_OWNER_ID, EffectKind, EvalContext, ExpandComponentsOptions,
-    animation_tree_entries, background_layer, easing_at, effect_definition, effects_at,
-    evaluate_layer, expand_components, is_animation_enabled, loops, mask_style, media_frame_state,
-    resolve_playback, total_unit_delay, unit_delay, visible_by_operations,
+    PROGRAM_EFFECT, animation_tree_entries, background_layer, definition_of, easing_at, effects_at,
+    evaluate_layer, expand_components, is_animation_enabled, is_nested_scene, loops, mask_style,
+    media_shown, nested_camera, resolve_playback, runs_on, scene_camera, total_unit_delay,
+    unit_delay, visible_by_operations,
 };
+use kino_geom::camera::{CameraState, camera_blur_at};
+use kino_geom::room::{seen_by, turn_in_room};
+use kino_geom::tilt::{TiltState, has_tilt};
 use kino_geom::{Affine2D, LayerTransform, layer_matrix, parse_hex_color};
 use kino_schema::{
     Animation, AnimationFillMode, ClipLink, Cue, CueKind, Document, EasingSpec, Layer, LayerRole,
@@ -25,21 +28,23 @@ use kino_text::{
 use rayon::prelude::*;
 use serde_json::Value;
 
+use crate::drawn_cuts::with_drawn;
+use crate::programs::ProgramReport;
 use crate::types::{
     DoodleFrom, DrawnInfo, FontFacts, ItemSamples, ItemShadow, ItemSource, ItemStroke,
     QualityError, Rect, SampleRun, SubjectSamples, TextLineInfo, TweenSource, ViewBehavior,
     ViewEffect, ViewMove, ViewRetime, ViewTween, WrapWidths, role_str,
 };
 
-/// Default sampling frame rate for CheckView (`checkView.js DEFAULT_FPS`).
+/// Default sampling frame rate for CheckView.
 pub const DEFAULT_FPS: f64 = 30.0;
-/// Above this many layer-samples (`layers * times`), auto-drop to 15 fps (`checkView.js`).
+/// Above this many layer-samples (`layers * times`), auto-drop to 15 fps.
 pub const MAX_EVALUATIONS: usize = 1_000_000;
 /// Margin around animation edges where `stillKey` forces fresh evaluation.
 const STILL_MARGIN: f64 = 0.002;
-/// Planned stills count for at most this many seconds per scene (`analysis.js REST_MOST`).
+/// Planned stills count for at most this many seconds per scene.
 pub const REST_MOST: f64 = 4.0;
-/// Footage behind a full-frame tint this dark or darker is wallpaper (`checkViewQueries.js`).
+/// Footage behind a full-frame tint this dark or darker is wallpaper.
 const DIMMED: f64 = 0.35;
 const FULL_FRAME: f64 = 0.9;
 
@@ -93,12 +98,17 @@ pub struct ViewItem {
     pub role: Option<String>,
     pub perpetual: bool,
     pub scene_camera: bool,
+    /// Stands in a place the scene's camera moves through, so its boxes are where the camera
+    /// shows it and moving it on the canvas is not how to place it.
+    pub in_room: bool,
     pub loops: bool,
     pub allow_overlap: bool,
     pub blend_mode: String,
     pub move_id: Option<String>,
     pub overlay: bool,
     pub cutout_of: Option<String>,
+    /// The clip this is without its subject (`cut_out {output:"background"}`).
+    pub background_of: Option<String>,
     pub subject_box: Option<[f64; 4]>,
     pub z: usize,
     pub parent_id: Option<String>,
@@ -159,6 +169,12 @@ pub struct CheckView {
     pub rhythm: Option<Rhythm>,
     pub background: Option<Paint>,
     pub audio: bool,
+    /// The layers GPU programs read as pictures: (the layer with the program, the layer it reads).
+    pub program_inputs: Vec<(String, String)>,
+    /// The texts among them, however many programs pass them on: (the layer with the program, the text).
+    pub program_texts: Vec<(String, String)>,
+    /// The words programs draw from hidden text layers (`programs.rs`).
+    pub program_prints: Vec<crate::programs::ProgramPrint>,
     pub items: Vec<ViewItem>,
     pub tweens: Vec<ViewTween>,
     pub effects: Vec<ViewEffect>,
@@ -167,13 +183,15 @@ pub struct CheckView {
     pub assertions: Vec<SceneAssertion>,
     pub rests: Vec<SceneRest>,
     pub moves: Vec<ViewMove>,
+    /// What the scene's programs do, measured on pictures (`programs.rs`). `None` until drawn.
+    pub programs: Option<Arc<ProgramReport>>,
     by_id: HashMap<String, usize>,
     direct_items: HashMap<String, usize>,
     layers_by_id: HashMap<String, usize>,
     tweens_by_item: HashMap<String, Vec<usize>>,
 }
 
-/// Aggregated motion starting at one time on one item (`analysis.js motions`).
+/// Aggregated motion starting at one time on one item.
 #[derive(Debug, Clone)]
 pub struct MotionGroup {
     pub item_id: String,
@@ -186,14 +204,14 @@ pub struct MotionGroup {
     pub tween_indices: Vec<usize>,
 }
 
-/// One section `{start, end}` in seconds (`analysis.js sections`).
+/// One section `{start, end}` in seconds.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SceneSection {
     pub start: f64,
     pub end: f64,
 }
 
-/// Easing curve characteristics (`checkView.js curveOf`).
+/// Easing curve characteristics.
 #[derive(Debug, Clone, Copy, Default)]
 struct CurveInfo {
     overshoots: bool,
@@ -224,6 +242,9 @@ struct LocalEval {
     text_index: i16,
     line_set: i16,
     visible: bool,
+    z: f64,
+    /// How it is turned in the room its scene's camera looks at.
+    tilt: Option<TiltState>,
     #[allow(dead_code)]
     width: f64,
     #[allow(dead_code)]
@@ -262,6 +283,9 @@ fn curve_of(easing: &EasingSpec, intensity: u32) -> CurveInfo {
             };
         }
     }
+    // The name is read once, not at each of the 99 steps.
+    let known = easing.normalize();
+    let easing = known.as_ref().unwrap_or(easing);
     let mut overshoots = false;
     let mut straight = true;
     let mut wobbles = false;
@@ -435,14 +459,15 @@ fn steady_effect(anim: &Animation) -> bool {
     if e.behavior.is_some() {
         return false;
     }
-    let Ok(def) = effect_definition(&e.effect) else {
+    let Ok(def) = definition_of(e) else {
         return false;
     };
     if def.kind != EffectKind::Ranged {
         return false;
     }
     let Some(from) = &e.from else {
-        return false;
+        // Settings that hold still say nothing about a program: its pictures do (`programs.rs`).
+        return e.effect == PROGRAM_EFFECT;
     };
     from.iter().all(|(k, v)| e.to.get(k) == Some(v))
 }
@@ -839,10 +864,9 @@ fn format_counter_value(fmt: &CounterFmt, val: f64) -> String {
     }
 }
 
-/// How long a Change text's effect plays on `text` (textChange.js textEffectLength): its duration
-/// plus the delay before its last unit, the units counted on the layer's text laid out with the
-/// check's fonts (textUnitCount, as counterSchedule.js textScheduleAt counts them), only for an
-/// effect with a stagger.
+/// How long a Change text's effect plays on `text`: its duration
+/// plus the delay before its last unit, counting text units laid out with the check's fonts,
+/// only for an effect with a stagger.
 fn text_effect_total_len(
     layer: &Layer,
     effect: Option<&kino_schema::TextEffect>,
@@ -864,7 +888,7 @@ fn text_effect_total_len(
     } else {
         1
     };
-    // textTiming.js totalUnitDelay: none under a range, the effect's own delays, else the stagger.
+    // Total unit delay: none under a range, the effect's own delays, else the stagger.
     if ef
         .range
         .as_ref()
@@ -900,9 +924,8 @@ pub fn has_text_changes(layer: &Layer) -> bool {
         })
 }
 
-/// The words a text layer shows at scene `time`, after its Change texts and Counters
-/// (textChangeDraw.js shownTextAt). `fonts` counts the units that stagger an effect, as the
-/// original measures them.
+/// The words a text layer shows at scene `time`, after its Change texts and Counters.
+/// `fonts` counts the units that stagger an effect.
 pub fn shown_text_at(layer: &Layer, time: f64, fonts: Option<&FontRegistry>) -> String {
     if !has_text_changes(layer) {
         return layer.text.clone();
@@ -1141,24 +1164,69 @@ fn font_facts_for(layer: &Layer, fonts: Option<&FontRegistry>) -> Option<FontFac
     })
 }
 
+fn world_corners(matrix: &Affine2D, rect: Rect) -> [[f64; 2]; 4] {
+    [
+        (rect.x0, rect.y0),
+        (rect.x1, rect.y0),
+        (rect.x1, rect.y1),
+        (rect.x0, rect.y1),
+    ]
+    .map(|(x, y)| {
+        let p = matrix.transform_point(x, y);
+        [p.x, p.y]
+    })
+}
+
+fn box_of(points: &[[f64; 2]]) -> Rect {
+    let start = Rect::new(
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    );
+    points.iter().fold(start, |b, [x, y]| {
+        Rect::new(b.x0.min(*x), b.y0.min(*y), b.x1.max(*x), b.y1.max(*y))
+    })
+}
+
 fn world_box(matrix: &Affine2D, rect: Rect) -> Rect {
-    let corners = [
-        matrix.transform_point(rect.x0, rect.y0),
-        matrix.transform_point(rect.x1, rect.y0),
-        matrix.transform_point(rect.x0, rect.y1),
-        matrix.transform_point(rect.x1, rect.y1),
-    ];
-    let mut x0 = f64::INFINITY;
-    let mut y0 = f64::INFINITY;
-    let mut x1 = f64::NEG_INFINITY;
-    let mut y1 = f64::NEG_INFINITY;
-    for p in corners {
-        x0 = x0.min(p.x);
-        y0 = y0.min(p.y);
-        x1 = x1.max(p.x);
-        y1 = y1.max(p.y);
-    }
-    Rect::new(x0, y0, x1, y1)
+    box_of(&world_corners(matrix, rect))
+}
+
+/// Where the scene's camera shows a layer's corners: the box, how large it is drawn beside its
+/// own size, the slant of its top edge and the blur of its lens. None when it is behind the eye.
+fn through_camera(
+    camera: &CameraState,
+    (width, height): (f64, f64),
+    corners: [[f64; 2]; 4],
+    middle: [f64; 2],
+    z: f64,
+    tilt: Option<&TiltState>,
+) -> Option<(Rect, f64, f64, f64)> {
+    let turned = tilt.map(turn_in_room);
+    let placed = corners.map(|[x, y]| {
+        let flat = [x - middle[0], y - middle[1], 0.0, 1.0];
+        let [dx, dy, dz, _] = turned
+            .as_ref()
+            .map_or(flat, |turn| turn.transform_vec4(flat));
+        [middle[0] + dx, middle[1] + dy, z + dz]
+    });
+    let seen = seen_by(camera, width, height, &placed)?;
+    let rect = box_of(&seen.outline);
+    // Far off the frame is far enough: a floor under the eye has no end.
+    let keep = |v: f64, size: f64| v.clamp(-4.0 * size, 5.0 * size);
+    let rect = Rect::new(
+        keep(rect.x0, width),
+        keep(rect.y0, height),
+        keep(rect.x1, width),
+        keep(rect.y1, height),
+    );
+    let slant = match seen.outline.as_slice() {
+        [a, b, ..] => (b[1] - a[1]).atan2(b[0] - a[0]),
+        _ => 0.0,
+    };
+    let blur = camera_blur_at(camera, [width, height], [middle[0], middle[1], z]);
+    Some((rect, seen.scale, slant, blur))
 }
 
 fn local_matrix_of(layer: &Layer) -> Affine2D {
@@ -1248,10 +1316,15 @@ fn change_windows(layer: &Layer, flat: &[AnimationTreeEntry]) -> Option<Vec<Chan
     Some(windows)
 }
 
-fn still_key(layer: &Layer, windows: Option<&[ChangeWindow]>, time: f64) -> Option<u64> {
+fn still_key(
+    layer: &Layer,
+    windows: Option<&[ChangeWindow]>,
+    time: f64,
+    scene_end: f64,
+) -> Option<u64> {
     let windows = windows?;
     let clock = resolve_playback(layer, time);
-    let media_vis = media_frame_state(layer, clock.time).visible;
+    let media_vis = media_shown(layer, clock.time, Some(scene_end));
     let mut key: u64 = ((clock.visible as u64) << 1) | (media_vis as u64);
     for (idx, w) in windows.iter().enumerate() {
         if clock.time >= w.from && clock.time <= w.to {
@@ -1271,6 +1344,7 @@ fn can_fast_eval(layer: &Layer) -> bool {
     if layer.pin.is_some()
         || layer.text_loop.is_some()
         || !layer.playback_windows.is_empty()
+        || !layer.time_bends.is_empty()
         || layer.layer_type == LayerType::Component
     {
         return false;
@@ -1318,10 +1392,10 @@ fn can_fast_eval(layer: &Layer) -> bool {
     true
 }
 
-fn eval_simple_layer(layer: &Layer, time: f64) -> Layer {
+fn eval_simple_layer(layer: &Layer, time: f64, scene_end: f64) -> Layer {
     let mut out = layer.clone();
     let clock = resolve_playback(layer, time);
-    let media_vis = media_frame_state(layer, clock.time).visible;
+    let media_vis = media_shown(layer, clock.time, Some(scene_end));
     out.visible = layer.visible
         && clock.visible
         && media_vis
@@ -1414,6 +1488,7 @@ fn eval_simple_layer(layer: &Layer, time: f64) -> Layer {
 fn eval_local_state(
     layer: &Layer,
     time: f64,
+    scene_end: f64,
     fonts: Option<&FontRegistry>,
     fast: bool,
     has_smear: bool,
@@ -1422,12 +1497,13 @@ fn eval_local_state(
     line_sets: &mut Vec<(String, Vec<TextLineInfo>)>,
 ) -> LocalEval {
     let mut state = if fast {
-        eval_simple_layer(layer, time)
+        eval_simple_layer(layer, time, scene_end)
     } else {
         let eval_ctx = EvalContext {
             unit_index: 0,
             unit_count: 1,
             fonts,
+            scene_end: Some(scene_end),
             ..EvalContext::default()
         };
         evaluate_layer(layer, time, &eval_ctx).unwrap_or_else(|_| {
@@ -1569,6 +1645,7 @@ fn eval_local_state(
                 unit_index: u_idx,
                 unit_count,
                 fonts,
+                scene_end: Some(scene_end),
                 ..EvalContext::default()
             };
             let Ok(mut u_state) = evaluate_layer(layer, time, &u_ctx) else {
@@ -1667,6 +1744,13 @@ fn eval_local_state(
         text_index,
         line_set: line_set_idx,
         visible: shown,
+        z: finite(state.z, 0.0),
+        tilt: Some(TiltState {
+            rotate_x: state.rotate_x.unwrap_or(0.0),
+            rotate_y: state.rotate_y.unwrap_or(0.0),
+            ..TiltState::default()
+        })
+        .filter(has_tilt),
         width: finite(state.width, 0.0),
         height: finite(state.height, 0.0),
     }
@@ -1804,6 +1888,25 @@ fn unit_spread(layer: &Layer, anim: &TimedAnimation, fonts: Option<&FontRegistry
         .max(0.0)
 }
 
+/// The rows `cut_out` keeps of where its subject is: scene second, left, top, right, bottom in
+/// shares of the layer's box.
+fn subject_path(layer: &Layer) -> Vec<[f64; 5]> {
+    let rows = layer.extra.get("subjectPath");
+    rows.and_then(|rows| serde_json::from_value(rows.clone()).ok())
+        .unwrap_or_default()
+}
+
+/// Where the subject is at a time of the scene, straight between the rows of its path.
+fn subject_at(path: &[[f64; 5]], time: f64) -> Option<[f64; 4]> {
+    let after = path.partition_point(|row| row[0] < time);
+    let to = path.get(after).or(path.last())?;
+    let from = &path[after.saturating_sub(1)];
+    let share = ((time - from[0]) / (to[0] - from[0]).max(1e-6)).clamp(0.0, 1.0);
+    Some(std::array::from_fn(|i| {
+        from[i + 1] + (to[i + 1] - from[i + 1]) * share
+    }))
+}
+
 /// Builds the unified `CheckView` for `scene_id` in `document`, expanding linked components,
 /// evaluating layers in parallel with `rayon`, and caching unchanged intervals via `stillKey`.
 pub fn create_check_view(
@@ -1819,9 +1922,13 @@ pub fn create_check_view(
 
     let expand_opts = ExpandComponentsOptions {
         fonts: options.fonts,
+        camera: true,
         ..ExpandComponentsOptions::default()
     };
-    let expanded = expand_components(document, scene_id, &expand_opts)?;
+    let mut expanded = expand_components(document, scene_id, &expand_opts)?;
+    let (eyes, seen): (Vec<Layer>, Vec<Layer>) =
+        (expanded.layers.into_iter()).partition(|l| l.layer_type == LayerType::Camera);
+    expanded.layers = seen;
     let visual_layers: Vec<&Layer> = expanded
         .layers
         .iter()
@@ -1992,7 +2099,7 @@ pub fn create_check_view(
                 let mut still_cache: HashMap<u64, LocalEval> = HashMap::new();
                 let mut evals = Vec::with_capacity(count);
                 for &t in &times {
-                    if let Some(sk) = still_key(layer, windows.as_deref(), t) {
+                    if let Some(sk) = still_key(layer, windows.as_deref(), t, duration) {
                         if let Some(cached) = still_cache.get(&sk) {
                             evals.push(cached.clone());
                             continue;
@@ -2000,6 +2107,7 @@ pub fn create_check_view(
                         let val = eval_local_state(
                             layer,
                             t,
+                            duration,
                             fonts_opt,
                             fast,
                             has_smear,
@@ -2013,6 +2121,7 @@ pub fn create_check_view(
                         evals.push(eval_local_state(
                             layer,
                             t,
+                            duration,
                             fonts_opt,
                             fast,
                             has_smear,
@@ -2045,6 +2154,50 @@ pub fn create_check_view(
         })
         .collect();
 
+    // What the scene's camera shows of each layer is where the checks look; a flat layer, and all
+    // in it, stays on the canvas.
+    let rig = (document.scenes.iter())
+        .find(|s| s.id == scene_id)
+        .filter(|s| (s.layers.iter()).any(|l| l.layer_type == LayerType::Camera && l.visible));
+    let cameras: Vec<Option<CameraState>> = (times.iter())
+        .map(|t| scene_camera(rig?, *t, fonts_opt).ok().flatten())
+        .collect();
+    // A nested scene with a camera of its own is a place inside this one: the camera at each time.
+    let lenses: Vec<Option<Vec<Option<CameraState>>>> = (ordered_layers.iter())
+        .map(|layer| {
+            let own = || (eyes.iter()).filter(|e| e.parent_id.as_deref() == Some(&layer.id));
+            if !is_nested_scene(layer) || own().next().is_none() {
+                return None;
+            }
+            let size = (layer.width, layer.height);
+            let at = |t: &f64| nested_camera(own(), size, *t, fonts_opt).ok().flatten();
+            Some(times.iter().map(at).collect())
+        })
+        .collect();
+    // Whether a camera moves the layer, and the nested place it is in.
+    let mut in_room = Vec::with_capacity(ordered_layers.len());
+    let mut place_of: Vec<Option<usize>> = Vec::with_capacity(ordered_layers.len());
+    for (z, layer) in ordered_layers.iter().enumerate() {
+        let place = parent_indices[z].filter(|pz| lenses[*pz].is_some());
+        let around: bool = parent_indices[z].is_none_or(|pz| place.is_some() || in_room[pz]);
+        let behind = layer.extra.get("componentBackground") == Some(&Value::Bool(true));
+        let behind = layer.id == BACKGROUND_OWNER_ID || (place.is_some() && behind);
+        in_room.push(around && !layer.flat && !behind);
+        place_of.push(place.or_else(|| parent_indices[z].and_then(|pz| place_of[pz])));
+    }
+    // A place a program draws is all around the camera: wherever that looks, it fills the picture.
+    let drawn_place: Vec<bool> = (ordered_layers.iter())
+        .map(|layer| {
+            layer.animations.iter().any(|animation| match animation {
+                Animation::Effect(e) => {
+                    e.enabled != Some(false)
+                        && e.code.as_deref().is_some_and(kino_program::is_place)
+                }
+                _ => false,
+            })
+        })
+        .collect();
+
     // Phase 3: Parallelize world-transform & opacity propagation across timestamps using `rayon`.
     // For each timestamp `t_idx`, iterate items in paint order (0..num_items).
     let num_items = ordered_layers.len();
@@ -2067,14 +2220,19 @@ pub fn create_check_view(
             let mut matrices = vec![Affine2D::IDENTITY; num_items];
             let mut alphas = vec![0.0_f64; num_items];
             let mut blurs = vec![0.0_f64; num_items];
+            let mut depths = vec![0.0_f64; num_items];
             let mut out = Vec::with_capacity(num_items);
 
             for z in 0..num_items {
                 let local = &per_layer_local[z].1[t_idx];
-                let (p_mat, p_alpha, p_blur) = match parent_indices[z] {
-                    Some(pz) => (matrices[pz], alphas[pz], blurs[pz]),
-                    None => (Affine2D::IDENTITY, 1.0, 0.0),
+                let lens = |z: usize| lenses[z].as_ref().and_then(|at| at[t_idx].as_ref());
+                let (p_mat, p_depth) = match parent_indices[z] {
+                    Some(pz) if lens(pz).is_none() => (matrices[pz], depths[pz]),
+                    // What is in a place is laid out in the place's own scene.
+                    _ => (Affine2D::IDENTITY, 0.0),
                 };
+                let (p_alpha, p_blur) =
+                    parent_indices[z].map_or((1.0, 0.0), |pz| (alphas[pz], blurs[pz]));
                 let world_mat = p_mat.multiply(local.local_matrix);
                 let alpha = if local.visible && p_alpha > 0.0 {
                     p_alpha * local.local_alpha
@@ -2086,10 +2244,12 @@ pub fn create_check_view(
                 alphas[z] = alpha;
                 blurs[z] = blur;
 
-                let wb = match local.parent_space_box {
-                    Some(pbox) => world_box(&p_mat, pbox),
-                    None => world_box(&world_mat, local.local_box),
+                let corners = match local.parent_space_box {
+                    Some(pbox) => world_corners(&p_mat, pbox),
+                    None => world_corners(&world_mat, local.local_box),
                 };
+                let mut wb = box_of(&corners);
+                depths[z] = local.z + p_depth;
                 let m = world_mat.0;
                 let pm = p_mat.0;
                 let p_scale = (pm[0] * pm[3] - pm[1] * pm[2]).abs().sqrt();
@@ -2099,12 +2259,59 @@ pub fn create_check_view(
                 };
                 let blur = p_blur + local.local_blur + local.local_smear * scale;
                 blurs[z] = blur;
-                let turn = m[1].atan2(m[0]);
-                let drawn_opacity = if ordered_layers[z].is_mask {
+                let mut turn = m[1].atan2(m[0]);
+                let mut drawn_opacity = if ordered_layers[z].is_mask {
                     0.0
                 } else {
                     alpha
                 };
+                let (mut scale, mut blur) = (scale, blur);
+                // Through the camera of the place it is in, then of the place that one is in, and
+                // last through the scene's own.
+                let (mut at, mut corners) = (z, corners);
+                loop {
+                    let (mut place, mut moved) = (place_of[at], in_room[at]);
+                    // A place whose camera is off is a plain group.
+                    while let Some(off) = place.filter(|pz| lens(*pz).is_none()) {
+                        moved &= in_room[off];
+                        place = place_of[off];
+                    }
+                    let (camera, size) = match place {
+                        Some(pz) => (
+                            lens(pz),
+                            (ordered_layers[pz].width, ordered_layers[pz].height),
+                        ),
+                        None => (cameras[t_idx].as_ref(), (expanded.width, expanded.height)),
+                    };
+                    if camera.is_some() && moved && at == z && drawn_place[z] {
+                        (wb, turn) = (Rect::new(0.0, 0.0, size.0, size.1), 0.0);
+                    } else if let Some(camera) = camera.filter(|_| moved) {
+                        let state = &per_layer_local[at].1[t_idx];
+                        let middle =
+                            matrices[at].transform_point(state.width * 0.5, state.height * 0.5);
+                        let (middle, tilt) = ([middle.x, middle.y], state.tilt.as_ref());
+                        match through_camera(camera, size, corners, middle, depths[at], tilt) {
+                            Some((rect, larger, slant, soft)) => {
+                                (wb, turn) = (rect, slant);
+                                scale *= larger;
+                                blur = blur * larger + soft;
+                            }
+                            None => {
+                                drawn_opacity = 0.0;
+                                break;
+                            }
+                        }
+                    }
+                    // Its picture lies on the box of the place's layer.
+                    let Some(pz) = place else { break };
+                    let m = matrices[pz].0;
+                    let size = (m[0] * m[3] - m[1] * m[2]).abs().sqrt();
+                    corners = world_corners(&matrices[pz], wb);
+                    wb = box_of(&corners);
+                    (scale, blur) = (scale * size, blur * size);
+                    turn += m[1].atan2(m[0]);
+                    at = pz;
+                }
 
                 out.push(WorldSample {
                     x0: wb.x0 as f32,
@@ -2162,8 +2369,13 @@ pub fn create_check_view(
         let sw = stroke_weight(layer);
         let painted =
             is_media || fill.as_ref().is_some_and(|f| fill_alpha(f, false) > 0.05) || sw > 0.0;
-        let opaque =
-            (is_media && !keyed) || fill.as_ref().is_some_and(|f| fill_alpha(f, true) >= 0.5);
+        // In a room, what hides what goes by depth, and a turned floor fills only part of its box.
+        let seen_at =
+            |z: usize| in_room[z] && (place_of[z].is_some() || cameras.iter().any(Option::is_some));
+        // The background of a place lies on the place's own layer.
+        let by_depth = seen_at(z) || (!in_room[z] && place_of[z].is_some_and(seen_at));
+        let opaque = !by_depth
+            && ((is_media && !keyed) || fill.as_ref().is_some_and(|f| fill_alpha(f, true) >= 0.5));
         let paint_alpha = if !is_media {
             fill.as_ref().map(|f| fill_alpha(f, true))
         } else {
@@ -2222,6 +2434,10 @@ pub fn create_check_view(
             .get("cutoutOf")
             .and_then(Value::as_str)
             .map(String::from);
+        let background_of = (layer.extra.get("backgroundOf"))
+            .and_then(Value::as_str)
+            .map(String::from);
+        // `cut_out` writes it in shares of the layer's box: left, top, right, bottom.
         let subject_box = layer.extra.get("subjectBox").and_then(|v| {
             let a = v.as_array()?;
             if a.len() == 4 {
@@ -2241,14 +2457,16 @@ pub fn create_check_view(
                 let mut sy0 = Vec::with_capacity(count);
                 let mut sx1 = Vec::with_capacity(count);
                 let mut sy1 = Vec::with_capacity(count);
-                for frame_samples in world_by_time.iter().take(count) {
+                let path = subject_path(layer);
+                for (frame_samples, time) in world_by_time.iter().zip(&times).take(count) {
                     let ws = frame_samples[z];
+                    let sb = subject_at(&path, *time).unwrap_or(sb);
                     let w = ws.x1 - ws.x0;
                     let h = ws.y1 - ws.y0;
                     sx0.push(ws.x0 + w * sb[0] as f32);
                     sy0.push(ws.y0 + h * sb[1] as f32);
-                    sx1.push(ws.x0 + w * (sb[0] + sb[2]) as f32);
-                    sy1.push(ws.y0 + h * (sb[1] + sb[3]) as f32);
+                    sx1.push(ws.x0 + w * sb[2] as f32);
+                    sy1.push(ws.y0 + h * sb[3] as f32);
                 }
                 Some(SubjectSamples {
                     x0: sx0,
@@ -2309,6 +2527,7 @@ pub fn create_check_view(
             kind: kind_str,
             role,
             perpetual: layer.perpetual == Some(true),
+            in_room: by_depth,
             scene_camera: layer
                 .extra
                 .get("sceneCamera")
@@ -2324,6 +2543,7 @@ pub fn create_check_view(
             move_id: layer.move_ref.as_ref().map(|m| m.instance.clone()),
             overlay: layer.move_ref.as_ref().is_some_and(|m| m.part == "overlay"),
             cutout_of,
+            background_of,
             subject_box,
             z,
             parent_id: layer
@@ -2502,10 +2722,13 @@ pub fn create_check_view(
                 Animation::Counter(c) => finite(c.duration, 0.0).max(0.0),
                 _ => 0.0,
             };
-            let end = start + length;
+            let end = match anim {
+                Animation::Effect(e) if runs_on(e) => (start + length).max(duration),
+                _ => start + length,
+            };
 
             if let Animation::Effect(e) = anim {
-                let kind = effect_definition(&e.effect).ok().map(|d| d.kind);
+                let kind = definition_of(e).ok().map(|d| d.kind);
                 let hold = e.keep_still.unwrap_or(kino_schema::KeepStill::Both);
                 let hold_before = kind == Some(EffectKind::Ranged)
                     && matches!(
@@ -2529,6 +2752,13 @@ pub fn create_check_view(
                     hold_after,
                     from: e.from.clone().unwrap_or_default(),
                     to: e.to.clone(),
+                    loops: (e.code.as_deref()).is_some_and(|code| {
+                        ["for", "while", "loop"].iter().any(|w| code.contains(w))
+                    }),
+                    see_through: (e.code.as_deref()).is_some_and(|code| {
+                        kino_program::check(code).is_ok_and(|header| header.see_through)
+                    }),
+                    place: e.code.as_deref().is_some_and(kino_program::is_place),
                 });
             }
 
@@ -2584,10 +2814,12 @@ pub fn create_check_view(
             }
 
             let keys = animation_keys(anim);
-            if keys
-                .iter()
-                .all(|k| matches!(k.as_str(), "volume" | "speed" | "lowpass" | "highpass"))
-            {
+            if keys.iter().all(|k| {
+                matches!(
+                    k.as_str(),
+                    "volume" | "speed" | "clipTime" | "lowpass" | "highpass"
+                )
+            }) {
                 continue;
             }
             if let Animation::Effect(e) = anim
@@ -2966,6 +3198,9 @@ pub fn create_check_view(
         clip_links: document.clip_links.clone().unwrap_or_default(),
         sources: document.sources.clone(),
         audio_layers,
+        program_inputs: crate::programs::inputs_of(source),
+        program_texts: crate::programs::printed_texts(source),
+        program_prints: crate::programs::program_prints(source),
         video_type: document.video_type,
         rhythm: document.rhythm.clone(),
         background: if expanded.background_enabled {
@@ -2982,6 +3217,7 @@ pub fn create_check_view(
         assertions: source.assertions.clone().unwrap_or_default(),
         rests: source.rests.clone().unwrap_or_default(),
         moves,
+        programs: None,
         by_id,
         direct_items,
         layers_by_id,
@@ -3167,7 +3403,7 @@ pub fn has_key_number(text: &str) -> bool {
     false
 }
 
-/// Clearcast recommended hold time for a text string, in seconds (`analysis.js`).
+/// Clearcast recommended hold time for a text string, in seconds.
 pub fn recommended_hold(text: &str) -> f64 {
     let words = words_of(text).len() as f64;
     0.2 * words
@@ -3198,6 +3434,12 @@ pub fn is_link_text(item: &ViewItem) -> bool {
     false
 }
 
+/// A layer in a place slower than this (frame widths a second) stands still in the picture.
+const CAMERA_AT_REST: f64 = 0.05;
+/// The fastest a word may cross the picture and be read by an eye that goes along with it, in frame
+/// widths a second: about 30 degrees a second on a screen 40 degrees wide.
+const EYE_FOLLOWS: f64 = 0.75;
+
 impl CheckView {
     #[inline]
     pub fn frame_rect(&self) -> Rect {
@@ -3227,6 +3469,13 @@ impl CheckView {
         (t * self.fps)
             .round()
             .clamp(0.0, (self.times.len() - 1) as f64) as usize
+    }
+
+    /// The last sample a frame of the film shows. The scene's end is one frame past it.
+    pub fn last_shown(&self, output_fps: f64) -> usize {
+        let fps = output_fps.max(1.0);
+        let last = ((self.duration * fps).round() - 1.0).max(0.0) / fps;
+        ((last * self.fps + 1e-6).floor() as usize).min(self.times.len().saturating_sub(1))
     }
 
     pub fn item_by_id(&self, id: &str) -> Option<&ViewItem> {
@@ -3493,6 +3742,45 @@ impl CheckView {
         drawn >= body * 0.5 && own_vec[index] as f64 >= 0.9 * max_own
     }
 
+    /// Whether a layer that stands still in a place goes by because the camera does: how fast its
+    /// fastest edge crosses the picture then, in frame widths a second.
+    pub fn passing_at(&self, item: &ViewItem, index: usize) -> Option<f64> {
+        if !item.in_room || self.moving_at(item, self.times[index], None) {
+            return None;
+        }
+        let shown = |i: &usize| item.samples.opacity[*i] > 0.05;
+        let a = Some(index.saturating_sub(1)).filter(shown).unwrap_or(index);
+        let b = Some(index + 1).filter(|b| *b < self.times.len() && shown(b));
+        let b = b.unwrap_or(index);
+        if a == b {
+            return None;
+        }
+        let (from, to) = (box_at(item, a), box_at(item, b));
+        let edges = [
+            to.x0 - from.x0,
+            to.x1 - from.x1,
+            to.y0 - from.y0,
+            to.y1 - from.y1,
+        ];
+        let most = edges
+            .into_iter()
+            .fold(0.0, |most: f64, by| most.max(by.abs()));
+        let speed = most / (self.times[b] - self.times[a]) / self.width.max(1.0);
+        (speed > CAMERA_AT_REST).then_some(speed)
+    }
+
+    /// [`CheckView::readable_at`], or on a wall the camera goes by: such words grow and slide with
+    /// the wall, and the eye goes along.
+    pub fn read_at(&self, item: &ViewItem, index: usize) -> bool {
+        let Some(speed) = self.passing_at(item, index) else {
+            return self.readable_at(item, index);
+        };
+        at_full_opacity(item, index)
+            && item.samples.blur[index] <= 2.0
+            && speed <= EYE_FOLLOWS
+            && self.shown_share(item, index) >= 0.9
+    }
+
     pub fn readable_at(&self, item: &ViewItem, index: usize) -> bool {
         at_full_opacity(item, index)
             && item.samples.blur[index] <= 2.0
@@ -3503,12 +3791,26 @@ impl CheckView {
     }
 
     pub fn readable_runs(&self, item: &ViewItem, text_index: Option<i16>) -> Vec<SampleRun> {
+        self.runs_of(item, text_index, Self::readable_at)
+    }
+
+    /// The stretches [`CheckView::read_at`] holds for.
+    pub fn read_runs(&self, item: &ViewItem, text_index: Option<i16>) -> Vec<SampleRun> {
+        self.runs_of(item, text_index, Self::read_at)
+    }
+
+    fn runs_of(
+        &self,
+        item: &ViewItem,
+        text_index: Option<i16>,
+        holds: fn(&Self, &ViewItem, usize) -> bool,
+    ) -> Vec<SampleRun> {
         runs(self.times.len(), |i| {
             let ti_ok = match (text_index, &item.samples.text_index) {
                 (Some(want), Some(arr)) => arr[i] == want,
                 _ => true,
             };
-            ti_ok && self.readable_at(item, i)
+            ti_ok && holds(self, item, i)
         })
     }
 
@@ -3697,7 +3999,9 @@ impl CheckView {
             }
             previous = current;
         }
-        found.into_iter().map(|i| self.times[i]).collect()
+        let mut cuts = found.into_iter().map(|i| self.times[i]).collect();
+        with_drawn(self, &mut cuts, 0.5);
+        cuts
     }
 
     pub fn sections(&self) -> Vec<SceneSection> {
@@ -3727,6 +4031,7 @@ impl CheckView {
                 starts.push(t);
             }
         }
+        with_drawn(self, &mut starts, 1.0);
         starts
             .iter()
             .enumerate()
@@ -3748,6 +4053,18 @@ impl CheckView {
         self.items
             .iter()
             .any(|other| other.cutout_of.as_deref() == Some(item.id.as_str()))
+            || self.only_feeds_a_program(item)
+    }
+
+    /// A program on a layer that fills the frame above this one paints with its picture, so what is
+    /// seen is the program's, not this layer.
+    fn only_feeds_a_program(&self, item: &ViewItem) -> bool {
+        self.program_inputs.iter().any(|(reader, read)| {
+            *read == item.id
+                && self.items.iter().any(|other| {
+                    other.id == *reader && other.z > item.z && self.covers_frame(other)
+                })
+        })
     }
 
     pub fn is_perpetual(&self, item: &ViewItem) -> bool {

@@ -1,4 +1,4 @@
-//! How one shot sits in the frame (`engine/footage/layout.js`, the parts a plan reads): fill,
+//! How one shot sits in the frame for footage planning: fill,
 //! blur-fill, or a screen recording over a camera shot.
 
 use super::input::Clip;

@@ -1,7 +1,7 @@
 //! Custom CLI parser for the ten kino verbs (`status`, `edit`, `check`, `inspect`, `look`,
 //! `render`, `notes`, `library`, `project`, `history`).
 //!
-//! Mirrors `/Users/seane/Code/kino/bin/kino.mjs`:
+//! Supports:
 //! - Global options (`--json`, `--you`, `--project <id>`, `--data-dir <dir>`) before or after the verb
 //! - `key=value` fields, dot-nested keys (`options.fps=60`), JSON values, `@file` / `-` stdin JSON
 //! - Positional shorthand arguments for every verb
@@ -205,6 +205,7 @@ const PROJECT_FIELDS: &[FieldSpec] = &[
     f_scalar("duration"),
     f_scalar("background"),
     f_scalar("file"),
+    f_scalar("credit"),
     f_scalar("why"),
     f_scalar("next"),
 ];
@@ -280,6 +281,80 @@ fn note_action_usage(action: &str) -> Option<&'static str> {
         "answer" => Some("answer id=C1 rev=4 words=... read_as=approve"),
         "wait" => Some("wait id=C1 seconds=50"),
         _ => None,
+    }
+}
+
+/// `kino <verb> [action] --help`: how to type it and every field, read from the tool's own
+/// schema so the two cannot differ.
+pub fn verb_help(verb: ToolVerb, words: &[String]) -> String {
+    let name = verb.as_str();
+    let tools = serde_json::to_value(kino_mcp::tools::default_agent_tools()).unwrap_or_default();
+    let tool = tools
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|tool| tool["name"] == name)
+        .cloned()
+        .unwrap_or_default();
+    let usage = words
+        .iter()
+        .filter(|_| verb == ToolVerb::Notes)
+        .find_map(|word| note_action_usage(word))
+        .map(str::to_string)
+        .unwrap_or_else(|| match verb {
+            ToolVerb::Edit => "'[{\"op\":...}]' | ops.json | -".to_string(),
+            ToolVerb::Inspect => "<layer> [field ...]".to_string(),
+            _ => (positional_fields(verb).iter())
+                .map(|field| format!("[{field}]"))
+                .collect::<Vec<_>>()
+                .join(" "),
+        });
+    let mut out = format!("kino {name} {usage}");
+    if let Some(text) = tool["description"].as_str() {
+        out.push_str(&format!("\n\n{text}"));
+    }
+    out.push_str("\n\nFields (key=value):");
+    for (field, schema) in tool["inputSchema"]["properties"]
+        .as_object()
+        .into_iter()
+        .flatten()
+    {
+        let mut line = format!("\n  {field:<12} {}", schema_words(schema));
+        if let Some(text) = schema["description"].as_str() {
+            line.push_str(&format!("  {text}"));
+        }
+        out.push_str(line.trim_end());
+    }
+    if verb == ToolVerb::Edit {
+        out.push_str("\n\nOne operation's fields and an example: kino library op <name>");
+    }
+    out
+}
+
+/// A field's values in a word or two: its choices, or its type.
+fn schema_words(schema: &Value) -> String {
+    let list = |key: &str| schema[key].as_array().filter(|items| !items.is_empty());
+    if let Some(choices) = list("enum") {
+        let words: Vec<&str> = choices.iter().filter_map(Value::as_str).collect();
+        return words.join("|");
+    }
+    if let Some(kinds) = list("anyOf") {
+        return kinds
+            .iter()
+            .map(schema_words)
+            .collect::<Vec<_>>()
+            .join(" or ");
+    }
+    match (&schema["const"], schema["type"].as_str()) {
+        (Value::String(word), _) => word.clone(),
+        (Value::Bool(word), _) => word.to_string(),
+        (_, Some("array")) => format!("list of {}", schema_words(&schema["items"])),
+        (_, Some("object")) => "{...}".to_string(),
+        (_, Some("string")) => "text".to_string(),
+        (_, Some("boolean")) => "true|false".to_string(),
+        (_, Some("integer")) => "whole number".to_string(),
+        (_, Some(kind)) => kind.to_string(),
+        _ => "any value".to_string(),
     }
 }
 
@@ -481,7 +556,7 @@ fn inspect_fields_only(word: &str) -> bool {
     any
 }
 
-/// Optimal string alignment distance (adjacent transposition counts as 1), matching `refs.mjs`.
+/// Optimal string alignment distance (adjacent transposition counts as 1).
 pub fn osa_distance(a: &str, b: &str) -> usize {
     strsim::osa_distance(a, b)
 }
@@ -566,6 +641,14 @@ pub fn split_options(argv: &[String]) -> Result<(GlobalOptions, Vec<String>), Us
                 ));
             }
             options.data_dir = Some(absolute_folder(dir));
+        } else if word.starts_with("--data-dir ") || word.starts_with("--project ") {
+            // Both words in one pair of quotes. Read as text it would be ignored, and the call
+            // would change the person's own projects instead of the ones named here.
+            let (name, value) = word.split_once(' ').unwrap_or((word, ""));
+            return Err(UsageError(format!(
+                "\"{word}\" came as one word, so nothing was run. Pass two: {name} \"{}\"",
+                value.trim()
+            )));
         } else {
             words.push(word.clone());
         }
@@ -1240,7 +1323,21 @@ fn normalize_path(path: &Path) -> PathBuf {
 pub fn is_kino_import_id(value: &str) -> bool {
     let trimmed = value.trim();
     let lower = trimmed.to_ascii_lowercase();
-    for prefix in ["openverse:", "archive:", "yt:", "sfx:", "music:", "clip:"] {
+    // Found ids and web addresses are not paths: they reach import as written.
+    for prefix in [
+        "openverse:",
+        "freesound:",
+        "commons:",
+        "archive:",
+        "smithsonian:",
+        "polyhaven:",
+        "yt:",
+        "sfx:",
+        "music:",
+        "clip:",
+        "http://",
+        "https://",
+    ] {
         if lower.starts_with(prefix) {
             return true;
         }

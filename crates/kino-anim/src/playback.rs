@@ -1,9 +1,9 @@
 //! Playback clocks, media time remapping, speed integrals, and scene playback duration.
-//!
-//! Ported 1:1 from `engine/playback.js`, `engine/mediaTime.js`, and `engine/mediaPlay.js`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::{Arc, RwLock};
 
+use crate::bend::Bent;
 use kino_schema::{
     Animation, ComponentPlayback, ComponentVisibility, Document, Layer, LayerType, MAX_TIME,
     MediaFreeze, MediaInterpolation, MediaPitch,
@@ -18,11 +18,11 @@ use crate::components::{
     apply_component_overrides, has_overrides, merge_overrides, overrides_under,
 };
 use crate::evaluate::{
-    SpeedCurve, animates_speed, enabled_animations, flatten_animations, speed_animations, speed_at,
-    total_unit_delay,
+    SpeedCurve, animates_clip_time, animates_speed, clip_time_at, enabled_animations,
+    flatten_animations, speed_animations, total_unit_delay,
 };
 
-/// Play ranges include their end time; anything later is outside Play.
+/// Two times this close are the same time.
 pub const PLAY_END_TOLERANCE: f64 = 1e-9;
 /// The held last frame is sampled just before the end so looping GIFs never wrap back to frame 0.
 pub const HOLD_BEFORE_END: f64 = 2e-3;
@@ -67,6 +67,8 @@ pub struct MediaFrameState {
 pub struct PlaybackClock {
     pub visible: bool,
     pub time: f64,
+    /// Where the layer is in the motion of its scene, whatever window holds it.
+    pub scene: Bent,
 }
 
 /// Audio/video playback range inside a scene after intersecting `playbackWindows`.
@@ -80,7 +82,7 @@ pub struct MediaPlaybackRange {
     pub remapped: bool,
 }
 
-/// Media element synchronization state for preview playback (`engine/mediaPlay.js`).
+/// Media element synchronization state for preview playback.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaSyncState {
@@ -118,7 +120,7 @@ pub fn media_frame_rate_of(layer: &Layer) -> f64 {
 
 /// True when the layer plays its file at a speed other than `1.0` (`mediaSpeed` or Speed animations).
 pub fn changes_speed(layer: &Layer) -> bool {
-    constant_speed(layer) != 1.0 || !speed_animations(layer).is_empty()
+    constant_speed(layer) != 1.0 || animates_speed(layer)
 }
 
 /// True when the layer plays its file backwards (`mediaReverse: true`).
@@ -167,7 +169,7 @@ pub fn media_pitch_of(layer: &Layer) -> MediaPitch {
     layer.media_pitch.unwrap_or(MediaPitch::Keep)
 }
 
-/// Piecewise speed integral map built with 1 ms Simpson's rule steps matching `engine/mediaTime.js`.
+/// Piecewise speed integral map built with 1 ms Simpson's rule steps.
 enum SpeedPiece {
     Constant {
         from: f64,
@@ -185,15 +187,81 @@ enum SpeedPiece {
     },
 }
 
-struct SpeedMap<'a> {
-    layer: &'a Layer,
+struct SpeedMap {
+    /// The clip with only the animations its speed depends on.
+    layer: Layer,
     curve: SpeedCurve,
     start: f64,
     pieces: Vec<SpeedPiece>,
 }
 
-impl<'a> SpeedMap<'a> {
-    fn build(layer: &'a Layer) -> Self {
+/// Speed maps kept between calls. A check reads one clip's file time thousands of times, and each
+/// map takes thousands of steps to build. Keyed by everything a map is built from (see
+/// `SpeedMap::fits`), so a changed clip never reads an old map.
+static SPEED_MAPS: RwLock<VecDeque<Arc<SpeedMap>>> = RwLock::new(VecDeque::new());
+/// The most speed maps kept, oldest dropped first.
+const MAX_SPEED_MAPS: usize = 32;
+
+/// The animations a clip's speed depends on: speed changes, Hide and Show (a Hide restarts what
+/// later moves may claim), and groups, which may hold either.
+fn shapes_speed(animation: &&Animation) -> bool {
+    match animation {
+        Animation::In(t) | Animation::Out(t) | Animation::Custom(t) => {
+            t.from.contains_key("speed") || t.to.contains_key("speed")
+        }
+        Animation::Hide(_) | Animation::Show(_) | Animation::Composed(_) => true,
+        _ => false,
+    }
+}
+
+/// The clip's speed map, or `None` when no animation changes its speed.
+fn speed_map(layer: &Layer) -> Option<Arc<SpeedMap>> {
+    if !animates_speed(layer) {
+        return None;
+    }
+    let kept = |maps: &VecDeque<Arc<SpeedMap>>| maps.iter().find(|map| map.fits(layer)).cloned();
+    if let Ok(maps) = SPEED_MAPS.read()
+        && let Some(map) = kept(&maps)
+    {
+        return Some(map);
+    }
+    let map = Arc::new(SpeedMap::build(layer));
+    if let Ok(mut maps) = SPEED_MAPS.write()
+        && kept(&maps).is_none()
+    {
+        while maps.len() >= MAX_SPEED_MAPS {
+            maps.pop_front();
+        }
+        maps.push_back(map.clone());
+    }
+    Some(map)
+}
+
+impl SpeedMap {
+    /// Whether this map was built from the same speed, start and animations as `layer` has.
+    fn fits(&self, layer: &Layer) -> bool {
+        self.layer.layer_type == layer.layer_type
+            && self.layer.media_speed == layer.media_speed
+            && self.layer.media_start.to_bits() == layer.media_start.to_bits()
+            && self
+                .layer
+                .animations
+                .iter()
+                .eq(layer.animations.iter().filter(shapes_speed))
+    }
+
+    fn build(clip: &Layer) -> Self {
+        let mut own = Layer {
+            animations: Vec::new(),
+            ..clip.clone()
+        };
+        own.animations = clip
+            .animations
+            .iter()
+            .filter(shapes_speed)
+            .cloned()
+            .collect();
+        let layer = &own;
         let curve = SpeedCurve::new(layer);
         let anims = speed_animations(layer);
         let start = finite_or(layer.media_start, 0.0);
@@ -279,7 +347,7 @@ impl<'a> SpeedMap<'a> {
             before += total;
         }
         Self {
-            layer,
+            layer: own,
             curve,
             start,
             pieces,
@@ -333,8 +401,8 @@ impl<'a> SpeedMap<'a> {
                     + sums[edge]
                     + (width / 6.0)
                         * (speeds[edge]
-                            + 4.0 * self.curve.at(self.layer, edge_from + width / 2.0)
-                            + self.curve.at(self.layer, clock))
+                            + 4.0 * self.curve.at(&self.layer, edge_from + width / 2.0)
+                            + self.curve.at(&self.layer, clock))
             }
         }
     }
@@ -419,10 +487,9 @@ pub fn file_seconds_played(layer: &Layer, local: f64) -> f64 {
     if local.is_nan() || local <= 0.0 {
         return 0.0;
     }
-    if speed_animations(layer).is_empty() {
+    let Some(map) = speed_map(layer) else {
         return constant_speed(layer) * local;
-    }
-    let map = SpeedMap::build(layer);
+    };
     map.read_until(map.start + local)
 }
 
@@ -434,19 +501,18 @@ pub fn play_seconds_for(layer: &Layer, amount: f64) -> f64 {
     if !amount.is_finite() {
         return f64::INFINITY;
     }
-    if speed_animations(layer).is_empty() {
+    let Some(map) = speed_map(layer) else {
         return amount / constant_speed(layer);
-    }
-    let map = SpeedMap::build(layer);
+    };
     map.clock_for(amount) - map.start
 }
 
 /// Clip speed at `clock` seconds on the layer's own clock.
 pub fn speed_at_clock(layer: &Layer, clock: f64) -> f64 {
-    if speed_animations(layer).is_empty() {
-        return constant_speed(layer);
+    match speed_map(layer) {
+        None => constant_speed(layer),
+        Some(map) => map.curve.at(&map.layer, clock),
     }
-    speed_at(layer, clock)
 }
 
 /// Clip speed when Play reaches `file_time` seconds in the source file.
@@ -488,6 +554,10 @@ pub fn effective_media_duration(layer: &Layer) -> f64 {
     {
         return stored;
     }
+    // Clip time keys pick each frame themselves, so the file cannot run out under them.
+    if stored.is_finite() && animates_clip_time(layer) {
+        return stored;
+    }
     let offset = finite_or(layer.media_offset, 0.0).max(0.0);
     stored.min(play_seconds_for(
         layer,
@@ -515,8 +585,26 @@ fn media_source_offset(layer: &Layer, local: f64, duration: f64, picture: bool) 
     along.max(0.0).min((span - HOLD_BEFORE_END).max(0.0))
 }
 
-/// Maps a layer clock `time` to media source time and Play visibility (`engine/playback.js`).
-pub fn media_frame_state(layer: &Layer, mut time: f64) -> MediaFrameState {
+/// Maps a layer clock `time` to media source time and Play visibility. `clipTime` keys choose the
+/// source time when the layer has them. A clip is over at its end time, as the next one is on at
+/// its start time (both up to [`MEDIA_SAMPLE_TOLERANCE`] early), so two that meet never share a
+/// frame. [`media_shown`] knows where a scene ends.
+pub fn media_frame_state(layer: &Layer, time: f64) -> MediaFrameState {
+    let mut state = plain_frame_state(layer, time);
+    if animates_clip_time(layer) {
+        let shown = clip_time_at(layer, time, state.source_time);
+        let length = layer.media_source_duration;
+        state.source_time = if length > 0.0 {
+            shown.min((length - HOLD_BEFORE_END).max(0.0))
+        } else {
+            shown
+        };
+    }
+    state
+}
+
+/// The clip as its offset, speed and direction play it, before any `clipTime` keys.
+fn plain_frame_state(layer: &Layer, mut time: f64) -> MediaFrameState {
     if !has_media_play(layer) {
         return MediaFrameState {
             visible: true,
@@ -543,7 +631,7 @@ pub fn media_frame_state(layer: &Layer, mut time: f64) -> MediaFrameState {
                 source_time: offset,
             };
         }
-        if time > start + duration + PLAY_END_TOLERANCE {
+        if time >= start + duration - MEDIA_SAMPLE_TOLERANCE {
             return MediaFrameState {
                 visible: show_last,
                 playing: false,
@@ -564,7 +652,7 @@ pub fn media_frame_state(layer: &Layer, mut time: f64) -> MediaFrameState {
             source_time: offset + media_source_offset(layer, 0.0, duration, true),
         };
     }
-    if time > start + duration + PLAY_END_TOLERANCE {
+    if time >= start + duration - MEDIA_SAMPLE_TOLERANCE {
         return MediaFrameState {
             visible: show_last,
             playing: false,
@@ -578,10 +666,27 @@ pub fn media_frame_state(layer: &Layer, mut time: f64) -> MediaFrameState {
     }
 }
 
+/// Whether a clip's picture is on at the layer's own `clock`. At the end of the scene, or of a
+/// component held on its last frame, nothing comes next: the clips that end there stay.
+pub fn media_shown(layer: &Layer, clock: f64, scene_end: Option<f64>) -> bool {
+    let held = layer.playback_windows.iter().filter(|window| window.hold);
+    let last = held.map(|window| window.end).chain(scene_end);
+    let last = last.fold(f64::INFINITY, f64::min);
+    let clock = if clock >= last - PLAY_END_TOLERANCE {
+        clock.min(last - HOLD_BEFORE_END)
+    } else {
+        clock
+    };
+    media_frame_state(layer, clock).visible
+}
+
 /// Editing canvas frame timestamp where Play begins (end of stretch for reversed clips).
 pub fn media_design_time(layer: &Layer) -> f64 {
     if !has_media_play(layer) {
         return 0.0;
+    }
+    if animates_clip_time(layer) {
+        return media_frame_state(layer, finite_or(layer.media_start, 0.0)).source_time;
     }
     let offset = finite_or(layer.media_offset, 0.0).max(0.0);
     if is_remapped(layer) {
@@ -624,12 +729,18 @@ pub fn gif_frame_index(durations: &[f64], source_time: f64) -> isize {
     durations.len() as isize - 1
 }
 
-/// Ordered outer-to-inner playback window resolution (`engine/playback.js resolvePlayback`).
+/// Ordered outer-to-inner playback window and time bend resolution.
 pub fn resolve_playback(layer: &Layer, time: f64) -> PlaybackClock {
     let mut clock = time;
+    let mut scene = Bent::straight(time);
     let mut visible = layer.visible;
-    for window in &layer.playback_windows {
-        if clock < window.start
+    let mut bends = layer.time_bends.iter().peekable();
+    for (place, window) in layer.playback_windows.iter().enumerate() {
+        while let Some(bend) = bends.next_if(|bend| bend.inside <= place) {
+            clock = Bent::straight(clock).by(&bend.knots).time;
+            scene = scene.by(&bend.knots);
+        }
+        if clock + MEDIA_SAMPLE_TOLERANCE < window.start
             && !matches!(
                 window.visibility,
                 ComponentVisibility::Before | ComponentVisibility::Both
@@ -637,7 +748,7 @@ pub fn resolve_playback(layer: &Layer, time: f64) -> PlaybackClock {
         {
             visible = false;
         }
-        if clock >= window.end
+        if clock + MEDIA_SAMPLE_TOLERANCE >= window.end
             && !matches!(
                 window.visibility,
                 ComponentVisibility::After | ComponentVisibility::Both
@@ -649,10 +760,22 @@ pub fn resolve_playback(layer: &Layer, time: f64) -> PlaybackClock {
             clock = clock.clamp(window.start, window.end);
         }
     }
+    for bend in bends {
+        clock = Bent::straight(clock).by(&bend.knots).time;
+        scene = scene.by(&bend.knots);
+    }
     PlaybackClock {
         visible,
         time: clock,
+        scene,
     }
+}
+
+/// The clock a layer's sound keeps, whatever bends the time of the picture.
+pub fn resolve_sound(layer: &Layer, time: f64) -> f64 {
+    (layer.playback_windows.iter())
+        .filter(|window| window.hold)
+        .fold(time, |clock, window| clock.clamp(window.start, window.end))
 }
 
 /// Media plays once inside its source windows; held visual frames never repeat audio.
@@ -692,6 +815,28 @@ pub fn media_playback_range(layer: &Layer, duration: f64) -> Option<MediaPlaybac
     })
 }
 
+/// The first and last second a layer is on screen, or heard: a clip's media time, less what its
+/// Hide and Show steps take off either end. `None` when it never is.
+pub fn shown_range(layer: &Layer, duration: f64) -> Option<(f64, f64)> {
+    let (mut from, mut to) = match layer.layer_type {
+        LayerType::Video | LayerType::Audio => {
+            media_playback_range(layer, duration).map(|range| (range.start, range.end))?
+        }
+        _ => (0.0, duration),
+    };
+    for (a, b) in crate::evaluate::hidden_ranges(&layer.animations, duration) {
+        if a <= from {
+            from = from.max(b);
+        } else if b >= to {
+            to = to.min(a);
+        }
+    }
+    if to <= from {
+        return None;
+    }
+    crate::bend::shown_again(layer, (from, to), duration)
+}
+
 /// Source timestamp (seconds) that a video/audio layer's sound plays at layer clock `time`.
 /// Unlike picture frames, sound does not apply `mediaFrameRate` stepping.
 pub fn media_sound_time(layer: &Layer, time: f64) -> f64 {
@@ -706,12 +851,12 @@ pub fn media_sound_time(layer: &Layer, time: f64) -> f64 {
     offset + media_source_offset(layer, local, duration, false)
 }
 
-/// Layer clock time at which Play reaches `source_time` seconds into the file, or `None` if outside.
-/// `media_scene_time` for many times on one layer: builds the clip's speed map once
-/// (each `media_scene_time` call builds it three times), same answers.
+/// `media_scene_time` and `media_sound_time` for many times on one layer: builds the clip's speed
+/// map once (each of those calls builds it three times), same answers.
 pub struct MediaClock<'a> {
     layer: &'a Layer,
-    map: Option<SpeedMap<'a>>,
+    map: Option<Arc<SpeedMap>>,
+    remapped: bool,
     start: f64,
     offset: f64,
     duration: f64,
@@ -720,14 +865,11 @@ pub struct MediaClock<'a> {
 
 impl<'a> MediaClock<'a> {
     pub fn new(layer: &'a Layer) -> Self {
-        let map = if speed_animations(layer).is_empty() {
-            None
-        } else {
-            Some(SpeedMap::build(layer))
-        };
+        let map = speed_map(layer);
         let mut clock = Self {
             layer,
             map,
+            remapped: is_remapped(layer),
             start: finite_or(layer.media_start, 0.0),
             offset: finite_or(layer.media_offset, 0.0).max(0.0),
             duration: f64::INFINITY,
@@ -781,6 +923,21 @@ impl<'a> MediaClock<'a> {
         self.duration
     }
 
+    /// The file time whose sound plays at scene `time` (`media_sound_time`).
+    pub fn sound_time(&self, time: f64) -> f64 {
+        let local = (time - self.start).max(0.0).min(self.duration);
+        if !self.remapped {
+            return self.offset + local;
+        }
+        let read = self.file_seconds_played(local);
+        let along = if is_reversed(self.layer) && self.span.is_finite() {
+            self.span - read
+        } else {
+            read
+        };
+        self.offset + along.max(0.0).min((self.span - HOLD_BEFORE_END).max(0.0))
+    }
+
     /// The scene time that shows `source_time` of the file (`media_scene_time`).
     pub fn scene_time(&self, source_time: f64) -> Option<f64> {
         let along = source_time - self.offset;
@@ -801,6 +958,7 @@ impl<'a> MediaClock<'a> {
     }
 }
 
+/// Layer clock time at which Play reaches `source_time` seconds into the file, or `None` if outside.
 pub fn media_scene_time(layer: &Layer, source_time: f64) -> Option<f64> {
     let start = finite_or(layer.media_start, 0.0);
     let offset = finite_or(layer.media_offset, 0.0).max(0.0);
@@ -856,6 +1014,61 @@ fn text_unit_count_for(
 }
 
 pub(crate) fn layer_to_text_style(layer: &Layer) -> kino_text::TextLayoutInput {
+    let text_style_ranges = layer
+        .text_style_ranges
+        .as_deref()
+        .unwrap_or(&[])
+        .iter()
+        .map(|r| kino_text::TextStyleRange {
+            start: r.start,
+            end: r.end,
+            style: kino_text::TextStyleOverrides {
+                font_family: r.style.font_family.clone(),
+                font_source: r.style.font_source.clone(),
+                font_weight: r.style.font_weight,
+                font_style: r.style.font_style.map(|s| match s {
+                    kino_schema::FontStyle::Normal => kino_text::FontStyle::Normal,
+                    kino_schema::FontStyle::Italic => kino_text::FontStyle::Italic,
+                }),
+                font_size: r.style.font_size,
+                fill: r.style.fill.as_ref().and_then(|p| match p {
+                    kino_schema::Paint::Solid(s) => Some(s.clone()),
+                    _ => None,
+                }),
+                letter_spacing: r.style.letter_spacing,
+                rotation: r.style.rotation,
+                baseline_shift: r.style.baseline_shift,
+                scale_x: r.style.scale_x,
+                scale_y: r.style.scale_y,
+            },
+        })
+        .collect();
+
+    let mut axes = layer.axes.clone().unwrap_or_default();
+    let mut font_weight = layer.font_weight;
+    let mut animated_axes = layer
+        .extra
+        .get("_animatedAxes")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    for prop in kino_schema::VARIABLE_FONT_AXIS_CHANNELS {
+        if let Some(raw) = layer.extra.get(prop).and_then(serde_json::Value::as_f64)
+            && raw.is_finite()
+            && let Some(tag) = kino_schema::variable_font_axis_tag(prop)
+        {
+            let clamped = if let Some((lo, hi)) = kino_schema::variable_font_axis_bounds(prop) {
+                raw.clamp(lo, hi)
+            } else {
+                raw
+            };
+            axes.insert(tag.to_string(), clamped);
+            if prop == "fontWght" {
+                font_weight = clamped;
+            }
+            animated_axes = true;
+        }
+    }
+
     kino_text::TextLayoutInput {
         text: layer.text.clone(),
         font: kino_text::FontSpec {
@@ -865,13 +1078,13 @@ pub(crate) fn layer_to_text_style(layer: &Layer) -> kino_text::TextLayoutInput {
             } else {
                 Some(layer.font_source.clone())
             },
-            weight: layer.font_weight,
+            weight: font_weight,
             style: match layer.font_style {
                 kino_schema::FontStyle::Normal => kino_text::FontStyle::Normal,
                 kino_schema::FontStyle::Italic => kino_text::FontStyle::Italic,
             },
-            axes: layer.axes.clone().unwrap_or_default(),
-            animated_axes: false,
+            axes,
+            animated_axes,
         },
         font_size: layer.font_size,
         width: layer.width,
@@ -905,7 +1118,7 @@ pub(crate) fn layer_to_text_style(layer: &Layer) -> kino_text::TextLayoutInput {
             kino_schema::Paint::Solid(s) => Some(s.clone()),
             _ => None,
         },
-        text_style_ranges: Vec::new(),
+        text_style_ranges,
         jitter: layer.jitter.as_ref().map(|j| kino_text::LetterJitter {
             rotation: j.rotation.unwrap_or(0.0),
             baseline: j.baseline.unwrap_or(0.0),
@@ -937,7 +1150,7 @@ fn effect_playback_length(
     fx.duration.max(0.0) + delay
 }
 
-/// How long an animation plays in seconds, including per-unit text stagger (`engine/playback.js`).
+/// How long an animation plays in seconds, including per-unit text stagger.
 pub fn animation_playback_length(
     layer: &Layer,
     animation: &Animation,
@@ -981,7 +1194,7 @@ pub fn animation_playback_length(
 }
 
 /// Computes a scene's playback duration for component instances (memoized for plain scenes,
-/// 16-level nesting and cycle checked), matching `engine/playback.js getScenePlaybackDuration`.
+/// 16-level nesting and cycle checked).
 pub fn get_scene_playback_duration(
     document: &Document,
     scene_id: &str,
@@ -1022,6 +1235,9 @@ pub fn get_scene_playback_duration(
         } else {
             0.0
         };
+        if scene.time_bend.is_some() {
+            duration = duration.max(scene.duration);
+        }
         for anim in enabled_animations(&scene.background_animations)? {
             let d = match &anim {
                 Animation::In(t) | Animation::Out(t) | Animation::Custom(t) => t.duration,
@@ -1160,7 +1376,7 @@ fn with_element_rate(
     }
 }
 
-/// Video preview synchronization state at scene time `time` (`engine/mediaPlay.js videoSyncState`).
+/// Video preview synchronization state at scene time `time`.
 pub fn video_sync_state(layer: &Layer, time: f64, design: bool, playing: bool) -> MediaSyncState {
     if design {
         return MediaSyncState {
@@ -1173,11 +1389,12 @@ pub fn video_sync_state(layer: &Layer, time: f64, design: bool, playing: bool) -
     let clock = resolve_playback(layer, time);
     let state = media_frame_state(layer, clock.time);
     let held = (clock.time - time).abs() > HELD_CLOCK_TOLERANCE;
-    let play = playing && clock.visible && state.playing && !held;
+    // Clip time keys step freely, so a player seeks to each frame instead of playing on.
+    let play = playing && clock.visible && state.playing && !held && !animates_clip_time(layer);
     with_element_rate(play, state.source_time, layer, clock.time, true)
 }
 
-/// Audio preview synchronization state at scene time `time` (`engine/mediaPlay.js audioSyncState`).
+/// Audio preview synchronization state at scene time `time`.
 pub fn audio_sync_state(
     layer: &Layer,
     time: f64,

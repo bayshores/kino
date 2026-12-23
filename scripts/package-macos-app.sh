@@ -183,7 +183,16 @@ cp "${REPO_ROOT}/assets/kino-icon.png" "${RESOURCES_DIR}/kino-icon.png"
 if [[ -d "${FONTS_SRC}" ]]; then
   mkdir -p "${RESOURCES_DIR}/fonts"
   cp -R "${FONTS_SRC}/." "${RESOURCES_DIR}/fonts/"
+  if [[ -f "${RESOURCES_DIR}/fonts/README.md" ]]; then
+    mv "${RESOURCES_DIR}/fonts/README.md" "${RESOURCES_DIR}/fonts/assets-fonts-README.md"
+  fi
+fi
+if [[ -d "${UI_FONTS_SRC}" ]]; then
+  mkdir -p "${RESOURCES_DIR}/fonts"
   cp -R "${UI_FONTS_SRC}/." "${RESOURCES_DIR}/fonts/"
+  if [[ -f "${RESOURCES_DIR}/fonts/README.md" ]]; then
+    mv "${RESOURCES_DIR}/fonts/README.md" "${RESOURCES_DIR}/fonts/ui-fonts-README.md"
+  fi
 fi
 
 if [[ -d "${THEMES_SRC}" ]]; then
@@ -206,6 +215,13 @@ cp "${NOTICES_SRC}" "${RESOURCES_DIR}/THIRD_PARTY_NOTICES.md"
 mkdir -p "${RESOURCES_DIR}/licenses"
 [[ -f "${REPO_ROOT}/LICENSE" ]] && cp "${REPO_ROOT}/LICENSE" "${RESOURCES_DIR}/licenses/LICENSE"
 cp "${NOTICES_SRC}" "${RESOURCES_DIR}/licenses/THIRD_PARTY_NOTICES.md"
+[[ -f "${REPO_ROOT}/crates/kino-ui/assets/agents/CREDITS.md" ]] && cp "${REPO_ROOT}/crates/kino-ui/assets/agents/CREDITS.md" "${RESOURCES_DIR}/licenses/agents-CREDITS.md"
+[[ -f "${REPO_ROOT}/crates/kino-ui/assets/studio/CREDITS.md" ]] && cp "${REPO_ROOT}/crates/kino-ui/assets/studio/CREDITS.md" "${RESOURCES_DIR}/licenses/studio-CREDITS.md"
+for voice_license in "${REPO_ROOT}/assets/voice"/*.txt; do
+  if [[ -f "${voice_license}" ]]; then
+    cp "${voice_license}" "${RESOURCES_DIR}/licenses/"
+  fi
+done
 if [[ -d "${REPO_ROOT}/assets/licenses" ]]; then
   mkdir -p "${RESOURCES_DIR}/licenses/app"
   cp -R "${REPO_ROOT}/assets/licenses/." "${RESOURCES_DIR}/licenses/app/"

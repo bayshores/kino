@@ -1,4 +1,4 @@
-//! `mark_subject` (`backend/agent/blocks-ops.mjs applyMarkSubject`): the agent's box around the
+//! `mark_subject`: records the agent's box around the
 //! subject on a video's source frame, kept on the layer (`subjectBoxes`) for crops and framing;
 //! `shows` marks what of the person's ask the frame shows (`askShows`), apart from the subject.
 
@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::reach_ops::Reached;
 
-/// The most boxes, part characters and shows marks a layer keeps (`engine/sourceView.js`).
+/// The most boxes, part characters and shows marks a layer keeps.
 const MAX_SUBJECT_BOXES: usize = 600;
 const MAX_PART: usize = 80;
 const MAX_ASK_SHOWS: usize = 200;

@@ -370,7 +370,7 @@ pub fn render_timeline_interactive_edit<F>(
 where
     F: Fn(TimelineEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    // Each view fades in when the timeline opens or folds, while the shell glides its height.
+    // Each view eases in smoothly when the timeline opens or folds, while the shell glides its height.
     if state.timeline_open {
         crate::motion::entrance(
             "timeline-open-body",
@@ -388,7 +388,8 @@ where
                 on_event,
             ),
         )
-        .rise(0.0)
+        .rise(4.0)
+        .duration(crate::motion::MotionSpec::PANEL_GLIDE)
         .into_any_element()
     } else {
         crate::motion::entrance(
@@ -396,6 +397,7 @@ where
             render_shot_strip(state, theme, fonts, available_w, on_event),
         )
         .rise(0.0)
+        .duration(crate::motion::MotionSpec::ITEM_ENTER)
         .into_any_element()
     }
 }
@@ -571,7 +573,27 @@ enum LaneHit {
 }
 
 fn panel_fill(theme: &KinoTheme) -> Hsla {
-    crate::theme::panel_base(theme)
+    if crate::theme::matte_look() {
+        theme.well
+    } else {
+        crate::theme::panel_base(theme)
+    }
+}
+
+/// Quiet borderless tonal surface for a timeline lane bed (Film, Layers, Voice, Sound).
+/// Separates lanes through subtle tonal shifts and open space instead of 1px grid hairlines.
+fn lane_track_fill(theme: &KinoTheme) -> Hsla {
+    if crate::theme::matte_look() {
+        if theme.mode == ThemeMode::Dark {
+            theme.fg0.opacity(0.025)
+        } else {
+            theme.bg1.opacity(0.72)
+        }
+    } else if theme.mode == ThemeMode::Dark {
+        hexa(0xffffff07)
+    } else {
+        hexa(0x12161f06)
+    }
 }
 
 fn panel_stroke(theme: &KinoTheme) -> Hsla {
@@ -609,7 +631,7 @@ where
 {
     let compact = available_w < 620.0;
     let pad = if compact { 12.0_f32 } else { 20.0 };
-    let default_track_left = if compact { 68.0_f32 } else { 84.0 };
+    let default_track_left = if compact { 76.0_f32 } else { 88.0 };
     let track_left =
         Geometry::clamp_timeline_label_width(label_width_override, available_w, default_track_left);
     let label_max_w = (track_left - pad - 10.0).max(36.0);
@@ -845,6 +867,7 @@ where
             view_start,
             view_dur,
             hits,
+            theme,
             on_event.clone(),
         );
         for layer in members {
@@ -953,6 +976,7 @@ where
                 view_start,
                 view_dur,
                 hits,
+                theme,
                 on_event.clone(),
             );
             for layer in members {
@@ -1190,10 +1214,10 @@ where
             )
         });
 
-    // Subtle 1px hairline between track names and lanes, plus an invisible 10px drag handle.
-    // Avoid overlapping the ruler zoom/pan buttons when the column is very narrow.
+    // Invisible 10px resize handle between track names and lanes (no 1px vertical hairline box).
+    // Reveals a soft 2px bar only while hovered or dragging, and avoids overlapping ruler buttons.
     let corner_pl = (pad - 6.0).max(6.0);
-    let corner_btns_w = if zoom > 1.05 { 66.0 } else { 51.0 };
+    let corner_btns_w = if zoom > 1.05 { 68.0 } else { 67.0 };
     let hit_half = Geometry::SPLITTER_HIT_PX * 0.5;
     let hit_top = if track_left - hit_half >= corner_pl + corner_btns_w + 4.0 {
         0.0
@@ -1201,13 +1225,6 @@ where
         RULER_H
     };
     let on_resize = on_event.clone();
-    let label_hairline = div()
-        .absolute()
-        .left(px(track_left))
-        .top_0()
-        .bottom_0()
-        .w(px(1.0))
-        .bg(theme.line_soft);
     let label_splitter = div()
         .id("timeline-label-splitter")
         .group("timeline-label-splitter")
@@ -1265,16 +1282,13 @@ where
         .bg(panel_fill(theme))
         .border_1()
         .border_color(panel_stroke(theme))
-        .when(crate::theme::matte_look(), |d| {
-            d.border_0().border_t_1().border_color(theme.line_soft)
-        })
+        .when(crate::theme::matte_look(), |d| d.border_0())
         .flex()
         .flex_col()
         .overflow_hidden()
         .child(ruler)
         .children(pinned)
         .child(rows_container)
-        .child(label_hairline)
         .child(label_splitter)
         .children(selection_bar)
 }
@@ -1343,6 +1357,7 @@ where
         track.view_start,
         track.view_dur,
         hits,
+        theme,
         on_event,
     );
     for block in blocks {
@@ -1434,7 +1449,7 @@ fn block_clip(
             .flex_1()
             .min_w(px(0.0))
             .font_family(fonts.display.clone())
-            .text_size(px(11.5))
+            .text_size(px(12.0))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(if dark { hex(0xd3dcea) } else { theme.fg_mid })
             .overflow_hidden()
@@ -1490,7 +1505,7 @@ fn row_label(
         .flex()
         .items_center()
         .font_family(fonts.display.clone())
-        .text_size(px(11.5))
+        .text_size(px(12.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(quiet_label_color(theme))
         .max_w(px(max_w))
@@ -1666,6 +1681,7 @@ fn lane_shell<F>(
     view_start: f64,
     view_dur: f64,
     hits: Vec<LaneHit>,
+    theme: &KinoTheme,
     on_event: F,
 ) -> Stateful<Div>
 where
@@ -1683,6 +1699,8 @@ where
         .top(px(top))
         .w(px(track_w))
         .h(px(height))
+        .rounded(px(6.0))
+        .bg(lane_track_fill(theme))
         .cursor_pointer()
         .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
             let t = scrub_time_from_click(ev, &lane_bounds_click, view_start, view_dur, track_w);
@@ -1810,6 +1828,7 @@ where
         view_start,
         view_dur,
         hits,
+        theme,
         on_event.clone(),
     );
 
@@ -1840,10 +1859,18 @@ where
             theme: *theme,
             display: fonts.display.clone(),
         };
+        let shot_key = shot.id.clone();
         lane = lane.child(crate::motion::tween_on(
-            SharedString::from(format!("film-sel-{}", shot.id)),
+            SharedString::from(format!("film-sel-{shot_key}")),
             shot.selected,
-            move |sel| card.build(sel),
+            move |sel| {
+                crate::motion::entrance(
+                    SharedString::from(format!("film-in-{shot_key}")),
+                    card.build(sel),
+                )
+                .rise(0.0)
+                .duration(crate::motion::MotionSpec::ITEM_ENTER)
+            },
         ));
         let edge_w = 8.0_f32.min((card_w * 0.25).max(4.0));
         let shot_id_body = shot.id.clone();
@@ -2005,36 +2032,6 @@ impl FilmCard {
         } = self;
         let theme = &theme;
         let dark = theme.mode == ThemeMode::Dark;
-        let cell_w = (height * 16.0 / 9.0).max(24.0);
-        let cell_line = if dark {
-            hexa(0xffffff0c)
-        } else {
-            hexa(0x12161f10)
-        };
-        let frame_cells = canvas(
-            |_bounds, _window, _cx| (),
-            move |bounds, (), window, _cx| {
-                let w = f32::from(bounds.size.width);
-                let mut x = cell_w;
-                while x < w - 8.0 {
-                    window.paint_quad(PaintQuad {
-                        bounds: Bounds::new(
-                            point(bounds.origin.x + px(x), bounds.origin.y + px(1.0)),
-                            size(px(1.0), bounds.size.height - px(2.0)),
-                        ),
-                        corner_radii: Corners::all(px(0.0)),
-                        background: cell_line.into(),
-                        border_widths: Edges::all(px(0.0)),
-                        border_color: transparent_black(),
-                        border_style: BorderStyle::Solid,
-                    });
-                    x += cell_w;
-                }
-            },
-        )
-        .absolute()
-        .inset_0();
-
         let matte = crate::theme::matte_look();
         let mut card = div()
             .absolute()
@@ -2042,27 +2039,23 @@ impl FilmCard {
             .top(px(0.0))
             .w(px(card_w))
             .h(px(height))
-            .rounded(px(if matte { 5.0 } else { 10.0 }))
+            .rounded(px(if matte { 6.0 } else { 10.0 }))
             .bg(if matte {
-                mix(theme.fg0.opacity(0.06), theme.fg0.opacity(0.15), sel)
+                mix(theme.fg0.opacity(0.065), theme.fg0.opacity(0.16), sel)
             } else if dark {
                 hex(0x0a0d14)
             } else {
                 theme.bg0
             })
-            .border_1()
-            .border_color(if matte {
-                transparent_black()
-            } else {
+            .when(!matte, |d| {
                 let (rest, picked) = if dark {
                     (hexa(0xffffff28), hexa(0x84ccffbb))
                 } else {
                     (hexa(0x12161f24), theme.sapphire_rim)
                 };
-                mix(rest, picked, sel)
+                d.border_1().border_color(mix(rest, picked, sel))
             })
-            .overflow_hidden()
-            .child(frame_cells);
+            .overflow_hidden();
 
         if sel > 0.001 && card_w >= 40.0 {
             let bar = if matte {
@@ -2091,17 +2084,18 @@ impl FilmCard {
         }
 
         if card_w >= 52.0 {
+            let tag_h = 20.0_f32;
             let tag_top = if tall {
                 7.0
             } else {
-                (height - 18.0) * 0.5 - 1.0
+                ((height - tag_h) * 0.5).max(2.0)
             };
             card = card.child(
                 div()
                     .absolute()
                     .left(px(lerp(7.0, 11.0, sel)))
                     .top(px(tag_top))
-                    .h(px(18.0))
+                    .h(px(tag_h))
                     .max_w(px((card_w - 16.0).max(24.0)))
                     .px(px(6.0))
                     .rounded(px(5.0))
@@ -2123,7 +2117,7 @@ impl FilmCard {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .font_family(display.clone())
-                    .text_size(px(9.5))
+                    .text_size(px(12.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color({
                         let picked = if dark { hex(0xf2f6fc) } else { theme.fg0 };
@@ -2143,7 +2137,7 @@ impl FilmCard {
                     .right(px(10.0))
                     .bottom(px(7.0))
                     .font_family(display)
-                    .text_size(px(10.0))
+                    .text_size(px(12.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(quiet_label_color(theme))
                     .child(format!("{:.1}s", duration_secs)),
@@ -2196,10 +2190,18 @@ fn render_layer_clip(
     fonts: &BundledFonts,
 ) -> impl IntoElement {
     let (layer, theme, fonts) = (layer.clone(), *theme, fonts.clone());
+    let layer_id = layer.id.clone();
     crate::motion::tween_on(
-        SharedString::from(format!("layer-sel-{}", layer.id)),
+        SharedString::from(format!("layer-sel-{layer_id}")),
         layer.selected,
-        move |sel| layer_clip_at(&layer, left_px, width_px, height, &theme, &fonts, sel),
+        move |sel| {
+            crate::motion::entrance(
+                SharedString::from(format!("layer-in-{layer_id}")),
+                layer_clip_at(&layer, left_px, width_px, height, &theme, &fonts, sel),
+            )
+            .rise(0.0)
+            .duration(crate::motion::MotionSpec::ITEM_ENTER)
+        },
     )
 }
 
@@ -2360,7 +2362,7 @@ fn layer_clip_at(
                 .flex_1()
                 .min_w(px(0.0))
                 .font_family(fonts.display.clone())
-                .text_size(px(11.5))
+                .text_size(px(12.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(mix(
                     if dark { hex(0xd3dcea) } else { theme.fg_mid },
@@ -2378,7 +2380,7 @@ fn layer_clip_at(
             div()
                 .flex_shrink_0()
                 .font_family(fonts.display.clone())
-                .text_size(px(10.0))
+                .text_size(px(12.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(quiet_label_color(theme))
                 .whitespace_nowrap()
@@ -2408,19 +2410,25 @@ fn render_sound_clip(
     theme: &KinoTheme,
 ) -> impl IntoElement {
     let (layer, theme) = (layer.clone(), *theme);
+    let layer_id = layer.id.clone();
     crate::motion::tween_on(
-        SharedString::from(format!("sound-sel-{}", layer.id)),
+        SharedString::from(format!("sound-sel-{layer_id}")),
         layer.selected,
         move |sel| {
-            sound_clip_at(
-                &layer,
-                clip,
-                local_playhead_x,
-                local_lock_xs,
-                wave,
-                &theme,
-                sel,
+            crate::motion::entrance(
+                SharedString::from(format!("sound-in-{layer_id}")),
+                sound_clip_at(
+                    &layer,
+                    clip,
+                    local_playhead_x,
+                    local_lock_xs,
+                    wave,
+                    &theme,
+                    sel,
+                ),
             )
+            .rise(0.0)
+            .duration(crate::motion::MotionSpec::ITEM_ENTER)
         },
     )
 }
@@ -2518,9 +2526,9 @@ fn sound_clip_at(
                         };
                         let near_lock = local_lock_xs.iter().any(|&lx| (lx - local_x).abs() <= 5.0);
                         let amp = if near_lock {
-                            ((pseudo * 1.25).min(1.0) * (h * 0.44)).clamp(3.0, h * 0.46)
+                            ((pseudo * 1.18).min(1.0) * (h * 0.34)).clamp(2.5, h * 0.36)
                         } else {
-                            (pseudo * (h * 0.40)).clamp(1.5, h * 0.42)
+                            (pseudo * (h * 0.30)).clamp(1.5, h * 0.32)
                         };
 
                         if near_lock {
@@ -2558,6 +2566,7 @@ fn ruler_button(
     id: &'static str,
     label: &'static str,
     width: f32,
+    height: f32,
     theme: &KinoTheme,
 ) -> Stateful<Div> {
     let dark = theme.mode == ThemeMode::Dark;
@@ -2575,15 +2584,15 @@ fn ruler_button(
     div()
         .id(id)
         .w(px(width))
-        .h(px(20.0))
-        .rounded(px(if matte { 5.0 } else { 999.0 }))
+        .h(px(height))
+        .rounded(px(if matte { 6.0 } else { 999.0 }))
         .bg(bg)
         .border_1()
         .border_color(stroke)
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(if matte { 13.0 } else { 11.0 }))
+        .text_size(px(if matte { 14.0 } else { 12.0 }))
         .font_weight(FontWeight::MEDIUM)
         .text_color(if matte { theme.fg1 } else { theme.fg_mid })
         .cursor_pointer()
@@ -2639,8 +2648,8 @@ where
     let action = |id: &'static str, words: &'static str, ev: TimelineEvent, on_ev: F| {
         div()
             .id(id)
-            .h(px(18.0))
-            .px(px(7.0))
+            .h(px(32.0))
+            .px(px(9.0))
             .rounded(px(999.0))
             .flex()
             .items_center()
@@ -2659,14 +2668,14 @@ where
         .id("timeline-selection-bar")
         .role(gpui::Role::Group)
         .aria_label(format!("Timeline selection: {label}"))
-        .h(px(24.0))
-        .px(px(8.0))
+        .h(px(32.0))
+        .px(px(10.0))
         .flex()
         .flex_row()
         .items_center()
         .gap(px(4.0))
         .font_family(fonts.display.clone())
-        .text_size(px(10.5))
+        .text_size(px(12.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme.fg0)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -2717,7 +2726,7 @@ where
     let wrap = div()
         .absolute()
         .left(px(track_left))
-        .top(px(6.0))
+        .top(px(2.0))
         .w(px(track_w))
         .flex()
         .justify_center()
@@ -2762,8 +2771,8 @@ where
     } else {
         1
     };
-    let menu_w = 180.0_f32;
-    let menu_h = (item_count as f32) * 28.0 + 8.0;
+    let menu_w = 188.0_f32;
+    let menu_h = (item_count as f32) * 34.0 + 8.0;
     let left = menu.pos_x.clamp(8.0, (window_w - menu_w - 8.0).max(8.0));
     let top = if menu.pos_y + menu_h + 8.0 > window_h {
         (menu.pos_y - menu_h).max(8.0)
@@ -2781,7 +2790,7 @@ where
             .id(id)
             .relative()
             .w_full()
-            .h(px(26.0))
+            .h(px(32.0))
             .px(px(10.0))
             .rounded(px(6.0))
             .flex()
@@ -2800,7 +2809,7 @@ where
             .child(
                 div()
                     .font_family(fonts.mono.clone())
-                    .text_size(px(10.0))
+                    .text_size(px(12.0))
                     .text_color(theme.fg2)
                     .child(hint),
             )
@@ -2871,7 +2880,7 @@ where
                 .relative()
                 .px(px(10.0))
                 .py(px(6.0))
-                .text_size(px(11.5))
+                .text_size(px(12.0))
                 .text_color(theme.fg2)
                 .child("No clip selected"),
         );
@@ -2894,6 +2903,8 @@ where
         .child(panel)
 }
 
+const POINTED_RANGE_CHIP_W: f32 = 224.0;
+
 /// The pointed range on the ruler: a tinted band over the stretch, and a chip with its times,
 /// Note and Clear.
 #[allow(clippy::too_many_arguments)]
@@ -2914,15 +2925,15 @@ where
     let (left, right) = (to_x(start), to_x(end));
     let width = (right - left).max(2.0);
     let label = range_label(start, end);
-    let chip_w = 190.0_f32;
+    let chip_w = POINTED_RANGE_CHIP_W;
     let chip_left = ((left + right) * 0.5 - chip_w * 0.5).clamp(0.0, (track_w - chip_w).max(0.0));
     let on_note = on_event.clone();
     let on_clear = on_event;
     let action = |id: &'static str, words: &'static str| {
         div()
             .id(id)
-            .h(px(18.0))
-            .px(px(7.0))
+            .h(px(32.0))
+            .px(px(9.0))
             .rounded(px(999.0))
             .flex()
             .items_center()
@@ -2937,7 +2948,7 @@ where
     let band = div()
         .absolute()
         .left(px(left))
-        .top(px(0.0))
+        .top(px(34.0))
         .bottom(px(0.0))
         .w(px(width))
         .bg(theme.accent.opacity(0.16))
@@ -2950,15 +2961,15 @@ where
         .aria_label(format!("Selected range {label}"))
         .absolute()
         .left(px(chip_left))
-        .top(px(6.0))
-        .h(px(24.0))
-        .px(px(8.0))
+        .top(px(2.0))
+        .h(px(32.0))
+        .px(px(10.0))
         .flex()
         .flex_row()
         .items_center()
         .gap(px(4.0))
         .font_family(fonts.display.clone())
-        .text_size(px(10.5))
+        .text_size(px(12.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme.fg0)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -2981,14 +2992,19 @@ where
     .duration(crate::motion::MotionSpec::ITEM_ENTER)
 }
 
-/// The small solid pill the pointed range's times sit on.
+/// The solid opaque pill the pointed range and selection bar sit on.
 fn liquid_chip(theme: &KinoTheme) -> Div {
+    let fill = if crate::theme::matte_look() {
+        theme.bg2
+    } else {
+        theme.bg1
+    };
     div()
         .rounded(px(999.0))
-        .bg(theme.bg1)
+        .bg(fill)
         .shadow_sm()
         .border_1()
-        .border_color(theme.accent.opacity(0.55))
+        .border_color(theme.accent.opacity(0.62))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3020,7 +3036,7 @@ where
 
     // Matte look: the playhead is a small solid head, the time is read in the play bar.
     let matte = crate::theme::matte_look();
-    let pill_w = if matte { 11.0_f32 } else { 64.0 };
+    let pill_w = if matte { 11.0_f32 } else { 72.0 };
     let pill_left = (playhead_x - pill_w * 0.5).clamp(0.0, (track_w - pill_w).max(0.0));
     let pill_right = pill_left + pill_w;
 
@@ -3056,9 +3072,21 @@ where
         })
         .child(bounds_tracker(ruler_bounds));
 
-    // "N new" sits at the right end; tick labels under it are skipped.
+    // "N new" and zoomed pan/Fit controls sit at the right end; tick labels under them fade.
+    let zoomed = zoom > 1.05;
     let unread = state.unread_changes_count;
-    let new_chip_w = if unread > 0 { 58.0_f32 } else { 0.0 };
+    let new_chip_w = if unread > 0 { 66.0_f32 } else { 0.0 };
+    let pan_controls_w = if zoomed { 112.0_f32 } else { 0.0 };
+    let right_reserved_w =
+        new_chip_w + if unread > 0 && zoomed { 8.0 } else { 0.0 } + pan_controls_w;
+    let range_chip_span = state.pointed_range.map(|(rs, re)| {
+        let to_x =
+            |time: f64| (((time - view_start) / view_dur) as f32 * track_w).clamp(0.0, track_w);
+        let (rl, rr) = (to_x(rs), to_x(re));
+        let cl = ((rl + rr) * 0.5 - POINTED_RANGE_CHIP_W * 0.5)
+            .clamp(0.0, (track_w - POINTED_RANGE_CHIP_W).max(0.0));
+        (cl, cl + POINTED_RANGE_CHIP_W)
+    });
 
     let label_color = if dark { hex(0x7c8aa2) } else { theme.fg2 };
     let major_tick = if dark {
@@ -3074,6 +3102,7 @@ where
 
     let half = step * 0.5;
     let mut t = (view_start / half).ceil() * half;
+    let mut last_label_right = -100.0_f32;
     while t <= view_end + 1e-6 {
         let x = (((t - view_start) / view_dur) as f32 * track_w).clamp(0.0, track_w - 1.0);
         let is_major = ((t / step).round() * step - t).abs() < 1e-6;
@@ -3081,59 +3110,75 @@ where
             div()
                 .absolute()
                 .left(px(x))
-                .top(px(32.0))
+                .top(px(34.0))
                 .w(px(1.0))
                 .h(px(if is_major { 6.0 } else { 3.0 }))
                 .bg(if is_major { major_tick } else { minor_tick }),
         );
         if is_major {
-            let label = if view_dur < 3.0 {
-                format!("{t:.1}s")
+            let label = format_ruler_tick(t, step);
+            let label_w_est = if step < 0.5 {
+                44.0_f32
+            } else if step < 1.0 {
+                38.0_f32
             } else {
-                format_short_time(t)
+                34.0_f32
             };
-            let label_w_est = 28.0_f32;
-            let label_left = if x > track_w - label_w_est {
-                (x - label_w_est).max(0.0)
+            let flush_right = x + label_w_est > track_w;
+            let label_left = if flush_right {
+                (track_w - label_w_est).max(0.0)
             } else {
                 x
             };
             let label_right = label_left + label_w_est;
-            // In the matte look the playhead head sits below the tick numbers, so no label hides.
-            // A label fades out as the playhead pill (or the "N new" chip) comes within 12 px,
-            // instead of popping away as the playhead moves past it.
-            let from_pill = if matte {
-                12.0
-            } else {
-                (label_left - (pill_right + 6.0)).max((pill_left - 6.0) - label_right)
-            };
-            let from_chip = if new_chip_w > 0.0 {
-                (track_w - new_chip_w - 8.0) - label_right
-            } else {
-                12.0
-            };
-            let shown = (from_pill.min(from_chip) / 12.0).clamp(0.0, 1.0);
-            if shown > 0.01 {
-                lane = lane.child(
-                    div()
+            // Omit a right-edge timestamp if it would crowd the previous timestamp (< 44px gap),
+            // and never overlap two regular timestamps.
+            let min_gap = if flush_right { 44.0 } else { 12.0 };
+            if label_left - last_label_right >= min_gap {
+                // In the matte look the playhead head sits below the tick numbers, so no label hides.
+                // A label fades out as the playhead pill, right-side chips, or pointed-range chip
+                // come within 12 px, instead of popping away abruptly.
+                let from_pill = if matte {
+                    12.0
+                } else {
+                    (label_left - (pill_right + 6.0)).max((pill_left - 6.0) - label_right)
+                };
+                let from_right = if right_reserved_w > 0.0 {
+                    (track_w - right_reserved_w - 8.0) - label_right
+                } else {
+                    12.0
+                };
+                let from_range = match range_chip_span {
+                    Some((rl, rr)) => (label_left - (rr + 6.0)).max((rl - 6.0) - label_right),
+                    None => 12.0,
+                };
+                let shown = (from_pill.min(from_right).min(from_range) / 12.0).clamp(0.0, 1.0);
+                if shown > 0.01 {
+                    let mut el = div()
                         .absolute()
-                        .left(px(label_left))
                         .opacity(shown)
-                        .top(px(if matte { 6.0 } else { 9.0 }))
+                        .top(px(5.0))
                         .font_family(fonts.display.clone())
-                        .text_size(px(10.5))
+                        .text_size(px(12.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(label_color)
                         .whitespace_nowrap()
-                        .child(label),
-                );
+                        .child(label);
+                    el = if flush_right {
+                        el.right(px(0.0))
+                    } else {
+                        el.left(px(label_left))
+                    };
+                    lane = lane.child(el);
+                    last_label_right = label_right;
+                }
             }
         }
         t += half;
     }
 
     // Locked beats: a pill per beat at the foot of the ruler, over its guide line.
-    let lock_w = if matte { 14.0_f32 } else { 54.0 };
+    let lock_w = if matte { 14.0_f32 } else { 62.0 };
     let mut lock_spans: Vec<(f32, f32)> = Vec::new();
     for (bidx, &beat_t) in state.locked_beats.iter().enumerate() {
         if beat_t < view_start || beat_t > view_end {
@@ -3201,7 +3246,7 @@ where
                     .justify_center()
                     .gap(px(3.0))
                     .font_family(fonts.display.clone())
-                    .text_size(px(9.5))
+                    .text_size(px(12.0))
                     .font_weight(FontWeight::BOLD)
                     .text_color(if dark { hex(0xebfff8) } else { hex(0x0b5c3e) })
                     .child(lock_clamp_mark(
@@ -3267,12 +3312,12 @@ where
                 .right(px(0.0))
                 .top(px(7.0))
                 .opacity(t)
-                .h(px(22.0))
+                .h(px(24.0))
                 .px(px(10.0))
                 .rounded(px(999.0))
                 .font_family(chip_font)
                 .text_color(theme.sapphire_ink)
-                .text_size(px(10.5))
+                .text_size(px(12.0))
                 .font_weight(FontWeight::BOLD)
                 .flex()
                 .items_center()
@@ -3294,6 +3339,7 @@ where
     ));
 
     // Playhead: needle below the pill, timecode pill on top.
+    // Hide the matte playhead cap when covered by the pointed-range chip so they never collide.
     let needle = if dark {
         hexa(0xffffffdd)
     } else {
@@ -3301,28 +3347,37 @@ where
     };
     let tc_text = format_timecode(state.playhead_secs, state.project.fps);
     let needle = if matte { theme.fg0 } else { needle };
+    let cap_covered_by_range =
+        range_chip_span.is_some_and(|(rl, rr)| playhead_x >= rl - 8.0 && playhead_x <= rr + 8.0);
+    let needle_top = if !matte || cap_covered_by_range {
+        34.0
+    } else {
+        30.0
+    };
     lane = lane.child(
         div()
             .absolute()
             .left(px(playhead_x))
-            .top(px(if matte { 30.0 } else { 34.0 }))
+            .top(px(needle_top))
             .bottom(px(0.0))
             .w(px(1.5))
             .bg(needle),
     );
-    lane = if matte {
-        lane.child(
-            div()
-                .absolute()
-                .left(px(playhead_x + 0.75 - pill_w * 0.5))
-                .top(px(21.0))
-                .w(px(pill_w))
-                .h(px(10.0))
-                .rounded(px(3.0))
-                .bg(theme.fg0),
-        )
+    if matte {
+        if !cap_covered_by_range {
+            lane = lane.child(
+                div()
+                    .absolute()
+                    .left(px(playhead_x + 0.75 - pill_w * 0.5))
+                    .top(px(23.0))
+                    .w(px(pill_w))
+                    .h(px(10.0))
+                    .rounded(px(3.0))
+                    .bg(theme.fg0),
+            );
+        }
     } else {
-        lane.child(
+        lane = lane.child(
             div()
                 .absolute()
                 .left(px(pill_left))
@@ -3341,13 +3396,13 @@ where
                 .items_center()
                 .justify_center()
                 .font_family(fonts.display.clone())
-                .text_size(px(10.5))
+                .text_size(px(12.0))
                 .font_weight(FontWeight::BOLD)
                 .text_color(hex(0xffffff))
                 .whitespace_nowrap()
                 .child(tc_text),
-        )
-    };
+        );
+    }
 
     // The pointed range sits over the ticks and the playhead, so its chip stays readable.
     if let Some((start, end)) = state.pointed_range {
@@ -3363,75 +3418,46 @@ where
         ));
     }
 
-    // Left corner: zoom, and pan plus Fit while zoomed in.
-    let on_out = on_event.clone();
-    let on_in = on_event.clone();
-    let zoomed = zoom > 1.05;
-    let mut corner = div()
-        .w(px(track_left))
-        .h_full()
-        .flex_shrink_0()
-        .pl(px((pad - 6.0).max(6.0)))
-        .flex()
-        .flex_col()
-        .justify_center()
-        .gap(px(4.0))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .gap(px(3.0))
-                .child({
-                    let theme = *theme;
-                    crate::motion::tween_on("timeline-zoom-out-dim", zoomed, move |t| {
-                        ruler_button("timeline-zoom-out", "-", 24.0, &theme)
-                            .when(t < 1.0, |el| el.opacity(lerp(0.45, 1.0, t)))
-                            .on_click(move |_, window, cx| {
-                                on_out(TimelineEvent::ZoomOut, window, cx);
-                            })
-                    })
-                })
-                .child(ruler_button("timeline-zoom-in", "+", 24.0, theme).on_click(
-                    move |_, window, cx| {
-                        on_in(TimelineEvent::ZoomIn, window, cx);
-                    },
-                )),
-        );
-    // Pan and Fit open below the zoom buttons while zoomed in, and fold away after Fit.
+    // Pan and Fit appear at full 32px height on the right of the ruler while zoomed in.
     {
         let on_pan_l = on_event.clone();
         let on_pan_r = on_event.clone();
-        let on_fit = on_event;
+        let on_fit = on_event.clone();
         let pan_step = (state.project.duration_secs / (zoom.max(1.0) as f64) * 0.35).max(0.25);
         let theme = *theme;
-        corner = corner.child(crate::motion::presence(
+        let pan_right = if unread > 0 { new_chip_w + 8.0 } else { 0.0 };
+        lane = lane.child(crate::motion::presence(
             "timeline-pan-row",
             zoomed,
             move |t| {
                 let theme = &theme;
                 div()
-                    .h(px(20.0 * t))
-                    .mt(px(-4.0 * (1.0 - t)))
-                    .when(t < 1.0, |el| el.overflow_hidden().opacity(t))
+                    .absolute()
+                    .right(px(pan_right))
+                    .top(px(2.0))
+                    .h(px(32.0))
+                    .opacity(t)
                     .flex()
                     .flex_row()
+                    .items_center()
                     .gap(px(2.0))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
-                        ruler_button("timeline-pan-left", "‹", 18.0, theme).on_click(
+                        ruler_button("timeline-pan-left", "‹", 32.0, 32.0, theme).on_click(
                             move |_, window, cx| {
                                 on_pan_l(TimelineEvent::PanBy(-pan_step), window, cx);
                             },
                         ),
                     )
                     .child(
-                        ruler_button("timeline-zoom-fit", "Fit", 26.0, theme).on_click(
+                        ruler_button("timeline-zoom-fit", "Fit", 42.0, 32.0, theme).on_click(
                             move |_, window, cx| {
                                 on_fit(TimelineEvent::ZoomFit, window, cx);
                             },
                         ),
                     )
                     .child(
-                        ruler_button("timeline-pan-right", "›", 18.0, theme).on_click(
+                        ruler_button("timeline-pan-right", "›", 32.0, 32.0, theme).on_click(
                             move |_, window, cx| {
                                 on_pan_r(TimelineEvent::PanBy(pan_step), window, cx);
                             },
@@ -3440,6 +3466,37 @@ where
             },
         ));
     }
+
+    // Left corner: zoom controls aligned with the ruler timestamp baseline.
+    let on_out = on_event.clone();
+    let on_in = on_event;
+    let corner = div()
+        .w(px(track_left))
+        .h_full()
+        .flex_shrink_0()
+        .pl(px((pad - 6.0).max(6.0)))
+        .pt(px(0.0))
+        .flex()
+        .flex_row()
+        .items_start()
+        .gap(px(3.0))
+        .child({
+            let theme = *theme;
+            crate::motion::tween_on("timeline-zoom-out-dim", zoomed, move |t| {
+                ruler_button("timeline-zoom-out", "-", 32.0, 32.0, &theme)
+                    .when(t < 1.0, |el| el.opacity(lerp(0.45, 1.0, t)))
+                    .on_click(move |_, window, cx| {
+                        on_out(TimelineEvent::ZoomOut, window, cx);
+                    })
+            })
+        })
+        .child(
+            ruler_button("timeline-zoom-in", "+", 32.0, 32.0, theme).on_click(
+                move |_, window, cx| {
+                    on_in(TimelineEvent::ZoomIn, window, cx);
+                },
+            ),
+        );
 
     div()
         .w_full()
@@ -3502,7 +3559,7 @@ where
                 .items_center()
                 .justify_between()
                 .cursor_pointer()
-                .text_size(px(11.5))
+                .text_size(px(12.0))
                 .text_color(theme.fg_mid)
                 .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
                     let t = scrub_time_from_click(ev, &empty_bounds_click, 0.0, duration, inner_w);
@@ -3514,7 +3571,7 @@ where
                 .child(
                     div()
                         .font_family(fonts.display.clone())
-                        .text_size(px(10.5))
+                        .text_size(px(12.0))
                         .text_color(theme.fg1)
                         .child(format_short_time(state.project.duration_secs)),
                 ),
@@ -3587,7 +3644,7 @@ where
                         .child(
                             div()
                                 .w_full()
-                                .text_size(px(11.0))
+                                .text_size(px(12.0))
                                 .text_color(mix(theme.fg_mid, theme.fg0, sel))
                                 .child(crate::components::steady_weight(
                                     crate::components::picked_weight(
@@ -3746,9 +3803,52 @@ fn choose_tick_step(duration: f64, track_w: f32) -> f64 {
         .unwrap_or(120.0)
 }
 
+/// Formats a major ruler tick label without rounding distinct sub-second ticks onto the same text.
+fn format_ruler_tick(t: f64, step: f64) -> String {
+    if step < 1.0 {
+        if (step * 10.0).fract().abs() > 1e-6 {
+            format!("{t:.2}s")
+        } else {
+            format!("{t:.1}s")
+        }
+    } else {
+        format_short_time(t)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subsecond_ruler_ticks_never_emit_duplicate_labels() {
+        for (dur, track_w) in [
+            (1.0, 600.0),
+            (3.0, 620.0),
+            (3.0, 900.0),
+            (4.0, 700.0),
+            (5.0, 900.0),
+            (18.0, 700.0),
+        ] {
+            let step = choose_tick_step(dur, track_w);
+            let mut labels = Vec::new();
+            let mut t = 0.0_f64;
+            while t <= dur + 1e-6 {
+                labels.push(format_ruler_tick(t, step));
+                t += step;
+            }
+            let unique: std::collections::HashSet<&str> =
+                labels.iter().map(String::as_str).collect();
+            assert_eq!(
+                unique.len(),
+                labels.len(),
+                "duplicate ruler tick labels for dur={dur} step={step}: {labels:?}"
+            );
+        }
+        assert_eq!(format_ruler_tick(0.5, 0.5), "0.5s");
+        assert_eq!(format_ruler_tick(0.25, 0.25), "0.25s");
+        assert_eq!(format_ruler_tick(4.0, 2.0), "0:04");
+    }
 
     #[test]
     fn a_ruler_drag_points_at_a_range_and_a_click_does_not() {

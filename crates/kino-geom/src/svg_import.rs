@@ -1,7 +1,4 @@
-//! Safe SVG importer using `roxmltree`.
-//!
-//! Ports `engine/svgImport.js`, `engine/svgStyle.js`, and `engine/svgText.js` with strict
-//! security and size limits.
+//! Safe SVG importer using `roxmltree` with strict security and size limits.
 
 use std::collections::HashMap;
 
@@ -1040,7 +1037,7 @@ fn unsupported_stroke_and_text_style(
     Ok(())
 }
 
-// --- Text & tspan parsing (svgText.js) ---
+// --- Text & tspan parsing ---
 
 #[derive(Debug, Clone, PartialEq)]
 struct ResolvedTextStyle {
@@ -1457,7 +1454,7 @@ fn parse_text(
     }))
 }
 
-// --- Tree inspection & geometry parsing (svgImport.js) ---
+// --- Tree inspection & geometry parsing ---
 
 fn inspect_tree(root: Node<'_, '_>) -> Result<(), GeomError> {
     let mut count = 0usize;

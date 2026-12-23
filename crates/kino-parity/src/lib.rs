@@ -1,7 +1,7 @@
 //! Frozen-fixture parity test harness comparing the Rust crates (`kino-schema`, `kino-geom`,
 //! `kino-text`, `kino-anim`, `kino-audio-plan`, `kino-ops`, `kino-blocks`, `kino-quality`,
-//! `kino-store`, `kino-render-gpu`) against canonical expected outputs frozen from the original
-//! reference engine. Zero Node.js or external JS runtime is invoked.
+//! `kino-store`, `kino-render-gpu`) against canonical frozen expected outputs.
+//! Runs purely in Rust with no external runtime.
 
 pub use kino_anim;
 pub use kino_audio_plan;

@@ -1,10 +1,10 @@
-//! The viewer test and the bar, as the original agent does them (service-viewer-critique.mjs,
-//! viewer.mjs, bar.mjs). kino never calls a model: `look {mode:"viewer"}` writes the packet a
+//! Blind viewer test packets and bar tracking (`look {mode:"viewer"}`, `notes intents`,
+//! `notes viewer`, `notes verdict`). kino never calls a model: `look {mode:"viewer"}` writes the packet a
 //! fresh subagent watches (a frame every 0.5 s, 9 to a sheet, and heard.txt), `notes intents`
 //! keeps what each beat should leave the viewer with, `notes viewer` records the answer and its
 //! match, and `notes verdict` keeps the person's words on a cut (the best one is the bar).
 //!
-//! The state keeps the original's shape: `story` {intents, packets, viewers} and `verdicts`.
+//! Persisted in agent state under `story: {intents, packets, viewers}` and `verdicts`.
 //! Packets live in `<data>/cache/packets/<project>/<kind>-<scene>-r<rev>`; a new packet deletes
 //! older ones of the same kind and scene once they are 30 minutes old.
 
@@ -80,7 +80,7 @@ pub(crate) fn now_ms() -> i64 {
     Utc::now().timestamp_millis()
 }
 
-/// A value as the original's template strings print it: 4 for 4.0, strings without quotes.
+/// Formats a JSON value as compact template text: `4` for `4.0`, strings without quotes.
 pub(crate) fn js(value: &Value) -> String {
     match value {
         Value::Number(n) => n.as_f64().map_or_else(|| n.to_string(), |f| f.to_string()),
@@ -98,7 +98,7 @@ pub(crate) fn plural(count: usize, word: &str) -> String {
     format!("{count} {word}{}", if count == 1 { "" } else { "s" })
 }
 
-/// A number as the original's `Number()` reads it: a number, or a numeric string.
+/// Parses a JSON number or numeric string as `f64`.
 pub(crate) fn number(value: &Value) -> Option<f64> {
     match value {
         Value::Number(n) => n.as_f64(),
@@ -156,7 +156,7 @@ fn range_of(pair: &Value) -> Option<(f64, f64)> {
     (to > from).then_some((from, to))
 }
 
-/// The signature ranges of a style spec (styleSpec.js signatureRanges).
+/// The signature ranges of a style spec.
 pub(crate) fn signature_ranges(style: &Value) -> Vec<(f64, f64)> {
     let mut ranges: Vec<(f64, f64)> = Vec::new();
     let mut add = |range: (f64, f64)| {
@@ -179,7 +179,7 @@ pub(crate) fn signature_ranges(style: &Value) -> Vec<(f64, f64)> {
     ranges
 }
 
-/// "Idea: ..." and one "Signature: ..." line per signature, at most 2 (signature.js ideaLines).
+/// "Idea:..." and one "Signature:..." line per signature, at most 2.
 pub(crate) fn idea_lines(style: &Value) -> Vec<String> {
     let short = |value: &Value, most: usize| {
         clip(
@@ -327,7 +327,7 @@ pub(crate) fn write_packet(
     Ok((files, text_file))
 }
 
-/// A pause this long (seconds) or longer starts a new heard line (`viewer.mjs` LINE_GAP).
+/// A pause this long (seconds) or longer starts a new heard line.
 const LINE_GAP: f64 = 0.7;
 
 /// heard.txt's word lines (`heardLines`, `heardText`): each voice's words grouped by pauses, as
@@ -725,7 +725,7 @@ fn open_story_bugs(entry: &Value, beats: &[Value]) -> Vec<Value> {
 const VIEWER_UNDER: f64 = 15.0;
 const VIEWER_WAIVER: &str = "viewer";
 
-/// Why a scene still asks a fresh viewer's report, or None (viewer.mjs viewerGap).
+/// Why a scene still asks a fresh viewer's report, or None.
 fn viewer_gap(story: &Value, scene_id: &str, rev: u64) -> Option<String> {
     let viewers = story["viewers"].as_array().cloned().unwrap_or_default();
     let Some(latest) = viewers.iter().rfind(|v| v["sceneId"] == scene_id) else {
@@ -765,9 +765,9 @@ fn viewer_gap(story: &Value, scene_id: &str, rev: u64) -> Option<String> {
     ))
 }
 
-// ---- captions that spoil the ending (`viewer.mjs` captionSpoilers) ---------------------------
+// ---- captions that spoil the ending ---------------------------
 
-/// Words too plain to say what an ending reveals (`viewer.mjs` PLAIN).
+/// Words too plain to say what an ending reveals.
 const PLAIN: [&str; 34] = [
     "viewer",
     "viewers",
@@ -1349,7 +1349,7 @@ pub(crate) async fn bar_cut(
 }
 
 /// Matching story points of this cut and the bar: shared beats at their middles, else 9 even
-/// fractions of each (bar.mjs barPairs).
+/// fractions of each.
 pub(crate) fn bar_pairs(
     duration: f64,
     bar_duration: f64,
@@ -1386,7 +1386,7 @@ pub(crate) fn bar_pairs(
         .collect()
 }
 
-/// The bar's time at the same story point as `at` in this cut (bar.mjs barTimeAt).
+/// The bar's time at the same story point as `at` in this cut.
 fn bar_time_at(
     at: f64,
     duration: f64,

@@ -1,6 +1,4 @@
 //! Colors (hex, RGB/RGBA, HSL/HSLA, named), gradients, paint interpolation, and drop-shadow interpolation.
-//!
-//! Ports `engine/paints.js`, `engine/paintInterpolation.js`, and `engine/shadowInterpolation.js`.
 
 use serde::{Deserialize, Serialize};
 
@@ -136,8 +134,7 @@ pub fn is_solid_paint(s: &str) -> bool {
     matches!(rest.len(), 3 | 4 | 6 | 8) && rest.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// Parses a hex color string (`#rgb`, `#rgba`, `#rrggbb`, or `#rrggbbaa`),
-/// matching `paintInterpolation.js` `parseHexColor`.
+/// Parses a hex color string (`#rgb`, `#rgba`, `#rrggbb`, or `#rrggbbaa`).
 pub fn parse_hex_color(color: &str) -> Option<Rgba> {
     if !is_solid_paint(color) {
         return None;
@@ -188,8 +185,7 @@ pub fn parse_hex_color(color: &str) -> Option<Rgba> {
     }
 }
 
-/// Formats `[r, g, b, a]` (0..=255 floats, clamped and rounded) into lowercase hex,
-/// matching `paintInterpolation.js` `formatHexColor`.
+/// Formats `[r, g, b, a]` (0..=255 floats, clamped and rounded) into lowercase hex.
 pub fn format_hex_color(rgba: [f64; 4], has_alpha: bool) -> String {
     let ch = |v: f64| js_round(v).clamp(0.0, 255.0) as u8;
     let r = ch(rgba[0]);
@@ -312,8 +308,7 @@ fn parse_alpha_component(s: &str) -> Option<f64> {
     }
 }
 
-/// Converts `[r, g, b]` in `0..=255` to `[hue_deg, saturation_0_1, lightness_0_1]`,
-/// matching `paintInterpolation.js` `rgbToHsl`.
+/// Converts `[r, g, b]` in `0..=255` to `[hue_deg, saturation_0_1, lightness_0_1]`.
 pub fn rgb_to_hsl(rgb: [f64; 3]) -> [f64; 3] {
     let red = rgb[0] / 255.0;
     let green = rgb[1] / 255.0;
@@ -340,8 +335,7 @@ pub fn rgb_to_hsl(rgb: [f64; 3]) -> [f64; 3] {
     [hue * 60.0, saturation, lightness]
 }
 
-/// Converts `[hue_deg, saturation_0_1, lightness_0_1]` to `[r, g, b]` in `0..=255`,
-/// matching `paintInterpolation.js` `hslToRgb`.
+/// Converts `[hue_deg, saturation_0_1, lightness_0_1]` to `[r, g, b]` in `0..=255`.
 pub fn hsl_to_rgb(hsl: [f64; 3]) -> [f64; 3] {
     let [hue, saturation, lightness] = hsl;
     let chroma = (1.0 - (2.0 * lightness - 1.0).abs()) * saturation;
@@ -418,8 +412,7 @@ fn finite_or_zero(value: f64) -> f64 {
     if value.is_finite() { value } else { 0.0 }
 }
 
-/// Uses the local box for collapsed centerline axes while retaining other path coordinates,
-/// matching `paints.js` `pathGradientBounds`.
+/// Uses the local box for collapsed centerline axes while retaining other path coordinates.
 pub fn path_gradient_bounds(bounds: BoundingBox, local_box: BoundingBox) -> BoundingBox {
     BoundingBox::new(
         if bounds.width > 0.0 {
@@ -445,8 +438,7 @@ pub fn path_gradient_bounds(bounds: BoundingBox, local_box: BoundingBox) -> Boun
     )
 }
 
-/// Computes absolute layer-space endpoints for a linear or radial gradient inside `bounds`,
-/// matching `paints.js` `gradientCoordinates`.
+/// Computes absolute layer-space endpoints for a linear or radial gradient inside `bounds`.
 pub fn gradient_coordinates(gradient: &GradientPaint, bounds: BoundingBox) -> GradientEndpoints {
     let x = finite_or_zero(bounds.x);
     let y = finite_or_zero(bounds.y);
@@ -501,8 +493,7 @@ fn mix_rgba(from: [f64; 4], to: [f64; 4], progress: f64) -> [f64; 4] {
     ]
 }
 
-/// Interpolates two hex colors in sRGB without premultiplied alpha,
-/// matching `paintInterpolation.js` `mixHexColor`.
+/// Interpolates two hex colors in sRGB without premultiplied alpha.
 pub fn mix_hex_color(from: &str, to: &str, progress: f64) -> Option<String> {
     let a = parse_hex_color(from)?;
     let b = parse_hex_color(to)?;
@@ -534,8 +525,7 @@ fn read_stops(gradient: &GradientPaint) -> Vec<NumericStop> {
         .collect()
 }
 
-/// Merges two offset lists while preserving hard-edge multiplicity,
-/// matching `paintInterpolation.js` `unionOffsets`.
+/// Merges two offset lists while preserving hard-edge multiplicity.
 pub fn union_offsets(first: &[f64], second: &[f64]) -> Vec<f64> {
     let group_offsets = |offsets: &[f64]| -> Vec<(f64, usize)> {
         let mut sorted = offsets.to_vec();
@@ -635,7 +625,7 @@ fn resample_stops(stops: &[NumericStop], offsets: &[f64]) -> Vec<NumericStop> {
     result
 }
 
-/// Resamples a gradient at `offsets`, matching `paintInterpolation.js` `resampleGradient`.
+/// Resamples a gradient at `offsets`.
 pub fn resample_gradient(
     gradient: &GradientPaint,
     offsets: &[f64],
@@ -660,8 +650,7 @@ pub fn resample_gradient(
     })
 }
 
-/// Promotes a solid hex color into a gradient matching `geometry`'s type, angle, and stop offsets,
-/// matching `paintInterpolation.js` `solidAsGradient`.
+/// Promotes a solid hex color into a gradient matching `geometry`'s type, angle, and stop offsets.
 pub fn solid_as_gradient(
     color: &str,
     geometry: &GradientPaint,
@@ -736,8 +725,7 @@ fn mix_gradients(from: &GradientPaint, to: &GradientPaint, progress: f64) -> Gra
     }
 }
 
-/// Interpolates between two paints (solid <-> solid, solid <-> gradient, gradient <-> gradient),
-/// matching `paintInterpolation.js` `interpolatePaint`.
+/// Interpolates between two paints (solid <-> solid, solid <-> gradient, gradient <-> gradient).
 pub fn interpolate_paint(from: &Paint, to: &Paint, progress: f64) -> Paint {
     match (from, to) {
         (Paint::Solid(a), Paint::Solid(b)) => {
@@ -821,7 +809,7 @@ fn luminance_contrast(a: [f64; 3], b: [f64; 3]) -> f64 {
     (light + 0.05) / (dark + 0.05)
 }
 
-/// WCAG contrast ratio between two hex colors (1 to 21), matching `paintInterpolation.js` `contrastRatio`.
+/// WCAG contrast ratio between two hex colors (1 to 21).
 pub fn contrast_ratio(a: &str, b: &str) -> Option<f64> {
     let fa = parse_hex_color(a)?;
     let fb = parse_hex_color(b)?;
@@ -831,7 +819,7 @@ pub fn contrast_ratio(a: &str, b: &str) -> Option<f64> {
     ))
 }
 
-/// Returns a visibly contrasting hex color, matching `paintInterpolation.js` `contrastingColor`.
+/// Returns a visibly contrasting hex color.
 pub fn contrasting_color(color: &str) -> String {
     let Some(parsed) = parse_hex_color(color) else {
         return "#ff6b3d".to_string();
@@ -892,9 +880,9 @@ pub fn contrasting_paint(paint: &Paint) -> Paint {
     }
 }
 
-// --- Drop Shadow Interpolation (shadowInterpolation.js) ---
+// --- Drop Shadow Interpolation ---
 
-/// Drop shadow parameters matching `shadowInterpolation.js`.
+/// Drop shadow parameters.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Shadow {
     pub color: String,
@@ -923,7 +911,7 @@ impl Shadow {
     }
 }
 
-/// Same shadow with 0 alpha, matching `shadowInterpolation.js` `transparentShadow`.
+/// Same shadow with 0 alpha.
 pub fn transparent_shadow(shadow: &Shadow) -> Shadow {
     let copy = shadow.sanitized();
     let parsed = parse_hex_color(&copy.color);
@@ -937,8 +925,7 @@ pub fn transparent_shadow(shadow: &Shadow) -> Shadow {
     }
 }
 
-/// Interpolates between two optional drop shadows at `progress`,
-/// matching `shadowInterpolation.js` `interpolateShadow`.
+/// Interpolates between two optional drop shadows at `progress`.
 pub fn interpolate_shadow(
     from: Option<&Shadow>,
     to: Option<&Shadow>,
@@ -1013,8 +1000,7 @@ pub fn with_shadow_alpha(color: &str, alpha: f64) -> String {
     }
 }
 
-/// Computes preset `(from, to)` shadow values for a new Shadow animation,
-/// matching `shadowInterpolation.js` `shadowPresetValues`.
+/// Computes preset `(from, to)` shadow values for a new Shadow animation.
 pub fn shadow_preset_values(layer_shadow: Option<&Shadow>) -> (Option<Shadow>, Shadow) {
     let Some(from) = layer_shadow.map(Shadow::sanitized) else {
         return (None, Shadow::default_drop_shadow());

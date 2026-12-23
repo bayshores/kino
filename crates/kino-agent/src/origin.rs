@@ -1,5 +1,4 @@
-//! The origin search (the original's inspire-vetting.mjs originQuery, originPhrase and originOf,
-//! inspire.mjs origin, and service-stops.mjs findOrigin): when the brief's about line is saved or
+//! Subject origin search: when the brief's `about` line is saved or
 //! changed, kino searches YouTube titles for that quote (and for the quote with the words beside
 //! it in the person's message) and keeps what the subject is known for as `state.origin`
 //! ({query, phrase, words, top}). The board ask's ask line (stop_lines.rs) and the treatments read
@@ -30,9 +29,9 @@ const ORIGIN_VIEWED_SHARE: f64 = 0.25;
 const ORIGIN_TOP: usize = 3;
 const ORIGIN_MAX_WORDS: usize = 4;
 const ORIGIN_PHRASE_WORDS: usize = 6;
-/// How many results one origin search asks for (inspire-ytdlp.mjs MAX_SEARCH_COUNT).
+/// Maximum results requested per origin search.
 const MAX_SEARCH_COUNT: usize = 20;
-/// How long the brief's save waits for the search before it answers (service-help.mjs).
+/// How long the brief's save waits for the search before it answers.
 const ORIGIN_WAIT: Duration = Duration::from_secs(20);
 /// A skipped search is tried again for the same quote after this long (ORIGIN_RETRY_MS).
 const ORIGIN_RETRY: Duration = Duration::from_secs(10 * 60);
@@ -53,7 +52,7 @@ const KIND: &str =
     "trailer clip clips short shorts promo reel reels montage teaser ad ads mmv tribute";
 static COMMON_WORDS: LazyLock<HashSet<&'static str>> =
     LazyLock::new(|| COMMON.split(' ').collect());
-// ASCII word edges, as the original's non-unicode \b.
+// ASCII word boundaries.
 static EDIT_WORD: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(?:edits?|amv|fmv|montage|trailer|tribute|fan ?made|clips?|scenes?|shorts?|reel|moments|twixtor|transitions?)\b")
         .expect("edit word")
@@ -363,7 +362,7 @@ fn origin_of(results: &[Value], about: &Value, ask: &[String]) -> Value {
     json!({ "words": words, "top": top })
 }
 
-/// The search rows yt-dlp printed, as the original's parseSearchLines keeps them: a video id
+/// Parses yt-dlp search output lines into deduplicated, non-live rows with duration.
 /// seen once, not live, with a length.
 fn search_rows(printed: &str) -> Vec<Value> {
     let mut seen = HashSet::new();
@@ -406,7 +405,7 @@ fn search_rows(printed: &str) -> Vec<Value> {
         .collect()
 }
 
-/// What the person's subject is known for (inspire.mjs origin): both searches at once; with a
+/// Looks up what the user's subject is known for: runs both searches; with a
 /// phrase its words come first. Blocking (runs yt-dlp).
 fn search_origin(command: Option<PathBuf>, about: &Value, ask: &[String]) -> Value {
     let quote = about_words(about);

@@ -1,6 +1,6 @@
 //! Script layers draw their picture from code, so the check view sees them stand still even while
 //! their picture plays (a Rive animation, a 3D model turning). The check asks the app to draw them
-//! instead (`engine/quality/scriptMotion.js`): [`script_motion_times`] names the times to draw,
+//! instead: [`script_motion_times`] names the times to draw,
 //! only where nothing else moves for longer than `held_static` allows and a script layer shows,
 //! and [`mark_script_motion`] marks the layer moving (`samples.moving`, as particles and typed
 //! text are) where its picture changed between two of those times. The app draws and compares

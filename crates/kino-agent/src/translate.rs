@@ -1,5 +1,4 @@
-//! Agent-friendly operation translation and `common-mistakes` auto-repair matching
-//! `backend/agent/translate.mjs` and `backend/agent/common-mistakes.mjs`.
+//! Agent-friendly operation translation and common-mistakes auto-repair.
 //!
 //! Converts ergonomic agent JSON (`op`, short codes `s1`/`L1`/`A1`, `add_text`, `color:"white"`,
 //! `"48px"`, `"2s"`, opacity `50`, `easeOutBack`, inline `animations` on `add_layer`) into
@@ -9,19 +8,21 @@
 use std::collections::BTreeMap;
 
 use kino_anim::effects::{effect_definition, effects};
-use kino_anim::{PRESETS, preset_definitions};
+use kino_anim::{PRESETS, PROGRAM_EFFECT, preset_definitions};
+use kino_blocks::scene::moves::sheet_named;
 use kino_ops::ENGINE_OPERATION_TYPES;
-use kino_schema::{Document, EasingSpec};
+use kino_schema::{Document, EasingSpec, LayerType};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use crate::blocks_bridge::{BLOCK_OP_TYPES, is_block_op};
 use crate::doc_ops::DOC_OP_TYPES;
+use crate::layer_span;
 use crate::op_fields::{
     LAYER_PROPERTY_NAMES, expand_outline_glow, layer_property_problem, op_field_problem,
     unknown_layer_properties, unknown_op_fields,
 };
-use crate::refs::{RefKind, RefResolver, closest};
+use crate::refs::{RefKind, RefResolver, WorksOn, closest, looks_like};
 use crate::scene_ops::{self, SCENE_OP_TYPES, is_scene_op};
 
 /// A refusal for layer properties kino has no field for.
@@ -35,11 +36,12 @@ fn unknown_properties_error(
     TranslationError {
         index,
         op_type: Some(op_type.to_string()),
-        message,
-        fix_hint: Some(
+        // A refusal that says where the field goes needs no list of names.
+        fix_hint: (!message.contains("in camera:{}")).then(|| {
             "Use a name from `library {topic:\"op\", name:\"add_layer\"}`. Nothing was saved."
-                .to_string(),
-        ),
+                .to_string()
+        }),
+        message,
         suggestions,
         example: None,
         suggested_fix,
@@ -159,37 +161,157 @@ fn non_bool_text_alias_error(
     None
 }
 
+/// Words that say when: never a slip for a field that says anything else.
+pub(crate) const WHEN_WORDS: &[&str] = &[
+    "start",
+    "startTime",
+    "end",
+    "endTime",
+    "duration",
+    "dur",
+    "delay",
+    "at",
+    "until",
+    "appear",
+    "disappear",
+    "showAt",
+    "hideAt",
+    "show",
+    "hide",
+];
+
+/// What `camera:{}` of a camera layer holds, and the short words written for it.
+const CAMERA_FIELDS: &[(&str, &[&str])] = &[
+    ("panDeg", &["pan", "yaw"]),
+    ("tiltDeg", &["tilt", "pitch"]),
+    ("rollDeg", &["roll"]),
+    ("fovDeg", &["fov"]),
+    ("focalLengthMm", &["focalLength"]),
+    ("focusDistance", &[]),
+    ("apertureFstop", &["aperture", "fstop"]),
+    ("dofStrength", &["dof"]),
+    ("handheldShake", &["handheld"]),
+    ("handheldFreqHz", &[]),
+];
+
+fn names_camera_field(map: &Map<String, Value>) -> bool {
+    CAMERA_FIELDS
+        .iter()
+        .any(|(field, _)| map.contains_key(*field))
+}
+
+/// Puts a camera layer's angles and lens into its `camera:{}`, wherever the op gave them. `other` is
+/// what the layer is when it is not a camera: it has no such fields.
+fn camera_fields(
+    obj: &mut Map<String, Value>,
+    props: &mut Map<String, Value>,
+    other: Option<LayerType>,
+    fixes: &mut Vec<String>,
+) -> Result<(), String> {
+    if let Some(kind) = other {
+        let stray: Vec<&str> = CAMERA_FIELDS
+            .iter()
+            .map(|(field, _)| *field)
+            .filter(|field| obj.contains_key(*field) || props.contains_key(*field))
+            .collect();
+        if stray.is_empty() {
+            return Ok(());
+        }
+        return Err(format!(
+            "{} belong{} in camera:{{}} of a camera layer ({{layerType:\"camera\", camera:{{{}:...}}}}), and this layer is {} {}. To turn the layer itself: rotateX, rotateY, rotation.",
+            stray.join(", "),
+            if stray.len() == 1 { "s" } else { "" },
+            stray[0],
+            if kind.as_str().starts_with(['a', 'e', 'i']) {
+                "an"
+            } else {
+                "a"
+            },
+            kind.as_str(),
+        ));
+    }
+    let mut camera = match obj.remove("camera").or_else(|| props.remove("camera")) {
+        Some(Value::Object(camera)) => camera,
+        Some(value) => {
+            props.insert("camera".into(), value);
+            return Ok(());
+        }
+        None => Map::new(),
+    };
+    for (field, short) in CAMERA_FIELDS {
+        for word in std::iter::once(field).chain(*short) {
+            for map in [&mut *obj, &mut *props] {
+                if let Some(value) = map.remove(*word) {
+                    camera.entry(field.to_string()).or_insert(value);
+                    fixes.push(format!("{word} -> camera.{field}"));
+                }
+            }
+            if word != field
+                && let Some(value) = camera.remove(*word)
+            {
+                camera.entry(field.to_string()).or_insert(value);
+                fixes.push(format!("camera.{word} -> camera.{field}"));
+            }
+        }
+    }
+    if !camera.is_empty() {
+        props.insert("camera".into(), Value::Object(camera));
+    }
+    Ok(())
+}
+
+/// The layer or scene a refused op would have made, declared all the same: the ops after it that
+/// name it are then judged on their own.
+fn declare_refused(
+    op: &str,
+    id: Option<String>,
+    name: Option<String>,
+    resolver: &mut RefResolver,
+    default_scene_id: &str,
+) {
+    let kind = match op {
+        "add_scene" => RefKind::Scene,
+        _ if op.starts_with("update_") || op.starts_with("delete_") => return,
+        _ => RefKind::Layer,
+    };
+    let scene = (resolver.looked_in().unwrap_or(default_scene_id)).to_string();
+    let Some(id) = id.or_else(|| name.as_ref().map(|_| Uuid::new_v4().to_string())) else {
+        return;
+    };
+    if resolver.exists(kind, &id) {
+        return;
+    }
+    let name = name.unwrap_or_default();
+    if kind == RefKind::Scene {
+        resolver.declare_scene(id, name);
+    } else {
+        resolver.declare_layer_prefix(format!("{id}-"), scene.clone());
+        resolver.declare_layer(id, scene, name);
+    }
+}
+
+/// The patch `{ bad: null, good: value }`, when `bad` is surely `good` misspelled and the value
+/// is one `good` can hold.
+fn rename_patch(bad: String, good: &str, value: Value) -> Option<Map<String, Value>> {
+    let fits = good != "animations"
+        && !WHEN_WORDS.contains(&bad.as_str())
+        && looks_like(&bad, good)
+        && value_compatible_with_property(good, &value);
+    fits.then(|| {
+        let mut patch = Map::new();
+        patch.insert(bad, Value::Null);
+        patch.insert(good.to_string(), value);
+        patch
+    })
+}
+
 /// Build a `properties` rename patch `{ properties: { bad: null, good: val } }` when both the
 /// unknown property name and a closest real property name are known.
 fn property_rename_fix(props: &Map<String, Value>, suggestions: &[String]) -> Option<Value> {
-    const TIMING_WORDS: &[&str] = &[
-        "start",
-        "startTime",
-        "end",
-        "endTime",
-        "duration",
-        "delay",
-        "at",
-        "appear",
-        "disappear",
-        "showAt",
-        "hideAt",
-        "show",
-        "hide",
-    ];
     let good = suggestions.first()?;
     let bad = unknown_layer_properties(props).into_iter().next()?;
-    if good == "animations" || TIMING_WORDS.contains(&bad.as_str()) {
-        return None;
-    }
-    let orig = props.get(&bad)?.clone();
-    if !value_compatible_with_property(good, &orig) {
-        return None;
-    }
-    let mut inner = Map::new();
-    inner.insert(bad, Value::Null);
-    inner.insert(good.clone(), orig);
-    Some(json!({ "properties": inner }))
+    let value = props.get(&bad)?.clone();
+    rename_patch(bad, good, value).map(|patch| json!({ "properties": patch }))
 }
 
 /// Build an op-field rename patch `{ bad: null, good: val }` when both are known.
@@ -200,14 +322,8 @@ fn op_field_rename_fix(
 ) -> Option<Value> {
     let good = suggestions.first()?;
     let bad = unknown_op_fields(op_type, op).into_iter().next()?;
-    let orig = op.get(&bad)?.clone();
-    if !value_compatible_with_property(good, &orig) {
-        return None;
-    }
-    let mut patch = Map::new();
-    patch.insert(bad, Value::Null);
-    patch.insert(good.clone(), orig);
-    Some(Value::Object(patch))
+    let value = op.get(&bad)?.clone();
+    rename_patch(bad, good, value).map(Value::Object)
 }
 
 /// Error returned when an operation cannot be auto-repaired.
@@ -253,6 +369,8 @@ const NO_SCENE_OPS: &[&str] = &[
     "unwaive_check",
     "add_scene",
     "set_cues",
+    "set_data",
+    "set_code",
     "add_sequence",
     "deal_deck",
 ];
@@ -282,7 +400,8 @@ const LIST_LAYER_OPS: &[&str] = &[
     "set_layer_flags",
 ];
 
-fn all_known_ops() -> Vec<String> {
+/// Every op `edit` takes, in order of name.
+pub(crate) fn all_known_ops() -> Vec<String> {
     let mut ops: Vec<String> = ENGINE_OPERATION_TYPES
         .iter()
         .chain(BLOCK_OP_TYPES.iter())
@@ -291,11 +410,21 @@ fn all_known_ops() -> Vec<String> {
         .chain(crate::reach_ops::REACH_OP_TYPES.iter())
         .chain(crate::kit_ops::KIT_OP_TYPES.iter())
         .chain(crate::track_op::FOOTAGE_OP_TYPES.iter())
+        .chain(crate::stage_op::STAGE_OP_TYPES.iter())
         .map(|s| (*s).to_string())
         .collect();
     ops.sort();
     ops.dedup();
     ops
+}
+
+/// The op a word names: an op's own name in any spelling, or another word for it.
+pub(crate) fn known_op(word: &str) -> Option<String> {
+    let snake = to_snake_case(word);
+    all_known_ops()
+        .into_iter()
+        .find(|op| *op == snake)
+        .or_else(|| op_alias(&snake).map(|(op, _)| op.to_string()))
 }
 
 fn to_snake_case(raw: &str) -> String {
@@ -371,6 +500,7 @@ pub fn layer_type_from_word(word: &str) -> Option<&'static str> {
         "star" | "polygon" => Some("star"),
         "component" => Some("component"),
         "script" => Some("script"),
+        "camera" | "cam" => Some("camera"),
         _ => None,
     }
 }
@@ -500,6 +630,7 @@ fn is_known_layer_prop(key: &str) -> bool {
             | "parentId"
             | "x"
             | "y"
+            | "z"
             | "width"
             | "height"
             | "rotation"
@@ -561,6 +692,20 @@ fn is_known_layer_prop(key: &str) -> bool {
             | "jitter"
             | "textLoop"
             | "axes"
+            | "material"
+            | "camera"
+            | "procedural"
+            | "textPath"
+            | "depthCut"
+            | "stand"
+            | "flat"
+            | "stemMix"
+            | "audioLead"
+            | "audioTrail"
+            | "audioFx"
+            | "mediaInterpolation"
+            | "mediaPitch"
+            | "mediaMotionBlur"
             | "path"
             | "fillRule"
             | "pathBounds"
@@ -600,8 +745,154 @@ fn layer_prop_alias(key: &str) -> Option<&'static str> {
     }
 }
 
+/// `scale: 1.2` (or `[x, y]`, or `{x, y}`) as the two fields a layer has: scaleX and scaleY.
+fn spell_scale(values: &mut Map<String, Value>, fixes: &mut Vec<String>) {
+    let Some(scale) = values.get("scale").cloned() else {
+        return;
+    };
+    let (x, y) = match &scale {
+        Value::Number(_) => (scale.clone(), scale.clone()),
+        Value::Array(both) if both.len() == 2 => (both[0].clone(), both[1].clone()),
+        Value::Object(both) if both.contains_key("x") && both.contains_key("y") => {
+            (both["x"].clone(), both["y"].clone())
+        }
+        _ => return,
+    };
+    values.remove("scale");
+    values.entry("scaleX").or_insert(x);
+    values.entry("scaleY").or_insert(y);
+    fixes.push("scale -> scaleX, scaleY".to_string());
+}
+
+/// The everyday names of what an animation moves, in its `from`, `to` and `keys`, as the names
+/// the layer has. A name no layer has would be saved and never move anything.
+fn spell_animated_values(anim: &mut Map<String, Value>, fixes: &mut Vec<String>) {
+    let mut spell = |values: &mut Map<String, Value>| {
+        spell_scale(values, fixes);
+        for (word, name) in [
+            ("rotate", "rotation"),
+            ("rot", "rotation"),
+            ("angle", "rotation"),
+            ("alpha", "opacity"),
+            ("left", "x"),
+            ("top", "y"),
+        ] {
+            if !values.contains_key(name)
+                && let Some(value) = values.remove(word)
+            {
+                values.insert(name.to_string(), value);
+                fixes.push(format!("{word} -> {name}"));
+            }
+        }
+    };
+    for side in ["from", "to"] {
+        if let Some(Value::Object(values)) = anim.get_mut(side) {
+            spell(values);
+        }
+    }
+    for key in anim
+        .get_mut("keys")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(Value::Object(values)) = key.get_mut("value") {
+            spell(values);
+        }
+    }
+}
+
+/// The fields of an `update_animation` or `update_animations`, given on the op itself, inside
+/// `animation: {id, ...}` or in `properties`, all gathered in `properties`.
+fn gather_animation_changes(obj: &mut Map<String, Value>, fixes: &mut Vec<String>) {
+    const OF_THE_OP: &[&str] = &[
+        "type",
+        "sceneId",
+        "layerId",
+        "layerIds",
+        "animationId",
+        "animationIds",
+        "animation",
+        "properties",
+        "patch",
+    ];
+    if let Some(Value::Object(nested)) = obj.get("animation").cloned() {
+        obj.remove("animation");
+        for (key, value) in nested {
+            let key = if key == "id" {
+                "animationId".into()
+            } else {
+                key
+            };
+            obj.entry(key).or_insert(value);
+        }
+    }
+    let given: Vec<String> = obj
+        .keys()
+        .filter(|key| !OF_THE_OP.contains(&key.as_str()))
+        .cloned()
+        .collect();
+    let place = if obj.contains_key("patch") {
+        "patch"
+    } else {
+        "properties"
+    };
+    let mut props = match obj.remove(place) {
+        Some(Value::Object(props)) => props,
+        None => Map::new(),
+        // Not an object: left for the engine to refuse.
+        Some(other) => {
+            obj.insert(place.to_string(), other);
+            return;
+        }
+    };
+    for key in &given {
+        if let Some(value) = obj.remove(key) {
+            props.entry(key.clone()).or_insert(value);
+        }
+    }
+    if !given.is_empty() {
+        fixes.push(format!("{} -> properties", given.join(", ")));
+    }
+    if let Some(at) = props.remove("at") {
+        props.entry("start").or_insert(at);
+    }
+    for field in ["start", "duration"] {
+        if let Some(text) = props.get(field).filter(|v| v.is_string())
+            && let Some(seconds) = time_from_text(text)
+        {
+            props.insert(field.to_string(), json!(seconds));
+        }
+    }
+    obj.insert(place.to_string(), Value::Object(props));
+}
+
+/// The changed values under the names the animation has: a move's are the layer's fields, an
+/// effect's or a program's are its own settings, where `scale` and `angle` stay as they are.
+fn name_changed_values(obj: &mut Map<String, Value>, of_effect: bool, fixes: &mut Vec<String>) {
+    for place in ["properties", "patch"] {
+        let Some(Value::Object(props)) = obj.get_mut(place) else {
+            continue;
+        };
+        if !of_effect {
+            spell_animated_values(props, fixes);
+        } else if props.get("to").is_some_and(Value::is_object)
+            && let Some(Value::Object(to)) = props.remove("to")
+        {
+            // As add_animation reads it: the settings not named keep their values.
+            if let Value::Object(settings) = props.entry("parameters").or_insert_with(|| json!({}))
+            {
+                for (name, value) in to {
+                    settings.entry(name).or_insert(value);
+                }
+            }
+        }
+    }
+}
+
 /// Repair common mistakes inside a layer's `properties` object.
 pub fn fix_layer_properties(props: &mut Map<String, Value>, fixes: &mut Vec<String>) {
+    spell_scale(props, fixes);
     // Expand `pos` / `position: [x, y]` or `{x, y}`.
     for pos_key in ["pos", "position"] {
         if let Some(pos) = props.remove(pos_key) {
@@ -794,6 +1085,9 @@ pub fn fix_layer_properties(props: &mut Map<String, Value>, fixes: &mut Vec<Stri
 
 /// Normalize an animation payload (`kind`, `start`, `duration`, `easing`, `preset`, `from`, `to`).
 fn fix_animation_object(anim: &mut Map<String, Value>, fixes: &mut Vec<String>) {
+    if !anim.contains_key("effect") {
+        spell_animated_values(anim, fixes);
+    }
     if !anim.contains_key("id") {
         anim.insert("id".to_string(), Value::String(new_animation_id()));
     }
@@ -915,6 +1209,14 @@ fn fix_animation_object(anim: &mut Map<String, Value>, fixes: &mut Vec<String>) 
 
         anim.entry("from".to_string()).or_insert_with(|| json!({}));
         anim.entry("to".to_string()).or_insert_with(|| json!({}));
+    } else if kind == "counter" {
+        for (key, value) in [
+            ("from", json!(0)),
+            ("duration", json!(1)),
+            ("easing", json!("smooth")),
+        ] {
+            anim.entry(key.to_string()).or_insert(value);
+        }
     } else if matches!(kind.as_str(), "show" | "hide") {
         anim.remove("preset");
         anim.remove("duration");
@@ -977,6 +1279,50 @@ fn preset_kind(preset: &str, mode: Option<&str>) -> &'static str {
         .unwrap_or(if mode == Some("out") { "out" } else { "in" })
 }
 
+/// The kinds of animation that are often given as an effect, each with the form it takes.
+const KINDS: [(&str, &str); 7] = [
+    (
+        "custom",
+        "animation:{kind:\"custom\", from:{x:0}, to:{x:300}, start:0, duration:1}",
+    ),
+    (
+        "in",
+        "animation:{kind:\"in\", from:{opacity:0}, to:{opacity:1}, start:0, duration:0.5}",
+    ),
+    (
+        "out",
+        "animation:{kind:\"out\", from:{opacity:1}, to:{opacity:0}, start:4, duration:0.5}",
+    ),
+    (
+        "counter",
+        "animation:{kind:\"counter\", from:0, to:100, start:0, duration:1}",
+    ),
+    (
+        "change-text",
+        "animation:{kind:\"change-text\", text:\"<new words>\", start:1}",
+    ),
+    ("show", "animation:{kind:\"show\", start:1}"),
+    ("hide", "animation:{kind:\"hide\", start:1}"),
+];
+
+/// The kind of animation that `effect` names, and whether `obj` has the values it needs.
+fn kind_as_effect(effect: &str, obj: &Map<String, Value>) -> Option<(&'static str, bool)> {
+    let word = effect.trim().to_ascii_lowercase().replace(['_', ' '], "-");
+    let word = match word.as_str() {
+        "count" | "count-up" | "count-down" | "countdown" | "number" => "counter",
+        word => word,
+    };
+    let (kind, _) = KINDS.iter().find(|(kind, _)| *kind == word)?;
+    let has = |key: &str| obj.get(key).is_some_and(|v| !v.is_null());
+    let whole = match *kind {
+        "show" | "hide" => true,
+        "change-text" => has("text"),
+        "counter" => has("to"),
+        _ => has("from") || has("to") || has("keys"),
+    };
+    Some((kind, whole))
+}
+
 /// Shape the fields of one `add_animation` (or one entry of `add_layer {animations:[...]}`).
 ///
 /// A named preset or effect stays as named, so the engine builds it with its own movement,
@@ -1013,13 +1359,43 @@ fn shape_animation_fields(
     let effect = obj.get("effect").and_then(Value::as_str).map(String::from);
     let preset = obj.get("preset").and_then(Value::as_str).map(String::from);
 
-    let kind = if let Some(effect) = effect {
-        if effect_definition(&effect).is_err() {
+    let named_preset = preset
+        .as_deref()
+        .filter(|p| effect.is_none() && preset_from_word(p).is_none());
+    let meant = effect
+        .as_deref()
+        .or(named_preset)
+        .and_then(|e| kind_as_effect(e, obj));
+    let kind = if let Some((kind, whole)) = meant {
+        if !whole {
+            return Err((
+                format!(
+                    "\"{kind}\" is a kind of animation, not {}: write {}.",
+                    if effect.is_some() {
+                        "an effect"
+                    } else {
+                        "a preset"
+                    },
+                    KINDS
+                        .iter()
+                        .find(|(k, _)| *k == kind)
+                        .map_or("", |(_, form)| form)
+                ),
+                Vec::new(),
+            ));
+        }
+        let field = if effect.is_some() { "effect" } else { "preset" };
+        let word = obj.remove(field).unwrap_or_default();
+        obj.insert("kind".to_string(), json!(kind));
+        fixes.push(format!("{field} {word} -> animation:{{kind:\"{kind}\"}}"));
+        return shape_by_hand(obj, fixes);
+    } else if let Some(effect) = effect {
+        if effect != PROGRAM_EFFECT && effect_definition(&effect).is_err() {
             let keys: Vec<String> = effects().iter().map(|d| d.key.clone()).collect();
             let near = closest(&effect, &keys, 3);
             return Err((
                 format!(
-                    "Unknown effect \"{effect}\". Did you mean {}?",
+                    "Unknown effect \"{effect}\". Did you mean {}? For a look no effect has, write it: effect:\"program\" with code (library {{topic:\"effects\", name:\"program\"}}).",
                     near.join(", ")
                 ),
                 near,
@@ -1118,7 +1494,7 @@ fn shape_by_hand(
     let mut anim = Map::new();
     for key in [
         "id", "name", "kind", "preset", "start", "duration", "easing", "from", "to", "keys",
-        "text", "enabled",
+        "text", "enabled", "spring", "behavior", "unit", "stagger", "anchor", "step", "overlap",
     ] {
         if let Some(value) = obj.remove(key) {
             anim.insert(key.to_string(), value);
@@ -1144,8 +1520,210 @@ fn declared_animation(obj: &Map<String, Value>) -> (String, String, Option<Strin
     )
 }
 
+/// A GPU program added without a name is called after its layer, "<first word> program", so
+/// that twelve programs are not all called "Program".
+fn name_program(
+    obj: &mut Map<String, Value>,
+    resolver: &RefResolver,
+    scene_id: &str,
+    layer_id: Option<&str>,
+) {
+    let (_, name, effect) = declared_animation(obj);
+    if !name.is_empty() || effect.as_deref() != Some(PROGRAM_EFFECT) {
+        return;
+    }
+    let Some(word) = layer_id
+        .and_then(|id| resolver.layer_name(id))
+        .and_then(|layer| layer.split_whitespace().next())
+    else {
+        return;
+    };
+    let base = format!("{word} program");
+    let mut name = base.clone();
+    let mut next = 2;
+    while resolver.animation_name_taken(scene_id, &name) {
+        name = format!("{base} {next}");
+        next += 1;
+    }
+    match obj.get_mut("animation").and_then(Value::as_object_mut) {
+        Some(animation) => animation.insert("name".into(), Value::String(name)),
+        None => obj.insert("name".into(), Value::String(name)),
+    };
+}
+
+/// The layers a program's `inputs` name, on the op itself or in its nested `animation`, as ids.
+fn resolve_inputs(
+    obj: &mut Map<String, Value>,
+    resolver: &RefResolver,
+) -> Result<(), (String, Vec<String>)> {
+    if let Some(Value::Object(animation)) = obj.get_mut("animation") {
+        resolve_inputs(animation, resolver)?;
+    }
+    let Some(Value::Object(inputs)) = obj.get_mut("inputs") else {
+        return Ok(());
+    };
+    for (name, layer) in inputs {
+        let Some(raw) = layer.as_str().map(String::from) else {
+            continue;
+        };
+        let id = resolver
+            .resolve(&raw, RefKind::Layer)
+            .map_err(|e| (format!("inputs.{name}: {}", e.message), e.suggestions))?;
+        *layer = Value::String(id);
+    }
+    Ok(())
+}
+
+fn inputs_error(
+    index: usize,
+    op_type: &str,
+    message: String,
+    suggestions: Vec<String>,
+) -> TranslationError {
+    TranslationError {
+        index,
+        op_type: Some(op_type.to_string()),
+        message,
+        fix_hint: None,
+        suggestions,
+        example: None,
+        suggested_fix: None,
+    }
+}
+
+/// The id of the layer or scene a field names, when there is one.
+fn resolve_known(field: Option<&mut Value>, kind: RefKind, resolver: &RefResolver) {
+    if let Some(field) = field
+        && let Some(id) = field
+            .as_str()
+            .and_then(|raw| resolver.resolve(raw, kind).ok())
+    {
+        *field = Value::String(id);
+    }
+}
+
+/// Gives what a group, mask, component or sequence op makes its id now, and declares it, so later
+/// operations of the same edit can name it the way they name an added layer.
+fn declare_made(
+    op_type: &str,
+    obj: &mut Map<String, Value>,
+    resolver: &mut RefResolver,
+    default_scene_id: &str,
+) {
+    let chosen = |map: &mut Map<String, Value>, key: &str| {
+        map.entry(key.to_string())
+            .or_insert_with(|| Value::String(Uuid::new_v4().to_string()))
+            .as_str()
+            .map(String::from)
+    };
+    let text = |map: &Map<String, Value>, key: &str| {
+        map.get(key).and_then(Value::as_str).map(String::from)
+    };
+    let scene = text(obj, "sceneId").unwrap_or_else(|| default_scene_id.to_string());
+    if op_type == "insert_component" || op_type == "add_sequence" {
+        let source = text(obj, "componentSceneId")
+            .and_then(|id| Some(resolver.scenes().iter().find(|s| s.0 == id)?.1.to_string()));
+        let Some(props) = obj
+            .entry("properties".to_string())
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+        else {
+            return;
+        };
+        let name = text(props, "name");
+        let Some(id) = chosen(props, "id") else {
+            return;
+        };
+        if op_type == "add_sequence" {
+            resolver.declare_scene(id, name.unwrap_or_else(|| "Sequence".to_string()));
+        } else {
+            resolver.declare_layer(id, scene, name.or(source).unwrap_or_default());
+        }
+        return;
+    }
+    let name = text(obj, "name");
+    if op_type == "create_component_from_layers" {
+        let name = name.unwrap_or_else(|| "Component".to_string());
+        if let Some(id) = chosen(obj, "componentSceneId") {
+            resolver.declare_scene(id, name.clone());
+        }
+        if let Some(id) = chosen(obj, "instanceId") {
+            resolver.declare_layer(id, scene, name);
+        }
+    } else if let Some(id) = chosen(obj, "groupId") {
+        for layer in obj
+            .get("layerIds")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(layer) = layer.as_str() {
+                resolver.put_in_group(layer, Some(&id));
+            }
+        }
+        resolver.declare_layer(id, scene, name.unwrap_or_else(|| "Group".to_string()));
+    }
+}
+
 fn new_animation_id() -> String {
     format!("anim-{}", &Uuid::new_v4().to_string()[..8])
+}
+
+/// `add_layer {layerType:"group", children:[...]}` is `group_layers`, then what else it sets.
+/// The group's place and size come from its layers.
+fn group_of_children(obj: &Map<String, Value>, fixes: &mut Vec<String>) -> Option<Vec<Value>> {
+    let mut rest = obj.clone();
+    let mut props = match rest.remove("properties") {
+        Some(Value::Object(props)) => props,
+        _ => Map::new(),
+    };
+    let mut take = |key: &str| rest.remove(key).or(props.remove(key));
+    let children = ["children", "layers", "layerIds"]
+        .iter()
+        .filter_map(|key| take(key))
+        .find(|list| list.as_array().is_some_and(|l| !l.is_empty()))?;
+    let name = take("name");
+    let id = (take("groupId").or(take("id")))
+        .filter(Value::is_string)
+        .unwrap_or_else(|| json!(Uuid::new_v4().to_string()));
+    let animations = take("animations");
+    let place = ["x", "y", "width", "height"].map(&mut take);
+    for key in ["type", "layerType", "sceneId", "scene"] {
+        rest.remove(key);
+    }
+    let scene = obj.get("sceneId").or(obj.get("scene"));
+    let op = |kind: &str, mut fields: Map<String, Value>| {
+        fields.insert("type".into(), json!(kind));
+        if let Some(scene) = scene {
+            fields.insert("sceneId".into(), scene.clone());
+        }
+        Value::Object(fields)
+    };
+    let mut group = Map::from_iter([
+        ("layerIds".to_string(), children),
+        ("groupId".to_string(), id.clone()),
+    ]);
+    group.extend(name.map(|name| ("name".to_string(), name)));
+    let mut ops = vec![op("group_layers", group)];
+    props.extend(rest);
+    if !props.is_empty() {
+        props.insert("layerId".into(), id.clone());
+        ops.push(op("update_layer", props));
+    }
+    for animation in animations.iter().filter_map(Value::as_array).flatten() {
+        let mut fields = animation.as_object().cloned().unwrap_or_default();
+        fields.insert("layerId".into(), id.clone());
+        ops.push(op("add_animation", fields));
+    }
+    fixes.push(format!(
+        "add_layer group with children -> group_layers{}",
+        if place.iter().any(Option::is_some) {
+            " (its place and size come from its layers)"
+        } else {
+            ""
+        }
+    ));
+    Some(ops)
 }
 
 /// Reshape one raw agent op (aliases, nested `layer:{...}`, fanout over `layers:[...]`).
@@ -1162,11 +1740,20 @@ fn reshape_raw(raw: &Value, fixes: &mut Vec<String>, known: &[String]) -> Vec<Va
         obj.entry("videoType").or_insert(kind);
     }
 
+    // `add_layer {type:"text"}` names the layer's type.
+    if obj.get("op").and_then(Value::as_str) == Some("add_layer")
+        && obj.get("type").and_then(Value::as_str) != Some("add_layer")
+        && let Some(kind) = obj.remove("type")
+    {
+        obj.entry("layerType").or_insert(kind);
+    }
+
     // Normalize `op` -> `type`.
     if let Some(op_val) = obj.remove("op")
-        && !obj.contains_key("type")
+        && let Some(other) = obj.insert("type".to_string(), op_val.clone())
+        && other != op_val
     {
-        obj.insert("type".to_string(), op_val);
+        fixes.push(format!("type {other} left out: op says {op_val}"));
     }
 
     if let Some(name) = obj.get("type").and_then(Value::as_str).map(String::from)
@@ -1197,6 +1784,10 @@ fn reshape_raw(raw: &Value, fixes: &mut Vec<String>, known: &[String]) -> Vec<Va
                 Value::String("update_layer".to_string()),
             );
             fixes.push("op move_layer -> update_layer".to_string());
+        } else if let Some(sheet) = sheet_named(&snake.replace('_', "-")) {
+            obj.insert("type".to_string(), json!("move"));
+            obj.insert("name".to_string(), json!(sheet.name));
+            fixes.push(format!("op {name} -> move {{name:\"{}\"}}", sheet.name));
         }
     }
 
@@ -1258,6 +1849,16 @@ fn reshape_raw(raw: &Value, fixes: &mut Vec<String>, known: &[String]) -> Vec<Va
                         || obj.get("properties").and_then(|p| p.get("text")).is_some()
                     {
                         Some("text")
+                    } else if obj.contains_key("camera")
+                        || obj
+                            .get("properties")
+                            .and_then(|p| p.get("camera"))
+                            .is_some()
+                        || names_camera_field(&obj)
+                        || (obj.get("properties").and_then(Value::as_object))
+                            .is_some_and(names_camera_field)
+                    {
+                        Some("camera")
                     } else if obj.contains_key("path")
                         || obj.get("properties").and_then(|p| p.get("path")).is_some()
                     {
@@ -1271,6 +1872,18 @@ fn reshape_raw(raw: &Value, fixes: &mut Vec<String>, known: &[String]) -> Vec<Va
                 fixes.push(format!("inferred layerType \"{lt}\""));
             }
         }
+    }
+
+    if op_type == "add_layer"
+        && obj.get("layerType").and_then(Value::as_str) == Some("group")
+        && let Some(ops) = group_of_children(&obj, fixes)
+    {
+        return ops;
+    }
+
+    // `reorder_layer {layer | layers, above | below: <layer>}` is move_layers next to a layer.
+    if op_type == "reorder_layer" {
+        place_by_layer(&mut obj);
     }
 
     // `update_layer` given `layers: [...]` -> `update_layers`.
@@ -1333,6 +1946,30 @@ fn reshape_raw(raw: &Value, fixes: &mut Vec<String>, known: &[String]) -> Vec<Va
     }
 
     vec![Value::Object(obj)]
+}
+
+/// `reorder_layer` told which layer to go above or below becomes the `move_layers` that does it.
+fn place_by_layer(obj: &mut Map<String, Value>) {
+    let layers = ["layers", "layerIds"]
+        .iter()
+        .find_map(|key| obj.get(*key).filter(|v| v.is_array()).cloned());
+    let next_to = ["above", "below"]
+        .iter()
+        .find_map(|side| Some((*side, obj.get(*side)?.clone())));
+    let Some((position, reference)) = next_to else {
+        return;
+    };
+    let single = obj.remove("layer").or_else(|| obj.remove("layerId"));
+    let Some(layers) = layers.or(single.map(|layer| json!([layer]))) else {
+        return;
+    };
+    for key in ["layers", "layerIds", "above", "below", "to"] {
+        obj.remove(key);
+    }
+    obj.insert("type".into(), json!("move_layers"));
+    obj.insert("layerIds".into(), layers);
+    obj.insert("position".into(), json!(position));
+    obj.insert("referenceId".into(), reference);
 }
 
 /// A saved layer by name, code or id.
@@ -1426,7 +2063,14 @@ fn obj_layer_names(obj: &Map<String, Value>) -> Vec<String> {
         .collect()
 }
 
-/// The speech ops' short fields (`translate.mjs` applyAliases): place_broll {clips:{layer: words}}
+/// What the layer an op names is, when that is known.
+fn layer_kind(obj: &Map<String, Value>, resolver: &RefResolver) -> Option<Option<LayerType>> {
+    let name = obj.get("layerId").and_then(Value::as_str)?;
+    let id = resolver.resolve(name, RefKind::Layer).ok()?;
+    Some(resolver.kind_of(&id))
+}
+
+/// The speech ops' short fields: place_broll {clips:{layer: words}}
 /// becomes layerIds and about; add_captions and place_broll {speech} and add_captions {song}
 /// become speechId; keep_line {duck} becomes duckId ("none" or false: duckNone); sync_clips {to}
 /// becomes toId (duck_audio's `to` is a volume).
@@ -1485,6 +2129,23 @@ pub fn translate_operations(
         .map_err(|mut errors| errors.remove(0))
 }
 
+/// Each line once, in the order first said, with how often it was said.
+fn said_once(lines: Vec<String>) -> Vec<String> {
+    let mut said: Vec<(String, usize)> = Vec::new();
+    for line in lines {
+        match said.iter_mut().find(|(other, _)| *other == line) {
+            Some((_, times)) => *times += 1,
+            None => said.push((line, 1)),
+        }
+    }
+    said.into_iter()
+        .map(|(line, times)| match times {
+            1 => line,
+            _ => format!("{line} ({times} times)"),
+        })
+        .collect()
+}
+
 /// Translate a list of ergonomic agent operations and collect ALL validation errors across the
 /// batch instead of failing fast on the first invalid op.
 pub fn translate_operations_all(
@@ -1501,10 +2162,32 @@ pub fn translate_operations_all(
     let mut errors: Vec<TranslationError> = Vec::new();
     // The cut_outs of this edit so far, so a move reuses one instead of cutting the same clip twice.
     let mut cutouts = crate::move_cutout::EditCutouts::default();
+    let edit_scene = resolver.looked_in().map(String::from);
 
     for (raw_idx, raw_op) in raw_ops.iter().enumerate() {
-        let shaped_list = reshape_raw(raw_op, &mut fixes, &known);
+        // An op that names its scene has its other names looked up there first.
+        let own_scene = (raw_op.get("scene").or_else(|| raw_op.get("sceneId")))
+            .and_then(Value::as_str)
+            .and_then(|raw| resolver.resolve(raw, RefKind::Scene).ok());
+        resolver.look_in(own_scene.or_else(|| edit_scene.clone()));
+        let made = crate::stage_op::with_its_layer(raw_op, resolver);
+        let raw_list = made
+            .as_ref()
+            .map_or(std::slice::from_ref(raw_op), |m| &m[..]);
+        let shaped_list: Vec<Value> = raw_list
+            .iter()
+            .flat_map(|raw_op| reshape_raw(raw_op, &mut fixes, &known))
+            .collect();
         for shaped in shaped_list {
+            let word = |key: &str| {
+                let own = shaped
+                    .get(key)
+                    .or_else(|| shaped.get("properties")?.get(key));
+                own.and_then(Value::as_str).map(str::to_string)
+            };
+            let op = word("type").or_else(|| word("op")).unwrap_or_default();
+            let (id, name) = (word("id"), word("name"));
+            resolver.works_on(WorksOn::of(&op));
             match translate_one_op(
                 doc,
                 resolver,
@@ -1522,18 +2205,21 @@ pub fn translate_operations_all(
                 }
                 Err(err) => {
                     errors.push(err);
+                    declare_refused(&op, id, name, resolver, default_scene_id);
                 }
             }
         }
     }
 
+    resolver.works_on(WorksOn::Any);
+    resolver.look_in(edit_scene);
     if !errors.is_empty() {
         return Err(errors);
     }
 
     Ok(TranslationResult {
         operations: out_ops,
-        fixes,
+        fixes: said_once(fixes),
         notes,
         sources,
         reserved_codes: resolver.reserved_codes().clone(),
@@ -1596,13 +2282,29 @@ fn translate_one_op(
     };
 
     if !known.iter().any(|k| k == &op_type) {
-        let near = closest(&op_type, known, 3);
-        let fix = if near.is_empty() {
+        let setters = crate::library::ops_with_field(&op_type);
+        let near = if setters.is_empty() {
+            closest(&op_type, known, 3)
+        } else {
+            setters.iter().map(|op| op.to_string()).collect()
+        };
+        let fix = if !setters.is_empty() {
+            let field = op_type.strip_prefix("set_").unwrap_or(&op_type);
+            Some(format!(
+                "{field} is a field of {}: library {{topic:\"op\", name:\"{field}\"}} shows the calls.{}",
+                setters.join(" and "),
+                crate::library::ops_named_like(field)
+            ))
+        } else if near.is_empty() {
             Some("Check `library {\"topic\":\"op\"}` for valid operation names.".to_string())
         } else {
             Some(format!("Did you mean {}?", near.join(", ")))
         };
-        let suggested_fix = near.first().map(|s| json!({ "op": s }));
+        // Another op's name alone would keep the fields written for the unknown one.
+        let suggested_fix = (near
+            .first()
+            .filter(|s| setters.is_empty() && looks_like(&op_type, s)))
+        .map(|s| json!({ "op": s }));
         return Err(TranslationError {
             index: raw_idx,
             op_type: Some(op_type.clone()),
@@ -1636,6 +2338,31 @@ fn translate_one_op(
         && let Some(val) = obj.remove("animation")
     {
         obj.insert("animationId".to_string(), val);
+    }
+    if op_type == "update_animation" || op_type == "update_animations" {
+        gather_animation_changes(&mut obj, fixes);
+        let empty = ["properties", "patch"]
+            .iter()
+            .filter_map(|place| obj.get(*place)?.as_object())
+            .any(Map::is_empty);
+        if empty {
+            let mut example = obj.clone();
+            example.remove("type");
+            example.insert("op".into(), json!(op_type));
+            example.insert("properties".into(), json!({ "start": 1, "duration": 0.6 }));
+            return Err(TranslationError {
+                index: raw_idx,
+                message: format!(
+                    "{op_type} says no field to change. Give them on the op or in properties: {}",
+                    Value::Object(example.clone())
+                ),
+                op_type: Some(op_type),
+                fix_hint: None,
+                suggestions: Vec::new(),
+                example: Some(Value::Object(example)),
+                suggested_fix: None,
+            });
+        }
     }
 
     if crate::reach_ops::is_reach_op(&op_type) {
@@ -1686,6 +2413,26 @@ fn translate_one_op(
         return Ok(out_ops);
     }
 
+    if op_type == "waive_check" || op_type == "unwaive_check" {
+        let before = crate::waiver_ops::name_targets(doc, resolver, &op_type, &mut obj).map_err(
+            |(message, suggestions)| TranslationError {
+                index: raw_idx,
+                op_type: Some(op_type.clone()),
+                suggested_fix: suggestions.first().map(|near| json!({ "target": near })),
+                message,
+                fix_hint: Some(
+                    "target is what check printed after the rule: a layer's name or code, a scene, or \"*\"."
+                        .to_string(),
+                ),
+                suggestions,
+                example: None,
+            },
+        )?;
+        out_ops.extend(before);
+        out_ops.push(Value::Object(obj));
+        return Ok(out_ops);
+    }
+
     // Lift top-level scene properties on `add_scene` / `update_scene`.
     if op_type == "add_scene" || op_type == "update_scene" {
         let mut props = obj
@@ -1732,8 +2479,27 @@ fn translate_one_op(
         let keep_top: &[&str] = if op_type == "add_layer" {
             &["type", "sceneId", "layerId", "layerType", "animations"]
         } else {
-            &["type", "sceneId", "layerId", "layerType"]
+            &["type", "sceneId", "layerId", "layerType", "onScreen"]
         };
+        if op_type == "add_layer" {
+            trailing_animations = layer_span::take(&mut obj, &mut props, fixes);
+        } else {
+            layer_span::take_later(&mut obj, &mut props);
+        }
+        let of_kind = if op_type == "add_layer" {
+            let kind = obj.get("layerType").and_then(Value::as_str);
+            Some(kind.map_or(Some(LayerType::Rectangle), LayerType::from_str_name))
+        } else {
+            layer_kind(&obj, resolver)
+        };
+        let of_kind = of_kind.flatten();
+        // Not known what it is: its own words say it is a camera.
+        if of_kind.is_some() || names_camera_field(&obj) || names_camera_field(&props) {
+            let other = of_kind.filter(|kind| *kind != LayerType::Camera);
+            camera_fields(&mut obj, &mut props, other, fixes).map_err(|message| {
+                unknown_properties_error(raw_idx, &op_type, message, Vec::new(), None)
+            })?;
+        }
         let extra_keys: Vec<String> = obj
             .keys()
             .filter(|k| !keep_top.contains(&k.as_str()))
@@ -1745,10 +2511,14 @@ fn translate_one_op(
                 || layer_prop_alias(&k).is_some()
                 || k == "pos"
                 || k == "position"
+                || k == "scale"
             {
                 if let Some(v) = obj.remove(&k) {
                     props.entry(k.clone()).or_insert(v);
-                    fixes.push(format!("{k} -> properties.{k}"));
+                    // A layer's name reads the same in both places: nothing to learn from it.
+                    if k != "name" {
+                        fixes.push(format!("{k} -> properties.{k}"));
+                    }
                 }
             } else if op_type == "update_layer" && k == "animations" {
                 let layer_ref = obj.get("layerId").and_then(Value::as_str).unwrap_or("L1");
@@ -1769,36 +2539,10 @@ fn translate_one_op(
                     example: Some(ex),
                     suggested_fix: None,
                 });
-            } else if op_type == "add_layer"
-                && [
-                    "start",
-                    "duration",
-                    "end",
-                    "delay",
-                    "at",
-                    "startTime",
-                    "endTime",
-                    "showAt",
-                    "hideAt",
-                ]
-                .contains(&k.as_str())
-            {
-                return Err(TranslationError {
-                    index: raw_idx,
-                    op_type: Some(op_type.clone()),
-                    message: format!(
-                        "\"{k}\" is not a valid field of {op_type}. A layer has no start, duration, end, or delay; remove \"{k}\" and attach an add_animation op instead."
-                    ),
-                    fix_hint: Some(format!(
-                        "Remove \"{k}\" from add_layer and add an add_animation op for timing."
-                    )),
-                    suggestions: Vec::new(),
-                    example: None,
-                    suggested_fix: None,
-                });
             } else {
                 let names: Vec<String> = LAYER_PROPERTY_NAMES
                     .iter()
+                    .filter(|n| **n != "id")
                     .map(|n| (*n).to_string())
                     .collect();
                 let near = closest(&k, &names, 3);
@@ -1807,12 +2551,14 @@ fn translate_one_op(
                 } else {
                     format!(" Did you mean {}?", near.join(", "))
                 };
-                let suggested_fix = near.first().and_then(|good| {
-                    let orig = obj.get(&k)?.clone();
-                    let mut patch = Map::new();
-                    patch.insert(k.clone(), Value::Null);
-                    patch.insert(good.clone(), orig);
-                    Some(Value::Object(patch))
+                // Without a name that was surely meant, the ready-made retry leaves the field out.
+                let suggested_fix = obj.get(&k).cloned().map(|value| {
+                    let renamed = near.first().and_then(|g| rename_patch(k.clone(), g, value));
+                    Value::Object(renamed.unwrap_or_else(|| {
+                        let mut dropped = Map::new();
+                        dropped.insert(k.clone(), Value::Null);
+                        dropped
+                    }))
                 });
                 return Err(TranslationError {
                     index: raw_idx,
@@ -1862,7 +2608,7 @@ fn translate_one_op(
 
         if op_type == "add_layer" {
             if let Some(Value::Array(anims)) = obj.remove("animations") {
-                trailing_animations = anims;
+                trailing_animations.extend(anims);
             }
             if !obj.contains_key("layerType") {
                 obj.insert(
@@ -1901,6 +2647,17 @@ fn translate_one_op(
                 ));
             }
         }
+        let kinds: Vec<Option<LayerType>> = update_names
+            .iter()
+            .map(|name| resolver.resolve(name, RefKind::Layer).ok())
+            .map(|id| id.and_then(|id| resolver.kind_of(&id)))
+            .collect();
+        let other = kinds.iter().flatten().find(|k| **k != LayerType::Camera);
+        if !kinds.is_empty() && kinds.iter().all(Option::is_some) {
+            camera_fields(&mut Map::new(), props, other.copied(), fixes).map_err(|message| {
+                unknown_properties_error(raw_idx, &op_type, message, Vec::new(), None)
+            })?;
+        }
         fix_layer_properties(props, fixes);
         if let Some(err) = non_bool_text_alias_error(raw_idx, &op_type, props) {
             return Err(err);
@@ -1933,39 +2690,39 @@ fn translate_one_op(
 
     // Resolve layer references first (so we can infer `sceneId` from the layer when omitted).
     let mut inferred_scene: Option<String> = None;
-    if op_type == "duck_audio"
-        && let Some(one) = obj.get("under").filter(|v| v.is_string()).cloned()
-    {
-        obj.insert("under".into(), Value::Array(vec![one]));
-    }
-    if op_type == "duck_audio"
-        && let Some(under) = obj.get("under").and_then(Value::as_array).cloned()
-    {
-        let mut ids = Vec::with_capacity(under.len());
-        for entry in under {
-            match entry.as_str() {
-                Some(raw) => {
-                    let id =
-                        resolver
-                            .resolve(raw, RefKind::Layer)
-                            .map_err(|e| TranslationError {
-                                index: raw_idx,
-                                op_type: Some(op_type.clone()),
-                                message: e.message,
-                                fix_hint: Some(
-                                    "Run `inspect` or `status` to see layer short codes (L1, L2)."
-                                        .to_string(),
-                                ),
-                                suggestions: e.suggestions,
-                                example: None,
-                                suggested_fix: None,
-                            })?;
-                    ids.push(Value::String(id));
-                }
-                None => ids.push(entry),
-            }
+    let lists: &[&str] = match op_type.as_str() {
+        "duck_audio" => &["under"],
+        "bend_time" => &["only", "keep"],
+        _ => &[],
+    };
+    for list in lists {
+        let given = match obj.get(*list) {
+            Some(one) if one.is_string() => vec![one.clone()],
+            Some(Value::Array(many)) => many.clone(),
+            _ => continue,
+        };
+        let mut ids = Vec::with_capacity(given.len());
+        for entry in given {
+            let Some(raw) = entry.as_str() else {
+                ids.push(entry);
+                continue;
+            };
+            let id = resolver
+                .resolve(raw, RefKind::Layer)
+                .map_err(|e| TranslationError {
+                    index: raw_idx,
+                    op_type: Some(op_type.clone()),
+                    message: e.message,
+                    fix_hint: Some(
+                        "Run `inspect` or `status` to see layer short codes (L1, L2).".to_string(),
+                    ),
+                    suggestions: e.suggestions,
+                    example: None,
+                    suggested_fix: None,
+                })?;
+            ids.push(Value::String(id));
         }
-        obj.insert("under".into(), Value::Array(ids));
+        obj.insert((*list).into(), Value::Array(ids));
     }
     for field in [
         "layerId",
@@ -1979,9 +2736,9 @@ fn translate_one_op(
         if let Some(raw_ref) = obj.get(field).and_then(Value::as_str).map(String::from) {
             let resolved = resolver.resolve(&raw_ref, RefKind::Layer).map_err(|e| {
                 let suggested_fix = if field == "layerId" {
-                    e.suggestions.first().map(|s| json!({ "layer": s }))
+                    e.meant().map(|s| json!({ "layer": s }))
                 } else {
-                    e.suggestions.first().map(|s| json!({ field: s }))
+                    e.meant().map(|s| json!({ field: s }))
                 };
                 TranslationError {
                     index: raw_idx,
@@ -2004,6 +2761,34 @@ fn translate_one_op(
                 inferred_scene = resolver.scene_of_layer(&resolved).map(String::from);
             }
             obj.insert(field.to_string(), Value::String(resolved));
+        }
+    }
+
+    // Resolve the layers a program reads: `inputs` on the op, or inside `properties`.
+    if op_type.ends_with("_animation") {
+        resolve_inputs(&mut obj, resolver)
+            .and_then(|()| match obj.get_mut("properties") {
+                Some(Value::Object(props)) => resolve_inputs(props, resolver),
+                _ => Ok(()),
+            })
+            .map_err(|(message, suggestions)| {
+                inputs_error(raw_idx, &op_type, message, suggestions)
+            })?;
+    }
+
+    // A parent, a component's scene and a sequence's scenes may be given by name too. One that
+    // is not there is left as written: the engine says what it needs.
+    if let Some(Value::Object(props)) = obj.get_mut("properties") {
+        resolve_known(props.get_mut("parentId"), RefKind::Layer, resolver);
+    }
+    if op_type != "create_component_from_layers" {
+        resolve_known(obj.get_mut("componentSceneId"), RefKind::Scene, resolver);
+    }
+    if op_type == "add_sequence"
+        && let Some(Value::Array(scenes)) = obj.get_mut("scenes")
+    {
+        for scene in scenes {
+            resolve_known(Some(scene), RefKind::Scene, resolver);
         }
     }
 
@@ -2047,9 +2832,9 @@ fn translate_one_op(
         .map(String::from)
     {
         let resolved = resolver
-            .resolve(&raw_ref, RefKind::Animation)
+            .resolve_animation(&raw_ref, obj.get("layerId").and_then(Value::as_str))
             .map_err(|e| {
-                let suggested_fix = e.suggestions.first().map(|s| json!({ "animation": s }));
+                let suggested_fix = e.meant().map(|s| json!({ "animation": s }));
                 TranslationError {
                     index: raw_idx,
                     op_type: Some(op_type.clone()),
@@ -2075,10 +2860,23 @@ fn translate_one_op(
         obj.insert("animationId".to_string(), Value::String(resolved));
     }
 
+    if op_type == "update_animation" || op_type == "update_animations" {
+        let changed = obj.get("animationId").into_iter().chain(
+            obj.get("animationIds")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten(),
+        );
+        let of_effect = changed
+            .map(|id| id.as_str().or_else(|| id["animationId"].as_str()))
+            .all(|id| id.is_some_and(|id| resolver.is_effect(id)));
+        name_changed_values(&mut obj, of_effect, fixes);
+    }
+
     // Resolve `sceneId` (or fill default scene for scene-scoped ops).
     if let Some(raw_scene) = obj.get("sceneId").and_then(Value::as_str).map(String::from) {
         let resolved = resolver.resolve(&raw_scene, RefKind::Scene).map_err(|e| {
-            let suggested_fix = e.suggestions.first().map(|s| json!({ "scene": s }));
+            let suggested_fix = e.meant().map(|s| json!({ "scene": s }));
             TranslationError {
                 index: raw_idx,
                 op_type: Some(op_type.clone()),
@@ -2152,6 +2950,7 @@ fn translate_one_op(
             .unwrap_or(default_scene_id)
             .to_string();
         let lid = obj.get("layerId").and_then(Value::as_str).map(String::from);
+        name_program(&mut obj, resolver, &sid, lid.as_deref());
         let (aid, aname, aeffect) = declared_animation(&obj);
         if !aid.is_empty() {
             resolver.declare_animation(aid, sid, lid, akind, aname, aeffect);
@@ -2205,14 +3004,22 @@ fn translate_one_op(
                 .unwrap_or_default();
             if !lid.is_empty() {
                 resolver.declare_layer(lid.clone(), sid.clone(), lname);
+                let group = obj.get("properties").and_then(|p| p["parentId"].as_str());
+                resolver.put_in_group(&lid, group);
             }
             if let Some(kind) = obj.get("layerType").and_then(Value::as_str) {
                 cutouts.added(&lid, kind);
+                if let Some(kind) = LayerType::from_str_name(kind) {
+                    resolver.set_kind(&lid, kind);
+                }
             }
             out_ops.push(Value::Object(obj));
             // Emit any inline `animations: [...]` as follow-up `add_animation` ops.
             for raw_anim in trailing_animations {
                 if let Value::Object(mut anim_map) = raw_anim {
+                    resolve_inputs(&mut anim_map, resolver).map_err(|(message, suggestions)| {
+                        inputs_error(raw_idx, &op_type, message, suggestions)
+                    })?;
                     let akind = shape_animation_fields(&mut anim_map, fixes).map_err(
                         |(message, suggestions)| TranslationError {
                             index: raw_idx,
@@ -2224,6 +3031,7 @@ fn translate_one_op(
                             suggested_fix: None,
                         },
                     )?;
+                    name_program(&mut anim_map, resolver, &sid, Some(&lid));
                     let (aid, aname, aeffect) = declared_animation(&anim_map);
                     if !aid.is_empty() {
                         resolver.declare_animation(
@@ -2243,19 +3051,11 @@ fn translate_one_op(
             }
             return Ok(out_ops);
         }
-        // A group made with its ID (compose {footage} names it: shot-1) can be used by
-        // later operations of the same edit, as the original declares it.
-        "group_layers" | "create_mask" | "trace_image" => {
-            if let Some(gid) = obj.get("groupId").and_then(Value::as_str) {
-                let sid = obj
-                    .get("sceneId")
-                    .and_then(Value::as_str)
-                    .unwrap_or(default_scene_id)
-                    .to_string();
-                let name = obj.get("name").and_then(Value::as_str).unwrap_or("Group");
-                resolver.declare_layer(gid.to_string(), sid, name.to_string());
-            }
-        }
+        "group_layers"
+        | "create_mask"
+        | "insert_component"
+        | "create_component_from_layers"
+        | "add_sequence" => declare_made(&op_type, &mut obj, resolver, default_scene_id),
         "update_layer" => {
             if let (Some(lid), Some(new_name)) = (
                 obj.get("layerId").and_then(Value::as_str),
@@ -2264,6 +3064,12 @@ fn translate_one_op(
                     .and_then(Value::as_str),
             ) {
                 resolver.rename(RefKind::Layer, lid, new_name);
+            }
+            if let (Some(lid), Some(group)) = (
+                obj.get("layerId").and_then(Value::as_str),
+                obj.get("properties").and_then(|p| p.get("parentId")),
+            ) {
+                resolver.put_in_group(lid, group.as_str());
             }
         }
         "update_scene" => {
@@ -2330,8 +3136,96 @@ mod tests {
         assert_eq!(kind.as_deref(), Ok("custom"));
         assert_eq!(op["animation"]["to"]["x"], 10);
 
+        // A kind of animation given as an effect is that animation, when its values are there.
+        let (op, kind) = shaped(json!({ "effect": "custom", "to": { "x": 10 }, "start": 1 }));
+        assert_eq!(kind.as_deref(), Ok("custom"));
+        assert_eq!(op["animation"]["to"]["x"], 10);
+        assert!(!op.contains_key("effect"));
+        let (op, kind) = shaped(json!({ "effect": "change_text", "text": "Two", "start": 1 }));
+        assert_eq!(kind.as_deref(), Ok("change-text"));
+        assert_eq!(op["animation"]["text"], "Two");
+        let (op, fixes) = shaped(json!({ "preset": "count-up", "to": 50 }));
+        assert_eq!(op["animation"]["kind"], json!("counter"), "{fixes:?}");
+        let (op, _) = shaped(json!({ "effect": "counter", "to": 50 }));
+        let made = serde_json::from_value::<kino_schema::Animation>(op["animation"].clone());
+        assert!(matches!(made, Ok(kino_schema::Animation::Counter(c)) if c.duration == 1.0));
+        let (said, near) = shaped(json!({ "effect": "custom" })).1.unwrap_err();
+        assert!(said.contains("animation:{kind:\"custom\""), "{said}");
+        assert!(near.is_empty());
+
         let (_, refused) = shaped(json!({ "preset": "slidee-up" }));
         assert!(refused.unwrap_err().1.contains(&"slide-up".to_string()));
+    }
+
+    #[test]
+    fn everyday_names_reach_the_fields_that_move_a_layer() {
+        // `scale` was saved in from and to and never moved anything.
+        let (op, _) = shaped(json!({
+            "kind": "custom", "from": { "scale": 1, "rotate": 0 }, "to": { "scale": 0.07, "rotate": 90 }
+        }));
+        assert_eq!(
+            op["animation"]["to"],
+            json!({ "scaleX": 0.07, "scaleY": 0.07, "rotation": 90 })
+        );
+        assert_eq!(op["animation"]["from"]["scaleX"], 1);
+        let (op, _) = shaped(json!({ "keys": [
+            { "t": 0, "value": { "scale": 1 } }, { "t": 0.5, "value": { "scale": [2, 1] } },
+            { "t": 1, "value": { "scale": 1 } },
+        ] }));
+        assert_eq!(
+            op["animation"]["keys"][1]["value"],
+            json!({ "scaleX": 2, "scaleY": 1 })
+        );
+        let mut props = json!({ "scale": 1.5 })
+            .as_object()
+            .cloned()
+            .expect("fields");
+        fix_layer_properties(&mut props, &mut Vec::new());
+        assert_eq!(
+            Value::Object(props),
+            json!({ "scaleX": 1.5, "scaleY": 1.5 })
+        );
+
+        // update_animation takes the fields on the op itself, or in animation {id, ...}.
+        for op in [
+            json!({ "type": "update_animation", "layerId": "l", "animationId": "a", "at": "1.5s", "to": { "scale": 2 } }),
+            json!({ "type": "update_animation", "layerId": "l", "animation": { "id": "a", "start": 1.5, "to": { "scale": 2 } } }),
+        ] {
+            let mut op = op.as_object().cloned().expect("an op");
+            gather_animation_changes(&mut op, &mut Vec::new());
+            let mut program = op.clone();
+            name_changed_values(&mut op, false, &mut Vec::new());
+            assert_eq!(op["animationId"], "a");
+            assert_eq!(
+                op["properties"],
+                json!({ "start": 1.5, "to": { "scaleX": 2, "scaleY": 2 } })
+            );
+            // A program's own setting named `scale` keeps its name.
+            name_changed_values(&mut program, true, &mut Vec::new());
+            assert_eq!(
+                program["properties"],
+                json!({ "start": 1.5, "parameters": { "scale": 2 } })
+            );
+        }
+    }
+
+    #[test]
+    fn reorder_layer_places_layers_above_or_below_a_named_one() {
+        let placed = |op: Value| {
+            let mut op = op.as_object().cloned().expect("an op");
+            place_by_layer(&mut op);
+            Value::Object(op)
+        };
+        assert_eq!(
+            placed(json!({ "type": "reorder_layer", "layer": "card", "above": "photo" })),
+            json!({ "type": "move_layers", "layerIds": ["card"], "position": "above", "referenceId": "photo" })
+        );
+        assert_eq!(
+            placed(json!({ "type": "reorder_layer", "layers": ["a", "b"], "below": "photo" })),
+            json!({ "type": "move_layers", "layerIds": ["a", "b"], "position": "below", "referenceId": "photo" })
+        );
+        let front = json!({ "type": "reorder_layer", "layers": ["a", "b"], "to": "front" });
+        assert_eq!(placed(front.clone()), front);
     }
 
     #[test]
@@ -2397,38 +3291,80 @@ mod tests {
             .expect("empty ops should succeed");
         assert!(empty.operations.is_empty());
 
-        // Non-object op, missing op, update_layer+animations, and add_layer timing fields must
-        // NOT emit destructive or dummy suggested_fix patches.
+        // Non-object op, missing op and update_layer+animations must NOT emit destructive or dummy
+        // suggested_fix patches.
         let bad_ops = vec![
             json!("not an object"),
             json!({ "layerType": "text", "text": "NoOp" }),
             json!({ "op": "update_layer", "layer": "L1", "properties": { "opacity": 0.5 }, "animations": [] }),
-            json!({ "op": "add_layer", "layerType": "text", "text": "Hi", "duration": 2.0 }),
         ];
         let mut bad_resolver = RefResolver::new(&doc, &codes);
         let bad_errs = translate_operations_all(&doc, &mut bad_resolver, "s1", &bad_ops)
-            .expect_err("all four ops should be refused");
-        assert_eq!(bad_errs.len(), 4, "{bad_errs:?}");
+            .expect_err("all three ops should be refused");
+        assert_eq!(bad_errs.len(), 3, "{bad_errs:?}");
         for err in &bad_errs {
             assert_eq!(err.suggested_fix, None, "unexpected suggested_fix: {err:?}");
         }
-        assert!(
-            bad_errs[3].suggestions.is_empty(),
-            "timing field must not map to unrelated layer property: {:?}",
-            bad_errs[3]
-        );
-        assert!(bad_errs[3].message.contains("add_animation"));
-
         // Cascading batch check: referencing a layer created by an earlier valid op in the same
         // batch must succeed without emitting a bogus error.
         let cascade_ops = vec![
             json!({ "op": "add_layer", "id": "new_card", "layerType": "rectangle" }),
-            json!({ "op": "update_layer", "layer": "new_card", "properties": { "opacity": 0.5 } }),
+            json!({ "op": "update_layer", "type": "custom", "layer": "new_card", "properties": { "opacity": 0.5 } }),
         ];
         let mut cas_resolver = RefResolver::new(&doc, &codes);
         assert!(
             translate_operations_all(&doc, &mut cas_resolver, "s1", &cascade_ops).is_ok(),
             "later op referencing layer created earlier in batch must succeed"
+        );
+
+        // A camera's angles go into its camera:{} wherever they are written, and a layer an earlier
+        // op failed to make is not answered with the name of another one.
+        let mut song = kino_schema::create_layer_with_id(kino_schema::LayerType::Audio, "l2");
+        song.name = "Song".to_string();
+        let mut with_song = doc.clone();
+        with_song.scenes[0].layers.insert(0, song);
+        let codes = crate::refs::assign_codes(&Default::default(), &with_song, &Default::default());
+        let run = |ops: Vec<Value>| {
+            let mut resolver = RefResolver::new(&with_song, &codes);
+            translate_operations_all(&with_song, &mut resolver, "s1", &ops)
+        };
+        let cameras = run(vec![
+            json!({ "op": "add_layer", "layerType": "camera", "name": "Cam", "panDeg": 20, "camera": { "fovDeg": 50 } }),
+            json!({ "op": "add_layer", "id": "low", "properties": { "tiltDeg": -8 } }),
+            json!({ "op": "update_layer", "layer": "Cam", "tilt": 5 }),
+            json!({ "op": "update_layers", "layers": ["Cam", "low"], "properties": { "rollDeg": 2 } }),
+        ])
+        .expect("a camera's own fields");
+        let lens = |i: usize| &cameras.operations[i]["properties"]["camera"];
+        assert_eq!(lens(0), &json!({ "panDeg": 20, "fovDeg": 50 }));
+        assert_eq!(lens(1), &json!({ "tiltDeg": -8 }));
+        assert_eq!(lens(2), &json!({ "tiltDeg": 5 }));
+        assert_eq!(lens(3), &json!({ "rollDeg": 2 }));
+        assert_eq!(cameras.operations[1]["layerType"], json!("camera"));
+
+        let wrong = run(vec![
+            json!({ "op": "add_layer", "layerType": "image", "name": "globe", "src": "a.png", "panDeg": 20 }),
+            json!({ "op": "add_animation", "layer": "globe", "animation": { "kind": "in", "preset": "fade" } }),
+            json!({ "op": "update_layer", "layer": "Titel", "opacity": 0.5 }),
+            json!({ "op": "fly_to", "layer": "moon", "duration": 1 }),
+        ])
+        .expect_err("three of them are wrong");
+        let said: Vec<_> = wrong
+            .iter()
+            .map(|e| (e.index, e.message.as_str()))
+            .collect();
+        assert_eq!(said.len(), 3, "{said:?}");
+        assert!(
+            said[0].1.contains("panDeg belongs in camera:{}"),
+            "{said:?}"
+        );
+        assert_eq!(wrong[0].suggested_fix, None);
+        assert_eq!(wrong[1].suggested_fix, Some(json!({ "layer": "Title" })));
+        // Nothing is like it: what is there and has a picture, never the song as a guess.
+        assert!(said[2].1.contains("Title (L"), "{said:?}");
+        assert!(
+            !said[2].1.contains("Did you mean") && !said[2].1.contains("Song"),
+            "{said:?}"
         );
 
         // Timing fields must never auto-rewrite to `animations` or `id`.
@@ -2449,16 +3385,65 @@ mod tests {
             None
         );
 
+        // A move's own name is the move op.
+        let ramp = json!({ "op": "velocity", "layer": "L1", "at": 0, "speeds": [3, 0.3], "times": [0, 1] });
+        let mut move_resolver = RefResolver::new(&doc, &codes);
+        let ramp = translate_operations_all(&doc, &mut move_resolver, "s1", &[ramp]);
+        let ramp = &ramp.expect("a move").operations[0];
+        assert_eq!(
+            (&ramp["type"], &ramp["name"]),
+            (&json!("move"), &json!("velocity"))
+        );
+
+        // A field is renamed only to one that means the same: never a duration to a rotation.
+        let ratio = json!({ "op": "add_layer", "layerType": "text", "text": "Hi", "ratio": 4.4 });
+        let mut far_resolver = RefResolver::new(&doc, &codes);
+        let far = translate_operations_all(&doc, &mut far_resolver, "s1", &[ratio])
+            .expect_err("not a field");
+        assert_eq!(far[0].suggested_fix, Some(json!({ "ratio": null })));
+        assert!(rename_patch("duration".into(), "rotation", json!(4.4)).is_none());
+        assert!(!looks_like("durations", "rotation"));
+
+        // A layer that is there takes the same words, kept for when the layer is at hand.
+        let mut late_resolver = RefResolver::new(&doc, &codes);
+        let late = json!({ "op": "update_layer", "layer": "L1", "start": 6.4, "duration": 4.4 });
+        let late = translate_operations_all(&doc, &mut late_resolver, "s1", &[late])
+            .expect("times on a layer that is there");
+        assert_eq!(
+            late.operations[0]["onScreen"],
+            json!({ "start": 6.4, "duration": 4.4 })
+        );
+        assert_eq!(late.operations[0]["properties"], json!({}));
+
+        // A new layer's time on screen becomes a show and a hide step.
         let mut at_resolver = RefResolver::new(&doc, &codes);
-        let at_err = translate_operations_all(
+        let timed = translate_operations_all(
             &doc,
             &mut at_resolver,
             "s1",
-            &[json!({ "op": "add_layer", "layerType": "text", "text": "Hi", "at": 0 })],
+            &[json!({ "op": "add_layer", "layerType": "text", "text": "Hi", "at": 1, "end": "3s" })],
         )
-        .expect_err("add_layer.at must be refused");
-        assert_eq!(at_err[0].suggested_fix, None);
-        assert!(at_err[0].message.contains("add_animation"));
+        .expect("a layer with its times");
+        let kinds: Vec<&str> = timed.operations[1..]
+            .iter()
+            .filter_map(|op| op["animation"]["kind"].as_str())
+            .collect();
+        assert_eq!(kinds, ["show", "hide"], "{:?}", timed.operations);
+
+        // The same fix on many layers is one line with its count.
+        let mut clip_resolver = RefResolver::new(&doc, &codes);
+        let clip = json!({ "op": "add_layer", "layerType": "video", "src": "/api/media/a.mp4",
+            "start": 1, "duration": 2 });
+        let clips = [clip.clone(), clip.clone(), clip];
+        let many = translate_operations_all(&doc, &mut clip_resolver, "s1", &clips)
+            .expect("clips with their times");
+        assert_eq!(
+            many.fixes,
+            [
+                "start, duration -> mediaStart, mediaDuration (3 times)",
+                "src -> properties.src (3 times)"
+            ]
+        );
     }
 
     #[test]
@@ -2512,9 +3497,14 @@ mod tests {
             property_rename_fix(&bool_props, &["role".to_string()]),
             None
         );
+        // Nor into a real boolean whose name is nothing like the word that was sent.
+        let visible = ["visible".to_string()];
+        assert_eq!(property_rename_fix(&bool_props, &visible), None);
+        let mut near_props = Map::new();
+        near_props.insert("visble".into(), json!(true));
         assert_eq!(
-            property_rename_fix(&bool_props, &["visible".to_string()]),
-            Some(json!({ "properties": { "bol": null, "visible": true } }))
+            property_rename_fix(&near_props, &visible),
+            Some(json!({ "properties": { "visble": null, "visible": true } }))
         );
 
         // Non-boolean bold/italic must be refused cleanly, never left dead or suggested as rename target.

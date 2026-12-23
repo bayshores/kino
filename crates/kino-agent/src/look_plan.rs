@@ -27,9 +27,9 @@ fn round3(time: f64) -> f64 {
     (time * 1000.0).round() / 1000.0
 }
 
-/// Tiles shared out among a scene's shots by length (`engine/sceneShots.js` EVEN_TILES).
+/// Tiles shared out among a scene's shots by length.
 pub(crate) const SHOT_EVEN_TILES: usize = 12;
-/// Most tiles one cut-aware sheet shows (`engine/sceneShots.js` MOST_TILES).
+/// Most tiles one cut-aware sheet shows.
 pub(crate) const SHOT_MOST_TILES: usize = 24;
 
 /// One tile of a cut-aware `look sheet`: its 1-based shot number in the whole scene, its clipped
@@ -52,8 +52,8 @@ pub(crate) struct ShotPlan {
     pub shown: usize,
 }
 
-/// Distributes sheet tiles across `shots` overlapping `[from, to]` (`engine/sceneShots.js`
-/// `shotTiles`): every shot gets at least one tile, longer shots get proportional tiles as
+/// Distributes contact-sheet tiles across `shots` overlapping `[from, to]`: every shot gets
+/// at least one tile, longer shots get proportional tiles as
 /// `SHOT_EVEN_TILES` even frames would give them, capped at `limit` tiles total.
 pub(crate) fn shot_tiles(shots: &[(f64, f64)], from: f64, to: f64, limit: usize) -> ShotPlan {
     let mut parts: Vec<(usize, f64, f64)> = Vec::new();
@@ -123,6 +123,37 @@ pub(crate) struct Crop {
 }
 
 impl Crop {
+    /// The part of a scene an agent asks for: `[x, y, width, height]` in the scene's pixels, as a
+    /// list, as text or as `{x, y, width, height}`. Whole pixels, kept inside the scene.
+    pub fn asked(value: &Value, scene: (f64, f64)) -> Option<Self> {
+        let numbers: Vec<f64> = match value {
+            Value::Array(list) => list.iter().map(Value::as_f64).collect::<Option<_>>()?,
+            Value::String(text) => text
+                .trim_matches(['[', ']', ' '])
+                .split([',', ' '])
+                .filter(|part| !part.is_empty())
+                .map(|part| part.parse().ok())
+                .collect::<Option<_>>()?,
+            Value::Object(_) => ["x", "y", "width", "height"]
+                .iter()
+                .map(|key| value[key].as_f64())
+                .collect::<Option<_>>()?,
+            _ => return None,
+        };
+        let [x, y, width, height] = numbers[..] else {
+            return None;
+        };
+        let (left, top) = (x.max(0.0).floor(), y.max(0.0).floor());
+        let right = (x + width).min(scene.0).ceil();
+        let bottom = (y + height).min(scene.1).ceil();
+        (right > left && bottom > top).then_some(Self {
+            x: left,
+            y: top,
+            width: right - left,
+            height: bottom - top,
+        })
+    }
+
     pub fn json(&self) -> Value {
         json!({ "x": self.x, "y": self.y, "width": self.width, "height": self.height })
     }
@@ -158,6 +189,46 @@ pub(crate) fn clip_to_unit(corners: &[(f64, f64)]) -> Vec<(f64, f64)> {
         shape = kept;
     }
     shape
+}
+
+/// How often `every` draws: each n-th output frame, or once every so many seconds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Every {
+    Frames(usize),
+    Seconds(f64),
+}
+
+impl Every {
+    pub const HELP: &'static str = "every is a whole number of frames (every:4 draws every 4th frame) or a time in seconds (every:\"2s\", every:0.5), from from to to.";
+
+    /// A whole number counts frames; one with a fraction, or text with a unit, is a time.
+    pub fn of(value: &Value) -> Option<Self> {
+        let text = value.as_str().map(|s| s.trim().to_ascii_lowercase());
+        if value == &Value::Bool(true) || text.as_deref() == Some("true") {
+            return Some(Self::Frames(1));
+        }
+        let with_unit = text.is_some_and(|text| text.ends_with(|c: char| c.is_ascii_alphabetic()));
+        let number =
+            crate::translate::time_from_text(value).filter(|n| n.is_finite() && *n > 0.0)?;
+        Some(if with_unit || number.fract() != 0.0 {
+            Self::Seconds(number)
+        } else {
+            Self::Frames(number as usize)
+        })
+    }
+
+    /// The moments drawn from `start` to `end`, each on an output frame, and the time of the
+    /// first one past `most`.
+    pub fn times(self, start: f64, end: f64, most: usize, rate: f64) -> (Vec<f64>, Option<f64>) {
+        let step = match self {
+            Self::Frames(every) => return every_nth(start, end, every, most, rate),
+            Self::Seconds(step) => step.max(1.0 / rate),
+        };
+        let at = |i: usize| ((start + i as f64 * step) * rate).round() / rate;
+        let count = ((end - start).max(0.0) / step + 1e-6).floor() as usize + 1;
+        let times = (0..count.min(most)).map(at).collect();
+        (times, (count > most).then(|| sec(at(most))))
+    }
 }
 
 /// Every `every`-th output frame from `start` to `end`, at most `most`, and the time of the first
@@ -345,6 +416,33 @@ mod tests {
             height: 50.0,
         };
         assert_eq!(times_tile(scene, Some(small), Ok(480)), ((200, 100), 2.0));
+    }
+
+    #[test]
+    fn every_counts_frames_when_whole_and_seconds_otherwise() {
+        assert_eq!(Every::of(&json!(4)), Some(Every::Frames(4)));
+        assert_eq!(Every::of(&json!("4")), Some(Every::Frames(4)));
+        assert_eq!(Every::of(&json!("2s")), Some(Every::Seconds(2.0)));
+        assert_eq!(Every::of(&json!("500ms")), Some(Every::Seconds(0.5)));
+        assert_eq!(Every::of(&json!(0)), None);
+        // 1.95 s apart, each on an output frame, without drifting.
+        let (times, rest) = Every::of(&json!(1.95))
+            .expect("a time")
+            .times(0.0, 8.0, 4, 30.0);
+        let drawn: Vec<f64> = times.iter().map(|&t| sec(t)).collect();
+        assert_eq!((drawn, rest), (vec![0.0, 1.97, 3.9, 5.87], Some(7.8)));
+    }
+
+    #[test]
+    fn an_asked_crop_is_whole_pixels_inside_the_scene() {
+        let scene = (1920.0, 1080.0);
+        let part = Crop::asked(&json!([1700, 900.4, 400, 100]), scene).expect("a crop");
+        assert_eq!(part.to_string(), "1700,900 220x101");
+        assert_eq!(
+            Crop::asked(&json!("[1700, 900.4, 400, 100]"), scene),
+            Some(part)
+        );
+        assert_eq!(Crop::asked(&json!([2000, 0, 50, 50]), scene), None);
     }
 
     #[test]

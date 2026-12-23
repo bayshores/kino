@@ -107,6 +107,68 @@ pub static SHEETS: LazyLock<Vec<Sheet>> = LazyLock::new(|| {
         .expect("data/moves.json holds the move sheets")
 });
 
+/// Phase 2 optical transition move sheets, resolved alongside `SHEETS` by `sheet_named` while
+/// keeping `SHEETS` unchanged for catalog parity.
+pub static OPTICAL_SHEETS: LazyLock<Vec<Sheet>> = LazyLock::new(|| {
+    serde_json::from_str(
+        r#"[
+  {"name":"whip-zoom","needsAt":true,"about":"overlapping velocity-ramped zoom whip with radial zoom blur, edge-fill mirror padding, chromatic fringe, and camera inertia settle","fits":"high-energy punch cuts between full-frame shots","tags":["zoom-through","motion-blur"],"length":0.55,"shortest":0.2,"example":{"from":"shot-a","to":"shot-b","at":1},"setup":"shot-a and shot-b, two full-frame pictures or videos","lands":{"on":"the cut","share":0.5},
+   "fields":[
+    {"key":"from","kind":"layer","required":true,"about":"the shot that leaves"},
+    {"key":"to","kind":"layer","required":true,"about":"the shot that arrives"},
+    {"key":"point","kind":"point","about":"[x, y] in % of from's box to zoom into (default center)"},
+    {"key":"amount","kind":"number","low":1.2,"high":6,"about":"outgoing zoom punch scale (default 2.1)"},
+    {"key":"settle","kind":"number","low":1.05,"high":2.5,"about":"incoming settle start scale (default 1.32)"},
+    {"key":"blur","kind":"number","low":0,"high":1,"about":"peak zoom blur amount (default 0.72)"},
+    {"key":"ease","kind":"ease","shared":true,"about":"optional easing curve override"},
+    {"key":"speed","kind":"number","low":0.5,"high":4,"shared":true,"about":"speed multiplier (default 1)"}
+   ]},
+  {"name":"whip-spin","needsAt":true,"about":"overlapping rotational whip with spin blur, edge-fill mirror corner protection, chromatic fringe, and matched angular inertia","fits":"dynamic rhythmic scene turns","tags":["whip-pan","motion-blur"],"length":0.55,"shortest":0.2,"example":{"from":"shot-a","to":"shot-b","at":1,"direction":"cw"},"setup":"shot-a and shot-b, two full-frame pictures or videos","lands":{"on":"the cut","share":0.5},
+   "fields":[
+    {"key":"from","kind":"layer","required":true,"about":"the shot that leaves"},
+    {"key":"to","kind":"layer","required":true,"about":"the shot that arrives"},
+    {"key":"direction","kind":"choice","values":["cw","ccw","right","left"],"about":"spin direction (default cw)"},
+    {"key":"angle","kind":"number","low":10,"high":180,"about":"outgoing spin angle in degrees (default 42)"},
+    {"key":"blur","kind":"number","low":0,"high":90,"about":"peak spin blur angle in degrees (default 32)"},
+    {"key":"ease","kind":"ease","shared":true,"about":"optional easing curve override"},
+    {"key":"speed","kind":"number","low":0.5,"high":4,"shared":true,"about":"speed multiplier (default 1)"}
+   ]},
+  {"name":"film-burn","needsAt":true,"about":"overlapping organic optical film-burn bloom with highlight roll-off exposure and halation spill directly on the shots","fits":"editorial, documentary, or nostalgic transitions","tags":["light-leak"],"length":0.6,"shortest":0.25,"example":{"from":"shot-a","to":"shot-b","at":1,"side":"left"},"setup":"shot-a and shot-b, two full-frame pictures or videos","lands":{"on":"its brightest bloom moment","share":0.45},
+   "fields":[
+    {"key":"from","kind":"layer","required":true,"about":"the shot that leaves"},
+    {"key":"to","kind":"layer","required":true,"about":"the shot that arrives"},
+    {"key":"color","kind":"color","shared":true,"about":"mid burn color, hex (default #FF6A13)"},
+    {"key":"accent","kind":"color","shared":true,"about":"hot bloom highlight color, hex (default #FFF3E0)"},
+    {"key":"side","kind":"choice","values":["left","right"],"about":"burn origin edge (default seeded left or right)"},
+    {"key":"ease","kind":"ease","shared":true,"about":"optional easing curve override"},
+    {"key":"speed","kind":"number","low":0.5,"high":4,"shared":true,"about":"speed multiplier (default 1)"}
+   ]},
+  {"name":"subject-matte-wipe","needsAt":true,"about":"feathered GPU optical wipe centered on the subject with a glowing edge and subtle depth handoff","fits":"clean editorial reveals centered on a hero or face","tags":["mask-wipe"],"length":0.65,"shortest":0.25,"example":{"from":"shot-a","to":"shot-b","at":1,"shape":"iris"},"setup":"shot-a and shot-b, two full-frame pictures or videos","lands":{"on":"wipe start","share":0.0},
+   "fields":[
+    {"key":"from","kind":"layer","required":true,"about":"the shot that leaves"},
+    {"key":"to","kind":"layer","required":true,"about":"the shot that arrives"},
+    {"key":"shape","kind":"choice","values":["iris","circle","clock","diamond","barn"],"about":"GPU general wipe shape (default iris)"},
+    {"key":"point","kind":"point","about":"[x, y] in % of to's box for wipe origin (default center)"},
+    {"key":"softness","kind":"number","low":0,"high":100,"about":"wipe feather softness (default 18)"},
+    {"key":"angle","kind":"number","low":-360,"high":360,"about":"clock wipe start angle in degrees (default -90)"},
+    {"key":"color","kind":"color","shared":true,"about":"glowing optical edge color (default brand accent)"},
+    {"key":"ease","kind":"ease","shared":true,"about":"optional easing curve override"},
+    {"key":"speed","kind":"number","low":0.5,"high":4,"shared":true,"about":"speed multiplier (default 1)"}
+   ]},
+  {"name":"match-motion","needsAt":true,"about":"zero-frame velocity and scale continuity cut matching outgoing momentum directly into incoming motion","fits":"invisible action-match cuts between two shots","tags":["whip-pan"],"length":0.45,"shortest":0.15,"example":{"from":"shot-a","to":"shot-b","at":1,"direction":"up"},"setup":"shot-a and shot-b, two full-frame pictures or videos","lands":{"on":"the 0-frame cut","share":0.45},
+   "fields":[
+    {"key":"from","kind":"layer","required":true,"about":"the shot that leaves"},
+    {"key":"to","kind":"layer","required":true,"about":"the shot that arrives"},
+    {"key":"direction","kind":"choice","values":["up","down","left","right"],"about":"shared motion carry direction (default up)"},
+    {"key":"scale","kind":"number","low":0,"high":0.3,"about":"matched scale momentum delta (default 0.08)"},
+    {"key":"ease","kind":"ease","shared":true,"about":"optional easing curve override"},
+    {"key":"speed","kind":"number","low":0.5,"high":4,"shared":true,"about":"speed multiplier (default 1)"}
+   ]}
+]"#,
+    )
+    .expect("valid optical move sheets JSON")
+});
+
 fn refuse<T>(message: String) -> Result<T, BlocksError> {
     Err(BlocksError::Recipe(message))
 }

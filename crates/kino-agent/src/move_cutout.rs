@@ -3,7 +3,7 @@
 //! or image layer, or left out when `auto`, the edit makes that cut-out right before the move (a
 //! cut_out op, so it shares the edit's one-at-a-time run and the kept result), or reuses one: a
 //! subject cut-out of the same layer made earlier in this edit or already in the project. The
-//! move's receipt names the layer it made (`cutoutMade`). Port of `translate.mjs moveCutouts`.
+//! move's receipt names the layer it made (`cutoutMade`).
 
 use std::collections::HashMap;
 

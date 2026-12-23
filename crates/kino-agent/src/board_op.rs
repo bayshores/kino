@@ -1,10 +1,12 @@
-//! `board` and `compose {from:"board"}` (`backend/agent/blocks-board.mjs`, `board-build.mjs` and
-//! `engine/board.js`): the storyboard. A board edit checks every shot against the library's files
+//! `board` and `compose {from:"board"}`: the storyboard. A board edit checks every shot against
+//! the library's files
 //! and the installed fonts and saves it on the document (its rev goes up only on a real change);
 //! compose from the board builds it in the main scene, one layer per shot.
 //!
-//! Not in this app yet, said in plain words: a shot's `lift` at compose (lift_dark), the type-role treatment of words left without a face,
-//! and sliding a shot off its file's own cuts (no shot detection here).
+//! Craft defaults applied automatically on save/compose: shot `in` points slide off detected
+//! source cuts to avoid flash cuts, dark clips (`luma < 55/255`) auto-apply `lift_dark`, omitted
+//! text styling derives from the locked direction / open-foundry catalog and background contrast
+//! inside title-safe margins, and trimmed music layers fade cleanly at the tail.
 
 use std::cell::{Cell, OnceCell};
 use std::collections::HashSet;
@@ -25,6 +27,9 @@ const PACING: [&str; 3] = ["beat_cut", "phrase_flow", "free"];
 const FOLLOW: [&str; 3] = ["steady", "track", "sweep"];
 const SHOT_LAYERS: [&str; 7] = ["media", "in", "crop", "subject", "follow", "text", "sound"];
 const MOVE_KINDS: [&str; 4] = ["type", "transition", "camera", "ui"];
+/// The kind of a move of its own that is no lettering, join, camera or screen: a thing that
+/// happens in the picture, drawn by a program.
+const DRAWN: &str = "drawn";
 const PLANNED_MOVES: [&str; 14] = [
     "carry",
     "frame",
@@ -44,6 +49,7 @@ const PLANNED_MOVES: [&str; 14] = [
 const MAX_SHOTS: usize = 60;
 const MAX_WHAT: usize = 40;
 const MAX_WHY: usize = 100;
+const MAX_OWN: usize = kino_schema::limits::BOARD_MAX_OWN;
 const MAX_CALLS: usize = 6;
 const MAX_CALL: usize = 100;
 const MAX_OPEN: usize = 3;
@@ -63,7 +69,7 @@ const ENTRANCE_NEAR: f64 = 0.1;
 const NO_BOARD: &str = "There is no storyboard to build: save one first, edit {ops:[{op:\"board\", music, shots}]} (library guide storyboard).";
 
 pub fn help() -> &'static str {
-    "board {music, shots:[{cue, dur, pacing, media, in, crop, subject, follow, text, sound, move, why, speed?, lift?, drop?, alts?, id?}], calls?, open?}: the storyboard (undo and rev as any edit); each call replaces it. Shots in time order, no gaps: over the music layer, or the whole video when music is \"none\"; music may be an imported sound's src or id (kino adds its audio layer). Every layer given, \"none\" when empty: media (an imported video or picture, or a video layer), in (file seconds), speed (default 1: a shot uses dur x speed seconds of the file), lift (true or a mean luma 1 to 255), drop:true (the song's drop lands on this shot's cut), crop [x, y, w, h] (% of the source, the video's shape) or \"whole\", subject {what, box, eyes?} (% of the source), follow steady|track|sweep, text {text, family?, weight?, size?, y?, fill?, until?, more?} (size (px, or % of height when <= 15; default 5% of height); y: center, % from the top; left out: Inter 700, 5% of the frame's height, y 20, #ffffff; more:[{text, size, y, family?, weight?, fill?}]: up to 2 more texts), sound {media, what} and/or {keep:\"all\" | [from, to]}. move: {kind type|transition|camera|ui, name (a move, transition, recipe or preset; planned:true for a craft-plan move not built yet), ref \"<reference key>@<seconds>\"} (slow-push, push-in and zoom-in are read as push), or {none:\"<reason>\"}. pacing beat_cut|phrase_flow|free (may also be set once at top level as default for shots omitting it); why: one line; calls (up to 6), open: questions for the person (up to 3). A shot sent without id keeps the id of the shot it continues. look {mode:\"board\"} shows it. board {end: seconds} moves only the last shot's end; board {snap:\"beats\"} moves the cuts after the song's drop onto its measured beats (fit_music and detect_beats measure them); board {snap:\"rhythm\"} moves the cuts onto the rhythm-N marker cues. compose {from:\"board\"} builds it: one layer per shot named board-<id>, a camera push as a frame move, other moves as move ops."
+    "board {music, shots:[{cue, dur, pacing, media, in, crop, subject, follow, text, sound, move, why, speed?, lift?, drop?, alts?, id?}], calls?, open?}: the storyboard (undo and rev as any edit); each call replaces it. Shots in time order, no gaps: over the music layer, or the whole video when music is \"none\"; music may be an imported sound's src or id (kino adds its audio layer with a clean tail fade). Every layer given, \"none\" when empty: media (an imported video or picture, or a video layer), in (file seconds; auto-slid off detected source cuts to avoid flash cuts), speed (default 1: a shot uses dur x speed seconds of the file), lift (true, false, or a mean luma 1 to 255; auto-applied when clip luma is very dark), drop:true (the song's drop lands on this shot's cut), crop [x, y, w, h] (% of the source, the video's shape) or \"whole\", subject {what, box, eyes?} (% of the source), follow steady|track|sweep, text {text, family?, weight?, size?, y?, fill?, until?, more?} (size (px, or % of height when <= 15); y: center, % from the top; omitted fields derive from the locked direction / font catalog, subject placement, and background contrast inside safe margins; more:[{text, size, y, family?, weight?, fill?}]: up to 2 more texts), sound {media, what} and/or {keep:\"all\" | [from, to]}. move: {kind type|transition|camera|ui, name (a move, transition, recipe or preset; planned:true for a craft-plan move not built yet), ref \"<reference key>@<seconds>\"} (slow-push, push-in and zoom-in are read as push), {kind drawn|type|transition|camera|ui, own:\"<what happens, made of what>\"}: a move of your own (3 words to 200 characters), built as a GPU program (drawn: something that happens in the picture), or {none:\"<reason>\"}. pacing beat_cut|phrase_flow|free (may also be set once at top level as default for shots omitting it); why: one line; calls (up to 6), open: questions for the person (up to 3). A shot sent without id keeps the id of the shot it continues. look {mode:\"board\"} shows it. board {end: seconds} moves only the last shot's end; board {snap:\"beats\"} moves the cuts after the song's drop onto its measured beats (fit_music and detect_beats measure them); board {snap:\"rhythm\"} moves the cuts onto the rhythm-N marker cues. compose {from:\"board\"} builds it: one layer per shot named board-<id>, a camera push as a frame move, other moves as move ops."
 }
 
 fn round(value: f64, places: i32) -> f64 {
@@ -111,7 +117,7 @@ fn is_hex(fill: &str) -> bool {
         && digits.chars().all(|c| c.is_ascii_hexdigit())
 }
 
-/// [x, y, w, h] in % of the source (`engine/sourceView.js subjectBox`), or None.
+/// [x, y, w, h] in % of the source, or None.
 fn subject_box(value: &Value) -> Option<[f64; 4]> {
     let items = value.as_array().filter(|a| a.len() == 4)?;
     let n: Vec<f64> = items.iter().map(Value::as_f64).collect::<Option<_>>()?;
@@ -169,11 +175,382 @@ struct File {
     name: String,
 }
 
-/// What a board check reads: the library's files, the names of the document and the fonts.
+/// Mean luma (0..255 scale) below which footage is considered very dark and auto-lifted.
+const DARK_LUMA_255: f64 = 55.0;
+/// Healthy mid-tone target luma when all shots in a scene are dark and no bright sibling exists.
+const AUTO_LIFT_FALLBACK_TARGET: f64 = 88.0;
+/// Seconds of margin to keep a shot's `in`/`out` cleanly away from a detected internal source cut.
+const SOURCE_CUT_MARGIN: f64 = 0.08;
+/// Window around a detected source cut where starting or ending produces a jarring flash cut.
+const SOURCE_FLASH_WINDOW: f64 = 0.35;
+
+/// Internal source cut timestamps from a `MediaRecord`'s saved `shots` scan (`[{start, end}]`).
+fn source_cuts_of(record: &MediaRecord) -> Vec<f64> {
+    let duration = extra_num(record, "duration");
+    let Some(shots) = record.extra.get("shots").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    if shots.len() <= 1 {
+        return Vec::new();
+    }
+    let mut cuts: Vec<f64> = Vec::new();
+    for shot in shots {
+        if let Some(start) = shot.get("start").and_then(Value::as_f64)
+            && start > 0.05
+            && (duration <= 0.0 || start < duration - 0.05)
+            && !cuts.iter().any(|c| (*c - start).abs() < 0.02)
+        {
+            cuts.push(start);
+        }
+    }
+    cuts.sort_by(|a, b| a.total_cmp(b));
+    cuts
+}
+
+/// Auto-slide a shot's `in` point off detected source cuts to avoid flash cuts at either end.
+/// Returns `Some((new_in, avoided_cut))` when an adjustment clears a nearby cut cleanly.
+fn slide_in_off_cuts(in_s: f64, play_dur: f64, file_dur: f64, cuts: &[f64]) -> Option<(f64, f64)> {
+    if cuts.is_empty() || play_dur <= 0.0 {
+        return None;
+    }
+    let fits = |candidate: f64| -> bool {
+        candidate >= 0.0 && (file_dur <= 0.0 || candidate + play_dur <= file_dur + ONE_FRAME)
+    };
+    let touches_cut = |start: f64| -> bool {
+        let end = start + play_dur;
+        cuts.iter().any(|&cut| {
+            (start >= cut - SOURCE_FLASH_WINDOW && start < cut + SOURCE_CUT_MARGIN - 1e-6)
+                || (end > cut + 1e-6 && end <= cut + SOURCE_FLASH_WINDOW)
+        })
+    };
+    // 1. Start sits in a flash zone right before or on an internal cut -> slide past the cut.
+    for &cut in cuts {
+        if in_s >= cut - SOURCE_FLASH_WINDOW && in_s < cut + SOURCE_CUT_MARGIN - 1e-6 {
+            let forward = r3(cut + SOURCE_CUT_MARGIN);
+            if fits(forward) && !touches_cut(forward) {
+                return Some((forward, cut));
+            }
+            let backward = r3((cut - play_dur - SOURCE_CUT_MARGIN).max(0.0));
+            if fits(backward) && (backward - in_s).abs() > 1e-3 && !touches_cut(backward) {
+                return Some((backward, cut));
+            }
+            if fits(forward) {
+                return Some((forward, cut));
+            }
+        }
+    }
+    // 2. End spills briefly past an internal cut (flash frame of the next source shot) -> slide back.
+    let out_s = in_s + play_dur;
+    for &cut in cuts {
+        if out_s > cut + 1e-6 && out_s <= cut + SOURCE_FLASH_WINDOW {
+            let backward = r3((cut - play_dur - SOURCE_CUT_MARGIN).max(0.0));
+            if fits(backward) && (backward - in_s).abs() > 1e-3 && !touches_cut(backward) {
+                return Some((backward, cut));
+            }
+        }
+    }
+    None
+}
+
+/// Mean luma on a 0..255 scale for a clip span from its saved `shots` scan or record metadata.
+fn clip_luma_255(record: &MediaRecord, in_s: f64, out_s: f64) -> Option<f64> {
+    let to_255 = |v: f64| if v <= 1.0 { v * 255.0 } else { v };
+    if let Some(shots) = record.extra.get("shots").and_then(Value::as_array) {
+        let overlapping: Vec<f64> = shots
+            .iter()
+            .filter_map(|s| {
+                let luma = s.get("luma").and_then(Value::as_f64)?;
+                let start = s.get("start").and_then(Value::as_f64).unwrap_or(0.0);
+                let end = s.get("end").and_then(Value::as_f64).unwrap_or(f64::MAX);
+                (end > in_s && start < out_s).then(|| to_255(luma))
+            })
+            .collect();
+        if !overlapping.is_empty() {
+            return Some(overlapping.iter().sum::<f64>() / overlapping.len() as f64);
+        }
+    }
+    record
+        .extra
+        .get("meanLuma")
+        .or_else(|| record.extra.get("luma"))
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .map(to_255)
+}
+
+fn hex_luminance(hex: &str) -> Option<f64> {
+    let raw = hex.strip_prefix('#')?;
+    if raw.len() != 6 && raw.len() != 8 {
+        return None;
+    }
+    let r = u8::from_str_radix(&raw[0..2], 16).ok()? as f64 / 255.0;
+    let g = u8::from_str_radix(&raw[2..4], 16).ok()? as f64 / 255.0;
+    let b = u8::from_str_radix(&raw[4..6], 16).ok()? as f64 / 255.0;
+    let lin = |c: f64| {
+        if c <= 0.03928 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    Some(0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b))
+}
+
+fn scene_bg_hex(doc: &Document, scene_index: usize) -> Option<&str> {
+    match &doc.scenes.get(scene_index)?.background {
+        kino_schema::Paint::Solid(hex) => Some(hex.as_str()),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Debug)]
+struct TextDefaults {
+    family: String,
+    weight: u64,
+    size_px: f64,
+    y: f64,
+    fill: String,
+}
+
+fn is_serif_family(family: &str) -> bool {
+    let lower = family.to_ascii_lowercase();
+    [
+        "serif",
+        "mazius",
+        "ortica",
+        "coconat",
+        "sprat",
+        "messapia",
+        "halibut",
+        "bodoni",
+        "fraunces",
+        "cormorant",
+        "sneaky",
+        "sinistre",
+        "daubenton",
+        "victorianna",
+        "aujournuit",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct ShotTextContext<'a> {
+    has_media: bool,
+    subject: Option<&'a Value>,
+    clip_luma: Option<f64>,
+}
+
+fn derive_text_defaults(
+    doc: &Document,
+    scene_index: usize,
+    frame_height: f64,
+    brief: Option<&Value>,
+    fonts: &FontRegistry,
+    shot: ShotTextContext<'_>,
+) -> TextDefaults {
+    let ShotTextContext {
+        has_media,
+        subject,
+        clip_luma,
+    } = shot;
+    let style_display = brief.and_then(|b| b.pointer("/style/fonts/display"));
+    let style_caption = brief.and_then(|b| b.pointer("/style/fonts/caption"));
+    let clean_family = |v: Option<&Value>| -> Option<String> {
+        v.and_then(|o| o.get("family").or(Some(o)))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.starts_with('<'))
+            .map(String::from)
+    };
+    let brand_font = doc
+        .brands
+        .as_deref()
+        .and_then(|b| b.first())
+        .and_then(|b| b.fonts.as_deref())
+        .and_then(|f| f.first());
+
+    let installed_non_inter: Vec<String> = {
+        let mut names = Vec::new();
+        for face in fonts.entries() {
+            if !face.family.eq_ignore_ascii_case("inter")
+                && !names
+                    .iter()
+                    .any(|existing: &String| existing.eq_ignore_ascii_case(&face.family))
+            {
+                names.push(face.family);
+            }
+        }
+        names
+    };
+
+    // 1. Family: locked direction -> brand -> installed non-Inter foundry/bundled face -> Montserrat.
+    let family = clean_family(style_display)
+        .or_else(|| clean_family(style_caption))
+        .or_else(|| {
+            brand_font
+                .map(|f| f.family.trim())
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("inter"))
+                .map(String::from)
+        })
+        .unwrap_or_else(|| {
+            // Prefer any installed non-bundled (kept foundry) face first; otherwise choose between
+            // bundled non-Inter faces (Noto Serif for editorial/serif/warm briefs, Montserrat else).
+            if let Some(custom) = installed_non_inter.iter().find(|f| {
+                !f.eq_ignore_ascii_case("montserrat") && !f.eq_ignore_ascii_case("noto serif")
+            }) {
+                return custom.clone();
+            }
+            let tone = brief
+                .and_then(|b| b.pointer("/fields/look_sound/text"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let wants_serif = [
+                "editorial",
+                "serif",
+                "paper",
+                "warm",
+                "story",
+                "magazine",
+                "film",
+            ]
+            .iter()
+            .any(|kw| tone.contains(kw))
+                || (tone.is_empty() && kino_blocks::project_seed(&doc.id) % 2 == 1);
+            let preferred = if wants_serif {
+                "Noto Serif"
+            } else {
+                "Montserrat"
+            };
+            installed_non_inter
+                .iter()
+                .find(|f| f.eq_ignore_ascii_case(preferred))
+                .or_else(|| installed_non_inter.first())
+                .cloned()
+                .unwrap_or_else(|| preferred.to_string())
+        });
+
+    // 2. Weight: direction -> brand -> family-appropriate weight.
+    let weight = style_display
+        .and_then(|d| d.get("weight"))
+        .and_then(Value::as_u64)
+        .filter(|w| (100..=900).contains(w))
+        .or_else(|| {
+            brand_font
+                .and_then(|f| f.weight)
+                .map(u64::from)
+                .filter(|w| (100..=900).contains(w))
+        })
+        .unwrap_or_else(|| {
+            // Respect the available weights of the chosen family when installed in `fonts`.
+            let target = if is_serif_family(&family) { 600 } else { 700 };
+            let matching_weights: Vec<u64> = fonts
+                .entries()
+                .into_iter()
+                .filter(|f| f.family.eq_ignore_ascii_case(&family))
+                .map(|f| f.weight.round() as u64)
+                .collect();
+            if matching_weights.is_empty() || matching_weights.contains(&target) {
+                target
+            } else if matching_weights.contains(&700) {
+                700
+            } else if matching_weights.contains(&400) {
+                400
+            } else {
+                matching_weights[0]
+            }
+        });
+
+    // 3. Size: direction -> readable 5.5% of frame height (never below 3% on >=720p).
+    let size_px = style_display
+        .and_then(|d| d.get("size"))
+        .and_then(Value::as_f64)
+        .filter(|s| s.is_finite() && *s > 0.0)
+        .map(|s| resolve_text_size(s, frame_height))
+        .unwrap_or_else(|| (frame_height * 0.055).round());
+
+    // 4. Y (% from top): direction -> subject-avoiding safe band on footage, centered on title cards.
+    let y = style_display
+        .and_then(|d| d.get("y"))
+        .and_then(Value::as_f64)
+        .filter(|y| y.is_finite() && (10.0..=90.0).contains(y))
+        .unwrap_or_else(|| {
+            if !has_media {
+                return 50.0;
+            }
+            // Place text opposite the subject box / eye line so headlines never cover a face.
+            if let Some(sub) = subject.filter(|s| s.is_object()) {
+                let subject_y = sub.get("eyes").and_then(Value::as_f64).or_else(|| {
+                    sub.get("boxes")
+                        .and_then(Value::as_array)
+                        .and_then(|list| list.first())
+                        .and_then(subject_box)
+                        .map(|[_, by, _, bh]| by + bh / 2.0)
+                });
+                if let Some(sy) = subject_y {
+                    return if sy < 50.0 { 80.0 } else { 18.0 };
+                }
+            }
+            78.0
+        });
+
+    // 5. Fill: direction -> brand -> auto-contrast against scene background or clip brightness.
+    let fill = style_display
+        .and_then(|d| d.get("fill"))
+        .and_then(Value::as_str)
+        .filter(|h| is_hex(h))
+        .or_else(|| {
+            brief
+                .and_then(|b| b.pointer("/style/colors/text"))
+                .and_then(Value::as_str)
+                .filter(|h| is_hex(h))
+        })
+        .or_else(|| {
+            doc.brands
+                .as_deref()
+                .and_then(|b| b.first())
+                .and_then(|b| b.colors.as_ref())
+                .and_then(|c| c.text.as_deref())
+                .filter(|h| is_hex(h))
+        })
+        .map(String::from)
+        .unwrap_or_else(|| {
+            if has_media {
+                if clip_luma.is_some_and(|l| l > 184.0) {
+                    "#141418".to_string()
+                } else {
+                    "#F5F3EE".to_string()
+                }
+            } else {
+                let bg_light = scene_bg_hex(doc, scene_index)
+                    .and_then(hex_luminance)
+                    .is_some_and(|lum| lum > 0.42);
+                if bg_light {
+                    "#141418".to_string()
+                } else {
+                    "#F5F3EE".to_string()
+                }
+            }
+        });
+
+    TextDefaults {
+        family,
+        weight,
+        size_px: round(size_px, 1),
+        y: round(y.clamp(12.0, 88.0), 1),
+        fill,
+    }
+}
+
+/// What a board check reads: the library's files, the names of the document, the brief and fonts.
 struct Ctx<'a> {
     records: &'a [MediaRecord],
     resolver: &'a RefResolver,
     fonts: &'a FontRegistry,
+    brief: Option<&'a Value>,
+    repo_root: Option<&'a std::path::Path>,
 }
 
 impl Ctx<'_> {
@@ -239,7 +616,8 @@ impl Ctx<'_> {
         }
     }
 
-    /// A family kino has installed, by its name or an alias.
+    /// A family kino has installed, in its open-foundry catalog, or locked in the brief's style
+    /// bible, by its name or an alias.
     fn family(&self, family: &str) -> Result<String, Vec<String>> {
         let mut installed: Vec<String> = Vec::new();
         for face in self.fonts.entries() {
@@ -250,13 +628,36 @@ impl Ctx<'_> {
             }
         }
         let key = family.trim().to_lowercase();
-        match installed
+        if let Some(found) = installed
             .iter()
             .find(|name| name.trim().to_lowercase() == key)
         {
-            Some(found) => Ok(found.clone()),
-            None => Err(closest(family, &installed, 3)),
+            return Ok(found.clone());
         }
+        // Accept families from the locked direction / style bible or the open-foundry catalog.
+        if let Some(brief) = self.brief {
+            for ptr in ["/style/fonts/display/family", "/style/fonts/caption/family"] {
+                if let Some(name) = brief
+                    .pointer(ptr)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && !s.starts_with('<'))
+                    && name.to_lowercase() == key
+                {
+                    return Ok(name.to_string());
+                }
+            }
+        }
+        for foundry in crate::font_catalog::foundry(self.repo_root).iter() {
+            if foundry.family.trim().to_lowercase() == key {
+                return Ok(foundry.family.clone());
+            }
+        }
+        Err(closest(family, &installed, 3))
+    }
+
+    fn media_record(&self, src: &str) -> Option<&MediaRecord> {
+        self.records.iter().find(|r| source_of(r) == src)
     }
 }
 
@@ -298,8 +699,8 @@ fn main_scene(doc: &Document) -> Option<usize> {
     doc.scenes.iter().position(|s| !s.is_component)
 }
 
-/// The saved board's shot boundaries follow retime {snap:"song"} cuts (`blocks-board.mjs
-/// followBoardCuts`): `moved` is each cut's (from, to) in the main scene's seconds.
+/// Updates saved board shot boundaries to follow `retime {snap:"song"}` cuts:
+/// `moved` is each cut's `(from, to)` in the main scene's seconds.
 pub(crate) fn follow_board_cuts(doc: &mut Document, scene_id: &str, moved: &[(f64, f64)]) {
     if moved.is_empty() || main_scene(doc).map(|i| doc.scenes[i].id.as_str()) != Some(scene_id) {
         return;
@@ -333,7 +734,7 @@ pub(crate) fn follow_board_cuts(doc: &mut Document, scene_id: &str, moved: &[(f6
     }
 }
 
-/// What the shots must cover (`engine/board.js boardSpan`): the music layer's play range, else
+/// What the shots must cover: the music layer's play range, else
 /// the whole main scene.
 pub(crate) struct Span {
     pub start: f64,
@@ -378,7 +779,7 @@ pub(crate) fn board_span(doc: &Document, music: &str) -> Span {
     }
 }
 
-/// Whether the shots tile the span with no gap and no overlap (`engine/board.js boardCoverage`).
+/// Whether the shots tile the span with no gap and no overlap.
 fn board_coverage(shots: &[Value], span: &Span) -> Option<String> {
     let at = |shot: &Value| {
         (
@@ -450,8 +851,8 @@ fn board_coverage(shots: &[Value], span: &Span) -> Option<String> {
     })
 }
 
-/// The saved board's gap or overlap, if any, and the end to give it when only the last shot is
-/// short (`engine/board.js boardCoverage`'s message and end, for the storyboard stop).
+/// The saved board's gap or overlap, if any, and the suggested end when only the last shot
+/// is short (used by the storyboard stop).
 pub(crate) fn coverage_now(doc: &Document) -> Option<(String, Option<f64>)> {
     let board = doc.board.as_ref()?;
     let shots: Vec<Value> = board
@@ -556,6 +957,8 @@ pub async fn apply(
         records: &records,
         resolver: &resolver,
         fonts,
+        brief: state.brief.as_ref(),
+        repo_root: svc.config().repo_root.as_deref(),
     };
     let mut next = doc.clone();
     let mut notes = Vec::new();
@@ -606,6 +1009,37 @@ fn without(op: &Value, key: &str) -> Value {
     whole
 }
 
+/// A scene nothing is built in yet (empty, or only sound) takes the length of a longer board.
+fn grow_unbuilt(doc: &mut Document, end: f64, notes: &mut Vec<String>) {
+    let Some(scene) = main_scene(doc).map(|i| &mut doc.scenes[i]) else {
+        return;
+    };
+    let end = r3(end.min(kino_schema::MAX_TIME));
+    let unbuilt = scene
+        .layers
+        .iter()
+        .all(|l| l.layer_type == LayerType::Audio);
+    if unbuilt && end > scene.duration + ONE_FRAME {
+        notes.push(format!(
+            "the scene is now {} s long, like the board (it was {} s)",
+            sec(end),
+            sec(scene.duration)
+        ));
+        scene.duration = end;
+    }
+}
+
+/// When the shots end by the times they give: a shot without `cue` follows the one before.
+fn given_end(shots: &[Value]) -> f64 {
+    let mut cursor = 0.0;
+    let mut end = 0.0_f64;
+    for shot in shots {
+        cursor = num(shot.get("cue")).unwrap_or(cursor) + num(shot.get("dur")).unwrap_or(0.0);
+        end = end.max(cursor);
+    }
+    end
+}
+
 /// board {end: seconds}: the saved board's last shot ends there; every other shot stays.
 fn end_board(
     doc: &mut Document,
@@ -619,6 +1053,7 @@ fn end_board(
     if op.get("shots").is_some() {
         save_board(doc, &without(op, "end"), ctx, notes)?;
     }
+    grow_unbuilt(doc, end, notes);
     let old = saved_board(doc).ok_or(
         "There is no storyboard to end: save one first, edit {ops:[{op:\"board\", music, shots}]}.",
     )?;
@@ -977,14 +1412,34 @@ fn song_layer(
     }
     layer.media_duration = length;
     layer.volume = 0.8;
+    // Prevent abrupt music-tail cut on the very first build when the song is trimmed shorter than
+    // the source file.
+    let faded_tail = file_length.is_none_or(|full| length < full - 0.1) && length >= 1.0;
+    if faded_tail {
+        let fade_dur = r3((length * 0.12).clamp(0.4, 1.2).min(length * 0.5));
+        let fade_start = r3((length - fade_dur).max(0.0));
+        if let Ok(anim) = serde_json::from_value::<kino_schema::Animation>(json!({
+            "id": format!("{id}.tail-fade"),
+            "name": "Tail Fade",
+            "kind": "custom",
+            "start": fade_start,
+            "duration": fade_dur,
+            "from": { "volume": 0.8 },
+            "to": { "volume": 0.0 },
+            "easing": "easeOutQuad"
+        })) {
+            layer.animations.push(anim);
+        }
+    }
     scene.layers.push(layer);
     let grown = length > scene.duration + 1e-6;
     if grown {
         scene.duration = length;
     }
     notes.push(format!(
-        "board music: added {name} as an audio layer, 0-{} s{}",
+        "board music: added {name} as an audio layer, 0-{} s{}{}",
         sec(length),
+        if faded_tail { ", tail fade" } else { "" },
         if grown {
             format!("; the scene grew to {} s to hold it", sec(length))
         } else {
@@ -1114,7 +1569,12 @@ fn board_list(
                 .all(|e| e.as_str().is_some_and(|s| !s.trim().is_empty()))
     });
     let Some(items) = items else {
-        p.add(rule);
+        let sent = value.as_array().map_or(0, Vec::len);
+        if sent > count {
+            p.add(format!("{rule} You sent {sent}."));
+        } else {
+            p.add(rule);
+        }
         return Vec::new();
     };
     let texts: Vec<String> = items
@@ -1350,6 +1810,29 @@ fn board_more(
         .as_array()
         .filter(|l| !l.is_empty() && l.len() <= MAX_MORE && l.iter().all(ok));
     let Some(lines) = lines else {
+        // Too long is said with its length; the form is said for everything else.
+        let sent = value.as_array().map(Vec::as_slice).unwrap_or_default();
+        let long: Vec<String> = sent
+            .iter()
+            .enumerate()
+            .filter_map(|(i, line)| {
+                let length = line["text"].as_str()?.trim().chars().count();
+                (length > MAX_TEXT).then(|| {
+                    format!("{place} text.more[{i}] is {length} characters, limit {MAX_TEXT}.")
+                })
+            })
+            .collect();
+        if !long.is_empty() {
+            long.into_iter().for_each(|line| p.add(line));
+            return None;
+        }
+        if sent.len() > MAX_MORE {
+            p.add(format!(
+                "{place} text.more has {} texts, limit {MAX_MORE}.",
+                sent.len()
+            ));
+            return None;
+        }
         p.add(format!("{place} text.more is 1 to {MAX_MORE} more texts, each {{text (up to {MAX_TEXT} characters), size (pixels), y (center, % from the top), family?, weight?, fill?}}: what is left out is the first text's."));
         return None;
     };
@@ -1383,11 +1866,13 @@ fn board_more(
     Some(Value::Array(out))
 }
 
-/// text: "none", or {text, family, weight, size, y, fill} with kino's defaults, in a font kino has.
+/// text: "none", or {text, family, weight, size, y, fill} with direction-derived defaults, in a
+/// font kino has or locked in the brief.
 fn board_text(
     value: Option<&Value>,
     place: &str,
     frame_height: f64,
+    defaults: &TextDefaults,
     ctx: &Ctx<'_>,
     p: &mut Problems,
     notes: &mut Vec<String>,
@@ -1428,19 +1913,19 @@ fn board_text(
         .get("family")
         .and_then(Value::as_str)
         .map(str::trim)
-        .unwrap_or("Inter")
+        .unwrap_or(defaults.family.as_str())
         .to_string();
-    text.insert("weight".into(), pick("weight", json!(700)));
+    text.insert("weight".into(), pick("weight", json!(defaults.weight)));
     let size_value = match given.get("size") {
         Some(v) => match v.as_f64() {
             Some(s) => json!(resolve_text_size(s, frame_height)),
             None => v.clone(),
         },
-        None => json!((frame_height * 0.05).round()),
+        None => json!(defaults.size_px),
     };
     text.insert("size".into(), size_value);
-    text.insert("y".into(), pick("y", json!(20)));
-    text.insert("fill".into(), pick("fill", json!("#ffffff")));
+    text.insert("y".into(), pick("y", json!(defaults.y)));
+    text.insert("fill".into(), pick("fill", json!(defaults.fill)));
     if !text["weight"]
         .as_f64()
         .is_some_and(|w| w.fract() == 0.0 && (100.0..=900.0).contains(&w))
@@ -1635,7 +2120,7 @@ fn good_ref(text: &str) -> bool {
         .is_ok_and(|re| re.is_match(text))
 }
 
-/// What is wrong with a shot's move, one message per bad field (`engine/board.js moveProblems`).
+/// What is wrong with a shot's move, one message per bad field.
 fn move_problems(value: &Value, path: &str, names: &[String]) -> Vec<String> {
     let known = |name: &str| names.iter().any(|n| n == name);
     if let Some(given) = value.as_object()
@@ -1651,7 +2136,12 @@ fn move_problems(value: &Value, path: &str, names: &[String]) -> Vec<String> {
             })
             .collect();
         let reason = given["none"].as_str().map(str::trim).unwrap_or("");
-        if reason.is_empty() || reason.chars().count() > MAX_WHY {
+        let length = reason.chars().count();
+        if length > MAX_WHY {
+            problems.push(format!(
+                "{path}.none is {length} characters, limit {MAX_WHY}: one line."
+            ));
+        } else if reason.is_empty() {
             problems.push(format!("{path}.none is the reason the shot has no designed move (1 to {MAX_WHY} characters)."));
         }
         return problems;
@@ -1663,9 +2153,40 @@ fn move_problems(value: &Value, path: &str, names: &[String]) -> Vec<String> {
     }
     let Some(given) = value.as_object() else {
         return vec![format!(
-            "{path} is {{kind, name, ref}} or {{none:\"<reason>\"}}."
+            "{path} is {{kind, own:\"<what happens>\"}}, {{kind, name, ref}} or {{none:\"<reason>\"}}."
         )];
     };
+    if let Some(own) = given.get("own") {
+        let mut problems = Vec::new();
+        if let Some(extra) = given
+            .keys()
+            .find(|k| !["kind", "own"].contains(&k.as_str()))
+        {
+            problems.push(format!(
+                "{path}.{extra} is not a field of a move of your own: {{kind, own}}, with no name and no reference."
+            ));
+        }
+        if !given["kind"]
+            .as_str()
+            .is_some_and(|k| k == DRAWN || MOVE_KINDS.contains(&k))
+        {
+            problems.push(format!(
+                "{path}.kind is drawn (something that happens in the picture), type, transition, camera or ui."
+            ));
+        }
+        let words = own.as_str().map(str::trim).unwrap_or("");
+        let length = words.chars().count();
+        if length > MAX_OWN {
+            problems.push(format!(
+                "{path}.own is {length} characters, limit {MAX_OWN}: what happens and what it is made of."
+            ));
+        } else if words.split_whitespace().count() < 3 {
+            problems.push(format!(
+                "{path}.own says what happens and what it is made of, 3 words to {MAX_OWN} characters (\"the title is wax and the flame in the clip melts it\")."
+            ));
+        }
+        return problems;
+    }
     let kind = given.get("kind").and_then(Value::as_str).unwrap_or("");
     let plain = kind.trim().to_lowercase();
     if !kind.is_empty()
@@ -1687,10 +2208,14 @@ fn move_problems(value: &Value, path: &str, names: &[String]) -> Vec<String> {
     let mut problems: Vec<String> = given
         .keys()
         .filter(|k| !["kind", "name", "ref", "planned"].contains(&k.as_str()))
-        .map(|k| format!("{path}.{k} is not a field of a move (kind, name, ref, planned)."))
+        .map(|k| {
+            format!("{path}.{k} is not a field of a move (kind, name, ref, planned; or kind, own).")
+        })
         .collect();
     if !MOVE_KINDS.contains(&kind) {
-        problems.push(format!("{path}.kind is type, transition, camera or ui."));
+        problems.push(format!(
+            "{path}.kind is type, transition, camera or ui; something drawn by your own program is {{kind:\"drawn\", own:\"<what happens>\"}}."
+        ));
     }
     let name = given
         .get("name")
@@ -1708,7 +2233,7 @@ fn move_problems(value: &Value, path: &str, names: &[String]) -> Vec<String> {
     } else if planned == Some(&json!(true)) {
         if !PLANNED_MOVES.contains(&name) {
             problems.push(format!(
-                "{path}.name \"{name}\" is not a planned move: planned are {}.",
+                "{path}.name \"{name}\" is not a planned move: planned are {}. A move of your own needs no name: {{kind, own:\"<what happens>\"}}.",
                 PLANNED_MOVES.join(", ")
             ));
         }
@@ -1719,7 +2244,7 @@ fn move_problems(value: &Value, path: &str, names: &[String]) -> Vec<String> {
             let near = closest(name, names, 3);
             if near.is_empty() {
                 format!(
-                    "{path}.name \"{name}\" is not a kino move or preset (library {{topic:\"moves\"}})."
+                    "{path}.name \"{name}\" is not a kino move or preset (library {{topic:\"moves\"}}). A move of your own needs no name: {{kind, own:\"<what happens>\"}}."
                 )
             } else {
                 let named: Vec<String> = near.iter().map(|n| format!("\"{n}\"")).collect();
@@ -1870,6 +2395,7 @@ fn board_shot(
     if !missing.is_empty() {
         return Map::new();
     }
+    let lift_explicit_false = shot.get("lift") == Some(&Value::Bool(false));
     let lift = match shot.get("lift") {
         None | Some(Value::Bool(false)) => None,
         Some(Value::Bool(true)) => Some(json!(true)),
@@ -1897,15 +2423,19 @@ fn board_shot(
     if speed != 1.0 {
         result.insert("speed".into(), json!(r3(speed)));
     }
-    if let Some(l) = lift {
+    if let Some(l) = lift.clone() {
         result.insert("lift".into(), l);
     }
     if drop == Some(&json!(true)) {
         result.insert("drop".into(), json!(true));
     }
     let place = format!("shot {n}");
-    let (fields, file) = board_footage(doc, &shot, &place, None, (frame.0, frame.1), ctx, p);
-    let follow = shot.get("follow").and_then(Value::as_str).unwrap_or("");
+    let (mut fields, file) = board_footage(doc, &shot, &place, None, (frame.0, frame.1), ctx, p);
+    let mut follow = shot.get("follow").and_then(Value::as_str).unwrap_or("");
+    // "none" on a video is what every other empty field says: it holds steady.
+    if follow == NONE && file.as_ref().is_some_and(|f| f.kind == "video") {
+        follow = "steady";
+    }
     if follow != NONE && !FOLLOW.contains(&follow) {
         let all: Vec<String> = FOLLOW.iter().map(|s| s.to_string()).collect();
         p.add_near(
@@ -1922,8 +2452,45 @@ fn board_shot(
             "shot {n} has no media, so in, crop, subject and follow are \"none\"."
         ));
     }
-    let start = num(shot.get("in"));
+    let mut start = num(shot.get("in"));
     let video = file.as_ref().is_some_and(|f| f.kind == "video");
+    let media_record = file.as_ref().and_then(|f| ctx.media_record(&f.src));
+    // Craft default 1: auto-slide video `in` off detected source cuts to avoid flash cuts.
+    if let (Some(f), Some(record), Some(at), Some(d)) = (
+        file.as_ref().filter(|f| f.kind == "video"),
+        media_record,
+        start.filter(|s| *s >= 0.0),
+        dur.filter(|d| *d > 0.0),
+    ) {
+        let cuts = source_cuts_of(record);
+        if let Some((slid, avoided)) = slide_in_off_cuts(at, d * speed, f.duration, &cuts) {
+            start = Some(slid);
+            fields.insert("in".into(), json!(slid));
+            notes.push(format!(
+                "shot {n} auto-slide: in {} -> {} s (cleared source cut at {} s)",
+                sec(at),
+                sec(slid),
+                sec(avoided)
+            ));
+        }
+    }
+    // Craft default 2: auto-apply dark-footage lift when source luma is very dark.
+    let clip_luma = media_record.and_then(|record| {
+        let at = start.unwrap_or(0.0);
+        let span_end = dur.map_or(f64::MAX, |d| at + d * speed);
+        clip_luma_255(record, at, span_end)
+    });
+    if lift.is_none()
+        && !lift_explicit_false
+        && file.is_some()
+        && let Some(luma) = clip_luma.filter(|l| *l < DARK_LUMA_255)
+    {
+        result.insert("lift".into(), json!(true));
+        notes.push(format!(
+            "shot {n} auto-lift: dark clip (luma {}/255) will lift on compose",
+            luma.round() as i64
+        ));
+    }
     if let Some(f) = file.as_ref().filter(|f| f.kind == "video") {
         match (start.filter(|s| *s >= 0.0), dur) {
             (None, _) => p.add(format!(
@@ -1993,11 +2560,32 @@ fn board_shot(
             p.add(format!("shot {n} shows {}, so crop \"none\" is not accepted: send crop \"whole\" (no crop, the whole frame of the file shows), or [x, y, w, h] in % of the source.", f.name));
         }
     }
+    let scene_index = main_scene(doc).unwrap_or(0);
+    let text_defaults = derive_text_defaults(
+        doc,
+        scene_index,
+        frame.1,
+        ctx.brief,
+        ctx.fonts,
+        ShotTextContext {
+            has_media: file.is_some(),
+            subject: fields.get("subject"),
+            clip_luma,
+        },
+    );
     result.extend(fields);
     result.insert("follow".into(), json!(follow));
     result.insert(
         "text".into(),
-        board_text(shot.get("text"), &place, frame.1, ctx, p, notes),
+        board_text(
+            shot.get("text"),
+            &place,
+            frame.1,
+            &text_defaults,
+            ctx,
+            p,
+            notes,
+        ),
     );
     let plays = match (video, start, dur) {
         (true, Some(at), Some(d)) => Some((at, r3(at + d * speed))),
@@ -2016,7 +2604,12 @@ fn board_shot(
     let alts = shot.get("alts").cloned().unwrap_or(json!([]));
     let list = alts.as_array().cloned().unwrap_or_default();
     if !alts.is_array() || list.len() > MAX_ALTS {
-        p.add(format!("shot {n} alts is a list of at most {MAX_ALTS} options {{media?, in?, crop?, subject?, why}}."));
+        let sent = if list.len() > MAX_ALTS {
+            format!(" You sent {}.", list.len())
+        } else {
+            String::new()
+        };
+        p.add(format!("shot {n} alts is a list of at most {MAX_ALTS} options {{media?, in?, crop?, subject?, why}}.{sent}"));
     }
     let mut options = Vec::new();
     for (index, alt) in list.iter().enumerate() {
@@ -2156,6 +2749,10 @@ fn normalize_move_shorthand(raw: &str, cue: f64, names: &[String]) -> Value {
         "" | "none" | "cut" | "hard-cut" | "plain-cut" | "straight-cut" | "plain"
     ) {
         return json!({ "none": "clean cut" });
+    }
+    // Words that describe a move, not a name from the list: a move of its own.
+    if trimmed.split_whitespace().count() >= 4 && !names.contains(&lower) {
+        return json!({ "kind": "type", "own": trimmed });
     }
     let mapped = match lower.as_str() {
         "slow-push" | "push-in" | "zoom-in" => "push",
@@ -2315,6 +2912,16 @@ fn normalize_minimal_shot(
             "move".into(),
             normalize_move_shorthand(move_str, cue, names),
         );
+        // Words for a shot with no text of its own say what is drawn.
+        if shot["move"].get("own").is_some() && is_none(shot.get("text")) {
+            shot["move"]["kind"] = json!(DRAWN);
+        }
+    }
+    if let Some(own) = shot.get_mut("move").and_then(Value::as_object_mut)
+        && own.contains_key("own")
+        && !own.contains_key("kind")
+    {
+        own.insert("kind".into(), json!(DRAWN));
     }
     if shot.get("why").is_none_or(Value::is_null) {
         let reason = shot
@@ -2346,6 +2953,9 @@ fn save_board(
     let scene_index = main_scene(doc).ok_or("the board needs a scene: add_scene first.")?;
     let mut p = Problems::default();
     let sent = op.get("shots").and_then(Value::as_array);
+    if let Some(shots) = sent {
+        grow_unbuilt(doc, given_end(shots), notes);
+    }
     let scene_duration = doc.scenes[scene_index].duration;
     let frame = (
         doc.scenes[scene_index].width,
@@ -2432,7 +3042,10 @@ fn save_board(
         &mut p,
     );
     if !sent.is_some_and(|s| !s.is_empty() && s.len() <= MAX_SHOTS) {
-        p.add(format!("shots is a list of 1 to {MAX_SHOTS} shots."));
+        p.add(format!(
+            "shots is a list of 1 to {MAX_SHOTS} shots. You sent {}.",
+            sent.map_or(0, |s| s.len())
+        ));
     }
     let mut shots: Vec<Map<String, Value>> = Vec::new();
     for (index, shot) in sent_shots.iter().enumerate() {
@@ -2559,6 +3172,7 @@ struct BuildFile {
     height: f64,
     duration: f64,
     image: bool,
+    cuts: Vec<f64>,
 }
 
 /// The layer box that shows `crop` filling a W x H frame; "whole" fits the whole source inside.
@@ -2876,6 +3490,7 @@ struct Built {
     cards: usize,
     held: usize,
     missing: Vec<usize>,
+    craft_notes: Vec<String>,
 }
 
 /// The ops that build the board (`boardBuildOps`): one layer per shot, at its cue, for its length.
@@ -2884,6 +3499,7 @@ fn build_ops(
     scene: (&str, f64, f64, f64),
     file_of: &dyn Fn(&str) -> Option<BuildFile>,
     cues: &[Value],
+    fallback_text: &TextDefaults,
 ) -> Built {
     let (scene_id, width, height, duration) = scene;
     let mut built = Built {
@@ -2893,6 +3509,7 @@ fn build_ops(
         cards: 0,
         held: 0,
         missing: Vec::new(),
+        craft_notes: Vec::new(),
     };
     let mut on_top = Vec::new();
     let mut previous: Option<String> = None;
@@ -2941,9 +3558,23 @@ fn build_ops(
                     props["mediaSourceDuration"] = json!(found.duration);
                 }
                 props["mediaStart"] = json!(r3(cue));
-                props["mediaOffset"] = json!(r3(shot["in"].as_f64().unwrap_or(0.0)));
-                props["mediaDuration"] = json!(r3(dur));
                 let speed = shot["speed"].as_f64().unwrap_or(1.0);
+                let raw_in = shot["in"].as_f64().unwrap_or(0.0);
+                let effective_in = if let Some((slid, avoided)) =
+                    slide_in_off_cuts(raw_in, dur * speed, found.duration, &found.cuts)
+                {
+                    built.craft_notes.push(format!(
+                        "shot {n} auto-slide: in {} -> {} s (cleared source cut at {} s)",
+                        sec(raw_in),
+                        sec(slid),
+                        sec(avoided)
+                    ));
+                    slid
+                } else {
+                    raw_in
+                };
+                props["mediaOffset"] = json!(r3(effective_in));
+                props["mediaDuration"] = json!(r3(dur));
                 if speed != 1.0 {
                     props["mediaSpeed"] = json!(speed);
                 }
@@ -2971,13 +3602,27 @@ fn build_ops(
                 }
             };
             let line = |t: &Value| {
-                let size = t["size"].as_f64().unwrap_or(40.0);
+                let size = t["size"].as_f64().unwrap_or(fallback_text.size_px);
                 let tall = r3(size * 1.3);
+                let raw_y =
+                    (t["y"].as_f64().unwrap_or(fallback_text.y) / 100.0) * height - tall / 2.0;
+                let safe_pad = height * 0.08;
+                let max_y = (height - tall - safe_pad).max(0.0);
+                let clamped_y = r3(raw_y.clamp(safe_pad.min(max_y), max_y));
+                let family = t["family"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(fallback_text.family.as_str());
+                let weight = t["weight"].as_u64().unwrap_or(fallback_text.weight);
+                let fill = t["fill"]
+                    .as_str()
+                    .filter(|s| is_hex(s))
+                    .unwrap_or(fallback_text.fill.as_str());
                 json!({
-                    "text": t["text"], "fontFamily": t["family"], "fontWeight": t["weight"],
-                    "fontSize": size, "fill": t["fill"], "textAlign": "center",
-                    "x": r3(width * 0.05), "width": r3(width * 0.9), "height": tall,
-                    "y": r3((t["y"].as_f64().unwrap_or(20.0) / 100.0) * height - tall / 2.0),
+                    "text": t["text"], "fontFamily": family, "fontWeight": weight,
+                    "fontSize": size, "fill": fill, "textAlign": "center",
+                    "x": r3(width * 0.08), "width": r3(width * 0.84), "height": tall,
+                    "y": clamped_y,
                 })
             };
             let mut made = vec![add(&own, "text", line(words), lasts.clone())];
@@ -3001,6 +3646,19 @@ fn build_ops(
             text_name = Some(own);
         }
         let own = layer.clone().or(text_name.clone());
+        if let Some(own_move) = shot["move"]["own"].as_str() {
+            let kind = shot["move"]["kind"].as_str().unwrap_or("");
+            let target = (kind == "type").then_some(text_name.as_deref()).flatten();
+            built.moves.push(own_line(
+                n,
+                own_move,
+                kind,
+                target.or(own.as_deref()),
+                previous.as_deref(),
+                (r3(cue), r3(dur)),
+                (width, height),
+            ));
+        }
         let planned = shot["move"]["name"].as_str().is_some() && shot["move"].get("none").is_none();
         if planned {
             let made = move_op(
@@ -3045,6 +3703,48 @@ fn build_ops(
     }
     built.ops.extend(on_top);
     built
+}
+
+/// A move of the shot's own: only the agent can write it, so the receipt carries its words and
+/// the call that tries programs for it on the built layer.
+fn own_line(
+    n: usize,
+    words: &str,
+    kind: &str,
+    layer: Option<&str>,
+    before: Option<&str>,
+    (cue, dur): (f64, f64),
+    (width, height): (f64, f64),
+) -> PlannedMove {
+    let sheet = format!("drawn-{n}");
+    let call = match before.filter(|_| kind == "transition") {
+        // Nothing is built for the shot: the program draws all of it, on a sheet of its own.
+        _ if layer.is_none() => format!(
+            "edit {{ops:[{}, {}]}}",
+            json!({ "op": "add_layer", "layerType": "rectangle", "properties": { "name": sheet, "x": 0, "y": 0, "width": width, "height": height }, "start": cue, "duration": dur }),
+            json!({ "op": "add_animation", "layer": sheet, "effect": "program", "code": "<WGSL>", "start": cue, "duration": dur })
+        ),
+        Some(before) => format!(
+            "edit {{ops:[{}]}}",
+            json!({ "op": "transition", "name": "program", "out": before, "in": layer, "code": "<WGSL>" })
+        ),
+        None => format!(
+            "look {}",
+            json!({ "mode": "variants", "layer": layer, "programs": [{ "name": "<try>", "code": "<WGSL>", "start": cue, "duration": dur }, { "grow": true, "count": 6 }] })
+        ),
+    };
+    PlannedMove {
+        n,
+        name: format!("\"{words}\""),
+        op: None,
+        said: None,
+        reason: "write it as a GPU program (library {topic:\"guide\", name:\"programs\"})".into(),
+        call: Some(call),
+        layer: Some(layer.unwrap_or(&sheet).to_string()),
+        cue,
+        dur,
+        before: before.map(str::to_string),
+    }
 }
 
 /// The receipt's words for a move compose could not place: the reason and the one call.
@@ -3226,7 +3926,7 @@ fn kept_scene_span(shot: &Value) -> Option<(f64, f64)> {
     (to - from >= 0.1).then(|| (r3(from), r3(to)))
 }
 
-/// Building the board (`keepBoardSound`, `engine/boardSound.js`): each shot with sound {keep} keeps
+/// Keeps selected clip sound stretches when building the board: each shot with `sound {keep}` keeps
 /// that stretch of its clip's sound with keep_line {from, to, subtitle:false} on the layer this
 /// build placed for it (its dip as keep_line sets it), then one duck_audio covers every kept
 /// stretch when two or more layers keep sound (a later keep_line's dip replaces the earlier ones).
@@ -3416,17 +4116,27 @@ async fn build(
                 height: extra_num(r, "height"),
                 duration: extra_num(r, "duration"),
                 image: kind_of(r) == "image",
+                cuts: source_cuts_of(r),
             })
     };
     let cues: Vec<Value> = serde_json::to_value(&doc.cues)
         .ok()
         .and_then(|v| v.as_array().cloned())
         .unwrap_or_default();
+    let fallback_text = derive_text_defaults(
+        doc,
+        scene_index,
+        scene.height,
+        brief,
+        fonts,
+        ShotTextContext::default(),
+    );
     let built = build_ops(
         &shots,
         (&scene_id, scene.width, scene.height, scene.duration),
         &file_of,
         &cues,
+        &fallback_text,
     );
     if !built.missing.is_empty() {
         let numbers: Vec<String> = built.missing.iter().map(|n| n.to_string()).collect();
@@ -3492,7 +4202,7 @@ async fn build(
     next = apply_operations(&next, &built.ops, &OperationContext::default())
         .map_err(|e| format!("compose {{from:\"board\"}} could not build the board: {e} Fix that shot (edit board), then send compose {{from:\"board\"}} again."))?
         .document;
-    let mut notes = Vec::new();
+    let mut notes = built.craft_notes.clone();
     let (mut placed, mut unplaced) = (Vec::new(), Vec::new());
     for planned in &built.moves {
         let Some(op) = &planned.op else {
@@ -3556,16 +4266,48 @@ async fn build(
         }
     }
     notes.extend(entrance_joins(&mut next, scene_index, &shots));
-    // A shot's lift: lift_dark on its layer, the shots with lift:true in one call (one median),
-    // each target its own.
+    // A shot's lift: lift_dark on its layer, both for explicit `lift` and automatically for very
+    // dark footage (`luma < DARK_LUMA_255`) unless `lift: false` was given.
     let mut lifts: Vec<(Value, Vec<String>)> = Vec::new();
+    let mut any_bright_sibling = false;
     for shot in &shots {
-        let Some(lift) = shot.get("lift").filter(|l| !l.is_null()) else {
+        let Some(media) = shot["media"].as_str().filter(|m| *m != NONE) else {
             continue;
         };
-        if shot["media"].as_str() == Some(NONE) {
+        let in_s = shot["in"].as_f64().unwrap_or(0.0);
+        let dur = shot["dur"].as_f64().unwrap_or(0.0);
+        let speed = shot["speed"].as_f64().unwrap_or(1.0);
+        if let Some(rec) = records.iter().find(|r| source_of(r) == media)
+            && clip_luma_255(rec, in_s, in_s + dur * speed).is_some_and(|l| l >= DARK_LUMA_255)
+        {
+            any_bright_sibling = true;
+        }
+    }
+    for shot in &shots {
+        let Some(media) = shot["media"].as_str().filter(|m| *m != NONE) else {
+            continue;
+        };
+        if shot.get("lift") == Some(&Value::Bool(false)) {
             continue;
         }
+        let explicit_lift = shot.get("lift").filter(|l| !l.is_null());
+        let auto_dark = explicit_lift.is_none()
+            && records
+                .iter()
+                .find(|r| source_of(r) == media)
+                .and_then(|rec| {
+                    let in_s = shot["in"].as_f64().unwrap_or(0.0);
+                    let dur = shot["dur"].as_f64().unwrap_or(0.0);
+                    let speed = shot["speed"].as_f64().unwrap_or(1.0);
+                    clip_luma_255(rec, in_s, in_s + dur * speed)
+                })
+                .is_some_and(|l| l < DARK_LUMA_255);
+        let Some(lift) = explicit_lift
+            .cloned()
+            .or_else(|| auto_dark.then_some(json!(true)))
+        else {
+            continue;
+        };
         let name = format!("{BUILT_PREFIX}{}", shot["id"].as_str().unwrap_or(""));
         let Some(layer) = next.scenes[scene_index]
             .layers
@@ -3574,10 +4316,14 @@ async fn build(
         else {
             continue;
         };
-        let key = if lift == &Value::Bool(true) {
-            Value::Null
+        let key = if lift == Value::Bool(true) {
+            if any_bright_sibling {
+                Value::Null
+            } else {
+                json!(AUTO_LIFT_FALLBACK_TARGET)
+            }
         } else {
-            lift.clone()
+            lift
         };
         match lifts.iter_mut().find(|(k, _)| *k == key) {
             Some((_, ids)) => ids.push(layer.id.clone()),
@@ -3683,6 +4429,16 @@ mod tests {
     use kino_schema::Rhythm;
 
     #[test]
+    fn a_text_that_is_too_long_says_its_length_and_the_limit() {
+        for (field, limit) in [("none", MAX_WHY), ("own", MAX_OWN)] {
+            let value = json!({ "kind": "drawn", field: "ab ".repeat(100) + &"x".repeat(100) });
+            let said = move_problems(&value, "shots[0].move", &[]).join(" ");
+            let want = format!("{field} is 400 characters, limit {limit}");
+            assert!(said.contains(&want), "{said}");
+        }
+    }
+
+    #[test]
     fn minimal_board_shots_compute_sequential_and_rhythm_cues_and_keep_full_shots() {
         let fonts = FontRegistry::with_bundled();
         let records = Vec::new();
@@ -3698,6 +4454,8 @@ mod tests {
             records: &records,
             resolver: &resolver,
             fonts: &fonts,
+            brief: None,
+            repo_root: None,
         };
         let mut notes = Vec::new();
         let op = json!({
@@ -3705,10 +4463,49 @@ mod tests {
             "shots": [
                 { "dur": 2.0, "text": "Open", "move": "push" },
                 { "dur": 2.0, "text": "Turn", "move": "none" },
-                { "dur": 2.0, "text": "End" }
+                { "dur": 2.0, "text": "End", "move": "the letters are wax and melt off" }
             ]
         });
         save_board(&mut doc, &op, &ctx, &mut notes).expect("minimal sequential board");
+        let saved = doc.board.as_ref().expect("saved board");
+        assert_eq!(
+            saved.shots[2].move_spec,
+            Some(kino_schema::BoardMove::Own {
+                kind: kino_schema::BoardMoveKind::Type,
+                own: "the letters are wax and melt off".into(),
+            })
+        );
+        let own = |value: Value| move_problems(&value, "shot 1 move", &[]).join(" ");
+        assert_eq!(
+            own(json!({ "kind": "camera", "own": "the floor tilts away" })),
+            ""
+        );
+        assert!(own(json!({ "kind": "camera", "own": "tilt" })).contains("what happens"));
+        assert_eq!(
+            own(json!({ "kind": "drawn", "own": "a moon is dunked" })),
+            ""
+        );
+        assert!(own(json!({ "kind": "program", "own": "a moon is dunked" })).contains("is drawn"));
+        assert!(own(json!({ "kind": "drawn", "name": "push" })).contains("own:"));
+        let long = "the floor tilts away ".repeat(8);
+        assert_eq!(own(json!({ "kind": "camera", "own": long.trim() })), "");
+        // With no text on the shot, or no kind said, the words are of something drawn.
+        for said in [
+            json!("the moon is dunked in the tea"),
+            json!({ "own": "the moon is dunked" }),
+        ] {
+            let mut other = doc.clone();
+            let op = json!({ "op": "board", "shots": [{ "dur": 6.0, "move": said }] });
+            save_board(&mut other, &op, &ctx, &mut Vec::new()).expect("a drawn shot");
+            let shot = &other.board.as_ref().expect("a board").shots[0];
+            assert!(matches!(
+                shot.move_spec,
+                Some(kino_schema::BoardMove::Own {
+                    kind: kino_schema::BoardMoveKind::Drawn,
+                    ..
+                })
+            ));
+        }
         let saved = doc.board.as_ref().expect("saved board");
         assert_eq!(saved.music, "none");
         assert_eq!(saved.shots.len(), 3);
@@ -3741,6 +4538,8 @@ mod tests {
             records: &records,
             resolver: &rresolver,
             fonts: &fonts,
+            brief: None,
+            repo_root: None,
         };
         let rop = json!({
             "op": "board",
@@ -3851,10 +4650,12 @@ mod tests {
             records: &records,
             resolver: &resolver,
             fonts: &fonts,
+            brief: None,
+            repo_root: None,
         };
         let op = json!({
             "op": "board",
-            "shots": [{ "media": "skate.mp4", "dur": 5.0, "text": "Intro" }]
+            "shots": [{ "media": "skate.mp4", "dur": 5.0, "text": "Intro", "follow": "none" }]
         });
         let mut notes = Vec::new();
         save_board(&mut doc, &op, &ctx, &mut notes).expect("minimal media board");
@@ -3881,6 +4682,8 @@ mod tests {
             records: &records,
             resolver: &resolver,
             fonts: &fonts,
+            brief: None,
+            repo_root: None,
         };
         let op = json!({
             "op": "board",
@@ -3925,5 +4728,216 @@ mod tests {
         assert!((resolve_text_size(48.0, 1080.0) - 48.0).abs() < 1e-6);
         assert!((resolve_text_size(18.0, 720.0) - 22.0).abs() < 1e-6);
         assert!((resolve_text_size(22.0, 480.0) - 22.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn board_op_derives_direction_text_style_slides_source_cuts_auto_lifts_dark_and_zero_hard_defects()
+     {
+        let fonts = FontRegistry::with_bundled();
+        let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+            .expect("repo root");
+
+        // Media clip with an internal source cut at 5.0s and very dark luma (28/255).
+        let dark_clip: MediaRecord = serde_json::from_value(json!({
+            "id": "dark-clip.mp4",
+            "src": "/api/media/dark-clip.mp4",
+            "name": "night_demo.mp4",
+            "mime": "video/mp4",
+            "width": 1920,
+            "height": 1080,
+            "duration": 12.0,
+            "shots": [
+                { "start": 0.0, "end": 5.0, "luma": 0.11 },
+                { "start": 5.0, "end": 12.0, "luma": 0.12 }
+            ]
+        }))
+        .expect("dark clip record");
+        let song_rec: MediaRecord = serde_json::from_value(json!({
+            "id": "track.mp3",
+            "src": "/api/media/track.mp3",
+            "name": "groove.mp3",
+            "mime": "audio/mpeg",
+            "duration": 90.0
+        }))
+        .expect("song record");
+        let records = vec![dark_clip, song_rec];
+
+        // 1. Direction specifies Noto Serif 600 dark ink on a light paper canvas at y=76%.
+        let brief = json!({
+            "fields": { "look_sound": { "text": "warm editorial paper print" } },
+            "style": {
+                "colors": { "bg": "#F5F2EA", "text": "#18181C" },
+                "fonts": {
+                    "display": { "family": "Noto Serif", "weight": 600, "size": 68, "y": 76 }
+                }
+            }
+        });
+        let mut doc = kino_schema::create_document();
+        doc.name = "Editorial Launch".into();
+        doc.scenes[0].width = 1920.0;
+        doc.scenes[0].height = 1080.0;
+        doc.scenes[0].duration = 6.0;
+        doc.scenes[0].background = kino_schema::Paint::Solid("#F5F2EA".into());
+        doc.scenes[0].layers.clear();
+        let codes = kino_store::AgentCodes::default();
+        let resolver = RefResolver::new(&doc, &codes);
+        let ctx = Ctx {
+            records: &records,
+            resolver: &resolver,
+            fonts: &fonts,
+            brief: Some(&brief),
+            repo_root: Some(repo_root),
+        };
+        let op = json!({
+            "op": "board",
+            "music": "track.mp3",
+            "shots": [
+                {
+                    "dur": 3.0,
+                    "media": "night_demo.mp4",
+                    "in": 4.85,
+                    "text": "Built in daylight",
+                    "move": "push"
+                },
+                {
+                    "dur": 3.0,
+                    "text": "Ship faster"
+                }
+            ]
+        });
+        let mut notes = Vec::new();
+        save_board(&mut doc, &op, &ctx, &mut notes).expect("save board");
+        let saved = doc.board.as_ref().expect("saved board");
+        assert_eq!(saved.shots.len(), 2);
+
+        // (a) Shot 1 `in` slid cleanly past the 5.0s source cut (avoiding 0.15s flash cut).
+        let kino_schema::BoardInPoint::Seconds(slid_in) = saved.shots[0].in_point else {
+            panic!("expected numeric in point");
+        };
+        assert!(
+            slid_in >= 5.07,
+            "expected in to slide past 5.0s source cut, got {slid_in}"
+        );
+        assert!(
+            notes.iter().any(|n| n.contains("auto-slide")),
+            "expected compact auto-slide note: {notes:?}"
+        );
+
+        // (b) Shot 1 dark footage auto-queued `lift_dark`.
+        assert_eq!(
+            saved.shots[0].lift,
+            Some(kino_schema::BoardLift::Auto(true))
+        );
+        assert!(
+            notes.iter().any(|n| n.contains("auto-lift")),
+            "expected compact auto-lift note: {notes:?}"
+        );
+
+        // (c) Omitted text styling uses locked direction (Noto Serif 600 #18181C @ y=76%),
+        //     NOT Inter 700 #ffffff @ y=20%.
+        let kino_schema::BoardText::Spec(t0) = &saved.shots[0].text else {
+            panic!("expected text spec on shot 1");
+        };
+        assert_eq!(t0.family, "Noto Serif");
+        assert_eq!(t0.weight, 600);
+        assert_eq!(t0.fill, "#18181C");
+        assert!((t0.y - 76.0).abs() < 0.1, "got y={}", t0.y);
+        assert!((t0.size - 68.0).abs() < 0.1, "got size={}", t0.size);
+
+        // (d) Trimmed music layer automatically gets a tail fade-out animation.
+        let song_layer = doc.scenes[0]
+            .layers
+            .iter()
+            .find(|l| l.layer_type == LayerType::Audio)
+            .expect("music layer");
+        assert!(
+            song_layer
+                .animations
+                .iter()
+                .any(|a| a.name() == "Tail Fade"),
+            "expected tail fade on trimmed music layer"
+        );
+
+        // (e) Even with NO locked brief, omitted text does NOT default to Inter 700 #ffffff @ y=20%
+        //     on a light canvas, and first-pass build_ops yields 0 hard defects on kino-quality!
+        let mut light_doc = kino_schema::create_document();
+        light_doc.id = "first-try-light".into();
+        light_doc.scenes[0].width = 1920.0;
+        light_doc.scenes[0].height = 1080.0;
+        light_doc.scenes[0].duration = 4.0;
+        light_doc.scenes[0].background = kino_schema::Paint::Solid("#F5F2EA".into());
+        light_doc.scenes[0].layers.clear();
+        let lresolver = RefResolver::new(&light_doc, &codes);
+        let lctx = Ctx {
+            records: &[],
+            resolver: &lresolver,
+            fonts: &fonts,
+            brief: None,
+            repo_root: Some(repo_root),
+        };
+        let mut lnotes = Vec::new();
+        save_board(
+            &mut light_doc,
+            &json!({
+                "op": "board",
+                "shots": [
+                    { "dur": 2.0, "text": "Clean daylight card" },
+                    { "dur": 2.0, "text": "Zero hard defects" }
+                ]
+            }),
+            &lctx,
+            &mut lnotes,
+        )
+        .expect("light board save");
+        let saved_light = light_doc.board.as_ref().expect("light board");
+        let kino_schema::BoardText::Spec(lt0) = &saved_light.shots[0].text else {
+            panic!("expected text spec");
+        };
+        assert_ne!(lt0.family, "Inter", "must not default to Inter");
+        assert_eq!(lt0.fill, "#141418", "light canvas must auto-pick dark ink");
+        assert!(
+            (lt0.y - 50.0).abs() < 0.1,
+            "title card should center at y=50%, got {}",
+            lt0.y
+        );
+
+        // Compose the board into ops and run kino-quality data check: assert 0 hard Error defects!
+        let board_val = saved_board(&light_doc).expect("board value");
+        let shots_val = shots_of(&board_val);
+        let fallback = derive_text_defaults(
+            &light_doc,
+            0,
+            1080.0,
+            None,
+            &fonts,
+            ShotTextContext::default(),
+        );
+        let built = build_ops(
+            &shots_val,
+            (&light_doc.scenes[0].id, 1920.0, 1080.0, 4.0),
+            &|_| None,
+            &[],
+            &fallback,
+        );
+        let built_doc = apply_operations(&light_doc, &built.ops, &OperationContext::default())
+            .expect("apply board ops")
+            .document;
+        let report = kino_quality::check_scene(
+            &built_doc,
+            &built_doc.scenes[0],
+            &kino_quality::CheckOptions::default(),
+            &kino_quality::CheckContext {
+                fonts: Some(&fonts),
+                ..Default::default()
+            },
+        )
+        .expect("quality check");
+        assert_eq!(
+            report.counts.error, 0,
+            "first-pass board build must have 0 hard defects, got findings: {:?}",
+            report.findings
+        );
     }
 }

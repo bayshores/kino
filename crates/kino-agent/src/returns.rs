@@ -1,4 +1,4 @@
-//! What comes back in a scene (engine/quality/returns.js sceneReturnsLine): each made layer, word,
+//! What comes back in a scene: each made layer, word,
 //! move or shot shown at two or more places, what changes between its first and last place, and
 //! what the first second and the last frame share. A fact for check's answer, never a finding.
 //! A check with pixels adds how alike the first and last picture are (look's endsLikeness, drawn
@@ -6,6 +6,7 @@
 
 use std::sync::LazyLock;
 
+use kino_audio_plan::shown_with_groups;
 use kino_schema::{Layer, LayerType, Paint, Scene};
 use regex_lite::Regex;
 
@@ -135,7 +136,9 @@ fn group_uses<'a>(scene: &'a Scene, scenes: &'a [Scene]) -> Vec<Group<'a>> {
     // instance key → (group key, label, time, layer)
     let mut instances: Vec<(String, String, String, f64, &'a Layer)> = Vec::new();
     for layer in layers {
-        if layer.layer_type == LayerType::Audio {
+        // The pieces of a clip in a hidden group are a program's source, not places of a shot.
+        let video = layer.layer_type == LayerType::Video;
+        if layer.layer_type == LayerType::Audio || (video && !shown_with_groups(layers, layer)) {
             continue;
         }
         let time = place_of(layers, layer);

@@ -1,6 +1,6 @@
 //! CLAP (512-d audio/text) and SigLIP (768-d vision/text) embeddings and vector math.
 //!
-//! Matches `backend/music-embed.mjs` and `backend/look-embed.mjs`:
+//! Includes:
 //! - Exact IEEE-754 float16 base64 vector encoding/decoding (little-endian `u16` pairs) so
 //!   existing cached `.clap` / `.siglip` vectors and bundled JSON catalogs are 100% compatible.
 //! - L2 normalization, dot product, cosine similarity, centered cosine, and mean vector.
@@ -24,7 +24,7 @@ use crate::MlError;
 use crate::onnx::{OnnxRuntimeManager, OnnxSessionConfig};
 use crate::voice::fft_in_place;
 
-/// Canonical CLAP model identifier (matching `backend/music-embed.mjs`).
+/// Canonical CLAP model identifier.
 pub const CLAP_MODEL: &str = "Xenova/clap-htsat-unfused";
 /// CLAP embedding dimensionality.
 pub const CLAP_DIM: usize = 512;
@@ -41,14 +41,16 @@ pub const CLAP_FMAX_HZ: f64 = 14_000.0;
 pub const CLAP_MAX_SAMPLES: usize = CLAP_WINDOW_SECONDS * CLAP_SAMPLE_RATE as usize;
 pub const CLAP_MAX_FRAMES: usize = (CLAP_MAX_SAMPLES / CLAP_HOP_LENGTH) + 1; // 1001
 
-/// Canonical SigLIP model identifier (matching `backend/look-embed.mjs`).
+/// Canonical SigLIP model identifier.
 pub const SIGLIP_MODEL: &str = "Xenova/siglip-base-patch16-224";
 /// SigLIP embedding dimensionality.
 pub const SIGLIP_DIM: usize = 768;
 /// SigLIP input image resolution (width and height).
 pub const SIGLIP_IMAGE_SIZE: u32 = 224;
-/// SigLIP maximum text token length (matching `look-embed.mjs`).
+/// SigLIP maximum text token length.
 pub const SIGLIP_MAX_TOKENS: usize = 64;
+/// The token both text halves learned to see past the end of the words.
+const PAD_ID: u32 = 1;
 /// Maximum keyframes extracted per reference video.
 pub const LOOK_KEYFRAMES: usize = 12;
 /// Cosine threshold above which two looks are considered the same edit.
@@ -65,7 +67,7 @@ pub struct StoredEmbedding {
 
 // ---- Exact Float16 Base64 Vector Codec & Vector Math ----------------------------------------
 
-/// Convert `f32` to IEEE-754 half-precision (`u16` bits), matching `music-embed.mjs toHalf()`.
+/// Convert `f32` to IEEE-754 half-precision (`u16` bits).
 #[inline]
 pub fn f32_to_f16_bits(value: f32) -> u16 {
     let bits = value.to_bits();
@@ -81,7 +83,7 @@ pub fn f32_to_f16_bits(value: f32) -> u16 {
     sign | ((exponent as u16) << 10) | ((mantissa >> 13) as u16)
 }
 
-/// Convert IEEE-754 half-precision (`u16` bits) back to `f32`, matching `music-embed.mjs fromHalf()`.
+/// Convert IEEE-754 half-precision (`u16` bits) back to `f32`.
 #[inline]
 pub fn f16_bits_to_f32(half: u16) -> f32 {
     let sign = if (half & 0x8000) != 0 {
@@ -100,7 +102,7 @@ pub fn f16_bits_to_f32(half: u16) -> f32 {
     sign * (2.0_f32.powi(exponent - 15)) * (1.0 + mantissa / 1024.0)
 }
 
-/// Encode a float vector as base64 little-endian float16 (matching `music-embed.mjs encodeVector`).
+/// Encode a float vector as base64 little-endian float16.
 pub fn encode_vector(vector: &[f32]) -> String {
     let mut bytes = Vec::with_capacity(vector.len() * 2);
     for &value in vector {
@@ -109,7 +111,7 @@ pub fn encode_vector(vector: &[f32]) -> String {
     BASE64_STANDARD.encode(&bytes)
 }
 
-/// Decode base64 little-endian float16 back into `Vec<f32>` (matching `music-embed.mjs decodeVector`).
+/// Decode base64 little-endian float16 back into `Vec<f32>`.
 pub fn decode_vector(text: &str) -> Result<Vec<f32>, MlError> {
     if text.is_empty() {
         return Err(MlError::InvalidInput("vector string is empty".to_string()));
@@ -214,7 +216,7 @@ pub fn same_frames(vectors: &[&[f32]]) -> bool {
     (sum / pairs as f64) as f32 >= SAME_FRAMES_THRESHOLD
 }
 
-/// Pick up to `most` evenly spaced shot midpoints from cut times (matching `look-embed.mjs shotMiddles`).
+/// Pick up to `most` evenly spaced shot midpoints from cut times.
 pub fn shot_middles(cuts: &[f64], seconds: f64, most: usize) -> Vec<f64> {
     if seconds <= 0.0 || most == 0 {
         return Vec::new();
@@ -244,7 +246,7 @@ pub fn shot_middles(cuts: &[f64], seconds: f64, most: usize) -> Vec<f64> {
 
 // ---- Audio Windowing & CLAP Log-Mel Preprocessing -------------------------------------------
 
-/// Linear resampler from `from_rate` Hz to `to_rate` Hz (matching `music-embed.mjs resample`).
+/// Linear resampler from `from_rate` Hz to `to_rate` Hz.
 pub fn resample_linear(samples: &[f32], from_rate: u32, to_rate: u32) -> Vec<f32> {
     if samples.is_empty() || from_rate == 0 || to_rate == 0 {
         return Vec::new();
@@ -266,7 +268,6 @@ pub fn resample_linear(samples: &[f32], from_rate: u32, to_rate: u32) -> Vec<f32
 }
 
 /// Extract up to 3 windows of 10 seconds at 25%, 50%, 75% of the song, resampled to 48 kHz.
-/// Matches `music-embed.mjs songWindows()`.
 pub fn song_windows(samples: &[f32], sample_rate: u32) -> Vec<Vec<f32>> {
     if samples.is_empty() || sample_rate == 0 {
         return Vec::new();
@@ -285,15 +286,29 @@ pub fn song_windows(samples: &[f32], sample_rate: u32) -> Vec<Vec<f32>> {
         .collect()
 }
 
-fn hz_to_mel_htk(hz: f64) -> f64 {
-    2595.0 * (1.0 + hz / 700.0).log10()
+// CLAP learned on Slaney's mel scale: even steps of 200/3 Hz up to 1 kHz (mel 15), then 27 steps
+// for each factor of 6.4.
+const MEL_HZ: f64 = 200.0 / 3.0;
+const MEL_BEND_HZ: f64 = 1_000.0;
+const MEL_BEND: f64 = MEL_BEND_HZ / MEL_HZ;
+
+fn hz_to_mel(hz: f64) -> f64 {
+    if hz < MEL_BEND_HZ {
+        hz / MEL_HZ
+    } else {
+        MEL_BEND + (hz / MEL_BEND_HZ).ln() * 27.0 / 6.4_f64.ln()
+    }
 }
 
-fn mel_to_hz_htk(mel: f64) -> f64 {
-    700.0 * (10.0_f64.powf(mel / 2595.0) - 1.0)
+fn mel_to_hz(mel: f64) -> f64 {
+    if mel < MEL_BEND {
+        mel * MEL_HZ
+    } else {
+        MEL_BEND_HZ * ((mel - MEL_BEND) * 6.4_f64.ln() / 27.0).exp()
+    }
 }
 
-/// Build an HTK mel filterbank matrix of shape `[n_mels][n_fft / 2 + 1]`.
+/// Build a Slaney mel filterbank matrix of shape `[n_mels][n_fft / 2 + 1]`.
 fn build_mel_filterbank(
     sample_rate: u32,
     n_fft: usize,
@@ -302,12 +317,12 @@ fn build_mel_filterbank(
     fmax: f64,
 ) -> Vec<Vec<f64>> {
     let n_freqs = n_fft / 2 + 1;
-    let mel_min = hz_to_mel_htk(fmin);
-    let mel_max = hz_to_mel_htk(fmax);
+    let mel_min = hz_to_mel(fmin);
+    let mel_max = hz_to_mel(fmax);
     let mut mel_points = Vec::with_capacity(n_mels + 2);
     for i in 0..(n_mels + 2) {
         let mel = mel_min + (mel_max - mel_min) * (i as f64) / ((n_mels + 1) as f64);
-        mel_points.push(mel_to_hz_htk(mel));
+        mel_points.push(mel_to_hz(mel));
     }
 
     let fft_freqs: Vec<f64> = (0..n_freqs)
@@ -357,12 +372,15 @@ pub fn clap_log_mel_spectrogram(samples_48khz: &[f32]) -> Vec<f32> {
         }
     }
 
-    // Center-pad by n_fft / 2 on both sides (matching librosa / transformers STFT center=True).
+    // Center-pad by n_fft / 2 on both sides, mirrored (librosa / transformers STFT center=True).
     let pad = CLAP_N_FFT / 2;
-    let mut signal = vec![0.0_f64; padded.len() + 2 * pad];
-    for (i, &s) in padded.iter().enumerate() {
-        signal[pad + i] = s as f64;
-    }
+    let last = padded.len() - 1;
+    let signal: Vec<f64> = (0..padded.len() + 2 * pad)
+        .map(|i| {
+            let at = i.abs_diff(pad);
+            f64::from(padded[if at > last { 2 * last - at } else { at }])
+        })
+        .collect();
 
     // Periodic Hann window.
     let window: Vec<f64> = (0..CLAP_N_FFT)
@@ -492,8 +510,10 @@ pub struct ClapEmbedder {
 }
 
 impl ClapEmbedder {
+    /// Runs on the CPU: CoreML is no faster for this model (1.4 to 1.6 s a sound
+    /// either way) and prints "Context leak detected" lines into the caller's stderr.
     pub fn new(onnx: OnnxRuntimeManager, paths: ClapModelPaths) -> Self {
-        let config = onnx.default_config().clone();
+        let config = onnx.default_config().clone().with_coreml(false);
         Self {
             onnx,
             config,
@@ -544,6 +564,8 @@ impl ClapEmbedder {
             tokenizer.with_padding(Some(PaddingParams {
                 strategy: PaddingStrategy::BatchLongest,
                 direction: PaddingDirection::Right,
+                pad_id: PAD_ID,
+                pad_token: "<pad>".into(),
                 ..Default::default()
             }));
             let _ = tokenizer.with_truncation(Some(TruncationParams {
@@ -647,6 +669,19 @@ impl ClapEmbedder {
         if prompts.is_empty() {
             return Ok(Vec::new());
         }
+        let (session, _) = self.ensure_text()?;
+        let masked = session
+            .inputs()
+            .iter()
+            .any(|i| i.name() == "attention_mask");
+        // Without a mask the model hears the padding too, so words run alone, with none.
+        if !masked && prompts.len() > 1 {
+            let mut all = Vec::with_capacity(prompts.len());
+            for prompt in prompts {
+                all.extend(self.embed_texts(&[prompt])?);
+            }
+            return Ok(all);
+        }
         let (session, tokenizer) = self.ensure_text()?;
         let encodings = tokenizer
             .encode_batch(prompts.to_vec(), true)
@@ -717,7 +752,7 @@ pub struct SiglipModelPaths {
 
 impl SiglipModelPaths {
     /// Resolve standard `Xenova/siglip-base-patch16-224` file locations under `model_root`
-    /// (prefers quantized q8 matching `look-embed.mjs` `dtype: "q8"`, falling back to fp32).
+    /// (prefers quantized q8, falling back to fp32).
     pub fn from_dir(model_root: &Path) -> Self {
         let onnx_dir = model_root.join("onnx");
         let vision_model = first_existing(
@@ -870,10 +905,12 @@ impl SiglipEmbedder {
             }
             let mut tokenizer = Tokenizer::from_file(&self.paths.tokenizer)
                 .map_err(|err| MlError::Ml(format!("Failed to load SigLIP tokenizer: {err}")))?;
-            // SigLIP uses fixed max_length=64 padding (matching `look-embed.mjs`).
+            // SigLIP uses fixed max_length=64 padding, with its end token.
             tokenizer.with_padding(Some(PaddingParams {
                 strategy: PaddingStrategy::Fixed(SIGLIP_MAX_TOKENS),
                 direction: PaddingDirection::Right,
+                pad_id: PAD_ID,
+                pad_token: "</s>".into(),
                 ..Default::default()
             }));
             let _ = tokenizer.with_truncation(Some(TruncationParams {
@@ -894,7 +931,7 @@ impl SiglipEmbedder {
         ))
     }
 
-    /// Embed a batch of decoded images (4 at a time to bound peak memory, matching `look-embed.mjs`).
+    /// Embed a batch of decoded images (4 at a time to bound peak memory).
     pub fn embed_images(&mut self, images: &[DynamicImage]) -> Result<Vec<Vec<f32>>, MlError> {
         if images.is_empty() {
             return Ok(Vec::new());
@@ -1100,6 +1137,10 @@ mod tests {
             max > min + 10.0,
             "expected tonal spectral contrast: min={min}, max={max}"
         );
+        // The loudest of the 64 bands for 440 Hz: 6 on Slaney's scale (it would be 8 on the HTK one).
+        let row = &mel[500 * CLAP_N_MELS..501 * CLAP_N_MELS];
+        let loudest = (0..CLAP_N_MELS).max_by(|&a, &b| row[a].total_cmp(&row[b]));
+        assert_eq!(loudest, Some(6));
     }
 
     #[test]
@@ -1138,6 +1179,7 @@ mod tests {
             onnx.clone(),
             ClapModelPaths::from_dir(Path::new("/nonexistent/clap")),
         );
+        assert!(!clap.config.use_coreml, "it prints into the answer");
         assert!(!clap.is_audio_ready());
         assert!(!clap.is_text_ready());
         let err = clap.embed_texts(&["upbeat synth"]).unwrap_err();

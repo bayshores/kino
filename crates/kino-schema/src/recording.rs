@@ -1,4 +1,4 @@
-//! Compact screen-recording event log attached to a video layer (`engine/recording.js`).
+//! Compact screen-recording event log attached to a video layer.
 
 use std::collections::BTreeMap;
 
@@ -52,7 +52,7 @@ pub struct LayerRecording {
     pub extra: BTreeMap<String, Value>,
 }
 
-/// Validate a raw JSON `layer.recording` object according to `engine/recording.js`.
+/// Validate a raw JSON `layer.recording` object.
 pub fn validate_recording_value(value: &Value, path: &str) -> Result<(), String> {
     let obj = value
         .as_object()

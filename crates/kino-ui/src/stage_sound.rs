@@ -168,7 +168,15 @@ fn run(
             .push(text);
     };
     let mut has_sound = false;
-    while let Ok(order) = inbox.recv() {
+    let mut pending_non_seek: Option<Order> = None;
+    loop {
+        let order = match pending_non_seek.take() {
+            Some(next) => next,
+            None => match inbox.recv() {
+                Ok(next) => next,
+                Err(_) => break,
+            },
+        };
         match order {
             Order::Scene(document, scene_index) => {
                 let Some(scene) = document.scenes.get(scene_index) else {
@@ -207,7 +215,19 @@ fn run(
                 }
             }
             Order::Play(_) => {}
-            Order::Seek(to) => {
+            Order::Seek(mut to) => {
+                while let Ok(next) = inbox.try_recv() {
+                    match next {
+                        Order::Seek(newer) => {
+                            to = newer;
+                            shared.done.fetch_add(1, Ordering::AcqRel);
+                        }
+                        other => {
+                            pending_non_seek = Some(other);
+                            break;
+                        }
+                    }
+                }
                 engine.seek(to);
                 // The end of the video stops the engine; a step back plays on.
                 if shared.state.load(Ordering::Acquire) == PLAYING {
@@ -252,6 +272,40 @@ mod tests {
         document.scenes.push(second);
         assert_ne!(sound_of(&document, 1), sound_of(&document, 0));
         assert_eq!(sound_of(&document, 2), "");
+    }
+
+    #[test]
+    fn queued_seeks_coalesce_to_newest_and_preserve_following_order() {
+        let root =
+            std::env::temp_dir().join(format!("kino-stage-sound-coalesce-{}", std::process::id()));
+        let library = MediaLibrary::open(root.join("media")).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let shared = Arc::new(Shared {
+            state: AtomicU8::new(READY),
+            given: AtomicU64::new(0),
+            done: AtomicU64::new(0),
+            problems: Mutex::new(Vec::new()),
+        });
+        let engine = LiveAudioEngine::new_headless(AudioMixer::default_48k());
+        let transport = engine.transport();
+
+        for secs in [0.5, 1.25, 2.5, 4.0] {
+            shared.given.fetch_add(1, Ordering::AcqRel);
+            tx.send(Order::Seek(secs)).unwrap();
+        }
+        shared.given.fetch_add(1, Ordering::AcqRel);
+        tx.send(Order::Pause).unwrap();
+        drop(tx);
+
+        run(engine, &library, &rx, &shared);
+
+        assert_eq!(
+            shared.done.load(Ordering::Acquire),
+            shared.given.load(Ordering::Acquire)
+        );
+        assert!((transport.current_time_seconds() - 4.0).abs() < 1e-6);
+        assert_eq!(shared.state.load(Ordering::Acquire), SILENT);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// Opens the real sound output, with a silent file: `cargo test -p kino-ui -- --ignored`.

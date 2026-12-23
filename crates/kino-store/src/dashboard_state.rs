@@ -1,5 +1,5 @@
 //! Dashboard persisted state (`agent/dashboard.json`) and desktop runtime connection file
-//! (`runtime.json`), ported 1:1 from `backend/agent/dashboard.mjs` and `backend/agent/client.mjs`.
+//! (`runtime.json`).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
@@ -140,6 +140,9 @@ pub struct ApprovalKindSpec {
 /// Request payload for [`DashboardStateStore::request_approval`].
 #[derive(Debug, Clone)]
 pub struct ApprovalRequest {
+    /// Nobody can answer during this job (the task's own line): a final render goes on by itself,
+    /// recorded as `NOT_SEEN`. Every other kind still waits for a person.
+    pub nobody: Option<String>,
     pub kinds: Vec<ApprovalKindSpec>,
     pub project_id: Option<String>,
     pub verb: String,
@@ -148,6 +151,17 @@ pub struct ApprovalRequest {
     pub agent: Option<Value>,
     pub rev: Option<u64>,
 }
+
+/// The approval kind of a long final render.
+pub const FINAL_RENDER: &str = "final-render";
+/// Copying a file over the person's size limit into the library.
+pub const LARGE_IMPORT: &str = "large-import";
+/// The kinds a job with nobody there may pass. Deleting, sharing and overwriting need a person.
+pub const UNSEEN_KINDS: [&str; 2] = [FINAL_RENDER, LARGE_IMPORT];
+/// The status of an approval nobody could give: its call ran, and no person approved it.
+pub const NOT_SEEN: &str = "not_seen";
+/// The decision that makes it so.
+pub const GO_ON: &str = "go_on";
 
 /// Immediate outcome of [`DashboardStateStore::request_approval`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -170,7 +184,7 @@ pub enum ApprovalDecision {
 /// Answer submitted for a pending approval.
 #[derive(Debug, Clone)]
 pub struct ApprovalAnswer {
-    pub decision: String, // "allow" | "deny"
+    pub decision: String, // "allow" | "deny" | GO_ON
     pub always: bool,
     pub note: String,
     pub via: String, // "dashboard" | "chat"
@@ -569,6 +583,11 @@ impl DashboardStateStore {
             if asking.is_empty() {
                 return Ok(ApprovalDecision::Allowed { id: None });
             }
+            let nobody = req.nobody.clone().filter(|_| {
+                asking
+                    .iter()
+                    .all(|k| UNSEEN_KINDS.contains(&k.kind.as_str()))
+            });
 
             let primary_kind = asking[0].kind.clone();
             if let Some(allowed) = inner.saved.approvals.iter_mut().find(|a| {
@@ -582,13 +601,19 @@ impl DashboardStateStore {
                 allowed.used = Some(true);
                 let id = allowed.id.clone();
                 (ApprovalDecision::Allowed { id: Some(id) }, true)
-            } else if let Some(pending) = inner.saved.approvals.iter().find(|a| {
-                a.status == "pending"
-                    && a.kind == primary_kind
-                    && a.project_id == req.project_id
-                    && a.r#match == match_key
-                    && a.rev == req.rev
-            }) {
+            } else if let Some(pending) = inner
+                .saved
+                .approvals
+                .iter()
+                .find(|a| {
+                    a.status == "pending"
+                        && a.kind == primary_kind
+                        && a.project_id == req.project_id
+                        && a.r#match == match_key
+                        && a.rev == req.rev
+                })
+                .filter(|_| nobody.is_none())
+            {
                 return Ok(ApprovalDecision::Pending {
                     id: pending.id.clone(),
                     summary: pending.summary.clone(),
@@ -653,16 +678,21 @@ impl DashboardStateStore {
                     },
                     rev: req.rev,
                     summary: summary.clone(),
-                    status: "pending".to_string(),
+                    status: if nobody.is_some() {
+                        NOT_SEEN
+                    } else {
+                        "pending"
+                    }
+                    .to_string(),
                     spec,
                     resend,
                     used: None,
                     created_at: now_iso(),
-                    answered_at: None,
+                    answered_at: nobody.is_some().then(now_iso),
                     note: String::new(),
                     always: None,
-                    via: None,
-                    words: None,
+                    via: nobody.is_some().then(|| "nobody".to_string()),
+                    words: nobody.clone(),
                     result: None,
                     extra: BTreeMap::new(),
                 };
@@ -671,15 +701,17 @@ impl DashboardStateStore {
                     let drop_n = inner.saved.approvals.len() - APPROVALS_KEPT;
                     inner.saved.approvals.drain(0..drop_n);
                 }
-                (
+                let decision = if nobody.is_some() {
+                    ApprovalDecision::Allowed { id: Some(id) }
+                } else {
                     ApprovalDecision::Pending {
                         id,
                         summary,
                         rev: req.rev,
                         replaced: replaced_id,
-                    },
-                    true,
-                )
+                    }
+                };
+                (decision, true)
             }
         };
 
@@ -701,9 +733,10 @@ impl DashboardStateStore {
         F: FnOnce(ApprovalRecord) -> Fut,
         Fut: std::future::Future<Output = ApprovedRunReply>,
     {
-        if ans.decision != "allow" && ans.decision != "deny" {
+        if !["allow", "deny", GO_ON].contains(&ans.decision.as_str()) {
             return Err(StoreError::dashboard(400, "decision is allow or deny."));
         }
+        let nobody = ans.decision == GO_ON;
         let chat = ans.via == "chat";
         if chat && ans.words.trim().is_empty() {
             return Err(StoreError::dashboard(
@@ -711,7 +744,7 @@ impl DashboardStateStore {
                 "An answer from the chat keeps the person's words: give words.",
             ));
         }
-        let always = if chat { false } else { ans.always };
+        let always = !chat && ans.always;
         let clean_note: String = ans.note.trim().chars().take(500).collect();
 
         let held = self.begin_change()?;
@@ -739,7 +772,16 @@ impl DashboardStateStore {
             }
 
             let approval = &mut inner.saved.approvals[idx];
-            approval.status = if ans.decision == "allow" {
+            if nobody && (approval.kinds.iter()).any(|kind| !UNSEEN_KINDS.contains(&kind.as_str()))
+            {
+                let why = format!(
+                    "{id} needs a person: only a final render or a large import goes on without one."
+                );
+                return Err(StoreError::dashboard(400, why));
+            }
+            approval.status = if nobody {
+                NOT_SEEN.to_string()
+            } else if ans.decision == "allow" {
                 "allowed".to_string()
             } else {
                 "denied".to_string()
@@ -747,7 +789,12 @@ impl DashboardStateStore {
             approval.answered_at = Some(now_iso());
             approval.note = clean_note;
             approval.always = Some(always);
-            approval.via = Some(if chat { "chat" } else { "dashboard" }.to_string());
+            let via = match (nobody, chat) {
+                (true, _) => "nobody",
+                (false, true) => "chat",
+                (false, false) => "dashboard",
+            };
+            approval.via = Some(via.to_string());
             if chat {
                 approval.words = Some(ans.words.trim().chars().take(500).collect());
             }
@@ -957,7 +1004,7 @@ pub fn write_runtime_file(path: &Path, info: &RuntimeInfo) -> StoreResult<()> {
     Ok(())
 }
 
-/// Strictly read and validate `runtime.json` (`backend/agent/client.mjs desktopConnection`):
+/// Strictly read and validate `runtime.json`:
 /// - Must be a regular file (never a symlink)
 /// - Size `<= 4096` bytes
 /// - Mode `(mode & 0o077) == 0` (owner-only permissions)

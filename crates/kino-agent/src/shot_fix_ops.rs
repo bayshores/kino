@@ -1,5 +1,4 @@
-//! Footage fixes (`backend/agent/lift-dark.mjs`, `upscale-blocks.mjs`, `exposure-match.mjs`, with
-//! the math of `engine/quality/liftDark.js` and `upscaleBlocks.js`). `lift_dark` brightens a dark
+//! Footage visual fixes (`lift_dark`, `deblock_upscaled`, `match_references`). `lift_dark` brightens a dark
 //! shot with a curve read from its own tones, `deblock_upscaled` smooths the codec blocks a
 //! punch-in blows up, and `match_references` grades each shot toward the brightness of the
 //! project's saved references.
@@ -62,6 +61,14 @@ pub async fn apply(
                 .read(&doc.id)
                 .await
                 .map_err(|e| e.to_string())?;
+            if op
+                .get("to")
+                .or_else(|| op.get("toId"))
+                .and_then(Value::as_str)
+                .is_some_and(crate::color_match::is_dna_target)
+            {
+                return crate::color_match::apply_with_state(svc, doc, op, Some(&state), None);
+            }
             let saved = crate::references::saved_refs(&state).saved;
             on_big_stack(|| match_references(svc, doc, op, fonts, &saved))
         }
@@ -275,7 +282,7 @@ fn own_item(item: &ViewItem) -> bool {
         && item.source.component_path.is_none()
 }
 
-/// `count` indices spread over a list of `len` (`upscaleBlocks.js spread`).
+/// `count` indices spread over a list of `len`.
 fn spread(len: usize, count: usize) -> Vec<usize> {
     let k = count.min(len);
     let mut out: Vec<usize> = Vec::new();
@@ -294,7 +301,7 @@ fn median(values: &[f64]) -> Option<f64> {
     sorted.get(sorted.len() / 2).copied()
 }
 
-// ---------------------------------------------------------------- tones (liftDark.js)
+// ---------------------------------------------------------------- tones
 
 const MAX_STOPS: f64 = 4.0;
 const CURVE_STEPS: usize = 13;
@@ -773,7 +780,7 @@ fn level(value: f64) -> f64 {
     hundredth(value)
 }
 
-/// The measured fact about a shot's blocks (`upscaleBlocks.js blockFact`).
+/// The measured fact about a shot's blocks.
 fn block_fact(blocks: &Blocks, deblock: Option<Deblock>, after: Option<&Blocks>) -> String {
     let base = format!(
         "block step ({} px grid, levels on the grid lines over inside the blocks) {}{}",
@@ -833,7 +840,7 @@ struct Shot {
 }
 
 /// The scene's pictures where each is shown whole and not hidden under a picture above it,
-/// PER_SHOT times spread over those samples (`lift-dark.mjs pictureShots`).
+/// PER_SHOT times spread over those samples.
 fn picture_shots(view: &CheckView) -> Vec<Shot> {
     let frame = Rect::new(0.0, 0.0, view.width, view.height);
     let mut shots = Vec::new();
@@ -1713,7 +1720,7 @@ fn zooming_fast(view: &CheckView, item: &ViewItem, index: usize) -> bool {
 }
 
 /// The samples where a file of `size` is drawn over `ratio` times its pixels, shown, on the
-/// frame, not blurred on purpose, not in a fast zoom and not covered (`footage.js upscaledSamples`).
+/// frame, not blurred on purpose, not in a fast zoom and not covered.
 fn upscaled_samples(
     view: &CheckView,
     item: &ViewItem,
@@ -2051,7 +2058,7 @@ fn deblock_upscaled(
 
 // ---------------------------------------------------------------- match_references
 
-// The math of `engine/quality/exposureMatch.js`, the flow of `backend/agent/exposure-match.mjs`.
+// Exposure matching grade calculation and operation application.
 
 const MATCH_SUFFIX: &str = ".match-ref";
 /// As reference_range: no bound moves on one reference's say-so.
@@ -2149,7 +2156,7 @@ fn mean_luma(
     sum / ((x1 - x0) * (y1 - y0)).max(1) as f64 / 255.0
 }
 
-/// 2 x the spread of the 16 x 9 cell lumas, 2 decimals (`motionPixels.js frameContrast`).
+/// 2 x the spread of the 16 x 9 cell lumas, 2 decimals.
 fn frame_contrast(frame: &Frame, table: &[u8; 256]) -> f64 {
     let (w, h) = (frame.width, frame.height);
     let mut means = Vec::with_capacity(144);
@@ -2407,7 +2414,16 @@ fn match_references(
     let data_dir = &svc.config().data_dir;
     let looks: Vec<crate::references::RefLook> = saved
         .iter()
-        .filter_map(|id| crate::references::ref_look(data_dir, id))
+        .filter_map(|id| {
+            crate::references::ref_look(data_dir, id).or_else(|| {
+                let dna = crate::footage_compose::load_cached_ref_dna(svc, id)?;
+                Some(crate::references::RefLook {
+                    brightness: f64::from(dna.grade.midtones.l).clamp(0.05, 0.95),
+                    contrast: Some(f64::from(dna.grade.contrast_s).clamp(0.05, 1.0)),
+                    dark_share: None,
+                })
+            })
+        })
         .collect();
     let levels = reference_levels(&looks);
     let Some(range) = levels.brightness else {

@@ -2,8 +2,7 @@
 //! source mapping, and text style ranges.
 //!
 //! Saved kino documents store `textStyleRanges` `start`/`end` as UTF-16 code-unit
-//! indices aligned to extended grapheme cluster boundaries (matching JS strings).
-//! Ported 1:1 from `engine/textSource.js` and `engine/textStyleRanges.js`.
+//! indices aligned to extended grapheme cluster boundaries.
 
 use std::collections::BTreeSet;
 
@@ -28,13 +27,13 @@ pub struct GraphemeSpan {
     pub byte_start: usize,
     /// UTF-8 byte end offset in the source string.
     pub byte_end: usize,
-    /// UTF-16 code-unit start offset (matching JS `String` indices).
+    /// UTF-16 code-unit start offset.
     pub utf16_start: usize,
-    /// UTF-16 code-unit end offset (matching JS `String` indices).
+    /// UTF-16 code-unit end offset.
     pub utf16_end: usize,
 }
 
-/// Returns the UTF-16 code-unit length of `text` (matching JS `text.length`).
+/// Returns the UTF-16 code-unit length of `text`.
 #[inline]
 pub fn utf16_len(text: &str) -> usize {
     text.encode_utf16().count()
@@ -230,7 +229,7 @@ pub fn assert_grapheme_boundaries_utf16(text: &str, offsets: &[usize]) -> Result
 }
 
 /// Normalizes line endings (`\r\n`, `\r`, `\u{0085}`, `\u{2028}`, `\u{2029}` -> `\n`)
-/// and applies `text_case`, matching `textSource.js` `displayText()`.
+/// and applies `text_case`.
 pub fn display_text(raw: &str, text_case: TextCase) -> String {
     let mut normalized = String::with_capacity(raw.len());
     let mut chars = raw.chars().peekable();
@@ -273,7 +272,7 @@ fn capitalize_words(text: &str) -> String {
     out
 }
 
-/// Source-to-display offset mapping for a text string, mirroring `textSource.js` `textSourceMap`.
+/// Source-to-display offset mapping for a text string.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextSourceMap {
     pub raw_text: String,
@@ -508,8 +507,6 @@ pub struct TextStyleSegment {
 }
 
 /// Slices `ranges` over `[start, end)` in UTF-16 code units, filling gaps with empty overrides.
-///
-/// Mirrors `textStyleSegments` in `textStyleRanges.js`.
 pub fn slice_text_style_ranges(
     text: &str,
     ranges: &[TextStyleRange],
@@ -575,8 +572,6 @@ pub fn slice_text_style_ranges(
 
 /// Applies a style patch to `[start, end)` (UTF-16) on top of `existing` ranges,
 /// splitting overlapping ranges and merging adjacent identical ranges.
-///
-/// Mirrors `withTextStyleRange` in `textStyleRanges.js`.
 pub fn apply_text_style_range(
     text: &str,
     existing: &[TextStyleRange],
@@ -662,7 +657,7 @@ pub fn apply_text_style_range(
 }
 
 /// Preserves formatted graphemes around a minimal text edit; inserted text inherits
-/// the before-caret style. Mirrors `withEditedText` in `textStyleRanges.js`.
+/// the before-caret style.
 pub fn remap_ranges_for_edited_text(
     old_text: &str,
     next_text: &str,

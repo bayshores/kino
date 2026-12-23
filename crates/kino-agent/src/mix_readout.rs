@@ -1,4 +1,4 @@
-//! Measured facts beside check's mix line, ported from `service-soundtrack.mjs mixReadoutFor`:
+//! Measured facts beside check's mix line:
 //! the mix over the 1 s before and after each song cue in the scene (the drop first) with the
 //! loudest kept line before it, how the song ends (its saved beat grid for onsets and bar lines)
 //! with the hits near the end and the one edit that ends on the first, how long the song is out
@@ -13,11 +13,11 @@ use kino_audio_plan::mix::{
     presence_text, quiet_share, quiet_text, short_name, song_ending_readout, song_presence,
 };
 use kino_audio_plan::music::{
-    RING_MIN, end_on_hit_ops, hits_around, hits_text, holds_text, ringing_hit, song_event_grid,
-    song_plays,
+    RING_MIN, end_on_hit_ops, hit_after_silence, hits_around, hits_text, holds_text, ringing_hit,
+    song_event_grid, song_plays,
 };
 use kino_audio_plan::peaks::{MixPeaks, PeakWindow};
-use kino_schema::{Document, LayerType, Scene};
+use kino_schema::{Document, Layer, LayerRole, LayerType, Scene};
 
 use crate::AgentService;
 
@@ -167,10 +167,23 @@ pub(crate) fn mix_readout_for(
             .map(|events| hits_around(events, scene.duration, plays_to, 3))
             .unwrap_or_default();
         let rung = ringing_hit(layer, &hits, scene.duration);
+        // A stop, a silence and one last hit is an ending of its own: nothing to change.
+        let songs: Vec<&Layer> = scene
+            .layers
+            .iter()
+            .filter(|other| {
+                other.id == layer.id
+                    || (other.layer_type == LayerType::Audio
+                        && other.visible
+                        && (other.src == layer.src || other.role == Some(LayerRole::Music)))
+            })
+            .collect();
+        let last_hit = hit_after_silence(scene, &songs);
         // The saved shot starts of the videos that end with the scene: a later end plays them on
         // only to their next shot change.
         let mut seams: HashMap<String, Vec<f64>> = HashMap::new();
         if rung.is_none()
+            && last_hit.is_none()
             && hits
                 .first()
                 .is_some_and(|hit| hit.at + RING_MIN > scene.duration + 0.005)
@@ -187,7 +200,7 @@ pub(crate) fn mix_readout_for(
                 }
             }
         }
-        let call = match (hits.first(), rung) {
+        let call = match (hits.first().filter(|_| last_hit.is_none()), rung) {
             (Some(hit), None) => Some(end_on_hit_ops(scene, layer, hit, layer.volume, &seams)),
             _ => None,
         };
@@ -202,7 +215,9 @@ pub(crate) fn mix_readout_for(
             ),
             _ => String::new(),
         };
-        let near = if hits.is_empty() {
+        let near = if let Some((stop, hit)) = last_hit.filter(|_| rung.is_none()) {
+            format!("; the song stops at {stop} s and one last hit plays from {hit} s")
+        } else if hits.is_empty() {
             String::new()
         } else {
             format!("; {}{how}", hits_text(&hits))

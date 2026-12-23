@@ -1,4 +1,4 @@
-//! Help for text whose font lacks a character such as "∞" (`agent/font-help.mjs`): fonts that
+//! Missing-glyph assistance for text whose font lacks a character such as "∞": finds fonts that
 //! really draw it, and the update_layer op that draws just those characters in such a font with a
 //! textStyleRanges range. set_font uses it (`font_catalog::prepare_set_font`).
 //!
@@ -722,7 +722,7 @@ pub(crate) async fn one_character_fonts(
     crate::ToolResponse::ok(json!({ "topic": "fonts", "fonts": listed }), text)
 }
 
-/// check's render check for characters no face here draws (checks.mjs `checkDocument`).
+/// check's render check for characters no face here draws.
 pub(crate) const GLYPHS_RULE: &str = "missing_glyphs";
 /// Its fix until fonts that have the characters are looked up.
 pub(crate) const GLYPHS_FIX: &str =

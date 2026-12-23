@@ -1,8 +1,5 @@
 //! Layer tree hierarchy, coordinate-preserving grouping/ungrouping, reparenting with animation
 //! key re-baking, group resizing, and stacking order / flag operations.
-//!
-//! Ports `engine/layerTree.js`, `engine/grouping.js`, `engine/reparent.js`,
-//! `engine/groupResize.js`, `engine/layerOrder.js`, and `engine/boxHitTest.js`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -134,7 +131,7 @@ pub fn world_matrix_of(layer: &Layer, layers: &[Layer]) -> Affine2D {
 }
 
 // ---------------------------------------------------------------------------
-// Layer tree helpers (`engine/layerTree.js`)
+// Layer tree helpers
 // ---------------------------------------------------------------------------
 
 /// Ancestor groups of `layer`, nearest first (stops on missing parent or loop).
@@ -156,7 +153,7 @@ pub fn ancestors_of<'a>(layer: &Layer, by_id: &HashMap<&str, &'a Layer>) -> Vec<
     ancestors
 }
 
-/// True when the layer or any ancestor group is locked (`engine/layerTree.js`).
+/// True when the layer or any ancestor group is locked.
 pub fn is_effectively_locked(layers: &[Layer], id: &str) -> bool {
     let by_id: HashMap<&str, &Layer> = layers.iter().map(|l| (l.id.as_str(), l)).collect();
     let Some(layer) = by_id.get(id).copied() else {
@@ -168,7 +165,7 @@ pub fn is_effectively_locked(layers: &[Layer], id: &str) -> bool {
     ancestors_of(layer, &by_id).iter().any(|p| p.locked)
 }
 
-/// True when the layer or any ancestor group is hidden (`engine/layerTree.js`).
+/// True when the layer or any ancestor group is hidden.
 pub fn is_effectively_hidden(layers: &[Layer], id: &str) -> bool {
     let by_id: HashMap<&str, &Layer> = layers.iter().map(|l| (l.id.as_str(), l)).collect();
     let Some(layer) = by_id.get(id).copied() else {
@@ -194,7 +191,7 @@ pub fn unlocked_layer_ids(layers: &[Layer], ids: &[String]) -> Vec<String> {
 }
 
 // ---------------------------------------------------------------------------
-// Paint order, masks, and group appearance effects (`engine/grouping.js`, `boxHitTest.js`)
+// Paint order, masks, and group appearance effects
 // ---------------------------------------------------------------------------
 
 fn children_by_parent(layers: &[Layer]) -> HashMap<Option<&str>, Vec<&Layer>> {
@@ -493,7 +490,7 @@ fn paint_is_visible(paint: &Paint) -> bool {
     }
 }
 
-/// Concise reason a group has visible box paint (`engine/boxHitTest.js visibleBoxStyleEffect`).
+/// Concise reason a group has visible box paint.
 pub fn visible_box_style_effect(layer: &Layer) -> Option<&'static str> {
     let style = effective_box_style(layer);
     if style.fill_enabled && paint_is_visible(&style.fill) {
@@ -506,7 +503,7 @@ pub fn visible_box_style_effect(layer: &Layer) -> Option<&'static str> {
     None
 }
 
-/// What a group does to layers inside it beyond moving/rotating/scaling (`engine/grouping.js`).
+/// What a group does to layers inside it beyond moving/rotating/scaling.
 pub fn group_effect(group: &Layer, masked_ids: &HashSet<String>) -> Option<&'static str> {
     if !group.animations.is_empty() {
         return Some("is animated");
@@ -589,7 +586,7 @@ fn rounded_box_contains_local_point(group: &Layer, local: Point) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// Reparenting & animation key re-baking (`engine/reparent.js`)
+// Reparenting & animation key re-baking
 // ---------------------------------------------------------------------------
 
 fn is_active_motion(anim: &Animation) -> bool {
@@ -608,7 +605,7 @@ fn is_active_motion(anim: &Animation) -> bool {
     }
 }
 
-/// All animated property keys touched by any animation on `layer` (`engine/reparent.js`).
+/// All animated property keys touched by any animation on `layer`.
 pub fn animated_keys(layer: &Layer) -> HashSet<String> {
     let mut keys = HashSet::new();
     let flat = flatten_animations(&layer.animations, false).unwrap_or_default();
@@ -629,7 +626,7 @@ pub fn animated_keys(layer: &Layer) -> HashSet<String> {
     keys
 }
 
-/// Auto-sized text saved with the box it is actually drawn in (`engine/reparent.js withDrawnBox`).
+/// Auto-sized text saved with the box it is actually drawn in.
 /// Returns `None` when auto-sized text animates its width or height.
 pub fn with_drawn_box(layer: &Layer, fonts: Option<&FontRegistry>) -> Option<Layer> {
     if layer.layer_type != LayerType::Text || layer.text_resize == TextResize::Fixed {
@@ -707,7 +704,7 @@ fn map_motion_path_points(
 }
 
 /// Transform `layer` (and all its animated position/rotation/scale/motionPath keys) from its old
-/// parent space into a new parent space related by `matrix` (`engine/reparent.js reparentLayer`).
+/// parent space into a new parent space related by `matrix`.
 pub fn reparent_layer(layer: &Layer, matrix: Affine2D, size: &Layer) -> Result<Layer, OpsError> {
     let width = size.width;
     let height = size.height;
@@ -1081,7 +1078,7 @@ pub fn reparent_layer(layer: &Layer, matrix: Affine2D, size: &Layer) -> Result<L
     Ok(out)
 }
 
-/// Move `layer` into a new parent group space (`engine/grouping.js moveLayer`).
+/// Move `layer` into a new parent group space.
 pub fn move_layer_space(
     layer: &Layer,
     matrix: Affine2D,
@@ -1094,7 +1091,7 @@ pub fn move_layer_space(
 }
 
 // ---------------------------------------------------------------------------
-// Group resizing (`engine/groupResize.js`)
+// Group resizing
 // ---------------------------------------------------------------------------
 
 fn is_even(across: f64, down: f64) -> bool {
@@ -1498,8 +1495,7 @@ fn stretch_children(
     )
 }
 
-/// Apply a parent-space affine map to one target's design values and stretch its children
-/// (`engine/groupResize.js stretchLayerBy`).
+/// Apply a parent-space affine map to one target's design values and stretch its children.
 pub fn stretch_layer_by(
     layers: &[Layer],
     layer_id: &str,
@@ -1544,7 +1540,7 @@ pub fn stretch_layer_by(
 }
 
 /// Resize a group to `(x, y, width, height)` in its parent space, scaling children in proportion
-/// (or keeping children stationary when `scale_children == false`) (`engine/groupResize.js`).
+/// (or keeping children stationary when `scale_children == false`).
 pub fn resize_group(
     layers: &[Layer],
     group_id: &str,
@@ -1610,7 +1606,7 @@ pub fn resize_group(
 }
 
 // ---------------------------------------------------------------------------
-// Group and Ungroup (`engine/grouping.js`)
+// Group and Ungroup
 // ---------------------------------------------------------------------------
 
 fn missing_layer_error(
@@ -1648,7 +1644,7 @@ pub struct GroupLayersResult {
     pub group_id: String,
 }
 
-/// Group layers of a scene without changing their visual appearance (`engine/grouping.js`).
+/// Group layers of a scene without changing their visual appearance.
 pub fn group_layers(
     document: &Document,
     scene_id: &str,
@@ -2068,7 +2064,7 @@ pub struct UngroupLayersResult {
     pub child_ids: Vec<String>,
 }
 
-/// Ungroup one or more groups without changing their children's appearance (`engine/grouping.js`).
+/// Ungroup one or more groups without changing their children's appearance.
 pub fn ungroup_layers(
     document: &Document,
     scene_id: &str,
@@ -2127,7 +2123,7 @@ pub fn ungroup_layers(
 }
 
 // ---------------------------------------------------------------------------
-// Layer order, reparent move, and visibility/lock flags (`engine/layerOrder.js`)
+// Layer order, reparent move, and visibility/lock flags
 // ---------------------------------------------------------------------------
 
 const SPACE_KEYS: &[&str] = &[
@@ -2314,7 +2310,7 @@ fn check_mask_pairs(
     )
 }
 
-/// Destination for `move_layers` (`engine/layerOrder.js`).
+/// Destination for `move_layers`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MoveTarget {
     Above { reference_id: String },
@@ -2531,7 +2527,7 @@ pub fn move_layers(
     }))
 }
 
-/// Destination for `reorder_layers` (`engine/layerOrder.js`).
+/// Destination for `reorder_layers`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReorderTarget {
     Front,
@@ -2585,7 +2581,7 @@ fn move_within(order: &[Layer], chosen: &HashSet<String>, to: &ReorderTarget) ->
     }
 }
 
-/// Reorder layers among their own group siblings (`engine/layerOrder.js reorderLayers`).
+/// Reorder layers among their own group siblings.
 pub fn reorder_layers(
     layers: &[Layer],
     layer_ids: &[String],
@@ -2672,7 +2668,7 @@ pub fn reorder_layers(
     Ok(Some(next))
 }
 
-/// Set `visible` and/or `locked` flags on layers (`engine/layerOrder.js setLayerFlags`).
+/// Set `visible` and/or `locked` flags on layers.
 pub fn set_layer_flags(
     layers: &[Layer],
     layer_ids: &[String],

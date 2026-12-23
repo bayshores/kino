@@ -4,7 +4,9 @@ Contents: The module, Inputs, Pure drawing, three examples (bars, a ring meter, 
 
 A `script` layer's picture is drawn by a small JavaScript module you write. Its `inputs` are
 typed values that you, and animations, change without touching the code. Use one for a
-picture no preset makes: a chart that grows, a generative pattern, a custom meter.
+picture no preset makes: a chart that grows, a generative pattern, a custom meter. Never use
+`script` layers for fake CSS/HTML window cards, skeleton placeholder bars, or dark dot-grid
+backdrops behind centered text monologues (`fake_ui_mockup` blocks final render).
 
 Status: `look` frames and renders draw the module; the dashboard preview does not yet (the
 layer shows empty there).

@@ -1,7 +1,7 @@
 //! Full `/api/*`, `/api/dashboard/*`, `/api/share/*`, `/api/stage-themes/*`,
 //! `/collaboration` WebSocket, and `/s/*` Share Viewer router.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -725,11 +725,23 @@ async fn project_ops_handler(
     };
 
     let ops_vec = payload.operations;
+    let mut sound_levels = HashMap::new();
+    kino_agent::program_music::measure_followed_sounds(
+        &state.service,
+        &current.document,
+        &ops_vec,
+        &mut sound_levels,
+    )
+    .await
+    .map_err(ApiError::bad_request)?;
     let updated = state
         .service
         .store()
         .apply_project_operations(&id, input, move |doc, _| {
-            let ctx = OperationContext::default();
+            let ctx = OperationContext {
+                sound_levels,
+                ..OperationContext::default()
+            };
             let applied = apply_operations(doc, &ops_vec, &ctx)?;
             Ok(applied.document)
         })
@@ -911,6 +923,7 @@ async fn create_comment_and_broadcast(
             .service
             .agent_state()
             .update(project_id, |st| {
+                kino_agent::nobody::person_is_here(st);
                 st.inbox.push(json!({
                     "kind": "comment",
                     "commentId": comment_id,
@@ -1163,7 +1176,7 @@ async fn upload_media_handler(
         .and_then(|v| v.to_str().ok())
         .filter(|name| !name.is_empty())
         .map(|name| percent_decode_component(name).unwrap_or_else(|| name.to_string()));
-    // A browser sends a .glb, .riv or .cube with no type: its name's ending tells.
+    // A browser sends a .glb, .stl, .obj, .riv or .cube with no type: its name's ending tells.
     let mime = match raw_ct.as_str() {
         "" | "application/octet-stream" => file_name
             .as_deref()
@@ -1173,7 +1186,7 @@ async fn upload_media_handler(
     };
     let ext = extension_for_mime(mime).ok_or_else(|| {
         ApiError::bad_request(
-            "This media type is not supported. Use an image, video, audio file, font, .cube LUT, .glb model or .riv file.",
+            "This media type is not supported. Use an image, video, audio file, font, .cube LUT, .glb, .stl or .obj model or .riv file.",
         )
     })?;
 
@@ -1814,6 +1827,10 @@ async fn answer_approval_inner(
     payload: AnswerApprovalPayload,
 ) -> Result<kino_store::ApprovalRecord, ApiError> {
     let service = Arc::clone(&state.service);
+    let asked = state.service.dashboard_state().get_approval(approval_id);
+    if let Some(project_id) = asked.and_then(|approval| approval.project_id) {
+        kino_agent::nobody::person_answered(&state.service, &project_id).await;
+    }
     let approval = state
         .service
         .dashboard_state()
@@ -2018,6 +2035,7 @@ async fn dashboard_post_notes_handler(
                 "at": Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
             });
             st.notes.push(entry.clone());
+            kino_agent::nobody::person_is_here(st);
             st.inbox.push(json!({
                 "kind": "note",
                 "noteId": id,
@@ -2107,6 +2125,7 @@ async fn dashboard_post_chat_handler(
                     arr.drain(0..drop_n);
                 }
             }
+            kino_agent::nobody::person_is_here(st);
             st.inbox.push(json!({
                 "kind": "chat",
                 "text": text,

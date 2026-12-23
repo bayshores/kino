@@ -1,13 +1,13 @@
-//! Bounded oldest-first LRU disk cache pruners covering all 5 kino disk caps:
+//! Bounded oldest-first LRU disk cache pruners covering all 8 kino disk caps:
 //! - `agent/renders`: 2 GB (preserves finals, newest draft per project, active jobs, custom `out`;
 //!   throttled to at most once per minute, never runs on launch)
 //! - `cache/flow`: 4 GB (`.mkv`, 60 min grace period)
 //! - `cache/check-proxy`: 1 GB (`.mp4`, 10 min grace period)
 //! - `cache/look` (and `agent/out`): 512 MB (every file, 10 min grace period)
+//! - `cache/depth`: 512 MiB (monocular depth map sidecars, 10 min grace period)
+//! - `cache/stems`: 512 MiB (separated audio stems, 10 min grace period)
 //! - `cache/posters`: 16 MB (`.jpg`, 0 ms grace period)
-//!
-//! Ported 1:1 from `backend/agent/render-prune.mjs`, `backend/media-remap.mjs`,
-//! `backend/check-proxy.mjs`, `backend/agent/look-plan.mjs`, and `backend/posters.mjs`.
+//! - `inspire/dna`: 64 files / 16 MB (`.json`, 0 ms grace period)
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -25,8 +25,16 @@ pub const FLOW_CACHE_LIMIT_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 pub const CHECK_PROXY_LIMIT_BYTES: u64 = 1024 * 1024 * 1024;
 /// 512 MB cap for look frame cache / answered look pictures under `<dataRoot>/cache/look`.
 pub const LOOK_CACHE_LIMIT_BYTES: u64 = 512 * 1024 * 1024;
+/// 512 MiB cap for monocular depth map sidecar caches under `<dataRoot>/cache/depth`.
+pub const DEPTH_CACHE_LIMIT_BYTES: u64 = 512 * 1024 * 1024;
+/// 512 MiB cap for separated audio stem caches under `<dataRoot>/cache/stems`.
+pub const STEMS_CACHE_LIMIT_BYTES: u64 = 512 * 1024 * 1024;
 /// 16 MB cap for poster JPEGs under `<dataRoot>/cache/posters`.
 pub const POSTER_CACHE_LIMIT_BYTES: u64 = 16 * 1024 * 1024;
+/// 16 MB cap for extracted reference DNA JSON files under `<dataRoot>/inspire/dna`.
+pub const INSPIRE_DNA_LIMIT_BYTES: u64 = 16 * 1024 * 1024;
+/// 64-file cap for extracted reference DNA JSON files under `<dataRoot>/inspire/dna`.
+pub const INSPIRE_DNA_MAX_FILES: usize = 64;
 /// Minimum interval between draft render prune sweeps (1 minute).
 pub const RENDER_PRUNE_MIN_INTERVAL_MS: u64 = 60_000;
 
@@ -53,7 +61,7 @@ fn mtime_ms(meta: &fs::Metadata) -> u64 {
 }
 
 /// Strip side-file suffixes (`.srt`, `.vtt`, `.credits.txt`, `.credits.json`) and media extension
-/// from a render filename (`backend/agent/render-prune.mjs renderStem`).
+/// from a render filename.
 pub fn render_stem(file: &Path) -> String {
     let base = file.file_name().and_then(|n| n.to_str()).unwrap_or("");
     let lower = base.to_ascii_lowercase();
@@ -78,41 +86,20 @@ pub fn render_stem(file: &Path) -> String {
     without_side.to_string()
 }
 
-/// Parse `<project>-r<rev>-<draft|final>-R<job>[-<scene>]` from a render stem.
-/// Returns `(quality, job_id)` if it matches kino's render naming scheme.
-fn parse_render_stem(stem: &str) -> Option<(&str, String)> {
-    // Optional trailing `-<digits>` scene index.
-    let core = match stem.rsplit_once('-') {
-        Some((prefix, tail)) if !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()) => {
-            prefix
-        }
-        _ => stem,
-    };
-
-    // Must end with `-R<digits>`
-    let (before_job, job_part) = core.rsplit_once('-')?;
-    let job_digits = job_part.strip_prefix('R')?;
-    if job_digits.is_empty() || !job_digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-
-    // Preceded by `-(draft|final)`
-    let (before_quality, quality) = before_job.rsplit_once('-')?;
-    if quality != "draft" && quality != "final" {
-        return None;
-    }
-
-    // Preceded by `-r<digits>` and non-empty project prefix
-    let (project_part, rev_part) = before_quality.rsplit_once('-')?;
-    if project_part.is_empty() {
-        return None;
-    }
-    let rev_digits = rev_part.strip_prefix('r')?;
-    if rev_digits.is_empty() || !rev_digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-
-    Some((quality, job_part.to_string()))
+/// Reads `<project>-r<rev>-<draft|final>-R-<job>` (older: `R<job>`), with or without a scene's
+/// number after it: the project, the quality and the job.
+fn parse_render_stem(stem: &str) -> Option<(&str, &str, &str)> {
+    ["draft", "final"].into_iter().find_map(|quality| {
+        let (before, job) = stem.rsplit_once(&format!("-{quality}-R"))?;
+        let (project, rev) = before.rsplit_once("-r")?;
+        let numbered = !rev.is_empty() && rev.bytes().all(|b| b.is_ascii_digit());
+        let own = job.trim_start_matches('-').split('-').next()?;
+        let end =
+            stem.len() - job.len() + (job.len() - job.trim_start_matches('-').len()) + own.len();
+        let named = !own.is_empty() && own.bytes().all(|b| b.is_ascii_hexdigit());
+        (numbered && named && !project.is_empty())
+            .then(|| (project, quality, &stem[stem.len() - job.len() - 1..end]))
+    })
 }
 
 /// Options for [`prune_draft_renders`].
@@ -158,54 +145,38 @@ pub fn prune_draft_renders(root: &Path, opts: &DraftRenderPruneOptions) -> Prune
         return PruneReport::default();
     };
 
-    let mut groups: HashMap<(String, String), RenderGroup> = HashMap::new();
-    for folder_entry in folders.flatten() {
-        let folder_path = folder_entry.path();
-        if !folder_path.is_dir() {
-            continue;
+    // Renders lie in the folder itself; older ones in a folder for each project.
+    let mut files = Vec::new();
+    for entry in folders.flatten().map(|entry| entry.path()) {
+        match fs::read_dir(&entry) {
+            Ok(inside) => files.extend(inside.flatten().map(|entry| entry.path())),
+            Err(_) => files.push(entry),
         }
-        let Some(folder_name) = folder_entry.file_name().into_string().ok() else {
+    }
+    let mut groups: HashMap<PathBuf, RenderGroup> = HashMap::new();
+    for path in files {
+        let stem = render_stem(&path);
+        let Some((project, named, job)) = parse_render_stem(&stem) else {
             continue;
         };
-        let Ok(files) = fs::read_dir(&folder_path) else {
+        if path.extension().is_some_and(|end| end == "tmp") {
+            continue;
+        }
+        let Some(meta) = fs::metadata(&path).ok().filter(fs::Metadata::is_file) else {
             continue;
         };
-        for file_entry in files.flatten() {
-            let Some(name) = file_entry.file_name().into_string().ok() else {
-                continue;
-            };
-            if name.ends_with(".tmp") {
-                continue;
-            }
-            let file_path = folder_path.join(&name);
-            let stem = render_stem(&file_path);
-            let Some((parsed_quality, job_id)) = parse_render_stem(&stem) else {
-                continue;
-            };
-            let Ok(meta) = fs::metadata(&file_path) else {
-                continue;
-            };
-            if !meta.is_file() {
-                continue;
-            }
-            let quality = opts
-                .known_qualities
-                .get(&stem)
-                .cloned()
-                .unwrap_or_else(|| parsed_quality.to_string());
-            let key = (folder_name.clone(), stem);
-            let group = groups.entry(key).or_insert_with(|| RenderGroup {
-                folder: folder_name.clone(),
-                job_id,
-                quality,
-                files: Vec::new(),
-                bytes: 0,
-                mtime: 0,
-            });
-            group.files.push(file_path);
-            group.bytes = group.bytes.saturating_add(meta.len());
-            group.mtime = group.mtime.max(mtime_ms(&meta));
-        }
+        let group = (groups.entry(path.with_file_name(&stem))).or_insert_with(|| RenderGroup {
+            folder: project.to_string(),
+            job_id: job.to_string(),
+            quality: (opts.known_qualities.get(&stem).cloned())
+                .unwrap_or_else(|| named.to_string()),
+            files: Vec::new(),
+            bytes: 0,
+            mtime: 0,
+        });
+        group.files.push(path);
+        group.bytes = group.bytes.saturating_add(meta.len());
+        group.mtime = group.mtime.max(mtime_ms(&meta));
     }
 
     let mut drafts: Vec<RenderGroup> = groups
@@ -406,7 +377,7 @@ pub fn trim_lru_cache_dir(dir: &Path, opts: &LruTrimOptions) -> StoreResult<Prun
     Ok(report)
 }
 
-/// Unified facade managing all 5 bounded disk caches under a kino `data_root`.
+/// Unified facade managing all 8 bounded disk caches under a kino `data_root`.
 #[derive(Debug, Clone)]
 pub struct CachePruner {
     data_root: PathBuf,
@@ -437,8 +408,20 @@ impl CachePruner {
         self.data_root.join("cache").join("look")
     }
 
+    pub fn depth_dir(&self) -> PathBuf {
+        self.data_root.join("cache").join("depth")
+    }
+
+    pub fn stems_dir(&self) -> PathBuf {
+        self.data_root.join("cache").join("stems")
+    }
+
     pub fn posters_dir(&self) -> PathBuf {
         self.data_root.join("cache").join("posters")
+    }
+
+    pub fn inspire_dna_dir(&self) -> PathBuf {
+        self.data_root.join("inspire").join("dna")
     }
 
     /// Prune `agent/renders` (2 GB cap), throttled to at most once per minute.
@@ -499,6 +482,36 @@ impl CachePruner {
         trim_lru_cache_dir(&self.look_dir(), &opts)
     }
 
+    /// Prune `cache/depth` (512 MiB cap, every sidecar file, 10 min grace period; handles both
+    /// flat and one-level `<media-id>/*` layouts, oldest-first LRU).
+    pub fn prune_depth(
+        &self,
+        max_bytes: Option<u64>,
+        keep_ms: Option<u64>,
+        now_ms: u64,
+    ) -> StoreResult<PruneReport> {
+        let mut opts = LruTrimOptions::new(max_bytes.unwrap_or(DEPTH_CACHE_LIMIT_BYTES));
+        opts.keep_ms = keep_ms.unwrap_or(10 * 60 * 1000);
+        opts.now_ms = now_ms;
+        opts.recursive_one_level = true;
+        trim_lru_cache_dir(&self.depth_dir(), &opts)
+    }
+
+    /// Prune `cache/stems` (512 MiB cap, every stem file, 10 min grace period; handles both
+    /// flat and one-level `<track-hash>/*` layouts, oldest-first LRU).
+    pub fn prune_stems(
+        &self,
+        max_bytes: Option<u64>,
+        keep_ms: Option<u64>,
+        now_ms: u64,
+    ) -> StoreResult<PruneReport> {
+        let mut opts = LruTrimOptions::new(max_bytes.unwrap_or(STEMS_CACHE_LIMIT_BYTES));
+        opts.keep_ms = keep_ms.unwrap_or(10 * 60 * 1000);
+        opts.now_ms = now_ms;
+        opts.recursive_one_level = true;
+        trim_lru_cache_dir(&self.stems_dir(), &opts)
+    }
+
     /// Prune `cache/posters` (16 MB cap, `.jpg`, 0 ms grace period).
     pub fn prune_posters(&self, max_bytes: Option<u64>, now_ms: u64) -> StoreResult<PruneReport> {
         let mut opts = LruTrimOptions::new(max_bytes.unwrap_or(POSTER_CACHE_LIMIT_BYTES));
@@ -506,5 +519,118 @@ impl CachePruner {
         opts.keep_ms = 0;
         opts.now_ms = now_ms;
         trim_lru_cache_dir(&self.posters_dir(), &opts)
+    }
+
+    /// Prune `inspire/dna` (64 files / 16 MB cap, `.json`, 0 ms grace period, oldest-first LRU).
+    pub fn prune_inspire_dna(
+        &self,
+        max_bytes: Option<u64>,
+        max_files: Option<usize>,
+        now_ms: u64,
+    ) -> StoreResult<PruneReport> {
+        let mut opts = LruTrimOptions::new(max_bytes.unwrap_or(INSPIRE_DNA_LIMIT_BYTES));
+        opts.max_files = Some(max_files.unwrap_or(INSPIRE_DNA_MAX_FILES));
+        opts.extension = Some(".json".to_string());
+        opts.keep_ms = 0;
+        opts.now_ms = now_ms;
+        trim_lru_cache_dir(&self.inspire_dna_dir(), &opts)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs::File;
+    use std::io::Write;
+    use std::time::Duration;
+    use uuid::Uuid;
+
+    struct TempRoot(PathBuf);
+
+    impl TempRoot {
+        fn new(prefix: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("{prefix}-{}", Uuid::new_v4()));
+            fs::create_dir_all(&dir).expect("create temp root");
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempRoot {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn write_with_mtime(path: &Path, bytes: usize, epoch_secs: u64) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("create parent");
+        }
+        let mut f = File::create(path).expect("create file");
+        f.write_all(&vec![b'x'; bytes]).expect("write bytes");
+        f.set_modified(UNIX_EPOCH + Duration::from_secs(epoch_secs))
+            .expect("set mtime");
+    }
+
+    #[test]
+    fn depth_and_stems_caches_evict_oldest_first_with_512_mib_defaults() {
+        assert_eq!(DEPTH_CACHE_LIMIT_BYTES, 512 * 1024 * 1024);
+        assert_eq!(STEMS_CACHE_LIMIT_BYTES, 512 * 1024 * 1024);
+
+        let root = TempRoot::new("kino-pruner-phase5");
+        let pruner = CachePruner::new(&root.0);
+        assert_eq!(pruner.depth_dir(), root.0.join("cache").join("depth"));
+        assert_eq!(pruner.stems_dir(), root.0.join("cache").join("stems"));
+
+        // Empty/missing directories are O(1) no-ops.
+        assert_eq!(
+            pruner.prune_depth(None, None, 10_000_000).unwrap(),
+            PruneReport::default()
+        );
+        assert_eq!(
+            pruner.prune_stems(None, None, 10_000_000).unwrap(),
+            PruneReport::default()
+        );
+
+        // cache/depth: flat + one-level nested sidecars evicted oldest-first, respecting grace period.
+        let d_old = pruner.depth_dir().join("clip-a").join("frame-0001.f16");
+        let d_mid = pruner.depth_dir().join("clip-b.bin");
+        let d_new = pruner.depth_dir().join("clip-c").join("frame-0002.f16");
+        write_with_mtime(&d_old, 600, 1_000);
+        write_with_mtime(&d_mid, 600, 2_000);
+        write_with_mtime(&d_new, 600, 9_900);
+
+        // At now = 10_000 s (10_000_000 ms) with 10 min (600_000 ms) grace, d_new (100s old) is protected.
+        let report = pruner
+            .prune_depth(Some(700), None, 10_000_000)
+            .expect("prune depth");
+        assert_eq!(report.count, 2);
+        assert_eq!(report.bytes, 1_200);
+        assert!(!d_old.exists());
+        assert!(!d_mid.exists());
+        assert!(d_new.exists());
+
+        // Grace period prevents evicting d_new even under a tiny budget.
+        let protected = pruner
+            .prune_depth(Some(100), None, 10_000_000)
+            .expect("prune depth grace");
+        assert_eq!(protected.count, 0);
+        assert!(d_new.exists());
+
+        // cache/stems: per-track stem WAV folders evicted oldest-first.
+        let s_old_v = pruner.stems_dir().join("track-1").join("vocals.wav");
+        let s_old_d = pruner.stems_dir().join("track-1").join("drums.wav");
+        let s_new_v = pruner.stems_dir().join("track-2").join("vocals.wav");
+        write_with_mtime(&s_old_v, 500, 1_000);
+        write_with_mtime(&s_old_d, 500, 1_100);
+        write_with_mtime(&s_new_v, 500, 2_000);
+
+        let stem_report = pruner
+            .prune_stems(Some(600), Some(0), 10_000_000)
+            .expect("prune stems");
+        assert_eq!(stem_report.count, 2);
+        assert_eq!(stem_report.bytes, 1_000);
+        assert!(!s_old_v.exists());
+        assert!(!s_old_d.exists());
+        assert!(s_new_v.exists());
     }
 }

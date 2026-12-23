@@ -1,4 +1,4 @@
-//! `look {mode:"motion", ref:"lines"}`: lines heard (`backend/lines-heard.mjs`). Each line
+//! `look {mode:"motion", ref:"lines"}`: lines heard. Each line
 //! keep_line kept is listened to in the scene's own mix (as export mixes it, master limiter on),
 //! only over the line's stretch, with whisper on this computer in the language of the line's own
 //! clip. Each row prints the words heard there, their confidence and how many of the line's own

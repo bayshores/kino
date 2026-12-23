@@ -1,6 +1,5 @@
-//! What the workspace tells the person through system notifications
-//! (`frontend/dashboard/useDashboardWatchers.js`): a new "needs you" item (a request, with a
-//! sound), a render that failed (an error) and, when Settings turns it on, an agent that went
+//! What the workspace tells the person through system notifications: a new "needs you" item
+//! (a request, with a sound), a render that failed (an error) and, when Settings turns it on, an agent that went
 //! quiet for 30 seconds while kino was in the background. Items already there when kino opened
 //! are not told again.
 

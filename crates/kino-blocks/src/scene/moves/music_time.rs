@@ -20,8 +20,8 @@ use super::runner::{Behavior, Ctx, Finish, Place, refuse};
 use crate::BlocksError;
 use crate::scene::values::{Fields, Object, create_layer, round, round_to, whole};
 use kino_anim::{
-    MAX_MEDIA_SPEED, MIN_MEDIA_SPEED, effective_media_duration, is_reversed, media_frame_state,
-    speed_animations, speed_at_clock,
+    MAX_MEDIA_SPEED, MEDIA_SAMPLE_TOLERANCE, MIN_MEDIA_SPEED, PLAY_END_TOLERANCE,
+    effective_media_duration, is_reversed, media_frame_state, speed_animations, speed_at_clock,
 };
 use kino_schema::LayerType;
 use kino_schema::animation::Animation;
@@ -35,9 +35,11 @@ const RAMP_CURVE: Curve = Curve::Bezier([0.45, 0.0, 0.55, 1.0]);
 const VELOCITY_CURVE: Curve = Curve::Bezier([0.65, 0.0, 0.35, 1.0]);
 
 /// Whether the clip plays at scene time `time`: inside its Play range, which ends where the file
-/// ends, not only where a stored mediaDuration says.
+/// ends, not only where a stored mediaDuration says. A key may sit on that end, though the clip is
+/// off the screen by then.
 fn plays(layer: &Layer, time: f64) -> bool {
-    media_frame_state(layer, time).playing
+    let playing = |at| media_frame_state(layer, at).playing;
+    playing(time) || playing(time - MEDIA_SAMPLE_TOLERANCE - PLAY_END_TOLERANCE)
 }
 
 fn source_at(layer: &Layer, time: f64) -> f64 {

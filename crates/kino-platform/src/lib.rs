@@ -11,6 +11,7 @@ pub mod fonts;
 pub mod helpers;
 pub mod media_keys;
 pub mod notify;
+pub mod optical_flow;
 pub mod permissions;
 pub mod script_host;
 pub mod shell;
@@ -61,6 +62,11 @@ pub use helpers::{
 };
 pub use media_keys::{
     MediaKeyAction, NowPlaying, disable_media_keys, set_now_playing, start_media_keys,
+};
+pub use optical_flow::{
+    OpticalFlowBackend, OpticalFlowField, VisionOpticalFlowAccelerator, estimate_optical_flow,
+    interpolate_rgba_frame, interpolate_rgba_frame_with_accelerator,
+    is_vision_optical_flow_available,
 };
 pub use permissions::{
     FolderKind, FolderStatus, FreshTccProbe, MacPermissionsSnapshot, PermissionKind,

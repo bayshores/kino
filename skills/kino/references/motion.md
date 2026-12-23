@@ -3,6 +3,16 @@
 What a still frame cannot show: a push, a dip, a sliver at the edge, a chopped move. `check`
 judges it (the camera rules); `look` lets you see it.
 
+## Center-pivot transforms & studio camera moves
+
+- **Center pivot by default**: `x`/`y` are top-left scene pixels, while `scale` (`scaleX`/`scaleY`)
+  and `rotation` already pivot around layer center `(width/2, height/2)` unless `anchor` is set.
+  Never subtract or offset `x`/`y` during a `scale` animation to "re-center" a zoom: doing so
+  causes diagonal sideways drift on every frame.
+- **The same slow push on shot after shot** (`scale 1.0 -> 1.14`) triggers `repetitive_motion`. Hold
+  most shots still and let what is in them move. Where the story asks for a camera move, pick the
+  one that fits that shot ([moves](moves.md), [tilt](tilt.md), a program with `focus`), once.
+
 ## Motion checks
 
 Camera rules read the model at 30 samples a second (no render).

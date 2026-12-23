@@ -8,7 +8,8 @@ use std::sync::Arc;
 use kino_audio_plan::peaks;
 use kino_ops::{OperationContext, apply_operations};
 use kino_quality::{
-    CheckContext, CheckOptions, CheckReport, Finding, Severity, blocks_final, check_scene,
+    CheckContext, CheckOptions, CheckReport, DrawnPace, Finding, Severity, blocks_final,
+    check_scene,
 };
 use kino_render_gpu::GpuFrameProvider;
 use kino_schema::{CheckWaiver, Document, Scene};
@@ -18,6 +19,7 @@ use serde_json::{Value, json};
 
 use crate::AgentService;
 use crate::check_facts::{self, CheckFacts};
+use crate::kept_pictures::PictureFolder;
 use crate::refs::{RefKind, RefResolver, assign_codes, code_of, ref_name};
 use crate::stage_media::StageMedia;
 use crate::types::{AgentError, CallerContext, ToolResponse};
@@ -70,13 +72,13 @@ fn format_finding(entry: &Entry<'_>, codes: &kino_store::AgentCodes) -> Value {
     value
 }
 
-// ---------------------------------------------------------------- the answer (checks.mjs)
+// ---------------------------------------------------------------- the answer
 
-/// At most this many findings are listed (checks.mjs MAX_FINDINGS).
+/// At most this many findings are listed.
 const MAX_FINDINGS: usize = 10;
 /// At most this many findings of one rule are listed, so the list shows many rules.
 const PER_RULE: usize = 2;
-/// Agents read the first lines of an answer (service-help.mjs FIRST_LINES).
+/// Agents read the first lines of an answer.
 const FIRST_LINES: usize = 8;
 /// Warnings about what the person asked for, listed right after the gates (BRIEF_RULES).
 const BRIEF_RULES: [&str; 9] = [
@@ -90,8 +92,8 @@ const BRIEF_RULES: [&str; 9] = [
     "role_font_drift",
     "busy_edit",
 ];
-/// The rules line (checks.mjs CHECK_RULES), word for word.
-pub(crate) const CHECK_RULES: &str = "Rules: render checks (missing_media, empty_text, off_canvas, past_scene_end, missing_font, missing_glyphs), gates that block a final render (linear_motion, reading_time, type_min, overlap, safe_zone, contrast, flashing, luma_jump, frozen_picture, assertions, spring_on_fade, same_motion, promo_basics; av_offset after it), and warnings (in a real edit, a brief and 30+ layers, each also blocks a final render until fixed or waived, but a taste one: restraint, off_beat, jump_cut, end_on_fade and the like ride on its receipt as open notes); advice (info) never blocks. library {topic:\"rules\", name:\"quality\"} explains each.";
+/// The rules line, word for word.
+pub(crate) const CHECK_RULES: &str = "Rules: render checks (missing_media, empty_text, off_canvas, past_scene_end, missing_font, missing_glyphs, program_error), gates that block a final render (linear_motion, reading_time, type_min, overlap, safe_zone, contrast, flashing, luma_jump, frozen_picture, assertions, spring_on_fade, same_motion, promo_basics, program_no_effect; av_offset after it), and warnings (in a real edit, a brief and 30+ layers, each also blocks a final render until fixed or waived, but a taste one: restraint, off_beat, jump_cut, end_on_fade and the like ride on its receipt as open notes); advice (info) never blocks. library {topic:\"rules\", name:\"quality\"} explains each.";
 /// Projects whose check has shown its rules line since kino started (most 256, oldest dropped).
 static RULES_SHOWN: std::sync::Mutex<std::collections::VecDeque<String>> =
     std::sync::Mutex::new(std::collections::VecDeque::new());
@@ -107,14 +109,14 @@ pub(crate) struct Entry<'a> {
     auto: bool,
 }
 
-/// Seconds to the hundredth, printed as the original's numbers are ("1.5", "2").
+/// Formats seconds to the hundredth without trailing zeroes ("1.5", "2").
 fn sec(value: f64) -> String {
     format!("{}", (value * 100.0).round() / 100.0)
 }
 
-/// How a finding's item is named (quality-fixes.mjs refOfItem): its layer's name or code, the
+/// Formats a finding's target reference: its layer's name or code, the
 /// scene's background as "<scene>.background", the scene itself when it names no layer.
-fn finding_ref(f: &Finding, scene_id: &str, codes: &kino_store::AgentCodes) -> String {
+pub(crate) fn finding_ref(f: &Finding, scene_id: &str, codes: &kino_store::AgentCodes) -> String {
     match f.item_id.as_deref().or(f.layer_id.as_deref()) {
         Some(kino_anim::BACKGROUND_OWNER_ID) => {
             format!("{}.background", ref_name(scene_id, codes))
@@ -152,7 +154,7 @@ fn empty_container(value: &Value) -> bool {
     }
 }
 
-/// JSON in one line as service-help.mjs compact writes it: empty objects and lists left out,
+/// Compact one-line JSON formatter: empty objects and lists omitted,
 /// whole numbers without ".0", and an op's name first.
 fn compact(value: &Value) -> String {
     match value {
@@ -254,7 +256,7 @@ pub(crate) fn first_fixable_error(
         })
 }
 
-/// One finding's line (service-check.mjs findingLines): "E rule ref @at: message fix(auto): ...".
+/// One finding's line: "E rule ref @at: message fix(auto):...".
 fn finding_line(entry: &Entry<'_>) -> String {
     let f = entry.finding;
     let severity = match f.severity {
@@ -274,7 +276,7 @@ fn finding_line(entry: &Entry<'_>) -> String {
     )
 }
 
-/// The findings to list (checks.mjs triageFindings): gates first, then warnings tied to the
+/// Selects findings to list: gates first, then warnings tied to the
 /// brief, then the rest, at most PER_RULE of a rule, up to `limit`. Returns the listed ones in
 /// order, how many are left, and the rest by rule ("held_static 30, hold 20").
 fn triage<'a, 'b>(shown: &[&'b Entry<'a>], limit: usize) -> (Vec<&'b Entry<'a>>, usize, String) {
@@ -338,7 +340,7 @@ fn triage<'a, 'b>(shown: &[&'b Entry<'a>], limit: usize) -> (Vec<&'b Entry<'a>>,
 /// At most this many unused deck cards are named in the advice line (SHOWN_CARDS).
 const SHOWN_CARDS: usize = 6;
 
-/// Advice (info findings) in one line, "busy_edit x2, pacing_jump" (checks.mjs adviceLine); a
+/// Formats info-level advice findings on one line ("busy_edit x2, pacing_jump"); a
 /// missing reference kind names its place, a default sans the faces to try, deck_unused its cards.
 fn advice_line(entries: &[Entry<'_>]) -> String {
     let mut rows: Vec<(&str, Vec<&Finding>)> = Vec::new();
@@ -423,7 +425,7 @@ fn advice_line(entries: &[Entry<'_>]) -> String {
         .join(", ")
 }
 
-/// The warnings that would stop a final render right now (checks.mjs stopsNote), or "".
+/// The warnings that would stop a final render right now, or "".
 fn stops_note(entries: &[Entry<'_>], real: bool) -> String {
     let mut counts: Vec<(&str, usize)> = Vec::new();
     for entry in entries {
@@ -501,7 +503,9 @@ fn pixel_reports(
         };
         let provider = GpuFrameProvider::with_compositor(doc.clone(), compositor)
             .with_external(Arc::clone(media) as _);
-        let reports = run_reports(doc, scene_id, options, fonts, Some(&provider), facts)?;
+        let shelf = PictureFolder::new(&doc.id, media.library());
+        let drawn = Some((&provider, &shelf));
+        let reports = run_reports(doc, scene_id, options, fonts, drawn, facts)?;
         // The returns scene's first and last picture, drawn by the same renderer.
         let likeness = ends.and_then(|scene| ends_likeness(&provider, scene));
         Ok(Ok((reports, likeness)))
@@ -542,7 +546,7 @@ fn ends_likeness(provider: &GpuFrameProvider, scene: &Scene) -> Option<f64> {
 }
 
 /// The likeness drawn for a revision of a scene, so a check of one revision draws its two frames
-/// once (service-look.mjs returnsLineFor): `(project, revision, scene)`, the newest
+/// once: `(project, revision, scene)`, the newest
 /// `ENDS_KEPT_MOST`, the oldest out first.
 type EndsKey = (String, u64, String);
 static ENDS_KEPT: std::sync::Mutex<Vec<(EndsKey, f64)>> = std::sync::Mutex::new(Vec::new());
@@ -585,12 +589,51 @@ fn ends_likeness_for(
     Some(drawn)
 }
 
+/// What programs were measured to do, by the scene and the output rate (`ProbeStore::MOST` kept,
+/// the oldest out first).
+static PROGRAM_PROBES: kino_quality::ProbeStore = kino_quality::ProbeStore::new();
+
+/// The cuts and the movement the programs of `scene` draw (`kino_quality::drawn_pace`): kept, else
+/// read now. Empty without a program or a GPU.
+pub(crate) fn drawn_pace(svc: &AgentService, doc: &Document, scene: &Scene) -> DrawnPace {
+    if !kino_quality::has_program(doc, scene) {
+        return DrawnPace::default();
+    }
+    let media = Arc::new(StageMedia::new(svc.media()));
+    let rate = doc.fps.map_or(30.0, |fps| fps.as_f64());
+    crate::shot_fix_ops::on_big_stack(|| {
+        let Ok(compositor) = media.compositor(doc) else {
+            return DrawnPace::default();
+        };
+        let provider = GpuFrameProvider::with_compositor(doc.clone(), compositor)
+            .with_external(Arc::clone(&media) as _);
+        let shelf = PictureFolder::new(&doc.id, media.library());
+        kino_quality::drawn_pace(doc, scene, &provider, rate, &PROGRAM_PROBES, Some(&shelf))
+    })
+}
+
+/// [`drawn_cuts`] for an async answer.
+pub(crate) async fn drawn_cuts_for(svc: &AgentService, doc: &Document, scene: &Scene) -> Vec<f64> {
+    drawn_pace_for(svc, doc, scene).await.cuts
+}
+
+/// [`drawn_pace`] for an async answer.
+pub(crate) async fn drawn_pace_for(svc: &AgentService, doc: &Document, scene: &Scene) -> DrawnPace {
+    if !kino_quality::has_program(doc, scene) {
+        return DrawnPace::default();
+    }
+    let (svc, doc, scene) = (svc.clone(), doc.clone(), scene.clone());
+    tokio::task::spawn_blocking(move || drawn_pace(&svc, &doc, &scene))
+        .await
+        .unwrap_or_default()
+}
+
 pub(crate) fn run_reports(
     doc: &Document,
     scene_id: Option<&str>,
     options: &CheckOptions,
     fonts: &FontRegistry,
-    gpu_provider: Option<&GpuFrameProvider>,
+    drawn: Option<(&GpuFrameProvider, &PictureFolder<'_>)>,
     facts: &CheckFacts,
 ) -> Result<Vec<CheckReport>, AgentError> {
     let mut ctx = CheckContext {
@@ -599,9 +642,11 @@ pub(crate) fn run_reports(
         fonts: Some(fonts),
         ..CheckContext::default()
     };
-    if let Some(provider) = gpu_provider {
+    if let Some((provider, shelf)) = drawn {
         ctx.frame_provider = Some(provider);
+        ctx.picture_shelf = Some(shelf);
     }
+    ctx.program_store = Some(&PROGRAM_PROBES);
     ctx.script_pictures = facts.script_pictures();
     ctx.flow_reader = facts.flow_reader();
 
@@ -674,7 +719,7 @@ pub(crate) struct FixTrial {
     pub used_pixels: bool,
 }
 
-/// Why a tried fix was left out (service-check.mjs autoFix's dropped lines).
+/// Reason a candidate auto-fix was skipped.
 pub(crate) enum DropWhy {
     /// The edit refused its ops, with the refusal.
     Refused(String),
@@ -684,6 +729,8 @@ pub(crate) enum DropWhy {
     WouldAdd(String, Option<String>),
     /// It did not reduce the scene's net blocking findings.
     NoBlockerDrop,
+    /// The time for one call's fixes ran out first.
+    NoTime,
 }
 
 /// The "not applied" lines of `dropped`, named as the agent names things (each `rule ref: why`).
@@ -706,6 +753,10 @@ pub(crate) fn dropped_lines(
                     format!("it would add {cause} on {}", name_of(on.as_deref()))
                 }
                 DropWhy::NoBlockerDrop => "it did not reduce blocking findings".to_string(),
+                DropWhy::NoTime => format!(
+                    "not tried yet ({} s went to the others); check {{fix:\"auto\"}} again goes on",
+                    crate::footage_compose::FIX_TIME.as_secs()
+                ),
             };
             format!("{rule} {}: {reason}", name_of(id.as_deref()))
         })
@@ -977,7 +1028,16 @@ pub(crate) fn trial_fixes(
     let mut dropped = Vec::new();
     let mut reports = Vec::with_capacity(scene_ids.len());
     let mut used_pixels = false;
-    for scene_id in scene_ids {
+    let until = std::time::Instant::now() + crate::footage_compose::FIX_TIME;
+    for (index, scene_id) in scene_ids.iter().enumerate() {
+        if index > 0 && std::time::Instant::now() >= until {
+            dropped.push((
+                "fixes in".to_string(),
+                Some(scene_id.clone()),
+                DropWhy::NoTime,
+            ));
+            continue;
+        }
         let Ok(outcome) = crate::footage_compose::run_grouped_auto_fixes(
             current.clone(),
             scene_id,
@@ -989,6 +1049,7 @@ pub(crate) fn trial_fixes(
             skip_ops,
             real,
             use_pixels,
+            until,
         ) else {
             continue;
         };
@@ -1004,6 +1065,7 @@ pub(crate) fn trial_fixes(
                     DropWhy::WouldAdd(rule, target)
                 }
                 crate::footage_compose::GroupedDropReason::NoBlockerDrop => DropWhy::NoBlockerDrop,
+                crate::footage_compose::GroupedDropReason::NoTime => DropWhy::NoTime,
             };
             dropped.push((drop.rule, drop.target_id, reason));
         }
@@ -1019,21 +1081,34 @@ pub(crate) fn trial_fixes(
     }
 }
 
+/// How `final_render_blockers` reads the check.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct FinalGate {
+    /// A still is gated by errors only.
+    pub(crate) still: bool,
+    /// The render's own rate when it differs from the project's: judder is judged on it.
+    pub(crate) fps: Option<f64>,
+    /// Read only a check that is already kept for this revision: an answer at once.
+    pub(crate) only_known: bool,
+}
+
 /// Execute the `check` verb.
-/// The final-render gate (service-render.mjs): no final render while a finding is open in the
-/// scene: an error not fixed or waived, and in a real edit a warning that is not taste. A still
-/// is held as a sketch is, by errors only. `fps` is the render's own rate when it is not the
-/// project's (the original's outputFps): judder is judged on the grid the file plays at. The words
-/// of the refusal, or `None` when nothing holds.
+/// Final-render quality gate: blocks final render while an unfixed, unwaived error is open
+/// (and in a real edit, any non-taste warning). The words of the refusal, or `None` when nothing
+/// holds.
 pub(crate) async fn final_render_blockers(
     svc: &AgentService,
     project_id: &str,
     rev: u64,
     doc: &Document,
     scene: &Scene,
-    still: bool,
-    fps: Option<f64>,
+    gate: &FinalGate,
 ) -> Result<Option<String>, AgentError> {
+    let FinalGate {
+        still,
+        fps,
+        only_known,
+    } = *gate;
     let state = svc.agent_state().read(project_id).await?;
     let codes = assign_codes(&state.codes, doc, &Default::default());
     let media = StageMedia::new(svc.media());
@@ -1042,8 +1117,9 @@ pub(crate) async fn final_render_blockers(
     let facts = check_facts::gather(svc, project_id, doc, &state, Some(&fonts));
     // The original's gate reads the full check (pixels on) of this revision: the one `check`
     // kept, or a full check of the scene now. Without a graphics adapter, the data rules alone.
-    let report = match svc.cached_full_check(project_id, rev, &scene.id, fps, &facts) {
+    let report = match svc.cached_full_check(project_id, rev, doc, &scene.id, fps, &facts) {
         Some(report) => report,
+        None if only_known => return Ok(None),
         None => {
             let options = CheckOptions {
                 codes: None,
@@ -1055,15 +1131,25 @@ pub(crate) async fn final_render_blockers(
             match pixel_reports(doc, Some(&scene.id), &options, &fonts, &media, &facts, None)? {
                 Ok((mut reports, _)) if !reports.is_empty() => {
                     let report = reports.remove(0);
-                    svc.keep_full_check(project_id, rev, fps, &facts, &report);
+                    svc.keep_full_check(project_id, rev, doc, fps, &facts, &report);
                     report
+                }
+                // The data rules cannot judge a program: nothing is known without its pictures.
+                other if kino_quality::has_program(doc, scene) => {
+                    let why = match other {
+                        Err(why) => why,
+                        Ok(_) => "no picture was drawn".to_string(),
+                    };
+                    return Ok(Some(program_unchecked(scene, &codes, &why)));
                 }
                 _ => svc.cached_data_check(project_id, rev, doc, scene, fps, &facts)?,
             }
         }
     };
-    // A real edit (brief-direction.mjs realEdit): a brief, and more layers than a rough pass.
+    // A real edit: a brief, and more layers than a rough pass.
+    let mut report = report;
     let real = !still && crate::critique::real_edit(&state, doc);
+    append_audio_craft_findings(svc, doc, scene, &mut report, real);
     let mut blocking: Vec<&Finding> = report
         .findings
         .iter()
@@ -1099,7 +1185,15 @@ pub(crate) async fn final_render_blockers(
     Ok(Some(lines.join("\n")))
 }
 
-/// One scene's reference findings for look versus, as the original's findingsFor reads them.
+/// The refusal of a scene whose program could not be drawn to check it.
+fn program_unchecked(scene: &Scene, codes: &kino_store::AgentCodes, why: &str) -> String {
+    let name = code_of(&scene.id, codes).unwrap_or(&scene.id);
+    format!(
+        "{name} has a GPU program, and its pictures could not be checked ({why}). A final render needs that check: run it where kino has a graphics adapter, or remove the program."
+    )
+}
+
+/// One scene's reference findings formatted for `look {mode:"versus"}`.
 pub(crate) struct VersusFindings {
     pub scene_id: String,
     /// reference_drift in the full check kept for this revision; `None` when none is kept.
@@ -1183,7 +1277,7 @@ pub(crate) fn versus_findings(
     Ok(out)
 }
 
-/// checks.mjs `explainMissingGlyphs`: each missing_glyphs warning (up to MAX_FINDINGS) names the
+/// Enriches `missing_glyphs` warnings (up to MAX_FINDINGS): each warning names the
 /// layer by its ref, then the fonts that have its characters (glyphs checked; a catalog subset may
 /// be fetched), and its fix becomes the update_layer op that draws just those characters in the
 /// first of them, which check {fix:"auto"} applies. A warning already explained is left as it is.
@@ -1372,10 +1466,8 @@ pub async fn handle_check(
     // Optional deep Tier-3 local perception pass (Vision OCR/saliency/faces + local SigLIP).
     // Never runs during routine draft checks so perf budgets stay fast.
     let deep = input.get("deep").and_then(Value::as_bool).unwrap_or(false);
-    // listen: the original's full check transcribes and measures sound and people a file has none
-    // of yet; listen:false reads only the saved ones. This check makes only the missing waveform
-    // peaks (a full check with pixels, as the original's loudnessOf); transcripts, loudness and
-    // people are read from the saved ones, and listen:true says so.
+    // `listen`: when true, generates missing waveform peaks for full pixel checks;
+    // transcripts, loudness, and people are read from saved sidecars (`listen:false` reads saved only).
     let listen = input.get("listen").and_then(Value::as_bool) != Some(false);
     let listen_note = match input.get("listen") {
         None | Some(Value::Null) | Some(Value::Bool(false)) => None,
@@ -1423,7 +1515,7 @@ pub async fn handle_check(
             .as_slice()
     };
     let mut facts = check_facts::gather(svc, &project_id, &doc, &state, Some(&fonts)); // A settled brief has a deck by the time the video is checked (deck_unused counts it), and a
-    // picked deck variant's deck becomes the project's (service-check.mjs deckFor). A new deal is
+    // picked deck variant's deck becomes the project's. A new deal is
     // saved in the call's one bookkeeping write (service.rs).
     let dealt = crate::deck_notes::deck_for(svc, &project_id, &doc, &state)
         .await
@@ -1434,6 +1526,14 @@ pub async fn handle_check(
     }
     let deck_now = dealt.as_ref().or(state.deck.as_ref());
     // check {scene} on a scene that is not the video measures that scene's made share too.
+    // Programs that only look like a recent video's are found by drawing them (kept by code).
+    if want_pixels {
+        facts.seen_programs = crate::program_prints::seen_programs(
+            &doc,
+            &facts.house,
+            Some(&|| media.compositor(&doc).ok()),
+        );
+    }
     facts.made_scene = target_scene_id
         .clone()
         .filter(|sid| facts.video_scene.as_ref() != Some(sid));
@@ -1480,7 +1580,14 @@ pub async fn handle_check(
         let kept: Vec<Option<CheckReport>> = checked_scenes
             .iter()
             .map(|scene| {
-                svc.cached_full_check(&project_id, rev, &scene.id, options.sample_fps, &facts)
+                svc.cached_full_check(
+                    &project_id,
+                    rev,
+                    &doc,
+                    &scene.id,
+                    options.sample_fps,
+                    &facts,
+                )
             })
             .collect();
         if kept.iter().all(Option::is_some) {
@@ -1532,10 +1639,16 @@ pub async fn handle_check(
         };
         if options.pixels && options.codes.is_none() {
             for report in &reports {
-                svc.keep_full_check(&project_id, rev, options.sample_fps, &facts, report);
+                svc.keep_full_check(&project_id, rev, &doc, options.sample_fps, &facts, report);
             }
         }
     }
+
+    // Recompute audio-craft blockers idempotently on every check report (including cached ones)
+    // so off-phrase/mid-vocal/clashing song joins, mid-vocal volume chops, and uncredited local
+    // scratch WAV SFX stacks block real final exports instead of slipping past as passive text.
+    let real_edit = crate::critique::real_edit(&state, &doc);
+    append_audio_craft_to_all(svc, &doc, &mut reports, real_edit);
 
     // Optional `autoFix`: try each safe fix on a copy first and keep only the ones that remove
     // a finding without adding a worse one, then save the kept fixes in one revision.
@@ -1720,9 +1833,10 @@ pub async fn handle_check(
             }
             if options.pixels && options.codes.is_none() {
                 for report in &reports {
-                    svc.keep_full_check(&project_id, rev, options.sample_fps, &facts, report);
+                    svc.keep_full_check(&project_id, rev, &doc, options.sample_fps, &facts, report);
                 }
             }
+            append_audio_craft_to_all(svc, &doc, &mut reports, real_edit);
             // The mix measured again: the places before and after, and the one call that clears
             // the places left (another check {fix:"auto"}, or one edit).
             let after_scene = mix_scene
@@ -1738,7 +1852,7 @@ pub async fn handle_check(
                 ));
             }
         }
-        // The answer's data.applied, as the original's: what was saved and what was left.
+        // Response `data.applied` payload: ops applied, fixed count, and dropped fixes.
         let mut data = json!({ "ops": fix_ops, "fixed": fixed, "dropped": dropped });
         if fix_ops > 0 {
             data["rev"] = json!(rev);
@@ -1782,17 +1896,15 @@ pub async fn handle_check(
             ran_any = true;
             vision_any |= cached.facts.vision_ran;
             siglip_any |= cached.facts.siglip_ran;
-            for finding in kino_quality::rules::perception::check_perception(&cached.facts) {
-                match finding.severity {
-                    Severity::Error => {
-                        report.counts.error += 1;
-                        report.final_render_blocked = true;
-                    }
-                    Severity::Warn => report.counts.warn += 1,
-                    Severity::Info => report.counts.info += 1,
-                }
-                report.findings.push(finding);
-            }
+            // The check itself has judged blank frames.
+            let mut found = kino_quality::rules::perception::check_perception(&cached.facts);
+            found.retain(|f| f.rule != kino_quality::rules::perception::BLANK_RULE);
+            report.add_findings(
+                found,
+                scene,
+                doc.check_waivers.as_deref().unwrap_or_default(),
+                real_edit,
+            );
         }
         let note = if ran_any {
             format!(
@@ -1820,7 +1932,7 @@ pub async fn handle_check(
     all.sort_by_key(|e| severity_rank(e.finding.severity));
     let all_findings: Vec<&Finding> = all.iter().map(|e| e.finding).collect();
 
-    // The answer, as service-check.mjs check writes it: the counts, the first errors, what decides
+    // Format the check response: counts, first errors, what decides
     // the next call, the other findings, then the long tail.
     let real = crate::critique::real_edit(&state, &doc);
     let stops = stops_note(&all, real);
@@ -1880,6 +1992,11 @@ pub async fn handle_check(
         started.elapsed().as_millis()
     )];
     if let Some(note) = &pixel_note {
+        lines.push(format!("note: {note}"));
+    }
+    if !options.pixels
+        && let Some(note) = kino_quality::unseen_without_pixels(rule_filter.as_deref())
+    {
         lines.push(format!("note: {note}"));
     }
     // A rule waived over and over is likely kino's mistake, not taste; a waiver nothing is left to
@@ -2114,6 +2231,11 @@ pub async fn handle_check(
         }
     } else if total_warns > 0 && !auto_fix && auto_fixes > 0 {
         r#"check {"fix":"auto"}"#.to_string()
+    } else if let Some(moment) = checked_scene(&doc, target_scene_id.as_deref())
+        .filter(|_| crate::stops::waiting_stop(&state).is_none())
+        .and_then(|scene| crate::moment::plain_moment(&doc, scene, &state, &codes))
+    {
+        moment.call()
     } else {
         r#"look {"mode":"sheet"}"#.to_string()
     };
@@ -2386,6 +2508,254 @@ fn checked_record(
     record
 }
 
+pub(crate) const AUDIO_CRAFT_RULES: [&str; 3] =
+    ["song_join_defect", "mid_vocal_chop", "uncredited_synth_sfx"];
+
+fn collect_audio_craft_findings(
+    scene: &Scene,
+    maps: &std::collections::HashMap<String, kino_audio_plan::MusicMap>,
+    media_records: &[kino_store::MediaRecord],
+) -> Vec<Finding> {
+    let mut out = Vec::new();
+
+    // 1. song_join_defect: off-phrase/mid-bar splice, mid-vocal cut, energy jump, key clash,
+    // or high click risk across any song join/cut.
+    if !maps.is_empty() {
+        for join in kino_audio_plan::song_joins(scene, maps) {
+            if join.kind == "start" || join.left.is_none() {
+                continue;
+            }
+            let mut reasons = Vec::new();
+            if join.left.as_ref().is_some_and(|l| l.sung) {
+                reasons.push("cuts through a sung vocal line");
+            }
+            if join.left.as_ref().is_some_and(|l| l.edge == 0) {
+                reasons.push("exits off-phrase / mid-bar");
+            }
+            if join.right.as_ref().is_some_and(|r| r.edge == 0) {
+                reasons.push("enters off-phrase / mid-bar");
+            }
+            if join.step.is_some_and(|s| s.abs() >= 18) {
+                reasons.push("jarring energy jump");
+            }
+            if join.key_distance.is_some_and(|k| k >= 3) || join.chroma.is_some_and(|c| c < 0.55) {
+                reasons.push("musical key / harmonic clash");
+            }
+            if join.click.risk == "high" {
+                reasons.push("un-faded hard splice click");
+            }
+            if reasons.is_empty() {
+                continue;
+            }
+            let entering_layer = join
+                .layers
+                .last()
+                .and_then(|name| scene.layers.iter().find(|l| &l.name == name));
+            let fix = if let (Some(nr), Some(layer)) = (
+                join.right.as_ref().and_then(|r| r.nearest.as_ref()),
+                entering_layer,
+            ) {
+                let mut properties = std::collections::BTreeMap::new();
+                properties.insert("mediaOffset".to_string(), json!(nr.t));
+                kino_quality::FixSpec::Layer {
+                    layer_id: layer.id.clone(),
+                    properties,
+                    auto: true,
+                    why: Some(format!(
+                        "Snap {} entry onto phrase edge at song {:.2}s (bar {}).",
+                        layer.name, nr.t, nr.bar
+                    )),
+                }
+            } else {
+                let music_name = join.layers.first().map(String::as_str).unwrap_or("music");
+                kino_quality::FixSpec::hint(format!(
+                    "Run edit {{\"ops\":[{{\"op\":\"fit_music\",\"layer\":\"{music_name}\"}}]}} or use one unbroken stretch of the song."
+                ))
+            };
+            let mut finding = Finding::new(
+                "song_join_defect",
+                Severity::Warn,
+                format!(
+                    "Song join at {:.2}s ({}) has audio defect(s): {}.",
+                    join.at,
+                    join.layers.join(" -> "),
+                    reasons.join(", ")
+                ),
+            )
+            .with_time(join.at)
+            .with_fix(fix);
+            if let Some(layer) = entering_layer {
+                finding = finding.with_item(layer.id.clone());
+            }
+            out.push(finding);
+        }
+    }
+
+    // 2. mid_vocal_chop: abrupt volume dip (>=75% drop within <=0.6s) inside a sung vocal span.
+    for layer in &scene.layers {
+        if !kino_audio_plan::is_music_layer(layer, scene, Some(true), false)
+            || !layer.visible
+            || layer.locked
+            || layer.volume <= 0.0
+        {
+            continue;
+        }
+        let Some(map) = maps.get(&layer.src) else {
+            continue;
+        };
+        if !map.vocals_measured || map.voice.is_empty() {
+            continue;
+        }
+        for anim in &layer.animations {
+            let (kino_schema::Animation::Custom(a) | kino_schema::Animation::Out(a)) = anim else {
+                continue;
+            };
+            if a.duration > 0.6 {
+                continue;
+            }
+            let Some(from_v) = a.from.get("volume").and_then(Value::as_f64) else {
+                continue;
+            };
+            let Some(to_v) = a.to.get("volume").and_then(Value::as_f64) else {
+                continue;
+            };
+            if from_v <= 0.05 || to_v > from_v * 0.25 {
+                continue;
+            }
+            let song_t = layer.media_offset + (a.start - layer.media_start);
+            if map
+                .voice
+                .iter()
+                .any(|&[v_from, v_to]| song_t >= v_from + 0.2 && song_t <= v_to - 0.2)
+            {
+                out.push(
+                    Finding::new(
+                        "mid_vocal_chop",
+                        Severity::Warn,
+                        format!(
+                            "Abrupt volume cut on '{}' at {:.2}s chops through a sung vocal (song {:.2}s).",
+                            layer.name, a.start, song_t
+                        ),
+                    )
+                    .with_item(layer.id.clone())
+                    .with_time(a.start)
+                    .with_fix(kino_quality::FixSpec::hint(
+                        "Remove the mid-vocal volume cut; let the sung phrase finish or use fit_music to place a clean phrase break.",
+                    )),
+                );
+            }
+        }
+    }
+
+    // 3. uncredited_synth_sfx: >=3 short uncredited local WAV SFX layers that look like
+    // synthesized/scratch audio instead of real library/inspire SFX.
+    const SFX_KEYWORDS: [&str; 8] = [
+        "sfx", "riser", "whoosh", "boom", "slam", "shimmer", "tick", "synth",
+    ];
+    let mut suspect_layers = Vec::new();
+    for layer in &scene.layers {
+        if layer.layer_type != kino_schema::LayerType::Audio
+            || !layer.visible
+            || layer.volume <= 0.0
+        {
+            continue;
+        }
+        let is_short = (layer.media_source_duration > 0.0 && layer.media_source_duration <= 5.0)
+            || layer.id.starts_with("sfx-")
+            || layer.name.to_ascii_lowercase().starts_with("sfx-");
+        if !is_short {
+            continue;
+        }
+        let rec = media_records.iter().find(|r| {
+            r.src.as_deref() == Some(layer.src.as_str())
+                || layer.src.ends_with(&format!("/{}.wav", r.id))
+                || layer.src.contains(&r.id)
+        });
+        let Some(rec) = rec else {
+            continue;
+        };
+        let is_wav = rec
+            .name
+            .as_deref()
+            .is_some_and(|n| n.to_ascii_lowercase().ends_with(".wav"))
+            || layer.src.to_ascii_lowercase().ends_with(".wav");
+        let credited = rec.extra.contains_key("credit") || rec.extra.contains_key("source");
+        if !is_wav || credited {
+            continue;
+        }
+        let name_lc = rec.name.as_deref().unwrap_or("").to_ascii_lowercase();
+        let layer_lc = layer.name.to_ascii_lowercase();
+        let orig_path_lc = rec
+            .extra
+            .get("originalPath")
+            .or_else(|| rec.extra.get("path"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let looks_local_synth = SFX_KEYWORDS
+            .iter()
+            .any(|kw| name_lc.contains(kw) || layer_lc.contains(kw))
+            || orig_path_lc.contains("/work/media/")
+            || orig_path_lc.contains("/tmp/");
+        if looks_local_synth {
+            suspect_layers.push(layer.id.clone());
+        }
+    }
+    if suspect_layers.len() >= 3 {
+        let n = suspect_layers.len();
+        let mut finding = Finding::new(
+            "uncredited_synth_sfx",
+            Severity::Warn,
+            format!(
+                "Scene stacks {n} uncredited local WAV SFX layers (looks like synthesized or scratch audio)."
+            ),
+        )
+        .with_fix(kino_quality::FixSpec::hint(
+            "Replace with real SFX via place_sounds {from:\"dna\"} or library {topic:\"inspire\", kind:\"sounds\"}, write them with make_sound, or use song-led mixing.",
+        ));
+        if let Some(first_id) = suspect_layers.first() {
+            finding = finding.with_item(first_id.clone());
+        }
+        out.push(finding);
+    }
+
+    out
+}
+
+fn append_audio_craft_to_all(
+    svc: &AgentService,
+    doc: &Document,
+    reports: &mut [CheckReport],
+    real: bool,
+) {
+    for report in reports {
+        if let Some(scene) = doc.scenes.iter().find(|s| s.id == report.scene_id) {
+            append_audio_craft_findings(svc, doc, scene, report, real);
+        }
+    }
+}
+
+pub(crate) fn append_audio_craft_findings(
+    svc: &AgentService,
+    doc: &Document,
+    scene: &Scene,
+    report: &mut CheckReport,
+    real: bool,
+) {
+    for list in [&mut report.findings, &mut report.waived] {
+        list.retain(|f| !AUDIO_CRAFT_RULES.contains(&f.rule.as_str()));
+    }
+    let maps: std::collections::HashMap<String, kino_audio_plan::MusicMap> =
+        crate::music_maps::music_maps_for(svc, scene)
+            .into_iter()
+            .map(|(k, v)| (k, (*v).clone()))
+            .collect();
+    let records = svc.media().read_all_records().unwrap_or_default();
+    let added = collect_audio_craft_findings(scene, &maps, &records);
+    let waivers = doc.check_waivers.as_deref().unwrap_or_default();
+    report.add_findings(added, scene, waivers, real);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2649,5 +3019,136 @@ mod tests {
             checked.text
         );
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    fn test_music_map() -> kino_audio_plan::MusicMap {
+        kino_audio_plan::MusicMap {
+            name: "test-song".into(),
+            bpm: 120.0,
+            seconds: 40.0,
+            bar: 2.0,
+            phrase: kino_audio_plan::music::PhraseGrid { four: 0, eight: 0 },
+            // Bar every 2.0s; phrase edges at 0, 8, 16, 24, 32s.
+            lines: (0..20).map(|i| i as f64 * 2.0).collect(),
+            energy: (0..40).map(|i| if i < 20 { 40 } else { 85 }).collect(),
+            key: None,
+            sections: Vec::new(),
+            voice: vec![[5.0, 12.0]],
+            vocals_measured: true,
+            chroma: Some(
+                (0..20)
+                    .map(|i| {
+                        if i < 10 {
+                            [1.0, 0.0, 0.0, 0.0, 0.8, 0.0, 0.0, 0.7, 0.0, 0.0, 0.0, 0.0]
+                        } else {
+                            [0.0, 0.0, 0.9, 0.0, 0.0, 0.0, 0.8, 0.0, 0.0, 0.0, 0.7, 0.0]
+                        }
+                    })
+                    .collect(),
+            ),
+        }
+    }
+
+    #[test]
+    fn audio_craft_flags_song_join_defect_mid_vocal_chop_and_uncredited_synth_sfx() {
+        let mut doc = kino_schema::create_document();
+        doc.scenes[0].duration = 20.0;
+        let scene = &mut doc.scenes[0];
+
+        let mut m1 = kino_schema::create_layer_with_id(kino_schema::LayerType::Audio, "music-1");
+        m1.name = "music-1".into();
+        m1.src = "/api/media/song.wav".into();
+        m1.media_start = 0.0;
+        m1.media_duration = 10.0;
+        m1.media_offset = 0.0;
+        m1.volume = 0.8;
+        m1.animations.push(
+            serde_json::from_value(json!({
+                "id": "dip-1",
+                "name": "dip",
+                "kind": "custom",
+                "start": 6.5,
+                "duration": 0.1,
+                "easing": "linear",
+                "from": { "volume": 0.8 },
+                "to": { "volume": 0.05 }
+            }))
+            .expect("dip anim"),
+        );
+
+        let mut m2 = kino_schema::create_layer_with_id(kino_schema::LayerType::Audio, "music-2");
+        m2.name = "music-2".into();
+        m2.src = "/api/media/song.wav".into();
+        m2.media_start = 10.0;
+        m2.media_duration = 10.0;
+        m2.media_offset = 21.0; // off-phrase, energy jump, key clash
+        m2.volume = 0.8;
+
+        let mut records = Vec::new();
+        for i in 1..=3 {
+            let id = format!("wav-{i}");
+            let mut sfx = kino_schema::create_layer_with_id(
+                kino_schema::LayerType::Audio,
+                format!("sfx-{i}"),
+            );
+            sfx.name = format!("sfx-riser-{i}");
+            sfx.src = format!("/api/media/{id}.wav");
+            sfx.media_source_duration = 1.5;
+            sfx.volume = 0.4;
+            scene.layers.push(sfx);
+            records.push(kino_store::MediaRecord {
+                id: id.clone(),
+                src: Some(format!("/api/media/{id}.wav")),
+                name: Some(format!("riser-{i}.wav")),
+                mime: Some("audio/wav".into()),
+                size: Some(12000),
+                project_id: None,
+                used_in_projects: None,
+                extra: std::collections::BTreeMap::new(),
+            });
+        }
+        scene.layers.push(m1);
+        scene.layers.push(m2);
+
+        let mut maps = std::collections::HashMap::new();
+        maps.insert("/api/media/song.wav".to_string(), test_music_map());
+
+        let findings = collect_audio_craft_findings(scene, &maps, &records);
+        let rules: Vec<&str> = findings.iter().map(|f| f.rule.as_str()).collect();
+        assert!(rules.contains(&"song_join_defect"), "rules: {rules:?}");
+        assert!(rules.contains(&"mid_vocal_chop"), "rules: {rules:?}");
+        assert!(rules.contains(&"uncredited_synth_sfx"), "rules: {rules:?}");
+
+        // A waiver counts for them as for any other finding: open no more, no block, not stale.
+        let scene = &scene.clone();
+        let opts = CheckOptions {
+            codes: Some(vec!["safe_zone".to_string()]),
+            ..CheckOptions::data_only()
+        };
+        let clean = check_scene(&doc, scene, &opts, &CheckContext::new()).expect("a report");
+        let mut report = clean.clone();
+        report.add_findings(findings.clone(), scene, &[], true);
+        assert!(report.final_render_blocked, "{:?}", report.counts);
+        let waivers: Vec<kino_schema::CheckWaiver> = serde_json::from_value(json!(
+            AUDIO_CRAFT_RULES.map(|code| json!({ "code": code, "target": "*", "reason": "meant" }))
+        ))
+        .expect("waivers");
+        let mut report = clean;
+        report.stale_waivers = waivers.clone();
+        report.add_findings(findings.clone(), scene, &waivers, true);
+        assert_eq!(report.counts.waived, findings.len());
+        assert!(report.findings.is_empty() && !report.final_render_blocked);
+        assert!(report.stale_waivers.is_empty());
+
+        // Adding credits clears uncredited_synth_sfx.
+        for rec in &mut records {
+            rec.extra.insert("source".into(), json!("sound-library"));
+        }
+        let credited_findings = collect_audio_craft_findings(scene, &maps, &records);
+        assert!(
+            !credited_findings
+                .iter()
+                .any(|f| f.rule == "uncredited_synth_sfx")
+        );
     }
 }

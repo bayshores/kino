@@ -28,6 +28,7 @@ use serde_json::{Map, Value, json};
 
 use crate::AgentService;
 use crate::brief::{BriefState, load_brief};
+use crate::ref_purpose::{Purpose, has_footage};
 use crate::stage_media::StageMedia;
 
 /// Brief fields the person's own words are checked against (`request_unmet`).
@@ -39,6 +40,24 @@ const NEGATIONS: [&str; 9] = [
 /// reference_range speaks with two references with a look (`referenceRange`): below that the
 /// clips' lines are not read.
 const RANGE_REFS: usize = 2;
+
+/// Plain scalar similarity summary computed in Layer 4 (`kino-agent`) against the last 15-20
+/// `HouseMemory` projects using live SigLIP cosine similarity and 6-axis DNA distance.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HouseSimilarityFacts {
+    pub compared_projects: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_visual_cosine: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub closest_visual_project: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_dna_distance: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub closest_dna_project: Option<String>,
+    pub visual_sameness_high: bool,
+    pub dna_cluster_close: bool,
+}
 
 /// Everything gathered for one check call. Cloneable and cheap to compare: [`CheckFacts::fingerprint`]
 /// keys the cached data check, so a changed brief, note or media record never serves an old answer.
@@ -60,6 +79,7 @@ pub struct CheckFacts {
     pub plays_on_by_you: bool,
     pub media_sizes: BTreeMap<String, MediaSize>,
     pub media_names: BTreeMap<String, String>,
+    pub cutouts: BTreeMap<String, String>,
     pub media_holds: BTreeMap<String, MediaHolds>,
     pub media_damage: BTreeMap<String, ClipDamage>,
     pub burned_text: BTreeMap<String, BurnedTextData>,
@@ -77,6 +97,10 @@ pub struct CheckFacts {
     /// Other projects' house memory. Not serialized: only its stamps count in the fingerprint.
     #[serde(skip)]
     pub house: Vec<HouseMemoryRecord>,
+    /// The GPU programs recent videos used (program_prints.rs). Not serialized: it follows from the
+    /// document and `house`, which count already.
+    #[serde(skip)]
+    pub seen_programs: Vec<kino_quality::SeenProgram>,
     /// What each scene's heard layers say and how loud they are (heard_speech.rs): filled by the
     /// check call only. Not serialized: its stamp counts in the fingerprint.
     #[serde(skip)]
@@ -97,6 +121,9 @@ pub struct CheckFacts {
     /// Pre-computed local Tier-3 perception facts (only populated on `deep: true` or pre-final checks).
     #[serde(skip)]
     pub perception: Option<kino_quality::types::PerceptionFacts>,
+    /// Live scalar visual-sameness (SigLIP cosine) and 6-axis DNA distance against recent house projects.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub house_similarity: Option<HouseSimilarityFacts>,
 }
 
 impl CheckFacts {
@@ -178,11 +205,22 @@ impl CheckFacts {
         ctx.plays_on_by_you = self.plays_on_by_you;
         ctx.media_sizes = self.media_sizes.clone().into_iter().collect();
         ctx.media_names = self.media_names.clone().into_iter().collect();
+        ctx.cutouts = self.cutouts.clone().into_iter().collect();
         ctx.media_holds = self.media_holds.clone().into_iter().collect();
         ctx.media_damage = self.media_damage.clone().into_iter().collect();
         ctx.burned_text = self.burned_text.clone().into_iter().collect();
         ctx.source_shots = self.source_shots.clone().into_iter().collect();
-        ctx.house = self.house.iter().filter_map(house_entry).collect();
+        ctx.house = crate::direction_lock::sort_house_newest_first(&self.house)
+            .into_iter()
+            .take(crate::render::RECENT_HOUSE_RECALL_WINDOW)
+            .filter_map(house_entry)
+            .collect();
+        ctx.seen_programs = self
+            .seen_programs
+            .iter()
+            .filter(|seen| seen.scene_id == scene_id)
+            .cloned()
+            .collect();
         ctx.saved_ref_ids = self.saved_ref_ids.clone();
         ctx.saved_ref_count = self.saved_ref_ids.len();
         ctx.seen_refs = self.seen_refs.clone();
@@ -233,13 +271,36 @@ pub(crate) fn deck_spec(deck: &Value) -> Option<DeckSpec> {
 }
 
 /// Read the facts for `doc` once: each media record the document names, the brief and notes in
-/// `state`, the board, and the other projects' house memory.
+/// `state`, the board, and the other projects' house memory (with live SigLIP + 6-axis recall).
 pub fn gather(
     svc: &AgentService,
     project_id: &str,
     doc: &Document,
     state: &AgentState,
     fonts: Option<&FontRegistry>,
+) -> CheckFacts {
+    gather_inner(svc, project_id, doc, state, fonts, true)
+}
+
+/// Lightweight read for `status` hot path: identical to [`gather`] except it NEVER reads
+/// `HouseMemory`, keeping `status` strictly O(1) independent of rendered project history.
+pub fn gather_light(
+    svc: &AgentService,
+    project_id: &str,
+    doc: &Document,
+    state: &AgentState,
+    fonts: Option<&FontRegistry>,
+) -> CheckFacts {
+    gather_inner(svc, project_id, doc, state, fonts, false)
+}
+
+fn gather_inner(
+    svc: &AgentService,
+    project_id: &str,
+    doc: &Document,
+    state: &AgentState,
+    fonts: Option<&FontRegistry>,
+    include_house: bool,
 ) -> CheckFacts {
     let brief = load_brief(state);
     let video = video_scene(doc);
@@ -283,13 +344,15 @@ pub fn gather(
     let data_dir = &svc.config().data_dir;
     let saved = crate::references::saved_refs(state);
     facts.seen_refs = seen_refs(&saved);
+    let footage = has_footage(doc);
     for id in saved.saved {
         let Some(record) =
             crate::references::read_record(data_dir, &id).filter(|record| record.duration > 0.0)
         else {
             continue;
         };
-        facts.range_refs.push(range_ref(&id, record));
+        let purpose = Purpose::saved(state, &id, footage);
+        facts.range_refs.push(purpose.only(range_ref(&id, record)));
         facts.saved_ref_ids.push(id);
     }
     // Measures on the render run only when a saved reference has its motion measured.
@@ -317,7 +380,38 @@ pub fn gather(
     {
         facts.clip_lines = scene_lines(svc, doc, state.brief.as_ref(), scene, &codes);
     }
-    facts.house = svc.house().others(project_id, Some(&doc.name));
+    if include_house {
+        facts.house = svc.house().others(project_id, Some(&doc.name));
+        facts.seen_programs = crate::program_prints::seen_programs(doc, &facts.house, None);
+        if !facts.house.is_empty()
+            && let Some(scene_id) = facts
+                .video_scene
+                .as_deref()
+                .or_else(|| doc.scenes.first().map(|s| s.id.as_str()))
+        {
+            let cached = latest_cached_perception(data_dir, project_id, scene_id);
+            let rev = cached.as_ref().map_or(0, |c| c.rev);
+            let mean_vec = cached.and_then(|c| c.mean_vector_b64);
+            let probe =
+                crate::render::build_probe_house_record(doc, scene_id, rev, Some(state), mean_vec);
+            let scalars = crate::render::compute_house_recall_scalars(
+                &probe,
+                &facts.house,
+                crate::render::RECENT_HOUSE_RECALL_WINDOW,
+            );
+            if scalars.compared_projects > 0 {
+                facts.house_similarity = Some(HouseSimilarityFacts {
+                    compared_projects: scalars.compared_projects,
+                    max_visual_cosine: scalars.max_visual_cosine,
+                    closest_visual_project: scalars.closest_visual_project,
+                    min_dna_distance: scalars.min_dna_distance,
+                    closest_dna_project: scalars.closest_dna_project,
+                    visual_sameness_high: scalars.max_visual_cosine.is_some_and(|c| c >= 0.85),
+                    dna_cluster_close: scalars.min_dna_distance.is_some_and(|d| d <= 0.18),
+                });
+            }
+        }
+    }
     let scripts = doc
         .scenes
         .iter()
@@ -331,8 +425,7 @@ pub fn gather(
     facts
 }
 
-/// The saved references with labeled moments, in save order, as the original's
-/// `savedFingerprints({labeled})` lists an unmeasured one: its id and its `seen` labels.
+/// Saved references with labeled moments, in save order (including unmeasured ones with `seen` labels).
 fn seen_refs(saved: &crate::references::SavedRefs) -> Vec<ReferenceSpec> {
     saved
         .saved
@@ -411,7 +504,7 @@ fn range_ref(id: &str, record: crate::references::RefRecord) -> ReferenceSpec {
     }
 }
 
-/// The whole lines the scene's clips say, in scene seconds (service-look-clips.mjs sceneLines):
+/// The whole lines the scene's clips say, in scene seconds:
 /// each enabled video or audio layer's saved transcript lines it plays from start to end, at the
 /// times the scene plays them (a slowed or sped layer through its time map), earliest first.
 fn scene_lines(
@@ -625,6 +718,16 @@ fn add_media_facts(svc: &AgentService, doc: &Document, facts: &mut CheckFacts) {
             if let Some(name) = &record.name {
                 facts.media_names.insert(src.clone(), name.clone());
             }
+            // Of the files kino makes from another one, only a cut-out is see-through.
+            let see_through = matches!(record.mime.as_deref(), Some("video/webm" | "image/png"));
+            if let Some(from) = (record.extra.get(crate::media_import::MADE_FROM))
+                .and_then(Value::as_str)
+                .filter(|_| see_through)
+            {
+                facts
+                    .cutouts
+                    .insert(src.clone(), format!("/api/media/{from}"));
+            }
             let is_video = layer.layer_type == LayerType::Video;
             let is_screenshot =
                 is_video && record.extra.get("recording").is_some_and(Value::is_object);
@@ -655,7 +758,7 @@ fn add_media_facts(svc: &AgentService, doc: &Document, facts: &mut CheckFacts) {
     }
 }
 
-/// True when a file name identifies a screen recording (`engine/movePicks.js SCREEN_NAME`).
+/// True when a file name identifies a screen recording.
 fn is_screen_name(name: Option<&str>) -> bool {
     let Some(name) = name else {
         return false;
@@ -673,8 +776,7 @@ fn is_screen_name(name: Option<&str>) -> bool {
         .any(|word| word == "rec")
 }
 
-/// True for a word that looks like real text rather than footage stroke texture
-/// (`engine/footage/burned.js wordShaped`).
+/// True for a word that looks like real text rather than footage stroke texture.
 fn word_shaped(word: &str) -> bool {
     let core = word.trim_matches(|c: char| !c.is_alphanumeric());
     if core.is_empty() {
@@ -752,7 +854,7 @@ fn word_shaped(word: &str) -> bool {
     thin * 2 <= core.chars().count()
 }
 
-/// True when a burned-in subtitle line reads as words (`engine/footage/burned.js readsAsWords`).
+/// True when a burned-in subtitle line reads as words.
 fn reads_as_words(text: &str) -> bool {
     text.split_whitespace().any(word_shaped)
 }
@@ -1104,7 +1206,7 @@ fn names_family(text: &str, family: &str) -> bool {
     false
 }
 
-/// The style spec in the brief, made into what the style rules read (`engine/styleSpec.js`).
+/// The style spec in the brief, made into what the style rules read.
 pub fn style_context(spec: &Value) -> Option<StyleContext> {
     let spec = spec.as_object()?;
     let strings = |key: &str| -> Vec<String> {
@@ -1383,7 +1485,6 @@ const MAX_PERCEPTION_CACHE: usize = 32;
 const PERCEPTION_DISK_MAX_FILES: usize = 32;
 const PERCEPTION_DISK_MAX_BYTES: u64 = 4 * 1024 * 1024;
 const PERCEPTION_MAX_LONG_EDGE: u32 = 640;
-const PERCEPTION_FLAT_SPREAD: f64 = 0.015;
 const PERCEPTION_VISUAL_VEC_MAX_CHARS: usize = 4096;
 
 /// Cached Tier-3 local perception result for one `(project_id, rev, scene_id)`.
@@ -1549,18 +1650,46 @@ pub(crate) fn cached_perception(
     Some(parsed)
 }
 
-fn checkpoints_for_scene(duration: f64) -> Vec<f64> {
-    let dur = duration.max(0.0);
-    if dur <= 0.1 {
-        return vec![0.0];
+/// Find the highest-revision cached perception entry for `(project_id, scene_id)` without running
+/// new inference. Checks the in-memory LRU first, then falls back to the bounded disk directory.
+pub(crate) fn latest_cached_perception(
+    data_dir: &std::path::Path,
+    project_id: &str,
+    scene_id: &str,
+) -> Option<CachedPerception> {
+    if let Ok(cache) = perception_lru().lock() {
+        let mut best: Option<&CachedPerception> = None;
+        for ((pid, rev, sid), entry) in cache.iter() {
+            if pid == project_id && sid == scene_id && best.is_none_or(|prev| *rev > prev.rev) {
+                best = Some(entry);
+            }
+        }
+        if let Some(hit) = best {
+            return Some(hit.clone());
+        }
     }
-    if dur < 1.5 {
-        return vec![(dur * 0.5 * 100.0).round() / 100.0];
+    let dir = perception_dir(data_dir);
+    let entries = std::fs::read_dir(&dir).ok()?;
+    let mut best: Option<CachedPerception> = None;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(raw) = std::fs::read(&path) else {
+            continue;
+        };
+        let Ok(parsed) = serde_json::from_slice::<CachedPerception>(&raw) else {
+            continue;
+        };
+        if parsed.project_id == project_id
+            && parsed.scene_id == scene_id
+            && best.as_ref().is_none_or(|prev| parsed.rev > prev.rev)
+        {
+            best = Some(parsed);
+        }
     }
-    [0.15, 0.40, 0.65, 0.85]
-        .iter()
-        .map(|f| (dur * f * 100.0).round() / 100.0)
-        .collect()
+    best
 }
 
 fn expected_layers_at(
@@ -1750,7 +1879,7 @@ fn run_vision_on_frames_with_env(
     if let Some(mut stdin) = child.stdin.take() {
         for frame in frames {
             let bgra = rgba_to_bgra(&frame.pixels);
-            if stdin.write_all(&[jobs]).is_err() || stdin.write_all(&bgra).is_err() {
+            if stdin.write_all(&jobs.to_le_bytes()).is_err() || stdin.write_all(&bgra).is_err() {
                 break;
             }
         }
@@ -1817,7 +1946,7 @@ pub(crate) fn measure_and_cache_perception(
         },
     )
     .ok()?;
-    let times = checkpoints_for_scene(scene.duration);
+    let times = kino_quality::rules::perception::checkpoints(scene.duration);
     let (w, h, _) = kino_render_gpu::look::tile_size(
         scene.width.max(2.0),
         scene.height.max(2.0),
@@ -1898,7 +2027,7 @@ pub(crate) fn measure_and_cache_perception(
         };
         let (expected_content, expected_text, expected_overlays) =
             expected_layers_at(&view, scene, *t);
-        let blank_or_flat = corrupt || luma_spread < PERCEPTION_FLAT_SPREAD;
+        let blank_or_flat = corrupt || luma_spread < kino_quality::rules::perception::FLAT_SPREAD;
         let ans = vision_answers
             .as_ref()
             .and_then(|list| list.iter().find(|a| a.i == idx));
@@ -2217,5 +2346,75 @@ mod tests {
         );
         assert!(texts.is_empty());
         assert!(overlays.is_empty());
+    }
+
+    #[test]
+    fn gather_wires_live_siglip_recall_while_gather_light_skips_house_memory() {
+        let dir = std::env::temp_dir().join(format!("kino-cf-recall-{}", uuid::Uuid::new_v4()));
+        let svc = AgentService::open(crate::ServiceConfig::new(&dir)).expect("open svc");
+
+        let mut doc = kino_schema::create_document();
+        doc.id = "proj-cur".to_string();
+        doc.name = "Current SaaS".to_string();
+        let mut scene = kino_schema::create_scene_with_id("s1");
+        scene.duration = 8.0;
+        scene.background = kino_schema::Paint::solid("#0A0A0C");
+        let mut title = kino_schema::create_layer_with_id(LayerType::Text, "L1");
+        title.font_family = "Sporting Grotesque".to_string();
+        title.font_size = 72.0;
+        title.text = "Ship Faster".to_string();
+        scene.layers.push(title);
+        doc.scenes = vec![scene];
+
+        let vec_same = kino_ml::l2_normalize(&[1.0_f32, 0.5, 0.25, 0.125, 0.5, 0.5, 0.25, 0.75]);
+        let enc_same = kino_ml::encode_vector(&vec_same);
+        store_cached_perception(
+            &dir,
+            CachedPerception {
+                project_id: doc.id.clone(),
+                rev: 3,
+                scene_id: "s1".to_string(),
+                facts: kino_quality::types::PerceptionFacts {
+                    frames: Vec::new(),
+                    vision_ran: false,
+                    siglip_ran: true,
+                    mean_vector_present: true,
+                },
+                mean_vector_b64: Some(enc_same.clone()),
+            },
+        );
+
+        let mut prev_doc = doc.clone();
+        prev_doc.id = "proj-prev".to_string();
+        prev_doc.name = "Previous SaaS".to_string();
+        let prev_rec =
+            crate::render::build_probe_house_record(&prev_doc, "s1", 1, None, Some(enc_same));
+        svc.house().record(prev_rec).expect("record prev house");
+
+        let state = AgentState::default();
+        // gather_light must NEVER read HouseMemory (status hot path).
+        let light = gather_light(&svc, &doc.id, &doc, &state, None);
+        assert!(light.house.is_empty());
+        assert!(light.house_similarity.is_none());
+
+        // Full gather computes live SigLIP visual sameness + 6-axis DNA distance.
+        let full = gather(&svc, &doc.id, &doc, &state, None);
+        assert_eq!(full.house.len(), 1);
+        let sim = full
+            .house_similarity
+            .as_ref()
+            .expect("house_similarity populated");
+        assert_eq!(sim.compared_projects, 1);
+        assert!(
+            sim.max_visual_cosine.is_some_and(|c| c > 0.99),
+            "expected identical SigLIP cosine > 0.99, got {:?}",
+            sim.max_visual_cosine
+        );
+        assert!(sim.visual_sameness_high);
+        assert_eq!(sim.closest_visual_project.as_deref(), Some("Previous SaaS"));
+        assert!(sim.min_dna_distance.is_some_and(|d| d < 0.05));
+        assert!(sim.dna_cluster_close);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

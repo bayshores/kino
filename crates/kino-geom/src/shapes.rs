@@ -1,6 +1,4 @@
 //! Parametric shapes (rectangle, ellipse, star) and shape-to-path conversion.
-//!
-//! Ports `engine/shapes.js` and `engine/shapeConversion.js`.
 
 use serde::{Deserialize, Serialize};
 
@@ -123,8 +121,7 @@ fn edge_scale(limit: f64, first: f64, second: f64) -> f64 {
     limit / total
 }
 
-/// Returns the effective `[TL, TR, BR, BL]` corner radii after local edge-overlap limits,
-/// matching `shapes.js` `resolvedCornerRadii`.
+/// Returns the effective `[TL, TR, BR, BL]` corner radii after local edge-overlap limits.
 pub fn resolved_corner_radii(spec: &RectangleSpec) -> Result<[f64; 4], GeomError> {
     let width = finite_non_negative(spec.width, "Shape width")?;
     let height = finite_non_negative(spec.height, "Shape height")?;
@@ -443,8 +440,7 @@ pub fn shape_path(shape: &ParametricShape) -> Result<String, GeomError> {
     serialize_path(&shape_contours(shape)?)
 }
 
-/// Returns whether a parametric shape can be baked into an editable path layer,
-/// matching `shapeConversion.js` `canConvertToShape`.
+/// Returns whether a parametric shape can be baked into an editable path layer.
 pub fn can_convert_to_shape(shape: &ParametricShape) -> bool {
     match shape {
         ParametricShape::Rectangle(_) | ParametricShape::Star(_) => true,
@@ -452,8 +448,7 @@ pub fn can_convert_to_shape(shape: &ParametricShape) -> bool {
     }
 }
 
-/// Converts an eligible parametric shape into `(path_data, path_bounds)`,
-/// matching `shapeConversion.js` `convertLayerToShape`.
+/// Converts an eligible parametric shape into `(path_data, path_bounds)`.
 pub fn convert_to_shape_path(shape: &ParametricShape) -> Result<(String, BoundingBox), GeomError> {
     if !can_convert_to_shape(shape) {
         return Err(GeomError::InvalidShape(

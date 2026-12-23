@@ -1,4 +1,4 @@
-//! What happens on screen in a clip, at the clip's own frame rate (`footage/events.mjs`): the
+//! Frame-rate clip event detection (impacts, light flashes, sustained motion): the
 //! footage measure decodes short windows around the moments its 4 frames a second pass found.
 //! Plain numbers in, events out:
 //!   impact  something hits: a moving picture stops dead (how "contact"), or 1 to 4 frames that are
@@ -20,7 +20,7 @@ pub(crate) const GRID_H: usize = 64;
 const LOG_W: u32 = 7;
 const LOG_H: u32 = 6;
 
-/// JavaScript's Math.round (halves go up).
+/// Rounds to the nearest integer with halves rounded toward +infinity.
 pub(crate) fn js_round(value: f64) -> f64 {
     (value + 0.5).floor()
 }

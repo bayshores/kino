@@ -1,4 +1,4 @@
-//! Bundled `.ttf`/`.otf` dashboard font loader registering `Bricolage Grotesque`, `DM Mono`,
+//! Bundled `.ttf`/`.otf` dashboard font loader registering `Plus Jakarta Sans`, `DM Mono`,
 //! `JetBrains Mono`, and `Inter` into `gpui::TextSystem`.
 
 use std::borrow::Cow;
@@ -10,7 +10,7 @@ use gpui::{App, SharedString};
 use crate::PlatformError;
 
 /// Canonical family names used across the Kino dashboard UI.
-pub const FONT_FAMILY_BRICOLAGE: &str = "Bricolage Grotesque";
+pub const FONT_FAMILY_DISPLAY: &str = "Plus Jakarta Sans";
 pub const FONT_FAMILY_DM_MONO: &str = "DM Mono";
 pub const FONT_FAMILY_JETBRAINS_MONO: &str = "JetBrains Mono";
 pub const FONT_FAMILY_INTER: &str = "Inter";
@@ -27,7 +27,7 @@ pub struct DashboardFonts {
 impl Default for DashboardFonts {
     fn default() -> Self {
         Self {
-            display: SharedString::from(FONT_FAMILY_BRICOLAGE),
+            display: SharedString::from(FONT_FAMILY_DISPLAY),
             mono: SharedString::from(FONT_FAMILY_DM_MONO),
             code_mono: SharedString::from(FONT_FAMILY_JETBRAINS_MONO),
             ui_sans: SharedString::from(FONT_FAMILY_INTER),
@@ -96,7 +96,8 @@ fn is_dashboard_font_file(path: &Path) -> bool {
         return false;
     };
     let lower = stem.to_ascii_lowercase();
-    lower.contains("bricolage")
+    lower.contains("plusjakarta")
+        || lower.contains("plus jakarta")
         || lower.contains("dmmono")
         || lower.contains("dm-mono")
         || lower.contains("dm_mono")
@@ -184,7 +185,7 @@ pub fn register_font_bytes(
     registered_families.sort();
 
     let fonts = DashboardFonts {
-        display: resolve_family(&after, "Bricolage", FONT_FAMILY_BRICOLAGE),
+        display: resolve_family(&after, "Plus Jakarta", FONT_FAMILY_DISPLAY),
         mono: resolve_family(&after, "DM Mono", FONT_FAMILY_DM_MONO),
         code_mono: resolve_family(&after, "JetBrains Mono", FONT_FAMILY_JETBRAINS_MONO),
         ui_sans: resolve_family(&after, "Inter", FONT_FAMILY_INTER),
@@ -243,7 +244,7 @@ mod tests {
         let (loaded, _skipped) = collect_bundled_font_files(&dirs);
         assert!(
             !loaded.is_empty(),
-            "expected workspace Inter / Bricolage / DM Mono TTF files in {dirs:?}"
+            "expected workspace Inter / Plus Jakarta Sans / DM Mono TTF files in {dirs:?}"
         );
         assert!(loaded.iter().all(|(_, bytes)| is_valid_sfnt_font(bytes)));
     }
@@ -251,13 +252,13 @@ mod tests {
     #[test]
     fn resolves_dashboard_font_families_with_fallbacks() {
         let available = vec![
-            "Bricolage Grotesque".to_string(),
+            "Plus Jakarta Sans".to_string(),
             "DM Mono".to_string(),
             "Inter".to_string(),
         ];
         assert_eq!(
-            resolve_family(&available, "Bricolage", FONT_FAMILY_BRICOLAGE).as_ref(),
-            "Bricolage Grotesque"
+            resolve_family(&available, "Plus Jakarta", FONT_FAMILY_DISPLAY).as_ref(),
+            "Plus Jakarta Sans"
         );
         assert_eq!(
             resolve_family(&available, "DM Mono", FONT_FAMILY_DM_MONO).as_ref(),

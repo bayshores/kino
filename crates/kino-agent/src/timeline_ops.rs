@@ -1,6 +1,5 @@
 //! Timeline ops: named cues (`set_cue`, `remove_cue`), a scene's length (`retime`), a ripple
-//! insert (`shift`) and scene templates (`make_template`, `use_template`). Port of the same ops
-//! in `backend/agent/blocks-ops.mjs`, with their checks from `blocks-translate.mjs`.
+//! insert (`shift`) and scene templates (`make_template`, `use_template`).
 
 use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeMap, HashMap};
@@ -40,10 +39,10 @@ pub const TIMELINE_OP_TYPES: &[&str] = &[
 
 use crate::loudness::SONG_CONFIDENCE;
 
-/// The newest song shape version (`song-shape.mjs` SONG_SHAPE_VERSION).
+/// The newest song shape version.
 const SONG_SHAPE_VERSION: f64 = 7.0;
 
-/// `library {topic:"op", name}` for these ops (`blocks-translate.mjs` OPERATIONS rules).
+/// Returns `library {topic:"op", name}` help text for timeline ops.
 pub fn help(op_type: &str) -> Option<&'static str> {
     Some(match op_type {
         "set_cue" => {
@@ -82,7 +81,7 @@ fn good_name(name: &str, most: usize, more: &[char]) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || more.contains(&c))
 }
 
-/// The scene the op names, or the only scene (`blocks-translate.mjs onlyScene`).
+/// The scene the op names, or the only scene.
 fn scene_ref(
     obj: &Map<String, Value>,
     resolver: &RefResolver,
@@ -128,7 +127,7 @@ fn plain_seconds(value: &Value) -> Option<f64> {
 
 /// "after:Title+0.2" with the layer or animation name turned into its ID, so the time resolves
 /// against the document as it is when the op runs.
-fn at_with_ids(value: &Value, resolver: &RefResolver) -> Value {
+pub(crate) fn at_with_ids(value: &Value, resolver: &RefResolver) -> Value {
     let Some((how, name)) = value.as_str().and_then(|w| w.trim().split_once(':')) else {
         return value.clone();
     };
@@ -151,7 +150,7 @@ fn at_with_ids(value: &Value, resolver: &RefResolver) -> Value {
     value.clone()
 }
 
-/// Checks the op and resolves its refs (`blocks-translate.mjs` TRANSLATE). Runs in translate, so
+/// Checks the op and resolves its refs. Runs in translate, so
 /// a scene use_template makes can be named by later ops of the same edit.
 pub fn prepare(
     obj: &mut Map<String, Value>,
@@ -408,6 +407,16 @@ pub async fn apply(
             let label = label(&doc.scenes[index]);
             let id = doc.scenes[index].id.clone();
             let receipt = shift_scene(&mut doc, &id, round(at), by).map_err(plan_error)?;
+            if let Some(bend) = &mut doc.scenes[index].time_bend {
+                let mut before = 0.0;
+                for knot in &mut bend.knots {
+                    for second in knot[..2].iter_mut().filter(|s| **s >= at) {
+                        *second = round((*second + by).max(0.0));
+                    }
+                    knot[0] = knot[0].max(before);
+                    before = knot[0];
+                }
+            }
             let parts = [
                 Some(receipt.shift),
                 Some(receipt.scene),
@@ -430,7 +439,7 @@ pub async fn apply(
 
 /// retime {snap:"song", from, to, reach?}: each picture cut in the span moves onto the nearest
 /// strong song onset (else beat) of the scene's song, read from its saved beat grid; the saved
-/// board's cuts follow (`blocks-ops.mjs applyRetime`).
+/// board's cuts follow.
 fn snap_to_song(
     svc: &AgentService,
     doc: &mut Document,
@@ -462,7 +471,7 @@ pub(crate) fn sidecar(path: &Path, suffix: &str) -> Option<Value> {
 }
 
 /// The file's saved song shape (`.song`): it counts from version 5 (the sections are the same
-/// since), as song-shape.mjs saved(). Kept by the sidecar's path, size and modified time (the
+/// since). Cached by the sidecar's path, size, and modified time (the
 /// newest `SHAPES_KEPT`, the least recently read out first), so a check, a look and an edit of one
 /// song parse its shape once.
 pub(crate) fn saved_song_shape(path: &Path) -> Option<Value> {
@@ -497,17 +506,44 @@ const SHAPES_KEPT: usize = 32;
 type ShapeKey = (PathBuf, u64, Option<std::time::SystemTime>);
 static SHAPES: std::sync::Mutex<Vec<(ShapeKey, Option<Value>)>> = std::sync::Mutex::new(Vec::new());
 
-/// The file's saved `.beats` when the file is a song (`service-edit-ops.mjs isMusicFile`): not a
+/// A sound make_sound wrote is a song only when its steady beat lasts this long.
+pub(crate) const MADE_SONG_SECONDS: f64 = 8.0;
+
+/// The credit id in a file's media record, or "" without one.
+fn credit_of(path: &Path) -> String {
+    sidecar(path, ".json")
+        .and_then(|record| record["credit"]["id"].as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
+/// Whether a layer's saved song shape counts: what the layer says it is, else any file but a
+/// library effect or a made sound, on any layer that plays its file (any long sound can have a
+/// shape).
+fn may_be_song(layer: &Layer, path: &Path) -> bool {
+    kino_audio_plan::common::told_music(layer).unwrap_or_else(|| {
+        let credit = credit_of(path);
+        !kino_audio_plan::common::made_sound(layer)
+            && !(credit.starts_with("sfx:") || credit.starts_with("made:"))
+    })
+}
+
+/// Reads a file's saved `.beats` sidecar when the file is a song: not a
 /// sound effect, and a steady beat (a tempo kino is sure of) or a found song (a music or YouTube
 /// song search result measured as a song). The media record (`<file>.json`) is read once.
 pub(crate) fn music_beats(path: &Path) -> Option<Value> {
-    let credit = sidecar(path, ".json")
-        .and_then(|record| record["credit"]["id"].as_str().map(str::to_string))
-        .unwrap_or_default();
+    let credit = credit_of(path);
     if credit.starts_with("sfx:") {
         return None;
     }
     let beats = sidecar(path, ".beats")?;
+    // A few steady taps (knitting needles, a clock) are not a song.
+    if credit.starts_with("made:")
+        && beats["duration"]
+            .as_f64()
+            .is_some_and(|d| d < MADE_SONG_SECONDS)
+    {
+        return None;
+    }
     let bpm = beats["bpm"].as_f64().is_some_and(|b| b > 0.0);
     let steady = bpm && beats["confidence"].as_f64().unwrap_or(1.0) >= SONG_CONFIDENCE;
     let found = bpm
@@ -517,7 +553,7 @@ pub(crate) fn music_beats(path: &Path) -> Option<Value> {
 }
 
 /// The song's beats saved by detect_beats and fit_music, as the scene plays them
-/// (`service-soundtrack.mjs songGridFor`): the scene's song is its first audio layer with a saved
+/// for the scene's primary song (first audio layer with a saved
 /// song shape (the board's music layer first), else its first audio layer that is a song. Each
 /// sidecar is read once.
 fn song_grid_for(svc: &AgentService, doc: &Document, scene: &Scene) -> Option<SongEventGrid> {
@@ -525,7 +561,7 @@ fn song_grid_for(svc: &AgentService, doc: &Document, scene: &Scene) -> Option<So
     song_event_grid(scene, song.layer, song.beats.as_ref(), song.shape.as_ref())
 }
 
-/// The scene's song (`service-soundtrack.mjs songGridFor`'s first layer): its first audio layer
+/// The scene's primary song: its first audio layer
 /// with a saved song shape (the board's music layer first), with that shape and its file's saved
 /// `.beats`; else its first audio layer that is a song, with its beats and no shape.
 pub(crate) struct SceneSong<'a> {
@@ -563,6 +599,9 @@ pub(crate) fn scene_song<'a>(
         let Some(path) = file_of(layer) else {
             continue;
         };
+        if !may_be_song(layer, &path) {
+            continue;
+        }
         if let Some(shape) = saved_song_shape(&path) {
             return Some(SceneSong {
                 layer,
@@ -571,9 +610,12 @@ pub(crate) fn scene_song<'a>(
             });
         }
     }
-    let (layer, beats) = audio
-        .iter()
-        .find_map(|layer| Some((*layer, music_beats(&file_of(layer)?)?)))?;
+    let (layer, beats) = audio.iter().find_map(|layer| {
+        let path = file_of(layer)?;
+        may_be_song(layer, &path)
+            .then(|| music_beats(&path))?
+            .map(|beats| (*layer, beats))
+    })?;
     Some(SceneSong {
         layer,
         shape: None,
@@ -727,8 +769,7 @@ fn remove_cue(
     Ok(())
 }
 
-/// The start and end of each beat of a composed scene, from its main layers' entrances
-/// (`blocks-helpers.mjs composedBeats`).
+/// Start and end times of each beat in a composed scene, derived from main-layer entrances.
 fn composed_beats(scene: &Scene) -> Vec<(f64, f64)> {
     let beats: Vec<&str> = scene
         .composition
@@ -926,7 +967,7 @@ fn given_field(scene: &Scene, field: &Value) -> Result<TemplateField, String> {
 
 /// Changes a scene's length. Times in the first `intro` seconds stay, times in the last `outro`
 /// seconds move with the end, and the middle stretches. Short animations (1 s or less) keep their
-/// length, and an exit stays tied to its end (`blocks-ops.mjs retimeScene`).
+/// length, and an exit stays tied to its end.
 fn retime_scene(
     doc: &mut Document,
     index: usize,
@@ -1058,6 +1099,10 @@ fn retime_scene(
             .collect();
         scene.rests = (!kept.is_empty()).then_some(kept);
     }
+    // Bent time is stretched with the motion it bends.
+    for knot in scene.time_bend.iter_mut().flat_map(|bend| &mut bend.knots) {
+        (knot[0], knot[1]) = (map(knot[0]), map(knot[1]));
+    }
     scene.duration = round(duration);
     if let Some(template) = scene.template.as_mut() {
         template.length = round(duration);
@@ -1127,7 +1172,7 @@ fn animation_ids(list: Option<&Value>, out: &mut Vec<String>) {
     }
 }
 
-/// The new ID of every copied layer and animation (`blocks-helpers.mjs copiedIds`): "title"
+/// The new ID of every copied layer and animation: "title"
 /// becomes "title<suffix>" and its "title.in" becomes "title<suffix>.in".
 fn copied_ids(layers: &[Value], suffix: &str) -> BTreeMap<String, String> {
     let id_of = |layer: &Value| layer["id"].as_str().unwrap_or_default().to_string();

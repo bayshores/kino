@@ -1,4 +1,4 @@
-//! Which stretches of the footage are worth showing (`engine/footage/moments.js`). Each moment
+//! Which stretches of the footage are worth showing. Each moment
 //! gets a hook, flow and value score from 0 to 100, and their mix.
 
 use super::cuts::{is_filler, sentences, speech_span};

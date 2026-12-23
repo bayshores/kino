@@ -1,5 +1,5 @@
 //! Share link store (`shares.json`), constant-time token verification, secret redaction,
-//! and single-consumption in-memory share link handoff, ported 1:1 from `backend/shares.mjs`.
+//! and single-consumption in-memory share link handoff.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
@@ -37,7 +37,7 @@ impl AccessRole {
     }
 }
 
-/// Capabilities derived from an [`AccessRole`] (`backend/shares.mjs accessFor`).
+/// Capabilities derived from an [`AccessRole`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Access {
@@ -137,7 +137,7 @@ impl Default for ShareStoreFile {
     }
 }
 
-/// Constant-time comparison of two secrets via their SHA-256 digests (`backend/shares.mjs sameSecret`).
+/// Constant-time comparison of two secrets via their SHA-256 digests.
 pub fn same_secret(left: &str, right: &str) -> bool {
     let left_digest = Sha256::digest(left.as_bytes());
     let right_digest = Sha256::digest(right.as_bytes());
@@ -232,7 +232,7 @@ pub fn random_token_secret_43() -> String {
     base64url_32(&digest)
 }
 
-/// Redact share link secrets from logs and UI text (`backend/shares.mjs hideShareSecrets`).
+/// Redact share link secrets from logs and UI text.
 ///
 /// Replaces `#share=[\w.%-]*` with `#share=(secret omitted)`, and replaces bare share tokens
 /// (`<uuid>.<43 base64url chars>` or truncated `<uuid>.<8..42 base64url chars>` at end of string

@@ -1,5 +1,4 @@
 //! Deterministic creative deck dealing, material grouping, technique cards, and swap validation.
-//! Ported from `engine/techniques.js` and `engine/deck.js`.
 
 use serde::{Deserialize, Serialize};
 
@@ -195,7 +194,7 @@ pub fn technique_by_id(id: &str) -> Option<&'static TechniqueCard> {
 }
 
 /// Deterministic project seed in `1..=9999` from a project ID string (FNV-1a over Unicode
-/// codepoints, matching `engine/deck.js` `projectSeed`).
+/// codepoints).
 pub fn project_seed(project_key: &str) -> u32 {
     let mut hash: u32 = 0x811c_9dc5;
     for ch in project_key.chars() {
@@ -205,8 +204,7 @@ pub fn project_seed(project_key: &str) -> u32 {
     (hash % 9999) + 1
 }
 
-/// Derive the seed of a project's deal: `project_seed(project_key) + reroll`
-/// (matching `engine/deck.js` `dealSeed`).
+/// Derive the seed of a project's deal: `project_seed(project_key) + reroll`.
 pub fn deal_seed(project_key: &str, reroll: u32) -> u32 {
     project_seed(project_key).wrapping_add(reroll)
 }

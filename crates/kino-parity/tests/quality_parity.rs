@@ -1,12 +1,12 @@
-//! Frozen-fixture parity tests for `kino-quality`: exact 155-rule catalog parity,
-//! `default_font` contexts, 27 golden-scene findings/signatures/techniques, and the
+//! Frozen-fixture parity tests for `kino-quality`: the 155 frozen catalog rules plus the ones
+//! added since, `default_font` contexts, 27 golden-scene findings/signatures/techniques, and the
 //! 17-shot `crop_no_subject` / `narrow_window` face-cut replay regression.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use kino_parity::{assert_json_approx_eq, read_fixture_json, read_fixture_json_gz, repo_root};
 use kino_quality::{
-    CheckContext, CheckViewOptions, RULES, SILENCED_BY, TASTE_RULES, create_check_view,
+    CheckContext, CheckViewOptions, RULES, RuleSpec, SILENCED_BY, TASTE_RULES, create_check_view,
     layout_signature, run_data_quality, structure_signature, techniques_used, type_signature,
 };
 use kino_schema::{Document, parse_document_value};
@@ -39,12 +39,29 @@ fn bundled_font_registry() -> FontRegistry {
     reg
 }
 
+/// Rules newer than the frozen fixture. A new rule is named here, so none arrives unseen.
+const ADDED_RULES: [&str; 7] = [
+    "fake_ui_mockup",
+    "monotone_caption_layout",
+    "program_error",
+    "program_no_effect",
+    "program_slow",
+    "repetitive_motion",
+    "void_text_monologue",
+];
+
 #[test]
-fn quality_rule_catalog_all_155_parity() {
+fn quality_rule_catalog_keeps_every_frozen_rule_and_names_the_added_ones() {
     let fixture = read_fixture_json("quality_parity.json");
     let node_out = &fixture["catalog"];
 
-    let mut rust_rules: Vec<Value> = RULES
+    let (added, frozen): (Vec<&RuleSpec>, Vec<&RuleSpec>) =
+        (RULES.iter()).partition(|r| ADDED_RULES.contains(&r.code));
+    let mut added: Vec<&str> = added.iter().map(|r| r.code).collect();
+    added.sort_unstable();
+    assert_eq!(added, ADDED_RULES);
+
+    let mut rust_rules: Vec<Value> = frozen
         .iter()
         .map(|r| {
             json!({
@@ -72,9 +89,9 @@ fn quality_rule_catalog_all_155_parity() {
         rust_silenced.insert(code, sorted);
     }
 
-    assert_eq!(RULES.len(), 155, "expected exact 155 quality rules");
+    assert_eq!(RULES.len(), 162, "the docs state this count");
     let rust_out = json!({
-        "count": RULES.len(),
+        "count": rust_rules.len(),
         "rules": rust_rules,
         "tasteRules": rust_taste,
         "finalGates": rust_final,
@@ -82,10 +99,10 @@ fn quality_rule_catalog_all_155_parity() {
     });
 
     assert_json_approx_eq(node_out, &rust_out, 0.0, "quality_catalog")
-        .expect("155-rule catalog parity against frozen fixture");
+        .expect("catalog parity against the frozen fixture");
 }
 
-/// `default_font` (`rules/look.js`) over kino's own families and the common defaults, with and
+/// `default_font` over kino's own families and the common defaults, with and
 /// without saved references, reference lines, the person's fonts and words, and a type label.
 #[test]
 fn default_font_own_fonts_parity() {
@@ -259,7 +276,16 @@ fn quality_golden_scenes_findings_signatures_and_techniques_parity() {
             .map(|(k, v)| (k, v.len()))
             .collect();
 
-        let node_findings = &entry["findings"];
+        // The fixture asks a rhythm of any sound; kino now asks it of music only, and the sound in
+        // these scenes is a clip's own.
+        let mut node_findings = entry["findings"].clone();
+        let list = node_findings.as_array_mut().expect("findings list");
+        list.retain(|found| found["rule"] != "no_rhythm");
+        // It also says of each copy of one component what kino now says once.
+        if name == "component-override" {
+            list.dedup_by(|a, b| a["rule"] == "duration_band" && a == b);
+        }
+        let node_findings = &node_findings;
         if let Err(err) = assert_json_approx_eq(
             node_findings,
             &json!(rust_findings),
@@ -343,7 +369,7 @@ fn quality_golden_scenes_findings_signatures_and_techniques_parity() {
     );
 }
 
-/// Ported from `engine/qualityRules.test.js` (`qualityRules.faceCuts.json`): a 9:16 crop of
+/// Checks face-cut rules (`qualityRules.faceCuts.json`): a 9:16 crop of
 /// 17 16:9 shots flags each whole face it cuts (`crop_no_subject`), spares eye strips and
 /// whole-kept faces, and warns on every narrow crop (`narrow_window`) without boxes.
 #[test]

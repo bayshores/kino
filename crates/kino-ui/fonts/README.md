@@ -11,5 +11,3 @@ offered to agents as a font for videos.
 - DM Mono (Regular, Medium): SIL Open Font License in [DMMono-OFL.txt](DMMono-OFL.txt).
 - JetBrains Mono (Regular, Bold): SIL Open Font License in
   [JetBrainsMono-OFL.txt](JetBrainsMono-OFL.txt).
-- Bricolage Grotesque (variable): SIL Open Font License in
-  [BricolageGrotesque-OFL.txt](BricolageGrotesque-OFL.txt).

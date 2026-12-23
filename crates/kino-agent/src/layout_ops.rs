@@ -1,4 +1,4 @@
-//! Layout ops `align`, `distribute`, `stack` and `fit` (`backend/agent/blocks-layout.mjs`). They
+//! Layout ops `align`, `distribute`, `stack` and `fit`. They
 //! move layers by slot (the 6x6 grid over the safe area: "B2:E5", "center", ...) and by each other.
 //! Boxes are measured as drawn, text by its font, so a layer lands where the picture shows it.
 //! `prepare` checks the fields and resolves names while the edit is translated; `apply` measures
@@ -22,7 +22,7 @@ pub fn is_layout_op(op_type: &str) -> bool {
     LAYOUT_OP_TYPES.contains(&op_type)
 }
 
-/// `library {topic:"op", name}` for these ops (`blocks-translate.mjs OPERATIONS`).
+/// `library {topic:"op", name}` for these ops.
 pub fn help(op_type: &str) -> Option<&'static str> {
     Some(match op_type {
         "align" => {
@@ -50,7 +50,7 @@ fn slot_name(value: &str) -> Option<&str> {
     parse_slot(bare).is_ok().then_some(bare)
 }
 
-/// The pixel box of a slot: a slot name or `{x, y, width, height}` (`formats.js slotBox`).
+/// The pixel box of a slot: a slot name or `{x, y, width, height}`.
 fn slot_rect(width: f64, height: f64, value: &Value) -> Result<RectEdges, String> {
     if let Some(record) = value.as_object() {
         let read = |key: &str| record.get(key).and_then(Value::as_f64).unwrap_or(f64::NAN);
@@ -88,7 +88,7 @@ fn edges(x: f64, y: f64, width: f64, height: f64) -> RectEdges {
     }
 }
 
-/// JavaScript's `Math.round` (halves go up), for the numbers the notes print.
+/// Rounds to the nearest integer (halves toward +infinity) for formatted notes.
 fn js_round(value: f64) -> f64 {
     (value + 0.5).floor()
 }
@@ -127,8 +127,7 @@ impl Axis {
     }
 }
 
-/// `within`/`into`: safe, frame, a slot or a record pass; any other text names a layer
-/// (`blocks-translate.mjs regionRef`).
+/// Resolves `within`/`into` region references (`safe`, `frame`, slot, record, or layer name).
 fn prepare_region(
     obj: &mut Map<String, Value>,
     field: &str,
@@ -154,7 +153,7 @@ fn prepare_region(
     Ok(())
 }
 
-/// Checks a layout op's fields once `layerIds` are resolved (`blocks-translate.mjs`).
+/// Checks a layout op's fields once `layerIds` are resolved.
 pub fn prepare(obj: &mut Map<String, Value>, resolver: &RefResolver) -> Result<(), String> {
     let op_type = obj
         .get("type")

@@ -1,5 +1,4 @@
-//! kino's built-in sound library brought into the media library (`sound-library.mjs` importItem,
-//! sourceFile, zipEntry, reversedWav and `sound-synth.mjs`). The catalog,
+//! Built-in sound library importer, cache, and procedural sound synthesizer. The catalog,
 //! `assets/sound-library.json` (the app bundle's `Resources/sound-library.json`), names each
 //! sound's source: one file out of a CC0 pack (a ZIP), a whole file, or a sound kino makes in code
 //! (footsteps, cloth). A source downloads on first use into `<data>/sound-library`, must match the
@@ -337,7 +336,7 @@ fn private(path: &Path) -> std::io::Result<()> {
 
 /// Deletes the oldest files of `folder` (by modified time) until it holds `limit` bytes or less;
 /// `keep` (the file just written) stays.
-fn keep_under_limit(folder: &Path, keep: &Path, limit: u64) {
+pub(crate) fn keep_under_limit(folder: &Path, keep: &Path, limit: u64) {
     let Ok(entries) = fs::read_dir(folder) else {
         return;
     };
@@ -461,7 +460,7 @@ fn zip_entry(zip: &Path, wanted: &str) -> Result<Vec<u8>, LibraryError> {
     Ok(bytes)
 }
 
-/// JavaScript's Math.round: halves go up.
+/// Rounds to the nearest integer with halves rounded toward +infinity.
 fn js_round(value: f64) -> f64 {
     (value + 0.5).floor()
 }
@@ -732,7 +731,7 @@ mod tests {
 
     #[test]
     fn made_sounds_match_the_original() {
-        // The same bytes as sound-synth.mjs synthWav.
+        // Canonical SHA-256 digests for procedural synthesized WAV fixtures.
         for (name, sha) in [
             (
                 "footstep-1",

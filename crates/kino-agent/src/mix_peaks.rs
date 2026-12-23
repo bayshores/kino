@@ -1,6 +1,6 @@
 //! Where a scene's mix passes the master limiter, measured from the render's own mix (no file
-//! written), ported from `backend/export-audio.mjs` measureMixPeaks and `service-look.mjs`
-//! mixPeaksOf, plus place_sounds' room for a new effect (`service-edit-sound.mjs` roomForPlaced).
+//! written)
+//! mixPeaksOf, plus place_sounds' room for a new effect.
 //!
 //! The mix is heard as export hears it with the limiter off, every 0.1 s (`analyze_loudness`):
 //! each window's true peak and momentary loudness. Kept by what is heard (the sound layers, the
@@ -13,12 +13,11 @@ use std::sync::{Arc, Mutex};
 use kino_anim::{media_playback_range, volume_at};
 use kino_audio::{DecodedClipCache, analyze_loudness};
 use kino_audio_plan::common::audible_ranges;
-use kino_audio_plan::music::{PEAK_RAMP, dip_at};
 use kino_audio_plan::peaks::{
-    AutoGain, HeardMix, LIMITER_CEILING_DB, LimiterPlace, MixPeaks, PeakWindow, Playing, RoomDip,
-    RoomEntry, js_round, limiter_places, peak_over, room_line, shifted_limiter_summary,
+    AutoGain, HeardMix, LIMITER_CEILING_DB, MixPeaks, PeakWindow, Playing, RoomEntry, js_round,
+    limiter_places, peak_over, room_line, shifted_limiter_summary,
 };
-use kino_audio_plan::sfx::{ROOM_DUCK_MOST, effect_room};
+use kino_audio_plan::sfx::{ROOM_UNDER_DB, effect_room};
 use kino_schema::{Document, Layer, LayerType, Scene};
 use kino_store::MediaLibrary;
 use kino_store::media::parse_media_source;
@@ -468,15 +467,6 @@ pub(crate) async fn rest_windows(
     .flatten()
 }
 
-/// Whether a layer is a voice: a saved transcript on a file that is not music.
-fn is_voice(svc: &AgentService, doc: &Document, brief: Option<&Value>, layer: &Layer) -> bool {
-    let Some(file) = crate::audio_measure::library_file(svc, layer) else {
-        return false;
-    };
-    crate::timeline_ops::music_beats(&file).is_none()
-        && crate::transcripts::saved(&file, doc, brief, &layer.src, false).is_some()
-}
-
 /// The ids of a scene's songs and beds, from their saved sound kinds (`bedOf`: a beat found, or a
 /// saved transcript with words), as `sound_map` tells them apart.
 pub(crate) fn bed_ids(
@@ -496,7 +486,7 @@ pub(crate) fn bed_ids(
         let song = crate::timeline_ops::music_beats(&file).is_some();
         let has_words = !song
             && crate::transcripts::saved(&file, doc, brief, &layer.src, false)
-                .is_some_and(|t| !t.words.is_empty());
+                .is_some_and(|t| t.has_speech());
         if kino_audio_plan::common::is_music_layer(layer, scene, song.then_some(true), has_words) {
             beds.push(layer.id.clone());
         }
@@ -504,25 +494,26 @@ pub(crate) fn bed_ids(
     beds
 }
 
-/// What place_sounds planned at one limiter place.
-struct Plan {
-    gain: f64,
+/// A new effect this far (dB) under the loudest new one in the same 0.1 s is not what passes the
+/// limiter, so it keeps its level.
+const QUIET_BESIDE_DB: f64 = 20.0;
+
+/// The lowest factor one new effect needs, and the 0.1 s that asks for it.
+struct Need {
     factor: f64,
-    other: Option<f64>,
-    why: Option<String>,
-    alone: bool,
-    dipped: Vec<String>,
+    tight: bool,
+    t: f64,
+    own: f64,
+    rest: Option<f64>,
 }
 
-/// Room for the effects place_sounds just added to `after` (`roomForPlaced`): where the mix with
-/// them passes the limiter, the sounds under them dip (at most 8 dB) and an effect comes down only
-/// for what a dip cannot fit. Changes `after` (the dips and volumes) and returns one entry per
-/// effect it measured; nothing when nothing passes, "auto" alone keeps every peak under the
-/// ceiling, or a sound cannot be read.
+/// The level of the effects place_sounds just added to `after`, worked out from the room there is:
+/// in each 0.1 s the mix passes the limiter with them, what the rest of the mix leaves under it.
+/// Only the new effects change. The ceiling is the one a default render reaches after "auto" turns
+/// a loud mix down. One entry per effect turned down; nothing when nothing passes or a sound
+/// cannot be read.
 pub(crate) async fn room_for_placed(
     svc: &AgentService,
-    doc: &Document,
-    brief: Option<&Value>,
     before: &Scene,
     after: &mut Scene,
 ) -> Vec<RoomEntry> {
@@ -543,39 +534,26 @@ pub(crate) async fn room_for_placed(
     let Some(mix) = mix_peaks_of(svc, after, false, &[]).await else {
         return Vec::new();
     };
+    let Some(last) = mix.places.iter().map(|p| p.to).reduce(f64::max) else {
+        return Vec::new();
+    };
     if mix.auto_clears() {
         return Vec::new();
     }
-    let places: Vec<LimiterPlace> = mix
-        .places
-        .iter()
-        .filter(|p| p.playing.iter().any(|c| added.contains(&c.layer_id)))
-        .cloned()
-        .collect();
-    if places.is_empty() {
-        return Vec::new();
-    }
-    let until = after.duration.min(
-        places
-            .iter()
-            .map(|p| p.to)
-            .fold(f64::NEG_INFINITY, f64::max)
-            + 0.1,
-    );
-    // The rest of the mix and each new sound alone, over the stretch the places need.
+    // The rest of the mix, and each new sound alone over the stretch that passes.
     let library = svc.media().as_ref().clone();
     let scene = after.clone();
     let ids = added.clone();
     let measured = tokio::task::spawn_blocking(move || {
         let cache = DecodedClipCache::default_budget();
-        let rest = windows_of(&library, &scene, &cache, until, |l| !ids.contains(&l.id))?;
-        let mut owns = Vec::new();
-        for id in &ids {
-            owns.push(windows_of(&library, &scene, &cache, until, |l| {
-                &l.id == id
-            })?);
-        }
-        Some((rest, owns))
+        let others = only(&scene, |l| !ids.contains(&l.id));
+        let (rest, _) = hear(&library, &others, &cache, scene.duration, false)?;
+        let until = scene.duration.min(last + 0.1);
+        let owns: Option<Vec<_>> = ids
+            .iter()
+            .map(|id| windows_of(&library, &scene, &cache, until, |l| &l.id == id))
+            .collect();
+        Some((rest, owns?))
     })
     .await
     .ok()
@@ -583,177 +561,108 @@ pub(crate) async fn room_for_placed(
     let Some((rest, owns)) = measured else {
         return Vec::new();
     };
-    let own_of = |id: &str| -> &[PeakWindow] {
-        added
-            .iter()
-            .position(|a| a == id)
-            .map_or(&[], |i| owns[i].as_slice())
-    };
     let linear = |db: f64| 10f64.powf(db / 20.0);
-    let ceiling = linear(LIMITER_CEILING_DB);
-    let duration = after.duration;
-    let mut voices: Vec<(String, bool)> = Vec::new();
-    let mut plans: Vec<Option<Plan>> = Vec::new();
-    for place in &places {
-        let other = peak_over(&rest, place.from, place.to);
-        let rest_level = other.map_or(0.0, linear);
-        let mix_level = linear(place.peak_dbtp);
-        let mut own = 0.0;
-        for id in added
+    let decibels = |v: f64| 20.0 * v.log10();
+    let peak_at = |windows: &[PeakWindow], t: f64| {
+        windows
             .iter()
-            .filter(|id| place.playing.iter().any(|c| &c.layer_id == *id))
-        {
-            if let Some(peak) = peak_over(own_of(id), place.from, place.to) {
-                own += linear(peak);
-            }
-        }
-        let Some(room) = effect_room(mix_level, rest_level, own, ceiling) else {
-            plans.push(None);
+            .find(|w| (w.t - t).abs() < 0.05)
+            .map(|w| w.peak)
+            .filter(|p| p.is_finite())
+    };
+    let turned_down = match (&mix.auto, rest.integrated) {
+        (Some(auto), Some(level)) => (level - auto.target_lufs).max(0.0),
+        _ => 0.0,
+    };
+    let ceiling = linear(LIMITER_CEILING_DB + turned_down);
+    let mut needs: Vec<Option<Need>> = added.iter().map(|_| None).collect();
+    for window in mix.windows.iter().filter(|w| linear(w.peak) > ceiling) {
+        let here: Vec<Option<f64>> = owns.iter().map(|own| peak_at(own, window.t)).collect();
+        let Some(loudest) = here.iter().flatten().copied().reduce(f64::max) else {
             continue;
         };
-        let mut under: Vec<String> = Vec::new();
-        for (layer, start, end) in clip_spans(after) {
-            if !added.contains(&layer.id)
-                && start < place.to + PEAK_RAMP
-                && end > place.from - PEAK_RAMP
-                && !under.contains(&layer.id)
-            {
-                under.push(layer.id.clone());
-            }
-        }
-        let mut why: Option<String> = None;
-        let mut dips: Vec<(String, Vec<kino_schema::Animation>)> = Vec::new();
-        if room.gain < 1.0 {
-            for id in &under {
-                let Some(layer) = after.layers.iter().find(|l| &l.id == id) else {
-                    continue;
-                };
-                let voice = match voices.iter().find(|(v, _)| v == id) {
-                    Some((_, voice)) => *voice,
-                    None => {
-                        let voice = is_voice(svc, doc, brief, layer);
-                        voices.push((id.clone(), voice));
-                        voice
-                    }
-                };
-                if voice {
-                    why = Some(format!(
-                        "{} speaks there and is not dipped under a hit",
-                        name_of(layer)
-                    ));
-                    break;
-                }
-            }
-            if why.is_none() {
-                for id in &under {
-                    let Some(layer) = after.layers.iter().find(|l| &l.id == id) else {
-                        continue;
-                    };
-                    match dip_at(layer, place.from, place.to, room.gain, duration) {
-                        None => {
-                            why = Some(format!(
-                                "{}'s volume moves there in a way a dip cannot follow",
-                                name_of(layer)
-                            ));
-                            break;
-                        }
-                        Some(made) if !made.is_empty() => dips.push((id.clone(), made)),
-                        Some(_) => {}
-                    }
-                }
-            }
-        }
-        if why.is_some() || (room.gain < 1.0 && dips.is_empty()) {
-            plans.push(Some(Plan {
-                gain: 1.0,
-                factor: 1f64.min(
-                    (100.0 * (ceiling - rest_level) / (mix_level - rest_level)).floor() / 100.0,
-                ),
-                other,
-                why: Some(why.unwrap_or_else(|| "nothing heard under it to dip".to_string())),
-                alone: false,
-                dipped: Vec::new(),
-            }));
+        let loud = |peak: f64| peak >= loudest - QUIET_BESIDE_DB;
+        let quiet: f64 = here
+            .iter()
+            .flatten()
+            .filter(|p| !loud(**p))
+            .map(|p| linear(*p))
+            .sum();
+        let under = peak_at(&rest.windows, window.t);
+        let level = under.map_or(0.0, linear) + quiet;
+        let Some(room) = effect_room(linear(window.peak), level, ceiling) else {
             continue;
-        }
-        let mut dipped = Vec::new();
-        for (id, made) in dips {
-            if let Some(layer) = after.layers.iter_mut().find(|l| l.id == id) {
-                dipped.push(name_of(layer));
-                layer.animations.extend(made);
+        };
+        for (need, own) in needs.iter_mut().zip(&here) {
+            let Some(own) = own.filter(|p| loud(*p)) else {
+                continue;
+            };
+            if need.as_ref().is_none_or(|n| room.factor < n.factor) {
+                *need = Some(Need {
+                    factor: room.factor,
+                    tight: room.tight,
+                    t: window.t,
+                    own,
+                    rest: under,
+                });
             }
         }
-        plans.push(Some(Plan {
-            gain: room.gain,
-            factor: room.factor,
-            other,
-            why: None,
-            alone: own > ceiling,
-            dipped,
-        }));
     }
     let mut placed = Vec::new();
-    for id in &added {
-        let mine: Vec<(&LimiterPlace, &Plan)> = places
-            .iter()
-            .zip(&plans)
-            .filter_map(|(place, plan)| Some((place, plan.as_ref()?)))
-            .filter(|(place, _)| place.playing.iter().any(|c| &c.layer_id == id))
-            .collect();
-        let Some(&(mut worst)) = mine.first() else {
+    for (id, need) in added.iter().zip(needs) {
+        let Some(need) = need.filter(|n| n.factor < 1.0) else {
             continue;
         };
-        for &(place, plan) in &mine[1..] {
-            if plan.factor < worst.1.factor
-                || (plan.factor == worst.1.factor && plan.gain < worst.1.gain)
-            {
-                worst = (place, plan);
-            }
-        }
-        let (place, plan) = worst;
-        let factor = mine
-            .iter()
-            .map(|(_, p)| p.factor)
-            .fold(f64::INFINITY, f64::min);
+        let why = match need.rest {
+            Some(rest) if need.tight => format!(
+                "the rest of the mix leaves no room there, so it sits {ROOM_UNDER_DB} dB under it{}",
+                lower_rest_call(after, &added, need.t, ceiling / linear(rest))
+            ),
+            None => "alone it passes the ceiling".to_string(),
+            Some(_) => format!(
+                "the rest of the mix leaves room for {} dBFS",
+                js_round(need.own + decibels(need.factor), 1)
+            ),
+        };
         let Some(layer) = after.layers.iter_mut().find(|l| &l.id == id) else {
             continue;
         };
-        if factor < 1.0 {
-            layer.volume = 0.01f64.max(js_round(layer.volume * factor, 3));
-        }
-        let own = peak_over(own_of(id), place.from, place.to);
-        let from = js_round((place.from - PEAK_RAMP).max(0.0), 2);
-        let to = js_round(duration.min(place.to + PEAK_RAMP), 2);
+        layer.volume = 0.01f64.max((1000.0 * layer.volume * need.factor).floor() / 1000.0);
         placed.push(RoomEntry {
             layer: id.clone(),
-            at: place.at,
-            own_dbfs: own,
-            rest_dbfs: plan.other.map(|o| js_round(o, 1)),
-            over_db: match (plan.other, own) {
-                (Some(other), Some(own)) => Some(js_round(own - other, 1)),
-                _ => None,
-            },
-            factor,
+            at: need.t,
+            own_dbfs: Some(js_round(need.own, 1)),
+            rest_dbfs: need.rest.map(|r| js_round(r, 1)),
+            over_db: need.rest.map(|r| js_round(need.own - r, 1)),
+            factor: need.factor,
             volume: layer.volume,
-            dip: (plan.gain < 1.0).then(|| RoomDip {
-                db: js_round(-20.0 * plan.gain.log10(), 1),
-                seconds: js_round(to - from, 2),
-                from,
-                to,
-                layers: plan.dipped.clone(),
-            }),
-            why: plan.why.clone().or_else(|| {
-                (factor < 1.0).then(|| {
-                    if plan.alone {
-                        "alone it passes the ceiling".to_string()
-                    } else {
-                        format!("the deepest dip ({ROOM_DUCK_MOST} dB) is not enough")
-                    }
-                })
-            }),
+            why,
         });
     }
     placed
+}
+
+/// The edit that turns whatever else plays at `t` down as a whole, so an effect
+/// [`ROOM_UNDER_DB`] under it fits too: `over` is the ceiling over the rest's peak.
+fn lower_rest_call(scene: &Scene, added: &[String], t: f64, over: f64) -> String {
+    let factor = over / (1.0 + 10f64.powf(-ROOM_UNDER_DB / 20.0));
+    let mut ops: Vec<String> = Vec::new();
+    for (layer, start, end) in clip_spans(scene) {
+        if start < t + 0.1 && end > t && layer.volume > 0.0 && !added.contains(&layer.id) {
+            let op = format!(
+                "{{op:\"update_layer\", layer:{}, properties:{{volume:{}}}}}",
+                Value::from(name_of(layer)),
+                (1000.0 * layer.volume * factor).floor() / 1000.0
+            );
+            if !ops.contains(&op) {
+                ops.push(op);
+            }
+        }
+    }
+    if ops.is_empty() {
+        return String::new();
+    }
+    format!("; for room: edit {{ops:[{}]}}", ops.join(", "))
 }
 
 /// After a place_sounds in the agent's form: room for its new effects in `doc`'s scene (as it was
@@ -761,7 +670,6 @@ pub(crate) async fn room_for_placed(
 pub(crate) async fn make_room(
     svc: &AgentService,
     doc: &mut Document,
-    brief: Option<&Value>,
     before: &Scene,
     report: Option<&mut Value>,
 ) {
@@ -769,7 +677,7 @@ pub(crate) async fn make_room(
         return;
     };
     let mut after = doc.scenes[index].clone();
-    let capped = room_for_placed(svc, doc, brief, before, &mut after).await;
+    let capped = room_for_placed(svc, before, &mut after).await;
     doc.scenes[index] = after;
     let Some(report) = report.and_then(|r| r.get_mut("report")) else {
         return;
@@ -780,7 +688,7 @@ pub(crate) async fn make_room(
     let lines: Vec<String> = capped.iter().map(room_line).collect();
     let summary = report["summary"].as_str().unwrap_or_default().to_string();
     report["summary"] = Value::String(format!(
-        "{summary} · peak: {}; so the mix stays under the limiter ({LIMITER_CEILING_DB} dBFS)",
+        "{summary} · peak: {} (the limiter works from {LIMITER_CEILING_DB} dBFS)",
         lines.join("; ")
     ));
     report["peaks"] = Value::Array(capped.iter().map(RoomEntry::to_json).collect());

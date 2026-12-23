@@ -2,7 +2,7 @@
 
 What the checks measure, and how to keep a video small.
 
-Contents: Taste · Basics and style · Keep it small · Polish (what a viewer calls sloppy)
+Contents: Taste · Basics and style · Shape · Keep it small · Polish (what a viewer calls sloppy)
 
 ## Taste
 
@@ -73,12 +73,29 @@ Contents: Taste · Basics and style · Keep it small · Polish (what a viewer ca
 - Vary the busyness every 2-bar phrase: a hold, a stutter, a beat of stillness, then a release.
   With a rhythm, `rhythm_arc` warns on 3 phrases in a row with about the same count of visual events.
 
+## Shape
+
+- The idea decides the shape. There is no standard order: hook, three features, climax and end
+  card is what every generated trailer does, so it says nothing about yours. One shot that changes
+  for 20 s, a loop, a story told backward or a single long joke are all films.
+- Test the plan on another subject. If it still works with the name swapped, the idea is missing.
+- A product film makes clear in its first seconds what the product does, with its real screens
+  (`screen-detail`, `cut_out`), and gives each thing it shows time to be understood.
+- One moment is made for this video (`ideas.md`); the shots around it are plain cuts and holds.
+- `repetitive_motion` (the same slow zoom shot after shot) and `monotone_caption_layout` (4+ plain
+  titles in one spot) block a final render: change the framing and how long shots hold, put words
+  where their subject is, and leave shots without words.
+- Never wildcard-waive (`waive_check {target:"*"}`) `off_beat` or craft gates; fix the edit.
+
 ## Keep it small
 
 - Every op you send costs tokens. A 15 s promo needs about 15–40 layers and 20–60
   animations, built in one or two edits.
-- Show a feature with a few shapes (a card, an icon, one line of text). Do not draw a full
-  app screen, a calendar grid cell by cell or rows of fake UI.
+- Never draw fake CSS/HTML window cards, skeleton placeholder bars, or traffic-light browser
+  chrome from shapes or scripts (`fake_ui_mockup` blocks final render), and never fade sequential
+  centered text sentences over a dark dot-grid or flat void without real footage or screenshots
+  (`void_text_monologue` blocks final render). Show real product screens with `screen-detail` or
+  `cut_out`, or ask via `notes {action:"needs"}`.
 - Leave out fields that match the defaults (weight 400, line height 1.2, left aligned). Set
   the typeface your references chose: library {topic:"fonts", search:"condensed
   bold sans"} lists catalog fonts of that kind. library {topic:"fonts", like:"<picture>"} with

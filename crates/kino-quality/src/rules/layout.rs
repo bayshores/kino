@@ -1,5 +1,6 @@
 //! Layout rules: `overlap`, `safe_zone`, `centered_run`, `card_grid`, `accent_stripe`,
-//! `glow_blob_pill`, `covered_layer`, `type_covered`, `cut_off_at_rest`, `lopsided`.
+//! `glow_blob_pill`, `covered_layer`, `type_covered`, `cut_off_at_rest`, `lopsided`,
+//! `monotone_caption_layout`.
 
 use std::collections::{HashMap, HashSet};
 
@@ -10,7 +11,7 @@ use crate::check_view::{
 use crate::techniques::covered_at;
 use crate::types::{CheckContext, FadeChange, Finding, FixSpec, Rect, SampleRun, Severity};
 
-/// Safe zone rectangle and source description (`rules/layout.js SAFE_ZONES`).
+/// Safe zone rectangle and source description.
 pub fn safe_rect(view: &CheckView) -> (Rect, &'static str) {
     if view.is_portrait() {
         let left = (120.0 / 1080.0) * view.width;
@@ -362,7 +363,8 @@ pub fn overlap(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     findings
 }
 
-/// `safe_zone`: text, logo, and CTA stay inside the safe zone while at rest.
+/// `safe_zone`: text, logo, and CTA stay inside the safe zone while at rest. What a camera goes by
+/// leaves the picture on purpose.
 pub fn safe_zone(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut findings = Vec::new();
     let (safe, zone_source) = safe_rect(view);
@@ -374,6 +376,7 @@ pub fn safe_zone(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
         let judged = |idx: usize| -> bool {
             at_full_opacity(item, idx)
                 && !view.moving_at(item, view.times[idx], None)
+                && view.passing_at(item, idx).is_none()
                 && view.inside_share(box_at(item, idx)) > 0.0
         };
         let outside = |idx: usize| -> bool {
@@ -390,6 +393,11 @@ pub fn safe_zone(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
         let Some(run) = longest_run(&spans) else {
             continue;
         };
+        // The last frames of a camera that slows down past it are no rest.
+        let passed = run.from > 0 && view.passing_at(item, run.from - 1).is_some();
+        if passed && (run.length as f64) < 0.5 * view.fps {
+            continue;
+        }
 
         let union_of = |pred: &dyn Fn(usize) -> bool| -> Rect {
             let mut x0 = f64::INFINITY;
@@ -442,9 +450,16 @@ pub fn safe_zone(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
                 safe_h.round() as i32
             ))
         } else if !together {
-            FixSpec::hint(
-                "Its places at rest span more than the safe zone; shorten its move or make it smaller.",
-            )
+            let over = |span: f64, room: f64| (span - room).round().max(0.0) as i32;
+            let (wide, tall) = (over(all.width(), safe_w), over(all.height(), safe_h));
+            let by = match (wide, tall) {
+                (wide, 0) => format!("{wide} px wider"),
+                (0, tall) => format!("{tall} px taller"),
+                _ => format!("{wide} px wider and {tall} px taller"),
+            };
+            FixSpec::hint(format!(
+                "Its places at rest are {by} together than the safe zone; shorten its move or make it smaller.",
+            ))
         } else {
             FixSpec::Move {
                 item_id: item.id.clone(),
@@ -455,13 +470,25 @@ pub fn safe_zone(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
             }
         };
 
+        let past = [
+            ("left", safe.x0 - out_box.x0),
+            ("top", safe.y0 - out_box.y0),
+            ("right", out_box.x1 - safe.x1),
+            ("bottom", out_box.y1 - safe.y1),
+        ];
+        let past: Vec<String> = (past.iter())
+            .filter(|(_, by)| *by > 0.5)
+            .map(|(side, by)| format!("{} px past the {side} edge", by.ceil() as i32))
+            .collect();
+
         findings.push(
             Finding::new(
                 "safe_zone",
                 persistence_severity(run),
                 format!(
-                    "{} is outside the safe zone ({zone_source}) from {}s to {}s, so a TV or app may cut or cover it.",
+                    "{} goes {} of the safe zone ({zone_source}) from {}s to {}s, so a TV or app may cut or cover it.",
                     ctx.format_item_name(Some(&item.name)),
+                    past.join(" and "),
                     sec(view.times[run.from]),
                     sec(view.times[run.to])
                 ),
@@ -766,7 +793,7 @@ pub fn glow_blob_pill(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> 
     ))]
 }
 
-/// `covered_layer`: a layer hidden for all its visible time by opaque layers above it (`rules/covered.js`).
+/// `covered_layer`: a layer hidden for all its visible time by opaque layers above it.
 pub fn covered_layer(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     const SOLID: f64 = 0.98;
     let can_cover = |item: &ViewItem| -> bool {
@@ -845,6 +872,7 @@ pub fn covered_layer(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
                     if (c.samples.opacity[idx] as f64) < SOLID
                         || c.samples.blur[idx] > 0.5
                         || c.samples.turn[idx].abs() > 0.01
+                        || crate::programs::see_through(view, c, idx)
                     {
                         return false;
                     }
@@ -911,7 +939,7 @@ pub fn covered_layer(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     findings
 }
 
-/// `type_covered`: type behind a cut-out subject covered >40% for >50% of its visible time (`rules/typeCovered.js`).
+/// `type_covered`: type behind a cut-out subject covered >40% for >50% of its visible time.
 pub fn type_covered(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let cutouts: Vec<&ViewItem> = view
         .items
@@ -999,7 +1027,7 @@ pub fn cut_off_at_rest(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding>
     let lag = (0.25 * view.fps).round().max(1.0) as usize;
     let mut findings = Vec::new();
 
-    // Port of `importantPictures(model, 0.08)` from `rules/polishShared.js:69-99`.
+    // Collect visually prominent picture layers (>= 8% frame coverage).
     let mut media_map: HashMap<&str, Vec<&ViewItem>> = HashMap::new();
     for item in &view.items {
         if matches!(item.kind.as_str(), "video" | "image") && !item.is_mask {
@@ -1163,14 +1191,14 @@ pub fn cut_off_at_rest(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding>
 
 // How close to symmetric counts as meant: within 3% of the frame's width and a tenth of the
 // thing's own width. Pictures within 6% of one size are a set, and a set's tiles are at least 4%
-// of the frame's shorter side each way (engine/quality/rules/layout.js).
+// of the frame's shorter side each way.
 const NEAR: f64 = 0.03;
 const NEAR_OWN: f64 = 0.1;
 const SAME: f64 = 0.06;
 const TILE_MIN: f64 = 0.04;
 const LOPSIDED_MOST: usize = 6;
 
-/// `Math.round` as JavaScript does it (a half goes up), so both engines name the same pixels.
+/// Rounds to the nearest integer with halves rounded toward +infinity.
 fn js_round(value: f64) -> f64 {
     (value + 0.5).floor()
 }
@@ -1478,7 +1506,7 @@ fn judge_row(
 
 /// `lopsided`: at a still moment, what is almost centered, level, the same size or evenly spaced
 /// is exactly so. Left and right only. Left-aligned text is not judged against a center line, and
-/// a text's allowance grows with its size (engine/quality/rules/layout.js has the reasons).
+/// a text's allowance grows with its size.
 pub fn lopsided(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let pieces: Vec<&ViewItem> = view
         .primary_items()
@@ -1650,4 +1678,218 @@ pub fn lopsided(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
         idx += step;
     }
     found.findings
+}
+
+#[derive(Clone, Copy)]
+struct SequentialTextEntry<'a> {
+    item: &'a ViewItem,
+    start: f64,
+    end: f64,
+    x0: f64,
+    y0: f64,
+    cx: f64,
+    x1: f64,
+    align: &'a str,
+}
+
+fn same_stamp_position(a: &SequentialTextEntry<'_>, b: &SequentialTextEntry<'_>) -> bool {
+    const TOL: f64 = 70.0;
+    if (a.y0 - b.y0).abs() > TOL {
+        return false;
+    }
+    if a.align == "center" && b.align == "center" {
+        (a.cx - b.cx).abs() <= TOL
+    } else if a.align == "right" && b.align == "right" {
+        (a.x1 - b.x1).abs() <= TOL
+    } else {
+        (a.x0 - b.x0).abs() <= TOL
+    }
+}
+
+fn is_marked_subtitle(item: &ViewItem, speech_timed: &HashSet<String>) -> bool {
+    if speech_timed.contains(&item.id) {
+        return true;
+    }
+    if matches!(item.role.as_deref(), Some("caption" | "subtitles")) {
+        return true;
+    }
+    let lower = item.name.to_ascii_lowercase();
+    lower.contains("caption") || lower.contains("subtitle")
+}
+
+/// `monotone_caption_layout`: blocks 4+ consecutive sequential text titles/callouts
+/// stamped at the same static corner or band position (within 70px in X and Y).
+pub fn monotone_caption_layout(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
+    let speech_timed = view.speech_timed();
+    let mut raw_entries: Vec<(SequentialTextEntry<'_>, bool, bool)> = Vec::new();
+
+    for item in &view.items {
+        if item.kind != "text" || item.is_mask || view.is_helper_layer(item) {
+            continue;
+        }
+        let Some(text) = item.text.as_deref() else {
+            continue;
+        };
+        if text.trim().is_empty() {
+            continue;
+        }
+        let mut first_vis: Option<usize> = None;
+        let mut last_vis = 0usize;
+        let mut peak_op = 0.0_f32;
+        let mut full_idxs: Vec<usize> = Vec::new();
+        for (i, &op) in item
+            .samples
+            .opacity
+            .iter()
+            .enumerate()
+            .take(view.times.len())
+        {
+            if op > 0.3 {
+                if first_vis.is_none() {
+                    first_vis = Some(i);
+                }
+                last_vis = i;
+                if op > peak_op {
+                    peak_op = op;
+                }
+                if op >= 0.8 {
+                    full_idxs.push(i);
+                }
+            }
+        }
+        let Some(first_idx) = first_vis else {
+            continue;
+        };
+        let visible_dur = (last_vis - first_idx + 1) as f64 / view.fps.max(1.0);
+        if visible_dur <= 0.0 {
+            continue;
+        }
+        let rep_idx = if !full_idxs.is_empty() {
+            full_idxs[full_idxs.len() / 2]
+        } else {
+            (first_idx..=last_vis)
+                .find(|&i| item.samples.opacity[i] >= peak_op - 1e-4)
+                .unwrap_or(first_idx)
+        };
+        let b = box_at(item, rep_idx);
+        let marked_sub = is_marked_subtitle(item, &speech_timed);
+        let word_count = text.split_whitespace().count();
+        let short_timed = visible_dur <= 6.0 && word_count <= 14;
+        raw_entries.push((
+            SequentialTextEntry {
+                item,
+                start: view.times[first_idx],
+                end: view.times[last_vis],
+                x0: b.x0,
+                y0: b.y0,
+                cx: (b.x0 + b.x1) * 0.5,
+                x1: b.x1,
+                align: item.text_align.as_deref().unwrap_or("left"),
+            },
+            marked_sub,
+            short_timed,
+        ));
+    }
+
+    let marked_short_count = raw_entries
+        .iter()
+        .filter(|(_, marked, short)| *marked && *short)
+        .count();
+    let ignore_marked_subtitles = marked_short_count >= 10 || speech_timed.len() >= 10;
+
+    // The numbers of a count are one title, its last one.
+    let counts = crate::counting::Counts::of(view);
+    let mut entries: Vec<SequentialTextEntry<'_>> = raw_entries
+        .into_iter()
+        .filter(|(_, marked, _)| !(ignore_marked_subtitles && *marked))
+        .filter(|(entry, _, _)| !counts.runs_past(entry.item, None))
+        .map(|(entry, _, _)| entry)
+        .collect();
+
+    if entries.len() < 4 {
+        return Vec::new();
+    }
+    entries.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.item.z.cmp(&b.item.z)));
+
+    // Group texts appearing within 0.3s into one simultaneous beat so stacked lines
+    // on a single title card do not count as consecutive captions.
+    let mut beats: Vec<Vec<SequentialTextEntry<'_>>> = Vec::new();
+    for entry in entries {
+        if let Some(last_beat) = beats.last_mut()
+            && (entry.start - last_beat[0].start).abs() < 0.3
+        {
+            last_beat.push(entry);
+        } else {
+            beats.push(vec![entry]);
+        }
+    }
+
+    if beats.len() < 4 {
+        return Vec::new();
+    }
+
+    // Track consecutive beat runs where each step sits within 70px of both the previous
+    // entry and the run's anchor position.
+    let mut active_runs: Vec<Vec<SequentialTextEntry<'_>>> = Vec::new();
+    let mut best_run: Vec<SequentialTextEntry<'_>> = Vec::new();
+
+    for beat in beats {
+        let mut next_runs: Vec<Vec<SequentialTextEntry<'_>>> = Vec::new();
+        for entry in beat {
+            let mut best_prev: Option<&Vec<SequentialTextEntry<'_>>> = None;
+            for run in &active_runs {
+                let anchor = &run[0];
+                let prev = run.last().unwrap();
+                if (entry.start - prev.start) >= 0.3
+                    && same_stamp_position(prev, &entry)
+                    && same_stamp_position(anchor, &entry)
+                    && best_prev.is_none_or(|cur| run.len() > cur.len())
+                {
+                    best_prev = Some(run);
+                }
+            }
+            let mut extended = match best_prev {
+                Some(run) => run.clone(),
+                None => Vec::new(),
+            };
+            extended.push(entry);
+            if extended.len() > best_run.len() {
+                best_run = extended.clone();
+            }
+            next_runs.push(extended);
+        }
+        active_runs = next_runs;
+    }
+
+    if best_run.len() < 4 {
+        return Vec::new();
+    }
+
+    let n = best_run.len();
+    let avg_x = best_run.iter().map(|e| e.x0).sum::<f64>() / n as f64;
+    let avg_y = best_run.iter().map(|e| e.y0).sum::<f64>() / n as f64;
+    let item_ids: Vec<String> = best_run.iter().map(|e| e.item.id.clone()).collect();
+    let start = sec(best_run[0].start);
+    let end = sec(best_run.last().unwrap().end);
+
+    vec![
+        Finding::new(
+            "monotone_caption_layout",
+            Severity::Error,
+            format!(
+                "{n} consecutive text titles are stamped at the same position ({avg_x:.0}, {avg_y:.0}) in \"{}\".",
+                view.scene_name
+            ),
+        )
+        .with_item(item_ids[0].clone())
+        .with_items(item_ids)
+        .with_span(start, end)
+        .with_measured(
+            format!("{n} consecutive text titles at ({avg_x:.0}, {avg_y:.0})"),
+            "< 4 consecutive text titles at the same stamp position",
+        )
+        .with_fix(FixSpec::hint(format!(
+            "Repetitive caption treadmill: {n} consecutive text titles are stamped at the same position ({avg_x:.0}, {avg_y:.0}). Put each line where its subject is, change how large it is with what it says, and leave shots without words."
+        ))),
+    ]
 }

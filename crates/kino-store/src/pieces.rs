@@ -1,5 +1,4 @@
-//! Workspace piece library (`<dataRoot>/pieces/`) and strict `.kinopiece` ZIP export/import,
-//! ported 1:1 from `backend/pieces.mjs`, `backend/piece-file.mjs`, and `engine/piece.js`.
+//! Workspace piece library (`<dataRoot>/pieces/`) and strict `.kinopiece` ZIP export/import.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File, OpenOptions};
@@ -9,8 +8,8 @@ use std::path::{Path, PathBuf};
 
 use chrono::Utc;
 use kino_schema::{
-    MAX_UPLOAD_BYTES, PIECE_DESCRIPTION_MAX, PIECE_FORMAT, PIECE_MAX_MEDIA, PIECE_NAME_MAX,
-    PIECE_VERSION, Piece, PieceCanvas, PieceKind, PieceMedia, parse_piece_value,
+    PIECE_DESCRIPTION_MAX, PIECE_FORMAT, PIECE_MAX_MEDIA, PIECE_NAME_MAX, PIECE_VERSION, Piece,
+    PieceCanvas, PieceKind, PieceMedia, parse_piece_value,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -27,7 +26,7 @@ use crate::media::{MediaLibrary, MediaProjectRef, MediaRecord, is_valid_media_id
 pub type PieceMediaCheck<'a> =
     &'a (dyn Fn(&str, &str, &[u8]) -> Result<BTreeMap<String, Value>, String> + Send + Sync);
 
-/// Strict archive limits for `.kinopiece` imports (`backend/piece-file.mjs`).
+/// Strict archive limits for `.kinopiece` imports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PieceFileLimits {
     pub max_entries: usize,
@@ -41,10 +40,10 @@ impl Default for PieceFileLimits {
     fn default() -> Self {
         Self {
             max_entries: 500,
-            max_media_files: PIECE_MAX_MEDIA,         // 400
-            max_media_bytes: MAX_UPLOAD_BYTES as u64, // 100 MiB
-            max_json_bytes: 8 * 1024 * 1024,          // 8 MiB
-            max_total_bytes: 400 * 1024 * 1024,       // 400 MiB
+            max_media_files: PIECE_MAX_MEDIA,   // 400
+            max_media_bytes: 400 * 1024 * 1024, // a clip may fill the archive
+            max_json_bytes: 8 * 1024 * 1024,    // 8 MiB
+            max_total_bytes: 400 * 1024 * 1024, // 400 MiB
         }
     }
 }
@@ -103,7 +102,7 @@ struct PieceFileManifestEntry {
     mime: String,
 }
 
-/// One-line summary of a piece matching `engine/piece.js pieceLine`.
+/// One-line summary of a piece.
 pub fn piece_line(piece: &Piece) -> String {
     let fonts = piece
         .media

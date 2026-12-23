@@ -15,11 +15,10 @@ use gpui::{
 };
 
 use crate::components::{
-    CrystalTone, OpticalMaterial, chevron_down_mark, crystal_button, crystal_button_words,
-    director_notes_mark, export_gate_mark, follow_reticle_mark, liquid_glass_pod,
-    liquid_glass_stage_pod, morphing_glass_control, optical_drop_shadows, optical_surface_backdrop,
-    page_shelter, pause_blades_mark, settings_sliders_mark, stage_edition_mark,
-    timeline_tracks_mark,
+    CrystalTone, OpticalMaterial, chevron_down_mark, crystal_button, director_notes_mark,
+    export_gate_mark, follow_reticle_mark, liquid_glass_pod, liquid_glass_stage_pod,
+    morphing_glass_control, optical_drop_shadows, optical_surface_backdrop, page_shelter,
+    pause_blades_mark, settings_sliders_mark, stage_edition_mark, timeline_tracks_mark,
 };
 use crate::motion::{
     SizeAxis, ease_size, key_fade, mix, presence_keep, presence_w, text_swap, tween, tween_on,
@@ -160,6 +159,7 @@ pub enum TopbarEvent {
     OpenCrewActivity,
     ToggleRenderMenu,
     OpenRenders,
+    ToggleRecorderPopover,
     StopRecording,
     OpenNeeds,
     HoverControl(&'static str, bool),
@@ -214,6 +214,7 @@ pub fn render_topbar_with_fullscreen(
             TopbarEvent::ToggleHold
             | TopbarEvent::ToggleShare
             | TopbarEvent::CycleStageEdition
+            | TopbarEvent::ToggleRecorderPopover
             | TopbarEvent::StopRecording
             | TopbarEvent::HoverControl(_, _) => {}
         },
@@ -979,37 +980,14 @@ where
         needs.when(t < 1.0, |pill| pill.opacity(t))
     }));
 
-    let on_stop_rec = on_event.clone();
-    let mins = state.recording_elapsed_secs / 60;
-    let secs = state.recording_elapsed_secs % 60;
-    // The clock ticks every second, so it sits in a box that holds its room instead of
-    // cross-fading or nudging the words beside it.
-    let rec_words = div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(4.0))
-        .child("REC")
-        .child(
-            div()
-                .min_w(px(42.0))
-                .flex()
-                .justify_center()
-                .child(format!("{mins:02}:{secs:02}")),
-        )
-        .child("Stop");
-    let rec = crystal_button_words(
-        "topbar-recording-stop",
-        rec_words,
-        CrystalTone::Crimson,
-        POD_H,
+    let on_rec = on_event.clone();
+    let rec_pod = crate::recorder_popover::render_topbar_record_pod(
+        state,
         theme,
-    )
-    .font_family(fonts.display.clone())
-    .on_click(move |_, window, cx| on_stop_rec(TopbarEvent::StopRecording, window, cx));
-    right = right.child(presence_w("topbar-rec-in", state.recording, move |t| {
-        rec.when(t < 1.0, |pill| pill.opacity(t))
-    }));
+        fonts,
+        move |_, window, cx| on_rec(TopbarEvent::ToggleRecorderPopover, window, cx),
+    );
+    right = right.child(rec_pod);
 
     right
         .child(render_export_pod(

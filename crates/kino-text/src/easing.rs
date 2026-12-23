@@ -1,13 +1,16 @@
 //! Easing curves, exact bounce breakpoints, and text-unit timing / range selectors.
 //!
-//! Ported 1:1 from `engine/easing.js` and `engine/textTiming.js` so `counter.rs`
-//! and `text_change.rs` are self-contained and match kino's JS engine bit-for-bit.
+//! Text range selector math is ported from ArtCraft EffectCraft
+//! (`effectcraft/crates/text/src/selectors.rs`), and spring and back-out easings are ported from
+//! ArtCraft FilmCraft (`filmcraft/crates/render/src/transitions/motion.rs`: `spring`, `back_out`),
+//! <https://github.com/storytold>, MIT OR Apache-2.0, Copyright (c) the ArtCraft authors
+//! (`assets/licenses/artcraft-LICENSE-MIT.txt`).
 
 use std::f64::consts::PI;
 
 use serde::{Deserialize, Serialize};
 
-/// Supported easing curves, mirroring `engine/easing.js`.
+/// Supported easing curves.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Easing {
@@ -298,9 +301,7 @@ fn bounce_at(time: f64, intensity: f64) -> f64 {
     1.0 - depth * 4.0 * progress * (1.0 - progress)
 }
 
-/// Exact interval boundaries where known curves change direction; `None` otherwise.
-///
-/// Mirrors `easingBreakpoints` in `engine/easing.js` (exact bounce breakpoints).
+/// Exact interval boundaries where known curves change direction (exact bounce breakpoints); `None` otherwise.
 pub fn easing_breakpoints(easing: &Easing, intensity: u8) -> Option<Vec<f64>> {
     if !matches!(easing, Easing::Named(NamedEasing::Bounce)) {
         return None;
@@ -493,7 +494,7 @@ pub fn easing_at(easing: &Easing, time: f64, intensity: u8) -> f64 {
 }
 
 // ---------------------------------------------------------------------------
-// Text unit timing & range selectors (ported from engine/textTiming.js)
+// Text unit timing & range selectors
 // ---------------------------------------------------------------------------
 
 /// Unit reveal/stagger order.
@@ -552,7 +553,7 @@ impl SweepValue {
     }
 }
 
-/// Range selector specification, mirroring `engine/textTiming.js`.
+/// Range selector specification for staggered text timing.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TextRangeSelector {
     #[serde(default)]
@@ -603,7 +604,7 @@ impl Default for TextRangeSelector {
     }
 }
 
-/// SplitMix64 step, matching `textTiming.js` `splitmix`.
+/// SplitMix64 step.
 fn splitmix64(mut x: u64) -> u64 {
     x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
     let mut z = x;
@@ -619,7 +620,7 @@ fn hash3(a: u64, b: u64, c: u64) -> u64 {
     )
 }
 
-/// Smooth 1D value noise in `[-1.0, 1.0]`, matching `textTiming.js` `noise1`.
+/// Smooth 1D value noise in `[-1.0, 1.0]`.
 pub fn noise1(x: f64, seed: u64, channel: u64) -> f64 {
     let i = x.floor() as i64;
     let f = x - (i as f64);
@@ -632,7 +633,7 @@ pub fn noise1(x: f64, seed: u64, channel: u64) -> f64 {
     a + (b - a) * (f * f * f * (f * (f * 6.0 - 15.0) + 10.0))
 }
 
-/// Wiggly selector value in `[-1.0, 1.0]`, matching `textTiming.js` `wigglyValue`.
+/// Wiggly selector value in `[-1.0, 1.0]`.
 pub fn wiggly_value(tau: f64, i: usize, correlation: f64, seed: u64) -> f64 {
     let shared = noise1(tau, seed, 0);
     let along = (i as f64) * 0.61;
@@ -647,7 +648,7 @@ pub fn wiggly_value(tau: f64, i: usize, correlation: f64, seed: u64) -> f64 {
     (c * shared + (1.0 - c) * own.clamp(-1.0, 1.0)).clamp(-1.0, 1.0)
 }
 
-/// Seeded permutation of `0..n`, matching `textTiming.js` `randomOrder`.
+/// Seeded permutation of `0..n`.
 pub fn random_order(n: usize, seed: u64) -> Vec<usize> {
     let mut p: Vec<usize> = (0..n).collect();
     if n <= 1 {
@@ -695,7 +696,7 @@ pub fn order_position(order: TextUnitOrder, seed: u64, index: usize, units: usiz
     }
 }
 
-/// Delay before unit `index` of `count`, mirroring `unitDelay` in `textTiming.js`.
+/// Delay before unit `index` of `count`.
 #[allow(clippy::too_many_arguments)]
 pub fn unit_delay(
     stagger: f64,
@@ -734,7 +735,7 @@ pub fn unit_delay(
     }
 }
 
-/// Maximum delay before the last unit, mirroring `totalUnitDelay` in `textTiming.js`.
+/// Maximum delay before the last unit.
 pub fn total_unit_delay(stagger: f64, order: TextUnitOrder, has_range: bool, count: usize) -> f64 {
     if has_range {
         return 0.0;
@@ -751,7 +752,7 @@ pub fn total_unit_delay(stagger: f64, order: TextUnitOrder, has_range: bool, cou
     stag * (order_span(order, units) as f64)
 }
 
-/// Shape profile value over `[0, 1]`, matching `shapeValue` in `textTiming.js`.
+/// Shape profile value over `[0, 1]`.
 pub fn shape_value(shape: RangeShape, f: f64) -> f64 {
     match shape {
         RangeShape::RampUp => f.clamp(0.0, 1.0),
@@ -773,7 +774,7 @@ pub fn shape_value(shape: RangeShape, f: f64) -> f64 {
     }
 }
 
-/// Ease High/Low cubic Bezier remap, matching `easeSelection` in `textTiming.js`.
+/// Ease High/Low cubic Bezier remap.
 pub fn ease_selection(value: f64, high: f64, low: f64) -> f64 {
     if high == 0.0 && low == 0.0 {
         return value;

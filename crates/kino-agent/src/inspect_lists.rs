@@ -1,5 +1,4 @@
-//! The `inspect` target forms beyond plain names (`backend/agent/service-check.mjs` inspect,
-//! `inspect.mjs`, `cue-list.mjs`): the target aliases and the bracket-aware comma split,
+//! Extended `inspect` target forms beyond plain names: target aliases, bracket-aware comma split,
 //! `speech:<layer>[file,from=N]` transcripts, filtered `cues[kind=..,from=..,to=..]`, selectors
 //! (`text[fontSize>40]`, `*[name~=title]`, `animation[kind=in]`, `s2 rectangle`) and globs
 //! (`msg-*`, `msg-2.*`).
@@ -26,13 +25,13 @@ const MAX_NAMED: usize = 200;
 pub(crate) const INSPECT_CHARS: usize = 12_000;
 const MAX_REPEAT: usize = 20;
 /// One transcript's share of an answer, all transcripts' share, and the least worth starting
-/// another one with (`service-help.mjs` SPEECH_BUDGET_ONE, SPEECH_BUDGET, SPEECH_BUDGET_MIN).
+/// another one with (character budgets for speech transcript inspection).
 const SPEECH_BUDGET_ONE: usize = 10_000;
 const SPEECH_BUDGET: usize = 15_000;
 const SPEECH_BUDGET_MIN: usize = 2_000;
 /// Characters of cue names and times one answer lists (`CUE_TEXT_BUDGET`).
 const CUE_TEXT_BUDGET: usize = 10_000;
-/// `engine/qualityFields.js` CUE_KINDS, in listing order.
+/// Supported cue kinds in canonical listing order.
 const CUE_KINDS: [&str; 6] = ["marker", "beat", "onset", "accent", "word", "line"];
 const LAYER_TYPES: [&str; 11] = [
     "rectangle",
@@ -567,7 +566,7 @@ struct Selector {
 
 const OPERATORS: [&str; 7] = ["!=", ">=", "<=", "~=", "=", ">", "<"];
 
-/// `[key op value]` groups, as the original's CONDITION regex reads them.
+/// Parses selector `[key op value]` condition groups.
 fn parse_conditions(text: &str) -> Option<Vec<Condition>> {
     let mut out = Vec::new();
     let mut rest = text;
@@ -611,7 +610,7 @@ fn parse_selector(target: &str) -> Option<Selector> {
         let conditions = parse_conditions(condition_text)?;
         Some((kind.to_string(), condition_text.to_string(), conditions))
     };
-    // The scene prefix is tried first, as the original's pattern does.
+    // Try matching a scene prefix first.
     let with_scene = text
         .split_once(char::is_whitespace)
         .and_then(|(scene, body)| {
@@ -695,7 +694,8 @@ fn condition_holds(object: &Value, conditions: &[Condition]) -> bool {
     })
 }
 
-fn glob(pattern: &str) -> impl Fn(&str) -> bool {
+/// Whether a text is what `pattern` (with * and ?) names, in either case.
+pub(crate) fn glob(pattern: &str) -> impl Fn(&str) -> bool {
     let pattern: Vec<char> = pattern.to_lowercase().chars().collect();
     move |text: &str| {
         let text: Vec<char> = text.to_lowercase().chars().collect();
@@ -935,8 +935,7 @@ mod tests {
         );
     }
 
-    /// The same scene, words and peaks as a hand-run of `backend/agent/cut-list.mjs` cutListText,
-    /// whose answers these are.
+    /// Verifies canonical cut-list output for a scene with speech words and waveform peaks.
     #[test]
     fn cut_list_matches_the_original() {
         use crate::cut_list::{Heard, SoundLevels, cut_list_text};

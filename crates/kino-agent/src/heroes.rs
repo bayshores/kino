@@ -1,5 +1,5 @@
-//! look {mode:"heroes"}: a project's hero moments, ranked before the story is written
-//! (`footage/heroes.mjs` and `heroesLook` in `service-look-clips.mjs`). Editors pick the best
+//! `look {mode:"heroes"}`: ranks a project's hero moments before the story is written.
+//! Editors pick the best
 //! moments first and put them on the song's pivots; this ranks them by measured signals only.
 //!
 //! 1. `file_moments`: from one clip's footage measure (`footage_measure`: 4 samples a second and
@@ -707,7 +707,7 @@ pub(crate) fn rank_heroes(files: &[HeroFile], most: usize, per_file: Option<usiz
     picked
 }
 
-/// Seconds with one decimal as JavaScript's toFixed(1) writes them (a tie rounds up).
+/// Formats seconds to one decimal place with halves rounded toward +infinity.
 fn fixed1(t: f64) -> String {
     let quarter = t * 4.0;
     if quarter.fract() == 0.0 && (quarter as i64) % 2 != 0 && t > 0.0 {
@@ -1333,8 +1333,11 @@ pub(crate) async fn look_heroes(
                 number(record, "duration")?,
             );
             // No 4K decoding: a clip over 1080p kept from an older measure gets no strip.
-            (size.0 > 0.0 && size.1 > 0.0 && size.2 > 0.0 && size.0.max(size.1) <= 1920.0)
-                .then(|| (hero.clone(), size))
+            (size.0 > 0.0
+                && size.1 > 0.0
+                && size.2 > 0.0
+                && !crate::footage_measure::over_1080p(size.0, size.1))
+            .then(|| (hero.clone(), size))
         })
         .collect();
     let media = StageMedia::new(svc.media());

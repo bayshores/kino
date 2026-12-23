@@ -1,4 +1,4 @@
-//! Fair pairs for `look {mode:"versus"}`, as the original's versus.mjs: like next to like. Each
+//! Fair moment pairing for `look {mode:"versus"}`: compares like next to like. Each
 //! row is a moment of the edit beside a reference moment at the matching place in the video
 //! ([`pick_rows`], [`place_moment`]): the opening beside their opening, the loudest change (the
 //! heaviest song cue, else the song shape's) beside theirs (`heard.change`), the ending beside
@@ -7,8 +7,8 @@
 //! for pairs of the same kind and for pinned pairs.
 //!
 //! Kinds: app, type (type on a plain frame), footage, device (a phone in hand) and end (the end
-//! card). A board shot's kind comes from what it holds (movePicks.js shotKinds); a frame without a
-//! board, and every reference moment, is read from its pixels (fingerprint.mjs pixelStats). A
+//! card). A board shot's kind comes from what it holds; a frame without a board, and every
+//! reference moment, is classified from its pixels. A
 //! reference moment here is the moment frame of one of its strips (the 4th of 6).
 
 use std::collections::HashMap;
@@ -21,7 +21,7 @@ use regex_lite::Regex;
 /// What each kind is called in a row (KIND_WORDS).
 pub(crate) fn kind_words(kind: &str) -> &'static str {
     match kind {
-        "app" => "app recording",
+        "app" => "app or flat graphics",
         "type" => "type on a plain frame",
         "device" => "phone in hand",
         "end" => "end card",
@@ -42,7 +42,7 @@ const APP_SHARP: f64 = 700.0;
 /// A plain frame in the last share of the edit is its end card.
 const END_SHARE: f64 = 0.85;
 /// Gaps worth saying: the hero's share of the frame apart by this much; contrast apart by this
-/// ratio and amount (motionPixels.js CONTRAST_GAP, CONTRAST_RATIO).
+/// ratio and amount.
 const FILL_GAP: f64 = 0.2;
 const CONTRAST_GAP: f64 = 0.05;
 const CONTRAST_RATIO: f64 = 1.5;
@@ -104,7 +104,7 @@ fn box_average(source: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
     out
 }
 
-/// The softness and accent of RGBA pixels (versus.mjs softAccent).
+/// The softness and accent of RGBA pixels.
 pub(crate) fn soft_accent(rgba: &[u8], width: usize, height: usize) -> SoftAccent {
     let scale = (SOFT_AREA / (width * height).max(1) as f64).sqrt().min(1.0);
     let w = ((width as f64 * scale).round() as usize).max(8);
@@ -177,7 +177,7 @@ pub(crate) fn soft_accent(rgba: &[u8], width: usize, height: usize) -> SoftAccen
     }
 }
 
-/// The upper middle of the finite values (versus.mjs middle).
+/// The upper middle of the finite values.
 fn middle(values: impl Iterator<Item = f64>) -> Option<f64> {
     let mut list: Vec<f64> = values.filter(|v| v.is_finite()).collect();
     list.sort_by(f64::total_cmp);
@@ -194,8 +194,12 @@ fn span_text(low: f64, high: f64, show: impl Fn(f64) -> String) -> String {
 
 /// The softness and accent lines of look versus (softAccentLines): the edit's frames against
 /// each reference's (one list per reference; its median counts). A measure, never a gate. Empty
-/// when either side has no frames.
-pub(crate) fn soft_accent_lines(mine: &[SoftAccent], refs: &[Vec<SoftAccent>]) -> Vec<String> {
+/// when either side has no frames. `glows`: whether the edit has a glow to lower.
+pub(crate) fn soft_accent_lines(
+    mine: &[SoftAccent],
+    refs: &[Vec<SoftAccent>],
+    glows: bool,
+) -> Vec<String> {
     let theirs: Vec<&Vec<SoftAccent>> = refs.iter().filter(|list| !list.is_empty()).collect();
     if mine.is_empty() || theirs.is_empty() {
         return Vec::new();
@@ -251,7 +255,11 @@ pub(crate) fn soft_accent_lines(mine: &[SoftAccent], refs: &[Vec<SoftAccent>]) -
     let tail = if brighter {
         format!(
             ": brighter than theirs. One call: {}",
-            if wider { DIM_GLOW_CALL } else { DIM_COLOR_CALL }
+            if wider && glows {
+                DIM_GLOW_CALL
+            } else {
+                DIM_COLOR_CALL
+            }
         )
     } else if dimmer {
         ": quieter than theirs.".to_string()
@@ -274,7 +282,7 @@ const SHARP_H: usize = 90;
 const CELL_COLS: usize = 16;
 const CELL_ROWS: usize = 9;
 
-/// Plain numbers from an image's RGBA pixels (versus.mjs frameStats).
+/// Plain numbers from an image's RGBA pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub(crate) struct FrameStats {
     pub plain: bool,
@@ -286,7 +294,7 @@ pub(crate) struct FrameStats {
     pub soft: SoftAccent,
 }
 
-/// The stats of RGBA pixels: the 16 x 9 cells and the sharpness of fingerprint.mjs pixelStats on
+/// Computes RGBA frame stats (16 x 9 luma cells and sharpness) on
 /// a 160 x 90 gray copy, then the plain, skin, flat, hero fill and contrast numbers.
 pub(crate) fn frame_stats(rgba: &[u8], width: usize, height: usize) -> FrameStats {
     let mut gray = vec![0f32; SHARP_W * SHARP_H];
@@ -424,7 +432,7 @@ pub(crate) fn edit_pixel_kind(stats: &FrameStats, share: f64) -> &'static str {
 }
 
 /// Stats of reference moment frames, by file, size and modified time (4000 at most, then all
-/// forgotten, as the original's versusStatsCache), so a second versus reads no picture twice.
+/// cleared), so repeated versus calls do not reread unchanged frames.
 type StillStats = HashMap<PathBuf, (u64, u128, FrameStats)>;
 static STILL_STATS: LazyLock<Mutex<StillStats>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 const STILL_STATS_KEPT: usize = 4000;
@@ -484,7 +492,7 @@ static DEVICE_WORDS: LazyLock<Regex> = LazyLock::new(|| {
 });
 static NAME_WORDS: LazyLock<Regex> =
     LazyLock::new(|| re(r"(?i)\b(logo|wordmark|title|brand|product name|name card)\b"));
-/// A board move's pin (board.js MOVE_REF): `phone-film@3.13` or `yt:<id>@12`.
+/// A board move's pin: `phone-film@3.13` or `yt:<id>@12`.
 static MOVE_REF: LazyLock<Regex> =
     LazyLock::new(|| re(r"(?i)^(?:yt:)?([a-z0-9][a-z0-9_-]{0,47})@(\d{1,4}(?:\.\d{1,2})?)$"));
 
@@ -525,8 +533,7 @@ fn shows_app(shot: &BoardShot, name: Option<&str>) -> bool {
         || (shot.media != "none" && APP_WORDS.is_match(&words_of(shot)))
 }
 
-/// A board shot's kind from what it holds (versus.mjs boardShotKind over movePicks.js
-/// shotKinds); `name` gives a media src's file name.
+/// Classifies a board shot's kind from its contents; `name` resolves a media src to its file name.
 pub(crate) fn board_shot_kind(
     board: &Board,
     index: usize,
@@ -600,7 +607,7 @@ pub(crate) fn mark_end_card(moments: &mut [RefMoment]) {
 }
 
 /// The saved reference a board key names: saved with that key, or with that id, else the only
-/// one whose title or channel has every word of the key (judge.mjs refForKey).
+/// one whose title or channel has every word of the key.
 pub(crate) fn ref_for_key<'a>(refs: &'a [VersusRef], key: &str) -> Option<&'a VersusRef> {
     let want = key.trim().to_lowercase();
     let exact = refs.iter().find(|r| {
@@ -640,7 +647,7 @@ pub(crate) struct Pin {
 /// A pinned still farther than this from the pinned second is said in the row.
 const PIN_NEAR: f64 = 0.6;
 
-/// The board's pins (judge.mjs pinnedPairs): each shot whose move.ref names a saved reference
+/// The board's pins: each shot whose move.ref names a saved reference
 /// with moments, at the moment nearest the pinned second. Also the pins no saved reference
 /// matched (`missing`) and those whose reference has no moments yet (`waiting`).
 pub(crate) fn pinned_pairs(
@@ -1342,9 +1349,17 @@ mod tests {
         let lines = soft_accent_lines(
             &[soft(0.5, 0.05, 250.0)],
             &[vec![soft(0.3, 0.01, 200.0)], vec![soft(0.35, 0.02, 210.0)]],
+            true,
         );
         assert!(lines[0].starts_with("softness: edge sharpness 0.50 (share of edge contrast within 1 px, 640x360 luma copy), your 2 saved references 0.30 to 0.35: sharper than theirs. One call: blur"), "{lines:?}");
         assert!(lines[1].starts_with("accent: 5% of the frame bright and saturated, brightest saturated region 250 of 255; your 2 saved references 1% to 2%, region 200 to 210: brighter than theirs. One call: lower the glow"), "{lines:?}");
+        // Nothing glows: only the color itself can be darker.
+        let flat = soft_accent_lines(
+            &[soft(0.3, 0.05, 250.0)],
+            &[vec![soft(0.3, 0.01, 200.0)]],
+            false,
+        );
+        assert!(!flat[1].contains("glow"), "{flat:?}");
         // A flat red frame is a plain type frame; a dark frame with a skin-colored half is footage.
         let red: Vec<u8> = [255, 0, 0, 255].repeat(320 * 180);
         let stats = frame_stats(&red, 320, 180);

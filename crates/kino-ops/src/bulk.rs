@@ -1,5 +1,5 @@
-//! Bounded CSV parser/writer with formula-injection protection (`engine/csv.js`)
-//! and Bulk Create variant scene planning/application (`engine/bulkCreate.js`).
+//! Bounded CSV parser/writer with formula-injection protection
+//! and Bulk Create variant scene planning/application.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -120,7 +120,7 @@ fn finish_cell(value: &str, line: usize) -> Result<String, OpsError> {
     Ok(cell)
 }
 
-/// Parse a bounded CSV document whose first record is the header (`engine/csv.js`).
+/// Parse a bounded CSV document whose first record is the header.
 ///
 /// Preserves quoted newlines verbatim, handles CRLF/LF/CR record endings, auto-detects `,` vs `;`,
 /// strips UTF-8 BOM, and reverses spreadsheet formula-injection apostrophe protection.
@@ -375,7 +375,7 @@ pub fn write_csv(rows: &[Vec<String>], bom: bool) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// Bulk Create (`engine/bulkCreate.js`)
+// Bulk Create
 // ---------------------------------------------------------------------------
 
 /// Kind of layer fillable from a Bulk Create CSV column.
@@ -955,7 +955,7 @@ fn build_row_overrides(
     component_overrides_with_patch(&inst_with_overrides, &scenes_by_id, &patch, false)
 }
 
-/// Plan a Bulk Create pass from CSV header and rows (`engine/bulkCreate.js planBulkCreate`).
+/// Plan a Bulk Create pass from CSV header and rows.
 pub fn plan_bulk_create(
     document: &Document,
     base_scene_id: &str,
@@ -1194,7 +1194,7 @@ pub fn plan_bulk_create(
     })
 }
 
-/// Apply a planned Bulk Create pass to produce a new `Document` (`engine/bulkCreate.js applyBulkCreate`).
+/// Apply a planned Bulk Create pass to produce a new `Document`.
 pub fn apply_bulk_create(
     document: &Document,
     plan: &BulkCreatePlan,

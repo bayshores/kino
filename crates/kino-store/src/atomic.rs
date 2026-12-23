@@ -145,8 +145,8 @@ pub fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<FileStamp> {
 }
 
 /// Atomically write `bytes` to `target` without per-call kernel `F_FULLFSYNC` or directory
-/// `fsync`, matching Node's `agent/state.mjs` and `agent/dashboard.mjs` atomic write path for
-/// ephemeral agent bookkeeping (`agent/projects/*.json`, `agent/dashboard.json`, etc.).
+/// `fsync`, used as the fast atomic write path for ephemeral agent bookkeeping
+/// (`agent/projects/*.json`, `agent/dashboard.json`, etc.).
 ///
 /// Preserves all security and crash-consistency guarantees:
 /// - Ensures parent directory exists (`0o700`) and rejects symlinked parent or target paths.
@@ -335,7 +335,7 @@ pub fn current_uid() -> u32 {
     unsafe { getuid() }
 }
 
-/// Percent-encode a string identically to JavaScript's `encodeURIComponent`.
+/// Percent-encode a URI component string (UTF-8 bytes except unreserved URL characters as `%XX`).
 pub fn percent_encode_component(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for byte in input.as_bytes() {
@@ -395,7 +395,7 @@ fn hex_nibble(b: u8) -> Option<u8> {
     }
 }
 
-/// Bounded LRU map matching JS `Map` delete-and-reinsert eviction semantics.
+/// Bounded LRU map with delete-and-reinsert eviction semantics.
 #[derive(Debug, Clone)]
 pub struct LruMap<K, V> {
     capacity: usize,

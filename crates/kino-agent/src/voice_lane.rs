@@ -1,5 +1,5 @@
 //! The spoken sentences of a document for the app's timeline voice lane, as the original reads
-//! them (`backend/agent/service-live.mjs` voiceSentences): each visible voice's kept transcript
+//! them: each visible voice's kept transcript
 //! (the one beside its media file), its heard words placed in scene time, split into sentences
 //! at . ? ! or ... (before closing quotes) or at a pause. Never transcribes: a voice without a
 //! kept transcript has no sentences here.

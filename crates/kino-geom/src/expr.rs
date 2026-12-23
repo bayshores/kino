@@ -1,6 +1,5 @@
-//! Safe recursive-descent math expression parser and evaluator.
-//!
-//! Ports `engine/expression.js` with constant folding, depth/step limits, seeded hash and value noise.
+//! Safe recursive-descent math expression parser and evaluator with constant folding,
+//! depth/step limits, seeded hashing, and value noise.
 
 use std::collections::{HashMap, HashSet};
 
@@ -129,7 +128,7 @@ fn is_valid_ident(name: &str) -> bool {
     chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-// --- Seeded lattice noise matching expression.js ---
+// --- Seeded lattice noise ---
 
 #[inline]
 fn lattice(state: u32, ix: i32, iy: i32, iz: i32) -> f64 {
@@ -139,7 +138,7 @@ fn lattice(state: u32, ix: i32, iy: i32, iz: i32) -> f64 {
     (h as f64) * TO_UNIT
 }
 
-/// 2D seeded value noise in `[0.0, 1.0)` matching `expression.js` `noise2`.
+/// 2D seeded value noise in `[0.0, 1.0)`.
 pub fn expr_noise2(state: u32, x: f64, y: f64) -> f64 {
     let fx_f = x.floor();
     let fy_f = y.floor();
@@ -155,7 +154,7 @@ pub fn expr_noise2(state: u32, x: f64, y: f64) -> f64 {
     top + (c + (d - c) * tx - top) * ty
 }
 
-/// 3D seeded value noise in `[0.0, 1.0)` matching `expression.js` `noise3`.
+/// 3D seeded value noise in `[0.0, 1.0)`.
 pub fn expr_noise3(state: u32, x: f64, y: f64, z: f64) -> f64 {
     let fx_f = x.floor();
     let fy_f = y.floor();
@@ -842,8 +841,7 @@ impl CompiledExpression {
     }
 }
 
-/// Compiles a safe math expression with the given allowed `inputs` and noise/hash `seed`,
-/// matching `engine/expression.js` `compileExpression`.
+/// Compiles a safe math expression with the given allowed `inputs` and noise/hash `seed`.
 pub fn compile_expression(
     source: &str,
     inputs: &[&str],

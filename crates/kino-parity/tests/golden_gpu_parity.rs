@@ -31,8 +31,8 @@ use serde_json::Value;
 const GOLDEN_LUT_KEY: &str = "/api/media/00000000-0000-4000-8000-00000000c0be.cube";
 const CHANNEL_TOLERANCE: u8 = 8;
 
-/// Synthesizes the exact deterministic golden video, GIF, subject cut-out, and inline data-URI
-/// images defined in `tests/golden/media.mjs` and `tests/golden/scenes.mjs`.
+/// Synthesizes deterministic golden video, GIF, subject cut-out, and inline data-URI
+/// images for GPU parity tests.
 struct GoldenMediaSource {
     video_frames: Vec<ExternalRgbaFrame>,
     subject_frames: Vec<ExternalRgbaFrame>,
@@ -91,7 +91,7 @@ impl GoldenMediaSource {
             gif_frames.push(make_ext_frame(width, height, rgba, 0x3000 + frame as u64));
         }
 
-        // Exact tiltedPicture formula from tests/golden/scenes.mjs.
+        // Deterministic tilted picture fixture formula.
         let tw = 200u32;
         let th = 120u32;
         let mut tilted_rgba = Vec::with_capacity((tw * th * 4) as usize);
@@ -171,7 +171,7 @@ impl ExternalLayerSource for GoldenMediaSource {
     }
 }
 
-/// Builds the exact 9-point 3D `.cube` LUT defined in `tests/golden/media.mjs`.
+/// Builds the deterministic 9-point 3D `.cube` LUT for golden GPU tests.
 fn build_golden_lut() -> CubeLut {
     let size = 9usize;
     let mut table = Vec::with_capacity(size * size * size * 3);
@@ -251,11 +251,7 @@ fn register_golden_fonts(reg: &mut FontRegistry) {
     }
 
     for (file, family, weight) in [
-        (
-            "BricolageGrotesque-Variable.ttf",
-            "Bricolage Grotesque",
-            600.0,
-        ),
+        ("PlusJakartaSans-SemiBold.ttf", "Plus Jakarta Sans", 600.0),
         ("DMMono-Regular.ttf", "DM Mono", 400.0),
         ("DMMono-Medium.ttf", "DM Mono", 500.0),
         ("JetBrainsMono-Regular.ttf", "JetBrains Mono", 400.0),

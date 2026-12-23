@@ -1,7 +1,5 @@
 //! Edit ops that read the document before they know what to change: `set_font` and
-//! `pick_variant`. Each turns into plain engine ops that `kino_ops::apply_operations` applies.
-//! Port of `set_font` in `backend/agent/service-edit.mjs` and of `pick_variant` in
-//! `backend/agent/blocks.mjs`.
+//! `pick_variant`. Each expands into plain engine ops that `kino_ops::apply_operations` applies.
 
 use kino_schema::{Document, Layer, LayerType, Scene};
 use kino_text::{FontRegistry, FontStyle};

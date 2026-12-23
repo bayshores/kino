@@ -1,7 +1,5 @@
 //! Stem-free spectral-flux onset, tempo, beat, and bar-grid detection, plus `detect_beats`
 //! cue generation and retime cue tracking.
-//!
-//! Ported 1:1 from `engine/beatDetection.js`, `engine/songBars.js`, and `engine/beatCues.js`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::f64::consts::PI;
@@ -19,9 +17,9 @@ use crate::common::{
     with_cues,
 };
 
-// ---------------------------------------------------------------- beatDetection.js constants
+// ---------------------------------------------------------------- Beat detection constants
 
-pub const BEAT_ANALYSIS_VERSION: u32 = 8;
+pub const BEAT_ANALYSIS_VERSION: u32 = 9;
 pub const MIN_BPM: f64 = 60.0;
 pub const MAX_BPM: f64 = 200.0;
 pub const CONFIDENT: f64 = 0.5;
@@ -34,15 +32,21 @@ const NEARBY_SECONDS: f64 = 4.0;
 const FIT_SPAN: f64 = 60.0;
 const LATE_SECONDS: f64 = 0.04;
 const FASTER: f64 = 0.85;
+const THREE_TWO_RAW: f64 = 0.8;
+const THREE_TWO_SUPPORT: f64 = 0.75;
+const THREE_TWO_PULSE: f64 = 1.01;
 const HALVE: f64 = 0.7;
 const DOUBLE: f64 = 0.15;
+/// The hits between the beats count as beats of a tempo twice as fast when they have this share of
+/// the beats' power (-10 dB); quieter ones are hats and ghost notes.
+const BETWEEN_POWER: f64 = 0.1;
 
-// songBars.js constants
+// Song bar constants
 const BEATS_PER_BAR: usize = 4;
 const ONSET_REACH: f64 = 0.035;
 const ONSET_SHARE: f64 = 0.5;
 
-// beatCues.js constants
+// Beat cue constants
 const ACCENT_FLOOR: f64 = 0.3;
 const PHRASE_BARS: usize = 8;
 const BARS_PER_ACCENT: f64 = 4.0;
@@ -112,7 +116,7 @@ pub struct SongSection {
     pub bar: Option<usize>,
 }
 
-/// Measured bar lines of a song (`songBars.js barLines`).
+/// Measured bar lines of a song.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BarLinesResult {
@@ -122,7 +126,7 @@ pub struct BarLinesResult {
     pub downbeat: f64,
 }
 
-/// Constant bar grid for `plan_fit_music` (`fitMusic.js barGrid`).
+/// Constant bar grid for `plan_fit_music`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BarGrid {
@@ -148,7 +152,7 @@ pub struct PlacedOnset {
     pub rank: Option<u32>,
 }
 
-/// Parameters for `detect_beats` (`engine/beatCues.js applyDetectBeats`).
+/// Parameters for `detect_beats`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DetectBeatsOp {
@@ -672,7 +676,7 @@ fn tempo_bell(bpm: f64) -> f64 {
     (-0.5 * x * x).exp()
 }
 
-fn pulse(curve: &[f64], lag: f64, span: usize) -> (f64, f64) {
+fn pulse(curve: &[f64], lag: f64, span: usize) -> (f64, f64, usize) {
     let places = lag.round().max(1.0) as usize;
     let near = |x: f64| {
         lerp_at(curve, x - 1.0)
@@ -681,30 +685,36 @@ fn pulse(curve: &[f64], lag: f64, span: usize) -> (f64, f64) {
     };
     let mut on = 0.0;
     let mut between = 0.0;
+    let mut ticks = 0usize;
     let mut from = 0usize;
     while from + span <= curve.len() {
         let mut best_on = -1.0_f64;
         let mut best_between = 0.0_f64;
+        let mut best_ticks = 0usize;
         for phase in 0..places {
             let mut on_sum = 0.0;
             let mut between_sum = 0.0;
+            let mut count = 0usize;
             let mut t = (from + phase) as f64;
             let end = (from + span) as f64;
             while t + lag / 2.0 + 1.0 < end {
                 on_sum += near(t);
                 between_sum += near(t + lag / 2.0);
+                count += 1;
                 t += lag;
             }
             if on_sum > best_on {
                 best_on = on_sum;
                 best_between = between_sum;
+                best_ticks = count;
             }
         }
         on += best_on;
         between += best_between;
+        ticks += best_ticks;
         from += span;
     }
-    (on, between)
+    (on, between, ticks)
 }
 
 /// Step 3: 3-band tempo and octave estimation (`estimateTempo`).
@@ -724,10 +734,12 @@ pub fn estimate_tempo(strength: &OnsetStrength, min_bpm: f64, max_bpm: f64) -> T
         };
     }
     let ac = autocorrelation(&all, (longest * 4.0).ceil() as usize + 2);
+    let raw_score = |lag: f64| -> f64 {
+        (lerp_at(&ac, lag) + 0.5 * lerp_at(&ac, 2.0 * lag) + 0.5 * lerp_at(&ac, 4.0 * lag)).max(0.0)
+    };
     let score = |bpm: f64| -> f64 {
         let lag = (60.0 / bpm) / hop;
-        (lerp_at(&ac, lag) + 0.5 * lerp_at(&ac, 2.0 * lag) + 0.5 * lerp_at(&ac, 4.0 * lag)).max(0.0)
-            * tempo_bell(bpm)
+        raw_score(lag) * tempo_bell(bpm)
     };
     let mut bpm = 0.0;
     let mut best = -1.0;
@@ -767,18 +779,57 @@ pub fn estimate_tempo(strength: &OnsetStrength, min_bpm: f64, max_bpm: f64) -> T
         peak as f64 + shift
     };
 
-    if bpm * 2.0 <= max_bpm + 0.5 && score(bpm * 2.0) >= best * FASTER {
+    let span = ((8.0 / hop).round() as usize).min(drums.len());
+    // The flux above is a logarithm, so a soft hat between the beats rises about as much as the
+    // kick on them. Their power tells them apart.
+    let power: Vec<f64> = (0..n)
+        .map(|i| strength.gain[0][i] + strength.gain[1][i])
+        .collect();
+    let beats_between = |lag: f64| -> bool {
+        let (on, between, _) = pulse(&power, lag, span);
+        between >= on * BETWEEN_POWER
+    };
+    if bpm * 2.0 <= max_bpm + 0.5
+        && score(bpm * 2.0) >= best * FASTER
+        && beats_between((60.0 / bpm) / hop)
+    {
         bpm *= 2.0;
     }
     let mut lag = exact((60.0 / bpm) / hop);
-    let span = ((8.0 / hop).round() as usize).min(drums.len());
+
+    // Guard against 3:2 dotted-quarter sub-harmonic lock (for example, 170 BPM DnB scored
+    // at 113.33 BPM because tempo_bell peaks at 120 BPM). Promote to the 1.5x tempo only when
+    // un-belled autocorrelation and per-beat drum-band alignment both favor the faster grid.
+    if 60.0 / ((lag * 2.0 / 3.0) * hop) <= max_bpm + 0.5 {
+        let lag_fast = exact(lag * 2.0 / 3.0);
+        if 60.0 / (lag_fast * hop) <= max_bpm + 0.5 {
+            let ac_fast = lerp_at(&ac, lag_fast);
+            let raw_slow = raw_score(lag);
+            let raw_fast = raw_score(lag_fast);
+            let support_slow = lerp_at(&ac, lag) + 0.5 * lerp_at(&ac, 2.0 * lag);
+            let support_fast = ac_fast + 0.5 * lerp_at(&ac, 2.0 * lag_fast);
+            if ac_fast > 0.0
+                && raw_slow > 0.0
+                && raw_fast >= raw_slow * THREE_TWO_RAW
+                && support_fast >= support_slow * THREE_TWO_SUPPORT
+            {
+                let (on_slow, _, ticks_slow) = pulse(&drums, lag, span);
+                let (on_fast, _, ticks_fast) = pulse(&drums, lag_fast, span);
+                let mean_slow = on_slow / ticks_slow.max(1) as f64;
+                let mean_fast = on_fast / ticks_fast.max(1) as f64;
+                if mean_slow > 0.0 && mean_fast >= mean_slow * THREE_TWO_PULSE {
+                    lag = lag_fast;
+                }
+            }
+        }
+    }
 
     for _ in 0..2 {
         if 60.0 / ((lag / 2.0) * hop) > max_bpm + 0.5 {
             break;
         }
-        let (on, between) = pulse(&drums, lag, span);
-        if on > 0.0 && between >= on * HALVE {
+        let (on, between, _) = pulse(&drums, lag, span);
+        if on > 0.0 && between >= on * HALVE && beats_between(lag) {
             lag /= 2.0;
         } else {
             break;
@@ -788,7 +839,7 @@ pub fn estimate_tempo(strength: &OnsetStrength, min_bpm: f64, max_bpm: f64) -> T
         if 60.0 / ((lag * 2.0) * hop) < min_bpm - 0.5 {
             break;
         }
-        let (on, between) = pulse(&drums, lag * 2.0, span);
+        let (on, between, _) = pulse(&drums, lag * 2.0, span);
         if on > 0.0 && between < on * DOUBLE {
             lag *= 2.0;
         } else {
@@ -1188,7 +1239,7 @@ pub fn analyze_beats_with_range(
     result
 }
 
-// ---------------------------------------------------------------- songBars.js & barGrid
+// ---------------------------------------------------------------- Song bars & bar grid
 
 fn nearest_index(times: &[f64], time: f64) -> usize {
     let mut best = 0usize;
@@ -1200,7 +1251,7 @@ fn nearest_index(times: &[f64], time: f64) -> usize {
     best
 }
 
-/// Vote which beat modulo 4 starts the bar (0..4) (`songBars.js downbeatPhase`).
+/// Vote which beat modulo 4 starts the bar (0..4).
 pub fn downbeat_phase(analysis: &BeatAnalysis, sections: &[SongSection]) -> usize {
     let beats = &analysis.beats;
     if beats.len() < BEATS_PER_BAR {
@@ -1258,7 +1309,7 @@ pub fn downbeat_phase(analysis: &BeatAnalysis, sections: &[SongSection]) -> usiz
     best_phase
 }
 
-/// Measured bar lines from a beat analysis (`songBars.js barLines`).
+/// Measured bar lines from a beat analysis.
 pub fn bar_lines(analysis: &BeatAnalysis, sections: &[SongSection]) -> Option<BarLinesResult> {
     let beats: Vec<f64> = analysis
         .beats
@@ -1314,7 +1365,7 @@ pub fn bar_lines(analysis: &BeatAnalysis, sections: &[SongSection]) -> Option<Ba
     })
 }
 
-/// Index of the bar line nearest `time` (`songBars.js barIndexAt`).
+/// Index of the bar line nearest `time`.
 pub fn bar_index_at(lines: &[f64], time: f64) -> usize {
     if lines.is_empty() {
         return 0;
@@ -1330,7 +1381,7 @@ pub fn bar_index_at(lines: &[f64], time: f64) -> usize {
     best
 }
 
-/// Index of the bar containing `time`: last line at or before `time` (`songBars.js barOf`).
+/// Index of the bar containing `time`: last line at or before `time`.
 pub fn bar_of(lines: &[f64], time: f64) -> usize {
     let mut index = 0usize;
     for (i, &line) in lines.iter().enumerate().skip(1) {
@@ -1343,7 +1394,7 @@ pub fn bar_of(lines: &[f64], time: f64) -> usize {
     index
 }
 
-/// Constant bar grid for `plan_fit_music` (`fitMusic.js barGrid`).
+/// Constant bar grid for `plan_fit_music`.
 pub fn bar_grid(analysis: &BeatAnalysis, sections: &[SongSection]) -> Option<BarGrid> {
     let beat = analysis
         .period
@@ -1378,7 +1429,7 @@ pub fn bar_grid(analysis: &BeatAnalysis, sections: &[SongSection]) -> Option<Bar
     })
 }
 
-// ---------------------------------------------------------------- beatCues.js
+// ---------------------------------------------------------------- Beat cues
 
 fn is_sound_type(lt: LayerType) -> bool {
     matches!(lt, LayerType::Audio | LayerType::Video)
@@ -1388,7 +1439,7 @@ fn is_beat_cue(cue: &Cue) -> bool {
     MUSIC_CUE_KINDS.contains(&cue.kind)
 }
 
-/// Map source file times onto the scene clock for `layer` (`beatCues.js sceneTimes`).
+/// Map source file times onto the scene clock for `layer`.
 pub fn scene_times(layer: &Layer, scene_duration: f64, times: &[f64]) -> Vec<f64> {
     let Some(range) = media_playback_range(layer, scene_duration) else {
         return Vec::new();
@@ -1441,7 +1492,7 @@ fn file_span(layer: &Layer, range: MediaPlaybackRange) -> (f64, f64) {
     }
 }
 
-/// Pick section-top accent onsets (`beatCues.js pickAccents`).
+/// Pick section-top accent onsets.
 pub fn pick_accents(
     onsets: &[PlacedOnset],
     beats: &[PlacedBeat],
@@ -1609,7 +1660,7 @@ fn animations_on_moved_cues(document: &Document, before: &[Cue]) -> Vec<MovedCue
     found
 }
 
-/// Apply `detect_beats` to `document` in place (`beatCues.js applyDetectBeats`).
+/// Apply `detect_beats` to `document` in place.
 pub fn apply_detect_beats(
     document: &mut Document,
     op: &DetectBeatsOp,
@@ -1831,7 +1882,7 @@ pub fn apply_detect_beats(
     })
 }
 
-/// Shift beat/onset/accent cues and `document.rhythm` after a scene retime (`beatCues.js moveBeatCues`).
+/// Shift beat/onset/accent cues and `document.rhythm` after a scene retime.
 pub fn move_beat_cues(
     document: &mut Document,
     scene_id: &str,

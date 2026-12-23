@@ -1,9 +1,9 @@
-//! What the speech and mix ops need measured before they run (`service-edit-ops.mjs`
-//! runWithTranscript, runSyncClips): the voice's word transcript (`crate::transcripts`) for
+//! On-demand audio and transcript measurements for speech and mix ops: word transcripts
+//! (`crate::transcripts`) for
 //! cut_speech, add_captions {speechId}, keep_line and place_broll; the kept transcripts of the
 //! voices duck_audio dips under; each sound layer's loudness over time (`<file>.lufs`); keep_line's
 //! beats; place_broll's shots from importing; sync_clips' match of the two clips' sound curves
-//! (`<file>.sync`); and place_sounds' waveform peaks (`<file>.peaks`). Each is put in as the original puts it, replacing anything the caller sent;
+//! (`<file>.sync`); and `place_sounds` waveform peaks (`<file>.peaks`). Each measurement replaces any caller-supplied placeholder;
 //! each measurement is kept beside the media file and made once.
 
 use std::collections::HashSet;
@@ -21,10 +21,10 @@ use serde_json::{Map, Value, json};
 use crate::AgentService;
 use crate::audio_measure::{decode_mono_at, keep, kept, library_file, library_file_or_refuse};
 
-/// The loudness curve's version and step (`loudness-curve.mjs`).
+/// The loudness curve's version and step.
 const LOUDNESS_CURVE_VERSION: u64 = 1;
 const LOUDNESS_RATE: u32 = 48_000;
-/// A sync curve value is kept as one byte, in steps of 1/8 (`clip-sync.mjs` STEPS).
+/// A sync curve value is kept as one byte, in steps of 1/8.
 const SYNC_STEPS: f32 = 8.0;
 
 /// The ops measured here before they run.
@@ -111,8 +111,8 @@ fn ids_of(value: Option<&Value>) -> Vec<String> {
 
 /// Whether `family` is a face this app can draw (`briefPicks` has): one of its bundled faces, a
 /// font file in the media library or a kept face of kino's font catalog; else a family of that
-/// catalog, whose face at `weight` (nearest, normal) is fetched now as the original's face-at-call
-/// load does. A face that cannot be fetched (offline, a failed download) is not had.
+/// catalog, whose face at `weight` (nearest, normal) is fetched on demand.
+/// A face that cannot be fetched (offline or failed download) counts as unavailable.
 async fn face_had(svc: &AgentService, family: &str, weight: Option<f64>) -> bool {
     let mut fonts = kino_text::FontRegistry::with_bundled();
     crate::stage_media::StageMedia::new(svc.media())
@@ -411,7 +411,9 @@ fn saved_speech_of(
         let Some(file) = library_file(svc, layer) else {
             continue;
         };
-        if crate::timeline_ops::music_beats(&file).is_some() {
+        if kino_audio_plan::common::only_effects(layer)
+            || crate::timeline_ops::music_beats(&file).is_some()
+        {
             continue;
         }
         if let Some(transcript) = crate::transcripts::saved(&file, doc, brief, &layer.src, false)
@@ -449,7 +451,7 @@ pub(crate) async fn levels_of(svc: &AgentService, doc: &Document, ids: &[String]
     Value::Object(levels)
 }
 
-/// The file's momentary loudness every 0.1 s (`loudness-curve.mjs`): from `<file>.lufs` when kept,
+/// The file's momentary loudness every 0.1 s: from `<file>.lufs` when kept,
 /// else measured from one decode and kept, the same JSON `{version, step, duration, momentary}`.
 pub(crate) fn loudness_curve(file: &Path) -> Result<Value, String> {
     if let Some(saved) = kept_loudness_curve(file) {
@@ -554,7 +556,7 @@ async fn sync_match(
     Ok(())
 }
 
-/// The file's sync curves (`clip-sync.mjs`): from `<file>.sync` when kept, else made from one
+/// The file's sync curves: from `<file>.sync` when kept, else made from one
 /// 16 kHz decode and kept as bytes, and used as kept so every answer is the same.
 fn sync_curves(file: &Path) -> Result<Vec<Vec<f32>>, String> {
     if let Some(curves) = kept(file, ".sync").and_then(|saved| curves_from_json(&saved)) {

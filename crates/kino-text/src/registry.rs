@@ -1,7 +1,5 @@
 //! Font registry, `(path, size, mtime)` file caching, variable font axis resolution,
 //! bounded LRU variation caches, and per-grapheme fallback chain.
-//!
-//! Ported 1:1 from `engine/fonts.js`, `engine/fontAxes.js`, and `engine/fontFallback.js`.
 
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
@@ -18,11 +16,12 @@ use skrifa::{FontRef, GlyphId, MetadataProvider, Tag};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::color_font::{ColorFontTables, ColorGlyphData, ColorGlyphMetrics};
+use crate::layout_cache::LayoutCache;
 use crate::outline::extract_glyph_outline_unscaled;
 use crate::utf16::nfc_normalize;
 use crate::{FontStyle, TextError};
 
-/// Standard variable font axes supported by kino's axis validation (`fontAxes.js`).
+/// Standard variable font axes supported by kino's axis validation.
 pub const STANDARD_AXIS_TAGS: [&str; 4] = ["wght", "wdth", "slnt", "opsz"];
 
 /// Limits `(min, max)` for each standard axis tag.
@@ -228,6 +227,8 @@ pub struct FontRegistry {
     version: u64,
     file_cache_hits: u64,
     file_loads: u64,
+    /// Text laid out with exactly these faces; replaced whenever they change.
+    pub(crate) layouts: Arc<LayoutCache>,
 }
 
 impl Default for FontRegistry {
@@ -250,6 +251,7 @@ impl Clone for FontRegistry {
             version: self.version,
             file_cache_hits: self.file_cache_hits,
             file_loads: self.file_loads,
+            layouts: Arc::clone(&self.layouts),
         }
     }
 }
@@ -263,6 +265,7 @@ impl FontRegistry {
             version: 0,
             file_cache_hits: 0,
             file_loads: 0,
+            layouts: Arc::default(),
         }
     }
 
@@ -280,6 +283,7 @@ impl FontRegistry {
         let mut registry = self.clone();
         registry.faces = crate::bundled::bundled_faces().to_vec();
         registry.version = self.version + 1;
+        registry.layouts = Arc::default();
         registry
     }
 
@@ -303,8 +307,8 @@ impl FontRegistry {
         self.faces.iter().map(|f| f.entry.clone()).collect()
     }
 
-    /// The registered faces with their bytes, in registration order (font-like.mjs reads
-    /// `fonts.faces` to draw and measure each one).
+    /// The registered faces with their bytes, in registration order (used by font similarity
+    /// matching to draw and measure each face).
     pub fn faces(&self) -> &[Arc<RegisteredFace>] {
         &self.faces
     }
@@ -316,6 +320,7 @@ impl FontRegistry {
         let removed = self.faces.len() != before;
         if removed {
             self.version += 1;
+            self.layouts = Arc::default();
         }
         removed
     }
@@ -375,6 +380,7 @@ impl FontRegistry {
         self.faces.retain(|f| f.entry.id != face.entry.id);
         self.faces.push(face);
         self.version += 1;
+        self.layouts = Arc::default();
     }
 
     /// Strictly resolves a face matching `spec`, returning `TextError::FontUnavailable` if absent.
@@ -829,7 +835,7 @@ fn compute_face_coverage(resolved: &ResolvedFace, text: &str) -> bool {
     };
 
     for ch in text.chars() {
-        if is_ignorable_char(ch) {
+        if ch == '\u{2800}' || is_ignorable_char(ch) {
             continue;
         }
         let Some(gid) = charmap.map(ch) else {
@@ -853,10 +859,22 @@ fn compute_face_coverage(resolved: &ResolvedFace, text: &str) -> bool {
     true
 }
 
-/// True if every character in `text` is whitespace, control, or a Unicode Default_Ignorable code point.
+/// True if every character in `text` is whitespace, blank (U+2800, a braille cell without dots),
+/// control, or a Unicode Default_Ignorable code point: nothing is drawn for it.
 pub fn is_whitespace_or_ignorable(text: &str) -> bool {
     text.chars()
-        .all(|c| c.is_whitespace() || is_ignorable_char(c))
+        .all(|c| c.is_whitespace() || c == '\u{2800}' || is_ignorable_char(c))
+}
+
+/// True for a space that ends a word. The non-breaking ones (U+00A0, U+2007, U+202F) keep the two
+/// sides together as one word on one line.
+pub fn is_word_space(ch: char) -> bool {
+    ch.is_whitespace() && !matches!(ch, '\u{a0}' | '\u{2007}' | '\u{202f}')
+}
+
+/// How many words `text` has.
+pub fn word_count(text: &str) -> usize {
+    text.split(is_word_space).filter(|w| !w.is_empty()).count()
 }
 
 /// True if `text` is non-empty and consists solely of control / Default_Ignorable formatting code points.
@@ -892,7 +910,7 @@ pub fn is_ignorable_char(ch: char) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// Variable font axis helpers (ported from engine/fontAxes.js)
+// Variable font axis helpers
 // ---------------------------------------------------------------------------
 
 /// Validates saved variable font axes (`wght`, `wdth`, `slnt`, `opsz`), or custom 4-ASCII-char axes
@@ -925,8 +943,7 @@ pub fn normalize_axes(axes: &FontAxes, allow_custom: bool) -> Result<FontAxes, T
     Ok(out)
 }
 
-/// Computes clamped (and optionally quantized) variation settings for a face,
-/// matching `variationSettings` in `engine/fontAxes.js`.
+/// Computes clamped (and optionally quantized) variation settings for a face.
 ///
 /// When `quantize` is true, `wght` rounds to multiples of 5 and every other axis rounds
 /// to 1% of its range, so animated sweeps reuse cached instances.

@@ -12,14 +12,14 @@ use serde_json::json;
 
 use crate::check_view::{
     CheckView, ViewItem, area, at_full_opacity, box_at, characters_of, hex_rgba, intersection,
-    is_gradient, longest_run, luminance, max_opacity, overlap_area, paint_colors, recommended_hold,
-    round_box, runs, sec, words_of,
+    is_gradient, is_text, longest_run, luminance, max_opacity, overlap_area, paint_colors,
+    recommended_hold, round_box, runs, sec, words_of,
 };
 use crate::rules::layout::safe_rect;
 use crate::techniques::covered_at;
 use crate::types::{
     CheckContext, Finding, FixSpec, Rect, ReferenceSpec, SampleRun, SeenRefMoment, Severity,
-    quote_text,
+    ViewTween, quote_text,
 };
 
 const CHARS_PER_SEC: f64 = 20.0;
@@ -87,20 +87,51 @@ fn typed_before(view: &CheckView, item: &ViewItem, run: SampleRun) -> f64 {
     }
 }
 
-/// `reading_time`: each text readable for `max(characters / 20, 20 frames)` (`rules/text.js`).
+/// Seconds these words take to read: `max(characters / 20, 20 frames)`.
+pub(crate) fn seconds_to_read(words: &str) -> f64 {
+    (characters_of(words) as f64 / CHARS_PER_SEC).max(MIN_READ_SEC)
+}
+
+/// Whether the picture `item` is read over changes between two moments: something large, or
+/// another text in its place, comes or goes. Words kept on past that say nothing about it.
+fn moves_on(view: &CheckView, item: &ViewItem, from: f64, to: f64) -> bool {
+    let (first, last) = (view.frame_at(from), view.frame_at(to));
+    let place = |at: usize| box_at(item, at);
+    let up = (0..view.times.len())
+        .max_by(|&a, &b| item.samples.opacity[a].total_cmp(&item.samples.opacity[b]));
+    let own = place(up.unwrap_or(first));
+    (view.items.iter())
+        .filter(|other| other.id != item.id && !other.is_mask && other.kind != "group")
+        .any(|other| {
+            let on = |at: usize| other.samples.opacity[at] >= 0.3;
+            (first + 1..=last)
+                .filter(|&at| on(at) != on(at - 1))
+                .any(|at| {
+                    let there = view.visible_box_at(other, if on(at) { at } else { at - 1 });
+                    if is_text(other) {
+                        on(at) && overlap_area(own, there) > 0.0
+                    } else {
+                        view.frame_share(there) >= 0.5
+                    }
+                })
+        })
+}
+
+/// `reading_time`: each text readable for `max(characters / 20, 20 frames)`.
 pub fn reading_time(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut findings = Vec::new();
+    let counts = crate::counting::Counts::of(view);
     for item in view.reading_texts() {
         if item.role.as_deref() == Some("ui") {
             continue;
         }
         for (text, text_idx) in strings_of(item) {
-            if text.trim().is_empty() {
+            if text.trim().is_empty() || counts.runs_past(item, text_idx) {
                 continue;
             }
             let chars = characters_of(&text);
-            let required = (chars as f64 / CHARS_PER_SEC).max(MIN_READ_SEC);
-            let readable = view.readable_runs(item, text_idx);
+            let required = seconds_to_read(&text);
+            let readable = view.read_runs(item, text_idx);
             let best = longest_run(&readable);
             let summed: usize = readable
                 .iter()
@@ -146,58 +177,76 @@ pub fn reading_time(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
                     .rfind(|tw| tw.end <= t0 + 2.0 / view.fps && tw.kind == "in")
             });
 
-            let fix = if let Some(ex) = exit.filter(|ex| ex.end + short <= view.duration + 1e-6) {
-                let mut props = BTreeMap::new();
-                props.insert("start".to_string(), json!(sec(ex.start + short)));
-                FixSpec::Tween {
-                    tween_id: ex.id.clone(),
-                    item_id: item.id.clone(),
-                    properties: props,
-                    auto: true,
-                    why: Some(format!("starts the exit {short}s later")),
-                }
-            } else if let Some(en) = entrance.filter(|en| en.start - short >= 0.0) {
-                let mut props = BTreeMap::new();
-                props.insert("start".to_string(), json!(sec(en.start - short)));
-                FixSpec::Tween {
-                    tween_id: en.id.clone(),
-                    item_id: item.id.clone(),
-                    properties: props,
-                    auto: true,
-                    why: Some(format!("starts the entrance {short}s earlier")),
-                }
-            } else if let Some(hide_tw) = tweens.iter().copied().find(|tw| {
-                tw.kind == "hide"
-                    && tw.start >= read_start
-                    && tw.start + short <= view.duration + 1e-6
-            }) {
-                let mut props = BTreeMap::new();
-                props.insert("start".to_string(), json!(sec(hide_tw.start + short)));
-                FixSpec::Tween {
-                    tween_id: hide_tw.id.clone(),
-                    item_id: item.id.clone(),
-                    properties: props,
-                    auto: true,
-                    why: Some(format!("hides the text {short}s later")),
-                }
-            } else if let Some(show_tw) = tweens.iter().copied().rfind(|tw| {
-                tw.kind == "show"
-                    && tw.start <= read_start + 2.0 / view.fps
-                    && tw.start - short >= 0.0
-            }) {
-                let mut props = BTreeMap::new();
-                props.insert("start".to_string(), json!(sec(show_tw.start - short)));
-                FixSpec::Tween {
-                    tween_id: show_tw.id.clone(),
-                    item_id: item.id.clone(),
-                    properties: props,
-                    auto: true,
-                    why: Some(format!("shows the text {short}s earlier")),
-                }
-            } else {
+            let passed = item.samples.opacity.iter().enumerate();
+            let passed = passed
+                .filter(|(_, opacity)| **opacity >= 0.3)
+                .any(|(index, _)| view.passing_at(item, index).is_some());
+            let fix = if passed {
+                // The camera decides how long it is seen, not its own timing.
                 FixSpec::hint(format!(
-                    "Show it {short}s longer: start its entrance earlier, its exit later, or make the scene longer."
+                    "Keep the camera on it {short}s longer: go by slower, start farther away or turn to it, or make it larger there."
                 ))
+            } else {
+                // Its words stay inside their layer's time and over the picture they came with.
+                let own =
+                    |kind: &'static str| tweens.iter().copied().filter(move |tw| tw.kind == kind);
+                let later = |tw: &&ViewTween| {
+                    let held = own("hide").any(|hide| {
+                        hide.id != tw.id
+                            && hide.start >= tw.start
+                            && tw.end + short > hide.start + 1e-6
+                    });
+                    tw.end + short <= view.duration + 1e-6
+                        && !held
+                        && !moves_on(view, item, tw.start.min(read_end), tw.end + short)
+                };
+                let earlier = |tw: &&ViewTween| {
+                    let held = own("show").any(|show| {
+                        show.id != tw.id
+                            && show.start <= tw.start
+                            && tw.start - short < show.start - 1e-6
+                    });
+                    tw.start - short >= 0.0
+                        && !held
+                        && !moves_on(view, item, tw.start - short, tw.start)
+                };
+                let shown_by = own("show").rfind(|tw| tw.start <= read_start + 2.0 / view.fps);
+                let ways = [
+                    (exit.filter(later), short, "starts the exit", "later"),
+                    (
+                        entrance.filter(earlier),
+                        -short,
+                        "starts the entrance",
+                        "earlier",
+                    ),
+                    (
+                        own("hide").find(|tw| tw.start >= read_start).filter(later),
+                        short,
+                        "hides the text",
+                        "later",
+                    ),
+                    (
+                        shown_by.filter(earlier),
+                        -short,
+                        "shows the text",
+                        "earlier",
+                    ),
+                ];
+                let way = ways.into_iter().find_map(|(tw, by, what, when)| {
+                    Some((tw?, by, format!("{what} {short}s {when}")))
+                });
+                match way {
+                    Some((tw, by, why)) => FixSpec::Tween {
+                        tween_id: tw.id.clone(),
+                        item_id: item.id.clone(),
+                        properties: [("start".to_string(), json!(sec(tw.start + by)))].into(),
+                        auto: true,
+                        why: Some(why),
+                    },
+                    None => FixSpec::hint(format!(
+                        "It needs {short}s more, and its layer or its shot has no room for that: say it in fewer words, or give it and the picture behind it more time."
+                    )),
+                }
             };
 
             let mut f = Finding::new(
@@ -224,7 +273,7 @@ pub fn reading_time(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     findings
 }
 
-/// `type_min`: readable size >=3% of short side (body) and >=4% (role headline) (`rules/text.js`).
+/// `type_min`: readable size >=3% of short side (body) and >=4% (role headline).
 pub fn type_min(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut findings = Vec::new();
     let (body_floor, headline_floor) = view.readable_floor();
@@ -304,16 +353,17 @@ pub fn type_min(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     findings
 }
 
-/// `hold`: text held for its Clearcast recommended time (`rules/text.js`).
+/// `hold`: text held for its Clearcast recommended time.
 pub fn hold(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut findings = Vec::new();
+    let counts = crate::counting::Counts::of(view);
     for item in view.reading_texts() {
         if matches!(item.role.as_deref(), Some("logo" | "caption" | "ui")) {
             continue;
         }
         for (text, text_idx) in strings_of(item) {
             let wc = words_of(&text).len();
-            if wc == 0 {
+            if wc == 0 || counts.runs_past(item, text_idx) {
                 continue;
             }
             let shown = longest_run(&runs(view.times.len(), |idx| {
@@ -351,7 +401,7 @@ pub fn hold(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     findings
 }
 
-/// `font_fallback`: text drawn in another family, weight, style, or missing variable axes (`rules/polish.js`).
+/// `font_fallback`: text drawn in another family, weight, style, or missing variable axes.
 pub fn font_fallback(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut findings = Vec::new();
     let mut by_face: BTreeMap<String, (crate::types::FontFacts, Vec<&ViewItem>, bool)> =
@@ -547,7 +597,7 @@ fn shares_box(a: Rect, b: Rect) -> bool {
     a.x0 <= b.x1 && b.x0 <= a.x1 && a.y0 <= b.y1 && b.y0 <= a.y1
 }
 
-/// `text_collision`: readable texts (or text and another text's plate) touching on screen (`rules/polish.js`).
+/// `text_collision`: readable texts (or text and another text's plate) touching on screen.
 pub fn text_collision(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let texts: Vec<&ViewItem> = view
         .reading_texts()
@@ -719,7 +769,7 @@ pub fn text_collision(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> 
     findings
 }
 
-/// `text_ghost`: two different texts crossfading in one place for >2 frames (`rules/polish.js`).
+/// `text_ghost`: two different texts crossfading in one place for >2 frames.
 pub fn text_ghost(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let texts: Vec<&ViewItem> = view
         .reading_texts()
@@ -845,7 +895,7 @@ pub fn text_ghost(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     findings
 }
 
-/// `off_brand_font`: text uses brand fonts, or with no brand at most 2 type families (`rules/polish.js`).
+/// `off_brand_font`: text uses brand fonts, or with no brand at most 2 type families.
 pub fn off_brand_font(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let texts = view.reading_texts();
     if texts.is_empty() {
@@ -943,7 +993,7 @@ pub fn off_brand_font(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> 
     findings
 }
 
-/// The words of a negation (`NEGATED` in `engine/styleSpec.js`; `\b` is an ASCII word boundary).
+/// Negation words regex (`\b` is an ASCII word boundary).
 fn negated() -> &'static regex::Regex {
     static NEGATED: OnceLock<regex::Regex> = OnceLock::new();
     NEGATED.get_or_init(|| {
@@ -1007,7 +1057,7 @@ fn names_with(lower: &str, pattern: &regex::Regex) -> bool {
 }
 
 /// True when `text` names the font `family` somewhere not after a no, not, never or avoid in its
-/// clause (`namesFamily` in `engine/styleSpec.js`): "no Space Mono" and "heavy condensed, not Space
+/// clause: "no Space Mono" and "heavy condensed, not Space
 /// Mono" do not name it; "use Anton, not Mono" names Anton.
 pub fn names_family(text: &str, family: &str) -> bool {
     names_with(&text.to_lowercase(), &family_pattern(family))
@@ -1074,8 +1124,7 @@ fn type_label_words(refs: &[ReferenceSpec]) -> String {
     String::new()
 }
 
-/// `plainWords` of `referenceKinds.js`: letters, digits, spaces, apostrophes and hyphens, the
-/// first five words.
+/// Normalizes a label to its first five plain words (letters, digits, spaces, apostrophes, hyphens).
 fn label_words(words: &str) -> String {
     let kept: String = words
         .chars()
@@ -1138,7 +1187,7 @@ fn by_family<'v>(
 }
 
 /// `default_font`: a common default font that no reference, style spec or brand chose, or one of
-/// kino's own families that no saved reference's moment or the person's words chose (`rules/look.js`).
+/// kino's own families that no saved reference's moment or the person's words chose.
 pub fn default_font(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     // The fonts search is filled with the words of the first type label the agent saved on a reference.
     let type_words = type_label_words(&ctx.seen_refs);
@@ -1223,7 +1272,7 @@ pub fn default_font(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
         .collect()
 }
 
-/// `unchosen_font`: advice for display text set in a default sans nothing chose (`rules/look.js`).
+/// `unchosen_font`: advice for display text set in a default sans nothing chose.
 pub fn unchosen_font(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     if typed_moment(ctx).is_some() {
         return Vec::new();
@@ -1292,8 +1341,7 @@ pub fn unchosen_font(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
         .collect()
 }
 
-// Which kinds of face fit the words a brief uses, and a few named faces of each kind to try
-// (engine/quality/typeClasses.js). Brief word -> the kinds of face that usually carry it, best first.
+// Maps brief tone keywords to suitable typeface classes (best fit first) and sample faces to try.
 const TONES: [(&str, [&str; 3]); 10] = [
     (
         r"(?i)\b(luxur\w*|elegan\w*|fashion\w*|editorial|magazine|refined|premium|upscale|couture|boutique|poetic|literary|wedding|gallery|museum|art(?:ist|isan)?)\b",
@@ -1515,7 +1563,7 @@ fn backdrops(view: &CheckView) -> Vec<(&Paint, Option<&ViewItem>)> {
     list
 }
 
-/// `gradient_text`: no gradient text (`rules/look.js`).
+/// `gradient_text`: no gradient text.
 pub fn gradient_text(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     view.reading_texts()
         .into_iter()
@@ -1547,7 +1595,7 @@ pub fn gradient_text(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
         .collect()
 }
 
-/// `neon_on_dark`: no neon cyan or purple-blue on near-black (`rules/look.js`).
+/// `neon_on_dark`: no neon cyan or purple-blue on near-black.
 pub fn neon_on_dark(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
     let dark = backdrops(view).into_iter().any(|(paint, _)| {
         let cols: Vec<[u8; 4]> = paint_colors(Some(paint))
@@ -1617,7 +1665,7 @@ pub fn neon_on_dark(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
     ]
 }
 
-/// `pure_frame`: no full frames of pure `#000000` or `#ffffff` (`rules/look.js`).
+/// `pure_frame`: no full frames of pure `#000000` or `#ffffff`.
 pub fn pure_frame(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut findings = Vec::new();
     for (paint, item) in backdrops(view) {
@@ -1705,7 +1753,7 @@ pub fn pure_frame(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     findings
 }
 
-/// `gradient_banding`: dark full-frame gradient warning (info advice) (`rules/look.js`).
+/// `gradient_banding`: dark full-frame gradient warning (info advice).
 pub fn gradient_banding(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut findings = Vec::new();
     for (paint, item) in backdrops(view) {
@@ -1750,7 +1798,7 @@ pub fn gradient_banding(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding
     findings
 }
 
-/// `text_load`: concurrent reading demand >24 chars/s for >=1s, or >2 separate text blocks over footage >=1.5s (`rules/load.js`).
+/// `text_load`: concurrent reading demand >24 chars/s for >=1s, or >2 separate text blocks over footage >=1.5s.
 pub fn text_load(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
     let texts: Vec<&ViewItem> = view
         .reading_texts()
@@ -1889,7 +1937,7 @@ pub fn text_load(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
     findings
 }
 
-/// The picture's rectangle inside a video layer's box (`rules/wordLoad.js pictureIn`).
+/// The picture's rectangle inside a video layer's box.
 fn picture_in(b: Rect, size: Option<&crate::types::MediaSize>) -> (f64, f64, f64, f64) {
     let w = b.width();
     let h = b.height();
@@ -1907,7 +1955,7 @@ fn picture_in(b: Rect, size: Option<&crate::types::MediaSize>) -> (f64, f64, f64
     }
 }
 
-/// The frame read nearest `second` within `step` (`rules/wordLoad.js frameNear`).
+/// The frame read nearest `second` within `step`.
 fn frame_near(
     frames: &[crate::types::BurnedWordFrame],
     second: f64,
@@ -1932,7 +1980,7 @@ fn frame_near(
     best.filter(|f| (f.t - second).abs() <= step)
 }
 
-/// Half-cell-shifted place keys on the 25x40 grid (`rules/wordLoad.js placeKeys`).
+/// Half-cell-shifted place keys on the 25x40 grid.
 fn place_keys(src: &str, across: f64, down: f64, tag: &str) -> [String; 4] {
     let one = |sx: f64, sy: f64| {
         format!(
@@ -1944,7 +1992,7 @@ fn place_keys(src: &str, across: f64, down: f64, tag: &str) -> [String; 4] {
     [one(0.0, 0.0), one(0.0, 0.5), one(0.5, 0.0), one(0.5, 0.5)]
 }
 
-/// `word_load`: new words/sec over 5s and simultaneous words in one frame (`rules/wordLoad.js`).
+/// `word_load`: new words/sec over 5s and simultaneous words in one frame.
 pub fn word_load(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     const LINE_FLOOR: f64 = 0.025;
     let (floor, _) = view.readable_floor();

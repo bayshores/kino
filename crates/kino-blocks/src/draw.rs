@@ -1,6 +1,12 @@
 //! Procedural vector drawing ops: `doodle`, `pen`, `hatch`, `line_art`, `trace_image`, and `splatter`.
-//! Ported from `engine/doodle.js`, `engine/pen.js`, `engine/hatch.js`, `engine/lineArt.js`,
-//! `engine/traceImage.js`, and `engine/splatter.js`.
+//!
+//! Variable-width pen stroke outlines are adapted from `perfect-freehand` 1.2 by Steve Ruiz
+//! (<https://github.com/steveruizok/perfect-freehand>), MIT License, Copyright (c) 2021 Stephen
+//! Ruiz Ltd (`assets/licenses/perfect-freehand-LICENSE-MIT.txt`).
+//!
+//! Hatch, crosshatch, and scribble scanline fills follow `rough.js` 4.6 by Preet Shihn
+//! (<https://github.com/rough-stuff/rough>), MIT License, Copyright (c) 2019 Preet Shihn
+//! (`assets/licenses/rough-js-LICENSE-MIT.txt`).
 
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
@@ -106,7 +112,7 @@ fn subdivide_wobble(
 }
 
 // ---------------------------------------------------------------------------
-// 1. Doodle (`engine/doodle.js`)
+// 1. Doodle
 // ---------------------------------------------------------------------------
 
 /// Supported procedural doodle shapes.
@@ -399,7 +405,7 @@ pub fn with_doodle(props: &Map<String, Value>) -> Map<String, Value> {
 }
 
 // ---------------------------------------------------------------------------
-// 2. Pen (`engine/pen.js`)
+// 2. Pen
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -503,7 +509,7 @@ pub fn pen_path(samples: &[PenSample], opts: &PenOptions) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// 3. Hatch (`engine/hatch.js`)
+// 3. Hatch
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -609,7 +615,7 @@ pub fn hatch_path(polygon: &[DrawPoint], opts: &HatchOptions) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// 4. Line Art (`engine/lineArt.js`)
+// 4. Line Art
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq)]
@@ -796,7 +802,7 @@ pub fn line_art_frame_at(t: f64, start: f64, duration: f64, count: usize) -> Vec
 }
 
 // ---------------------------------------------------------------------------
-// 5. Trace Image (`engine/traceImage.js`)
+// 5. Trace Image
 // ---------------------------------------------------------------------------
 
 /// Douglas-Peucker polyline simplification.
@@ -976,7 +982,7 @@ pub fn trace_svg(rgba: &[u8], width: usize, height: usize, colors: usize) -> Str
 }
 
 // ---------------------------------------------------------------------------
-// 6. Splatter (`engine/splatter.js`)
+// 6. Splatter
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

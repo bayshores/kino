@@ -2,15 +2,19 @@
 //! PRNGs, and safe SVG import for kino.
 
 pub mod bounds;
+pub mod camera;
 pub mod expr;
 pub mod layout;
 pub mod matrix;
+pub mod mesh;
 pub mod modifiers;
 pub mod paint;
 pub mod path;
 pub mod prng;
+pub mod room;
 pub mod shapes;
 pub mod style;
+pub mod surface;
 pub mod svg_import;
 pub mod tilt;
 pub mod timing;
@@ -49,6 +53,11 @@ pub enum GeomError {
 }
 
 pub use bounds::{BoundingBox, RectEdges, box_around, sized_box, union_box};
+pub use camera::{
+    CAMERA_DEFAULT_FOV_DEG, CAMERA_MAX_FOV_DEG, CAMERA_MIN_FOV_DEG, CameraState, camera_blur_at,
+    camera_focal_distance, camera_focus_for, camera_handheld_offset, camera_point_depth,
+    camera_project_point, camera_view_matrix, camera_view_projection, camera_with_handheld,
+};
 pub use expr::{
     CompiledExpression, ExprContext, STANDARD_EXPR_INPUTS, compile_expression,
     compile_standard_expression, expr_noise2, expr_noise3,
@@ -100,6 +109,7 @@ pub use style::{
     FontPair, STYLE_PALETTES, StylePalette, StyleTone, apca_contrast, best_contrast_fill,
     ensure_apca_contrast, project_seed, seeded_style_for_project, seeded_style_palette,
 };
+pub use surface::{Surface, lay_on_surface, surface_point, surface_scale};
 pub use svg_import::{
     ImportedSvgDocument, ImportedSvgItem, ImportedSvgKind, MAX_DEPTH, MAX_ELEMENTS,
     MAX_IMPORTED_ITEMS, MAX_SOURCE_BYTES, SVG_NS, SvgImportOptions, TextAlign, TextStyleDelta,

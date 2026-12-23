@@ -1,6 +1,8 @@
-//! The matte clean-up a cut_out shares (`backend/cutout/matte.mjs`): holes filled, the edge
+//! The matte clean-up a cut_out shares: holes filled, the edge
 //! refined against the picture's luma (a guided filter), a temporal median over five frames, then
 //! the agent's grow, feather and open edges. A matte is one byte a pixel, 255 inside the subject.
+
+use rayon::prelude::*;
 
 /// A matte value at or above this is subject.
 const HALF: u8 = 128;
@@ -31,7 +33,11 @@ pub fn luma_from_bgra(bgra: &[u8]) -> Vec<u8> {
 }
 
 /// The subject's bounding box: (left, top, right, bottom) of nonzero pixels, or None.
-fn nonzero_box(matte: &[u8], width: usize, height: usize) -> Option<(usize, usize, usize, usize)> {
+pub fn nonzero_box(
+    matte: &[u8],
+    width: usize,
+    height: usize,
+) -> Option<(usize, usize, usize, usize)> {
     let (mut left, mut right, mut top, mut bottom) = (width, 0, height, 0);
     let mut any = false;
     for y in 0..height {
@@ -560,7 +566,7 @@ pub fn matte_box(matte: &[u8], width: usize, height: usize) -> Option<[f64; 4]> 
 /// The long side (px) a matte is shrunk to before its shape is read (`matteBoxes`' side).
 pub const SHAPE_SIDE: f64 = 160.0;
 /// A straight run of outline pixels this long (share of the matte box's side, at least 6 pixels)
-/// is a line (`silhouette.js` RUN).
+/// is a line.
 const RUN: f64 = 0.25;
 
 /// The size a `width` x `height` matte is read at for its shape: at most 160 px on its long side,
@@ -571,7 +577,7 @@ pub fn shape_size(width: usize, height: usize) -> (usize, usize) {
     (side(width), side(height))
 }
 
-/// A matte's shape facts (`silhouette.js` matteShape), pixels at `level` or more being the subject:
+/// A matte's shape facts, pixels at `level` or more being the subject:
 /// [cover: share of the picture, straight: share of its outline on the picture's edge or on a
 /// straight horizontal or vertical run of at least a quarter of its box's side], each rounded to
 /// 0.001, or None when empty.
@@ -733,19 +739,29 @@ impl<T: Clone> Steadier<T> {
         let size = self.width * self.height;
         let mut out = vec![0u8; size];
         let mut dropped = vec![0u8; size];
-        let mut count = 0u32;
-        for k in 0..size {
-            let v = c[k];
-            if a[k] == v && b[k] == v && d[k] == v && e[k] == v {
-                out[k] = v;
-                continue;
-            }
-            out[k] = median5([a[k], b[k], v, d[k], e[k]]);
-            if v >= HALF && out[k] < HALF {
-                dropped[k] = 1;
-                count += 1;
-            }
-        }
+        // Some rows on each thread.
+        let part = (self.width * self.height.div_ceil(8)).max(1);
+        let count: u32 = (out.par_chunks_mut(part))
+            .zip(dropped.par_chunks_mut(part))
+            .enumerate()
+            .map(|(n, (out, dropped))| {
+                let mut count = 0;
+                for (i, (out, dropped)) in out.iter_mut().zip(dropped).enumerate() {
+                    let k = n * part + i;
+                    let v = c[k];
+                    if a[k] == v && b[k] == v && d[k] == v && e[k] == v {
+                        *out = v;
+                        continue;
+                    }
+                    *out = median5([a[k], b[k], v, d[k], e[k]]);
+                    if v >= HALF && *out < HALF {
+                        *dropped = 1;
+                        count += 1;
+                    }
+                }
+                count
+            })
+            .sum();
         if count >= SOLID {
             let area = |j: isize| self.at(j).1 as i64;
             let extra_area = area(i) - area(i - 1).max(area(i + 1));
@@ -809,13 +825,13 @@ impl<T: Clone> Steadier<T> {
     }
 }
 
-/// A matte under this share of the last good one's area is a frame where Vision lost the subject
-/// (`LOST_SHARE` in output.mjs); before any good one, under LOST_FIRST of the picture.
+/// A matte under this share of the last good one's area is a frame where Vision lost the subject;
+/// before any good one, under `LOST_FIRST` of the picture.
 pub const LOST_SHARE: f64 = 0.35;
 const LOST_FIRST: f64 = 0.002;
 /// How many lost frames wait for the next good one (`HOLD`, each a full frame in memory). Past it
 /// the oldest goes out with the last good one's matte (or as found before any), so a gap of any
-/// length is held, as the original's.
+/// length is held cleanly.
 pub const HOLD: usize = 12;
 
 /// The matte's area in whole pixels (a soft pixel counts its share).
@@ -823,8 +839,8 @@ fn area(matte: &[u8]) -> f64 {
     matte.iter().map(|v| f64::from(*v)).sum::<f64>() / 255.0
 }
 
-/// Holds the last good shape over frames where Vision lost the subject (output.mjs, a stand-in
-/// gate without a plate): a lost frame waits for the next good one, then takes the matte of the
+/// Holds the last good shape over frames where Vision lost the subject: a lost frame waits
+/// for the next good one, then takes the matte of the
 /// nearer good neighbor (the earlier on a tie); past HOLD waiting, the oldest takes the last good
 /// one's. Frames come out in order; `held` counts the ones given a neighbor's matte.
 pub struct Holder<T> {
@@ -917,7 +933,7 @@ impl<T> Holder<T> {
 /// matte, Vision's own.
 pub type HeldFrame<T> = (Vec<u8>, T, Option<Vec<u8>>);
 
-// The edge clean-up of a video subject cut-out (`backend/cutout/edges.mjs`). Vision's matte is soft
+// The edge clean-up of a video subject cut-out. Vision's matte is soft
 // and a few pixels generous, and a fast move is motion-blurred, so a cut-out's edge pixels are
 // partly the wall it was filmed against: a bright halo over a darker background. For a shot whose
 // camera holds still, the plate (the empty background, a per-pixel median of sampled frames where
@@ -968,6 +984,7 @@ pub fn yuv_from_bgra(bgra: &[u8], out: &mut Vec<u8>) {
 
 /// The empty background of a still shot (`createPlateBuilder`'s steady result): planar YUV and
 /// whether each pixel was seen empty often enough.
+#[derive(Clone)]
 pub struct Plate {
     pub plate: Vec<u8>,
     pub known: Vec<u8>,
@@ -1169,10 +1186,56 @@ impl EdgeRefiner {
         }
     }
 
-    /// Cleans one frame in place: `yuv` is its planar YUV (yuv_from_bgra), `picture` its BGRA and
-    /// `matte` its matte. `gate` (a matte of a frame next to this one) stands in when Vision lost
-    /// the subject in this frame: with a plate the subject is keyed against it inside and around
-    /// the gate; without one the gate itself is used.
+    /// How far a pixel is from the empty background: the least gap to the plate's 3x3 samples
+    /// there (the plate is coarse, so an edge in it is a sample off). None where it is not known.
+    pub fn gap(&self, yuv: &[u8], i: usize) -> Option<i32> {
+        self.gap_within(yuv, i, 1)
+    }
+
+    fn gap_within(&self, yuv: &[u8], i: usize, r: usize) -> Option<i32> {
+        let plate = self.plate.as_ref()?;
+        let (size, plate_size) = (self.width * self.height, plate.width * plate.height);
+        let (x, y) = (self.plate_x[i % self.width], self.plate_y[i / self.width]);
+        let mut least = None;
+        for py in y.saturating_sub(r)..=(y + r).min(plate.height - 1) {
+            for px in x.saturating_sub(r)..=(x + r).min(plate.width - 1) {
+                let p = py * plate.width + px;
+                if plate.known[p] == 0 {
+                    continue;
+                }
+                let gap = (0..3)
+                    .map(|c| i32::from(yuv[c * size + i].abs_diff(plate.plate[c * plate_size + p])))
+                    .max();
+                least = match (least, gap) {
+                    (Some(a), Some(b)) => Some(i32::min(a, b)),
+                    (a, b) => a.or(b),
+                };
+            }
+        }
+        least
+    }
+
+    /// The share of these pixels that have the color of the background somewhere just beside them
+    /// (3% of the picture's width around).
+    pub fn beside(&self, yuv: &[u8], pixels: &[u32]) -> f64 {
+        let Some(plate) = &self.plate else {
+            return 0.0;
+        };
+        let reach = 2.max(plate.width * 3 / 100);
+        let every = (pixels.len() / 64).max(1);
+        let sampled = pixels.iter().step_by(every);
+        let all = sampled.len();
+        let like = sampled
+            .filter(|i| {
+                self.gap_within(yuv, **i as usize, reach)
+                    .is_some_and(|gap| gap <= DEEP_NEAR)
+            })
+            .count();
+        like as f64 / all.max(1) as f64
+    }
+
+    /// Cleans one frame in place, its edge keyed (`key`) and then recolored (`color`).
+    #[cfg(test)]
     pub fn refine(
         &mut self,
         yuv: &[u8],
@@ -1180,6 +1243,15 @@ impl EdgeRefiner {
         matte: &mut [u8],
         gate: Option<&[u8]>,
     ) {
+        self.key(yuv, matte, gate);
+        self.color(picture, matte);
+    }
+
+    /// Keys one frame's matte in place: `yuv` is its planar YUV (yuv_from_bgra). `gate` (a matte
+    /// of a frame next to this one) stands in when Vision lost the subject in this frame: with a
+    /// plate the subject is keyed against it inside and around the gate; without one the gate
+    /// itself is used.
+    pub fn key(&mut self, yuv: &[u8], matte: &mut [u8], gate: Option<&[u8]>) {
         let (width, height) = (self.width, self.height);
         let size = width * height;
         let gate = match gate {
@@ -1218,7 +1290,7 @@ impl EdgeRefiner {
             self.box_distance(x0, y0, x1, y1, true);
         }
         let limit = (band * band) as f64;
-        // 1. Where the plate shows through, the matte drops: near the edge where a pixel is close
+        // Where the plate shows through, the matte drops: near the edge where a pixel is close
         // to the plate, and deep inside only where it is the plate itself. A stand-in gate is keyed
         // all through, and a part far from the plate around it is added.
         if let Some(plate) = &self.plate {
@@ -1286,8 +1358,17 @@ impl EdgeRefiner {
                 }
             }
         }
-        // 2. Partly see-through edge pixels take the solid subject's color next to them (box
-        // sums of the solid pixels' channels).
+    }
+
+    /// Partly see-through edge pixels take the solid subject's color next to them (box sums of
+    /// the solid pixels' channels).
+    pub fn color(&mut self, picture: &mut [u8], matte: &[u8]) {
+        let (width, height) = (self.width, self.height);
+        let Some((left, top, right, bottom)) = nonzero_box(matte, width, height) else {
+            return;
+        };
+        let (x0, y0) = (left, top);
+        let (w, h) = (right - left + 1, bottom - top + 1);
         let tw = w + 1;
         for table in self.tables.iter_mut() {
             table[..tw].fill(0.0);
@@ -1538,7 +1619,7 @@ mod tests {
         // A held frame keeps Vision's own matte for the edge refiner; a found one has none.
         assert!(out[1].2.as_ref() == Some(&none) && out[0].2.is_none());
         assert_eq!(holder.held, 3);
-        // A gap longer than HOLD frames is held too, as the original's: the 3 that waited longest
+        // A gap longer than HOLD frames is also held: the 3 that waited longest
         // take the last found shape, the rest the nearer one; lost frames before any found one
         // past HOLD stay as found.
         let mut holder = Holder::new(w, h);
