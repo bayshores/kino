@@ -10,6 +10,7 @@ pub mod a11y;
 pub mod fonts;
 pub mod haptics;
 pub mod helpers;
+pub mod live_picture;
 pub mod media_keys;
 pub mod notify;
 pub mod optical_flow;
@@ -62,6 +63,7 @@ pub use helpers::{
     HelperKind, HelperStaleness, MeasureHelper, MeasureJobs, RecorderHelper, VoiceHelper,
     compute_file_sha256, discover_asset,
 };
+pub use live_picture::LivePictureReader;
 pub use media_keys::{
     MediaKeyAction, NowPlaying, disable_media_keys, set_now_playing, start_media_keys,
 };
