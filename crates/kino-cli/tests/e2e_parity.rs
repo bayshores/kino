@@ -6,7 +6,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use serde_json::{Value, json};
@@ -292,8 +292,51 @@ async fn e2e_serve_endpoints_sse_and_share_viewer_html() {
         "unexpected viewer html"
     );
 
+    // Ctrl-C ends it, also while an app or `kino watch` still listens to the stream.
+    let interrupted = Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .expect("send ctrl-c");
+    assert!(interrupted.success());
+    let asked = Instant::now();
+    let ended = loop {
+        match child.try_wait().expect("look at kino serve") {
+            None if asked.elapsed() < Duration::from_secs(5) => {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            ended => break ended,
+        }
+    };
     let _ = child.kill();
     let _ = child.wait();
+    assert_eq!(
+        ended.and_then(|status| status.code()),
+        Some(0),
+        "ctrl-c did not end kino serve"
+    );
+    drop(stream);
+}
+
+#[test]
+fn e2e_serve_beyond_this_mac_needs_an_owner_token() {
+    let data = TempDir::new("serve-open");
+    let mut child = Command::new(kino_bin())
+        .args(["--data-dir", data.path().to_str().unwrap(), "serve"])
+        .args(["--port", "0", "--cors-origin", "https://example.com"])
+        .env("HOME", data.path())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn kino serve");
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .expect("read listening line");
+    let _ = child.kill();
+    let said = child.wait_with_output().expect("wait kino serve");
+    assert_eq!(line, "", "it served without a token");
+    let said = String::from_utf8_lossy(&said.stderr);
+    assert!(said.contains("Set an owner token"), "{said}");
 }
 
 #[test]

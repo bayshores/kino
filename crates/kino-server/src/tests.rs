@@ -25,7 +25,7 @@ use crate::auth::{HEADER_OWNER, HEADER_SHARE, constant_time_eq, sanitize_json_se
 use crate::runtime::{generate_owner_token, read_runtime_record, runtime_file_path};
 use crate::stage_themes::StageThemeManager;
 use crate::ws::PRESENCE_COLORS;
-use crate::{ServerConfig, ServerOptions, build_router, spawn_server};
+use crate::{ServerConfig, ServerOptions, build_router_with_state, spawn_server};
 
 fn temp_service() -> (TempDir, Arc<AgentService>) {
     let dir = TempDir::new().expect("tempdir");
@@ -40,6 +40,10 @@ fn loopback_config(token: Option<&str>) -> ServerConfig {
         token: token.map(str::to_string),
         cors_origin: None,
     }
+}
+
+fn build_router(service: Arc<AgentService>, config: ServerConfig) -> axum::Router {
+    build_router_with_state(service, config, ServerOptions::default()).0
 }
 
 async fn read_json(resp: axum::response::Response) -> Value {
