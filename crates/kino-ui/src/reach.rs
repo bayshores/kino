@@ -77,6 +77,9 @@ pub fn news(state: &AppState) -> Option<String> {
         let choices: Vec<_> = ask.options.iter().map(|o| o.title.trim()).collect();
         return Some(format!("{} {}", ask.question.trim(), choices.join(", ")));
     }
+    if let Some(shoot) = state.filming.as_ref().filter(|_| state.films_on_stage()) {
+        return Some(crate::stage_shoot::spoken(shoot));
+    }
     (state.render_done.as_ref()).map(|film| format!("Saved. {}", film.facts()))
 }
 

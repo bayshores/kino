@@ -595,7 +595,8 @@ where
     // Every part keeps its last words while it leaves, and eases its room in and out.
     let part = |t: f32| div().w_full().pt(px(PART_GAP)).opacity(t);
     // An open question takes the place of Pause and Stop.
-    let asks_or_saves = state.asks_in_panel() || film_has_stage(state);
+    // The filming screen has its own Pause and Stop.
+    let asks_or_saves = state.asks_in_panel() || film_has_stage(state) || state.films_on_stage();
     let controls = (show_controls && agent_can_pause(state) && !asks_or_saves)
         .then(|| crate::topbar::AgentControls::of(state));
     let team = crate::panel_team::team_view(state).filter(|_| team_h > 0.0);
@@ -3175,19 +3176,21 @@ where
                 .lit(if state.tools_open { 0.9 } else { 0.0 })
                 .on_click(move |_, window, cx| on_tools(DrawerEvent::ToggleTools, window, cx)),
         )
-        .child(
-            crate::cinema::button("chat-comment-frame", frame_label, theme)
-                .size(ButtonSize::Small)
-                .spoken(if input.comment_on_frame {
-                    "The note is about this moment"
-                } else {
-                    "Make the note about this moment"
-                })
-                .lit(if input.comment_on_frame { 0.9 } else { 0.0 })
-                .on_click(move |_, window, cx| {
-                    on_comment(DrawerEvent::ToggleCommentOnFrame, window, cx);
-                }),
-        );
+        .when(!state.films_on_stage(), |el| {
+            el.child(
+                crate::cinema::button("chat-comment-frame", frame_label, theme)
+                    .size(ButtonSize::Small)
+                    .spoken(if input.comment_on_frame {
+                        "The note is about this moment"
+                    } else {
+                        "Make the note about this moment"
+                    })
+                    .lit(if input.comment_on_frame { 0.9 } else { 0.0 })
+                    .on_click(move |_, window, cx| {
+                        on_comment(DrawerEvent::ToggleCommentOnFrame, window, cx);
+                    }),
+            )
+        });
     // While an agent works a note can wait or go at once: Queue slides in beside the button that
     // sends, whose word changes.
     let send = |id: &'static str, label: &'static str, spoken: &'static str, event: DrawerEvent| {

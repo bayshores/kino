@@ -71,7 +71,7 @@ desktop window with the local server running in-process.
 On a macOS arm64 host:
 
 1. Optional static media tools: run `bash scripts/build-macos-tools.sh --build` once to build
-   pinned FFmpeg, ffprobe, Gifski, and all 6 Swift helpers under the ignored `.local/macos-tools/`
+   pinned FFmpeg, ffprobe, Gifski, and all 7 Swift helpers under the ignored `.local/macos-tools/`
    (see [bundled-tools.md](bundled-tools.md) for source pins, SHA-256 verification, and licenses).
 2. Optional web-sandbox script libraries (Three.js + Rive): run
    `bash scripts/fetch-script-libraries.sh` once to populate `.local/script-libraries/`.

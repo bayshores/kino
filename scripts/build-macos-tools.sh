@@ -47,11 +47,12 @@ SWIFT_HELPERS = [
     ("kino-measure", "13.0", []),
     ("kino-recorder", "13.0", []),
     ("kino-frames", "13.0", []),
+    ("kino-browser", "14.0", []),
     ("kino-script-host", "14.0", ["-framework", "AppKit", "-framework", "WebKit", "-framework", "CoreGraphics", "-framework", "Foundation"]),
 ]
 
 BINARIES = ["ffmpeg", "ffprobe", "gifski"] + [name for name, _, _ in SWIFT_HELPERS]
-MANIFEST_SCHEMA = 7
+MANIFEST_SCHEMA = 8
 MAX_ARCHIVE_BYTES = 32 * 1024 * 1024
 MAX_KEY_BYTES = 1024 * 1024
 
@@ -509,6 +510,8 @@ def verify_bundle() -> None:
     ]
     if schema_version >= 7:
         expected_binaries.append("kino-script-host")
+    if schema_version >= 8:
+        expected_binaries.append("kino-browser")
 
     bin_dir = OUTPUT_PATH / "bin"
     dep_map: dict[str, list[str]] = {}
@@ -576,7 +579,7 @@ def verify_bundle() -> None:
     if schema_version >= 7:
         if not (rebuild_dir / "scripts" / "build-macos-tools.sh").is_file():
             fail(f"Missing rebuild script: {rebuild_dir / 'scripts' / 'build-macos-tools.sh'}")
-        for helper_name, _, _ in SWIFT_HELPERS:
+        for helper_name in (name for name, _, _ in SWIFT_HELPERS if name in expected_binaries):
             helper_copy = rebuild_dir / "crates" / "kino-platform" / "swift" / f"{helper_name}.swift"
             if not helper_copy.is_file():
                 fail(f"Missing rebuild Swift helper source: {helper_copy}")

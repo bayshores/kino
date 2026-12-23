@@ -183,7 +183,7 @@ impl Mark {
 }
 
 /// Where `image` is drawn so that it covers `bounds` without being stretched.
-fn cover(bounds: Bounds<Pixels>, image: &RenderImage) -> Bounds<Pixels> {
+pub(crate) fn cover(bounds: Bounds<Pixels>, image: &RenderImage) -> Bounds<Pixels> {
     let picture = image.size(0);
     let (iw, ih) = (
         i32::from(picture.width).max(1) as f32,

@@ -139,7 +139,7 @@ pub(super) fn page_key_of(state: &AppState) -> (AppScreen, bool) {
 /// as a new message, fades in by itself.
 #[derive(Clone, PartialEq)]
 pub(super) struct Look {
-    flags: [bool; 10],
+    flags: [bool; 11],
     screen: AppScreen,
     mode: StageMode,
     tab: DrawerTab,
@@ -161,6 +161,7 @@ impl Look {
                 state.home_vault_open,
                 state.recorder_popover_open,
                 state.recording || state.recorder_snapshot.active,
+                state.films_out_of_sight().is_some(),
             ],
             screen: state.screen,
             mode: state.stage_mode,

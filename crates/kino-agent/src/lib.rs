@@ -55,6 +55,7 @@ mod explore_grow;
 mod face_at_call;
 mod face_place;
 mod file_cache;
+mod film_first;
 mod film_words;
 mod final_gates;
 mod font_catalog;
@@ -177,7 +178,13 @@ mod script_frames;
 mod seen_names;
 pub mod service;
 pub mod setup;
+mod shoot;
+mod shoot_actions;
 mod shoot_op;
+mod shoot_press;
+pub mod shoot_screen;
+mod shoot_store;
+mod shoot_take;
 mod shot_fix_ops;
 mod skeleton;
 mod sound_code;
@@ -239,6 +246,7 @@ use kino_store::{
 use serde_json::Value;
 use tokio::sync::{Mutex, RwLock, broadcast};
 
+pub use shoot_screen::{ShootButton, ShootClip, ShootHand, ShootNow, ShootScreen, ShootWish};
 pub use types::{AgentError, CallerContext, ServiceConfig, ToolResponse, ToolVerb};
 
 /// Default window (ms) during which a dashboard read counts as an active viewer.
@@ -328,6 +336,7 @@ pub struct AgentService {
     /// media library's fonts), one entry, kept by [`BaseFontsKey`].
     base_fonts: Arc<StdMutex<Option<(BaseFontsKey, kino_text::FontRegistry)>>>,
     recorder: Arc<recorder::Recorder>,
+    shoots: Arc<shoot::Shoots>,
     /// Set on the copy a dry run works with (`for_dry_run`): sounds are noted here, not imported.
     would_import: Option<Arc<sound_library::WouldImport>>,
 }
@@ -405,6 +414,7 @@ impl AgentService {
             bare_lines: Arc::new(StdMutex::new(VecDeque::new())),
             base_fonts: Arc::new(StdMutex::new(None)),
             recorder: Arc::new(recorder::Recorder::default()),
+            shoots: Arc::new(shoot::Shoots::default()),
             would_import: None,
         })
     }
@@ -436,6 +446,16 @@ impl AgentService {
     /// The screen recorder (`project {action:"record"}`): one recording at a time.
     pub fn recorder(&self) -> &Arc<recorder::Recorder> {
         &self.recorder
+    }
+
+    /// Filming web pages (`project {action:"record"}`, step shoot): one shoot at a time.
+    pub(crate) fn shoots(&self) -> &shoot::Shoots {
+        &self.shoots
+    }
+
+    /// Tells which port of this Mac kino's own server listens on, so that no shoot opens it.
+    pub fn served_at(&self, port: u16) {
+        self.shoots.own_port.store(port, Ordering::Relaxed);
     }
 
     /// Access the immutable service configuration.
@@ -842,6 +862,7 @@ mod tests {
     pub(crate) use crate::test_support::{TempWorkspace, create_sample_project};
     use crate::{CallerContext, ToolVerb, recording_data};
     use serde_json::{Value, json};
+    use std::path::PathBuf;
 
     #[cfg(unix)]
     #[tokio::test]
@@ -895,31 +916,16 @@ mod tests {
                 .await
                 .is_err()
         );
-        // Keeping the video needs FFmpeg, which the agent CI job does not install.
-        let clip = ws.dir.join("clip.mp4");
-        let made = std::process::Command::new("ffmpeg")
-            .args([
-                "-v",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                "color=c=gray:s=160x120:d=1",
-                "-pix_fmt",
-                "yuv420p",
-            ])
-            .arg(&clip)
-            .status();
-        if !made.is_ok_and(|s| s.success()) {
-            eprintln!("skipping the keep half: no ffmpeg on PATH");
+        let Some(clip) = gray_clip(&ws.dir) else {
             return;
-        }
+        };
         // The stand-in's start writes a finished folder.
         let mut events_text = String::new();
         for event in &events {
             events_text.push_str(&format!("{event}\n"));
         }
         std::fs::write(ws.dir.join("events.jsonl"), events_text).expect("events");
+        let watches = ws.dir.join("watches.jsonl");
         let helper = stand_in_recorder(
             &ws.dir,
             &format!(
@@ -931,6 +937,10 @@ mod tests {
             ),
         );
         svc.recorder().use_helper(&helper);
+        // The live picture asked for beforehand comes on with the recording. This stand-in has no
+        // picture to show, and the recording starts all the same.
+        svc.recorder().watch(true).await.expect("kept for later");
+        assert!(!watches.exists(), "no helper is asked before a recording");
         let started = record(json!({ "step": "start", "name": "Export flow" }))
             .await
             .expect("start");
@@ -943,12 +953,21 @@ mod tests {
             record(json!({ "step": "start" })).await.is_err(),
             "one at a time"
         );
+        assert!(svc.recorder().live_frame().is_none());
+        let asked = || -> Vec<bool> {
+            let lines = std::fs::read_to_string(&watches).expect("asked");
+            lines.lines().map(|l| l.contains(r#""on":true"#)).collect()
+        };
+        assert_eq!(asked(), [true, false]);
         let mark = record(json!({ "step": "mark", "label": "open Export" }))
             .await
             .expect("mark");
         assert!(mark.text.contains("at 1 s"), "{}", mark.text);
         let done = record(json!({ "step": "stop" })).await.expect("stop");
         assert_eq!(done.data["clicks"], json!(1), "{}", done.text);
+        // Off reaches the helper with nothing recording too, so no live picture is left on.
+        svc.recorder().watch(false).await.expect("off");
+        assert_eq!(asked(), [true, false, false]);
         let src = done.data["src"].as_str().expect("src").to_string();
         assert!(
             !svc.config()
@@ -987,9 +1006,29 @@ mod tests {
         );
     }
 
+    /// One second of gray video. None without FFmpeg, which keeping a recording needs and the agent
+    /// CI job does not install.
+    pub(crate) fn gray_clip(dir: &std::path::Path) -> Option<PathBuf> {
+        let clip = dir.join("clip.mp4");
+        let color = ["-f", "lavfi", "-i", "color=c=gray:s=160x120:d=1"];
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-v", "error"])
+            .args(color)
+            .args(["-pix_fmt", "yuv420p"])
+            .arg(&clip)
+            .status();
+        if !made.is_ok_and(|s| s.success()) {
+            eprintln!("skipping the keep half: no ffmpeg on PATH");
+            return None;
+        }
+        Some(clip)
+    }
+
     /// A stand-in kino-recorder: two apps and one display to film, and `on_start` (shell lines,
-    /// with the recording's `$folder`) runs at each start. Every start is kept in starts.log.
-    fn stand_in_recorder(dir: &std::path::Path, on_start: &str) -> std::path::PathBuf {
+    /// with the recording's `$folder`) runs at each start. A test can write recorder-hook.sh, which sees each `$line` first
+    /// and answers it itself with `continue`. Every start is kept in starts.log, and the
+    /// pointer and marks it is told in the recording's events.
+    pub(crate) fn stand_in_recorder(dir: &std::path::Path, on_start: &str) -> std::path::PathBuf {
         let notes = r#"{\"id\":7,\"app\":\"Notes\",\"bundleId\":\"com.apple.Notes\",\"width\":800,\"height\":600}"#;
         let palette = r#"{\"id\":8,\"app\":\"Notes\",\"bundleId\":\"com.apple.Notes\",\"width\":90,\"height\":60}"#;
         let mail = r#"{\"id\":9,\"app\":\"Mail\",\"bundleId\":\"com.apple.mail\",\"width\":900,\"height\":600}"#;
@@ -1003,6 +1042,7 @@ mod tests {
 echo '{{"event":"ready"}}'
 while IFS= read -r line; do
   id=$(echo "$line" | sed 's/^{{"id":\([0-9]*\).*/\1/')
+  if [ -f '{hook}' ]; then . '{hook}'; fi
   case "$line" in
     *'"method":"permissions"'*) echo "{{\"id\":$id,\"result\":{{\"screen\":true,\"accessibility\":true,\"inputMonitoring\":true}}}}" ;;
     *'"method":"windows"'*'"app":"Notes"'*) echo "{{\"id\":$id,\"result\":{{\"windows\":[{palette},{notes}]}}}}" ;;
@@ -1014,18 +1054,56 @@ while IFS= read -r line; do
       folder=$(echo "$line" | sed 's/.*"folder":"\([^"]*\)".*/\1/')
       {on_start}
       echo "{{\"id\":$id,\"result\":{{\"target\":{{\"kind\":\"window\",\"app\":\"Notes\"}}}}}}" ;;
-    *'"method":"mark"'*) echo "{{\"id\":$id,\"result\":{{\"label\":\"open Export\",\"t\":1.0}}}}" ;;
+    *'"method":"watch"'*) echo "$line" >> '{watches}'; echo "{{\"id\":$id,\"result\":{{\"on\":true,\"shm\":\"/kino-none\",\"bytes\":1}}}}" ;;
+    *'"method":"pointer"'*)
+      echo "$line" | sed 's/.*"events":\[\(.*\)\].*/\1/' >> "$folder/events.jsonl"
+      echo "{{\"id\":$id,\"result\":{{}}}}" ;;
+    *'"method":"status"'*) echo "{{\"id\":$id,\"result\":{{\"state\":\"recording\",\"seconds\":1.5}}}}" ;;
+    *'"method":"pause"'*) exit 0 ;;
+    *'"method":"mark"'*)
+      label=$(echo "$line" | sed 's/.*"label":"\([^"]*\)".*/\1/')
+      if [ -d "$folder" ]; then echo "{{\"type\":\"mark\",\"t\":0.4,\"label\":\"$label\"}}" >> "$folder/events.jsonl"; fi
+      echo "{{\"id\":$id,\"result\":{{\"label\":\"open Export\",\"t\":1.0}}}}" ;;
     *'"method":"stop"'*) echo "{{\"id\":$id,\"result\":{{\"state\":\"stopped\",\"stopped\":\"agent\"}}}}" ;;
   esac
 done
 "#,
                 starts = dir.join("starts.log").display(),
+                watches = dir.join("watches.jsonl").display(),
+                hook = dir.join("recorder-hook.sh").display(),
             ),
         )
         .expect("helper");
         std::fs::set_permissions(&helper, std::os::unix::fs::PermissionsExt::from_mode(0o755))
             .expect("chmod");
         helper
+    }
+
+    /// A recorder that quits in the middle of a recording does not block the next one.
+    #[tokio::test]
+    async fn a_recorder_that_quit_leaves_room_for_the_next_recording() {
+        let ws = TempWorkspace::new("record-quit");
+        let svc = ws.service();
+        let recorder = svc.recorder();
+        recorder.use_helper(stand_in_recorder(&ws.dir, ":"));
+        let start = json!({ "step": "start" });
+        let step = |options: Value| {
+            let svc = &svc;
+            async move { recorder.step(svc, &options, None, true).await }
+        };
+        step(start.clone()).await.expect("start");
+        // A plain no leaves the recording running.
+        let hook = ws.dir.join("recorder-hook.sh");
+        let no = r#"case "$line" in *'"method":"mark"'*)
+            echo "{\"id\":$id,\"error\":{\"message\":\"It is paused.\"}}"; continue ;; esac"#;
+        std::fs::write(&hook, no).expect("hook");
+        let mark = json!({ "step": "mark", "label": "open Export" });
+        assert!(step(mark).await.is_err());
+        assert!(recorder.snapshot().active);
+        // The stand-in quits at pause.
+        assert!(step(json!({ "step": "pause" })).await.is_err());
+        assert!(!recorder.snapshot().active);
+        step(start).await.expect("the next recording");
     }
 
     /// An agent's recording waits for the person, once for each app of a video. Allow tells the

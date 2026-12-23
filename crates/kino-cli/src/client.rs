@@ -296,8 +296,8 @@ pub async fn dispatch_verb(
     by_you: bool,
     data_dir_opt: Option<&Path>,
 ) -> Result<ToolResponse, CliError> {
-    // CLI `look` and `library` save images to disk and print paths instead of inline blobs.
-    if matches!(verb, ToolVerb::Look | ToolVerb::Library)
+    // CLI `look` and `library`, and the pictures of a filmed page, are paths instead of inline blobs.
+    if (matches!(verb, ToolVerb::Look | ToolVerb::Library) || input["action"] == "record")
         && let Value::Object(ref mut map) = input
     {
         map.entry("inline".to_string())

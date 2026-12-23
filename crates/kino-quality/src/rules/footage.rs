@@ -486,6 +486,10 @@ pub fn check_crop_no_subject(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fi
         let marks = marks_of(view.layer_of(&item.id));
         let has_mark =
             item.subject_box.is_some() || item.samples.subject.is_some() || !marks.is_empty();
+        // Its zooms follow the clicks. Only a mark says that something else must stay in view.
+        if !has_mark && view.is_filmed_screen(item) {
+            continue;
+        }
 
         let figure = item.samples.subject.as_ref();
         if figure.is_some() || !marks.is_empty() {

@@ -442,6 +442,9 @@ pub(super) async fn send_chat_message_live(
             st.inbox.push(entry);
         })
         .await;
+    if steer {
+        service.person_spoke(project_id);
+    }
 
     if heard {
         let label = thread.routing.target_provider.unwrap_or(provider).label();
