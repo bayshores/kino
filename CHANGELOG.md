@@ -6,9 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-## [0.2.3] - 2026-12-23
-
-The native Mac app (Rust), signed and notarized for Apple silicon: `kino-0.2.3-mac-arm64.dmg`, with the zip and `kino-update.json` that in-app updates read.
+This becomes 0.2.3.
 
 ### Added
 - kino films a web page or a Mac app: the agent opens it, clicks through it and records it, and the clips land in the video. It asks before it opens a Mac app. A red frame shows when the camera runs, and the person can pause it, stop it, send it to another address or have a clip filmed again (#243).
@@ -343,7 +341,6 @@ First public early-alpha release, including the signed and notarized macOS Apple
 ### Security
 - Updated dependencies with security advisories (`vite` 6.4.6, Electron 44.12.2, `ws`, `cross-spawn`), hardened local owner-token/origin and Electron preload/navigation boundaries, and finalized AGPL-3.0-only licensing and third-party notices.
 
-[Unreleased]: https://github.com/bayshores/kino/compare/v0.2.3...HEAD
-[0.2.3]: https://github.com/bayshores/kino/compare/v0.2.2...v0.2.3
+[Unreleased]: https://github.com/bayshores/kino/compare/v0.2.2...HEAD
 [0.1.1]: https://github.com/bayshores/kino/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/bayshores/kino/releases/tag/v0.1.0

@@ -5,7 +5,7 @@
 **An open-source motion design engine that coding agents drive.**<br>
 Claude Code, Codex, Antigravity or any MCP client makes the video. You watch, approve, undo and leave notes.
 
-[![Alpha v0.2.3](https://img.shields.io/badge/alpha-v0.2.3-C9D3DE?style=flat-square&labelColor=111111)](https://github.com/bayshores/kino/releases/tag/v0.2.3)
+[![Alpha v0.2.2](https://img.shields.io/badge/alpha-v0.2.2-C9D3DE?style=flat-square&labelColor=111111)](https://github.com/bayshores/kino/releases/tag/v0.2.2)
 [![CI](https://github.com/bayshores/kino/actions/workflows/ci.yml/badge.svg)](https://github.com/bayshores/kino/actions/workflows/ci.yml)
 ![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-C9D3DE?style=flat-square&labelColor=111111)
 ![macOS arm64](https://img.shields.io/badge/macOS-arm64-C9D3DE?style=flat-square&labelColor=111111)
@@ -163,7 +163,7 @@ More: [docs/testing.md](docs/testing.md). Every feature and its evidence: [COMPA
 
 ## Status
 
-kino is in **alpha** (`v0.2.3`).
+kino is in **alpha** (`v0.2.2`).
 
 Built: the Rust engine, the Metal renderer, sound, on-device models, the ten agent tools, the quality
 rules, the building blocks and the Mac app. What is left:
