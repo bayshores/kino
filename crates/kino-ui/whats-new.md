@@ -33,6 +33,7 @@ A note you send while the team works reaches every agent right away.
 ![team 1072 394 350](whats-new/2026-12-23-team.jpg)
 
 - What's new is a small card with pictures.
+- Click the box on Home to see moving tool cards.
 - Your agents take turns on stage in Settings.
 - The hint on Home moves, and leaves when you click it.
 - Back to video opens it just as you left it.

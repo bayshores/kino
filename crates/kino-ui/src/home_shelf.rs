@@ -401,7 +401,7 @@ impl HomeShelf {
     }
 
     /// Brings every picture to where it is in this frame. `drifting`: the window is in front and
-    /// motion is allowed. `away` 0 to 1 sends the pictures below the window (the tools page).
+    /// motion is allowed. `away` 0 to 1 sends the pictures below the window (for the tools page or the tool cards).
     pub(crate) fn update<V: 'static>(
         &mut self,
         state: &AppState,
