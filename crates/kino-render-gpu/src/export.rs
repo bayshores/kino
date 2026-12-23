@@ -1081,7 +1081,7 @@ fn spawn_pipe_with_fallback(
 
 /// Raise it when the same scene is drawn differently, so that no kept piece of a draft shows the old
 /// drawing.
-const DRAWING: u32 = 2;
+const DRAWING: u32 = 3;
 
 fn stable_scene_fingerprint(
     doc: &kino_schema::Document,
