@@ -106,7 +106,8 @@ impl Set {
 
     async fn send_for(&self, project: &str, options: Value) -> Result<ToolResponse, AgentError> {
         let input = json!({ "action": "record", "project": project, "options": options });
-        let agent = CallerContext::for_channel("mcp");
+        let mut agent = CallerContext::for_channel("mcp");
+        agent.session_id = Some("the agent".into());
         self.svc.call(ToolVerb::Project, input, agent).await
     }
 
@@ -224,6 +225,10 @@ async fn a_shoot_asks_for_each_address_and_each_risky_press() {
     let asked = set.send(shoot("localhost:3000")).await;
     assert_eq!(asked.data["summary"], "filming localhost:3000");
     set.allow(&asked).await;
+    // What Allow sends again is still the work of the agent that asked, not of one more agent.
+    let calls = set.svc.crew().snapshot().calls;
+    assert!(calls.len() > 1);
+    assert!(calls.iter().all(|call| call.agent_id == calls[0].agent_id));
     assert_eq!(set.asked("open"), 0, "allow opens nothing by itself");
     let open = set.send(shoot("localhost:3000")).await;
     assert!(open.text.contains("1 button \"Export\""), "{}", open.text);
