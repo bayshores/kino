@@ -68,6 +68,26 @@ pub(crate) fn answer_for(
     Some((answered.ok()?, state.clone()))
 }
 
+/// A final render goes past these open stops by itself, each recorded as not seen: nobody can
+/// answer, and the storyboard is not among them (its own checkpoint asks it, and the rest wait).
+fn passes_by_itself(state: &AgentState, open: &[(&str, Option<&Value>)]) -> bool {
+    words(state).is_some() && !open.iter().any(|(kind, _)| *kind == "board")
+}
+
+/// The open stops an agent's final render refuses on: the ones it does not pass by itself
+/// (`pass_open_stops`). Every list of what a final render waits for asks this.
+pub(crate) fn stops_that_hold<'a>(
+    state: &'a AgentState,
+    settings: &DashboardSettings,
+    doc: &Document,
+) -> Vec<(&'static str, Option<&'a Value>)> {
+    let mut open = crate::order::open_stops(state, settings, doc);
+    if passes_by_itself(state, &open) {
+        open.clear();
+    }
+    open
+}
+
 /// The rough, color and sound stops a final render still waits for, recorded as not seen: one line
 /// for each. The storyboard is asked through its own checkpoint, which reads the board first.
 /// A render from the app is the person's own: they are there, so nothing is recorded.
@@ -83,19 +103,17 @@ pub(crate) async fn pass_open_stops(
     }
     let client = caller.client.as_deref();
     let state = svc.agent_state().read(project_id).await?;
-    let open = |state: &AgentState| -> Vec<&'static str> {
-        let open = crate::order::open_stops(state, settings, doc);
-        open.into_iter().map(|(kind, _)| kind).collect()
-    };
-    let waits = open(&state);
-    if words(&state).is_none() || waits.is_empty() || waits.contains(&"board") {
+    let open = crate::order::open_stops(&state, settings, doc);
+    if open.is_empty() || !passes_by_itself(&state, &open) {
         return Ok(Vec::new());
     }
     let work = crate::stops::work_print(doc);
     svc.agent_state()
         .update(project_id, |state| {
             let mut lines = Vec::new();
-            for kind in open(state) {
+            let open = crate::order::open_stops(state, settings, doc);
+            let kinds: Vec<&str> = open.into_iter().map(|(kind, _)| kind).collect();
+            for kind in kinds {
                 let on = crate::stop_ask::Asked {
                     doc,
                     rev,

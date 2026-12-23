@@ -234,7 +234,7 @@ fn gates_of(
         None => {}
     }
     let waiting_kind = waiting.as_ref().map(|stop| stop.kind.as_str());
-    let open: Vec<(&str, Option<&Value>)> = crate::order::open_stops(state, settings, doc)
+    let open: Vec<(&str, Option<&Value>)> = crate::nobody::stops_that_hold(state, settings, doc)
         .into_iter()
         .filter(|(kind, _)| Some(*kind) != waiting_kind)
         .collect();
@@ -1053,6 +1053,46 @@ mod tests {
         assert!(!refused(&state) && !listed(&state));
         crate::stops::ask_stop(&mut state, crate::stops::StopKind::Rough, "ok?", 1, None);
         assert!(refused(&state) && listed(&state));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn stops_the_render_passes_with_nobody_there_are_not_listed() {
+        let mut doc = kino_schema::create_document();
+        doc.scenes[0].duration = 20.0;
+        let (svc, dir, pid) = project_of(doc.clone(), json!({ "rev": 1, "goal": "a film" })).await;
+        let caller = crate::CallerContext::for_channel("mcp");
+        // A person may answer; nobody can, but the storyboard is still open; nobody can, and only
+        // rough, color and sound are open.
+        for (nobody, skip_board_under, waits) in
+            [(false, 60, true), (true, 0, true), (true, 60, false)]
+        {
+            let mut settings = svc.dashboard_state().settings();
+            settings.limits.skip_board_under = skip_board_under;
+            let state = (svc.agent_state())
+                .update(&pid, |state| {
+                    if nobody {
+                        crate::nobody::remember(state, "nobody can answer during this run", "C1");
+                    }
+                    state.clone()
+                })
+                .await
+                .expect("state");
+            let on = (&state, &settings);
+            let listed = gates_of(&svc, &pid, 1, &doc, on, None, ListFor::CheckLine)
+                .expect("gates")
+                .iter()
+                .any(|gate| gate.code == "stops_open");
+            // What a final render does, in its order: pass what it may, then refuse on the rest.
+            crate::nobody::pass_open_stops(&svc, &pid, &settings, (1, &doc), &caller)
+                .await
+                .expect("passed");
+            let state = svc.agent_state().read(&pid).await.expect("state");
+            let refused =
+                crate::order::refuse_final_while_stops_open(&state, &settings, &caller, &doc);
+            assert_eq!(refused.is_some(), waits, "{nobody} {skip_board_under}");
+            assert_eq!(listed, waits, "{nobody} {skip_board_under}");
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
