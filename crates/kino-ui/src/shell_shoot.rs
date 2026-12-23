@@ -1,4 +1,4 @@
-//! kino films a web page for this video (`kino_agent::shoot`): which picture of the page is on
+//! kino films a page or an app for this video (`kino_agent::shoot`): which picture of the page is on
 //! the stage, where kino's pointer is, and what the buttons ask. How it looks is in
 //! `stage_shoot.rs`.
 
@@ -251,11 +251,12 @@ impl KinoWorkspaceView {
         }
         if next.looks != self.shoot.looks && next.now != ShootNow::SigningIn {
             self.shoot.looks = next.looks;
-            let file = next.picture.clone();
+            let (file, bar) = (next.picture.clone(), next.top / next.size.1.max(1.0));
             self.shoot.look_job = Some(cx.spawn(async move |weak, cx| {
-                let read = cx
-                    .background_executor()
-                    .spawn(async move { crate::new_video::decode_poster_image(&file) });
+                let read = cx.background_executor().spawn(async move {
+                    let look = crate::new_video::decode_poster_image(&file)?;
+                    crate::new_video::below_top(look, bar)
+                });
                 let Some(image) = read.await else { return };
                 let _ = weak.update(cx, |view, cx| {
                     let now = view.state.filming.as_ref().map(|screen| screen.now);
@@ -401,20 +402,26 @@ impl KinoWorkspaceView {
         let Some(screen) = self.shoot.last.as_ref().filter(|_| shown > 0.004) else {
             return both;
         };
-        let size = (screen.size.0.max(1.0) as u32, screen.size.1.max(1.0) as u32);
+        // An app's title bar is not in the film, and the pointer's places count from the window.
+        let page = (
+            screen.size.0.max(1.0),
+            (screen.size.1 - screen.top).max(1.0),
+        );
+        let on_page = |(x, y): (f64, f64)| (x, y - screen.top);
+        let size = (page.0 as u32, page.1 as u32);
         let place = crate::stage::film_place((w, h), 0.0, 0.0, size);
         let filming = screen.now == ShootNow::Filming;
         let reduce_motion = self.state.settings.reduce_motion;
         let page = PagePart {
             place,
-            page: screen.size,
+            page,
             picture: self.shoot.picture.clone(),
             leaving: (self.shoot.leaving.as_ref())
                 .map(|(old, left)| (old.clone(), left.value_at(now()))),
             pointer: (filming && (self.shoot.live || self.live_bridge.is_none())).then(|| {
                 Pointer {
-                    at: self.shoot.pointer(screen.hand, reduce_motion),
-                    to: screen.hand.to,
+                    at: on_page(self.shoot.pointer(screen.hand, reduce_motion)),
+                    to: on_page(screen.hand.to),
                     aims: screen.aim.is_some(),
                 }
             }),
@@ -429,10 +436,10 @@ impl KinoWorkspaceView {
         ))
     }
 
-    /// The site that is filmed, beside the video's title.
+    /// The site or app that is filmed, beside the video's title.
     pub(super) fn filmed_address(&self, theme: &KinoTheme) -> impl IntoElement + use<> {
         let shoot = self.state.filming.as_ref().filter(|_| self.films_here());
-        let site = shoot.map(|screen| crate::stage_shoot::address(&screen.url));
+        let site = shoot.map(crate::stage_shoot::place);
         let ink = crate::cinema::ink(theme);
         crate::motion::presence_keep("filmed-address", site, move |site, t| {
             div()

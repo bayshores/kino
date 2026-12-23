@@ -19,7 +19,7 @@ use crate::ui_rules::{ControlRole, claim_control};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TopbarEvent {
     GoYourVideo,
-    /// Opens the video kino films a web page for.
+    /// Opens the video kino films a page or an app for.
     ShowFilming,
     /// Always the Home screen, with its row of projects shut.
     GoHome,

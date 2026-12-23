@@ -296,9 +296,9 @@ if [[ "${SKIP_SCRIPT_HOST}" -eq 0 ]]; then
 fi
 
 # Bundle the other macOS Swift helpers: reuse prebuilt only if newer than Swift source, else compile via swiftc
-for helper in kino-recorder kino-cutout kino-measure kino-frames kino-voice kino-browser; do
+for helper in kino-recorder kino-cutout kino-measure kino-frames kino-voice kino-browser kino-apps; do
   HELPER_MIN_OS="13.0"
-  [[ "${helper}" == "kino-browser" ]] && HELPER_MIN_OS="14.0"
+  [[ "${helper}" == "kino-browser" || "${helper}" == "kino-apps" ]] && HELPER_MIN_OS="14.0"
   HELPER_SRC="${REPO_ROOT}/crates/kino-platform/swift/${helper}.swift"
   HELPER_DST="${HELPERS_DIR}/${helper}"
   PREBUILT_HELPER=""

@@ -1,10 +1,11 @@
-//! Filming a web page (`project {action:"record"}`, steps shoot, look, do, take, sign_in and wrap): kino
-//! opens the page in its own browser behind all windows, tries things with the camera off, then
-//! films one clip from a finished list of actions (shoot_take.rs).
+//! Filming a web page or a Mac app (`project {action:"record"}`, steps shoot, look, do, take, sign_in
+//! and wrap): kino opens the page in its own browser behind all windows, or the app
+//! (shoot_app.rs), tries things with the camera off, then films one clip from a finished list of
+//! actions (shoot_take.rs).
 //!
-//! The person allows each address once per video, and each press of a button that sends, deletes,
-//! pays or publishes (shoot_press.rs). There is one shoot at a time. It ends at wrap, when its
-//! agent is silent for ten minutes, or when a call is dropped.
+//! The person allows each address and each app once per video, and each press of a button that
+//! sends, deletes, pays or publishes (shoot_press.rs). There is one shoot at a time. It ends at
+//! wrap, when its agent is silent for ten minutes, or when a call is dropped.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, UdpSocket};
@@ -13,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
-use kino_platform::browser::{BrowserHelper, BrowserOpen};
+use kino_platform::browser::{AppFound, BrowserHelper, BrowserOpen};
 use kino_platform::{CancellationToken, HelperDiscovery, HelperKind};
 use kino_store::{CachePruner, FILM_SITE, read_runtime_file};
 use serde_json::{Value, json};
@@ -26,6 +27,7 @@ use crate::record_ask::person_says;
 use crate::shoot_actions::{
     Call, End, Page, origin_of, page_words, read_actions, refusal, site_of,
 };
+use crate::shoot_app::app_to_film;
 use crate::shoot_screen::{ShootHand, ShootNow, ShootScreen, ShootWish, clips_shown};
 use crate::shoot_store;
 use crate::types::{AgentError, CallerContext, ToolResponse};
@@ -69,7 +71,7 @@ pub(crate) fn step_of(options: &Value) -> Option<Step> {
 /// How a shoot runs. Tests change it.
 #[derive(Clone)]
 struct Setup {
-    /// The kino-browser to use instead of the one next to kino.
+    /// The kino-browser and kino-apps to use instead of the ones next to kino.
     helper: Option<PathBuf>,
     /// How long a clip stays still before the first action and after the last.
     hold: Duration,
@@ -179,7 +181,7 @@ pub(crate) async fn step(
         }
         None if step != Step::Shoot => {
             return Err(wrong(
-                "No shoot is open. Start with project {action:\"record\", options:{step:\"shoot\", url, clips:[\"<what it shows>\"]}}.",
+                "No shoot is open. Start with project {action:\"record\", options:{step:\"shoot\", url, clips:[\"<what it shows>\"]}}, with app instead of url for a Mac app.",
             ));
         }
         _ => {}
@@ -208,17 +210,22 @@ pub(crate) async fn step(
             None => false,
         };
         if gone && let Some(shoot) = open.take() {
-            let page = shoot.page.browser.clone();
-            let crashed = !page.is_open().await;
-            shoot.close(&call.svc).await;
-            if crashed {
-                let why = answer
-                    .as_ref()
-                    .map_or_else(ToString::to_string, |a| a.text.clone());
-                return Err(wrong(format!(
-                    "{why}\nkino's browser closed, and the shoot ended with it. Start again with step shoot."
-                )));
+            if shoot.page.browser.is_open().await {
+                shoot.end_alone(&call.svc).await;
+                return answer;
             }
+            let helper = match shoot.page.app {
+                Some(_) => "kino's helper for Mac apps",
+                None => "kino's browser",
+            };
+            let why = answer
+                .as_ref()
+                .map_or_else(ToString::to_string, |a| a.text.clone());
+            let back = shoot.close(&call.svc).await;
+            let back = back.map_or_else(String::new, |back| format!(" {back}"));
+            return Err(wrong(format!(
+                "{why}\n{helper} closed, and the shoot ended with it.{back} Start again with step shoot."
+            )));
         }
         answer
     });
@@ -230,7 +237,7 @@ pub(crate) async fn step(
                 svc.recorder().throw_away(svc, &id).await;
             }
             if let Some(shoot) = shoots.open.lock().await.take() {
-                shoot.close(svc).await;
+                shoot.end_alone(svc).await;
             }
             Err(AgentError::Internal(format!(
                 "the shoot ended by an error in kino: {error}"
@@ -270,25 +277,32 @@ async fn browser_quit(svc: &AgentService, browser: &Arc<BrowserHelper>) {
     };
     let project = shoot.project.clone();
     let told = shoot.wrap(svc).await.text;
-    let line = crate::notes::inbox_entry(
-        "stop",
-        format!(
-            "kino's browser quit while the person signed in, and the shoot ended with it. Start again with step shoot. {told}"
-        ),
+    let words = format!(
+        "kino's browser quit while the person signed in, and the shoot ended with it. Start again with step shoot. {told}"
     );
+    tell_agent(svc, &project, words).await;
+}
+
+/// Puts words in the agent's inbox, for what happens with no step to answer.
+async fn tell_agent(svc: &AgentService, project: &str, words: String) {
+    let line = crate::notes::inbox_entry("stop", words);
     let state = svc.agent_state();
-    let saved = state.update(&project, |state| state.inbox.push(line)).await;
+    let saved = state.update(project, |state| state.inbox.push(line)).await;
     if let Err(error) = saved {
-        eprintln!("kino: the agent was not told that kino's browser quit: {error}");
+        eprintln!("kino: the agent was not told how its shoot ended: {error}");
     }
 }
 
 type Open = OwnedMutexGuard<Option<Shoot>>;
 
 async fn run(call: &Call, step: Step, open: &mut Open) -> Result<ToolResponse, AgentError> {
-    if let Some(no) = call.refused().await? {
-        if let Some(shoot) = open.take() {
-            shoot.close(&call.svc).await;
+    if let Some(shoot) = open.as_ref()
+        && let Some(mut no) = call.refused(shoot.page.app.is_some()).await?
+    {
+        if let Some(shoot) = open.take()
+            && let Some(stays) = shoot.close(&call.svc).await
+        {
+            no.text = format!("{} {stays}", no.text);
         }
         return Ok(no);
     }
@@ -314,11 +328,63 @@ async fn run(call: &Call, step: Step, open: &mut Open) -> Result<ToolResponse, A
     }
 }
 
-/// shoot {url, clips, width?, height?}: asks the person, then opens the page. Sent again for the
-/// same video it opens another page and keeps the clips.
-async fn begin(call: &Call, options: &Value, open: &mut Open) -> Result<ToolResponse, AgentError> {
+/// What a shoot films.
+pub(crate) enum Films {
+    Site { origin: String },
+    App(AppFound),
+}
+
+/// What the agent wants filmed: the person allowed it, and it is not open yet.
+pub(crate) struct Subject {
+    /// The helper that opens it.
+    pub browser: BrowserHelper,
+    /// What the person reads: the site or the app's name.
+    pub place: String,
+    /// The address, `app:<bundle id>` for an app.
+    pub url: String,
+    pub films: Films,
+}
+
+/// The page at `url`, once the person allowed its site. `Err` holds the answer to give instead.
+async fn site_to_film(
+    call: &Call,
+    options: &Value,
+) -> Result<Result<Subject, ToolResponse>, AgentError> {
+    if let Some(no) = call.refused(false).await? {
+        return Ok(Err(no));
+    }
     let url = read_address(options)?;
+    if is_kino(&call.svc, &url).await {
+        return Err(wrong(
+            "That address is kino itself, and a page there could press Allow. Film another address.",
+        ));
+    }
     let origin = url.origin().ascii_serialization();
+    let site = site_of(&origin).to_string();
+    let question = ask(
+        FILM_SITE,
+        format!("filming {site}"),
+        Some(vec![format!("site:{origin}")]),
+    )
+    .with_facts(json!({ "site": site }));
+    let after =
+        "Nothing is open or filmed yet, also when they allow it: then send this shoot again.";
+    let project = Some(call.project.as_str());
+    let (svc, caller, input) = (&call.svc, &call.caller, &call.input);
+    if let Some(answer) = person_says(svc, caller, question, project, input, after).await? {
+        return Ok(Err(answer));
+    }
+    Ok(Ok(Subject {
+        browser: BrowserHelper::new(helper_binary(svc, HelperKind::Browser)?),
+        place: site,
+        url: url.into(),
+        films: Films::Site { origin },
+    }))
+}
+
+/// shoot {url or app, clips, width?, height?}: asks the person, then opens it. Sent again for the
+/// same video it opens another page or app and keeps the clips.
+async fn begin(call: &Call, options: &Value, open: &mut Open) -> Result<ToolResponse, AgentError> {
     let names = read_clips(options, open.is_none())?;
     // The same limits as kino-browser's, checked while the page before is still open.
     let side = |key: &str, usual: f64, least: f64, most: f64| match &options[key] {
@@ -333,51 +399,52 @@ async fn begin(call: &Call, options: &Value, open: &mut Open) -> Result<ToolResp
         side("width", 1280.0, 320.0, 3840.0)?,
         side("height", 800.0, 240.0, 2400.0)?,
     );
-    if is_kino(&call.svc, &url).await {
-        return Err(wrong(
-            "That address is kino itself, and a page there could press Allow. Film another address.",
-        ));
-    }
-    let site = site_of(&origin);
-    let question = ask(
-        FILM_SITE,
-        format!("filming {site}"),
-        Some(vec![format!("site:{origin}")]),
-    )
-    .with_facts(json!({ "site": site }));
-    let after =
-        "Nothing is open or filmed yet, also when they allow it: then send this shoot again.";
-    let project = Some(call.project.as_str());
-    if let Some(answer) = person_says(
-        &call.svc,
-        &call.caller,
-        question,
-        project,
-        &call.input,
-        after,
-    )
-    .await?
-    {
-        return Ok(answer);
-    }
+    let app = match (&options["app"], &options["url"]) {
+        (Value::Null, _) => None,
+        (Value::String(app), Value::Null) if !app.trim().is_empty() => Some(app.trim()),
+        (_, Value::Null) => {
+            return Err(wrong(
+                "app is the name of a Mac app, its bundle id or the path of its .app.",
+            ));
+        }
+        _ => {
+            return Err(wrong(
+                "Give url to film a web page or app to film a Mac app, not both.",
+            ));
+        }
+    };
+    let allowed = match app {
+        Some(app) => app_to_film(call, app, open.as_ref().map(|shoot| &shoot.page)).await?,
+        None => site_to_film(call, options).await?,
+    };
+    let subject = match allowed {
+        Ok(subject) => subject,
+        Err(answer) => return Ok(answer),
+    };
 
-    let setup = call.svc.shoots().setup.lock().expect("shoot setup").clone();
-    let browser = Arc::new(BrowserHelper::new(browser_binary(&call.svc, setup.helper)?));
+    let hold = call.svc.shoots().setup.lock().expect("shoot setup").hold;
+    let browser = Arc::new(subject.browser);
     let before = open.take();
     let first = before.is_none();
-    let (id, mut origins, store, mut clips) = match before {
+    let (id, mut origins, store, mut clips, stays) = match before {
         Some(old) => {
-            old.page.browser.close().await;
-            (old.id, old.origins, old.store, old.clips)
+            let stays = shoot_store::let_go(&call.svc, &old.page.browser).await;
+            (old.id, old.origins, old.store, old.clips, stays)
         }
         None => {
             let id = uuid::Uuid::new_v4().to_string();
-            (id.clone(), Vec::new(), id, Vec::new())
+            (id.clone(), Vec::new(), id, Vec::new(), None)
         }
     };
-    if !origins.contains(&origin) {
-        origins.push(origin.clone());
-    }
+    let app = match &subject.films {
+        Films::Site { origin } => {
+            if !origins.contains(origin) {
+                origins.push(origin.clone());
+            }
+            None
+        }
+        Films::App(_) => Some(subject.place.clone()),
+    };
     for name in names {
         find_clip(&mut clips, &name);
     }
@@ -385,13 +452,18 @@ async fn begin(call: &Call, options: &Value, open: &mut Open) -> Result<ToolResp
         browser: browser.clone(),
         window: 0,
         size,
-        url: url.to_string(),
+        top: 0.0,
+        url: subject.url.clone(),
+        app: app.clone(),
+        title: String::new(),
+        ours: false,
+        asked: None,
         shoot: id.clone(),
         items: Vec::new(),
         trail: String::new(),
         known: HashMap::new(),
         hand: (size.0 / 2.0, size.1 * 0.6),
-        notes: Vec::new(),
+        notes: stays.into_iter().collect(),
     };
     let shoot = Shoot {
         id: id.clone(),
@@ -400,16 +472,20 @@ async fn begin(call: &Call, options: &Value, open: &mut Open) -> Result<ToolResp
         store: store.clone(),
         page,
         clips,
-        hold: setup.hold,
+        hold,
         signs_in: false,
         last_used: Instant::now(),
     };
-    shoot_store::remember(&call.svc, &store)?;
+    if app.is_none() {
+        shoot_store::remember(&call.svc, &store)?;
+    }
     *call.svc.shoots().browser.lock().expect("shoot browser") = Some(browser.clone());
     call.svc.set_shoot_screen(Some(ShootScreen {
         project: call.project.clone(),
-        url: url.to_string(),
+        url: subject.url.clone(),
+        app,
         size,
+        top: 0.0,
         now: ShootNow::GettingReady,
         wish: None,
         clip: None,
@@ -418,7 +494,7 @@ async fn begin(call: &Call, options: &Value, open: &mut Open) -> Result<ToolResp
         held: false,
         nobody_waits: false,
         clips: clips_shown(&shoot.clips),
-        doing: format!("Opening {site}"),
+        doing: format!("Opening {}", subject.place),
         hand: ShootHand {
             to: shoot.page.hand,
             ms: 0.0,
@@ -433,14 +509,23 @@ async fn begin(call: &Call, options: &Value, open: &mut Open) -> Result<ToolResp
         **open = Some(shoot);
         return Err(wrong("The person stopped filming."));
     }
-    let request = BrowserOpen {
-        store,
-        url: url.into(),
-        origins,
-        width: size.0,
-        height: size.1,
+    let opened = match &subject.films {
+        Films::Site { .. } => {
+            let request = BrowserOpen {
+                store,
+                url: subject.url,
+                origins,
+                width: size.0,
+                height: size.1,
+            };
+            browser.open(&request).await
+        }
+        Films::App(found) => {
+            let keep = shoot_store::moved(&call.svc);
+            browser.open_app(found, size.0, size.1, &keep).await
+        }
     };
-    let answer = match browser.open(&request).await {
+    let answer = match opened {
         Ok(answer) => answer,
         Err(_) if stopped() => {
             **open = Some(shoot);
@@ -456,20 +541,35 @@ async fn begin(call: &Call, options: &Value, open: &mut Open) -> Result<ToolResp
         }
     };
     let shoot = open.insert(shoot);
-    shoot.page.window = answer.window.unwrap_or_default();
+    let page = &mut shoot.page;
+    page.window = answer.window.unwrap_or_default();
+    page.ours = answer.ours;
     if first {
         tokio::spawn(end_when_silent(call.svc.clone(), id));
     }
-    if let Err(why) = shoot.page.arrived(&answer) {
-        return Err(wrong(format!("The page did not open: {why}.")));
+    let arrived = page.arrived(&answer);
+    // An app's window has the size it could take, or the one the person gave it.
+    page.hand = (page.size.0 / 2.0, page.size.1 * 0.6);
+    page.show(&call.svc);
+    (call.svc).show_shoot(|screen| screen.hand.to = page.hand);
+    if let Err(why) = arrived {
+        return Err(wrong(format!("{} did not open: {why}.", subject.place)));
     }
+    let opened = match &subject.films {
+        Films::App(_) if !answer.ours => format!(
+            "{} was open already, so this is the person's own window. kino leaves it where it is and open.",
+            subject.place
+        ),
+        Films::App(_) => format!("{} is open, with the camera off.", subject.place),
+        Films::Site { .. } => "The page is open, with the camera off.".into(),
+    };
     let status = match answer.status {
         Some(status) if status >= 400 => format!(" The site answered with error {status}."),
         _ => String::new(),
     };
     let names: Vec<&str> = shoot.clips.iter().map(|clip| clip.name.as_str()).collect();
     let said = format!(
-        "The page is open, with the camera off.{status} Clips: {}. Try the way with step do, film each clip with step take, then wrap.",
+        "{opened}{status} Clips: {}. Try the way with step do, film each clip with step take, then wrap.",
         names.join("; ")
     );
     shoot.look(call, said).await
@@ -480,7 +580,7 @@ fn read_address(options: &Value) -> Result<Url, AgentError> {
     let text = options["url"].as_str().map(str::trim).unwrap_or_default();
     if text.is_empty() {
         return Err(wrong(
-            "shoot needs url, the address to film, for example http://localhost:3000.",
+            "shoot needs url, the address to film, for example http://localhost:3000, or app, the name of a Mac app.",
         ));
     }
     let full = if text.contains("://") {
@@ -554,18 +654,19 @@ async fn is_kino(svc: &AgentService, url: &Url) -> bool {
         .any(|place| own(place.ip().to_canonical()))
 }
 
-pub(crate) fn browser_binary(
-    svc: &AgentService,
-    chosen: Option<PathBuf>,
-) -> Result<PathBuf, AgentError> {
-    if let Some(path) = chosen {
-        return Ok(path);
-    }
-    HelperDiscovery::for_current_process(svc.config().repo_root.clone())
-        .resolve(HelperKind::Browser)
-        .ok_or_else(|| {
-            wrong("The kino-browser helper is missing from this kino; reinstall the app.")
-        })
+pub(crate) fn helper_binary(svc: &AgentService, kind: HelperKind) -> Result<PathBuf, AgentError> {
+    let chosen = {
+        let setup = svc.shoots().setup.lock().expect("shoot setup");
+        setup.helper.clone()
+    };
+    let found =
+        || HelperDiscovery::for_current_process(svc.config().repo_root.clone()).resolve(kind);
+    chosen.or_else(found).ok_or_else(|| {
+        wrong(format!(
+            "The {} helper is missing from this kino; reinstall the app.",
+            kind.binary_name()
+        ))
+    })
 }
 
 /// Ends the shoot `id` once its agent was silent for ten minutes.
@@ -624,7 +725,7 @@ impl Shoots {
             _ => return true,
         }
         if let Some(shoot) = open.take() {
-            shoot.close(svc).await;
+            shoot.end_alone(svc).await;
         }
         true
     }
@@ -647,6 +748,7 @@ impl Shoot {
             .await
             .map_err(|error| wrong(format!("{}.", refusal(&error))))?;
         let mut text = vec![said];
+        page.show(&call.svc);
         call.svc.show_shoot(|screen| {
             screen.url.clone_from(&page.url);
             screen.looks += 1;
@@ -683,6 +785,11 @@ impl Shoot {
     /// sign_in: gives the page to the person until they press Done or close its window. kino reads
     /// and films nothing meanwhile.
     async fn sign_in(&mut self, call: &Call) -> Result<ToolResponse, AgentError> {
+        if let Some(name) = &self.page.app {
+            return Err(wrong(format!(
+                "sign_in is for web pages, and {name} is a Mac app. Ask the person to sign in to the app themselves, then go on."
+            )));
+        }
         let browser = self.page.browser.clone();
         let failed = |error| wrong(format!("{}.", refusal(&error)));
         // Sent again to wait on, it does not bring back a page the person is done with.
@@ -752,9 +859,12 @@ impl Shoot {
     /// do {actions}: the same actions as a take, with the camera off.
     async fn explore(&mut self, call: &Call, options: &Value) -> Result<ToolResponse, AgentError> {
         let actions = read_actions(options, false)?;
+        self.page.can(&actions)?;
+        self.page.forget_yes(call, &actions).await?;
         match self.page.may_press(call, &actions).await {
             Ok(()) => {}
             Err(End::Asks(mut answer)) => {
+                self.page.asks(&answer, &actions);
                 if waits(&answer) {
                     answer
                         .text
@@ -763,7 +873,7 @@ impl Shoot {
                 return Ok(*answer);
             }
             Err(End::Failed(why)) => return Err(wrong(format!("{why}."))),
-            Err(_) => return Err(wrong("The page is busy. Send this again.")),
+            Err(_) => return Err(wrong("kino is busy there. Send this again.")),
         }
         let (done, end) = tokio::select! {
             played = self.page.play(call, &actions, None) => played,
@@ -780,6 +890,7 @@ impl Shoot {
             Some(End::FilmOver) => format!("kino stopped here. {count}."),
             Some(End::Dropped) => return Err(wrong("The call was dropped.")),
             Some(End::Asks(mut answer)) => {
+                self.page.asks(&answer, &actions);
                 answer.text = format!("{count}.\n{}", answer.text);
                 if let Some(next) = actions.get(done).filter(|_| waits(&answer)) {
                     answer.text.push_str(&format!(
@@ -794,15 +905,14 @@ impl Shoot {
         self.look(call, said).await
     }
 
-    /// Closes the page, forgets its cookies, and deletes the older takes nothing uses.
-    async fn close(self, svc: &AgentService) {
+    /// Closes the page, forgets its cookies, and deletes the older takes nothing uses. Answers why
+    /// an app stays open.
+    async fn close(self, svc: &AgentService) -> Option<String> {
         svc.set_shoot_screen(None);
         *svc.shoots().browser.lock().expect("shoot browser") = None;
-        let browser = &self.page.browser;
-        browser.close().await;
-        // A page's store can only go once the page is closed. This starts the helper once more.
-        shoot_store::remove_all(svc, browser).await;
-        browser.close().await;
+        let stays = shoot_store::let_go(svc, &self.page.browser).await;
+        // A page's store can only go once the page is closed.
+        shoot_store::remove_all(svc).await;
         let _ = std::fs::remove_file(self.picture(svc));
         let kept: Vec<String> = (self.clips.iter())
             .filter_map(|clip| match &clip.state {
@@ -815,10 +925,21 @@ impl Shoot {
         if let Ok(unused) = unused(svc, &self.project, older).await {
             let _ = svc.media().drop_made_media(&unused);
         }
+        stays
     }
 
-    /// wrap: closes the page and lists the clips.
-    pub(crate) async fn wrap(self, svc: &AgentService) -> ToolResponse {
+    /// Closes with no step to answer. Why an app stays open waits in the agent's inbox.
+    async fn end_alone(self, svc: &AgentService) {
+        let project = self.project.clone();
+        if let Some(stays) = self.close(svc).await {
+            tell_agent(svc, &project, format!("The shoot ended. {stays}")).await;
+        }
+    }
+
+    /// wrap: closes the page or lets go of the app, and lists the clips.
+    pub(crate) async fn wrap(mut self, svc: &AgentService) -> ToolResponse {
+        // No look told these, for example why the app before this one stays open.
+        let notes = std::mem::take(&mut self.page.notes);
         let mut lines = Vec::new();
         let mut clips = Vec::new();
         for clip in &self.clips {
@@ -831,8 +952,14 @@ impl Shoot {
             lines.push(format!("{}: {seconds:.1} s, src {src}", clip.name));
             clips.push(json!({ "name": clip.name, "src": src, "seconds": seconds }));
         }
-        self.close(svc).await;
-        let text = format!("The page is closed. Clips:\n{}", lines.join("\n"));
+        let over = match &self.page.app {
+            Some(name) => format!("kino is done with {name}."),
+            None => "The page is closed.".into(),
+        };
+        let stays = self.close(svc).await;
+        let over = [over].into_iter().chain(notes).chain(stays);
+        let over = over.collect::<Vec<_>>().join(" ");
+        let text = format!("{over} Clips:\n{}", lines.join("\n"));
         ToolResponse::ok(json!({ "clips": clips }), text)
     }
 }
@@ -870,4 +997,4 @@ async fn unused(
 
 #[cfg(all(test, unix))]
 #[path = "shoot_tests.rs"]
-mod tests;
+pub(crate) mod tests;

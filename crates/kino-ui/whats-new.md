@@ -7,6 +7,7 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 
 ## 2026-12-23
 
+- Your agent can film a Mac app by itself.
 - All your projects are in one row on Home.
 - Find a video by its folder name on Home.
 - Back to video opens it just as you left it.

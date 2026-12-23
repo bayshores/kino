@@ -1,7 +1,7 @@
 //! `kino-platform`: cross-platform platform traits and production macOS native implementations
 //! for hardware video surface playback (`AVQueuePlayer` / `AVPlayer` / `CVPixelBuffer` -> GPUI
 //! `surface()`), accessibility and display monitoring, the isolated `WKWebView` script and `.riv`
-//! host client, the six bundled macOS Swift helpers, desktop shell integrations, Sparkle 2
+//! host client, the seven bundled macOS Swift helpers, desktop shell integrations, Sparkle 2
 //! consent-first updater state management, and bundled dashboard font registration.
 
 use thiserror::Error;

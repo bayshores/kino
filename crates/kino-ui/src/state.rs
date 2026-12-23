@@ -1833,7 +1833,7 @@ pub struct AppState {
     /// Session id dismissed from the live Swarm strip once all workers finish.
     #[serde(default)]
     pub swarm_strip_dismissed_id: Option<String>,
-    /// The video kino films a web page for, whichever one is open.
+    /// The video kino films a page or an app for, whichever one is open.
     #[serde(default)]
     pub filmed_video: Option<FilmedVideo>,
     /// Screen Recorder popover open state (anchored below `topbar-record`).

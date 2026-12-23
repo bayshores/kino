@@ -34,7 +34,9 @@ pub const VIA_AUTO: &str = "auto";
 
 /// The approval kind of recording this Mac's screen. Its targets name the picture first (the app,
 /// display or area), then the microphone and the sound. A yes to it lasts for the video
-/// (`person_allowed`).
+/// (`person_allowed`). `drive:open:<bundle id>:<path>` is a Mac app kino opens, clicks and types
+/// in, and `drive:running:...` the same in the person's own open one: a yes to record a window is
+/// none to that, and no rule allows it ahead (`film_stop.rs`).
 pub const FILM_APP: &str = "film-app";
 /// Filming a web address in kino's own browser: allowed once per video for each address.
 pub const FILM_SITE: &str = "film-site";
@@ -614,12 +616,11 @@ impl DashboardStateStore {
             let mut inner = self.inner.lock().expect("dashboard lock poisoned");
             let saved = &inner.saved;
             let settings = &saved.settings;
-            let policy = |kind: &str| saved.policy(req.project_id.as_deref(), kind);
-            if let Some(denied) = req
-                .kinds
-                .iter()
-                .find(|k| policy(&k.kind) == ApprovalPolicy::Deny)
-            {
+            let policy = |k: &ApprovalKindSpec| {
+                saved.policy(req.project_id.as_deref(), &k.kind, k.targets.as_deref())
+            };
+            let denied = (req.kinds.iter()).find(|k| policy(k) == ApprovalPolicy::Deny);
+            if let Some(denied) = denied {
                 return Ok(ApprovalDecision::Denied {
                     kind: denied.kind.clone(),
                     summary: denied.summary.clone(),
@@ -628,7 +629,7 @@ impl DashboardStateStore {
             let mut asking: Vec<&ApprovalKindSpec> = req
                 .kinds
                 .iter()
-                .filter(|k| policy(&k.kind) != ApprovalPolicy::Allow)
+                .filter(|k| policy(k) != ApprovalPolicy::Allow)
                 .collect();
             // Nothing to ask, but only because of Auto mode: keep a record that says so.
             let by_auto = asking.is_empty();
@@ -860,7 +861,7 @@ impl DashboardStateStore {
                 let settings = &inner.saved.settings;
                 let covered = ans.decision == "allow"
                     && (kinds.iter())
-                        .all(|k| inner.saved.policy(project, k) == ApprovalPolicy::Allow)
+                        .all(|k| inner.saved.policy(project, k, None) == ApprovalPolicy::Allow)
                     && kinds.iter().any(|k| settings.allowed_by_auto(k));
                 if !covered {
                     let why = format!("{id} needs the person: Auto mode does not cover it.");
@@ -909,7 +910,7 @@ impl DashboardStateStore {
             let snap = approval.clone();
             let denied = snap.status == "denied";
             let resend = snap.resend;
-            if snap.status == "allowed" && kinds.iter().any(|kind| kind == FILM_SITE) {
+            if snap.status == "allowed" && snap.films_by_itself() {
                 let project = snap.project_id.as_deref();
                 (inner.saved.filming_stopped).retain(|id| project != Some(id.as_str()));
             }
@@ -922,7 +923,8 @@ impl DashboardStateStore {
                 };
                 for k in kinds {
                     // Allowed this once: no rule may let a kind that always asks go on alone.
-                    if policy == ApprovalPolicy::Allow && ALWAYS_ASK_KINDS.contains(&k.as_str()) {
+                    let asks = ALWAYS_ASK_KINDS.contains(&k.as_str()) || snap.drives();
+                    if policy == ApprovalPolicy::Allow && asks {
                         continue;
                     }
                     inner.saved.settings.approvals.insert(k, policy);
