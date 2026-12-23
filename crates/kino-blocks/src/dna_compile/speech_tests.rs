@@ -241,3 +241,111 @@ fn a_look_nobody_asked_for_hardly_touches_the_footage() {
     grade.own_colors = true;
     assert!(strongest(&grade) < 0.1);
 }
+
+#[test]
+fn only_a_chosen_look_goes_through_the_film_curve() {
+    let scene_of = |own_colors: bool| {
+        let mut input = input();
+        input.dna.grade.own_colors = own_colors;
+        let plan = compile_direction_dna(&input).unwrap();
+        (plan.operations.iter())
+            .map(|op| &op["properties"])
+            .find(|scene| scene["colorSpace"].is_string())
+            .cloned()
+            .expect("a scene with a color space")
+    };
+    assert_eq!(scene_of(false)["colorSpace"], "linear-hdr");
+    let plain = scene_of(true);
+    assert_eq!(plain["colorSpace"], "srgb");
+    assert!(plain["finish"].is_null());
+}
+
+#[test]
+fn a_shot_plays_the_best_part_of_its_clip_first() {
+    let mut film = clip("a", 12.0);
+    film.best = vec![(6.0, 9.0), (2.0, 5.0)];
+    let mut spans = ClipSpanAllocator::new(std::slice::from_ref(&film));
+    let mut next = || {
+        let from = spans.find_best_part(0, &film, 2.0);
+        if let Some(from) = from {
+            spans.reserve(0, from, 2.0);
+        }
+        from
+    };
+    assert_eq!([next(), next(), next()], [Some(6.0), Some(2.0), None]);
+}
+
+#[test]
+fn captions_leave_out_sound_tags_and_are_light_on_footage() {
+    let voice = VoiceTrack {
+        src: "/api/media/say".into(),
+        duration_s: 9.0,
+        words: words(&[
+            ("[BLANK_AUDIO]", 0.0, 0.1),
+            ("Hello", 0.1, 0.5),
+            ("[giggles]", 0.6, 1.0),
+        ]),
+        ..VoiceTrack::default()
+    };
+    let plan = compile_direction_dna(&DnaCompileInput {
+        voice: Some(voice),
+        ..input()
+    })
+    .unwrap();
+    let captions = &plan.after[0];
+    assert_eq!(captions["words"].as_array().unwrap().len(), 1);
+    assert_eq!(captions["words"][0]["text"], "Hello");
+    let ink = captions["fill"].as_str().unwrap();
+    assert!(contrast_ratio(ink, "#000000") > Some(10.0), "{ink}");
+}
+
+#[test]
+fn a_dissolve_keeps_the_old_shot_whole_under_the_new_one() {
+    let (mut old, mut new) = (Vec::new(), Vec::new());
+    apply_optical_transition(
+        TransitionKind::Dissolve,
+        2.0,
+        1920.0,
+        "#FFFFFF",
+        "old",
+        &mut old,
+        "new",
+        &mut new,
+        0.0,
+        0.0,
+    );
+    assert!(old.is_empty(), "{old:?}");
+    assert_eq!(new.len(), 1);
+}
+
+#[test]
+fn no_shot_shows_a_black_stretch() {
+    let samples: Vec<Value> = (0..48)
+        .map(|i| f64::from(i) * 0.25)
+        .map(|t| json!({ "t": t, "luma": if (3.0..5.0).contains(&t) { 0.002 } else { 0.4 } }))
+        .collect();
+    let measured = json!({ "key": "a", "duration": 12.0, "samples": samples });
+    assert_eq!(black_parts(&measured), [(3.0, 5.0)]);
+    let film = DnaClipMeta {
+        black: black_parts(&measured),
+        ..clip("a", 12.0)
+    };
+    let mut spans = ClipSpanAllocator::new(std::slice::from_ref(&film));
+    assert_eq!(spans.find_free_span(0, &film, 4.0), Some(5.0));
+    spans.start_over(&[]);
+    assert_eq!(spans.find_free_span(0, &film, 4.0), Some(5.0));
+    // A shot longer than any lit part still gets its place.
+    assert_eq!(spans.find_free_span(0, &film, 9.0), None);
+    spans.allow_black();
+    assert_eq!(spans.find_free_span(0, &film, 9.0), Some(0.0));
+}
+
+#[test]
+fn a_split_panel_slides_over_a_running_shot() {
+    let kinds = |start_s: f64, holds: bool| -> Vec<Value> {
+        let anims = titles::panel_slides("p", (start_s, 6.0), holds, (-800.0, 0.0));
+        anims.iter().map(|anim| anim["kind"].clone()).collect()
+    };
+    assert_eq!(kinds(0.0, false), ["show", "out", "hide"]);
+    assert_eq!(kinds(4.0, true), ["show", "in"]);
+}

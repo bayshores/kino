@@ -1728,6 +1728,48 @@ fn swaps_at_once(view: &CheckView, change: &crate::techniques::ShotTransition) -
         && shown(&change.item_id, after) >= 0.95
 }
 
+/// True when a dissolve or wipe lays the new shot over the old one, and the old one stays whole
+/// until the new one covers the frame. Every picture is then a mix of the two shots, so any change
+/// in brightness is theirs, as on a cut.
+fn a_shot_stands_whole(view: &CheckView, change: &crate::techniques::ShotTransition) -> bool {
+    let (Some(old), Some(new)) = (
+        view.item_by_id(&change.from),
+        view.item_by_id(&change.item_id),
+    ) else {
+        return false;
+    };
+    let whole = |item: &ViewItem, idx: usize| {
+        item.samples.opacity[idx] >= 0.95
+            && view.frame_share(view.visible_box_at(item, idx)) >= 0.95
+    };
+    let near = |time: f64| (time - change.at).abs() <= 0.8;
+    // Each shot's own entrance: until it ends, the shot does not cover the frame.
+    let entered = |item: &ViewItem| {
+        (view.tweens.iter())
+            .filter(|tween| tween.item_id == item.id && near(tween.start))
+            .filter(|tween| {
+                tween
+                    .keys
+                    .iter()
+                    .any(|key| key == "reveal" || key == "opacity")
+            })
+            .filter(|tween| tween.kind == "in")
+            .map(|tween| tween.end)
+            .fold(0.0, f64::max)
+    };
+    let (old_in, new_in) = (entered(old), entered(new));
+    let first = view.frame_at(change.at - 0.45);
+    let last = view.frame_at(change.at + 0.25);
+    let starts = (first..=last).find(|&idx| new.samples.opacity[idx] > 0.0);
+    let Some(starts) = starts else {
+        return false;
+    };
+    (starts.saturating_sub(1)..=last).all(|idx| {
+        let time = view.times[idx];
+        (time >= old_in - 1e-6 && whole(old, idx)) || (time >= new_in - 1e-6 && whole(new, idx))
+    })
+}
+
 /// When one drawn place gives way to the next: most of what stood in a place is gone in one frame
 /// and something else stands there. The next place has its own colors, as after any cut.
 fn place_changes(view: &CheckView) -> Vec<f64> {
@@ -1783,6 +1825,7 @@ pub fn check_luma_jump(
     for tr in &trans {
         // Between two places the camera makes the transition: what pops there is looked at below.
         if matches!(tr.tag, Some("fade-black" | "flash" | "cut"))
+            || a_shot_stands_whole(view, tr)
             || (tr.tag.is_none() && in_room(&tr.from) && in_room(&tr.item_id))
         {
             continue;
@@ -1804,7 +1847,9 @@ pub fn check_luma_jump(
         .chain(
             trans
                 .iter()
-                .filter(|t| t.tag == Some("cut") || swaps_at_once(view, t))
+                .filter(|t| {
+                    t.tag == Some("cut") || swaps_at_once(view, t) || a_shot_stands_whole(view, t)
+                })
                 .map(|t| t.at),
         )
         .chain(place_changes(view))

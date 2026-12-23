@@ -1,6 +1,8 @@
 //! Which part of which clip each shot shows.
 
 use super::*;
+use crate::footage_plan::input::Clip;
+use crate::footage_plan::moments::visual_moments;
 
 pub(super) fn pick_weighted<T: Copy + Ord>(
     weights: &BTreeMap<T, f32>,
@@ -90,18 +92,77 @@ impl DnaClipMeta {
     }
 }
 
+/// The parts of a measured clip worth showing, the best first, as `(from, until)`: never a dark
+/// one, and each inside one camera shot of the file.
+pub fn parts_worth_showing(measured: &Value) -> Vec<(f64, f64)> {
+    let mut parts = visual_moments(&Clip::read(measured), 3.0, 8);
+    parts.sort_by(|a, b| b.score.total_cmp(&a.score));
+    (parts.iter())
+        .map(|part| (part.in_, part.until.unwrap_or(part.out)))
+        .collect()
+}
+
+/// A picture at most this bright (0 to 1) is black.
+const BLACK: f64 = 0.02;
+
+/// The stretches of a measured clip that are black for half a second or more.
+pub fn black_parts(measured: &Value) -> Vec<(f64, f64)> {
+    black_in(&Clip::read(measured))
+}
+
+pub(super) fn black_in(clip: &Clip) -> Vec<(f64, f64)> {
+    let mut parts: Vec<(f64, f64)> = Vec::new();
+    let mut inside = false;
+    for (index, sample) in clip.samples.iter().enumerate() {
+        let black = sample.luma <= BLACK;
+        let until = (clip.samples.get(index + 1)).map_or(clip.duration, |next| next.t);
+        match parts.last_mut() {
+            Some(part) if black && inside => part.1 = until,
+            _ if black => parts.push((sample.t, until)),
+            _ => {}
+        }
+        inside = black;
+    }
+    parts.retain(|(from, until)| until - from >= 0.5);
+    parts
+}
+
 /// Track consumed intervals per clip so no clip span is reused while another is still unseen.
 pub(super) struct ClipSpanAllocator {
     pub(super) used: Vec<Vec<(f64, f64)>>,
+    /// Each clip's black stretches: never free.
+    black: Vec<Vec<(f64, f64)>>,
     pub(super) clip_use_count: Vec<usize>,
 }
 
 impl ClipSpanAllocator {
-    pub(super) fn new(clip_count: usize) -> Self {
+    pub(super) fn new(clips: &[DnaClipMeta]) -> Self {
+        let black: Vec<Vec<(f64, f64)>> = clips.iter().map(|clip| clip.black.clone()).collect();
         Self {
-            used: vec![Vec::new(); clip_count],
-            clip_use_count: vec![0; clip_count],
+            used: black.clone(),
+            black,
+            clip_use_count: vec![0; clips.len()],
         }
+    }
+
+    /// The best part of `clip` that is `need` long and was not shown yet.
+    pub(super) fn find_best_part(
+        &self,
+        clip_idx: usize,
+        clip: &DnaClipMeta,
+        need: f64,
+    ) -> Option<f64> {
+        let (clip_in, clip_out) = clip.usable();
+        let free = |&(a, b): &(f64, f64), from: f64| b <= from + 1e-4 || a >= from + need - 1e-4;
+        let mid_speech = |&(a, b): &(f64, f64), from: f64| from > a + 0.05 && from < b - 0.05;
+        (clip.best.iter())
+            .find(|&&(from, until)| {
+                from >= clip_in
+                    && from + need <= until.min(clip_out) + 1e-4
+                    && self.used[clip_idx].iter().all(|span| free(span, from))
+                    && !clip.speech_spans.iter().any(|span| mid_speech(span, from))
+            })
+            .map(|&(from, _)| round3(from))
     }
 
     /// Find an unused non-overlapping span `[start, start + need]` inside `clip` avoiding mid-speech cuts.
@@ -152,10 +213,17 @@ impl ClipSpanAllocator {
 
     /// Every part was shown: each clip may be used again, but never a part in `keep`.
     pub(super) fn start_over(&mut self, keep: &[SpokenLine]) {
-        *self = Self::new(self.used.len());
+        self.used.clone_from(&self.black);
+        self.clip_use_count.fill(0);
         for line in keep {
             self.used[line.clip].push((line.in_s, line.out_s));
         }
+    }
+
+    /// Nothing else is long enough: from here on a shot may run through a black stretch.
+    pub(super) fn allow_black(&mut self) {
+        self.black.iter_mut().for_each(Vec::clear);
+        self.start_over(&[]);
     }
 
     /// A sped up shot shows more of the file than its time: takes the part after `start + dur` too
@@ -192,8 +260,16 @@ pub(super) fn cast_clip_for_slot(
 ) -> Option<(usize, f64)> {
     let mut best: Option<(usize, f64, f64)> = None;
     for (idx, clip) in clips.iter().enumerate() {
-        let Some(offset) = allocator.find_free_span(idx, clip, need_dur) else {
+        let best_part = allocator.find_best_part(idx, clip, need_dur);
+        let Some(offset) = best_part.or_else(|| allocator.find_free_span(idx, clip, need_dur))
+        else {
             continue;
+        };
+        // What is left of a measured clip is dark, or runs over a cut inside the file.
+        let leftover_penalty = if best_part.is_none() && !clip.best.is_empty() {
+            0.9
+        } else {
+            0.0
         };
         let scale_s = scale_affinity(target_scale, clip.scale, !clip.faces.is_empty());
         let motion_s = 1.0 - f64::from((clip.motion - target_motion).abs()).clamp(0.0, 1.0);
@@ -209,8 +285,9 @@ pub(super) fn cast_clip_for_slot(
         } else {
             0.0
         };
-        let score =
-            0.45 * scale_s + 0.30 * motion_s + 0.25 * luma_s + unused_bonus - back_to_back_penalty;
+        let score = 0.45 * scale_s + 0.30 * motion_s + 0.25 * luma_s + unused_bonus
+            - back_to_back_penalty
+            - leftover_penalty;
         if best.is_none_or(|(_, _, bs)| score > bs) {
             best = Some((idx, offset, score));
         }

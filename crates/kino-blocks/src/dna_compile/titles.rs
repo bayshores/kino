@@ -2,6 +2,11 @@
 
 use super::*;
 
+const PANEL_IN: f64 = 0.45;
+const PANEL_OUT: f64 = 0.35;
+/// A scrim darkens a large part of the picture: a shorter fade reads as a flicker.
+pub(super) const SCRIM_OUT: f64 = 0.4;
+
 /// The opening or closing words of the cut, with the seconds they stand.
 pub(super) struct Words<'a> {
     pub(super) text: &'a str,
@@ -122,4 +127,51 @@ pub(super) fn shots_in_sight(slots: Vec<RawSlot>, words: &[&Words]) -> Vec<RawSl
         })
         .collect();
     if seen.is_empty() { slots } else { seen }
+}
+
+/// How a split panel comes and goes: it slides over the running shot, as nothing cuts there. One
+/// that opens the film already stands.
+pub(super) fn panel_slides(
+    id: &str,
+    (start_s, end_s): (f64, f64),
+    holds: bool,
+    (off_x, x): (f64, f64),
+) -> Vec<Value> {
+    let mut anims = vec![json!({
+        "id": format!("{id}.show"),
+        "name": "Show",
+        "kind": "show",
+        "start": round3(start_s),
+    })];
+    let away = json!({ "x": round2(off_x) });
+    let home = json!({ "x": round2(x) });
+    if start_s > 0.0 {
+        let ease = OPT_EASE_OUT;
+        let (from, to) = (away.clone(), home.clone());
+        let name = format!("{id}.in");
+        push_tween_anim(
+            &mut anims, &name, "Slide in", "in", start_s, PANEL_IN, ease, from, to,
+        );
+    }
+    if !holds {
+        let (name, at) = (format!("{id}.out"), end_s - PANEL_OUT);
+        push_tween_anim(
+            &mut anims,
+            &name,
+            "Slide out",
+            "out",
+            at,
+            PANEL_OUT,
+            OPT_ACCEL,
+            home,
+            away,
+        );
+        anims.push(json!({
+            "id": format!("{id}.hide"),
+            "name": "Hide",
+            "kind": "hide",
+            "start": round3(end_s),
+        }));
+    }
+    anims
 }

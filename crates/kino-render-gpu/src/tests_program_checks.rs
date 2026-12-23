@@ -877,3 +877,38 @@ fn after_an_edit_a_check_draws_only_what_it_touched() {
         assert!(drawn > 0 && drawn < all / 2, "{what}: {drawn} of {all}");
     }
 }
+
+#[test]
+fn a_shot_laid_over_a_whole_one_is_no_luma_jump() {
+    let full = [0.0, 0.0, 640.0, 360.0];
+    let anim = |value: serde_json::Value| {
+        serde_json::from_value::<kino_schema::Animation>(value).expect("reads")
+    };
+    let step = |kind: &str, at: f64| {
+        anim(serde_json::json!({
+            "kind": kind, "id": format!("{kind}-{at}"), "name": "", "start": at, "enabled": true
+        }))
+    };
+    let fade = |kind: &str, from: f64, to: f64| {
+        anim(serde_json::json!({
+            "kind": kind, "id": kind, "name": "Dissolve", "start": 1.0, "duration": 0.36,
+            "easing": [0.4, 0.0, 0.2, 1.0], "unit": "layer", "stagger": 0,
+            "from": { "opacity": from }, "to": { "opacity": to }
+        }))
+    };
+    let found = |old_fades: bool| {
+        let mut dark = shape(LayerType::Rectangle, "dark", full, "#404040");
+        let mut light = shape(LayerType::Rectangle, "light", full, "#d0d0d0");
+        dark.animations.push(step("hide", 1.4));
+        light.animations.push(step("show", 1.0));
+        light.animations.push(fade("in", 0.0, 1.0));
+        if old_fades {
+            dark.animations.push(fade("out", 1.0, 0.0));
+        }
+        findings(&film(vec![dark, light], 2.5), &["luma_jump"])
+    };
+    let over = found(false);
+    assert!(over.is_empty(), "{over:?}");
+    // Both fading at once lets the background through.
+    assert_eq!(found(true).len(), 1);
+}

@@ -410,6 +410,8 @@ fn write_measures(clip: &mut kino_blocks::DnaClipMeta, measured: &Value) {
             _ => clip.scale,
         };
     }
+    clip.best = kino_blocks::parts_worth_showing(measured);
+    clip.black = kino_blocks::black_parts(measured);
     let sound = &measured["sound"];
     // A steady hum measures as silence, but its file still has a sound track.
     clip.has_audio |= sound.is_object();

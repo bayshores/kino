@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::footage_plan::input::Clip;
-use crate::footage_plan::lines::{LINE_BAR, LinesOption, pick_lines};
+use crate::footage_plan::lines::{LINE_BAR, LinesOption, pick_lines, without_tags};
 use crate::footage_plan::moments::{M, rank_moments};
 use crate::footage_plan::plan::{END_CARD, SPEECH_SHARE};
 
@@ -154,19 +154,23 @@ pub fn pick_spoken_lines(
 
 fn spoken_line(clips: &[Clip], moment: &M) -> Option<SpokenLine> {
     let clip = clips.iter().position(|c| c.key == moment.clip)?;
+    // A listener stretches the last word over the silence after it, even into a fade to black.
+    let out_s = (black_in(&clips[clip]).iter())
+        .find(|(from, _)| *from > moment.in_ && *from < moment.out)
+        .map_or(moment.out, |(from, _)| *from);
     let words = (moment.words.iter().flatten())
         .filter(|w| !w.unclear && w.start >= moment.in_ - 0.05 && w.end <= moment.out + 0.05)
         .map(|w| SpokenWord {
             text: w.text.clone(),
             start_s: w.start,
-            end_s: w.end,
+            end_s: w.end.min(out_s),
         })
         .collect();
     Some(SpokenLine {
         clip,
         in_s: moment.in_,
-        out_s: moment.out,
-        text: moment.text.clone().unwrap_or_default(),
+        out_s,
+        text: spoken_text(moment.text.as_deref().unwrap_or_default()),
         words,
     })
 }
@@ -191,18 +195,23 @@ pub(super) fn voice_layer(scene_id: &str, voice: &VoiceTrack, duration_s: f64) -
     })
 }
 
+/// `text` without the tags a listener writes for sounds, such as "[giggles]".
+fn spoken_text(text: &str) -> String {
+    without_tags(text).trim().to_string()
+}
+
 /// `words` (file time) moved by `shift` onto the scene, those that start before `until`.
 fn on_scene(words: &[SpokenWord], shift: f64, until: f64) -> Vec<SpokenWord> {
     (words.iter())
         .map(|w| {
             let start_s = round3(w.start_s + shift);
             SpokenWord {
-                text: w.text.clone(),
+                text: spoken_text(&w.text),
                 start_s,
                 end_s: round3((w.end_s + shift).min(until)).max(round3(start_s + 0.04)),
             }
         })
-        .filter(|w| w.start_s >= 0.0 && w.start_s + 0.04 < until)
+        .filter(|w| !w.text.is_empty() && w.start_s >= 0.0 && w.start_s + 0.04 < until)
         .collect()
 }
 
@@ -249,10 +258,19 @@ pub(super) fn next_line(slots: &[CompiledShotSlot], at: f64) -> f64 {
         .fold(f64::INFINITY, f64::min)
 }
 
+/// The lighter of two colors: captions lie on footage, over their own dark shadow.
+pub(super) fn lighter<'a>(a: &'a str, b: &'a str) -> &'a str {
+    if contrast_ratio(a, "#000000") >= contrast_ratio(b, "#000000") {
+        a
+    } else {
+        b
+    }
+}
+
 /// The agent ops that finish the cut: captions, the song under the speech, made graphics.
 pub(super) fn after_ops(
     captions: &[CaptionRun],
-    font: &str,
+    (font, ink): (&str, &str),
     speech_layers: &[String],
     duck_to: Option<f64>,
     cards: Vec<Value>,
@@ -264,7 +282,7 @@ pub(super) fn after_ops(
                 .collect();
             let at = run.words[0].start_s;
             let mut op = json!({ "op": "move", "name": "caption-words", "id": run.id, "at": at,
-                "words": words, "fontFamily": font });
+                "words": words, "fontFamily": font, "fill": ink });
             if let Some(until) = run.until_s {
                 op["dur"] = json!(round3(until - at));
             }

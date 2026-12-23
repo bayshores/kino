@@ -118,7 +118,7 @@ pub fn rank_lines(moments: &[M], all: &[M], message: &str) -> Vec<Ranked> {
 }
 
 /// The text left after `/\[[^\]]*\]|\([^)]*\)|\S*[*()[\]]\S*/g` is taken out.
-fn without_tags(text: &str) -> String {
+pub fn without_tags(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let special = |c: char| matches!(c, '*' | '(' | ')' | '[' | ']');
     let mut out = String::new();

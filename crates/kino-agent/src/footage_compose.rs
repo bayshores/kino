@@ -5696,7 +5696,8 @@ mod tests {
                 .expect("exists")
                 .document;
             let scene = &built.scenes[0];
-            assert_eq!(scene.color_space, ColorSpace::LinearHdr);
+            // Nobody asked for a look: the footage keeps its own colors.
+            assert_eq!(scene.color_space, ColorSpace::Srgb);
 
             let footage = scene.footage.as_ref().expect("scene.footage metadata");
             let cv = footage["pacingCv"].as_f64().expect("pacingCv");

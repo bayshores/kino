@@ -373,7 +373,7 @@ pub(super) async fn apply(
 
     let record = record_of(&direction, &compiled, &typography, asked);
     let mut head = vec![format!(
-        "compose from {}: {} shots, CV {}, colorSpace linear-hdr, font {} {}",
+        "compose from {}: {} shots, CV {}, font {} {}",
         direction.label,
         compiled.slots.len(),
         compiled.pacing_cv,

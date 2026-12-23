@@ -42,6 +42,7 @@ use sound::*;
 use spoken::*;
 use titles::*;
 
+pub use casting::{black_parts, parts_worth_showing};
 pub use overlay::{lay_pace, lay_treatment};
 pub use spoken::{LinePick, SpokenLine, SpokenWord, VoiceTrack, pick_spoken_lines};
 
@@ -85,6 +86,10 @@ pub struct DnaClipMeta {
     pub sound_src: Option<String>,
     /// Faces and marked subjects as `(file second, [x, y, w, h])`, in fractions of the picture.
     pub looks: Vec<(f64, [f64; 4])>,
+    /// Its parts worth showing, the best first, as `(from, until)` ([`parts_worth_showing`]).
+    pub best: Vec<(f64, f64)>,
+    /// Its black stretches (a fade between two scenes): no shot shows them.
+    pub black: Vec<(f64, f64)>,
 }
 
 impl Default for DnaClipMeta {
@@ -108,6 +113,8 @@ impl Default for DnaClipMeta {
             loud: None,
             sound_src: None,
             looks: Vec::new(),
+            best: Vec::new(),
+            black: Vec::new(),
         }
     }
 }
@@ -1294,7 +1301,7 @@ fn apply_optical_transition(
                 "in",
                 in_start,
                 wipe_dur,
-                OPT_INERTIA,
+                OPT_SMOOTH,
                 reveal_state(0.0),
                 reveal_state(1.0),
             );
@@ -1323,19 +1330,10 @@ fn apply_optical_transition(
                 json!({ "scaleX": 1.0, "scaleY": 1.0 }),
             );
         }
+        // The new shot fades in over the old one, which stays whole: fading both shows the
+        // background between them.
         TransitionKind::Dissolve => {
             let out_start = (at_s - overlap).max(0.0);
-            push_tween_anim(
-                out_anims,
-                &format!("{out_id}.dissolve-out"),
-                "Dissolve out",
-                "out",
-                out_start,
-                overlap * 2.0,
-                OPT_SMOOTH,
-                json!({ "opacity": 1.0 }),
-                json!({ "opacity": 0.0 }),
-            );
             push_tween_anim(
                 in_anims,
                 &format!("{in_id}.dissolve-in"),
@@ -1684,20 +1682,13 @@ fn build_kinetic_text_ops(
                 scene_w - split_panel_w
             };
             let panel_id = format!("{id_prefix}-split");
-            let mut panel_anims = vec![json!({
-                "id": format!("{panel_id}.show"),
-                "name": "Show",
-                "kind": "show",
-                "start": round3(start_s),
-            })];
-            if !hold_to_scene_end {
-                panel_anims.push(json!({
-                    "id": format!("{panel_id}.hide"),
-                    "name": "Hide",
-                    "kind": "hide",
-                    "start": round3(end_s),
-                }));
-            }
+            let off_x = if left_side { -split_panel_w } else { scene_w };
+            let panel_anims = panel_slides(
+                &panel_id,
+                (start_s, end_s),
+                hold_to_scene_end,
+                (off_x, panel_x),
+            );
             ops.push(json!({
                 "type": "add_layer",
                 "sceneId": scene_id,
@@ -1841,8 +1832,8 @@ fn build_kinetic_text_ops(
                     "id": format!("{scrim_id}.out"),
                     "name": "Scrim fade out",
                     "kind": "out",
-                    "start": round3(out_start),
-                    "duration": round3(out_dur),
+                    "start": round3(end_s - SCRIM_OUT),
+                    "duration": SCRIM_OUT,
                     "easing": OPT_SMOOTH,
                     "from": { "opacity": peak_opacity },
                     "to": { "opacity": 0.0 },
@@ -2104,7 +2095,7 @@ pub fn compile_direction_dna(input: &DnaCompileInput) -> Result<DnaCompiledPlan,
         world_palette_from_grade(&input.dna.grade);
     let target_luma = input.dna.grade.midtones.l.clamp(0.15, 0.85);
 
-    let mut allocator = ClipSpanAllocator::new(input.clips.len());
+    let mut allocator = ClipSpanAllocator::new(&input.clips);
     allocator.start_over(&input.lines);
     let mut shown_again_from: Option<f64> = None;
     let mut last_clip_idx: Option<usize> = None;
@@ -2148,7 +2139,10 @@ pub fn compile_direction_dna(input: &DnaCompileInput) -> Result<DnaCompiledPlan,
                 allocator.start_over(&input.lines);
                 cast(&mut allocator).or_else(|| {
                     allocator.start_over(&[]);
-                    cast(&mut allocator)
+                    cast(&mut allocator).or_else(|| {
+                        allocator.allow_black();
+                        cast(&mut allocator)
+                    })
                 })
             });
         let Some((clip_idx, media_offset_s)) = cast else {
@@ -2457,8 +2451,11 @@ pub fn compile_direction_dna(input: &DnaCompileInput) -> Result<DnaCompiledPlan,
     scene_props.insert("height".into(), json!(scene_h));
     scene_props.insert("duration".into(), json!(duration_s));
     scene_props.insert("background".into(), json!(world_bg));
-    scene_props.insert("colorSpace".into(), json!("linear-hdr"));
-    if input.optics {
+    // The film curve of linear-hdr dims whites and tints shadows: only a look someone chose has it.
+    let own_colors = input.dna.grade.own_colors;
+    let color_space = if own_colors { "srgb" } else { "linear-hdr" };
+    scene_props.insert("colorSpace".into(), json!(color_space));
+    if input.optics && !own_colors {
         let mut finish = Map::new();
         let grain = f64::from(input.dna.grade.grain).clamp(0.0, 0.55);
         let halation = f64::from(input.dna.grade.halation).clamp(0.0, 0.75);
@@ -2717,7 +2714,10 @@ pub fn compile_direction_dna(input: &DnaCompileInput) -> Result<DnaCompiledPlan,
     // 5. The ops only the agent layer can run: captions, the song under speech, made graphics.
     let after = after_ops(
         &captions,
-        &input.typography.body_family,
+        (
+            &input.typography.body_family,
+            lighter(&text_color, &world_bg),
+        ),
         &speech_layers,
         duck_to,
         card_ops,
@@ -2739,7 +2739,7 @@ pub fn compile_direction_dna(input: &DnaCompileInput) -> Result<DnaCompiledPlan,
 
     let mut summary = vec![
         format!(
-            "DNA compiled {} shots across {} unique clip(s) (CV {}, colorSpace linear-hdr, polarity {})",
+            "DNA compiled {} shots across {} unique clip(s) (CV {}, colorSpace {color_space}, polarity {})",
             compiled_slots.len(),
             used_clip_ids.len(),
             pacing_cv,

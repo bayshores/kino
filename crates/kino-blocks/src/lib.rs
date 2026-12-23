@@ -70,8 +70,9 @@ pub use deck::{
 pub use dna_compile::{
     CompiledShotSlot, DnaClipMeta, DnaCompileInput, DnaCompiledPlan, LinePick, MusicPlan,
     MusicSection, ResolvedSfxTarget, ResolvedTypeTarget, SpokenLine, SpokenWord, VoiceTrack,
-    compile_direction_dna, grade_dna_wheel_params, lay_pace, lay_treatment,
-    pacing_curve_from_slots, pearson_correlation, pick_spoken_lines, world_palette_from_grade,
+    black_parts, compile_direction_dna, grade_dna_wheel_params, lay_pace, lay_treatment,
+    pacing_curve_from_slots, parts_worth_showing, pearson_correlation, pick_spoken_lines,
+    world_palette_from_grade,
 };
 pub use draw::{
     DOODLE_KINDS, DoodleOptions, DrawPoint, HatchOptions, PenOptions, PenSample, SplatterOptions,
