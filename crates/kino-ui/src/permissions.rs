@@ -267,7 +267,7 @@ where
                 .font_family(fonts.display.clone())
                 .text_size(px(30.0))
                 .font_weight(FontWeight::BOLD)
-                .child("Mac permissions"),
+                .child(crate::reach::says("Mac permissions")),
         );
 
     if let Some(hint) = state.permissions_hint.as_deref() {
@@ -277,7 +277,7 @@ where
                 .overflow_hidden()
                 .text_ellipsis()
                 .whitespace_nowrap()
-                .child(hint.to_string()),
+                .child(crate::reach::says(hint.to_string())),
         );
     }
 
@@ -293,27 +293,30 @@ where
             on_backdrop(OverlayEvent::Close, window, cx);
         })
         .child(
-            overlay_glass_sheet(theme, 24.0, travel_y)
-                .w(px(panel_w))
-                .p(px(28.0))
-                .gap(px(10.0))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(div().pb(px(4.0)).child(header))
-                .child(system_row)
-                .child(instant_row)
-                .child(folder_row)
-                .child(
-                    div()
-                        .w_full()
-                        .pt(px(8.0))
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(12.0))
-                        .child(footer_left)
-                        .child(footer_right),
-                ),
+            crate::reach::dialog(
+                overlay_glass_sheet(theme, 24.0, travel_y),
+                "Mac permissions",
+            )
+            .w(px(panel_w))
+            .p(px(28.0))
+            .gap(px(10.0))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(div().pb(px(4.0)).child(header))
+            .child(system_row)
+            .child(instant_row)
+            .child(folder_row)
+            .child(
+                div()
+                    .w_full()
+                    .pt(px(8.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .child(footer_left)
+                    .child(footer_right),
+            ),
         )
 }
 

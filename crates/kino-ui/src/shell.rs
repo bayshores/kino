@@ -33,7 +33,7 @@ use tokio::sync::mpsc;
 
 use crate::drawer::DrawerEvent;
 use crate::input::{ActiveTextField, TextKeyOutcome, apply_key_down};
-use crate::live_bridge::{LiveDesktopBridge, LiveEvent, UiCommand};
+use crate::live_bridge::{FilesFor, LiveDesktopBridge, LiveEvent, UiCommand, note_with_files};
 use crate::motion::{AnimatedFloat, MotionSpec, SoftValue, SurfaceReveal, sample_overlay_motion};
 use crate::new_video::{PromptFocusHandler, locate_stage_theme_loop_path};
 use crate::overlays::{OverlayEvent, filter_palette_commands, render_overlay_moving};
@@ -80,6 +80,8 @@ mod layout;
 mod light;
 #[path = "shell_pages.rs"]
 mod pages;
+#[path = "shell_paste.rs"]
+mod paste;
 #[path = "shell_side.rs"]
 mod side;
 #[path = "shell_slash.rs"]
@@ -239,6 +241,12 @@ pub struct KinoWorkspaceView {
     pub loop_playback: bool,
     pub compare_solo_audio: Option<u8>,
     pending_focus_window: bool,
+    /// Gives the keyboard back to the window when the control that had it goes away.
+    focus_lost: Option<gpui::Subscription>,
+    /// The video whose agent was at work in the last frame, and what it said when it was done: a screen
+    /// reader says that once.
+    was_working: Option<String>,
+    last_reply: Option<gpui::SharedString>,
     edition_click_streak: Vec<Instant>,
     konami_keys: Vec<String>,
     active_document: Option<Arc<Document>>,
@@ -529,6 +537,9 @@ impl KinoWorkspaceView {
             compare_solo_audio: None,
             // Shortcuts work from the first frame, before any click.
             pending_focus_window: true,
+            focus_lost: None,
+            was_working: None,
+            last_reply: None,
             edition_click_streak: Vec::new(),
             konami_keys: Vec::new(),
             active_document: None,
@@ -926,9 +937,9 @@ impl KinoWorkspaceView {
         .detach();
     }
 
-    fn add_files(&mut self, paths: Vec<PathBuf>, use_now: bool) {
+    fn add_files(&mut self, paths: Vec<PathBuf>, wanted: FilesFor) {
         if let Some(bridge) = &self.live_bridge {
-            bridge.import_files(paths, use_now);
+            bridge.import_files(paths, wanted);
             self.state.status_flash = Some("Adding files.".to_string());
         }
     }
@@ -965,7 +976,7 @@ impl KinoWorkspaceView {
                 && !paths.is_empty()
             {
                 let _ = weak.update(cx, |this, cx| {
-                    this.add_files(paths, false);
+                    this.add_files(paths, FilesFor::Media);
                     cx.notify();
                 });
             }
@@ -1433,6 +1444,7 @@ impl KinoWorkspaceView {
                     state_patch
                         .apply_keeping_newer_settings(&mut self.state, self.settings_rev.get());
                     if self.state.project.id != prev_project_id {
+                        self.state.note_files.clear();
                         self.auto_timeline_applied = false;
                         self.timeline_user_toggled = false;
                     }
@@ -1469,6 +1481,9 @@ impl KinoWorkspaceView {
                 }
                 LiveEvent::StatusFlash(msg) => {
                     self.state.status_flash = Some(msg);
+                }
+                LiveEvent::NoteFiles { project_id, files } => {
+                    self.show_note_files(&project_id, files);
                 }
                 LiveEvent::RestoreDraft(text) => {
                     self.chat_draft = text;
@@ -2825,13 +2840,14 @@ impl KinoWorkspaceView {
             return;
         }
         let text = message_with_tools(&self.state.chat_tools, self.chat_draft.trim());
-        if text.is_empty() {
+        if text.is_empty() && self.state.note_files.is_empty() {
             return;
         }
         // The note stays in the field: it would reach nobody without the engine.
         if self.engine_off() {
             return;
         }
+        let text = note_with_files(&text, &std::mem::take(&mut self.state.note_files));
         self.chat_draft.clear();
         self.state.chat_tools.clear();
         self.close_tools(true);
@@ -3385,6 +3401,11 @@ impl KinoWorkspaceView {
             DrawerEvent::ClearPointedItems => {
                 self.state.pointed_items.clear();
             }
+            DrawerEvent::RemoveNoteFile(index) => {
+                if index < self.state.note_files.len() {
+                    self.state.note_files.remove(index);
+                }
+            }
             DrawerEvent::ToggleTools => {
                 // The press that led to this click already closed an open browser.
                 if self.tools_open_at_press.take().unwrap_or(false) || self.state.tools_open {
@@ -3456,6 +3477,33 @@ impl KinoWorkspaceView {
                     found.taste = Some(used);
                 }
                 self.send_bridge_cmd(UiCommand::MarkSound { id, used });
+            }
+            DrawerEvent::FixChecks => {
+                let left = self.state.open_check_count().unwrap_or(0);
+                if left == 0 || self.engine_off() {
+                    return;
+                }
+                let text = match left {
+                    1 => "Fix the 1 thing the check found.".to_string(),
+                    n => format!("Fix the {n} things the check found."),
+                };
+                self.state.chat_messages.push(ChatMessage {
+                    id: format!("msg-local-{}", self.state.chat_messages.len() + 1),
+                    sender: "You".to_string(),
+                    is_user: true,
+                    text: text.clone(),
+                    timestamp_label: "Just now".to_string(),
+                    frame_time_secs: None,
+                    is_frame_note: false,
+                    work_steps: Vec::new(),
+                    project_rev: Some(self.state.project.rev),
+                });
+                self.state.voice.working = true;
+                self.state.voice.work_phase = "Working on your note".to_string();
+                self.send_bridge_cmd(UiCommand::SendChat {
+                    text,
+                    frame_time: None,
+                });
             }
             DrawerEvent::RetryAgent => {
                 self.state.agent_missing = None;
@@ -6490,11 +6538,18 @@ impl KinoWorkspaceView {
         cx.notify();
     }
 
-    /// Paste (Cmd+V or Edit > Paste) at the caret of the focused field, replacing any active
-    /// selection; a one-line field turns line breaks into spaces.
+    /// Paste (Cmd+V or Edit > Paste): copied media goes into the video (`paste_media`), words
+    /// go at the caret of the focused field, replacing any active selection; a one-line field turns line breaks into spaces.
     fn on_paste_text(&mut self, _: &PasteText, _: &mut Window, cx: &mut Context<Self>) {
         let field = self.active_field;
-        let pasted = cx.read_from_clipboard().and_then(|item| item.text());
+        let copied = cx.read_from_clipboard();
+        if copied
+            .as_ref()
+            .is_some_and(|item| self.paste_media(item, cx))
+        {
+            return;
+        }
+        let pasted = copied.and_then(|item| item.text());
         if !field.is_active() {
             cx.propagate();
             return;
@@ -7182,6 +7237,20 @@ impl KinoWorkspaceView {
         self.sound_waves_key = key;
     }
 
+    /// The agent's answer, from the moment it is done until its next turn. An old answer in a
+    /// video that was just opened is not news.
+    fn fresh_reply(&mut self) -> Option<gpui::SharedString> {
+        let working = self.any_agent_working();
+        if working {
+            self.last_reply = None;
+        } else if self.was_working.as_ref() == Some(&self.state.project.id) {
+            let last = self.state.chat_messages.last().filter(|m| !m.is_user);
+            self.last_reply = last.map(|m| m.text.clone().into());
+        }
+        self.was_working = working.then(|| self.state.project.id.clone());
+        self.last_reply.clone()
+    }
+
     fn sample_status_toast(
         &mut self,
         window: &mut Window,
@@ -7287,6 +7356,11 @@ impl Render for KinoWorkspaceView {
         self.refresh_sound_waves();
         self.request_sound_peaks();
         self.request_shot_pictures(cx);
+        self.focus_lost.get_or_insert_with(|| {
+            cx.on_focus_lost(window, |view, window, cx| {
+                window.focus(&view.focus_handle, cx);
+            })
+        });
         if self.pending_focus_window {
             self.pending_focus_window = false;
             window.focus(&self.focus_handle, cx);
@@ -7557,6 +7631,8 @@ impl Render for KinoWorkspaceView {
         let drop_entity = cx.entity().clone();
         let mut root = div()
             .id("kino-workspace-root")
+            .role(gpui::Role::Group)
+            .aria_label("kino")
             .key_context(key_ctx)
             .track_focus(&self.focus_handle)
             // Remember which menu was open when the press began (see `overlay_at_press`).
@@ -7786,7 +7862,7 @@ impl Render for KinoWorkspaceView {
                                 }
                             }
                         } else {
-                            view.add_files(paths.paths().to_vec(), true);
+                            view.add_files(paths.paths().to_vec(), FilesFor::AgentNow);
                         }
                         cx.notify();
                     }
@@ -7893,6 +7969,21 @@ impl Render for KinoWorkspaceView {
                         ))
                 },
             ));
+        }
+        let said = [
+            (
+                "spoken-news",
+                crate::reach::news(&self.state).map(Into::into),
+            ),
+            ("spoken-reply", self.fresh_reply()),
+            (
+                "spoken-toast",
+                toast.as_ref().map(|(text, _)| text.clone().into()),
+            ),
+        ];
+        for (id, words) in said {
+            root = root
+                .children(words.map(|words| kino_platform::LiveRegionElement::unseen(id, words)));
         }
         if let Some((text, alpha)) = toast {
             let (left, right, floor) = match self.toast_stage_box {
@@ -9489,23 +9580,31 @@ mod tests {
         // Typing a second prompt and pressing Cmd+Enter immediately steers instead of queuing.
         view.update(cx, |v, cx| {
             v.chat_draft = "switch to darker lighting now".to_string();
+            // Files pasted for another video never reach this note; those of this one go with it.
+            let file = |name: &str| crate::state::NoteFile {
+                name: name.to_string(),
+                src: format!("/api/media/{name}"),
+            };
+            v.show_note_files("another-video", vec![file("other.png")]);
+            let here = v.state.project.id.clone();
+            v.show_note_files(&here, vec![file("light.png")]);
             cx.notify();
         });
+        let with_file =
+            "switch to darker lighting now\nAttached files: light.png (/api/media/light.png)";
         cx.simulate_keystrokes("cmd-enter");
         view.read_with(cx, |v, _| {
             assert!(v.chat_draft.is_empty());
             assert_eq!(v.state.chat_messages.len(), initial_msgs + 1);
-            assert_eq!(
-                v.state.chat_messages.last().unwrap().text,
-                "switch to darker lighting now"
-            );
+            assert_eq!(v.state.chat_messages.last().unwrap().text, with_file);
+            assert!(v.state.note_files.is_empty());
             assert_eq!(v.state.voice.work_phase, "Steering agent");
             // The previously queued item remains waiting in the queue.
             assert_eq!(v.state.queued_messages.len(), 1);
         });
         assert!(matches!(
             cmd_rx.try_recv().ok(),
-            Some(UiCommand::SteerChat { ref text, .. }) if text == "switch to darker lighting now"
+            Some(UiCommand::SteerChat { ref text, .. }) if text == with_file
         ));
 
         // Promoting the queued item removes it from queued_messages and sends SendQueuedChatNow.
@@ -9542,6 +9641,25 @@ mod tests {
         assert!(matches!(
             cmd_rx.try_recv().ok(),
             Some(UiCommand::RemoveQueuedChat { queued_id: ref id }) if id == &remove_id
+        ));
+
+        // One click asks the agent to fix what the check found, and the draft stays.
+        view.update_in(cx, |v, window, cx| {
+            v.chat_draft = "half a thought".to_string();
+            v.state.checks = Some(vec![crate::state::QualityCheck {
+                id: "loud".to_string(),
+                severity: crate::state::CheckSeverity::Warning,
+                title: "Too loud".to_string(),
+                detail: String::new(),
+                frame_time_secs: 1.0,
+            }]);
+            v.handle_drawer_event(DrawerEvent::FixChecks, window, cx);
+            assert_eq!(v.chat_draft, "half a thought");
+            assert!(v.state.voice.working);
+        });
+        assert!(matches!(
+            cmd_rx.try_recv().ok(),
+            Some(UiCommand::SendChat { ref text, .. }) if text == "Fix the 1 thing the check found."
         ));
         let _ = std::fs::remove_dir_all(&tmp);
     }

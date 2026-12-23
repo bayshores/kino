@@ -162,7 +162,7 @@ pub fn choices(
                     .whitespace_nowrap()
                     .overflow_hidden()
                     .text_ellipsis()
-                    .child(decision.question.clone()),
+                    .child(crate::reach::says(decision.question.clone())),
             )
         })
         .child(row)

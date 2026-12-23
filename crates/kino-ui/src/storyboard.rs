@@ -11,6 +11,7 @@ use crate::components::{
     optical_surface_backdrop, page_card,
 };
 use crate::input::{input_border_color, render_editable_line};
+use crate::reach::Reach;
 use crate::stage::{StageEvent, StageEventHandler};
 use crate::state::{AppState, GoYourVideo, StoryboardShot, format_short_time};
 use crate::theme::{BundledFonts, Geometry, KinoTheme};
@@ -258,6 +259,12 @@ fn render_shot_card(
     use crate::motion::{mix, mix_shadows};
     let select_cb = on_event.cloned();
     let card_id = ElementId::Name(SharedString::from(format!("board-shot-{idx}")));
+    let card_name = format!(
+        "Shot {}, {}, {}",
+        shot.index,
+        shot.title,
+        format_shot_duration(shot.duration_secs)
+    );
     let card_mat = OpticalMaterial::LiquidGlass {
         sheet: false,
         over_stage: false,
@@ -326,6 +333,8 @@ fn render_shot_card(
     {
         div()
             .id(card_id)
+            .control(gpui::Role::RadioButton, card_name, theme)
+            .aria_selected(sel >= 0.5)
             .size_full()
             .rounded(px(14.0))
             .relative()

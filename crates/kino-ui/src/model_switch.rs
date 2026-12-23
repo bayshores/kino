@@ -8,6 +8,7 @@ use gpui::{App, FontWeight, SharedString, Window, deferred, div, prelude::*, px}
 
 use crate::components::{agent_app_mark, control_wash};
 use crate::new_video::{chosen_effort, chosen_model, effort_label};
+use crate::reach::Reach;
 use crate::state::{AppState, PendingModelSwitch};
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hex, hexa};
 
@@ -439,6 +440,8 @@ where
         provider_row = provider_row.child(
             div()
                 .id(SharedString::from(format!("ms-provider-{key}")))
+                .control(gpui::Role::Tab, label, theme)
+                .aria_selected(is_selected)
                 .flex_1()
                 .min_w(px(0.0))
                 .h(px(Geometry::BTN_COMPACT_H))
@@ -523,6 +526,11 @@ where
                 .child(
                     div()
                         .id("ms-setup-provider")
+                        .control(
+                            gpui::Role::Button,
+                            format!("Set up {}", provider_label(browse_key)),
+                            theme,
+                        )
                         .h(px(Geometry::BTN_COMPACT_H))
                         .px(px(12.0))
                         .rounded(px(8.0))
@@ -578,6 +586,8 @@ where
                     .id(SharedString::from(format!(
                         "ms-model-{browse_key}-{row_key}"
                     )))
+                    .control(gpui::Role::RadioButton, name.clone(), theme)
+                    .aria_selected(is_picked)
                     .w_full()
                     .h(px(MODEL_ROW_H))
                     .px(px(10.0))
@@ -659,6 +669,8 @@ where
                 effort_row = effort_row.child(
                     div()
                         .id(SharedString::from(format!("ms-effort-{level_key}")))
+                        .control(gpui::Role::RadioButton, format!("Effort: {label}"), theme)
+                        .aria_selected(is_picked)
                         .flex_1()
                         .min_w(px(46.0))
                         .h(px(28.0))
@@ -741,6 +753,7 @@ where
                 |id: &'static str, label: &'static str, bg: gpui::Hsla, fg: gpui::Hsla| {
                     div()
                         .id(id)
+                        .control(gpui::Role::Button, label, theme)
                         .h(px(Geometry::BTN_COMPACT_H))
                         .px(px(11.0))
                         .rounded(px(8.0))
@@ -867,6 +880,7 @@ where
             actions = actions.child(
                 div()
                     .id("ms-confirm-cancel")
+                    .control(gpui::Role::Button, "Cancel", theme)
                     .h(px(Geometry::BTN_COMPACT_H))
                     .px(px(10.0))
                     .rounded(px(8.0))
@@ -943,6 +957,7 @@ where
                 .child(
                     div()
                         .id("ms-close")
+                        .control(gpui::Role::Button, "Close", theme)
                         .relative()
                         .h(px(26.0))
                         .px(px(8.0))

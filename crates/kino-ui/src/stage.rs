@@ -19,6 +19,7 @@ use crate::components::{
 };
 use crate::decision::render_decision_with_focus;
 use crate::new_video::render_new_video_with_motion;
+use crate::reach::Reach;
 use crate::reference::render_reference;
 use crate::state::{AppState, NewVideoPopover, StageMode, TogglePlay, UndoTurn, format_moment};
 use crate::storyboard::render_storyboard_with_draft;
@@ -726,7 +727,7 @@ fn render_voice_caption(
                     .text_size(px(12.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(hexa(0xf3f5f9d9))
-                    .child(crate::motion::text_swap("voice-words", headline)),
+                    .child(crate::motion::text_swap("voice-words", headline).spoken()),
             );
     }
     div()
@@ -759,7 +760,7 @@ fn render_voice_caption(
                 .text_size(px(12.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(hex(0xe5ecf6))
-                .child(crate::motion::text_swap("voice-words", headline)),
+                .child(crate::motion::text_swap("voice-words", headline).spoken()),
         )
 }
 
@@ -865,7 +866,7 @@ fn render_video_canvas(
     if state.scenes.len() > 1 && !first_shots && options.grow < 0.5 && options.row_gone < 0.5 {
         // Only while the film is edited: nothing stands on one that plays large or is saved.
         frame = frame.child(
-            render_scene_chip(state, 14.0, options.on_event.clone())
+            render_scene_chip(state, 14.0, theme, options.on_event.clone())
                 .opacity(1.0 - options.grow * 2.0),
         );
     }
@@ -878,6 +879,7 @@ fn render_video_canvas(
 fn render_scene_chip(
     state: &AppState,
     top: f32,
+    theme: &KinoTheme,
     on_event: Option<StageEventHandler>,
 ) -> gpui::Stateful<Div> {
     let count = state.scenes.len();
@@ -890,6 +892,11 @@ fn render_scene_chip(
     let label = format!("{}/{count} {name}", index + 1);
     div()
         .id("stage-scene-chip")
+        .control(
+            gpui::Role::Button,
+            format!("Scene {label}, show the next"),
+            theme,
+        )
         .absolute()
         .right(px(14.0))
         .top(px(top))

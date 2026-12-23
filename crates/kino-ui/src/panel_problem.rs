@@ -118,7 +118,7 @@ where
                 .text_size(px(24.0))
                 .line_height(px(30.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(problem.words),
+                .child(crate::reach::says(problem.words)),
         );
     if let Some(detail) = problem.detail {
         column = column.child(
@@ -127,7 +127,7 @@ where
                 .pb(px(8.0))
                 .text_size(px(15.0))
                 .line_height(px(22.0))
-                .child(detail),
+                .child(crate::reach::says(detail)),
         );
     }
     for (at, (label, event)) in problem.fixes.into_iter().enumerate() {

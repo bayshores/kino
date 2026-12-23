@@ -9,7 +9,9 @@ use gpui::{
 };
 
 use crate::drawer::DrawerEvent;
+use crate::live_bridge::without_addresses;
 use crate::overlays::{rewind_options_for, rewindable_messages};
+use crate::reach::Reach;
 use crate::state::AppState;
 use crate::theme::{BundledFonts, Geometry, KinoTheme};
 
@@ -51,6 +53,7 @@ where
                 list = list.child(
                     row(
                         SharedString::from(format!("rewind-note-{}", msg.id)),
+                        format!("{}, {}", msg.text, msg.timestamp_label),
                         picked,
                         theme,
                     )
@@ -69,7 +72,7 @@ where
                             .text_size(px(Geometry::TEXT_BODY))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.fg0)
-                            .child(msg.text.replace('\n', " ")),
+                            .child(without_addresses(&msg.text).replace('\n', " ")),
                     )
                     .when(video_changed, |d| {
                         d.child(meta("video changed", picked, theme, fonts))
@@ -95,7 +98,7 @@ where
                     .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
                     .text_color(theme.fg1)
                     .line_clamp(1)
-                    .child(target.text.clone()),
+                    .child(without_addresses(&target.text).into_owned()),
             );
             for (index, option) in options.iter().enumerate() {
                 let picked = index == active;
@@ -105,6 +108,7 @@ where
                 list = list.child(
                     row(
                         SharedString::from(format!("rewind-scope-{index}")),
+                        format!("{}, {}", option.label, option.detail),
                         picked,
                         theme,
                     )
@@ -217,9 +221,11 @@ where
 }
 
 /// One pickable row; the picked one wears the accent fill.
-fn row(id: SharedString, picked: bool, theme: &KinoTheme) -> gpui::Stateful<Div> {
+fn row(id: SharedString, name: String, picked: bool, theme: &KinoTheme) -> gpui::Stateful<Div> {
     div()
         .id(id)
+        .control(gpui::Role::RadioButton, name, theme)
+        .aria_selected(picked)
         .relative()
         .w_full()
         .px(px(10.0))
@@ -252,7 +258,7 @@ fn chip(
 ) -> gpui::Stateful<Div> {
     div()
         .id(id)
-        .role(gpui::Role::Button)
+        .control(gpui::Role::Button, label, theme)
         .px(px(6.0))
         .py(px(1.0))
         .rounded(px(6.0))

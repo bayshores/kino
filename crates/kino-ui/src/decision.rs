@@ -22,6 +22,7 @@ use crate::components::{
     paint_optical_surface,
 };
 use crate::input::{input_border_color, render_editable_line};
+use crate::reach::Reach;
 use crate::stage::{StageEvent, StageEventHandler};
 use crate::state::{AppState, DecisionKind, DecisionOption, DecisionPayload, format_short_time};
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode};
@@ -37,7 +38,7 @@ fn hexa(color: u32) -> gpui::Hsla {
 
 /// Formats a span or shot timestamp, preserving tenths when non-integer so `4.5s`
 /// displays as `0:04.5` instead of rounding up to `0:05`.
-fn format_precise_short_time(secs: f64) -> String {
+pub(crate) fn format_precise_short_time(secs: f64) -> String {
     let clamped = secs.max(0.0);
     let tenths = (clamped * 10.0).round() as u64;
     if tenths.is_multiple_of(10) {
@@ -188,7 +189,7 @@ pub fn render_panel_question(
                 .text_size(px(24.0))
                 .line_height(px(30.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(decision.question.clone()),
+                .child(crate::reach::says(decision.question.clone())),
         );
     let words = |text: String| {
         div()
@@ -196,7 +197,7 @@ pub fn render_panel_question(
             .pb(px(6.0))
             .text_size(px(16.0))
             .line_height(px(23.0))
-            .child(text)
+            .child(crate::reach::says(text))
     };
     if let (Some(from), Some(to)) = (decision.span_start_secs, decision.span_end_secs) {
         column = column.child(words(format!(
@@ -478,7 +479,7 @@ fn render_decision_question(
                 .text_size(px(headline_size))
                 .font_weight(FontWeight::BOLD)
                 .text_color(theme.fg0)
-                .child(decision.question.clone()),
+                .child(crate::reach::says(decision.question.clone())),
         );
 
     let mut block = div()
@@ -498,7 +499,7 @@ fn render_decision_question(
                 .pl(px(13.5))
                 .text_size(px(Geometry::TEXT_BODY))
                 .text_color(theme.fg_mid)
-                .child(detail.clone()),
+                .child(crate::reach::says(detail.clone())),
         );
     }
 
@@ -715,13 +716,13 @@ fn render_question_round(
                                         .text_size(px(Geometry::TEXT_CHOICE_TITLE))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(theme.fg0)
-                                        .child(opt.title.clone()),
+                                        .child(crate::reach::says(opt.title.clone())),
                                 )
                                 .child(
                                     div()
                                         .text_size(px(Geometry::TEXT_BODY))
                                         .text_color(theme.fg1)
-                                        .child(opt.detail.clone()),
+                                        .child(crate::reach::says(opt.detail.clone())),
                                 ),
                         ),
                 )
@@ -1006,6 +1007,8 @@ fn render_blind_compare(
         let slot_id = ElementId::Name(SharedString::from(format!("compare-slot-{num}")));
         let mut frame = div()
             .id(slot_id)
+            .control(gpui::Role::RadioButton, format!("Watch {title}"), theme)
+            .aria_selected(active)
             .flex_1()
             .min_w(px(0.0))
             .h(px(frame_h))

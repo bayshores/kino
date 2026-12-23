@@ -11,7 +11,7 @@
 use gpui::{
     App, Bounds, CursorStyle, Div, Element, ElementId, GlobalElementId, HighlightStyle, Hsla,
     InspectorElementId, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent, Pixels, Point,
-    Position, StyledText, TextLayout, Window, div, prelude::*, px,
+    Position, Stateful, StyledText, TextLayout, Window, div, prelude::*, px,
 };
 
 use std::cell::RefCell;
@@ -1427,10 +1427,11 @@ pub fn render_editable_line(
     focused: bool,
     placeholder_color: Hsla,
     theme: &KinoTheme,
-) -> Div {
+) -> Stateful<Div> {
     let is_empty = value.is_empty();
     let (field_key, placeholder_id, caret_id) = field_ids(placeholder);
     let (sel_range, caret) = resolve_render_selection(field_key, value, focused);
+    let picked = (sel_range.clone(), caret);
     let key = caret_key(value, caret);
     let mut row = div()
         .relative()
@@ -1536,7 +1537,8 @@ pub fn render_editable_line(
         ));
     }
 
-    row
+    let id = ElementId::from(("field", field_key));
+    crate::reach::text_field(row, id, placeholder, value, focused, picked, false)
 }
 
 /// Renders editable multi-line text (wrapping lines and displaying explicit newlines) with
@@ -1548,7 +1550,7 @@ pub fn render_editable_multiline(
     placeholder_color: Hsla,
     text_color: Hsla,
     theme: &KinoTheme,
-) -> Div {
+) -> Stateful<Div> {
     let size = Geometry::TEXT_BODY;
     let colors = (placeholder_color, text_color);
     render_editable_multiline_sized(value, placeholder, focused, size, colors, theme)
@@ -1562,7 +1564,7 @@ pub fn render_editable_multiline_sized(
     size: f32,
     (placeholder_color, text_color): (Hsla, Hsla),
     theme: &KinoTheme,
-) -> Div {
+) -> Stateful<Div> {
     let mut col = div()
         .relative()
         .w_full()
@@ -1574,6 +1576,11 @@ pub fn render_editable_multiline_sized(
     let (field_key, placeholder_id, caret_id) = field_ids(placeholder);
     let (sel_range, caret) = resolve_render_selection(field_key, value, focused);
     let key = caret_key(value, caret);
+    let field = |col: Div| {
+        let id = ElementId::from(("field", field_key));
+        let picked = (sel_range.clone(), caret);
+        crate::reach::text_field(col, id, placeholder, value, focused, picked, true)
+    };
 
     if value.is_empty() {
         let mut row = div()
@@ -1592,7 +1599,7 @@ pub fn render_editable_multiline_sized(
             placeholder_color,
             false,
         ));
-        return col.child(row);
+        return field(col.child(row));
     }
 
     col = col.child(fading_placeholder(
@@ -1749,7 +1756,7 @@ pub fn render_editable_multiline_sized(
         lines_col = lines_col.child(row);
     }
 
-    col.child(lines_col)
+    field(col.child(lines_col))
 }
 
 #[cfg(test)]

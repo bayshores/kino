@@ -11,6 +11,7 @@ use gpui::{
 use crate::cinema::{self, ButtonSize, SlabTone, choice_row, ink, slab};
 use crate::input::{FOCUS_RING, input_border_color, render_editable_line};
 use crate::motion::{MotionSpec, tween_on};
+use crate::reach::Reach;
 use crate::state::{
     AppState, ChatMessage, CloseOverlay, GoProjects, GoSettings, GoYourVideo, OpenTools,
     OverlayState, ProjectMeta, RewindScope, ShareLinkItem, StartRender, ToggleFollowAgent,
@@ -659,10 +660,14 @@ where
             let keys = cmd.keys.map(|keys| key_cap(keys, theme));
             let row_theme = *theme;
             let row_id = SharedString::from(format!("palette-cmd-{}", cmd.id));
+            let name = format!("{}, {}", cmd.words, cmd.hint);
             // The highlight fades from the old row to the new one (arrow keys or pointer).
             let eased_row = tween_on("palette-pick", selected, move |t| {
                 let row = div()
                     .id(row_id)
+                    .role(gpui::Role::ListBoxOption)
+                    .aria_label(name)
+                    .aria_selected(selected)
                     .relative()
                     .w_full()
                     .h(px(row_h))
@@ -736,7 +741,7 @@ where
             on_backdrop(OverlayEvent::Close, window, cx);
         })
         .child(
-            overlay_glass_sheet(theme, 20.0, travel_y)
+            crate::reach::dialog(overlay_glass_sheet(theme, 20.0, travel_y), "Search")
                 .w(px(panel_w))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
@@ -916,7 +921,7 @@ where
             on_backdrop(OverlayEvent::Close, window, cx);
         })
         .child(
-            overlay_glass_sheet(theme, 20.0, travel_y)
+            crate::reach::dialog(overlay_glass_sheet(theme, 20.0, travel_y), "Shortcuts")
                 .w(px(panel_w))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
@@ -934,7 +939,7 @@ where
                                 .font_family(fonts.display.clone())
                                 .text_size(px(30.0))
                                 .font_weight(FontWeight::BOLD)
-                                .child("Shortcuts"),
+                                .child(crate::reach::says("Shortcuts")),
                         )
                         .child(
                             cinema::button("shortcuts-close", "Done", theme)
@@ -965,6 +970,9 @@ fn render_shortcut_group(
 ) -> Div {
     let rows = rows.iter().map(|&(what, keys)| {
         div()
+            .id(what)
+            .role(gpui::Role::Label)
+            .aria_value(format!("{what}: {keys}"))
             .w_full()
             .min_h(px(32.0))
             .flex_shrink_0()
@@ -993,7 +1001,7 @@ fn render_shortcut_group(
                 .font_family(fonts.display.clone())
                 .text_size(px(20.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(title),
+                .child(crate::reach::says(title)),
         )
         .children(rows)
 }
@@ -1039,7 +1047,7 @@ where
         }),
     );
 
-    let mut panel = overlay_glass_sheet(theme, 20.0, travel_y)
+    let mut panel = crate::reach::dialog(overlay_glass_sheet(theme, 20.0, travel_y), "Share")
         .w(px(pop_w))
         .p(px(28.0))
         // No flex gap: rows that ease in carry their own top space (`.mt` / `.pt` of 14).
@@ -1056,7 +1064,7 @@ where
                         .font_family(fonts.display.clone())
                         .text_size(px(30.0))
                         .font_weight(FontWeight::BOLD)
-                        .child("Share"),
+                        .child(crate::reach::says("Share")),
                 )
                 .child(
                     cinema::button("share-close", "Done", theme)
@@ -1233,7 +1241,7 @@ where
             .overflow_hidden()
             .text_ellipsis()
             .whitespace_nowrap()
-            .child(words)
+            .child(crate::reach::says(words))
     };
 
     div()
@@ -1324,6 +1332,12 @@ where
         let on_pick = on_event.clone();
         let mut row = div()
             .id(SharedString::from(format!("switcher-proj-{}", project.id)))
+            .control(
+                gpui::Role::MenuItem,
+                format!("Open {}", project.title),
+                theme,
+            )
+            .aria_selected(is_current)
             .relative()
             .w_full()
             .h(px(38.0))
@@ -1473,7 +1487,7 @@ where
         // The menu unfolds under the title.
         .child(crate::motion::unfold(
             "switcher-unfold",
-            overlay_glass_sheet(theme, 18.0, travel_y)
+            crate::reach::dialog(overlay_glass_sheet(theme, 18.0, travel_y), "Projects")
                 .absolute()
                 .top(px(Geometry::HEAD_MENU_TOP))
                 .left(px(left))
@@ -1496,6 +1510,7 @@ where
 {
     let mut row = div()
         .id(id)
+        .control(gpui::Role::MenuItem, label, theme)
         .w_full()
         .h(px(38.0))
         .px(px(12.0))
@@ -1556,6 +1571,7 @@ where
             row_index,
             div()
                 .id(SharedString::from(format!("render-opt-{id}")))
+                .control(gpui::Role::MenuItem, format!("{label}, {detail}"), theme)
                 .w_full()
                 .min_h(px(46.0))
                 .px(px(12.0))
@@ -1592,7 +1608,7 @@ where
         .child(
             crate::motion::unfold(
                 "render-menu-unfold",
-                overlay_glass_sheet(theme, 18.0, travel_y)
+                crate::reach::dialog(overlay_glass_sheet(theme, 18.0, travel_y), "Export")
                     .absolute()
                     .top(px(Geometry::HEAD_MENU_TOP))
                     .right(px(Geometry::PANEL_PAD))
@@ -1637,49 +1653,56 @@ where
             on_backdrop(OverlayEvent::Close, window, cx);
         })
         .child(
-            overlay_glass_sheet(theme, 20.0, travel_y)
-                .w(px(dialog_w))
-                .p(px(28.0))
-                .gap(px(12.0))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(
-                    div()
-                        .font_family(fonts.display.clone())
-                        .text_size(px(28.0))
-                        .line_height(gpui::relative(1.2))
-                        .font_weight(FontWeight::BOLD)
-                        .child(title.to_string()),
-                )
-                .child(div().text_size(px(17.0)).child(detail.to_string()))
-                .child(
-                    div()
-                        .w_full()
-                        .pt(px(8.0))
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_end()
-                        .gap(px(8.0))
-                        .child(
-                            cinema::button("confirm-cancel", "Cancel", theme)
-                                .size(ButtonSize::Large)
-                                .on_click(move |_, window, cx| {
-                                    on_cancel(OverlayEvent::Close, window, cx);
-                                }),
-                        )
-                        .child(
-                            cinema::button("confirm-accept", confirm_label.to_string(), theme)
-                                .size(ButtonSize::Large)
-                                .lit(0.75)
-                                .on_click(move |_, window, cx| {
-                                    on_confirm(
-                                        OverlayEvent::ConfirmAction(action_owned.clone()),
-                                        window,
-                                        cx,
-                                    );
-                                }),
-                        ),
-                ),
+            crate::reach::dialog(
+                overlay_glass_sheet(theme, 20.0, travel_y),
+                title.to_string(),
+            )
+            .w(px(dialog_w))
+            .p(px(28.0))
+            .gap(px(12.0))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .font_family(fonts.display.clone())
+                    .text_size(px(28.0))
+                    .line_height(gpui::relative(1.2))
+                    .font_weight(FontWeight::BOLD)
+                    .child(crate::reach::says(title.to_string())),
+            )
+            .child(
+                div()
+                    .text_size(px(17.0))
+                    .child(crate::reach::says(detail.to_string())),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .pt(px(8.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .child(
+                        cinema::button("confirm-cancel", "Cancel", theme)
+                            .size(ButtonSize::Large)
+                            .on_click(move |_, window, cx| {
+                                on_cancel(OverlayEvent::Close, window, cx);
+                            }),
+                    )
+                    .child(
+                        cinema::button("confirm-accept", confirm_label.to_string(), theme)
+                            .size(ButtonSize::Large)
+                            .lit(0.75)
+                            .on_click(move |_, window, cx| {
+                                on_confirm(
+                                    OverlayEvent::ConfirmAction(action_owned.clone()),
+                                    window,
+                                    cx,
+                                );
+                            }),
+                    ),
+            ),
         )
 }
 
@@ -1712,7 +1735,7 @@ where
                         .font_family(fonts.display.clone())
                         .text_size(px(44.0))
                         .font_weight(FontWeight::BOLD)
-                        .child("Drop it here"),
+                        .child(crate::reach::says("Drop it here")),
                 )
                 .child(
                     div()

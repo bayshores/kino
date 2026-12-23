@@ -748,6 +748,14 @@ impl Default for ProjectMeta {
     }
 }
 
+/// A file in the open video's media that goes with the note being written.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoteFile {
+    pub name: String,
+    /// Its address in the media library.
+    pub src: String,
+}
+
 /// One layer or Film shot highlighted on the timeline and attached to a Notes message.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PointedTimelineItem {
@@ -1763,6 +1771,9 @@ pub struct AppState {
     /// Layers or Film shots selected on the timeline for `Ask Agent`.
     #[serde(default)]
     pub pointed_items: Vec<PointedTimelineItem>,
+    /// Pasted files that go with the note being written.
+    #[serde(default)]
+    pub note_files: Vec<NoteFile>,
     /// The version the person last marked seen: later turns mark what they changed.
     #[serde(default)]
     pub seen_rev: u64,
@@ -2286,6 +2297,7 @@ impl AppState {
             render_failed: None,
             pointed_range: None,
             pointed_items: Vec::new(),
+            note_files: Vec::new(),
             pointed_spot: None,
             projects_filter: ProjectsFilter::Mine,
             projects_query: String::new(),

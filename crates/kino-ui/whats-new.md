@@ -10,6 +10,9 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 - Type / in your note to pick a command.
 - Auto mode: your agent goes on without asking.
 - Permission questions: Allow, Always allow or Deny.
+- Paste copied pictures and files with Cmd+V.
+- VoiceOver reads buttons, notes, questions and news.
+- Tab shows a line around the button it is on.
 - The whole video shows, also when paused.
 - A new black and silver look on every screen.
 - The timeline is now as wide as the window.

@@ -141,13 +141,9 @@ where
         .flex_col()
         .gap(px(GAP));
     if tools.is_empty() {
-        cards = cards.child(
-            div()
-                .text_size(px(20.0))
-                .text_color(ink)
-                .opacity(t)
-                .child(format!("No tool matches \"{}\"", view.query.trim())),
-        );
+        cards = cards.child(div().text_size(px(20.0)).text_color(ink).opacity(t).child(
+            crate::reach::says(format!("No tool matches \"{}\"", view.query.trim())),
+        ));
     }
     for (row, line) in tools.chunks(count).enumerate() {
         cards = cards.child(div().flex().flex_shrink_0().gap(px(GAP)).children(
