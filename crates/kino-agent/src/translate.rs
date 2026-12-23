@@ -10,20 +10,18 @@ use std::collections::BTreeMap;
 use kino_anim::effects::{effect_definition, effects};
 use kino_anim::{PRESETS, PROGRAM_EFFECT, preset_definitions};
 use kino_blocks::scene::moves::sheet_named;
-use kino_ops::ENGINE_OPERATION_TYPES;
 use kino_schema::{Document, EasingSpec, LayerType};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use crate::blocks_bridge::{BLOCK_OP_TYPES, is_block_op};
-use crate::doc_ops::DOC_OP_TYPES;
 use crate::layer_span;
 use crate::op_fields::{
     LAYER_PROPERTY_NAMES, expand_outline_glow, layer_property_problem, op_field_problem,
     unknown_layer_properties, unknown_op_fields,
 };
+use crate::op_list::{Runner, all_known_ops, op_alias, runner, to_snake_case};
 use crate::refs::{RefKind, RefResolver, WorksOn, closest, looks_like};
-use crate::scene_ops::{self, SCENE_OP_TYPES, is_scene_op};
+use crate::scene_ops;
 
 /// A refusal for layer properties kino has no field for.
 fn unknown_properties_error(
@@ -400,89 +398,6 @@ const LIST_LAYER_OPS: &[&str] = &[
     "set_layer_flags",
 ];
 
-/// Every op `edit` takes, in order of name.
-pub(crate) fn all_known_ops() -> Vec<String> {
-    let mut ops: Vec<String> = ENGINE_OPERATION_TYPES
-        .iter()
-        .chain(BLOCK_OP_TYPES.iter())
-        .chain(DOC_OP_TYPES.iter())
-        .chain(SCENE_OP_TYPES.iter())
-        .chain(crate::reach_ops::REACH_OP_TYPES.iter())
-        .chain(crate::kit_ops::KIT_OP_TYPES.iter())
-        .chain(crate::track_op::FOOTAGE_OP_TYPES.iter())
-        .chain(crate::stage_op::STAGE_OP_TYPES.iter())
-        .map(|s| (*s).to_string())
-        .collect();
-    ops.sort();
-    ops.dedup();
-    ops
-}
-
-/// The op a word names: an op's own name in any spelling, or another word for it.
-pub(crate) fn known_op(word: &str) -> Option<String> {
-    let snake = to_snake_case(word);
-    all_known_ops()
-        .into_iter()
-        .find(|op| *op == snake)
-        .or_else(|| op_alias(&snake).map(|(op, _)| op.to_string()))
-}
-
-fn to_snake_case(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len() + 4);
-    let mut prev_lower_or_digit = false;
-    for ch in raw.trim().chars() {
-        if ch == '-' || ch == ' ' {
-            if !out.ends_with('_') {
-                out.push('_');
-            }
-            prev_lower_or_digit = false;
-        } else if ch.is_ascii_uppercase() {
-            if prev_lower_or_digit && !out.ends_with('_') {
-                out.push('_');
-            }
-            out.push(ch.to_ascii_lowercase());
-            prev_lower_or_digit = false;
-        } else {
-            out.push(ch.to_ascii_lowercase());
-            prev_lower_or_digit = ch.is_ascii_lowercase() || ch.is_ascii_digit();
-        }
-    }
-    out
-}
-
-fn op_alias(snake: &str) -> Option<(&'static str, Option<&'static str>)> {
-    match snake {
-        "add_text" | "add_title" | "add_label" => Some(("add_layer", Some("text"))),
-        "add_rectangle" | "add_rect" | "add_box" | "add_shape" | "add_square" => {
-            Some(("add_layer", Some("rectangle")))
-        }
-        "add_ellipse" | "add_circle" | "add_oval" => Some(("add_layer", Some("ellipse"))),
-        "add_star" => Some(("add_layer", Some("star"))),
-        "add_path" | "add_line" => Some(("add_layer", Some("path"))),
-        "add_image" | "add_picture" | "add_photo" | "add_logo" => {
-            Some(("add_layer", Some("image")))
-        }
-        "add_video" => Some(("add_layer", Some("video"))),
-        "add_audio" | "add_music" | "add_sound" => Some(("add_layer", Some("audio"))),
-        "add_group" => Some(("add_layer", Some("group"))),
-        "create_layer" | "new_layer" => Some(("add_layer", None)),
-        "animate" | "add_anim" | "create_animation" => Some(("add_animation", None)),
-        "edit_layer" | "modify_layer" | "change_layer" | "set_layer" | "set_text"
-        | "update_text" | "edit_text" => Some(("update_layer", None)),
-        "remove_layer" | "delete_layers" | "remove_layers" => Some(("delete_layer", None)),
-        "edit_animation" | "modify_animation" => Some(("update_animation", None)),
-        "remove_animation" => Some(("delete_animation", None)),
-        "create_scene" | "new_scene" => Some(("add_scene", None)),
-        "remove_scene" => Some(("delete_scene", None)),
-        "edit_scene" | "set_scene" => Some(("update_scene", None)),
-        "generate_captions" | "auto_captions" | "add_subtitles" => Some(("add_captions", None)),
-        "duplicate_layer" | "duplicate" | "copy_layer" => Some(("duplicate_layers", None)),
-        "group" => Some(("group_layers", None)),
-        "ungroup" => Some(("ungroup_layer", None)),
-        _ => None,
-    }
-}
-
 /// Map friendly layer-type synonyms (`"circle"`, `"box"`, `"photo"`) to canonical `LayerType` strings.
 pub fn layer_type_from_word(word: &str) -> Option<&'static str> {
     match word.trim().to_ascii_lowercase().as_str() {
@@ -621,108 +536,6 @@ fn font_weight_from_word(val: &Value) -> Option<f64> {
         "black" | "heavy" => Some(900.0),
         other => other.parse::<f64>().ok(),
     }
-}
-
-fn is_known_layer_prop(key: &str) -> bool {
-    matches!(
-        key,
-        "id" | "name"
-            | "parentId"
-            | "x"
-            | "y"
-            | "z"
-            | "width"
-            | "height"
-            | "rotation"
-            | "scaleX"
-            | "scaleY"
-            | "skewX"
-            | "skewY"
-            | "anchor"
-            | "rotateX"
-            | "rotateY"
-            | "perspective"
-            | "opacity"
-            | "fill"
-            | "fillEnabled"
-            | "stroke"
-            | "strokeWidth"
-            | "strokeAlign"
-            | "radius"
-            | "cornerRadii"
-            | "donut"
-            | "sweep"
-            | "startAngle"
-            | "spikes"
-            | "starThickness"
-            | "visible"
-            | "locked"
-            | "lockAspect"
-            | "blur"
-            | "backgroundBlur"
-            | "glass"
-            | "blendMode"
-            | "isMask"
-            | "isMaskGroup"
-            | "maskInvert"
-            | "maskMode"
-            | "clipContent"
-            | "aboveLetterbox"
-            | "shadow"
-            | "shadows"
-            | "strokes"
-            | "text"
-            | "textStyleRanges"
-            | "fontFamily"
-            | "fontSource"
-            | "fontSize"
-            | "fontWeight"
-            | "fontStyle"
-            | "bold"
-            | "italic"
-            | "lineHeight"
-            | "letterSpacing"
-            | "textAlign"
-            | "verticalAlign"
-            | "textResize"
-            | "textCase"
-            | "kerning"
-            | "ligatures"
-            | "tabularNumbers"
-            | "jitter"
-            | "textLoop"
-            | "axes"
-            | "material"
-            | "camera"
-            | "procedural"
-            | "textPath"
-            | "depthCut"
-            | "stand"
-            | "flat"
-            | "stemMix"
-            | "audioLead"
-            | "audioTrail"
-            | "audioFx"
-            | "mediaInterpolation"
-            | "mediaPitch"
-            | "mediaMotionBlur"
-            | "path"
-            | "fillRule"
-            | "pathBounds"
-            | "src"
-            | "mediaStart"
-            | "mediaDuration"
-            | "mediaOffset"
-            | "mediaFreeze"
-            | "mediaSourceDuration"
-            | "volume"
-            | "mediaSpeed"
-            | "mediaReverse"
-            | "role"
-            | "script"
-            | "inputs"
-            | "values"
-    )
 }
 
 fn layer_prop_alias(key: &str) -> Option<&'static str> {
@@ -2176,7 +1989,7 @@ pub fn translate_operations_all(
             .map_or(std::slice::from_ref(raw_op), |m| &m[..]);
         let shaped_list: Vec<Value> = raw_list
             .iter()
-            .flat_map(|raw_op| reshape_raw(raw_op, &mut fixes, &known))
+            .flat_map(|raw_op| reshape_raw(raw_op, &mut fixes, known))
             .collect();
         for shaped in shaped_list {
             let word = |key: &str| {
@@ -2192,7 +2005,7 @@ pub fn translate_operations_all(
                 doc,
                 resolver,
                 default_scene_id,
-                &known,
+                known,
                 &mut cutouts,
                 &mut fixes,
                 raw_idx,
@@ -2365,7 +2178,8 @@ fn translate_one_op(
         }
     }
 
-    if crate::reach_ops::is_reach_op(&op_type) {
+    let runs = runner(&op_type);
+    if runs.is_some_and(Runner::reaches) {
         crate::reach_ops::prepare(&mut obj, resolver, default_scene_id).map_err(|message| {
             TranslationError {
                 index: raw_idx,
@@ -2386,7 +2200,7 @@ fn translate_one_op(
         return Ok(out_ops);
     }
 
-    if is_scene_op(&op_type) {
+    if runs == Some(Runner::Scene) {
         let refused = |(message, suggestions): (String, Vec<String>)| TranslationError {
             index: raw_idx,
             op_type: Some(op_type.clone()),
@@ -2507,7 +2321,10 @@ fn translate_one_op(
             .collect();
 
         for k in extra_keys {
-            if is_known_layer_prop(&k)
+            // Animations of a layer that is there have an op of their own, named below.
+            if (LAYER_PROPERTY_NAMES.contains(&k.as_str()) && k != "animations")
+                || k == "bold"
+                || k == "italic"
                 || layer_prop_alias(&k).is_some()
                 || k == "pos"
                 || k == "position"
@@ -2910,7 +2727,7 @@ fn translate_one_op(
     }
 
     // align, distribute, stack and fit: their fields, and within/into as a slot or a layer.
-    if crate::layout_ops::is_layout_op(&op_type) {
+    if runs == Some(Runner::Layout) {
         crate::layout_ops::prepare(&mut obj, resolver).map_err(|message| TranslationError {
             index: raw_idx,
             op_type: Some(op_type.clone()),
@@ -3097,9 +2914,7 @@ fn translate_one_op(
                 resolver.mark_removed(RefKind::Animation, aid);
             }
         }
-        _ => {
-            let _ = is_block_op(&op_type);
-        }
+        _ => {}
     }
 
     out_ops.push(Value::Object(obj));
@@ -3469,6 +3284,12 @@ mod tests {
         assert_eq!(props.get("fontStyle"), Some(&json!("italic")));
         assert!(!props.contains_key("bold"));
         assert!(!props.contains_key("italic"));
+        // Every field a layer has may stand beside the op's own, as in `properties`.
+        let mut trim_resolver = RefResolver::new(&doc, &codes);
+        let line = json!({ "op": "add_layer", "layerType": "path", "strokeEnd": 0.5, "dash": [4] });
+        let trimmed = translate_operations_all(&doc, &mut trim_resolver, "s1", &[line]);
+        let trimmed = trimmed.expect("a stroke's trim and dash are fields");
+        assert_eq!(trimmed.operations[0]["properties"]["strokeEnd"], json!(0.5));
 
         let mut false_resolver = RefResolver::new(&doc, &codes);
         let false_res = translate_operations_all(

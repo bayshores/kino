@@ -23,11 +23,10 @@ use kino_schema::{DOCK_LAYOUTS, EASING_FORMS, EasingSpec, builtin_stage_themes};
 use serde_json::{Value, json};
 
 use crate::AgentService;
-use crate::blocks_bridge::BLOCK_OP_TYPES;
 use crate::inspire::handle_inspire;
+use crate::op_list::{Runner, all_known_ops, known_op, runner};
 use crate::refs::closest;
 use crate::scene_ops::{moves_library_text, scene_op_help};
-use crate::translate::{all_known_ops, known_op};
 use crate::types::{AgentError, CallerContext, ToolResponse};
 use kino_blocks::scene::moves::fields::SHEETS;
 use kino_blocks::scene::moves::sheet_named;
@@ -1499,9 +1498,10 @@ pub(crate) fn ops_named_like(name: &str) -> String {
     let one = |word: &str| word.strip_suffix('s').unwrap_or(word).to_string();
     let name = one(name.strip_prefix("set_").unwrap_or(name));
     let alike: Vec<String> = all_known_ops()
-        .into_iter()
+        .iter()
         .filter(|op| op.split('_').any(|part| one(part) == name))
         .take(6)
+        .cloned()
         .collect();
     if alike.is_empty() {
         String::new()
@@ -1550,7 +1550,7 @@ fn topic_op(name: Option<&str>, search: &str) -> Result<ToolResponse, AgentError
                     moves_library_text(Some(wanted)).unwrap_or_default(),
                 ));
             }
-            let near = closest(wanted, &all_ops, 3);
+            let near = closest(wanted, all_ops, 3);
             let hint = if near.is_empty() {
                 String::new()
             } else {
@@ -1560,7 +1560,6 @@ fn topic_op(name: Option<&str>, search: &str) -> Result<ToolResponse, AgentError
                 "Unknown operation \"{wanted}\".{hint}"
             )));
         };
-        let matched = matched.as_str();
         let (sig, note) = op_rows()
             .get(matched)
             .cloned()
@@ -1572,8 +1571,11 @@ fn topic_op(name: Option<&str>, search: &str) -> Result<ToolResponse, AgentError
         let help = scene_op_help(matched)
             .or_else(|| crate::reach_ops::help(matched))
             .or_else(|| crate::layout_ops::help(matched));
-        let is_block = BLOCK_OP_TYPES.contains(&matched) || help.is_some();
-        let kind = if is_block { "block" } else { "engine" };
+        let kind = match runner(matched) {
+            Some(Runner::Block | Runner::Layout | Runner::Footage) => "block",
+            _ if help.is_some() => "block",
+            _ => "engine",
+        };
         // The answer's next line is the example, ready to send.
         let mut text = sig.clone();
         for more in [note.as_str(), help.unwrap_or("")] {
@@ -1969,15 +1971,23 @@ mod tests {
         }
         let codes = crate::refs::assign_codes(&Default::default(), &doc, &Default::default());
         let ops = all_known_ops();
-        assert_eq!(op_examples().len(), ops.len());
+        // The other way round: nothing is documented that is no op.
+        for documented in op_examples().keys().chain(op_rows().keys()) {
+            assert!(runner(documented).is_some(), "{documented} is no op");
+        }
         let mut refused = Vec::new();
-        for op in &ops {
+        for op in ops {
             let resp = topic_op(Some(op), "").expect("op doc");
             let example = &resp.data["example"];
             assert_eq!(example["op"], json!(op));
             assert!(
                 op_rows().contains_key(op),
                 "skills/kino/references/fields.md has no row for {op}"
+            );
+            // Without one the answer is a bare {"op": ...}, which some ops do not refuse.
+            assert!(
+                op_examples().contains_key(op),
+                "op_examples.json has no example for {op}"
             );
             assert!(
                 resp.next
@@ -2001,6 +2011,11 @@ mod tests {
         // Another word for an op answers with the op, and a row's note comes along.
         let other = topic_op(Some("set_text"), "").expect("op");
         assert_eq!(other.data["name"], json!("update_layer"));
+        let footage = topic_op(Some("compose_footage"), "").expect("op");
+        assert_eq!(footage.data["kind"], json!("block"));
+        // The name kino's own instructions teach for it.
+        let color = topic_op(Some("color_match"), "").expect("op");
+        assert_eq!(color.data["name"], json!("match_color"));
         // A field's name, or a made-up op for it, answers with the ops that set it.
         for word in ["rhythm", "set_rhythm"] {
             let rhythm = topic_op(Some(word), "").expect("a field").text;
