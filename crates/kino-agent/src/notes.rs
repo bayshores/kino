@@ -1824,14 +1824,15 @@ async fn action_tries(
         let doc = entry.as_ref().map(|e| e.document.as_ref());
         let state = svc.agent_state().read(project_id).await?;
         let rejections = crate::tries::read_taste_rejections(svc, &state);
-        let (options, has_ops, dur) = Box::pin(crate::footage_compose::synthesize_sound_auditions(
-            svc,
-            doc,
-            &state,
-            &rejections,
-            input,
-        ))
-        .await?;
+        let (options, has_ops, dur, not_placed) =
+            Box::pin(crate::footage_compose::synthesize_sound_auditions(
+                svc,
+                doc,
+                &state,
+                &rejections,
+                input,
+            ))
+            .await?;
         let question = input
             .get("question")
             .or_else(|| input.get("prompt"))
@@ -1906,11 +1907,11 @@ async fn action_tries(
             json!({ "projectId": project_id, "round": round }),
             if rendering {
                 format!(
-                    "Created sound audition round {id}: {q} Its 3 contrasting audio directions render in the background; look {{mode:\"try\"}} inspects them."
+                    "Created sound audition round {id}: {q} Its 3 contrasting audio directions render in the background; look {{mode:\"try\"}} inspects them.{not_placed}"
                 )
             } else {
                 format!(
-                    "Created sound audition round {id}: {q} Pick A, B, or C to lock the music energy arc, song moves, and editorial SFX palette before animating."
+                    "Created sound audition round {id}: {q} Pick A, B, or C to lock the music energy arc, song moves, and editorial SFX palette before animating.{not_placed}"
                 )
             },
         )
@@ -1935,7 +1936,7 @@ async fn action_tries(
             .unwrap_or_default();
         let state = svc.agent_state().read(project_id).await?;
         let rejections = crate::tries::read_taste_rejections(svc, &state);
-        let (options, sketch_dur) =
+        let (options, sketch_dur, not_placed) =
             Box::pin(crate::footage_compose::synthesize_executable_sketches(
                 svc,
                 doc,
@@ -2022,7 +2023,7 @@ async fn action_tries(
         return Ok(ToolResponse::ok(
             json!({ "projectId": project_id, "round": round }),
             format!(
-                "Created 3 executable 6s sketches in round {id}: {q} Clips render in the background; inspect them with look {{mode:\"try\"}} before picking.{missing_fonts}"
+                "Created 3 executable 6s sketches in round {id}: {q} Clips render in the background; inspect them with look {{mode:\"try\"}} before picking.{missing_fonts}{not_placed}"
             ),
         )
         .with_next("look {\"mode\":\"try\"}")

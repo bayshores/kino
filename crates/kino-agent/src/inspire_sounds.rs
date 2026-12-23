@@ -1039,6 +1039,17 @@ pub(crate) async fn import(
     Some(import_found(svc, &data_dir, &id).await)
 }
 
+/// The `file` of a found sound's credit. Until credits kept their kind, only this told it.
+const PREVIEW_FILE: &str = "AAC from YouTube";
+/// The `kind` in the credit of an imported sound effect.
+const EFFECT: &str = "effect";
+
+/// Whether an imported sound's credit says it is a sound effect found here. A song can have the
+/// same video's id.
+pub(crate) fn is_found_effect(credit: &Value) -> bool {
+    credit["kind"] == EFFECT || credit["file"] == PREVIEW_FILE
+}
+
 async fn import_found(
     svc: &AgentService,
     data_dir: &Path,
@@ -1066,7 +1077,8 @@ async fn import_found(
         credit["verified"] = json!(true);
     }
     credit["line"] = json!(line);
-    credit["file"] = json!("AAC from YouTube");
+    credit["file"] = json!(PREVIEW_FILE);
+    credit["kind"] = json!(EFFECT);
     let mut fields = Map::new();
     fields.insert("credit".into(), credit);
     let name: String = format!("{}.m4a", record.title).chars().take(200).collect();

@@ -29,8 +29,10 @@ use crate::reach_ops::Reached;
 use crate::refs::{RefKind, RefResolver, assign_codes, closest};
 
 mod made;
-pub(crate) use made::clear_earlier_cut;
-use made::{Before, clear_cues, clear_made, from_dna, numbered_cue, record_made, with_cues};
+use made::{
+    Before, asked_song, clear_cues, clear_made, from_dna, numbered_cue, record_made, with_cues,
+};
+pub(crate) use made::{clear_earlier_cut, clear_replaced_sound};
 
 /// The op compose {footage} becomes once its fields are checked.
 pub(crate) const OP: &str = "compose_footage";
@@ -1996,11 +1998,10 @@ fn named_music(
 
 /// Whether a media record is a sound effect kino imported: one of its library, or one it found
 /// online. Compose brings these in itself, and a long one must not become the song.
-fn is_imported_effect(svc: &crate::AgentService, record: &MediaRecord) -> bool {
-    let credit = record.extra.get("credit").and_then(|c| c["id"].as_str());
-    credit.is_some_and(|id| {
-        id.starts_with("sfx:")
-            || crate::inspire_sounds::read_sound(&svc.config().data_dir, id).is_some()
+fn is_imported_effect(record: &MediaRecord) -> bool {
+    record.extra.get("credit").is_some_and(|credit| {
+        (credit["id"].as_str()).is_some_and(|id| id.starts_with("sfx:"))
+            || crate::inspire_sounds::is_found_effect(credit)
     })
 }
 
@@ -2022,7 +2023,7 @@ pub(crate) fn build_project_music_plan(
                     >= 5.0
                 && !kino_audio_plan::sfx::is_game_pack_sfx_id(&record_name(r))
                 && !kino_audio_plan::sfx::is_game_pack_sfx_source(&record_src(r))
-                && !is_imported_effect(svc, r)
+                && !is_imported_effect(r)
         })
     });
     let mut music = kino_blocks::MusicPlan {
@@ -2304,7 +2305,8 @@ fn compile_clip_free_editorial_sketch(
 
 /// Synthesize 3 genuinely contrasting 6-second executable sketches (A, B, C) using the project's
 /// real imported clips + audio across 3 maximally distant grammars, compiled into real executable
-/// `ops` via [`kino_blocks::compile_direction_dna`].
+/// `ops` via [`kino_blocks::compile_direction_dna`]. Also returns their length and why a picked
+/// sound could not come in, as the end of the answer's text.
 pub(crate) async fn synthesize_executable_sketches(
     svc: &crate::AgentService,
     doc: Option<&Document>,
@@ -2313,7 +2315,7 @@ pub(crate) async fn synthesize_executable_sketches(
     recent_decks: &[kino_store::RecentDeckEntry],
     rejections: &kino_store::agent_state::TasteRejections,
     input: &Value,
-) -> Result<(Vec<Value>, f64), crate::types::AgentError> {
+) -> Result<(Vec<Value>, f64, String), crate::types::AgentError> {
     let ask = input
         .get("ask")
         .or_else(|| input.get("prompt"))
@@ -2459,6 +2461,7 @@ pub(crate) async fn synthesize_executable_sketches(
     let mut used_display_fonts = house_profile.recent_fonts.clone();
     used_display_fonts.extend(rejected_fonts.iter().cloned());
 
+    let mut not_placed = Vec::new();
     let mut options = Vec::with_capacity(grammars.len());
     for (idx, grammar) in grammars.into_iter().enumerate() {
         let (display, body) = resolve_foundry_pair_excluding(
@@ -2483,8 +2486,9 @@ pub(crate) async fn synthesize_executable_sketches(
 
         let (ops, world_bg, pacing_cv) = if !clips.is_empty() {
             let sound = &grammar.dna.sound;
-            let (sfx, _) =
+            let (sfx, problems) =
                 crate::place_sounds::import_dna_sfx_targets(svc, sound, &mut all_media).await;
+            not_placed.extend(problems);
             let compile_input = kino_blocks::DnaCompileInput {
                 scene_id: scene_id.clone(),
                 scene_name: scene_name.clone(),
@@ -2580,19 +2584,30 @@ pub(crate) async fn synthesize_executable_sketches(
         }));
     }
 
-    Ok((options, sketch_dur))
+    Ok((options, sketch_dur, not_placed_text(not_placed)))
+}
+
+/// The picked sounds of a round that could not come in, each once, as the end of its answer.
+fn not_placed_text(mut problems: Vec<String>) -> String {
+    problems.sort();
+    problems.dedup();
+    if problems.is_empty() {
+        return String::new();
+    }
+    format!(" not placed: {}", problems.join("; "))
 }
 
 /// Synthesize 3 contrasting sound-first direction auditions (music energy arc, song moves like
 /// dropout/tape-stop/muffle, and non-game editorial CLAP/foley SFX palette) for
-/// `notes {action:"try", kind:"sound"}`.
+/// `notes {action:"try", kind:"sound"}`. Also returns whether any has ops, their length and why a
+/// picked sound could not come in, as the end of the answer's text.
 pub(crate) async fn synthesize_sound_auditions(
     svc: &crate::AgentService,
     doc: Option<&Document>,
     state: &kino_store::AgentState,
     rejections: &kino_store::agent_state::TasteRejections,
     input: &Value,
-) -> Result<(Vec<Value>, bool, f64), crate::types::AgentError> {
+) -> Result<(Vec<Value>, bool, f64, String), crate::types::AgentError> {
     let project_id = doc.map(|d| d.id.as_str()).unwrap_or("");
     let ask = input
         .get("ask")
@@ -2628,14 +2643,18 @@ pub(crate) async fn synthesize_sound_auditions(
         .unwrap_or_else(|| "scene-1".to_string());
     let fps = doc.and_then(|d| d.fps).map(|f| f.as_f64()).unwrap_or(30.0);
 
+    // The song plays to the end of a cut longer than the audition, or to its own end.
+    let cut = scene.map_or(dur, |s| s.duration.max(dur));
+    let mut not_placed = Vec::new();
     let mut any_ops = false;
     let mut options = Vec::with_capacity(presets.len());
 
     for preset in presets {
         let music = build_project_music_plan(svc, &all_media, None, preset.sound_dna.bpm);
         let sound = &preset.sound_dna;
-        let (mut resolved_sfx, _) =
+        let (mut resolved_sfx, problems) =
             crate::place_sounds::import_dna_sfx_targets(svc, sound, &mut all_media).await;
+        not_placed.extend(problems);
         resolved_sfx.retain(|t| {
             !kino_audio_plan::sfx::is_game_pack_sfx_id(&t.name)
                 && !kino_audio_plan::sfx::is_game_pack_sfx_source(&t.src)
@@ -2726,12 +2745,14 @@ pub(crate) async fn synthesize_sound_auditions(
                         "to": { "mediaSpeed": 1.0 }
                     }));
                 }
+                let source_dur = music.duration_s.max(dur);
+                let song_dur = cut.min(source_dur);
                 let fade_len = (dur * 0.16).clamp(0.5, 1.2);
                 music_anims.push(json!({
                     "id": "sound-audition-music.tail-fade",
                     "name": "Music tail fade",
                     "kind": "out",
-                    "start": round3((dur - fade_len).max(0.0)),
+                    "start": round3((song_dur - fade_len).max(0.0)),
                     "duration": round3(fade_len),
                     "easing": [0.4, 0.0, 0.2, 1.0],
                     "from": { "volume": base_vol },
@@ -2746,9 +2767,9 @@ pub(crate) async fn synthesize_sound_auditions(
                         "name": music.name.clone().unwrap_or_else(|| "Audition Bed".to_string()),
                         "src": music_src,
                         "mediaStart": 0.0,
-                        "mediaDuration": round3(dur.min(music.duration_s.max(dur))),
+                        "mediaDuration": round3(song_dur),
                         "mediaOffset": 0.0,
-                        "mediaSourceDuration": round3(music.duration_s.max(dur)),
+                        "mediaSourceDuration": round3(source_dur),
                         "volume": base_vol,
                         "animations": music_anims,
                     }
@@ -2844,7 +2865,7 @@ pub(crate) async fn synthesize_sound_auditions(
         options.push(opt);
     }
 
-    Ok((options, any_ops, dur))
+    Ok((options, any_ops, dur, not_placed_text(not_placed)))
 }
 
 fn parse_beat_headlines(op: &Map<String, Value>) -> Vec<String> {
@@ -2978,8 +2999,10 @@ async fn apply_dna(
         );
     }
 
-    let named = named_music(&all_media, op.get("music"))?;
+    let existing = target_scene(doc, op);
+    let named = named_music(&all_media, asked_song(op, existing).as_ref())?;
     let music = build_project_music_plan(svc, &all_media, named.as_ref(), dna.sound.bpm);
+    let has_song = music.src.is_some();
 
     // Resolve typography against all open-foundry faces, excluding the last 18 HouseMemory projects.
     let (display_font, body_font) = resolve_foundry_pair_excluding(
@@ -2999,7 +3022,6 @@ async fn apply_dna(
         crate::place_sounds::import_dna_sfx_targets(svc, &dna.sound, &mut all_media).await;
 
     // Scene sizing & target scene allocation.
-    let existing = target_scene(doc, op);
     let (scene_id, create_scene) = match existing {
         Some(scene) => (scene.id.clone(), false),
         None => (
@@ -3085,7 +3107,7 @@ async fn apply_dna(
 
     // Building again into a scene takes out what either composer made in it before.
     let mut working = doc.clone();
-    clear_earlier_cut(&mut working, &scene_id)?;
+    clear_earlier_cut(&mut working, &scene_id, has_song)?;
     let built_in = working.scenes.iter().find(|s| s.id == scene_id);
     let before = built_in.map(Before::of).unwrap_or_default();
     let lost_voice = !op.contains_key("voice")
@@ -3237,8 +3259,15 @@ pub(crate) async fn apply(
         "footage".into(),
         op.get("footage").cloned().unwrap_or(Value::Null),
     );
+    // A song picked in a sound audition replaced the saved one.
+    let song = asked_song(op, existing);
     for key in INPUT_KEYS {
-        let value = op.get(key).or_else(|| saved.get(key));
+        let asked = if key == "music" {
+            song.as_ref()
+        } else {
+            op.get(key)
+        };
+        let value = asked.or_else(|| saved.get(key));
         if let Some(value) = value.filter(|v| !v.is_null()) {
             input.insert(key.into(), value.clone());
         }
@@ -3356,13 +3385,15 @@ pub(crate) async fn apply(
             if !deck_facts.is_empty() {
                 deck["facts"] = Value::Object(deck_facts);
             }
-            let kept = deck.clone();
-            svc.agent_state()
-                .update(&doc.id, move |draft| {
-                    draft.deck = Some(kept);
-                })
-                .await
-                .map_err(|e| e.to_string())?;
+            if !svc.is_dry_run() {
+                let kept = deck.clone();
+                svc.agent_state()
+                    .update(&doc.id, move |draft| {
+                        draft.deck = Some(kept);
+                    })
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
             deck
         }
     };
@@ -3476,24 +3507,22 @@ pub(crate) async fn apply(
         .iter()
         .position(|s| s.id == scene_id)
         .ok_or("compose {footage} lost its scene")?;
-    let mut scene_value =
-        serde_json::to_value(&working.scenes[index]).map_err(|e| e.to_string())?;
+    let mut scene = working.scenes[index].clone();
     if existing.is_some() {
-        clear_made(&mut scene_value, &saved);
+        clear_made(&mut scene, &saved, truthy(Some(&plan["music"])))?;
         if from_dna(&saved) {
             clear_cues(&mut working, &scene_id, &saved);
         }
         if let Some(name) = op.get("name").and_then(Value::as_str) {
-            scene_value["name"] = json!(name);
+            scene.name = name.to_string();
         }
     }
     let mut footage_record = Value::Object(input.clone());
     footage_record["treatment"] = plan["treatment"].clone();
     footage_record["made"] = json!([]);
     footage_record["moves"] = json!([]);
-    scene_value["footage"] = footage_record;
+    scene.footage = Some(footage_record);
     let canvas_world = choose_canvas_world(state.brief.as_ref(), &facts.clips, &state);
-    let mut scene: Scene = serde_json::from_value(scene_value).map_err(|e| e.to_string())?;
     scene.width = f64::from(frame.width);
     scene.height = f64::from(frame.height);
     scene.duration = plan["duration"].as_f64().unwrap_or(scene.duration);
@@ -5151,6 +5180,9 @@ mod tests {
                 failures.push(format!("seed={seed}: {}", res.text));
             }
         }
+        // The dry runs dealt decks and kept none.
+        let state = svc.agent_state().read(&pid).await.expect("state");
+        assert!(state.deck.is_none(), "a dry run saved its deck");
         let _ = std::fs::remove_dir_all(&root);
         assert!(
             failures.is_empty(),
@@ -6285,6 +6317,7 @@ mod tests {
         doc.id = "p4-sound-proj".to_string();
         doc.name = "Sound First Test".to_string();
         doc.scenes[0].id = "s1".to_string();
+        doc.scenes[0].duration = 14.0;
         doc.scenes[0].layers.clear();
         store.create_project(doc, None).await.expect("create proj");
 
@@ -6366,6 +6399,14 @@ mod tests {
             .await
             .expect("pick sound A");
         assert!(picked.ok, "pick sound failed: {}", picked.text);
+        // The audition is 6 s long; the 14 s cut under it keeps its length, and the song plays
+        // through it.
+        let saved = store.get_project_readonly("p4-sound-proj").await;
+        let saved = saved.expect("read").expect("project");
+        let scene = &saved.document.scenes[0];
+        let song = scene.layers.iter().find(|l| l.id == "sound-audition-music");
+        let song = song.expect("song");
+        assert_eq!((scene.duration, song.media_duration), (14.0, 14.0));
         let state = svc
             .agent_state()
             .read("p4-sound-proj")
@@ -6706,14 +6747,22 @@ mod tests {
 
     #[tokio::test]
     async fn dna_compose_replaces_what_the_older_composer_made_and_records_its_own() {
-        let (_dir, svc, doc) = composed_before("compose-replaces").await;
+        let (_dir, svc, mut doc) = composed_before("compose-replaces").await;
+        // The sound of a picked audition goes with the cut it was made for.
+        let audition = kino_schema::create_layer_with_id(
+            kino_schema::LayerType::Audio,
+            "sound-audition-music",
+        );
+        doc.scenes[0].layers.push(audition);
         let op = json!({ "sceneId": "s1", "footage": [{ "media": "workspace.mp4" }],
             "music": "bed", "duration": 8.0, "seed": 7 });
         let (reached, _) = apply(&svc, &doc, &op).await.expect("compose");
         let scene = &reached.document.scenes[0];
         let ids = layer_ids(scene);
         assert!(
-            !ids.contains(&"shot-1") && !ids.contains(&"music"),
+            !["shot-1", "music", "sound-audition-music"]
+                .iter()
+                .any(|id| ids.contains(id)),
             "the older cut stays under the new one: {ids:?}"
         );
         assert!(
@@ -6744,15 +6793,43 @@ mod tests {
                 "a project saved before it kept one",
             ),
         ] {
-            let mut value = serde_json::to_value(scene).expect("scene");
-            clear_made(&mut value, &saved);
-            let left: Vec<&Value> = value["layers"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|l| &l["id"])
-                .collect();
-            assert_eq!(left, [&json!("logo")], "{what}");
+            let mut left = scene.clone();
+            clear_made(&mut left, &saved, true).expect("cleared");
+            assert_eq!(layer_ids(&left), ["logo"], "{what}");
+        }
+    }
+
+    /// The sound layer a picked audition leaves in a scene, playing `src`.
+    fn audition_layer(id: &str, src: &str) -> kino_schema::Layer {
+        let mut layer = kino_schema::create_layer_with_id(kino_schema::LayerType::Audio, id);
+        layer.src = src.to_string();
+        layer
+    }
+
+    #[tokio::test]
+    async fn dna_compose_again_keeps_the_picked_song() {
+        let (_dir, svc, doc) = composed_before("compose-picked").await;
+        let mut other = svc.media().read_all_records().expect("records");
+        other.retain(|r| r.name.as_deref() == Some("bed.wav"));
+        let mut other = other.remove(0);
+        let bed = record_src(&other);
+        other.id = "55555555-5555-4555-8555-555555555502.wav".into();
+        other.name = Some("other.wav".into());
+        other.src = None;
+        let id = other.id.clone();
+        svc.media().write_record(&id, &other).await.expect("record");
+        // Whichever song kino would choose by itself, the picked one is the new cut's song.
+        for picked in [bed, record_src(&other)] {
+            let mut doc = doc.clone();
+            let layer = audition_layer("sound-audition-music", &picked);
+            doc.scenes[0].layers.push(layer);
+            let op = json!({ "sceneId": "s1", "footage": [{ "media": "workspace.mp4" }],
+                "duration": 8.0, "seed": 7 });
+            let (reached, _) = apply(&svc, &doc, &op).await.expect("compose");
+            let scene = &reached.document.scenes[0];
+            let song = scene.layers.iter().find(|l| l.id == "dna-music");
+            assert_eq!(song.expect("song").src, picked);
+            assert!(!layer_ids(scene).contains(&"sound-audition-music"));
         }
     }
 
@@ -6789,6 +6866,7 @@ mod tests {
         // Left to kino, a project with a brief gets the composer that cuts to the voice.
         let clip = dir.path().join("moving.mp4");
         let voice = dir.path().join("say.wav");
+        let picked = dir.path().join("picked.wav");
         let ffmpeg = |args: &[&str], out: &std::path::Path| {
             std::process::Command::new("ffmpeg")
                 .args(["-v", "error", "-f", "lavfi", "-i"])
@@ -6801,6 +6879,7 @@ mod tests {
             &["testsrc2=s=320x180:d=8:r=24", "-pix_fmt", "yuv420p"],
             &clip,
         ) || !ffmpeg(&["sine=frequency=220:duration=7"], &voice)
+            || !ffmpeg(&["sine=frequency=330:duration=9"], &picked)
         {
             eprintln!("skipped: ffmpeg is not on this computer");
             return;
@@ -6818,6 +6897,12 @@ mod tests {
                 "77777777-7777-4777-8777-777777777702.wav",
                 "audio/wav",
                 json!({ "duration": 7.0, "credit": { "id": "made:say" } }),
+            ),
+            (
+                &picked,
+                "77777777-7777-4777-8777-777777777703.wav",
+                "audio/wav",
+                json!({ "duration": 9.0, "credit": { "id": "made:picked" } }),
             ),
         ] {
             std::fs::copy(file, svc.media().media_path(id)).expect("media file");
@@ -6842,17 +6927,43 @@ mod tests {
             "the voice is in the cut: {:?}",
             layer_ids(scene)
         );
-        // Built again without naming it, the scene keeps its voice.
+        // Built again without naming it, the scene keeps its voice, and the sounds of a picked
+        // audition while the new cut brings no song.
         let again = json!({ "sceneId": "s1", "footage": [{ "media": "moving" }], "duration": 8.0 });
-        let (reached, _) = Box::pin(apply(&svc, &reached.document, &again))
+        let mut with_sound = reached.document.clone();
+        let sound = audition_layer("sound-audition-sfx-1", "/api/media/x.wav");
+        with_sound.scenes[0].layers.push(sound);
+        let (reached, _) = Box::pin(apply(&svc, &with_sound, &again))
             .await
             .expect("compose again");
         let scene = &reached.document.scenes[0];
+        assert!(layer_ids(scene).contains(&"sound-audition-sfx-1"));
         assert!(
             scene.layers.iter().any(|l| l.src.contains("777777777702")),
             "the voice is kept: {:?}",
             layer_ids(scene)
         );
+        // A song picked in an audition is the song of the next cut, also where the scene had
+        // another one before.
+        for before in [Value::Null, json!("say")] {
+            let mut doc = reached.document.clone();
+            let song = "/api/media/77777777-7777-4777-8777-777777777703.wav";
+            let layer = audition_layer("sound-audition-music", song);
+            doc.scenes[0].layers.push(layer);
+            doc.scenes[0].footage.as_mut().unwrap()["music"] = before;
+            let (next, _) = Box::pin(apply(&svc, &doc, &again))
+                .await
+                .expect("compose over a picked song");
+            let scene = &next.document.scenes[0];
+            let songs = scene.layers.iter().filter(|l| l.src == song);
+            let songs: Vec<&str> = songs.map(|l| l.id.as_str()).collect();
+            assert_eq!(songs, ["music"], "{:?}", layer_ids(scene));
+            assert!(
+                !(layer_ids(scene).iter()).any(|id| id.starts_with("sound-audition-")),
+                "{:?}",
+                layer_ids(scene)
+            );
+        }
         // voice:null builds it without the voice, and says nothing about a lost one.
         let mut ops = json!({ "type": "compose", "sceneId": "s1", "voice": null,
             "footage": [{ "media": "moving" }], "duration": 8.0 });
@@ -6881,6 +6992,12 @@ mod tests {
         );
     }
 
+    /// A title with the words of every grammar's and preset's accents: one sound that fits them all.
+    const EVERY_ACCENT: &str = "paper click foley crisp shutter snap deep sub impact boom dark \
+        cinematic riser swell tight percussive hit dry wooden rim natural room soft cloth brush \
+        mechanical key tactile warm analog whoosh fast optical whip punchy drop build tear camera \
+        dramatic flash tail quiet desk air sweep";
+
     /// Whether `src` is a sound kept by `keep_found_sound`, now in the media library.
     fn is_found_sound(svc: &crate::AgentService, src: &str) -> bool {
         (svc.media().read_all_records().unwrap_or_default().iter()).any(|r| {
@@ -6904,11 +7021,7 @@ mod tests {
             .write_record("a.mp4", &clip)
             .await
             .expect("record");
-        // One found sound with the words of every grammar's and preset's accents fits them all.
-        let title = "paper click foley crisp shutter snap deep sub impact boom dark cinematic riser \
-            swell tight percussive hit dry wooden rim natural room soft cloth brush mechanical key \
-            tactile warm analog whoosh fast optical whip punchy drop build tear camera dramatic \
-            flash tail quiet desk air sweep";
+        let title = EVERY_ACCENT;
         crate::place_sounds::tests::keep_found_sound(dir.path(), "zorble00001", title, 0.06);
         let mut doc = kino_schema::create_document();
         doc.scenes[0].layers.clear();
@@ -6936,7 +7049,7 @@ mod tests {
             layer_ids(&reached.document.scenes[0])
         );
         let input = json!({});
-        let (options, _) =
+        let (options, ..) =
             synthesize_executable_sketches(&svc, Some(&doc), &state, &[], &[], &refused, &input)
                 .await
                 .expect("sketches");
@@ -6948,15 +7061,89 @@ mod tests {
         let sounds = added_sounds(&options);
         assert!(sounds.iter().all(|n| *n > 0), "auditions: {sounds:?}");
 
-        // A long sound effect in the library is never taken for the song.
-        let mut long: Vec<MediaRecord> = Vec::new();
-        for (id, credit) in [("b.wav", "yt:zorble00001"), ("c.wav", "sfx:rain-1")] {
-            let record = json!({ "id": id, "name": id, "mime": "audio/wav", "duration": 20.0,
-                "credit": { "id": credit } });
-            long.push(serde_json::from_value(record).expect("record"));
+        // A long sound effect in the library is never taken for the song: what the import saved
+        // says it is one, also after inspire's own record of it is gone. "file" is what imports
+        // before that saved.
+        let imported = svc.media().read_all_records().expect("records");
+        let imported = imported.iter().find_map(|r| r.extra.get("credit").cloned());
+        let song = json!({ "source": "youtube", "id": "yt:zorble00001", "creator": "A Band" });
+        std::fs::remove_dir_all(dir.path().join("inspire")).expect("forget the found sounds");
+        crate::place_sounds::tests::keep_found_sound(dir.path(), "zorble00002", title, 0.06);
+        let taken = |credit: Value| -> bool {
+            let record = json!({ "id": "b.wav", "name": "b", "mime": "audio/wav",
+                "duration": 20.0, "credit": credit });
+            let record: MediaRecord = serde_json::from_value(record).expect("record");
+            let plan = build_project_music_plan(&svc, &[record], None, 100.0);
+            plan.src.is_some()
+        };
+        for effect in [
+            imported.expect("credit"),
+            json!({ "id": "yt:zorble00001", "file": "AAC from YouTube" }),
+            json!({ "id": "sfx:rain-1" }),
+        ] {
+            assert!(!taken(effect.clone()), "{effect}");
         }
-        let plan = build_project_music_plan(&svc, &long, None, 100.0);
-        assert_eq!(plan.src, None);
+        // A song of a video that inspire also listed as a sound is a song.
+        assert!(taken(song.clone()));
+        let mut listed = song;
+        listed["id"] = json!("yt:zorble00002");
+        assert!(taken(listed.clone()));
+        // Nor is it that sound: the effect is still imported on its own.
+        let held = json!({ "id": "b.wav", "mime": "audio/wav", "credit": listed });
+        let held = [serde_json::from_value(held).expect("record")];
+        assert!(crate::sound_library::held_found_sound(&held, "yt:zorble00002").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_dry_run_names_the_sounds_it_would_import_and_imports_none() {
+        let (dir, svc, doc) = composed_before("dry-sounds").await;
+        let title = "zorble paper click foley crisp shutter snap";
+        crate::place_sounds::tests::keep_found_sound(dir.path(), "zorble00001", title, 0.06);
+        let media = || {
+            let mut ids: Vec<String> = (svc.media().read_all_records().expect("records"))
+                .into_iter()
+                .map(|r| r.id)
+                .collect();
+            ids.sort();
+            ids
+        };
+        let before = media();
+        let sound = json!({ "bpm": 100.0, "accents": [{ "label": title }] });
+        for op in [
+            json!({ "op": "compose", "from": "dna", "scene": "s1", "duration": 8.0,
+                "footage": ["workspace.mp4"], "dna": { "sound": sound } }),
+            json!({ "op": "place_sounds", "from": "dna", "scene": "s1",
+                "dna": { "sound": sound } }),
+        ] {
+            let edit = json!({ "project": doc.id, "dry_run": true, "ops": [op] });
+            let caller = crate::types::CallerContext::for_channel("test");
+            let said = (svc.call(crate::types::ToolVerb::Edit, edit, caller).await).expect("edit");
+            assert!(said.ok, "{}", said.text);
+            assert_eq!(media(), before, "{op}");
+            assert!(
+                said.text.contains("would import") && said.text.contains("yt:zorble00001"),
+                "{}",
+                said.text
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn sketches_and_auditions_say_which_sound_could_not_come_in() {
+        let (dir, svc, doc) = composed_before("lost-sounds").await;
+        crate::place_sounds::tests::keep_found_sound(dir.path(), "zorble00001", EVERY_ACCENT, 0.06);
+        let preview = dir.path().join("inspire/sounds/zorble00001.m4a");
+        std::fs::write(preview, "not a sound").expect("a broken preview");
+        for ask in [json!({ "kind": "sound" }), json!({ "auto": true })] {
+            let mut input = json!({ "action": "try", "project": doc.id });
+            (input.as_object_mut().unwrap()).extend(ask.as_object().unwrap().clone());
+            let caller = crate::types::CallerContext::for_channel("test");
+            let said = (svc.call(crate::types::ToolVerb::Notes, input, caller).await).expect("try");
+            // Once, however many options wanted it.
+            let named = said.text.matches("not placed: ").count();
+            assert_eq!(named, 1, "{}", said.text);
+            assert!(said.text.contains("could not be read"), "{}", said.text);
+        }
     }
 
     #[test]
