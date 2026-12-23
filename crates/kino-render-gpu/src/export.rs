@@ -1,4 +1,4 @@
-//! High-level `ExportJob` and `ExportBatch` queue:
+//! High-level `ExportJob` runner:
 //! - Immutable `Arc<Document>` scene snapshots
 //! - Cooperative cancellation tokens (`ExportCancellation`)
 //! - Throttled 4x/sec (250ms) progress snapshots (`ExportProgressTracker` & `ExportProgressRegistry`)
@@ -6,8 +6,7 @@
 //! - `preview=fast` (640px/15fps), 2s draft MP4 segment caching, post-export output audit, and
 //!   `.credits.json` / `.srt` / `.vtt` sidecars.
 
-use std::collections::{BTreeMap, HashMap};
-use std::fs;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -26,9 +25,7 @@ use crate::ffmpeg_pipe::{
 };
 use crate::gif_codec::{GifEncodeOptions, encode_gif_streaming};
 use crate::lottie::{LottieExportOptions, LottieImageDpi, write_lottie_file};
-use crate::zip_export::{
-    ZipFileEntry, archive_files, export_png_sequence_dir, export_png_sequence_zip,
-};
+use crate::zip_export::{export_png_sequence_dir, export_png_sequence_zip};
 use crate::{FfmpegPipeConfig, RenderError};
 
 /// Active render progress snapshots are emitted at most 4x/sec (every 250ms).
@@ -1127,183 +1124,10 @@ fn stable_scene_fingerprint(
     format!("{hash:016x}")
 }
 
-// ============================================================================
-// ExportBatch Queue & Multi-Scene Orchestrator
-// ============================================================================
-
-/// Outcome for one job inside an `ExportBatch`.
-#[derive(Debug, Clone)]
-pub enum BatchJobOutcome {
-    Completed(Box<ExportArtifact>),
-    Cancelled,
-    Failed(String),
-}
-
-/// Summary of a completed `ExportBatch`.
-#[derive(Debug, Clone)]
-pub struct ExportBatchResult {
-    pub batch_id: String,
-    pub outcomes: BTreeMap<String, BatchJobOutcome>,
-    pub bundle_zip: Option<PathBuf>,
-}
-
-/// Queue of immutable `ExportJob` snapshots with batch-level cancellation, FIFO execution,
-/// and optional multi-output ZIP bundling.
-pub struct ExportBatch {
-    pub id: String,
-    jobs: Vec<ExportJob>,
-    cancellation: ExportCancellation,
-    bundle_zip_path: Option<PathBuf>,
-}
-
-impl ExportBatch {
-    pub fn new(id: impl Into<String>) -> Self {
-        Self {
-            id: id.into(),
-            jobs: Vec::new(),
-            cancellation: ExportCancellation::new(),
-            bundle_zip_path: None,
-        }
-    }
-
-    /// Add an immutable job snapshot to the batch.
-    pub fn push_job(&mut self, job: ExportJob) {
-        job.progress.set_status(ExportJobStatus::Queued);
-        self.jobs.push(job);
-    }
-
-    /// Optional destination `.zip` bundling all completed file outputs of the batch.
-    pub fn with_bundle_zip(mut self, zip_path: impl Into<PathBuf>) -> Self {
-        self.bundle_zip_path = Some(zip_path.into());
-        self
-    }
-
-    /// Cancel the entire batch and every queued/running job inside it.
-    pub fn cancel_all(&self) {
-        self.cancellation.cancel();
-        for job in &self.jobs {
-            job.cancellation.cancel();
-        }
-    }
-
-    /// Current progress snapshots for every job in the batch.
-    pub fn progress_snapshots(&self) -> Vec<ExportProgressSnapshot> {
-        self.jobs.iter().map(|j| j.progress.snapshot()).collect()
-    }
-
-    pub fn jobs(&self) -> &[ExportJob] {
-        &self.jobs
-    }
-
-    /// Run all jobs in the batch in order, calling `make_renderer(job)` per job so each job
-    /// operates on its own immutable scene snapshot.
-    pub fn run_all<R, M>(
-        &self,
-        runtime: &ExportRuntime<'_>,
-        mut make_renderer: M,
-    ) -> Result<ExportBatchResult, RenderError>
-    where
-        R: FrameRenderer + Send,
-        M: FnMut(&ExportJob) -> Result<R, RenderError>,
-    {
-        let mut outcomes = BTreeMap::new();
-        let mut bundle_entries = Vec::new();
-
-        for job in &self.jobs {
-            if self.cancellation.is_cancelled() || job.cancellation.is_cancelled() {
-                job.cancellation.cancel();
-                job.progress.set_status(ExportJobStatus::Cancelled);
-                outcomes.insert(job.id.clone(), BatchJobOutcome::Cancelled);
-                continue;
-            }
-            let mut renderer = match make_renderer(job) {
-                Ok(r) => r,
-                Err(e) => {
-                    job.progress.set_status(ExportJobStatus::Failed);
-                    outcomes.insert(job.id.clone(), BatchJobOutcome::Failed(e.to_string()));
-                    continue;
-                }
-            };
-            match run_export_job(job, runtime, &mut renderer) {
-                Ok(artifact) => {
-                    if artifact.output_path.is_file() {
-                        let name = artifact
-                            .output_path
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| {
-                                format!("{}.{}", job.id, artifact.format.extension())
-                            });
-                        bundle_entries.push(ZipFileEntry {
-                            name,
-                            path: artifact.output_path.clone(),
-                        });
-                    }
-                    outcomes.insert(
-                        job.id.clone(),
-                        BatchJobOutcome::Completed(Box::new(artifact)),
-                    );
-                }
-                Err(e) => {
-                    if job.cancellation.is_cancelled() || self.cancellation.is_cancelled() {
-                        outcomes.insert(job.id.clone(), BatchJobOutcome::Cancelled);
-                    } else {
-                        outcomes.insert(job.id.clone(), BatchJobOutcome::Failed(e.to_string()));
-                    }
-                }
-            }
-        }
-
-        let bundle_zip = if let Some(zip_path) = &self.bundle_zip_path
-            && !bundle_entries.is_empty()
-            && !self.cancellation.is_cancelled()
-        {
-            let stats = archive_files(
-                &bundle_entries,
-                zip_path,
-                Some(self.cancellation.as_atomic()),
-            )?;
-            Some(stats.output_path)
-        } else {
-            None
-        };
-
-        Ok(ExportBatchResult {
-            batch_id: self.id.clone(),
-            outcomes,
-            bundle_zip,
-        })
-    }
-}
-
-/// Sanitize a scene name into a safe export file name (`exportFileName`).
-pub fn safe_export_file_name(name: &str, extension: &str) -> String {
-    let cleaned: String = name
-        .chars()
-        .map(|c| {
-            if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
-                '-'
-            } else {
-                c
-            }
-        })
-        .collect();
-    let trimmed = cleaned.trim_start_matches('.').trim();
-    let base: String = if trimmed.is_empty() {
-        "Scene".to_string()
-    } else {
-        trimmed.chars().take(160).collect()
-    };
-    format!("{base}.{extension}")
-}
-
-/// Remove a temporary file if it exists (disk hygiene helper).
-pub fn cleanup_path(path: impl AsRef<Path>) {
-    let _ = fs::remove_file(path);
-}
-
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
     use kino_schema::{LayerType, create_document, create_layer};
     use std::time::SystemTime;
@@ -1360,62 +1184,51 @@ mod tests {
     }
 
     #[test]
-    fn dispatches_still_png_jpeg_gif_png_zip_lottie_and_batch_bundle() {
+    fn dispatches_still_png_jpeg_gif_png_zip_and_lottie() {
         let guard = TempDirGuard::new("dispatch");
         let (doc, sid) = sample_doc();
         let runtime = ExportRuntime::default();
 
-        let mut batch = ExportBatch::new("batch-1").with_bundle_zip(guard.0.join("bundle.zip"));
+        let mut jobs = Vec::new();
 
         let mut png_opts = ExportOptions::mp4(guard.0.join("still.png"));
         png_opts.format = ExportOutputFormat::Png;
-        batch.push_job(ExportJob::new("j-png", Arc::clone(&doc), &sid, png_opts));
+        jobs.push(ExportJob::new("j-png", Arc::clone(&doc), &sid, png_opts));
 
         let mut jpg_opts = ExportOptions::mp4(guard.0.join("still.jpg"));
         jpg_opts.format = ExportOutputFormat::Jpeg;
-        batch.push_job(ExportJob::new("j-jpg", Arc::clone(&doc), &sid, jpg_opts));
+        jobs.push(ExportJob::new("j-jpg", Arc::clone(&doc), &sid, jpg_opts));
 
         let mut gif_opts = ExportOptions::mp4(guard.0.join("anim.gif"));
         gif_opts.format = ExportOutputFormat::Gif;
         gif_opts.fps = Some(12.0);
         gif_opts.gif_options.fast = true;
-        batch.push_job(ExportJob::new("j-gif", Arc::clone(&doc), &sid, gif_opts));
+        jobs.push(ExportJob::new("j-gif", Arc::clone(&doc), &sid, gif_opts));
 
         let mut zip_opts = ExportOptions::mp4(guard.0.join("seq.zip"));
         zip_opts.format = ExportOutputFormat::PngSequenceZip;
         zip_opts.fps = Some(12.0);
-        batch.push_job(ExportJob::new("j-zip", Arc::clone(&doc), &sid, zip_opts));
+        jobs.push(ExportJob::new("j-zip", Arc::clone(&doc), &sid, zip_opts));
 
         let mut lottie_opts = ExportOptions::mp4(guard.0.join("scene.json"));
         lottie_opts.format = ExportOutputFormat::Lottie;
         lottie_opts.fps = Some(12.0);
-        batch.push_job(ExportJob::new(
+        jobs.push(ExportJob::new(
             "j-lottie",
             Arc::clone(&doc),
             &sid,
             lottie_opts,
         ));
 
-        let res = batch
-            .run_all(&runtime, |_job| {
-                Ok(|t: f64, w: u32, h: u32| {
-                    let v = ((t * 400.0) as u8).saturating_add(50);
-                    RgbaFrameBuffer::solid(w, h, [v, 100, 255 - v, 255])
-                })
-            })
-            .unwrap();
-
-        assert_eq!(res.outcomes.len(), 5);
-        for (id, outcome) in &res.outcomes {
-            match outcome {
-                BatchJobOutcome::Completed(art) => {
-                    assert!(art.output_path.exists(), "missing output for {id}");
-                    assert!(art.size_bytes > 0, "empty output for {id}");
-                }
-                other => panic!("unexpected outcome for {id}: {other:?}"),
-            }
+        for job in &jobs {
+            let mut renderer = |t: f64, w: u32, h: u32| {
+                let v = ((t * 400.0) as u8).saturating_add(50);
+                RgbaFrameBuffer::solid(w, h, [v, 100, 255 - v, 255])
+            };
+            let made = run_export_job(job, &runtime, &mut renderer).unwrap();
+            assert!(made.output_path.exists(), "missing output for {}", job.id);
+            assert!(made.size_bytes > 0, "empty output for {}", job.id);
         }
-        assert!(res.bundle_zip.as_ref().is_some_and(|p| p.exists()));
     }
 
     #[test]

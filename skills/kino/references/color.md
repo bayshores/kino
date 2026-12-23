@@ -30,7 +30,7 @@ Two scene fields (`update_scene properties`), drawn above every layer in preview
 
 - `finish {grain, blackLift, halation, vignette}`: each 0 to 1. Grain moves (the `grain` effect's amount: 0.15 is fine texture, 0.35 heavy film), blackLift raises the blacks to a soft gray, halation is a warm glow round bright spots, vignette darkens the corners. `soften` is diffusion (edges glow, fine lines soften, still in focus); `haze` a warm lifted veil. `finish:true` is a mild start (0.15, 0.04, 0.2, 0.3, soften 0.5, no haze). `false` removes it.
 - `letterbox`: a width : height ratio (2.35 is the wide cinema shape, 1.2 to 6), black bars top and bottom, each (height - width / ratio) / 2 tall. `false` removes it.
-- `aboveLetterbox:true` on a root layer draws it over the bars (type that crosses into them).
+- `aboveLetterbox:true` on a root layer draws it over the bars and the finish (type that crosses into the bars; no grain, haze or vignette on it).
 - Lottie leaves both out and warns (`lottie-finish-omitted`); video, GIF and PNG keep them.
 - The finish sits above the picture and its effects, ungraded. Saved references do not measure bars or grain yet: read `look {mode:"source"}` frames and match by eye.
 

@@ -836,7 +836,6 @@ fn read_shape(
         let map = p
             .external
             .and_then(|e| e.depth_map(&node.id, p.clip_time_of(node)))
-            .or_else(|| p.depth_frames.get(&Some(node.id.clone())).cloned())
             .ok_or_else(|| problem(
                     node,
                     "it reads how far away things are, and that is not known for this moment of the picture: run {\"op\":\"depth\",\"layer\":...} on it first",

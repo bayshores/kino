@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io::{BufWriter, Read, Write};
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -24,13 +24,6 @@ pub const CLASSIC_ZIP_MAX_BYTES: u64 = 0x1_0000_0000;
 /// Deterministic DOS timestamp (`1980-01-01 00:00:00`).
 fn deterministic_zip_datetime() -> DateTime {
     DateTime::from_date_and_time(1980, 1, 1, 0, 0, 0).unwrap_or_default()
-}
-
-/// One file entry to archive into a ZIP file.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ZipFileEntry {
-    pub name: String,
-    pub path: PathBuf,
 }
 
 /// Summary returned when creating a ZIP archive or PNG sequence.
@@ -373,131 +366,11 @@ where
     })
 }
 
-/// Stream existing files on disk into a deterministic uncompressed classic ZIP archive.
-pub fn archive_files(
-    entries: &[ZipFileEntry],
-    output_path: impl AsRef<Path>,
-    cancel: Option<&AtomicBool>,
-) -> Result<ZipExportStats, RenderError> {
-    if entries.len() > MAX_ZIP_ENTRIES {
-        return Err(RenderError::Render(format!(
-            "ZIP archives support between 0 and {MAX_ZIP_ENTRIES} entries"
-        )));
-    }
-    let output_path = output_path.as_ref().to_path_buf();
-    if let Some(parent) = output_path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent)?;
-    }
-
-    let mut guard = EntryNameGuard::default();
-    for entry in entries {
-        guard.register(&entry.name)?;
-    }
-
-    let tmp_path = output_path.with_extension("zip.part");
-    let file = File::create(&tmp_path)?;
-    let mut writer = ZipWriter::new(BufWriter::with_capacity(256 * 1024, file));
-    let mut total_payload = 0u64;
-    let mut estimated = 22u64;
-    let mut copy_buf = vec![0u8; 64 * 1024];
-
-    let res: Result<(), RenderError> = (|| {
-        let opts = SimpleFileOptions::default()
-            .compression_method(CompressionMethod::Stored)
-            .last_modified_time(deterministic_zip_datetime());
-        for entry in entries {
-            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-                return Err(RenderError::Render(
-                    "ZIP archive export cancelled".to_string(),
-                ));
-            }
-            let meta = fs::symlink_metadata(&entry.path)?;
-            if !meta.is_file() {
-                return Err(RenderError::Render(format!(
-                    "ZIP source is not a regular file: {}",
-                    entry.path.display()
-                )));
-            }
-            let len = meta.len();
-            let overhead = 30u64 + 46u64 + (entry.name.len() as u64) * 2 + len;
-            if estimated.saturating_add(overhead) > CLASSIC_ZIP_MAX_BYTES {
-                return Err(RenderError::Render(
-                    "ZIP archive exceeds the classic ZIP 4 GiB limit".to_string(),
-                ));
-            }
-            writer
-                .start_file(&entry.name, opts)
-                .map_err(|e| RenderError::Render(format!("ZIP start_file error: {e}")))?;
-            let mut src = File::open(&entry.path)?;
-            let mut copied = 0u64;
-            loop {
-                let n = src.read(&mut copy_buf)?;
-                if n == 0 {
-                    break;
-                }
-                writer.write_all(&copy_buf[..n])?;
-                copied += n as u64;
-            }
-            if copied != len {
-                return Err(RenderError::Render(
-                    "ZIP source changed while it was being archived".to_string(),
-                ));
-            }
-            total_payload = total_payload.saturating_add(len);
-            estimated = estimated.saturating_add(overhead);
-        }
-        let mut buf_file = writer
-            .finish()
-            .map_err(|e| RenderError::Render(format!("ZIP finish error: {e}")))?;
-        buf_file.flush()?;
-        Ok(())
-    })();
-
-    if let Err(e) = res {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(e);
-    }
-
-    fs::rename(&tmp_path, &output_path)?;
-    let size_bytes = fs::metadata(&output_path).map(|m| m.len()).unwrap_or(0);
-    Ok(ZipExportStats {
-        output_path,
-        entry_count: entries.len(),
-        size_bytes,
-        total_png_bytes: total_payload,
-    })
-}
-
-/// Archive rendered PNG frames `frame-000000.png..` from `directory` into `output_path`.
-pub fn archive_png_sequence(
-    directory: impl AsRef<Path>,
-    frame_count: usize,
-    output_path: impl AsRef<Path>,
-    cancel: Option<&AtomicBool>,
-) -> Result<ZipExportStats, RenderError> {
-    if frame_count == 0 || frame_count > MAX_ZIP_ENTRIES {
-        return Err(RenderError::Render(format!(
-            "PNG sequence frame count must be between 1 and {MAX_ZIP_ENTRIES}"
-        )));
-    }
-    let dir = directory.as_ref();
-    let entries: Vec<ZipFileEntry> = (0..frame_count)
-        .map(|i| {
-            let name = png_frame_name(i);
-            ZipFileEntry {
-                path: dir.join(&name),
-                name,
-            }
-        })
-        .collect();
-    archive_files(&entries, output_path, cancel)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Read;
+
     use std::time::SystemTime;
     use zip::ZipArchive;
 
@@ -568,34 +441,8 @@ mod tests {
             let mut entry = archive.by_name(&png_frame_name(i)).unwrap();
             let mut png_bytes = Vec::new();
             entry.read_to_end(&mut png_bytes).unwrap();
-            let decoded = RgbaFrameBuffer::decode_png(&png_bytes).unwrap();
-            assert_eq!((decoded.width, decoded.height), (32, 24));
+            let decoded = image::load_from_memory(&png_bytes).unwrap();
+            assert_eq!((decoded.width(), decoded.height()), (32, 24));
         }
-    }
-
-    #[test]
-    fn archive_png_sequence_from_directory() {
-        let guard = TempDirGuard::new("dir-zip");
-        let seq_dir = guard.0.join("frames");
-        let mut renderer = |t: f64, w: u32, h: u32| {
-            RgbaFrameBuffer::solid(w, h, [(t * 100.0) as u8, 50, 200, 255])
-        };
-        export_png_sequence_dir(
-            16,
-            16,
-            &[0.0, 0.5],
-            &seq_dir,
-            true,
-            None,
-            &mut renderer,
-            |_, _| {},
-        )
-        .unwrap();
-
-        let out_zip = guard.0.join("bundled.zip");
-        let stats = archive_png_sequence(&seq_dir, 2, &out_zip, None).unwrap();
-        assert_eq!(stats.entry_count, 2);
-        let archive = ZipArchive::new(File::open(&out_zip).unwrap()).unwrap();
-        assert_eq!(archive.len(), 2);
     }
 }
