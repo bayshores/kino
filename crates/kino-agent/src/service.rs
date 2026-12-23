@@ -556,11 +556,9 @@ pub async fn dispatch(
                     .collect();
                 for note in draft.notes.iter_mut() {
                     let id = note.get("id").and_then(Value::as_str).unwrap_or("");
-                    let open = matches!(
-                        note.get("status").and_then(Value::as_str),
-                        Some("open" | "new") | None
-                    );
-                    if open && read_notes.iter().any(|n| n.eq_ignore_ascii_case(id)) {
+                    if crate::note::is_unread(note)
+                        && read_notes.iter().any(|n| n.eq_ignore_ascii_case(id))
+                    {
                         note["status"] = json!("seen");
                     }
                 }

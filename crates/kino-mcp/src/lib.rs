@@ -956,11 +956,14 @@ mod tests {
             "projectId": "p1",
             "note": { "id": "N0", "status": "new", "text": "Already sent", "channelAt": "2026-01-01T00:00:00Z" }
         }));
-        let _ = backend.events.send(json!({
-            "type": "note",
-            "projectId": "p1",
-            "note": { "id": "N2", "status": "new", "text": "Adjust contrast" }
-        }));
+        // An agent's own note is not told back to it; the person's, as the app saves it, is.
+        for (id, from) in [("N1", "agent"), ("N2", "you")] {
+            let _ = backend.events.send(json!({
+                "type": "note_added",
+                "projectId": "p1",
+                "note": { "id": id, "status": "open", "from": from, "text": "Adjust contrast" }
+            }));
+        }
 
         let notif = client.read_json().await;
         assert_eq!(notif["params"]["meta"]["note_id"], "N2");

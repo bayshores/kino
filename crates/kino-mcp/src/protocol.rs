@@ -644,12 +644,8 @@ impl ProtocolState {
                     })),
                 ))
             }
-            "note" => {
-                let note = event.get("note")?;
-                let status = note.get("status").and_then(Value::as_str).unwrap_or("new");
-                if status != "new" {
-                    return None;
-                }
+            "note" | "note_added" => {
+                let note = kino_agent::note::new_from_person(event)?;
                 if note.get("channelAt").is_some_and(|v| !v.is_null()) {
                     return None;
                 }

@@ -1066,11 +1066,7 @@ pub async fn handle_status(
     let open_notes = state
         .notes
         .iter()
-        .filter(|n| {
-            n.get("status")
-                .and_then(Value::as_str)
-                .is_none_or(|s| s == "open")
-        })
+        .filter(|n| crate::note::is_unread(n))
         .count();
 
     let hold = svc.dashboard_state().hold();

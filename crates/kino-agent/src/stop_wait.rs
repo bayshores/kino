@@ -8,6 +8,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::AgentService;
+use crate::stop_record::takes_shape;
 use crate::types::{AgentError, ToolResponse};
 
 /// Seconds one call waits when `seconds` is not given: short enough for clients that end a tool
@@ -66,7 +67,7 @@ pub(crate) async fn notes_wait(
                 .stops
                 .iter()
                 .rev()
-                .find(|round| round["status"] == "waiting"),
+                .find(|round| round["status"] == "waiting" || takes_shape(round)),
         };
         let Some(round) = round else {
             return Ok(match asked_id {
@@ -82,7 +83,9 @@ pub(crate) async fn notes_wait(
         };
         let id = round["id"].as_str().unwrap_or("").to_string();
         let status = round["status"].as_str().unwrap_or("").to_string();
-        if status != "waiting" {
+        // Answered, but kino still gives the scene the shape they chose: not theirs to edit yet.
+        let shaping = takes_shape(round);
+        if status != "waiting" && !shaping {
             let text = answered_text(&state, round, &id);
             return Ok(ToolResponse::ok(
                 json!({ "id": id, "status": status, "answer": round["answer"] }),
@@ -90,11 +93,17 @@ pub(crate) async fn notes_wait(
             ));
         }
         if tokio::time::Instant::now() >= deadline {
-            return Ok(ToolResponse::ok(
-                json!({ "id": id, "status": "waiting" }),
-                format!("{id} still waits for the person in kino."),
-            )
-            .with_next(wait_call(&id)));
+            let text = if shaping {
+                format!(
+                    "{id} was answered in kino; kino is still giving the scene the shape they chose."
+                )
+            } else {
+                format!("{id} still waits for the person in kino.")
+            };
+            return Ok(
+                ToolResponse::ok(json!({ "id": id, "status": "waiting" }), text)
+                    .with_next(wait_call(&id)),
+            );
         }
         tokio::time::sleep(CHECK_EVERY.min(deadline - tokio::time::Instant::now())).await;
     }

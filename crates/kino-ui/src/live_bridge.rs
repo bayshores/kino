@@ -26,7 +26,7 @@ use kino_agent::providers::{
 };
 use kino_agent::ready::resolve_login_path;
 use kino_agent::setup::{SetupClient, SetupOptions, SingleClient, home_data_dir};
-use kino_agent::stops::{AnsweredOn, StopDecision, dashboard_answer, parse_stops, waiting_stop};
+use kino_agent::stops::{StopDecision, answer_in_app, parse_stops, waiting_stop};
 use kino_agent::tries::list_tries;
 use kino_agent::{AgentError, AgentService, CallerContext, ToolVerb};
 use kino_platform::{
@@ -5829,36 +5829,16 @@ async fn answer_decision_live(
                     (true, false) => StopDecision::ApproveWithNotes,
                     (true, true) => StopDecision::Approve,
                 };
-                let note_opt = (!note_str.is_empty()).then_some(note_str.as_str());
-                // The project as it is now, as the agent's answer reads it: a waiting round that
-                // no longer stands settles first, and a board answer freezes the board it showed.
-                let entry = service
-                    .store()
-                    .get_project_readonly(pid)
-                    .await
-                    .map_err(|e| failed("Read project", &e))?;
-                let doc = entry.as_ref().map(|entry| entry.document.as_ref());
-                let work = doc.map(kino_agent::stops::work_print);
-                let on = AnsweredOn {
-                    doc,
-                    rev: entry.as_ref().map_or(0, |entry| entry.revision),
-                    work: work.as_deref(),
-                };
-                let settings = service.dashboard_state().settings();
-                service
-                    .agent_state()
-                    .update(pid, |draft| {
-                        dashboard_answer(draft, &settings, &on, &target.item_id, decision, note_opt)
-                    })
-                    .await
-                    .map_err(|e| failed("Save stop answer", &e))?
-                    .map_err(AnswerError::Failed)?;
-                service.emit_event(json!({
-                    "type": "stop_answered",
-                    "projectId": pid,
-                    "id": target.item_id,
-                    "approved": yes,
-                }));
+                answer_in_app(
+                    service,
+                    pid,
+                    &target.item_id,
+                    decision,
+                    &note_str,
+                    &caller(),
+                )
+                .await
+                .map_err(AnswerError::Failed)?;
                 return Ok(done.to_string());
             }
 
