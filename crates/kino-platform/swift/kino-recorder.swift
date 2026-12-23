@@ -137,6 +137,7 @@ func listWindows(_ params: [String: Any]) async throws -> [String: Any] {
     let wanted = app.lowercased()
     windows = windows.filter { ($0.owningApplication?.bundleIdentifier.lowercased() == wanted) || ($0.owningApplication?.applicationName.lowercased() == wanted) }
   }
+  if let id = params["window"] as? Int { windows = windows.filter { Int($0.windowID) == id } }
   if params["all"] as? Bool != true { windows = windows.filter { $0.isOnScreen } }
   return ["windows": windows.prefix(60).map(describe(window:))]
 }
@@ -831,7 +832,7 @@ let METHODS: [[String: Any]] = [
   ["name": "requestPermissions", "about": "Asks macOS for the permissions named (default screen); macOS shows its own prompt once.", "params": ["permissions": "[screen | inputMonitoring | accessibility]"]],
   ["name": "pointer", "about": "The pointer showing now: its shape and how closely it matches each standard one.", "params": [:]],
   ["name": "displays", "about": "Displays: id, place and size in points, pixels per point, refresh rate.", "params": [:]],
-  ["name": "windows", "about": "Windows kino can record: id, app, bundleId, title, place and size in points.", "params": ["app": "app name or bundle id (optional)", "all": "true to include windows not on screen"]],
+  ["name": "windows", "about": "Windows kino can record: id, app, bundleId, title, place and size in points.", "params": ["app": "app name or bundle id (optional)", "window": "only the window with this id (optional)", "all": "true to include windows not on screen"]],
   ["name": "start", "about": "Starts a recording into a new folder. One at a time.", "params": [
     "folder": "absolute path of the new folder (must not exist)",
     "target": "{display:id} (default the main display) | {window:id} | {app:\"name or bundle id\"} (its largest window) | {area:{x,y,width,height}, display?:id} in display points",

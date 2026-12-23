@@ -8,11 +8,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use chrono::Utc;
-use kino_schema::{ApprovalPolicy, DashboardSettings, load_settings};
+use kino_schema::{ALWAYS_ASK_KINDS, ApprovalPolicy, DashboardSettings, load_settings};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::approval_match::{filmed_by, question_key};
 use crate::atomic::{
     FILE_MODE, FileStamp, current_uid, ensure_private_dir, file_stamp, write_atomic,
     write_atomic_fast,
@@ -28,6 +29,11 @@ pub const RUNTIME_VERSION: u32 = 1;
 
 /// `via` of an approval Auto mode allowed: never the person's own answer.
 pub const VIA_AUTO: &str = "auto";
+
+/// The approval kind of recording this Mac's screen. Its targets name the picture first (the app,
+/// display or area), then the microphone and the sound. A yes to it lasts for the video
+/// (`person_allowed`).
+pub const FILM_APP: &str = "film-app";
 
 /// Outcome recorded on an approval once executed or closed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,6 +69,7 @@ pub struct ApprovalRecord {
     pub spec: Option<Value>,
     #[serde(default)]
     pub resend: bool,
+    /// A yes that no longer counts: it was used up, or the person set its kind to Never later.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub used: Option<bool>,
     pub created_at: String,
@@ -258,6 +265,16 @@ fn parse_q_number(id: &str) -> u64 {
 
 fn now_iso() -> String {
     Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+/// "Never" ends every earlier yes of its kind: when the person sets it back to Ask, kino asks.
+fn end_yeses_set_to_never(saved: &mut DashboardFile) {
+    let rules = &saved.settings.approvals;
+    for yes in (saved.approvals.iter_mut()).filter(|a| a.status == "allowed") {
+        if (yes.all_kinds().iter()).any(|kind| rules.get(kind) == Some(&ApprovalPolicy::Deny)) {
+            yes.used = Some(true);
+        }
+    }
 }
 
 /// Read `dashboard.json` with forgiving settings load (`kino_schema::load_settings`): the saved
@@ -499,6 +516,8 @@ impl DashboardStateStore {
             let mut inner = self.inner.lock().expect("dashboard lock poisoned");
             let before = inner.saved.settings.clone();
             change(&mut inner.saved.settings);
+            // Even when the save below fails: then kino only asks once more.
+            end_yeses_set_to_never(&mut inner.saved);
             (before, inner.saved.settings.clone())
         };
         if let Err(error) = self.persist().await {
@@ -570,7 +589,8 @@ impl DashboardStateStore {
     // ---- Approvals -------------------------------------------------------------------------
 
     pub async fn request_approval(&self, req: ApprovalRequest) -> StoreResult<ApprovalDecision> {
-        let match_key = serde_json::to_string(&serde_json::json!([req.verb, req.input]))?;
+        let filmed = filmed_by(&req);
+        let match_key = question_key(&req);
         let resend = req.verb == "project"
             && req.input.get("action").and_then(Value::as_str) == Some("import");
 
@@ -632,6 +652,12 @@ impl DashboardStateStore {
                         && a.project_id == req.project_id
                         && a.r#match == match_key
                         && a.rev == req.rev
+                        // The microphone or the sound added or left out is a new question, which
+                        // takes the place of this one below.
+                        && filmed.is_none_or(|targets| {
+                            let asked = a.targets.as_ref().and_then(|t| t.get(FILM_APP));
+                            asked == Some(targets)
+                        })
                 })
                 .filter(|_| nobody.is_none() && !by_auto)
             {
@@ -871,8 +897,13 @@ impl DashboardStateStore {
                     ApprovalPolicy::Deny
                 };
                 for k in kinds {
+                    // Allowed this once: no rule may let a kind that always asks go on alone.
+                    if policy == ApprovalPolicy::Allow && ALWAYS_ASK_KINDS.contains(&k.as_str()) {
+                        continue;
+                    }
                     inner.saved.settings.approvals.insert(k, policy);
                 }
+                end_yeses_set_to_never(&mut inner.saved);
             }
 
             (snap, denied, resend, before)
@@ -969,6 +1000,36 @@ impl DashboardStateStore {
             .iter()
             .find(|a| a.id.to_ascii_lowercase() == lower)
             .cloned()
+    }
+
+    /// True when the person already allowed `kind` for everything in `targets` in this project, so
+    /// it is not asked twice. It is read from the answers kept here, so it ends when they answer
+    /// no to all or a part of it later (or to it and more), when they set the rule to Never, or
+    /// when that answer is no longer among the last [`APPROVALS_KEPT`].
+    /// What Auto mode or a job with nobody there let go on is not the person's yes.
+    pub fn person_allowed(&self, project_id: &str, kind: &str, targets: &[String]) -> bool {
+        self.refresh();
+        let inner = self.inner.lock().expect("dashboard lock poisoned");
+        let about = |a: &ApprovalRecord| -> Option<(String, bool)> {
+            let answered: &Vec<String> = a.targets.as_ref()?.get(kind)?;
+            let by_person = matches!(a.via.as_deref(), Some("dashboard" | "chat"));
+            let covers_all = targets.iter().all(|t| answered.contains(t));
+            let says = match a.status.as_str() {
+                "allowed" if by_person && a.used != Some(true) => covers_all.then_some(true),
+                "denied" => {
+                    let part = answered.iter().all(|t| targets.contains(t));
+                    (covers_all || part).then_some(false)
+                }
+                _ => None,
+            }?;
+            Some((a.answered_at.clone()?, says))
+        };
+        (inner.saved.approvals.iter())
+            .filter(|a| a.project_id.as_deref() == Some(project_id))
+            .filter_map(about)
+            // The latest answer; a no wins a tie.
+            .max_by_key(|(at, allowed)| (at.clone(), !allowed))
+            .is_some_and(|(_, allowed)| allowed)
     }
 
     pub fn approvals(&self, project_id: Option<&str>) -> Vec<ApprovalRecord> {

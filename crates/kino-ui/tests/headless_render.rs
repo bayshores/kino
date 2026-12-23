@@ -1164,7 +1164,7 @@ fn main() {
                     span_end_secs: None,
                     note_text: String::new(),
                     primary_label: "Allow".to_string(),
-                    secondary_label: None,
+                    secondary_label: Some("Always allow".to_string()),
                     reject_label: Some("Deny".to_string()),
                 });
                 s

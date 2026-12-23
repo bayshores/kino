@@ -1845,7 +1845,7 @@ pub async fn handle_edit(
             continue;
         };
         let kept = kino_ops::components::media_id_from_source(src)
-            .and_then(|id| crate::recorder::recording_for(svc, &id));
+            .and_then(|id| crate::recording_data::recording_for(svc, &id));
         match kept {
             Some(recording) => {
                 props.insert("recording".into(), recording);

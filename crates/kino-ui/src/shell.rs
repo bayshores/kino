@@ -5405,16 +5405,7 @@ impl KinoWorkspaceView {
                 self.send_settings_sync();
             }
             SettingsEvent::SetApprovalPolicy { key, policy } => {
-                match key.as_str() {
-                    "final-render" => self.state.settings.approval_final_render = policy,
-                    "large-import" => self.state.settings.approval_large_import = policy,
-                    "delete-scene" => self.state.settings.approval_delete_scene = policy,
-                    "delete-project" => self.state.settings.approval_delete_project = policy,
-                    "overwrite-export" => self.state.settings.approval_overwrite_export = policy,
-                    "share-link" => self.state.settings.approval_share_link = policy,
-                    "crew-budget" => self.state.settings.approval_crew_budget = policy,
-                    _ => {}
-                }
+                self.state.settings.set_approval_rule(&key, policy);
                 self.send_settings_sync();
             }
             SettingsEvent::StepFinalRenderFrames(delta) => {

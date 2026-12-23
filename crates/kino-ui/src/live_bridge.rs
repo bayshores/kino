@@ -47,7 +47,7 @@ use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{broadcast, mpsc};
 
-use crate::approval_words::approval_question;
+use crate::approval_words::{approval_question, may_always_allow};
 use crate::lanes::{HeldPart, SpokenLine, TimelineLanes};
 use crate::notices::{NoticeChange, NoticeSource, NoticeStep, NoticeView, Notices};
 use crate::state::{
@@ -6436,7 +6436,7 @@ fn project_open_decision(
             span_end_secs: None,
             note_text: String::new(),
             primary_label: "Allow".to_string(),
-            secondary_label: None,
+            secondary_label: may_always_allow(&approval).then(|| "Always allow".to_string()),
             reject_label: Some("Deny".to_string()),
         });
     }
@@ -8467,6 +8467,9 @@ fn build_synced_settings(
     s.approval_overwrite_export = pol_str("overwrite-export");
     s.approval_share_link = pol_str("share-link");
     s.approval_crew_budget = pol_str("crew-budget");
+    s.approval_film_site = pol_str("film-site");
+    s.approval_film_app = pol_str("film-app");
+    s.approval_film_risky = pol_str("film-risky");
     s.limit_final_render_frames = dash.limits.final_render_frames as u32;
     s.limit_import_mb = dash.limits.import_megabytes as u32;
 
@@ -8617,6 +8620,13 @@ fn apply_ui_settings_to_schema(ui: &SettingsState, dst: &mut kino_schema::Dashbo
         "crew-budget".to_string(),
         parse_pol(&ui.approval_crew_budget),
     );
+    for (kind, policy) in [
+        ("film-site", &ui.approval_film_site),
+        ("film-app", &ui.approval_film_app),
+        ("film-risky", &ui.approval_film_risky),
+    ] {
+        dst.approvals.insert(kind.to_string(), parse_pol(policy));
+    }
 
     dst.limits.skip_board_under = u64::from(ui.skip_board_under).min(3600);
     dst.limits.skip_rough_under = u64::from(ui.skip_rough_under).min(3600);

@@ -990,7 +990,7 @@ mod tests {
 
     #[test]
     fn in_auto_mode_every_row_says_what_auto_does() {
-        use crate::settings_panels::auto_note;
+        use crate::settings_panels::{auto_note, policy_choices};
         use kino_schema::ApprovalMode::{Ask, Auto};
         let goes_on = Some("Auto goes on without asking.");
         assert_eq!(auto_note(Auto, "final-render", "ask"), goes_on);
@@ -1002,6 +1002,13 @@ mod tests {
         let always = Some("Goes on in both modes.");
         assert_eq!(auto_note(Auto, "delete-project", "allow"), always);
         assert_eq!(auto_note(Ask, "final-render", "ask"), None);
+        // Filming: a web page goes on in Auto; the screen and a risky button still ask, and a
+        // risky button has no Allow to pick.
+        assert_eq!(auto_note(Auto, "film-site", "ask"), goes_on);
+        assert_eq!(auto_note(Auto, "film-app", "ask"), asks);
+        assert_eq!(auto_note(Auto, "film-risky", "ask"), asks);
+        let has_allow = |kind| policy_choices(kind).iter().any(|(p, _)| *p == "allow");
+        assert!(has_allow("film-app") && !has_allow("film-risky"));
     }
 
     #[test]

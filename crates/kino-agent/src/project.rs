@@ -60,7 +60,7 @@ pub async fn handle_project(
         "import" => action_import(svc, input, caller).await,
         "settings" => action_settings(svc, input, caller).await,
         "share" => action_share(svc, input, caller).await,
-        "record" => action_record(svc, input).await,
+        "record" => action_record(svc, input, caller).await,
         "manage" => {
             let project = project_tool_project(svc, input, caller);
             crate::manage::manage(svc, input, caller, project).await
@@ -487,10 +487,24 @@ async fn action_delete(
     }
 }
 
-/// record {options:{step}}: a screen recording on this Mac (recorder.rs).
-async fn action_record(svc: &AgentService, input: &Value) -> Result<ToolResponse, AgentError> {
-    let options = input.get("options").cloned().unwrap_or_else(|| json!({}));
-    let project = svc.current_project().read();
+/// record {options:{step}}: a screen recording on this Mac (recorder.rs). The person allows an
+/// agent's start first, once for each app or screen of a video (record_ask.rs); the other steps
+/// are free. The recording belongs to the video the call names, or else the open one.
+async fn action_record(
+    svc: &AgentService,
+    input: &Value,
+    caller: &CallerContext,
+) -> Result<ToolResponse, AgentError> {
+    let mut options = input.get("options").cloned().unwrap_or_else(|| json!({}));
+    let project = project_tool_project(svc, input, caller);
+    if options["step"] == "start" {
+        let asked =
+            crate::record_ask::before_start(svc, caller, input, &options, project.as_deref());
+        match asked.await? {
+            Ok(allowed) => options = allowed,
+            Err(answer) => return Ok(answer),
+        }
+    }
     let (data, text) = svc.recorder().step(svc, &options, project, false).await?;
     Ok(ToolResponse::ok(data, text))
 }

@@ -24,6 +24,7 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 - Put a word on a face: mouth, eyes, above the head.
 - Markers you named stay when you change the song.
 - Short colors like #f80 work everywhere.
+- Your agent asks before it records your screen.
 
 ## 2026-12-22
 

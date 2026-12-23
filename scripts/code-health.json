@@ -83,7 +83,7 @@
    "crates/kino-agent/src/reach_ops.rs::strings"
   ],
   [
-   "crates/kino-agent/src/recorder.rs::off_line",
+   "crates/kino-agent/src/recording_data.rs::off_line",
    "crates/kino-blocks/src/scene/moves/recording.rs::off_line"
   ],
   [
@@ -212,7 +212,7 @@
   "crates/kino-agent/src/providers.rs": 2000,
   "crates/kino-agent/src/publish.rs": 1400,
   "crates/kino-agent/src/reach_ops.rs": 1400,
-  "crates/kino-agent/src/recorder.rs": 1300,
+  "crates/kino-agent/src/recorder.rs": 1200,
   "crates/kino-agent/src/ref_dna.rs": 2800,
   "crates/kino-agent/src/ref_heard.rs": 1100,
   "crates/kino-agent/src/ref_text.rs": 1500,

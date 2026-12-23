@@ -1414,6 +1414,9 @@ pub struct SettingsState {
     pub approval_overwrite_export: String,
     pub approval_share_link: String,
     pub approval_crew_budget: String,
+    pub approval_film_site: String,
+    pub approval_film_app: String,
+    pub approval_film_risky: String,
     pub limit_final_render_frames: u32,
     pub limit_import_mb: u32,
     // Export
@@ -1465,6 +1468,26 @@ pub struct SettingsState {
     pub share_links: Vec<ShareLinkItem>,
 }
 
+impl SettingsState {
+    /// Keeps the rule the person picked for one approval kind.
+    pub fn set_approval_rule(&mut self, kind: &str, policy: String) {
+        let rule = match kind {
+            "final-render" => &mut self.approval_final_render,
+            "large-import" => &mut self.approval_large_import,
+            "delete-scene" => &mut self.approval_delete_scene,
+            "delete-project" => &mut self.approval_delete_project,
+            "overwrite-export" => &mut self.approval_overwrite_export,
+            "share-link" => &mut self.approval_share_link,
+            "crew-budget" => &mut self.approval_crew_budget,
+            "film-site" => &mut self.approval_film_site,
+            "film-app" => &mut self.approval_film_app,
+            "film-risky" => &mut self.approval_film_risky,
+            _ => return,
+        };
+        *rule = policy;
+    }
+}
+
 impl Default for SettingsState {
     fn default() -> Self {
         Self {
@@ -1508,6 +1531,9 @@ impl Default for SettingsState {
             approval_overwrite_export: "ask".to_string(),
             approval_share_link: "ask".to_string(),
             approval_crew_budget: "ask".to_string(),
+            approval_film_site: "ask".to_string(),
+            approval_film_app: "ask".to_string(),
+            approval_film_risky: "ask".to_string(),
             limit_final_render_frames: 600,
             limit_import_mb: 200,
             export_encoder: "auto".to_string(),
