@@ -26,7 +26,7 @@ use kino_agent::providers::{
 };
 use kino_agent::ready::resolve_login_path;
 use kino_agent::setup::{SetupClient, SetupOptions, SingleClient, home_data_dir};
-use kino_agent::stops::{StopDecision, answer_in_app, parse_stops, waiting_stop};
+use kino_agent::stops::{StopDecision, StopStatus, answer_in_app, parse_stops, waiting_stop};
 use kino_agent::tries::list_tries;
 use kino_agent::{AgentError, AgentService, CallerContext, ToolVerb};
 use kino_platform::{
@@ -5773,7 +5773,7 @@ fn open_notes_stop(state: &AgentState) -> Option<&Value> {
         .stops
         .iter()
         .rev()
-        .find(|s| s.get("status").and_then(Value::as_str) == Some("open"))
+        .find(|round| StopStatus::of(round) == Some(StopStatus::Open))
 }
 
 async fn build_workspace_snapshot_inner(
@@ -7349,7 +7349,10 @@ fn project_stage_notes(agent_state: &AgentState, width: u32, height: u32) -> Vec
     agent_state
         .notes
         .iter()
-        .filter(|note| note.get("status").and_then(Value::as_str) != Some("resolved"))
+        .filter(|note| {
+            let read = kino_agent::note::Note::read(note);
+            read.is_none_or(|note| note.status != kino_agent::note::NoteStatus::Resolved)
+        })
         .filter_map(|note| {
             let time_secs = note.get("time").and_then(Value::as_f64)?;
             let coord = |v: &Value, key: &str| v.get(key).and_then(Value::as_f64);
@@ -7933,10 +7936,7 @@ fn extract_plan_progress(state: &AgentState) -> Option<PlanProgress> {
         .collect();
     let board_passed = state.stops.iter().any(|s| {
         s.get("kind").and_then(Value::as_str) == Some("board")
-            && matches!(
-                s.get("status").and_then(Value::as_str),
-                Some("approved" | "approved_with_notes" | "allowed" | "no_person")
-            )
+            && StopStatus::of(s).is_some_and(StopStatus::is_passing)
     });
     let has_brief = state.brief.as_ref().is_some_and(|b| {
         b.get("rev")

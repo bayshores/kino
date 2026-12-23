@@ -10,6 +10,8 @@ use kino_store::AgentState;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::stops::{StopStatus, read_of};
+
 pub const BOARD_FPS: f64 = 30.0;
 pub const CUT_FRAMES: i64 = 6;
 pub const CROP_SHARE: f64 = 5.0;
@@ -488,20 +490,14 @@ pub fn diff_boards(
     diff
 }
 
-// How a round was read: the original's answer object, or this app's flat readAs.
-fn read_of(round: &Value) -> Option<&str> {
-    round["answer"]["read_as"]
-        .as_str()
-        .or_else(|| round["readAs"].as_str())
-}
-
 /// True when a board round passed: allowed by the person's settings, or answered approve or
 /// approve with notes (this app stores those as approved and approved_with_notes).
 fn round_passed(round: &Value) -> bool {
-    match round["status"].as_str().unwrap_or("") {
-        "allowed" | "approved" | "approved_with_notes" | crate::stops::NO_PERSON_STATUS => true,
-        "answered" => read_of(round).is_some_and(|read| PASSING_READS.contains(&read)),
-        _ => false,
+    match StopStatus::of(round) {
+        Some(StopStatus::Answered) => {
+            read_of(round).is_some_and(|read| PASSING_READS.contains(&read))
+        }
+        status => status.is_some_and(StopStatus::is_passing),
     }
 }
 
@@ -519,41 +515,6 @@ pub fn active_approval(state: &AgentState) -> Option<usize> {
     }
     let id = round["id"].as_str()?;
     state.boards.iter().rposition(|entry| entry["stop"] == id)
-}
-
-/// How an open board stop stands for the final-render refusal: None when its latest round
-/// passed and the board it froze still stands, else
-/// "board" (never asked) or "board (C1 waiting)", "(C1 redo)", "(C1 lapsed)" or "(C1 changed
-/// since approved)" when the board changed past kino's tolerances after the approval.
-pub fn board_open_words(state: &AgentState) -> Option<String> {
-    let Some(round) = state
-        .stops
-        .iter()
-        .rev()
-        .find(|round| round["kind"] == "board")
-    else {
-        return Some("board".to_string());
-    };
-    let id = round["id"].as_str().unwrap_or("");
-    let standing = state
-        .boards
-        .iter()
-        .rev()
-        .find(|entry| entry["stop"] == id)
-        .is_some_and(|entry| entry["lapsed"].is_null());
-    if standing && round_passed(round) {
-        return None;
-    }
-    let words = match round["status"].as_str().unwrap_or("") {
-        "rejected" => "redo",
-        "answered" if read_of(round) == Some("redo") => "redo",
-        "waiting" => "waiting",
-        "lapsed" => "lapsed",
-        "reopened" => "reopened",
-        "allowed" => "asking again",
-        _ => "changed since approved",
-    };
-    Some(format!("board ({id} {words})"))
 }
 
 /// Records a passed board round, keeping a copy of the board it showed and the file its music

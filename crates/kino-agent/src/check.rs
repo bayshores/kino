@@ -224,12 +224,10 @@ pub(crate) fn entries<'a>(
 pub(crate) fn first_fixable_error(
     report: &CheckReport,
     codes: &kino_store::AgentCodes,
-    real: bool,
 ) -> Option<Vec<Value>> {
     entries(report, codes)
         .into_iter()
-        .filter(|e| kino_quality::blocks_final(e.finding, real))
-        .filter(|e| matches!(e.finding.severity, Severity::Error))
+        .filter(|e| !e.finding.waived && matches!(e.finding.severity, Severity::Error))
         .find_map(|e| match e.fix_value {
             Some(Value::Array(ops)) => Some(ops),
             Some(op @ Value::Object(_)) => Some(vec![op]),
@@ -1119,13 +1117,7 @@ pub(crate) async fn final_render_blockers(
             }
         }
     };
-    // A real edit: a brief, and more layers than a rough pass.
-    let real = !still && crate::critique::real_edit(&state, doc);
-    let mut blocking: Vec<&Finding> = report
-        .findings
-        .iter()
-        .filter(|f| blocks_final(f, real))
-        .collect();
+    let mut blocking = crate::final_gates::check_blockers(&report, &state, doc, still);
     if blocking.is_empty() {
         return Ok(None);
     }
@@ -2180,10 +2172,7 @@ pub async fn handle_check(
     let next = if total_errors > 0 && !auto_fix && auto_fixes > 0 {
         r#"check {"fix":"auto"}"#.to_string()
     } else if total_errors > 0 {
-        if let Some(ops) = reports
-            .iter()
-            .find_map(|r| first_fixable_error(r, &codes, real))
-        {
+        if let Some(ops) = reports.iter().find_map(|r| first_fixable_error(r, &codes)) {
             format!("edit {}", json!({ "ops": ops }))
         } else if let Some(first_err) = all_findings
             .iter()

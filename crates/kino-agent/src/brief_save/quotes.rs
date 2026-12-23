@@ -1,6 +1,7 @@
 //! The person's own words: is a quote really something they said?
 
 use super::*;
+use crate::stops::StopStatus;
 
 /// The words of a text, lowercase, apostrophes kept inside a word ("don't").
 pub(super) fn words_of(text: &str) -> Vec<String> {
@@ -107,11 +108,9 @@ pub(crate) fn said_elsewhere(state: &AgentState) -> Vec<String> {
     let notes = state
         .notes
         .iter()
-        .filter(|note| {
-            note["typed"] == true
-                || crate::note::Note::read(note).is_some_and(|note| note.is_from_person())
-        })
-        .filter_map(|note| note["text"].as_str().map(String::from));
+        .filter_map(crate::note::Note::read)
+        .filter(|note| note.is_from_person() || note.extra.get("typed") == Some(&Value::Bool(true)))
+        .map(|note| note.text);
     stops
         .chain(notes)
         .filter(|w| !w.trim().is_empty())
@@ -120,7 +119,7 @@ pub(crate) fn said_elsewhere(state: &AgentState) -> Vec<String> {
 
 /// A stop that went on without a person.
 pub(super) fn unseen(round: &Value) -> bool {
-    round["status"] == crate::stops::NO_PERSON_STATUS
+    StopStatus::of(round) == Some(StopStatus::NoPerson)
 }
 
 /// What the person is known to have said, for the quote check.

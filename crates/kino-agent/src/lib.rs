@@ -9461,9 +9461,11 @@ done
                 .contains("that approval has lapsed")
         );
         assert_eq!(state.boards[0]["lapsed"]["rev"], 7);
+        let round = state.stops.iter().find(|round| round["id"] == "C1");
+        assert!(!order::round_passed(&state, round.expect("C1")));
         assert_eq!(
-            board::board_open_words(&state).as_deref(),
-            Some("board (C1 changed since approved)")
+            order::open_words("board", round),
+            "board (C1 changed since approved)"
         );
         // The shots a reply names: places after "shot(s)", ranges, lists, ids and the ends; a
         // length or a count is not a shot.
@@ -12824,9 +12826,7 @@ done
         let (pid, scene) = (created.document.id, created.document.scenes[0].id.clone());
         svc.agent_state()
             .update(&pid, |state| {
-                state
-                    .stops
-                    .push(json!({ "id": "C1", "kind": "rough", "status": "waiting", "rev": 1 }));
+                stops::ask_stop(state, stops::StopKind::Rough, "Is it right?", 1, None);
             })
             .await
             .expect("stop");
