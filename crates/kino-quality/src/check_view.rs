@@ -9,16 +9,16 @@ use kino_anim::{
     PROGRAM_EFFECT, animation_tree_entries, background_layer, definition_of, easing_at, effects_at,
     evaluate_layer, expand_components, is_animation_enabled, is_nested_scene, loops, mask_style,
     media_shown, nested_camera, resolve_playback, runs_on, scene_camera, total_unit_delay,
-    unit_delay, visible_by_operations,
+    unit_delay,
 };
 use kino_geom::camera::{CameraState, camera_blur_at};
 use kino_geom::room::{seen_by, turn_in_room};
 use kino_geom::tilt::{TiltState, has_tilt};
 use kino_geom::{Affine2D, LayerTransform, layer_matrix, parse_hex_color};
 use kino_schema::{
-    Animation, AnimationFillMode, ClipLink, Cue, CueKind, Document, EasingSpec, Layer, LayerRole,
-    LayerType, Paint, Rhythm, Scene, SceneAssertion, SceneRest, SourceEntry, TextAlign, TextCase,
-    TextResize, TextUnit, TimedAnimation, VideoType,
+    Animation, ClipLink, Cue, CueKind, Document, EasingSpec, Layer, LayerRole, LayerType, Paint,
+    Rhythm, Scene, SceneAssertion, SceneRest, SourceEntry, TextAlign, TextCase, TextResize,
+    TextUnit, TimedAnimation, VideoType,
 };
 use kino_text::{
     FontRegistry, FontSpec, TextAlign as KTextAlign, TextCase as KTextCase, TextLayoutInput,
@@ -1337,181 +1337,29 @@ fn still_key(
     Some(key)
 }
 
-/// Fast path check: true when `layer` only uses simple timed `In`/`Out`/`Custom`/`Show`/`Hide`
-/// animations on basic numeric/color properties without behaviors, motion paths, keyframes,
-/// per-unit text staggers, expressions, or pins.
-fn can_fast_eval(layer: &Layer) -> bool {
-    if layer.pin.is_some()
-        || layer.text_loop.is_some()
-        || !layer.playback_windows.is_empty()
-        || !layer.time_bends.is_empty()
-        || layer.layer_type == LayerType::Component
-    {
-        return false;
-    }
-    for anim in &layer.animations {
-        if !is_animation_enabled(anim) {
-            continue;
-        }
-        match anim {
-            Animation::In(t) | Animation::Out(t) | Animation::Custom(t) => {
-                if t.behavior.is_some()
-                    || t.motion_path.is_some()
-                    || t.keys.is_some()
-                    || t.discrete.is_some()
-                    || t.from_current == Some(true)
-                    || t.anchor.is_some()
-                    || t.stagger.unwrap_or(0.0) > 0.0
-                    || t.delays.as_ref().is_some_and(|d| !d.is_empty())
-                    || t.unit.is_some_and(|u| u != TextUnit::Layer)
-                {
-                    return false;
-                }
-                for k in t.from.keys().chain(t.to.keys()) {
-                    if !matches!(
-                        k.as_str(),
-                        "x" | "y"
-                            | "width"
-                            | "height"
-                            | "scaleX"
-                            | "scaleY"
-                            | "rotation"
-                            | "opacity"
-                            | "blur"
-                            | "letterSpacing"
-                            | "fontSize"
-                    ) {
-                        return false;
-                    }
-                }
-            }
-            Animation::Hide(_) | Animation::Show(_) => {}
-            _ => return false,
-        }
-    }
-    true
-}
-
-fn eval_simple_layer(layer: &Layer, time: f64, scene_end: f64) -> Layer {
-    let mut out = layer.clone();
-    let clock = resolve_playback(layer, time);
-    let media_vis = media_shown(layer, clock.time, Some(scene_end));
-    out.visible = layer.visible
-        && clock.visible
-        && media_vis
-        && visible_by_operations(&layer.animations, clock.time);
-
-    let mut timed: Vec<(bool, &TimedAnimation)> = layer
-        .animations
-        .iter()
-        .filter(|a| is_animation_enabled(a))
-        .filter_map(|a| match a {
-            Animation::In(t) => Some((true, t)),
-            Animation::Out(t) | Animation::Custom(t) => Some((false, t)),
-            _ => None,
-        })
-        .collect();
-    timed.sort_by(|a, b| a.1.start.total_cmp(&b.1.start));
-
-    let apply_num = |out: &mut Layer, key: &str, val: f64| match key {
-        "x" => out.x = val,
-        "y" => out.y = val,
-        "width" => out.width = val.max(0.0),
-        "height" => out.height = val.max(0.0),
-        "scaleX" => out.scale_x = val,
-        "scaleY" => out.scale_y = val,
-        "rotation" => out.rotation = val,
-        "opacity" => out.opacity = val.clamp(0.0, 1.0),
-        "blur" => out.blur = val.max(0.0),
-        "letterSpacing" => out.letter_spacing = val,
-        "fontSize" => out.font_size = val.max(1.0),
-        _ => {}
-    };
-    let read_num = |out: &Layer, key: &str| -> f64 {
-        match key {
-            "x" => out.x,
-            "y" => out.y,
-            "width" => out.width,
-            "height" => out.height,
-            "scaleX" => out.scale_x,
-            "scaleY" => out.scale_y,
-            "rotation" => out.rotation,
-            "opacity" => out.opacity,
-            "blur" => out.blur,
-            "letterSpacing" => out.letter_spacing,
-            "fontSize" => out.font_size,
-            _ => 0.0,
-        }
-    };
-
-    for (is_in, t) in timed {
-        let start = t.start;
-        let dur = t.duration.max(0.0);
-        let end = start + dur;
-        let holds_before = is_in && t.fill != Some(AnimationFillMode::Forwards)
-            || t.fill == Some(AnimationFillMode::Both);
-        if clock.time < start {
-            if holds_before {
-                for (k, v) in &t.from {
-                    if let Some(n) = v.as_f64() {
-                        apply_num(&mut out, k, n);
-                    }
-                }
-            }
-            continue;
-        }
-        let progress = if dur <= 0.0 || clock.time >= end {
-            1.0
-        } else {
-            let p = ((clock.time - start) / dur).clamp(0.0, 1.0);
-            easing_at(&t.easing, p, t.intensity.unwrap_or(50)).unwrap_or(p)
-        };
-        let mut keys: HashSet<&str> = HashSet::new();
-        for k in t.from.keys() {
-            keys.insert(k.as_str());
-        }
-        for k in t.to.keys() {
-            keys.insert(k.as_str());
-        }
-        for k in keys {
-            let cur = read_num(&out, k);
-            let from_v = t.from.get(k).and_then(Value::as_f64).unwrap_or(cur);
-            let to_v = t.to.get(k).and_then(Value::as_f64).unwrap_or(cur);
-            let val = from_v + (to_v - from_v) * progress;
-            apply_num(&mut out, k, val);
-        }
-    }
-    out
-}
-
 #[allow(clippy::too_many_arguments)]
 fn eval_local_state(
     layer: &Layer,
     time: f64,
     scene_end: f64,
     fonts: Option<&FontRegistry>,
-    fast: bool,
     has_smear: bool,
     unit_info: Option<(TextUnitMode, usize, &[usize])>,
     texts: &mut Option<Vec<String>>,
     line_sets: &mut Vec<(String, Vec<TextLineInfo>)>,
 ) -> LocalEval {
-    let mut state = if fast {
-        eval_simple_layer(layer, time, scene_end)
-    } else {
-        let eval_ctx = EvalContext {
-            unit_index: 0,
-            unit_count: 1,
-            fonts,
-            scene_end: Some(scene_end),
-            ..EvalContext::default()
-        };
-        evaluate_layer(layer, time, &eval_ctx).unwrap_or_else(|_| {
-            let mut hidden = layer.clone();
-            hidden.visible = false;
-            hidden
-        })
+    let eval_ctx = EvalContext {
+        unit_index: 0,
+        unit_count: 1,
+        fonts,
+        scene_end: Some(scene_end),
+        ..EvalContext::default()
     };
+    let mut state = evaluate_layer(layer, time, &eval_ctx).unwrap_or_else(|_| {
+        let mut hidden = layer.clone();
+        hidden.visible = false;
+        hidden
+    });
 
     let mut text_index: i16 = 0;
     if let Some(list) = texts.as_mut() {
@@ -2061,7 +1909,6 @@ pub fn create_check_view(
                 } else {
                     None
                 };
-                let fast = can_fast_eval(layer);
                 let has_smear = layer.animations.iter().any(|a| {
                     is_animation_enabled(a)
                         && matches!(a, Animation::Effect(e) if BLUR_EFFECT_KEYS.contains(&e.effect.as_str()))
@@ -2109,7 +1956,6 @@ pub fn create_check_view(
                             t,
                             duration,
                             fonts_opt,
-                            fast,
                             has_smear,
                             unit_info,
                             &mut texts,
@@ -2123,7 +1969,6 @@ pub fn create_check_view(
                             t,
                             duration,
                             fonts_opt,
-                            fast,
                             has_smear,
                             unit_info,
                             &mut texts,
@@ -3966,6 +3811,26 @@ impl CheckView {
             }
         }
         set
+    }
+
+    /// The start and end of a run on the scene clock, and how long it lasts (seconds).
+    pub fn run_times(&self, run: SampleRun) -> (f64, f64, f64) {
+        let start = self.times.get(run.from).copied().unwrap_or(0.0);
+        let end = self.times.get(run.to).copied().unwrap_or(start);
+        (start, end, run.length as f64 / self.fps.max(1.0))
+    }
+
+    /// The first and the last moment an item is seen (over 5% opacity); zeros for one never seen.
+    pub fn item_span(&self, item: &ViewItem) -> (f64, f64) {
+        let seen = |opacity: &f32| *opacity >= 0.05;
+        let samples = &item.samples.opacity;
+        match (
+            samples.iter().position(seen),
+            samples.iter().rposition(seen),
+        ) {
+            (Some(first), Some(last)) => (self.times[first], self.times[last]),
+            _ => (0.0, 0.0),
+        }
     }
 
     pub fn cuts(&self) -> Vec<f64> {

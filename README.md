@@ -139,7 +139,7 @@ Full architecture guide: [docs/rust-architecture.md](docs/rust-architecture.md).
 
 | Folder | What it holds |
 | --- | --- |
-| `crates/kino-schema` .. `kino-quality` | Pure-Rust core engine (8 crates): document schema, geometry, text shaping, animation, audio planning, edit ops, building blocks, and 162 quality rules |
+| `crates/kino-schema` .. `kino-quality` | Pure-Rust core engine (8 crates): document schema, geometry, text shaping, animation, audio planning, edit ops, building blocks, and 169 quality rules |
 | `crates/kino-store`, `kino-parity` | Atomic workspace storage (`store.json`, media, agent state, `.kinopiece`) and frozen parity fixtures |
 | `crates/kino-render-gpu`, `kino-audio`, `kino-ml`, `kino-platform` | WGPU/Metal compositor and streaming export, Symphonia/Rubato/cpal audio, local ONNX/voice ML, and macOS native Swift/CoreVideo bridges |
 | `crates/kino-agent`, `kino-server`, `kino-mcp`, `kino-cli` | The ten agent tools, Axum HTTP/SSE/WS server, stdio JSON-RPC MCP server, and CLI |
@@ -166,7 +166,7 @@ More: [docs/testing.md](docs/testing.md). Every feature and its evidence: [COMPA
 kino is in **alpha** (`v0.2.2`).
 
 Built: the native Rust engine, Metal GPU renderer, audio DSP, local ML, all ten MCP agent tools,
-162 quality rules, building blocks, 63 moves, native GPUI dashboard, stops and storyboard,
+169 quality rules, building blocks, 63 moves, native GPUI dashboard, stops and storyboard,
 brief-driven soundtrack search, and live agent presence. The plan and what is left:
 [docs/agent-first-plan.md](docs/agent-first-plan.md). The pre-deletion JavaScript implementation
 is preserved in git history under tag `archive/js-reference`.

@@ -1,4 +1,4 @@
-//! `kino-quality`: 162-rule quality engine, parallel `CheckView`, pixel analyzers,
+//! `kino-quality`: 169-rule quality engine, parallel `CheckView`, pixel analyzers,
 //! house-memory signatures, technique detection, waivers, and auto-fix generators.
 
 pub mod auto_fix;
@@ -69,7 +69,7 @@ pub use types::{
     ItemShadow, ItemSource, ItemStroke, LengthSpec, MediaHolds, MediaSize, PeopleData,
     PeopleSample, PersistentRefText, QualityError, Rect, ReferenceFingerprint, ReferenceHeard,
     ReferenceSpec, SampleRun, SavedLineSpec, SceneMeta, ScriptIssue, SeenProgram, SeenProgramHow,
-    SeenRefMoment, Severity, SeverityCounts, SignatureRange, SongBandHits, SongChange,
+    SeenRefMoment, Severity, SeverityCounts, SignatureRange, SongBandHits, SongChange, SoundFile,
     SourceShotSpan, SpeechEntry, StyleAccentSpec, StyleContext, StyleLine, StyleLogoSpec,
     StyleMoment, StyleSignatureSpec, StyleSpineBeat, SubjectSamples, TextEntrances, TextLineInfo,
     TweenChange, TweenSource, ViewBehavior, ViewEffect, ViewMove, ViewRetime, ViewTween,

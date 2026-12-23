@@ -9,7 +9,7 @@ use crate::check_view::{CheckView, ViewItem, box_at, runs, sec};
 use crate::techniques::{
     plate_changes, plates, pulses, technique_counts, techniques_used, text_entrances, transitions,
 };
-use crate::types::{CheckContext, Finding, FixSpec, SampleRun, Severity, ViewEffect};
+use crate::types::{CheckContext, Finding, FixSpec, Severity, ViewEffect};
 
 const PLAIN_TECHNIQUES: &[&str] = &[
     "cut",
@@ -36,30 +36,6 @@ const LOUD_EFFECTS: &[&str] = &[
 
 fn is_designed_technique(id: &str) -> bool {
     !PLAIN_TECHNIQUES.contains(&id)
-}
-
-fn run_times(view: &CheckView, r: SampleRun) -> (f64, f64, f64) {
-    let start = view.times.get(r.from).copied().unwrap_or(0.0);
-    let end = view.times.get(r.to).copied().unwrap_or(start);
-    let dur = (r.length as f64) / view.fps.max(1.0);
-    (start, end, dur)
-}
-
-fn item_span(view: &CheckView, item: &ViewItem) -> (f64, f64) {
-    let mut first = None;
-    let mut last = None;
-    for (i, &op) in item.samples.opacity.iter().enumerate() {
-        if op >= 0.05 {
-            if first.is_none() {
-                first = Some(i);
-            }
-            last = Some(i);
-        }
-    }
-    match (first, last) {
-        (Some(f), Some(l)) => (view.times[f], view.times[l]),
-        _ => (0.0, 0.0),
-    }
 }
 
 /// `text_slides`: in >=8s video, text over still/flat/dimmed background <=25%, no card >3s, <3 cards of >=1.2s (end aside).
@@ -95,7 +71,7 @@ pub fn check_text_slides(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Findi
     let mut long_card: Option<(f64, f64)> = None;
     let mut cards_12 = 0usize;
     for r in slide_runs {
-        let (s, e, d) = run_times(view, r);
+        let (s, e, d) = view.run_times(r);
         total_slide += d;
         if d > 3.0 && long_card.is_none() {
             long_card = Some((s, e));
@@ -200,7 +176,7 @@ pub fn check_plain_beats(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findin
                 && !matches!(ef.effect.as_str(), "blur" | "color-grade")
         });
         let has_mask_or_cutout = view.items.iter().any(|it| {
-            let (s, e) = item_span(view, it);
+            let (s, e) = view.item_span(it);
             s <= *to && e >= *from && (it.mask_id.is_some() || it.cutout_of.is_some())
         });
         if !has_move && !has_fx && !has_mask_or_cutout {

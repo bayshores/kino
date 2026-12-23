@@ -14,7 +14,7 @@ use crate::signatures::{
     structure_signature, type_alike, type_signature,
 };
 use crate::techniques::techniques_used;
-use crate::types::{CheckContext, Finding, FixSpec, Rect, SampleRun, SeenProgramHow, Severity};
+use crate::types::{CheckContext, Finding, FixSpec, Rect, SeenProgramHow, Severity};
 
 fn normalize_plain(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -29,30 +29,6 @@ fn normalize_plain(s: &str) -> String {
         }
     }
     out.trim().to_string()
-}
-
-fn run_times(view: &CheckView, r: SampleRun) -> (f64, f64, f64) {
-    let start = view.times.get(r.from).copied().unwrap_or(0.0);
-    let end = view.times.get(r.to).copied().unwrap_or(start);
-    let dur = (r.length as f64) / view.fps.max(1.0);
-    (start, end, dur)
-}
-
-fn item_span(view: &CheckView, item: &ViewItem) -> (f64, f64) {
-    let mut first = None;
-    let mut last = None;
-    for (i, &op) in item.samples.opacity.iter().enumerate() {
-        if op >= 0.05 {
-            if first.is_none() {
-                first = Some(i);
-            }
-            last = Some(i);
-        }
-    }
-    match (first, last) {
-        (Some(f), Some(l)) => (view.times[f], view.times[l]),
-        _ => (0.0, 0.0),
-    }
 }
 
 fn is_logo_item(item: &ViewItem, ctx: &CheckContext<'_>) -> bool {
@@ -230,7 +206,7 @@ pub fn check_rejected_text(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Find
         let norm = normalize_plain(txt);
         for (rej_norm, raw) in &rejected {
             if norm.contains(rej_norm.as_str()) {
-                let (start, _) = item_span(view, item);
+                let (start, _) = view.item_span(item);
                 out.push(
                     Finding::new(
                         "rejected_text",
@@ -511,7 +487,7 @@ pub fn check_role_font_drift(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fi
                     && !brand_keys.contains(&keep_name)
                     && !super::typography::chosen_families(ctx, true).contains(&keep_name);
                 if let Some(&first_off) = off.first() {
-                    let (t0, _) = item_span(view, first_off);
+                    let (t0, _) = view.item_span(first_off);
                     let names: Vec<String> = off
                         .iter()
                         .take(3)
@@ -651,7 +627,7 @@ fn size_drift(
         .collect();
     let first_odd = *odd.first()?;
     let as_info = guessed_size && !own_size;
-    let (t0, _) = item_span(view, first_odd);
+    let (t0, _) = view.item_span(first_odd);
     let names = |count: usize| {
         odd.iter()
             .take(count)
@@ -876,7 +852,7 @@ pub fn check_accent_budget(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Find
         covered > accent.share
     });
     if let Some(r) = longest_run(&over_runs) {
-        let (start, end, dur) = run_times(view, r);
+        let (start, end, dur) = view.run_times(r);
         if dur > 1.0 {
             return vec![
                 Finding::new(
@@ -958,11 +934,11 @@ pub fn check_ending_count(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findi
         .items
         .iter()
         .filter(|i| {
-            let (s, _) = item_span(view, i);
+            let (s, _) = view.item_span(i);
             s >= start_tail
                 && (is_logo_item(i, ctx) || matches!(i.role.as_deref(), Some("headline" | "cta")))
         })
-        .map(|i| item_span(view, i).0)
+        .map(|i| view.item_span(i).0)
         .collect();
     closings.sort_by(|a, b| a.total_cmp(b));
     let mut distinct: Vec<f64> = Vec::new();
@@ -1010,7 +986,7 @@ pub fn check_template_end(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Find
         .reading_texts()
         .into_iter()
         .filter(|t| {
-            let (s, e) = item_span(view, t);
+            let (s, e) = view.item_span(t);
             s <= tail_start + 0.1 && e >= view.duration - 0.1 && t.samples.opacity[idx] >= 0.4
         })
         .collect();
@@ -1068,7 +1044,7 @@ pub fn check_story_stall(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Findi
         !has_pic && !fills_at(view, i, 0.15)
     });
     if let Some(r) = longest_run(&stall_runs) {
-        let (start, end, dur) = run_times(view, r);
+        let (start, end, dur) = view.run_times(r);
         if dur > 4.0 {
             return vec![
                 Finding::new(
@@ -1116,7 +1092,7 @@ pub fn check_hook_readable(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Fin
         has_big_type || has_clear_pic || printed >= min_type || fills_at(view, i, 0.30)
     });
     let good_dur = longest_run(&good_runs)
-        .map(|r| run_times(view, r).2)
+        .map(|r| view.run_times(r).2)
         .unwrap_or(0.0);
     if good_dur < 1.0 {
         return vec![Finding::new(
@@ -1164,7 +1140,7 @@ pub fn check_text_only_open(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fin
     });
     let dur: f64 = text_only_runs
         .into_iter()
-        .map(|r| run_times(view, r).2)
+        .map(|r| view.run_times(r).2)
         .sum();
     if dur > 3.0 {
         return vec![
@@ -1264,7 +1240,7 @@ pub fn check_overlay_covers_subject(view: &CheckView, ctx: &CheckContext<'_>) ->
                 area(intersection(sb, hides)) / sa > 0.30
             });
             if let Some(r) = longest_run(&cov_runs) {
-                let (start, end, dur) = run_times(view, r);
+                let (start, end, dur) = view.run_times(r);
                 if dur >= 0.5 {
                     let sev = if ov.samples.opacity[r.from] >= 0.75
                         || ov.role.as_deref() == Some("caption")

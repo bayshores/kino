@@ -13,8 +13,7 @@ use serde_json::json;
 
 use crate::check_view::{CheckView, box_at, longest_run, runs, sec};
 use crate::types::{
-    CheckContext, FadeChange, Finding, FixSpec, SampleRun, SavedLineSpec, Severity, SongBandHits,
-    SpeechEntry,
+    CheckContext, FadeChange, Finding, FixSpec, SavedLineSpec, Severity, SongBandHits, SpeechEntry,
 };
 
 fn layer_by_id<'a>(view: &'a CheckView, id: &str) -> Option<&'a Layer> {
@@ -37,13 +36,6 @@ fn layer_span(layer: &Layer, duration: f64) -> (f64, f64) {
         duration
     };
     (start, end)
-}
-
-fn run_times(view: &CheckView, r: SampleRun) -> (f64, f64, f64) {
-    let start = view.times.get(r.from).copied().unwrap_or(0.0);
-    let end = view.times.get(r.to).copied().unwrap_or(start);
-    let dur = (r.length as f64) / view.fps.max(1.0);
-    (start, end, dur)
 }
 
 fn is_layer_muted(layer: &Layer) -> bool {
@@ -721,7 +713,7 @@ pub fn check_music_stall(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findin
             && !crate::programs::plays_at(view, i, 0.40)
     });
     if let Some(r) = longest_run(&run_list) {
-        let (start, end, dur) = run_times(view, r);
+        let (start, end, dur) = view.run_times(r);
         if dur >= 2.5 {
             return vec![
                 Finding::new(
