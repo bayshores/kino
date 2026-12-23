@@ -934,7 +934,7 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
             (
                 "description",
                 JsonNode::s(
-                    "list; revert {turn} (undoes one turn); restore {rev} (reverts to rev).",
+                    "list; revert {turn} (undoes one turn); restore {rev} (reverts to rev) or {scene} (a deleted scene).",
                 ),
             ),
             (
@@ -950,6 +950,7 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
                         ),
                         ("turn", str_prop()),
                         ("rev", int_min(1)),
+                        ("scene", str_prop()),
                         ("project", str_prop()),
                     ],
                     &[],
@@ -2122,16 +2123,16 @@ mod tests {
             report.instructions_chars,
             INSTRUCTIONS_CHAR_LIMIT
         );
-        // Catalog hash after library took kind "model" (3D objects).
-        assert_eq!(tools_hash(&tools), "1d0dd48a4b40f357");
+        // Catalog hash after history restore took scene (one deleted scene back).
+        assert_eq!(tools_hash(&tools), "12581b002d293f8d");
         assert!(
             report.definition_tokens <= 5_400,
             "tool list is {} tokens ({} chars), over 5,400 target",
             report.definition_tokens,
             report.definition_chars
         );
-        assert_eq!(report.definition_chars, 10_393);
-        assert_eq!(report.definition_tokens, 4_950);
+        assert_eq!(report.definition_chars, 10_448);
+        assert_eq!(report.definition_tokens, 4_976);
 
         // No em dashes (U+2014) anywhere in instructions or tool definitions.
         assert!(!AGENT_INSTRUCTIONS.contains('\u{2014}'));

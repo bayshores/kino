@@ -1314,6 +1314,42 @@ mod tests {
             .expect("history restore");
         assert!(h_restore.ok);
         assert_eq!(h_restore.data["rev"], 6);
+
+        // A deleted scene comes back on its own, past the 50 kept versions, and later work stays.
+        let read = || async { svc.store().get_project(&pid).await.unwrap().unwrap() };
+        let mut entry = read().await;
+        let mut outro = entry.document.scenes[0].clone();
+        (outro.id, outro.name) = ("outro".to_string(), "Outro".to_string());
+        outro.layers.clear();
+        for step in 0..60 {
+            let mut doc = entry.document.clone();
+            match step {
+                0 => doc.scenes.insert(0, outro.clone()),
+                1 => drop(doc.scenes.remove(0)),
+                _ => doc.name = format!("Later {step}"),
+            }
+            svc.store()
+                .update_project(&pid, doc, entry.revision, Default::default())
+                .await
+                .expect("save");
+            entry = read().await;
+        }
+        let restore = json!({ "project": pid, "action": "restore", "scene": "outro" });
+        let list = svc
+            .call(ToolVerb::History, json!({ "project": pid }), caller.clone())
+            .await
+            .expect("list");
+        assert!(list.text.contains("'Outro' last in rev 7"), "{}", list.text);
+        let back = svc
+            .call(ToolVerb::History, restore.clone(), caller.clone())
+            .await
+            .expect("scene back");
+        assert!(back.ok, "{}", back.text);
+        let now = read().await.document;
+        assert_eq!((&now.scenes[0], now.name.as_str()), (&outro, "Later 59"));
+        // Asked again, it says the scene is there already and saves nothing.
+        let again = svc.call(ToolVerb::History, restore, caller.clone()).await;
+        assert!(again.is_err() || !again.unwrap().ok);
     }
 
     #[tokio::test]
