@@ -1271,7 +1271,10 @@ fn a_misspelled_range_keeps_the_stagger() {
     };
     let staggered = played(None);
     assert!((staggered.0 - 0.5).abs() < 1e-9, "{staggered:?}");
-    for wrong in [json!("typewritter"), json!({ "preset": "typewritter", "seed": 2 })] {
+    for wrong in [
+        json!("typewritter"),
+        json!({ "preset": "typewritter", "seed": 2 }),
+    ] {
         assert_eq!(played(Some(wrong.clone())), staggered, "{wrong}");
     }
     let ranged = played(Some(json!("typewriter")));

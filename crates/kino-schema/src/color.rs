@@ -40,7 +40,9 @@ mod tests {
         assert_eq!(hex_rgba("#ff8800"), hex_rgba("#F80"));
         assert_eq!(hex_rgba("#f808"), Some([255, 136, 0, 136]));
         assert_eq!(hex_rgba("#ff880088"), hex_rgba("#f808"));
-        for wrong in ["", "#", "fff", "#ff", "#fffff", "#ggg", "#+1+2+3", "#é1", "white"] {
+        for wrong in [
+            "", "#", "fff", "#ff", "#fffff", "#ggg", "#+1+2+3", "#é1", "white",
+        ] {
             assert_eq!(hex_rgba(wrong), None, "{wrong}");
         }
         assert_eq!(hex_byte(b"2F"), Some(47));

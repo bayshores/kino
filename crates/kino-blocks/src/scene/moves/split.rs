@@ -23,16 +23,10 @@ const SEEDS: [u32; 6] = [3, 7, 11, 19, 29, 41];
 
 /// `hex` mixed `share` of the way toward black or white, as uppercase hex.
 fn mix(hex: &str, toward_white: bool, share: f64) -> String {
-    let value = hex
-        .get(1..7)
-        .and_then(|digits| u32::from_str_radix(digits, 16).ok())
-        .unwrap_or(0);
     let end = if toward_white { 255.0 } else { 0.0 };
-    let channel = |shift: u32| {
-        let own = f64::from((value >> shift) & 255);
-        whole(own * (1.0 - share) + end * share) as u32
-    };
-    format!("#{:02X}{:02X}{:02X}", channel(16), channel(8), channel(0))
+    let rgba = kino_schema::color::hex_rgba(hex).unwrap_or_default();
+    let [r, g, b, _] = rgba.map(|own| whole(f64::from(own) * (1.0 - share) + end * share) as u8);
+    format!("#{r:02X}{g:02X}{b:02X}")
 }
 
 /// The duotone of a field: the first is dark (its color in the highlights), the second light.

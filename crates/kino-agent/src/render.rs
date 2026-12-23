@@ -274,31 +274,16 @@ fn paint_primary_hex(paint: &kino_schema::Paint) -> Option<String> {
 }
 
 fn normalize_hex6(raw: &str) -> Option<String> {
-    let clean = raw.trim().trim_start_matches('#');
-    if clean.len() == 3 && clean.chars().all(|c| c.is_ascii_hexdigit()) {
-        let mut out = String::with_capacity(7);
-        out.push('#');
-        for ch in clean.chars() {
-            let up = ch.to_ascii_uppercase();
-            out.push(up);
-            out.push(up);
-        }
-        return Some(out);
-    }
-    if (clean.len() == 6 || clean.len() == 8) && clean.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Some(format!("#{}", clean[..6].to_ascii_uppercase()));
-    }
-    None
+    let color = format!("#{}", raw.trim().trim_start_matches('#'));
+    let [r, g, b, _] = kino_schema::color::hex_rgba(&color)?;
+    Some(format!("#{r:02X}{g:02X}{b:02X}"))
 }
 
 fn classify_hex_polarity(hex: &str) -> (&'static str, f32, f32) {
-    let clean = hex.trim().trim_start_matches('#');
-    if clean.len() < 6 {
+    let Some(rgba) = kino_schema::color::hex_rgba(hex) else {
         return ("neutral", 0.5, 0.0);
-    }
-    let r = u8::from_str_radix(&clean[0..2], 16).unwrap_or(128) as f32 / 255.0;
-    let g = u8::from_str_radix(&clean[2..4], 16).unwrap_or(128) as f32 / 255.0;
-    let b = u8::from_str_radix(&clean[4..6], 16).unwrap_or(128) as f32 / 255.0;
+    };
+    let [r, g, b, _] = rgba.map(|channel| f32::from(channel) / 255.0);
     let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
     let max_c = r.max(g).max(b);
     let min_c = r.min(g).min(b);

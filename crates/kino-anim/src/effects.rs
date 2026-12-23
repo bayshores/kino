@@ -1394,7 +1394,12 @@ mod tests {
                 panic!("{} is no effect", effect.key);
             };
             let settings: BTreeMap<String, Value> = animation.to.clone().into_iter().collect();
-            assert_eq!(settings, effect_defaults(&effect.key, false).unwrap(), "{}", effect.key);
+            assert_eq!(
+                settings,
+                effect_defaults(&effect.key, false).unwrap(),
+                "{}",
+                effect.key
+            );
         }
     }
 }
