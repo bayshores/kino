@@ -12,6 +12,7 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 - Agents find free 3D objects and import STL and OBJ.
 - Camera flights go straight unless asked to curve.
 - Counting numbers no longer shake sideways.
+- Agents pick camera spots in 3D places, then cut.
 
 ## 2026-12-21
 
