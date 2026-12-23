@@ -12,6 +12,8 @@ use crate::types::{AgentError, ToolResponse};
 
 /// A clip that runs longer ends by itself.
 const MOST_SECONDS: u32 = 180;
+/// Told when the person wanted a clip again and that did not work.
+const FILMED_BEFORE: &str = "The person wanted this clip filmed again. Its first film is gone, but its actions were done on the page.";
 const AGAIN: &str = " When they allow it, send this take again. Begin it with goto, so that it starts on a fresh page.";
 
 fn wrong(message: String) -> AgentError {
@@ -41,21 +43,34 @@ impl Shoot {
             return Err(wrong("A take needs something to film after goto.".into()));
         }
         // Filmed again, it begins on the page it began on.
-        let start = [Action::Goto {
+        let start = Action::Goto {
             to: self.page.url.clone(),
-        }];
-        let mut before = before;
+        };
+        let replay: Vec<Action> = [&start].into_iter().chain(before).cloned().collect();
+        let (mut before, mut again) = (before, false);
         let (film, done, end) = loop {
-            match self.film(call, &name, before, filmed).await? {
-                Ok((film, _, Some(End::Person(Pause::Again)))) => {
-                    self.drop_film(call, &film).await;
-                    if before.is_empty() {
-                        before = &start;
+            let noted = self.page.notes.len();
+            let nothing = match self.film(call, &name, before, filmed).await {
+                Ok(Ok((film, done, end))) => {
+                    if !self.film_ends(call, end.as_ref()) {
+                        break (film, done, end);
                     }
+                    self.drop_film(call, &film).await;
+                    self.page.notes.truncate(noted);
+                    (before, again) = (&replay, true);
+                    continue;
                 }
-                Ok(played) => break played,
-                Err(end) => return not_filmed(&name, end),
-            }
+                Ok(Err(end)) => not_filmed(&name, end),
+                Err(error) => Err(error),
+            };
+            return match nothing {
+                nothing if !again => nothing,
+                Ok(mut answer) => {
+                    answer.text = format!("{FILMED_BEFORE} {}", answer.text);
+                    Ok(answer)
+                }
+                Err(error) => Err(wrong(format!("{FILMED_BEFORE} {error}"))),
+            };
         };
         let recorder = call.svc.recorder();
         let svc = &call.svc;
@@ -166,6 +181,22 @@ impl Shoot {
             _ = call.dropped.cancelled() => (0, Some(End::Dropped)),
         };
         Ok(Ok((film, done, end)))
+    }
+
+    /// The camera filmed its last action. True when the person wants the clip filmed again; from
+    /// here on it is too late to ask for that.
+    fn film_ends(&self, call: &Call, end: Option<&End>) -> bool {
+        let mut again = matches!(end, Some(End::Person(Pause::Again)));
+        let whole = matches!(end, None | Some(End::FilmOver));
+        call.svc.show_shoot(|screen| {
+            again |= whole && screen.wish == Some(ShootWish::Again);
+            if !again {
+                screen.now = ShootNow::GettingReady;
+                screen.doing = "Saving the clip".into();
+                screen.aim = None;
+            }
+        });
+        again
     }
 
     fn camera_off(&self, call: &Call) {
@@ -288,9 +319,8 @@ async fn roll(
     tokio::time::sleep(hold).await;
     // A button pressed since the last action began.
     let end = match call.svc.shoot_wish() {
-        Some(ShootWish::Again) => Some(End::Person(Pause::Again)),
         Some(ShootWish::Stop) => Some(End::Person(Pause::Stop)),
-        Some(ShootWish::Pause) | None => None,
+        _ => None,
     };
     (done, end)
 }

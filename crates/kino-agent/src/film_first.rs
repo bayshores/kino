@@ -109,6 +109,9 @@ pub(crate) fn can_film(svc: &crate::AgentService, project_id: &str, stills_do: b
     if dashboard.settings().policy_for(FILM_SITE) == kino_schema::ApprovalPolicy::Deny {
         return false;
     }
+    if dashboard.filming_stopped(project_id) {
+        return false;
+    }
     let questions = dashboard.approvals(Some(project_id));
     let last = questions
         .iter()

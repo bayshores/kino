@@ -5,7 +5,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use kino_platform::browser::BrowserHelper;
-use kino_store::FILM_SITE;
 use serde_json::json;
 
 use crate::AgentService;
@@ -44,7 +43,7 @@ pub enum ShootButton {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShootClip {
     pub name: String,
-    /// The clip's file and length, once it is filmed.
+    /// The clip's media id and its seconds, once it is filmed.
     pub filmed: Option<(String, f64)>,
 }
 
@@ -95,8 +94,15 @@ impl AgentService {
         self.shoots().screen.lock().expect("shoot screen").clone()
     }
 
-    pub(crate) fn set_shoot_screen(&self, screen: Option<ShootScreen>) {
-        *self.shoots().screen.lock().expect("shoot screen") = screen;
+    /// What the person asked for on the screen before still counts on the new one.
+    pub(crate) fn set_shoot_screen(&self, mut screen: Option<ShootScreen>) {
+        {
+            let mut shown = self.shoots().screen.lock().expect("shoot screen");
+            if let (Some(before), Some(next)) = (shown.as_ref(), screen.as_mut()) {
+                next.wish = before.wish;
+            }
+            *shown = screen;
+        }
         self.emit_event(json!({ "type": "shoot" }));
     }
 
@@ -116,6 +122,11 @@ impl AgentService {
         }
     }
 
+    /// Whether kino's browser is in front of the person now, to sign in.
+    pub(crate) fn person_signs_in(&self) -> bool {
+        (self.shoot_screen()).is_some_and(|screen| screen.now == ShootNow::SigningIn)
+    }
+
     pub(crate) fn shoot_wish(&self) -> Option<ShootWish> {
         let screen = self.shoots().screen.lock().expect("shoot screen");
         screen.as_ref().and_then(|screen| screen.wish)
@@ -125,12 +136,10 @@ impl AgentService {
     /// next action on.
     pub async fn steer_shoot(&self, button: ShootButton) -> Result<(), AgentError> {
         let screen = (self.shoot_screen()).ok_or_else(|| wrong("Nothing is being filmed."))?;
+        self.shoots().used_now();
         let wish = match button {
             ShootButton::Pause => Some(ShootWish::Pause),
             ShootButton::GoOn => None,
-            ShootButton::Again if screen.now != ShootNow::Filming => {
-                return Err(wrong("No clip is being filmed now."));
-            }
             ShootButton::Again => Some(ShootWish::Again),
             ShootButton::Stop => Some(ShootWish::Stop),
             ShootButton::SignedIn => {
@@ -140,12 +149,24 @@ impl AgentService {
                 return Ok(());
             }
         };
+        if button == ShootButton::Stop {
+            // Also when the shoot ends by something else before a step sees the wish.
+            let known = self.dashboard_state();
+            if let Err(error) = known.stop_filming(&screen.project).await {
+                eprintln!("kino: the yes to film a page was not taken back: {error}");
+            }
+        }
+        let mut too_late = false;
         self.show_shoot(|screen| {
+            too_late = wish == Some(ShootWish::Again) && screen.now != ShootNow::Filming;
             // A stop stays a stop.
-            if screen.wish != Some(ShootWish::Stop) {
+            if !too_late && screen.wish != Some(ShootWish::Stop) {
                 screen.wish = wish;
             }
         });
+        if too_late {
+            return Err(wrong("No clip is being filmed now."));
+        }
         if button == ShootButton::Stop {
             // A step that runs ends the shoot itself, and its answer says so. This waits for it.
             let mut open = self.shoots().open.clone().lock_owned().await;
@@ -166,15 +187,8 @@ impl AgentService {
 }
 
 impl Shoot {
-    /// The person pressed Stop filming: the shoot ends, and the next one asks again.
+    /// The person pressed Stop filming: the shoot ends.
     pub(crate) async fn stopped_by_person(self, svc: &AgentService) -> crate::types::ToolResponse {
-        for origin in &self.origins {
-            let site = format!("site:{origin}");
-            let known = svc.dashboard_state();
-            if let Err(error) = known.spend_yes(&self.project, FILM_SITE, &site).await {
-                eprintln!("kino: the yes to film {origin} was not taken back: {error}");
-            }
-        }
         let mut answer = self.wrap(svc).await;
         answer.text = format!(
             "The person stopped filming. Ask them what they want before you film again. {}",

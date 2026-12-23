@@ -663,6 +663,9 @@ final class Browser: NSObject {
       }
       app.quiet = true
       before = nil
+      // What the page wanted meanwhile is the person's, not the agent's.
+      dialogs = []
+      blocked = nil
     }
   }
 

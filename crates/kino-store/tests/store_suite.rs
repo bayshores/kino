@@ -1565,6 +1565,44 @@ async fn a_yes_is_remembered_for_the_same_targets_and_a_risky_button_always_asks
                 .unwrap()
         );
     }
+    // Stop while a page was filmed: that video asks again, whatever the rule. A yes ends that.
+    let site = async |project: &str| {
+        let kinds = vec![ApprovalKindSpec {
+            kind: "film-site".to_string(),
+            summary: "filming".to_string(),
+            targets: Some(list(&["site:a"])),
+            spec: None,
+        }];
+        let asked = dash.request_approval(ApprovalRequest {
+            nobody: None,
+            kinds,
+            project_id: Some(project.to_string()),
+            verb: "project".to_string(),
+            input: json!({ "action": "record" }),
+            client: None,
+            agent: None,
+            rev: None,
+        });
+        match asked.await.expect("asked") {
+            ApprovalDecision::Pending { .. } => "asks",
+            _ => "goes on",
+        }
+    };
+    answer("film-site", &["site:b"], "allow").await;
+    dash.change_settings(|s| {
+        (s.approvals).insert("film-site".to_string(), ApprovalPolicy::Allow);
+    })
+    .await
+    .expect("rule");
+    assert_eq!(site("p1").await, "goes on");
+    dash.stop_filming("p1").await.expect("stop");
+    assert!(!dash.person_allowed("p1", "film-site", &list(&["site:b"])));
+    let reopened = DashboardStateStore::open(temp.0.join("agent")).expect("reopen");
+    assert!(reopened.filming_stopped("p1") && !reopened.filming_stopped("p2"));
+    assert_eq!((site("p1").await, site("p2").await), ("asks", "goes on"));
+    answer("film-site", &["site:a"], "allow").await;
+    assert!(!dash.filming_stopped("p1"));
+
     let rule = dash.settings().approvals.get("film-risky").copied();
     assert_ne!(rule, Some(ApprovalPolicy::Allow));
 }

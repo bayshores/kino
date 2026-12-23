@@ -22,6 +22,8 @@ use crate::error::{StoreError, StoreResult};
 use crate::lock::KeyedSerialQueue;
 use crate::shares::{SHARE_LINK_RESULT, ShareLinkPayload, SingleUseShareLinks, hide_share_secrets};
 
+mod film_stop;
+
 pub const EVENTS_KEPT: usize = 1_000;
 pub const APPROVALS_KEPT: usize = 200;
 pub const RUNTIME_FILE_MAX_BYTES: u64 = 4_096;
@@ -130,6 +132,10 @@ struct DashboardFile {
     next_approval: u64,
     #[serde(default)]
     hold: HoldState,
+    /// The videos whose person pressed Stop while kino filmed a page. Filming one asks again,
+    /// also under Auto mode or Always allow, until they say yes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    filming_stopped: Vec<String>,
 }
 
 fn default_one() -> u64 {
@@ -143,6 +149,7 @@ impl Default for DashboardFile {
             approvals: Vec::new(),
             next_approval: 1,
             hold: HoldState::default(),
+            filming_stopped: Vec::new(),
         }
     }
 }
@@ -329,6 +336,10 @@ fn read_dashboard_file(file: &Path) -> Option<(DashboardFile, Vec<String>)> {
         approvals,
         next_approval: stored_next.max(highest + 1),
         hold,
+        filming_stopped: stored
+            .get("filmingStopped")
+            .and_then(|ids| serde_json::from_value(ids.clone()).ok())
+            .unwrap_or_default(),
     };
     Some((saved, dropped))
 }
@@ -601,11 +612,13 @@ impl DashboardStateStore {
         let _held = self.begin_change()?;
         let (decision, needs_persist) = {
             let mut inner = self.inner.lock().expect("dashboard lock poisoned");
-            let settings = &inner.saved.settings;
+            let saved = &inner.saved;
+            let settings = &saved.settings;
+            let policy = |kind: &str| saved.policy(req.project_id.as_deref(), kind);
             if let Some(denied) = req
                 .kinds
                 .iter()
-                .find(|k| settings.policy_for(&k.kind) == ApprovalPolicy::Deny)
+                .find(|k| policy(&k.kind) == ApprovalPolicy::Deny)
             {
                 return Ok(ApprovalDecision::Denied {
                     kind: denied.kind.clone(),
@@ -615,7 +628,7 @@ impl DashboardStateStore {
             let mut asking: Vec<&ApprovalKindSpec> = req
                 .kinds
                 .iter()
-                .filter(|k| settings.policy_for(&k.kind) != ApprovalPolicy::Allow)
+                .filter(|k| policy(&k.kind) != ApprovalPolicy::Allow)
                 .collect();
             // Nothing to ask, but only because of Auto mode: keep a record that says so.
             let by_auto = asking.is_empty();
@@ -842,10 +855,12 @@ impl DashboardStateStore {
 
             // Auto mode answers only what the settings let go on right now.
             if auto {
-                let kinds = inner.saved.approvals[idx].all_kinds();
+                let asked = &inner.saved.approvals[idx];
+                let (kinds, project) = (asked.all_kinds(), asked.project_id.as_deref());
                 let settings = &inner.saved.settings;
                 let covered = ans.decision == "allow"
-                    && (kinds.iter()).all(|k| settings.policy_for(k) == ApprovalPolicy::Allow)
+                    && (kinds.iter())
+                        .all(|k| inner.saved.policy(project, k) == ApprovalPolicy::Allow)
                     && kinds.iter().any(|k| settings.allowed_by_auto(k));
                 if !covered {
                     let why = format!("{id} needs the person: Auto mode does not cover it.");
@@ -854,8 +869,9 @@ impl DashboardStateStore {
             }
 
             let rules = inner.saved.settings.approvals.clone();
+            let stopped = inner.saved.filming_stopped.clone();
             let approval = &mut inner.saved.approvals[idx];
-            let before = (approval.clone(), rules);
+            let before = (approval.clone(), rules, stopped);
             if nobody && (approval.kinds.iter()).any(|kind| !UNSEEN_KINDS.contains(&kind.as_str()))
             {
                 let why = format!(
@@ -893,6 +909,10 @@ impl DashboardStateStore {
             let snap = approval.clone();
             let denied = snap.status == "denied";
             let resend = snap.resend;
+            if snap.status == "allowed" && kinds.iter().any(|kind| kind == FILM_SITE) {
+                let project = snap.project_id.as_deref();
+                (inner.saved.filming_stopped).retain(|id| project != Some(id.as_str()));
+            }
 
             if always {
                 let policy = if ans.decision == "allow" {
@@ -915,12 +935,13 @@ impl DashboardStateStore {
 
         if let Err(error) = self.persist().await {
             // Not saved: it waits as before, and no "always" rule is in force.
-            let (waiting, rules) = before;
+            let (waiting, rules, stopped) = before;
             let mut inner = self.inner.lock().expect("dashboard lock poisoned");
             if let Some(entry) = inner.saved.approvals.iter_mut().find(|a| a.id == id) {
                 *entry = waiting;
             }
             inner.saved.settings.approvals = rules;
+            inner.saved.filming_stopped = stopped;
             return Err(error);
         }
         // Not held while the approved action runs: it may take long.

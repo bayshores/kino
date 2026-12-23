@@ -1,6 +1,6 @@
 //! The cookies and saved data a filmed page leaves behind. Each shoot's store is written down before
 //! its page opens and crossed off once it is deleted, so that a kino that quit in the middle of a
-//! shoot leaves nothing for good: the end of the next shoot deletes it.
+//! shoot leaves nothing for good: the app deletes it when it opens, or the end of the next shoot.
 
 use std::path::PathBuf;
 
@@ -8,6 +8,7 @@ use kino_platform::browser::BrowserHelper;
 use kino_store::write_atomic;
 
 use crate::AgentService;
+use crate::shoot::browser_binary;
 use crate::types::AgentError;
 
 fn list(svc: &AgentService) -> PathBuf {
@@ -35,6 +36,24 @@ pub(crate) fn remember(svc: &AgentService, store: &str) -> Result<(), AgentError
         write(svc, &stores)?;
     }
     Ok(())
+}
+
+impl AgentService {
+    /// Deletes what a shoot left behind when kino quit in the middle of it. For the app, when it
+    /// opens: a tool that shares its data folder does not know whether another kino films now.
+    pub async fn forget_filmed_pages(&self) {
+        if !list(self).exists() {
+            return;
+        }
+        let open = self.shoots().open.lock().await;
+        if open.is_none()
+            && let Ok(helper) = browser_binary(self, None)
+        {
+            let browser = BrowserHelper::new(helper);
+            remove_all(self, &browser).await;
+            browser.close().await;
+        }
+    }
 }
 
 /// Deletes every store written down. Only while no page is open. What fails stays on the list.

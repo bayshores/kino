@@ -33,6 +33,8 @@ use crate::types::{AgentError, CallerContext, ToolResponse};
 const MOST_CLIPS: usize = 12;
 /// A shoot nobody used for this long ends by itself.
 const SILENCE: Duration = Duration::from_secs(600);
+/// The same while the person signs in: a code by mail can take a while.
+const SIGN_IN_SILENCE: Duration = Duration::from_secs(1800);
 /// How long one call waits for the person to sign in. Agent apps give up on longer calls.
 const SIGN_IN_WAIT: Duration = Duration::from_secs(50);
 
@@ -229,6 +231,27 @@ pub(crate) async fn step(
     }
 }
 
+/// The person can close the sign-in window with no step running. The app then shows it at once.
+async fn notice_closed_window(svc: AgentService, browser: Arc<BrowserHelper>) {
+    loop {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        if !svc.person_signs_in() {
+            return;
+        }
+        match browser.signs_in().await {
+            Ok(true) => {}
+            Ok(false) => {
+                return svc.show_shoot(|screen| {
+                    if screen.now == ShootNow::SigningIn {
+                        screen.now = ShootNow::GettingReady;
+                    }
+                });
+            }
+            Err(_) => return,
+        }
+    }
+}
+
 type Open = OwnedMutexGuard<Option<Shoot>>;
 
 async fn run(call: &Call, step: Step, open: &mut Open) -> Result<ToolResponse, AgentError> {
@@ -237,6 +260,11 @@ async fn run(call: &Call, step: Step, open: &mut Open) -> Result<ToolResponse, A
             shoot.close(&call.svc).await;
         }
         return Ok(no);
+    }
+    if step != Step::SignIn
+        && let Some(shoot) = open.as_mut()
+    {
+        shoot.page_is_back(&call.svc).await?;
     }
     let options = &call.input["options"];
     if step == Step::Shoot {
@@ -364,6 +392,12 @@ async fn begin(call: &Call, options: &Value, open: &mut Open) -> Result<ToolResp
         looks: 0,
         browser: browser.clone(),
     }));
+    let stopped = || call.svc.shoot_wish() == Some(ShootWish::Stop);
+    if stopped() {
+        // Pressed since this step began. The step ends the shoot, and says so.
+        **open = Some(shoot);
+        return Err(wrong("The person stopped filming."));
+    }
     let request = BrowserOpen {
         store,
         url: url.into(),
@@ -373,6 +407,10 @@ async fn begin(call: &Call, options: &Value, open: &mut Open) -> Result<ToolResp
     };
     let answer = match browser.open(&request).await {
         Ok(answer) => answer,
+        Err(_) if stopped() => {
+            **open = Some(shoot);
+            return Err(wrong("The person stopped filming."));
+        }
         Err(error) => {
             // Nothing is on the page, so nothing stays open for it.
             let ended = shoot.wrap(&call.svc).await.text;
@@ -481,7 +519,10 @@ async fn is_kino(svc: &AgentService, url: &Url) -> bool {
         .any(|place| own(place.ip().to_canonical()))
 }
 
-fn browser_binary(svc: &AgentService, chosen: Option<PathBuf>) -> Result<PathBuf, AgentError> {
+pub(crate) fn browser_binary(
+    svc: &AgentService,
+    chosen: Option<PathBuf>,
+) -> Result<PathBuf, AgentError> {
     if let Some(path) = chosen {
         return Ok(path);
     }
@@ -513,14 +554,30 @@ impl Shoots {
         };
     }
 
+    /// The person did something, so the shoot is not silent. A step that runs counts by itself.
+    pub(crate) fn used_now(&self) {
+        if let Ok(mut open) = self.open.try_lock()
+            && let Some(shoot) = open.as_mut()
+        {
+            shoot.last_used = Instant::now();
+        }
+    }
+
     /// True when the shoot `id` is over, by this call or before.
     async fn close_if_silent(&self, svc: &AgentService, id: &str, silence: Duration) -> bool {
         let Ok(mut open) = self.open.clone().try_lock_owned() else {
             return false;
         };
         match open.as_ref() {
-            Some(shoot) if shoot.id == id && shoot.last_used.elapsed() < silence => return false,
-            Some(shoot) if shoot.id == id => {}
+            Some(shoot) if shoot.id == id => {
+                let quiet = shoot.last_used.elapsed();
+                let signs_in = quiet < silence.max(SIGN_IN_SILENCE)
+                    && shoot.signs_in
+                    && shoot.page.browser.signs_in().await.unwrap_or(false);
+                if quiet < silence || signs_in {
+                    return false;
+                }
+            }
             _ => return true,
         }
         if let Some(shoot) = open.take() {
@@ -560,6 +617,26 @@ impl Shoot {
         Ok(answer)
     }
 
+    /// Before any step but sign_in: refused while the person still has the page.
+    async fn page_is_back(&mut self, svc: &AgentService) -> Result<(), AgentError> {
+        if !self.signs_in {
+            return Ok(());
+        }
+        let browser = &self.page.browser;
+        let failed = |error| wrong(format!("{}.", refusal(&error)));
+        if browser.signs_in().await.map_err(failed)? {
+            return Err(AgentError::Locked(
+                "The person is still signing in, in kino's browser in front of them. Send sign_in to wait on."
+                    .into(),
+            ));
+        }
+        // This waits until the cookies are kept.
+        browser.sign_in(false).await.map_err(failed)?;
+        self.signs_in = false;
+        svc.show_shoot(|screen| screen.now = ShootNow::GettingReady);
+        Ok(())
+    }
+
     /// sign_in: gives the page to the person until they press Done or close its window. kino reads
     /// and films nothing meanwhile.
     async fn sign_in(&mut self, call: &Call) -> Result<ToolResponse, AgentError> {
@@ -567,12 +644,23 @@ impl Shoot {
         let failed = |error| wrong(format!("{}.", refusal(&error)));
         // Sent again to wait on, it does not bring back a page the person is done with.
         if !self.signs_in {
-            browser.sign_in(true).await.map_err(failed)?;
-            self.signs_in = true;
+            // No recording may see the page. This comes first, so that none starts from here on.
             call.svc.show_shoot(|screen| {
                 screen.now = ShootNow::SigningIn;
                 screen.aim = None;
             });
+            let shown = match call.svc.recorder().records(&call.svc).await {
+                true => Err(wrong(
+                    "A recording runs, and it could film what the person types. Stop it first (step stop), then send sign_in again.",
+                )),
+                false => browser.sign_in(true).await.map_err(failed),
+            };
+            if let Err(error) = shown {
+                (call.svc).show_shoot(|screen| screen.now = ShootNow::GettingReady);
+                return Err(error);
+            }
+            self.signs_in = true;
+            tokio::spawn(notice_closed_window(call.svc.clone(), browser.clone()));
         }
         let since = Instant::now();
         while browser.signs_in().await.map_err(failed)? {
@@ -597,7 +685,17 @@ impl Shoot {
         self.signs_in = false;
         (call.svc).show_shoot(|screen| screen.now = ShootNow::GettingReady);
         let said = "The person is done with the page. Look whether they are signed in.";
-        self.look(call, said.into()).await
+        match self.look(call, said.into()).await {
+            // They can have ended on a page of the service they signed in with.
+            Err(error) if self.page.browser.is_open().await => {
+                let text = format!(
+                    "The person is done with the page, but kino cannot read it: {error} Go back with step do, actions:[{{goto:\"{}\"}}], then look whether they are signed in.",
+                    self.page.url
+                );
+                Ok(ToolResponse::ok(json!({ "status": "signed_in" }), text))
+            }
+            answer => answer,
+        }
     }
 
     /// One picture file for a shoot, replaced by the next look and deleted at the end.

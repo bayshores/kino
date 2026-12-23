@@ -134,6 +134,10 @@ impl Recorder {
         let mut guard = self.state.lock().await;
         let state = &mut *guard;
         self.finish_if_stopped(state, svc).await;
+        // The recorder's own buttons can have done it already.
+        if (state.active.as_ref()).is_some_and(|active| active.id == id && active.paused == on) {
+            return Ok(());
+        }
         let method = if on { "pause" } else { "resume" };
         let held = self.film_call(state, svc, id, method, json!({})).await?;
         if let Some(active) = state.active.as_mut().filter(|_| held.is_some()) {
@@ -144,6 +148,13 @@ impl Recorder {
             }
         }
         Ok(())
+    }
+
+    /// Whether anything is being recorded now.
+    pub(crate) async fn records(&self, svc: &AgentService) -> bool {
+        let mut state = self.state.lock().await;
+        self.finish_if_stopped(&mut state, svc).await;
+        state.active.is_some()
     }
 
     /// How long the take is by now. `None` when it is over.
