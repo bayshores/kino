@@ -16,6 +16,7 @@ use tokio::sync::Mutex;
 
 use crate::AgentService;
 use crate::file_cache::{cache_key, file_stamp, prune};
+use crate::numbers::round;
 use crate::reach_ops::Reached;
 use crate::track_op::{cutout_helper, library_file, probe_video};
 
@@ -34,11 +35,6 @@ pub fn help() -> &'static str {
 }
 
 type Move = [f64; 4];
-
-fn round(value: f64, places: i32) -> f64 {
-    let scale = 10f64.powi(places);
-    (value * scale).round() / scale
-}
 
 /// Gaussian smoothing of `values` with `sigma` in samples; the kernel is cut at `radius`.
 pub fn gaussian_smooth(values: &[f64], sigma: f64, radius: Option<usize>) -> Vec<f64> {

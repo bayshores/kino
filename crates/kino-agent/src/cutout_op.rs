@@ -41,6 +41,7 @@ use crate::cutout_mend::{Area, Keyed, Mark, Mender, SLIP, Seen};
 use crate::cutout_outline::{OUTLINE_POINTS, OUTLINE_STEP, outline_path_data, points_box};
 use crate::file_cache::{cache_key, file_stamp, prune};
 use crate::local_models::NotYet;
+use crate::numbers::round;
 use crate::reach_ops::Reached;
 use crate::refs::{RefKind, RefResolver};
 use crate::track_op::{cutout_helper, library_file, probe_video};
@@ -2492,11 +2493,6 @@ pub(crate) fn uploaded(record: &kino_store::MediaRecord) -> Option<UploadedMedia
     serde_json::to_value(record)
         .ok()
         .and_then(|v| serde_json::from_value(v).ok())
-}
-
-pub(crate) fn round(value: f64, places: i32) -> f64 {
-    let k = 10f64.powi(places);
-    (value * k).round() / k
 }
 
 /// The engine to run and the helper, or the plain reason none can run here.

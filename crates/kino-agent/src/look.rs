@@ -459,7 +459,15 @@ fn shot_picture_file(library: &MediaLibrary, key: &str) -> Option<PathBuf> {
 /// The kept picture under `key`, marked as used now so the oldest unused files go first.
 fn kept_shot_picture(library: &MediaLibrary, key: &str) -> Option<RgbaFrameBuffer> {
     let path = shot_picture_file(library, key)?;
-    let picture = image::open(&path).ok()?.to_rgba8();
+    if !path.is_file() {
+        return None;
+    }
+    let Ok(picture) = image::open(&path) else {
+        // A damaged file: without it the picture is drawn and kept again.
+        let _ = fs::remove_file(&path);
+        return None;
+    };
+    let picture = picture.to_rgba8();
     if let Ok(file) = fs::File::options().append(true).open(&path) {
         let _ = file.set_modified(std::time::SystemTime::now());
     }
@@ -2525,10 +2533,9 @@ mod tests {
         assert_eq!(shot_picture_key(&doc, 7, 1.0), None, "no such scene");
     }
 
-    /// One picture that breaks ends its job only: the same thread does the next one, and ends
-    /// when nobody can ask for pictures any more.
+    /// One picture that breaks ends its job only: the same thread does the next one.
     #[test]
-    fn the_shot_picture_thread_outlives_a_broken_job_and_ends_with_its_owner() {
+    fn the_shot_picture_thread_outlives_a_broken_job() {
         let root = std::env::temp_dir().join(format!("kino-shot-painter-{}", uuid::Uuid::new_v4()));
         let library = MediaLibrary::open(root.join("media")).expect("library");
         let doc = Arc::new(kino_schema::create_document());
@@ -2554,6 +2561,13 @@ mod tests {
         let answer = told.recv_timeout(wait).expect("the next job is done");
         assert!(matches!(answer, ShotPictureAnswer::Picture { key: made, .. } if made == key));
         assert!(kept_shot_picture(&library, &key).is_some(), "in the cache");
+        let file = shot_picture_file(&library, &key).expect("a file");
+        fs::write(&file, b"damaged").expect("write");
+        assert!(kept_shot_picture(&library, &key).is_none());
+        assert!(
+            !file.is_file(),
+            "a damaged picture makes room for a new one"
+        );
         drop(painter);
         assert_eq!(
             told.recv_timeout(wait),

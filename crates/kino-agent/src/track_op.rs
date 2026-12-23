@@ -27,6 +27,7 @@ use serde_json::{Value, json};
 
 use crate::AgentService;
 use crate::file_cache::{cache_key, file_stamp, prune};
+use crate::numbers::round;
 use crate::reach_ops::Reached;
 use crate::surface_track::{self, Followed, Pick};
 
@@ -60,11 +61,6 @@ pub fn help(op_type: &str) -> Option<&'static str> {
         "pose" => crate::pose_op::HELP,
         _ => return None,
     })
-}
-
-pub(crate) fn round(value: f64, places: i32) -> f64 {
-    let scale = 10f64.powi(places);
-    (value * scale).round() / scale
 }
 
 pub(crate) fn label(layer: &Layer) -> &str {

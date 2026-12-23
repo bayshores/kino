@@ -895,10 +895,15 @@ pub(crate) fn measure_file(
             });
         }
     }
-    if strips.is_empty() || kino_store::atomic::replace_folder(&partial, &dir).is_err() {
+    if strips.is_empty() {
         let _ = fs::remove_dir_all(&partial);
         let _ = fs::remove_dir_all(&dir);
         record.no_strips = Some("ffmpeg made no strip from it".into());
+        return record;
+    }
+    // When this fails the strips made before are back in their place.
+    if let Err(e) = kino_store::atomic::replace_folder(&partial, &dir) {
+        record.no_strips = Some(format!("its new strips could not be saved: {e}"));
         return record;
     }
     record.look = measure_look(&strips).map(|look| RefLook {

@@ -17,6 +17,7 @@ use std::time::{Duration, Instant, SystemTime};
 use image::RgbaImage;
 use kino_anim::{RenderTreeOptions, build_render_tree};
 use kino_schema::{Document, FrameRate, LayerRole, LayerType, VideoEncoder, VideoQuality};
+use kino_store::atomic::move_into_place;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -315,11 +316,6 @@ impl AudioMuxInput {
             .map(str::to_string)
             .to_vec()
     }
-}
-
-/// Gives a finished file its real name in one step, and deletes it when that fails.
-pub(crate) fn move_into_place(finished: &Path, target: &Path) -> std::io::Result<()> {
-    fs::rename(finished, target).inspect_err(|_| drop(fs::remove_file(finished)))
 }
 
 /// Writes the sound of a finished mp4 or webm again, `gain_db` louder or quieter, from the file it

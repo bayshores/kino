@@ -1885,9 +1885,12 @@ impl LiveDesktopBridge {
                 _ if count == 0 => {}
                 FilesFor::Media => {}
                 FilesFor::AgentNow => {
-                    let _ = commands.send(UiCommand::SendChat {
+                    // After the turn that runs now, or right away without one.
+                    let _ = commands.send(UiCommand::QueueChat {
                         text: format!("Use these files in this video: {}", named(&added.files)),
                         frame_time: None,
+                        range: None,
+                        spot: None,
                     });
                 }
                 FilesFor::Note => {
@@ -2174,7 +2177,7 @@ fn push_event(
 pub enum FilesFor {
     /// Its media, and nothing else happens.
     Media,
-    /// The agent is asked to use them right away.
+    /// The agent is asked to use them, after what it does now.
     AgentNow,
     /// The note being written: they go to the agent with it.
     Note,
@@ -3109,7 +3112,6 @@ async fn build_workspace_snapshot_inner(
                 .map(|v| format!("Running {v}"))
                 .unwrap_or_else(|| "Idle".to_string()),
             working: busy,
-            held: hold_state.on,
             watched: idx == 0,
             task_summary: presence
                 .why

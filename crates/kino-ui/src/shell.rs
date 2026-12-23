@@ -3597,47 +3597,6 @@ impl KinoWorkspaceView {
                 }
                 self.set_follow(true);
             }
-            DrawerEvent::CrewHold(id) => {
-                let mut label_out = None;
-                let mut member_held = self.state.held;
-                let total = self.state.crew.len();
-                if let Some(member) = self.state.crew.iter_mut().find(|m| m.id == id) {
-                    member.held = !member.held;
-                    member_held = member.held;
-                    label_out = Some(crate::state::format_agent_label(member.index, total));
-                }
-                let all_held =
-                    !self.state.crew.is_empty() && self.state.crew.iter().all(|m| m.held);
-                if all_held || self.state.crew.len() <= 1 {
-                    self.state.held = member_held;
-                    self.send_bridge_cmd(UiCommand::ToggleHold { held: member_held });
-                } else {
-                    self.state.held = false;
-                }
-                if let Some(lbl) = label_out {
-                    self.state.status_flash = Some(if member_held {
-                        format!("Paused {lbl}.")
-                    } else {
-                        format!("Resumed {lbl}.")
-                    });
-                }
-            }
-            DrawerEvent::CrewStop(id) => {
-                let total = self.state.crew.len();
-                let mut label_out = None;
-                if let Some(member) = self.state.crew.iter_mut().find(|m| m.id == id) {
-                    member.working = false;
-                    member.status = "Stopped".to_string();
-                    label_out = Some(crate::state::format_agent_label(member.index, total));
-                }
-                let any_working = self.state.crew.iter().any(|m| m.working);
-                if !any_working {
-                    self.stop_agent_turn();
-                }
-                if let Some(lbl) = label_out {
-                    self.state.status_flash = Some(format!("Stopped {lbl}."));
-                }
-            }
             DrawerEvent::SeekToTime(secs) => {
                 self.seek_to(secs);
             }

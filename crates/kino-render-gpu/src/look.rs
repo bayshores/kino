@@ -11,13 +11,14 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime};
 
 use image::imageops::FilterType;
+use kino_store::atomic::move_into_place;
 use serde::{Deserialize, Serialize};
 use tiny_skia::{
     Color, FillRule as SkiaFillRule, LineCap, LineJoin, Paint as SkiaPaint, PathBuilder, Pixmap,
     Rect, Stroke, StrokeDash, Transform,
 };
 
-use crate::ffmpeg_pipe::{FrameRenderer, RgbaFrameBuffer, move_into_place, probe_media};
+use crate::ffmpeg_pipe::{FrameRenderer, RgbaFrameBuffer, probe_media};
 use crate::{FfmpegPipeConfig, RenderError};
 
 // ============================================================================

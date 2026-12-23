@@ -264,7 +264,7 @@ impl Notices {
         let mut out = Vec::new();
         for id in due {
             self.stopped.remove(&id);
-            let Some(member) = self.crew.iter().find(|m| m.id == id && !m.held) else {
+            let Some(member) = self.crew.iter().find(|m| m.id == id) else {
                 continue;
             };
             let what = if member.task_summary.is_empty() {

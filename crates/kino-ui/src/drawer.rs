@@ -222,8 +222,6 @@ pub enum DrawerEvent {
     },
     SeeCall(String),
     CrewWatch(String),
-    CrewHold(String),
-    CrewStop(String),
     SeekToTime(f64),
     /// The Activity log's filter line was clicked.
     FocusActivityFilter,
@@ -4243,17 +4241,7 @@ mod status_and_edits_tests {
             };
             s.crew = vec![agent("a"), agent("b")];
         }
-        let cases: [Case; 6] = [
-            (
-                "one of two resting agents is paused",
-                Mood::Done,
-                None,
-                |s| {
-                    two_agents(s);
-                    s.crew.iter_mut().for_each(|agent| agent.working = false);
-                    s.crew[0].held = true;
-                },
-            ),
+        let cases: [Case; 5] = [
             (
                 "two agents that joined the video",
                 Mood::Team,

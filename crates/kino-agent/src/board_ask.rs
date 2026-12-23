@@ -26,8 +26,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::AgentService;
-use crate::board_look::{Measures, clip, is_unplanned_shot, num, plural, sec};
+use crate::board_look::{Measures, clip, is_unplanned_shot, plural, sec};
 use crate::drawn_film::{DrawnFilm, Program};
+use crate::numbers::num;
 use crate::refusal::Refusal;
 use crate::stops::{StopStatus, read_of};
 use crate::types::{AgentError, CallerContext, ToolResponse};

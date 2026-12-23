@@ -887,7 +887,7 @@ pub(crate) fn answer_step(
             of_kind
                 .iter()
                 .rev()
-                .find(|&&i| state.stops[i]["status"] == "waiting")
+                .find(|&&i| crate::stops::is_waiting(&state.stops[i]))
                 .copied()
         })
         .or_else(|| of_kind.last().copied());

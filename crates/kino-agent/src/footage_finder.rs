@@ -25,6 +25,7 @@ use regex::Regex;
 use serde_json::{Value, json};
 
 use crate::local_models::NotYet;
+use crate::numbers::clock;
 use crate::ref_fetch::{BOT_CHECK, NO_JS_RUNTIME, NO_YTDLP};
 use crate::{AgentError, AgentService, CallerContext, ToolResponse};
 
@@ -164,17 +165,6 @@ fn round1(value: f64) -> f64 {
 
 fn round3(value: f64) -> f64 {
     round_to(value, 3)
-}
-
-/// "0:39", "3:12", "1:02:05" (`clock`).
-fn clock(seconds: f64) -> String {
-    let whole = seconds.max(0.0).round() as u64;
-    let (hours, minutes, rest) = (whole / 3600, (whole % 3600) / 60, whole % 60);
-    if hours > 0 {
-        format!("{hours}:{minutes:02}:{rest:02}")
-    } else {
-        format!("{minutes}:{rest:02}")
-    }
 }
 
 /// "3:17.2": a time in a video to a tenth of a second (`stamp`).

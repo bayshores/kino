@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use kino_schema::{Document, VideoEncoder, VideoQuality};
+use kino_store::atomic::move_into_place;
 use kino_text::FontRegistry;
 use serde::{Deserialize, Serialize};
 
@@ -21,8 +22,7 @@ use crate::ffmpeg_pipe::{
     Mp4CodecChoice, OutputAuditReport, PipeEncodeSpec, PipeQuality, PipeVideoFormat,
     PreviewFastSpec, RenderCredit, RgbaFrameBuffer, SegmentCache, concat_segments,
     export_segment_plan, extract_caption_events, frame_reference, inspect_rendered_output,
-    move_into_place, seconds_left, segments_apply, write_caption_sidecars, write_credits_sidecar,
-    write_still_image,
+    seconds_left, segments_apply, write_caption_sidecars, write_credits_sidecar, write_still_image,
 };
 use crate::gif_codec::{GifEncodeOptions, encode_gif_streaming};
 use crate::lottie::{LottieExportOptions, LottieImageDpi, write_lottie_file};

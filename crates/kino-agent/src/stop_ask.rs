@@ -142,7 +142,7 @@ pub(crate) fn checkpoint_step(
             "Save the brief first (library guide direction): a stop checks the work against it.",
         ));
     }
-    if let Some(round) = (state.stops.iter().rev()).find(|round| round["status"] == "waiting") {
+    if let Some(round) = (state.stops.iter().rev()).find(|round| crate::stops::is_waiting(round)) {
         return Ok(if round["kind"] == kind {
             waiting(round)
         } else {

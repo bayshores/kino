@@ -12,11 +12,12 @@ use std::thread;
 use gif::{ColorOutput, DecodeOptions, DisposalMethod};
 use gifski::collector::{ImgVec, RGBA8};
 use gifski::progress::ProgressReporter;
+use kino_store::atomic::move_into_place;
 use lru::LruCache;
 use serde::{Deserialize, Serialize};
 
 use crate::RenderError;
-use crate::ffmpeg_pipe::{FrameRenderer, RgbaFrameBuffer, move_into_place};
+use crate::ffmpeg_pipe::{FrameRenderer, RgbaFrameBuffer};
 
 /// Default maximum frames retained in a GIF decoder's RGBA LRU ring.
 pub const DEFAULT_GIF_LRU_FRAMES: usize = 32;

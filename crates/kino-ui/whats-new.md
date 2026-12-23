@@ -7,6 +7,16 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 
 ## 2026-12-23
 
+- All your projects are in one row on Home.
+- Find a video by its folder name on Home.
+- Back to video opens it just as you left it.
+- An agent's draft no longer hides your export.
+- A song you pick replaces the old one and stays.
+- Notes reach a working team at once.
+- X stops the whole team.
+- The light and the words agree on what goes on.
+- Files you drop in wait for the agent's turn to end.
+- Ctrl-C stops `kino serve` while an app is connected.
 - Redo brings back your last undo, newer work stays.
 - Moving a shot moves its clips with it.
 - Stop works while Antigravity is starting.

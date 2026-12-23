@@ -1181,7 +1181,6 @@ pub struct CrewMember {
     pub index: usize,
     pub status: String,
     pub working: bool,
-    pub held: bool,
     pub watched: bool,
     pub task_summary: String,
     /// The app the agent runs in ("Claude Code", "Codex"); empty when it did not say.
@@ -2530,7 +2529,6 @@ impl AppState {
                 index: 0,
                 status: "Editing opening title".to_string(),
                 working: true,
-                held: false,
                 watched: true,
                 task_summary: "Timing typography to beat".to_string(),
                 app: "Claude Code".to_string(),
@@ -2550,7 +2548,6 @@ impl AppState {
                 index: 1,
                 status: "Lighting 3D turntable".to_string(),
                 working: true,
-                held: false,
                 watched: false,
                 task_summary: "Adjusting rim light angle".to_string(),
                 app: "Codex".to_string(),

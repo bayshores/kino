@@ -9,12 +9,13 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use kino_store::atomic::move_into_place;
 use serde::{Deserialize, Serialize};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, DateTime, ZipWriter};
 
 use crate::RenderError;
-use crate::ffmpeg_pipe::{FrameRenderer, RgbaFrameBuffer, move_into_place};
+use crate::ffmpeg_pipe::{FrameRenderer, RgbaFrameBuffer};
 
 /// Maximum entries in a classic ZIP / PNG sequence archive (65,535).
 pub const MAX_ZIP_ENTRIES: usize = 0xffff;
