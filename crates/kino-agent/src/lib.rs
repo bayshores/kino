@@ -4826,6 +4826,7 @@ mod tests {
             events_text.push_str(&format!("{event}\n"));
         }
         std::fs::write(ws.dir.join("events.jsonl"), events_text).expect("events");
+        let watches = ws.dir.join("watches.jsonl");
         std::fs::write(
             &helper,
             format!(
@@ -4840,12 +4841,14 @@ while IFS= read -r line; do
       mkdir -p "$folder"; cp '{clip}' "$folder/screen.mp4"; cp '{events}' "$folder/events.jsonl"
       echo '{meta}' > "$folder/recording.json"
       echo "{{\"id\":$id,\"result\":{{\"target\":{{\"kind\":\"window\",\"app\":\"Notes\"}}}}}}" ;;
+    *'"method":"watch"'*) echo "$line" >> '{watches}'; echo "{{\"id\":$id,\"result\":{{\"on\":true,\"shm\":\"/kino-none\",\"bytes\":1}}}}" ;;
     *'"method":"mark"'*) echo "{{\"id\":$id,\"result\":{{\"label\":\"open Export\",\"t\":1.0}}}}" ;;
     *'"method":"stop"'*) echo "{{\"id\":$id,\"result\":{{\"state\":\"stopped\",\"stopped\":\"agent\"}}}}" ;;
   esac
 done
 "#,
                 clip = clip.display(),
+                watches = watches.display(),
                 events = ws.dir.join("events.jsonl").display(),
                 meta = json!({ "state": "stopped", "stopped": "agent", "frame": { "width": 800, "height": 600 }, "duration": 2.0 }),
             ),
@@ -4854,6 +4857,10 @@ done
         std::fs::set_permissions(&helper, std::os::unix::fs::PermissionsExt::from_mode(0o755))
             .expect("chmod");
         svc.recorder().use_helper(&helper);
+        // The live picture asked for beforehand comes on with the recording. This stand-in has no
+        // picture to show, and the recording starts all the same.
+        svc.recorder().watch(true).await.expect("kept for later");
+        assert!(!watches.exists(), "no helper is asked before a recording");
         let started = record(json!({ "step": "start", "name": "Export flow" }))
             .await
             .expect("start");
@@ -4866,6 +4873,10 @@ done
             record(json!({ "step": "start" })).await.is_err(),
             "one at a time"
         );
+        assert!(svc.recorder().live_frame().is_none());
+        let asked = std::fs::read_to_string(&watches).expect("asked");
+        let asked: Vec<bool> = asked.lines().map(|l| l.contains(r#""on":true"#)).collect();
+        assert_eq!(asked, [true, false]);
         let mark = record(json!({ "step": "mark", "label": "open Export" }))
             .await
             .expect("mark");
