@@ -31,7 +31,7 @@ The section numbers below are kept because code comments cite them (for example 
 1. You ask your agent for a video in its own terminal.
 2. The agent loads the kino skill and calls kino tools (MCP or the `kino` CLI). Both call
    `POST /api/agent/<verb>` on the running server (`crates/kino-agent/src/service.rs` via
-   `crates/kino-server/src/routes.rs`).
+   `crates/kino-server/src/routes/agent.rs`).
 3. The server applies the changes, checks them, renders frames and answers with short receipts.
 4. Every call and every image the agent gets also goes to the dashboard as a live event.
 5. Your notes, approvals and undos reach the agent in its next tool answer (the inbox).

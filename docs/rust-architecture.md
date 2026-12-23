@@ -69,8 +69,9 @@ JavaScript reference lives at git tag `archive/js-reference`).
 - **`kino-agent`**: Implements the ten agent tools (`status`, `edit`, `check`, `look`, `inspect`,
   `render`, `library`, `history`, `notes`, `project`), plus stops, briefs, storyboards, and crew. It also
   connects agents to kino and keeps their skill copies current (`setup.rs`, `connections.rs`).
-- **`kino-server`**: Exposes the agent service and dashboard endpoints over Axum HTTP, Server-Sent
-  Events (SSE), and WebSockets, including anonymous capability share links.
+- **`kino-server`**: Serves the agent tools, media, anonymous capability share links and the
+  `kino watch` snapshot and stream over Axum HTTP, Server-Sent Events (SSE), and WebSockets. The
+  native app does not use it for settings, approvals, notes or renders: it calls the service.
 - **`kino-mcp`**: Speaks stdio JSON-RPC 2.0 to coding agents, serving the exact 10-tool catalog
   (`4,882 / 5,800` tokens, SHA-256 hash `1ec0c9ec433537b0`) and MCP preview payloads.
 - **`kino-cli`**: Parses terminal commands and forwards verbs or runs local workflows (`serve`,

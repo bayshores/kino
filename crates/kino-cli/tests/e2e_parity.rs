@@ -208,18 +208,6 @@ async fn e2e_serve_endpoints_sse_and_share_viewer_html() {
         .unwrap();
     assert_eq!(health["ok"], true);
 
-    let themes: Value = client
-        .get(format!("{origin}/api/stage-themes"))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert!(themes["themes"].is_array());
-
     let status_resp: Value = client
         .post(format!("{origin}/api/agent/status"))
         .json(&json!({}))
@@ -272,18 +260,16 @@ async fn e2e_serve_endpoints_sse_and_share_viewer_html() {
         .unwrap();
     assert_eq!(created["ok"], true);
 
-    let share: Value = client
-        .post(format!("{origin}/api/projects/share-demo/shares"))
-        .json(&json!({ "role": "comment", "label": "E2E Reviewer" }))
-        .send()
-        .await
+    let share = kino_store::ShareStore::open(data.path())
         .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
+        .create(
+            "share-demo",
+            kino_store::AccessRole::Comment,
+            "E2E Reviewer",
+        )
         .await
         .unwrap();
-    let token = share["token"].as_str().expect("share token");
+    let token = share.token;
 
     let viewer = client
         .get(format!("{origin}/s/{token}"))

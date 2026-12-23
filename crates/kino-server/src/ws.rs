@@ -1,15 +1,16 @@
 //! `/collaboration` WebSocket hub: per-project rooms, cursor/playhead/selection/presence sync,
 //! per-kind rate limiting, 45-second stale peer expiry, 10 non-purple peer colors,
-//! share revocation disconnects, and live comments broadcast.
+//! closing viewers whose share link ended, and live comments broadcast.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use futures_util::{SinkExt, StreamExt};
+use kino_agent::AgentService;
 use kino_schema::{CommentRecord, Document, MAX_COMMENT_AUTHOR};
-use kino_store::{Access, public_comments};
+use kino_store::{Access, StoreResult, public_comments};
 use serde_json::{Value, json};
 use tokio::sync::{RwLock, mpsc};
 use uuid::Uuid;
@@ -56,7 +57,6 @@ struct PeerEntry {
 #[derive(Clone)]
 pub struct CollaborationHub {
     peers: Arc<RwLock<HashMap<Uuid, PeerEntry>>>,
-    revoked_grants: Arc<RwLock<HashSet<String>>>,
     peer_timeout: Duration,
 }
 
@@ -74,22 +74,27 @@ impl CollaborationHub {
     pub fn with_timeout(peer_timeout: Duration) -> Self {
         Self {
             peers: Arc::new(RwLock::new(HashMap::new())),
-            revoked_grants: Arc::new(RwLock::new(HashSet::new())),
             peer_timeout,
         }
     }
 
-    /// Spawn a background sweeper that expires inactive peers every second.
-    pub fn spawn_expiry_sweeper(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
-        let hub = Arc::clone(self);
+    /// Every second, close inactive peers and viewers whose share link ended. The task holds no
+    /// strong reference, so it stops by itself when the server is gone.
+    pub(crate) fn spawn_sweeper(self: &Arc<Self>, service: &Arc<AgentService>) {
+        let hub: Weak<Self> = Arc::downgrade(self);
+        let service = Arc::downgrade(service);
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(1));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 interval.tick().await;
-                let _ = hub.expire_stale_peers().await;
+                let (Some(hub), Some(service)) = (hub.upgrade(), service.upgrade()) else {
+                    break;
+                };
+                hub.expire_stale_peers().await;
+                hub.close_ended_shares(&service).await;
             }
-        })
+        });
     }
 
     /// Return the current peer roster for a project.
@@ -135,65 +140,30 @@ impl CollaborationHub {
         }
     }
 
-    /// Revoke a share grant: record it as revoked, disconnect all sockets using it,
-    /// and broadcast updated presence for the project.
-    pub async fn revoke_grant(&self, project_id: &str, grant_id: &str) {
-        self.revoked_grants
-            .write()
-            .await
-            .insert(grant_id.to_string());
-        let removed_senders: Vec<mpsc::UnboundedSender<WsOut>> = {
-            let mut peers = self.peers.write().await;
-            let to_remove: Vec<Uuid> = peers
-                .iter()
-                .filter(|(_, p)| p.grant_id.as_deref() == Some(grant_id))
-                .map(|(k, _)| *k)
-                .collect();
-            to_remove
-                .into_iter()
-                .filter_map(|k| peers.remove(&k).map(|p| p.tx))
+    /// Close every viewer whose share link was revoked or whose project was trashed or deleted.
+    /// The store is asked, because the app and the agent end links there, not through this server.
+    async fn close_ended_shares(&self, service: &AgentService) {
+        let open: HashSet<(String, String)> = {
+            let peers = self.peers.read().await;
+            peers
+                .values()
+                .filter_map(|p| Some((p.project_id.clone(), p.grant_id.clone()?)))
                 .collect()
         };
-        for tx in removed_senders {
-            let _ = tx.send(WsOut::Close(1008, "Sharing link revoked.".to_string()));
-        }
-        self.broadcast_presence(project_id).await;
-    }
-
-    /// Notify a room that a project was trashed/deleted and drop share-link peers.
-    pub async fn project_unavailable(&self, project_id: &str, lifecycle_state: &str) {
-        let msg = json!({
-            "type": "project-lifecycle",
-            "projectId": project_id,
-            "state": lifecycle_state,
-        });
-        self.broadcast_project(project_id, &msg, None).await;
-
-        let removed_senders: Vec<mpsc::UnboundedSender<WsOut>> = {
-            let mut peers = self.peers.write().await;
-            let mut to_remove = Vec::new();
-            for (sock_id, peer) in peers.iter_mut() {
-                if peer.project_id != project_id {
-                    continue;
+        for (project_id, grant_id) in open {
+            // A store that cannot be read now is asked again at the next tick.
+            let Ok(Some(reason)) = share_ended(service, &project_id, &grant_id).await else {
+                continue;
+            };
+            self.peers.write().await.retain(|_, peer| {
+                let ended = peer.grant_id.as_deref() == Some(grant_id.as_str());
+                if ended {
+                    let _ = peer.tx.send(WsOut::Close(1008, reason.to_string()));
                 }
-                peer.scene_id = None;
-                peer.selection = None;
-                if peer.grant_id.is_some() {
-                    to_remove.push(*sock_id);
-                }
-            }
-            to_remove
-                .into_iter()
-                .filter_map(|k| peers.remove(&k).map(|p| p.tx))
-                .collect()
-        };
-        for tx in removed_senders {
-            let _ = tx.send(WsOut::Close(
-                1008,
-                "Shared file is unavailable.".to_string(),
-            ));
+                !ended
+            });
+            self.broadcast_presence(&project_id).await;
         }
-        self.broadcast_presence(project_id).await;
     }
 
     /// Expire peers whose `last_seen` exceeds `peer_timeout`. Returns the number expired.
@@ -357,8 +327,12 @@ impl CollaborationHub {
                         break;
                     }
 
+                    // The link may have ended since this socket opened.
                     if let Some(ref grant_id) = access.grant_id
-                        && self.revoked_grants.read().await.contains(grant_id)
+                        && !matches!(
+                            share_ended(&state.service, project_id, grant_id).await,
+                            Ok(None)
+                        )
                     {
                         let _ = out_tx.send(WsOut::Close(
                             1008,
@@ -374,14 +348,6 @@ impl CollaborationHub {
                             continue;
                         }
                     };
-
-                    if record.trashed_at.is_some() && access.grant_id.is_some() {
-                        let _ = out_tx.send(WsOut::Close(
-                            1008,
-                            "Access to this shared file is unavailable.".to_string(),
-                        ));
-                        break;
-                    }
 
                     let name = sanitize_display_name(parsed.get("name").and_then(Value::as_str));
                     let actor_id = parsed
@@ -660,6 +626,26 @@ impl CollaborationHub {
             peer.color.clone(),
         ))
     }
+}
+
+/// Why a share link no longer opens its project, or `None` while it still does.
+async fn share_ended(
+    service: &AgentService,
+    project_id: &str,
+    grant_id: &str,
+) -> StoreResult<Option<&'static str>> {
+    let grants = service.shares().list(project_id).await?;
+    if !grants
+        .iter()
+        .any(|g| g.id == grant_id && g.revoked_at.is_none())
+    {
+        return Ok(Some("Sharing link revoked."));
+    }
+    let project = service.store().get_project_readonly(project_id).await?;
+    if project.is_none_or(|p| p.trashed_at.is_some()) {
+        return Ok(Some("Shared file is unavailable."));
+    }
+    Ok(None)
 }
 
 fn send_ws_error(tx: &mpsc::UnboundedSender<WsOut>, message: &str) {
