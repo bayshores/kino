@@ -6,8 +6,8 @@ kino is a local, open-source motion design engine. It runs on `127.0.0.1` with n
 
 | Version | Supported |
 | --- | --- |
-| 0.1.x | Yes (early alpha) |
-| < 0.1.0 | No |
+| 0.2.x | Yes (alpha) |
+| < 0.2.0 | No |
 
 ## Reporting a Vulnerability
 
@@ -21,7 +21,7 @@ If private advisory reporting is not available, open a minimal GitHub issue aski
 Include:
 - Affected version or commit hash.
 - Clear steps to reproduce the issue.
-- Impact and affected component (engine, local server, Electron shell, MCP/CLI, or native helper).
+- Impact and affected component (engine, local server, Mac app, MCP/CLI, or Swift helper).
 - A suggested fix, if you have one.
 
 ## Response Expectations
@@ -36,7 +36,9 @@ kino is maintained on a best-effort open-source basis.
 In scope:
 - Command injection or arbitrary code execution via untrusted project, SVG, media, or API inputs.
 - Path traversal or unauthorized file read/write outside the active project or kino data directory.
-- Electron sandbox, preload IPC (`desktop/preload.cjs`), navigation, popup, or permission boundary bypasses.
+- Sandbox escapes from script layers (`kino-script-host`) or from a web page kino films (`kino-browser`).
+- App updates that install without a valid signature or without the person's consent.
+- An agent getting past an approval, a stop, or the limits on what it may read.
 - Local server owner-token, `Origin`, or revocable capability share-link bypasses.
 
 Out of scope:

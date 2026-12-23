@@ -19,6 +19,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use crate::line_in_view::line_in_view;
 use crate::motion::{EASE_OUT, MotionSpec, lerp, mix, motion_reduced, tween_on};
 use crate::theme::{Geometry, KinoTheme};
 
@@ -51,6 +52,8 @@ pub enum ActiveTextField {
     SettingsFreesoundKey,
     /// The words the Activity log is narrowed to (`/`).
     ActivityFilter,
+    /// Another address to film.
+    FilmAddress,
 }
 
 impl ActiveTextField {
@@ -71,6 +74,7 @@ impl ActiveTextField {
         Self::SettingsExportFolder,
         Self::SettingsFreesoundKey,
         Self::ActivityFilter,
+        Self::FilmAddress,
     ];
 
     /// Exhaustive helper so adding a new `ActiveTextField` variant requires adding it to `ALL`.
@@ -90,7 +94,8 @@ impl ActiveTextField {
             | Self::SettingsPackPath
             | Self::SettingsExportFolder
             | Self::SettingsFreesoundKey
-            | Self::ActivityFilter => Self::ALL.contains(&self),
+            | Self::ActivityFilter
+            | Self::FilmAddress => Self::ALL.contains(&self),
         }
     }
 
@@ -112,6 +117,7 @@ impl ActiveTextField {
                 | Self::SettingsExportFolder
                 | Self::SettingsFreesoundKey
                 | Self::ActivityFilter
+                | Self::FilmAddress
         )
     }
 }
@@ -1386,7 +1392,6 @@ fn fading_placeholder(
         // A field of many lines sets the size of its words itself.
         if single_line {
             words_box = words_box
-                .text_size(px(Geometry::TEXT_BODY))
                 .overflow_hidden()
                 .text_ellipsis()
                 .whitespace_nowrap();
@@ -1441,7 +1446,8 @@ pub fn render_editable_line(
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(1.0));
+        .gap(px(1.0))
+        .text_size(px(Geometry::TEXT_BODY));
 
     if is_empty {
         if focused {
@@ -1458,6 +1464,12 @@ pub fn render_editable_line(
         let mark = theme.accent.opacity(SELECTION_MARK_ALPHA);
         let styled = styled_with_selection(value.to_string(), sel_range.clone(), mark);
         let layout = styled.layout().clone();
+        // A line that is not typed in, or is picked as a whole, shows its start.
+        let in_view = if focused && sel_range.len() < value.len() {
+            caret
+        } else {
+            0
+        };
 
         let entry = LineLayoutEntry {
             line_start: 0,
@@ -1498,7 +1510,6 @@ pub fn render_editable_line(
             .overflow_hidden()
             .whitespace_nowrap()
             .cursor(CursorStyle::IBeam)
-            .text_size(px(Geometry::TEXT_BODY))
             .text_color(theme.fg0)
             .on_mouse_down(
                 MouseButton::Left,
@@ -1520,7 +1531,7 @@ pub fn render_editable_line(
                     window.refresh();
                 },
             )
-            .child(styled);
+            .child(line_in_view("line", layout.clone(), in_view, styled));
 
         if focused && sel_range.is_empty() {
             let mut caret_el = pulse_caret(caret_id, key, theme);

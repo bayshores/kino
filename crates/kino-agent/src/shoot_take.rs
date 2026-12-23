@@ -7,14 +7,14 @@ use crate::shoot::{Clip, ClipState, Shoot, find_clip, waits};
 use crate::shoot_actions::{
     Action, Call, End, Page, Pause, Target, page_words, read_actions, rolls,
 };
-use crate::shoot_screen::{ShootNow, ShootWish, clips_shown};
+use crate::shoot_screen::{ShootNow, ShootWish, clips_shown, keep_marks};
 use crate::types::{AgentError, ToolResponse};
 
 /// A clip that runs longer ends by itself.
 const MOST_SECONDS: u32 = 180;
 /// Told when the person wanted a clip again and that did not work.
-const FILMED_BEFORE: &str = "The person wanted this clip filmed again. Its first film is gone, but its actions were done on the page.";
-const AGAIN: &str = " When they allow it, send this take again. Begin it with goto, so that it starts on a fresh page.";
+const FILMED_BEFORE: &str =
+    "The person wanted this clip filmed again. Its first film is gone, but its actions were done.";
 
 fn wrong(message: String) -> AgentError {
     AgentError::InvalidInput(message)
@@ -33,6 +33,7 @@ impl Shoot {
             ));
         }
         let actions = read_actions(options, true)?;
+        self.page.can(&actions)?;
         // The film starts on the page it is about, not on the way there.
         let gotos = actions
             .iter()
@@ -42,11 +43,12 @@ impl Shoot {
         if filmed.is_empty() {
             return Err(wrong("A take needs something to film after goto.".into()));
         }
+        self.page.forget_yes(call, &actions).await?;
         // Filmed again, it begins on the page it began on.
-        let start = Action::Goto {
+        let start = [Action::Goto {
             to: self.page.url.clone(),
-        };
-        let replay: Vec<Action> = [&start].into_iter().chain(before).cloned().collect();
+        }];
+        let replay: Vec<Action> = start.iter().chain(before).cloned().collect();
         let (mut before, mut again) = (before, false);
         let (film, done, end) = loop {
             let noted = self.page.notes.len();
@@ -56,11 +58,20 @@ impl Shoot {
                         break (film, done, end);
                     }
                     self.drop_film(call, &film).await;
+                    if self.page.app.is_some() {
+                        // An app stands where the first try left it, and has no address to go to.
+                        let text = format!(
+                            "The person wants \"{name}\" filmed again, so this film is gone. {} Then send this take again.",
+                            self.page.afresh()
+                        );
+                        let data = json!({ "clip": name, "filmed": false });
+                        return Ok(ToolResponse::ok(data, text));
+                    }
                     self.page.notes.truncate(noted);
                     (before, again) = (&replay, true);
                     continue;
                 }
-                Ok(Err(end)) => not_filmed(&name, end),
+                Ok(Err(end)) => not_filmed(&self.page, &name, end),
                 Err(error) => Err(error),
             };
             return match nothing {
@@ -96,7 +107,7 @@ impl Shoot {
                     answer.text
                 );
                 if waits(&answer) {
-                    answer.text.push_str(AGAIN);
+                    answer.text.push_str(&again_after_yes(&self.page));
                 }
                 return Ok(*answer);
             }
@@ -111,7 +122,8 @@ impl Shoot {
                     .map(|a| format!(" at {a}"))
                     .unwrap_or_default();
                 return Err(wrong(format!(
-                    "The take stopped after {count}{at}: {why}. Its clip is gone. The page stays as the actions left it: start the next take with goto for a fresh one."
+                    "The take stopped after {count}{at}: {why}. Its clip is gone, and everything stays as the actions left it. For the next take: {}",
+                    self.page.afresh()
                 )));
             }
         };
@@ -139,16 +151,18 @@ impl Shoot {
         for note in self.page.notes.drain(..) {
             text.push_str(&format!("\n{note}"));
         }
-        let clips = clips_shown(&self.clips);
-        svc.show_shoot(|screen| screen.clips = clips);
-        let planned = |clip: &&Clip| matches!(clip.state, ClipState::Planned);
-        let left: Vec<&str> = (self.clips.iter().filter(planned))
-            .map(|clip| clip.name.as_str())
-            .collect();
-        text.push_str(&match left.is_empty() {
-            true => "\nAll clips are filmed: wrap when you have the takes you want.".to_string(),
-            false => format!("\nStill to film: {}. Then wrap.", left.join("; ")),
+        let mut clips = clips_shown(&self.clips);
+        svc.show_shoot(|screen| {
+            keep_marks(&screen.clips, &mut clips);
+            for clip in clips.iter_mut().filter(|clip| !part && clip.name == name) {
+                clip.again = false;
+            }
+            screen.clips = clips;
         });
+        if !part {
+            self.told_again.retain(|told| *told != name);
+        }
+        text.push_str(&format!("\n{}", self.left_told(svc)));
         Ok(ToolResponse::ok(data, text))
     }
 
@@ -167,7 +181,7 @@ impl Shoot {
         if let Err(end) = ready {
             return Ok(Err(end));
         }
-        let (svc, window) = (&call.svc, self.page.window);
+        let (svc, window) = (&call.svc, (self.page.window, self.page.top));
         let film = (svc.recorder())
             .film_window(svc, window, name, &call.project, MOST_SECONDS)
             .await?;
@@ -225,12 +239,19 @@ impl Shoot {
 /// The recording, how many actions were done and why they ended early.
 type Played = (String, usize, Option<End>);
 
+fn again_after_yes(page: &Page) -> String {
+    format!(
+        " When they allow it, send this take again. {}",
+        page.afresh()
+    )
+}
+
 /// The answer of a take whose camera never started.
-fn not_filmed(name: &str, end: End) -> Result<ToolResponse, AgentError> {
+fn not_filmed(page: &Page, name: &str, end: End) -> Result<ToolResponse, AgentError> {
     let why = match end {
         End::Asks(mut answer) => {
             if waits(&answer) {
-                answer.text.push_str(AGAIN);
+                answer.text.push_str(&again_after_yes(page));
             }
             return Ok(*answer);
         }
@@ -269,7 +290,7 @@ fn why_over(data: &Value) -> String {
         Some("maxSeconds") => {
             format!("one clip is at most {MOST_SECONDS} seconds. Film less in it")
         }
-        Some("windowClosed") => "the page's window closed".into(),
+        Some("windowClosed") => "its window closed".into(),
         Some("locked") => {
             "the Mac was locked, and a locked Mac gives no picture. Ask the person to unlock it, then film again".into()
         }

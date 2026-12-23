@@ -48,11 +48,12 @@ SWIFT_HELPERS = [
     ("kino-recorder", "13.0", []),
     ("kino-frames", "13.0", []),
     ("kino-browser", "14.0", []),
+    ("kino-apps", "14.0", []),
     ("kino-script-host", "14.0", ["-framework", "AppKit", "-framework", "WebKit", "-framework", "CoreGraphics", "-framework", "Foundation"]),
 ]
 
 BINARIES = ["ffmpeg", "ffprobe", "gifski"] + [name for name, _, _ in SWIFT_HELPERS]
-MANIFEST_SCHEMA = 8
+MANIFEST_SCHEMA = 9
 MAX_ARCHIVE_BYTES = 32 * 1024 * 1024
 MAX_KEY_BYTES = 1024 * 1024
 
@@ -512,6 +513,8 @@ def verify_bundle() -> None:
         expected_binaries.append("kino-script-host")
     if schema_version >= 8:
         expected_binaries.append("kino-browser")
+    if schema_version >= 9:
+        expected_binaries.append("kino-apps")
 
     bin_dir = OUTPUT_PATH / "bin"
     dep_map: dict[str, list[str]] = {}

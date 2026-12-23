@@ -8,6 +8,7 @@ use super::side::PanelRoom;
 use super::timeline::SHOT_STRIP_TOTAL_H;
 use super::{ActiveResize, KinoWorkspaceView, PanelResizeDrag, PanelResizeKind};
 use crate::input::ActiveTextField;
+use crate::shoot_strips::UNDER_H;
 use crate::stage::{
     FILM_SIDE, FILM_TOP, StageOptions, TRANSPORT_BELOW_H, render_stage_with_options, transport_row,
 };
@@ -246,6 +247,7 @@ impl KinoWorkspaceView {
         );
         let max_timeline_h = Geometry::max_timeline_height(viewport_h, 0.0, min_stage_h);
         let timeline_h = self.timeline_height(open_timeline_h, max_timeline_h, window);
+        let timeline_h = self.shoot_height(timeline_h, UNDER_H - TRANSPORT_BELOW_H);
 
         let show_drawer = self.state.drawer_open;
 
@@ -454,7 +456,7 @@ impl KinoWorkspaceView {
             };
             row = row.child(head.when(head_shown < 1.0, |el| el.opacity(head_shown)));
         }
-        row.children(self.title_pill(theme, viewport_w, shown, cx))
+        row.children(self.title_pill(theme, (viewport_w, left_col_w), shown, cx))
             .children(self.film_overlay(theme, (viewport_w, viewport_h), window, cx))
             .into_any_element()
     }
@@ -525,6 +527,7 @@ impl KinoWorkspaceView {
         );
         let max_timeline_h = Geometry::max_timeline_height(body_h, NARROW_GAP, 160.0);
         let timeline_h = self.timeline_height(open_timeline_h, max_timeline_h, window);
+        let timeline_h = self.shoot_height(timeline_h, UNDER_H - TRANSPORT_BELOW_H);
 
         self.redo_popover_anim.animate_popover(
             self.state.redo_popover_open,
@@ -577,8 +580,7 @@ impl KinoWorkspaceView {
                         .child(timeline_el),
                 )
                 .child(self.film_saving(theme, (col_w, timeline_h)))
-                .child(self.film_choices(theme, (col_w, timeline_h)))
-                .children(self.film_shoot(theme, (col_w, timeline_h)));
+                .child(self.film_choices(theme, (col_w, timeline_h)));
             if self.timeline_resizes() && keep >= 0.99 {
                 let splitter = self
                     .render_panel_splitter(
@@ -596,7 +598,11 @@ impl KinoWorkspaceView {
                     .h(px(Geometry::SPLITTER_HIT_PX * 0.5));
                 tl_box = tl_box.child(splitter);
             }
-            scroll_body = scroll_body.child(tl_box);
+            // The filming row has the transport row's place too, over the end of the stage.
+            let under_film = (col_w, timeline_h + NARROW_GAP + TRANSPORT_BELOW_H);
+            let shoot = self.film_shoot(theme, under_film);
+            let both = div().relative().flex_shrink_0().child(tl_box);
+            scroll_body = scroll_body.child(both.children(shoot));
         }
 
         if self.state.drawer_open && keep > 0.001 {
@@ -662,7 +668,7 @@ impl KinoWorkspaceView {
                 let head = self.floating_head(theme, 0.0, col_w, drawer_open, cx);
                 el.child(head.when(shown < 1.0, |el| el.opacity(shown)))
             })
-            .children(self.title_pill(&theme.over_picture(), viewport_w, shown, cx))
+            .children(self.title_pill(&theme.over_picture(), (viewport_w, col_w), shown, cx))
             .children(self.film_overlay(theme, (viewport_w, viewport_h), window, cx))
             .into_any_element()
     }

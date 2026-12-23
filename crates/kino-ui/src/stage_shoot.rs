@@ -1,43 +1,49 @@
-//! How it looks while kino films a web page: the page in the film's place with kino's pointer on
-//! it, and under it what kino does, the buttons that steer it and one strip per clip. What it
-//! shows comes from `shell_shoot.rs`.
+//! The big picture of the filming screen: the page kino films with its pointer on it, a filmed clip,
+//! or the place kino wants to film, in big letters. What it shows comes from `shell_shoot.rs`.
 
 use std::sync::Arc;
 
 use gpui::{
-    Bounds, BoxShadow, Corners, Div, FontWeight, Hsla, PathBuilder, Pixels, Point, RenderImage,
-    Role, SharedString, Stateful, canvas, div, linear_color_stop, linear_gradient, point,
-    prelude::*, px, size,
+    AnyElement, Bounds, BoxShadow, Div, FontWeight, Hsla, PathBuilder, Pixels, Point, RenderImage,
+    canvas, div, point, prelude::*, px, size,
 };
-use kino_agent::shoot_screen::{ShootButton, ShootNow, ShootScreen, ShootWish};
+use kino_agent::shoot_screen::ShootButton;
 
 use crate::cinema::{self, ButtonSize};
-use crate::motion::{presence, presence_w, text_swap};
-use crate::recorder_popover::format_clock;
-use crate::stage::{FILM_CORNER, FILM_SIDE, StageEvent, StageEventHandler};
+use crate::motion::{presence, presence_keep};
+use crate::stage::{FILM_CORNER, FilmEvent, StageEvent, StageEventHandler};
 use crate::theme::{KinoTheme, hexa};
-use crate::ui_rules::{ControlRole, claim_control};
 
-const ROW_H: f32 = 64.0;
-const STRIP_H: f32 = 104.0;
-const STRIP_GAP: f32 = 6.0;
-/// How far the line of the running clip stands out over and under its strip.
-const LINE_OUT: f32 = 8.0;
+/// Red while the camera runs, in both themes.
+pub const RECORDING: u32 = 0xd92c1cff;
+const FRAME: f32 = 3.0;
 const RING: f32 = 19.0;
-/// The length a clip is drawn with until it is filmed, in seconds.
-const PLANNED_SECS: f64 = 6.0;
 
-/// The page on the stage.
+/// The big picture.
 pub struct PagePart {
     /// Left, top, width and height on the stage.
     pub place: (f32, f32, f32, f32),
-    /// Its size in its own points.
+    /// Its size in its own points, without an app's title bar.
     pub page: (f64, f64),
     pub picture: Option<Arc<RenderImage>>,
     pub leaving: Option<(Arc<RenderImage>, f32)>,
     pub pointer: Option<Pointer>,
-    pub signs_in: bool,
+    /// The camera runs, and this is what it films.
+    pub records: bool,
+    /// The person is about to leave this page.
+    pub dims: bool,
+    pub words: Option<StageWords>,
     pub shadow: Vec<BoxShadow>,
+}
+
+/// What stands on the stage while there is no picture.
+#[derive(Clone, Debug, PartialEq)]
+pub enum StageWords {
+    Place {
+        place: String,
+        instead: Option<String>,
+    },
+    SignIn,
 }
 
 /// kino's pointer, in points of the page.
@@ -48,34 +54,6 @@ pub struct Pointer {
     pub aims: bool,
 }
 
-/// One clip of the shoot.
-pub struct Strip {
-    pub name: String,
-    pub seconds: Option<f64>,
-    pub picture: Option<Arc<RenderImage>>,
-    /// How much of it is done, while it is filmed.
-    pub runs: Option<f32>,
-}
-
-pub struct UnderPart {
-    pub screen: ShootScreen,
-    pub strips: Vec<Strip>,
-    /// The panel asks the person something.
-    pub asks: bool,
-    /// The person holds the whole video, and the camera with it.
-    pub held: bool,
-    /// There is a clip that can be filmed again.
-    pub again: bool,
-}
-
-fn blank(theme: &KinoTheme) -> Hsla {
-    hexa(if theme.mode.is_dark() {
-        0x0e151cff
-    } else {
-        0xffffff8c
-    })
-}
-
 pub fn page(part: PagePart, theme: &KinoTheme, shown: f32, on_event: &StageEventHandler) -> Div {
     let (x, y, w, h) = part.place;
     let whole = |image| {
@@ -83,7 +61,7 @@ pub fn page(part: PagePart, theme: &KinoTheme, shown: f32, on_event: &StageEvent
             .absolute()
             .inset_0()
     };
-    let (theme, done) = (*theme, on_event.clone());
+    let (theme, on_event) = (*theme, on_event.clone());
     div()
         .absolute()
         .left(px(x))
@@ -93,54 +71,128 @@ pub fn page(part: PagePart, theme: &KinoTheme, shown: f32, on_event: &StageEvent
         .rounded(px(FILM_CORNER))
         .opacity(shown)
         .shadow(part.shadow)
-        .bg(blank(&theme))
+        .bg(empty(&theme))
         .children(part.picture.map(whole))
         .children(part.leaving.map(|(old, left)| whole(old).opacity(left)))
+        .child(presence("shoot-dim", part.dims, |t| {
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(px(FILM_CORNER))
+                .bg(hexa(0x0a0e128c))
+                .opacity(t)
+        }))
         .children(part.pointer.map(|hand| {
             let scale = w / part.page.0.max(1.0) as f32;
             pointer(hand, scale)
         }))
-        .child(presence("shoot-sign-in", part.signs_in, move |t| {
-            sign_in(&theme, w, t, done)
+        .child(presence_keep("shoot-words", part.words, move |words, t| {
+            on_empty(&words, &theme, w, on_event)
+                .bg(empty(&theme))
+                .opacity(t)
+        }))
+        .child(presence("shoot-frame", part.records, |t| {
+            div()
+                .absolute()
+                .inset(px(-FRAME))
+                .rounded(px(FILM_CORNER + FRAME))
+                .border_3()
+                .border_color(hexa(RECORDING))
+                .opacity(t)
         }))
 }
 
-/// The page is in kino's own browser window now, where the person signs in.
-fn sign_in(theme: &KinoTheme, w: f32, t: f32, on_event: StageEventHandler) -> Div {
+/// The stage with nothing on it. No page shows through.
+fn empty(theme: &KinoTheme) -> Hsla {
+    hexa(if theme.mode.is_dark() {
+        0x0a0e12ff
+    } else {
+        0xf3f6f8ff
+    })
+}
+
+/// How big `words` are on a stage `w` wide, so that a long address still fits.
+fn big_size(words: &str, w: f32) -> f32 {
+    let fits = (w - 48.0) / (0.6 * words.chars().count().max(1) as f32);
+    fits.min(w * 0.0524).clamp(18.0, 56.0)
+}
+
+fn on_empty(words: &StageWords, theme: &KinoTheme, w: f32, on_event: StageEventHandler) -> Div {
+    let says = crate::reach::says;
+    let big = |words: &str| {
+        div()
+            .max_w_full()
+            .text_size(px(big_size(words, w)))
+            .line_height(gpui::relative(1.2))
+            .font_weight(FontWeight::SEMIBOLD)
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .child(says(words.to_string()))
+    };
+    let under = |words: String| {
+        div()
+            .mt(px(5.0))
+            .text_size(px(18.0))
+            .font_weight(FontWeight::MEDIUM)
+            .child(says(words))
+    };
+    let lines: Vec<AnyElement> = match words {
+        StageWords::Place { place, instead } => {
+            let old = instead
+                .as_ref()
+                .map(|old| under(format!("Instead of {old}")));
+            let old = old.map(IntoElement::into_any_element);
+            std::iter::once(big(place).into_any_element())
+                .chain(old)
+                .collect()
+        }
+        StageWords::SignIn => vec![
+            big("Sign in, then press Done").into_any_element(),
+            under("Nothing is filmed, and kino can't see the page.".into()).into_any_element(),
+            sign_in_buttons(theme, on_event).into_any_element(),
+        ],
+    };
     div()
         .absolute()
         .inset_0()
         .rounded(px(FILM_CORNER))
-        .bg(blank(theme))
-        .opacity(t)
         .flex()
         .flex_col()
         .items_center()
         .justify_center()
-        .gap(px(14.0))
+        .gap(px(12.0))
         .px(px(24.0))
         .text_center()
         .text_color(cinema::ink(theme))
+        .children(lines)
+}
+
+/// The page is in kino's own browser window now, where the person signs in.
+fn sign_in_buttons(theme: &KinoTheme, on_event: StageEventHandler) -> Div {
+    let button = |id: &'static str, label: &'static str, event: FilmEvent| {
+        let on_event = on_event.clone();
+        cinema::button(id, label, theme)
+            .size(ButtonSize::Large)
+            .on_click(move |_, _, _| on_event(StageEvent::Film(event.clone())))
+    };
+    div()
+        .mt(px(12.0))
+        .flex()
+        .gap(px(10.0))
         .child(
-            div()
-                .text_size(px((w * 0.05).clamp(24.0, 42.0)))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(crate::reach::says("Sign in, then press Done")),
+            button("shoot-sign-in-window", "Show window", FilmEvent::ShowSignIn)
+                .width(130.0)
+                .spoken("Show the window to sign in"),
         )
-        .child(div().text_size(px(17.0)).child(crate::reach::says(
-            "Nothing is filmed, and kino can't see the page.",
-        )))
         .child(
-            div().mt(px(14.0)).child(
-                cinema::button("shoot-signed-in", "Done", theme)
-                    .size(ButtonSize::Large)
-                    .width(132.0)
-                    .lit(0.9)
-                    .spoken("Done, I am signed in")
-                    .on_click(move |_, _, _| {
-                        on_event(StageEvent::SteerShoot(ShootButton::SignedIn));
-                    }),
-            ),
+            button(
+                "shoot-signed-in",
+                "Done",
+                FilmEvent::Steer(ShootButton::SignedIn),
+            )
+            .width(120.0)
+            .lit(0.9)
+            .spoken("Done, I am signed in"),
         )
 }
 
@@ -220,8 +272,8 @@ fn way_to_ring(
     if far <= RING + 4.0 {
         return None;
     }
-    // Beside the middle of the way, by a fifth of its length.
-    let bend = (dx * 0.5 - dy * 0.2, dy * 0.5 + dx * 0.2);
+    // Beside the middle of the way, by a third of its length.
+    let bend = (dx * 0.5 - dy * 0.34, dy * 0.5 + dx * 0.34);
     let (bx, by) = (dx - bend.0, dy - bend.1);
     let left = 1.0 - RING / bx.hypot(by).max(RING);
     let end = (bend.0 + bx * left, bend.1 + by * left);
@@ -229,340 +281,16 @@ fn way_to_ring(
     Some((at, place(bend), place(end)))
 }
 
-/// What the row under the page says first.
-fn head(part: &UnderPart) -> &'static str {
-    let screen = &part.screen;
-    if screen.wish == Some(ShootWish::Stop) {
-        return "Stopping";
-    }
-    if screen.now == ShootNow::SigningIn || part.asks {
-        return "Waiting for you";
-    }
-    match (screen.now, screen.wish) {
-        (ShootNow::Filming, Some(ShootWish::Pause)) if !screen.held => "Pausing",
-        (_, Some(ShootWish::Pause)) => "Paused",
-        _ if part.held => "Paused",
-        (ShootNow::Filming, _) => "Filming",
-        _ => "Getting ready",
-    }
-}
-
-/// What a screen reader says when the shoot goes on to something else.
-pub fn spoken(screen: &ShootScreen) -> String {
-    match (screen.now, &screen.clip) {
-        (ShootNow::SigningIn, _) => {
-            "Sign in in kino's browser window, then press Done. Nothing is filmed.".into()
-        }
-        (ShootNow::Filming, Some(clip)) => format!("Filming {clip}."),
-        _ => format!("Getting ready to film {}.", address(&screen.url)),
-    }
-}
-
-/// The site as people say it, without `https://` and the page's own path.
-pub fn address(url: &str) -> String {
-    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    rest[..end].trim_start_matches("www.").to_string()
-}
-
-/// The left edge and the width of every strip in a row `w` wide.
-fn strip_places(seconds: &[Option<f64>], w: f32) -> Vec<(f32, f32)> {
-    // A very short or long clip still leaves room for the names of the others.
-    let share = |secs: &Option<f64>| secs.unwrap_or(PLANNED_SECS).clamp(3.0, 15.0) as f32;
-    let all: f32 = seconds.iter().map(share).sum();
-    let room = (w - STRIP_GAP * seconds.len().saturating_sub(1) as f32).max(0.0);
-    let mut x = 0.0;
-    (seconds.iter())
-        .map(|secs| {
-            let place = (x, room * share(secs) / all);
-            x += place.1 + STRIP_GAP;
-            place
-        })
-        .collect()
-}
-
-pub fn under(
-    part: &UnderPart,
-    theme: &KinoTheme,
-    (w, h): (f32, f32),
-    shown: f32,
-    on_event: &StageEventHandler,
-) -> Div {
-    let strip_h = (h - ROW_H - LINE_OUT - 14.0).min(STRIP_H);
-    let inside = w - 2.0 * FILM_SIDE;
-    let seconds: Vec<_> = part.strips.iter().map(|strip| strip.seconds).collect();
-    let places = strip_places(&seconds, inside);
-    let strips = (part.strips.iter().zip(places))
-        .map(|(one, (x, w))| strip(one, theme, (w, strip_h)).left(px(x)));
-    div()
-        .absolute()
-        .left_0()
-        .bottom_0()
-        .w(px(w))
-        .h(px(h))
-        .px(px(FILM_SIDE))
-        .opacity(shown)
-        .occlude()
-        .text_color(cinema::ink(theme))
-        .child(row(part, theme, inside, on_event))
-        .when(strip_h >= 44.0, |el| {
-            el.child(
-                div()
-                    .relative()
-                    .w(px(inside))
-                    .h(px(strip_h))
-                    .children(strips),
-            )
-        })
-}
-
-fn row(part: &UnderPart, theme: &KinoTheme, w: f32, on_event: &StageEventHandler) -> Div {
-    claim_control(ControlRole::SteerFilming, "stage_shoot");
-    let screen = &part.screen;
-    let stops = screen.wish == Some(ShootWish::Stop);
-    let steers = screen.now != ShootNow::SigningIn && !part.asks && !stops;
-    let paused = screen.wish == Some(ShootWish::Pause) || part.held;
-    let filming = screen.now == ShootNow::Filming;
-    // Beside a narrow page there is no room for whole words.
-    let short = w < 460.0;
-    let doing = if steers && !short {
-        screen.doing.clone()
-    } else {
-        String::new()
-    };
-    let again = screen.wish == Some(ShootWish::Again);
-    let button = {
-        let (theme, on_event) = (*theme, on_event.clone());
-        move |id: &'static str, label: &'static str, press: ShootButton, off: bool| {
-            let on_event = on_event.clone();
-            cinema::button(id, label, &theme)
-                .size(ButtonSize::Medium)
-                .disabled(off)
-                .on_click(move |_, _, _| on_event(StageEvent::SteerShoot(press)))
-        }
-    };
-    let (pause, retake, stop) = (button.clone(), button.clone(), button);
-    div()
-        .h(px(ROW_H))
-        .flex()
-        .items_center()
-        .gap(px(8.0))
-        .child(
-            div()
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .text_size(px(20.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(text_swap("shoot-head", head(part)).spoken())
-                .when(filming && !stops, |el| {
-                    el.child(div().min_w(px(40.0)).child(format_clock(screen.seconds)))
-                }),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .ml(px(10.0))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_size(px(15.0))
-                .font_weight(FontWeight::MEDIUM)
-                .child(text_swap("shoot-doing", doing)),
-        )
-        .child(presence_w("shoot-pause", steers, move |t| {
-            let (label, press) = if paused {
-                ("Go on", ShootButton::GoOn)
-            } else {
-                ("Pause", ShootButton::Pause)
-            };
-            div()
-                .debug_selector(|| "shoot-pause".into())
-                .opacity(t)
-                .child(pause("shoot-pause-button", label, press, false).width(84.0))
-        }))
-        .child(presence_w(
-            "shoot-again",
-            steers && (filming || part.again),
-            move |t| {
-                div().opacity(t).child(
-                    retake(
-                        "shoot-again-button",
-                        if short { "Again" } else { "Film it again" },
-                        ShootButton::Again,
-                        again,
-                    )
-                    .spoken("Film it again"),
-                )
-            },
-        ))
-        .child(
-            stop(
-                "shoot-stop-button",
-                if short { "Stop" } else { "Stop filming" },
-                ShootButton::Stop,
-                stops,
-            )
-            .spoken("Stop filming"),
-        )
-}
-
-fn strip(part: &Strip, theme: &KinoTheme, (w, h): (f32, f32)) -> Stateful<Div> {
-    let runs = part.runs;
-    let over_picture = part.picture.is_some() || runs.is_some();
-    let ink = if over_picture {
-        gpui::white()
-    } else {
-        cinema::ink(theme)
-    };
-    let fills = runs.unwrap_or(1.0).clamp(0.0, 1.0) * w;
-    let ground: Hsla = if over_picture {
-        hexa(0x0e151cff)
-    } else {
-        blank(theme)
-    };
-    let shade = linear_gradient(
-        180.0,
-        linear_color_stop(gpui::black().opacity(0.0), 0.35),
-        linear_color_stop(gpui::black().opacity(0.72), 1.0),
-    );
-    let spoken = match (part.seconds, runs) {
-        (_, Some(_)) => format!("{}, filming now", part.name),
-        (Some(secs), None) => format!("{}, filmed, {}", part.name, clip_clock(secs)),
-        (None, None) => format!("{}, not filmed yet", part.name),
-    };
-    div()
-        .id(SharedString::from(format!("strip {}", part.name)))
-        .role(Role::Image)
-        .aria_label(spoken)
-        .absolute()
-        .top_0()
-        .w(px(w))
-        .h(px(h))
-        .rounded(px(FILM_CORNER))
-        .bg(ground)
-        .children(part.picture.clone().map(|picture| {
-            div()
-                .absolute()
-                .left_0()
-                .top_0()
-                .w(px(fills))
-                .h(px(h))
-                .overflow_hidden()
-                .child(
-                    film_of(picture)
-                        .absolute()
-                        .left_0()
-                        .top_0()
-                        .w(px(w))
-                        .h(px(h)),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top_0()
-                        .w(px(w))
-                        .h(px(h))
-                        .rounded(px(FILM_CORNER))
-                        .bg(shade),
-                )
-        }))
-        .child(
-            div()
-                .absolute()
-                .left(px(12.0))
-                .right(px(12.0))
-                .bottom(px(9.0))
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .text_size(px(15.0))
-                .line_height(px(20.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(ink)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .child(part.name.clone()),
-                )
-                // In a narrow strip the name needs the room.
-                .children((part.seconds.filter(|_| runs.is_none() && w >= 150.0)).map(clip_clock)),
-        )
-        .children(runs.map(|_| {
-            div()
-                .absolute()
-                .left(px((fills - 1.0).max(0.0)))
-                .top(px(-LINE_OUT))
-                .w(px(2.0))
-                .h(px(h + 2.0 * LINE_OUT))
-                .rounded(px(1.0))
-                .bg(cinema::ink(theme))
-                // Dark on the dark part of the strip, it would not be seen.
-                .when(!theme.mode.is_dark(), |el| {
-                    el.shadow(vec![
-                        BoxShadow::new(px(0.0), px(0.0), gpui::white().opacity(0.9))
-                            .spread_radius(px(1.0)),
-                    ])
-                })
-        }))
-}
-
-fn clip_clock(secs: f64) -> String {
-    format_clock(secs.max(0.0).round() as u64)
-}
-
-/// The picture side by side, as often as it fits.
-fn film_of(image: Arc<RenderImage>) -> Div {
-    div().child(
-        canvas(
-            |_, _, _| (),
-            move |bounds, (), window, _| {
-                let own = image.size(0);
-                let aspect = own.width.0 as f32 / own.height.0.max(1) as f32;
-                let step = (bounds.size.height * aspect).max(px(24.0));
-                let mut left = px(0.0);
-                while left < bounds.size.width {
-                    let w = step.min(bounds.size.width - left);
-                    let part = Bounds::new(
-                        bounds.origin + point(left, px(0.0)),
-                        size(w, bounds.size.height),
-                    );
-                    let (first, last) = (left == px(0.0), left + step >= bounds.size.width);
-                    let round = |on: bool| px(if on { FILM_CORNER } else { 0.0 });
-                    let corners = Corners {
-                        top_left: round(first),
-                        bottom_left: round(first),
-                        top_right: round(last),
-                        bottom_right: round(last),
-                    };
-                    let place = crate::timeline_paint::cover(part, &image);
-                    let _ = window.paint_image(part, place, corners, image.clone(), 0, false);
-                    left += step;
-                }
-            },
-        )
-        .size_full(),
-    )
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{RING, STRIP_GAP, strip_places, way_to_ring};
+    use super::{RING, big_size, way_to_ring};
     use gpui::{point, px};
 
     #[test]
-    fn strips_fill_the_row_and_longer_clips_are_wider() {
-        let places = strip_places(&[Some(4.0), Some(8.0), None], 900.0);
-        assert!(places[1].1 > places[2].1 && places[2].1 > places[0].1);
-        let (x, w) = places[2];
-        assert!((x + w - 900.0).abs() < 0.1, "{places:?}");
-        assert!((places[1].0 - places[0].1 - STRIP_GAP).abs() < 0.1);
+    fn a_long_address_gets_smaller_letters() {
+        assert_eq!(big_size("localhost:4321", 860.0), 860.0 * 0.0524);
+        let long = big_size("a-very-long-name-of-a-site.staging.example.com", 860.0);
+        assert!((18.0..40.0).contains(&long), "{long}");
     }
 
     #[test]
