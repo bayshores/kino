@@ -740,7 +740,14 @@ final class Apps {
     put(window, size: size)
     if app.isActive, !wanted { before?.activate() }
     guard let place = frame(window), isAway(place) else { throw Refusal("\(copy.name) does not let its window be moved away, so filming it would cover the person's work. Ask them to open it themselves; kino then films it where it stands.") }
-    guard let number = filmed.findNumber() else { throw Refusal("The window of \(copy.name) cannot be filmed: macOS does not list it.") }
+    // The list of windows on the screen shows the new size a moment later than the app does.
+    var number = filmed.findNumber()
+    let asked = Date()
+    while number == nil, Date().timeIntervalSince(asked) < 1, !isLeaving() {
+      await pause(0.02)
+      number = filmed.findNumber()
+    }
+    guard let number else { throw Refusal("The window of \(copy.name) cannot be filmed: macOS does not list it.") }
     filmed.number = number
     return filmed
   }
