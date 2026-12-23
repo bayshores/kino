@@ -68,6 +68,8 @@ stays theirs. A video about an app with no footage starts here (`status` says so
   send the step again, or only the actions the answer names: another press first ends that yes.
   In an app a choice from a menu (`select`), Enter in a field and Backspace outside one can ask
   too. Mark one kino cannot know by its name (`click`, `key`, `select`): `{click:"Continue", risky:true}`.
+- In an app, `select` opens the menu for a moment and that takes the keyboard, so it waits until the
+  person stops typing. Menus are not in the film; a dialog inside the window is.
 - The person watches in kino, where they can pause, have the clip filmed again (kino does it; an
   app you bring back to its start, then send the take again) or stop. Stop ends the shoot and
   keeps the finished clips; the next shoot asks them again. A message from them ends a `do` or

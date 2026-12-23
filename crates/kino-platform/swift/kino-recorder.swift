@@ -344,6 +344,16 @@ struct GivenEvent {
   }
 }
 
+/// Every pixel is black. It stops at the first one that is not, so a normal picture costs nothing.
+func isBlack(_ picture: CVPixelBuffer) -> Bool {
+  CVPixelBufferLockBaseAddress(picture, .readOnly)
+  defer { CVPixelBufferUnlockBaseAddress(picture, .readOnly) }
+  guard let light = CVPixelBufferGetBaseAddressOfPlane(picture, 0) else { return false }
+  let row = CVPixelBufferGetBytesPerRowOfPlane(picture, 0), width = CVPixelBufferGetWidthOfPlane(picture, 0)
+  let black = [UInt8](repeating: 16, count: width)
+  return (0..<CVPixelBufferGetHeightOfPlane(picture, 0)).allSatisfy { memcmp(light + $0 * row, black, width) == 0 }
+}
+
 // MARK: - Live picture
 
 // The C function shm_open takes a changing number of arguments, which Swift cannot call. This is
@@ -614,6 +624,7 @@ final class Recording: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Se
   var firstMove: [String: Any]? = nil
   var lastSample: CMSampleBuffer? = nil
   var lastSampleTime = CMTime.zero
+  var blackSince: CMTime? = nil
   var holder: DispatchSourceTimer? = nil
   // The newest captured picture (also while paused) and who wants a small copy; only on mediaQueue.
   var newest: CVPixelBuffer? = nil
@@ -728,6 +739,7 @@ final class Recording: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Se
       if options.top > 0 {
         guard regionPoints.height >= 16 else { throw RecorderError(code: "target", message: "top leaves less than 16 points of the window (\(Int(window.frame.height)) points high).") }
         config.sourceRect = belowTop(CGRect(origin: .zero, size: window.frame.size))
+        if #available(macOS 14.2, *) { config.includeChildWindows = false }
       }
       if let display = content.displays.first(where: { $0.frame.intersects(window.frame) }) { displayID = display.displayID }
       let app = window.owningApplication
@@ -856,6 +868,15 @@ final class Recording: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Se
     if let copy = retimed(last, minus: .zero, at: next), input.append(copy) { lastSampleTime = next }
   }
 
+  /// A menu that opens from a dialog can still turn the picture black (`followDialogs`): the picture
+  /// before it stays. After two seconds of black it is what the app shows.
+  func isMenuGap(_ sample: CMSampleBuffer) -> Bool {
+    guard let picture = CMSampleBufferGetImageBuffer(sample), isBlack(picture) else { blackSince = nil; return false }
+    let now = CMSampleBufferGetPresentationTimeStamp(sample), since = blackSince ?? now
+    blackSince = since
+    return CMTimeSubtract(now, since).seconds < 2
+  }
+
   /// Starts or stops the live picture. A still screen sends nothing new, so the newest picture goes first.
   func watch(_ live: LivePicture?) {
     mediaQueue.async { [self] in
@@ -869,6 +890,7 @@ final class Recording: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Se
     if type == .screen {
       guard let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
             let raw = attachments.first?[.status] as? Int, SCFrameStatus(rawValue: raw) == .complete else { return }
+      if options.top > 0, isMenuGap(sample) { return }
       // Before the pause check: a paused recording still shows its picture.
       if let picture = CMSampleBufferGetImageBuffer(sample) { newest = picture; live?.offer(picture) }
     }
@@ -1029,6 +1051,7 @@ final class Recording: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Se
     let resized = abs(rect.width - region.width) > 0.5 || abs(rect.height - region.height) > 0.5
     region = rect
     lock.unlock()
+    if options.top > 0 { followDialogs(of: window, id: id, owner: info.first?[kCGWindowOwnerPID as String] as? Int) }
     guard resized else { return }
     record("window", ["width": round1(rect.width), "height": round1(rect.height)])
     guard options.top > 0 else { return }
@@ -1036,6 +1059,23 @@ final class Recording: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Se
     stream?.updateConfiguration(config) { [weak self] error in
       guard let self, let error else { return }
       Task { _ = await self.stop(reason: "error", error: "The window changed its size, and its top could not be left out any more: \(error.localizedDescription)") }
+    }
+  }
+
+  /// With the title bar left out, a menu that opens beside the window would move or blacken the
+  /// picture: macOS captures the area of both. So only what lies inside the window, a dialog, is in it.
+  func followDialogs(of window: CGRect, id: Int, owner: Int?) {
+    guard #available(macOS 14.2, *), let owner, let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else { return }
+    let dialog = all.contains { one in
+      guard one[kCGWindowOwnerPID as String] as? Int == owner, one[kCGWindowNumber as String] as? Int != id,
+            let bounds = one[kCGWindowBounds as String] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: bounds) else { return false }
+      return frame.width >= 100 && frame.height >= 60 && window.insetBy(dx: -1, dy: -1).contains(frame)
+    }
+    guard dialog != config.includeChildWindows else { return }
+    config.includeChildWindows = dialog
+    // Not taken: it is asked again at the next look.
+    stream?.updateConfiguration(config) { [weak self] error in
+      if error != nil { DispatchQueue.main.async { self?.config.includeChildWindows = !dialog } }
     }
   }
 
