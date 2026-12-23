@@ -646,16 +646,8 @@ impl HomeShelf {
     /// Sends the pictures to the row, or back to floating, one a little after the other.
     fn line_up(&mut self, state: &AppState, now: Instant, reduce: bool) {
         if self.open {
-            let known = |id: &str| self.row().any(|item| item.id == id);
-            if self.focus.as_deref().is_none_or(|id| !known(id)) {
-                self.focus = Some(state.project.id.clone())
-                    .filter(|id| known(id))
-                    .or_else(|| self.row().next().map(|item| item.id.clone()));
-            }
-            self.grow_focused(now);
             // The row is built where it will stand; the pictures fly to it.
-            self.rest_focused(now);
-            self.anchor_x.snap(self.anchor_x.target());
+            self.build_row(state, now);
         } else {
             self.float_again();
         }
@@ -672,13 +664,39 @@ impl HomeShelf {
         }
     }
 
+    /// Puts the row at its resting place around the large picture: the one it had, else the open
+    /// video, else the first.
+    fn build_row(&mut self, state: &AppState, now: Instant) {
+        let known = |id: &str| self.row().any(|item| item.id == id);
+        if self.focus.as_deref().is_none_or(|id| !known(id)) {
+            self.focus = Some(state.project.id.clone())
+                .filter(|id| known(id))
+                .or_else(|| self.row().next().map(|item| item.id.clone()));
+        }
+        self.grow_focused(now);
+        self.rest_focused(now);
+        self.anchor_x.snap(self.anchor_x.target());
+    }
+
     /// The row stands (or the pictures float) from the first frame of a page that comes in, so a
-    /// video's picture flies to a place that keeps still.
-    pub(crate) fn settle(&mut self, open: bool) {
+    /// video's picture flies to a place that keeps still. Nothing on another page keeps the shelf
+    /// up to date, so the videos and the `window` are read again here.
+    pub(crate) fn settle(&mut self, state: &AppState, window: (f32, f32), now: Instant) {
+        self.window = window;
+        let open = state.home_vault_open;
+        // Shut while the videos are read: one that is new does not fade in, and none takes over
+        // as the large one.
+        self.open = false;
+        self.sync_items(state, open, now, true);
         self.open = open;
+        if open {
+            self.build_row(state, now);
+        }
         for item in &mut self.items {
             item.line.snap(if open { 1.0 } else { 0.0 });
             item.due = None;
+            item.big.snap(item.big.target());
+            item.shown.snap(item.shown.target());
         }
     }
 

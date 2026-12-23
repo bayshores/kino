@@ -28,8 +28,19 @@ pub(super) fn poster_place(project_id: &str) -> Option<Bounds<Pixels>> {
     crate::motion::place_on_screen(&card_picture_key(project_id))
 }
 
+/// Where the person was in a video when they went to look at all projects.
+pub(super) struct EditorPlace {
+    project: String,
+    stage: StageMode,
+    drawer_open: bool,
+    timeline_open: bool,
+    /// `auto_timeline_applied` and `timeline_user_toggled`.
+    timeline_kept: (bool, bool),
+}
+
 impl KinoWorkspaceView {
     pub(super) fn enter_new_video(&mut self, cx: &mut Context<Self>) {
+        self.editor_left = None;
         if self.state.settings.stage_mode == StageBackgroundMode::Rotate {
             let themes = kino_schema::builtin_stage_themes();
             if let Some(next_theme) = kino_schema::next_stage_edition(
@@ -229,13 +240,59 @@ impl KinoWorkspaceView {
         }
     }
 
-    /// Every way to "all projects" ends here: Home, with its pictures lined up.
+    /// Every way to "all projects" ends here: Home, with its pictures lined up. From a video the
+    /// row stands around that one, and `go_your_video` leads back to it.
     pub(super) fn go_projects(&mut self, cx: &mut Context<Self>) {
         self.state.overlay = OverlayState::None;
+        let from_video = self.state.stage_mode != StageMode::NewVideo;
+        let left = if from_video {
+            Some(EditorPlace {
+                project: self.state.project.id.clone(),
+                stage: self.state.stage_mode,
+                drawer_open: self.state.drawer_open,
+                timeline_open: self.state.timeline_open,
+                timeline_kept: (self.auto_timeline_applied, self.timeline_user_toggled),
+            })
+        } else {
+            self.editor_left.take()
+        };
         if !self.on_home() {
             self.enter_new_video(cx);
         }
-        self.open_project_row(None);
+        self.editor_left = left;
+        let video = from_video.then(|| self.state.project.id.clone());
+        self.open_project_row(video.as_deref());
+        self.sync_ambient_player(cx);
+    }
+
+    /// Whether the person came to Home from the open video to look at all projects.
+    pub(super) fn can_go_back_to_video(&self) -> bool {
+        self.state.stage_mode == StageMode::NewVideo
+            && (self.editor_left.as_ref()).is_some_and(|left| left.project == self.state.project.id)
+    }
+
+    /// Back to the video, as it was left when the person came to Home for all projects.
+    pub(super) fn go_your_video(&mut self, cx: &mut Context<Self>) {
+        self.state.overlay = OverlayState::None;
+        self.state.screen = AppScreen::YourVideo;
+        if self.can_go_back_to_video()
+            && let Some(left) = self.editor_left.take()
+        {
+            self.close_tools(false);
+            self.set_new_video_popover(NewVideoPopover::None);
+            self.close_project_row();
+            // Space plays the video now; it no longer types in Home's prompt.
+            self.active_field = ActiveTextField::None;
+            // The question on the stage may have been answered or replaced meanwhile.
+            self.state.stage_mode = match (left.stage, &self.state.decision) {
+                (StageMode::Decision(_), Some(open)) => StageMode::Decision(open.kind),
+                (StageMode::Decision(_), None) => StageMode::Live,
+                (stage, _) => stage,
+            };
+            self.state.drawer_open = left.drawer_open;
+            self.state.timeline_open = left.timeline_open;
+            (self.auto_timeline_applied, self.timeline_user_toggled) = left.timeline_kept;
+        }
         self.sync_ambient_player(cx);
     }
 
@@ -367,8 +424,9 @@ impl KinoWorkspaceView {
 mod tests {
     use super::*;
     use crate::overlays::OverlayEvent;
-    use crate::state::{AppState, GoProjects};
+    use crate::state::{AppState, CloseOverlay, GoProjects, GoSettings, GoYourVideo};
     use crate::theme::BundledFonts;
+    use crate::topbar::TopbarEvent;
 
     #[gpui::test]
     fn every_way_to_all_projects_ends_at_the_row_on_home(cx: &mut gpui::TestAppContext) {
@@ -399,5 +457,143 @@ mod tests {
                 });
             });
         }
+    }
+
+    /// A video on the stage of a 1440 x 940 window, with eight others beside it.
+    fn editor(
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        gpui::Entity<KinoWorkspaceView>,
+        &mut gpui::VisualTestContext,
+    ) {
+        let mut state = AppState::demo_populated();
+        state.projects = (0..9)
+            .map(|n| crate::state::ProjectMeta {
+                id: format!("row-{n}"),
+                title: format!("Video {n}"),
+                duration_secs: 20.0,
+                ..state.project.clone()
+            })
+            .collect();
+        state.project = state.projects[0].clone();
+        state.screen = AppScreen::YourVideo;
+        state.stage_mode = StageMode::Live;
+        state.decision = None;
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            KinoWorkspaceView::with_exact_state(state, BundledFonts::default(), None, cx)
+        });
+        cx.simulate_resize(gpui::size(gpui::px(1440.0), gpui::px(940.0)));
+        cx.refresh().ok();
+        (view, cx)
+    }
+
+    #[gpui::test]
+    fn the_open_video_stands_first_in_the_row_that_comes_in(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = editor(cx);
+        type Change = fn(&mut KinoWorkspaceView, &mut Context<KinoWorkspaceView>) -> &'static str;
+        let changes: [Change; 3] = [
+            |_, _| "row-0",
+            // From the row, where the pointer made the fourth picture the large one.
+            |v, cx| {
+                v.home_shelf.point_at("row-3", crate::motion::now());
+                v.handle_projects_event(ProjectsEvent::OpenProject("row-3".into()), cx);
+                "row-3"
+            },
+            // From the menu under the title, which the row knows nothing of.
+            |v, cx| {
+                v.handle_overlay_event(OverlayEvent::SwitchProject("row-5".into()), cx);
+                "row-5"
+            },
+        ];
+        for change in changes {
+            let open = view.update(cx, |v, cx| {
+                cx.notify();
+                change(v, cx)
+            });
+            cx.refresh().ok();
+            view.update_in(cx, |v, window, cx| {
+                v.on_go_projects(&GoProjects, window, cx)
+            });
+            cx.refresh().ok();
+            view.read_with(cx, |v, _| {
+                assert_eq!(v.home_shelf.focused(), Some(open));
+                let place = v.home_shelf.place_of(open).expect("the open video");
+                // The row's margin, and the large picture's width.
+                assert!((f32::from(place.left()) - 48.0).abs() < 1.0, "{place:?}");
+                assert!((f32::from(place.size.width) - 440.0).abs() < 1.0);
+                let whole = v.state.projects.iter().filter(|p| {
+                    let place = v.home_shelf.place_of(&p.id);
+                    place
+                        .is_some_and(|p| f32::from(p.left()) > 0.0 && f32::from(p.right()) < 1440.0)
+                });
+                assert_eq!(whole.count(), 4);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn the_row_opened_from_a_video_leads_back_to_where_the_person_was(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, cx) = editor(cx);
+        type Way = fn(&mut KinoWorkspaceView, &mut Window, &mut Context<KinoWorkspaceView>);
+        let back: [Way; 4] = [
+            |v, window, cx| v.on_close_overlay(&CloseOverlay, window, cx),
+            |v, window, cx| v.on_go_your_video(&GoYourVideo, window, cx),
+            |v, window, cx| v.handle_topbar_event(TopbarEvent::GoYourVideo, window, cx),
+            // Over Settings and back to the row: Escape takes one step at a time.
+            |v, window, cx| {
+                v.on_go_settings(&GoSettings, window, cx);
+                v.on_close_overlay(&CloseOverlay, window, cx);
+                assert!(v.on_home() && v.state.home_vault_open);
+                v.on_go_projects(&GoProjects, window, cx);
+                v.on_close_overlay(&CloseOverlay, window, cx);
+            },
+        ];
+        for way in back {
+            view.update_in(cx, |v, window, cx| {
+                v.state.stage_mode = StageMode::Storyboard;
+                v.state.playhead_secs = 3.5;
+                v.state.seen_rev = 1;
+                v.state.drawer_open = true;
+                v.state.timeline_open = false;
+                v.timeline_user_toggled = true;
+                v.on_go_projects(&GoProjects, window, cx);
+            });
+            cx.refresh().ok();
+            view.update_in(cx, |v, window, cx| {
+                assert!(v.on_home() && v.can_go_back_to_video());
+                way(v, window, cx);
+            });
+            cx.refresh().ok();
+            view.read_with(cx, |v, _| {
+                assert_eq!(v.state.screen, AppScreen::YourVideo);
+                assert_eq!(v.state.stage_mode, StageMode::Storyboard);
+                assert_eq!(v.state.playhead_secs, 3.5);
+                assert_eq!(v.state.seen_rev, 1);
+                assert!(v.state.drawer_open && !v.state.timeline_open);
+                assert!(!v.state.home_vault_open);
+            });
+        }
+
+        // The button says so on the row, and not on a Home that was opened for a new video.
+        cx.simulate_accessibility_activation();
+        let says_back = |cx: &mut gpui::VisualTestContext| {
+            let tree = cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.debug_a11y_tree_json()
+            });
+            tree.expect("a tree").contains("Back to video")
+        };
+        view.update_in(cx, |v, window, cx| {
+            v.on_go_projects(&GoProjects, window, cx)
+        });
+        assert!(says_back(cx));
+        view.update_in(cx, |v, window, cx| {
+            v.handle_overlay_event(OverlayEvent::NewVideo, cx);
+            v.on_go_your_video(&GoYourVideo, window, cx);
+            assert!(v.on_home());
+        });
+        assert!(!says_back(cx));
     }
 }

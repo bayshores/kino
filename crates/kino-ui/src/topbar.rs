@@ -266,12 +266,14 @@ where
 }
 
 /// The strip over Home and Settings: a way Home at the left (not on Home
-/// itself), and at the right a running export, the way back to the video and Settings.
+/// itself), and at the right a running export, the way back to the video and Settings. Home has a
+/// way back only when the person came from a video (`from_video`).
 pub fn render_page_strip<F>(
     state: &AppState,
     theme: &KinoTheme,
     window_w: f32,
     fullscreen: bool,
+    from_video: bool,
     on_event: F,
 ) -> AnyElement
 where
@@ -295,19 +297,18 @@ where
         }
         // The progress eases in and out, so Back to video slides instead of jumping.
         let (strip_theme, on_render) = (*theme, on_event.clone());
+        right = right.child(presence_keep(
+            "topbar-render-in",
+            state.voice.active_render.clone(),
+            move |render, t| render_export_progress(&render, &strip_theme, on_render).opacity(t),
+        ));
+    }
+    if !on_home || from_video {
         let on_back = on_event.clone();
-        right = right
-            .child(presence_keep(
-                "topbar-render-in",
-                state.voice.active_render.clone(),
-                move |render, t| {
-                    render_export_progress(&render, &strip_theme, on_render).opacity(t)
-                },
-            ))
-            .child(
-                button("topbar-your-video", "Back to video", theme)
-                    .on_click(move |_, window, cx| on_back(TopbarEvent::GoYourVideo, window, cx)),
-            );
+        right = right.child(
+            button("topbar-your-video", "Back to video", theme)
+                .on_click(move |_, window, cx| on_back(TopbarEvent::GoYourVideo, window, cx)),
+        );
     }
     if !in_settings {
         claim_control(ControlRole::SettingsAccess, "topbar-settings");

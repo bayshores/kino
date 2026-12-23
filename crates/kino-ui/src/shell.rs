@@ -397,6 +397,8 @@ pub struct KinoWorkspaceView {
     page_move: Option<PageMove>,
     /// What opened a video, set by the click and used on the next frame.
     page_opening: Option<Opening>,
+    /// The place in the video to go back to from the row of all projects.
+    editor_left: Option<home::EditorPlace>,
     /// Where the last frame drew the stage's picture, if it did.
     stage_film: Option<pages::StageFilm>,
     /// The last export asked for (label, format, quality), to try the same again.
@@ -628,6 +630,7 @@ impl KinoWorkspaceView {
             drift_task: None,
             page_move: None,
             page_opening: None,
+            editor_left: None,
             stage_film: None,
             last_export: None,
             redo_popover_anim: AnimatedFloat::settled(
@@ -2249,9 +2252,7 @@ impl KinoWorkspaceView {
                         true
                     }
                     ("1", false) => {
-                        self.state.overlay = OverlayState::None;
-                        self.state.screen = AppScreen::YourVideo;
-                        self.sync_ambient_player(cx);
+                        self.go_your_video(cx);
                         true
                     }
                     ("t", false) => {
@@ -3163,11 +3164,7 @@ impl KinoWorkspaceView {
         cx: &mut Context<Self>,
     ) {
         match event {
-            TopbarEvent::GoYourVideo => {
-                self.state.overlay = OverlayState::None;
-                self.state.screen = AppScreen::YourVideo;
-                self.sync_ambient_player(cx);
-            }
+            TopbarEvent::GoYourVideo => self.go_your_video(cx),
             // The kino name always leads to one place: Home, with the videos panel closed.
             // The videos panel has its own way in (the bar at the bottom of Home).
             TopbarEvent::GoHome => {
@@ -6500,9 +6497,7 @@ impl KinoWorkspaceView {
     }
 
     fn on_go_your_video(&mut self, _: &GoYourVideo, _: &mut Window, cx: &mut Context<Self>) {
-        self.state.overlay = OverlayState::None;
-        self.state.screen = AppScreen::YourVideo;
-        self.sync_ambient_player(cx);
+        self.go_your_video(cx);
         cx.notify();
     }
 
@@ -6683,8 +6678,15 @@ impl KinoWorkspaceView {
                 self.state.settings.reduce_motion,
             );
             cx.notify();
-        } else if self.state.home_vault_open {
-            self.close_project_row();
+        } else if self.on_home()
+            && self.state.home_vault_open
+            && self.state.overlay == OverlayState::None
+        {
+            if self.can_go_back_to_video() {
+                self.go_your_video(cx);
+            } else {
+                self.close_project_row();
+            }
             cx.notify();
         } else if matches!(
             self.state.overlay,
@@ -7340,6 +7342,7 @@ impl Render for KinoWorkspaceView {
                 &theme,
                 viewport_w,
                 self.fullscreen,
+                self.can_go_back_to_video(),
                 move |event, window, cx| {
                     entity.update(cx, |view, cx| {
                         view.handle_topbar_event(event, window, cx);

@@ -43,7 +43,7 @@ The native GPUI workspace (`crates/kino-ui/src/shell.rs`) organizes all workflow
 | **Stage: Decision Overlay** | `decision.rs` | Unified in-stage decision frame for action approvals, checkpoint stops (storyboard, rough cut, color, sound), visual variant/sketch grids, sound auditions, and blind comparisons (`A`/`B`/`C` letter badges, individual `"Pick"` buttons, `Approve` / `Approve with note` / `Redo`, yellow span bar over timeline). |
 | **Stage: Reference** | `reference.rs`, `sound_waves.rs` | Live full-width reference view while `Follow agent` is on (waveform, beat markers, and plain-language notes rather than stock thumbnails), with a quiet `"Your video"` return pill (`F1`). Saved references also inspect inline in `Activity`. |
 | **Stage: Storyboard** | `storyboard.rs` | In-stage proportional filmstrip, shot selector (`j`/`k`), and `c` shot note sharing the stage frame and topbar. |
-| **Home: projects** | `home_shelf.rs`, `home_shelf_view.rs`, `home_tilt.rs`, `projects.rs` | The newest videos float at the bottom of `New Video`; a click, `Find a project` or `All projects` lines all of them up in one row with name, day, length and folder, a search by name or folder, `Yours` / `Trash`, and Copy, Trash, Restore and Delete forever. |
+| **Home: projects** | `home_shelf.rs`, `home_shelf_view.rs`, `home_tilt.rs`, `projects.rs` | The newest videos float at the bottom of `New Video`; a click, `Find a project` or `All projects` lines all of them up in one row with name, day, length and folder, a search by name or folder, `Yours` / `Trash`, and Copy, Trash, Restore and Delete forever. Opened from a video, it starts with that video; `Escape`, `F1` and `Back to video` return to it as it was left. |
 | **Secondary Screen: Settings** | `settings.rs`, `settings_panels.rs`, `settings_tiles.rs`, `settings_icons.rs` | Left-nav sections (`Appearance`, `Agents`, `Stops & Approvals`, `Export & Render`, `Storage`, `Updates`) plus quiet footer links (`Shortcuts ?`, `Licenses`). Houses agent connect/update rows, helper limits, and model/effort defaults. |
 | **Tool Browser (`+` / `F4`)** | `tool_browser.rs` | Floating card grid over the chat box (12 cards with search and live clip previews); clicking a card adds it to the composer as a removable chip. |
 
@@ -69,7 +69,7 @@ The native GPUI workspace (`crates/kino-ui/src/shell.rs`) organizes all workflow
 
 | Input | Behavior |
 |---|---|
-| `F1` | Returns to **Morphing Stage ("Your video")** from any secondary screen or overlay. |
+| `F1` | Returns to **Morphing Stage ("Your video")** from any secondary screen or overlay, and from the row of all projects when it was opened from a video. |
 | `F2` | If 2+ agents are active: opens `Your video` with Drawer on **`Activity` (Crew mode)**. If 0 or 1 agent: opens **`Settings > Agents`**. |
 | `F3` | Opens saved references in **`Activity`** (or `Reference` mode while an agent is reading one). |
 | `F4` | Opens or closes the tool browser over the chat box. |

@@ -401,7 +401,7 @@ impl KinoWorkspaceView {
         if page.1 {
             let open = self.state.home_vault_open;
             self.home_line.snap(if open { 1.0 } else { 0.0 });
-            self.home_shelf.settle(open);
+            self.home_shelf.settle(&self.state, viewport, now);
         }
 
         let flies = still.is_some() && !reduce_motion;
