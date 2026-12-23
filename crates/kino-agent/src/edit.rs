@@ -865,6 +865,7 @@ pub(crate) async fn apply_agent_ops_all(
         }
         // `update_layer {start, duration}` moves the layer in time first, then sets the rest.
         let rest;
+        block_notes.extend(crate::layer_span::moved_by_media_start(&working_doc, op));
         let op = match crate::layer_span::retime(&working_doc, op) {
             None => op,
             Some(retimed) => {
