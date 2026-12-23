@@ -8523,6 +8523,7 @@ fn build_synced_settings(
     if let Some(p) = persisted_theme_preference {
         s.theme_preference = p;
     }
+    s.app_icon = dash.appearance.app_icon;
     s.stage_theme_id = active_stage_theme_id.to_string();
     s.pinned_stage_id = dash.appearance.pinned_stage_id.clone();
     s.dock_layout = dock_layout_from_schema(dash.appearance.dock_layout);
@@ -8656,6 +8657,7 @@ fn build_synced_settings(
 }
 
 fn apply_ui_settings_to_schema(ui: &SettingsState, dst: &mut kino_schema::DashboardSettings) {
+    dst.appearance.app_icon = ui.app_icon;
     dst.appearance.pinned_stage_id = ui.pinned_stage_id.clone();
     dst.appearance.dock_layout = dock_layout_to_schema(ui.dock_layout);
     dst.appearance.scrim_opacity = u64::from(ui.scrim_pct.min(70));
@@ -10175,6 +10177,21 @@ mod tests {
                     read_persisted_theme_mode(&temp.path),
                     Some(ThemeMode::Light)
                 );
+
+                // 6b. An agent picks the app icon; the window follows.
+                service
+                    .call(
+                        ToolVerb::Project,
+                        json!({ "action": "settings", "appearance": { "appIcon": "slate" } }),
+                        CallerContext::for_channel("mcp"),
+                    )
+                    .await
+                    .expect("pick the app icon");
+                let icon_of = |p: &WorkspaceSyncPayload| p.synced_settings.app_icon;
+                wait_for_sync_until(&bridge, &mut wake, |p, _| {
+                    icon_of(p) == kino_schema::AppIcon::Slate
+                })
+                .await;
 
                 // 7. Create and revoke a real share link.
                 bridge.send(UiCommand::CreateShare {

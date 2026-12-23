@@ -1035,6 +1035,7 @@ fn piece_settings_and_store_schemas() {
         "exports": { "fps": "29.97", "format": "mov", "resolution": "4K" },
         "compute": { "framesAtOnce": 4, "draftWidth": 640, "maxHelperAgents": 4 },
         "appearance": {
+            "appIcon": "film-frame",
             "dockLayout": "split-islands",
             "stageMode": "pinned",
             "pinnedStageId": "seascape",
@@ -1094,6 +1095,13 @@ fn piece_settings_and_store_schemas() {
     assert_eq!(settings.appearance.pinned_stage_id, "seascape");
     assert_eq!(settings.appearance.scrim_opacity, 35);
     assert_eq!(settings.appearance.stage_motion, StageMotion::Still);
+    assert_eq!(settings.appearance.app_icon, AppIcon::FilmFrame);
+    for icon in AppIcon::ALL {
+        assert_eq!(serde_json::to_value(icon).unwrap(), json!(icon.id()));
+    }
+    let (odd, said) = load_settings(&json!({ "appearance": { "appIcon": "chrome" } }));
+    assert_eq!(odd.appearance.app_icon, AppIcon::Countdown);
+    assert!(said[0].contains("jump-cut"), "{said:?}");
     assert!(!settings.appearance.easter_eggs);
     assert_eq!(
         settings.appearance.unlocked_stages,

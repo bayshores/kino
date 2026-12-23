@@ -1434,6 +1434,7 @@ impl KinoWorkspaceView {
                     }
                     let needs_count = u32::try_from(self.state.needs_items.len()).unwrap_or(999);
                     kino_platform::set_dock_badge((needs_count > 0).then_some(needs_count));
+                    kino_platform::set_dock_icon(self.state.settings.app_icon);
                     // The permission as macOS last said, a cheap kept value. The notifications
                     // themselves come from the bridge, which also runs with no window open.
                     self.state.settings.notify_permission =
@@ -5232,6 +5233,11 @@ impl KinoWorkspaceView {
                 self.state.settings.stage_mode = StageBackgroundMode::Pinned;
                 self.show_background(id);
                 self.sync_ambient_player(cx);
+                self.send_settings_sync();
+            }
+            SettingsEvent::PickAppIcon(icon) => {
+                self.state.settings.app_icon = icon;
+                kino_platform::set_dock_icon(icon);
                 self.send_settings_sync();
             }
             SettingsEvent::ToggleEasterEggs => {

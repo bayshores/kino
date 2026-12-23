@@ -10,6 +10,7 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 - Auto mode: the agent works without stopping to ask.
 - Say yes to an agent right in Claude Code.
 - Agents can line things up with what is already there.
+- A new app icon, and five more in Settings.
 - Paste copied pictures and files with Cmd+V.
 - VoiceOver reads buttons, notes, questions and news.
 - Tab shows a line around the button it is on.

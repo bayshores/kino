@@ -19,7 +19,9 @@ use gpui::{
     App, Bounds, Menu, MenuItem, OsAction, TitlebarOptions, WindowBounds, WindowHandle,
     WindowOptions, actions, point, prelude::*, px, size,
 };
-use kino_platform::{InstanceLock, parse_desktop_link, set_dock_badge, sync_gpui_reduce_motion};
+use kino_platform::{
+    InstanceLock, parse_desktop_link, set_dock_badge, set_dock_icon, sync_gpui_reduce_motion,
+};
 use kino_ui::drive::DriveStep;
 use kino_ui::fixtures::FixturePictures;
 use kino_ui::live_bridge::build_clean_empty_state;
@@ -686,6 +688,7 @@ fn open_workspace_window(
 
     let needs_count = u32::try_from(initial_state.needs_items.len()).unwrap_or(999);
     set_dock_badge((needs_count > 0).then_some(needs_count));
+    set_dock_icon(initial_state.settings.app_icon);
 
     let agent_service = runtime.as_ref().map(|rt| Arc::clone(&rt.service));
     let live_bridge = runtime.as_ref().map(|rt| rt.live_bridge.clone());

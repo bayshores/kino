@@ -100,6 +100,7 @@ pub(crate) fn tile_face(
         Tile::Alerts => alerts_face(state, theme),
         Tile::Performance => performance_face(rect, state, theme),
         Tile::Storage => storage_face(rect, state, theme),
+        Tile::Icon => icon_face(rect, state),
         Tile::Updates => updates_face(state, theme, fonts),
         Tile::Shortcuts => shortcuts_face(rect, theme),
     }
@@ -495,6 +496,13 @@ fn storage_face(rect: Rect, state: &AppState, theme: &KinoTheme) -> TileFace {
             round_size(previews)
         ),
     )
+}
+
+/// The icon kino wears in the Dock.
+fn icon_face(rect: Rect, state: &AppState) -> TileFace {
+    let icon = state.settings.app_icon;
+    let side = room(rect).1.min(120.0);
+    plain(crate::app_icons::picture(icon, side), icon.name())
 }
 
 /// The version that is running.
