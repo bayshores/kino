@@ -3,6 +3,7 @@
 //! `.kinopiece` archives, agent & dashboard state, bounded cache pruners, and perf-budget guards.
 
 pub mod agent_state;
+mod approval_match;
 pub mod atomic;
 pub mod comments;
 pub mod dashboard_state;
@@ -41,13 +42,14 @@ pub use comments::{
 pub use dashboard_state::{
     APPROVALS_KEPT, ApprovalAnswer, ApprovalDecision, ApprovalKindSpec, ApprovalRecord,
     ApprovalRequest, ApprovalResult, ApprovedRunReply, DashboardEvent, DashboardStateStore,
-    EVENTS_KEPT, EXPORT_ANYWAY, FINAL_RENDER, GO_ON, HoldState, LARGE_IMPORT, NOT_SEEN,
-    REVIEW_KEYS_KEPT, RUNTIME_FILE_MAX_BYTES, RUNTIME_VERSION, RuntimeInfo, VIA_AUTO,
-    read_runtime_file, write_runtime_file,
+    EVENTS_KEPT, FILM_APP, FILM_RISKY, FILM_SITE, FINAL_RENDER, GO_ON, HoldState, LARGE_IMPORT,
+    NOT_SEEN, RUNTIME_FILE_MAX_BYTES, RUNTIME_VERSION, RuntimeInfo, VIA_AUTO, read_runtime_file,
+    write_runtime_file,
 };
 pub use dna_cache::{load_ref_dna, ref_dna_path, save_ref_dna};
 pub use error::{StoreError, StoreResult};
 pub use history::{ProjectHistory, validate_history_id};
+pub use kino_schema::approval_rules::EXPORT_ANYWAY;
 pub use lock::{
     AdvisoryFileLock, KeyedMutexPool, KeyedSerialQueue, ReentrantLock, global_root_pool,
     run_root_serialized,
@@ -58,7 +60,7 @@ pub use media::{
     is_sidecar_of, is_valid_media_id, media_allowed_in, parse_media_source, record_project_use,
     released_media_record,
 };
-pub use perf::{PerfCounters, PerfSnapshot, global_perf_counters};
+pub use perf::{OwnCounters, PerfCounters, PerfSnapshot, global_perf_counters};
 pub use pieces::{
     ExportPieceResult, ImportPieceResult, PieceFileLimits, PieceMediaCheck, PieceStore,
     SavePieceInput, StoredPiece, piece_line,
@@ -76,11 +78,11 @@ pub use shares::{
     hide_share_secrets, random_token_secret_43, same_secret,
 };
 pub use store::{
-    ApplyOperationsInput, DeleteFolderResult, FolderSummary, MergeFn, MergeResult,
-    OperationRequest, ProjectEntry, ProjectStore, ProjectSummary, ReadonlyProjectEntry,
-    SaveEasingInput, SaveTextEffectInput, UpdateProjectOptions, UpdateProjectResult,
-    copy_project_document, create_operation_request, default_merge_documents, kino_ops_merge_fn,
-    valid_operation_request, validate_document, validate_id, validate_name,
+    DeleteFolderResult, FolderSummary, MergeFn, MergeResult, OperationRequest, ProjectEntry,
+    ProjectStore, ProjectSummary, ReadonlyProjectEntry, SaveEasingInput, SaveTextEffectInput,
+    UpdateProjectOptions, UpdateProjectResult, copy_project_document, create_operation_request,
+    default_merge_documents, kino_ops_merge_fn, valid_operation_request, validate_document,
+    validate_id, validate_name,
 };
 
 /// Alias for [`ProjectStore`] used by higher-level service crates.

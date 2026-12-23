@@ -3,7 +3,7 @@
 //! - The editor: `render_title_pill`, the project's title beside the window buttons (its menu
 //!   holds the rest), and `render_panel_head`, Edits and Export at the window's top right. That
 //!   row is the side panel's first; while the panel is shut or stands under the stage it floats.
-//! - Home, Settings and the videos page: `render_page_strip`, a strip of a few plain buttons.
+//! - Home and Settings: `render_page_strip`, a strip of a few plain buttons.
 //! - The menu under the title is in `overlays.rs` (`render_project_switcher`); Pause and Stop are
 //!   with the agent's state in `drawer.rs` (`render_panel_status`).
 
@@ -11,7 +11,7 @@ use gpui::{AnyElement, App, Div, Window, div, prelude::*, px, relative};
 
 use crate::cinema::{ButtonSize, button};
 use crate::motion::{presence_keep, presence_w, tween};
-use crate::state::{ActiveRender, AppScreen, AppState, OverlayState, StageMode};
+use crate::state::{ActiveRender, AppScreen, AppState, FilmedVideo, OverlayState, StageMode};
 use crate::theme::{Geometry, KinoTheme};
 use crate::ui_rules::{ControlRole, claim_control};
 
@@ -19,7 +19,9 @@ use crate::ui_rules::{ControlRole, claim_control};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TopbarEvent {
     GoYourVideo,
-    /// Always the Home screen, with its videos page shut.
+    /// Opens the video kino films a web page for.
+    ShowFilming,
+    /// Always the Home screen, with its row of projects shut.
     GoHome,
     /// Opens and closes the menu under the project's title.
     ToggleProjectSwitcher,
@@ -71,11 +73,18 @@ where
                 div().opacity(t).child(pill)
             }))
             .children(
-                crate::drawer::agent_can_pause(state).then(|| {
+                (crate::drawer::agent_can_pause(state) && !state.films_on_stage()).then(|| {
                     render_agent_controls(AgentControls::of(state), theme, on_event.clone())
                 }),
             );
     }
+
+    if state.films_on_stage() {
+        // There is no cut to save or to look back on while the page has the stage.
+        return row;
+    }
+
+    row = row.child(filming_button(state, theme, on_event.clone()));
 
     let recording = state.recorder_snapshot.active || state.recording;
     if recording {
@@ -107,6 +116,31 @@ where
 
     claim_control(ControlRole::ExportVideo, "topbar-render");
     row.child(export_button(state, theme, on_event))
+}
+
+/// While kino films for a video that is out of sight, the way there.
+fn filming_button<F>(state: &AppState, theme: &KinoTheme, on_event: F) -> AnyElement
+where
+    F: Fn(TopbarEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let words = |filmed: &FilmedVideo| match filmed.signs_in {
+        true => "Waiting for your sign-in",
+        false => "Filming",
+    };
+    let words = state.films_out_of_sight().map(words);
+    let theme = *theme;
+    presence_keep("topbar-filming-in", words, move |words, t| {
+        let on_event = on_event.clone();
+        let show = button("topbar-filming", words, &theme)
+            .lit(0.62)
+            .spoken(format!("{words}. Show it"))
+            .on_click(move |_, window, cx| on_event(TopbarEvent::ShowFilming, window, cx));
+        div()
+            .debug_selector(|| "topbar-filming".into())
+            .opacity(t)
+            .child(show)
+    })
+    .into_any_element()
 }
 
 /// How many things wait for the person.
@@ -174,7 +208,7 @@ where
         })
 }
 
-/// How far a running export is, on Home, Settings and the videos page. Its click opens the
+/// How far a running export is, on Home and Settings. Its click opens the
 /// exports.
 fn render_export_progress<F>(render: &ActiveRender, theme: &KinoTheme, on_event: F) -> Div
 where
@@ -265,13 +299,15 @@ where
         )
 }
 
-/// The strip over Home, Settings and the videos page: a way Home at the left (not on Home
-/// itself), and at the right a running export, the way back to the video and Settings.
+/// The strip over Home and Settings: a way Home at the left (not on Home
+/// itself), and at the right a running export, the way back to the video and Settings. Home has a
+/// way back only when the person came from a video (`from_video`).
 pub fn render_page_strip<F>(
     state: &AppState,
     theme: &KinoTheme,
     window_w: f32,
     fullscreen: bool,
+    from_video: bool,
     on_event: F,
 ) -> AnyElement
 where
@@ -295,19 +331,21 @@ where
         }
         // The progress eases in and out, so Back to video slides instead of jumping.
         let (strip_theme, on_render) = (*theme, on_event.clone());
+        right = right.child(presence_keep(
+            "topbar-render-in",
+            state.voice.active_render.clone(),
+            move |render, t| render_export_progress(&render, &strip_theme, on_render).opacity(t),
+        ));
+    }
+    right = right.child(filming_button(state, theme, on_event.clone()));
+    let filmed = state.films_out_of_sight();
+    let leads_back = filmed.is_some_and(|filmed| filmed.project == state.project.id);
+    if (!on_home || from_video) && !leads_back {
         let on_back = on_event.clone();
-        right = right
-            .child(presence_keep(
-                "topbar-render-in",
-                state.voice.active_render.clone(),
-                move |render, t| {
-                    render_export_progress(&render, &strip_theme, on_render).opacity(t)
-                },
-            ))
-            .child(
-                button("topbar-your-video", "Back to video", theme)
-                    .on_click(move |_, window, cx| on_back(TopbarEvent::GoYourVideo, window, cx)),
-            );
+        right = right.child(
+            button("topbar-your-video", "Back to video", theme)
+                .on_click(move |_, window, cx| on_back(TopbarEvent::GoYourVideo, window, cx)),
+        );
     }
     if !in_settings {
         claim_control(ControlRole::SettingsAccess, "topbar-settings");

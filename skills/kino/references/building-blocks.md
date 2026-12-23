@@ -29,7 +29,11 @@ Contents: Building blocks · Timing and slots · Variants and templates · Compo
   format (face crop, card over a blurred copy, screen over a camera shot), cuts at word edges and
   on the music's beats, and adds captions, a title, an end card and ducked music. `treatment`
   (calm, story, punchy, loud) and the deck set transitions, camera, captions and made graphics
-  (`cards`, one per `cardGap` 5 s); it ends with `check {fix:"auto"}`. `dry_run` gives the plan.
+  (`cards`, one per `cardGap` 5 s); it ends with `check {fix:"auto"}`. `dry_run` gives the plan
+  and names the sounds the edit would import; it imports none. With `from:"dna"`, `ref` or
+  `grammar` it takes no `voice` (refused, with what to do instead). A scene cut to a voice keeps
+  it when you compose it again; `voice:null` drops it. A song picked in a sound
+  audition stays the song when you compose again without `music`.
 - Change one beat with `recipe` and the beat's `id` (the scene is composed again); change the
   look, duration or beats with `compose {scene, …}` (only the fields you give).
 - Recipes come out clean: lines are balanced (no one-word last line; a short title fits one

@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use kino_schema::Scene;
+use kino_schema::{LayerType, Scene};
 
 use crate::check_view::{CheckView, ViewItem, runs};
 use crate::rules::motion::still_motion_at;
@@ -41,7 +41,7 @@ pub struct ScriptMotionWanted {
 }
 
 fn shows(item: &ViewItem, index: usize) -> bool {
-    item.kind == "script" && !item.is_mask && item.samples.opacity[index] >= 0.05
+    item.kind == LayerType::Script && !item.is_mask && item.samples.opacity[index] >= 0.05
 }
 
 fn layer_id_of(item: &ViewItem) -> &str {
@@ -60,7 +60,7 @@ fn round(time: f64) -> f64 {
 /// moves and a script layer shows, from one step before it; the layers are the script layers shown
 /// there. Empty lists when there is nothing to draw.
 pub fn script_motion_times(view: &CheckView) -> ScriptMotionWanted {
-    if !view.items.iter().any(|item| item.kind == "script") || view.times.is_empty() {
+    if !view.items.iter().any(|item| item.kind == LayerType::Script) || view.times.is_empty() {
         return ScriptMotionWanted::default();
     }
     let still: Vec<_> = runs(view.times.len(), |index| {
@@ -102,7 +102,7 @@ pub fn mark_script_motion(view: &mut CheckView, changes: &ScriptChanges) {
     let count = view.times.len();
     let times = view.times.clone();
     for item in &mut view.items {
-        if item.kind != "script" {
+        if item.kind != LayerType::Script {
             continue;
         }
         let Some(pairs) = changes.get(layer_id_of(item)) else {

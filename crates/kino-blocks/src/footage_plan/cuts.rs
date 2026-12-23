@@ -138,9 +138,6 @@ impl EditBeats {
     pub fn is_downbeat(&self, index: i64) -> bool {
         (index - self.grid.bar).rem_euclid(4) == 0
     }
-    pub fn period(&self) -> f64 {
-        self.grid.period
-    }
 }
 
 pub const IMPACT_LEAST: f64 = 0.5;
@@ -271,7 +268,6 @@ pub struct Sentence {
     pub words: Vec<usize>,
     pub text: String,
     pub complete: bool,
-    pub pause_after: f64,
     pub pause_before: f64,
 }
 
@@ -334,7 +330,6 @@ pub fn sentences(words: &[Word]) -> Vec<Sentence> {
                 words: members,
                 text: tidy(&joined),
                 complete: ends_sentence(&word.text) || pause >= 1.2,
-                pause_after: pause,
                 pause_before,
             });
         }

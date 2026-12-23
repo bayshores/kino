@@ -15,8 +15,9 @@ use serde_json::{Value, json};
 use crate::AgentService;
 use crate::board::board_pace_summary;
 use crate::brief::brief_checklist;
-use crate::refs::{RefKind, RefResolver, assign_codes, code_of, ref_name};
-use crate::stops::{stops_summary, waiting_stop};
+use crate::call_target::{call_project, call_scene, worked_on_scene};
+use crate::refs::{assign_codes, code_of, ref_name};
+use crate::stops::{StopStatus, is_waiting, read_of, stops_summary, waiting_stop};
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
 const LAYERS_PER_PAGE: usize = 30;
@@ -764,47 +765,6 @@ fn format_layer_row(layer: &Layer, codes: &kino_store::AgentCodes) -> String {
     )
 }
 
-fn resolve_target_project(
-    svc: &AgentService,
-    input: &Value,
-    caller: &CallerContext,
-) -> Option<String> {
-    input
-        .get("project")
-        .or_else(|| input.get("projectId"))
-        .and_then(Value::as_str)
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .or_else(|| caller.project_id.clone())
-        .or_else(|| svc.current_project().read())
-}
-
-fn select_scene<'a>(
-    doc: &'a Document,
-    codes: &kino_store::AgentCodes,
-    requested: Option<&str>,
-    saved_focus: Option<&str>,
-) -> Result<&'a Scene, AgentError> {
-    if let Some(req) = requested.filter(|s| !s.trim().is_empty()) {
-        let resolver = RefResolver::new(doc, codes);
-        let id = resolver
-            .resolve(req, RefKind::Scene)
-            .map_err(|e| AgentError::NotFound(e.message))?;
-        return doc
-            .scenes
-            .iter()
-            .find(|s| s.id == id)
-            .ok_or_else(|| AgentError::NotFound(format!("Scene \"{req}\" not found.")));
-    }
-    if let Some(focus_id) = saved_focus
-        && let Some(scene) = doc.scenes.iter().find(|s| s.id == focus_id)
-    {
-        return Ok(scene);
-    }
-    crate::scene_ops::default_scene(doc)
-        .ok_or_else(|| AgentError::NotFound("Project has no scenes.".to_string()))
-}
-
 fn plural(count: usize, singular: &str) -> String {
     if count == 1 {
         format!("{count} {singular}")
@@ -826,15 +786,13 @@ fn board_approval_lapsed(state: &kino_store::AgentState, round: &Value) -> bool 
 }
 
 fn round_is_non_passing(state: &kino_store::AgentState, round: &Value) -> bool {
-    let status = round["status"].as_str().unwrap_or("");
-    let read = round["answer"]["read_as"]
-        .as_str()
-        .or_else(|| round["readAs"].as_str());
-    matches!(
-        status,
-        "waiting" | "lapsed" | "rejected" | "reopened" | "cleared"
-    ) || (status == "answered" && read == Some("redo"))
-        || board_approval_lapsed(state, round)
+    use StopStatus::{Answered, Cleared, Lapsed, Rejected, Reopened, Waiting};
+    let redo = match StopStatus::of(round) {
+        Some(Waiting | Lapsed | Rejected | Reopened | Cleared) => true,
+        Some(Answered) => read_of(round) == Some("redo"),
+        _ => false,
+    };
+    redo || board_approval_lapsed(state, round)
 }
 
 fn next_stop_step(
@@ -886,7 +844,7 @@ pub(crate) fn status_move(
         .stops
         .iter()
         .rev()
-        .find(|round| round["status"] == "waiting")
+        .find(|round| is_waiting(round))
         .or_else(|| {
             let target = stop?;
             state
@@ -902,7 +860,9 @@ pub(crate) fn status_move(
                 .iter()
                 .rev()
                 // An "open" round is a nameless stop an older kino made: no person was asked.
-                .find(|round| round["kind"] != "critique" && round["status"] != "open")
+                .find(|round| {
+                    round["kind"] != "critique" && StopStatus::of(round) != Some(StopStatus::Open)
+                })
         });
     let Some(round) = active_round else {
         if let Some(kind @ ("rough" | "color" | "sound")) = stop
@@ -936,13 +896,10 @@ pub(crate) fn status_move(
         Some(next_kind) => next_stop_step(next_kind, ask, state, video),
         None => next_move(state, video, None),
     };
-    let status = round["status"].as_str().unwrap_or("");
-    // The original's answer object, or this app's flat readAs (stop_answer.rs).
-    let read = round["answer"]["read_as"]
-        .as_str()
-        .or_else(|| round["readAs"].as_str());
+    let status = StopStatus::of(round);
+    let read = read_of(round);
     let (words, (step, call)) = match status {
-        "waiting" => {
+        Some(StopStatus::Waiting) => {
             let at: String = round["askedAt"]
                 .as_str()
                 .unwrap_or("")
@@ -956,9 +913,11 @@ pub(crate) fn status_move(
                 ("wait for their answer in kino".to_string(), Some(wait)),
             )
         }
-        "lapsed" => ("lapsed".to_string(), check_then_ask()),
+        Some(StopStatus::Lapsed) => ("lapsed".to_string(), check_then_ask()),
         // A redo (this app stores it as rejected).
-        "rejected" | "answered" if status == "rejected" || read == Some("redo") => {
+        Some(own @ (StopStatus::Rejected | StopStatus::Answered))
+            if own == StopStatus::Rejected || read == Some("redo") =>
+        {
             let fix = json!({ "tool": "edit", "input": { "ops": [{ "op": "update_layer", "layer": "<the layer they named>", "properties": { "<field>": "<new value>" } }] } });
             (
                 "redo".to_string(),
@@ -969,7 +928,9 @@ pub(crate) fn status_move(
             )
         }
         // Reopened by the person (this app stores it as cleared).
-        "reopened" | "cleared" => ("reopened".to_string(), check_then_ask()),
+        Some(StopStatus::Reopened | StopStatus::Cleared) => {
+            ("reopened".to_string(), check_then_ask())
+        }
         _ if board_approval_lapsed(state, round) => {
             let words = if round["allowedBy"] == crate::stops::BY_AUTO {
                 "changed since Auto mode allowed it"
@@ -979,21 +940,19 @@ pub(crate) fn status_move(
             (words.to_string(), check_then_ask())
         }
         _ => {
-            let words = if status == crate::stops::NO_PERSON_STATUS {
-                crate::stops::UNSEEN
-            } else if status == "allowed" {
-                match round["allowedBy"].as_str() {
+            let words = match status {
+                Some(StopStatus::NoPerson) => crate::stops::UNSEEN,
+                Some(StopStatus::Allowed) => match round["allowedBy"].as_str() {
                     Some("chat") => "allowed in chat",
                     Some(crate::stops::BY_AUTO) => "allowed by Auto mode",
                     _ => "allowed",
-                }
-            } else {
-                match read {
+                },
+                _ => match read {
                     Some("stop asking") => "allowed in chat",
                     Some("approve with notes") => "approved (notes)",
-                    _ if status == "approved_with_notes" => "approved (notes)",
+                    _ if status == Some(StopStatus::ApprovedWithNotes) => "approved (notes)",
                     _ => "approved",
-                }
+                },
             };
             (words.to_string(), onward())
         }
@@ -1012,7 +971,7 @@ pub async fn handle_status(
     input: &Value,
     caller: &CallerContext,
 ) -> Result<ToolResponse, AgentError> {
-    let Some(project_id) = resolve_target_project(svc, input, caller) else {
+    let Some(project_id) = call_project(svc, input, caller) else {
         return list_projects_summary(svc).await;
     };
 
@@ -1029,12 +988,7 @@ pub async fn handle_status(
     let doc = &entry.document;
     let state = svc.agent_state().read(&project_id).await?;
     let codes = assign_codes(&state.codes, doc, &Default::default());
-    let saved_focus = state.extra.get("focus").and_then(Value::as_str);
-    let requested_scene = input
-        .get("scene")
-        .or_else(|| input.get("sceneId"))
-        .and_then(Value::as_str);
-    let focus = select_scene(doc, &codes, requested_scene, saved_focus)?;
+    let focus = call_scene(doc, &codes, input, worked_on_scene(doc, &state))?;
 
     let page = input
         .get("page")
@@ -1066,11 +1020,7 @@ pub async fn handle_status(
     let open_notes = state
         .notes
         .iter()
-        .filter(|n| {
-            n.get("status")
-                .and_then(Value::as_str)
-                .is_none_or(|s| s == "open")
-        })
+        .filter(|n| crate::note::is_unread(n))
         .count();
 
     let hold = svc.dashboard_state().hold();
@@ -1303,7 +1253,7 @@ pub async fn handle_status(
     lines.push(format!("step: {step}"));
 
     // Past the build: every gate left before the final render, computed once and also driving `next:`.
-    let prebuild = state.stops.iter().any(|round| round["status"] == "waiting")
+    let prebuild = state.stops.iter().any(is_waiting)
         || crate::order::open_stops(&state, &settings, doc)
             .iter()
             .any(|(kind, _)| *kind == "board");
@@ -1476,7 +1426,6 @@ async fn list_projects_summary(svc: &AgentService) -> Result<ToolResponse, Agent
 mod tests {
     use super::*;
     use kino_schema::{LayerType, create_document, create_layer_with_id, create_scene_with_id};
-    use kino_store::global_perf_counters;
     use std::sync::Arc;
 
     fn assert_single_json_next(next: Option<&str>) {
@@ -1489,7 +1438,6 @@ mod tests {
 
     #[tokio::test]
     async fn empty_workspace_next_uses_create_and_valid_json() {
-        let _perf = crate::tests::perf_gate().read().await;
         let dir = std::env::temp_dir().join(format!("kino-status-empty-{}", uuid::Uuid::new_v4()));
         let svc = AgentService::open(crate::ServiceConfig::new(&dir)).expect("open svc");
         let resp = handle_status(&svc, &json!({}), &CallerContext::for_channel("test"))
@@ -1505,7 +1453,6 @@ mod tests {
 
     #[tokio::test]
     async fn repeated_status_collapses_unchanged_layers_with_zero_state_writes() {
-        let _perf = crate::tests::perf_gate().write().await;
         let dir = std::env::temp_dir().join(format!("kino-status-delta-{}", uuid::Uuid::new_v4()));
         let store = Arc::new(kino_store::Store::open(&dir).expect("open store"));
         let mut doc = create_document();
@@ -1535,21 +1482,21 @@ mod tests {
         };
         let anon_caller = CallerContext::for_channel("shared-chan");
 
-        let before_first = global_perf_counters().snapshot();
+        let before_first = svc.agent_state().counters().snapshot();
         let first = handle_status(&svc, &json!({ "project": "p-delta" }), &caller_a)
             .await
             .expect("first status");
-        let first_delta = global_perf_counters().snapshot().delta(&before_first);
+        let first_delta = svc.agent_state().counters().snapshot().delta(&before_first);
         assert_eq!(first_delta.state_writes, 0);
         assert!(first.text.contains("Title"), "{}", first.text);
         assert!(first.data.get("delta").is_none());
         assert_single_json_next(first.next.as_deref());
 
-        let before = global_perf_counters().snapshot();
+        let before = svc.agent_state().counters().snapshot();
         let second = handle_status(&svc, &json!({ "project": "p-delta" }), &caller_a)
             .await
             .expect("second status");
-        let delta = global_perf_counters().snapshot().delta(&before);
+        let delta = svc.agent_state().counters().snapshot().delta(&before);
         assert_eq!(delta.state_writes, 0);
         assert!(
             second.text.contains("unchanged since last status"),
@@ -1628,7 +1575,6 @@ mod tests {
 
     #[tokio::test]
     async fn empty_scene_with_video_media_routes_to_compose_footage() {
-        let _perf = crate::tests::perf_gate().read().await;
         let dir = std::env::temp_dir().join(format!("kino-status-vid-{}", uuid::Uuid::new_v4()));
         let store = Arc::new(kino_store::Store::open(&dir).expect("open store"));
         let mut doc = create_document();
@@ -1739,7 +1685,6 @@ mod tests {
 
     #[tokio::test]
     async fn empty_scene_next_includes_all_three_imported_project_videos() {
-        let _perf = crate::tests::perf_gate().read().await;
         let dir = std::env::temp_dir().join(format!("kino-status-3vid-{}", uuid::Uuid::new_v4()));
         let store = Arc::new(kino_store::Store::open(&dir).expect("open store"));
         let mut doc = create_document();
@@ -1892,7 +1837,6 @@ mod tests {
 
     #[tokio::test]
     async fn pre_action_status_cheat_sheet_includes_all_clips_spans_contrast_and_stays_compact() {
-        let _perf = crate::tests::perf_gate().read().await;
         let dir = std::env::temp_dir().join(format!("kino-status-sheet-{}", uuid::Uuid::new_v4()));
         let store = Arc::new(kino_store::Store::open(&dir).expect("open store"));
         let mut doc = create_document();

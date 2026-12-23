@@ -117,6 +117,7 @@ async fn release_approvals(
             Err(StoreError::Coded { status, .. }) if status < 500 => continue,
             Err(error) => return Err(error.into()),
         };
+        crate::approvals::tell_agent(svc, &allowed).await;
         let event = json!({
             "type": "approval_allowed", "projectId": project_id, "approval": allowed,
         });

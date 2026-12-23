@@ -284,7 +284,16 @@ impl GpuCompositor {
             .get_or_insert_with(|| ProgramStore::new(&device))
             .ask_distance();
         self.watched(|this| {
-            this.render_single_tree(tree, ASKED, ASKED, &opts, external, Some(shot), None, false)?;
+            this.render_single_tree(
+                tree,
+                ASKED,
+                ASKED,
+                &opts,
+                external,
+                Some(shot),
+                None,
+                Part::Frame,
+            )?;
             Ok(())
         })?;
         let told = self.programs.as_mut().and_then(ProgramStore::told_distance);

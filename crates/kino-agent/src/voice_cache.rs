@@ -112,8 +112,21 @@ pub fn remember_lag(cache: &Path, key: &str, lag: usize) {
         return;
     }
     lags.insert(key.to_string(), json!(lag));
-    if let Ok(text) = serde_json::to_string_pretty(&Value::Object(lags)) {
-        let _ = fs::write(cache.join("engine-lags.json"), format!("{text}\n"));
+    keep_beside(cache, "engine-lags.json", lags);
+}
+
+/// Saves `list` as `folder/name`. The atomic save makes a missing folder, and one that is gone was
+/// pruned or deleted with its stems, so then nothing is written.
+fn keep_beside(folder: &Path, name: &str, list: Map<String, Value>) {
+    if !folder.is_dir() {
+        return;
+    }
+    if let Ok(text) = serde_json::to_string_pretty(&Value::Object(list)) {
+        let _ = kino_store::atomic::write_atomic_fast(
+            &folder.join(name),
+            format!("{text}\n").as_bytes(),
+            kino_store::atomic::FILE_MODE,
+        );
     }
 }
 
@@ -123,8 +136,7 @@ pub fn finish(work: &Path, folder: &Path, stem: &Value) -> Result<CachedStems, S
     let text = serde_json::to_string_pretty(stem).map_err(|e| e.to_string())?;
     fs::write(work.join("stem.json"), format!("{text}\n"))
         .map_err(|e| format!("The voice stems could not be kept: {e}"))?;
-    if let Err(error) = fs::rename(work, folder) {
-        let _ = fs::remove_dir_all(work);
+    if let Err(error) = kino_store::atomic::move_into_place(work, folder) {
         return cached(folder).ok_or(format!("The voice stems could not be kept: {error}"));
     }
     Ok(CachedStems {
@@ -143,19 +155,11 @@ pub fn media_slots(folder: &Path) -> Map<String, Value> {
 }
 
 /// Names `id` as the library file of `slot`, read again just before writing (another stem of
-/// the folder may have been added meanwhile) and written under its own temporary name.
+/// the folder may have been added meanwhile).
 pub fn remember_media(folder: &Path, slot: &str, id: &str) {
     let mut list = media_slots(folder);
     list.insert(slot.to_string(), json!(id));
-    let Ok(text) = serde_json::to_string_pretty(&Value::Object(list)) else {
-        return;
-    };
-    let temporary = folder.join(format!(".media.json.{}.tmp", uuid::Uuid::new_v4()));
-    if fs::write(&temporary, format!("{text}\n")).is_ok()
-        && fs::rename(&temporary, folder.join("media.json")).is_err()
-    {
-        let _ = fs::remove_file(&temporary);
-    }
+    keep_beside(folder, "media.json", list);
 }
 
 fn folder_bytes(folder: &Path) -> u64 {
@@ -212,5 +216,21 @@ pub fn prune(cache: &Path, keep: &Path, entries: usize, bytes: u64) {
         let _ = fs::remove_dir_all(path);
         count -= 1;
         total = total.saturating_sub(size);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Another call can prune a folder while the stems are still being imported.
+    #[test]
+    fn a_deleted_folder_is_not_made_again_by_what_kino_remembers_of_it() {
+        let cache = std::env::temp_dir().join(format!("kino-voice-gone-{}", uuid::Uuid::new_v4()));
+        remember_media(&cache.join("a"), "voice.mp4", "id-1.mp4");
+        remember_lag(&cache, "rnnoise", 3);
+        let made = cache.exists();
+        let _ = fs::remove_dir_all(&cache);
+        assert!(!made);
     }
 }

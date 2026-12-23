@@ -647,6 +647,9 @@ pub(crate) fn on_scene(to: &[f64; 9], place: [f64; 6], page: [f64; 2]) -> Option
 }
 
 #[cfg(test)]
+mod call_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

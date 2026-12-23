@@ -77,22 +77,6 @@ pub fn normalize_caller(caller: &CallerContext) -> CallerContext {
     norm
 }
 
-/// Resolve the project ID targeted by an incoming call, if any.
-pub fn resolve_call_project(
-    svc: &AgentService,
-    input: &Value,
-    caller: &CallerContext,
-) -> Option<String> {
-    input
-        .get("project")
-        .or_else(|| input.get("projectId"))
-        .and_then(Value::as_str)
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .or_else(|| caller.project_id.clone())
-        .or_else(|| svc.current_project().read())
-}
-
 /// Determine whether a given `(verb, input)` mutates the project document and must pass write gates.
 pub fn is_mutating_call(verb: ToolVerb, input: &Value) -> bool {
     match verb {
@@ -214,7 +198,7 @@ fn prune_spill_dir_with_limits(dir: &Path, max_files: usize, max_bytes: u64) {
     }
 }
 
-fn truncate_chars_utf8(text: &str, max_chars: usize) -> &str {
+pub(crate) fn truncate_chars_utf8(text: &str, max_chars: usize) -> &str {
     if text.chars().count() <= max_chars {
         return text;
     }
@@ -337,6 +321,16 @@ async fn settle_before_gate(svc: &AgentService, pid: &str) -> Option<kino_store:
         .ok()
 }
 
+/// The name the app shows for a call: filming is no work on the project's setup.
+fn shown_name(verb: ToolVerb, input: &Value) -> &'static str {
+    match verb {
+        ToolVerb::Project if input.get("action").and_then(Value::as_str) == Some("record") => {
+            "record"
+        }
+        _ => verb.as_str(),
+    }
+}
+
 /// Execute the complete agent dispatch pipeline for `AgentService::call`.
 pub async fn dispatch(
     svc: &AgentService,
@@ -345,7 +339,12 @@ pub async fn dispatch(
     raw_caller: CallerContext,
 ) -> Result<ToolResponse, AgentError> {
     let caller = normalize_caller(&raw_caller);
-    let project_id = resolve_call_project(svc, &input, &caller);
+    let project_id = match verb {
+        ToolVerb::Project => crate::call_target::project_tool_project(svc, &input, &caller),
+        _ => crate::call_target::call_project(svc, &input, &caller),
+    };
+
+    let shown_name = shown_name(verb, &input);
 
     // 1. Register/touch crew presence for this caller.
     let member = svc.crew().register_or_touch(
@@ -369,7 +368,7 @@ pub async fn dispatch(
         svc,
         &member,
         project_id.as_deref(),
-        verb.as_str(),
+        shown_name,
         scene_hint,
         layer_hint,
         time_hint,
@@ -398,7 +397,7 @@ pub async fn dispatch(
                 svc,
                 &member,
                 project_id.as_deref(),
-                verb.as_str(),
+                shown_name,
                 scene_hint,
                 layer_hint,
                 time_hint,
@@ -426,7 +425,7 @@ pub async fn dispatch(
         svc,
         &member,
         project_id.as_deref(),
-        verb.as_str(),
+        shown_name,
         scene_hint,
         layer_hint,
         time_hint,
@@ -435,7 +434,7 @@ pub async fn dispatch(
         svc.crew().record_call(
             &member,
             project_id.as_deref(),
-            verb.as_str(),
+            shown_name,
             why_hint,
             result.as_ref().is_ok_and(|r| r.ok),
             result
@@ -448,14 +447,8 @@ pub async fn dispatch(
 
     let mut resp = result?;
     crate::signal::attach(&mut resp);
-    // Kept for the app: the last answer that stopped the agent, gone once a change is saved.
-    let stopped = (caller.channel != "desktop").then(|| {
-        let signal = resp.data.get("signal")?;
-        let words = resp.text.lines().next().unwrap_or_default();
-        let words = truncate_chars_utf8(words, 300);
-        Some(json!({ "signal": signal, "verb": verb.as_str(), "words": words, "at": Utc::now().to_rfc3339() }))
-    });
-    let goes_on = resp.ok && is_mutating_call(verb, &input);
+    let changes = is_mutating_call(verb, &input);
+    let stop_note = crate::attention::StopNote::of(&resp, verb, &caller, changes);
 
     // 4. Determine effective project ID (e.g. project create/open may return a project ID in data).
     let effective_pid = resp
@@ -481,11 +474,9 @@ pub async fn dispatch(
         // An allowed call runs with no agent reading its answer: the lines wait for the agent.
         let drains_inbox = !crate::notes::by_person(&caller) && caller.channel != "approved";
         // References an inspire search found, kept on the turn for the app's live view.
-        let inspire_found = if matches!(verb, ToolVerb::Library) {
-            crate::inspire::found_entry(&input, &resp.data)
-        } else {
-            None
-        };
+        let inspire_found = (verb == ToolVerb::Library)
+            .then(|| crate::inspire::found_entry(&input, &resp.data))
+            .flatten();
         // An agent's inspire search or read, kept for the compare step (the person's are not).
         let keeps_compare = matches!(verb, ToolVerb::Library)
             && resp.ok
@@ -506,6 +497,11 @@ pub async fn dispatch(
             .data
             .as_object_mut()
             .and_then(|data| data.remove(crate::stop_lines::SOURCE_LOOK_KEY));
+        // What a look drew (look.rs), so `changed` can compare with it, kept in the same write.
+        let look_seen = resp
+            .data
+            .as_object_mut()
+            .and_then(|data| data.remove(crate::look_frames::SEEN_KEY));
         // The origin search a brief save ran (origin.rs), kept in the same write.
         let origin = resp
             .data
@@ -536,16 +532,7 @@ pub async fn dispatch(
                     obj.insert("updatedAt".to_string(), json!(Utc::now().to_rfc3339()));
                 }
 
-                match &stopped {
-                    Some(Some(stop)) => {
-                        let key = crate::attention::LAST_STOP.to_string();
-                        draft.extra.insert(key, stop.clone());
-                    }
-                    Some(None) if goes_on => {
-                        draft.extra.remove(crate::attention::LAST_STOP);
-                    }
-                    _ => {}
-                }
+                stop_note.keep(draft);
                 if let Some(fid) = &focus_update {
                     draft.extra.insert("focus".to_string(), json!(fid));
                 }
@@ -557,6 +544,9 @@ pub async fn dispatch(
                 }
                 if let Some(seen) = &source_look {
                     crate::stop_lines::record_source_look(&mut draft.extra, seen);
+                }
+                if let Some(seen) = &look_seen {
+                    crate::look_frames::keep_seen(draft, seen);
                 }
                 if let Some(found) = &origin {
                     crate::origin::keep(draft, found);
@@ -575,12 +565,10 @@ pub async fn dispatch(
                     .collect();
                 for note in draft.notes.iter_mut() {
                     let id = note.get("id").and_then(Value::as_str).unwrap_or("");
-                    let open = matches!(
-                        note.get("status").and_then(Value::as_str),
-                        Some("open" | "new") | None
-                    );
-                    if open && read_notes.iter().any(|n| n.eq_ignore_ascii_case(id)) {
-                        note["status"] = json!("seen");
+                    if crate::note::is_unread(note)
+                        && read_notes.iter().any(|n| n.eq_ignore_ascii_case(id))
+                    {
+                        note["status"] = json!(crate::note::NoteStatus::Seen);
                     }
                 }
                 std::mem::take(&mut draft.inbox)
@@ -644,6 +632,9 @@ pub async fn dispatch(
 
     Ok(resp)
 }
+
+#[cfg(test)]
+mod call_tests;
 
 #[cfg(test)]
 mod tests {

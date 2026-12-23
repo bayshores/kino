@@ -4,7 +4,7 @@
 //! is held and never wait. The pictures come from two places:
 //! - free: the stage draws a frame anyway, and that frame lands in a part of a shot that has no
 //!   picture yet (`stage_frames`),
-//! - one background job at low priority (`kino_agent::look::shot_pictures`), nearest the
+//! - one background job at low priority (`kino_agent::look::ShotPicturePainter`), nearest the
 //!   playhead first, newest version only, and only while `ShotPictures::plan` is told to go.
 //!
 //! Held in memory: at most [`MEMORY_LIMIT`] pictures of the open video (about 58 KB each at
@@ -13,7 +13,6 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
 
 use gpui::RenderImage;
 use kino_agent::look::{SHOT_PICTURE_EDGE, ShotPictureAnswer, ShotPictureAsk};
@@ -32,8 +31,6 @@ const PICTURE_SECS: f64 = 1.0;
 const STRIP_LIMIT: usize = 48;
 /// No shot has this id: it names the pictures made only for the strip.
 const STRIP: &str = "";
-/// A replaced picture is given back this long after it was replaced, so it can fade out.
-const RELEASE_AFTER: Duration = Duration::from_secs(1);
 
 thread_local! {
     /// The pictures of the video open in the window.
@@ -113,19 +110,16 @@ impl HeldShot {
     }
 
     /// Moves the pictures of an older version here, each to the place that has its moment now.
-    /// Gives back those with no place.
-    fn take_from(&mut self, old: HeldShot) -> Vec<Held> {
+    /// Those with no place go.
+    fn take_from(&mut self, old: HeldShot) {
         let mut start = 0.0;
-        let mut left = Vec::new();
         for (end, held) in old.ends.into_iter().zip(old.held) {
             let place = self.place_at((start + end) / 2.0);
             start = end;
-            match (self.held.get_mut(place), held) {
-                (Some(free @ None), Some(held)) => *free = Some(held),
-                (_, held) => left.extend(held),
+            if let Some(free @ None) = self.held.get_mut(place) {
+                *free = held;
             }
         }
-        left
     }
 }
 
@@ -261,7 +255,6 @@ pub struct ShotPictures {
     strip: Vec<Option<Held>>,
     /// The strip was drawn since the last `plan`.
     strip_asked: bool,
-    released: Vec<(Instant, Arc<RenderImage>)>,
 }
 
 impl ShotPictures {
@@ -281,8 +274,7 @@ impl ShotPictures {
         let n = n.min(STRIP_LIMIT);
         self.strip_asked = true;
         if self.strip.len() != n {
-            let old = std::mem::take(&mut self.strip);
-            self.release(old.into_iter().flatten().map(|held| held.image));
+            self.strip.clear();
             self.strip.resize_with(n, || None);
             self.ask_for_strip();
         }
@@ -360,8 +352,7 @@ impl ShotPictures {
         }
         let strip_shown = std::mem::take(&mut self.strip_asked);
         if !strip_shown && !self.strip.is_empty() {
-            let strip = std::mem::take(&mut self.strip);
-            self.release(strip.into_iter().flatten().map(|held| held.image));
+            self.strip.clear();
             self.ask_for_strip();
         }
         let go = may_make && (timeline_shown || strip_shown);
@@ -391,7 +382,6 @@ impl ShotPictures {
         self.document = Some(Arc::clone(document));
         (self.moments, self.total_secs) = moments(document);
         let mut old = std::mem::take(&mut self.held);
-        let mut unused = Vec::new();
         for of_shot in self.moments.chunk_by(|a, b| a.shot_id == b.shot_id) {
             let (start, end) = (of_shot[0].part.0, of_shot[of_shot.len() - 1].part.1);
             let share = |at: f64| ((at - start) / (end - start).max(1e-6)) as f32;
@@ -401,15 +391,12 @@ impl ShotPictures {
             };
             let id = &of_shot[0].shot_id;
             if let Some(older) = old.remove(id).filter(|_| !other_video) {
-                unused.extend(shot.take_from(older));
+                shot.take_from(older);
             }
             self.held.insert(id.clone(), shot);
         }
-        unused.extend(old.into_values().flat_map(|shot| shot.held).flatten());
-        self.release(unused.into_iter().map(|held| held.image));
         if other_video {
-            let strip = std::mem::take(&mut self.strip);
-            self.release(strip.into_iter().flatten().map(|held| held.image));
+            self.strip.clear();
         }
         let pending = self
             .moments
@@ -446,29 +433,9 @@ impl ShotPictures {
         };
         // A stand-in never takes the place of a picture.
         let (image, key) = (made.image, made.key);
-        let unused = match place {
-            Some(place) if key.is_some() || place.is_none() => {
-                place.replace(Held { image, key }).map(|old| old.image)
-            }
-            _ => Some(image),
-        };
-        self.release(unused);
-    }
-
-    fn release(&mut self, images: impl IntoIterator<Item = Arc<RenderImage>>) {
-        let now = crate::motion::now();
-        self.released
-            .extend(images.into_iter().map(|image| (now, image)));
-    }
-
-    /// The replaced pictures nothing shows any more: give their graphics memory back.
-    pub(crate) fn take_released(&mut self) -> Vec<Arc<RenderImage>> {
-        self.released
-            .extract_if(.., |(since, _)| {
-                crate::motion::since(*since) >= RELEASE_AFTER
-            })
-            .map(|(_, image)| image)
-            .collect()
+        if let Some(place) = place.filter(|place| key.is_some() || place.is_none()) {
+            *place = Some(Held { image, key });
+        }
     }
 
     /// The card place the stage's next frame can fill, if that place has no picture.
@@ -643,10 +610,47 @@ mod tests {
             ends: vec![0.2, 0.4, 0.6, 0.8, 1.0],
             held: (0..5).map(|_| None).collect(),
         };
-        assert!(new.take_from(old).is_empty());
+        new.take_from(old);
         let there = |place: usize| new.held[place].as_ref().and_then(|h| h.key.as_deref());
         assert_eq!((there(1), there(3)), (Some("first"), Some("second")));
         assert_eq!((new.place_at(0.0), new.place_at(1.0)), (0, 4));
+    }
+
+    /// Every place filled again and again, as edits do, and one asked moment for each place: a
+    /// long film holds its limit, and a replaced picture is gone at once.
+    #[test]
+    fn a_long_film_edited_many_times_holds_a_limited_number_of_pictures() {
+        let mut document = kino_schema::create_document();
+        document.scenes = (0..600).map(|_| kino_schema::create_scene()).collect();
+        document
+            .scenes
+            .iter_mut()
+            .for_each(|scene| scene.duration = 9.0);
+        let document = Arc::new(document);
+        let mut pictures = ShotPictures::default();
+        pictures.plan(&document, 0, 0.0, true, true);
+        let places = pictures.moments.clone();
+        assert!((100..=MEMORY_LIMIT).contains(&places.len()));
+        let frame = RgbaFrameBuffer::new(1, 1, vec![0; 4]).expect("a frame");
+        let mut made = Vec::new();
+        for edit in 0..3 {
+            for moment in &places {
+                let ask = ShotPictureAsk {
+                    shot_id: moment.shot_id.clone(),
+                    slot: moment.slot,
+                    scene_index: moment.scene_index,
+                    time_secs: moment.time_secs,
+                    held_key: None,
+                };
+                (pictures.desk).put(&document, ask, &frame, Some(edit.to_string()));
+            }
+            let desk = pictures.desk.lock();
+            made.extend(desk.made.iter().map(|made| Arc::downgrade(&made.image)));
+            drop(desk);
+            pictures.plan(&document, 0, 0.0, true, true);
+            let live = made.iter().filter(|image| image.strong_count() > 0).count();
+            assert_eq!(live, places.len(), "after edit {edit}");
+        }
     }
 
     #[test]

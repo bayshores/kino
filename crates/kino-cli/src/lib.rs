@@ -15,7 +15,7 @@ use std::sync::Arc;
 use clap::{Args, Parser, Subcommand};
 use kino_agent::{AgentService, ServiceConfig, ToolResponse, ToolVerb};
 use kino_mcp::McpServerConfig;
-use kino_server::ServerConfig;
+use kino_server::{ServerConfig, ServerOptions, spawn_server};
 use kino_store::{RUNTIME_VERSION, RuntimeInfo, write_runtime_file};
 use thiserror::Error;
 
@@ -511,16 +511,19 @@ async fn run_serve(data_dir: PathBuf, args: ServeArgs) -> i32 {
         token: args.token.clone(),
         cors_origin: args.cors_origin,
     };
-    let router = kino_server::build_router(service, server_cfg);
-    let listener = match tokio::net::TcpListener::bind(bind_addr).await {
-        Ok(l) => l,
+    // The connection file goes where `--runtime-file` says, not into the data folder.
+    let options = ServerOptions {
+        write_runtime_json: false,
+        ..ServerOptions::default()
+    };
+    let server = match spawn_server(service, server_cfg, options).await {
+        Ok(server) => server,
         Err(err) => {
-            eprintln!("Failed to bind {bind_addr}: {err}");
+            eprintln!("Failed to serve on {bind_addr}: {err}");
             return 1;
         }
     };
-    let local_addr = listener.local_addr().unwrap_or(bind_addr);
-    let origin = format!("http://{local_addr}");
+    let origin = server.base_url();
 
     let runtime_written = if let (Some(path), Some(token)) = (&args.runtime_file, &args.token) {
         let info = RuntimeInfo {
@@ -541,11 +544,8 @@ async fn run_serve(data_dir: PathBuf, args: ServeArgs) -> i32 {
 
     println!("kino server listening on {origin}");
 
-    let server_result = axum::serve(listener, router)
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
-        .await;
+    let _ = tokio::signal::ctrl_c().await;
+    let server_result = server.shutdown().await;
 
     if let Some(path) = runtime_written {
         let _ = std::fs::remove_file(path);

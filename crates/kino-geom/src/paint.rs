@@ -136,53 +136,25 @@ pub fn is_solid_paint(s: &str) -> bool {
 
 /// Parses a hex color string (`#rgb`, `#rgba`, `#rrggbb`, or `#rrggbbaa`).
 pub fn parse_hex_color(color: &str) -> Option<Rgba> {
-    if !is_solid_paint(color) {
-        return None;
-    }
-    let digits = &color[1..];
-    let hex_byte = |hi: u8, lo: u8| -> u8 {
-        let nibble = |b: u8| -> u8 {
-            match b {
-                b'0'..=b'9' => b - b'0',
-                b'a'..=b'f' => b - b'a' + 10,
-                b'A'..=b'F' => b - b'A' + 10,
-                _ => 0,
-            }
-        };
-        (nibble(hi) << 4) | nibble(lo)
-    };
-    let bytes = digits.as_bytes();
-    match bytes.len() {
-        3 => Some(Rgba::new(
-            hex_byte(bytes[0], bytes[0]),
-            hex_byte(bytes[1], bytes[1]),
-            hex_byte(bytes[2], bytes[2]),
-            255,
-            false,
-        )),
-        4 => Some(Rgba::new(
-            hex_byte(bytes[0], bytes[0]),
-            hex_byte(bytes[1], bytes[1]),
-            hex_byte(bytes[2], bytes[2]),
-            hex_byte(bytes[3], bytes[3]),
-            true,
-        )),
-        6 => Some(Rgba::new(
-            hex_byte(bytes[0], bytes[1]),
-            hex_byte(bytes[2], bytes[3]),
-            hex_byte(bytes[4], bytes[5]),
-            255,
-            false,
-        )),
-        8 => Some(Rgba::new(
-            hex_byte(bytes[0], bytes[1]),
-            hex_byte(bytes[2], bytes[3]),
-            hex_byte(bytes[4], bytes[5]),
-            hex_byte(bytes[6], bytes[7]),
-            true,
-        )),
-        _ => None,
-    }
+    let [r, g, b, a] = kino_schema::color::hex_rgba(color)?;
+    Some(Rgba::new(r, g, b, a, matches!(color.len(), 5 | 9)))
+}
+
+/// A hex color written with 6 or 8 digits: `#rgb` and `#rgba` are spelled out, longer ones stay
+/// as they were written. `None` when it is not a hex color.
+pub fn long_hex(color: &str) -> Option<String> {
+    let parsed = parse_hex_color(color)?;
+    Some(if color.len() < 7 {
+        parsed.to_hex()
+    } else {
+        color.to_string()
+    })
+}
+
+/// WCAG relative luminance of a hex color, 0 (black) to 1 (white). Alpha is not counted.
+pub fn hex_luminance(color: &str) -> Option<f64> {
+    let c = parse_hex_color(color)?;
+    Some(relative_luminance([c.r as f64, c.g as f64, c.b as f64]))
 }
 
 /// Formats `[r, g, b, a]` (0..=255 floats, clamped and rounded) into lowercase hex.
@@ -1034,6 +1006,15 @@ mod tests {
         let h = parse_hex_color("#f0a").unwrap();
         assert_eq!(h, Rgba::new(255, 0, 170, 255, false));
         assert_eq!(h.to_hex(), "#ff00aa");
+        assert_eq!(long_hex("#F0a8").as_deref(), Some("#ff00aa88"));
+        assert_eq!(long_hex("#18181C").as_deref(), Some("#18181C"));
+        assert_eq!(long_hex("#ff"), None);
+        assert_eq!(hex_luminance("#fff"), hex_luminance("#ffffffff"));
+        assert!((hex_luminance("#fff").unwrap() - 1.0).abs() < 1e-9);
+        assert_eq!(
+            (hex_luminance("#0000"), hex_luminance("white")),
+            (Some(0.0), None)
+        );
 
         let r = parse_css_color("rgba(255, 128, 0, 0.5)").unwrap();
         assert_eq!((r.r, r.g, r.b, r.a), (255, 128, 0, 128));

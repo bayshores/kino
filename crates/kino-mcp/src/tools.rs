@@ -27,7 +27,7 @@ pub const RELOADED_LINE: &str =
 /// Notice appended when `x-kino-tools` detects an update that could not be fetched.
 pub const RECONNECT_LINE: &str = "kino was updated; reconnect the kino MCP server (/mcp in Claude Code) to get the new tools. Until then the kino command takes the same call (kino look mode=critique).";
 
-/// The 22 `notes` actions an agent may send.
+/// The 23 `notes` actions an agent may send.
 pub const NOTES_ACTIONS: &[&str] = &[
     "list",
     "set_plan",
@@ -43,6 +43,7 @@ pub const NOTES_ACTIONS: &[&str] = &[
     "release",
     "judge",
     "try",
+    "tries",
     "ask",
     "withdraw",
     "intents",
@@ -77,10 +78,10 @@ pub const LIBRARY_TOPICS: &[&str] = &[
     "formats",
 ];
 
-/// The 3 `library inspire` search kinds.
+/// The `library` search kinds: 3 for `inspire`, and `model` for `footage`.
 pub const SEARCH_KINDS: &[&str] = &["videos", "shorts", "sounds", "model"];
 
-/// The 19 `look` modes.
+/// The `look` modes an agent may ask for.
 pub const LOOK_MODES: &[&str] = &[
     "sheet",
     "review",
@@ -934,7 +935,7 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
             (
                 "description",
                 JsonNode::s(
-                    "list; revert {turn} (undoes one turn); restore {rev} (reverts to rev).",
+                    "list; revert {turn} (undoes one turn); restore {rev} (reverts to rev) or {scene} (a deleted scene).",
                 ),
             ),
             (
@@ -950,6 +951,7 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
                         ),
                         ("turn", str_prop()),
                         ("rev", int_min(1)),
+                        ("scene", str_prop()),
                         ("project", str_prop()),
                     ],
                     &[],
@@ -1103,6 +1105,7 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
                                         "duplicate",
                                         "archive",
                                         "import",
+                                        "settings",
                                         "share",
                                         "record",
                                         "manage",
@@ -1114,7 +1117,7 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
                             "role",
                             JsonNode::obj(vec![
                                 ("type", JsonNode::s("string")),
-                                ("enum", JsonNode::str_array(&["view", "comment", "edit"])),
+                                ("enum", JsonNode::str_array(&["view", "comment"])),
                             ]),
                         ),
                         (
@@ -1403,6 +1406,7 @@ fn enum_alias(tool_name: &str, field_path: &str, raw: &str) -> Option<&'static s
     let word = raw.trim().to_ascii_lowercase();
     match (tool_name, field_path, word.as_str()) {
         ("project", "action", "new") => Some("create"),
+        ("history", "action", "undo") => Some("revert"),
         ("library", "topic", "recipes") => Some("blocks"),
         ("notes", "action", "plan") => Some("set_plan"),
         ("render", "format", "png-sequence") => Some("png-zip"),
@@ -2123,16 +2127,16 @@ mod tests {
             report.instructions_chars,
             INSTRUCTIONS_CHAR_LIMIT
         );
-        // Catalog hash after library took kind "model" (3D objects).
-        assert_eq!(tools_hash(&tools), "1d0dd48a4b40f357");
+        // Catalog hash after share links stopped offering edit.
+        assert_eq!(tools_hash(&tools), "b461f5f1d796291d");
         assert!(
             report.definition_tokens <= 5_400,
             "tool list is {} tokens ({} chars), over 5,400 target",
             report.definition_tokens,
             report.definition_chars
         );
-        assert_eq!(report.definition_chars, 10_393);
-        assert_eq!(report.definition_tokens, 4_950);
+        assert_eq!(report.definition_chars, 10_460);
+        assert_eq!(report.definition_tokens, 4_981);
 
         // No em dashes (U+2014) anywhere in instructions or tool definitions.
         assert!(!AGENT_INSTRUCTIONS.contains('\u{2014}'));

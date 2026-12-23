@@ -1,4 +1,0 @@
-#!/bin/sh
-printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub-s1"}'
-printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hi!"}}}'
-printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"Hi!"}'

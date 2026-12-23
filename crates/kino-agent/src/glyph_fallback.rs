@@ -11,8 +11,9 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::LazyLock;
 
+use kino_quality::rules::glyphs::spec_of;
 use kino_schema::{Document, Layer, LayerType};
-use kino_text::{FontRegistry, FontSpec, FontStyle};
+use kino_text::{FontRegistry, FontSpec};
 use regex::Regex;
 use serde_json::Value;
 
@@ -141,27 +142,6 @@ pub(crate) fn is_fallback_id(id: &str) -> bool {
 
 fn utf16_len(text: &str) -> usize {
     text.encode_utf16().count()
-}
-
-/// The face a text layer asks for, as the renderer resolves it.
-pub(crate) fn spec_of(layer: &Layer) -> FontSpec {
-    let weight = if layer.font_weight > 0.0 && layer.font_weight.is_finite() {
-        layer.font_weight
-    } else {
-        400.0
-    };
-    FontSpec {
-        family: layer.font_family.clone(),
-        source: (!layer.font_source.is_empty()).then(|| layer.font_source.clone()),
-        weight,
-        style: if layer.font_style == kino_schema::FontStyle::Italic {
-            FontStyle::Italic
-        } else {
-            FontStyle::Normal
-        },
-        axes: Default::default(),
-        animated_axes: false,
-    }
 }
 
 /// The text layers of `after` whose text or face this edit set (new ones too), each with the

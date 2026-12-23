@@ -28,15 +28,6 @@ use crate::scene_ops::{SceneBuilder, id_base, label, picked_families, slug};
 use crate::stage_media::StageMedia;
 use crate::times::{TimeLookup, ids_in_document, resolve_at};
 
-pub const TIMELINE_OP_TYPES: &[&str] = &[
-    "set_cue",
-    "remove_cue",
-    "make_template",
-    "use_template",
-    "retime",
-    "shift",
-];
-
 use crate::loudness::SONG_CONFIDENCE;
 
 /// The newest song shape version.

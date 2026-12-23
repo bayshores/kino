@@ -5,12 +5,49 @@ changes reached main (YYYY-MM-DD). The app shows the newest day once on Home aft
 and every day in Settings > Updates. One line per change, under 54 characters (one line on the card), about something
 people can see or do. Programmers' notes go in CHANGELOG.md.
 
-## 2026-12-22
+## 2026-12-23
 
 - Say yes to an agent right in Claude Code.
-- Agents can line things up with what is already there.
+- Agents line things up with what is already there.
+- Your agents take turns on stage in Settings.
+- The hint on Home moves, and leaves when you click it.
+- All your projects are in one row on Home.
+- Find a video by its folder name on Home.
+- Back to video opens it just as you left it.
+- Share links are for watching and commenting only.
+- An agent's draft no longer hides your export.
+- A song you pick replaces the old one and stays.
+- Notes reach a working team at once.
+- X stops the whole team.
+- The light and the words agree on what goes on.
+- Files you drop in wait for the agent's turn to end.
+- Ctrl-C stops `kino serve` while an app is connected.
+- Redo brings back your last undo, newer work stays.
+- Moving a shot moves its clips with it.
+- Stop works while Antigravity is starting.
+- Sounds matched from a reference are now heard.
+- Building from clips keeps your voice recording.
+- Titles above the black bars show again.
+- Typewriter and wave text presets move again.
+- Effect settings that did nothing now work.
+- Cancel stops only this video's export.
+- A refused export says why.
+- Messages you send while it works are never lost.
+- Notes you write reach your agent right away.
+- Buttons look the same on every screen.
+- Turning off a share link closes open viewers.
+- Put a word on a face: mouth, eyes, above the head.
+- Markers you named stay when you change the song.
+- Short colors like #f80 work everywhere.
+- Your agent asks before it records your screen.
+- Your agent can film a web page by itself.
+- Watch, pause or stop it while it films your site.
+
+## 2026-12-22
+
 - Type / in your note to pick a command.
 - Auto mode: your agent asks less often.
+- Your agent can bring back a scene it deleted.
 - Permission questions: Allow, Always allow or Deny.
 - A new app icon, and five more in Settings.
 - Paste copied pictures and files with Cmd+V.

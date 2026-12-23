@@ -151,7 +151,6 @@ fn still(uv: vec2f) -> vec4f { return wave(uv, 0.0); }";
 
     #[tokio::test]
     async fn beats_carry_their_own_programs_and_keep_them_when_composed_again() {
-        let _perf = crate::tests::perf_gate().read().await;
         let dir = std::env::temp_dir().join(format!("kino-beats-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         let svc = AgentService::open(ServiceConfig::new(dir.clone())).expect("svc");

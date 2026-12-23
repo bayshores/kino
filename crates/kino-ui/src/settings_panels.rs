@@ -4,8 +4,7 @@ use gpui::{
     AnyElement, App, Div, ElementId, FontWeight, ObjectFit, Role, SharedString, Toggled, Window,
     div, img, prelude::*, px,
 };
-use kino_agent::connections::{AgentLink, CommandLink};
-use kino_schema::{AUTO_KINDS, AppIcon, ApprovalMode, CURATED_STAGE_PACKS};
+use kino_schema::{ALWAYS_ASK_KINDS, AUTO_KINDS, AppIcon, ApprovalMode, CURATED_STAGE_PACKS};
 
 use crate::cinema::{self, ButtonSize, SlabTone, choice_row, ink, slab};
 use crate::components::{control_wash, optical_glass_slider_interactive};
@@ -67,7 +66,9 @@ where
         SettingsSection::Home => {
             home_panel(state, panel_w, browse_packs_open, theme, fonts, on_event)
         }
-        SettingsSection::Agents => agents_panel(state, theme, fonts, on_event),
+        SettingsSection::Agents => {
+            crate::settings_agents::agents_panel(state, panel_w, theme, fonts, on_event)
+        }
         SettingsSection::Video => video_panel(state, theme, on_event),
         SettingsSection::AskFirst => stops_panel(state, theme, fonts, on_event),
         SettingsSection::Alerts => alerts_panel(state, theme, on_event),
@@ -80,12 +81,12 @@ where
 }
 
 /// A column of rows.
-fn rows() -> Div {
+pub(crate) fn rows() -> Div {
     div().w_full().flex().flex_col().gap(px(16.0))
 }
 
 /// A title over a group of rows.
-fn group_title(title: &str, fonts: &BundledFonts) -> Div {
+pub(crate) fn group_title(title: &str, fonts: &BundledFonts) -> Div {
     div()
         .pt(px(18.0))
         .font_family(fonts.display.clone())
@@ -99,7 +100,7 @@ const CONTROL_W: f32 = 640.0;
 
 /// A setting: its name and a note on the left, what changes it on the right. In a narrow window
 /// the control goes under the name.
-fn setting_row(
+pub(crate) fn setting_row(
     title: impl Into<SharedString>,
     note: Option<SharedString>,
     control: impl IntoElement,
@@ -133,12 +134,12 @@ fn setting_row(
 }
 
 /// A few controls side by side.
-fn side_by_side() -> Div {
+pub(crate) fn side_by_side() -> Div {
     div().flex().flex_wrap().items_center().gap(px(10.0))
 }
 
 /// What a row says when there is nothing to press.
-fn word(text: impl Into<SharedString>) -> Div {
+pub(crate) fn word(text: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(16.0))
         .font_weight(FontWeight::SEMIBOLD)
@@ -146,7 +147,7 @@ fn word(text: impl Into<SharedString>) -> Div {
 }
 
 /// Off and On; a click on the other one sends `event`.
-fn switch<F>(
+pub(crate) fn switch<F>(
     id: &str,
     spoken: &'static str,
     on: bool,
@@ -169,7 +170,7 @@ where
 }
 
 /// A button that sends `event` when clicked.
-fn button<F>(
+pub(crate) fn button<F>(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
     event: SettingsEvent,
@@ -955,205 +956,6 @@ fn background_picture(id: &str, in_use: bool, theme: &KinoTheme) -> Div {
 }
 
 // ============================================================================
-// Agents
-// ============================================================================
-
-fn agents_panel<F>(state: &AppState, theme: &KinoTheme, fonts: &BundledFonts, on_event: &F) -> Div
-where
-    F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
-{
-    let s = &state.settings;
-    rows()
-        .child(choices(
-            "settings-agent",
-            "New videos start with",
-            &[
-                ("Auto", "Any agent"),
-                ("Claude Code", "Claude Code"),
-                ("Codex", "Codex"),
-                ("Antigravity", "Antigravity"),
-            ],
-            |app| s.selected_agent_app.eq_ignore_ascii_case(app),
-            |app| SettingsEvent::SelectAgentApp(app.to_string()),
-            theme,
-            on_event,
-        ))
-        .child(setting_row(
-            "Read files and the web",
-            None,
-            switch(
-                "settings-agent-read",
-                "Read files and the web",
-                s.agent_tools_read,
-                SettingsEvent::ToggleAgentToolsRead,
-                theme,
-                on_event,
-            ),
-        ))
-        .child(setting_row(
-            "Find music and clips online",
-            Some("Free libraries only.".into()),
-            switch(
-                "settings-web-media",
-                "Find music and clips online",
-                s.web_media_search,
-                SettingsEvent::ToggleWebMediaSearch,
-                theme,
-                on_event,
-            ),
-        ))
-        .child(setting_row(
-            "Claude dev channels",
-            Some("Your notes reach a running Claude session right away.".into()),
-            switch(
-                "settings-channels",
-                "Claude dev channels",
-                s.channels_enabled,
-                SettingsEvent::ToggleChannels,
-                theme,
-                on_event,
-            ),
-        ))
-        .child(group_title("Use kino from other apps", fonts))
-        .child(render_connections(state, theme, on_event))
-        .child(setting_row(
-            "Manual setup",
-            Some("For agents kino cannot connect itself.".into()),
-            side_by_side()
-                .child(button(
-                    "settings-copy-mcp",
-                    "Copy setup",
-                    SettingsEvent::CopyMcpConfig,
-                    theme,
-                    on_event,
-                ))
-                .child(button(
-                    "settings-signin-claude",
-                    "Terminal sign-in",
-                    SettingsEvent::OpenTerminalSignIn("claude".to_string()),
-                    theme,
-                    on_event,
-                ))
-                .child(button(
-                    "settings-recheck-agents",
-                    "Recheck",
-                    SettingsEvent::RecheckReadiness,
-                    theme,
-                    on_event,
-                )),
-        ))
-}
-
-/// Each agent app and the `kino` command: up to date, or the one button that makes it so.
-fn render_connections<F>(state: &AppState, theme: &KinoTheme, on_event: &F) -> Div
-where
-    F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
-{
-    let said = |label: &'static str| word(label).into_any_element();
-    let act = |id: String, label: &'static str, event: SettingsEvent| {
-        button(id, label, event, theme, on_event).into_any_element()
-    };
-
-    // Cursor and VS Code take their own links; Claude Desktop opens a saved extension. kino
-    // writes nothing into those apps' files.
-    let program = kino_platform::own_program();
-    let editor_rows = |card: Div| {
-        card.child(setting_row(
-            "Cursor",
-            None,
-            act(
-                "connect-cursor".into(),
-                "Add",
-                SettingsEvent::OpenMcpInstallLink {
-                    app: "Cursor",
-                    link: kino_platform::cursor_install_link(program),
-                },
-            ),
-        ))
-        .child(setting_row(
-            "VS Code",
-            None,
-            act(
-                "connect-vscode".into(),
-                "Add",
-                SettingsEvent::OpenMcpInstallLink {
-                    app: "VS Code",
-                    link: kino_platform::vscode_install_link(program),
-                },
-            ),
-        ))
-        .child(setting_row(
-            "Claude Desktop",
-            None,
-            act(
-                "connect-claude-desktop".into(),
-                "Add",
-                SettingsEvent::SaveClaudeDesktopBundle,
-            ),
-        ))
-    };
-
-    let mut card = rows();
-    let Some(links) = &state.connections else {
-        return editor_rows(card.child(setting_row("Agents on this Mac", None, said("Checking"))));
-    };
-    for (client, link) in &links.agents {
-        let client = *client;
-        let id = format!("connect-{}", client.program());
-        let (note, control) = match link {
-            AgentLink::UpToDate => (None, said("Connected")),
-            AgentLink::NotInstalled => (
-                Some("Not on this Mac.".to_string()),
-                act(
-                    id,
-                    "Get",
-                    SettingsEvent::OpenExternalInstall(client.install_url().to_string()),
-                ),
-            ),
-            AgentLink::NotConnected => (
-                Some("Works in kino. Connect to use from its app too.".to_string()),
-                act(id, "Connect", SettingsEvent::ConnectAgent(client)),
-            ),
-            AgentLink::NeedsUpdate { why, .. } => (
-                Some(why.clone()),
-                act(id, "Update", SettingsEvent::ConnectAgent(client)),
-            ),
-            AgentLink::Blocked(why) => (Some(why.clone()), said("Setup issue")),
-        };
-        card = card.child(setting_row(client.label(), note.map(Into::into), control));
-    }
-    card = editor_rows(card);
-
-    let install = |label| {
-        act(
-            "connect-command".to_string(),
-            label,
-            SettingsEvent::InstallCommand,
-        )
-    };
-    let (note, control) = match &links.command {
-        CommandLink::UpToDate(_) => (None, said("Installed")),
-        CommandLink::NotInstalled => (
-            Some("Type \"kino\" in Terminal.".to_string()),
-            install("Install"),
-        ),
-        CommandLink::NeedsUpdate(_) => (
-            Some("Runs another copy of kino.".to_string()),
-            install("Update"),
-        ),
-        CommandLink::Taken(path) => (
-            Some(format!("Another program is at {}.", path.display())),
-            said("Path in use"),
-        ),
-    };
-    card.child(setting_row(
-        "Terminal command",
-        note.map(Into::into),
-        control,
-    ))
-}
-
-// ============================================================================
 // Video
 // ============================================================================
 
@@ -1380,6 +1182,15 @@ pub(crate) fn auto_note(mode: ApprovalMode, kind: &str, saved: &str) -> Option<&
     })
 }
 
+/// The answers a row offers. A kind kino always asks about has no Allow.
+pub(crate) fn policy_choices(kind: &str) -> &'static [(&'static str, &'static str)] {
+    if ALWAYS_ASK_KINDS.contains(&kind) {
+        &[("ask", "Ask me"), ("deny", "Never")]
+    } else {
+        &[("ask", "Ask me"), ("allow", "Allow"), ("deny", "Never")]
+    }
+}
+
 fn stops_panel<F>(state: &AppState, theme: &KinoTheme, fonts: &BundledFonts, on_event: &F) -> Div
 where
     F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
@@ -1493,12 +1304,27 @@ where
             "Extra agents",
             s.approval_crew_budget.as_str(),
         ),
+        (
+            "film-site",
+            "Film a web page",
+            s.approval_film_site.as_str(),
+        ),
+        (
+            "film-app",
+            "Record your screen",
+            s.approval_film_app.as_str(),
+        ),
+        (
+            "film-risky",
+            "Press risky buttons",
+            s.approval_film_risky.as_str(),
+        ),
     ] {
         body = body.child(noted_choices(
             &format!("appr-{key}"),
             title,
             auto_note(state.approval_mode, key, current),
-            &[("ask", "Ask me"), ("allow", "Allow"), ("deny", "Never")],
+            policy_choices(key),
             |policy| current.eq_ignore_ascii_case(policy),
             |policy| SettingsEvent::SetApprovalPolicy {
                 key: key.to_string(),

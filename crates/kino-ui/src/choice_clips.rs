@@ -158,6 +158,13 @@ fn read(clips: &[PathBuf], inbox: &Receiver<Ask>, tx: &mpsc::UnboundedSender<Cho
 type Pixels = (u32, u32, Vec<u8>);
 
 /// The frame in the middle of a clip, where most openings have arrived.
+/// The picture in the middle of a clip, `width` wide. Waits for ffmpeg: never on the window's
+/// thread.
+pub(crate) fn middle_picture(clip: &PathBuf, width: u32) -> Option<Arc<RenderImage>> {
+    let (w, h, pixels) = middle(&FfmpegPipeConfig::default(), clip, width)?;
+    crate::shell::rgba_to_render_image(w, h, &pixels)
+}
+
 fn middle(config: &FfmpegPipeConfig, clip: &PathBuf, width: u32) -> Option<Pixels> {
     if !clip.is_file() {
         return None;

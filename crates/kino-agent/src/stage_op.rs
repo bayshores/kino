@@ -12,11 +12,10 @@ use kino_schema::{Animation, Document, Layer, LayerType, Scene};
 use kino_text::FontRegistry;
 use serde_json::{Map, Value, json};
 
+use crate::numbers::round;
 use crate::reach_ops::Reached;
 use crate::refs::{RefKind, RefResolver};
-use crate::track_op::{label, round};
-
-pub const STAGE_OP_TYPES: &[&str] = &["add_side", "stand", "fly_to", "focus_on"];
+use crate::track_op::label;
 
 const SIDES: &[&str] = &["floor", "ceiling", "back", "left", "right"];
 /// What `add_side` reads itself; anything else it is given goes to the rectangle it makes.
@@ -68,7 +67,7 @@ pub fn help(op_type: &str) -> Option<&'static str> {
 pub fn with_its_layer(raw: &Value, resolver: &RefResolver) -> Option<[Value; 2]> {
     let given = raw.as_object()?;
     let word = given.get("op").or_else(|| given.get("type"))?.as_str()?;
-    if crate::translate::known_op(word)? != "add_side"
+    if crate::op_list::known_op(word)? != "add_side"
         || given.contains_key("layer")
         || given.contains_key("layerId")
     {

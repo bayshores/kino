@@ -8,7 +8,7 @@ use kino_schema::{
     TimeBend, create_layer_with_id, is_valid_id,
 };
 use kino_text::FontRegistry;
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use crate::AnimError;
 use crate::bend;
@@ -1346,10 +1346,4 @@ pub fn is_component_background(layer: &Layer) -> bool {
         .get("componentBackground")
         .and_then(|v| v.as_bool())
         == Some(true)
-}
-
-/// Unused helper guard for JSON map conversion.
-#[allow(dead_code)]
-fn _empty_json_map() -> Map<String, Value> {
-    Map::new()
 }

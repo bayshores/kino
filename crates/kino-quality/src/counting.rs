@@ -2,6 +2,7 @@
 //! of their own or as one text that changes. The eye reads the words once and then watches the
 //! number run, so only the last number has to stay long enough to read.
 
+use kino_schema::LayerType;
 use std::collections::HashSet;
 
 use crate::check_view::{CheckView, ViewItem, box_at};
@@ -64,7 +65,11 @@ impl Counts {
     pub fn of(view: &CheckView) -> Self {
         let mut counts = Self::default();
         let mut steps: Vec<Step<'_>> = Vec::new();
-        for item in view.items.iter().filter(|item| item.kind == "text") {
+        for item in view
+            .items
+            .iter()
+            .filter(|item| item.kind == LayerType::Text)
+        {
             if let Some(texts) = item.texts.as_ref().filter(|texts| texts.len() > 1) {
                 let words: Vec<_> = texts.iter().map(|text| around_number(text)).collect();
                 let mut first = 0;

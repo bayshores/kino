@@ -569,55 +569,6 @@ pub fn find_onsets(samples: &[f32], sample_rate: f64, strength: &OnsetStrength) 
     onsets
 }
 
-fn tempo_prior(bpm: f64) -> f64 {
-    let x = (bpm / 120.0).log2() / 1.5;
-    (-0.5 * x * x).exp()
-}
-
-/// Legacy single-curve autocorrelation period estimator (`estimatePeriod`).
-pub fn estimate_period(strength: &OnsetStrength, min_bpm: f64, max_bpm: f64) -> Option<f64> {
-    let n = strength.flux.len();
-    if n == 0 {
-        return None;
-    }
-    let mean = strength.flux.iter().sum::<f64>() / n as f64;
-    let curve: Vec<f64> = strength.flux.iter().map(|&v| (v - mean).max(0.0)).collect();
-    let shortest = ((60.0 / max_bpm) / strength.hop_seconds).floor().max(1.0) as usize;
-    let longest = ((60.0 / min_bpm) / strength.hop_seconds).ceil() as usize;
-    if curve.len() < longest * 2 {
-        return None;
-    }
-    let mut score = vec![0.0; longest + 2];
-    for lag in shortest.saturating_sub(1).max(1)..=(longest + 1) {
-        let mut sum = 0.0;
-        for i in lag..curve.len() {
-            sum += curve[i] * curve[i - lag];
-        }
-        score[lag] = sum / (curve.len() - lag) as f64;
-    }
-    let mut best: Option<usize> = None;
-    let mut best_value = 0.0;
-    for lag in shortest..=longest {
-        if score[lag] < score[lag - 1] || score[lag] < score[lag + 1] {
-            continue;
-        }
-        let value = score[lag] * tempo_prior(60.0 / (lag as f64 * strength.hop_seconds));
-        if value > best_value {
-            best_value = value;
-            best = Some(lag);
-        }
-    }
-    let best = best?;
-    let (a, b, c) = (score[best - 1], score[best], score[best + 1]);
-    let denom = a - 2.0 * b + c;
-    let shift = if denom == 0.0 {
-        0.0
-    } else {
-        (0.5 * (a - c) / denom).clamp(-0.5, 0.5)
-    };
-    Some((best as f64 + shift) * strength.hop_seconds)
-}
-
 fn tempo_curves(strength: &OnsetStrength) -> [Vec<f64>; 3] {
     let radius = (0.3 / strength.hop_seconds).round() as usize;
     [0, 1, 2].map(|idx| {

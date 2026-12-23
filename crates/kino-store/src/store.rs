@@ -8,7 +8,7 @@
 //!   and built-in field/scene/layer merge fallback.
 //! - Idempotent `operationReceipts` keyed by `{id, scope, fingerprint}`.
 //! - Durable revision history archiving (`project-history/<historyId>/<rev>.json`) before commit,
-//!   pruned post-commit to `historyRevisions U operationReceipts`.
+//!   pruned post-commit to `historyRevisions U deletedScenes U operationReceipts`.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -17,10 +17,10 @@ use std::sync::{Arc, Mutex as StdMutex};
 
 use chrono::Utc;
 use kino_schema::{
-    CommentRecord, DOCUMENT_VERSION, Document, EasingSpec, FolderRecord, HISTORY_LIMIT,
-    MAX_EASING_NAME, MAX_EASINGS, MAX_FOLDER_NAME, MAX_PROJECT_NAME, MAX_TEXT_EFFECT_RECORD_BYTES,
-    MAX_TEXT_EFFECTS, OperationReceipt, ProjectRecord, REQUEST_LIMIT, STORE_VERSION,
-    SavedEasingRecord, SavedTextEffectRecord, StoreFile, migrate_document_value,
+    CommentRecord, DELETED_SCENES_LIMIT, DOCUMENT_VERSION, DeletedScenes, Document, EasingSpec,
+    FolderRecord, HISTORY_LIMIT, MAX_EASING_NAME, MAX_EASINGS, MAX_FOLDER_NAME, MAX_PROJECT_NAME,
+    MAX_TEXT_EFFECT_RECORD_BYTES, MAX_TEXT_EFFECTS, OperationReceipt, ProjectRecord, REQUEST_LIMIT,
+    STORE_VERSION, SavedEasingRecord, SavedTextEffectRecord, StoreFile, migrate_document_value,
     parse_document_value, parse_store_value,
 };
 use serde::{Deserialize, Serialize};
@@ -38,7 +38,10 @@ use crate::error::{StoreError, StoreResult};
 use crate::history::{ProjectHistory, validate_history_id};
 use crate::lock::run_root_serialized;
 use crate::media::{MediaProjectRef, document_media_ids};
-use crate::perf::global_perf_counters;
+use crate::perf::{OwnCounters, PerfCounters, global_perf_counters};
+
+mod requests;
+pub use requests::*;
 
 const STORE_FILE: &str = "store.json";
 const STORE_LOCK_FILE: &str = ".store.lock";
@@ -79,6 +82,8 @@ pub struct ReadonlyProjectEntry {
     pub updated_at: String,
     pub created_at: String,
     pub trashed_at: Option<String>,
+    /// Versions kept from just before a scene was deleted, oldest first.
+    pub deleted_scenes: Vec<DeletedScenes>,
 }
 
 /// Summary row returned by `list_projects` and `list_trashed_projects`.
@@ -138,7 +143,7 @@ impl UpdateProjectOptions {
     }
 }
 
-/// Result of [`ProjectStore::update_project`] and [`ProjectStore::apply_project_operations`].
+/// Result of [`ProjectStore::update_project`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateProjectResult {
@@ -152,19 +157,8 @@ pub struct UpdateProjectResult {
     pub previous_document: Option<Document>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_revision: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rebased: Option<bool>,
     #[serde(flatten)]
     pub metadata: BTreeMap<String, Value>,
-}
-
-/// Input for [`ProjectStore::apply_project_operations`].
-#[derive(Debug, Clone)]
-pub struct ApplyOperationsInput {
-    pub revision: u64,
-    pub operations: Value,
-    pub request_id: Option<String>,
-    pub scope: String,
 }
 
 /// Input for saving a custom easing.
@@ -181,120 +175,6 @@ pub struct SaveTextEffectInput {
     pub name: String,
     pub animation: Value,
     pub rest: Value,
-}
-
-/// Input validation helpers.
-pub fn validate_id(id: &str, label: &str) -> StoreResult<String> {
-    let valid = (1..=128).contains(&id.len())
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
-    if !valid {
-        return Err(StoreError::invalid_id(label));
-    }
-    Ok(id.to_string())
-}
-
-pub fn validate_name(value: &str, label: &str, max_len: usize) -> StoreResult<String> {
-    let trimmed = value.trim();
-    let has_forbidden = trimmed
-        .chars()
-        .any(|c| c == '/' || c == '\\' || (c as u32) <= 0x1F || (c as u32) == 0x7F);
-    if trimmed.is_empty() || trimmed.len() > max_len || has_forbidden {
-        return Err(StoreError::invalid_name(label, max_len));
-    }
-    Ok(trimmed.to_string())
-}
-
-fn validate_trimmed_name(
-    value: &str,
-    label: &str,
-    max_len: usize,
-    code: &'static str,
-) -> StoreResult<String> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() || trimmed.len() > max_len {
-        return Err(StoreError::coded(
-            code,
-            400,
-            format!("{label} must be 1 to {max_len} characters."),
-        ));
-    }
-    Ok(trimmed.to_string())
-}
-
-fn validate_request_id(id: &str) -> bool {
-    (1..=128).contains(&id.len())
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-'))
-}
-
-fn is_sha256_hex(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
-pub fn valid_operation_request(req: &OperationRequest) -> bool {
-    validate_request_id(&req.id)
-        && (req.scope == "owner" || validate_history_id(&req.scope).is_ok())
-        && is_sha256_hex(&req.fingerprint)
-}
-
-fn canonicalize_json(value: &Value) -> Value {
-    match value {
-        Value::Array(items) => Value::Array(items.iter().map(canonicalize_json).collect()),
-        Value::Object(map) => {
-            let mut sorted = serde_json::Map::new();
-            let mut keys: Vec<&String> = map.keys().collect();
-            keys.sort();
-            for k in keys {
-                sorted.insert(k.clone(), canonicalize_json(&map[k]));
-            }
-            Value::Object(sorted)
-        }
-        other => other.clone(),
-    }
-}
-
-/// Build the stable, authorization-scoped identity for one operations request.
-pub fn create_operation_request(
-    request_id: Option<&str>,
-    scope: &str,
-    revision: u64,
-    operations: &Value,
-) -> StoreResult<Option<OperationRequest>> {
-    let Some(id) = request_id else {
-        return Ok(None);
-    };
-    if !validate_request_id(id) {
-        return Err(StoreError::invalid_request(
-            "requestId must be 1 to 128 letters, digits, underscores, periods, colons, or hyphens.",
-        ));
-    }
-    let normalized_scope = if scope == "owner" {
-        "owner".to_string()
-    } else {
-        validate_history_id(scope).map_err(|_| {
-            StoreError::invalid_request("Operation request scope must be owner or a grant UUID.")
-        })?
-    };
-
-    let payload = canonicalize_json(&serde_json::json!({
-        "revision": revision,
-        "operations": operations,
-    }));
-    let text = serde_json::to_string(&payload)?;
-    let digest = Sha256::digest(text.as_bytes());
-    let mut fingerprint = String::with_capacity(64);
-    for b in digest {
-        use std::fmt::Write as _;
-        let _ = write!(fingerprint, "{b:02x}");
-    }
-    Ok(Some(OperationRequest {
-        id: id.to_string(),
-        scope: normalized_scope,
-        fingerprint,
-    }))
 }
 
 /// Validate and normalize a document.
@@ -366,6 +246,7 @@ struct CachedProject {
     comments: Vec<CommentRecord>,
     history_id: Option<String>,
     history_revisions: Option<Vec<u64>>,
+    deleted_scenes: Vec<DeletedScenes>,
     operation_receipts: Option<Vec<OperationReceipt>>,
     extra: BTreeMap<String, Value>,
 }
@@ -383,6 +264,7 @@ impl CachedProject {
             comments: record.comments,
             history_id: record.history_id,
             history_revisions: record.history_revisions,
+            deleted_scenes: record.deleted_scenes,
             operation_receipts: record.operation_receipts,
             extra: record.extra,
         }
@@ -400,6 +282,7 @@ impl CachedProject {
             comments: Vec::new(),
             history_id: Some(Uuid::new_v4().to_string()),
             history_revisions: Some(Vec::new()),
+            deleted_scenes: Vec::new(),
             operation_receipts: Some(Vec::new()),
             extra: BTreeMap::new(),
         }
@@ -425,6 +308,7 @@ impl CachedProject {
             updated_at: self.updated_at.clone(),
             created_at: self.created_at.clone(),
             trashed_at: self.trashed_at.clone(),
+            deleted_scenes: self.deleted_scenes.clone(),
         }
     }
 
@@ -487,6 +371,8 @@ struct WireProject<'a> {
     history_id: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     history_revisions: Option<&'a [u64]>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    deleted_scenes: &'a [DeletedScenes],
     #[serde(skip_serializing_if = "Option::is_none")]
     operation_receipts: Option<&'a [OperationReceipt]>,
     folder_id: Option<&'a str>,
@@ -540,6 +426,7 @@ fn serialize_store_state(state: &mut CachedStoreState) -> StoreResult<String> {
             revision: p.revision,
             history_id: p.history_id.as_deref(),
             history_revisions: p.history_revisions.as_deref(),
+            deleted_scenes: &p.deleted_scenes,
             operation_receipts: p.operation_receipts.as_deref(),
             folder_id: p.folder_id.as_deref(),
             updated_at: &p.updated_at,
@@ -581,6 +468,7 @@ pub struct ProjectStore {
     store_path: PathBuf,
     history: ProjectHistory,
     loaded: Arc<StdMutex<Option<LoadedCache>>>,
+    counters: OwnCounters,
 }
 
 impl ProjectStore {
@@ -603,11 +491,17 @@ impl ProjectStore {
             store_path,
             history,
             loaded: Arc::new(StdMutex::new(None)),
+            counters: OwnCounters::default(),
         })
     }
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// What this store alone has read and written.
+    pub fn counters(&self) -> &OwnCounters {
+        &self.counters
     }
 
     pub fn store_path(&self) -> &Path {
@@ -704,7 +598,8 @@ impl ProjectStore {
 
     fn write_state_to_disk(&self, state: &mut CachedStoreState) -> StoreResult<FileStamp> {
         let text = serialize_store_state(state)?;
-        global_perf_counters().inc_store_writes(text.len() as u64);
+        self.counters
+            .count(|c| c.inc_store_writes(text.len() as u64));
         write_atomic(&self.store_path, text.as_bytes())
             .map_err(|err| StoreError::store_io(format!("Could not save the project store: {err}")))
     }
@@ -720,7 +615,7 @@ impl ProjectStore {
             }
         }
 
-        global_perf_counters().inc_store_parses();
+        self.counters.count(PerfCounters::inc_store_parses);
         let (state, migrated) = self.read_state_from_disk()?;
         let arc = Arc::new(state);
         {
@@ -794,6 +689,24 @@ impl ProjectStore {
                 }
                 project.history_id = Some(history_id.clone());
                 project.history_revisions = Some(revs);
+                let deleted: Vec<String> = before
+                    .document
+                    .scenes
+                    .iter()
+                    .filter(|was| !project.document.scenes.iter().any(|now| now.id == was.id))
+                    .map(|scene| scene.name.clone())
+                    .collect();
+                if !deleted.is_empty() {
+                    project.deleted_scenes.push(DeletedScenes {
+                        revision: before.revision,
+                        scenes: deleted,
+                    });
+                    let extra = project
+                        .deleted_scenes
+                        .len()
+                        .saturating_sub(DELETED_SCENES_LIMIT);
+                    project.deleted_scenes.drain(..extra);
+                }
 
                 // Archive the previous revision durably before updating `store.json`.
                 match self.history.read(&history_id, before.revision) {
@@ -834,7 +747,8 @@ impl ProjectStore {
                 });
             }
 
-            // Post-commit best-effort pruning: historyRevisions U operationReceipts \ {current_rev}.
+            // Post-commit best-effort pruning: historyRevisions U deletedScenes U operationReceipts
+            // \ {current_rev}.
             for idx in changed_indices {
                 let project = &committed.projects[idx];
                 if let Some(ref hid) = project.history_id {
@@ -843,6 +757,7 @@ impl ProjectStore {
                         .iter()
                         .flatten()
                         .copied()
+                        .chain(project.deleted_scenes.iter().map(|kept| kept.revision))
                         .collect();
                     if let Some(ref receipts) = project.operation_receipts {
                         for r in receipts {
@@ -1028,7 +943,11 @@ impl ProjectStore {
             let in_history = project
                 .history_revisions
                 .as_deref()
-                .is_some_and(|revs| revs.contains(&revision));
+                .is_some_and(|revs| revs.contains(&revision))
+                || project
+                    .deleted_scenes
+                    .iter()
+                    .any(|kept| kept.revision == revision);
             if revision != project.revision && !in_history {
                 return Ok(None);
             }
@@ -1172,112 +1091,10 @@ impl ProjectStore {
                 conflicts: conflicts_out,
                 previous_document: prev_doc_out,
                 previous_revision: prev_rev_out,
-                rebased: None,
                 metadata: options.result_metadata,
             };
 
             if let Some(req) = options.request {
-                let mut receipt_result = serde_json::to_value(&result)?;
-                if let Some(obj) = receipt_result.as_object_mut() {
-                    obj.remove("document");
-                }
-                let receipts = project.operation_receipts.get_or_insert_with(Vec::new);
-                receipts.push(OperationReceipt {
-                    id: req.id,
-                    scope: req.scope,
-                    fingerprint: req.fingerprint,
-                    revision: project.revision,
-                    result: receipt_result,
-                    extra: BTreeMap::new(),
-                });
-                if receipts.len() > REQUEST_LIMIT {
-                    let drop_count = receipts.len() - REQUEST_LIMIT;
-                    receipts.drain(0..drop_count);
-                }
-            }
-
-            Ok(result)
-        })
-        .await
-    }
-
-    /// Apply operations to a project with idempotent `operationReceipts` and automatic rebase
-    /// when `input.revision < current.revision`.
-    pub async fn apply_project_operations<F>(
-        &self,
-        id: &str,
-        input: ApplyOperationsInput,
-        apply_ops: F,
-    ) -> StoreResult<UpdateProjectResult>
-    where
-        F: FnOnce(&Document, &Value) -> StoreResult<Document>,
-    {
-        validate_id(id, "Project ID")?;
-        if input.revision == 0 {
-            return Err(StoreError::invalid_revision(
-                "Expected revision must be a positive integer.",
-            ));
-        }
-        let request = create_operation_request(
-            input.request_id.as_deref(),
-            &input.scope,
-            input.revision,
-            &input.operations,
-        )?;
-
-        self.mutate(|state| {
-            let project = require_active_project_mut(
-                state,
-                id,
-                "A trashed project must be restored before it can be updated.",
-            )?;
-
-            if let Some(ref req) = request
-                && let Some(first_result) = self.operation_result(project, req)?
-            {
-                return Ok(first_result);
-            }
-
-            if input.revision > project.revision {
-                return Err(StoreError::conflict(project.entry()));
-            }
-            let rebased = input.revision != project.revision;
-
-            let next_doc = match apply_ops(&project.document, &input.operations)
-                .and_then(|d| validate_document(&d))
-            {
-                Ok(doc) => {
-                    if doc.id != id {
-                        return Err(StoreError::invalid_document(
-                            "Document ID must match the project ID.",
-                        ));
-                    }
-                    doc
-                }
-                Err(err) => {
-                    if rebased {
-                        return Err(StoreError::conflict(project.entry()));
-                    }
-                    return Err(err);
-                }
-            };
-
-            project.document = Arc::new(next_doc);
-            project.doc_json = None;
-            project.revision += 1;
-            project.updated_at = now_iso();
-
-            let result = UpdateProjectResult {
-                entry: project.entry(),
-                merged: None,
-                conflicts: None,
-                previous_document: None,
-                previous_revision: None,
-                rebased: if rebased { Some(true) } else { None },
-                metadata: BTreeMap::new(),
-            };
-
-            if let Some(req) = request {
                 let mut receipt_result = serde_json::to_value(&result)?;
                 if let Some(obj) = receipt_result.as_object_mut() {
                     obj.remove("document");

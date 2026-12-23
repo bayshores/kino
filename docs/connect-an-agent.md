@@ -93,7 +93,7 @@ skill_fields_reference_lists_all_agent_operations` checks that `fields.md` match
 | `inspect` | Exact fields of up to 10 layers or animations, chosen by name, code or selector (`text[fontSize>40]`, `*[name~=title]`, `animation[kind=in]`). |
 | `render` | A video file from the saved project: `start` (draft or final), `wait`, `status`, `cancel`. `out` picks the folder; it must be an absolute path (the `kino` command turns a relative folder or `~` into one). |
 | `library` | Operation fields and rules, easings, presets, fonts, imported media, effects, soundtrack search, footage search, inspire search, and the guide. |
-| `history` | The agent's turns (edits grouped by time). `revert` undoes one turn and keeps later changes; `restore` brings back a saved revision. |
+| `history` | The agent's turns (edits grouped by time). `revert` undoes one turn and keeps later changes; `restore` brings back a saved revision, or one deleted scene. |
 | `notes` | The plan and notes shared with you: `brief` (what you told the agent in the chat), `checkpoint` (a stop that waits for your answer), `answer` (your reply to a stop, recorded by the agent), `ask` (a question for you with 2 to 4 answers, shown in the app; the agent waits for your pick), `set_plan`, `add`, `reply`, `resolve`, `helper` (ask kino to start a helper agent). Your notes reach the agent in every answer's `inbox`. |
 | `project` | `list`, `create`, `open`, `duplicate`, `archive` (to Trash), and `import` of a local image, video, audio or font file (for a video, the answer lists the shots kino found). |
 
@@ -106,7 +106,7 @@ path.
 
 ## Quality checks
 
-`check` runs all 162 rules in `crates/kino-quality/` on each scene, with component copies drawn in
+`check` runs all 170 rules in `crates/kino-quality/` on each scene, with component copies drawn in
 place. `library {topic:"rules", name:"quality"}` lists them for agents. Pixel rules (`contrast`,
 `flashing`, and visual checks) render real frames via `crates/kino-render-gpu`; the rest inspect
 the timeline, saved transcripts, song-band sidecars, burned-in text, and clip damage directly.

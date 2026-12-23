@@ -4,6 +4,7 @@
 //! The words come from the facts the engine saved with the question (`ApprovalRecord::spec`). A
 //! question saved without them shows its summary, so nothing here is ever guessed.
 
+use kino_schema::ALWAYS_ASK_KINDS;
 use kino_store::ApprovalRecord;
 use serde_json::Value;
 
@@ -26,6 +27,12 @@ pub(crate) fn approval_question(approval: &ApprovalRecord) -> String {
             summary => format!("Allow {summary}?"),
         }
     })
+}
+
+/// Whether the question offers "Always allow": not when kino always asks about one of its kinds.
+pub(crate) fn may_always_allow(approval: &ApprovalRecord) -> bool {
+    let kinds = approval.all_kinds();
+    !(kinds.iter()).any(|kind| ALWAYS_ASK_KINDS.contains(&kind.as_str()))
 }
 
 /// `None` when a fact the question names is missing.
@@ -62,7 +69,6 @@ fn plain_question(kinds: &[&str], facts: &Value) -> Option<String> {
             let may = match text("role")? {
                 "view" => "watch",
                 "comment" => "comment on",
-                "edit" => "edit",
                 _ => return None,
             };
             Some(format!("Make a link anyone can use to {may} this video?"))
@@ -78,8 +84,50 @@ fn plain_question(kinds: &[&str], facts: &Value) -> Option<String> {
             ))
         }
         ["crew-budget"] => Some("Let your agent bring in extra agents?".to_string()),
+        ["film-app"] => film_app_question(facts),
+        ["film-site"] => Some(format!("Film {} for this video?", short(text("site")?))),
+        ["film-risky"] => Some(format!(
+            "Press {} on {}?",
+            short(text("pressing")?),
+            short(text("site")?)
+        )),
         _ => None,
     }
+}
+
+/// "Record the Notes window and your microphone for this video?"
+fn film_app_question(facts: &Value) -> Option<String> {
+    // With several screens the question says which one.
+    let screen = match facts["screen"].as_str() {
+        Some("main") => "main screen",
+        Some("other") => "other screen",
+        _ => "screen",
+    };
+    let picture = match facts["filmed"].as_str()? {
+        "window" => {
+            let app = facts["appName"].as_str().filter(|a| !a.trim().is_empty())?;
+            format!("the {} window", short(app))
+        }
+        "display" => format!("your whole {screen}"),
+        "area" => format!("part of your {screen}"),
+        _ => return None,
+    };
+    let mut parts = vec![picture];
+    for (key, words) in [
+        ("mic", "your microphone"),
+        ("sound", "the computer's sound"),
+    ] {
+        if facts[key].as_bool()? {
+            parts.push(words.to_string());
+        }
+    }
+    let last = parts.pop()?;
+    let what = if parts.is_empty() {
+        last
+    } else {
+        format!("{} and {last}", parts.join(", "))
+    };
+    Some(format!("Record {what} for this video?"))
 }
 
 fn delete_project_question(facts: &Value) -> Option<String> {
@@ -254,11 +302,7 @@ mod tests {
             "Delete the folder Ads and move its 2 videos to Trash?"
         );
 
-        for (role, may) in [
-            ("view", "watch"),
-            ("comment", "comment on"),
-            ("edit", "edit"),
-        ] {
+        for (role, may) in [("view", "watch"), ("comment", "comment on")] {
             assert_eq!(
                 asked(&["share-link"], json!({ "role": role })),
                 format!("Make a link anyone can use to {may} this video?")
@@ -277,6 +321,41 @@ mod tests {
             asked(&["crew-budget"], Value::Null),
             "Let your agent bring in extra agents?"
         );
+
+        for (filmed, mic, sound, what) in [
+            ("window", false, false, "the Notes window"),
+            (
+                "window",
+                true,
+                false,
+                "the Notes window and your microphone",
+            ),
+            ("display", false, false, "your whole main screen"),
+            (
+                "area",
+                true,
+                true,
+                "part of your main screen, your microphone and the computer's sound",
+            ),
+        ] {
+            let facts = json!({ "filmed": filmed, "appName": "Notes", "screen": "main",
+                "mic": mic, "sound": sound });
+            assert_eq!(
+                asked(&["film-app"], facts),
+                format!("Record {what} for this video?")
+            );
+        }
+        assert_eq!(
+            asked(&["film-site"], json!({ "site": "localhost:3000" })),
+            "Film localhost:3000 for this video?"
+        );
+        assert_eq!(
+            asked(
+                &["film-risky"],
+                json!({ "pressing": "Delete account", "site": "localhost:3000" })
+            ),
+            "Press Delete account on localhost:3000?"
+        );
     }
 
     #[test]
@@ -289,6 +368,9 @@ mod tests {
             "delete-project",
             "share-link",
             "large-import",
+            "film-site",
+            "film-app",
+            "film-risky",
             "a-new-kind",
         ] {
             assert_eq!(asked(&[kind], Value::Null), old, "{kind}");

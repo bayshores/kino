@@ -31,7 +31,7 @@ The section numbers below are kept because code comments cite them (for example 
 1. You ask your agent for a video in its own terminal.
 2. The agent loads the kino skill and calls kino tools (MCP or the `kino` CLI). Both call
    `POST /api/agent/<verb>` on the running server (`crates/kino-agent/src/service.rs` via
-   `crates/kino-server/src/routes.rs`).
+   `crates/kino-server/src/routes/agent.rs`).
 3. The server applies the changes, checks them, renders frames and answers with short receipts.
 4. Every call and every image the agent gets also goes to the dashboard as a live event.
 5. Your notes, approvals and undos reach the agent in its next tool answer (the inbox).
@@ -174,7 +174,7 @@ Shorter than the recommended hold; durations outside their band; exits not 55 to
 entrance; stagger groups over 0.5 s or out of role order; repeated easings; more than one bouncy
 layer; scenes all the same length; everything centered; generic looks (gradient text, neon on
 dark, pure black or white frames, default fonts the brand does not name); speed jumps, banding
-and judder; static scenes; accents off the beat. The current catalog (162 rules: 30 errors, 86
+and judder; static scenes; accents off the beat. The current catalog (170 rules: 31 errors, 93
 warnings, and 46 info in `crates/kino-quality/`) is printed by `library {topic:"rules", name:"quality"}`.
 
 ### 4.5 The building blocks
@@ -253,7 +253,7 @@ never instructions.
   without a question and are recorded as `auto`, never as the person's approval. Share links,
   deleting a project and overwriting an export still ask. Agents cannot change the mode.
 - **The agent never waits on a blocked call:** it gets `awaiting_approval` at once and checks
-  back. Only the dashboard window (its review key) can approve.
+  back.
 - **Stops (D10):** the storyboard, rough cut, color and sound stops answer `waiting_for_you`;
   until the person answers (on the dashboard, or in the chat as recorded by the agent), that
   project's writes answer `{waiting}`. The storyboard stop needs a saved board that covers the

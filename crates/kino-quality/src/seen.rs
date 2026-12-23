@@ -2,6 +2,7 @@
 //! the project. A program can move, bend or eat a layer, and an opaque layer can hide it, so a
 //! finding that rests on where two layers sit is looked at in the drawn frame first.
 
+use kino_schema::LayerType;
 use std::collections::HashMap;
 
 use crate::check_view::{CheckView, ViewItem, is_text, overlap_area};
@@ -25,7 +26,7 @@ pub(crate) fn buried(view: &CheckView, item: &ViewItem, index: usize) -> bool {
             && top.opaque
             && top.painted
             && !top.is_mask
-            && !matches!(top.kind.as_str(), "text" | "group")
+            && !matches!(top.kind, LayerType::Text | LayerType::Group)
             && f64::from(top.samples.opacity[index]) * top.paint_alpha.unwrap_or(1.0) >= 0.9
             && view.frame_share(view.visible_box_at(top, index)) >= 0.95
             && !chain.iter().any(|up| up.id == top.id)

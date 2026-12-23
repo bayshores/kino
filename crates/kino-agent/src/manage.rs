@@ -1041,3 +1041,6 @@ async fn media_credits(svc: &AgentService, project_id: &str) -> Result<ToolRespo
         words,
     )
 }
+
+#[cfg(test)]
+mod call_tests;

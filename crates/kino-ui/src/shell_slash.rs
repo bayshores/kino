@@ -155,7 +155,6 @@ impl KinoWorkspaceView {
     fn open_chat_panel(&mut self, cx: &mut Context<Self>) {
         self.state.screen = AppScreen::YourVideo;
         self.state.drawer_open = true;
-        self.state.drawer_idle_rail = false;
         self.state.drawer_tab = DrawerTab::Chat;
         self.state.chat_notes_only = false;
         if drawer::edits_history_open(&self.state) {
@@ -168,7 +167,6 @@ impl KinoWorkspaceView {
         let already = self.video_on_screen()
             && self.state.stage_mode == StageMode::Live
             && self.state.drawer_open
-            && !self.state.drawer_idle_rail
             && !self.state.chat_notes_only
             && !drawer::edits_history_open(&self.state)
             && self.active_field == ActiveTextField::ChatComposer;

@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use kino_schema::{CueKind, VideoType};
+use kino_schema::{CueKind, LayerType, VideoType};
 
 use crate::check_view::{
     CheckView, ViewItem, area, box_at, fill_colors_at, hex_rgba, intersection, longest_run,
@@ -14,7 +14,7 @@ use crate::signatures::{
     structure_signature, type_alike, type_signature,
 };
 use crate::techniques::techniques_used;
-use crate::types::{CheckContext, Finding, FixSpec, Rect, SampleRun, SeenProgramHow, Severity};
+use crate::types::{CheckContext, Finding, FixSpec, Rect, SeenProgramHow, Severity};
 
 fn normalize_plain(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -29,30 +29,6 @@ fn normalize_plain(s: &str) -> String {
         }
     }
     out.trim().to_string()
-}
-
-fn run_times(view: &CheckView, r: SampleRun) -> (f64, f64, f64) {
-    let start = view.times.get(r.from).copied().unwrap_or(0.0);
-    let end = view.times.get(r.to).copied().unwrap_or(start);
-    let dur = (r.length as f64) / view.fps.max(1.0);
-    (start, end, dur)
-}
-
-fn item_span(view: &CheckView, item: &ViewItem) -> (f64, f64) {
-    let mut first = None;
-    let mut last = None;
-    for (i, &op) in item.samples.opacity.iter().enumerate() {
-        if op >= 0.05 {
-            if first.is_none() {
-                first = Some(i);
-            }
-            last = Some(i);
-        }
-    }
-    match (first, last) {
-        (Some(f), Some(l)) => (view.times[f], view.times[l]),
-        _ => (0.0, 0.0),
-    }
 }
 
 fn is_logo_item(item: &ViewItem, ctx: &CheckContext<'_>) -> bool {
@@ -230,7 +206,7 @@ pub fn check_rejected_text(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Find
         let norm = normalize_plain(txt);
         for (rej_norm, raw) in &rejected {
             if norm.contains(rej_norm.as_str()) {
-                let (start, _) = item_span(view, item);
+                let (start, _) = view.item_span(item);
                 out.push(
                     Finding::new(
                         "rejected_text",
@@ -366,7 +342,7 @@ fn voice_of(view: &CheckView, item: &ViewItem) -> String {
     let chain = view.chain_of(item);
     if let Some(&top) = chain.last()
         && top.id != item.id
-        && top.kind == "group"
+        && top.kind == LayerType::Group
         && item.name.starts_with(&format!("{}-", top.name))
     {
         return format!("track {}", top.name);
@@ -511,7 +487,7 @@ pub fn check_role_font_drift(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fi
                     && !brand_keys.contains(&keep_name)
                     && !super::typography::chosen_families(ctx, true).contains(&keep_name);
                 if let Some(&first_off) = off.first() {
-                    let (t0, _) = item_span(view, first_off);
+                    let (t0, _) = view.item_span(first_off);
                     let names: Vec<String> = off
                         .iter()
                         .take(3)
@@ -651,7 +627,7 @@ fn size_drift(
         .collect();
     let first_odd = *odd.first()?;
     let as_info = guessed_size && !own_size;
-    let (t0, _) = item_span(view, first_odd);
+    let (t0, _) = view.item_span(first_odd);
     let names = |count: usize| {
         odd.iter()
             .take(count)
@@ -821,9 +797,9 @@ pub fn check_brand_consistency(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<
         );
     }
 
-    let treatments: HashSet<(String, Option<String>, Option<String>)> = logos
+    let treatments: HashSet<(LayerType, Option<String>, Option<String>)> = logos
         .iter()
-        .map(|l| (l.kind.clone(), l.src.clone(), l.font_family.clone()))
+        .map(|l| (l.kind, l.src.clone(), l.font_family.clone()))
         .collect();
     if treatments.len() > 1 {
         out.push(
@@ -876,7 +852,7 @@ pub fn check_accent_budget(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Find
         covered > accent.share
     });
     if let Some(r) = longest_run(&over_runs) {
-        let (start, end, dur) = run_times(view, r);
+        let (start, end, dur) = view.run_times(r);
         if dur > 1.0 {
             return vec![
                 Finding::new(
@@ -958,11 +934,11 @@ pub fn check_ending_count(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findi
         .items
         .iter()
         .filter(|i| {
-            let (s, _) = item_span(view, i);
+            let (s, _) = view.item_span(i);
             s >= start_tail
                 && (is_logo_item(i, ctx) || matches!(i.role.as_deref(), Some("headline" | "cta")))
         })
-        .map(|i| item_span(view, i).0)
+        .map(|i| view.item_span(i).0)
         .collect();
     closings.sort_by(|a, b| a.total_cmp(b));
     let mut distinct: Vec<f64> = Vec::new();
@@ -999,10 +975,9 @@ pub fn check_template_end(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Find
     }
     let tail_start = (view.duration - 1.5).max(0.0);
     let idx = view.frame_at((tail_start + view.duration) * 0.5);
-    let has_video = view
-        .items
-        .iter()
-        .any(|i| i.kind == "video" && i.samples.opacity[idx] >= 0.7 && view.covers_frame(i));
+    let has_video = view.items.iter().any(|i| {
+        i.kind == LayerType::Video && i.samples.opacity[idx] >= 0.7 && view.covers_frame(i)
+    });
     if has_video {
         return Vec::new();
     }
@@ -1010,7 +985,7 @@ pub fn check_template_end(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Find
         .reading_texts()
         .into_iter()
         .filter(|t| {
-            let (s, e) = item_span(view, t);
+            let (s, e) = view.item_span(t);
             s <= tail_start + 0.1 && e >= view.duration - 0.1 && t.samples.opacity[idx] >= 0.4
         })
         .collect();
@@ -1061,14 +1036,16 @@ pub fn check_story_stall(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Findi
             return false;
         }
         let has_pic = view.items.iter().any(|it| {
-            matches!(it.kind.as_str(), "video" | "image" | "script")
-                && it.samples.opacity[i] >= 0.4
+            matches!(
+                it.kind,
+                LayerType::Video | LayerType::Image | LayerType::Script
+            ) && it.samples.opacity[i] >= 0.4
                 && view.frame_share(box_at(it, i)) >= 0.15
         });
         !has_pic && !fills_at(view, i, 0.15)
     });
     if let Some(r) = longest_run(&stall_runs) {
-        let (start, end, dur) = run_times(view, r);
+        let (start, end, dur) = view.run_times(r);
         if dur > 4.0 {
             return vec![
                 Finding::new(
@@ -1101,13 +1078,15 @@ pub fn check_hook_readable(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Fin
             return false;
         }
         let has_big_type = view.items.iter().any(|it| {
-            it.kind == "text"
+            it.kind == LayerType::Text
                 && it.samples.opacity[i] >= 0.5
                 && it.font_size.unwrap_or(0.0) >= min_type
         });
         let has_clear_pic = view.items.iter().any(|it| {
-            matches!(it.kind.as_str(), "video" | "image" | "script")
-                && it.samples.opacity[i] >= 0.6
+            matches!(
+                it.kind,
+                LayerType::Video | LayerType::Image | LayerType::Script
+            ) && it.samples.opacity[i] >= 0.6
                 && it.blur < 4.0
                 && it.samples.blur[i] < 4.0
                 && view.frame_share(box_at(it, i)) >= 0.30
@@ -1116,7 +1095,7 @@ pub fn check_hook_readable(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Fin
         has_big_type || has_clear_pic || printed >= min_type || fills_at(view, i, 0.30)
     });
     let good_dur = longest_run(&good_runs)
-        .map(|r| run_times(view, r).2)
+        .map(|r| view.run_times(r).2)
         .unwrap_or(0.0);
     if good_dur < 1.0 {
         return vec![Finding::new(
@@ -1153,18 +1132,18 @@ pub fn check_text_only_open(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fin
         let has_text = view
             .items
             .iter()
-            .any(|it| it.kind == "text" && it.samples.opacity[i] >= 0.4);
+            .any(|it| it.kind == LayerType::Text && it.samples.opacity[i] >= 0.4);
         let has_pic_or_logo = view.items.iter().any(|it| {
             it.samples.opacity[i] >= 0.4
                 && (is_logo_item(it, ctx)
-                    || (matches!(it.kind.as_str(), "video" | "image")
+                    || (matches!(it.kind, LayerType::Video | LayerType::Image)
                         && view.frame_share(box_at(it, i)) >= 0.25))
         });
         has_text && !has_pic_or_logo && !fills_at(view, i, 0.25)
     });
     let dur: f64 = text_only_runs
         .into_iter()
-        .map(|r| run_times(view, r).2)
+        .map(|r| view.run_times(r).2)
         .sum();
     if dur > 3.0 {
         return vec![
@@ -1190,7 +1169,7 @@ pub fn check_text_only_open(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fin
 pub fn check_overlay_covers_subject(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut out = Vec::new();
     for bg in &view.items {
-        if !matches!(bg.kind.as_str(), "video" | "image") || view.is_helper_layer(bg) {
+        if !matches!(bg.kind, LayerType::Video | LayerType::Image) || view.is_helper_layer(bg) {
             continue;
         }
         let Some(subj) = bg.samples.subject.as_ref() else {
@@ -1200,7 +1179,7 @@ pub fn check_overlay_covers_subject(view: &CheckView, ctx: &CheckContext<'_>) ->
             if ov.id == bg.id || ov.z <= bg.z || view.is_helper_layer(ov) {
                 continue;
             }
-            if matches!(ov.kind.as_str(), "rect" | "ellipse")
+            if matches!(ov.kind, LayerType::Rectangle | LayerType::Ellipse)
                 && ov.samples.opacity.iter().all(|&o| o < 0.7)
             {
                 continue;
@@ -1264,7 +1243,7 @@ pub fn check_overlay_covers_subject(view: &CheckView, ctx: &CheckContext<'_>) ->
                 area(intersection(sb, hides)) / sa > 0.30
             });
             if let Some(r) = longest_run(&cov_runs) {
-                let (start, end, dur) = run_times(view, r);
+                let (start, end, dur) = view.run_times(r);
                 if dur >= 0.5 {
                     let sev = if ov.samples.opacity[r.from] >= 0.75
                         || ov.role.as_deref() == Some("caption")
@@ -1583,11 +1562,12 @@ pub fn check_reference_kinds(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fi
     if !view.reading_texts().is_empty() {
         present.insert("type");
     }
-    if view
-        .items
-        .iter()
-        .any(|i| matches!(i.kind.as_str(), "rect" | "ellipse" | "path") || i.drawn.is_some())
-    {
+    if view.items.iter().any(|i| {
+        matches!(
+            i.kind,
+            LayerType::Rectangle | LayerType::Ellipse | LayerType::Path
+        ) || i.drawn.is_some()
+    }) {
         present.insert("overlay");
         present.insert("made");
     }
@@ -1705,7 +1685,7 @@ pub fn check_shape_guess(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findin
     let mut counts: HashMap<&str, usize> = HashMap::new();
     let mut total = 0usize;
     for item in &view.items {
-        if !matches!(item.kind.as_str(), "video" | "image") {
+        if !matches!(item.kind, LayerType::Video | LayerType::Image) {
             continue;
         }
         let Some(src) = item.src.as_deref() else {
@@ -1797,7 +1777,7 @@ pub fn check_request_unmet(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Find
     let has_captions = view
         .items
         .iter()
-        .any(|i| i.kind == "text" && i.role.as_deref() == Some("caption"));
+        .any(|i| i.kind == LayerType::Text && i.role.as_deref() == Some("caption"));
 
     let mut out = Vec::new();
     for ask in &ctx.asks {

@@ -1,4 +1,4 @@
-//! GPUI Workspace Shell (`KinoWorkspaceView`) orchestrating the consolidated 1 + 1 + 3
+//! GPUI Workspace Shell (`KinoWorkspaceView`) orchestrating the consolidated
 //! desktop architecture across Wide, Medium, and Narrow responsive breakpoints.
 //!
 //! Layout invariants enforced here:
@@ -25,6 +25,7 @@ use gpui::{
 };
 use image::{Frame, RgbaImage};
 use kino_agent::AgentService;
+use kino_agent::shoot_screen::ShootButton;
 use kino_platform::{AmbientLoopPlayer, VideoSurfaceProvider};
 use kino_schema::{ApprovalMode, Document};
 use kino_store::MediaLibrary;
@@ -33,11 +34,13 @@ use tokio::sync::mpsc;
 
 use crate::drawer::DrawerEvent;
 use crate::input::{ActiveTextField, TextKeyOutcome, apply_key_down};
-use crate::live_bridge::{FilesFor, LiveDesktopBridge, LiveEvent, UiCommand, note_with_files};
+use crate::live_bridge::{
+    FilesFor, LiveDesktopBridge, LiveEvent, UiCommand, note_with_files, with_frame_tag,
+};
 use crate::motion::{AnimatedFloat, MotionSpec, SoftValue, SurfaceReveal, sample_overlay_motion};
 use crate::new_video::{PromptFocusHandler, locate_stage_theme_loop_path};
 use crate::overlays::{OverlayEvent, filter_palette_commands, render_overlay_moving};
-use crate::projects::{ProjectsEvent, render_projects_with_focus};
+use crate::projects::ProjectsEvent;
 use crate::settings::{SettingsEvent, render_settings_with};
 use crate::stage::{StageEvent, StageEventHandler};
 use crate::stage_frames::{FrameAsk, StageFrame, StagePainter, ask_size};
@@ -48,11 +51,12 @@ use crate::state::{
 };
 use crate::state::{
     ActiveRender, AppScreen, AppState, ChatMessage, CheckForUpdates, CloseOverlay, CopyText,
-    CutText, DecisionKind, DrawerTab, GoProjects, GoSettings, GoYourVideo, NewVideoPopover,
-    OpenLicenses, OpenPalette, OpenPermissions, OpenTools, OverlayState, PasteText, ReactionKind,
-    ReactionMark, SelectAll, SettingsSection, StageBackgroundMode, StageMode, StageMotionMode,
-    StartRender, StepBack, StepForward, ToggleDrawer, ToggleFollowAgent, TogglePlay,
-    ToggleShortcuts, ToggleTheme, ToggleTimeline, UndoTurn, VoiceState, format_moment,
+    CutText, DecisionKind, DrawerTab, FilmedVideo, GoProjects, GoSettings, GoYourVideo,
+    NewVideoPopover, OpenLicenses, OpenPalette, OpenPermissions, OpenTools, OpenVideo,
+    OverlayState, PasteText, ReactionKind, ReactionMark, SelectAll, SettingsSection,
+    StageBackgroundMode, StageMode, StageMotionMode, StartRender, StepBack, StepForward,
+    ToggleDrawer, ToggleFollowAgent, TogglePlay, ToggleShortcuts, ToggleTheme, ToggleTimeline,
+    UndoTurn, format_moment,
 };
 use crate::statusbar::{render_crash_notice, render_status_toast_in};
 use crate::theme::{Breakpoint, BundledFonts, Geometry, KinoTheme, ThemeMode, ThemePreference};
@@ -82,6 +86,8 @@ mod light;
 mod pages;
 #[path = "shell_paste.rs"]
 mod paste;
+#[path = "shell_shoot.rs"]
+mod shoot;
 #[path = "shell_side.rs"]
 mod side;
 #[path = "shell_slash.rs"]
@@ -214,11 +220,116 @@ fn keep_launch_theme(state: &mut AppState, launch: Option<ThemeMode>, settings_r
 /// How long the picture waits for the sound to start before it plays on without it.
 const SOUND_START_SECS: f64 = 1.0;
 
+/// What the window keeps about the video it shows. Another video starts with a new value
+/// (`KinoWorkspaceView::start_over_for`), so nothing of the last one stays.
+#[derive(Default)]
+struct ShownVideo {
+    document: Option<Arc<Document>>,
+    /// The frame on the stage.
+    picture: Option<Arc<RenderImage>>,
+    /// The frame asked for last: document count, frame number, drawn size and fade.
+    last_ask: Option<(u64, u64, (u32, u32))>,
+    timeline: TimelineInteraction,
+    /// The timeline opened by itself once there was something in it.
+    auto_timeline_applied: bool,
+    timeline_user_toggled: bool,
+}
+
+/// What the person's hand does on the timeline.
+#[derive(Default)]
+struct TimelineInteraction {
+    /// True once the person picks a clip or shot themselves.
+    selection_active: bool,
+    /// A clip or shot being moved, trimmed or put in another place.
+    drag: Option<ActiveTimelineDrag>,
+    /// The box being drawn over empty track space.
+    marquee: Option<ActiveMarquee>,
+    context_menu: Option<TimelineContextMenu>,
+    /// Where a Shift+click selection starts.
+    anchor_layer: Option<String>,
+    anchor_shot: Option<usize>,
+}
+
+impl TimelineInteraction {
+    /// Escape lets go of what is open or held; false when nothing was.
+    fn let_go(&mut self) -> bool {
+        self.context_menu.take().is_some()
+            || self.drag.take().is_some()
+            || self.marquee.take().is_some()
+    }
+}
+
+/// The size of a panel that glides when it opens and closes.
+struct PanelGlide {
+    was_open: bool,
+    size: AnimatedFloat,
+}
+
+impl PanelGlide {
+    fn new(open: bool, size: f32) -> Self {
+        let size = AnimatedFloat::settled(size, MotionSpec::PANEL_GLIDE);
+        Self {
+            was_open: open,
+            size,
+        }
+    }
+
+    /// The panel is `open` from here on without a glide of its own.
+    fn arrive(&mut self, open: bool) {
+        self.was_open = open;
+        self.size.snap(0.0);
+    }
+
+    /// Its size this frame: on its way to `target` after it opened or closed, else right there,
+    /// as while its edge is `held`.
+    fn step(
+        &mut self,
+        (open, target): (bool, f32),
+        held: bool,
+        reduce_motion: bool,
+        window: &mut Window,
+    ) -> f32 {
+        let now = crate::motion::now();
+        let turned = std::mem::replace(&mut self.was_open, open) != open;
+        if turned && !held {
+            self.size.animate_to(target, now, reduce_motion);
+        } else if held || !self.size.value_at(now, reduce_motion).1 {
+            self.size.snap(target);
+        }
+        self.size.sample(window, reduce_motion)
+    }
+}
+
+/// A note for the agent.
+struct Note {
+    /// The words as the person reads them in the chat.
+    text: String,
+    /// The words as the agent gets them.
+    for_agent: String,
+    frame_time: Option<f64>,
+    range: Option<(f64, f64)>,
+    /// The spot on the frame it is about, in the video's pixels.
+    spot: Option<(i64, i64)>,
+}
+
+impl Note {
+    fn new(text: String, frame_time: Option<f64>) -> Self {
+        Self {
+            for_agent: text.clone(),
+            text,
+            frame_time,
+            range: None,
+            spot: None,
+        }
+    }
+}
+
 /// Top-level GPUI workspace view hosting Topbar, Morphing Stage, 3-View Drawer,
 /// TimelineDock, StatusBar, Secondary Screens, and Overlays.
 pub struct KinoWorkspaceView {
     pub state: AppState,
-    pub video_image: Option<Arc<RenderImage>>,
+    /// What the window keeps about the video on screen, beside `state.video`.
+    shown: ShownVideo,
     pub agent_service: Option<Arc<AgentService>>,
     pub fonts: BundledFonts,
     pub focus_handle: FocusHandle,
@@ -249,20 +360,15 @@ pub struct KinoWorkspaceView {
     last_reply: Option<gpui::SharedString>,
     edition_click_streak: Vec<Instant>,
     konami_keys: Vec<String>,
-    active_document: Option<Arc<Document>>,
     /// Counts the documents set so far, so a changed one is drawn and mixed again.
     document_count: u64,
     /// Draws the stage's frames (see `stage_frames`); `None` without an engine behind the window.
     painter: Option<StagePainter>,
     frame_task: Option<Task<()>>,
-    /// The frame asked for last: document count, frame number, drawn size and fade.
-    last_ask: Option<(u64, u64, (u32, u32))>,
-    /// Pictures no longer shown, given back to the graphics chip with the next frame.
-    retired_images: Vec<Arc<RenderImage>>,
     /// The soft light behind everything (see `shell_light.rs`).
     light: crate::light_field::LightField,
     /// Keeps the mood and the agent's controls steady between two steps of an agent.
-    mood_hold: crate::light_field::MoodHold,
+    mood_hold: crate::situation::MoodHold,
     mood_task: Option<Task<()>>,
     last_worked: Option<std::time::Instant>,
     /// The word playing over the stage, and the ones that played.
@@ -320,18 +426,6 @@ pub struct KinoWorkspaceView {
     settings_save_task: Option<Task<()>>,
     /// Active panel-edge drag, if any (cleared on mouse-up, overlay open, or window blur).
     active_resize: Option<ActiveResize>,
-    /// True once the user explicitly selects a clip or shot on the timeline.
-    timeline_selection_active: bool,
-    /// Active timeline clip/shot move, trim, or reorder drag.
-    timeline_drag: Option<ActiveTimelineDrag>,
-    /// Active marquee highlight box drag over empty timeline track space.
-    timeline_marquee: Option<ActiveMarquee>,
-    /// Open right-click context menu on the timeline.
-    timeline_context_menu: Option<TimelineContextMenu>,
-    /// Anchor layer ID for Shift+click range selection.
-    selection_anchor_layer: Option<String>,
-    /// Anchor shot index for Shift+click range selection.
-    selection_anchor_shot: Option<usize>,
     /// Debounced save timer for `state.panel_sizes`.
     panel_save_task: Option<Task<()>>,
     /// Last rendered open-timeline width for exact label-column drag clamping.
@@ -340,24 +434,19 @@ pub struct KinoWorkspaceView {
     _signal_task: Task<()>,
     signal_tx: mpsc::UnboundedSender<ShellSignal>,
     preserve_explicit_layout: bool,
-    auto_timeline_applied: bool,
-    timeline_user_toggled: bool,
     last_play_action_at: Option<Instant>,
-    last_step_action_at: Option<Instant>,
     last_undo_action_at: Option<Instant>,
     /// The page on screen, and whether it is Home: a question or a chosen view on the stage
     /// is not another page.
     last_page_key: (AppScreen, bool),
-    last_subview_key: (DrawerTab, crate::state::ProjectsFilter, bool),
+    last_drawer_tab: DrawerTab,
     /// What the window showed last, compared while motion is reduced (see `shell_pages.rs`).
     last_look: Option<pages::Look>,
-    last_drawer_state: (bool, bool),
     /// Text and first-shown time of the status toast on screen, if any.
     toast_shown: Option<(String, Instant)>,
     /// Stage bounds `(left, right, bottom)` for the status toast so it floats above the timeline
     /// and centers over the stage column instead of covering timeline tracks.
     toast_stage_box: Option<(f32, f32, f32)>,
-    last_timeline_open: bool,
     /// How much of the timeline shows (0 to 1): none while the open video has nothing built yet.
     timeline_shown_anim: AnimatedFloat,
     /// The video `timeline_shown_anim` was last set for: a different video snaps, no glide.
@@ -368,8 +457,8 @@ pub struct KinoWorkspaceView {
     /// True when the last rendered frame still had a theme wipe overlay painted into it.
     last_frame_had_theme_wipe: bool,
     drawer_reveal: SurfaceReveal,
-    drawer_width_anim: AnimatedFloat,
-    timeline_height_anim: AnimatedFloat,
+    drawer_glide: PanelGlide,
+    timeline_box_glide: PanelGlide,
     /// The zoom the timeline is drawn at. It glides to `timeline_zoom`, so a zoom is not a jump.
     timeline_zoom_anim: AnimatedFloat,
     /// How far the film has grown over the timeline and the side panel: 0 = in its place, 1 = over
@@ -378,6 +467,8 @@ pub struct KinoWorkspaceView {
     film: film::FilmView,
     /// The versions the agent asks the person to pick from (see `shell_choices.rs`).
     choices: choices::ChoiceView,
+    /// kino films a web page for this video (see `shell_shoot.rs`).
+    shoot: shoot::ShootView,
     /// How much of the page is there: it leaves while the recorder's page stands in its place.
     recorder_behind: AnimatedFloat,
     /// "Stop and use it" was clicked: the recording goes into the prompt once it is saved.
@@ -398,6 +489,8 @@ pub struct KinoWorkspaceView {
     page_move: Option<PageMove>,
     /// What opened a video, set by the click and used on the next frame.
     page_opening: Option<Opening>,
+    /// The place in the video to go back to from the row of all projects.
+    editor_left: Option<home::EditorPlace>,
     /// Where the last frame drew the stage's picture, if it did.
     stage_film: Option<pages::StageFilm>,
     /// The last export asked for (label, format, quality), to try the same again.
@@ -490,15 +583,8 @@ impl KinoWorkspaceView {
         });
 
         let initial_page_key = page_key_of(&state);
-        let initial_subview_key = (
-            state.drawer_tab,
-            state.projects_filter,
-            state.projects_trash_tab,
-        );
-        let initial_drawer_state = (
-            state.drawer_open,
-            state.drawer_idle_rail && !state.drawer_pinned,
-        );
+        let initial_drawer_tab = state.drawer_tab;
+        let initial_drawer_open = state.drawer_open;
         let initial_timeline_open = state.timeline_open;
         let initial_timeline_shown = if state.timeline_ready() { 1.0 } else { 0.0 };
         let initial_timeline_shown_for = state.project.id.clone();
@@ -509,12 +595,13 @@ impl KinoWorkspaceView {
         let initial_redo_open = state.redo_popover_open;
         let film = film::FilmView::new(&state);
         let choices = choices::ChoiceView::new(state.picks_on_film());
+        let shoot = shoot::ShootView::new(state.films_on_stage());
         let initial_stage_max = if film::film_grown(&state) { 1.0 } else { 0.0 };
         let initial_new_video_popover = state.new_video_popover;
 
         Self {
             state,
-            video_image: None,
+            shown: ShownVideo::default(),
             agent_service,
             fonts,
             focus_handle: cx.focus_handle(),
@@ -542,12 +629,9 @@ impl KinoWorkspaceView {
             last_reply: None,
             edition_click_streak: Vec::new(),
             konami_keys: Vec::new(),
-            active_document: None,
             document_count: 0,
             painter: None,
             frame_task: None,
-            last_ask: None,
-            retired_images: Vec::new(),
             light: crate::light_field::LightField::new(),
             mood_hold: Default::default(),
             mood_task: None,
@@ -568,6 +652,7 @@ impl KinoWorkspaceView {
             viewing_task: None,
             window_active: true,
             choices,
+            shoot,
             live_ambient_enabled: false,
             ambient_player: None,
             ambient_theme_id: None,
@@ -583,29 +668,18 @@ impl KinoWorkspaceView {
             launch_theme: None,
             settings_save_task: None,
             active_resize: None,
-            timeline_selection_active: false,
-            timeline_drag: None,
-            timeline_marquee: None,
-            timeline_context_menu: None,
-            selection_anchor_layer: None,
-            selection_anchor_shot: None,
             panel_save_task: None,
             timeline_glide: Default::default(),
             _signal_task: signal_task,
             signal_tx,
             preserve_explicit_layout: false,
-            auto_timeline_applied: false,
-            timeline_user_toggled: false,
             last_play_action_at: None,
-            last_step_action_at: None,
             last_undo_action_at: None,
             last_page_key: initial_page_key,
-            last_subview_key: initial_subview_key,
+            last_drawer_tab: initial_drawer_tab,
             last_look: None,
-            last_drawer_state: initial_drawer_state,
             toast_shown: None,
             toast_stage_box: None,
-            last_timeline_open: initial_timeline_open,
             timeline_shown_anim: AnimatedFloat::settled(
                 initial_timeline_shown,
                 MotionSpec::PANEL_GLIDE,
@@ -615,11 +689,8 @@ impl KinoWorkspaceView {
             theme_wipe: None,
             last_frame_had_theme_wipe: false,
             drawer_reveal: SurfaceReveal::tab_switch(),
-            drawer_width_anim: AnimatedFloat::settled(0.0, MotionSpec::PANEL_GLIDE),
-            timeline_height_anim: AnimatedFloat::settled(
-                SHOT_STRIP_TOTAL_H,
-                MotionSpec::PANEL_GLIDE,
-            ),
+            drawer_glide: PanelGlide::new(initial_drawer_open, 0.0),
+            timeline_box_glide: PanelGlide::new(initial_timeline_open, SHOT_STRIP_TOTAL_H),
             timeline_zoom_anim: AnimatedFloat::settled(1.0, MotionSpec::PANEL_GLIDE),
             stage_max_anim: SoftValue::new(initial_stage_max, film::GROW),
             film,
@@ -637,6 +708,7 @@ impl KinoWorkspaceView {
             drift_task: None,
             page_move: None,
             page_opening: None,
+            editor_left: None,
             stage_film: None,
             last_export: None,
             redo_popover_anim: AnimatedFloat::settled(
@@ -719,8 +791,7 @@ impl KinoWorkspaceView {
 
     /// Snapshot runs only: the stage's picture (`None` takes it away).
     pub(crate) fn show_stage_image(&mut self, image: Option<Arc<RenderImage>>) {
-        self.retired_images.extend(self.video_image.take());
-        self.video_image = image;
+        self.shown.picture = image;
     }
 
     /// Attaches the live Tokio `LiveDesktopBridge` and spawns a zero-poll event-driven GPUI
@@ -786,6 +857,10 @@ impl KinoWorkspaceView {
         if self.engine_off() {
             return;
         }
+        if self.films_here() {
+            self.state.status_flash = Some("Export when the filming is done.".to_string());
+            return;
+        }
         self.state.voice.active_render = Some(ActiveRender {
             format_label: label,
             project_id: self.state.project.id.clone(),
@@ -812,7 +887,7 @@ impl KinoWorkspaceView {
     /// True when the video and its controls are showing. Keys that play, step, undo, export
     /// or mark the video only work then.
     fn video_on_screen(&self) -> bool {
-        self.state.screen == AppScreen::YourVideo && self.state.stage_mode != StageMode::NewVideo
+        self.state.video_on_screen()
     }
 
     fn send_bridge_cmd(&self, cmd: UiCommand) {
@@ -1427,6 +1502,15 @@ impl KinoWorkspaceView {
         .detach();
     }
 
+    /// Opens the chat with `text` in its box, ready to edit.
+    fn show_draft(&mut self, text: String) {
+        self.chat_draft = text;
+        self.state.drawer_open = true;
+        self.state.drawer_tab = DrawerTab::Chat;
+        self.active_field = ActiveTextField::ChatComposer;
+        self.pending_focus_window = true;
+    }
+
     fn drain_live_events(&mut self, cx: &mut Context<Self>) {
         let events = match &self.live_bridge {
             Some(bridge) => bridge.drain_events(),
@@ -1444,9 +1528,7 @@ impl KinoWorkspaceView {
                     state_patch
                         .apply_keeping_newer_settings(&mut self.state, self.settings_rev.get());
                     if self.state.project.id != prev_project_id {
-                        self.state.note_files.clear();
-                        self.auto_timeline_applied = false;
-                        self.timeline_user_toggled = false;
+                        self.start_over_for(&self.state.project.id.clone());
                     }
                     keep_launch_theme(&mut self.state, self.launch_theme, self.settings_rev.get());
                     if self.state.settings.theme_mode != prev_theme {
@@ -1486,13 +1568,15 @@ impl KinoWorkspaceView {
                 LiveEvent::NoteFiles { project_id, files } => {
                     self.show_note_files(&project_id, files);
                 }
-                LiveEvent::RestoreDraft(text) => {
-                    self.chat_draft = text;
-                    self.state.drawer_open = true;
-                    self.state.drawer_idle_rail = false;
-                    self.state.drawer_tab = DrawerTab::Chat;
-                    self.active_field = ActiveTextField::ChatComposer;
-                    self.pending_focus_window = true;
+                LiveEvent::RestoreDraft(text) => self.show_draft(text),
+                LiveEvent::MessageBack(text) => {
+                    // What was typed since stays, below it.
+                    let typed = self.chat_draft.trim();
+                    self.show_draft(if typed.is_empty() {
+                        text
+                    } else {
+                        format!("{text}\n{typed}")
+                    });
                 }
                 LiveEvent::SoundPeaks { src, peaks, beats } => {
                     self.sound_peaks_job = false;
@@ -1514,18 +1598,16 @@ impl KinoWorkspaceView {
                 LiveEvent::RenderProgress(render) => self.take_render(render),
                 LiveEvent::RenderFrames {
                     project_id,
+                    job_id,
                     done,
                     total,
                     secs_left,
-                } => self.take_render_frames(&project_id, done, total, secs_left),
-                LiveEvent::RenderFinished { path: _, message } => {
-                    self.film.watched = self.saving_render().is_some();
-                    self.state.voice.active_render = None;
-                    self.state.render_failed = None;
-                    self.state.status_flash = Some(message);
-                }
-                LiveEvent::RenderDone(card) => self.show_render_done(card, cx),
-                LiveEvent::RenderFailed(card) => self.state.render_failed = Some(card),
+                } => self.take_render_frames(&project_id, &job_id, done, total, secs_left),
+                LiveEvent::RenderEnded {
+                    project_id,
+                    job_id,
+                    outcome,
+                } => self.take_render_end(&project_id, &job_id, outcome, cx),
                 LiveEvent::ErrorFlash(msg) => {
                     self.state.status_flash = Some(msg);
                 }
@@ -1586,11 +1668,11 @@ impl KinoWorkspaceView {
     fn start_stage(&mut self, library: MediaLibrary, cx: &mut Context<Self>) {
         let (painter, mut frames) = StagePainter::start(library);
         self.painter = Some(painter);
-        self.last_ask = None;
+        self.shown.last_ask = None;
         self.frame_task = Some(cx.spawn(async move |weak, cx| {
             while let Some(frame) = frames.recv().await {
                 let alive = weak.update(cx, |this, cx| {
-                    this.take_stage_frame(frame, cx);
+                    this.take_stage_frame(frame);
                     cx.notify();
                 });
                 if alive.is_err() {
@@ -1600,17 +1682,13 @@ impl KinoWorkspaceView {
         }));
     }
 
-    fn take_stage_frame(&mut self, frame: StageFrame, cx: &mut Context<Self>) {
+    fn take_stage_frame(&mut self, frame: StageFrame) {
         match frame {
             StageFrame::Drawn { image, project_id } => {
-                let shown = self.active_document.as_ref().map(|doc| doc.id.as_str());
+                let shown = self.shown.document.as_ref().map(|doc| doc.id.as_str());
                 if shown == Some(project_id.as_str()) && !self.choice_on_stage() {
                     self.film_is_back();
-                    self.retired_images.extend(self.video_image.replace(image));
-                }
-                // Each picture takes graphics memory until it is given back.
-                for old in self.retired_images.drain(..) {
-                    cx.drop_image(old, None);
+                    self.shown.picture = Some(image);
                 }
             }
             StageFrame::ShotPictureKept => {}
@@ -1627,29 +1705,45 @@ impl KinoWorkspaceView {
         }
     }
 
+    /// Forgets everything about the video on screen, for the video `id` ("" for one still to be
+    /// made). Its document and frame stay when they are already that video's: the stage never
+    /// shows the last video's frame for this one.
+    fn start_over_for(&mut self, id: &str) {
+        let old = std::mem::take(&mut self.shown);
+        if old.document.as_ref().is_none_or(|doc| doc.id == id) {
+            self.shown = ShownVideo {
+                document: old.document,
+                picture: old.picture,
+                last_ask: old.last_ask,
+                ..ShownVideo::default()
+            };
+        }
+    }
+
     /// The document the stage shows. The same document again changes nothing.
     pub fn set_active_document(&mut self, doc: Document) {
-        if self.active_document.as_deref() == Some(&doc) {
+        if self.shown.document.as_deref() == Some(&doc) {
             return;
         }
         if self
-            .active_document
+            .shown
+            .document
             .as_ref()
             .is_none_or(|old| old.id != doc.id)
         {
-            self.retired_images.extend(self.video_image.take());
+            self.shown.picture = None;
         }
-        self.active_document = Some(Arc::new(doc));
+        self.shown.document = Some(Arc::new(doc));
         self.document_count += 1;
     }
 
     /// Asks for the frame at the playhead, at the size the stage shows it, unless it is the one
     /// asked for last. Called on every draw of the window, so nothing else has to remember to.
     fn refresh_preview_frame(&mut self) {
-        if self.active_resize.is_some() || self.choice_on_stage() {
+        if self.active_resize.is_some() || self.choice_on_stage() || self.films_here() {
             return;
         }
-        let Some(document) = self.active_document.clone() else {
+        let Some(document) = self.shown.document.clone() else {
             return;
         };
         let shown_height = self.stage_frame_size.get().1 * self.stage_scale;
@@ -1684,10 +1778,10 @@ impl KinoWorkspaceView {
             full_quality,
         );
         let ask = (self.document_count, frame as u64, size);
-        if self.last_ask == Some(ask) {
+        if self.shown.last_ask == Some(ask) {
             return;
         }
-        self.last_ask = Some(ask);
+        self.shown.last_ask = Some(ask);
         let time_secs = frame / fps;
         let shot_picture = crate::shot_pictures::with_pictures(|pictures| {
             pictures.free_picture(&document, scene_index, time_secs)
@@ -1735,7 +1829,7 @@ impl KinoWorkspaceView {
     /// active scene of the shown document.
     fn project_active_scene(&mut self) {
         let index = self.state.active_scene_index;
-        if let Some(doc) = self.active_document.clone()
+        if let Some(doc) = self.shown.document.clone()
             && index < doc.scenes.len()
         {
             self.state.layers = crate::live_bridge::timeline_layers_for_scene(&doc, index);
@@ -1765,7 +1859,7 @@ impl KinoWorkspaceView {
 
     /// Follow mode: takes the stage to the scene, time and layer of the agent's newest save.
     fn follow_agent_save(&mut self) {
-        let Some(doc) = self.active_document.clone() else {
+        let Some(doc) = self.shown.document.clone() else {
             return;
         };
         let Some(target) = crate::turn_review::follow_move(&mut self.state, &doc) else {
@@ -1974,7 +2068,7 @@ impl KinoWorkspaceView {
                         let ref_active = this.state.stage_mode == StageMode::Reference
                             && this.state.reference.as_ref().is_some_and(|r| r.playing);
                         // Another screen covers the video: it must not sound on behind it.
-                        this.state.playing &= this.video_on_screen();
+                        this.state.playing &= this.video_on_screen() && !this.films_here();
                         if !this.state.playing && !ref_active {
                             this.end_playback();
                             return false;
@@ -2157,15 +2251,16 @@ impl KinoWorkspaceView {
 
             // Global single-key workspace shortcuts (when no text field is focused).
             let mods = &event.keystroke.modifiers;
-            let video = self.video_on_screen();
+            let films = self.films_here();
+            let video = self.video_on_screen() && !films;
             if video && (mods.platform || mods.control) && !mods.alt {
                 let k = event.keystroke.key.as_str();
                 let handled = match (k, mods.shift) {
-                    ("d", false) if self.timeline_selection_active => {
+                    ("d", false) if self.shown.timeline.selection_active => {
                         self.handle_timeline_event(TimelineEvent::DuplicateSelected, cx);
                         true
                     }
-                    ("b", false) if self.timeline_selection_active => {
+                    ("b", false) if self.shown.timeline.selection_active => {
                         self.handle_timeline_event(TimelineEvent::SplitSelected, cx);
                         true
                     }
@@ -2200,9 +2295,24 @@ impl KinoWorkspaceView {
                 }
                 let handled = match (k, mods.shift) {
                     // Every key but "1" (back to the video) acts on the video, so it does
-                    // nothing on Home, Settings or the videos screen.
+                    // nothing on Home or Settings.
+                    // While kino films, the ones about the agent and its question still work.
+                    ("x" | "h" | "/", false) if films => self.agent_key(k, cx),
+                    ("a" | "d", _) | ("y", false) if films && self.state.decision.is_some() => {
+                        self.handle_stage_event(
+                            match k {
+                                "d" => StageEvent::RejectDecision,
+                                _ => StageEvent::ApproveDecision { with_note: false },
+                            },
+                            cx,
+                        );
+                        true
+                    }
                     (key, _) if !video && key != "1" => false,
-                    ("backspace", false) | ("delete", false) if self.timeline_selection_active => {
+                    ("x" | "h" | "/", false) => self.agent_key(k, cx),
+                    ("backspace", false) | ("delete", false)
+                        if self.shown.timeline.selection_active =>
+                    {
                         self.handle_timeline_event(TimelineEvent::DeleteSelected, cx);
                         true
                     }
@@ -2212,26 +2322,9 @@ impl KinoWorkspaceView {
                         self.seek_to(0.0);
                         true
                     }
-                    ("x", false) => {
-                        if self.state.voice.active_render.is_some() {
-                            self.handle_stage_event(StageEvent::CancelRender, cx);
-                        } else {
-                            self.state.voice.working = false;
-                            self.state.voice.headline = "Stopped.".to_string();
-                            self.send_bridge_cmd(UiCommand::StopAgent);
-                        }
-                        true
-                    }
-                    ("h", false) => {
-                        self.state.held = !self.state.held;
-                        self.send_bridge_cmd(UiCommand::ToggleHold {
-                            held: self.state.held,
-                        });
-                        true
-                    }
                     ("s", false) => {
                         let t = self.state.playhead_secs;
-                        let can_split = self.timeline_selection_active
+                        let can_split = self.shown.timeline.selection_active
                             && self.state.layers.iter().any(|l| {
                                 l.selected && t > l.start_secs + 0.05 && t < l.end_secs - 0.05
                             });
@@ -2251,9 +2344,7 @@ impl KinoWorkspaceView {
                         true
                     }
                     ("1", false) => {
-                        self.state.overlay = OverlayState::None;
-                        self.state.screen = AppScreen::YourVideo;
-                        self.sync_ambient_player(cx);
+                        self.go_your_video(cx);
                         true
                     }
                     ("t", false) => {
@@ -2370,15 +2461,8 @@ impl KinoWorkspaceView {
                         self.state.stage_maximized = false;
                         true
                     }
-                    ("/", false) => {
-                        self.state.drawer_tab = DrawerTab::Activity;
-                        self.state.drawer_open = true;
-                        self.state.stage_maximized = false;
-                        self.active_field = ActiveTextField::ActivityFilter;
-                        true
-                    }
                     ("m", false)
-                        if self.timeline_selection_active
+                        if self.shown.timeline.selection_active
                             && self.state.layers.iter().any(|l| l.selected) =>
                     {
                         self.handle_timeline_event(TimelineEvent::ToggleMuteSelected, cx);
@@ -2681,20 +2765,8 @@ impl KinoWorkspaceView {
                 self.create_share_link(role, label);
             }
             ActiveTextField::ShotNote => {
-                let note = std::mem::take(&mut self.shot_note_draft);
-                self.active_field = ActiveTextField::None;
-                let trimmed = note.trim();
-                if !trimmed.is_empty() {
-                    if let Some(shot) = self.state.storyboard.iter_mut().find(|s| s.selected) {
-                        shot.note = Some(trimmed.to_string());
-                        self.state.status_flash =
-                            Some(format!("Saved note on shot {}.", shot.index));
-                    }
-                    self.send_bridge_cmd(UiCommand::SendChat {
-                        text: trimmed.to_string(),
-                        frame_time: Some(self.state.playhead_secs),
-                    });
-                }
+                let shot = self.state.storyboard.iter().position(|s| s.selected);
+                self.send_shot_note(shot);
             }
             ActiveTextField::DecisionNote => {
                 self.active_field = ActiveTextField::None;
@@ -2750,33 +2822,18 @@ impl KinoWorkspaceView {
         self.state.screen = AppScreen::YourVideo;
         self.state.stage_mode = StageMode::Live;
         self.state.drawer_open = true;
-        self.state.drawer_idle_rail = false;
         self.state.drawer_tab = DrawerTab::Chat;
-        // Clear any leftover state from the previously open video immediately so the new project
-        // opens clean and responsive before the bridge sync arrives.
-        self.state.chat_messages.clear();
-        self.state.queued_messages.clear();
-        self.state.live_steps.clear();
-        self.state.plan_progress = None;
-        self.state.plan_steps.clear();
-        self.state.layers.clear();
-        self.state.media.clear();
-        self.state.storyboard.clear();
-        self.state.lanes = Default::default();
-        self.state.studying = crate::state::StudyingView::default();
+        // The last video leaves at once: the new one's first sync takes a moment.
+        self.start_over_for("");
+        self.state.video = OpenVideo::empty();
+        self.state.project.duration_secs = 1.0;
         self.state.scenes = vec![crate::state::SceneSummary {
             id: "scene-1".to_string(),
             name: "Scene 1".to_string(),
             duration_secs: 1.0,
             empty: true,
         }];
-        self.auto_timeline_applied = false;
-        self.timeline_user_toggled = false;
         self.timeline_shown_anim.snap(0.0);
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()
-            .and_then(|d| i64::try_from(d.as_millis()).ok());
         let swarm_slots = if self.state.swarm_mode {
             crate::swarm_sheet::ensure_default_slots(&mut self.state);
             Some(self.state.swarm_slots.clone())
@@ -2791,31 +2848,10 @@ impl KinoWorkspaceView {
         } else {
             format!("Starting {agent_label}")
         };
-        self.state.voice = VoiceState {
-            working: true,
-            headline: format!("{start_phase}..."),
-            can_undo: false,
-            inline_confirm_prompt: None,
-            active_render: None,
-            work_started_at_ms: now_ms,
-            work_phase: start_phase,
-        };
+        self.state.voice.start(start_phase);
         if !prompt.is_empty() {
-            let next_id = self.state.chat_messages.len() + 1;
-            self.state.chat_messages.push(ChatMessage {
-                id: format!("msg-local-{next_id}"),
-                sender: "You".to_string(),
-                is_user: true,
-                text: prompt.clone(),
-                timestamp_label: "Just now".to_string(),
-                frame_time_secs: None,
-                is_frame_note: false,
-                work_steps: Vec::new(),
-                project_rev: None,
-            });
+            self.show_as_said(prompt.clone(), None);
         }
-        self.state.swarm_strip_dismissed_id = None;
-        self.state.swarm_steer_target = None;
         self.sync_ambient_player(cx);
 
         self.send_bridge_cmd(UiCommand::CreateProject {
@@ -2886,62 +2922,21 @@ impl KinoWorkspaceView {
         let spot_px =
             spot.map(|(x, y)| ((x * w as f32).round() as i64, (y * h as f32).round() as i64));
 
-        // Unified Swarm submit: when a swarm is active, typing in the bottom composer steers
-        // all active agents (or the single selected agent); when Swarm mode is selected and idle,
-        // typing launches a fresh swarm with the configured roster.
-        let active_swarm = crate::swarm_sheet::active_swarm_count(&self.state);
-        if active_swarm > 0 {
-            let worker_id = self.state.swarm_steer_target.clone();
-            let target_note = crate::swarm_sheet::active_steer_target_label(&self.state);
-            let next_id = self.state.chat_messages.len() + 1;
-            self.state.chat_messages.push(ChatMessage {
-                id: format!("msg-local-{next_id}"),
-                sender: "You".to_string(),
-                is_user: true,
-                text,
-                timestamp_label: "Just now".to_string(),
-                frame_time_secs: frame_time,
-                is_frame_note: frame_time.is_some(),
-                work_steps: Vec::new(),
-                project_rev: Some(self.state.project.rev),
-            });
-            self.state.status_flash = Some(match target_note {
-                Some(role) => format!("Steered {role}."),
-                None => "Steered all active swarm agents.".to_string(),
-            });
-            self.send_bridge_cmd(UiCommand::SteerSwarm {
-                worker_id,
-                note: agent_text,
-            });
-            return;
-        }
-        if self.state.swarm_mode {
+        // With Swarm mode on and no team at work, the words launch a fresh one. While kino films,
+        // they are about the filming.
+        if self.state.swarm_mode
+            && self.state.filming.is_none()
+            && crate::swarm_sheet::active_swarm_count(&self.state) == 0
+        {
             crate::swarm_sheet::ensure_default_slots(&mut self.state);
             let slots = self.state.swarm_slots.clone();
-            let next_id = self.state.chat_messages.len() + 1;
-            self.state.chat_messages.push(ChatMessage {
-                id: format!("msg-local-{next_id}"),
-                sender: "You".to_string(),
-                is_user: true,
-                text,
-                timestamp_label: "Just now".to_string(),
-                frame_time_secs: frame_time,
-                is_frame_note: frame_time.is_some(),
-                work_steps: Vec::new(),
-                project_rev: Some(self.state.project.rev),
-            });
+            self.show_as_said(text, frame_time);
             self.state.model_switch_open = false;
             self.state.swarm_picker = None;
             self.state.swarm_strip_dismissed_id = None;
             self.state.swarm_steer_target = None;
-            let now_ms = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .ok()
-                .and_then(|d| i64::try_from(d.as_millis()).ok());
-            self.state.voice.working = true;
-            self.state.voice.work_started_at_ms = now_ms;
-            self.state.voice.work_phase = format!("Launching {} swarm agents", slots.len());
-            self.state.voice.headline = format!("Launching {} swarm agents...", slots.len());
+            let phase = format!("Launching {} swarm agents", slots.len());
+            self.state.voice.start(phase);
             self.send_bridge_cmd(UiCommand::LaunchSwarm {
                 goal: agent_text,
                 slots,
@@ -2949,32 +2944,83 @@ impl KinoWorkspaceView {
             return;
         }
 
-        let working = self.any_agent_working();
-        let effective = match (intent, working) {
-            (ChatSendIntent::Queue, true) | (ChatSendIntent::Normal, true) => ChatSendIntent::Queue,
-            (ChatSendIntent::Steer, _) => ChatSendIntent::Steer,
-            _ => ChatSendIntent::Normal,
+        let note = Note {
+            text,
+            for_agent: agent_text,
+            frame_time,
+            range,
+            spot: spot_px,
         };
+        self.send_note(note, intent);
+    }
 
-        if effective == ChatSendIntent::Queue {
+    /// Sends `note` to the agent: the one way a note goes, from any button or field. A team at
+    /// work gets it at once (or the one member picked). While an agent works the note waits for
+    /// its turn, unless it steers. Without an engine to take it, kino says so instead.
+    fn send_note(&mut self, note: Note, intent: ChatSendIntent) {
+        if self.engine_off() {
+            return;
+        }
+        let Note {
+            text: shown,
+            for_agent: text,
+            frame_time,
+            range,
+            spot,
+        } = note;
+        if crate::swarm_sheet::active_swarm_count(&self.state) > 0 {
+            let worker_id = self.state.swarm_steer_target.clone();
+            let target_note = crate::swarm_sheet::active_steer_target_label(&self.state);
+            self.show_as_said(shown, frame_time);
+            self.state.status_flash = Some(match target_note {
+                Some(role) => format!("Steered {role}."),
+                None => "Steered all active swarm agents.".to_string(),
+            });
+            self.send_bridge_cmd(UiCommand::SteerSwarm {
+                worker_id,
+                note: with_frame_tag(&text, frame_time, range),
+            });
+            return;
+        }
+        // What the person says while kino films ("wrong version") counts now, not after the turn.
+        let steer = intent == ChatSendIntent::Steer
+            || (intent == ChatSendIntent::Normal && self.state.filming.is_some());
+        if !steer && self.any_agent_working() {
             let next_id = self.state.queued_messages.len() + 1;
             self.state
                 .queued_messages
                 .push(crate::state::QueuedChatItem {
                     id: format!("q-local-{next_id}"),
-                    text,
+                    text: shown,
                     frame_time_secs: frame_time,
                 });
             self.state.status_flash = Some("Queued for after this turn.".to_string());
             self.send_bridge_cmd(UiCommand::QueueChat {
-                text: agent_text,
+                text,
                 frame_time,
                 range,
-                spot: spot_px,
+                spot,
             });
             return;
         }
+        self.show_as_said(shown, frame_time);
+        self.show_note_at_work(steer);
+        self.send_bridge_cmd(match (range, spot, frame_time) {
+            _ if steer => UiCommand::SteerChat {
+                text,
+                frame_time,
+                range,
+                spot,
+            },
+            (Some((start, end)), _, _) => UiCommand::SendRangeNote { text, start, end },
+            (None, Some((x, y)), Some(time)) => UiCommand::SendSpotNote { text, time, x, y },
+            _ => UiCommand::SendChat { text, frame_time },
+        });
+    }
 
+    /// Puts the person's words in the chat before the engine has saved them.
+    fn show_as_said(&mut self, text: String, frame_time: Option<f64>) {
+        let rev = self.state.project.rev;
         let next_id = self.state.chat_messages.len() + 1;
         self.state.chat_messages.push(ChatMessage {
             id: format!("msg-local-{next_id}"),
@@ -2985,45 +3031,39 @@ impl KinoWorkspaceView {
             frame_time_secs: frame_time,
             is_frame_note: frame_time.is_some(),
             work_steps: Vec::new(),
-            project_rev: Some(self.state.project.rev),
+            // A video still to be made has no version yet.
+            project_rev: (rev > 0).then_some(rev),
         });
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()
-            .and_then(|d| i64::try_from(d.as_millis()).ok());
-        self.state.voice.working = true;
-        self.state.voice.work_started_at_ms = now_ms;
-        if effective == ChatSendIntent::Steer {
-            self.state.voice.work_phase = "Steering agent".to_string();
-            self.state.voice.headline = "Steering agent...".to_string();
+    }
+
+    /// The agent starts on a note, or takes it in the middle of its turn (`steer`).
+    fn show_note_at_work(&mut self, steer: bool) {
+        let phase = if steer {
             self.state.status_flash = Some("Steering agent now.".to_string());
-            self.send_bridge_cmd(UiCommand::SteerChat {
-                text: agent_text,
-                frame_time,
-                range,
-                spot: spot_px,
-            });
-            return;
+            "Steering agent"
+        } else {
+            "Working on your note"
+        };
+        self.state.voice.start(phase.to_string());
+    }
+
+    /// Saves the drafted note on `shot` and sends it. The draft stays when nothing can take it.
+    fn send_shot_note(&mut self, shot: Option<usize>) {
+        let text = self.shot_note_draft.trim().to_string();
+        if !text.is_empty() {
+            if self.engine_off() {
+                return;
+            }
+            if let Some(shot) = shot.and_then(|idx| self.state.storyboard.get_mut(idx)) {
+                shot.note = Some(text.clone());
+                let saved = format!("Saved note on shot {}.", shot.index);
+                self.state.status_flash = Some(saved);
+            }
+            let time = self.state.playhead_secs;
+            self.send_note(Note::new(text, Some(time)), ChatSendIntent::Normal);
         }
-        self.state.voice.work_phase = "Working on your note".to_string();
-        self.state.voice.headline = "Working on your note...".to_string();
-        match (range, spot_px, frame_time) {
-            (Some((start, end)), _, _) => self.send_bridge_cmd(UiCommand::SendRangeNote {
-                text: agent_text,
-                start,
-                end,
-            }),
-            (None, Some((x, y)), Some(time)) => self.send_bridge_cmd(UiCommand::SendSpotNote {
-                text: agent_text,
-                time,
-                x,
-                y,
-            }),
-            _ => self.send_bridge_cmd(UiCommand::SendChat {
-                text: agent_text,
-                frame_time,
-            }),
-        }
+        self.shot_note_draft.clear();
+        self.active_field = ActiveTextField::None;
     }
 
     /// Opens the tools: Home's own page, or the browser over the chat box.
@@ -3036,7 +3076,6 @@ impl KinoWorkspaceView {
             self.set_new_video_popover(NewVideoPopover::None);
         } else {
             self.state.drawer_open = true;
-            self.state.drawer_idle_rail = false;
             self.state.drawer_tab = DrawerTab::Chat;
         }
         self.state.tools_open = true;
@@ -3167,10 +3206,16 @@ impl KinoWorkspaceView {
         cx: &mut Context<Self>,
     ) {
         match event {
-            TopbarEvent::GoYourVideo => {
-                self.state.overlay = OverlayState::None;
-                self.state.screen = AppScreen::YourVideo;
-                self.sync_ambient_player(cx);
+            TopbarEvent::GoYourVideo => self.go_your_video(cx),
+            TopbarEvent::ShowFilming => {
+                let filmed = self.state.filmed_video.clone();
+                let Some(FilmedVideo { project, .. }) = filmed else {
+                    return;
+                };
+                if self.state.project.id == project {
+                    self.go_your_video(cx);
+                }
+                self.open_project_by_id(project, cx);
             }
             // The kino name always leads to one place: Home, with the videos panel closed.
             // The videos panel has its own way in (the bar at the bottom of Home).
@@ -3187,15 +3232,13 @@ impl KinoWorkspaceView {
                 self.sync_ambient_player(cx);
             }
             TopbarEvent::ToggleProjectSwitcher => {
-                let on_home = self.state.screen == AppScreen::YourVideo
-                    && self.state.stage_mode == StageMode::NewVideo;
-                let switcher_disallowed = on_home || self.state.screen == AppScreen::Projects;
+                let on_home = self.on_home();
                 let was_open = matches!(self.state.overlay, OverlayState::ProjectSwitcher)
                     || matches!(
                         self.overlay_at_press.take(),
                         Some(OverlayState::ProjectSwitcher)
                     );
-                self.state.overlay = if was_open || switcher_disallowed {
+                self.state.overlay = if was_open || on_home {
                     OverlayState::None
                 } else {
                     OverlayState::ProjectSwitcher
@@ -3205,20 +3248,13 @@ impl KinoWorkspaceView {
                 if !self.state.timeline_ready() {
                     return;
                 }
-                self.timeline_user_toggled = true;
+                self.shown.timeline_user_toggled = true;
                 self.state.stage_maximized = false;
                 self.state.timeline_open = !self.state.timeline_open;
             }
             TopbarEvent::ToggleDrawer => {
                 self.state.stage_maximized = false;
-                if self.state.drawer_idle_rail {
-                    self.state.drawer_idle_rail = false;
-                    self.state.drawer_open = true;
-                    self.state.drawer_pinned = true;
-                } else {
-                    self.state.drawer_open = !self.state.drawer_open;
-                    self.state.drawer_pinned = self.state.drawer_open;
-                }
+                self.state.drawer_open = !self.state.drawer_open;
             }
             TopbarEvent::ToggleFollowAgent => {
                 self.set_follow(!self.state.follow_agent);
@@ -3261,7 +3297,6 @@ impl KinoWorkspaceView {
                 self.state.overlay = OverlayState::None;
                 self.state.screen = AppScreen::YourVideo;
                 self.state.drawer_open = true;
-                self.state.drawer_idle_rail = false;
                 self.state.drawer_tab = DrawerTab::Activity;
                 self.sync_ambient_player(cx);
             }
@@ -3302,7 +3337,6 @@ impl KinoWorkspaceView {
                 self.state.overlay = OverlayState::None;
                 self.state.screen = AppScreen::YourVideo;
                 self.state.drawer_open = true;
-                self.state.drawer_idle_rail = false;
                 if let Some(dec) = &self.state.decision {
                     self.state.stage_mode = StageMode::Decision(dec.kind);
                 } else {
@@ -3320,11 +3354,6 @@ impl KinoWorkspaceView {
         cx: &mut Context<Self>,
     ) {
         match event {
-            DrawerEvent::ExpandRail => {
-                self.state.drawer_idle_rail = false;
-                self.state.drawer_open = true;
-                self.state.drawer_pinned = true;
-            }
             DrawerEvent::SelectTab(tab) => {
                 self.state.drawer_tab = tab;
                 if tab != DrawerTab::Chat && self.active_field == ActiveTextField::ChatComposer {
@@ -3359,32 +3388,8 @@ impl KinoWorkspaceView {
                     .position(|q| q.id == queued_id)
                 {
                     let item = self.state.queued_messages.remove(pos);
-                    let next_id = self.state.chat_messages.len() + 1;
-                    self.state.chat_messages.push(ChatMessage {
-                        id: format!("msg-local-{next_id}"),
-                        sender: "You".to_string(),
-                        is_user: true,
-                        text: item.text,
-                        timestamp_label: "Just now".to_string(),
-                        frame_time_secs: item.frame_time_secs,
-                        is_frame_note: item.frame_time_secs.is_some(),
-                        work_steps: Vec::new(),
-                        project_rev: Some(self.state.project.rev),
-                    });
-                    let now_ms = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .ok()
-                        .and_then(|d| i64::try_from(d.as_millis()).ok());
-                    self.state.voice.working = true;
-                    self.state.voice.work_started_at_ms = now_ms;
-                    if was_working {
-                        self.state.voice.work_phase = "Steering agent".to_string();
-                        self.state.voice.headline = "Steering agent...".to_string();
-                        self.state.status_flash = Some("Steering agent now.".to_string());
-                    } else {
-                        self.state.voice.work_phase = "Working on your note".to_string();
-                        self.state.voice.headline = "Working on your note...".to_string();
-                    }
+                    self.show_as_said(item.text, item.frame_time_secs);
+                    self.show_note_at_work(was_working);
                 }
                 self.send_bridge_cmd(UiCommand::SendQueuedChatNow { queued_id });
             }
@@ -3481,30 +3486,14 @@ impl KinoWorkspaceView {
             }
             DrawerEvent::FixChecks => {
                 let left = self.state.open_check_count().unwrap_or(0);
-                if left == 0 || self.engine_off() {
+                if left == 0 {
                     return;
                 }
                 let text = match left {
                     1 => "Fix the 1 thing the check found.".to_string(),
                     n => format!("Fix the {n} things the check found."),
                 };
-                self.state.chat_messages.push(ChatMessage {
-                    id: format!("msg-local-{}", self.state.chat_messages.len() + 1),
-                    sender: "You".to_string(),
-                    is_user: true,
-                    text: text.clone(),
-                    timestamp_label: "Just now".to_string(),
-                    frame_time_secs: None,
-                    is_frame_note: false,
-                    work_steps: Vec::new(),
-                    project_rev: Some(self.state.project.rev),
-                });
-                self.state.voice.working = true;
-                self.state.voice.work_phase = "Working on your note".to_string();
-                self.send_bridge_cmd(UiCommand::SendChat {
-                    text,
-                    frame_time: None,
-                });
+                self.send_note(Note::new(text, None), ChatSendIntent::Normal);
             }
             DrawerEvent::RetryAgent => {
                 self.state.agent_missing = None;
@@ -3627,48 +3616,6 @@ impl KinoWorkspaceView {
                     member.watched = member.id == id;
                 }
                 self.set_follow(true);
-            }
-            DrawerEvent::CrewHold(id) => {
-                let mut label_out = None;
-                let mut member_held = self.state.held;
-                let total = self.state.crew.len();
-                if let Some(member) = self.state.crew.iter_mut().find(|m| m.id == id) {
-                    member.held = !member.held;
-                    member_held = member.held;
-                    label_out = Some(crate::state::format_agent_label(member.index, total));
-                }
-                let all_held =
-                    !self.state.crew.is_empty() && self.state.crew.iter().all(|m| m.held);
-                if all_held || self.state.crew.len() <= 1 {
-                    self.state.held = member_held;
-                    self.send_bridge_cmd(UiCommand::ToggleHold { held: member_held });
-                } else {
-                    self.state.held = false;
-                }
-                if let Some(lbl) = label_out {
-                    self.state.status_flash = Some(if member_held {
-                        format!("Paused {lbl}.")
-                    } else {
-                        format!("Resumed {lbl}.")
-                    });
-                }
-            }
-            DrawerEvent::CrewStop(id) => {
-                let total = self.state.crew.len();
-                let mut label_out = None;
-                if let Some(member) = self.state.crew.iter_mut().find(|m| m.id == id) {
-                    member.working = false;
-                    member.status = "Stopped".to_string();
-                    label_out = Some(crate::state::format_agent_label(member.index, total));
-                }
-                let any_working = self.state.crew.iter().any(|m| m.working);
-                if !any_working {
-                    self.state.voice.working = false;
-                    self.send_bridge_cmd(UiCommand::StopAgent);
-                }
-                if let Some(lbl) = label_out {
-                    self.state.status_flash = Some(format!("Stopped {lbl}."));
-                }
             }
             DrawerEvent::SeekToTime(secs) => {
                 self.seek_to(secs);
@@ -4027,7 +3974,6 @@ impl KinoWorkspaceView {
             (prompt, ActiveTextField::NewVideoPrompt)
         } else {
             self.state.drawer_open = true;
-            self.state.drawer_idle_rail = false;
             (&mut self.chat_draft, ActiveTextField::ChatComposer)
         };
         if !draft.trim().is_empty() {
@@ -4058,10 +4004,9 @@ impl KinoWorkspaceView {
                 self.seek_to(next);
             }
             TimelineEvent::SelectLayer { id, toggle, range } => {
-                self.timeline_context_menu = None;
-                self.timeline_selection_active = true;
+                self.shown.timeline.context_menu = None;
                 if range
-                    && let Some(anchor) = self.selection_anchor_layer.as_deref()
+                    && let Some(anchor) = self.shown.timeline.anchor_layer.as_deref()
                     && let (Some(a), Some(b)) = (
                         self.state.layers.iter().position(|l| l.id == anchor),
                         self.state.layers.iter().position(|l| l.id == id),
@@ -4079,7 +4024,7 @@ impl KinoWorkspaceView {
                     if let Some(layer) = self.state.layers.iter_mut().find(|l| l.id == id) {
                         layer.selected = !layer.selected;
                     }
-                    self.selection_anchor_layer = Some(id);
+                    self.shown.timeline.anchor_layer = Some(id);
                 } else {
                     for layer in &mut self.state.layers {
                         layer.selected = layer.id == id;
@@ -4087,16 +4032,14 @@ impl KinoWorkspaceView {
                     for shot in &mut self.state.storyboard {
                         shot.selected = false;
                     }
-                    self.selection_anchor_layer = Some(id);
+                    self.shown.timeline.anchor_layer = Some(id);
                 }
-                self.timeline_selection_active = self.state.layers.iter().any(|l| l.selected)
-                    || self.state.storyboard.iter().any(|s| s.selected);
+                self.shown.timeline.selection_active = self.state.anything_selected();
             }
             TimelineEvent::SelectShot { idx, toggle, range } => {
-                self.timeline_context_menu = None;
-                self.timeline_selection_active = true;
+                self.shown.timeline.context_menu = None;
                 if range
-                    && let Some(a) = self.selection_anchor_shot
+                    && let Some(a) = self.shown.timeline.anchor_shot
                     && a < self.state.storyboard.len()
                     && idx < self.state.storyboard.len()
                 {
@@ -4112,7 +4055,7 @@ impl KinoWorkspaceView {
                     if let Some(shot) = self.state.storyboard.get_mut(idx) {
                         shot.selected = !shot.selected;
                     }
-                    self.selection_anchor_shot = Some(idx);
+                    self.shown.timeline.anchor_shot = Some(idx);
                 } else {
                     for (i, shot) in self.state.storyboard.iter_mut().enumerate() {
                         shot.selected = i == idx;
@@ -4120,17 +4063,16 @@ impl KinoWorkspaceView {
                     for layer in &mut self.state.layers {
                         layer.selected = false;
                     }
-                    self.selection_anchor_shot = Some(idx);
+                    self.shown.timeline.anchor_shot = Some(idx);
                 }
-                self.timeline_selection_active = self.state.layers.iter().any(|l| l.selected)
-                    || self.state.storyboard.iter().any(|s| s.selected);
+                self.shown.timeline.selection_active = self.state.anything_selected();
             }
             TimelineEvent::SelectMarquee {
                 layer_ids,
                 shot_indices,
                 additive,
             } => {
-                self.timeline_context_menu = None;
+                self.shown.timeline.context_menu = None;
                 for layer in &mut self.state.layers {
                     let hit = layer_ids.iter().any(|id| id == &layer.id);
                     layer.selected = if additive { layer.selected || hit } else { hit };
@@ -4139,18 +4081,12 @@ impl KinoWorkspaceView {
                     let hit = shot_indices.contains(&i);
                     shot.selected = if additive { shot.selected || hit } else { hit };
                 }
-                self.timeline_selection_active = self.state.layers.iter().any(|l| l.selected)
-                    || self.state.storyboard.iter().any(|s| s.selected);
+                self.shown.timeline.selection_active = self.state.anything_selected();
             }
             TimelineEvent::ClearSelection => {
-                self.timeline_context_menu = None;
-                self.timeline_selection_active = false;
-                for layer in &mut self.state.layers {
-                    layer.selected = false;
-                }
-                for shot in &mut self.state.storyboard {
-                    shot.selected = false;
-                }
+                self.shown.timeline.context_menu = None;
+                self.shown.timeline.selection_active = false;
+                self.state.select_nothing();
             }
             TimelineEvent::StartClipDrag {
                 kind,
@@ -4159,8 +4095,8 @@ impl KinoWorkspaceView {
                 view_dur,
                 ..
             } => {
-                self.timeline_context_menu = None;
-                self.timeline_drag = Some(ActiveTimelineDrag {
+                self.shown.timeline.context_menu = None;
+                self.shown.timeline.drag = Some(ActiveTimelineDrag {
                     kind,
                     start_pointer_x,
                     track_w,
@@ -4176,7 +4112,7 @@ impl KinoWorkspaceView {
                 additive,
                 ..
             } => {
-                self.timeline_context_menu = None;
+                self.shown.timeline.context_menu = None;
                 let base_layers = if additive {
                     self.state
                         .layers
@@ -4197,7 +4133,7 @@ impl KinoWorkspaceView {
                 } else {
                     Vec::new()
                 };
-                self.timeline_marquee = Some(ActiveMarquee {
+                self.shown.timeline.marquee = Some(ActiveMarquee {
                     start_x,
                     start_y,
                     cur_x: start_x,
@@ -4215,7 +4151,7 @@ impl KinoWorkspaceView {
             } => {
                 if let Some(ref lid) = target_layer {
                     let already = self.state.layers.iter().any(|l| l.id == *lid && l.selected);
-                    if !self.timeline_selection_active || !already {
+                    if !self.shown.timeline.selection_active || !already {
                         for layer in &mut self.state.layers {
                             layer.selected = layer.id == *lid;
                         }
@@ -4223,10 +4159,10 @@ impl KinoWorkspaceView {
                             shot.selected = false;
                         }
                     }
-                    self.timeline_selection_active = true;
+                    self.shown.timeline.selection_active = true;
                 } else if let Some(idx) = target_shot {
                     let already = self.state.storyboard.get(idx).is_some_and(|s| s.selected);
-                    if !self.timeline_selection_active || !already {
+                    if !self.shown.timeline.selection_active || !already {
                         for (i, shot) in self.state.storyboard.iter_mut().enumerate() {
                             shot.selected = i == idx;
                         }
@@ -4234,9 +4170,9 @@ impl KinoWorkspaceView {
                             layer.selected = false;
                         }
                     }
-                    self.timeline_selection_active = true;
+                    self.shown.timeline.selection_active = true;
                 }
-                self.timeline_context_menu = Some(TimelineContextMenu {
+                self.shown.timeline.context_menu = Some(TimelineContextMenu {
                     pos_x,
                     pos_y,
                     target_layer,
@@ -4244,10 +4180,10 @@ impl KinoWorkspaceView {
                 });
             }
             TimelineEvent::CloseContextMenu => {
-                self.timeline_context_menu = None;
+                self.shown.timeline.context_menu = None;
             }
             TimelineEvent::DeleteSelected => {
-                self.timeline_context_menu = None;
+                self.shown.timeline.context_menu = None;
                 let layer_ids: Vec<String> = self
                     .state
                     .layers
@@ -4276,7 +4212,7 @@ impl KinoWorkspaceView {
                             layer_ids,
                         },
                     ));
-                    self.timeline_selection_active =
+                    self.shown.timeline.selection_active =
                         self.state.storyboard.iter().any(|s| s.selected);
                 } else if !shot_ids.is_empty() {
                     if self.state.storyboard.len() <= shot_ids.len() {
@@ -4292,12 +4228,12 @@ impl KinoWorkspaceView {
                         self.send_bridge_cmd(UiCommand::TimelineEdit(
                             kino_agent::timeline_edit::TimelineEditOp::DeleteShots { shot_ids },
                         ));
-                        self.timeline_selection_active = false;
+                        self.shown.timeline.selection_active = false;
                     }
                 }
             }
             TimelineEvent::SplitSelected => {
-                self.timeline_context_menu = None;
+                self.shown.timeline.context_menu = None;
                 let t = self.state.playhead_secs;
                 let layer_ids: Vec<String> = self
                     .state
@@ -4341,7 +4277,7 @@ impl KinoWorkspaceView {
                 ));
             }
             TimelineEvent::DuplicateSelected => {
-                self.timeline_context_menu = None;
+                self.shown.timeline.context_menu = None;
                 let layer_ids: Vec<String> = self
                     .state
                     .layers
@@ -4399,7 +4335,7 @@ impl KinoWorkspaceView {
                 }
             }
             TimelineEvent::ToggleMuteSelected => {
-                self.timeline_context_menu = None;
+                self.shown.timeline.context_menu = None;
                 let layer_ids: Vec<String> = self
                     .state
                     .layers
@@ -4437,7 +4373,7 @@ impl KinoWorkspaceView {
                 ));
             }
             TimelineEvent::AskAgentAboutSelected => {
-                self.timeline_context_menu = None;
+                self.shown.timeline.context_menu = None;
                 let mut items = Vec::new();
                 for layer in &self.state.layers {
                     if layer.selected {
@@ -4459,7 +4395,6 @@ impl KinoWorkspaceView {
                 }
                 self.state.pointed_items = items;
                 self.state.drawer_open = true;
-                self.state.drawer_idle_rail = false;
                 self.state.drawer_tab = DrawerTab::Chat;
                 self.active_field = ActiveTextField::ChatComposer;
                 self.pending_focus_window = true;
@@ -4474,7 +4409,6 @@ impl KinoWorkspaceView {
             TimelineEvent::NoteRange => {
                 // The note box opens on the pointed range, as a note on a frame does.
                 self.state.drawer_open = true;
-                self.state.drawer_idle_rail = false;
                 self.state.drawer_tab = DrawerTab::Chat;
                 self.state.chat_notes_only = true;
                 self.comment_on_frame = true;
@@ -4612,6 +4546,10 @@ impl KinoWorkspaceView {
     fn handle_stage_event(&mut self, event: StageEvent, cx: &mut Context<Self>) {
         match event {
             StageEvent::TogglePlay => {
+                // A media key too: the page that is filmed covers the video.
+                if self.films_here() {
+                    return;
+                }
                 if self
                     .last_play_action_at
                     .is_some_and(|t| t.elapsed() < Duration::from_millis(80))
@@ -4621,38 +4559,9 @@ impl KinoWorkspaceView {
                 self.state.playing = !self.state.playing;
                 self.sync_playback_loop(cx);
             }
-            StageEvent::StepFrame(delta) => {
-                if self
-                    .last_step_action_at
-                    .is_some_and(|t| t.elapsed() < Duration::from_millis(80))
-                {
-                    return;
-                }
-                self.state.playing = false;
-                self.sync_playback_loop(cx);
-                let step = (delta as f64) / (self.state.project.fps.max(1) as f64);
-                self.seek_to(self.state.playhead_secs + step);
-            }
             StageEvent::SeekFraction(frac) => {
                 let dur = self.state.project.duration_secs.max(0.1);
                 self.seek_to((frac.clamp(0.0, 1.0)) * dur);
-            }
-            StageEvent::ToggleLoop => {
-                self.loop_playback = !self.loop_playback;
-                self.state.status_flash = Some(if self.loop_playback {
-                    "Loop playback on.".to_string()
-                } else {
-                    "Loop playback off.".to_string()
-                });
-            }
-            StageEvent::ToggleSafeArea => {
-                self.show_safe_area = !self.show_safe_area;
-            }
-            StageEvent::ToggleGrid => {
-                self.show_grid = !self.show_grid;
-            }
-            StageEvent::ToggleBounds => {
-                self.show_bounds = !self.show_bounds;
             }
             StageEvent::Undo => {
                 if self
@@ -4674,9 +4583,7 @@ impl KinoWorkspaceView {
                 self.state.voice.inline_confirm_prompt = None;
             }
             StageEvent::CancelRender => {
-                self.state.voice.active_render = None;
-                self.state.status_flash = Some("Stopped saving.".to_string());
-                self.send_bridge_cmd(UiCommand::CancelRender);
+                self.stop_saving();
             }
             StageEvent::PlayFromStart => self.play_from_start(cx),
             StageEvent::FullScreen => self.state.stage_maximized = true,
@@ -4687,13 +4594,8 @@ impl KinoWorkspaceView {
                 self.active_field = ActiveTextField::ShareLabel;
                 self.pending_focus_window = true;
             }
-            StageEvent::ReleaseHold => {
-                self.state.held = false;
-                self.send_bridge_cmd(UiCommand::ToggleHold { held: false });
-            }
             StageEvent::AddFrameNote => {
                 self.state.drawer_open = true;
-                self.state.drawer_idle_rail = false;
                 self.state.drawer_tab = DrawerTab::Chat;
                 self.state.chat_notes_only = true;
                 self.comment_on_frame = true;
@@ -4745,22 +4647,10 @@ impl KinoWorkspaceView {
                 );
                 let msg = format!("Redo around {ts}: {reason}.");
                 self.state.status_flash = Some(format!("Asked agent to redo {ts} ({reason})."));
-                self.state.chat_messages.push(ChatMessage {
-                    id: format!("msg-redo-{}", self.state.chat_messages.len() + 1),
-                    sender: "You".to_string(),
-                    is_user: true,
-                    text: msg.clone(),
-                    timestamp_label: "Now".to_string(),
-                    frame_time_secs: Some(t),
-                    is_frame_note: true,
-                    work_steps: Vec::new(),
-                    project_rev: Some(self.state.project.rev),
-                });
-                self.send_bridge_cmd(self.reaction_cmd(ReactionKind::Bad));
-                self.send_bridge_cmd(UiCommand::SendChat {
-                    text: msg,
-                    frame_time: Some(t),
-                });
+                if !self.engine_off() {
+                    self.send_bridge_cmd(self.reaction_cmd(ReactionKind::Bad));
+                }
+                self.send_note(Note::new(msg, Some(t)), ChatSendIntent::Normal);
             }
             StageEvent::RedoSayWhy => {
                 let ts = format_moment(self.state.playhead_secs);
@@ -4771,7 +4661,6 @@ impl KinoWorkspaceView {
                     self.state.settings.reduce_motion,
                 );
                 self.state.drawer_open = true;
-                self.state.drawer_idle_rail = false;
                 self.state.drawer_tab = DrawerTab::Chat;
                 self.comment_on_frame = true;
                 if self.chat_draft.trim().is_empty() {
@@ -4801,18 +4690,6 @@ impl KinoWorkspaceView {
                 } else {
                     self.open_tools();
                 }
-            }
-            StageEvent::CycleFormat => {
-                self.state.new_video_aspect = match self.state.new_video_aspect.as_str() {
-                    "16:9" => "9:16".to_string(),
-                    "9:16" => "1:1".to_string(),
-                    "1:1" => "4:5".to_string(),
-                    _ => "16:9".to_string(),
-                };
-                self.state.new_video_format = format!(
-                    "{} {}",
-                    self.state.new_video_aspect, self.state.new_video_resolution
-                );
             }
             StageEvent::AttachFile => {
                 self.set_new_video_popover(NewVideoPopover::None);
@@ -4972,6 +4849,7 @@ impl KinoWorkspaceView {
             StageEvent::WatchDecisionOption(idx) => {
                 self.watch_choice(idx);
             }
+            StageEvent::SteerShoot(button) => self.steer_shoot(button),
             StageEvent::PickDecisionOption(idx) => {
                 let picked = self
                     .state
@@ -5067,19 +4945,8 @@ impl KinoWorkspaceView {
                 for (i, shot) in self.state.storyboard.iter_mut().enumerate() {
                     shot.selected = i == idx;
                 }
-                let trimmed = self.shot_note_draft.trim().to_string();
-                if !trimmed.is_empty() {
-                    if let Some(shot) = self.state.storyboard.get_mut(idx) {
-                        shot.note = Some(trimmed.clone());
-                        self.state.status_flash =
-                            Some(format!("Saved note on shot {}.", shot.index));
-                    }
-                    self.shot_note_draft.clear();
-                    self.active_field = ActiveTextField::None;
-                    self.send_bridge_cmd(UiCommand::SendChat {
-                        text: trimmed,
-                        frame_time: Some(self.state.playhead_secs),
-                    });
+                if !self.shot_note_draft.trim().is_empty() {
+                    self.send_shot_note(Some(idx));
                 } else if let Some(shot) = self.state.storyboard.get(idx) {
                     self.shot_note_draft = shot.note.clone().unwrap_or_default();
                     self.active_field = ActiveTextField::ShotNote;
@@ -5093,17 +4960,8 @@ impl KinoWorkspaceView {
 
     fn handle_projects_event(&mut self, event: ProjectsEvent, cx: &mut Context<Self>) {
         match event {
-            ProjectsEvent::SetTrashTab(trashed) => {
-                self.state.projects_trash_tab = trashed;
-                self.state.projects_filter = if trashed {
-                    crate::state::ProjectsFilter::Trash
-                } else {
-                    crate::state::ProjectsFilter::Mine
-                };
-            }
             ProjectsEvent::SetFilter(filter) => {
                 self.state.projects_filter = filter;
-                self.state.projects_trash_tab = filter == crate::state::ProjectsFilter::Trash;
             }
             ProjectsEvent::FocusSearch => {
                 self.active_field = ActiveTextField::ProjectsSearch;
@@ -5112,34 +4970,12 @@ impl KinoWorkspaceView {
             ProjectsEvent::ClearSearch => {
                 self.state.projects_query.clear();
             }
-            ProjectsEvent::NewVideo => {
-                self.enter_new_video(cx);
-            }
-            ProjectsEvent::CloseVault => {
-                self.state.home_vault_open = false;
-                if self.state.screen == AppScreen::Projects {
-                    self.state.screen = AppScreen::YourVideo;
-                }
-            }
             ProjectsEvent::OpenProject(id) => {
-                self.timeline_selection_active = false;
-                self.timeline_context_menu = None;
-                self.timeline_drag = None;
-                self.timeline_marquee = None;
-                self.state.pointed_items.clear();
                 // The video's picture flies from its card (or the menu row, `SwitchProject`).
                 self.page_opening.get_or_insert(Opening::Card);
-                // The stage never shows the last video's frame for this one.
-                if self
-                    .active_document
-                    .as_ref()
-                    .is_some_and(|document| document.id != id)
-                {
-                    self.active_document = None;
-                    self.last_ask = None;
-                    self.retired_images.extend(self.video_image.take());
-                }
+                self.start_over_for(&id);
                 self.state.playing = false;
+                self.state.pointed_items.clear();
                 if let Some(found) = self.state.projects.iter().find(|p| p.id == id).cloned() {
                     self.state.show_project(found);
                 }
@@ -5150,12 +4986,9 @@ impl KinoWorkspaceView {
                 // Home closes the side panel; a video opened from there shows its chat again.
                 if self.state.stage_mode == StageMode::NewVideo {
                     self.state.drawer_open = true;
-                    self.state.drawer_idle_rail = false;
                 }
                 self.state.screen = AppScreen::YourVideo;
                 self.state.stage_mode = StageMode::Live;
-                self.auto_timeline_applied = false;
-                self.timeline_user_toggled = false;
                 self.sync_playback_loop(cx);
                 self.sync_ambient_player(cx);
                 self.send_bridge_cmd(UiCommand::OpenProject { project_id: id });
@@ -5319,10 +5152,6 @@ impl KinoWorkspaceView {
                 }
                 self.send_bridge_cmd(UiCommand::UninstallStageTheme { id: pack_id });
             }
-            SettingsEvent::SelectAgentApp(app) => {
-                self.state.settings.selected_agent_app = app;
-                self.send_settings_sync();
-            }
             SettingsEvent::ToggleAgentToolsRead => {
                 self.state.settings.agent_tools_read = !self.state.settings.agent_tools_read;
                 self.send_settings_sync();
@@ -5439,16 +5268,7 @@ impl KinoWorkspaceView {
                 self.send_settings_sync();
             }
             SettingsEvent::SetApprovalPolicy { key, policy } => {
-                match key.as_str() {
-                    "final-render" => self.state.settings.approval_final_render = policy,
-                    "large-import" => self.state.settings.approval_large_import = policy,
-                    "delete-scene" => self.state.settings.approval_delete_scene = policy,
-                    "delete-project" => self.state.settings.approval_delete_project = policy,
-                    "overwrite-export" => self.state.settings.approval_overwrite_export = policy,
-                    "share-link" => self.state.settings.approval_share_link = policy,
-                    "crew-budget" => self.state.settings.approval_crew_budget = policy,
-                    _ => {}
-                }
+                self.state.settings.set_approval_rule(&key, policy);
                 self.send_settings_sync();
             }
             SettingsEvent::StepFinalRenderFrames(delta) => {
@@ -5645,13 +5465,9 @@ impl KinoWorkspaceView {
             }
             OverlayEvent::NewVideo => {
                 self.state.overlay = OverlayState::None;
-                self.handle_projects_event(ProjectsEvent::NewVideo, cx);
+                self.enter_new_video(cx);
             }
-            OverlayEvent::AllProjects => {
-                self.state.overlay = OverlayState::None;
-                self.state.screen = AppScreen::Projects;
-                self.sync_ambient_player(cx);
-            }
+            OverlayEvent::AllProjects => self.go_projects(cx),
             OverlayEvent::AddFiles => {
                 self.state.overlay = OverlayState::None;
                 self.open_native_project_files_dialog(cx);
@@ -5767,15 +5583,21 @@ impl KinoWorkspaceView {
         self.state.voice.working || self.state.crew.iter().any(|c| c.working)
     }
 
-    fn stop_active_agent(&mut self) {
+    /// Stops the agent of the conversation.
+    fn stop_agent_turn(&mut self) {
         self.state.voice.working = false;
         self.state.voice.headline = "Stopped.".to_string();
+        self.send_bridge_cmd(UiCommand::StopAgent);
+    }
+
+    /// Stops everyone at work on the video: what every Stop button and key does.
+    fn stop_active_agent(&mut self) {
+        self.stop_agent_turn();
         for member in &mut self.state.crew {
             member.working = false;
         }
         self.state.status_flash = Some("Stopped agent.".to_string());
-        self.send_bridge_cmd(UiCommand::StopAgent);
-        // Stop means everyone: a team works beside the agent of the conversation.
+        // A team works beside the agent of the conversation.
         if crate::swarm_sheet::active_swarm_count(&self.state) > 0 {
             self.state.swarm_steer_target = None;
             self.send_bridge_cmd(UiCommand::StopAllSwarm);
@@ -5794,7 +5616,6 @@ impl KinoWorkspaceView {
         self.set_new_video_popover(NewVideoPopover::None);
         self.active_field = ActiveTextField::None;
         // The rewind steps sit in the chat, in place of the note box.
-        self.state.drawer_idle_rail = false;
         self.state.drawer_open = true;
         self.state.drawer_tab = DrawerTab::Chat;
         let direct = direct_message_id.is_some();
@@ -5947,6 +5768,30 @@ impl KinoWorkspaceView {
         }
     }
 
+    /// X stops an export or the agent, H holds it, and / looks through what it did.
+    fn agent_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        match key {
+            "x" if self.state.voice.active_render.is_some() && !self.films_here() => {
+                self.handle_stage_event(StageEvent::CancelRender, cx);
+            }
+            "x" => self.stop_active_agent(),
+            "h" if self.state.held && self.films_here() => self.steer_shoot(ShootButton::GoOn),
+            "h" => {
+                self.state.held = !self.state.held;
+                self.send_bridge_cmd(UiCommand::ToggleHold {
+                    held: self.state.held,
+                });
+            }
+            _ => {
+                self.state.drawer_tab = DrawerTab::Activity;
+                self.state.drawer_open = true;
+                self.state.stage_maximized = false;
+                self.active_field = ActiveTextField::ActivityFilter;
+            }
+        }
+        true
+    }
+
     fn run_palette_command(&mut self, cmd_id: &str, cx: &mut Context<Self>) {
         match cmd_id {
             "theme" => {
@@ -5976,7 +5821,7 @@ impl KinoWorkspaceView {
             }
             "timeline" => {
                 if self.state.timeline_ready() {
-                    self.timeline_user_toggled = true;
+                    self.shown.timeline_user_toggled = true;
                     self.state.timeline_open = !self.state.timeline_open;
                 }
             }
@@ -5984,7 +5829,6 @@ impl KinoWorkspaceView {
             "notes" => {
                 self.state.screen = AppScreen::YourVideo;
                 self.state.drawer_open = true;
-                self.state.drawer_idle_rail = false;
                 self.state.drawer_tab = DrawerTab::Chat;
                 crate::drawer::set_chat_notes_only(&mut self.state, true);
                 self.sync_ambient_player(cx);
@@ -5996,10 +5840,7 @@ impl KinoWorkspaceView {
             "checks" => self.say_checks(),
             "auto" => self.switch_approval_mode(ApprovalMode::Auto),
             "ask" => self.switch_approval_mode(ApprovalMode::Ask),
-            "projects" => {
-                self.state.screen = AppScreen::Projects;
-                self.sync_ambient_player(cx);
-            }
+            "projects" => self.go_projects(cx),
             "settings" => {
                 self.state.screen = AppScreen::Settings(SettingsSection::General);
                 self.sync_ambient_player(cx);
@@ -6040,10 +5881,7 @@ impl KinoWorkspaceView {
                 );
             }
             "cancel" => {
-                if self.state.voice.active_render.take().is_some() {
-                    self.state.status_flash = Some("Stopped saving.".to_string());
-                    self.send_bridge_cmd(UiCommand::CancelRender);
-                } else {
+                if !self.stop_saving() {
                     self.state.status_flash = Some("No export is running now.".to_string());
                 }
             }
@@ -6087,13 +5925,14 @@ impl KinoWorkspaceView {
         } else {
             0.0
         };
-        self.state.reactions.push(ReactionMark {
+        let mark = ReactionMark {
             id: format!("rx-{}", self.state.reactions.len() + 1),
             time_secs: (t - lag).max(0.0),
             end_secs: (lag > 0.0).then_some(t),
             kind,
             scene_id: self.shown_scene_id().unwrap_or_default(),
-        });
+        };
+        self.state.reactions.push(mark);
         let ts = format_moment(t);
         self.state.status_flash = Some(match kind {
             ReactionKind::Good => format!("Marked {ts} good."),
@@ -6336,7 +6175,7 @@ impl KinoWorkspaceView {
         if !self.video_on_screen() || !self.state.timeline_ready() {
             return;
         }
-        self.timeline_user_toggled = true;
+        self.shown.timeline_user_toggled = true;
         self.state.stage_maximized = false;
         self.state.timeline_open = !self.state.timeline_open;
         cx.notify();
@@ -6347,14 +6186,7 @@ impl KinoWorkspaceView {
             return;
         }
         self.state.stage_maximized = false;
-        if self.state.drawer_idle_rail {
-            self.state.drawer_idle_rail = false;
-            self.state.drawer_open = true;
-            self.state.drawer_pinned = true;
-        } else {
-            self.state.drawer_open = !self.state.drawer_open;
-            self.state.drawer_pinned = self.state.drawer_open;
-        }
+        self.state.drawer_open = !self.state.drawer_open;
         cx.notify();
     }
 
@@ -6385,7 +6217,7 @@ impl KinoWorkspaceView {
     }
 
     fn on_toggle_play(&mut self, _: &TogglePlay, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.video_on_screen() {
+        if !self.video_on_screen() || self.films_here() {
             return;
         }
         self.last_play_action_at = Some(Instant::now());
@@ -6398,10 +6230,9 @@ impl KinoWorkspaceView {
         if self.key_on_project_row("left", cx) {
             return;
         }
-        if !self.video_on_screen() {
+        if !self.video_on_screen() || self.films_here() {
             return;
         }
-        self.last_step_action_at = Some(Instant::now());
         self.state.playing = false;
         self.sync_playback_loop(cx);
         let step = -1.0 / (self.state.project.fps.max(1) as f64);
@@ -6413,10 +6244,9 @@ impl KinoWorkspaceView {
         if self.key_on_project_row("right", cx) {
             return;
         }
-        if !self.video_on_screen() {
+        if !self.video_on_screen() || self.films_here() {
             return;
         }
-        self.last_step_action_at = Some(Instant::now());
         self.state.playing = false;
         self.sync_playback_loop(cx);
         let step = 1.0 / (self.state.project.fps.max(1) as f64);
@@ -6483,14 +6313,14 @@ impl KinoWorkspaceView {
             }
             return;
         }
-        if self.video_on_screen() && self.state.timeline_open && self.state.timeline_ready() {
+        if self.video_on_screen() && self.timeline_resizes() {
             for layer in &mut self.state.layers {
                 layer.selected = true;
             }
             for shot in &mut self.state.storyboard {
                 shot.selected = false;
             }
-            self.timeline_selection_active = !self.state.layers.is_empty();
+            self.shown.timeline.selection_active = !self.state.layers.is_empty();
             cx.notify();
         }
     }
@@ -6565,7 +6395,7 @@ impl KinoWorkspaceView {
     }
 
     fn on_undo_turn(&mut self, _: &UndoTurn, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.video_on_screen() {
+        if !self.video_on_screen() || self.films_here() {
             return;
         }
         self.last_undo_action_at = Some(Instant::now());
@@ -6585,11 +6415,8 @@ impl KinoWorkspaceView {
         if !self.video_on_screen() {
             return;
         }
-        if self.state.voice.active_render.is_some() {
-            self.state.voice.active_render = None;
-            self.state.status_flash = Some("Render canceled.".to_string());
-            self.send_bridge_cmd(UiCommand::CancelRender);
-        } else {
+        // A film being saved is out of sight while kino films, so this key does not end it.
+        if self.films_here() || !self.stop_saving() {
             let label = self.state.settings.export_preset.clone();
             let (format, quality) = parse_export_choice(&label);
             self.begin_render(label, format, quality);
@@ -6625,9 +6452,7 @@ impl KinoWorkspaceView {
     }
 
     fn on_go_your_video(&mut self, _: &GoYourVideo, _: &mut Window, cx: &mut Context<Self>) {
-        self.state.overlay = OverlayState::None;
-        self.state.screen = AppScreen::YourVideo;
-        self.sync_ambient_player(cx);
+        self.go_your_video(cx);
         cx.notify();
     }
 
@@ -6639,9 +6464,7 @@ impl KinoWorkspaceView {
     }
 
     fn on_go_projects(&mut self, _: &GoProjects, _: &mut Window, cx: &mut Context<Self>) {
-        self.state.overlay = OverlayState::None;
-        self.state.screen = AppScreen::Projects;
-        self.sync_ambient_player(cx);
+        self.go_projects(cx);
         cx.notify();
     }
 
@@ -6663,7 +6486,7 @@ impl KinoWorkspaceView {
     }
 
     fn on_redo_turn(&mut self, _: &RedoTurn, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.video_on_screen() {
+        if !self.video_on_screen() || self.films_here() {
             return;
         }
         self.state.voice.inline_confirm_prompt = None;
@@ -6767,10 +6590,7 @@ impl KinoWorkspaceView {
             cx.notify();
             return;
         }
-        if self.timeline_context_menu.take().is_some()
-            || self.timeline_drag.take().is_some()
-            || self.timeline_marquee.take().is_some()
-        {
+        if self.shown.timeline.let_go() {
             cx.notify();
         } else if self.state.tools_open {
             self.close_tools(true);
@@ -6810,8 +6630,15 @@ impl KinoWorkspaceView {
                 self.state.settings.reduce_motion,
             );
             cx.notify();
-        } else if self.state.home_vault_open {
-            self.close_project_row();
+        } else if self.on_home()
+            && self.state.home_vault_open
+            && self.state.overlay == OverlayState::None
+        {
+            if self.can_go_back_to_video() {
+                self.go_your_video(cx);
+            } else {
+                self.close_project_row();
+            }
             cx.notify();
         } else if matches!(
             self.state.overlay,
@@ -6840,15 +6667,10 @@ impl KinoWorkspaceView {
             if self.any_agent_working() {
                 self.stop_active_agent();
                 self.last_escape_at = None;
-            } else if !self.state.pointed_items.is_empty() || self.timeline_selection_active {
+            } else if !self.state.pointed_items.is_empty() || self.shown.timeline.selection_active {
                 self.state.pointed_items.clear();
-                self.timeline_selection_active = false;
-                for layer in &mut self.state.layers {
-                    layer.selected = false;
-                }
-                for shot in &mut self.state.storyboard {
-                    shot.selected = false;
-                }
+                self.shown.timeline.selection_active = false;
+                self.state.select_nothing();
                 self.last_escape_at = None;
             } else if self
                 .last_escape_at
@@ -6867,7 +6689,7 @@ impl KinoWorkspaceView {
             self.state.screen = AppScreen::Settings(SettingsSection::General);
             cx.notify();
         } else if !matches!(self.state.screen, AppScreen::YourVideo) {
-            // Nothing is open on top: Escape leaves Settings or the videos screen.
+            // Nothing is open on top: Escape leaves Settings.
             self.state.screen = AppScreen::YourVideo;
             self.sync_ambient_player(cx);
             cx.notify();
@@ -6898,23 +6720,6 @@ impl KinoWorkspaceView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match self.state.screen {
-            AppScreen::Projects => {
-                let entity = cx.entity().clone();
-                render_projects_with_focus(
-                    &self.state,
-                    theme,
-                    &self.fonts,
-                    viewport_w,
-                    self.active_field == ActiveTextField::ProjectsSearch,
-                    move |event, _window, cx| {
-                        entity.update(cx, |view, cx| {
-                            view.handle_projects_event(event, cx);
-                            cx.notify();
-                        });
-                    },
-                )
-                .into_any_element()
-            }
             AppScreen::Settings(_) => {
                 if !self.settings_asked_connections && self.state.connections.is_none() {
                     self.settings_asked_connections = true;
@@ -7044,9 +6849,7 @@ impl KinoWorkspaceView {
         }
         let chat_box_shows = self.state.screen == AppScreen::YourVideo
             && self.state.overlay == OverlayState::None
-            && (self.state.stage_mode == StageMode::NewVideo
-                || self.state.drawer_open
-                    && !(self.state.drawer_idle_rail && !self.state.drawer_pinned));
+            && (self.state.stage_mode == StageMode::NewVideo || self.state.drawer_open);
         if !chat_box_shows {
             self.close_tools(false);
         }
@@ -7087,7 +6890,7 @@ impl KinoWorkspaceView {
 
     /// Asks the engine for the picture of the first video drawn in this pass that has none.
     /// One request at a time, and only for videos on screen: the list of wanted pictures is
-    /// filled while the videos page and Home's dock are drawn, and emptied here.
+    /// filled while Home's pictures are drawn, and emptied here.
     fn request_wanted_poster(&mut self) {
         let wanted = crate::projects::take_wanted_poster();
         if self.poster_job_running {
@@ -7127,7 +6930,7 @@ impl KinoWorkspaceView {
         if !self.state.timeline_open || !self.state.timeline_ready() || !self.video_on_screen() {
             return;
         }
-        let (Some(bridge), Some(doc)) = (&self.live_bridge, &self.active_document) else {
+        let (Some(bridge), Some(doc)) = (&self.live_bridge, &self.shown.document) else {
             return;
         };
         let Some(scene) = doc.scenes.get(self.state.active_scene_index) else {
@@ -7168,28 +6971,24 @@ impl KinoWorkspaceView {
     /// Keeps the small pictures of the open video's shots (`shot_pictures`) up to date. They are
     /// made in the background only while the window is in front, playback stands still and the
     /// stage has drawn its own first frame.
-    fn request_shot_pictures(&mut self, cx: &mut Context<Self>) {
-        let Some(document) = self.active_document.clone() else {
+    fn request_shot_pictures(&mut self) {
+        let Some(document) = self.shown.document.clone() else {
             return;
         };
         let may_make = self.window_active
             && !self.state.playing
             && self.video_on_screen()
-            && self.video_image.is_some();
+            && self.shown.picture.is_some();
         let timeline_shown = self.state.timeline_open && self.state.timeline_ready();
-        let (job, released) = crate::shot_pictures::with_pictures(|pictures| {
-            let job = pictures.plan(
+        let job = crate::shot_pictures::with_pictures(|pictures| {
+            pictures.plan(
                 &document,
                 self.state.active_scene_index,
                 self.state.playhead_secs,
                 may_make && self.live_bridge.is_some(),
                 timeline_shown,
-            );
-            (job, pictures.take_released())
+            )
         });
-        for image in released {
-            cx.drop_image(image, None);
-        }
         if let (Some(desk), Some(bridge)) = (job, &self.live_bridge) {
             bridge.request_shot_pictures(document, desk);
         }
@@ -7222,7 +7021,7 @@ impl KinoWorkspaceView {
         if key == self.sound_waves_key && !self.state.lanes.waves.is_empty() {
             return;
         }
-        let Some(doc) = self.active_document.clone() else {
+        let Some(doc) = self.shown.document.clone() else {
             return;
         };
         let Some(scene) = doc.scenes.get(self.state.active_scene_index) else {
@@ -7353,7 +7152,7 @@ impl Render for KinoWorkspaceView {
         self.refresh_desk_sounds();
         self.refresh_sound_waves();
         self.request_sound_peaks();
-        self.request_shot_pictures(cx);
+        self.request_shot_pictures();
         self.focus_lost.get_or_insert_with(|| {
             cx.on_focus_lost(window, |view, window, cx| {
                 window.focus(&view.focus_handle, cx);
@@ -7368,14 +7167,14 @@ impl Render for KinoWorkspaceView {
         let viewport_w = f32::from(viewport.width).max(320.0);
         let viewport_h = f32::from(viewport.height).max(320.0);
 
-        if !self.auto_timeline_applied
+        if !self.shown.auto_timeline_applied
             && self.state.stage_mode != StageMode::NewVideo
             && self.state.timeline_ready()
         {
-            self.auto_timeline_applied = true;
-            if !self.preserve_explicit_layout && !self.timeline_user_toggled {
+            self.shown.auto_timeline_applied = true;
+            if !self.preserve_explicit_layout && !self.shown.timeline_user_toggled {
                 self.state.timeline_open = true;
-                self.last_timeline_open = true;
+                self.timeline_box_glide.was_open = true;
             }
         }
 
@@ -7428,6 +7227,7 @@ impl Render for KinoWorkspaceView {
             .animate_to(self.zoom_aim(), crate::motion::now(), reduce_motion);
         self.timeline_zoom_anim.sample(window, reduce_motion);
         self.aim_choices(window, reduce_motion, cx);
+        self.aim_shoot(window, reduce_motion, cx);
         self.aim_film(window, reduce_motion, cx);
 
         let recorder_page = self.state.recorder_popover_open
@@ -7455,7 +7255,6 @@ impl Render for KinoWorkspaceView {
             AppScreen::YourVideo if is_new_video && self.state.home_vault_open => "Home (vault)",
             AppScreen::YourVideo if is_new_video => "Home",
             AppScreen::YourVideo => "YourVideo",
-            AppScreen::Projects => "Projects",
             AppScreen::Settings(_) => "Settings",
         };
         crate::ui_rules::begin_screen_audit(audit_screen);
@@ -7487,6 +7286,7 @@ impl Render for KinoWorkspaceView {
                 &theme,
                 viewport_w,
                 self.fullscreen,
+                self.can_go_back_to_video(),
                 move |event, window, cx| {
                     entity.update(cx, |view, cx| {
                         view.handle_topbar_event(event, window, cx);
@@ -7669,7 +7469,7 @@ impl Render for KinoWorkspaceView {
             ))
             .on_drag_move::<TimelineClipDrag>(cx.listener(
                 |view, drag: &gpui::DragMoveEvent<TimelineClipDrag>, _, cx| {
-                    let Some(active) = &mut view.timeline_drag else {
+                    let Some(active) = &mut view.shown.timeline.drag else {
                         return;
                     };
                     let px_now = f32::from(drag.event.position.x);
@@ -7778,7 +7578,7 @@ impl Render for KinoWorkspaceView {
             ))
             .on_drag_move::<TimelineMarqueeDrag>(cx.listener(
                 |view, drag: &gpui::DragMoveEvent<TimelineMarqueeDrag>, _, cx| {
-                    let Some(m) = &mut view.timeline_marquee else {
+                    let Some(m) = &mut view.shown.timeline.marquee else {
                         return;
                     };
                     m.cur_x = f32::from(drag.event.position.x);
@@ -7807,9 +7607,7 @@ impl Render for KinoWorkspaceView {
                                 hit
                             };
                         }
-                        view.timeline_selection_active =
-                            view.state.layers.iter().any(|l| l.selected)
-                                || view.state.storyboard.iter().any(|s| s.selected);
+                        view.shown.timeline.selection_active = view.state.anything_selected();
                     }
                     cx.notify();
                 },
@@ -7829,11 +7627,11 @@ impl Render for KinoWorkspaceView {
                     crate::input::stop_drag();
                     view.overlay_at_press = None;
                     view.tools_open_at_press = None;
-                    if let Some(drag) = view.timeline_drag.take() {
+                    if let Some(drag) = view.shown.timeline.drag.take() {
                         view.commit_timeline_drag(drag);
                         cx.notify();
                     }
-                    if view.timeline_marquee.take().is_some() {
+                    if view.shown.timeline.marquee.take().is_some() {
                         cx.notify();
                     }
                     if view.active_resize.take().is_some() {
@@ -8029,7 +7827,7 @@ impl Render for KinoWorkspaceView {
             ));
         }
 
-        if let Some(menu) = self.timeline_context_menu.as_ref() {
+        if let Some(menu) = self.shown.timeline.context_menu.as_ref() {
             let ctx_entity = cx.entity().clone();
             root = root.child(crate::timeline::render_timeline_context_menu(
                 &self.state,
@@ -8290,6 +8088,37 @@ mod tests {
         view.read_with(cx, |v, _| assert_eq!(kept(v), keep("seascape")));
     }
 
+    /// Settings only manage connections: the agent for new videos is picked on Home or in a chat.
+    #[gpui::test]
+    fn a_mascot_comes_to_the_front_and_the_picked_agent_stays(cx: &mut gpui::TestAppContext) {
+        let mut state = AppState::demo_populated();
+        state.screen = AppScreen::Settings(SettingsSection::Agents);
+        state.settings.reduce_motion = true;
+        state.settings.selected_agent_app = "Antigravity".into();
+        state.connections = None;
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            KinoWorkspaceView::with_exact_state(state, BundledFonts::default(), None, cx)
+        });
+        cx.simulate_resize(gpui::size(px(1280.0), px(900.0)));
+        // The one at the front is the biggest.
+        let front = |cx: &mut gpui::VisualTestContext| {
+            ["mascot-claude", "mascot-codex", "mascot-agy"]
+                .into_iter()
+                .max_by_key(|name| {
+                    let place = cx.debug_bounds(name).expect("the mascot is on screen");
+                    f32::from(place.size.width) as u32
+                })
+                .expect("three mascots")
+        };
+        assert_eq!(front(cx), "mascot-agy");
+        let codex = cx.debug_bounds("mascot-codex").expect("Codex");
+        cx.simulate_click(codex.center(), gpui::Modifiers::default());
+        assert_eq!(front(cx), "mascot-codex");
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.state.settings.selected_agent_app, "Antigravity");
+        });
+    }
+
     #[gpui::test]
     fn picking_an_agent_keeps_its_menu_open_on_its_models(cx: &mut gpui::TestAppContext) {
         let mut state = AppState::demo_populated();
@@ -8508,9 +8337,8 @@ mod tests {
     #[test]
     fn gliding_side_panel_keeps_its_full_layout_width() {
         // Half open: laid out at the full width, half faded. The rail keeps the box width.
-        assert_eq!(gliding_drawer_layout(180.0, 360.0, false), (360.0, 0.5));
-        assert_eq!(gliding_drawer_layout(360.0, 360.0, false), (360.0, 1.0));
-        assert_eq!(gliding_drawer_layout(120.0, 360.0, true), (120.0, 1.0));
+        assert_eq!(gliding_drawer_layout(180.0, 360.0), (360.0, 0.5));
+        assert_eq!(gliding_drawer_layout(360.0, 360.0), (360.0, 1.0));
     }
 
     #[test]
@@ -8706,7 +8534,6 @@ mod tests {
         state.settings.reduce_motion = true;
         state.stage_mode = StageMode::Live;
         state.drawer_open = true;
-        state.drawer_idle_rail = false;
         state.timeline_open = true;
 
         let (view, cx) = cx.add_window_view(|_, cx| {
@@ -8842,7 +8669,6 @@ mod tests {
         state.settings.reduce_motion = true;
         state.stage_mode = StageMode::Live;
         state.drawer_open = true;
-        state.drawer_idle_rail = false;
         state.timeline_open = true;
         assert!(state.video_empty());
 
@@ -8972,7 +8798,7 @@ mod tests {
 
         // Resting state keeps the floating selection bar hidden.
         view.read_with(cx, |v, _| {
-            assert!(!v.timeline_selection_active);
+            assert!(!v.shown.timeline.selection_active);
         });
 
         // Select l1, then Shift-select l3 to select the full range [l1, l2, l3].
@@ -8995,7 +8821,7 @@ mod tests {
             );
         });
         view.read_with(cx, |v, _| {
-            assert!(v.timeline_selection_active);
+            assert!(v.shown.timeline.selection_active);
             let sel: Vec<&str> = v
                 .state
                 .layers
@@ -9031,14 +8857,14 @@ mod tests {
         // Escape clears the active timeline selection.
         cx.simulate_keystrokes("escape");
         view.read_with(cx, |v, _| {
-            assert!(!v.timeline_selection_active);
+            assert!(!v.shown.timeline.selection_active);
             assert!(v.state.layers.iter().all(|l| !l.selected));
         });
 
         // Cmd+A selects all layers again.
         cx.simulate_keystrokes("cmd-a");
         view.read_with(cx, |v, _| {
-            assert!(v.timeline_selection_active);
+            assert!(v.shown.timeline.selection_active);
             assert!(v.state.layers.iter().all(|l| l.selected));
         });
 
@@ -9126,16 +8952,16 @@ mod tests {
             );
         });
         view.read_with(cx, |v, _| {
-            assert!(v.timeline_context_menu.is_some());
-            assert!(v.timeline_selection_active);
+            assert!(v.shown.timeline.context_menu.is_some());
+            assert!(v.shown.timeline.selection_active);
             assert!(v.state.layers[0].selected);
         });
 
         // Escape closes the context menu first without dropping selection.
         cx.simulate_keystrokes("escape");
         view.read_with(cx, |v, _| {
-            assert!(v.timeline_context_menu.is_none());
-            assert!(v.timeline_selection_active);
+            assert!(v.shown.timeline.context_menu.is_none());
+            assert!(v.shown.timeline.selection_active);
             assert!(v.state.layers[0].selected);
         });
 
@@ -9248,14 +9074,14 @@ mod tests {
         view.read_with(cx, |v, _| {
             assert!(!v.state.timeline_ready());
             assert!(!v.state.timeline_open);
-            assert!(!v.auto_timeline_applied);
+            assert!(!v.shown.auto_timeline_applied);
         });
         view.update_in(cx, |v, window, cx| {
             v.handle_topbar_event(TopbarEvent::ToggleTimeline, window, cx);
         });
         view.read_with(cx, |v, _| {
             assert!(!v.state.timeline_open);
-            assert!(!v.timeline_user_toggled);
+            assert!(!v.shown.timeline_user_toggled);
         });
 
         // Once the first layer arrives, the timeline becomes ready and opens automatically.
@@ -9279,7 +9105,7 @@ mod tests {
         view.read_with(cx, |v, _| {
             assert!(v.state.timeline_ready());
             assert!(v.state.timeline_open);
-            assert!(v.auto_timeline_applied);
+            assert!(v.shown.auto_timeline_applied);
         });
 
         // Pressing the hide button hides it and keeps it hidden across re-renders.
@@ -9289,7 +9115,7 @@ mod tests {
         cx.refresh().ok();
         view.read_with(cx, |v, _| {
             assert!(!v.state.timeline_open);
-            assert!(v.timeline_user_toggled);
+            assert!(v.shown.timeline_user_toggled);
         });
 
         // Going Home and opening another video resets the default so it opens automatically again.
@@ -9301,8 +9127,8 @@ mod tests {
         cx.refresh().ok();
         view.read_with(cx, |v, _| {
             assert!(v.state.timeline_open);
-            assert!(v.auto_timeline_applied);
-            assert!(!v.timeline_user_toggled);
+            assert!(v.shown.auto_timeline_applied);
+            assert!(!v.shown.timeline_user_toggled);
         });
     }
 
@@ -9366,22 +9192,52 @@ mod tests {
         view.read_with(cx, |v, _| {
             assert!(v.state.new_video_prompt.is_empty());
         });
+
+        // A click beside the box lets go of it, so its hint comes back.
+        cx.simulate_click(gpui::point(px(6.0), px(400.0)), gpui::Modifiers::default());
+        view.read_with(cx, |v, _| assert_eq!(v.active_field, ActiveTextField::None));
+    }
+
+    /// An engine on an empty folder of its own, gone with this value.
+    struct TestEngine {
+        folder: std::path::PathBuf,
+        rt: tokio::runtime::Runtime,
+        service: Arc<AgentService>,
+    }
+
+    impl TestEngine {
+        /// The engine, the window's bridge to it, and the commands that window sends.
+        fn start(name: &str) -> (Self, LiveDesktopBridge, mpsc::UnboundedReceiver<UiCommand>) {
+            let folder = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+            let _ = std::fs::create_dir_all(&folder);
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("tokio rt");
+            let mut cfg = kino_agent::ServiceConfig::new(&folder);
+            cfg.no_outside = true;
+            let service = Arc::new(AgentService::open(cfg).expect("service"));
+            let (bridge, commands) =
+                LiveDesktopBridge::new_test_capture(Arc::clone(&service), rt.handle().clone());
+            let engine = Self {
+                folder,
+                rt,
+                service,
+            };
+            (engine, bridge, commands)
+        }
+    }
+
+    impl Drop for TestEngine {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.folder);
+        }
     }
 
     #[gpui::test]
     fn a_slash_in_the_note_runs_commands_and_other_words_are_sent(cx: &mut gpui::TestAppContext) {
         cx.update(register_workspace_keybindings);
-        let tmp = std::env::temp_dir().join(format!("kino-shell-slash-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&tmp);
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("tokio rt");
-        let mut cfg = kino_agent::ServiceConfig::new(&tmp);
-        cfg.no_outside = true;
-        let service = std::sync::Arc::new(kino_agent::AgentService::open(cfg).expect("service"));
-        let (bridge, mut cmd_rx) =
-            LiveDesktopBridge::new_test_capture(service, rt.handle().clone());
+        let (engine, bridge, mut cmd_rx) = TestEngine::start("kino-shell-slash");
 
         let mut state = AppState::demo_populated();
         state.screen = AppScreen::YourVideo;
@@ -9519,6 +9375,7 @@ mod tests {
         view.update_in(cx, |v, _, cx| {
             let asked = crate::fixtures::fixture("waiting")
                 .expect("fixture")
+                .video
                 .decision;
             v.state.decision = asked.map(|open| crate::state::DecisionPayload {
                 kind: crate::state::DecisionKind::Approval,
@@ -9566,7 +9423,7 @@ mod tests {
             assert!(matches!(v.state.screen, AppScreen::Settings(_)));
             assert_eq!(v.active_field, ActiveTextField::None);
         });
-        let _ = std::fs::remove_dir_all(&tmp);
+        drop(engine);
     }
 
     #[gpui::test]
@@ -9574,18 +9431,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         cx.update(register_workspace_keybindings);
-        let tmp =
-            std::env::temp_dir().join(format!("kino-shell-queue-steer-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&tmp);
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("tokio rt");
-        let mut cfg = kino_agent::ServiceConfig::new(&tmp);
-        cfg.no_outside = true;
-        let service = std::sync::Arc::new(kino_agent::AgentService::open(cfg).expect("service"));
-        let (bridge, mut cmd_rx) =
-            LiveDesktopBridge::new_test_capture(service, rt.handle().clone());
+        let (engine, bridge, mut cmd_rx) = TestEngine::start("kino-shell-queue-steer");
 
         let mut state = AppState::demo_populated();
         state.screen = AppScreen::YourVideo;
@@ -9704,8 +9550,152 @@ mod tests {
         });
         assert!(matches!(
             cmd_rx.try_recv().ok(),
-            Some(UiCommand::SendChat { ref text, .. }) if text == "Fix the 1 thing the check found."
+            Some(UiCommand::QueueChat { ref text, .. }) if text == "Fix the 1 thing the check found."
         ));
-        let _ = std::fs::remove_dir_all(&tmp);
+
+        // A message that could not be sent comes back above what was typed since.
+        view.update(cx, |v, cx| {
+            let bridge = v.live_bridge.as_ref().expect("bridge");
+            bridge.tell(LiveEvent::MessageBack("one too many".to_string()));
+            v.drain_live_events(cx);
+            assert_eq!(v.chat_draft, "one too many\nhalf a thought");
+        });
+        drop(engine);
+    }
+
+    #[gpui::test]
+    fn a_video_an_agent_opens_gets_nothing_of_the_last_one(cx: &mut gpui::TestAppContext) {
+        let (engine, bridge, _commands) = TestEngine::start("kino-shell-switch");
+        let state = AppState::demo_populated();
+        let other = crate::state::ProjectMeta {
+            id: "another".to_string(),
+            ..state.project.clone()
+        };
+        let layer = state.layers[0].id.clone();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            KinoWorkspaceView::with_exact_state(state, BundledFonts::default(), None, cx)
+        });
+        view.update(cx, |v, cx| {
+            v.live_bridge = Some(bridge);
+            v.state.locked_beats = vec![1.0];
+            v.state.pointed_range = Some((1.0, 2.0));
+            let select = |id: &str, range| TimelineEvent::SelectLayer {
+                id: id.to_string(),
+                toggle: false,
+                range,
+            };
+            v.handle_timeline_event(select(&layer, false), cx);
+            v.handle_timeline_event(
+                TimelineEvent::OpenContextMenu {
+                    pos_x: 10.0,
+                    pos_y: 10.0,
+                    target_layer: Some(layer.clone()),
+                    target_shot: None,
+                },
+                cx,
+            );
+            let (mut state_patch, _) = (engine.rt).block_on(
+                crate::live_bridge::build_workspace_snapshot(&engine.service),
+            );
+            state_patch.active_project = Some(other);
+            let bridge = v.live_bridge.as_ref().expect("bridge");
+            bridge.tell(LiveEvent::WorkspaceSynced {
+                state_patch,
+                active_document: None,
+            });
+            v.drain_live_events(cx);
+            assert_eq!(v.state.project.id, "another");
+            assert!(v.state.locked_beats.is_empty() && v.state.pointed_range.is_none());
+            assert!(!v.shown.timeline.selection_active, "its clips are selected");
+            assert!(v.shown.timeline.context_menu.is_none(), "its menu is open");
+            assert!(v.shown.timeline.anchor_layer.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn a_note_from_any_button_waits_for_the_working_agent(cx: &mut gpui::TestAppContext) {
+        let (_engine, bridge, mut commands) = TestEngine::start("kino-shell-notes");
+        let mut sent = || std::iter::from_fn(|| commands.try_recv().ok()).collect::<Vec<_>>();
+        let mut state = AppState::demo_populated();
+        state.voice.working = true;
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            KinoWorkspaceView::with_exact_state(state, BundledFonts::default(), None, cx)
+        });
+
+        // Without the engine the words stay in their field, and nothing says they were saved.
+        view.update(cx, |v, cx| {
+            v.shot_note_draft = "slower".to_string();
+            v.handle_stage_event(StageEvent::AddStoryboardShotNote(0), cx);
+            assert_eq!(v.shot_note_draft, "slower");
+            assert_eq!(v.state.status_flash.as_deref(), Some(ENGINE_OFF_NOTICE));
+
+            // While the agent works, these notes wait their turn as a typed one does.
+            v.live_bridge = Some(bridge);
+            v.handle_stage_event(StageEvent::AddStoryboardShotNote(0), cx);
+            assert_eq!(v.shot_note_draft, "");
+            assert_eq!(v.state.storyboard[0].note.as_deref(), Some("slower"));
+            v.handle_stage_event(StageEvent::RedoWithReason("too fast".into()), cx);
+            v.shot_note_draft = "warmer".to_string();
+            v.submit_active_field(ActiveTextField::ShotNote, false, cx);
+        });
+        let queued: Vec<String> = (sent().into_iter())
+            .filter_map(|cmd| match cmd {
+                UiCommand::QueueChat { text, .. } => Some(text),
+                UiCommand::SendChat { .. } => panic!("a second turn beside the first: {cmd:?}"),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(queued.len(), 3, "{queued:?}");
+    }
+
+    #[gpui::test]
+    fn a_note_from_any_button_goes_to_the_working_team(cx: &mut gpui::TestAppContext) {
+        let (_engine, bridge, mut commands) = TestEngine::start("kino-shell-team-notes");
+        let state = crate::fixtures::fixture("team").expect("fixture");
+        assert!(crate::swarm_sheet::active_swarm_count(&state) > 0);
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            KinoWorkspaceView::with_exact_state(state, BundledFonts::default(), None, cx)
+        });
+        view.update(cx, |v, cx| {
+            v.live_bridge = Some(bridge);
+            v.state.playhead_secs = 2.0;
+            v.shot_note_draft = "slower".to_string();
+            v.submit_active_field(ActiveTextField::ShotNote, false, cx);
+            v.handle_stage_event(StageEvent::RedoWithReason("too fast".into()), cx);
+            v.chat_draft = "warmer".to_string();
+            v.submit_active_field(ActiveTextField::ChatComposer, false, cx);
+        });
+        let steered: Vec<String> = std::iter::from_fn(|| commands.try_recv().ok())
+            .filter_map(|cmd| match cmd {
+                UiCommand::SteerSwarm { note, .. } => Some(note),
+                UiCommand::QueueChat { .. } | UiCommand::SendChat { .. } => {
+                    panic!("the team does not get it: {cmd:?}")
+                }
+                _ => None,
+            })
+            .collect();
+        // The team is told which moment a note is about.
+        let redo = "[0:02] Redo around 0:02: too fast.";
+        assert_eq!(steered, ["[0:02] slower", redo, "warmer"]);
+    }
+
+    #[gpui::test]
+    fn the_x_key_stops_the_team_too(cx: &mut gpui::TestAppContext) {
+        cx.update(register_workspace_keybindings);
+        let (_engine, bridge, mut commands) = TestEngine::start("kino-shell-stop");
+        let mut state = crate::fixtures::fixture("team").expect("fixture");
+        state.voice.active_render = None;
+        assert!(crate::swarm_sheet::active_swarm_count(&state) > 0);
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut view =
+                KinoWorkspaceView::with_exact_state(state, BundledFonts::default(), None, cx);
+            view.live_bridge = Some(bridge);
+            view
+        });
+        cx.focus(&view);
+        cx.simulate_keystrokes("x");
+        let sent: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
+        assert!((sent.iter()).any(|cmd| matches!(cmd, UiCommand::StopAgent)));
+        assert!((sent.iter()).any(|cmd| matches!(cmd, UiCommand::StopAllSwarm)));
     }
 }

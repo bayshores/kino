@@ -25,9 +25,9 @@ impl Frame {
 }
 
 /// The steps of a type scale, largest first.
-pub const TYPE_STEPS: [&str; 6] = ["display", "h1", "h2", "body", "label", "caption"];
+pub(crate) const TYPE_STEPS: [&str; 6] = ["display", "h1", "h2", "body", "label", "caption"];
 /// The color roles a look or a brand fills.
-pub const COLOR_ROLES: [&str; 5] = ["bg", "surface", "text", "accent", "accent2"];
+pub(crate) const COLOR_ROLES: [&str; 5] = ["bg", "surface", "text", "accent", "accent2"];
 
 /// One ready-made style.
 pub struct Look {
@@ -114,7 +114,7 @@ pub const LOOKS: [Look; 5] = [
 
 /// Expanded light, warm paper, tinted editorial, and high-contrast looks paired with curated
 /// bundled font combinations (`Inter`, `Montserrat`, `Noto Serif`).
-pub const EXPANDED_LOOKS: [Look; 7] = [
+pub(crate) const EXPANDED_LOOKS: [Look; 7] = [
     Look {
         name: "paper",
         display: ("Noto Serif", 700.0),
@@ -202,7 +202,7 @@ pub const EXPANDED_LOOKS: [Look; 7] = [
 ];
 
 /// Every built-in look name (5 classic dark + 7 expanded light, paper, tinted, high-contrast).
-pub const ALL_LOOK_NAMES: [&str; 12] = [
+pub(crate) const ALL_LOOK_NAMES: [&str; 12] = [
     "crisp",
     "editorial",
     "bold",
@@ -245,7 +245,7 @@ pub fn look_for_seed(seed: f64) -> &'static str {
 }
 
 /// A deterministic motion feel chosen from `seed`.
-pub fn feel_for_seed(seed: f64) -> &'static str {
+pub(crate) fn feel_for_seed(seed: f64) -> &'static str {
     let seed = if seed.is_finite() {
         seed.trunc() as i64 as u32
     } else {
@@ -358,44 +358,15 @@ impl Style {
             None => color,
         }
     }
-
-    /// True when the background color is light (relative luminance > 0.4).
-    pub fn is_light_world(&self) -> bool {
-        hex_luminance(self.paint("bg")).is_some_and(|l| l > 0.4)
-    }
-}
-
-/// Parse `#RRGGBB` (or `#RRGGBBAA`) into normalized sRGB `[0, 1]` channels.
-pub fn parse_hex_rgb(hex: &str) -> Option<[f64; 3]> {
-    let raw = hex.trim().strip_prefix('#')?;
-    if raw.len() != 6 && raw.len() != 8 {
-        return None;
-    }
-    let r = u8::from_str_radix(&raw[0..2], 16).ok()?;
-    let g = u8::from_str_radix(&raw[2..4], 16).ok()?;
-    let b = u8::from_str_radix(&raw[4..6], 16).ok()?;
-    Some([
-        f64::from(r) / 255.0,
-        f64::from(g) / 255.0,
-        f64::from(b) / 255.0,
-    ])
 }
 
 /// WCAG 2.1 relative luminance in `[0, 1]` for a hex color.
 pub fn hex_luminance(hex: &str) -> Option<f64> {
-    let [r, g, b] = parse_hex_rgb(hex)?;
-    let linear = |c: f64| {
-        if c <= 0.03928 {
-            c / 12.92
-        } else {
-            ((c + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    Some(0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b))
+    kino_geom::paint::hex_luminance(hex.trim())
 }
 
 /// WCAG 2.1 contrast ratio (`1.0..=21.0`) between two hex colors.
-pub fn contrast_ratio(a: &str, b: &str) -> Option<f64> {
+pub(crate) fn contrast_ratio(a: &str, b: &str) -> Option<f64> {
     let la = hex_luminance(a)?;
     let lb = hex_luminance(b)?;
     let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
@@ -403,7 +374,7 @@ pub fn contrast_ratio(a: &str, b: &str) -> Option<f64> {
 }
 
 /// High-contrast ink color (`#11151E` on light backgrounds, `#F5F3EE` on dark backgrounds).
-pub fn high_contrast_text_for(bg: &str) -> &'static str {
+pub(crate) fn high_contrast_text_for(bg: &str) -> &'static str {
     if hex_luminance(bg).is_some_and(|l| l > 0.38) {
         "#11151E"
     } else {
@@ -496,7 +467,7 @@ pub fn style_with(
 }
 
 /// Seconds for a named duration band; `position` from 0 to 1 picks a point in it.
-pub fn duration_of(band: &str, position: f64) -> f64 {
+pub(crate) fn duration_of(band: &str, position: f64) -> f64 {
     let (low, high) = match band {
         "micro" => (0.15, 0.3),
         "emphasis" => (0.7, 1.0),
@@ -507,7 +478,7 @@ pub fn duration_of(band: &str, position: f64) -> f64 {
 }
 
 /// The curve of an easing name (enter, exit, move, hero) at a strength from 0 to 1.
-pub fn easing_of(name: &str, intensity: f64) -> [f64; 4] {
+pub(crate) fn easing_of(name: &str, intensity: f64) -> [f64; 4] {
     let curve = match name {
         "exit" => [0.3, 0.0, 0.8, 0.15],
         "hero" => [0.4, 0.14, 0.3, 1.0],

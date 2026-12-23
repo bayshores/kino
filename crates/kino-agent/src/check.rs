@@ -18,31 +18,13 @@ use kino_text::FontRegistry;
 use serde_json::{Value, json};
 
 use crate::AgentService;
+use crate::call_target::{call_scene, need_project, worked_on_scene};
 use crate::check_facts::{self, CheckFacts};
+use crate::final_judge::{Blocked, program_unchecked};
 use crate::kept_pictures::PictureFolder;
-use crate::refs::{RefKind, RefResolver, assign_codes, code_of, ref_name};
+use crate::refs::{assign_codes, code_of, ref_name};
 use crate::stage_media::StageMedia;
 use crate::types::{AgentError, CallerContext, ToolResponse};
-
-fn resolve_project_id(
-    svc: &AgentService,
-    input: &Value,
-    caller: &CallerContext,
-) -> Result<String, AgentError> {
-    input
-        .get("project")
-        .or_else(|| input.get("projectId"))
-        .and_then(Value::as_str)
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .or_else(|| caller.project_id.clone())
-        .or_else(|| svc.current_project().read())
-        .ok_or_else(|| {
-            AgentError::NotFound(
-                "No open project. Pass project=\"<id>\" or open one first.".to_string(),
-            )
-        })
-}
 
 fn format_finding(entry: &Entry<'_>, codes: &kino_store::AgentCodes) -> Value {
     let f = entry.finding;
@@ -255,12 +237,10 @@ pub(crate) fn entries<'a>(
 pub(crate) fn first_fixable_error(
     report: &CheckReport,
     codes: &kino_store::AgentCodes,
-    real: bool,
 ) -> Option<Vec<Value>> {
     entries(report, codes)
         .into_iter()
-        .filter(|e| kino_quality::blocks_final(e.finding, real))
-        .filter(|e| matches!(e.finding.severity, Severity::Error))
+        .filter(|e| !e.finding.waived && matches!(e.finding.severity, Severity::Error))
         .find_map(|e| match e.fix_value {
             Some(Value::Array(ops)) => Some(ops),
             Some(op @ Value::Object(_)) => Some(vec![op]),
@@ -687,16 +667,8 @@ pub(crate) fn run_reports(
             if let Some(deck) = ctx.deck.as_mut() {
                 deck.moves_used = crate::board_pace::edit_uses(Some(scene), None);
             }
-            let mut report = check_scene(doc, scene, options, &ctx)
-                .map_err(|e| AgentError::Internal(format!("Quality check failed: {e}")))?;
-            crate::font_help::add_glyph_findings(
-                &mut report,
-                doc,
-                scene,
-                fonts,
-                (options.codes.as_deref(), ctx.real_edit),
-            );
-            Ok(report)
+            check_scene(doc, scene, options, &ctx)
+                .map_err(|e| AgentError::Internal(format!("Quality check failed: {e}")))
         })
         .collect()
 }
@@ -1167,92 +1139,17 @@ pub(crate) async fn final_render_blockers(
             }
         }
     };
-    // A real edit: a brief, and more layers than a rough pass.
-    let mut report = report;
     let real = !still && crate::critique::real_edit(&state, doc);
-    append_audio_craft_findings(svc, doc, scene, &mut report, real);
-    let mut blocking: Vec<Finding> = report
-        .findings
-        .into_iter()
-        .filter(|f| blocks_final(f, real))
-        .collect();
+    let mut blocking: Vec<Finding> =
+        crate::final_gates::check_blockers(&report, &state, doc, still)
+            .into_iter()
+            .cloned()
+            .collect();
     if blocking.is_empty() {
         return Ok(None);
     }
     blocking.sort_by_key(|f| severity_rank(f.severity));
     Ok(Some(Blocked::Found(blocking, real)))
-}
-
-/// Why a final render does not go out yet.
-#[derive(Debug, PartialEq)]
-pub(crate) enum Blocked {
-    /// Nothing could be checked: the words of the refusal.
-    Unchecked(String),
-    /// The findings that block it, and whether this is a real edit.
-    Found(Vec<Finding>, bool),
-}
-
-#[cfg(test)]
-impl Blocked {
-    /// Whether a rule or a refusal with `word` in it is what blocks it.
-    pub(crate) fn names(&self, word: &str) -> bool {
-        match self {
-            Self::Unchecked(words) => words.contains(word),
-            Self::Found(found, _) => found.iter().any(|f| f.rule.contains(word)),
-        }
-    }
-}
-
-/// The refusal's words: each finding with what this try can still change about it.
-pub(crate) fn blocked_words(
-    blocking: &[Finding],
-    scene: &Scene,
-    codes: &kino_store::AgentCodes,
-    tried: impl Fn(&Finding) -> usize,
-) -> String {
-    let scene_name = code_of(&scene.id, codes).unwrap_or(&scene.id).to_string();
-    let count = blocking.len();
-    let mut lines = vec![format!(
-        "{count} open finding{} in {scene_name} block a final render (fix each):",
-        if count == 1 { "" } else { "s" }
-    )];
-    for f in blocking.iter().take(12) {
-        let target = f
-            .item_id
-            .as_deref()
-            .or(f.layer_id.as_deref())
-            .map(|id| format!(" [{}]", code_of(id, codes).unwrap_or(id)))
-            .unwrap_or_default();
-        let level = kino_quality::level_of(f, true);
-        let more = if tried(f) > 0 {
-            format!(
-                " (still there after a change: do not repeat it. {})",
-                crate::plain_rules::plain(&f.rule).other
-            )
-        } else if level == kino_quality::Level::Look {
-            " (one try, then it goes out)".to_string()
-        } else {
-            String::new()
-        };
-        lines.push(format!(
-            "  {} {}{target}: {}{more}",
-            f.severity.as_str(),
-            f.rule,
-            f.message
-        ));
-    }
-    if count > 12 {
-        lines.push(format!("  +{} more", count - 12));
-    }
-    lines.join("\n")
-}
-
-/// The refusal of a scene whose program could not be drawn to check it.
-fn program_unchecked(scene: &Scene, codes: &kino_store::AgentCodes, why: &str) -> String {
-    let name = code_of(&scene.id, codes).unwrap_or(&scene.id);
-    format!(
-        "{name} has a GPU program, and its pictures could not be checked ({why}). A final render needs that check: run it where kino has a graphics adapter, or remove the program."
-    )
 }
 
 /// One scene's reference findings formatted for `look {mode:"versus"}`.
@@ -1350,7 +1247,7 @@ async fn explain_missing_glyphs(
     fonts: &mut FontRegistry,
     codes: &kino_store::AgentCodes,
 ) {
-    use crate::font_help::GLYPHS_RULE;
+    use kino_quality::rules::glyphs::{GLYPHS_FIX, GLYPHS_RULE, layer_glyph_problems};
     let mut explained = 0usize;
     for report in reports.iter_mut() {
         for at in 0..report.findings.len() {
@@ -1375,8 +1272,7 @@ async fn explain_missing_glyphs(
                 continue;
             };
             let fix = &report.auto_fixes[fix_at];
-            let fresh =
-                fix.ops.is_empty() && fix.hint.as_deref() == Some(crate::font_help::GLYPHS_FIX);
+            let fresh = fix.ops.is_empty() && fix.hint.as_deref() == Some(GLYPHS_FIX);
             if !fresh || explained >= MAX_FINDINGS {
                 continue;
             }
@@ -1389,7 +1285,7 @@ async fn explain_missing_glyphs(
             else {
                 continue;
             };
-            let mut characters = crate::font_help::layer_glyph_problems(layer, fonts);
+            let mut characters = layer_glyph_problems(layer, fonts);
             let mut seen = std::collections::HashSet::new();
             characters.retain(|text| seen.insert(text.clone()));
             if characters.is_empty() {
@@ -1429,7 +1325,10 @@ fn glyph_fixes(reports: &[CheckReport], doc: &Document) -> GlyphFixes {
     let op_ctx = OperationContext::default();
     for report in reports {
         for fix in &report.auto_fixes {
-            if fix.rule != crate::font_help::GLYPHS_RULE || !fix.auto || fix.ops.is_empty() {
+            if fix.rule != kino_quality::rules::glyphs::GLYPHS_RULE
+                || !fix.auto
+                || fix.ops.is_empty()
+            {
                 continue;
             }
             let ops: Vec<Value> = fix
@@ -1452,7 +1351,7 @@ pub async fn handle_check(
     input: &Value,
     caller: &CallerContext,
 ) -> Result<ToolResponse, AgentError> {
-    let project_id = resolve_project_id(svc, input, caller)?;
+    let project_id = need_project(svc, input, caller)?;
     let entry = svc
         .store()
         .get_project_readonly(&project_id)
@@ -1463,7 +1362,6 @@ pub async fn handle_check(
     let mut rev = entry.revision;
     let state = svc.agent_state().read(&project_id).await?;
     let codes = assign_codes(&state.codes, &doc, &Default::default());
-    let resolver = RefResolver::new(&doc, &codes);
 
     let started = std::time::Instant::now();
     let requested_scene = input
@@ -1485,21 +1383,9 @@ pub async fn handle_check(
 
     let target_scene_id = if scope == "all" || scope == "document" || scope == "project" {
         None
-    } else if let Some(req) = requested_scene {
-        let sid = resolver
-            .resolve(req, RefKind::Scene)
-            .map_err(|e| AgentError::NotFound(e.message))?;
-        Some(sid)
     } else {
-        let saved_focus = state.extra.get("focus").and_then(Value::as_str);
-        saved_focus
-            .and_then(|fid| {
-                doc.scenes
-                    .iter()
-                    .find(|s| s.id == fid)
-                    .map(|s| s.id.clone())
-            })
-            .or_else(|| doc.scenes.first().map(|s| s.id.clone()))
+        let worked_on = worked_on_scene(&doc, &state);
+        Some(call_scene(&doc, &codes, input, worked_on)?.id.clone())
     };
 
     let rule_filter: Option<Vec<String>> = input
@@ -1622,6 +1508,7 @@ pub async fn handle_check(
         let scenes: Vec<&Scene> = doc.scenes.iter().collect();
         facts.speech = crate::heard_speech::scene_speech(svc, &doc, state.brief.as_ref(), &scenes);
         facts.song_bands = crate::heard_speech::scene_song_bands(svc, &scenes, &facts.speech);
+        facts.music_maps = check_facts::music_maps(svc, &scenes);
     }
 
     // Every rule: each scene's report is kept by revision (data rules, or the full check with
@@ -1706,11 +1593,7 @@ pub async fn handle_check(
         }
     }
 
-    // Recompute audio-craft blockers idempotently on every check report (including cached ones)
-    // so off-phrase/mid-vocal/clashing song joins, mid-vocal volume chops, and uncredited local
-    // scratch WAV SFX stacks block real final exports instead of slipping past as passive text.
     let real_edit = crate::critique::real_edit(&state, &doc);
-    append_audio_craft_to_all(svc, &doc, &mut reports, real_edit);
 
     // Optional `autoFix`: try each safe fix on a copy first and keep only the ones that remove
     // a finding without adding a worse one, then save the kept fixes in one revision.
@@ -1898,7 +1781,6 @@ pub async fn handle_check(
                     svc.keep_full_check(&project_id, rev, &doc, options.sample_fps, &facts, report);
                 }
             }
-            append_audio_craft_to_all(svc, &doc, &mut reports, real_edit);
             // The mix measured again: the places before and after, and the one call that clears
             // the places left (another check {fix:"auto"}, or one edit).
             let after_scene = mix_scene
@@ -1960,7 +1842,10 @@ pub async fn handle_check(
             siglip_any |= cached.facts.siglip_ran;
             // The check itself has judged blank frames.
             let mut found = kino_quality::rules::perception::check_perception(&cached.facts);
-            found.retain(|f| f.rule != kino_quality::rules::perception::BLANK_RULE);
+            found.retain(|f| {
+                f.rule != kino_quality::rules::perception::BLANK_RULE
+                    && (rule_filter.as_ref()).is_none_or(|rules| rules.contains(&f.rule))
+            });
             report.add_findings(
                 found,
                 scene,
@@ -1987,7 +1872,9 @@ pub async fn handle_check(
     let total_warns: usize = reports.iter().map(|r| r.counts.warn).sum();
     let total_infos: usize = reports.iter().map(|r| r.counts.info).sum();
     let total_waived: usize = reports.iter().map(|r| r.counts.waived).sum();
-    let final_blocked = reports.iter().any(|r| r.final_render_blocked);
+    // A report does not know the brief, so whether this is a real edit is judged here.
+    let final_blocked =
+        (reports.iter().flat_map(|r| &r.findings)).any(|f| blocks_final(f, real_edit));
 
     // Every open finding with its ref and fix, errors first, then warnings, then info (mergeFindings).
     let mut all: Vec<Entry<'_>> = reports.iter().flat_map(|r| entries(r, &codes)).collect();
@@ -2003,7 +1890,10 @@ pub async fn handle_check(
         .map(|sid| format!(" · {} only", ref_name(sid, &codes)))
         .unwrap_or_default();
     // What a final render needs beyond the counted findings (finalNeedsNote), on a whole check.
-    let mut final_note = if target_scene_id.is_none() && crate::final_gates::has_layers(&doc) {
+    let crate::final_gates::FinalNote {
+        needs: mut final_note,
+        advice: final_advice,
+    } = if target_scene_id.is_none() && crate::final_gates::has_layers(&doc) {
         let settings = svc.dashboard_state().settings();
         crate::final_gates::final_needs_note(
             svc,
@@ -2014,7 +1904,7 @@ pub async fn handle_check(
             (&all_findings, &codes),
         )
     } else {
-        String::new()
+        Default::default()
     };
     let waiting = crate::stops::waiting_stop(&state);
     if let Some(stop) = &waiting
@@ -2028,11 +1918,11 @@ pub async fn handle_check(
         }
     }
     let final_gates_blocked = !final_note.is_empty() || waiting.is_some();
-    let final_note = if final_note.is_empty() {
-        final_note
-    } else {
-        format!(" · {final_note}")
-    };
+    let final_note: String = [final_note, final_advice]
+        .iter()
+        .filter(|part| !part.is_empty())
+        .map(|part| format!(" · {part}"))
+        .collect();
     let mut lines = vec![format!(
         "rev {rev} · {total_errors} err · {total_warns} warn{}{}{}{final_note}{scene_only}{} · {} ms",
         if stops.is_empty() {
@@ -2278,10 +2168,7 @@ pub async fn handle_check(
     let next = if total_errors > 0 && !auto_fix && auto_fixes > 0 {
         r#"check {"fix":"auto"}"#.to_string()
     } else if total_errors > 0 {
-        if let Some(ops) = reports
-            .iter()
-            .find_map(|r| first_fixable_error(r, &codes, real))
-        {
+        if let Some(ops) = reports.iter().find_map(|r| first_fixable_error(r, &codes)) {
             format!("edit {}", json!({ "ops": ops }))
         } else if let Some(first_err) = all_findings
             .iter()
@@ -2570,253 +2457,8 @@ fn checked_record(
     record
 }
 
-pub(crate) const AUDIO_CRAFT_RULES: [&str; 3] =
-    ["song_join_defect", "mid_vocal_chop", "uncredited_synth_sfx"];
-
-fn collect_audio_craft_findings(
-    scene: &Scene,
-    maps: &std::collections::HashMap<String, kino_audio_plan::MusicMap>,
-    media_records: &[kino_store::MediaRecord],
-) -> Vec<Finding> {
-    let mut out = Vec::new();
-
-    // 1. song_join_defect: off-phrase/mid-bar splice, mid-vocal cut, energy jump, key clash,
-    // or high click risk across any song join/cut.
-    if !maps.is_empty() {
-        for join in kino_audio_plan::song_joins(scene, maps) {
-            if join.kind == "start" || join.left.is_none() {
-                continue;
-            }
-            let mut reasons = Vec::new();
-            if join.left.as_ref().is_some_and(|l| l.sung) {
-                reasons.push("cuts through a sung vocal line");
-            }
-            if join.left.as_ref().is_some_and(|l| l.edge == 0) {
-                reasons.push("exits off-phrase / mid-bar");
-            }
-            if join.right.as_ref().is_some_and(|r| r.edge == 0) {
-                reasons.push("enters off-phrase / mid-bar");
-            }
-            if join.step.is_some_and(|s| s.abs() >= 18) {
-                reasons.push("jarring energy jump");
-            }
-            if join.key_distance.is_some_and(|k| k >= 3) || join.chroma.is_some_and(|c| c < 0.55) {
-                reasons.push("musical key / harmonic clash");
-            }
-            if join.click.risk == "high" {
-                reasons.push("un-faded hard splice click");
-            }
-            if reasons.is_empty() {
-                continue;
-            }
-            let entering_layer = join
-                .layers
-                .last()
-                .and_then(|name| scene.layers.iter().find(|l| &l.name == name));
-            let fix = if let (Some(nr), Some(layer)) = (
-                join.right.as_ref().and_then(|r| r.nearest.as_ref()),
-                entering_layer,
-            ) {
-                let mut properties = std::collections::BTreeMap::new();
-                properties.insert("mediaOffset".to_string(), json!(nr.t));
-                kino_quality::FixSpec::Layer {
-                    layer_id: layer.id.clone(),
-                    properties,
-                    auto: true,
-                    why: Some(format!(
-                        "Snap {} entry onto phrase edge at song {:.2}s (bar {}).",
-                        layer.name, nr.t, nr.bar
-                    )),
-                }
-            } else {
-                let music_name = join.layers.first().map(String::as_str).unwrap_or("music");
-                kino_quality::FixSpec::hint(format!(
-                    "Run edit {{\"ops\":[{{\"op\":\"fit_music\",\"layer\":\"{music_name}\"}}]}} or use one unbroken stretch of the song."
-                ))
-            };
-            let mut finding = Finding::new(
-                "song_join_defect",
-                Severity::Warn,
-                format!(
-                    "Song join at {:.2}s ({}) has audio defect(s): {}.",
-                    join.at,
-                    join.layers.join(" -> "),
-                    reasons.join(", ")
-                ),
-            )
-            .with_time(join.at)
-            .with_fix(fix);
-            if let Some(layer) = entering_layer {
-                finding = finding.with_item(layer.id.clone());
-            }
-            out.push(finding);
-        }
-    }
-
-    // 2. mid_vocal_chop: abrupt volume dip (>=75% drop within <=0.6s) inside a sung vocal span.
-    for layer in &scene.layers {
-        if !kino_audio_plan::is_music_layer(layer, scene, Some(true), false)
-            || !layer.visible
-            || layer.locked
-            || layer.volume <= 0.0
-        {
-            continue;
-        }
-        let Some(map) = maps.get(&layer.src) else {
-            continue;
-        };
-        if !map.vocals_measured || map.voice.is_empty() {
-            continue;
-        }
-        for anim in &layer.animations {
-            let (kino_schema::Animation::Custom(a) | kino_schema::Animation::Out(a)) = anim else {
-                continue;
-            };
-            if a.duration > 0.6 {
-                continue;
-            }
-            let Some(from_v) = a.from.get("volume").and_then(Value::as_f64) else {
-                continue;
-            };
-            let Some(to_v) = a.to.get("volume").and_then(Value::as_f64) else {
-                continue;
-            };
-            if from_v <= 0.05 || to_v > from_v * 0.25 {
-                continue;
-            }
-            let song_t = layer.media_offset + (a.start - layer.media_start);
-            if map
-                .voice
-                .iter()
-                .any(|&[v_from, v_to]| song_t >= v_from + 0.2 && song_t <= v_to - 0.2)
-            {
-                out.push(
-                    Finding::new(
-                        "mid_vocal_chop",
-                        Severity::Warn,
-                        format!(
-                            "Abrupt volume cut on '{}' at {:.2}s chops through a sung vocal (song {:.2}s).",
-                            layer.name, a.start, song_t
-                        ),
-                    )
-                    .with_item(layer.id.clone())
-                    .with_time(a.start)
-                    .with_fix(kino_quality::FixSpec::hint(
-                        "Remove the mid-vocal volume cut; let the sung phrase finish or use fit_music to place a clean phrase break.",
-                    )),
-                );
-            }
-        }
-    }
-
-    // 3. uncredited_synth_sfx: >=3 short uncredited local WAV SFX layers that look like
-    // synthesized/scratch audio instead of real library/inspire SFX.
-    const SFX_KEYWORDS: [&str; 8] = [
-        "sfx", "riser", "whoosh", "boom", "slam", "shimmer", "tick", "synth",
-    ];
-    let mut suspect_layers = Vec::new();
-    for layer in &scene.layers {
-        if layer.layer_type != kino_schema::LayerType::Audio
-            || !layer.visible
-            || layer.volume <= 0.0
-        {
-            continue;
-        }
-        let is_short = (layer.media_source_duration > 0.0 && layer.media_source_duration <= 5.0)
-            || layer.id.starts_with("sfx-")
-            || layer.name.to_ascii_lowercase().starts_with("sfx-");
-        if !is_short {
-            continue;
-        }
-        let rec = media_records.iter().find(|r| {
-            r.src.as_deref() == Some(layer.src.as_str())
-                || layer.src.ends_with(&format!("/{}.wav", r.id))
-                || layer.src.contains(&r.id)
-        });
-        let Some(rec) = rec else {
-            continue;
-        };
-        let is_wav = rec
-            .name
-            .as_deref()
-            .is_some_and(|n| n.to_ascii_lowercase().ends_with(".wav"))
-            || layer.src.to_ascii_lowercase().ends_with(".wav");
-        let credited = rec.extra.contains_key("credit") || rec.extra.contains_key("source");
-        if !is_wav || credited {
-            continue;
-        }
-        let name_lc = rec.name.as_deref().unwrap_or("").to_ascii_lowercase();
-        let layer_lc = layer.name.to_ascii_lowercase();
-        let orig_path_lc = rec
-            .extra
-            .get("originalPath")
-            .or_else(|| rec.extra.get("path"))
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        let looks_local_synth = SFX_KEYWORDS
-            .iter()
-            .any(|kw| name_lc.contains(kw) || layer_lc.contains(kw))
-            || orig_path_lc.contains("/work/media/")
-            || orig_path_lc.contains("/tmp/");
-        if looks_local_synth {
-            suspect_layers.push(layer.id.clone());
-        }
-    }
-    if suspect_layers.len() >= 3 {
-        let n = suspect_layers.len();
-        let mut finding = Finding::new(
-            "uncredited_synth_sfx",
-            Severity::Warn,
-            format!(
-                "Scene stacks {n} uncredited local WAV SFX layers (looks like synthesized or scratch audio)."
-            ),
-        )
-        .with_fix(kino_quality::FixSpec::hint(
-            "Replace with real SFX via place_sounds {from:\"dna\"} or library {topic:\"inspire\", kind:\"sounds\"}, write them with make_sound, or use song-led mixing.",
-        ));
-        if let Some(first_id) = suspect_layers.first() {
-            finding = finding.with_item(first_id.clone());
-        }
-        out.push(finding);
-    }
-
-    out
-}
-
-fn append_audio_craft_to_all(
-    svc: &AgentService,
-    doc: &Document,
-    reports: &mut [CheckReport],
-    real: bool,
-) {
-    for report in reports {
-        if let Some(scene) = doc.scenes.iter().find(|s| s.id == report.scene_id) {
-            append_audio_craft_findings(svc, doc, scene, report, real);
-        }
-    }
-}
-
-pub(crate) fn append_audio_craft_findings(
-    svc: &AgentService,
-    doc: &Document,
-    scene: &Scene,
-    report: &mut CheckReport,
-    real: bool,
-) {
-    for list in [&mut report.findings, &mut report.waived] {
-        list.retain(|f| !AUDIO_CRAFT_RULES.contains(&f.rule.as_str()));
-    }
-    let maps: std::collections::HashMap<String, kino_audio_plan::MusicMap> =
-        crate::music_maps::music_maps_for(svc, scene)
-            .into_iter()
-            .map(|(k, v)| (k, (*v).clone()))
-            .collect();
-    let records = svc.media().read_all_records().unwrap_or_default();
-    let added = collect_audio_craft_findings(scene, &maps, &records);
-    let waivers = doc.check_waivers.as_deref().unwrap_or_default();
-    report.add_findings(added, scene, waivers, real);
-}
+#[cfg(test)]
+mod call_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2862,7 +2504,6 @@ mod tests {
 
     #[tokio::test]
     async fn grouped_check_auto_fix_heals_more_than_twelve_blockers_and_emits_compact_next() {
-        let _perf = crate::tests::perf_gate().read().await;
         let root = std::env::temp_dir().join(format!("kino-check-grouped-{}", Uuid::new_v4()));
         let svc = AgentService::open(ServiceConfig::new(root.clone())).expect("service");
         let caller = CallerContext::for_channel("test");
@@ -2969,7 +2610,6 @@ mod tests {
 
     #[tokio::test]
     async fn check_json_final_render_blocked_matches_open_final_gates_note() {
-        let _perf = crate::tests::perf_gate().read().await;
         let root = std::env::temp_dir().join(format!("kino-check-gates-{}", uuid::Uuid::new_v4()));
         let svc = AgentService::open(ServiceConfig::new(root.clone())).expect("open");
         let caller = CallerContext::default();
@@ -3030,7 +2670,6 @@ mod tests {
 
     #[tokio::test]
     async fn check_json_blocks_final_render_when_checkpoint_stop_waits() {
-        let _perf = crate::tests::perf_gate().read().await;
         let root = std::env::temp_dir().join(format!("kino-check-stop-{}", uuid::Uuid::new_v4()));
         let svc = AgentService::open(ServiceConfig::new(root.clone())).expect("open");
         let caller = CallerContext::default();
@@ -3083,134 +2722,60 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    fn test_music_map() -> kino_audio_plan::MusicMap {
-        kino_audio_plan::MusicMap {
-            name: "test-song".into(),
-            bpm: 120.0,
-            seconds: 40.0,
-            bar: 2.0,
-            phrase: kino_audio_plan::music::PhraseGrid { four: 0, eight: 0 },
-            // Bar every 2.0s; phrase edges at 0, 8, 16, 24, 32s.
-            lines: (0..20).map(|i| i as f64 * 2.0).collect(),
-            energy: (0..40).map(|i| if i < 20 { 40 } else { 85 }).collect(),
-            key: None,
-            sections: Vec::new(),
-            voice: vec![[5.0, 12.0]],
-            vocals_measured: true,
-            chroma: Some(
-                (0..20)
-                    .map(|i| {
-                        if i < 10 {
-                            [1.0, 0.0, 0.0, 0.0, 0.8, 0.0, 0.0, 0.7, 0.0, 0.0, 0.0, 0.0]
-                        } else {
-                            [0.0, 0.0, 0.9, 0.0, 0.0, 0.0, 0.8, 0.0, 0.0, 0.0, 0.7, 0.0]
-                        }
-                    })
-                    .collect(),
-            ),
-        }
-    }
-
-    #[test]
-    fn audio_craft_flags_song_join_defect_mid_vocal_chop_and_uncredited_synth_sfx() {
-        let mut doc = kino_schema::create_document();
-        doc.scenes[0].duration = 20.0;
-        let scene = &mut doc.scenes[0];
-
-        let mut m1 = kino_schema::create_layer_with_id(kino_schema::LayerType::Audio, "music-1");
-        m1.name = "music-1".into();
-        m1.src = "/api/media/song.wav".into();
-        m1.media_start = 0.0;
-        m1.media_duration = 10.0;
-        m1.media_offset = 0.0;
-        m1.volume = 0.8;
-        m1.animations.push(
-            serde_json::from_value(json!({
-                "id": "dip-1",
-                "name": "dip",
-                "kind": "custom",
-                "start": 6.5,
-                "duration": 0.1,
-                "easing": "linear",
-                "from": { "volume": 0.8 },
-                "to": { "volume": 0.05 }
-            }))
-            .expect("dip anim"),
-        );
-
-        let mut m2 = kino_schema::create_layer_with_id(kino_schema::LayerType::Audio, "music-2");
-        m2.name = "music-2".into();
-        m2.src = "/api/media/song.wav".into();
-        m2.media_start = 10.0;
-        m2.media_duration = 10.0;
-        m2.media_offset = 21.0; // off-phrase, energy jump, key clash
-        m2.volume = 0.8;
-
-        let mut records = Vec::new();
+    /// The sound rules go through the catalog: asked for, they answer with their fix; when other
+    /// rules are asked for, they stay out.
+    #[tokio::test]
+    async fn sound_rules_answer_only_when_the_rules_asked_for_name_them() {
+        let root = std::env::temp_dir().join(format!("kino-check-sfx-{}", Uuid::new_v4()));
+        let svc = AgentService::open(ServiceConfig::new(root.clone())).expect("open");
+        let call = |verb, input| svc.call(verb, input, CallerContext::default());
+        let created = call(
+            crate::types::ToolVerb::Project,
+            json!({ "action": "create", "name": "SfxCheck", "duration": 10.0 }),
+        )
+        .await
+        .expect("create");
+        let pid = created.data["project"].as_str().unwrap().to_string();
+        let mut ops = Vec::new();
         for i in 1..=3 {
-            let id = format!("wav-{i}");
-            let mut sfx = kino_schema::create_layer_with_id(
-                kino_schema::LayerType::Audio,
-                format!("sfx-{i}"),
-            );
-            sfx.name = format!("sfx-riser-{i}");
-            sfx.src = format!("/api/media/{id}.wav");
-            sfx.media_source_duration = 1.5;
-            sfx.volume = 0.4;
-            scene.layers.push(sfx);
-            records.push(kino_store::MediaRecord {
+            let id = format!("{i:08}-aaaa-4aaa-8aaa-aaaaaaaaaaaa.wav");
+            let src = format!("/api/media/{id}");
+            let record = kino_store::MediaRecord {
                 id: id.clone(),
-                src: Some(format!("/api/media/{id}.wav")),
+                src: Some(src.clone()),
                 name: Some(format!("riser-{i}.wav")),
                 mime: Some("audio/wav".into()),
                 size: Some(12000),
                 project_id: None,
                 used_in_projects: None,
-                extra: std::collections::BTreeMap::new(),
-            });
+                extra: Default::default(),
+            };
+            svc.media()
+                .write_record(&id, &record)
+                .await
+                .expect("record");
+            ops.push(json!({ "op": "add_layer", "layerType": "audio", "name": format!("sfx-{i}"), "src": src, "mediaStart": i }));
         }
-        scene.layers.push(m1);
-        scene.layers.push(m2);
-
-        let mut maps = std::collections::HashMap::new();
-        maps.insert("/api/media/song.wav".to_string(), test_music_map());
-
-        let findings = collect_audio_craft_findings(scene, &maps, &records);
-        let rules: Vec<&str> = findings.iter().map(|f| f.rule.as_str()).collect();
-        assert!(rules.contains(&"song_join_defect"), "rules: {rules:?}");
-        assert!(rules.contains(&"mid_vocal_chop"), "rules: {rules:?}");
-        assert!(rules.contains(&"uncredited_synth_sfx"), "rules: {rules:?}");
-
-        // A waiver counts for them as for any other finding: open no more, no block, not stale.
-        let scene = &scene.clone();
-        let opts = CheckOptions {
-            codes: Some(vec!["safe_zone".to_string()]),
-            ..CheckOptions::data_only()
+        call(
+            crate::types::ToolVerb::Edit,
+            json!({ "project": pid, "ops": ops }),
+        )
+        .await
+        .expect("edit");
+        let found = async |rule: &str| {
+            let checked = call(
+                crate::types::ToolVerb::Check,
+                json!({ "project": pid, "pixels": false, "rules": [rule] }),
+            )
+            .await
+            .expect("check");
+            checked.text.contains("uncredited local WAV")
         };
-        let clean = check_scene(&doc, scene, &opts, &CheckContext::new()).expect("a report");
-        let mut report = clean.clone();
-        report.add_findings(findings.clone(), scene, &[], true);
-        assert!(report.final_render_blocked, "{:?}", report.counts);
-        let waivers: Vec<kino_schema::CheckWaiver> = serde_json::from_value(json!(
-            AUDIO_CRAFT_RULES.map(|code| json!({ "code": code, "target": "*", "reason": "meant" }))
-        ))
-        .expect("waivers");
-        let mut report = clean;
-        report.stale_waivers = waivers.clone();
-        report.add_findings(findings.clone(), scene, &waivers, true);
-        assert_eq!(report.counts.waived, findings.len());
-        assert!(report.findings.is_empty() && !report.final_render_blocked);
-        assert!(report.stale_waivers.is_empty());
-
-        // Adding credits clears uncredited_synth_sfx.
-        for rec in &mut records {
-            rec.extra.insert("source".into(), json!("sound-library"));
-        }
-        let credited_findings = collect_audio_craft_findings(scene, &maps, &records);
+        assert!(found("uncredited_synth_sfx").await);
         assert!(
-            !credited_findings
-                .iter()
-                .any(|f| f.rule == "uncredited_synth_sfx")
+            !found("safe_zone").await,
+            "a rule nobody asked for answered"
         );
+        let _ = std::fs::remove_dir_all(root);
     }
 }

@@ -631,7 +631,6 @@ mod tests {
     #[tokio::test]
     async fn status_and_check_send_an_agent_to_try_programs_and_stop_after_one_is_on() {
         use crate::types::{CallerContext, ServiceConfig, ToolVerb};
-        let _perf = crate::tests::perf_gate().read().await;
         let dir = std::env::temp_dir().join(format!("kino-moment-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         let svc = crate::AgentService::open(ServiceConfig::new(dir.clone())).expect("svc");

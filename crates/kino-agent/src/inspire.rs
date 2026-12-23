@@ -1041,7 +1041,7 @@ async fn house_for_inspire(
     input: &Value,
     caller: &CallerContext,
 ) -> Vec<kino_store::HouseMemoryRecord> {
-    if let Ok(project_id) = crate::look::resolve_project_id(svc, input, caller) {
+    if let Ok(project_id) = crate::call_target::need_project(svc, input, caller) {
         let name = svc
             .store()
             .get_project_readonly(&project_id)
@@ -1152,7 +1152,7 @@ pub async fn handle_inspire(
         // The project's numbered searches first, for forget and sounds <n> (projectText).
         let mut searches = Vec::new();
         let mut text = text;
-        if let Ok(project_id) = crate::look::resolve_project_id(svc, input, caller) {
+        if let Ok(project_id) = crate::call_target::need_project(svc, input, caller) {
             let state = svc.agent_state().read(&project_id).await?;
             // What this video saved, apart from what searches found.
             let saved = crate::references::saved_refs(&state).saved;
@@ -1454,7 +1454,7 @@ pub async fn handle_inspire(
         text.push_str(&line);
     }
     // The call that saves two of them, while the project still needs references.
-    let next = match crate::look::resolve_project_id(svc, input, caller) {
+    let next = match crate::call_target::need_project(svc, input, caller) {
         Ok(project_id) if target.is_none() => {
             let state = svc.agent_state().read(&project_id).await?;
             let saved = crate::references::saved_refs(&state).saved;

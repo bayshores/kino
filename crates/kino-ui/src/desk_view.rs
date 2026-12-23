@@ -25,6 +25,7 @@ use gpui::{
 
 use crate::desk::DeskItem;
 use crate::desk_cards::{RotatedCard, flipbook_deck, picture_eligible_for_stage};
+use crate::light_field::smooth;
 use crate::motion::motion_reduced;
 use crate::state::AppState;
 use crate::theme::{BundledFonts, KinoTheme, ThemeMode, hex};
@@ -54,7 +55,6 @@ const STREAM_LANES: [f32; 5] = [0.16, 0.33, 0.50, 0.67, 0.84];
 #[derive(Clone, Copy)]
 struct TablePalette {
     dark: bool,
-    surface: Hsla,
     slip_bg: Hsla,
     ink: Hsla,
     dim: Hsla,
@@ -68,7 +68,6 @@ impl TablePalette {
         if theme.mode == ThemeMode::Dark {
             Self {
                 dark: true,
-                surface: hex(0x06080b),
                 slip_bg: hex(0x0c1117).opacity(0.86),
                 ink: hex(0xf3f4f6),
                 dim: hex(0x98a4b8),
@@ -79,7 +78,6 @@ impl TablePalette {
         } else {
             Self {
                 dark: false,
-                surface: hex(0xebeef0),
                 slip_bg: hex(0xf8fafc).opacity(0.88),
                 ink: hex(0x12161f),
                 dim: hex(0x525b68),
@@ -879,11 +877,6 @@ impl Element for SpatialTableMotion {
     }
 }
 
-fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
-    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
 /// Computes visual `(x, y, opacity)` for one rising particle and attenuates gently when passing
 /// behind the line that says what the agent does, so it stays readable.
 fn particle_layout(
@@ -905,14 +898,14 @@ fn particle_layout(
     let end_y = -item_h * 0.5 - 32.0;
     let center_y = start_y + (end_y - start_y) * p.progress + parallax_y;
 
-    let fade_in = smoothstep(0.0, 0.16, p.progress);
-    let fade_out = 1.0 - smoothstep(0.78, 0.98, p.progress);
+    let fade_in = smooth(p.progress / 0.16);
+    let fade_out = 1.0 - smooth((p.progress - 0.78) / 0.20);
 
     // Gentle center-zone attenuation behind the animated 2D vector centerpiece so type stays sharp.
     let dx_n = (center_x / stage_w.max(1.0) - 0.5) / 0.28;
     let dy_n = (center_y / stage_h.max(1.0) - 0.49) / 0.22;
     let dist = (dx_n * dx_n + dy_n * dy_n).sqrt();
-    let center_attenuation = 0.14 + 0.86 * smoothstep(0.58, 1.30, dist);
+    let center_attenuation = 0.14 + 0.86 * smooth((dist - 0.58) / 0.72);
 
     let opacity = (p.base_opacity * fade_in * fade_out * center_attenuation).clamp(0.0, 0.88);
     let margin = 18.0_f32;
@@ -1182,7 +1175,6 @@ fn render_crafting_stage(
     div()
         .size_full()
         .relative()
-        .when(!crate::theme::matte_look(), |d| d.bg(pal.surface))
         .overflow_hidden()
         .child(div().absolute().inset_0().child(breathing_fill(
             "desk-focal-breath".into(),
@@ -1314,7 +1306,6 @@ fn render_focal_canvas(
     div()
         .size_full()
         .relative()
-        .when(!crate::theme::matte_look(), |d| d.bg(pal.surface))
         .overflow_hidden()
         .child(div().absolute().inset_0().child(breathing_fill(
             "desk-focal-breath".into(),

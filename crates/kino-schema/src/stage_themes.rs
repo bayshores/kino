@@ -11,7 +11,6 @@ pub const STAGE_THEME_SCHEMA_VERSION: u32 = 1;
 
 pub const STAGE_PACK_MAX_FILES: usize = 30;
 pub const STAGE_PACK_MAX_BYTES: usize = 25 * 1024 * 1024;
-pub const STAGE_PACK_MAX_CATALOG_BYTES: usize = 256 * 1024;
 pub const STAGE_PACK_MIN_SCRIM: f64 = 0.0;
 pub const STAGE_PACK_MAX_SCRIM: f64 = 0.7;
 pub const STAGE_PACK_MIN_SCRIM_PERCENT: u64 = 0;

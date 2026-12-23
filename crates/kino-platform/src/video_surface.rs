@@ -78,13 +78,6 @@ impl SurfaceFrame {
     }
 
     #[cfg(target_os = "macos")]
-    pub fn pixel_buffer(
-        &self,
-    ) -> &objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer> {
-        &self.buffer
-    }
-
-    #[cfg(target_os = "macos")]
     pub fn into_pixel_buffer(
         self,
     ) -> objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer> {

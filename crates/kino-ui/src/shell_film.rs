@@ -7,8 +7,9 @@ use std::time::{Duration, Instant};
 use gpui::{AnyElement, Context, Pixels, Point, Task, Window, div, prelude::*};
 
 use super::KinoWorkspaceView;
+use crate::live_bridge::{RenderOutcome, UiCommand};
 use crate::motion::{SoftValue, now, since};
-use crate::state::{ActiveRender, AppState, RenderDoneCard};
+use crate::state::{ActiveRender, AppState};
 use crate::theme::KinoTheme;
 
 /// The film grows over the window in this time, and goes back to its corner in the second one.
@@ -41,8 +42,6 @@ pub(super) struct FilmView {
     /// 1 = the timeline's rows show, 0 = its strip; and the project they belong to.
     pub rows: SoftValue,
     rows_of: String,
-    /// The render that just ended had the timeline's place, so its film is shown.
-    pub watched: bool,
 }
 
 impl FilmView {
@@ -78,7 +77,6 @@ impl FilmView {
                 crate::motion::MotionSpec::REVEAL,
             ),
             rows_of: state.project.id.clone(),
-            watched: false,
         }
     }
 }
@@ -92,13 +90,15 @@ pub(super) fn film_grown(state: &AppState) -> bool {
         && !state.redo_popover_open
         && state.voice.inline_confirm_prompt.is_none()
         && state.decision.is_none()
+        && state.filming.is_none()
         && (state.stage_maximized || state.render_done.is_some())
 }
 
 /// The running render that takes the timeline's place: a final one, or one the person started.
 fn saves_here(state: &AppState) -> Option<&ActiveRender> {
     let render = state.voice.active_render.as_ref()?;
-    (render.takes_stage && state.stage_shows_video()).then_some(render)
+    let shows = state.stage_shows_video() && !state.films_on_stage();
+    (render.takes_stage && shows).then_some(render)
 }
 
 impl KinoWorkspaceView {
@@ -169,7 +169,9 @@ impl KinoWorkspaceView {
         let at = now();
         let grown = (self.stage_max_anim.value_at(at) / ROW_GONE_AT).clamp(0.0, 1.0);
         // The row is out before the pictures are in, so their words never cross.
-        let taken = self.film.saving.value_at(at).max(self.choices_shown());
+        let taken = (self.film.saving.value_at(at))
+            .max(self.choices_shown())
+            .max(self.shoot_shown());
         grown.max((taken * 2.0).clamp(0.0, 1.0))
     }
 
@@ -335,6 +337,12 @@ impl KinoWorkspaceView {
             return;
         }
         if let Some(old) = self.state.voice.active_render.take() {
+            let other = !old.job_id.is_empty() && old.job_id != render.job_id;
+            if other && old.takes_stage && !render.takes_stage {
+                // An agent's draft beside the person's export: the export stays on screen.
+                self.state.voice.active_render = Some(old);
+                return;
+            }
             render.takes_stage |= old.takes_stage;
             if render.frames_total == 0 && old.frames_total > 0 {
                 render = ActiveRender {
@@ -351,29 +359,85 @@ impl KinoWorkspaceView {
         self.state.render_done = None;
     }
 
+    /// Whether the window shows exactly this render: an agent's draft can run beside the person's
+    /// export of the same video.
+    fn render_is_shown(&self, project_id: &str, job_id: &str) -> bool {
+        let shown = self.state.voice.active_render.as_ref();
+        self.render_is_here(project_id) && shown.is_some_and(|render| render.job_id == job_id)
+    }
+
     pub(super) fn take_render_frames(
         &mut self,
         project_id: &str,
+        job_id: &str,
         done: u64,
         total: u64,
         secs_left: Option<u64>,
     ) {
-        if self.render_is_here(project_id)
+        if self.render_is_shown(project_id, job_id)
             && let Some(render) = &mut self.state.voice.active_render
         {
             render.set_frames(done, total, secs_left);
         }
     }
 
-    /// A finished render: a final one, or one the person started, plays over the window. An
+    /// A render ended. Only its own end changes what the window shows of a render that goes on. A
+    /// saved film plays over the window when it is a final one or one the person started; an
     /// agent's draft only leaves its short notice.
-    pub(super) fn show_render_done(&mut self, card: RenderDoneCard, cx: &mut Context<Self>) {
-        let watched = self.saving_render().is_some() || std::mem::take(&mut self.film.watched);
-        if !self.render_is_here(&card.project_id) || !(card.is_final || watched) {
-            return;
+    pub(super) fn take_render_end(
+        &mut self,
+        project_id: &str,
+        job_id: &str,
+        outcome: RenderOutcome,
+        cx: &mut Context<Self>,
+    ) {
+        let mut watched = false;
+        if self.render_is_shown(project_id, job_id) {
+            watched = self.saving_render().is_some();
+            self.state.voice.active_render = None;
         }
-        self.state.render_done = Some(card);
-        self.play_from_start(cx);
+        let here = self.render_is_here(project_id);
+        // Another render of this video goes on: its progress stays on screen.
+        let goes_on = here && self.state.voice.active_render.is_some();
+        let here = here && !goes_on;
+        if here {
+            self.state.render_failed = None;
+        }
+        match outcome {
+            RenderOutcome::Saved(card) => {
+                self.state.status_flash = Some(match &card {
+                    Some(card) => format!("Render finished: {}", card.path),
+                    None => "Render finished.".to_string(),
+                });
+                if let Some(card) = card.filter(|card| here && (card.is_final || watched)) {
+                    self.state.render_done = Some(card);
+                    self.play_from_start(cx);
+                }
+            }
+            RenderOutcome::Failed(card) => {
+                self.state.status_flash = Some(format!("Render failed: {}", card.detail));
+                if !goes_on {
+                    self.state.render_failed = Some(card);
+                }
+            }
+            RenderOutcome::Canceled if here => {
+                self.state.status_flash = Some("Render canceled.".to_string());
+            }
+            RenderOutcome::Canceled => {}
+        }
+    }
+
+    /// Stops the render the window shows. False when it shows none.
+    pub(super) fn stop_saving(&mut self) -> bool {
+        let Some(render) = self.state.voice.active_render.take() else {
+            return false;
+        };
+        self.state.status_flash = Some("Stopped saving.".to_string());
+        self.send_bridge_cmd(UiCommand::CancelRender {
+            job_id: render.job_id,
+            project_id: self.state.project.id.clone(),
+        });
+        true
     }
 
     /// Plays the whole film once from its first frame.
@@ -398,8 +462,17 @@ impl KinoWorkspaceView {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use kino_agent::AgentService;
+    use serde_json::json;
+
     use super::film_grown;
     use crate::fixtures::fixture;
+    use crate::live_bridge::LiveDesktopBridge;
+    use crate::shell::KinoWorkspaceView;
+    use crate::state::{ActiveRender, AppScreen, AppState, StageMode};
+    use crate::theme::BundledFonts;
 
     #[test]
     fn play_leaves_the_film_where_it_is() {
@@ -419,5 +492,69 @@ mod tests {
         state.decision = None;
         state.stage_mode = crate::state::StageMode::Live;
         assert!(film_grown(&state));
+    }
+
+    #[gpui::test]
+    fn only_the_open_videos_render_ends_what_the_window_shows(cx: &mut gpui::TestAppContext) {
+        let folder = std::env::temp_dir().join(format!("kino-render-end-{}", std::process::id()));
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio rt");
+        let mut config = kino_agent::ServiceConfig::new(&folder);
+        config.no_outside = true;
+        let service = Arc::new(AgentService::open(config).expect("service"));
+        // A cancel names only its job, so the project comes from the job's record.
+        let job = json!({ "id": "R-other", "projectId": "other", "status": "cancelled" });
+        rt.block_on(service.render_jobs().write())
+            .insert("R-other".to_string(), job);
+        let (bridge, _commands) = LiveDesktopBridge::new_test_capture(service, rt.handle().clone());
+        let mut state = AppState::demo_populated();
+        state.screen = AppScreen::YourVideo;
+        state.stage_mode = StageMode::Live;
+        state.settings.reduce_motion = true;
+        state.render_done = None;
+        let mine = state.project.id.clone();
+        state.voice.active_render = Some(ActiveRender {
+            project_id: mine.clone(),
+            takes_stage: true,
+            ..ActiveRender::default()
+        });
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut view =
+                KinoWorkspaceView::with_exact_state(state, BundledFonts::default(), None, cx);
+            view.live_bridge = Some(bridge.clone());
+            view
+        });
+        let mut hear = |event: serde_json::Value| {
+            rt.block_on(bridge.hear(event));
+            view.update(cx, |view, cx| {
+                view.drain_live_events(cx);
+                let state = &view.state;
+                (
+                    state.voice.active_render.is_some(),
+                    state.render_done.is_some(),
+                    state.open_render_failed().is_some(),
+                )
+            })
+        };
+        let done = |project: &str| json!({ "type": "render_completed", "projectId": project, "outputPath": "/x.mp4" });
+        let failed = |project: &str| json!({ "type": "render_failed", "projectId": project, "error": "disk" });
+        let still_saving = (true, false, false);
+        assert_eq!(hear(done("other")), still_saving);
+        assert_eq!(hear(failed("other")), still_saving);
+        let canceled = json!({ "type": "render_cancelled", "jobId": "R-other" });
+        assert_eq!(hear(canceled), still_saving);
+        // An agent's draft of the same video ends beside the person's export.
+        let queued = |job: &str, quality: &str| json!({ "type": "render_queued", "projectId": &mine, "jobId": job, "quality": quality });
+        let ended = |job: &str, kind: &str| json!({ "type": kind, "projectId": &mine, "jobId": job, "outputPath": "/x.mp4" });
+        assert_eq!(hear(queued("R-export", "final")), still_saving);
+        for kind in ["render_completed", "render_failed", "render_cancelled"] {
+            assert_eq!(hear(ended("R-draft", kind)), still_saving, "{kind}");
+        }
+        // The person started this one, so its film is shown when it is done.
+        let last = ended("R-export", "render_completed");
+        assert_eq!(hear(last), (false, true, false));
+        let _ = std::fs::remove_dir_all(folder);
     }
 }

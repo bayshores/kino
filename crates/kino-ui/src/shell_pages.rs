@@ -54,7 +54,7 @@ pub(super) struct PageMove {
     still_left: SoftValue,
     film: Option<Film>,
     note: Option<Note>,
-    /// A video opens from Home or the videos page: the timeline and the side panel slide in.
+    /// A video opens from Home: the timeline and the side panel slide in.
     opens: bool,
     drawn: u8,
     /// When the second frame was drawn; a slow first one takes nothing from the move.
@@ -152,7 +152,6 @@ impl Look {
         Self {
             flags: [
                 state.drawer_open,
-                state.drawer_idle_rail && !state.drawer_pinned,
                 state.timeline_open,
                 state.timeline_ready(),
                 super::film::film_grown(state),
@@ -162,6 +161,7 @@ impl Look {
                 state.home_vault_open,
                 state.recorder_popover_open,
                 state.recording || state.recorder_snapshot.active,
+                state.films_out_of_sight().is_some(),
             ],
             screen: state.screen,
             mode: state.stage_mode,
@@ -176,9 +176,9 @@ fn is_editor(page: (AppScreen, bool)) -> bool {
     page.0 == AppScreen::YourVideo && !page.1
 }
 
-/// Home and the videos page: the pages with cards.
-fn has_cards(page: (AppScreen, bool)) -> bool {
-    page.0 == AppScreen::Projects || (page.0 == AppScreen::YourVideo && page.1)
+/// Home: the page with the pictures of the videos.
+fn is_home(page: (AppScreen, bool)) -> bool {
+    page.0 == AppScreen::YourVideo && page.1
 }
 
 /// The window as it was drawn last.
@@ -276,7 +276,7 @@ impl Film {
 }
 
 impl KinoWorkspaceView {
-    /// Starts the page and view transitions whenever the screen, filter or drawer tab
+    /// Starts the page and view transitions whenever the screen or drawer tab
     /// changed since the last frame. `viewport` is the window's width and height. Call it before
     /// anything of the new frame is laid out.
     pub(super) fn sync_page_change(
@@ -296,18 +296,11 @@ impl KinoWorkspaceView {
 
         let opening = self.page_opening.take();
         let page_key = page_key_of(&self.state);
-        let subview_key = (
-            self.state.drawer_tab,
-            self.state.projects_filter,
-            self.state.projects_trash_tab,
-        );
-        let old_subview = std::mem::replace(&mut self.last_subview_key, subview_key);
-        if subview_key.0 != old_subview.0 {
+        let drawer_tab = self.state.drawer_tab;
+        if std::mem::replace(&mut self.last_drawer_tab, drawer_tab) != drawer_tab {
             self.drawer_reveal.trigger();
         }
-        let list_changed = page_key.0 == AppScreen::Projects
-            && (subview_key.1, subview_key.2) != (old_subview.1, old_subview.2);
-        if page_key != self.last_page_key || opening.is_some() || list_changed {
+        if page_key != self.last_page_key || opening.is_some() {
             let left = std::mem::replace(&mut self.last_page_key, page_key);
             self.begin_page_move(left, page_key, opening, viewport, window, cx);
         }
@@ -399,22 +392,19 @@ impl KinoWorkspaceView {
 
         // The panels take their places at once, so the picture flies to where the stage stays.
         if is_editor(page) {
-            let rail = self.state.drawer_idle_rail && !self.state.drawer_pinned;
-            self.last_drawer_state = (self.state.drawer_open, rail);
-            self.drawer_width_anim.snap(0.0);
-            self.last_timeline_open = self.state.timeline_open;
-            self.timeline_height_anim.snap(0.0);
+            self.drawer_glide.arrive(self.state.drawer_open);
+            self.timeline_box_glide.arrive(self.state.timeline_open);
         }
 
         // Home comes in as it is: its pictures do not travel once more.
         if page.1 {
             let open = self.state.home_vault_open;
             self.home_line.snap(if open { 1.0 } else { 0.0 });
-            self.home_shelf.settle(open);
+            self.home_shelf.settle(&self.state, viewport, now);
         }
 
         let flies = still.is_some() && !reduce_motion;
-        let opens = is_editor(page) && has_cards(left) && !reduce_motion;
+        let opens = is_editor(page) && is_home(left) && !reduce_motion;
         let film = if flies && !matches!(opening, Some(Opening::New(_))) {
             self.plan_film(left, page, opening.as_ref(), turned, viewport, window)
         } else {
@@ -462,7 +452,7 @@ impl KinoWorkspaceView {
         window: &Window,
     ) -> Option<Film> {
         let to_stage = is_editor(page);
-        if !to_stage && !has_cards(page) {
+        if !to_stage && !is_home(page) {
             return None;
         }
         // Going back, the picture is the one the stage showed, whatever is picked by now.
@@ -486,7 +476,7 @@ impl KinoWorkspaceView {
             film.clean = Some(on_stage.picture);
             return Some(film);
         }
-        let from = if !has_cards(left) || cached_poster(&project).is_none() {
+        let from = if !is_home(left) || cached_poster(&project).is_none() {
             return None;
         } else {
             let window_rect = Bounds {
@@ -613,7 +603,8 @@ impl KinoWorkspaceView {
             // A new video's first sync says whether it has a picture to show at all.
             let synced = self.live_bridge.is_none()
                 || self
-                    .active_document
+                    .shown
+                    .document
                     .as_ref()
                     .is_some_and(|document| document.id == film.project);
             let target = if film.to_stage {

@@ -14,7 +14,7 @@ use kino_store::agent_state::AgentCodes;
 use kino_store::{MediaLibrary, MediaRecord, parse_media_source};
 use serde_json::{Value, json};
 
-use crate::track_op::{cache_key, file_stamp};
+use crate::file_cache::{cache_key, file_stamp};
 
 /// All baked models together: a scan is about 12 MB.
 const BAKED_BYTES: u64 = 512 * 1024 * 1024;
@@ -165,12 +165,8 @@ pub(crate) fn baked_model(library: &MediaLibrary, src: &str) -> Result<KnownMode
 }
 
 fn keep(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let folder = path.parent().unwrap_or(Path::new("."));
-    std::fs::create_dir_all(folder)?;
-    let partial = path.with_extension(format!("{}.part", std::process::id()));
-    std::fs::write(&partial, bytes)?;
-    std::fs::rename(&partial, path)?;
-    trim(folder, path, BAKED_BYTES);
+    kino_store::atomic::write_atomic_fast(path, bytes, kino_store::atomic::FILE_MODE)?;
+    trim(path.parent().unwrap_or(path), path, BAKED_BYTES);
     Ok(())
 }
 
@@ -204,7 +200,6 @@ mod tests {
         use crate::types::{CallerContext, ServiceConfig, ToolVerb};
         use base64::Engine;
 
-        let _perf = crate::tests::perf_gate().read().await;
         let dir = std::env::temp_dir().join(format!("kino-model-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         let svc =

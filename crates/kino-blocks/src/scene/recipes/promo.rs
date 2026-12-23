@@ -607,14 +607,11 @@ fn feature_callout(ctx: &mut Context, given: &Given) -> Result<Built, BlocksErro
     })
 }
 
-/// "#RRGGBB" at the start of a color, as red, green and blue from 0 to 1.
+/// A hex color as red, green and blue from 0 to 1.
 fn channels(color: &str) -> Option<[f64; 3]> {
-    let digits = color.strip_prefix('#')?;
-    let channel = |at: usize| {
-        let value = u8::from_str_radix(digits.get(at..at + 2)?, 16).ok()?;
-        Some(f64::from(value) / 255.0)
-    };
-    Some([channel(0)?, channel(2)?, channel(4)?])
+    let rgba = kino_schema::color::hex_rgba(color)?;
+    let [r, g, b, _] = rgba.map(|channel| f64::from(channel) / 255.0);
+    Some([r, g, b])
 }
 
 /// The text color that reads best on `fill`: the look's text or background, or white or black.

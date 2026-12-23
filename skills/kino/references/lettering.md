@@ -1,6 +1,6 @@
 # Lettering
 
-Worn type, a word on a made panel, a word behind a subject, type beside one, fonts like a reference. Fields: `library {topic:"type-material"}` and `library {topic:"moves", name:"word-panel"}`.
+Worn type, a word on a made panel, a word behind a subject, fonts like a reference. Fields of a panel: `library {topic:"moves", name:"word-panel"}`.
 
 ## Material
 

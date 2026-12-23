@@ -1,7 +1,7 @@
 //! Instrumented operation counters checked against `tests/fixtures/perf-budget.json`.
 
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -111,6 +111,22 @@ impl PerfCounters {
         self.state_writes.store(0, Ordering::Relaxed);
         self.share_parses.store(0, Ordering::Relaxed);
         self.font_registries_built.store(0, Ordering::Relaxed);
+    }
+}
+
+/// The counts of one store, added to the process-wide ones too. A test reads these, so another
+/// test that runs at the same moment cannot change its numbers.
+#[derive(Debug, Clone, Default)]
+pub struct OwnCounters(Arc<PerfCounters>);
+
+impl OwnCounters {
+    pub fn count(&self, add: impl Fn(&PerfCounters)) {
+        add(global_perf_counters());
+        add(&self.0);
+    }
+
+    pub fn snapshot(&self) -> PerfSnapshot {
+        self.0.snapshot()
     }
 }
 

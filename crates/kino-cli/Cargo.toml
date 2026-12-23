@@ -23,9 +23,10 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 reqwest = { workspace = true }
 url = { workspace = true }
-chrono = { workspace = true }
-axum = { workspace = true }
 futures-util = { workspace = true }
 libc = { workspace = true }
 strsim = { workspace = true }
 uuid = { workspace = true }
+
+[dev-dependencies]
+axum = { workspace = true }

@@ -10,8 +10,8 @@ use kino_anim::{
     is_remapped, is_reversed, media_playback_range, media_scene_time, media_sound_time, volume_at,
 };
 use kino_schema::{
-    Animation, AudioFxRack, Cue, CueKind, DelayFx, Document, EasingSpec, Layer, LayerType,
-    MediaPitch, Rhythm, Scene, create_layer_with_id,
+    Animation, AudioFxRack, Cue, CueKind, DelayFx, Document, Layer, LayerType, MediaPitch, Rhythm,
+    Scene, create_layer_with_id,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -478,20 +478,6 @@ pub fn payoff_plan(length: f64, bar: f64, drop_seconds: Option<f64>) -> PayoffPl
         one_group: (lead(1) >= 1.0).then(|| round3(lead(1))),
         section_seconds: None,
     }
-}
-
-/// Shorthand for `payoff_plan(length, bar, drop_seconds).payoff` (`defaultPayoff`).
-pub fn default_payoff(length: f64, bar: f64, drop_seconds: Option<f64>) -> f64 {
-    payoff_plan(length, bar, drop_seconds).payoff
-}
-
-/// Drop chosen for one unbroken stretch (`stretchDrop`).
-#[derive(Debug, Clone)]
-pub struct StretchDropResult {
-    pub drop: Option<SongSection>,
-    pub drop_snapped: Option<f64>,
-    pub has_run_up: bool,
-    pub turn_lands: Option<f64>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -6612,7 +6598,3 @@ pub fn peak_trims(scene: &Scene, places: &[PeakPlace]) -> PeakTrimsResult {
         trimmed,
     }
 }
-
-/// Suppress unused import warnings on `EasingSpec` if not needed externally.
-#[allow(dead_code)]
-fn _easing_marker(_: EasingSpec) {}

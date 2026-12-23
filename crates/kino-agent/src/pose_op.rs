@@ -9,11 +9,12 @@ use kino_text::FontRegistry;
 use serde_json::{Map, Value, json};
 
 use crate::AgentService;
+use crate::numbers::round;
 use crate::pose_rig::{Goal, Handle, P, Rig, Spot, Step, Turn, length, sub};
 use crate::pose_shape::{Cells, Shape, weigh};
 use crate::reach_ops::Reached;
 use crate::stage_media::StageMedia;
-use crate::track_op::{label, layer_index, round};
+use crate::track_op::{label, layer_index};
 
 pub const HELP: &str = "pose {layer, pins:{head:[x,y], ...}, bones?:[[\"hip\",\"kneeL\"],[\"kneeL\",\"footL\"]], bend?:{kneeL:\"left\"|\"right\"|\"up\"|\"down\"}, start?, duration?:0.6, to?:{footL:[x,y]|{by:[dx,dy], turn:deg}|\"stay\"|\"rest\"}, easing?, loop?:true, poses?:[{...}], until?, moves?:[{start, duration, to, ...}], shutter?:0..1, remove?}: moves the parts of one drawn figure (a picture, a cut-out, a path, text or a group; freeze a clip first). pins name points in % of the layer's box. to moves pins over duration; pins it does not name stay, or follow their bone; send more moves in later pose ops, or several in moves: each starts where the last one ends unless it has a start. by is from where the pin is then; turn alone turns a joint with all that hangs on it; with a place it is the angle to keep (0 is level); \"stay\" holds a pin where it is, \"rest\" lets it go back. A bone goes from the pin nearer the body to the one farther out and keeps its length: moving footL bends kneeL. List the bones of the far side first: later ones lie in front. loop:true with poses is a cycle of duration seconds (a walk) until until. shutter blurs fast moves. A move with the start and a pin of an earlier one replaces it; remove:true takes everything off. For drawn, animated and puppet figures. Guide: library {topic:\"guide\", name:\"pose\"}.";
 
@@ -775,7 +776,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_group_raises_its_arm_in_the_picture() {
-        let _perf = crate::tests::perf_gate().read().await;
         if kino_render_gpu::GpuCompositor::new().is_err() {
             eprintln!("skipped: no GPU adapter here");
             return;

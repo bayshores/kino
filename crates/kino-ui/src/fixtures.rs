@@ -12,15 +12,17 @@ use kino_agent::connections::{AgentLink, CommandLink, Connections};
 use kino_agent::providers::ProviderKind;
 use kino_agent::recorder::RecordingSnapshot;
 use kino_agent::setup::SingleClient;
+use kino_agent::shoot_screen::{ShootClip, ShootHand, ShootNow, ShootScreen};
 use kino_agent::swarm::{SwarmSession, SwarmWorkerSpec, SwarmWorkerState, SwarmWorkerStatus};
 
 use crate::lanes::LaneBlock;
 use crate::shell::KinoWorkspaceView;
 use crate::state::{
     ActiveRender, AppScreen, AppState, ChatMessage, CrewMember, DecisionKind, DecisionOption,
-    DecisionPayload, DockLayout, DrawerTab, FoundRef, LayerKind, OverlayState, PlanProgress,
-    ProjectMeta, RecorderTargetMode, RecorderTargetOption, RenderDoneCard, RenderFailedCard,
-    SceneSummary, SettingsSection, StageMode, StoryboardShot, TimelineLayer, VoiceState,
+    DecisionPayload, DockLayout, DrawerTab, FilmedVideo, FoundRef, LayerKind, OverlayState,
+    PlanProgress, ProjectMeta, RecorderTargetMode, RecorderTargetOption, RenderDoneCard,
+    RenderFailedCard, SceneSummary, SettingsSection, StageMode, StoryboardShot, TimelineLayer,
+    VoiceState,
 };
 
 /// The states that follow the design pictures, in the order a session reaches them.
@@ -45,6 +47,11 @@ pub const DESIGN_FIXTURES: &[&str] = &[
     "settings-video",
     "recorder",
     "recorder-running",
+    "filming",
+    "filming-ready",
+    "filming-sign-in",
+    "filming-from-home",
+    "filming-elsewhere",
 ];
 
 /// The older general states.
@@ -57,7 +64,6 @@ pub(crate) const BASE_FIXTURES: &[&str] = &[
     "decision",
     "reference",
     "storyboard",
-    "projects",
     "permissions",
     "studying",
 ];
@@ -198,8 +204,77 @@ pub fn fixture(name: &str) -> Result<AppState, String> {
             };
             s
         }
+        "filming" => filming(ShootNow::Filming),
+        "filming-ready" => filming(ShootNow::GettingReady),
+        "filming-sign-in" => filming(ShootNow::SigningIn),
+        "filming-from-home" => {
+            let mut s = base("new");
+            s.filmed_video = filmed_video(true);
+            s
+        }
+        "filming-elsewhere" => {
+            let mut s = godspeed();
+            s.filmed_video = filmed_video(false);
+            s
+        }
         _ => base(name),
     })
+}
+
+/// A shoot for a video that is not the open one.
+fn filmed_video(signs_in: bool) -> Option<FilmedVideo> {
+    Some(FilmedVideo {
+        project: "another".into(),
+        signs_in,
+    })
+}
+
+/// kino films the person's site for an ad: two clips are done, and the third runs or comes next.
+fn filming(now: ShootNow) -> AppState {
+    let mut s = godspeed();
+    say(&mut s, true, "make an ad for my study app");
+    say(
+        &mut s,
+        false,
+        "I'm filming four clips of your site. Tell me if this is the wrong version.",
+    );
+    work(&mut s, "Filming your site", 2, 6);
+    let clip = |name: &str, secs: Option<f64>| ShootClip {
+        name: name.into(),
+        filmed: secs.map(|secs| (format!("clip-{name}"), secs)),
+    };
+    let runs = now == ShootNow::Filming;
+    s.filming = Some(ShootScreen {
+        project: s.project.id.clone(),
+        url: "http://localhost:4321/".into(),
+        size: (1280.0, 720.0),
+        now,
+        wish: None,
+        clip: runs.then(|| "Open an answer".into()),
+        done: if runs { (2, 3) } else { (0, 0) },
+        seconds: 16,
+        held: false,
+        nobody_waits: false,
+        clips: vec![
+            clip("Home page", Some(6.2)),
+            clip("Down to the questions", Some(5.8)),
+            clip("Open an answer", None),
+            clip("Download button", None),
+        ],
+        doing: if runs {
+            "Clicking \u{201c}what can i study with it?\u{201d}".into()
+        } else {
+            "Opening localhost:4321".into()
+        },
+        hand: ShootHand {
+            to: (816.0, 253.0),
+            ms: 0.0,
+        },
+        aim: runs.then_some([622.0, 233.0, 435.0, 41.0]),
+        picture: PathBuf::new(),
+        looks: 1,
+    });
+    s
 }
 
 fn base(name: &str) -> AppState {
@@ -212,7 +287,6 @@ fn base(name: &str) -> AppState {
         "decision" => return AppState::demo_decision_try(),
         "reference" => return AppState::demo_reference_sound(),
         "storyboard" => s.stage_mode = StageMode::Storyboard,
-        "projects" => s.screen = AppScreen::Projects,
         "permissions" => {
             use kino_platform::{FolderStatus, PermissionKind, PermissionStatus};
             s.overlay = OverlayState::Permissions;
@@ -674,6 +748,7 @@ fn saving() -> AppState {
         project_id: s.project.id.clone(),
         path: "/Users/you/Movies/godspeed Trailer.mp4".into(),
         takes_stage: true,
+        ..ActiveRender::default()
     });
     s
 }
@@ -910,7 +985,7 @@ impl FixturePictures {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::light_field::{Mood, mood_of};
+    use crate::situation::{Mood, mood_of};
 
     #[test]
     fn every_fixture_builds_with_clean_words_and_an_unknown_name_is_an_error() {

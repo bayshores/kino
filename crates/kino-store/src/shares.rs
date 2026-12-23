@@ -15,7 +15,7 @@ use uuid::Uuid;
 use crate::atomic::{FileStamp, ensure_private_dir, file_stamp, write_atomic};
 use crate::error::{StoreError, StoreResult};
 use crate::lock::KeyedSerialQueue;
-use crate::perf::global_perf_counters;
+use crate::perf::{OwnCounters, PerfCounters};
 
 pub const MAX_ACTIVE_SHARES_PER_PROJECT: usize = 100;
 pub const SHARE_STORE_VERSION: u32 = 1;
@@ -26,14 +26,15 @@ pub const SHARE_LINK_RESULT: &str = "Created sharing link (secret omitted)";
 #[serde(rename_all = "lowercase")]
 pub enum AccessRole {
     Owner,
-    Edit,
+    /// Also what an edit link saved by an older kino is now: links no longer change a video.
+    #[serde(alias = "edit")]
     Comment,
     View,
 }
 
 impl AccessRole {
     pub fn is_share_role(self) -> bool {
-        matches!(self, Self::View | Self::Comment | Self::Edit)
+        matches!(self, Self::View | Self::Comment)
     }
 }
 
@@ -42,7 +43,6 @@ impl AccessRole {
 #[serde(rename_all = "camelCase")]
 pub struct Access {
     pub role: AccessRole,
-    pub can_edit: bool,
     pub can_comment: bool,
     pub can_export: bool,
     pub manage_shares: bool,
@@ -64,11 +64,7 @@ impl Access {
     ) -> Self {
         Self {
             role,
-            can_edit: matches!(role, AccessRole::Owner | AccessRole::Edit),
-            can_comment: matches!(
-                role,
-                AccessRole::Owner | AccessRole::Edit | AccessRole::Comment
-            ),
+            can_comment: matches!(role, AccessRole::Owner | AccessRole::Comment),
             can_export: true,
             manage_shares: role == AccessRole::Owner,
             project_id,
@@ -372,6 +368,7 @@ pub struct ShareStore {
     loaded: Arc<StdMutex<Option<LoadedShares>>>,
     queue: Arc<KeyedSerialQueue>,
     links: Arc<SingleUseShareLinks>,
+    counters: OwnCounters,
 }
 
 impl ShareStore {
@@ -383,11 +380,17 @@ impl ShareStore {
             loaded: Arc::new(StdMutex::new(None)),
             queue: Arc::new(KeyedSerialQueue::new()),
             links: Arc::new(SingleUseShareLinks::new(200)),
+            counters: OwnCounters::default(),
         })
     }
 
     pub fn path(&self) -> &Path {
         &self.filename
+    }
+
+    /// What this store alone has read.
+    pub fn counters(&self) -> &OwnCounters {
+        &self.counters
     }
 
     /// Access the single-consumption in-memory share link handoff map.
@@ -414,7 +417,7 @@ impl ShareStore {
             }
         }
 
-        global_perf_counters().inc_share_parses();
+        self.counters.count(PerfCounters::inc_share_parses);
         let text = match fs::read_to_string(&self.filename) {
             Ok(t) => t,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
@@ -487,7 +490,7 @@ impl ShareStore {
         let has_control = label.chars().any(|c| (c as u32) <= 0x1F);
         if !is_id(project_id) || !role.is_share_role() || label.len() > 100 || has_control {
             return Err(StoreError::share(
-                "Choose view, comment, or edit access and a label of at most 100 characters.",
+                "Choose view or comment access and a label of at most 100 characters.",
             ));
         }
 

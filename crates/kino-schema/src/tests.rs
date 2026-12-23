@@ -1357,10 +1357,28 @@ fn auto_mode_allows_its_kinds_and_a_saved_rule_wins() {
         ("share-link", ApprovalPolicy::Ask, false),
         ("delete-project", ApprovalPolicy::Ask, false),
         ("overwrite-export", ApprovalPolicy::Ask, false),
+        ("film-site", ApprovalPolicy::Allow, true),
+        ("film-app", ApprovalPolicy::Ask, false),
+        ("film-risky", ApprovalPolicy::Ask, false),
     ] {
         assert_eq!(auto.policy_for(kind), policy, "{kind}");
         assert_eq!(auto.allowed_by_auto(kind), by_auto, "{kind}");
     }
+
+    // A risky button asks every time: an Allow for it is dropped with a reason when read, and
+    // counts as Ask when set in memory. Never holds.
+    let (read, dropped) = load_settings(&json!({ "approvals": { "film-risky": "allow" } }));
+    assert!(
+        dropped.len() == 1 && dropped[0].contains("always asks"),
+        "{dropped:?}"
+    );
+    assert_eq!(read.policy_for("film-risky"), ApprovalPolicy::Ask);
+    let mut set = read.clone();
+    set.approvals
+        .insert("film-risky".into(), ApprovalPolicy::Allow);
+    assert_eq!(set.policy_for("film-risky"), ApprovalPolicy::Ask);
+    let (never, dropped) = load_settings(&json!({ "approvals": { "film-risky": "deny" } }));
+    assert!(dropped.is_empty() && never.policy_for("film-risky") == ApprovalPolicy::Deny);
 
     // The rules only the person changes: the mode, the approvals and the limits, not the looks.
     let mut looks = old.clone();

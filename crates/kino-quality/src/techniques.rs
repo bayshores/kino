@@ -3,6 +3,7 @@
 //! Detects transitions, camera moves, type entrances & kinetic type, textures, set pieces,
 //! rhythm pulses/kicks/holds, and recorded scene moves from a `CheckView` without pixel rendering.
 
+use kino_schema::LayerType;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
@@ -651,9 +652,9 @@ pub fn plates(view: &CheckView) -> Vec<&ViewItem> {
         .iter()
         .filter(|item| {
             !item.is_mask
-                && !matches!(item.kind.as_str(), "text" | "group")
+                && !matches!(item.kind, LayerType::Text | LayerType::Group)
                 && !item.source.scene_background
-                && (matches!(item.kind.as_str(), "video" | "image") || item.opaque)
+                && (matches!(item.kind, LayerType::Video | LayerType::Image) || item.opaque)
                 && view.covers_frame(item)
         })
         .collect()
@@ -989,7 +990,7 @@ pub fn flat_joins(view: &CheckView) -> Vec<f64> {
     let plate_list = plates(view);
     let mut found = Vec::new();
     for &item in &plate_list {
-        if matches!(item.kind.as_str(), "video" | "image") {
+        if matches!(item.kind, LayerType::Video | LayerType::Image) {
             continue;
         }
         let op = &item.samples.opacity;
@@ -1293,7 +1294,7 @@ pub fn techniques_used(view: &CheckView) -> BTreeMap<String, Vec<TechniqueUse>> 
         }
     }
     for &item in &plate_list {
-        let card = !matches!(item.kind.as_str(), "video" | "image");
+        let card = !matches!(item.kind, LayerType::Video | LayerType::Image);
         let op = &item.samples.opacity;
         let luma = &item.samples.luma;
         for idx in 0..view.times.len() {
@@ -1387,7 +1388,7 @@ pub fn techniques_used(view: &CheckView) -> BTreeMap<String, Vec<TechniqueUse>> 
         let Some(item) = view.item_by_id(&m.item_id) else {
             continue;
         };
-        if item.kind == "text" || item.is_mask || m.duration < 1.2 {
+        if item.kind == LayerType::Text || item.is_mask || m.duration < 1.2 {
             continue;
         }
         let from = view.frame_at(m.start);
@@ -1666,7 +1667,7 @@ pub fn techniques_used(view: &CheckView) -> BTreeMap<String, Vec<TechniqueUse>> 
     for back in view
         .items
         .iter()
-        .filter(|i| matches!(i.kind.as_str(), "video" | "image") && !i.is_mask)
+        .filter(|i| matches!(i.kind, LayerType::Video | LayerType::Image) && !i.is_mask)
     {
         for idx in 0..view.times.len() {
             let b_val = (back.samples.blur[idx] as f64).max(back.blur);
@@ -1680,10 +1681,10 @@ pub fn techniques_used(view: &CheckView) -> BTreeMap<String, Vec<TechniqueUse>> 
             let has_sharp = view.items.iter().any(|front| {
                 front.z > back.z
                     && !front.is_mask
-                    && front.kind != "group"
+                    && front.kind != LayerType::Group
                     && front.samples.opacity[idx] >= 0.5
                     && (front.samples.blur[idx] as f64) <= 2.0 * s
-                    && if front.kind == "text" {
+                    && if front.kind == LayerType::Text {
                         reading_ids.contains(front.id.as_str())
                     } else {
                         view.frame_share(box_at(front, idx)) >= 0.03
@@ -1704,7 +1705,7 @@ pub fn techniques_used(view: &CheckView) -> BTreeMap<String, Vec<TechniqueUse>> 
     let clips: Vec<&ViewItem> = view
         .items
         .iter()
-        .filter(|i| matches!(i.kind.as_str(), "video" | "image") && !i.is_mask)
+        .filter(|i| matches!(i.kind, LayerType::Video | LayerType::Image) && !i.is_mask)
         .collect();
     let fps_round = view.fps.round().max(1.0) as usize;
     for a in 0..clips.len() {
@@ -1807,7 +1808,8 @@ pub fn techniques_used(view: &CheckView) -> BTreeMap<String, Vec<TechniqueUse>> 
                     .item_by_id(&m.item_id)
                     .is_some_and(|it| it.samples.opacity[view.frame_at(start.max(m.start))] > 0.05)
         }) || view.items.iter().any(|it| {
-            (it.kind == "video" || it.samples.moving.as_ref().is_some_and(|mv| mv[mid_idx] > 0))
+            (it.kind == LayerType::Video
+                || it.samples.moving.as_ref().is_some_and(|mv| mv[mid_idx] > 0))
                 && it.samples.opacity[mid_idx] > 0.05
         });
         if !busy {

@@ -20,16 +20,17 @@ use serde::Deserialize;
 
 use crate::cinema::{self, ButtonSize, SlabTone};
 use crate::components::{
-    CrystalTone, OpticalMaterial, agent_app_mark, aspect_icon_mark, optical_surface_backdrop,
-    picked_weight, steady_weight, steady_words,
+    OpticalMaterial, agent_app_mark, aspect_icon_mark, optical_surface_backdrop, picked_weight,
+    steady_weight, steady_words,
 };
 use crate::input::render_editable_multiline_sized;
 use crate::motion::{MotionSpec, entrance, key_fade, lerp, mix, presence_keep, tween, tween_on};
+use crate::prompt_hint::PromptHint;
 use crate::reach::Reach;
 use crate::stage::{StageEvent, StageEventHandler};
 use crate::state::{
-    AgentModelChoice, AppState, NewVideoPopover, StageBackgroundMode, StageMotionMode,
-    stage_theme_by_id,
+    AgentModelChoice, AppState, NewVideoPopover, STAGE_THEMES, StageBackgroundMode,
+    StageMotionMode, stage_theme_by_id,
 };
 use crate::theme::{BundledFonts, Geometry, KinoTheme, hex, hexa};
 use crate::tool_browser;
@@ -123,7 +124,6 @@ struct DockPalette {
     /// The words an empty prompt box shows.
     hint: Hsla,
     ink_muted: Hsla,
-    pill_bg: Hsla,
     pill_border: Hsla,
 }
 
@@ -137,7 +137,6 @@ impl DockPalette {
                 ink_mid: hexa(0xeef2f8d4),
                 hint: hex(0xffffff),
                 ink_muted: hexa(0xd6deeb99),
-                pill_bg: hexa(0xffffff12),
                 pill_border: hexa(0xffffff26),
             }
         } else {
@@ -148,7 +147,6 @@ impl DockPalette {
                 ink_mid: theme.dock_ink_mid,
                 hint: theme.dock_ink_mid,
                 ink_muted: theme.dock_ink_muted,
-                pill_bg: theme.dock_pill_bg,
                 pill_border: theme.glass_border,
             }
         }
@@ -412,105 +410,7 @@ pub fn load_stage_theme_assets_by_id(theme_id: &str) -> CachedStageThemeAssets {
     loaded
 }
 
-/// Renders the `New Video` First-Open stage using the active Stage Theme and Tahoe Glass Dock.
-pub fn render_new_video(
-    state: &AppState,
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
-    width: f32,
-    height: f32,
-    on_event: Option<&StageEventHandler>,
-) -> AnyElement {
-    render_new_video_with_surface(state, theme, fonts, width, height, None, on_event)
-}
-
-/// Renders the `New Video` stage with an optional live GPU `surface()` slot for `AmbientLoopPlayer`.
-pub fn render_new_video_with_surface(
-    state: &AppState,
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
-    width: f32,
-    height: f32,
-    ambient_surface: Option<AnyElement>,
-    on_event: Option<&StageEventHandler>,
-) -> AnyElement {
-    render_new_video_interactive(
-        state,
-        theme,
-        fonts,
-        width,
-        height,
-        ambient_surface,
-        false,
-        None,
-        on_event,
-    )
-}
-
-/// Full interactive `New Video` renderer with prompt focus state, live ambient GPU `surface()`,
-/// full-bleed backdrop, Tahoe glass docks, floating Format/FPS/Agent popovers, and optical CTAs.
-#[allow(clippy::too_many_arguments)]
-pub fn render_new_video_interactive(
-    state: &AppState,
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
-    width: f32,
-    height: f32,
-    ambient_surface: Option<AnyElement>,
-    prompt_focused: bool,
-    on_focus_prompt: Option<&PromptFocusHandler>,
-    on_event: Option<&StageEventHandler>,
-) -> AnyElement {
-    render_new_video_with_motion(
-        state,
-        theme,
-        fonts,
-        width,
-        height,
-        ambient_surface,
-        prompt_focused,
-        1.0,
-        on_focus_prompt,
-        on_event,
-    )
-}
-
-/// Full interactive `New Video` renderer with animated `popover_t` (`0.0..=1.0`) for smooth
-/// floating popover reveal/dismissal without shifting the hero or dock.
-#[allow(clippy::too_many_arguments)]
-pub fn render_new_video_with_motion(
-    state: &AppState,
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
-    width: f32,
-    height: f32,
-    ambient_surface: Option<AnyElement>,
-    prompt_focused: bool,
-    popover_t: f32,
-    on_focus_prompt: Option<&PromptFocusHandler>,
-    on_event: Option<&StageEventHandler>,
-) -> AnyElement {
-    let parts = HomeParts {
-        ambient: ambient_surface,
-        line: if state.home_vault_open { 1.0 } else { 0.0 },
-        tools: if state.tools_open { 1.0 } else { 0.0 },
-        ..HomeParts::default()
-    };
-    render_home_page(
-        state,
-        theme,
-        fonts,
-        (width, height),
-        parts,
-        prompt_focused,
-        popover_t,
-        on_focus_prompt,
-        on_event,
-    )
-}
-
 /// What the workspace adds to Home, and how far Home is on its way to its two other layouts.
-#[derive(Default)]
 pub(crate) struct HomeParts {
     /// The moving backdrop, and the light drawn again over its lower part.
     pub(crate) ambient: Option<AnyElement>,
@@ -963,9 +863,16 @@ fn render_prompt_input_box(
         placeholder,
         prompt_focused,
         20.0,
-        (palette.hint, palette.ink),
+        // `PromptHint` draws the hint; here its words only name the field for a screen reader.
+        (gpui::transparent_black(), palette.ink),
         theme,
     );
+    let hint = PromptHint {
+        lines: hint_lines(&state.settings.stage_theme_id, placeholder),
+        shown: !prompt_focused && state.new_video_prompt.is_empty(),
+        color: palette.hint,
+        ink: palette.ink,
+    };
 
     // Words past the box's lines scroll; each change made at the end brings the caret back into
     // view without jumping away when editing earlier lines.
@@ -998,7 +905,22 @@ fn render_prompt_input_box(
                 cb();
             }
         })
-        .child(content)
+        .child(div().relative().w_full().child(content).child(hint))
+}
+
+/// How many hints the empty prompt box shows in turn.
+const HINTS: usize = 4;
+
+/// The hints of the empty prompt box: the look's own words first, then those of the looks after it.
+fn hint_lines(look: &str, own: &str) -> Vec<SharedString> {
+    let at = STAGE_THEMES.iter().position(|meta| meta.id == look);
+    let after = STAGE_THEMES.iter().cycle().skip(at.map_or(0, |at| at + 1));
+    let others = after.map(|meta| meta.placeholder).filter(|w| *w != own);
+    std::iter::once(own)
+        .chain(others)
+        .take(HINTS)
+        .map(|words| SharedString::from(words.to_string()))
+        .collect()
 }
 
 /// Rounds an eased amount that is a hair from either end to that end, so resting looks stay exact.
@@ -1012,53 +934,15 @@ fn settle(t: f32) -> f32 {
     }
 }
 
-/// The fill under a chip or a menu option, eased from its quiet look (0) to its picked look (1).
-/// `active` is the state the box itself is built for: a picked box has no outline, so while it
-/// fades its quiet fill and outline (`quiet`) are drawn here instead.
-fn picked_fill(
-    amount: f32,
-    active: bool,
-    quiet: Option<(Hsla, Hsla)>,
-    radius: f32,
-    palette: DockPalette,
-    theme: KinoTheme,
-) -> Div {
+/// The fill under a chip or a menu option, eased in as it is picked (1).
+fn picked_fill(amount: f32, radius: f32, palette: DockPalette) -> Div {
     let t = settle(amount);
-    let mut layer = div().absolute().inset_0();
-    if crate::theme::matte_look() {
-        if t > 0.0 {
-            layer = layer.rounded(px(radius)).bg(palette.ink.opacity(0.14 * t));
-        }
-        return layer;
-    }
-    if active
-        && t < 1.0
-        && let Some((bg, border)) = quiet
-    {
-        layer = layer.child(
-            div()
-                .absolute()
-                .inset_0()
-                .rounded(px(radius))
-                .bg(bg.opacity(1.0 - t))
-                .border_1()
-                .border_color(border.opacity(1.0 - t)),
-        );
-    }
+    let layer = div().absolute().inset_0();
     if t > 0.0 {
-        layer = layer.child(
-            div()
-                .absolute()
-                .inset_0()
-                .opacity(t)
-                .child(optical_surface_backdrop(
-                    OpticalMaterial::AuroFlow(CrystalTone::Sapphire),
-                    radius,
-                    &theme,
-                )),
-        );
+        layer.rounded(px(radius)).bg(palette.ink.opacity(0.14 * t))
+    } else {
+        layer
     }
-    layer
 }
 
 /// The words and marks of a chip or a menu option, in ink mixed from `ink.0` (quiet) to `ink.1`
@@ -1436,8 +1320,7 @@ fn agent_effort_row(
                 .id(ElementId::Name(SharedString::from(format!(
                     "nv-age-{index}"
                 ))))
-                .role(gpui::Role::RadioButton)
-                .aria_label(format!("Effort: {label}"))
+                .control(gpui::Role::RadioButton, format!("Effort: {label}"), theme)
                 .aria_selected(active)
                 .flex_1()
                 .h_full()
@@ -1448,7 +1331,6 @@ fn agent_effort_row(
                 .justify_end()
                 .pb(px(3.0))
                 .cursor_pointer()
-                .tab_index(0)
                 .focus_visible(move |s| s.bg(ring))
                 .on_click(move |_, _, _| select())
                 .on_mouse_move(move |event, _, _| {
@@ -1599,8 +1481,7 @@ fn agent_model_column(
             .id(ElementId::Name(SharedString::from(format!(
                 "nv-agm-{index}"
             ))))
-            .role(gpui::Role::RadioButton)
-            .aria_label(name.clone())
+            .control(gpui::Role::RadioButton, name.clone(), theme)
             .aria_selected(active)
             .relative()
             .flex_shrink_0()
@@ -1620,7 +1501,6 @@ fn agent_model_column(
             .justify_between()
             .gap(px(8.0))
             .cursor_pointer()
-            .tab_index(0)
             .focus_visible(move |s| s.bg(ring))
             .child(crate::components::control_wash(10.0, false, theme))
             .on_click(move |_, _, _| {
@@ -1631,8 +1511,8 @@ fn agent_model_column(
                     });
                 }
             });
-        item = picked_option(item, active, false, palette, theme);
-        let active_note_ink = option_ink(palette, theme).1.opacity(0.75);
+        item = picked_option(item, active, palette);
+        let active_note_ink = option_ink(palette).1.opacity(0.75);
         let video_note = watches_video.then(|| {
             div()
                 .flex_shrink_0()
@@ -1650,7 +1530,7 @@ fn agent_model_column(
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
-                    .child(option_words(active, 0.0, palette, theme, move |_| {
+                    .child(option_words(active, 0.0, palette, move |_| {
                         vec![
                             div()
                                 .min_w_0()
@@ -1963,9 +1843,9 @@ fn render_floating_popover_layer(
     )
 }
 
-/// Matte look: an option in a Home menu is a plain word, and the chosen one sits on a quiet
+/// An option in a Home menu is a plain word, and the chosen one sits on a quiet
 /// fill. No outline on either.
-fn matte_option(item: Stateful<Div>, active: bool, palette: DockPalette) -> Stateful<Div> {
+fn plain_option(item: Stateful<Div>, active: bool, palette: DockPalette) -> Stateful<Div> {
     if active {
         item.text_color(palette.ink)
     } else {
@@ -1973,42 +1853,17 @@ fn matte_option(item: Stateful<Div>, active: bool, palette: DockPalette) -> Stat
     }
 }
 
-/// Gives a menu option its fill for either look, eased over `STATE_TONE` when it is picked or
-/// unpicked. `quiet_box`: an unpicked option shows a faint pill with an outline (else nothing).
-fn picked_option(
-    item: Stateful<Div>,
-    active: bool,
-    quiet_box: bool,
-    palette: DockPalette,
-    theme: &KinoTheme,
-) -> Stateful<Div> {
-    let theme = *theme;
-    let quiet = quiet_box.then_some((palette.pill_bg, palette.pill_border));
+/// Gives a menu option its fill, eased over `STATE_TONE` when it is picked or unpicked.
+fn picked_option(item: Stateful<Div>, active: bool, palette: DockPalette) -> Stateful<Div> {
     let fill = tween_on("picked-fill", active, move |t| {
-        picked_fill(t, active, quiet, 10.0, palette, theme)
+        picked_fill(t, 10.0, palette)
     });
-    if crate::theme::matte_look() {
-        matte_option(item, active, palette).child(fill)
-    } else if active {
-        item.child(fill)
-    } else if quiet_box {
-        item.bg(palette.pill_bg)
-            .border_1()
-            .border_color(palette.pill_border)
-            .child(fill)
-            .child(palette.wash(10.0))
-    } else {
-        item.child(fill).child(palette.wash(10.0))
-    }
+    plain_option(item, active, palette).child(fill)
 }
 
-/// Quiet and picked ink of a menu option's words, for the current look.
-fn option_ink(palette: DockPalette, theme: &KinoTheme) -> (Hsla, Hsla) {
-    if crate::theme::matte_look() {
-        (palette.ink_mid, palette.ink)
-    } else {
-        (palette.ink, theme.sapphire_ink)
-    }
+/// Quiet and picked ink of a menu option's words.
+fn option_ink(palette: DockPalette) -> (Hsla, Hsla) {
+    (palette.ink_mid, palette.ink)
 }
 
 /// A menu option's words and marks, eased with its picked state.
@@ -2016,10 +1871,9 @@ fn option_words(
     active: bool,
     gap: f32,
     palette: DockPalette,
-    theme: &KinoTheme,
     content: impl Fn(f32) -> Vec<AnyElement> + 'static,
 ) -> crate::motion::Tween {
-    let ink = option_ink(palette, theme);
+    let ink = option_ink(palette);
     tween_on("picked-ink", active, move |t| {
         picked_ink(
             t,
@@ -2077,20 +1931,15 @@ fn render_active_popover(
                             h(StageEvent::SelectAspect(val.clone()));
                         }
                     });
-                item = picked_option(item, active, true, palette, theme);
+                item = picked_option(item, active, palette);
                 let (quiet_icon, lit_icon) = (palette.ink_mid, theme.sapphire_ink);
-                aspect_row = aspect_row.child(item.child(option_words(
-                    active,
-                    5.0,
-                    palette,
-                    theme,
-                    move |t| {
+                aspect_row =
+                    aspect_row.child(item.child(option_words(active, 5.0, palette, move |t| {
                         vec![
                             aspect_icon_mark(asp, mix(quiet_icon, lit_icon, t)).into_any_element(),
                             asp.into_any_element(),
                         ]
-                    },
-                )));
+                    })));
             }
 
             let mut res_row = div().flex().flex_row().flex_wrap().gap(px(6.0));
@@ -2124,14 +1973,11 @@ fn render_active_popover(
                             h(StageEvent::SelectResolution(val.clone()));
                         }
                     });
-                item = picked_option(item, active, true, palette, theme);
-                res_row = res_row.child(item.child(option_words(
-                    active,
-                    0.0,
-                    palette,
-                    theme,
-                    move |_| vec![res.into_any_element()],
-                )));
+                item = picked_option(item, active, palette);
+                res_row =
+                    res_row.child(item.child(option_words(active, 0.0, palette, move |_| {
+                        vec![res.into_any_element()]
+                    })));
             }
 
             let rates: [u32; 5] = [24, 25, 30, 50, 60];
@@ -2169,14 +2015,11 @@ fn render_active_popover(
                             h(StageEvent::SelectFps(fps));
                         }
                     });
-                item = picked_option(item, active, true, palette, theme);
-                fps_row = fps_row.child(item.child(option_words(
-                    active,
-                    0.0,
-                    palette,
-                    theme,
-                    move |_| vec![format!("{fps} fps").into_any_element()],
-                )));
+                item = picked_option(item, active, palette);
+                fps_row =
+                    fps_row.child(item.child(option_words(active, 0.0, palette, move |_| {
+                        vec![format!("{fps} fps").into_any_element()]
+                    })));
             }
 
             Some(
@@ -2206,8 +2049,7 @@ fn render_active_popover(
 
                 let mut row = div()
                     .id(ElementId::Name(SharedString::from(format!("nv-ag-{app}"))))
-                    .role(gpui::Role::RadioButton)
-                    .aria_label(app)
+                    .control(gpui::Role::RadioButton, app, theme)
                     .aria_selected(active)
                     .relative()
                     .h(px(34.0))
@@ -2232,7 +2074,6 @@ fn render_active_popover(
                 let (cb_hover, cb_key) = (on_event.cloned(), on_event.cloned());
                 let (hover_for, key_for) = (app.to_string(), app.to_string());
                 row = row
-                    .tab_index(0)
                     .focus_visible(move |s| s.bg(ring))
                     .on_hover(move |hovered, _, _| {
                         if let (true, Some(h)) = (*hovered, &cb_hover) {
@@ -2246,12 +2087,12 @@ fn render_active_popover(
                         None => cx.propagate(),
                     });
 
-                row = picked_option(row, active, false, palette, theme);
+                row = picked_option(row, active, palette);
                 let (quiet_icon, lit_icon) = (palette.ink_mid, theme.sapphire_ink);
                 let (quiet_note, lit_note) = (palette.ink_muted, theme.sapphire_ink.opacity(0.85));
 
                 list = list.child(
-                    row.child(option_words(active, 8.0, palette, theme, move |t| {
+                    row.child(option_words(active, 8.0, palette, move |t| {
                         vec![
                             agent_app_mark(app, mix(quiet_icon, lit_icon, t)).into_any_element(),
                             app.into_any_element(),
@@ -2281,11 +2122,6 @@ fn render_active_popover(
                     .h(px(32.0))
                     .px(px(11.0))
                     .rounded(px(10.0))
-                    .when(!crate::theme::matte_look(), |el| {
-                        el.bg(palette.pill_bg)
-                            .border_1()
-                            .border_color(palette.pill_border)
-                    })
                     .text_color(palette.ink_mid)
                     .text_size(px(12.0))
                     .font_weight(FontWeight::MEDIUM)

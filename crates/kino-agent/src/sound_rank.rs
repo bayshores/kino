@@ -344,14 +344,7 @@ pub(crate) fn read_taste(data_dir: &Path) -> Taste {
 }
 
 fn write_json(file: &Path, value: &Value) -> std::io::Result<()> {
-    if let Some(dir) = file.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    let temporary = file.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-    fs::write(&temporary, serde_json::to_vec(value).unwrap_or_default())?;
-    fs::rename(&temporary, file).inspect_err(|_| {
-        let _ = fs::remove_file(&temporary);
-    })
+    kino_store::write_atomic(file, &serde_json::to_vec(value)?).map(drop)
 }
 
 /// Keeps a measured sound as liked (`use`) or rejected (`no`): it moves to the front of that list
@@ -496,18 +489,6 @@ pub(crate) fn sound_ranks(data_dir: &Path, query: &str, ids: &[String]) -> Value
     ranks
 }
 
-/// Cosine similarity between two CLAP embedding vectors (returns `0.0` for empty or mismatched
-/// dimensions).
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn clap_vector_similarity(a: &[f32], b: &[f32]) -> f32 {
-    if a.is_empty() || a.len() != b.len() {
-        return 0.0;
-    }
-    let na = l2_normalize(a);
-    let nb = l2_normalize(b);
-    dot(&na, &nb).clamp(-1.0, 1.0)
-}
-
 /// Rank candidate sounds directly against a 512-d CLAP audio prototype vector from
 /// `SoundDna.accents`, preserving user taste (`use`/`no`), near-duplicate folding, and hit-shape
 /// penalties.
@@ -643,6 +624,5 @@ mod tests {
             rank_sounds_by_clap_vector(&entries, &sub_proto, &Taste::default(), "sub impact");
         assert_eq!(ranked_a[0].id, "sfx:paper-click");
         assert_eq!(ranked_b[0].id, "sfx:sub-impact");
-        assert!(clap_vector_similarity(&foley_proto, &sub_proto).abs() < 0.05);
     }
 }

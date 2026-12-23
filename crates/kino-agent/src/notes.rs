@@ -9,7 +9,10 @@ use kino_store::{ApprovalAnswer, CommentActor, MAX_BOARDS, MAX_NOTES, NewComment
 use serde_json::{Value, json};
 
 use crate::AgentService;
+use crate::call_target::need_project;
+use crate::note::{Note, NoteFrom, NoteStatus};
 use crate::reactions::{mark_reactions_read, record_reactions, summarize_reactions};
+use crate::stops::StopDecision;
 use crate::tries::{
     create_try_round, list_tries, pick_try_option, record_judge_pair, summary_lines,
 };
@@ -53,27 +56,6 @@ pub const NOTES_ACTIONS: [&str; 35] = [
     "publish",
     "deck",
 ];
-
-fn resolve_project_id(
-    svc: &AgentService,
-    input: &Value,
-    caller: &CallerContext,
-) -> Result<String, AgentError> {
-    input
-        .get("project")
-        .or_else(|| input.get("projectId"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-        .or_else(|| caller.project_id.clone())
-        .or_else(|| svc.current_project().read())
-        .ok_or_else(|| {
-            AgentError::InvalidInput(
-                "No project specified and no current project is open.".to_string(),
-            )
-        })
-}
 
 fn closest_action(raw: &str) -> Option<&'static str> {
     let mut best: Option<(&'static str, usize)> = None;
@@ -140,21 +122,7 @@ pub async fn handle_notes(
         return action_hold(svc, input, true).await;
     }
     if raw_action == "unhold" {
-        if crate::approvals::asks_person(caller) {
-            let mut refused = ToolResponse::error(
-                "yours",
-                "The person paused kino, and only their own click lets it go on.",
-            )
-            .with_next("Tell them in one line what waits. status, look and check work meanwhile.");
-            refused.data["question"] = crate::signal::question(
-                "kino is paused. Let the agent go on?",
-                json!({ "action": "unhold" }),
-                None,
-                json!({ "hold": true }),
-            );
-            return Ok(refused);
-        }
-        return action_hold(svc, input, false).await;
+        return action_unhold(svc, input, caller).await;
     }
     // Blind comparison picks: pairs of videos the user picks between in the app.
     if raw_action == "judge" && (input.get("videos").is_some() || input.get("pair_id").is_some()) {
@@ -164,7 +132,7 @@ pub async fn handle_notes(
         ));
     }
 
-    let project_id = resolve_project_id(svc, input, caller)?;
+    let project_id = need_project(svc, input, caller)?;
     if by_person(caller) && PERSON_SAYS.contains(&raw_action.as_str()) {
         crate::nobody::person_answered(svc, &project_id).await;
     }
@@ -202,7 +170,7 @@ pub async fn handle_notes(
                 svc,
                 &project_id,
                 input,
-                "dismissed",
+                NoteStatus::Dismissed,
                 "note_dismissed",
                 false,
             )
@@ -273,12 +241,11 @@ async fn action_list(
         .iter()
         .filter(|n| {
             let st = n.get("status").and_then(Value::as_str).unwrap_or("open");
-            if let Some(ref wanted) = status_filter {
-                st.eq_ignore_ascii_case(wanted)
-            } else if include_all {
-                true
-            } else {
-                st == "open"
+            match status_filter.as_deref() {
+                // Both words mean unread: an older kino saved "new".
+                Some("open" | "new") => crate::note::is_unread(n),
+                Some(wanted) => st.eq_ignore_ascii_case(wanted),
+                None => include_all || crate::note::is_unread(n),
             }
         })
         .cloned()
@@ -365,21 +332,32 @@ async fn action_add(
             let id = format!("N{}", state.next_note);
             state.next_note += 1;
             let now = Utc::now().to_rfc3339();
-            let mut item = json!({
-                "id": id,
-                "status": "open",
-                "pinned": pinned,
-                "always": pinned,
-                "author": author,
-                "text": text,
-                "sceneId": scene_id,
-                "layerId": layer_id,
-                "time": time,
-                "tags": tags,
-                "replies": [],
-                "createdAt": now,
-                "updatedAt": now,
-            });
+            let mut item = Note {
+                id,
+                status: NoteStatus::Open,
+                from: Some(if by_person(caller) {
+                    NoteFrom::You
+                } else {
+                    NoteFrom::Agent
+                }),
+                author: Some(author.clone()),
+                text: text.to_string(),
+                extra: Default::default(),
+            }
+            .to_value();
+            for (key, value) in [
+                ("pinned", json!(pinned)),
+                ("always", json!(pinned)),
+                ("sceneId", json!(scene_id)),
+                ("layerId", json!(layer_id)),
+                ("time", json!(time)),
+                ("tags", tags.clone()),
+                ("replies", json!([])),
+                ("createdAt", json!(now)),
+                ("updatedAt", json!(now)),
+            ] {
+                item[key] = value;
+            }
             if let Some((start, end)) = range {
                 item["range"] = json!([start, end]);
             }
@@ -535,9 +513,9 @@ async fn action_reply(
             let now = Utc::now().to_rfc3339();
             let reply = json!({ "author": author, "text": text, "at": now });
             // The agent's reply says it fixed the note; the person then looks (Looks good / Not yet).
-            let resolved = note.get("status").and_then(Value::as_str) == Some("resolved");
+            let resolved = Note::read(note).is_some_and(|n| n.status == NoteStatus::Resolved);
             if from_agent && !resolved {
-                note["status"] = json!("addressed");
+                note["status"] = json!(NoteStatus::Addressed);
             }
             if let Some(map) = note.as_object_mut() {
                 if let Some(arr) = map
@@ -595,7 +573,7 @@ async fn action_resolve(
         svc,
         project_id,
         input,
-        "resolved",
+        NoteStatus::Resolved,
         "note_resolved",
         by_person(caller),
     )
@@ -606,11 +584,13 @@ async fn action_status_change(
     svc: &AgentService,
     project_id: &str,
     input: &Value,
-    new_status: &str,
+    new_status: NoteStatus,
     event_type: &str,
     person: bool,
 ) -> Result<ToolResponse, AgentError> {
-    let id = require_id(input, new_status)?;
+    let status = json!(new_status);
+    let word = status.as_str().unwrap_or("");
+    let id = require_id(input, word)?;
     let reason = input
         .get("reason")
         .or_else(|| input.get("text"))
@@ -629,10 +609,10 @@ async fn action_status_change(
             })?;
             let now = Utc::now().to_rfc3339();
             if let Some(map) = note.as_object_mut() {
-                map.insert("status".to_string(), json!(new_status));
+                map.insert("status".to_string(), status.clone());
                 map.insert("updatedAt".to_string(), json!(now));
                 // Closing a note ends it, also one that held for the whole video.
-                if new_status == "resolved" && person {
+                if new_status == NoteStatus::Resolved && person {
                     map.insert("always".to_string(), json!(false));
                     map.insert("pinned".to_string(), json!(false));
                     map.remove("keep");
@@ -654,7 +634,7 @@ async fn action_status_change(
     .await;
     Ok(ToolResponse::ok(
         json!({ "projectId": project_id, "note": updated }),
-        format!("Note {id} marked {new_status}."),
+        format!("Note {id} marked {word}."),
     )
     .with_events(vec![event]))
 }
@@ -803,7 +783,7 @@ async fn action_reopen(
         .update(project_id, |state| {
             let note = find_note(&mut state.notes, id)?;
             let now = Utc::now().to_rfc3339();
-            note["status"] = json!("open");
+            note["status"] = json!(NoteStatus::Open);
             note["updatedAt"] = json!(now);
             if let Some(ref words) = text
                 && let Some(replies) = note.get_mut("replies").and_then(Value::as_array_mut)
@@ -1023,7 +1003,7 @@ async fn action_keep(
     let event = emit_project_event(
         svc,
         project_id,
-        json!({ "type": "note", "projectId": project_id, "note": note }),
+        json!({ "type": "note_kept", "projectId": project_id, "note": note }),
     )
     .await;
     let nid = note["id"].as_str().unwrap_or(&id).to_string();
@@ -1470,6 +1450,29 @@ async fn finish_need(
     Ok(answer)
 }
 
+/// The person's pause ends with their own click, never with an agent's call.
+async fn action_unhold(
+    svc: &AgentService,
+    input: &Value,
+    caller: &CallerContext,
+) -> Result<ToolResponse, AgentError> {
+    if !crate::approvals::asks_person(caller) {
+        return action_hold(svc, input, false).await;
+    }
+    let mut refused = ToolResponse::error(
+        "yours",
+        "The person paused kino, and only their own click lets it go on.",
+    )
+    .with_next("Tell them in one line what waits. status, look and check work meanwhile.");
+    refused.data["question"] = crate::signal::question(
+        "kino is paused. Let the agent go on?",
+        json!({ "action": "unhold" }),
+        None,
+        json!({ "hold": true }),
+    );
+    Ok(refused)
+}
+
 async fn action_hold(
     svc: &AgentService,
     input: &Value,
@@ -1542,6 +1545,7 @@ async fn action_approval_decision(
                 crate::approvals::run_approved(svc, entry)
             })
             .await?;
+        crate::approvals::tell_agent(svc, &record).await;
         let event = emit_project_event(
             svc,
             project_id,
@@ -1552,39 +1556,40 @@ async fn action_approval_decision(
             }),
         )
         .await;
-        return Ok(ToolResponse::ok(
-            json!({ "approval": record }),
-            match record.result.as_ref().filter(|_| allow) {
-                Some(ran) => format!("Approved approval {id}. {}", ran.text),
-                None if allow => format!("Approved approval {id}."),
-                None => format!("Rejected approval {id}."),
-            },
-        )
-        .with_events(vec![event]));
+        let text = match &record.result {
+            Some(result) if result.is_error => {
+                format!("Approved {id}, but it did not run: {}", result.text)
+            }
+            Some(ran) if allow => format!("Approved approval {id}. {}", ran.text),
+            _ if allow => format!("Approved approval {id}."),
+            _ => format!("Rejected approval {id}."),
+        };
+        return Ok(ToolResponse::ok(json!({ "approval": record }), text).with_events(vec![event]));
     }
 
-    // Fallback: resolve a project checkpoint stop (S1, S2, ...).
+    // Else a checkpoint stop (C1, or S1 of an older kino), answered as the app's card does.
+    let state = svc.agent_state().read(project_id).await?;
+    let find = |state: &kino_store::AgentState| {
+        let named = |round: &&Value| {
+            round["id"]
+                .as_str()
+                .is_some_and(|own| own.eq_ignore_ascii_case(id))
+        };
+        state.stops.iter().find(named).cloned()
+    };
+    let not_found = || AgentError::NotFound(format!("No approval or stop \"{id}\"."));
+    find(&state).ok_or_else(not_found)?;
+    let decision = match (allow, note_str.trim().is_empty()) {
+        (false, _) => StopDecision::Reject,
+        (true, true) => StopDecision::Approve,
+        (true, false) => StopDecision::ApproveWithNotes,
+    };
+    crate::stops::answer_in_app(svc, project_id, id, decision, note_str, caller)
+        .await
+        .map_err(AgentError::InvalidInput)?;
+    let state = svc.agent_state().read(project_id).await?;
+    let updated_stop = find(&state).ok_or_else(not_found)?;
     let status_val = if allow { "approved" } else { "rejected" };
-    let updated_stop = svc
-        .agent_state()
-        .update(project_id, |state| {
-            let stop = state.stops.iter_mut().find(|s| {
-                s.get("id")
-                    .and_then(Value::as_str)
-                    .is_some_and(|sid| sid.eq_ignore_ascii_case(id))
-            })?;
-            let now = Utc::now().to_rfc3339();
-            if let Some(map) = stop.as_object_mut() {
-                map.insert("status".to_string(), json!(status_val));
-                map.insert("answeredAt".to_string(), json!(now));
-                if !note_str.is_empty() {
-                    map.insert("note".to_string(), json!(note_str));
-                }
-            }
-            Some(stop.clone())
-        })
-        .await?
-        .ok_or_else(|| AgentError::NotFound(format!("No approval or stop \"{id}\".")))?;
 
     let event = emit_project_event(
         svc,
@@ -1618,26 +1623,10 @@ async fn action_clear_stop(
     let cleared = svc
         .agent_state()
         .update(project_id, |state| {
-            let now = Utc::now().to_rfc3339();
-            let mut count = 0usize;
-            for stop in &mut state.stops {
-                let is_open = stop.get("status").and_then(Value::as_str) == Some("open");
-                let matches_id = target.as_deref().is_none_or(|t| {
-                    stop.get("id")
-                        .and_then(Value::as_str)
-                        .is_some_and(|sid| sid.eq_ignore_ascii_case(t))
-                });
-                if is_open && matches_id {
-                    if let Some(map) = stop.as_object_mut() {
-                        map.insert("status".to_string(), json!("cleared"));
-                        map.insert("clearedAt".to_string(), json!(now));
-                    }
-                    count += 1;
-                }
-            }
-            count
+            crate::stops::clear_stops(state, target.as_deref())
         })
-        .await?;
+        .await?
+        .map_err(AgentError::InvalidInput)?;
 
     let event = emit_project_event(
         svc,
@@ -1770,7 +1759,7 @@ async fn action_brief(
             let (step, next, data) = answer(state);
             let text = saved_text(state, &changes, &step, &video);
             let origin = state.extra.get("origin").cloned();
-            Ok::<_, crate::brief_save::Refusal>((text, next, data, state.brief.clone(), origin))
+            Ok::<_, crate::refusal::Refusal>((text, next, data, state.brief.clone(), origin))
         })
         .await?;
     let (text, next, mut data, brief, origin) = match saved {
@@ -1795,7 +1784,7 @@ async fn action_brief(
 }
 
 /// A refused brief save, with the original's code and details (closest, lines, example).
-pub(crate) fn refusal_response(refused: crate::brief_save::Refusal) -> ToolResponse {
+pub(crate) fn refusal_response(refused: crate::refusal::Refusal) -> ToolResponse {
     let mut response = ToolResponse::error(&refused.code, &refused.message);
     for (key, value) in refused.details {
         response.data[key] = value;
@@ -1860,13 +1849,15 @@ async fn action_tries(
         let doc = entry.as_ref().map(|e| e.document.as_ref());
         let state = svc.agent_state().read(project_id).await?;
         let rejections = crate::tries::read_taste_rejections(svc, &state);
-        let (options, has_ops, dur) = crate::footage_compose::synthesize_sound_auditions(
-            svc,
-            doc,
-            &state,
-            &rejections,
-            input,
-        )?;
+        let (options, has_ops, dur, not_placed) =
+            Box::pin(crate::footage_compose::synthesize_sound_auditions(
+                svc,
+                doc,
+                &state,
+                &rejections,
+                input,
+            ))
+            .await?;
         let question = input
             .get("question")
             .or_else(|| input.get("prompt"))
@@ -1941,11 +1932,11 @@ async fn action_tries(
             json!({ "projectId": project_id, "round": round }),
             if rendering {
                 format!(
-                    "Created sound audition round {id}: {q} Its 3 contrasting audio directions render in the background; look {{mode:\"try\"}} inspects them."
+                    "Created sound audition round {id}: {q} Its 3 contrasting audio directions render in the background; look {{mode:\"try\"}} inspects them.{not_placed}"
                 )
             } else {
                 format!(
-                    "Created sound audition round {id}: {q} Pick A, B, or C to lock the music energy arc, song moves, and editorial SFX palette before animating."
+                    "Created sound audition round {id}: {q} Pick A, B, or C to lock the music energy arc, song moves, and editorial SFX palette before animating.{not_placed}"
                 )
             },
         )
@@ -1970,15 +1961,17 @@ async fn action_tries(
             .unwrap_or_default();
         let state = svc.agent_state().read(project_id).await?;
         let rejections = crate::tries::read_taste_rejections(svc, &state);
-        let (options, sketch_dur) = crate::footage_compose::synthesize_executable_sketches(
-            svc,
-            doc,
-            &state,
-            &house,
-            &recent_decks,
-            &rejections,
-            input,
-        )?;
+        let (options, sketch_dur, not_placed) =
+            Box::pin(crate::footage_compose::synthesize_executable_sketches(
+                svc,
+                doc,
+                &state,
+                &house,
+                &recent_decks,
+                &rejections,
+                input,
+            ))
+            .await?;
         let question = input
             .get("question")
             .or_else(|| input.get("prompt"))
@@ -2055,7 +2048,7 @@ async fn action_tries(
         return Ok(ToolResponse::ok(
             json!({ "projectId": project_id, "round": round }),
             format!(
-                "Created 3 executable 6s sketches in round {id}: {q} Clips render in the background; inspect them with look {{mode:\"try\"}} before picking.{missing_fonts}"
+                "Created 3 executable 6s sketches in round {id}: {q} Clips render in the background; inspect them with look {{mode:\"try\"}} before picking.{missing_fonts}{not_placed}"
             ),
         )
         .with_next("look {\"mode\":\"try\"}")
@@ -2332,7 +2325,7 @@ async fn action_summary(svc: &AgentService, project_id: &str) -> Result<ToolResp
     let open_notes = state
         .notes
         .iter()
-        .filter(|n| n.get("status").and_then(Value::as_str) == Some("open"))
+        .filter(|n| crate::note::is_unread(n))
         .count();
     let pinned_notes = state
         .notes
@@ -2342,7 +2335,7 @@ async fn action_summary(svc: &AgentService, project_id: &str) -> Result<ToolResp
     let open_stops = state
         .stops
         .iter()
-        .filter(|s| s.get("status").and_then(Value::as_str) == Some("open"))
+        .filter(|round| crate::stops::is_unanswered(round))
         .count();
     let open_tries = list_tries(&state)
         .iter()
@@ -2757,4 +2750,55 @@ fn action_crew(
         format!("released {}", freed.join(", "))
     };
     Ok(ToolResponse::ok(json!({ "released": freed }), text))
+}
+
+#[cfg(test)]
+mod call_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `clear_stop` and the summary see the stop that waits for the person, and nothing clears
+    /// it: else an agent could pass the gate that stop holds.
+    #[tokio::test]
+    async fn clear_stop_closes_an_old_open_stop_and_never_one_that_waits() {
+        let dir = std::env::temp_dir().join(format!("kino-clear-{}", uuid::Uuid::new_v4()));
+        let svc = AgentService::open(crate::ServiceConfig::new(&dir)).expect("open");
+        svc.agent_state()
+            .update("p1", |state| {
+                state.stops = vec![
+                    json!({ "id": "S1", "kind": "checkpoint", "status": "open" }),
+                    json!({ "id": "C1", "kind": "rough", "status": "waiting", "question": "",
+                        "askedAt": "", "rev": 1, "shown": ["S1"] }),
+                ];
+            })
+            .await
+            .expect("stops");
+        let agent = CallerContext::for_channel("mcp");
+        let summary = handle_notes(
+            &svc,
+            &json!({ "project": "p1", "action": "summary" }),
+            &agent,
+        )
+        .await
+        .expect("summary");
+        assert_eq!(summary.data["openStops"], 2);
+        let clear = json!({ "project": "p1", "action": "clear_stop", "id": "C1" });
+        let refused = handle_notes(&svc, &clear, &agent).await.expect_err("waits");
+        assert!(
+            refused.to_string().contains("Approve with note or Redo"),
+            "{refused}"
+        );
+        // With no id it still closes the stop an older kino left, and the waiting one stays.
+        let all = json!({ "project": "p1", "action": "clear_stop" });
+        let cleared = handle_notes(&svc, &all, &agent).await.expect("clear");
+        assert_eq!(cleared.data["cleared"], 1);
+        let state = svc.agent_state().read("p1").await.expect("state");
+        assert_eq!(state.stops[0]["status"], "cleared");
+        assert_eq!(state.stops[1]["status"], "waiting");
+        // Nothing left that clears: the answer says who the waiting one is for.
+        assert!(handle_notes(&svc, &all, &agent).await.is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

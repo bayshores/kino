@@ -61,4 +61,41 @@ mod tests {
         assert_eq!(bundled_tool(Path::new("/usr/bin/kino"), "ffmpeg"), None);
         std::fs::remove_dir_all(root).unwrap();
     }
+
+    /// A plain "ffmpeg" works in a terminal and fails in the Mac app, so no code may use one.
+    /// Tests may: they run where the tools are on `PATH`.
+    #[test]
+    fn every_ffmpeg_call_asks_media_tool() {
+        fn scan(dir: &Path, found: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if path.is_dir() {
+                    if name != "tests" && name != "target" {
+                        scan(&path, found);
+                    }
+                } else if name.ends_with(".rs") && !name.ends_with("tests.rs") {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    let code = text.split("#[cfg(test)]\nmod ").next().unwrap_or_default();
+                    for (at, line) in code.lines().enumerate() {
+                        if ["ffmpeg", "ffprobe"]
+                            .iter()
+                            .any(|tool| line.contains(&format!("Command::new(\"{tool}\")")))
+                        {
+                            found.push(format!("{}:{}", path.display(), at + 1));
+                        }
+                    }
+                }
+            }
+        }
+        let mut found = Vec::new();
+        scan(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join(".."),
+            &mut found,
+        );
+        assert!(
+            found.is_empty(),
+            "use kino_schema::tools::media_tool: {found:?}"
+        );
+    }
 }

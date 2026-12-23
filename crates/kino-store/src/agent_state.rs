@@ -17,7 +17,7 @@ use crate::atomic::{
 };
 use crate::error::{StoreError, StoreResult};
 use crate::lock::KeyedSerialQueue;
-use crate::perf::global_perf_counters;
+use crate::perf::{OwnCounters, PerfCounters};
 
 pub const TURN_GAP_MS: u64 = 2 * 60 * 1000;
 pub const MAX_TURNS: usize = 200;
@@ -286,6 +286,7 @@ pub struct AgentStateStore {
     state_queues: Arc<KeyedSerialQueue>,
     event_queues: Arc<KeyedSerialQueue>,
     decks_queue: Arc<KeyedSerialQueue>,
+    counters: OwnCounters,
 }
 
 impl AgentStateStore {
@@ -315,7 +316,13 @@ impl AgentStateStore {
             state_queues: Arc::new(KeyedSerialQueue::new()),
             event_queues: Arc::new(KeyedSerialQueue::new()),
             decks_queue: Arc::new(KeyedSerialQueue::new()),
+            counters: OwnCounters::default(),
         }
+    }
+
+    /// What this store alone has written.
+    pub fn counters(&self) -> &OwnCounters {
+        &self.counters
     }
 
     pub fn projects_dir(&self) -> &Path {
@@ -470,7 +477,7 @@ impl AgentStateStore {
                 let next_text = serde_json::to_string(&draft)?;
                 let target = self.state_file_path(&pid);
                 if next_text != prev_text {
-                    global_perf_counters().inc_state_writes();
+                    self.counters.count(PerfCounters::inc_state_writes);
                     write_atomic_fast(&target, next_text.as_bytes(), FILE_MODE)?;
 
                     if draft.deck != state.deck {
@@ -953,13 +960,7 @@ pub struct HouseFingerprint {
 }
 
 fn parse_hex_rgb(hex: &str) -> Option<(f32, f32, f32)> {
-    let clean = hex.trim().trim_start_matches('#');
-    if clean.len() != 6 {
-        return None;
-    }
-    let r = u8::from_str_radix(&clean[0..2], 16).ok()? as f32 / 255.0;
-    let g = u8::from_str_radix(&clean[2..4], 16).ok()? as f32 / 255.0;
-    let b = u8::from_str_radix(&clean[4..6], 16).ok()? as f32 / 255.0;
+    let [r, g, b, _] = kino_schema::color::hex_rgba(hex.trim())?.map(|c| f32::from(c) / 255.0);
     Some((r, g, b))
 }
 

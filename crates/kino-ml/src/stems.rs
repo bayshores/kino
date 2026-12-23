@@ -205,11 +205,8 @@ pub fn stem_cache_paths(data_dir: &Path, key: &str) -> Result<StemCachePaths, Ml
     })
 }
 
-/// Writes a 48 kHz stereo 16-bit PCM WAV atomically via a `.tmp` staging file.
+/// Writes a 48 kHz stereo 16-bit PCM WAV atomically into one of kino's cache folders.
 pub fn write_stereo_wav_pcm16(path: &Path, stem: &StereoStem) -> Result<(), MlError> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
     let frames = stem.frames();
     let channels: u16 = 2;
     let bits_per_sample: u16 = 16;
@@ -245,9 +242,7 @@ pub fn write_stereo_wav_pcm16(path: &Path, stem: &StereoStem) -> Result<(), MlEr
         bytes.extend_from_slice(&r.to_le_bytes());
     }
 
-    let tmp_path = path.with_extension("wav.tmp");
-    fs::write(&tmp_path, &bytes)?;
-    fs::rename(&tmp_path, path)?;
+    kino_store::atomic::write_atomic_fast(path, &bytes, kino_store::atomic::FILE_MODE)?;
     Ok(())
 }
 

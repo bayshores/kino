@@ -4,7 +4,7 @@
 //!
 //! Plain data in, plain data out: [`plan_edit`] takes measured-clip JSON and produces a
 //! deterministic plan JSON (`crates/kino-parity/tests/footage_plan_parity.rs` checks frozen
-//! fixtures). `footage.rs` retains the legacy typed entrypoints for existing callers.
+//! fixtures).
 
 // `!(x > 0.0)` is the original's own test and is true for NaN, which `x <= 0.0` is not.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
@@ -13,25 +13,21 @@ pub mod burned;
 pub mod burned_text;
 pub mod cards;
 pub mod cue_shows;
-pub mod cuts;
+pub(crate) mod cuts;
 pub mod face_parts;
-pub mod input;
-pub mod json;
+pub(crate) mod input;
+pub(crate) mod json;
 pub mod layout;
-pub mod lines;
-pub mod moments;
+pub(crate) mod lines;
+pub(crate) mod moments;
 pub mod ops;
 pub mod pace;
-pub mod plan;
+pub(crate) mod plan;
 pub mod ref_pace;
 pub mod treatments;
 
 pub use ops::{footage_cues, footage_ops, suffix_footage_ops};
 pub use plan::{plan_edit, plan_edit_with_card_lines};
-pub use treatments::{
-    EXPANDED_ACCENTS, EXPANDED_TYPE_PAIRS, PaletteSpec, edit_style_with_grammar,
-    footage_brand_with_direction, palette_for_world, resolve_palette,
-};
 
 use std::cmp::Ordering;
 

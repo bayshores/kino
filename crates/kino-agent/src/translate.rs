@@ -10,20 +10,21 @@ use std::collections::BTreeMap;
 use kino_anim::effects::{effect_definition, effects};
 use kino_anim::{PRESETS, PROGRAM_EFFECT, preset_definitions};
 use kino_blocks::scene::moves::sheet_named;
-use kino_ops::ENGINE_OPERATION_TYPES;
 use kino_schema::{Document, EasingSpec, LayerType};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use crate::blocks_bridge::{BLOCK_OP_TYPES, is_block_op};
-use crate::doc_ops::DOC_OP_TYPES;
 use crate::layer_span;
+use crate::layout_ops::{place_op, place_refused, split_place};
 use crate::op_fields::{
     LAYER_PROPERTY_NAMES, expand_outline_glow, layer_property_problem, op_field_problem,
     unknown_layer_properties, unknown_op_fields,
 };
+use crate::op_list::{
+    LayersNamed, Runner, all_known_ops, has_a_scene, layers_named, op_alias, runner, to_snake_case,
+};
 use crate::refs::{RefKind, RefResolver, WorksOn, closest, looks_like};
-use crate::scene_ops::{self, SCENE_OP_TYPES, is_scene_op};
+use crate::scene_ops;
 
 /// A refusal for layer properties kino has no field for.
 fn unknown_properties_error(
@@ -362,128 +363,6 @@ pub struct TranslationResult {
     pub reserved_codes: BTreeMap<String, String>,
 }
 
-const NO_SCENE_OPS: &[&str] = &[
-    "rename_project",
-    "update_project",
-    "waive_check",
-    "unwaive_check",
-    "add_scene",
-    "set_cues",
-    "set_data",
-    "set_code",
-    "add_sequence",
-    "deal_deck",
-];
-
-const ONE_LAYER_OPS: &[&str] = &[
-    "delete_layer",
-    "add_animation",
-    "convert_to_shape",
-    "outline_text",
-    "ungroup_layer",
-    "remove_mask",
-    "detach_component",
-];
-
-const LIST_LAYER_OPS: &[&str] = &[
-    "place",
-    "align",
-    "snap",
-    "distribute",
-    "stack",
-    "fit",
-    "align_layers",
-    "group_layers",
-    "create_mask",
-    "move_layers",
-    "duplicate_layers",
-    "update_layers",
-    "set_layer_flags",
-];
-
-/// Every op `edit` takes, in order of name.
-pub(crate) fn all_known_ops() -> Vec<String> {
-    let mut ops: Vec<String> = ENGINE_OPERATION_TYPES
-        .iter()
-        .chain(BLOCK_OP_TYPES.iter())
-        .chain(DOC_OP_TYPES.iter())
-        .chain(SCENE_OP_TYPES.iter())
-        .chain(crate::reach_ops::REACH_OP_TYPES.iter())
-        .chain(crate::kit_ops::KIT_OP_TYPES.iter())
-        .chain(crate::track_op::FOOTAGE_OP_TYPES.iter())
-        .chain(crate::stage_op::STAGE_OP_TYPES.iter())
-        .map(|s| (*s).to_string())
-        .collect();
-    ops.sort();
-    ops.dedup();
-    ops
-}
-
-/// The op a word names: an op's own name in any spelling, or another word for it.
-pub(crate) fn known_op(word: &str) -> Option<String> {
-    let snake = to_snake_case(word);
-    all_known_ops()
-        .into_iter()
-        .find(|op| *op == snake)
-        .or_else(|| op_alias(&snake).map(|(op, _)| op.to_string()))
-}
-
-fn to_snake_case(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len() + 4);
-    let mut prev_lower_or_digit = false;
-    for ch in raw.trim().chars() {
-        if ch == '-' || ch == ' ' {
-            if !out.ends_with('_') {
-                out.push('_');
-            }
-            prev_lower_or_digit = false;
-        } else if ch.is_ascii_uppercase() {
-            if prev_lower_or_digit && !out.ends_with('_') {
-                out.push('_');
-            }
-            out.push(ch.to_ascii_lowercase());
-            prev_lower_or_digit = false;
-        } else {
-            out.push(ch.to_ascii_lowercase());
-            prev_lower_or_digit = ch.is_ascii_lowercase() || ch.is_ascii_digit();
-        }
-    }
-    out
-}
-
-fn op_alias(snake: &str) -> Option<(&'static str, Option<&'static str>)> {
-    match snake {
-        "add_text" | "add_title" | "add_label" => Some(("add_layer", Some("text"))),
-        "add_rectangle" | "add_rect" | "add_box" | "add_shape" | "add_square" => {
-            Some(("add_layer", Some("rectangle")))
-        }
-        "add_ellipse" | "add_circle" | "add_oval" => Some(("add_layer", Some("ellipse"))),
-        "add_star" => Some(("add_layer", Some("star"))),
-        "add_path" | "add_line" => Some(("add_layer", Some("path"))),
-        "add_image" | "add_picture" | "add_photo" | "add_logo" => {
-            Some(("add_layer", Some("image")))
-        }
-        "add_video" => Some(("add_layer", Some("video"))),
-        "add_audio" | "add_music" | "add_sound" => Some(("add_layer", Some("audio"))),
-        "add_group" => Some(("add_layer", Some("group"))),
-        "create_layer" | "new_layer" => Some(("add_layer", None)),
-        "animate" | "add_anim" | "create_animation" => Some(("add_animation", None)),
-        "edit_layer" | "modify_layer" | "change_layer" | "set_layer" | "set_text"
-        | "update_text" | "edit_text" => Some(("update_layer", None)),
-        "remove_layer" | "delete_layers" | "remove_layers" => Some(("delete_layer", None)),
-        "edit_animation" | "modify_animation" => Some(("update_animation", None)),
-        "remove_animation" => Some(("delete_animation", None)),
-        "create_scene" | "new_scene" => Some(("add_scene", None)),
-        "remove_scene" => Some(("delete_scene", None)),
-        "edit_scene" | "set_scene" => Some(("update_scene", None)),
-        "generate_captions" | "auto_captions" | "add_subtitles" => Some(("add_captions", None)),
-        "duplicate_layer" | "duplicate" | "copy_layer" => Some(("duplicate_layers", None)),
-        "group" => Some(("group_layers", None)),
-        "ungroup" => Some(("ungroup_layer", None)),
-        _ => None,
-    }
-}
-
 /// Map friendly layer-type synonyms (`"circle"`, `"box"`, `"photo"`) to canonical `LayerType` strings.
 pub fn layer_type_from_word(word: &str) -> Option<&'static str> {
     match word.trim().to_ascii_lowercase().as_str() {
@@ -622,108 +501,6 @@ fn font_weight_from_word(val: &Value) -> Option<f64> {
         "black" | "heavy" => Some(900.0),
         other => other.parse::<f64>().ok(),
     }
-}
-
-fn is_known_layer_prop(key: &str) -> bool {
-    matches!(
-        key,
-        "id" | "name"
-            | "parentId"
-            | "x"
-            | "y"
-            | "z"
-            | "width"
-            | "height"
-            | "rotation"
-            | "scaleX"
-            | "scaleY"
-            | "skewX"
-            | "skewY"
-            | "anchor"
-            | "rotateX"
-            | "rotateY"
-            | "perspective"
-            | "opacity"
-            | "fill"
-            | "fillEnabled"
-            | "stroke"
-            | "strokeWidth"
-            | "strokeAlign"
-            | "radius"
-            | "cornerRadii"
-            | "donut"
-            | "sweep"
-            | "startAngle"
-            | "spikes"
-            | "starThickness"
-            | "visible"
-            | "locked"
-            | "lockAspect"
-            | "blur"
-            | "backgroundBlur"
-            | "glass"
-            | "blendMode"
-            | "isMask"
-            | "isMaskGroup"
-            | "maskInvert"
-            | "maskMode"
-            | "clipContent"
-            | "aboveLetterbox"
-            | "shadow"
-            | "shadows"
-            | "strokes"
-            | "text"
-            | "textStyleRanges"
-            | "fontFamily"
-            | "fontSource"
-            | "fontSize"
-            | "fontWeight"
-            | "fontStyle"
-            | "bold"
-            | "italic"
-            | "lineHeight"
-            | "letterSpacing"
-            | "textAlign"
-            | "verticalAlign"
-            | "textResize"
-            | "textCase"
-            | "kerning"
-            | "ligatures"
-            | "tabularNumbers"
-            | "jitter"
-            | "textLoop"
-            | "axes"
-            | "material"
-            | "camera"
-            | "procedural"
-            | "textPath"
-            | "depthCut"
-            | "stand"
-            | "flat"
-            | "stemMix"
-            | "audioLead"
-            | "audioTrail"
-            | "audioFx"
-            | "mediaInterpolation"
-            | "mediaPitch"
-            | "mediaMotionBlur"
-            | "path"
-            | "fillRule"
-            | "pathBounds"
-            | "src"
-            | "mediaStart"
-            | "mediaDuration"
-            | "mediaOffset"
-            | "mediaFreeze"
-            | "mediaSourceDuration"
-            | "volume"
-            | "mediaSpeed"
-            | "mediaReverse"
-            | "role"
-            | "script"
-            | "inputs"
-            | "values"
-    )
 }
 
 fn layer_prop_alias(key: &str) -> Option<&'static str> {
@@ -1324,6 +1101,75 @@ fn kind_as_effect(effect: &str, obj: &Map<String, Value>) -> Option<(&'static st
     Some((kind, whole))
 }
 
+/// The ops that carry animations or text effects, whose `range` times the letters.
+/// `apply_text_effect` is not one: it names a saved effect and takes no `range`.
+const ANIMATING_OPS: [&str; 6] = [
+    "add_animation",
+    "update_animation",
+    "update_animations",
+    "add_layer",
+    "update_layer",
+    "update_layers",
+];
+
+/// The word of a `range` that names no preset and says nothing else: it would time no letter.
+fn unknown_range(range: &Value) -> Option<&str> {
+    let items = range
+        .as_array()
+        .map_or(std::slice::from_ref(range), Vec::as_slice);
+    let unknown = items
+        .iter()
+        .find(|item| !kino_anim::has_text_range(Some(item)))?;
+    unknown.as_str().or_else(|| unknown["preset"].as_str())
+}
+
+/// The same for a `range` further in: an entry of `animations`, or a text effect's `in`.
+fn unknown_range_inside(value: &Value) -> Option<&str> {
+    match value {
+        Value::Object(map) => map.iter().find_map(|(key, inner)| match key.as_str() {
+            "range" => unknown_range(inner),
+            // The project's own values.
+            "data" | "parameters" => None,
+            _ => unknown_range_inside(inner),
+        }),
+        Value::Array(items) => items.iter().find_map(unknown_range_inside),
+        _ => None,
+    }
+}
+
+/// The refusal of an op with a misspelled range preset; it names the closest real one.
+fn unknown_range_error(
+    index: usize,
+    op_type: &str,
+    obj: &Map<String, Value>,
+    trailing_animations: &[Value],
+) -> Option<TranslationError> {
+    if !ANIMATING_OPS.contains(&op_type) {
+        return None;
+    }
+    let own = obj.get("range").and_then(unknown_range);
+    let mut sent = obj.values().chain(trailing_animations);
+    let word = own.or_else(|| sent.find_map(unknown_range_inside))?;
+    let names = kino_anim::RANGE_PRESETS.map(String::from);
+    let near = closest(word, &names, 1);
+    // A fix takes the place of the whole `range`: of a list or an object it would drop the rest.
+    let one_word = own.is_some() && obj.get("range").is_some_and(Value::is_string);
+    Some(TranslationError {
+        index,
+        op_type: Some(op_type.to_string()),
+        message: format!(
+            "Unknown range \"{word}\", so the letters would not be timed. A range is {}, or your own {{shape, start, end, offset}}.",
+            names.join(", ")
+        ),
+        fix_hint: None,
+        suggested_fix: (near.first())
+            .filter(|_| one_word)
+            .map(|name| json!({ "range": name })),
+        suggestions: near,
+        example: None,
+    })
+}
+
 /// Shape the fields of one `add_animation` (or one entry of `add_layer {animations:[...]}`).
 ///
 /// A named preset or effect stays as named, so the engine builds it with its own movement,
@@ -1908,7 +1754,7 @@ fn reshape_raw(raw: &Value, fixes: &mut Vec<String>, known: &[String]) -> Vec<Va
         .to_string();
 
     // List ops given a single `layer` string -> `layers: [layer]`.
-    if LIST_LAYER_OPS.contains(&op_type.as_str())
+    if layers_named(&op_type) == Some(LayersNamed::List)
         && let Some(Value::String(single)) = obj.get("layer").cloned()
         && !obj.contains_key("layers")
         && !obj.contains_key("layerIds")
@@ -1919,7 +1765,7 @@ fn reshape_raw(raw: &Value, fixes: &mut Vec<String>, known: &[String]) -> Vec<Va
     }
 
     // Single-layer ops given `layers: [...]` -> fan out into N ops.
-    if ONE_LAYER_OPS.contains(&op_type.as_str())
+    if layers_named(&op_type) == Some(LayersNamed::One)
         && !obj.contains_key("layer")
         && !obj.contains_key("layerId")
         && let Some(list) = obj
@@ -2147,27 +1993,6 @@ fn said_once(lines: Vec<String>) -> Vec<String> {
         .collect()
 }
 
-/// `add_layer {place: {below: "title", gap: 24}}`: the op without it, and what it says.
-fn split_place(mut op: Value, kind: &str) -> (Value, Option<Value>) {
-    if kind != "add_layer" {
-        return (op, None);
-    }
-    let own = op.as_object_mut().and_then(|o| o.remove("place"));
-    let inner = (op.get_mut("properties").and_then(Value::as_object_mut))
-        .and_then(|properties| properties.remove("place"));
-    (op, own.or(inner))
-}
-
-/// The `place` op for the layer `made`.
-fn place_op(place: Value, made: Option<Value>) -> Result<Value, String> {
-    let Value::Object(mut place) = place else {
-        return Err("it is an object.".to_string());
-    };
-    place.insert("type".to_string(), json!("place"));
-    place.insert("layers".to_string(), json!([made.unwrap_or_default()]));
-    Ok(Value::Object(place))
-}
-
 /// Translate a list of ergonomic agent operations and collect ALL validation errors across the
 /// batch instead of failing fast on the first invalid op.
 pub fn translate_operations_all(
@@ -2198,7 +2023,7 @@ pub fn translate_operations_all(
             .map_or(std::slice::from_ref(raw_op), |m| &m[..]);
         let shaped_list: Vec<Value> = raw_list
             .iter()
-            .flat_map(|raw_op| reshape_raw(raw_op, &mut fixes, &known))
+            .flat_map(|raw_op| reshape_raw(raw_op, &mut fixes, known))
             .collect();
         for shaped in shaped_list {
             let word = |key: &str| {
@@ -2215,7 +2040,7 @@ pub fn translate_operations_all(
                 doc,
                 resolver,
                 default_scene_id,
-                &known,
+                known,
                 &mut cutouts,
                 &mut fixes,
                 raw_idx,
@@ -2229,7 +2054,7 @@ pub fn translate_operations_all(
                                 doc,
                                 resolver,
                                 default_scene_id,
-                                &known,
+                                known,
                                 &mut cutouts,
                                 &mut fixes,
                                 raw_idx,
@@ -2238,18 +2063,7 @@ pub fn translate_operations_all(
                             .map_err(|err| err.message)
                         }) {
                             Ok(placed) => emitted.extend(placed),
-                            Err(message) => errors.push(TranslationError {
-                                index: raw_idx,
-                                op_type: Some(op.clone()),
-                                message: format!("place: {message}"),
-                                fix_hint: Some(
-                                    "place: {below: \"title\", gap: 24}, or {slot: \"top-right\"}."
-                                        .to_string(),
-                                ),
-                                suggestions: Vec::new(),
-                                example: None,
-                                suggested_fix: None,
-                            }),
+                            Err(message) => errors.push(place_refused(raw_idx, &op, &message)),
                         }
                     }
                     let count = emitted.len();
@@ -2418,7 +2232,8 @@ fn translate_one_op(
         }
     }
 
-    if crate::reach_ops::is_reach_op(&op_type) {
+    let runs = runner(&op_type);
+    if runs.is_some_and(Runner::reaches) {
         crate::reach_ops::prepare(&mut obj, resolver, default_scene_id).map_err(|message| {
             TranslationError {
                 index: raw_idx,
@@ -2439,7 +2254,7 @@ fn translate_one_op(
         return Ok(out_ops);
     }
 
-    if is_scene_op(&op_type) {
+    if runs == Some(Runner::Scene) {
         let refused = |(message, suggestions): (String, Vec<String>)| TranslationError {
             index: raw_idx,
             op_type: Some(op_type.clone()),
@@ -2568,7 +2383,10 @@ fn translate_one_op(
             .collect();
 
         for k in extra_keys {
-            if is_known_layer_prop(&k)
+            // Animations of a layer that is there have an op of their own, named below.
+            if (LAYER_PROPERTY_NAMES.contains(&k.as_str()) && k != "animations")
+                || k == "bold"
+                || k == "italic"
                 || layer_prop_alias(&k).is_some()
                 || k == "pos"
                 || k == "position"
@@ -2949,7 +2767,7 @@ fn translate_one_op(
             }
         })?;
         obj.insert("sceneId".to_string(), Value::String(resolved));
-    } else if !NO_SCENE_OPS.contains(&op_type.as_str()) {
+    } else if has_a_scene(&op_type) {
         let fallback = inferred_scene
             .or_else(|| {
                 if !default_scene_id.is_empty() {
@@ -2970,8 +2788,11 @@ fn translate_one_op(
         obj.insert("sceneId".to_string(), Value::String(fallback));
     }
 
-    // place, align, snap, distribute, stack and fit: their fields, and within/into as a slot or a layer.
-    if crate::layout_ops::is_layout_op(&op_type) {
+    // place {on, of} names its video; the layout ops (place, align, snap, distribute, stack, fit)
+    // their fields, and within/into as a slot or a layer.
+    if crate::face_place::is_on_face(&obj) {
+        resolve_known(obj.get_mut("of"), RefKind::Layer, resolver);
+    } else if runs == Some(Runner::Layout) {
         crate::layout_ops::prepare(&mut obj, resolver).map_err(|message| TranslationError {
             index: raw_idx,
             op_type: Some(op_type.clone()),
@@ -2983,6 +2804,10 @@ fn translate_one_op(
             example: None,
             suggested_fix: None,
         })?;
+    }
+
+    if let Some(refused) = unknown_range_error(raw_idx, &op_type, &obj, &trailing_animations) {
+        return Err(refused);
     }
 
     // Fix animation payload on `add_animation` / `update_animation`.
@@ -3158,9 +2983,7 @@ fn translate_one_op(
                 resolver.mark_removed(RefKind::Animation, aid);
             }
         }
-        _ => {
-            let _ = is_block_op(&op_type);
-        }
+        _ => {}
     }
 
     out_ops.push(Value::Object(obj));
@@ -3287,6 +3110,55 @@ mod tests {
         );
         let front = json!({ "type": "reorder_layer", "layers": ["a", "b"], "to": "front" });
         assert_eq!(placed(front.clone()), front);
+    }
+
+    #[test]
+    fn a_misspelled_range_preset_is_refused_with_the_closest_name() {
+        let mut doc = kino_schema::create_document();
+        let mut scene = kino_schema::create_scene_with_id("s1");
+        scene.layers.push(kino_schema::create_layer_with_id(
+            kino_schema::LayerType::Text,
+            "l1",
+        ));
+        let fade = json!({ "kind": "in", "id": "a1", "name": "Fade", "start": 0, "duration": 1,
+            "easing": "linear", "from": { "opacity": 0 }, "to": { "opacity": 1 } });
+        let fade = serde_json::from_value(fade).expect("animation");
+        scene.layers[0].animations.push(fade);
+        doc.scenes.push(scene);
+        let codes = crate::refs::assign_codes(&Default::default(), &doc, &Default::default());
+        let sent = |op: Value| {
+            let mut resolver = RefResolver::new(&doc, &codes);
+            translate_operations_all(&doc, &mut resolver, "s1", &[op]).map(|_| ())
+        };
+        let with = |range: Value| json!({ "op": "add_animation", "layer": "l1", "preset": "preset-fade", "unit": "letters", "range": range });
+        let errors = sent(with(json!("typewritter"))).expect_err("no such preset");
+        assert!(errors[0].message.contains("typewritter"), "{errors:?}");
+        assert_eq!(errors[0].suggestions[0], "typewriter");
+        assert_eq!(
+            errors[0].suggested_fix,
+            Some(json!({ "range": "typewriter" }))
+        );
+        // A fix would take the place of the whole range, so only a range of one word gets one.
+        for op in [
+            with(json!([{ "preset": "centre-out" }, "wave"])),
+            with(json!({ "preset": "centre-out", "smoothness": 0.2 })),
+            json!({ "op": "update_animation", "animation": "a1", "range": "centre-out" }),
+            json!({ "op": "update_animations", "animationIds": ["a1"],
+                "properties": { "range": "centre-out" } }),
+            json!({ "op": "update_animations", "animationIds": ["a1"],
+                "patch": { "range": "centre-out" } }),
+            json!({ "op": "add_layer", "layerType": "text", "text": "Hi",
+                "animations": [{ "preset": "preset-fade", "range": "center_out" }] }),
+        ] {
+            let errors = sent(op).expect_err("no such preset");
+            assert_eq!(errors[0].suggestions[0], "center-out", "{errors:?}");
+            assert_eq!(errors[0].suggested_fix, None, "{errors:?}");
+        }
+        for name in kino_anim::RANGE_PRESETS {
+            assert!(kino_anim::has_text_range(Some(&json!(name))), "{name}");
+            assert!(sent(with(json!(name))).is_ok(), "{name}");
+        }
+        assert!(sent(with(json!({ "preset": "mine", "end": [0, 1] }))).is_ok());
     }
 
     #[test]
@@ -3530,6 +3402,12 @@ mod tests {
         assert_eq!(props.get("fontStyle"), Some(&json!("italic")));
         assert!(!props.contains_key("bold"));
         assert!(!props.contains_key("italic"));
+        // Every field a layer has may stand beside the op's own, as in `properties`.
+        let mut trim_resolver = RefResolver::new(&doc, &codes);
+        let line = json!({ "op": "add_layer", "layerType": "path", "strokeEnd": 0.5, "dash": [4] });
+        let trimmed = translate_operations_all(&doc, &mut trim_resolver, "s1", &[line]);
+        let trimmed = trimmed.expect("a stroke's trim and dash are fields");
+        assert_eq!(trimmed.operations[0]["properties"]["strokeEnd"], json!(0.5));
 
         let mut false_resolver = RefResolver::new(&doc, &codes);
         let false_res = translate_operations_all(

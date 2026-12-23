@@ -14,12 +14,12 @@ pub struct Pace {
     pub line: &'static str,
 }
 
-pub const PROMO: Pace = Pace {
+pub(crate) const PROMO: Pace = Pace {
     beats: 2.0,
     hero: 5.5,
     line: "promo pace: about 2 beats a shot, one hero hold up to 5.5 s",
 };
-pub const VELOCITY: Pace = Pace {
+pub(crate) const VELOCITY: Pace = Pace {
     beats: 1.0,
     hero: 5.5,
     line: "velocity pace: 1 beat a shot",
@@ -29,7 +29,7 @@ pub const VELOCITY: Pace = Pace {
 /// `PACE_NAMES`: the paces compose {footage} takes.
 pub const PACE_NAMES: [&str; 2] = ["promo", "velocity"];
 
-pub fn pace_named(name: &str) -> Option<Pace> {
+pub(crate) fn pace_named(name: &str) -> Option<Pace> {
     match name {
         "promo" => Some(PROMO),
         "velocity" => Some(VELOCITY),
@@ -37,7 +37,7 @@ pub fn pace_named(name: &str) -> Option<Pace> {
     }
 }
 
-pub const FREE_BEAT: f64 = 0.6;
+pub(crate) const FREE_BEAT: f64 = 0.6;
 const DEFAULT_BEATS_PER_BAR: i64 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -69,7 +69,7 @@ fn arc_hash(mut x: u32) -> u32 {
 ///
 /// Reads `song_shape` sections, local onset density, and seeded motifs so that no two consecutive
 /// 2-bar phrases share the same inter-cut beat spacing.
-pub fn solve_rhythm_arc(input: &RhythmArcInput<'_>) -> Vec<Phrase> {
+pub(crate) fn solve_rhythm_arc(input: &RhythmArcInput<'_>) -> Vec<Phrase> {
     let Some(base) = pace_named(input.pace).map(|p| p.beats) else {
         return Vec::new();
     };
@@ -218,7 +218,7 @@ pub fn solve_rhythm_arc(input: &RhythmArcInput<'_>) -> Vec<Phrase> {
 }
 
 /// `phrasePlan(pace, count)`: deterministic 2-bar phrase-varying rhythm arc.
-pub fn phrase_plan(pace: &str, count: i64) -> Vec<Phrase> {
+pub(crate) fn phrase_plan(pace: &str, count: i64) -> Vec<Phrase> {
     let seed = if pace == "velocity" { 2 } else { 1 };
     solve_rhythm_arc(&RhythmArcInput {
         pace,
@@ -232,7 +232,7 @@ pub fn phrase_plan(pace: &str, count: i64) -> Vec<Phrase> {
 }
 
 /// `rateAt(phrases, at)`: {beats, until}.
-pub fn rate_at(phrases: &[Phrase], at: i64) -> Option<(f64, i64)> {
+pub(crate) fn rate_at(phrases: &[Phrase], at: i64) -> Option<(f64, i64)> {
     phrases
         .iter()
         .find(|p| at >= p.from && at < p.to)
@@ -241,7 +241,7 @@ pub fn rate_at(phrases: &[Phrase], at: i64) -> Option<(f64, i64)> {
 }
 
 /// `runsOf(lengths, beat)`: [{beats, count}].
-pub fn runs_of(lengths: &[f64], beat: f64) -> Vec<(Option<f64>, usize)> {
+pub(crate) fn runs_of(lengths: &[f64], beat: f64) -> Vec<(Option<f64>, usize)> {
     let mut runs: Vec<(Option<f64>, usize)> = Vec::new();
     for length in lengths {
         let beats = whole(length / beat);
@@ -254,7 +254,7 @@ pub fn runs_of(lengths: &[f64], beat: f64) -> Vec<(Option<f64>, usize)> {
     runs
 }
 
-pub fn runs_json(runs: &[(Option<f64>, usize)]) -> J {
+pub(crate) fn runs_json(runs: &[(Option<f64>, usize)]) -> J {
     J::Arr(
         runs.iter()
             .map(|(beats, count)| J::obj([("beats", J::from(*beats)), ("count", J::from(*count))]))
@@ -266,7 +266,7 @@ const ENERGY_SPREAD: f64 = 12.0;
 const REST_MOST: f64 = 4.0;
 
 /// `sectionBeats(energy)`.
-pub fn section_beats(energy: f64) -> [f64; 2] {
+pub(crate) fn section_beats(energy: f64) -> [f64; 2] {
     if energy >= 2.0 / 3.0 {
         [1.0, 2.0]
     } else if energy >= 1.0 / 3.0 {
@@ -374,7 +374,7 @@ pub struct PlayWindow<'a> {
 }
 
 /// `songSections(shape, {offset, curve, to, scale})` (no `plays`: the song plays straight).
-pub fn song_sections(
+pub(crate) fn song_sections(
     shape: &Value,
     offset: f64,
     curve: &[f64],
@@ -554,7 +554,7 @@ pub fn song_sections_played(
 const DENSE_HITS: usize = 3;
 const BURST_BEATS: [usize; 2] = [4, 8];
 const BURST_RATIO: f64 = 1.75;
-pub const BURST_SHOT: f64 = 0.1;
+pub(crate) const BURST_SHOT: f64 = 0.1;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Passage {
@@ -576,7 +576,7 @@ impl Passage {
 }
 
 /// `burstPassages(hits, beatTimes, song)`.
-pub fn burst_passages(hits: &[f64], beat_times: &[f64], song: &Song) -> Vec<Passage> {
+pub(crate) fn burst_passages(hits: &[f64], beat_times: &[f64], song: &Song) -> Vec<Passage> {
     if beat_times.len() < 2 || hits.is_empty() {
         return Vec::new();
     }
@@ -646,7 +646,7 @@ pub fn burst_passages(hits: &[f64], beat_times: &[f64], song: &Song) -> Vec<Pass
 }
 
 /// `accentTimes(downbeats, {from, to, ending, quiet})`.
-pub fn accent_times(
+pub(crate) fn accent_times(
     downbeats: &[f64],
     from: f64,
     to: f64,

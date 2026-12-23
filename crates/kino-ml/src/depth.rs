@@ -279,13 +279,7 @@ pub fn depth_cache_path(data_dir: &Path, key: &str) -> Result<PathBuf, MlError> 
 /// Atomically writes a [`DepthMap`] to `<data_dir>/cache/depth/<key>.bin`.
 pub fn save_depth_cache(data_dir: &Path, key: &str, depth: &DepthMap) -> Result<PathBuf, MlError> {
     let path = depth_cache_path(data_dir, key)?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let tmp_path = path.with_extension("bin.tmp");
-    let bytes = depth.to_bytes();
-    fs::write(&tmp_path, &bytes)?;
-    fs::rename(&tmp_path, &path)?;
+    kino_store::atomic::write_atomic_fast(&path, &depth.to_bytes(), kino_store::atomic::FILE_MODE)?;
     Ok(path)
 }
 
@@ -841,6 +835,23 @@ mod tests {
             }
         }
         rgba
+    }
+
+    #[test]
+    fn two_saves_of_one_key_at_once_both_land() {
+        let dir = std::env::temp_dir().join(format!("kino-depth-race-{}", std::process::id()));
+        let depth = DepthMap::new(64, 64, vec![0.5; 64 * 64]).unwrap();
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    for _ in 0..20 {
+                        save_depth_cache(&dir, "same", &depth).unwrap();
+                    }
+                });
+            }
+        });
+        assert!(load_depth_cache(&dir, "same").unwrap().is_some());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

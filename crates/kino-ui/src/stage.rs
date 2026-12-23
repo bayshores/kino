@@ -1,8 +1,7 @@
 //! Morphing Stage ("Your video") dispatcher and Live Stage renderer.
 //!
 //! Dispatches across all five automatic stage states (`NewVideo`, `Live`, `Decision`,
-//! `Reference`, `Storyboard`). The `Live` state is one dark rounded panel that the video
-//! fills, with a glass transport bar floating inside its bottom edge.
+//! `Reference`, `Storyboard`). The `Live` state is the video with the transport row under it.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -13,12 +12,11 @@ use gpui::{
     img, prelude::*, px,
 };
 
+use crate::cinema::ButtonSize;
 use crate::components::{
-    CrystalTone, OpticalMaterial, compact_button, crystal_button, liquid_glass_sheet,
-    optical_drop_shadows, optical_surface_backdrop, voice_banner,
+    OpticalMaterial, liquid_glass_sheet, optical_surface_backdrop, voice_banner,
 };
-use crate::decision::render_decision_with_focus;
-use crate::new_video::render_new_video_with_motion;
+use crate::decision::render_decision;
 use crate::reach::Reach;
 use crate::reference::render_reference;
 use crate::state::{AppState, NewVideoPopover, StageMode, TogglePlay, UndoTurn, format_moment};
@@ -45,17 +43,11 @@ pub enum StageEvent {
     TogglePlay,
     /// Show the film over the whole window.
     FullScreen,
-    StepFrame(i32),
     SeekFraction(f64),
-    ToggleLoop,
-    ToggleSafeArea,
-    ToggleGrid,
-    ToggleBounds,
     Undo,
     ConfirmUndo,
     CancelUndo,
     CancelRender,
-    ReleaseHold,
     AddFrameNote,
     MarkGoodFrame,
     MarkBadFrame,
@@ -69,7 +61,6 @@ pub enum StageEvent {
     ToggleHomeTool(String),
     /// Open Home's tools page, or close it when it is open.
     OpenHomeTools,
-    CycleFormat,
     AttachFile,
     RemoveAttachment(usize),
     ToggleNewVideoPopover(NewVideoPopover),
@@ -98,6 +89,8 @@ pub enum StageEvent {
     DismissUnlockBanner,
     PickDecisionOption(usize),
     WatchDecisionOption(usize),
+    /// A button of the filming screen.
+    SteerShoot(kino_agent::shoot_screen::ShootButton),
     ApproveDecision {
         with_note: bool,
     },
@@ -155,10 +148,7 @@ pub struct StageOptions {
     pub pin_armed: bool,
     pub shot_note_draft: Option<String>,
     pub shot_note_focused: bool,
-    pub decision_note_focused: bool,
     pub redo_popover_t: f32,
-    pub new_video_popover_t: f32,
-    pub ambient_surface: Option<AnyElement>,
     /// Told the size the picture is laid out at, so the frame is drawn that sharp.
     pub frame_size: Rc<Cell<(f32, f32)>>,
     /// Told where the picture's top left corner sits inside the stage.
@@ -170,27 +160,6 @@ pub struct StageOptions {
     /// The word that plays over the stage while something new begins (`stage_word.rs`).
     pub word: Option<(crate::lettering::Word, crate::lettering::Ink)>,
     pub on_event: Option<StageEventHandler>,
-}
-
-/// Computes the largest `(frame_w, frame_h)` fitting a project's aspect ratio inside
-/// `(stage_w, max_frame_h)` while keeping crisp integer-rounded pixel dimensions.
-pub fn compute_video_frame_size(
-    stage_w: f32,
-    max_frame_h: f32,
-    project_w: u32,
-    project_h: u32,
-) -> (f32, f32) {
-    let safe_w = stage_w.max(160.0);
-    let safe_h = max_frame_h.max(90.0);
-    let aspect = (project_w.max(1) as f32) / (project_h.max(1) as f32);
-
-    let width_limited_h = safe_w / aspect;
-    if width_limited_h <= safe_h {
-        (safe_w.floor(), width_limited_h.floor().max(90.0))
-    } else {
-        let height_limited_w = (safe_h * aspect).min(safe_w);
-        (height_limited_w.floor().max(120.0), safe_h.floor())
-    }
 }
 
 /// Where the picture sits inside a `frame_w` x `frame_h` frame (it is fitted whole, centered):
@@ -208,29 +177,6 @@ pub fn picture_rect(
         (frame_w, frame_w / aspect)
     };
     ((frame_w - w) / 2.0, (frame_h - h) / 2.0, w, h)
-}
-
-/// Primary Morphing Stage entry point used by `shell.rs` and headless snapshot harnesses.
-pub fn render_stage(
-    state: &AppState,
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
-    stage_w: f32,
-    stage_h: f32,
-    video_image: Option<Arc<RenderImage>>,
-) -> AnyElement {
-    render_stage_with_options(
-        state,
-        theme,
-        fonts,
-        stage_w,
-        stage_h,
-        video_image,
-        StageOptions {
-            window_w: stage_w.max(Geometry::BREAKPOINT_WIDE),
-            ..StageOptions::default()
-        },
-    )
 }
 
 /// Full Morphing Stage entry point supporting safe-area/grid overlays, live `surface()`
@@ -251,27 +197,8 @@ pub fn render_stage_with_options(
     };
 
     match state.stage_mode {
-        StageMode::NewVideo => {
-            let popover_t = if options.new_video_popover_t > 0.0 {
-                options.new_video_popover_t
-            } else if state.new_video_popover != NewVideoPopover::None {
-                1.0
-            } else {
-                0.0
-            };
-            render_new_video_with_motion(
-                state,
-                theme,
-                fonts,
-                stage_w,
-                stage_h,
-                options.ambient_surface,
-                false,
-                popover_t,
-                None,
-                options.on_event.as_ref(),
-            )
-        }
+        // Home is its own page (`shell_home.rs`), so the stage has nothing to show.
+        StageMode::NewVideo => div().into_any_element(),
         _ if state.stage_shows_video() => render_live_stage(
             state,
             theme,
@@ -285,14 +212,13 @@ pub fn render_stage_with_options(
         StageMode::Live | StageMode::Decision(_) => {
             let pad = mode_panel_pad(&options);
             mode_panel(stage_w, stage_h, pad)
-                .child(render_decision_with_focus(
+                .child(render_decision(
                     state,
                     theme,
                     fonts,
                     stage_w - 2.0 * pad - 2.0,
                     stage_h - pad - MODE_PANEL_TOP - 2.0,
                     video_image,
-                    options.decision_note_focused,
                     options.on_event.as_ref(),
                 ))
                 .into_any_element()
@@ -568,16 +494,7 @@ pub fn render_live_stage(
     panel = panel.child(crate::motion::presence_keep(
         "voice-caption",
         caption,
-        move |caption, t| {
-            render_voice_caption(
-                caption,
-                &dark_theme,
-                caption_w,
-                caption_left,
-                caption_top,
-                t,
-            )
-        },
+        move |caption, t| render_voice_caption(caption, caption_w, caption_left, caption_top, t),
     ));
 
     if state.redo_popover_open {
@@ -678,7 +595,6 @@ fn caption_mark(
 
 fn render_voice_caption(
     caption: VoiceCaption,
-    theme: &KinoTheme,
     most_w: f32,
     left: f32,
     top_base: f32,
@@ -689,10 +605,6 @@ fn render_voice_caption(
         working,
         held,
     } = caption;
-    let mat = OpticalMaterial::LiquidGlass {
-        sheet: false,
-        over_stage: true,
-    };
     // Eases in with a small drop from above and leaves the same way.
     let top = top_base - crate::motion::MotionSpec::ITEM_RISE_PX * (1.0 - t);
     let mode = if held {
@@ -700,66 +612,32 @@ fn render_voice_caption(
     } else {
         crate::components::MeterMode::Working
     };
-    if crate::theme::matte_look() {
-        return div()
-            .absolute()
-            .left(px(left))
-            .top(px(top))
-            .opacity(t)
-            .max_w(px(most_w.min(520.0)))
-            .h(px(26.0))
-            .px(px(9.0))
-            .rounded(px(6.0))
-            .bg(hexa(0x00000099))
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(8.0))
-            .child(caption_mark("voice-meter", working, 14.0, move || {
-                crate::components::status_meter(mode, hex(0xf3f5f9))
-            }))
-            .child(
-                div()
-                    .min_w(px(0.0))
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
-                    .text_size(px(12.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(hexa(0xf3f5f9d9))
-                    .child(crate::motion::text_swap("voice-words", headline).spoken()),
-            );
-    }
     div()
         .absolute()
         .left(px(left))
         .top(px(top))
         .opacity(t)
         .max_w(px(most_w.min(520.0)))
-        .h(px(34.0))
-        .px(px(13.0))
-        .rounded(px(999.0))
-        .shadow(optical_drop_shadows(mat, false, theme))
+        .h(px(26.0))
+        .px(px(9.0))
+        .rounded(px(6.0))
+        .bg(hexa(0x00000099))
         .flex()
         .flex_row()
         .items_center()
         .gap(px(8.0))
-        .child(optical_surface_backdrop(mat, 999.0, theme))
-        .child(caption_mark(
-            "voice-meter-glass",
-            working,
-            14.0,
-            move || crate::components::status_meter(mode, hex(crate::cinema::SILVER)),
-        ))
+        .child(caption_mark("voice-meter", working, 14.0, move || {
+            crate::components::status_meter(mode, hex(0xf3f5f9))
+        }))
         .child(
             div()
                 .min_w(px(0.0))
                 .overflow_hidden()
                 .text_ellipsis()
                 .whitespace_nowrap()
-                .text_size(px(12.5))
+                .text_size(px(12.0))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(hex(0xe5ecf6))
+                .text_color(hexa(0xf3f5f9d9))
                 .child(crate::motion::text_swap("voice-words", headline).spoken()),
         )
 }
@@ -1102,17 +980,12 @@ fn render_pinned_notes_overlay(
                     .px(px(8.0))
                     .py(px(3.0))
                     .rounded(px(999.0))
-                    .shadow(optical_drop_shadows(
-                        OpticalMaterial::AuroFlow(CrystalTone::Sapphire),
-                        false,
-                        theme,
-                    ))
                     .text_color(theme.sapphire_ink)
                     .font_family(ui_sans)
                     .text_size(px(11.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(optical_surface_backdrop(
-                        OpticalMaterial::AuroFlow(CrystalTone::Sapphire),
+                        OpticalMaterial::AuroFlow,
                         999.0,
                         theme,
                     ))
@@ -1369,8 +1242,7 @@ fn render_transport_row(
         ))
 }
 
-/// 1-Tap Redo Liquid Glass Popover anchored cleanly above `Redo beat` without floating
-/// awkwardly inside the middle of the video frame.
+/// The `Redo beat` menu, above its button.
 fn render_redo_popover(
     state: &AppState,
     theme: &KinoTheme,
@@ -1389,41 +1261,28 @@ fn render_redo_popover(
         .items_center()
         .gap(px(6.0));
 
-    for (idx, reason) in reasons.iter().enumerate() {
+    for reason in reasons {
         let cb = on_event.cloned();
-        let text = (*reason).to_string();
         chips = chips.child(
-            crystal_button(
-                ("stage-redo-reason", idx),
-                *reason,
-                CrystalTone::Neutral,
-                34.0,
-                theme,
-            )
-            .px(px(12.0))
-            .on_click(move |_, _, _| {
-                if let Some(h) = &cb {
-                    h(StageEvent::RedoWithReason(text.clone()));
-                }
-            }),
+            crate::cinema::button(format!("redo-{reason}"), reason, theme)
+                .size(ButtonSize::Small)
+                .on_click(move |_, _, _| {
+                    if let Some(h) = &cb {
+                        h(StageEvent::RedoWithReason(reason.to_string()));
+                    }
+                }),
         );
     }
 
     let say_cb = on_event.cloned();
     chips = chips.child(
-        crystal_button(
-            "stage-redo-say-why",
-            "Write a note...",
-            CrystalTone::Amber,
-            34.0,
-            theme,
-        )
-        .px(px(13.0))
-        .on_click(move |_, _, _| {
-            if let Some(h) = &say_cb {
-                h(StageEvent::RedoSayWhy);
-            }
-        }),
+        crate::cinema::button("stage-redo-say-why", "Write a note...", theme)
+            .size(ButtonSize::Small)
+            .on_click(move |_, _, _| {
+                if let Some(h) = &say_cb {
+                    h(StageEvent::RedoSayWhy);
+                }
+            }),
     );
 
     let anchor_bottom = transport_row_h + 10.0 + (1.0 - t) * 6.0;
@@ -1465,68 +1324,44 @@ pub fn build_voice_trailing(
     theme: &KinoTheme,
     on_event: Option<&StageEventHandler>,
 ) -> Option<AnyElement> {
+    // Without a handler (tests), undo goes out as an action.
+    let small = |id: &'static str, label: &'static str, event: StageEvent, undoes: bool| {
+        let on_event = on_event.cloned();
+        crate::cinema::button(id, label, theme)
+            .size(ButtonSize::Small)
+            .on_click(move |_, window, cx| match &on_event {
+                Some(handler) => handler(event.clone()),
+                None if undoes => window.dispatch_action(Box::new(UndoTurn), cx),
+                None => {}
+            })
+    };
     if state.voice.active_render.is_some() {
-        let cb = on_event.cloned();
-        let btn = compact_button("voice-cancel-render", "Cancel", false, theme).on_click(
-            move |_ev, _window, _cx| {
-                if let Some(handler) = &cb {
-                    handler(StageEvent::CancelRender);
-                }
-            },
+        let cancel = small(
+            "voice-cancel-render",
+            "Cancel",
+            StageEvent::CancelRender,
+            false,
         );
-        return Some(btn.into_any_element());
+        return Some(cancel.into_any_element());
     }
-
     if state.voice.inline_confirm_prompt.is_some() {
-        let confirm_cb = on_event.cloned();
-        let cancel_cb = on_event.cloned();
-        let confirm_btn = crystal_button(
-            "voice-confirm-undo",
-            "Undo",
-            CrystalTone::Amber,
-            Geometry::BTN_COMPACT_H,
-            theme,
-        )
-        .on_click(move |_ev, window, cx| {
-            if let Some(handler) = &confirm_cb {
-                handler(StageEvent::ConfirmUndo);
-            } else {
-                window.dispatch_action(Box::new(UndoTurn), cx);
-            }
-        });
-        let cancel_btn = compact_button("voice-cancel-undo", "Cancel", false, theme).on_click(
-            move |_ev, _window, _cx| {
-                if let Some(handler) = &cancel_cb {
-                    handler(StageEvent::CancelUndo);
-                }
-            },
-        );
+        let confirm = small("voice-confirm-undo", "Undo", StageEvent::ConfirmUndo, true)
+            .glow(theme.err)
+            .lit(0.5);
+        let cancel = small("voice-cancel-undo", "Cancel", StageEvent::CancelUndo, false);
         return Some(
             div()
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap(px(Geometry::GAP))
-                .child(confirm_btn)
-                .child(cancel_btn)
+                .child(confirm)
+                .child(cancel)
                 .into_any_element(),
         );
     }
-
-    if state.voice.can_undo {
-        let cb = on_event.cloned();
-        let undo_btn =
-            compact_button("voice-undo", "Undo", false, theme).on_click(move |_ev, window, cx| {
-                if let Some(handler) = &cb {
-                    handler(StageEvent::Undo);
-                } else {
-                    window.dispatch_action(Box::new(UndoTurn), cx);
-                }
-            });
-        return Some(undo_btn.into_any_element());
-    }
-
-    None
+    let undo = || small("voice-undo", "Undo", StageEvent::Undo, true);
+    (state.voice.can_undo).then(|| undo().into_any_element())
 }
 
 #[cfg(test)]

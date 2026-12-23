@@ -14,6 +14,7 @@ use kino_schema::{Layer, LayerType, Scene};
 use serde_json::{Value, json};
 
 use crate::board_look::sec;
+use crate::numbers::round;
 
 /// A window under this share (%) of the file's width is narrow.
 const NARROW_WINDOW: f64 = 40.0;
@@ -52,11 +53,6 @@ pub(crate) struct CropCounts {
     pub parts: usize,
     pub unseen: usize,
     pub part_names: Vec<String>,
-}
-
-fn round(value: f64, places: i32) -> f64 {
-    let scale = 10f64.powi(places);
-    (value * scale).round() / scale
 }
 
 /// The share (0 to 1) of `area` ([x, y, w, h]) inside `bounds` ([x0, y0, x1, y1]) (insideShare).
@@ -528,7 +524,7 @@ fn js_number(value: f64) -> String {
     if value.is_nan() {
         "NaN".to_string()
     } else {
-        crate::board_look::num(value)
+        crate::numbers::num(value)
     }
 }
 

@@ -15,9 +15,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use kino_agent::approval_mode::{release_waiting, set_approval_mode};
-use kino_agent::chat::{ChatRole, ChatRunState};
+use kino_agent::chat::{ChatRole, ChatRunState, QueuedClaim, QueuedMessage};
 use kino_agent::check::handle_check;
 use kino_agent::connections::{ConnectOutcome, ConnectionManager, Connections};
+use kino_agent::look::ShotPicturePainter;
 use kino_agent::media_import::import_for_project;
 use kino_agent::provider_models::{BinaryKey, ModelCache, ask_models, now_secs};
 use kino_agent::providers::{
@@ -26,7 +27,7 @@ use kino_agent::providers::{
 };
 use kino_agent::ready::resolve_login_path;
 use kino_agent::setup::{SetupClient, SetupOptions, SingleClient, home_data_dir};
-use kino_agent::stops::{AnsweredOn, StopDecision, dashboard_answer, parse_stops, waiting_stop};
+use kino_agent::stops::{StopDecision, StopStatus, answer_in_app, parse_stops, waiting_stop};
 use kino_agent::tries::list_tries;
 use kino_agent::{AgentError, AgentService, CallerContext, ToolVerb};
 use kino_platform::{
@@ -44,24 +45,55 @@ use kino_store::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::io::AsyncWriteExt;
 use tokio::sync::{broadcast, mpsc};
 
-use crate::approval_words::approval_question;
+use crate::approval_words::{approval_question, may_always_allow};
 use crate::lanes::{HeldPart, SpokenLine, TimelineLanes};
 use crate::notices::{NoticeChange, NoticeSource, NoticeStep, NoticeView, Notices};
 use crate::state::{
-    ActiveRender, ActivityTurn, AppScreen, AppState, CREW_RECENT_SHOWN, ChatMessage, CheckSeverity,
+    ActiveRender, ActivityTurn, AppState, CREW_RECENT_SHOWN, ChatMessage, CheckSeverity,
     CrewCallChip, CrewMember, DecisionKind, DecisionOption, DecisionPayload, DecisionTarget,
-    DockLayout, DrawerTab, FoundRef, InspectedFrame, InstalledStagePack, LayerKind, MaterialNeed,
-    MediaItem, NeedOption, NeedsItem, NewVideoPopover, NoteFile, NoteRow, NoteStatus, NotesView,
-    OverlayState, PinnedStageNote, PlanProgress, PlanStepItem, ProjectMeta, ProjectsFilter,
-    QualityCheck, QueuedChatItem, REACTION_MARK_LAG_SECS, ReactionKind, ReactionMark, RenderRecord,
-    SavedRefView, SceneSummary, SettingsState, ShareLinkItem, StageBackgroundMode, StageMode,
-    StageMotionMode, StopCheckpoint, StoppedEdit, StoryboardShot, StudyingView, TimelineLayer,
-    ToolCallItem, ViewerComment, VoiceState, WorkStep, approval_mode_name, format_moment,
-    format_short_time,
+    DockLayout, FilmedVideo, FoundRef, InspectedFrame, InstalledStagePack, LayerKind, MaterialNeed,
+    MediaItem, NeedOption, NeedsItem, NoteFile, NoteRow, NoteStatus, NotesView, OpenVideo,
+    PinnedStageNote, PlanProgress, PlanStepItem, ProjectMeta, QualityCheck, QueuedChatItem,
+    REACTION_MARK_LAG_SECS, ReactionKind, ReactionMark, RenderRecord, SavedRefView, SceneSummary,
+    SettingsState, ShareLinkItem, StageBackgroundMode, StageMode, StageMotionMode, StopCheckpoint,
+    StoppedEdit, StoryboardShot, StudyingView, TimelineLayer, ToolCallItem, ViewerComment,
+    VoiceState, WorkStep, approval_mode_name, format_moment, format_short_time,
 };
 use crate::theme::{ThemeMode, ThemePreference};
+
+mod chat;
+mod connections;
+mod decisions;
+mod engine_call;
+mod notes;
+mod projects;
+mod recorder;
+mod renders;
+mod settings;
+mod shares;
+mod shoot;
+mod stage_packs;
+mod storage;
+mod swarm;
+mod timeline;
+mod updates;
+
+pub(crate) use chat::with_frame_tag;
+use chat::{AgentStart, Outgoing};
+use connections::{ConnectionJob, ConnectionWork};
+use decisions::{AnswerWork, answer_decision_live, release_beside};
+use engine_call::ask_engine;
+pub use renders::RenderOutcome;
+use renders::{cancel_render, forward_render_event, start_render};
+use settings::build_synced_settings;
+pub use settings::{
+    read_panel_sizes, read_permissions_prefs, read_whats_new_seen, save_panel_sizes,
+    save_permissions_prefs, save_whats_new_seen,
+};
+use updates::start_updater;
 
 /// Maximum queued `LiveEvent` items buffered before dropping oldest unread events.
 const MAX_QUEUED_EVENTS: usize = 256;
@@ -184,7 +216,12 @@ pub enum UiCommand {
         /// The file to write, without a format's ending; `None` writes into kino's own folder.
         out: Option<String>,
     },
-    CancelRender,
+    /// Stops the render the window shows: `job_id`, or while that is not known yet (empty) the
+    /// one that runs for `project_id`.
+    CancelRender {
+        job_id: String,
+        project_id: String,
+    },
     /// Answers one waiting question. An answer whose `target` no longer waits is refused.
     AnswerDecision {
         target: DecisionTarget,
@@ -381,8 +418,6 @@ impl NoteActionKind {
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorkspaceSyncPayload {
     pub projects: Vec<ProjectMeta>,
-    /// Folder names in the order agents made them.
-    pub folders: Vec<String>,
     pub active_project: Option<ProjectMeta>,
     pub layers: Vec<TimelineLayer>,
     /// The open video's spoken sentences, read once per revision.
@@ -426,6 +461,8 @@ pub struct WorkspaceSyncPayload {
     pub recording_secs: Option<u64>,
     /// Live snapshot of the screen recorder (active/paused/clock/marks/last saved).
     pub recording_snapshot: kino_agent::recorder::RecordingSnapshot,
+    /// kino films a web page for the open video.
+    pub filming: Option<kino_agent::shoot_screen::ShootScreen>,
     /// Provider key that owns the active chat thread (`claude-code`, `codex`, `agy`).
     pub active_chat_provider: Option<String>,
     /// True when the active chat thread holds a CLI resume session id.
@@ -448,7 +485,6 @@ pub struct WorkspaceSyncPayload {
     pub stop_on_color: bool,
     pub stop_on_sound: bool,
     pub selected_agent_app: String,
-    pub export_encoder: String,
     pub export_preset: String,
     pub synced_settings: SettingsState,
     /// The saved mode: Ask, or Auto.
@@ -472,18 +508,33 @@ impl WorkspaceSyncPayload {
     /// Applies this live workspace snapshot onto an existing `AppState` without discarding
     /// local UI navigation state unless a project opened, closed, or entered a decision gate.
     pub fn apply_to(&self, state: &mut AppState) {
+        let project = self.active_project.as_ref();
+        let switched_project = project.is_none_or(|open| open.id != state.project.id);
+        if switched_project {
+            state.video =
+                project.map_or_else(OpenVideo::empty, |open| OpenVideo::opened(open.clone()));
+        }
         state.projects = self.projects.clone();
-        state.folders = self.folders.clone();
         state.held = self.held;
         state.approval_mode = self.approval_mode;
-        state.agent_missing = self.agent_missing.clone();
-        state.recording = self.recording_secs.is_some() || self.recording_snapshot.active;
-        state.recording_elapsed_secs = if self.recording_snapshot.active {
-            self.recording_snapshot.elapsed_secs
-        } else {
-            self.recording_secs.unwrap_or(0)
+        let filmed = |screen: &kino_agent::shoot_screen::ShootScreen| FilmedVideo {
+            project: screen.project.clone(),
+            signs_in: screen.now == kino_agent::shoot_screen::ShootNow::SigningIn,
         };
-        state.recorder_snapshot = self.recording_snapshot.clone();
+        state.filmed_video = self.filming.as_ref().map(filmed);
+        state.agent_missing = self.agent_missing.clone();
+        // A clip kino films of a page is the filming screen's, not the recorder's.
+        let own = !self.recording_snapshot.take;
+        let snapshot = own.then(|| self.recording_snapshot.clone());
+        let snapshot = snapshot.unwrap_or_default();
+        let clock = self.recording_secs.filter(|_| own);
+        state.recording = clock.is_some() || snapshot.active;
+        state.recording_elapsed_secs = if snapshot.active {
+            snapshot.elapsed_secs
+        } else {
+            clock.unwrap_or(0)
+        };
+        state.recorder_snapshot = snapshot;
         state.active_chat_provider = self.active_chat_provider.clone();
         state.active_chat_has_session = self.active_chat_has_session;
         state.active_chat_message_count = self.active_chat_message_count;
@@ -515,46 +566,33 @@ impl WorkspaceSyncPayload {
         state.settings.stop_on_color = self.stop_on_color;
         state.settings.stop_on_sound = self.stop_on_sound;
         state.settings.selected_agent_app = self.selected_agent_app.clone();
-        state.settings.export_encoder = self.export_encoder.clone();
         state.settings.export_preset = self.export_preset.clone();
         state.studying = self.studying.clone();
         if let Some(url) = &self.last_created_share_url {
             state.share_last_created_url = Some(url.clone());
         }
 
-        if let Some(proj) = &self.active_project {
-            let switched_project = state.project.id != proj.id;
-            let prev_selected_layers: Vec<String> = if switched_project {
-                Vec::new()
-            } else {
-                state
-                    .layers
-                    .iter()
-                    .filter(|l| l.selected)
-                    .map(|l| l.id.clone())
-                    .collect()
-            };
-            let prev_selected_shots: Vec<String> = if switched_project {
-                Vec::new()
-            } else {
-                state
-                    .storyboard
-                    .iter()
-                    .filter(|s| s.selected)
-                    .map(|s| s.id.clone())
-                    .collect()
-            };
-            let prev_shot_notes: HashMap<String, String> = if switched_project {
-                HashMap::new()
-            } else {
-                state
-                    .storyboard
-                    .iter()
-                    .filter_map(|s| s.note.clone().map(|n| (s.id.clone(), n)))
-                    .collect()
-            };
+        state.crew = self.crew.clone();
+        // Stops waiting in other projects still need the person.
+        state.needs_items = self.needs_items.clone();
+        state.voice = self.voice.clone();
+
+        if let Some(proj) = project {
+            let prev_selected_layers: Vec<String> = (state.layers.iter())
+                .filter(|l| l.selected)
+                .map(|l| l.id.clone())
+                .collect();
+            let prev_selected_shots: Vec<String> = (state.storyboard.iter())
+                .filter(|s| s.selected)
+                .map(|s| s.id.clone())
+                .collect();
+            let prev_shot_notes: HashMap<String, String> = (state.storyboard.iter())
+                .filter_map(|s| s.note.clone().map(|n| (s.id.clone(), n)))
+                .collect();
 
             state.project = proj.clone();
+            let shoot = self.filming.clone();
+            state.filming = shoot.filter(|screen| screen.project == proj.id);
             state.layers = self.layers.clone();
             state.spoken = self.spoken.clone();
             state.held_parts = self.held_parts.clone();
@@ -578,10 +616,8 @@ impl WorkspaceSyncPayload {
             state.chat_messages = self.chat_messages.clone();
             state.queued_messages = self.queued_messages.clone();
             state.activity_turns = self.activity_turns.clone();
-            state.crew = self.crew.clone();
             state.checks = self.checks.clone();
             state.stops = self.stops.clone();
-            state.needs_items = self.needs_items.clone();
             state.notes_view = self.notes_view.clone();
             state.stage_notes = self.stage_notes.clone();
             state.reactions = self.reactions.clone();
@@ -590,7 +626,7 @@ impl WorkspaceSyncPayload {
             state.renders = self.renders.clone();
             state.storyboard = self.storyboard.clone();
             state.cuts = self.cuts.clone();
-            if !switched_project && !state.storyboard.is_empty() {
+            if !state.storyboard.is_empty() {
                 if !prev_selected_shots.is_empty()
                     && state
                         .storyboard
@@ -610,22 +646,12 @@ impl WorkspaceSyncPayload {
                 }
             }
             // A question the window already knows does not pull the person off Home.
-            let known_decision = !switched_project
-                && matches!((&state.decision, &self.decision), (Some(old), Some(new))
+            let known_decision = matches!((&state.decision, &self.decision), (Some(old), Some(new))
                     if old.kind == new.kind && old.question == new.question);
             state.decision = self.decision.clone();
-            state.voice = self.voice.clone();
 
             let max_t = proj.duration_secs.max(0.0);
-            if switched_project {
-                state.open_on_picture(&proj.id, max_t);
-                state.playing = false;
-                state.active_scene_index = 0;
-                // Opening a video shows nothing as new and does not jump to an old change.
-                state.seen_rev = proj.rev;
-                state.followed_rev = proj.rev;
-                state.reviewed_turn = None;
-            } else if state.active_scene_index > 0 {
+            if state.active_scene_index > 0 {
                 // The window follows its own scene; `KinoWorkspaceView` projects it again.
                 state.active_scene_index = state
                     .active_scene_index
@@ -640,57 +666,14 @@ impl WorkspaceSyncPayload {
                 }
                 if !known_decision && state.asks_in_panel() {
                     state.drawer_open = true;
-                    state.drawer_idle_rail = false;
                 }
             } else if matches!(state.stage_mode, StageMode::Decision(_))
                 || (state.stage_mode == StageMode::NewVideo && switched_project)
             {
                 state.stage_mode = StageMode::Live;
                 state.drawer_open = true;
-                state.drawer_idle_rail = false;
             }
         } else {
-            state.project = ProjectMeta {
-                id: String::new(),
-                title: "Untitled video".to_string(),
-                width: 1920,
-                height: 1080,
-                fps: 30,
-                duration_secs: 0.0,
-                rev: 0,
-                updated_label: String::new(),
-                aspect_label: "16:9 1080p".to_string(),
-                trashed: false,
-                folder: None,
-            };
-            state.layers.clear();
-            state.scenes.clear();
-            state.active_scene_index = 0;
-            state.brief_summary.clear();
-            state.plan_steps.clear();
-            state.live_steps.clear();
-            state.desk.clear();
-            state.plan_progress = None;
-            state.chat_messages.clear();
-            state.queued_messages.clear();
-            state.activity_turns.clear();
-            state.crew = self.crew.clone();
-            state.checks = None;
-            state.stops.clear();
-            // Stops waiting in other projects still need the person.
-            state.needs_items = self.needs_items.clone();
-            state.notes_view = NotesView::default();
-            state.stage_notes.clear();
-            state.reactions.clear();
-            state.viewer_comments.clear();
-            state.media.clear();
-            state.renders.clear();
-            state.storyboard.clear();
-            state.cuts.clear();
-            state.decision = None;
-            state.voice = self.voice.clone();
-            state.playhead_secs = 0.0;
-            state.playing = false;
             state.stage_mode = StageMode::NewVideo;
             state.drawer_open = false;
             state.timeline_open = false;
@@ -709,22 +692,25 @@ pub enum LiveEvent {
     StatusFlash(String),
     /// Restores a rewound note's text back into the chat composer and focuses it.
     RestoreDraft(String),
+    /// A message that could not be sent: its words go back into the chat box.
+    MessageBack(String),
     RenderProgress(ActiveRender),
     /// The engine's own count of the render that runs now.
     RenderFrames {
         project_id: String,
+        /// The engine's id of the render, as in `RenderEnded`.
+        job_id: String,
         done: u64,
         total: u64,
         secs_left: Option<u64>,
     },
-    RenderFinished {
-        path: Option<String>,
-        message: String,
+    /// A render ended, of the open video or of another one (`project_id`).
+    RenderEnded {
+        project_id: String,
+        /// The engine's id of the render: two of one video can run at once.
+        job_id: String,
+        outcome: RenderOutcome,
     },
-    /// A render wrote its file: the card with open, show in Finder, size and length.
-    RenderDone(crate::state::RenderDoneCard),
-    /// A render did not save, and why.
-    RenderFailed(crate::state::RenderFailedCard),
     ErrorFlash(String),
     /// Files for the note reached the media of this video.
     NoteFiles {
@@ -810,6 +796,7 @@ pub struct LiveDesktopBridge {
     cmd_tx: mpsc::UnboundedSender<UiCommand>,
     event_rx: Arc<Mutex<VecDeque<LiveEvent>>>,
     notify_tx: broadcast::Sender<()>,
+    shot_painter: ShotPicturePainter,
 }
 
 #[cfg(test)]
@@ -823,6 +810,7 @@ impl LiveDesktopBridge {
         let (notify_tx, _) = broadcast::channel(8);
         (
             Self {
+                shot_painter: ShotPicturePainter::start(service.media()),
                 service,
                 rt,
                 cmd_tx,
@@ -831,6 +819,17 @@ impl LiveDesktopBridge {
             },
             cmd_rx,
         )
+    }
+
+    /// As when the engine says `event`: the window reads what it brings with its next events.
+    pub(crate) async fn hear(&self, event: Value) {
+        let jobs = self.service.render_jobs();
+        forward_render_event(&event, jobs, &self.event_rx, &self.notify_tx).await;
+    }
+
+    /// As when the bridge tells the window `event`.
+    pub(crate) fn tell(&self, event: LiveEvent) {
+        push_event(&self.event_rx, &self.notify_tx, event);
     }
 }
 
@@ -1530,8 +1529,8 @@ impl BridgeRuntimeState {
             frame_cache_used_bytes: directory_size_bytes(&data_dir.join("cache").join("flow")),
             render_cache_used_bytes: directory_size_bytes(&data_dir.join("renders")),
             installed_stage_packs: scan_installed_stage_packs(data_dir),
-            ffmpeg_ok: command_exists_in_path("ffmpeg"),
-            ffprobe_ok: command_exists_in_path("ffprobe"),
+            ffmpeg_ok: media_tool_ready("ffmpeg"),
+            ffprobe_ok: media_tool_ready("ffprobe"),
             gifski_ok: command_exists_in_path("gifski"),
         };
         self.storage_cache = Some(snap.clone());
@@ -1702,7 +1701,7 @@ impl LiveDesktopBridge {
                         // Drain self-emitted service events already accounted for by
                         // handle_ui_command's sync while forwarding any render updates.
                         while let Ok(ev) = agent_events.try_recv() {
-                            forward_render_event(&ev, svc_bg.render_jobs(), &queue_bg, &notify_bg);
+                            forward_render_event(&ev, svc_bg.render_jobs(), &queue_bg, &notify_bg).await;
                             tell_export(&svc_bg, &mut bridge_state, &ev).await;
                         }
                     }
@@ -1713,11 +1712,11 @@ impl LiveDesktopBridge {
                     event_res = agent_events.recv() => {
                         match event_res {
                             Ok(event) => {
-                                forward_render_event(&event, svc_bg.render_jobs(), &queue_bg, &notify_bg);
+                                forward_render_event(&event, svc_bg.render_jobs(), &queue_bg, &notify_bg).await;
                                 tell_export(&svc_bg, &mut bridge_state, &event).await;
                                 // Coalesce bursts of simultaneous service events into one sync.
                                 while let Ok(extra) = agent_events.try_recv() {
-                                    forward_render_event(&extra, svc_bg.render_jobs(), &queue_bg, &notify_bg);
+                                    forward_render_event(&extra, svc_bg.render_jobs(), &queue_bg, &notify_bg).await;
                                     tell_export(&svc_bg, &mut bridge_state, &extra).await;
                                 }
                                 emit_full_sync(&svc_bg, &mut bridge_state, &queue_bg, &notify_bg)
@@ -1740,6 +1739,7 @@ impl LiveDesktopBridge {
         });
 
         Self {
+            shot_painter: ShotPicturePainter::start(service.media()),
             service,
             rt,
             cmd_tx,
@@ -1868,8 +1868,7 @@ impl LiveDesktopBridge {
         };
         let shown = Arc::clone(&document);
         let mut told = Instant::now();
-        let started = kino_agent::look::shot_pictures(
-            self.service.media(),
+        self.shot_painter.paint(
             document,
             move || asks.next(&asked),
             move |ask, answer| {
@@ -1880,9 +1879,6 @@ impl LiveDesktopBridge {
                 }
             },
         );
-        if let Err(error) = started {
-            eprintln!("kino: the shot pictures cannot be made: {error}");
-        }
     }
 
     /// Brings files into the open video's media, beside the command queue: a long clip that has
@@ -1904,9 +1900,12 @@ impl LiveDesktopBridge {
                 _ if count == 0 => {}
                 FilesFor::Media => {}
                 FilesFor::AgentNow => {
-                    let _ = commands.send(UiCommand::SendChat {
+                    // After the turn that runs now, or right away without one.
+                    let _ = commands.send(UiCommand::QueueChat {
                         text: format!("Use these files in this video: {}", named(&added.files)),
                         frame_time: None,
+                        range: None,
+                        spot: None,
                     });
                 }
                 FilesFor::Note => {
@@ -1979,163 +1978,7 @@ pub fn build_clean_empty_state(
         ..SettingsState::default()
     };
 
-    AppState {
-        app_version: env!("CARGO_PKG_VERSION").to_string(),
-        connections: None,
-        screen: AppScreen::YourVideo,
-        stage_mode: StageMode::NewVideo,
-        drawer_tab: DrawerTab::Chat,
-        drawer_open: false,
-        drawer_pinned: false,
-        drawer_idle_rail: false,
-        timeline_open: false,
-        panel_sizes: crate::state::PanelSizes::default(),
-        follow_agent: true,
-        playing: false,
-        playhead_secs: 0.0,
-        held: false,
-        approval_mode: ApprovalMode::Ask,
-        agent_missing: None,
-        recording: false,
-        chat_notes_only: false,
-        shown_mood: None,
-        just_worked: false,
-        activity_raw_calls: false,
-        projects_trash_tab: false,
-        overlay: OverlayState::None,
-        project: ProjectMeta {
-            id: String::new(),
-            title: "Untitled video".to_string(),
-            width: 1920,
-            height: 1080,
-            fps: 30,
-            duration_secs: 0.0,
-            rev: 0,
-            updated_label: String::new(),
-            aspect_label: "16:9 1080p".to_string(),
-            trashed: false,
-            folder: None,
-        },
-        brief_summary: String::new(),
-        plan_steps: Vec::new(),
-        live_steps: Vec::new(),
-        desk: Vec::new(),
-        plan_progress: None,
-        open_steps: std::collections::HashSet::new(),
-        layers: Vec::new(),
-        spoken: Vec::new(),
-        held_parts: Vec::new(),
-        lanes: Default::default(),
-        voice: VoiceState {
-            working: false,
-            headline: "Ready when you are.".to_string(),
-            can_undo: false,
-            inline_confirm_prompt: None,
-            active_render: None,
-            work_started_at_ms: None,
-            work_phase: String::new(),
-        },
-        chat_messages: Vec::new(),
-        queued_messages: Vec::new(),
-        activity_turns: Vec::new(),
-        crew: Vec::new(),
-        checks: None,
-        stops: Vec::new(),
-        media: Vec::new(),
-        renders: Vec::new(),
-        decision: None,
-        reference: None,
-        storyboard: Vec::new(),
-        cuts: Vec::new(),
-        opened_on_picture: false,
-        new_video_prompt: String::new(),
-        new_video_format: "16:9 1080p".to_string(),
-        new_video_aspect: "16:9".to_string(),
-        new_video_resolution: "1080p".to_string(),
-        new_video_fps: 30,
-        new_video_popover: NewVideoPopover::None,
-        agent_model_lists: BTreeMap::new(),
-        new_video_model_app: None,
-        new_video_attachments: Vec::new(),
-        stage_unlock_banner: None,
-        last_stage_edition_id: None,
-        scenes: Vec::new(),
-        active_scene_index: 0,
-        stage_zoom_pct: 100,
-        stage_full_quality: false,
-        stage_maximized: false,
-        recording_elapsed_secs: 0,
-        stage_notes: Vec::new(),
-        reactions: Vec::new(),
-        locked_beats: Vec::new(),
-        redo_popover_open: false,
-        home_vault_open: false,
-        needs_items: Vec::new(),
-        notes_view: NotesView::default(),
-        viewer_comments: Vec::new(),
-        unread_changes_count: 0,
-        seen_rev: 0,
-        reviewed_turn: None,
-        followed_rev: 0,
-        looked_times: Vec::new(),
-        projects: Vec::new(),
-        folders: Vec::new(),
-        render_done: None,
-        render_failed: None,
-        pointed_range: None,
-        pointed_items: Vec::new(),
-        note_files: Vec::new(),
-        pointed_spot: None,
-        projects_filter: ProjectsFilter::Mine,
-        projects_query: String::new(),
-        selected_project_index: 0,
-        activity_filter: String::new(),
-        studying: StudyingView::default(),
-        chat_tools: Vec::new(),
-        tools_open: false,
-        tool_query: String::new(),
-        palette_selected_index: 0,
-        share_role: "Watch".to_string(),
-        share_last_created_url: None,
-        settings,
-        status_flash: None,
-        crash_log: None,
-        whats_new_card: false,
-        permissions: kino_platform::MacPermissionsSnapshot::not_required(),
-        permissions_pending_restart: Vec::new(),
-        permissions_prompt_dismissed: false,
-        permissions_folders_checked: Vec::new(),
-        permissions_can_relaunch: false,
-        permissions_autopilot: false,
-        permissions_active_step: None,
-        permissions_active_folder: None,
-        permissions_hint: None,
-        model_switch_open: false,
-        model_switch_provider: None,
-        model_switch_pending: None,
-        active_chat_provider: None,
-        active_chat_has_session: false,
-        active_chat_message_count: 0,
-        swarm_mode: false,
-        swarm_picker: None,
-        swarm_slots: Vec::new(),
-        swarm_session: None,
-        swarm_expanded_worker: None,
-        swarm_steer_target: None,
-        swarm_strip_dismissed_id: None,
-        recorder_popover_open: false,
-        recorder_snapshot: kino_agent::recorder::RecordingSnapshot::default(),
-        recorder_permission_screen: None,
-        recorder_target_mode: crate::state::RecorderTargetMode::Window,
-        recorder_windows: Vec::new(),
-        recorder_displays: Vec::new(),
-        recorder_selected_target_id: None,
-        recorder_system_audio: true,
-        recorder_mic: false,
-        recorder_name_draft: String::new(),
-        recorder_loading: false,
-        recorder_error: None,
-    }
+    AppState::fresh(settings)
 }
 
 /// Builds a complete live `WorkspaceSyncPayload` and optional active `Document` directly from
@@ -2296,101 +2139,11 @@ fn read_persisted_stage_theme_id(data_dir: &Path) -> Option<String> {
         .filter(|id| !id.trim().is_empty())
 }
 
-/// The newest What's new day the person closed, if any.
-pub fn read_whats_new_seen(data_dir: &Path) -> Option<String> {
-    read_ui_prefs_file(data_dir)?
-        .whats_new_seen
-        .filter(|id| !id.trim().is_empty())
-}
-
-/// Keeps `id` as the newest What's new day the person has seen; the other preferences stay.
-pub fn save_whats_new_seen(data_dir: &Path, id: &str) -> Result<(), String> {
-    let path = data_dir.join("agent").join("ui-prefs.json");
-    let mut prefs = read_ui_prefs_file(data_dir).unwrap_or_default();
-    prefs.whats_new_seen = Some(id.to_string());
-    let bytes = serde_json::to_vec(&prefs).map_err(|e| format!("encode ui-prefs failed: {e}"))?;
-    write_atomic_fast(&path, &bytes, FILE_MODE)
-        .map(|_| ())
-        .map_err(|e| format!("save ui-prefs failed: {e}"))
-}
-
-/// Reads the user's saved editor panel sizes, if any.
-pub fn read_panel_sizes(data_dir: &Path) -> crate::state::PanelSizes {
-    read_ui_prefs_file(data_dir)
-        .and_then(|prefs| prefs.panel_sizes)
-        .unwrap_or_default()
-}
-
-/// Keeps `sizes` in `<data_dir>/agent/ui-prefs.json`; the other preferences stay.
-pub fn save_panel_sizes(data_dir: &Path, sizes: &crate::state::PanelSizes) -> Result<(), String> {
-    let path = data_dir.join("agent").join("ui-prefs.json");
-    let mut prefs = read_ui_prefs_file(data_dir).unwrap_or_default();
-    prefs.panel_sizes = Some(*sizes);
-    let bytes = serde_json::to_vec(&prefs).map_err(|e| format!("encode ui-prefs failed: {e}"))?;
-    write_atomic_fast(&path, &bytes, FILE_MODE)
-        .map(|_| ())
-        .map_err(|e| format!("save ui-prefs failed: {e}"))
-}
-
-/// Reads saved macOS permissions onboarding preferences, if any.
-pub fn read_permissions_prefs(data_dir: &Path) -> PermissionsPrefs {
-    read_ui_prefs_file(data_dir)
-        .and_then(|prefs| prefs.permissions)
-        .unwrap_or_default()
-}
-
-/// Keeps `perms` in `<data_dir>/agent/ui-prefs.json`; the other preferences stay.
-pub fn save_permissions_prefs(data_dir: &Path, perms: &PermissionsPrefs) -> Result<(), String> {
-    let path = data_dir.join("agent").join("ui-prefs.json");
-    let mut prefs = read_ui_prefs_file(data_dir).unwrap_or_default();
-    prefs.permissions = Some(perms.clone());
-    let bytes = serde_json::to_vec(&prefs).map_err(|e| format!("encode ui-prefs failed: {e}"))?;
-    write_atomic_fast(&path, &bytes, FILE_MODE)
-        .map(|_| ())
-        .map_err(|e| format!("save ui-prefs failed: {e}"))
-}
-
 /// The saved "Check automatically" switch for updates (on unless the person turned it off).
 fn read_persisted_auto_check(data_dir: &Path) -> bool {
     read_ui_prefs_file(data_dir)
         .and_then(|prefs| prefs.auto_check_updates)
         .unwrap_or(true)
-}
-
-fn write_persisted_ui_prefs(
-    data_dir: &Path,
-    mode: ThemeMode,
-    pref: ThemePreference,
-    active_stage_theme_id: Option<&str>,
-    auto_check_updates: Option<bool>,
-) -> Result<(), String> {
-    let path = data_dir.join("agent").join("ui-prefs.json");
-    let existing = read_ui_prefs_file(data_dir).unwrap_or_default();
-    let stage_id = active_stage_theme_id
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-        .or(existing.active_stage_theme_id);
-    let prefs = UiPrefsFile {
-        theme: Some(match mode {
-            ThemeMode::Light => "light".to_string(),
-            ThemeMode::Dark => "dark".to_string(),
-        }),
-        theme_preference: Some(match pref {
-            ThemePreference::Light => "light".to_string(),
-            ThemePreference::Dark => "dark".to_string(),
-            ThemePreference::System => "system".to_string(),
-        }),
-        active_stage_theme_id: stage_id,
-        auto_check_updates: auto_check_updates.or(existing.auto_check_updates),
-        whats_new_seen: existing.whats_new_seen,
-        panel_sizes: existing.panel_sizes,
-        permissions: existing.permissions,
-    };
-    let bytes = serde_json::to_vec(&prefs).map_err(|e| format!("encode ui-prefs failed: {e}"))?;
-    write_atomic_fast(&path, &bytes, FILE_MODE)
-        .map_err(|e| format!("save ui-prefs failed: {e}"))?;
-    Ok(())
 }
 
 /// Copies the updater's state into the settings the Updates section shows.
@@ -2405,211 +2158,6 @@ pub fn apply_update_state(settings: &mut SettingsState, update: &AppUpdaterState
         UpdateStatus::Disabled => Some("Updates work in the installed app.".to_string()),
         _ => update.error.clone(),
     };
-}
-
-fn update_error_text(err: PlatformError) -> String {
-    match err {
-        PlatformError::Unavailable(text) | PlatformError::NotAllowed(text) => text,
-        other => other.to_string(),
-    }
-}
-
-/// How often a running app looks for an update again after the check at launch.
-const UPDATE_RECHECK: Duration = Duration::from_secs(24 * 60 * 60);
-
-/// Creates the updater, picks up or deletes what the last run left in its folder, reports a
-/// failed install, and starts the automatic check: 8 s after launch, then once a day, only
-/// while the switch is on.
-fn start_updater(
-    service: &AgentService,
-    rt: &tokio::runtime::Handle,
-    queue: &Arc<Mutex<VecDeque<LiveEvent>>>,
-    notify: &broadcast::Sender<()>,
-) -> Arc<AppUpdater> {
-    let data_dir = &service.config().data_dir;
-    let updater = Arc::new(AppUpdater::for_this_app(
-        env!("CARGO_PKG_VERSION"),
-        data_dir.join("updates"),
-        service.config().no_outside,
-        read_persisted_auto_check(data_dir),
-    ));
-    {
-        let queue = Arc::clone(queue);
-        let notify = notify.clone();
-        updater.set_listener(move |update| {
-            push_event(&queue, &notify, LiveEvent::UpdateChanged(update.clone()));
-        });
-    }
-    let checker = Arc::clone(&updater);
-    let queue = Arc::clone(queue);
-    let notify = notify.clone();
-    rt.spawn(async move {
-        if checker.state().can_check() {
-            if let Some(failure) = checker.resume_or_clear().await {
-                push_event(&queue, &notify, LiveEvent::ErrorFlash(failure));
-            } else if checker.state().status == UpdateStatus::ReadyToRestart {
-                push_event(
-                    &queue,
-                    &notify,
-                    LiveEvent::StatusFlash(
-                        "An update is downloaded: Settings > General.".to_string(),
-                    ),
-                );
-            }
-        }
-        let mut wait = Duration::from_millis(DEFAULT_STARTUP_DELAY_MS);
-        loop {
-            tokio::time::sleep(wait).await;
-            wait = UPDATE_RECHECK;
-            if !checker.state().should_schedule_startup_check() {
-                continue;
-            }
-            // A failed automatic check stays quiet: the Updates section shows why.
-            if let Ok(update) = checker.check_for_updates().await
-                && update.status == UpdateStatus::Available
-            {
-                let version = update.available_version.unwrap_or_default();
-                push_event(
-                    &queue,
-                    &notify,
-                    LiveEvent::StatusFlash(format!(
-                        "kino {version} is available: Settings > General."
-                    )),
-                );
-            }
-        }
-    });
-    updater
-}
-
-#[derive(Clone, Copy)]
-enum ConnectionJob {
-    /// Replace skill copies from an older kino, and say once what still needs a click.
-    Launch,
-    Read,
-    Connect(SingleClient),
-    InstallCommand,
-}
-
-/// Runs the jobs on the person's agents and the `kino` command beside the command queue, one
-/// at a time.
-#[derive(Clone)]
-struct ConnectionWork {
-    data_dir: PathBuf,
-    no_outside: bool,
-    queue: Arc<Mutex<VecDeque<LiveEvent>>>,
-    notify: broadcast::Sender<()>,
-    turn: Arc<tokio::sync::Mutex<()>>,
-}
-
-impl ConnectionWork {
-    fn new(
-        service: &AgentService,
-        queue: &Arc<Mutex<VecDeque<LiveEvent>>>,
-        notify: &broadcast::Sender<()>,
-    ) -> Self {
-        Self {
-            data_dir: service.config().data_dir.clone(),
-            no_outside: service.config().no_outside || kino_platform::is_outside_blocked(),
-            queue: Arc::clone(queue),
-            notify: notify.clone(),
-            turn: Arc::default(),
-        }
-    }
-
-    async fn run(self, job: ConnectionJob) {
-        let _turn = self.turn.lock().await;
-        let env: HashMap<String, String> = std::env::vars().collect();
-        // An app opened from the Finder does not have Terminal's PATH: ask the login shell.
-        let login_path = resolve_login_path(&env)
-            .await
-            .or_else(|| env.get("PATH").cloned())
-            .unwrap_or_default();
-        let Ok(opts) = SetupOptions::from_env(SetupClient::All, false, false, false, false) else {
-            return;
-        };
-        // A kino on another data folder (a test, a preview) reads the agents but never
-        // changes them.
-        let own_data = home_data_dir(&opts.home);
-        let is_main =
-            !self.no_outside && self.data_dir.canonicalize().ok() == own_data.canonicalize().ok();
-        let manager = ConnectionManager::new(opts, &env, &login_path);
-        let events = tokio::task::spawn_blocking(move || connection_events(&manager, job, is_main))
-            .await
-            .unwrap_or_default();
-        for event in events {
-            push_event(&self.queue, &self.notify, event);
-        }
-    }
-}
-
-fn connection_events(
-    manager: &ConnectionManager,
-    job: ConnectionJob,
-    is_main: bool,
-) -> Vec<LiveEvent> {
-    let changed = match job {
-        ConnectionJob::Read => Ok(None),
-        // Only the installed app updates copies by itself, never a build from source.
-        ConnectionJob::Launch if is_main && running_app_bundle().is_some() => {
-            manager.refresh_copies().map(|updated| {
-                let names: Vec<&str> = updated.iter().map(|client| client.label()).collect();
-                (!names.is_empty())
-                    .then(|| format!("Updated kino's instructions for {}.", join_names(&names)))
-            })
-        }
-        ConnectionJob::Launch => Ok(None),
-        _ if !is_main => Err(AgentError::InvalidInput(
-            "Test workspace active; agent settings unchanged.".into(),
-        )),
-        ConnectionJob::Connect(client) => manager.connect(client).map(|outcome| {
-            let text = match outcome {
-                ConnectOutcome::Connected => format!(
-                    "Connected {}. Start a new {} session to use kino there.",
-                    client.label(),
-                    client.label()
-                ),
-                ConnectOutcome::Updated => format!(
-                    "Updated {}. Start a new {} session to pick up the change.",
-                    client.label(),
-                    client.label()
-                ),
-                ConnectOutcome::AlreadyUpToDate => {
-                    format!("{} is already connected.", client.label())
-                }
-            };
-            Some(text)
-        }),
-        ConnectionJob::InstallCommand => manager
-            .install_command()
-            .map(|_| Some("Open a new Terminal window and type kino.".to_string())),
-    };
-    let links = manager.read();
-    let flash = match changed {
-        Err(AgentError::InvalidInput(text)) => Some(LiveEvent::ErrorFlash(text)),
-        Err(err) => Some(LiveEvent::ErrorFlash(err.to_string())),
-        Ok(Some(text)) => Some(LiveEvent::StatusFlash(text)),
-        Ok(None) => {
-            let waiting = links.reminders();
-            (matches!(job, ConnectionJob::Launch) && is_main && !waiting.is_empty()).then(|| {
-                LiveEvent::StatusFlash(format!(
-                    "Update kino for {}: Settings > Agents.",
-                    join_names(&waiting)
-                ))
-            })
-        }
-    };
-    std::iter::once(LiveEvent::ConnectionsChanged(links))
-        .chain(flash)
-        .collect()
-}
-
-fn join_names(names: &[&str]) -> String {
-    match names {
-        [] => String::new(),
-        [one] => (*one).to_string(),
-        [first @ .., last] => format!("{} and {last}", first.join(", ")),
-    }
 }
 
 /// Tells the window when a shot pictures job is over, however it ended.
@@ -2644,7 +2192,7 @@ fn push_event(
 pub enum FilesFor {
     /// Its media, and nothing else happens.
     Media,
-    /// The agent is asked to use them right away.
+    /// The agent is asked to use them, after what it does now.
     AgentNow,
     /// The note being written: they go to the agent with it.
     Note,
@@ -2935,409 +2483,41 @@ fn export_notice(
     ))
 }
 
-/// The engine's record of each render, by job id.
-type RenderJobs = Arc<tokio::sync::RwLock<HashMap<String, Value>>>;
-
-fn forward_render_event(
-    event: &Value,
-    jobs: &RenderJobs,
-    queue: &Arc<Mutex<VecDeque<LiveEvent>>>,
-    notify: &broadcast::Sender<()>,
-) {
-    let ev_type = event.get("type").and_then(Value::as_str).unwrap_or("");
-
-    match ev_type {
-        "render_completed" => {
-            let path = event
-                .get("outputPath")
-                .and_then(Value::as_str)
-                .map(ToString::to_string);
-            let message = match &path {
-                Some(p) => format!("Render finished: {p}"),
-                None => "Render finished.".to_string(),
-            };
-            push_event(
-                queue,
-                notify,
-                LiveEvent::RenderFinished {
-                    path: path.clone(),
-                    message,
-                },
-            );
-            if let Some(path) = path {
-                let bytes = event.get("bytes").and_then(Value::as_u64);
-                let secs = event.get("durationSecs").and_then(Value::as_f64);
-                let mut card = crate::state::RenderDoneCard::new(path, bytes, secs);
-                let side = |key: &str| event.get(key).and_then(Value::as_u64).unwrap_or(0);
-                let short_side = side("width").min(side("height"));
-                if short_side > 0 {
-                    card.picture_label = format!("{short_side}p");
-                }
-                card.project_id = event_words(event, "projectId");
-                card.is_final = event_words(event, "quality") == "final";
-                push_event(queue, notify, LiveEvent::RenderDone(card));
-            }
-        }
-        "render_failed" => {
-            let err = event
-                .get("error")
-                .and_then(Value::as_str)
-                .unwrap_or("Render failed.");
-            push_event(
-                queue,
-                notify,
-                LiveEvent::RenderFinished {
-                    path: None,
-                    message: format!("Render failed: {err}"),
-                },
-            );
-            push_event(
-                queue,
-                notify,
-                LiveEvent::ErrorFlash(format!("Render failed: {err}")),
-            );
-            let project = event.get("projectId").and_then(Value::as_str);
-            push_event(
-                queue,
-                notify,
-                LiveEvent::RenderFailed(crate::state::RenderFailedCard::new(
-                    project.unwrap_or(""),
-                    err,
-                )),
-            );
-        }
-        "render_cancelled" => {
-            push_event(
-                queue,
-                notify,
-                LiveEvent::RenderFinished {
-                    path: None,
-                    message: "Render canceled.".to_string(),
-                },
-            );
-        }
-        "render_queued" => {
-            let format = event
-                .get("format")
-                .and_then(Value::as_str)
-                .unwrap_or("MP4")
-                .to_ascii_uppercase();
-            push_event(
-                queue,
-                notify,
-                LiveEvent::RenderProgress(ActiveRender {
-                    format_label: format,
-                    project_id: event_words(event, "projectId"),
-                    path: event_words(event, "outputPath"),
-                    takes_stage: event_words(event, "quality") == "final",
-                    ..ActiveRender::default()
-                }),
-            );
-            follow_render(event, jobs, queue, notify);
-        }
-        _ => {}
-    }
-}
-
 fn event_words(event: &Value, key: &str) -> String {
     let words = event.get(key).and_then(Value::as_str);
     words.unwrap_or_default().to_string()
 }
 
-/// How often the window hears how far a render is.
-const RENDER_FOLLOW_EVERY: Duration = Duration::from_millis(500);
-
-/// Tells the window the engine's frame count while the render of a `render_queued` event runs.
-/// Waits while the film is checked before it is drawn, ends with the render, and says nothing
-/// while the count stands still.
-fn follow_render(
-    event: &Value,
-    jobs: &RenderJobs,
-    queue: &Arc<Mutex<VecDeque<LiveEvent>>>,
-    notify: &broadcast::Sender<()>,
-) {
-    let job_id = event_words(event, "jobId");
-    let project_id = event_words(event, "projectId");
-    let (jobs, queue, notify) = (Arc::clone(jobs), Arc::clone(queue), notify.clone());
-    tokio::spawn(async move {
-        let mut told = None;
-        loop {
-            tokio::time::sleep(RENDER_FOLLOW_EVERY).await;
-            let Some(now) = kino_agent::render::running_progress(&job_id) else {
-                let jobs = jobs.read().await;
-                let status = jobs.get(&job_id).and_then(|job| job["status"].as_str());
-                if matches!(status, Some("queued" | "running")) {
-                    continue;
-                }
-                break;
-            };
-            let count = (now.completed as u64, now.total as u64, now.eta_seconds);
-            if now.total == 0 || told == Some(count) {
-                continue;
-            }
-            told = Some(count);
-            push_event(
-                &queue,
-                &notify,
-                LiveEvent::RenderFrames {
-                    project_id: project_id.clone(),
-                    done: count.0,
-                    total: count.1,
-                    secs_left: count.2,
-                },
-            );
-        }
-    });
+/// What one command of the window works with.
+struct CommandCtx<'a> {
+    service: &'a AgentService,
+    rt: &'a tokio::runtime::Handle,
+    state: &'a mut BridgeRuntimeState,
+    queue: &'a Arc<Mutex<VecDeque<LiveEvent>>>,
+    notify: &'a broadcast::Sender<()>,
 }
 
-async fn handle_timeline_edit(
-    service: &AgentService,
-    op: kino_agent::timeline_edit::TimelineEditOp,
-    bridge_state: &mut BridgeRuntimeState,
-    queue: &Arc<Mutex<VecDeque<LiveEvent>>>,
-    notify: &broadcast::Sender<()>,
-) {
-    let Some(pid) = service.current_project().read() else {
-        push_event(
-            queue,
-            notify,
-            LiveEvent::ErrorFlash("Open a video first to edit the timeline.".to_string()),
-        );
-        return;
-    };
-    match kino_agent::timeline_edit::commit_timeline_edit(service, &pid, &op).await {
-        Ok(committed) => {
-            emit_full_sync(service, bridge_state, queue, notify).await;
-            if !committed.summary.is_empty() && committed.summary != "No change." {
-                push_event(queue, notify, LiveEvent::StatusFlash(committed.summary));
-            }
-        }
-        Err(err) => {
-            push_event(queue, notify, LiveEvent::ErrorFlash(err.to_string()));
-        }
+impl CommandCtx<'_> {
+    /// Sends the window everything as it is now.
+    async fn sync(&mut self) {
+        emit_full_sync(self.service, self.state, self.queue, self.notify).await;
+    }
+
+    fn tell(&self, event: LiveEvent) {
+        push_event(self.queue, self.notify, event);
+    }
+
+    fn say(&self, text: String) {
+        self.tell(LiveEvent::StatusFlash(text));
+    }
+
+    fn fail(&self, text: String) {
+        self.tell(LiveEvent::ErrorFlash(text));
     }
 }
 
-async fn launch_swarm_on_project(
-    service: &AgentService,
-    rt: &tokio::runtime::Handle,
-    pid: &str,
-    goal: &str,
-    slots: Vec<crate::state::SwarmSlotDraft>,
-) -> Result<usize, String> {
-    let clean_goal = goal.trim().to_string();
-    if clean_goal.is_empty() {
-        return Err("Enter a goal for the swarm first.".to_string());
-    }
-    let specs: Vec<kino_agent::swarm::SwarmWorkerSpec> = slots
-        .into_iter()
-        .map(|slot| {
-            let provider = ProviderKind::parse(&slot.provider).unwrap_or(ProviderKind::ClaudeCode);
-            let focus = if slot.focus.trim().is_empty() {
-                kino_agent::swarm::SwarmRolePreset::parse(&slot.role)
-                    .map(|p| p.ownership_hint().to_string())
-                    .unwrap_or_default()
-            } else {
-                slot.focus
-            };
-            kino_agent::swarm::SwarmWorkerSpec {
-                id: slot.id,
-                role: slot.role,
-                provider,
-                model: slot.model.filter(|m| !m.trim().is_empty()),
-                effort: slot.effort.filter(|e| !e.trim().is_empty()),
-                focus,
-            }
-        })
-        .collect();
-    let (session, receivers) = service
-        .swarm()
-        .create_session(pid, &clean_goal, specs)
-        .map_err(|err| format!("Could not start swarm: {err}"))?;
-    let all_specs: Vec<_> = session.workers.iter().map(|w| w.spec.clone()).collect();
-    let agent_env = service.ready_probe().effective_env().await;
-    let model_cache = ModelCache::load(&ModelCache::path_in(&service.config().data_dir));
-    let settings = service.dashboard_state().settings();
-    let kino_bin = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.to_str().map(ToString::to_string))
-        .unwrap_or_else(|| "kino".to_string());
-    let mut cancel_map: std::collections::HashMap<_, _> = receivers.into_iter().collect();
-
-    for worker in &session.workers {
-        let Some(cancel_rx) = cancel_map.remove(&worker.spec.id) else {
-            continue;
-        };
-        let Some(program) = find_provider_binary(worker.spec.provider, &agent_env) else {
-            service.swarm().update_worker_status(
-                pid,
-                &worker.spec.id,
-                kino_agent::swarm::SwarmWorkerStatus::Failed,
-                Some("App not installed"),
-                None,
-                Some(&format!(
-                    "{} is not installed on this Mac.",
-                    worker.spec.provider.label()
-                )),
-            );
-            continue;
-        };
-        let launch = model_cache.launch(
-            worker.spec.provider,
-            worker.spec.model.as_deref(),
-            worker.spec.effort.as_deref(),
-        );
-        let watches_video = model_cache.watches_video(
-            worker.spec.provider,
-            launch.model.as_deref(),
-            worker.spec.model.as_deref(),
-        );
-        let prompt = kino_agent::swarm::build_worker_prompt(&clean_goal, &worker.spec, &all_specs);
-        let worker_dir = service
-            .config()
-            .data_dir
-            .join("agent")
-            .join("swarms")
-            .join(format!("{}-{}", session.id, worker.spec.id));
-        let _ = std::fs::create_dir_all(&worker_dir);
-        let mut env_overrides = agent_process_env(&service.config().data_dir, &agent_env);
-        env_overrides.insert("KINO_AGENT_NAME".to_string(), worker.agent_name.clone());
-        env_overrides.insert(
-            "KINO_AGENT_APP".to_string(),
-            worker.spec.provider.label().to_string(),
-        );
-        env_overrides.insert("KINO_AGENT_ROLE".to_string(), worker.spec.role.clone());
-        if let Some(m) = launch.model.as_deref().or(worker.spec.model.as_deref()) {
-            env_overrides.insert("KINO_AGENT_MODEL".to_string(), m.to_string());
-        }
-        let config = ProviderConfig {
-            kind: worker.spec.provider,
-            program,
-            cwd: worker_dir.clone(),
-            folder: worker_dir,
-            mcp: McpServerSpec {
-                command: kino_bin.clone(),
-                args: agent_mcp_args(&service.config().data_dir, agent_env.get("HOME")),
-                env: env_overrides.clone(),
-            },
-            session: None,
-            model: launch.model,
-            effort: launch.effort,
-            tools: match settings.agents.tools {
-                kino_schema::AgentTools::Read => ProviderToolsMode::Read,
-                kino_schema::AgentTools::Kino => ProviderToolsMode::KinoOnly,
-            },
-            stream: true,
-            watches_video,
-            env_overrides,
-        };
-        service.swarm().update_worker_status(
-            pid,
-            &worker.spec.id,
-            kino_agent::swarm::SwarmWorkerStatus::Running,
-            Some("Starting"),
-            None,
-            None,
-        );
-        let svc_bg = service.clone();
-        let pid_bg = pid.to_string();
-        let wid_bg = worker.spec.id.clone();
-        rt.spawn(async move {
-            let outcome = run_provider_turn(
-                &config,
-                &prompt,
-                |ev| {
-                    if let ChatStreamEvent::Tool { name, said, .. } = ev {
-                        let brief = said.unwrap_or(name);
-                        svc_bg.swarm().update_worker_status(
-                            &pid_bg,
-                            &wid_bg,
-                            kino_agent::swarm::SwarmWorkerStatus::Running,
-                            Some(&brief),
-                            None,
-                            None,
-                        );
-                    }
-                },
-                cancel_rx,
-                &mut tokio::sync::mpsc::unbounded_channel().1,
-            )
-            .await;
-            match outcome {
-                Ok(res) if res.cancelled => {
-                    svc_bg.swarm().update_worker_status(
-                        &pid_bg,
-                        &wid_bg,
-                        kino_agent::swarm::SwarmWorkerStatus::Stopped,
-                        Some("Stopped"),
-                        None,
-                        None,
-                    );
-                }
-                Ok(res) if res.ok => {
-                    let summary = if res.text.trim().is_empty() {
-                        "Finished"
-                    } else {
-                        res.text.lines().next().unwrap_or("Finished")
-                    };
-                    svc_bg.swarm().update_worker_status(
-                        &pid_bg,
-                        &wid_bg,
-                        kino_agent::swarm::SwarmWorkerStatus::Done,
-                        Some(summary),
-                        Some(&res.text),
-                        None,
-                    );
-                }
-                Ok(res) => {
-                    svc_bg.swarm().update_worker_status(
-                        &pid_bg,
-                        &wid_bg,
-                        kino_agent::swarm::SwarmWorkerStatus::Failed,
-                        Some("Failed"),
-                        Some(&res.text),
-                        Some("Worker exited with an error."),
-                    );
-                }
-                Err(err) => {
-                    svc_bg.swarm().update_worker_status(
-                        &pid_bg,
-                        &wid_bg,
-                        kino_agent::swarm::SwarmWorkerStatus::Failed,
-                        Some("Failed"),
-                        None,
-                        Some(&err.to_string()),
-                    );
-                }
-            }
-            svc_bg.emit_event(json!({ "type": "swarm", "project": pid_bg }));
-        });
-    }
-    Ok(session.workers.len())
-}
-
-/// In Auto mode, lets go on what waits in the project and Auto covers; nothing in Ask mode. It
-/// runs beside the bridge, because an approved call can take minutes. The service's own events
-/// bring the next sync.
-fn release_beside(
-    service: &AgentService,
-    rt: &tokio::runtime::Handle,
-    project_id: String,
-    queue: &Arc<Mutex<VecDeque<LiveEvent>>>,
-    notify: &broadcast::Sender<()>,
-) {
-    if service.dashboard_state().settings().approval_mode != ApprovalMode::Auto {
-        return;
-    }
-    let (service, queue, notify) = (service.clone(), Arc::clone(queue), notify.clone());
-    rt.spawn(async move {
-        if let Err(why) = release_waiting(&service, &project_id).await {
-            let text = format!("Auto is on, but what waits could not go on: {why}");
-            push_event(&queue, &notify, LiveEvent::ErrorFlash(text));
-        }
-    });
-}
-
+/// Hands each command to its topic. One that takes long runs beside the bridge there, so it never
+/// holds up the next click.
 async fn handle_ui_command(
     service: &AgentService,
     rt: &tokio::runtime::Handle,
@@ -3346,6 +2526,13 @@ async fn handle_ui_command(
     queue: &Arc<Mutex<VecDeque<LiveEvent>>>,
     notify: &broadcast::Sender<()>,
 ) {
+    let mut ctx = CommandCtx {
+        service,
+        rt,
+        state: bridge_state,
+        queue,
+        notify,
+    };
     match cmd {
         UiCommand::CreateProject {
             prompt,
@@ -3355,781 +2542,111 @@ async fn handle_ui_command(
             attachments,
             swarm_slots,
         } => {
-            let (width, height) = parse_aspect_dimensions(&aspect_label);
-            let mut full_prompt = combine_prompt(&prompt, starter.as_deref());
-            // The line with the picked tools is not part of the name.
-            let words = full_prompt.split("\n\nUse: ").next().unwrap_or_default();
-            let title = derive_project_title(words, starter.as_deref());
-            let res = service
-                .call(
-                    ToolVerb::Project,
-                    json!({
-                        "action": "new",
-                        "name": title,
-                        "width": width,
-                        "height": height,
-                        "fps": fps.max(12),
-                        "duration": 5.0,
-                    }),
-                    desktop_caller(None),
-                )
-                .await;
-
-            match res {
-                Ok(resp) => {
-                    let pid = resp
-                        .data
-                        .get("project")
-                        .and_then(Value::as_str)
-                        .map(ToString::to_string)
-                        .or_else(|| service.current_project().read());
-                    let mut flash = format!("Created \"{title}\".");
-                    if let Some(pid) = &pid
-                        && !attachments.is_empty()
-                    {
-                        let paths: Vec<_> = attachments.iter().map(PathBuf::from).collect();
-                        let added = add_files(service, pid, &paths).await;
-                        if let Some(refusal) = added.refusal {
-                            push_event(queue, notify, LiveEvent::ErrorFlash(refusal));
-                        }
-                        if !added.files.is_empty() {
-                            let list = named(&added.files);
-                            if full_prompt.is_empty() {
-                                full_prompt = format!("Make a video with these files: {list}");
-                            } else {
-                                full_prompt.push_str(&format!("\nAttached files: {list}"));
-                            }
-                        }
-                    }
-                    if let Some(pid) = pid
-                        && !full_prompt.is_empty()
-                    {
-                        let _ = service
-                            .call(
-                                ToolVerb::Notes,
-                                json!({
-                                    "action": "brief",
-                                    "project": pid,
-                                    "fields": { "ask": full_prompt },
-                                }),
-                                desktop_caller(Some(pid.clone())),
-                            )
-                            .await;
-                        if let Some(slots) = swarm_slots.filter(|s| !s.is_empty()) {
-                            match launch_swarm_on_project(service, rt, &pid, &full_prompt, slots)
-                                .await
-                            {
-                                Ok(count) => {
-                                    flash = format!(
-                                        "Created \"{title}\". Launched swarm with {count} agents."
-                                    );
-                                }
-                                Err(err) => {
-                                    push_event(queue, notify, LiveEvent::ErrorFlash(err));
-                                }
-                            }
-                        } else {
-                            match send_chat_message_live(
-                                service,
-                                rt,
-                                &pid,
-                                &full_prompt,
-                                None,
-                                None,
-                                None,
-                                false,
-                            )
-                            .await
-                            {
-                                Ok((note, start)) => {
-                                    bridge_state.note_agent_start(&pid, &start);
-                                    flash = format!("Created \"{title}\". {note}");
-                                }
-                                Err(err) => {
-                                    push_event(queue, notify, LiveEvent::ErrorFlash(err));
-                                }
-                            }
-                        }
-                    }
-                    bridge_state.mark_storage_dirty();
-                    emit_full_sync(service, bridge_state, queue, notify).await;
-                    push_event(queue, notify, LiveEvent::StatusFlash(flash));
-                }
-                Err(err) => {
-                    push_event(
-                        queue,
-                        notify,
-                        LiveEvent::ErrorFlash(format!("Could not create project: {err}")),
-                    );
-                }
-            }
+            projects::create(
+                &mut ctx,
+                prompt,
+                aspect_label,
+                fps,
+                starter,
+                attachments,
+                swarm_slots,
+            )
+            .await
         }
-
-        UiCommand::OpenProject { project_id } => {
-            match service
-                .call(
-                    ToolVerb::Project,
-                    json!({ "action": "open", "id": project_id }),
-                    desktop_caller(Some(project_id.clone())),
-                )
-                .await
-            {
-                Ok(_) => emit_full_sync(service, bridge_state, queue, notify).await,
-                Err(err) => {
-                    push_event(
-                        queue,
-                        notify,
-                        LiveEvent::ErrorFlash(format!("Could not open project: {err}")),
-                    );
-                }
-            }
-        }
-
+        UiCommand::OpenProject { project_id } => projects::open(&mut ctx, project_id).await,
         UiCommand::DuplicateProject { project_id } => {
-            match service
-                .call(
-                    ToolVerb::Project,
-                    json!({ "action": "duplicate", "id": project_id, "open": true }),
-                    desktop_caller(Some(project_id.clone())),
-                )
-                .await
-            {
-                Ok(resp) => {
-                    let name = resp
-                        .data
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .unwrap_or("copy");
-                    bridge_state.mark_storage_dirty();
-                    emit_full_sync(service, bridge_state, queue, notify).await;
-                    push_event(
-                        queue,
-                        notify,
-                        LiveEvent::StatusFlash(format!("Duplicated as \"{name}\".")),
-                    );
-                }
-                Err(err) => {
-                    push_event(
-                        queue,
-                        notify,
-                        LiveEvent::ErrorFlash(format!("Could not duplicate project: {err}")),
-                    );
-                }
-            }
+            projects::duplicate(&mut ctx, project_id).await
         }
-
-        UiCommand::TrashProject { project_id } => {
-            match service
-                .call(
-                    ToolVerb::Project,
-                    json!({ "action": "delete", "id": project_id, "permanent": false }),
-                    desktop_caller(Some(project_id.clone())),
-                )
-                .await
-            {
-                Ok(_) => {
-                    // If current project was trashed, fall back to the first remaining active project if any.
-                    if service.current_project().read().is_none()
-                        && let Ok(remaining) = service.store().list_projects().await
-                        && let Some(first) = remaining.first()
-                    {
-                        let _ = service.current_project().set(Some(first.id.clone()));
-                    }
-                    emit_full_sync(service, bridge_state, queue, notify).await;
-                    push_event(
-                        queue,
-                        notify,
-                        LiveEvent::StatusFlash("Moved project to Trash.".to_string()),
-                    );
-                }
-                Err(err) => {
-                    push_event(
-                        queue,
-                        notify,
-                        LiveEvent::ErrorFlash(format!("Could not trash project: {err}")),
-                    );
-                }
-            }
-        }
-
+        UiCommand::TrashProject { project_id } => projects::trash(&mut ctx, project_id).await,
         UiCommand::DeleteProjectForever { project_id } => {
-            match service
-                .call(
-                    ToolVerb::Project,
-                    json!({ "action": "delete", "id": project_id, "permanent": true }),
-                    desktop_caller(Some(project_id.clone())),
-                )
-                .await
-            {
-                Ok(_) => {
-                    bridge_state.project_meta_cache.remove(&project_id);
-                    bridge_state.mark_storage_dirty();
-                    emit_full_sync(service, bridge_state, queue, notify).await;
-                    push_event(
-                        queue,
-                        notify,
-                        LiveEvent::StatusFlash("Deleted project permanently.".to_string()),
-                    );
-                }
-                Err(err) => {
-                    push_event(
-                        queue,
-                        notify,
-                        LiveEvent::ErrorFlash(format!("Could not delete project: {err}")),
-                    );
-                }
-            }
+            projects::delete_forever(&mut ctx, project_id).await
         }
+        UiCommand::RestoreProject { project_id } => projects::restore(&mut ctx, project_id).await,
 
-        UiCommand::RestoreProject { project_id } => {
-            match service.store().restore_project(&project_id).await {
-                Ok(restored) => {
-                    let _ = service
-                        .current_project()
-                        .set(Some(restored.document.id.clone()));
-                    service.emit_event(json!({
-                        "type": "project_restored",
-                        "projectId": restored.document.id,
-                    }));
-                    emit_full_sync(service, bridge_state, queue, notify).await;
-                    push_event(
-                        queue,
-                        notify,
-                        LiveEvent::StatusFlash(format!("Restored \"{}\".", restored.document.name)),
-                    );
-                }
-                Err(err) => {
-                    push_event(
-                        queue,
-                        notify,
-                        LiveEvent::ErrorFlash(format!("Could not restore project: {err}")),
-                    );
-                }
-            }
-        }
-
-        UiCommand::SendChat { .. }
-        | UiCommand::SendRangeNote { .. }
-        | UiCommand::SendSpotNote { .. }
-        | UiCommand::SteerChat { .. } => {
-            let (text, frame_time, range, spot, steer) = match cmd {
-                UiCommand::SendRangeNote { text, start, end } => {
-                    (text, Some(start), Some((start, end)), None, false)
-                }
-                UiCommand::SendChat { text, frame_time } => (text, frame_time, None, None, false),
-                UiCommand::SendSpotNote { text, time, x, y } => {
-                    (text, Some(time), None, Some((x, y)), false)
-                }
-                UiCommand::SteerChat {
-                    text,
-                    frame_time,
-                    range,
-                    spot,
-                } => (text, frame_time, range, spot, true),
-                _ => return,
+        UiCommand::SendChat { text, frame_time } => {
+            let message = Outgoing {
+                text: &text,
+                frame_time,
+                ..Outgoing::default()
             };
-            let trimmed = text.trim();
-            if trimmed.is_empty() {
-                return;
-            }
-            let Some(pid) = service.current_project().read() else {
-                push_event(
-                    queue,
-                    notify,
-                    LiveEvent::ErrorFlash(
-                        "Create or open a video before sending a message.".to_string(),
-                    ),
-                );
-                return;
-            };
-            match send_chat_message_live(service, rt, &pid, trimmed, frame_time, range, spot, steer)
-                .await
-            {
-                Ok((flash, start)) => {
-                    bridge_state.note_agent_start(&pid, &start);
-                    bridge_state.mark_storage_dirty();
-                    emit_full_sync(service, bridge_state, queue, notify).await;
-                    push_event(queue, notify, LiveEvent::StatusFlash(flash));
-                }
-                Err(err) => {
-                    push_event(queue, notify, LiveEvent::ErrorFlash(err));
-                }
-            }
+            chat::send(&mut ctx, message).await;
         }
-
+        UiCommand::SendRangeNote { text, start, end } => {
+            let message = Outgoing {
+                text: &text,
+                range: Some((start, end)),
+                ..Outgoing::default()
+            };
+            chat::send(&mut ctx, message).await;
+        }
+        UiCommand::SendSpotNote { text, time, x, y } => {
+            let message = Outgoing {
+                text: &text,
+                frame_time: Some(time),
+                spot: Some((x, y)),
+                ..Outgoing::default()
+            };
+            chat::send(&mut ctx, message).await;
+        }
+        UiCommand::SteerChat {
+            text,
+            frame_time,
+            range,
+            spot,
+        } => {
+            let message = Outgoing {
+                text: &text,
+                frame_time,
+                range,
+                spot,
+                steer: true,
+                ..Outgoing::default()
+            };
+            chat::send(&mut ctx, message).await;
+        }
         UiCommand::QueueChat {
             text,
             frame_time,
             range,
             spot,
         } => {
-            let trimmed = text.trim();
-            if trimmed.is_empty() {
-                return;
-            }
-            let Some(pid) = service.current_project().read() else {
-                push_event(
-                    queue,
-                    notify,
-                    LiveEvent::ErrorFlash(
-                        "Create or open a video before queueing a message.".to_string(),
-                    ),
-                );
-                return;
+            let message = Outgoing {
+                text: &text,
+                frame_time,
+                range,
+                spot,
+                ..Outgoing::default()
             };
-            match queue_chat_message_live(service, rt, &pid, trimmed, frame_time, range, spot).await
-            {
-                Ok((flash, maybe_start)) => {
-                    if let Some(start) = maybe_start {
-                        bridge_state.note_agent_start(&pid, &start);
-                    }
-                    bridge_state.mark_storage_dirty();
-                    emit_full_sync(service, bridge_state, queue, notify).await;
-                    push_event(queue, notify, LiveEvent::StatusFlash(flash));
-                }
-                Err(err) => {
-                    push_event(queue, notify, LiveEvent::ErrorFlash(err));
-                }
-            }
+            chat::queue(&mut ctx, message).await;
         }
-
         UiCommand::SendQueuedChatNow { queued_id } => {
-            let Some(pid) = service.current_project().read() else {
-                return;
-            };
-            let thread = match service.chat().thread_for_project(service, &pid).await {
-                Ok(Some(t)) => t,
-                _ => return,
-            };
-            let was_running = thread.state.is_alive() || service.chat().is_running(&thread.id);
-            let removed = match service
-                .chat()
-                .remove_queued(service, &thread.id, &queued_id)
-            {
-                Ok(Some(item)) => item,
-                Ok(None) => {
-                    emit_full_sync(service, bridge_state, queue, notify).await;
-                    return;
-                }
-                Err(err) => {
-                    push_event(
-                        queue,
-                        notify,
-                        LiveEvent::ErrorFlash(format!("Could not send queued message: {err}")),
-                    );
-                    return;
-                }
-            };
-            match send_chat_message_live(
-                service,
-                rt,
-                &pid,
-                &removed.text,
-                removed.frame_time_secs(),
-                removed.range_secs(),
-                removed.spot,
-                was_running,
+            chat::send_queued_now(&mut ctx, queued_id).await
+        }
+        UiCommand::RemoveQueuedChat { queued_id } => chat::remove_queued(&mut ctx, queued_id).await,
+        UiCommand::RetryAgent => chat::retry_agent(&mut ctx).await,
+        UiCommand::RewindChat { message_id, scope } => {
+            chat::rewind(&mut ctx, &message_id, scope).await
+        }
+        UiCommand::StopAgent => chat::stop_agent(&mut ctx).await,
+        UiCommand::SwitchChatModel {
+            provider,
+            model,
+            effort,
+            reset_session,
+            stop_active,
+        } => {
+            chat::switch_model(
+                &mut ctx,
+                provider,
+                model,
+                effort,
+                reset_session,
+                stop_active,
             )
             .await
-            {
-                Ok((flash, start)) => {
-                    bridge_state.note_agent_start(&pid, &start);
-                    bridge_state.mark_storage_dirty();
-                    emit_full_sync(service, bridge_state, queue, notify).await;
-                    push_event(queue, notify, LiveEvent::StatusFlash(flash));
-                }
-                Err(err) => {
-                    push_event(queue, notify, LiveEvent::ErrorFlash(err));
-                }
-            }
         }
 
-        UiCommand::RemoveQueuedChat { queued_id } => {
-            let Some(pid) = service.current_project().read() else {
-                return;
-            };
-            if let Ok(Some(thread)) = service.chat().thread_for_project(service, &pid).await {
-                let _ = service
-                    .chat()
-                    .remove_queued(service, &thread.id, &queued_id);
-            }
-            emit_full_sync(service, bridge_state, queue, notify).await;
-        }
-
-        UiCommand::RetryAgent => {
-            // Boxed: its awaits would otherwise grow every command's future.
-            Box::pin(retry_agent(service, rt, bridge_state, queue, notify)).await;
-        }
-
-        UiCommand::RewindChat { message_id, scope } => {
-            Box::pin(rewind_chat_live(
-                service,
-                bridge_state,
-                queue,
-                notify,
-                &message_id,
-                scope,
-            ))
-            .await;
-        }
-
-        UiCommand::ApprovePlan => {
-            let Some(pid) = service.current_project().read() else {
-                push_event(
-                    queue,
-                    notify,
-                    LiveEvent::ErrorFlash("No open project to approve.".to_string()),
-                );
-                return;
-            };
-            let res = service
-                .call(
-                    ToolVerb::Notes,
-                    json!({ "project": pid, "action": "approve_plan" }),
-                    desktop_caller(Some(pid.clone())),
-                )
-                .await;
-            emit_full_sync(service, bridge_state, queue, notify).await;
-            match res {
-                Ok(_) => push_event(
-                    queue,
-                    notify,
-                    LiveEvent::StatusFlash("Plan approved. Agent can build now.".to_string()),
-                ),
-                Err(err) => push_event(queue, notify, LiveEvent::ErrorFlash(err.to_string())),
-            }
-        }
-
-        UiCommand::StopAgent => {
-            let mut stopped_any = false;
-            if let Some(pid) = service.current_project().read()
-                && let Ok(Some(thread)) = service.chat().thread_for_project(service, &pid).await
-                && let Ok(cancelled) = service.chat().cancel_run(service, &thread.id)
-            {
-                stopped_any = cancelled;
-            }
-            emit_full_sync(service, bridge_state, queue, notify).await;
-            let msg = if stopped_any {
-                "Stopped the active agent turn.".to_string()
-            } else {
-                "No active agent turn is running.".to_string()
-            };
-            push_event(queue, notify, LiveEvent::StatusFlash(msg));
-        }
-
-        UiCommand::UndoLastEdit | UiCommand::RevertTurn { .. } => {
-            let Some(pid) = service.current_project().read() else {
-                push_event(
-                    queue,
-                    notify,
-                    LiveEvent::ErrorFlash("No open project to undo.".to_string()),
-                );
-                return;
-            };
-            let mut input = json!({ "action": "undo", "project": pid });
-            if let UiCommand::RevertTurn { turn_id } = &cmd {
-                input["turn"] = json!(turn_id);
-            }
-            match service
-                .call(ToolVerb::History, input, desktop_caller(Some(pid.clone())))
-                .await
-            {
-                Ok(resp) => {
-                    emit_full_sync(service, bridge_state, queue, notify).await;
-                    let msg = resp
-                        .text
-                        .lines()
-                        .next()
-                        .unwrap_or("Reverted the last edit.")
-                        .to_string();
-                    push_event(queue, notify, LiveEvent::StatusFlash(msg));
-                }
-                Err(err) => {
-                    push_event(
-                        queue,
-                        notify,
-                        LiveEvent::ErrorFlash(format!("Could not undo: {err}")),
-                    );
-                }
-            }
-        }
-
-        UiCommand::RedoLastEdit => {
-            let Some(pid) = service.current_project().read() else {
-                push_event(
-                    queue,
-                    notify,
-                    LiveEvent::ErrorFlash("No open project to redo.".to_string()),
-                );
-                return;
-            };
-            match service
-                .call(
-                    ToolVerb::History,
-                    json!({ "action": "redo", "project": pid }),
-                    desktop_caller(Some(pid.clone())),
-                )
-                .await
-            {
-                Ok(resp) => {
-                    emit_full_sync(service, bridge_state, queue, notify).await;
-                    let msg = resp
-                        .text
-                        .lines()
-                        .next()
-                        .unwrap_or("Redid the last edit.")
-                        .to_string();
-                    push_event(queue, notify, LiveEvent::StatusFlash(msg));
-                }
-                Err(err) => {
-                    push_event(
-                        queue,
-                        notify,
-                        LiveEvent::ErrorFlash(format!("Could not redo: {err}")),
-                    );
-                }
-            }
-        }
-
-        UiCommand::ToggleHold { held } => {
-            let action = if held { "hold" } else { "unhold" };
-            match service
-                .call(
-                    ToolVerb::Notes,
-                    json!({ "action": action }),
-                    desktop_caller(service.current_project().read()),
-                )
-                .await
-            {
-                Ok(_) => {
-                    emit_full_sync(service, bridge_state, queue, notify).await;
-                    let msg = if held {
-                        "Agent edits paused.".to_string()
-                    } else {
-                        "Agent edits resumed.".to_string()
-                    };
-                    push_event(queue, notify, LiveEvent::StatusFlash(msg));
-                    // What waited through the hold may go on now.
-                    if !held && let Some(project_id) = service.current_project().read() {
-                        release_beside(service, rt, project_id, queue, notify);
-                    }
-                }
-                Err(err) => {
-                    push_event(
-                        queue,
-                        notify,
-                        LiveEvent::ErrorFlash(format!("Could not update hold state: {err}")),
-                    );
-                }
-            }
-        }
-
-        UiCommand::HoldWithNote { note } => {
-            match service
-                .call(
-                    ToolVerb::Notes,
-                    json!({ "action": "hold", "note": note }),
-                    desktop_caller(service.current_project().read()),
-                )
-                .await
-            {
-                Ok(_) => {
-                    emit_full_sync(service, bridge_state, queue, notify).await;
-                    push_event(
-                        queue,
-                        notify,
-                        LiveEvent::StatusFlash(format!("On hold: {note}")),
-                    );
-                }
-                Err(err) => push_event(
-                    queue,
-                    notify,
-                    LiveEvent::ErrorFlash(format!("Could not update hold state: {err}")),
-                ),
-            }
-        }
-
-        UiCommand::NoteAction { action } => {
-            let Some(pid) = service.current_project().read() else {
-                push_event(
-                    queue,
-                    notify,
-                    LiveEvent::ErrorFlash("No open project.".to_string()),
-                );
-                return;
-            };
-            match service
-                .call(
-                    ToolVerb::Notes,
-                    action.input(&pid),
-                    desktop_caller(Some(pid.clone())),
-                )
-                .await
-            {
-                Ok(_) => {
-                    emit_full_sync(service, bridge_state, queue, notify).await;
-                    push_event(queue, notify, LiveEvent::StatusFlash(action.done_words()));
-                }
-                Err(err) => push_event(
-                    queue,
-                    notify,
-                    LiveEvent::ErrorFlash(format!("Could not save that: {err}")),
-                ),
-            }
-        }
-
-        UiCommand::MarkSound { id, used } => {
-            let Some(pid) = service.current_project().read() else {
-                push_event(
-                    queue,
-                    notify,
-                    LiveEvent::ErrorFlash("No open project.".to_string()),
-                );
-                return;
-            };
-            let word = if used { "use" } else { "no" };
-            let input =
-                json!({ "topic": "inspire", "name": format!("{word} {id}"), "project": pid });
-            match service
-                .call(ToolVerb::Library, input, desktop_caller(Some(pid.clone())))
-                .await
-            {
-                Ok(reply) if reply.ok => {
-                    emit_full_sync(service, bridge_state, queue, notify).await;
-                    push_event(queue, notify, LiveEvent::StatusFlash(reply.text));
-                }
-                Ok(reply) => {
-                    emit_full_sync(service, bridge_state, queue, notify).await;
-                    push_event(queue, notify, LiveEvent::ErrorFlash(reply.text));
-                }
-                Err(err) => {
-                    emit_full_sync(service, bridge_state, queue, notify).await;
-                    push_event(
-                        queue,
-                        notify,
-                        LiveEvent::ErrorFlash(format!("Could not save that: {err}")),
-                    );
-                }
-            }
-        }
-
-        UiCommand::StartRender {
-            format,
-            quality,
-            out,
-        } => {
-            let Some(pid) = service.current_project().read() else {
-                push_event(
-                    queue,
-                    notify,
-                    LiveEvent::ErrorFlash("Open a project before rendering.".to_string()),
-                );
-                return;
-            };
-            let fmt = normalize_render_format(&format);
-            let qual = normalize_render_quality(&quality);
-            let mut input = json!({
-                "action": "start",
-                "project": pid,
-                "format": fmt,
-                "quality": qual,
-            });
-            if let Some(out) = out {
-                input["out"] = Value::String(out);
-            }
-            match service
-                .call(ToolVerb::Render, input, desktop_caller(Some(pid.clone())))
-                .await
-            {
-                Ok(resp) => {
-                    if let Some(id) = resp.data.pointer("/job/id").and_then(Value::as_str) {
-                        while bridge_state.asked_renders.len() >= MAX_ASKED_RENDERS {
-                            bridge_state.asked_renders.pop_front();
-                        }
-                        bridge_state.asked_renders.push_back(id.to_string());
-                    }
-                    let path = resp.data.pointer("/job/outputPath");
-                    push_event(
-                        queue,
-                        notify,
-                        LiveEvent::RenderProgress(ActiveRender {
-                            format_label: format!(
-                                "{} {}",
-                                qual_label(&qual),
-                                fmt.to_ascii_uppercase()
-                            ),
-                            project_id: pid.clone(),
-                            path: path.and_then(Value::as_str).unwrap_or("").to_string(),
-                            takes_stage: true,
-                            ..ActiveRender::default()
-                        }),
-                    );
-                    emit_full_sync(service, bridge_state, queue, notify).await;
-                    push_event(
-                        queue,
-                        notify,
-                        LiveEvent::StatusFlash(format!("Started {qual} {fmt} render.")),
-                    );
-                }
-                Err(err) => {
-                    push_event(
-                        queue,
-                        notify,
-                        LiveEvent::ErrorFlash(format!("Could not start render: {err}")),
-                    );
-                }
-            }
-        }
-
-        UiCommand::CancelRender => {
-            let active_job_id = {
-                let jobs = service.render_jobs().read().await;
-                jobs.values().find_map(|j| {
-                    let st = j.get("status").and_then(Value::as_str).unwrap_or("");
-                    if matches!(st, "queued" | "running") {
-                        j.get("id").and_then(Value::as_str).map(ToString::to_string)
-                    } else {
-                        None
-                    }
-                })
-            };
-            let Some(job_id) = active_job_id else {
-                push_event(
-                    queue,
-                    notify,
-                    LiveEvent::StatusFlash("No active render job to cancel.".to_string()),
-                );
-                return;
-            };
-            match service
-                .call(
-                    ToolVerb::Render,
-                    json!({ "action": "cancel", "id": job_id }),
-                    desktop_caller(service.current_project().read()),
-                )
-                .await
-            {
-                Ok(_) => {
-                    push_event(
-                        queue,
-                        notify,
-                        LiveEvent::RenderFinished {
-                            path: None,
-                            message: "Render canceled.".to_string(),
-                        },
-                    );
-                    emit_full_sync(service, bridge_state, queue, notify).await;
-                }
-                Err(err) => {
-                    push_event(
-                        queue,
-                        notify,
-                        LiveEvent::ErrorFlash(format!("Could not cancel render: {err}")),
-                    );
-                }
-            }
-        }
-
+        UiCommand::ApprovePlan => decisions::approve_plan(&mut ctx).await,
         UiCommand::AnswerDecision {
             target,
             kind,
@@ -4146,554 +2663,63 @@ async fn handle_ui_command(
                 always,
                 note,
             };
-            // An allowed call can take minutes, and the window sends every setting it knows: so
-            // it runs beside the bridge, and "Always allow" reaches the window while it runs.
-            let back = bridge_state.cmd_tx.clone().and_then(|tx| tx.upgrade());
-            if let (DecisionKind::Approval, Some(true), Some(back)) = (kind, approved, back) {
-                let (service, rt) = (service.clone(), rt.clone());
-                let (queue, notify) = (Arc::clone(queue), notify.clone());
-                rt.clone().spawn(async move {
-                    let flash = answer.run(&service, &rt, &queue, &notify).await;
-                    // Brings the sync, and keeps the address of a share link that was allowed.
-                    let _ = back.send(UiCommand::KeepShareLinks);
-                    push_event(&queue, &notify, flash);
-                });
-                return;
-            }
-            let flash = answer.run(service, rt, queue, notify).await;
-            keep_share_links(service, bridge_state);
-            bridge_state.mark_storage_dirty();
-            // After a refusal too: the window already left the question, so it shows what waits.
-            emit_full_sync(service, bridge_state, queue, notify).await;
-            push_event(queue, notify, flash);
+            decisions::answer(&mut ctx, answer).await;
         }
-
-        UiCommand::KeepShareLinks => {
-            keep_share_links(service, bridge_state);
-            bridge_state.mark_storage_dirty();
-            emit_full_sync(service, bridge_state, queue, notify).await;
-        }
-
         UiCommand::SetApprovalMode { mode, project_id } => {
-            // The mode is saved here; what waits goes on beside the bridge.
-            let saved = set_approval_mode(service, mode, None).await;
-            // After a failed save too: the window goes back to the mode that is saved.
-            emit_full_sync(service, bridge_state, queue, notify).await;
-            if let Err(why) = saved {
-                let text = format!("Could not switch to {}: {why}", approval_mode_name(mode));
-                push_event(queue, notify, LiveEvent::ErrorFlash(text));
-                return;
-            }
-            if let Some(project_id) = project_id {
-                release_beside(service, rt, project_id, queue, notify);
-            }
+            decisions::set_mode(&mut ctx, mode, project_id).await
         }
 
+        UiCommand::UndoLastEdit => timeline::undo(&mut ctx, None).await,
+        UiCommand::RevertTurn { turn_id } => timeline::undo(&mut ctx, Some(turn_id)).await,
+        UiCommand::RedoLastEdit => timeline::redo(&mut ctx).await,
+        UiCommand::TimelineEdit(op) => timeline::edit(&mut ctx, op).await,
+
+        UiCommand::ToggleHold { held } => notes::toggle_hold(&mut ctx, held).await,
+        UiCommand::HoldWithNote { note } => notes::hold_with_note(&mut ctx, note).await,
+        UiCommand::NoteAction { action } => notes::act_on_note(&mut ctx, action).await,
+        UiCommand::MarkSound { id, used } => notes::mark_sound(&mut ctx, id, used).await,
         UiCommand::MarkReaction {
             time_secs,
             kind,
             playing,
             scene_id,
-        } => {
-            if let Some(pid) = service.current_project().read() {
-                let input = reaction_input(&pid, time_secs, kind, playing, scene_id.as_deref());
-                if let Err(err) = service
-                    .call(ToolVerb::Notes, input, desktop_caller(Some(pid)))
-                    .await
-                {
-                    push_event(
-                        queue,
-                        notify,
-                        LiveEvent::ErrorFlash(format!("Mark not saved: {err}")),
-                    );
-                }
-                emit_full_sync(service, bridge_state, queue, notify).await;
-            }
-        }
-
-        // The person never sees the viewing log, so a batch needs no sync afterwards.
+        } => notes::mark_reaction(&mut ctx, time_secs, kind, playing, scene_id).await,
         UiCommand::LogViewing {
             project_id,
             entries,
-        } => {
-            let input = json!({
-                "action": "reactions",
-                "project": project_id,
-                "quiet": true,
-                "entries": entries,
-            });
-            if let Err(err) = service
-                .call(ToolVerb::Notes, input, desktop_caller(Some(project_id)))
-                .await
-            {
-                push_event(
-                    queue,
-                    notify,
-                    LiveEvent::ErrorFlash(format!("Viewing log not saved: {err}")),
-                );
-            }
+        } => notes::log_viewing(&mut ctx, project_id, entries).await,
+
+        UiCommand::StartRender {
+            format,
+            quality,
+            out,
+        } => start_render(&mut ctx, &format, &quality, out).await,
+        UiCommand::CancelRender { job_id, project_id } => {
+            cancel_render(&mut ctx, job_id, project_id).await
         }
 
-        UiCommand::StopRecording => {
-            let stop = json!({ "step": "stop" });
-            let flash = match service.recorder().step(service, &stop, None, true).await {
-                Ok((data, _)) => match data.get("seconds").and_then(Value::as_f64) {
-                    Some(secs) => LiveEvent::StatusFlash(format!(
-                        "Recording saved ({}s). It is in your prompt.",
-                        secs.round()
-                    )),
-                    None => LiveEvent::StatusFlash("Nothing was recording.".to_string()),
-                },
-                Err(err) => LiveEvent::ErrorFlash(format!("Could not stop the recording: {err}")),
-            };
-            emit_full_sync(service, bridge_state, queue, notify).await;
-            push_event(queue, notify, flash);
-        }
-
-        UiCommand::ProbeRecorder => {
-            let mut probe_err: Option<String> = None;
-            let screen_permission = match service
-                .recorder()
-                .step(service, &json!({ "step": "permissions" }), None, true)
-                .await
-            {
-                Ok((data, _)) => data.get("screen").and_then(Value::as_bool),
-                Err(err) => {
-                    probe_err = Some(err.to_string());
-                    None
-                }
-            };
-            let mut windows = Vec::new();
-            let mut displays = Vec::new();
-            if screen_permission != Some(false) && probe_err.is_none() {
-                if let Ok((data, _)) = service
-                    .recorder()
-                    .step(service, &json!({ "step": "windows" }), None, true)
-                    .await
-                    && let Some(items) = data.get("windows").and_then(Value::as_array)
-                {
-                    for item in items {
-                        let Some(id) = item.get("id").and_then(Value::as_u64).or_else(|| {
-                            item.get("id")
-                                .and_then(Value::as_f64)
-                                .map(|v| v.round() as u64)
-                        }) else {
-                            continue;
-                        };
-                        let app = item
-                            .get("app")
-                            .and_then(Value::as_str)
-                            .unwrap_or("Window")
-                            .trim();
-                        let win_title = item
-                            .get("title")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .trim();
-                        let title = if win_title.is_empty() {
-                            app.to_string()
-                        } else {
-                            format!("{app} - {win_title}")
-                        };
-                        let w = item.get("width").and_then(Value::as_f64).unwrap_or(0.0);
-                        let h = item.get("height").and_then(Value::as_f64).unwrap_or(0.0);
-                        let subtitle = if w > 0.0 && h > 0.0 {
-                            format!("{}x{}", w.round() as u64, h.round() as u64)
-                        } else {
-                            String::new()
-                        };
-                        windows.push(crate::state::RecorderTargetOption {
-                            id,
-                            is_display: false,
-                            title,
-                            subtitle,
-                            main: false,
-                        });
-                    }
-                }
-                if let Ok((data, _)) = service
-                    .recorder()
-                    .step(service, &json!({ "step": "displays" }), None, true)
-                    .await
-                    && let Some(items) = data.get("displays").and_then(Value::as_array)
-                {
-                    for item in items {
-                        let Some(id) = item.get("id").and_then(Value::as_u64).or_else(|| {
-                            item.get("id")
-                                .and_then(Value::as_f64)
-                                .map(|v| v.round() as u64)
-                        }) else {
-                            continue;
-                        };
-                        let main = item.get("main").and_then(Value::as_bool) == Some(true);
-                        let w = item.get("width").and_then(Value::as_f64).unwrap_or(0.0);
-                        let h = item.get("height").and_then(Value::as_f64).unwrap_or(0.0);
-                        let title = if main {
-                            format!("Display {id} (Main)")
-                        } else {
-                            format!("Display {id}")
-                        };
-                        let subtitle = if w > 0.0 && h > 0.0 {
-                            format!("{}x{}", w.round() as u64, h.round() as u64)
-                        } else {
-                            String::new()
-                        };
-                        displays.push(crate::state::RecorderTargetOption {
-                            id,
-                            is_display: true,
-                            title,
-                            subtitle,
-                            main,
-                        });
-                    }
-                }
-            }
-            push_event(
-                queue,
-                notify,
-                LiveEvent::RecorderProbe {
-                    screen_permission,
-                    windows,
-                    displays,
-                    error: probe_err,
-                },
-            );
-            emit_full_sync(service, bridge_state, queue, notify).await;
-        }
-
+        UiCommand::StopRecording => recorder::stop(&mut ctx).await,
+        UiCommand::ProbeRecorder => recorder::probe(&mut ctx).await,
         UiCommand::StartRecording {
             target,
             audio,
             mic,
             name,
-        } => {
-            let pid = service.current_project().read();
-            let mut opts = json!({
-                "step": "start",
-                "target": target,
-                "audio": audio,
-                "mic": mic,
-            });
-            if let Some(clean_name) = name.filter(|s| !s.trim().is_empty())
-                && let Some(obj) = opts.as_object_mut()
-            {
-                obj.insert("name".to_string(), json!(clean_name.trim()));
-            }
-            let flash = match service.recorder().step(service, &opts, pid, true).await {
-                Ok(_) => LiveEvent::StatusFlash("Recording started.".to_string()),
-                Err(err) => LiveEvent::ErrorFlash(format!("Could not start recording: {err}")),
-            };
-            emit_full_sync(service, bridge_state, queue, notify).await;
-            push_event(queue, notify, flash);
-        }
-
+        } => recorder::start(&mut ctx, target, audio, mic, name).await,
         UiCommand::PauseResumeRecording { pause } => {
-            let step = if pause { "pause" } else { "resume" };
-            let flash = match service
-                .recorder()
-                .step(service, &json!({ "step": step }), None, true)
-                .await
-            {
-                Ok(_) => LiveEvent::StatusFlash(
-                    if pause {
-                        "Recording paused."
-                    } else {
-                        "Recording resumed."
-                    }
-                    .to_string(),
-                ),
-                Err(err) => LiveEvent::ErrorFlash(format!("Could not {step} recording: {err}")),
-            };
-            emit_full_sync(service, bridge_state, queue, notify).await;
-            push_event(queue, notify, flash);
+            recorder::pause_or_resume(&mut ctx, pause).await
         }
+        UiCommand::MarkRecording { label } => recorder::mark(&mut ctx, label).await,
+        UiCommand::DismissLastRecording => recorder::dismiss_last(&mut ctx).await,
 
-        UiCommand::MarkRecording { label } => {
-            let clean = label.trim();
-            if clean.is_empty() {
-                return;
-            }
-            let flash = match service
-                .recorder()
-                .step(
-                    service,
-                    &json!({ "step": "mark", "label": clean }),
-                    None,
-                    true,
-                )
-                .await
-            {
-                Ok(_) => LiveEvent::StatusFlash(format!("Marked \"{clean}\".")),
-                Err(err) => LiveEvent::ErrorFlash(format!("Could not add mark: {err}")),
-            };
-            emit_full_sync(service, bridge_state, queue, notify).await;
-            push_event(queue, notify, flash);
-        }
+        UiCommand::LaunchSwarm { goal, slots } => swarm::launch(&mut ctx, goal, slots).await,
+        UiCommand::SteerSwarm { worker_id, note } => swarm::steer(&mut ctx, worker_id, note).await,
+        UiCommand::StopSwarmWorker { worker_id } => swarm::stop_worker(&mut ctx, worker_id).await,
+        UiCommand::StopAllSwarm => swarm::stop_all(&mut ctx).await,
 
-        UiCommand::DismissLastRecording => {
-            service.recorder().clear_last_saved();
-            emit_full_sync(service, bridge_state, queue, notify).await;
-        }
-
-        UiCommand::SwitchChatModel {
-            provider,
-            model,
-            effort,
-            reset_session,
-            stop_active,
-        } => {
-            let Some(new_provider) = ProviderKind::parse(&provider) else {
-                push_event(
-                    queue,
-                    notify,
-                    LiveEvent::ErrorFlash(format!("Unknown agent app: {provider}.")),
-                );
-                return;
-            };
-            let app_key = new_provider.as_str().to_string();
-            let mut next = service.dashboard_state().settings();
-            next.agents.app = app_key.clone();
-            match model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
-                Some(m) => {
-                    next.agents.models.insert(app_key.clone(), m.to_string());
-                }
-                None => {
-                    next.agents.models.remove(&app_key);
-                }
-            }
-            match effort.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
-                Some(e) => {
-                    next.agents.efforts.insert(app_key.clone(), e.to_string());
-                }
-                None => {
-                    next.agents.efforts.remove(&app_key);
-                }
-            }
-            if let Err(err) = service.dashboard_state().replace_settings(next).await {
-                push_event(
-                    queue,
-                    notify,
-                    LiveEvent::ErrorFlash(format!("Could not save model settings: {err}")),
-                );
-                return;
-            }
-            if let Some(pid) = service.current_project().read()
-                && let Ok(Some(thread)) = service.chat().thread_for_project(service, &pid).await
-            {
-                if stop_active {
-                    let _ = service.chat().cancel_run(service, &thread.id);
-                }
-                let model_word = model
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|m| !m.is_empty())
-                    .unwrap_or("Default");
-                let effort_word = effort
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|e| !e.is_empty())
-                    .map(|e| format!(", {e}"))
-                    .unwrap_or_default();
-                let note = if reset_session || thread.app != new_provider {
-                    format!(
-                        "Switched to {} ({model_word}{effort_word}) in a fresh session.",
-                        new_provider.label()
-                    )
-                } else {
-                    format!(
-                        "Switched to {} ({model_word}{effort_word}).",
-                        new_provider.label()
-                    )
-                };
-                if let Err(err) = service.chat().switch_thread_provider_or_session(
-                    service,
-                    &thread.id,
-                    new_provider,
-                    reset_session,
-                    Some(&note),
-                ) {
-                    push_event(
-                        queue,
-                        notify,
-                        LiveEvent::ErrorFlash(format!("Could not switch chat model: {err}")),
-                    );
-                    return;
-                }
-            }
-            emit_full_sync(service, bridge_state, queue, notify).await;
-            push_event(
-                queue,
-                notify,
-                LiveEvent::StatusFlash(format!("Switched to {}.", new_provider.label())),
-            );
-        }
-
-        UiCommand::LaunchSwarm { goal, slots } => {
-            let Some(pid) = service.current_project().read() else {
-                push_event(
-                    queue,
-                    notify,
-                    LiveEvent::ErrorFlash("Open a project before launching a swarm.".to_string()),
-                );
-                return;
-            };
-            match launch_swarm_on_project(service, rt, &pid, &goal, slots).await {
-                Ok(count) => {
-                    emit_full_sync(service, bridge_state, queue, notify).await;
-                    push_event(
-                        queue,
-                        notify,
-                        LiveEvent::StatusFlash(format!("Launched swarm with {count} agents.")),
-                    );
-                }
-                Err(err) => {
-                    push_event(queue, notify, LiveEvent::ErrorFlash(err));
-                }
-            }
-        }
-
-        UiCommand::SteerSwarm { worker_id, note } => {
-            let Some(pid) = service.current_project().read() else {
-                return;
-            };
-            let clean = note.trim();
-            if clean.is_empty() {
-                return;
-            }
-            let _ = service
-                .call(
-                    ToolVerb::Notes,
-                    json!({
-                        "action": "add",
-                        "project": pid,
-                        "text": format!("Swarm steer: {clean}"),
-                    }),
-                    desktop_caller(Some(pid.clone())),
-                )
-                .await;
-            if let Some(wid) = worker_id {
-                service.swarm().update_worker_status(
-                    &pid,
-                    &wid,
-                    kino_agent::swarm::SwarmWorkerStatus::Running,
-                    Some(clean),
-                    None,
-                    None,
-                );
-            }
-            emit_full_sync(service, bridge_state, queue, notify).await;
-            push_event(
-                queue,
-                notify,
-                LiveEvent::StatusFlash("Sent steer note to swarm.".to_string()),
-            );
-        }
-
-        UiCommand::StopSwarmWorker { worker_id } => {
-            if let Some(pid) = service.current_project().read() {
-                service.swarm().cancel_worker(&pid, &worker_id);
-                emit_full_sync(service, bridge_state, queue, notify).await;
-                push_event(
-                    queue,
-                    notify,
-                    LiveEvent::StatusFlash("Stopped swarm worker.".to_string()),
-                );
-            }
-        }
-
-        UiCommand::StopAllSwarm => {
-            if let Some(pid) = service.current_project().read() {
-                let count = service.swarm().cancel_all(&pid);
-                emit_full_sync(service, bridge_state, queue, notify).await;
-                push_event(
-                    queue,
-                    notify,
-                    LiveEvent::StatusFlash(format!("Stopped {count} swarm workers.")),
-                );
-            }
-        }
-
-        UiCommand::CreateShare { role, label } => {
-            let Some(pid) = service.current_project().read() else {
-                push_event(
-                    queue,
-                    notify,
-                    LiveEvent::ErrorFlash(
-                        "Open a project before creating a share link.".to_string(),
-                    ),
-                );
-                return;
-            };
-            let access_role = match role.trim().to_ascii_lowercase().as_str() {
-                "edit" => AccessRole::Edit,
-                "comment" => AccessRole::Comment,
-                _ => AccessRole::View,
-            };
-            let clean_label = if label.trim().is_empty() {
-                format!("{} link", role_display_label(access_role))
-            } else {
-                label.trim().chars().take(100).collect()
-            };
-            match service
-                .shares()
-                .create(&pid, access_role, &clean_label)
-                .await
-            {
-                Ok(created) => {
-                    let origin = runtime_origin(&service.config().data_dir);
-                    let url = format!("{origin}/s/{}", created.token);
-                    bridge_state
-                        .session_share_urls
-                        .insert(created.grant.id.clone(), url.clone());
-                    bridge_state.last_created_share_url = Some(url);
-                    emit_full_sync(service, bridge_state, queue, notify).await;
-                    push_event(
-                        queue,
-                        notify,
-                        LiveEvent::StatusFlash(format!(
-                            "Created share link \"{}\".",
-                            created.grant.label
-                        )),
-                    );
-                }
-                Err(err) => {
-                    push_event(
-                        queue,
-                        notify,
-                        LiveEvent::ErrorFlash(format!("Could not create share link: {err}")),
-                    );
-                }
-            }
-        }
-
-        UiCommand::RevokeShare { share_id } => {
-            let Some(pid) = service.current_project().read() else {
-                push_event(
-                    queue,
-                    notify,
-                    LiveEvent::ErrorFlash("No open project for share revocation.".to_string()),
-                );
-                return;
-            };
-            match service.shares().revoke(&pid, &share_id).await {
-                Ok(_) => {
-                    bridge_state.session_share_urls.remove(&share_id);
-                    emit_full_sync(service, bridge_state, queue, notify).await;
-                    push_event(
-                        queue,
-                        notify,
-                        LiveEvent::StatusFlash("Revoked share link.".to_string()),
-                    );
-                }
-                Err(err) => {
-                    push_event(
-                        queue,
-                        notify,
-                        LiveEvent::ErrorFlash(format!("Could not revoke share link: {err}")),
-                    );
-                }
-            }
-        }
+        UiCommand::CreateShare { role, label } => shares::create(&mut ctx, role, label).await,
+        UiCommand::RevokeShare { share_id } => shares::revoke(&mut ctx, share_id).await,
+        UiCommand::KeepShareLinks => shares::keep_allowed(&mut ctx).await,
 
         UiCommand::SaveAppearance {
             theme_mode,
@@ -4701,1280 +2727,37 @@ async fn handle_ui_command(
             dock_layout,
             scrim_pct,
         } => {
-            let mut next = service.dashboard_state().settings();
-            next.appearance.pinned_stage_id = stage_theme_id.clone();
-            next.appearance.dock_layout = dock_layout_to_schema(dock_layout);
-            next.appearance.scrim_opacity = u64::from(scrim_pct.min(70));
-            bridge_state.active_stage_theme_id = Some(stage_theme_id.clone());
-
-            let save_dashboard = service.dashboard_state().replace_settings(next).await;
-            let pref = match theme_mode {
-                ThemeMode::Dark => ThemePreference::Dark,
-                ThemeMode::Light => ThemePreference::Light,
-            };
-            let save_theme = write_persisted_ui_prefs(
-                &service.config().data_dir,
-                theme_mode,
-                pref,
-                Some(&stage_theme_id),
-                None,
-            );
-
-            match (save_dashboard, save_theme) {
-                (Ok(_), Ok(())) => {
-                    emit_full_sync(service, bridge_state, queue, notify).await;
-                    push_event(
-                        queue,
-                        notify,
-                        LiveEvent::StatusFlash("Saved appearance settings.".to_string()),
-                    );
-                }
-                (Err(err), _) => {
-                    push_event(
-                        queue,
-                        notify,
-                        LiveEvent::ErrorFlash(format!("Could not save settings: {err}")),
-                    );
-                }
-                (_, Err(err)) => {
-                    push_event(queue, notify, LiveEvent::ErrorFlash(err));
-                }
-            }
+            settings::save_appearance(&mut ctx, theme_mode, stage_theme_id, dock_layout, scrim_pct)
+                .await
         }
-
-        UiCommand::MarkWhatsNewSeen(id) => {
-            if let Err(err) = save_whats_new_seen(&service.config().data_dir, &id) {
-                push_event(queue, notify, LiveEvent::ErrorFlash(err));
-            }
-        }
-
-        UiCommand::SavePanelSizes(sizes) => {
-            if let Err(err) = save_panel_sizes(&service.config().data_dir, &sizes) {
-                push_event(queue, notify, LiveEvent::ErrorFlash(err));
-            }
-        }
-
-        UiCommand::SavePermissionsPrefs(perms) => {
-            if let Err(err) = save_permissions_prefs(&service.config().data_dir, &perms) {
-                push_event(queue, notify, LiveEvent::ErrorFlash(err));
-            }
-        }
-
-        UiCommand::TimelineEdit(op) => {
-            Box::pin(handle_timeline_edit(
-                service,
-                op,
-                bridge_state,
-                queue,
-                notify,
-            ))
-            .await;
-        }
-
-        UiCommand::RefreshAgentModels => {
-            let path = ModelCache::path_in(&service.config().data_dir);
-            let mut cache = ModelCache::load(&path);
-            push_event(queue, notify, LiveEvent::AgentModels(model_lists(&cache)));
-            if service.config().no_outside || kino_platform::is_outside_blocked() {
-                return;
-            }
-            let now = now_secs();
-            // The login shell's wide PATH, so a Finder-opened app still finds the agent apps.
-            let agent_env = service.ready_probe().effective_env().await;
-            let stale: Vec<(ProviderKind, PathBuf, BinaryKey)> = ProviderKind::ALL
-                .iter()
-                .filter_map(|&kind| {
-                    let program = find_provider_binary(kind, &agent_env)?;
-                    let key = BinaryKey::of(&program)?;
-                    cache
-                        .needs_refresh(kind, &key, now)
-                        .then_some((kind, program, key))
-                })
-                .collect();
-            let asking = Arc::clone(&bridge_state.asking_models);
-            if stale.is_empty() || asking.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                return;
-            }
-            // An empty private folder, so no app picks up a project's own settings or hooks.
-            let cwd = service.config().data_dir.join("agent").join("models-ask");
-            // The same wide PATH the agent runs with, so node-based apps start from Finder too.
-            let path_env: BTreeMap<String, String> = agent_env
-                .get("PATH")
-                .map(|p| BTreeMap::from([("PATH".to_string(), p.clone())]))
-                .unwrap_or_default();
-            let queue = Arc::clone(queue);
-            let notify = notify.clone();
-            rt.spawn(async move {
-                // One app at a time, each at low priority (`ask_models`).
-                for (kind, program, key) in stale {
-                    let models = match ask_models(kind, &program, &cwd, &path_env).await {
-                        Ok(models) => models,
-                        // A failed ask keeps the last list and is tried again the next day.
-                        Err(_) => cache.list(kind),
-                    };
-                    cache.put(kind, key, now_secs(), models);
-                }
-                let _ = cache.save(&path);
-                asking.store(false, std::sync::atomic::Ordering::SeqCst);
-                push_event(&queue, &notify, LiveEvent::AgentModels(model_lists(&cache)));
-            });
-        }
-
-        UiCommand::SaveSettings { settings, rev } => {
-            bridge_state.settings_rev = rev;
-            let mut next = service.dashboard_state().settings();
-            apply_ui_settings_to_schema(&settings, &mut next);
-            bridge_state.active_stage_theme_id = Some(settings.stage_theme_id.clone());
-            let save_dashboard = service.dashboard_state().replace_settings(next).await;
-            let save_theme = write_persisted_ui_prefs(
-                &service.config().data_dir,
-                settings.theme_mode,
-                settings.theme_preference,
-                Some(&settings.stage_theme_id),
-                Some(settings.auto_check_updates),
-            );
-            if let Some(updater) = &bridge_state.updater {
-                updater.set_auto_check(settings.auto_check_updates);
-            }
-            match (save_dashboard, save_theme) {
-                // No toast on success: the changed setting on screen is the confirmation.
-                (Ok(_), Ok(())) => {
-                    emit_full_sync(service, bridge_state, queue, notify).await;
-                }
-                (Err(err), _) => {
-                    // The window goes back to the settings that are saved.
-                    emit_full_sync(service, bridge_state, queue, notify).await;
-                    push_event(
-                        queue,
-                        notify,
-                        LiveEvent::ErrorFlash(format!("Could not save settings: {err}")),
-                    );
-                }
-                (_, Err(err)) => {
-                    push_event(queue, notify, LiveEvent::ErrorFlash(err));
-                }
-            }
-        }
+        UiCommand::SaveSettings { settings, rev } => settings::save(&mut ctx, settings, rev).await,
+        UiCommand::MarkWhatsNewSeen(id) => settings::mark_whats_new_seen(&mut ctx, id),
+        UiCommand::SavePanelSizes(sizes) => settings::keep_panel_sizes(&mut ctx, sizes),
+        UiCommand::SavePermissionsPrefs(perms) => settings::keep_permissions_prefs(&mut ctx, perms),
+        UiCommand::RefreshAgentModels => settings::refresh_agent_models(&mut ctx).await,
 
         UiCommand::InstallStageThemeFolder { path } => {
-            match install_stage_theme_from_folder(&service.config().data_dir, Path::new(&path)) {
-                Ok(pack_name) => {
-                    crate::new_video::clear_stage_theme_asset_cache();
-                    bridge_state.mark_storage_dirty();
-                    emit_full_sync(service, bridge_state, queue, notify).await;
-                    push_event(
-                        queue,
-                        notify,
-                        LiveEvent::StatusFlash(format!(
-                            "Installed background pack \"{pack_name}\"."
-                        )),
-                    );
-                }
-                Err(err) => {
-                    push_event(queue, notify, LiveEvent::ErrorFlash(err));
-                }
-            }
+            stage_packs::install_folder(&mut ctx, path).await
         }
-
-        UiCommand::UninstallStageTheme { id } => {
-            let dir = service.config().data_dir.join("stage-themes").join(&id);
-            if !kino_schema::is_valid_stage_id(&id) {
-                push_event(
-                    queue,
-                    notify,
-                    LiveEvent::ErrorFlash("Invalid background pack id.".to_string()),
-                );
-                return;
-            }
-            if dir.exists() {
-                match fs::remove_dir_all(&dir) {
-                    Ok(()) => {
-                        crate::new_video::clear_stage_theme_asset_cache();
-                        if bridge_state.active_stage_theme_id.as_deref() == Some(id.as_str()) {
-                            bridge_state.active_stage_theme_id = Some("rain-glass".to_string());
-                        }
-                        bridge_state.mark_storage_dirty();
-                        emit_full_sync(service, bridge_state, queue, notify).await;
-                        push_event(
-                            queue,
-                            notify,
-                            LiveEvent::StatusFlash(format!("Removed background pack \"{id}\".")),
-                        );
-                    }
-                    Err(err) => {
-                        push_event(
-                            queue,
-                            notify,
-                            LiveEvent::ErrorFlash(format!(
-                                "Could not remove background pack: {err}"
-                            )),
-                        );
-                    }
-                }
-            } else {
-                push_event(
-                    queue,
-                    notify,
-                    LiveEvent::StatusFlash(format!("Background pack \"{id}\" is not installed.")),
-                );
-            }
-        }
-
+        UiCommand::UninstallStageTheme { id } => stage_packs::uninstall(&mut ctx, id).await,
         UiCommand::InstallCuratedStageTheme { id, repo, path } => {
-            if service.config().no_outside || kino_platform::is_outside_blocked() {
-                push_event(
-                    queue,
-                    notify,
-                    LiveEvent::ErrorFlash(
-                        "Offline mode is active; install a local folder instead.".to_string(),
-                    ),
-                );
-                return;
-            }
-            match install_curated_stage_pack(&service.config().data_dir, &id, &repo, &path).await {
-                Ok(name) => {
-                    crate::new_video::clear_stage_theme_asset_cache();
-                    bridge_state.mark_storage_dirty();
-                    emit_full_sync(service, bridge_state, queue, notify).await;
-                    push_event(
-                        queue,
-                        notify,
-                        LiveEvent::StatusFlash(format!("Installed background pack \"{name}\".")),
-                    );
-                }
-                Err(err) => {
-                    push_event(queue, notify, LiveEvent::ErrorFlash(err));
-                }
-            }
+            stage_packs::install_curated(&ctx, id, repo, path)
         }
 
-        UiCommand::ClearCacheTarget { target } => {
-            let (total_files, total_bytes) =
-                clear_cache_target(&service.config().data_dir, &target);
-            bridge_state.mark_storage_dirty();
-            emit_full_sync(service, bridge_state, queue, notify).await;
-            let msg = if total_files == 0 {
-                format!("{target} cache is already empty.")
-            } else {
-                format!(
-                    "Cleared {} file(s) ({}) from {target} cache.",
-                    total_files,
-                    format_bytes(total_bytes)
-                )
-            };
-            push_event(queue, notify, LiveEvent::StatusFlash(msg));
-        }
+        UiCommand::ClearCacheTarget { target } => storage::clear_one(&mut ctx, target).await,
+        UiCommand::ClearCaches => storage::clear_all(&mut ctx).await,
+        UiCommand::RevealInFinder { path } => storage::reveal(&mut ctx, path),
 
-        UiCommand::RevealInFinder { path } => {
-            let resolved = resolve_user_path(&path, &service.config().data_dir);
-            if service.config().no_outside || kino_platform::is_outside_blocked() {
-                push_event(
-                    queue,
-                    notify,
-                    LiveEvent::StatusFlash(format!("Path: {}", resolved.display())),
-                );
-                return;
-            }
-            match kino_platform::reveal_in_finder(&resolved) {
-                Ok(()) => {
-                    push_event(
-                        queue,
-                        notify,
-                        LiveEvent::StatusFlash(format!(
-                            "Revealed {} in Finder.",
-                            resolved.display()
-                        )),
-                    );
-                }
-                Err(err) => {
-                    push_event(
-                        queue,
-                        notify,
-                        LiveEvent::ErrorFlash(format!("Could not reveal in Finder: {err}")),
-                    );
-                }
-            }
-        }
+        UiCommand::CheckForUpdates => updates::check(&mut ctx).await,
+        UiCommand::DownloadUpdate => updates::download(&mut ctx).await,
+        UiCommand::RestartToUpdate => updates::restart(&mut ctx),
 
-        UiCommand::ClearCaches => {
-            let pruner = CachePruner::new(&service.config().data_dir);
-            let now_ms = now_epoch_ms();
-            let mut total_files = 0usize;
-            let mut total_bytes = 0u64;
-
-            for report in [
-                pruner
-                    .prune_flow(Some(0), Some(0), now_ms)
-                    .unwrap_or_default(),
-                pruner
-                    .prune_check_proxy(Some(0), Some(0), now_ms)
-                    .unwrap_or_default(),
-                pruner
-                    .prune_look(Some(0), Some(0), now_ms)
-                    .unwrap_or_default(),
-                pruner.prune_posters(Some(0), now_ms).unwrap_or_default(),
-                pruner
-                    .prune_shot_pictures(Some(0), now_ms)
-                    .unwrap_or_default(),
-                pruner.prune_renders(&DraftRenderPruneOptions {
-                    limit_bytes: 0,
-                    ..DraftRenderPruneOptions::default()
-                }),
-            ] {
-                total_files = total_files.saturating_add(report.count);
-                total_bytes = total_bytes.saturating_add(report.bytes);
-            }
-
-            // Also clear segment cache files if present.
-            let seg_dir = service.config().data_dir.join("cache").join("segments");
-            if let Ok(entries) = fs::read_dir(&seg_dir) {
-                for entry in entries.flatten() {
-                    let p = entry.path();
-                    if let Ok(meta) = fs::metadata(&p)
-                        && meta.is_file()
-                        && fs::remove_file(&p).is_ok()
-                    {
-                        total_files += 1;
-                        total_bytes = total_bytes.saturating_add(meta.len());
-                    }
-                }
-            }
-
-            bridge_state.mark_storage_dirty();
-            emit_full_sync(service, bridge_state, queue, notify).await;
-            let msg = if total_files == 0 {
-                "Caches are already empty.".to_string()
-            } else {
-                format!(
-                    "Cleared {} cached file(s) ({}).",
-                    total_files,
-                    format_bytes(total_bytes)
-                )
-            };
-            push_event(queue, notify, LiveEvent::StatusFlash(msg));
-        }
-
-        // The three update commands run beside the command queue, so a slow network never
-        // holds up a click. The updater reports each step as `LiveEvent::UpdateChanged`.
-        UiCommand::CheckForUpdates => {
-            let Some(updater) = bridge_state.updater.clone() else {
-                return;
-            };
-            let queue = Arc::clone(queue);
-            let notify = notify.clone();
-            rt.spawn(async move {
-                let event = match updater.check_for_updates().await {
-                    Ok(update) => {
-                        let version = update.available_version.unwrap_or_default();
-                        LiveEvent::StatusFlash(match update.status {
-                            UpdateStatus::UpToDate => {
-                                format!("kino {} is the newest version.", update.current_version)
-                            }
-                            UpdateStatus::Available => format!("kino {version} is available."),
-                            UpdateStatus::Downloading => format!("Downloading kino {version}."),
-                            _ => format!("kino {version} is downloaded."),
-                        })
-                    }
-                    Err(err) => LiveEvent::ErrorFlash(update_error_text(err)),
-                };
-                push_event(&queue, &notify, event);
-            });
-        }
-
-        UiCommand::DownloadUpdate => {
-            let Some(updater) = bridge_state.updater.clone() else {
-                return;
-            };
-            let queue = Arc::clone(queue);
-            let notify = notify.clone();
-            rt.spawn(async move {
-                let event = match updater.download_update().await {
-                    Ok(update) => LiveEvent::StatusFlash(format!(
-                        "kino {} is downloaded. Restart to update.",
-                        update.available_version.unwrap_or_default()
-                    )),
-                    Err(err) => LiveEvent::ErrorFlash(update_error_text(err)),
-                };
-                push_event(&queue, &notify, event);
-            });
-        }
-
-        UiCommand::RestartToUpdate => {
-            let Some(updater) = bridge_state.updater.clone() else {
-                return;
-            };
-            let event = match updater.install_and_restart() {
-                Ok(()) => LiveEvent::QuitForUpdate,
-                Err(err) => LiveEvent::ErrorFlash(update_error_text(err)),
-            };
-            push_event(queue, notify, event);
-        }
-
-        UiCommand::ReadConnections => {
-            if let Some(links) = bridge_state.links.clone() {
-                rt.spawn(links.run(ConnectionJob::Read));
-            }
-        }
-
-        UiCommand::ConnectAgent(client) => {
-            if let Some(links) = bridge_state.links.clone() {
-                rt.spawn(links.run(ConnectionJob::Connect(client)));
-            }
-        }
-
-        UiCommand::InstallCommand => {
-            if let Some(links) = bridge_state.links.clone() {
-                rt.spawn(links.run(ConnectionJob::InstallCommand));
-            }
-        }
-
+        UiCommand::ReadConnections => connections::run(&ctx, ConnectionJob::Read),
+        UiCommand::ConnectAgent(client) => connections::run(&ctx, ConnectionJob::Connect(client)),
+        UiCommand::InstallCommand => connections::run(&ctx, ConnectionJob::InstallCommand),
         UiCommand::RefreshAll => {
-            bridge_state.mark_storage_dirty();
-            emit_full_sync(service, bridge_state, queue, notify).await;
-        }
-    }
-}
-
-/// Starts the agent app again on the open video's last note, after it was not found.
-async fn retry_agent(
-    service: &AgentService,
-    rt: &tokio::runtime::Handle,
-    bridge_state: &mut BridgeRuntimeState,
-    queue: &Arc<Mutex<VecDeque<LiveEvent>>>,
-    notify: &broadcast::Sender<()>,
-) {
-    let Some(pid) = service.current_project().read() else {
-        return;
-    };
-    let thread = service
-        .chat()
-        .thread_for_project(service, &pid)
-        .await
-        .ok()
-        .flatten();
-    let last_note = thread.as_ref().and_then(|t| {
-        t.messages
-            .iter()
-            .rev()
-            .find(|m| m.role == ChatRole::User)
-            .map(|m| m.text.clone())
-    });
-    let (Some(thread), Some(note)) = (thread, last_note) else {
-        bridge_state.agent_missing.remove(&pid);
-        emit_full_sync(service, bridge_state, queue, notify).await;
-        return;
-    };
-    match Box::pin(start_agent_run(service, rt, &thread, &note)).await {
-        Ok(start) => {
-            bridge_state.note_agent_start(&pid, &start);
-            emit_full_sync(service, bridge_state, queue, notify).await;
-            let flash = match start {
-                AgentStart::Started(label) => format!("Sent to {label}."),
-                AgentStart::Missing(label) => format!("{label} is still not found."),
-                AgentStart::Off => "External agents are off.".to_string(),
-            };
-            push_event(queue, notify, LiveEvent::StatusFlash(flash));
-        }
-        Err(err) => push_event(queue, notify, LiveEvent::ErrorFlash(err)),
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn send_chat_message_live(
-    service: &AgentService,
-    rt: &tokio::runtime::Handle,
-    project_id: &str,
-    text: &str,
-    frame_time: Option<f64>,
-    range: Option<(f64, f64)>,
-    spot: Option<(i64, i64)>,
-    steer: bool,
-) -> Result<(String, AgentStart), String> {
-    // A pointed range starts where the note's time is.
-    let frame_time = range.map(|(start, _)| start).or(frame_time);
-    // A spot clicked on the frame: the note points at that 1x1 area of the scene.
-    let area = spot.map(|(x, y)| json!({ "x": x, "y": y, "width": 1, "height": 1 }));
-    // 1. If pinned to a frame timestamp, persist as a real frame-pinned note + store comment.
-    let mut note_id: Option<String> = None;
-    if let Some(t) = frame_time {
-        let mut note = json!({
-            "action": "add",
-            "project": project_id,
-            "text": text,
-            "time": t,
-            "author": "You",
-            "comment": true,
-        });
-        if let Some((start, end)) = range {
-            note["range"] = json!([start, end]);
-        }
-        if let (Some(area), Some((x, y))) = (&area, spot) {
-            note["area"] = area.clone();
-            note["point"] = json!({ "x": x, "y": y });
-        }
-        let added = service
-            .call(
-                ToolVerb::Notes,
-                note,
-                desktop_caller(Some(project_id.to_string())),
-            )
-            .await
-            .map_err(|e| format!("Could not save frame note: {e}"))?;
-        note_id = added
-            .data
-            .get("note")
-            .and_then(|n| n.get("id"))
-            .and_then(Value::as_str)
-            .map(ToString::to_string);
-    }
-
-    // 2. Ensure a persisted ChatThread exists for this project.
-    let settings = service.dashboard_state().settings();
-    let provider = ProviderKind::parse(&settings.agents.app).unwrap_or(ProviderKind::ClaudeCode);
-    let mut thread = match service.chat().thread_for_project(service, project_id).await {
-        Ok(Some(existing)) => existing,
-        Ok(None) => service
-            .chat()
-            .create_thread(service, provider, Some(project_id))
-            .await
-            .map_err(|e| format!("Could not create chat thread: {e}"))?,
-        Err(err) => return Err(format!("Could not load chat thread: {err}")),
-    };
-
-    let display_text = match (range, frame_time) {
-        (Some((start, end)), _) => format!("[from {start:.1} to {end:.1} s] {text}"),
-        (None, Some(t)) => format!("[{}] {}", format_moment(t), text),
-        (None, None) => text.to_string(),
-    };
-
-    // Steering hands the note to the working agent, which keeps its place. An app that cannot
-    // listen mid-turn is stopped, and its chat starts again with the note.
-    let heard = steer && service.chat().tell_running_agent(&thread.id, &display_text);
-    let mut stopped = false;
-    if steer && !heard {
-        stopped = matches!(service.chat().cancel_run(service, &thread.id), Ok(true));
-        if let Ok(Some(fresh)) = service.chat().load_thread(&thread.id) {
-            thread = fresh;
-        }
-    }
-
-    let project_rev = service
-        .store()
-        .get_project_readonly(project_id)
-        .await
-        .ok()
-        .flatten()
-        .map(|entry| entry.revision);
-    service
-        .chat()
-        .append_user_message_at_rev(service, &thread.id, &display_text, project_rev)
-        .map_err(|e| format!("Could not save chat message: {e}"))?;
-
-    // 3. Enqueue an inbox message so any connected external MCP/CLI agent sees it immediately.
-    let inbox_text = match spot {
-        Some((x, y)) => format!("{display_text} (pinned at {x},{y} on the frame)"),
-        None => display_text.clone(),
-    };
-    let _ = service
-        .agent_state()
-        .update(project_id, |st| {
-            kino_agent::nobody::person_is_here(st);
-            let id = format!("M{}", st.inbox.len() + 1);
-            // noteId lets the agent's next call mark the note as being worked on.
-            let mut entry = json!({
-                "id": id,
-                "from": "You",
-                "text": inbox_text,
-                "time": frame_time,
-                "range": range.map(|(start, end)| json!([start, end])),
-                "area": area,
-                "noteId": note_id,
-            });
-            if steer {
-                entry["steer"] = json!(true);
-            }
-            st.inbox.push(entry);
-        })
-        .await;
-
-    if heard {
-        let label = thread.routing.target_provider.unwrap_or(provider).label();
-        let flash = format!("{label} has your note and keeps working.");
-        return Ok((flash, AgentStart::Started(label.to_string())));
-    }
-
-    // 4. Start the agent app's turn on this note, when it can run here.
-    let prompt = if stopped {
-        restart_note(&display_text)
-    } else {
-        display_text
-    };
-    let start = start_agent_run(service, rt, &thread, &prompt).await?;
-    let flash = match (&start, frame_time, steer) {
-        (AgentStart::Started(label), _, true) => format!("Steering {label} now."),
-        (AgentStart::Started(label), _, false) => format!("Sent to {label}."),
-        (AgentStart::Missing(label), _, _) => format!("{label} is not set up on this Mac."),
-        (AgentStart::Off, _, true) => "Steer note saved for Agent.".to_string(),
-        (AgentStart::Off, Some(t), false) => format!("Pinned note at {}.", format_moment(t)),
-        (AgentStart::Off, None, false) => "Message saved for Agent.".to_string(),
-    };
-    Ok((flash, start))
-}
-
-/// Queue a prompt to run automatically once the active agent turn finishes. If the agent already
-/// became idle before the command arrived, sends it right away so nothing gets stranded.
-async fn queue_chat_message_live(
-    service: &AgentService,
-    rt: &tokio::runtime::Handle,
-    project_id: &str,
-    text: &str,
-    frame_time: Option<f64>,
-    range: Option<(f64, f64)>,
-    spot: Option<(i64, i64)>,
-) -> Result<(String, Option<AgentStart>), String> {
-    let settings = service.dashboard_state().settings();
-    let provider = ProviderKind::parse(&settings.agents.app).unwrap_or(ProviderKind::ClaudeCode);
-    let thread = match service.chat().thread_for_project(service, project_id).await {
-        Ok(Some(existing)) => existing,
-        Ok(None) => service
-            .chat()
-            .create_thread(service, provider, Some(project_id))
-            .await
-            .map_err(|e| format!("Could not create chat thread: {e}"))?,
-        Err(err) => return Err(format!("Could not load chat thread: {err}")),
-    };
-    let crew_working = service.crew().snapshot().live.iter().any(|p| {
-        p.name != "Desktop"
-            && p.project_id.as_deref() == Some(project_id)
-            && (p.running > 0 || p.phase == "working")
-    });
-    let agent_busy =
-        thread.state.is_alive() || service.chat().is_running(&thread.id) || crew_working;
-    if !agent_busy {
-        let (flash, start) = send_chat_message_live(
-            service, rt, project_id, text, frame_time, range, spot, false,
-        )
-        .await?;
-        return Ok((flash, Some(start)));
-    }
-    service
-        .chat()
-        .enqueue_message(service, &thread.id, text, frame_time, range, spot)
-        .map_err(|e| format!("Could not queue message: {e}"))?;
-    Ok(("Queued for after this turn.".to_string(), None))
-}
-
-/// What happened to the agent app when a note was sent.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum AgentStart {
-    /// A turn runs in the agent app (its name).
-    Started(String),
-    /// The agent app (its name) was not found on this Mac, so nothing works on the note yet.
-    Missing(String),
-    /// Outside agents are switched off: an agent connected to kino reads the note itself.
-    Off,
-}
-
-/// Starts a background turn of the chosen agent app on `prompt`, streaming into `ChatManager`.
-/// The app is looked up across the login shell's PATH and common tool folders, because an app
-/// opened from Finder gets only `/usr/bin:/bin:/usr/sbin:/sbin`.
-fn start_agent_run<'a>(
-    service: &'a AgentService,
-    rt: &'a tokio::runtime::Handle,
-    thread: &'a kino_agent::chat::ChatThread,
-    prompt: &'a str,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<AgentStart, String>> + Send + 'a>> {
-    Box::pin(async move {
-        if service.config().no_outside || kino_platform::is_outside_blocked() {
-            return Ok(AgentStart::Off);
-        }
-        let settings = service.dashboard_state().settings();
-        let provider =
-            ProviderKind::parse(&settings.agents.app).unwrap_or(ProviderKind::ClaudeCode);
-        let target_provider = thread.routing.target_provider.unwrap_or(provider);
-        let agent_env = service.ready_probe().effective_env().await;
-        let Some(program) = find_provider_binary(target_provider, &agent_env) else {
-            return Ok(AgentStart::Missing(target_provider.label().to_string()));
-        };
-        let (run_id, cancel_rx) = service
-            .chat()
-            .start_run_tracked(service, &thread.id)
-            .map_err(|e| format!("Could not start agent turn: {e}"))?;
-        let mut notes = service
-            .chat()
-            .open_notes(&thread.id, run_id, target_provider);
-
-        let chat_dir = service
-            .config()
-            .data_dir
-            .join("agent")
-            .join("chat")
-            .join(&thread.id);
-        let work_dir = chat_dir.join("work");
-        let kino_bin = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.to_str().map(ToString::to_string))
-            .unwrap_or_else(|| "kino".to_string());
-        let app_key = target_provider.as_str();
-        let model_cache = ModelCache::load(&ModelCache::path_in(&service.config().data_dir));
-        let saved_model = settings.agents.models.get(app_key).map(String::as_str);
-        let launch = model_cache.launch(
-            target_provider,
-            saved_model,
-            settings.agents.efforts.get(app_key).map(String::as_str),
-        );
-        let watches_video =
-            model_cache.watches_video(target_provider, launch.model.as_deref(), saved_model);
-
-        let config = ProviderConfig {
-            kind: target_provider,
-            program,
-            cwd: work_dir,
-            folder: chat_dir,
-            mcp: McpServerSpec {
-                command: kino_bin,
-                args: agent_mcp_args(&service.config().data_dir, agent_env.get("HOME")),
-                env: std::collections::BTreeMap::new(),
-            },
-            session: thread.session.clone(),
-            // The chosen model and effort while the app still lists them; otherwise its own.
-            model: launch.model,
-            effort: launch.effort,
-            tools: match settings.agents.tools {
-                kino_schema::AgentTools::Read => ProviderToolsMode::Read,
-                kino_schema::AgentTools::Kino => ProviderToolsMode::KinoOnly,
-            },
-            stream: true,
-            watches_video,
-            env_overrides: agent_process_env(&service.config().data_dir, &agent_env),
-        };
-
-        let svc_bg = service.clone();
-        let rt_bg = rt.clone();
-        let thread_id = thread.id.clone();
-        let project_id = thread.project_id.clone();
-        let prompt_owned = prompt.to_string();
-        rt.spawn(async move {
-            let mut ended_cleanly = false;
-            let outcome = run_provider_turn(
-                &config,
-                &prompt_owned,
-                |ev| {
-                    let is_ok_end = matches!(ev, ChatStreamEvent::End { ok: true, .. });
-                    if let Ok(applied) = svc_bg
-                        .chat()
-                        .apply_provider_event_for_run(&svc_bg, &thread_id, run_id, &ev)
-                        && applied
-                        && is_ok_end
-                    {
-                        ended_cleanly = true;
-                    }
-                },
-                cancel_rx,
-                &mut notes,
-            )
-            .await;
-            match outcome {
-                Ok(result) => {
-                    // Guard against providers that exit cleanly without emitting an End event.
-                    if result.ok
-                        && !result.cancelled
-                        && !ended_cleanly
-                        && svc_bg.chat().is_active_run(&thread_id, run_id)
-                        && let Ok(Some(_)) = svc_bg.chat().finish_run_for_run(
-                            &svc_bg,
-                            &thread_id,
-                            run_id,
-                            true,
-                            (!result.text.is_empty()).then_some(result.text.as_str()),
-                            None,
-                        )
-                    {
-                        ended_cleanly = true;
-                    }
-                    if result.cancelled {
-                        ended_cleanly = false;
-                    }
-                }
-                Err(err) => {
-                    ended_cleanly = false;
-                    let _ = svc_bg.chat().finish_run_for_run(
-                        &svc_bg,
-                        &thread_id,
-                        run_id,
-                        false,
-                        None,
-                        Some(&err.to_string()),
-                    );
-                }
-            }
-            // A note that arrived just as the turn ended was not read: it gets the next turn.
-            notes.close();
-            let mut missed = Vec::new();
-            while let Ok(text) = notes.try_recv() {
-                missed.push(text);
-            }
-            if ended_cleanly
-                && !missed.is_empty()
-                && !svc_bg.chat().is_running(&thread_id)
-                && let Ok(Some(thread)) = svc_bg.chat().load_thread(&thread_id)
-            {
-                let _ = start_agent_run(&svc_bg, &rt_bg, &thread, &missed.join("\n\n")).await;
-                return;
-            }
-            // Auto-drain the next queued prompt only after a clean, uncancelled completion.
-            if ended_cleanly
-                && let Some(pid) = project_id
-                && !svc_bg.chat().is_running(&thread_id)
-                && matches!(
-                    svc_bg.chat().load_thread(&thread_id),
-                    Ok(Some(ref t)) if t.state == ChatRunState::Ended
-                )
-                && let Ok(Some(next)) = svc_bg.chat().take_next_queued(&svc_bg, &thread_id)
-            {
-                let _ = send_chat_message_live(
-                    &svc_bg,
-                    &rt_bg,
-                    &pid,
-                    &next.text,
-                    next.frame_time_secs(),
-                    next.range_secs(),
-                    next.spot,
-                    false,
-                )
-                .await;
-            }
-        });
-        Ok(AgentStart::Started(target_provider.label().to_string()))
-    })
-}
-
-/// Removes a leading frame timestamp or range tag added when a note was pinned.
-fn strip_frame_tag(text: &str) -> String {
-    if let Some(rest) = text.strip_prefix("[from ")
-        && let Some((_, tail)) = rest.split_once(" s] ")
-    {
-        return tail.to_string();
-    }
-    if let Some(rest) = text.strip_prefix('[')
-        && let Some((tag, tail)) = rest.split_once("] ")
-        && !tag.is_empty()
-        && tag
-            .chars()
-            .all(|c| c.is_ascii_digit() || c == ':' || c == '.')
-    {
-        return tail.to_string();
-    }
-    text.to_string()
-}
-
-async fn rewind_chat_live(
-    service: &AgentService,
-    bridge_state: &mut BridgeRuntimeState,
-    queue: &Arc<Mutex<VecDeque<LiveEvent>>>,
-    notify: &broadcast::Sender<()>,
-    message_id: &str,
-    scope: crate::state::RewindScope,
-) {
-    use crate::state::RewindScope;
-
-    let Some(pid) = service.current_project().read() else {
-        push_event(
-            queue,
-            notify,
-            LiveEvent::ErrorFlash("No open project to rewind.".to_string()),
-        );
-        return;
-    };
-    let thread = match service.chat().thread_for_project(service, &pid).await {
-        Ok(Some(thread)) => thread,
-        Ok(None) => {
-            push_event(
-                queue,
-                notify,
-                LiveEvent::ErrorFlash("No chat history to rewind.".to_string()),
-            );
-            return;
-        }
-        Err(err) => {
-            push_event(
-                queue,
-                notify,
-                LiveEvent::ErrorFlash(format!("Could not load chat history: {err}")),
-            );
-            return;
-        }
-    };
-    let Some(target_msg) = thread.messages.iter().find(|m| m.id == message_id).cloned() else {
-        push_event(
-            queue,
-            notify,
-            LiveEvent::ErrorFlash("That note is no longer in this chat.".to_string()),
-        );
-        return;
-    };
-    if target_msg.role != ChatRole::User {
-        push_event(
-            queue,
-            notify,
-            LiveEvent::ErrorFlash("Can only rewind to one of your own notes.".to_string()),
-        );
-        return;
-    }
-
-    let _ = service.chat().cancel_run(service, &thread.id);
-
-    let restore_video = matches!(scope, RewindScope::VideoAndChat | RewindScope::VideoOnly);
-    let rewind_chat = matches!(scope, RewindScope::VideoAndChat | RewindScope::ChatOnly);
-
-    if restore_video {
-        let Some(target_rev) = target_msg.project_rev else {
-            push_event(
-                queue,
-                notify,
-                LiveEvent::ErrorFlash(
-                    "No video snapshot is saved for that older note.".to_string(),
-                ),
-            );
-            return;
-        };
-        let current_rev = service
-            .store()
-            .get_project_readonly(&pid)
-            .await
-            .ok()
-            .flatten()
-            .map(|e| e.revision);
-        if current_rev != Some(target_rev)
-            && let Err(err) = service
-                .call(
-                    ToolVerb::History,
-                    json!({ "action": "restore", "project": pid, "rev": target_rev }),
-                    desktop_caller(Some(pid.clone())),
-                )
-                .await
-        {
-            push_event(
-                queue,
-                notify,
-                LiveEvent::ErrorFlash(format!("Could not restore video: {err}")),
-            );
-            return;
-        }
-    }
-
-    let mut draft_to_restore: Option<String> = None;
-    if rewind_chat {
-        match service
-            .chat()
-            .rewind_to_message(service, &thread.id, message_id)
-        {
-            Ok(removed) => {
-                draft_to_restore = Some(strip_frame_tag(&removed.text));
-                let _ = service
-                    .agent_state()
-                    .update(&pid, |st| st.inbox.clear())
-                    .await;
-            }
-            Err(err) => {
-                push_event(
-                    queue,
-                    notify,
-                    LiveEvent::ErrorFlash(format!("Could not rewind chat: {err}")),
-                );
-                return;
-            }
-        }
-    }
-
-    emit_full_sync(service, bridge_state, queue, notify).await;
-    if let Some(draft) = draft_to_restore {
-        push_event(queue, notify, LiveEvent::RestoreDraft(draft));
-    }
-    let flash = match scope {
-        RewindScope::VideoAndChat => "Rewound video and chat.",
-        RewindScope::VideoOnly => "Restored video to that point.",
-        RewindScope::ChatOnly => "Rewound chat.",
-    };
-    push_event(queue, notify, LiveEvent::StatusFlash(flash.to_string()));
-}
-
-/// Keeps the address of each share link the person allowed for an agent (told once, in memory).
-fn keep_share_links(service: &AgentService, bridge_state: &mut BridgeRuntimeState) {
-    for entry in service.dashboard_state().approvals(None) {
-        if entry.kind == "share-link"
-            && let Some(link) = service.dashboard_state().take_share_link(&entry.id)
-            && let Some(grant) = link
-                .url
-                .rsplit("/s/")
-                .next()
-                .and_then(|token| token.split('.').next())
-        {
-            bridge_state
-                .session_share_urls
-                .insert(grant.to_string(), link.url.clone());
-            bridge_state.last_created_share_url = Some(link.url.clone());
-        }
-    }
-}
-
-/// One answer of the person, as `UiCommand::AnswerDecision` brings it.
-struct AnswerWork {
-    target: DecisionTarget,
-    kind: DecisionKind,
-    choice_index: Option<usize>,
-    approved: Option<bool>,
-    always: bool,
-    note: Option<String>,
-}
-
-impl AnswerWork {
-    /// Answers, and gives what the person is told. An answered checkpoint also lets go on the
-    /// permissions that waited behind it, in Auto mode.
-    async fn run(
-        self,
-        service: &AgentService,
-        rt: &tokio::runtime::Handle,
-        queue: &Arc<Mutex<VecDeque<LiveEvent>>>,
-        notify: &broadcast::Sender<()>,
-    ) -> LiveEvent {
-        let answered = Box::pin(answer_decision_live(
-            service,
-            &self.target,
-            self.kind,
-            self.choice_index,
-            self.approved,
-            self.always,
-            self.note,
-        ))
-        .await;
-        match answered {
-            Ok(done) => {
-                if self.kind == DecisionKind::Stop {
-                    release_beside(service, rt, self.target.project_id, queue, notify);
-                }
-                LiveEvent::StatusFlash(done)
-            }
-            Err(why) => LiveEvent::ErrorFlash(why.to_string()),
-        }
-    }
-}
-
-/// Why an answer was not taken.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum AnswerError {
-    /// The question was already answered, replaced, or belongs to another project.
-    Stale,
-    Failed(String),
-}
-
-impl std::fmt::Display for AnswerError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Stale => f.write_str("That question no longer waits."),
-            Self::Failed(why) => f.write_str(why),
-        }
-    }
-}
-
-/// Answers exactly the question `target` names, in its own project whichever one is open. A
-/// question that no longer waits is `Stale` and nothing changes; an answer that says neither yes,
-/// no nor which option is refused. `always` also saves "Allow" for the kinds of an approval.
-async fn answer_decision_live(
-    service: &AgentService,
-    target: &DecisionTarget,
-    kind: DecisionKind,
-    choice_index: Option<usize>,
-    approved: Option<bool>,
-    always: bool,
-    note: Option<String>,
-) -> Result<String, AnswerError> {
-    let failed = |what: &str, why: &dyn std::fmt::Display| {
-        AnswerError::Failed(format!("{what} failed: {why}"))
-    };
-    let unclear = || AnswerError::Failed("That answer did not say which one.".to_string());
-    let pid = target.project_id.as_str();
-    if pid.is_empty() || (target.item_id.is_empty() && kind != DecisionKind::Judge) {
-        return Err(AnswerError::Stale);
-    }
-    let note_str = note.unwrap_or_default().trim().to_string();
-    let decide = |id: &str, yes: bool| {
-        json!({
-            "action": if yes { "approve" } else { "reject" },
-            "project": pid,
-            "id": id,
-            "note": note_str,
-        })
-    };
-    let caller = || desktop_caller(Some(pid.to_string()));
-
-    match kind {
-        DecisionKind::Stop => {
-            let yes = approved.ok_or_else(unclear)?;
-            let done = if yes {
-                "Approved checkpoint."
-            } else {
-                "Sent revision request for checkpoint."
-            };
-            let state = service
-                .agent_state()
-                .read(pid)
-                .await
-                .map_err(|e| failed("Read agent state", &e))?;
-
-            // Path 1: `stops::StopRecord` with `status == "waiting"`.
-            if waiting_stop(&state).is_some_and(|stop| stop.id == target.item_id) {
-                let decision = match (yes, note_str.is_empty()) {
-                    (false, _) => StopDecision::Reject,
-                    (true, false) => StopDecision::ApproveWithNotes,
-                    (true, true) => StopDecision::Approve,
-                };
-                let note_opt = (!note_str.is_empty()).then_some(note_str.as_str());
-                // The project as it is now, as the agent's answer reads it: a waiting round that
-                // no longer stands settles first, and a board answer freezes the board it showed.
-                let entry = service
-                    .store()
-                    .get_project_readonly(pid)
-                    .await
-                    .map_err(|e| failed("Read project", &e))?;
-                let doc = entry.as_ref().map(|entry| entry.document.as_ref());
-                let work = doc.map(kino_agent::stops::work_print);
-                let on = AnsweredOn {
-                    doc,
-                    rev: entry.as_ref().map_or(0, |entry| entry.revision),
-                    work: work.as_deref(),
-                };
-                let settings = service.dashboard_state().settings();
-                service
-                    .agent_state()
-                    .update(pid, |draft| {
-                        dashboard_answer(draft, &settings, &on, &target.item_id, decision, note_opt)
-                    })
-                    .await
-                    .map_err(|e| failed("Save stop answer", &e))?
-                    .map_err(AnswerError::Failed)?;
-                service.emit_event(json!({
-                    "type": "stop_answered",
-                    "projectId": pid,
-                    "id": target.item_id,
-                    "approved": yes,
-                }));
-                return Ok(done.to_string());
-            }
-
-            // Path 2: `notes` verb stop (`status == "open"`, id `"S1"`).
-            if open_notes_stop(&state)
-                .and_then(|stop| stop.get("id"))
-                .and_then(Value::as_str)
-                != Some(target.item_id.as_str())
-            {
-                return Err(AnswerError::Stale);
-            }
-            service
-                .call(ToolVerb::Notes, decide(&target.item_id, yes), caller())
-                .await
-                .map_err(|e| failed("Answer stop", &e))?;
-            Ok(done.to_string())
-        }
-
-        DecisionKind::Approval => {
-            let yes = approved.ok_or_else(unclear)?;
-            service
-                .dashboard_state()
-                .get_approval(&target.item_id)
-                .filter(|a| a.status == "pending" && a.project_id.as_deref() == Some(pid))
-                .ok_or(AnswerError::Stale)?;
-            let always = yes && always;
-            let mut answer = decide(&target.item_id, yes);
-            answer["always"] = json!(always);
-            service
-                .call(ToolVerb::Notes, answer, caller())
-                .await
-                .map_err(|e| failed("Answer approval", &e))?;
-            let done = match (yes, always) {
-                (_, true) => "Always allowed.",
-                (true, false) => "Approved.",
-                (false, _) => "Denied.",
-            };
-            Ok(done.to_string())
-        }
-
-        DecisionKind::TrySketch
-        | DecisionKind::TryQuestion
-        | DecisionKind::Variants
-        | DecisionKind::Pick => {
-            let state = service
-                .agent_state()
-                .read(pid)
-                .await
-                .map_err(|e| failed("Read agent state", &e))?;
-            let round = list_tries(&state)
-                .into_iter()
-                .find(|r| {
-                    r.get("id").and_then(Value::as_str) == Some(target.item_id.as_str())
-                        && r.get("status").and_then(Value::as_str) == Some("waiting")
-                })
-                .ok_or(AnswerError::Stale)?;
-            let (pick, done) = match (choice_index, approved) {
-                (_, Some(false)) if kind == DecisionKind::TryQuestion && !note_str.is_empty() => {
-                    ("other".to_string(), "Sent your answer.".to_string())
-                }
-                (_, Some(false)) => (
-                    "none".to_string(),
-                    "Asked Agent to try another direction.".to_string(),
-                ),
-                (Some(index), _) => {
-                    let letter = round
-                        .get("options")
-                        .and_then(|options| options.get(index))
-                        .and_then(|option| option.get("letter"))
-                        .and_then(Value::as_str)
-                        .ok_or_else(unclear)?;
-                    (letter.to_string(), format!("Picked option {letter}."))
-                }
-                (None, None) => (
-                    "yours".to_string(),
-                    "Left this choice to the agent.".to_string(),
-                ),
-                (None, Some(true)) => return Err(unclear()),
-            };
-            let mut input = json!({
-                "action": "pick",
-                "project": pid,
-                "id": target.item_id,
-                "pick": pick,
-            });
-            if !note_str.is_empty() {
-                input["note"] = json!(note_str);
-            }
-            service
-                .call(ToolVerb::Notes, input, caller())
-                .await
-                .map_err(|e| failed("Send pick", &e))?;
-            Ok(done)
-        }
-
-        DecisionKind::Judge => {
-            let (winner, done) = match (choice_index, approved) {
-                (Some(0), Some(true)) => ("a", "Picked take A."),
-                (Some(1), Some(true)) => ("b", "Picked take B."),
-                (None, None | Some(false)) => ("same", "Marked both takes equal."),
-                _ => return Err(unclear()),
-            };
-            service
-                .call(
-                    ToolVerb::Notes,
-                    json!({
-                        "action": "judge",
-                        "project": pid,
-                        "winner": winner,
-                        "note": note_str,
-                    }),
-                    caller(),
-                )
-                .await
-                .map_err(|e| failed("Record comparison verdict", &e))?;
-            Ok(done.to_string())
+            ctx.state.mark_storage_dirty();
+            ctx.sync().await;
         }
     }
 }
@@ -5985,7 +2768,7 @@ fn open_notes_stop(state: &AgentState) -> Option<&Value> {
         .stops
         .iter()
         .rev()
-        .find(|s| s.get("status").and_then(Value::as_str) == Some("open"))
+        .find(|round| StopStatus::of(round) == Some(StopStatus::Open))
 }
 
 async fn build_workspace_snapshot_inner(
@@ -6004,7 +2787,7 @@ async fn build_workspace_snapshot_inner(
         .list_trashed_projects()
         .await
         .unwrap_or_default();
-    // Folder names, so the Projects screen groups videos the way agents filed them.
+    // Folder names: Home says which folder a video is kept in, and finds videos by it.
     let folders = service.store().list_folders().await.unwrap_or_default();
     let folder_name = |id: &Option<String>| -> Option<String> {
         let id = id.as_deref()?;
@@ -6341,10 +3124,9 @@ async fn build_workspace_snapshot_inner(
             status: presence
                 .active_tool
                 .as_deref()
-                .map(|v| format!("Running {v}"))
+                .map(tool_words)
                 .unwrap_or_else(|| "Idle".to_string()),
             working: busy,
-            held: hold_state.on,
             watched: idx == 0,
             task_summary: presence
                 .why
@@ -6428,11 +3210,6 @@ async fn build_workspace_snapshot_inner(
     let selected_agent_app = ProviderKind::parse(&dash_settings.agents.app)
         .map(|p| p.label().to_string())
         .unwrap_or_else(|| "Claude Code".to_string());
-    let export_encoder = match dash_settings.exports.video_encoder {
-        VideoEncoder::Auto | VideoEncoder::Videotoolbox => "Apple hardware".to_string(),
-        VideoEncoder::Software => "Software (CPU)".to_string(),
-        other => format!("{other:?}"),
-    };
     let export_preset = format!(
         "{} {} ({})",
         match dash_settings.exports.video_quality {
@@ -6469,8 +3246,8 @@ async fn build_workspace_snapshot_inner(
 
     let payload = WorkspaceSyncPayload {
         projects,
-        folders: folders.into_iter().map(|f| f.name).collect(),
         active_project,
+        filming: service.shoot_screen(),
         layers,
         spoken,
         held_parts,
@@ -6521,7 +3298,6 @@ async fn build_workspace_snapshot_inner(
         stop_on_color: stop_enabled("checkpoint-color"),
         stop_on_sound: stop_enabled("checkpoint-sound"),
         selected_agent_app,
-        export_encoder,
         export_preset,
         synced_settings,
         approval_mode: dash_settings.approval_mode,
@@ -6659,7 +3435,7 @@ fn project_open_decision(
                 "Allow"
             }
             .to_string(),
-            secondary_label: None,
+            secondary_label: may_always_allow(&approval).then(|| "Always allow".to_string()),
             reject_label: Some("Deny".to_string()),
         });
     }
@@ -6804,6 +3580,7 @@ fn known_tool_words(name: &str) -> Option<&'static str> {
         "look" => "Looking at frames",
         "render" => "Rendering",
         "project" => "Setting up the project",
+        "record" => "Filming",
         "library" => "Searching library",
         "inspect" => "Inspecting layers",
         "history" => "Checking history",
@@ -7572,7 +4349,10 @@ fn project_stage_notes(agent_state: &AgentState, width: u32, height: u32) -> Vec
     agent_state
         .notes
         .iter()
-        .filter(|note| note.get("status").and_then(Value::as_str) != Some("resolved"))
+        .filter(|note| {
+            let read = kino_agent::note::Note::read(note);
+            read.is_none_or(|note| note.status != kino_agent::note::NoteStatus::Resolved)
+        })
         .filter_map(|note| {
             let time_secs = note.get("time").and_then(Value::as_f64)?;
             let coord = |v: &Value, key: &str| v.get(key).and_then(Value::as_f64);
@@ -7995,12 +4775,16 @@ async fn project_renders(
                 project_id: project_id.to_string(),
                 path: event_words(job, "outputPath"),
                 takes_stage: quality == "final" || asked.contains(&id),
+                job_id: id,
                 ..ActiveRender::default()
             };
-            if let Some(now) = kino_agent::render::running_progress(&id) {
+            if let Some(now) = kino_agent::render::running_progress(&render.job_id) {
                 render.set_frames(now.completed as u64, now.total as u64, now.eta_seconds);
             }
-            active = Some(render);
+            // The one that has the timeline's place is the one shown.
+            if active.as_ref().is_none_or(|shown| !shown.takes_stage) {
+                active = Some(render);
+            }
             continue;
         }
         let output_path = job
@@ -8152,10 +4936,7 @@ fn extract_plan_progress(state: &AgentState) -> Option<PlanProgress> {
         .collect();
     let board_passed = state.stops.iter().any(|s| {
         s.get("kind").and_then(Value::as_str) == Some("board")
-            && matches!(
-                s.get("status").and_then(Value::as_str),
-                Some("approved" | "approved_with_notes" | "allowed" | "no_person")
-            )
+            && StopStatus::of(s).is_some_and(StopStatus::is_passing)
     });
     let has_brief = state.brief.as_ref().is_some_and(|b| {
         b.get("rev")
@@ -8605,288 +5386,10 @@ fn scan_installed_stage_packs(data_dir: &Path) -> Vec<InstalledStagePack> {
     out
 }
 
-fn build_synced_settings(
-    dash: &kino_schema::DashboardSettings,
-    data_dir: &Path,
-    storage: &CachedStorageSnapshot,
-    active_stage_theme_id: &str,
-    persisted_theme_mode: Option<ThemeMode>,
-    persisted_theme_preference: Option<ThemePreference>,
-    share_links: &[ShareLinkItem],
-) -> SettingsState {
-    let mut s = SettingsState::default();
-    if let Some(m) = persisted_theme_mode {
-        s.theme_mode = m;
-    }
-    if let Some(p) = persisted_theme_preference {
-        s.theme_preference = p;
-    }
-    s.app_icon = dash.appearance.app_icon;
-    s.stage_theme_id = active_stage_theme_id.to_string();
-    s.pinned_stage_id = dash.appearance.pinned_stage_id.clone();
-    s.dock_layout = dock_layout_from_schema(dash.appearance.dock_layout);
-    s.scrim_pct = dash.appearance.scrim_opacity.min(70) as u8;
-    s.stage_mode = match dash.appearance.stage_mode {
-        SchemaStageMode::Rotate => StageBackgroundMode::Rotate,
-        SchemaStageMode::Pinned => StageBackgroundMode::Pinned,
-        SchemaStageMode::Plain => StageBackgroundMode::Plain,
-    };
-    s.stage_motion = match dash.appearance.stage_motion {
-        SchemaStageMotion::Ambient => StageMotionMode::Ambient,
-        SchemaStageMotion::Still => StageMotionMode::Still,
-    };
-    s.easter_eggs = dash.appearance.easter_eggs;
-    s.unlocked_stages = dash.appearance.unlocked_stages.clone();
-    s.disabled_stages = dash.appearance.disabled_stages.clone();
-    s.installed_stage_packs = storage.installed_stage_packs.clone();
-
-    s.selected_agent_app = ProviderKind::parse(&dash.agents.app)
-        .map(|p| p.label().to_string())
-        .unwrap_or_else(|| "Claude Code".to_string());
-    s.agent_tools_read = dash.agents.tools == AgentTools::Read;
-    s.agent_models = dash.agents.models.clone();
-    s.agent_efforts = dash.agents.efforts.clone();
-    s.channels_enabled = dash.channels;
-    s.web_media_search = dash.sounds.search;
-    s.freesound_key = dash.sounds.freesound_key.clone().unwrap_or_default();
-
-    let stop_enabled = |key: &str| {
-        dash.approvals
-            .get(key)
-            .copied()
-            .unwrap_or(ApprovalPolicy::Ask)
-            == ApprovalPolicy::Ask
-    };
-    s.stop_on_storyboard = stop_enabled("checkpoint-board");
-    s.stop_on_rough_cut = stop_enabled("checkpoint-rough");
-    s.stop_on_color = stop_enabled("checkpoint-color");
-    s.stop_on_sound = stop_enabled("checkpoint-sound");
-    s.skip_board_under = dash.limits.skip_board_under as u32;
-    s.skip_rough_under = dash.limits.skip_rough_under as u32;
-    s.skip_color_under = dash.limits.skip_color_under as u32;
-    s.skip_sound_under = dash.limits.skip_sound_under as u32;
-
-    let pol_str = |key: &str| -> String {
-        match dash
-            .approvals
-            .get(key)
-            .copied()
-            .unwrap_or(ApprovalPolicy::Ask)
-        {
-            ApprovalPolicy::Allow => "allow",
-            ApprovalPolicy::Deny => "deny",
-            ApprovalPolicy::Ask => "ask",
-        }
-        .to_string()
-    };
-    s.approval_final_render = pol_str("final-render");
-    s.approval_large_import = pol_str("large-import");
-    s.approval_delete_scene = pol_str("delete-scene");
-    s.approval_delete_project = pol_str("delete-project");
-    s.approval_overwrite_export = pol_str("overwrite-export");
-    s.approval_share_link = pol_str("share-link");
-    s.approval_crew_budget = pol_str("crew-budget");
-    s.limit_final_render_frames = dash.limits.final_render_frames as u32;
-    s.limit_import_mb = dash.limits.import_megabytes as u32;
-
-    s.export_format = match dash.exports.format {
-        ExportFormat::Mp4 => "mp4",
-        ExportFormat::Webm => "webm",
-        ExportFormat::Mov => "mov",
-        ExportFormat::Gif => "gif",
-    }
-    .to_string();
-    s.export_aspect = dash.exports.aspect.clone();
-    s.export_resolution = dash.exports.resolution.clone();
-    s.export_fps = dash.exports.fps.as_f64().round().max(1.0) as u32;
-    s.export_folder = dash.exports.folder.clone();
-    s.export_quality = match dash.exports.video_quality {
-        VideoQuality::Small => "small",
-        VideoQuality::Standard => "standard",
-        VideoQuality::High => "high",
-    }
-    .to_string();
-    s.export_encoder = match dash.exports.video_encoder {
-        VideoEncoder::Auto => "auto".to_string(),
-        VideoEncoder::Videotoolbox => "videotoolbox".to_string(),
-        VideoEncoder::Software => "software".to_string(),
-        other => format!("{other:?}").to_ascii_lowercase(),
-    };
-    s.export_preset = format!(
-        "{} {} ({})",
-        match dash.exports.video_quality {
-            VideoQuality::High => "Final",
-            VideoQuality::Small => "Compact",
-            VideoQuality::Standard => "Standard",
-        },
-        s.export_format.to_ascii_uppercase(),
-        s.export_resolution
-    );
-
-    s.render_gpu = dash.compute.graphics.clone();
-    s.render_frames_at_once = match dash.compute.frames_at_once {
-        FramesAtOnce::Auto(_) => 0,
-        FramesAtOnce::Count(n) => n as u8,
-    };
-    s.render_free_mem_pct = dash.compute.keep_free_percent as u8;
-    s.max_helper_agents = dash.compute.max_helper_agents.clamp(1, 6);
-    s.render_draft_size = dash.compute.draft_width as u16;
-    s.preview_cache_enabled = dash.compute.preview_cache;
-    s.frame_cache_mb = dash.compute.frame_cache_megabytes as u32;
-    s.render_cache_mb = dash.compute.render_cache_megabytes as u32;
-    s.preview_cache_mb = dash.compute.preview_cache_megabytes as u32;
-    s.ffmpeg_ok = storage.ffmpeg_ok;
-    s.ffprobe_ok = storage.ffprobe_ok;
-    s.gifski_ok = storage.gifski_ok;
-
-    s.notify_quiet = dash.notify.quiet;
-    s.notify_needs_you = dash.notify.needs_you;
-    s.trackpad_taps = dash.notify.taps;
-    kino_platform::set_taps_wanted(s.trackpad_taps);
-
-    s.storage_path = data_dir.display().to_string();
-    s.storage_used_label = format_bytes(storage.storage_bytes);
-    s.preview_cache_used_bytes = storage.preview_cache_used_bytes;
-    s.frame_cache_used_bytes = storage.frame_cache_used_bytes;
-    s.render_cache_used_bytes = storage.render_cache_used_bytes;
-    s.share_links = share_links.to_vec();
-    s
-}
-
-fn apply_ui_settings_to_schema(ui: &SettingsState, dst: &mut kino_schema::DashboardSettings) {
-    dst.appearance.app_icon = ui.app_icon;
-    dst.appearance.pinned_stage_id = ui.pinned_stage_id.clone();
-    dst.appearance.dock_layout = dock_layout_to_schema(ui.dock_layout);
-    dst.appearance.scrim_opacity = u64::from(ui.scrim_pct.min(70));
-    dst.appearance.stage_mode = match ui.stage_mode {
-        StageBackgroundMode::Rotate => SchemaStageMode::Rotate,
-        StageBackgroundMode::Pinned => SchemaStageMode::Pinned,
-        StageBackgroundMode::Plain => SchemaStageMode::Plain,
-    };
-    dst.appearance.stage_motion = match ui.stage_motion {
-        StageMotionMode::Ambient => SchemaStageMotion::Ambient,
-        StageMotionMode::Still => SchemaStageMotion::Still,
-    };
-    dst.appearance.easter_eggs = ui.easter_eggs;
-    dst.appearance.unlocked_stages = ui.unlocked_stages.clone();
-    dst.appearance.disabled_stages = ui.disabled_stages.clone();
-
-    dst.agents.app = match ui.selected_agent_app.to_ascii_lowercase().as_str() {
-        s if s.contains("codex") => "codex".to_string(),
-        s if s.contains("antigravity") || s.contains("agy") => "agy".to_string(),
-        _ => "claude-code".to_string(),
-    };
-    dst.agents.tools = if ui.agent_tools_read {
-        AgentTools::Read
-    } else {
-        AgentTools::Kino
-    };
-    dst.agents.models = ui.agent_models.clone();
-    dst.agents.efforts = ui.agent_efforts.clone();
-    dst.channels = ui.channels_enabled;
-
-    let set_stop =
-        |map: &mut std::collections::BTreeMap<String, ApprovalPolicy>, key: &str, on: bool| {
-            map.insert(
-                key.to_string(),
-                if on {
-                    ApprovalPolicy::Ask
-                } else {
-                    ApprovalPolicy::Allow
-                },
-            );
-        };
-    set_stop(
-        &mut dst.approvals,
-        "checkpoint-board",
-        ui.stop_on_storyboard,
-    );
-    set_stop(&mut dst.approvals, "checkpoint-rough", ui.stop_on_rough_cut);
-    set_stop(&mut dst.approvals, "checkpoint-color", ui.stop_on_color);
-    set_stop(&mut dst.approvals, "checkpoint-sound", ui.stop_on_sound);
-
-    let parse_pol = |raw: &str| match raw {
-        "allow" => ApprovalPolicy::Allow,
-        "deny" => ApprovalPolicy::Deny,
-        _ => ApprovalPolicy::Ask,
-    };
-    dst.approvals.insert(
-        "final-render".to_string(),
-        parse_pol(&ui.approval_final_render),
-    );
-    dst.approvals.insert(
-        "large-import".to_string(),
-        parse_pol(&ui.approval_large_import),
-    );
-    dst.approvals.insert(
-        "delete-scene".to_string(),
-        parse_pol(&ui.approval_delete_scene),
-    );
-    dst.approvals.insert(
-        "delete-project".to_string(),
-        parse_pol(&ui.approval_delete_project),
-    );
-    dst.approvals.insert(
-        "overwrite-export".to_string(),
-        parse_pol(&ui.approval_overwrite_export),
-    );
-    dst.approvals
-        .insert("share-link".to_string(), parse_pol(&ui.approval_share_link));
-    dst.approvals.insert(
-        "crew-budget".to_string(),
-        parse_pol(&ui.approval_crew_budget),
-    );
-
-    dst.limits.skip_board_under = u64::from(ui.skip_board_under).min(3600);
-    dst.limits.skip_rough_under = u64::from(ui.skip_rough_under).min(3600);
-    dst.limits.skip_color_under = u64::from(ui.skip_color_under).min(3600);
-    dst.limits.skip_sound_under = u64::from(ui.skip_sound_under).min(3600);
-    dst.limits.final_render_frames = u64::from(ui.limit_final_render_frames.clamp(1, 100_000));
-    dst.limits.import_megabytes = u64::from(ui.limit_import_mb.clamp(1, 100_000));
-
-    dst.exports.format = match ui.export_format.as_str() {
-        "webm" => ExportFormat::Webm,
-        "mov" => ExportFormat::Mov,
-        "gif" => ExportFormat::Gif,
-        _ => ExportFormat::Mp4,
-    };
-    dst.exports.aspect = ui.export_aspect.clone();
-    dst.exports.resolution = ui.export_resolution.clone();
-    dst.exports.fps =
-        FrameRate::from_f64(f64::from(ui.export_fps.max(1))).unwrap_or(FrameRate::FPS_30);
-    dst.exports.folder = ui.export_folder.clone();
-    dst.exports.video_quality = match ui.export_quality.to_ascii_lowercase().as_str() {
-        "small" | "smaller" => VideoQuality::Small,
-        "high" => VideoQuality::High,
-        _ => VideoQuality::Standard,
-    };
-    dst.exports.video_encoder = match ui.export_encoder.to_ascii_lowercase().as_str() {
-        "software" | "software (cpu)" => VideoEncoder::Software,
-        "videotoolbox" | "apple" | "apple hardware" => VideoEncoder::Videotoolbox,
-        _ => VideoEncoder::Auto,
-    };
-
-    dst.compute.graphics = ui.render_gpu.clone();
-    dst.compute.frames_at_once = if ui.render_frames_at_once == 0 {
-        FramesAtOnce::Auto(FramesAtOnceAuto::Auto)
-    } else {
-        FramesAtOnce::Count(u32::from(ui.render_frames_at_once.clamp(1, 8)))
-    };
-    dst.compute.keep_free_percent = u64::from(ui.render_free_mem_pct.clamp(5, 60));
-    dst.compute.max_helper_agents = ui.max_helper_agents.clamp(1, 6);
-    dst.compute.draft_width = u32::from(ui.render_draft_size);
-    dst.compute.preview_cache = ui.preview_cache_enabled;
-    dst.compute.frame_cache_megabytes = u64::from(ui.frame_cache_mb.clamp(64, 65536));
-    dst.compute.render_cache_megabytes = u64::from(ui.render_cache_mb.clamp(64, 65536));
-    dst.compute.preview_cache_megabytes = u64::from(ui.preview_cache_mb.clamp(64, 65536));
-
-    dst.notify.quiet = ui.notify_quiet;
-    dst.notify.needs_you = ui.notify_needs_you;
-    dst.notify.taps = ui.trackpad_taps;
-    dst.sounds.search = ui.web_media_search;
-    if !ui.freesound_key.trim().is_empty() {
-        dst.sounds.freesound_key = Some(ui.freesound_key.trim().to_string());
-    }
+/// Whether the tool the renderer would run is there: `media_tool` also knows the app's own copy
+/// and Homebrew's folders, which an app opened from Finder has not on its PATH.
+fn media_tool_ready(name: &str) -> bool {
+    command_exists_in_path(&kino_schema::tools::media_tool(name).to_string_lossy())
 }
 
 fn command_exists_in_path(bin: &str) -> bool {
@@ -8901,179 +5404,6 @@ fn command_exists_in_path(bin: &str) -> bool {
     false
 }
 
-fn install_stage_theme_from_folder(data_dir: &Path, src: &Path) -> Result<String, String> {
-    if !src.is_dir() {
-        return Err(format!("Folder not found: {}", src.display()));
-    }
-    let manifest_path = src.join("manifest.json");
-    let raw = fs::read_to_string(&manifest_path)
-        .map_err(|_| "That folder does not contain a manifest.json file.".to_string())?;
-    let val: Value =
-        serde_json::from_str(&raw).map_err(|e| format!("Invalid manifest.json: {e}"))?;
-    let id = val
-        .get("id")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "manifest.json is missing an id field.".to_string())?;
-    if !kino_schema::is_valid_stage_id(id) {
-        return Err(format!("Background pack id \"{id}\" is not valid."));
-    }
-    let name = val
-        .get("name")
-        .and_then(Value::as_str)
-        .unwrap_or(id)
-        .to_string();
-
-    let dest = data_dir.join("stage-themes").join(id);
-    fs::create_dir_all(&dest).map_err(|e| format!("Could not create pack folder: {e}"))?;
-    for entry in fs::read_dir(src).map_err(|e| format!("Could not read folder: {e}"))? {
-        let entry = entry.map_err(|e| format!("Read entry error: {e}"))?;
-        let p = entry.path();
-        if p.is_file()
-            && let Some(fname) = p.file_name()
-        {
-            fs::copy(&p, dest.join(fname))
-                .map_err(|e| format!("Could not copy {}: {e}", p.display()))?;
-        }
-    }
-    Ok(name)
-}
-
-async fn install_curated_stage_pack(
-    data_dir: &Path,
-    id: &str,
-    repo: &str,
-    subpath: &str,
-) -> Result<String, String> {
-    if !kino_schema::is_valid_stage_id(id) {
-        return Err("Invalid curated pack id.".to_string());
-    }
-    let origin = runtime_origin(data_dir);
-    let url = format!("{origin}/api/stage-themes/install-pack");
-    let output = tokio::process::Command::new("curl")
-        .args([
-            "-fsSL",
-            "-X",
-            "POST",
-            "-H",
-            "Content-Type: application/json",
-            "-d",
-            &json!({ "repo": repo, "path": subpath }).to_string(),
-            &url,
-        ])
-        .output()
-        .await
-        .map_err(|e| format!("Could not run installer: {e}"))?;
-    if output.status.success() {
-        Ok(id.to_string())
-    } else {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        Err(format!(
-            "Could not download \"{id}\" right now ({}). You can also install a local pack folder.",
-            stderr.trim()
-        ))
-    }
-}
-
-fn clear_cache_target(data_dir: &Path, target: &str) -> (usize, u64) {
-    let pruner = CachePruner::new(data_dir);
-    let now_ms = now_epoch_ms();
-    let mut files = 0usize;
-    let mut bytes = 0u64;
-
-    let clear_dir_files = |dir: &Path, f: &mut usize, b: &mut u64| {
-        if let Ok(entries) = fs::read_dir(dir) {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if let Ok(meta) = fs::metadata(&p)
-                    && meta.is_file()
-                    && fs::remove_file(&p).is_ok()
-                {
-                    *f += 1;
-                    *b = b.saturating_add(meta.len());
-                }
-            }
-        }
-    };
-
-    match target {
-        "preview" | "previews" => {
-            clear_dir_files(
-                &data_dir.join("cache").join("segments"),
-                &mut files,
-                &mut bytes,
-            );
-        }
-        "frame" | "frames" => {
-            for report in [
-                pruner
-                    .prune_flow(Some(0), Some(0), now_ms)
-                    .unwrap_or_default(),
-                pruner
-                    .prune_check_proxy(Some(0), Some(0), now_ms)
-                    .unwrap_or_default(),
-                pruner
-                    .prune_look(Some(0), Some(0), now_ms)
-                    .unwrap_or_default(),
-                pruner.prune_posters(Some(0), now_ms).unwrap_or_default(),
-                pruner
-                    .prune_shot_pictures(Some(0), now_ms)
-                    .unwrap_or_default(),
-            ] {
-                files = files.saturating_add(report.count);
-                bytes = bytes.saturating_add(report.bytes);
-            }
-        }
-        "render" | "renders" => {
-            let report = pruner.prune_renders(&DraftRenderPruneOptions {
-                limit_bytes: 0,
-                ..DraftRenderPruneOptions::default()
-            });
-            files = files.saturating_add(report.count);
-            bytes = bytes.saturating_add(report.bytes);
-        }
-        _ => {
-            for report in [
-                pruner
-                    .prune_flow(Some(0), Some(0), now_ms)
-                    .unwrap_or_default(),
-                pruner
-                    .prune_check_proxy(Some(0), Some(0), now_ms)
-                    .unwrap_or_default(),
-                pruner
-                    .prune_look(Some(0), Some(0), now_ms)
-                    .unwrap_or_default(),
-                pruner.prune_posters(Some(0), now_ms).unwrap_or_default(),
-                pruner
-                    .prune_shot_pictures(Some(0), now_ms)
-                    .unwrap_or_default(),
-                pruner.prune_renders(&DraftRenderPruneOptions {
-                    limit_bytes: 0,
-                    ..DraftRenderPruneOptions::default()
-                }),
-            ] {
-                files = files.saturating_add(report.count);
-                bytes = bytes.saturating_add(report.bytes);
-            }
-            clear_dir_files(
-                &data_dir.join("cache").join("segments"),
-                &mut files,
-                &mut bytes,
-            );
-        }
-    }
-    (files, bytes)
-}
-
-fn dock_layout_to_schema(dock: DockLayout) -> DockLayoutId {
-    match dock {
-        DockLayout::TahoeGlass => DockLayoutId::TahoeGlass,
-        DockLayout::SplitIslands => DockLayoutId::SplitIslands,
-        DockLayout::TwoTierConsole => DockLayoutId::TwoTierConsole,
-        DockLayout::SculptedCradle => DockLayoutId::SculptedCradle,
-        DockLayout::WhisperRail => DockLayoutId::WhisperRail,
-    }
-}
-
 fn dock_layout_from_schema(dock: DockLayoutId) -> DockLayout {
     match dock {
         DockLayoutId::TahoeGlass => DockLayout::TahoeGlass,
@@ -9084,23 +5414,6 @@ fn dock_layout_from_schema(dock: DockLayoutId) -> DockLayout {
     }
 }
 
-fn parse_aspect_dimensions(label: &str) -> (f64, f64) {
-    let lower = label.to_ascii_lowercase();
-    if lower.contains("9:16") || lower.contains("vertical") {
-        (1080.0, 1920.0)
-    } else if lower.contains("1:1") || lower.contains("square") {
-        (1080.0, 1080.0)
-    } else if lower.contains("4:5") {
-        (1080.0, 1350.0)
-    } else if lower.contains("4k") || lower.contains("2160") {
-        (3840.0, 2160.0)
-    } else if lower.contains("720") {
-        (1280.0, 720.0)
-    } else {
-        (1920.0, 1080.0)
-    }
-}
-
 fn format_aspect_label(width: u32, height: u32) -> String {
     if height > width {
         format!("9:16 {}p", width)
@@ -9108,57 +5421,6 @@ fn format_aspect_label(width: u32, height: u32) -> String {
         format!("1:1 {}p", height)
     } else {
         format!("16:9 {}p", height)
-    }
-}
-
-fn combine_prompt(prompt: &str, starter: Option<&str>) -> String {
-    let p = prompt.trim();
-    let s = starter.map(str::trim).unwrap_or("");
-    if !p.is_empty() {
-        p.to_string()
-    } else if !s.is_empty() {
-        format!("Build a {s} video")
-    } else {
-        String::new()
-    }
-}
-
-fn derive_project_title(prompt: &str, starter: Option<&str>) -> String {
-    let candidate = if !prompt.trim().is_empty() {
-        prompt.trim()
-    } else if let Some(s) = starter.map(str::trim).filter(|s| !s.is_empty()) {
-        s
-    } else {
-        return "New video".to_string();
-    };
-    let normalized = candidate.split_whitespace().collect::<Vec<_>>().join(" ");
-    if normalized.is_empty() {
-        return "New video".to_string();
-    }
-    let first_sentence = normalized
-        .split(['.', '!', '?', '\n'])
-        .next()
-        .map(str::trim)
-        .filter(|s| s.chars().count() >= 10)
-        .unwrap_or(&normalized);
-    if first_sentence.chars().count() <= 48 {
-        return first_sentence.to_string();
-    }
-    let mut out = String::new();
-    for word in first_sentence.split_whitespace() {
-        let next_len = out.chars().count() + usize::from(!out.is_empty()) + word.chars().count();
-        if next_len > 48 {
-            break;
-        }
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        out.push_str(word);
-    }
-    if out.is_empty() {
-        first_sentence.chars().take(48).collect()
-    } else {
-        out
     }
 }
 
@@ -9202,30 +5464,10 @@ fn qual_label(quality: &str) -> &'static str {
 
 fn role_display_label(role: AccessRole) -> &'static str {
     match role {
-        AccessRole::Edit => "Can edit",
         AccessRole::Comment => "Can comment",
         AccessRole::View => "Can view",
         AccessRole::Owner => "Owner",
     }
-}
-
-fn runtime_origin(data_dir: &Path) -> String {
-    read_runtime_file(&data_dir.join("runtime.json"))
-        .map(|info| info.origin)
-        .unwrap_or_else(|| "http://127.0.0.1".to_string())
-}
-
-fn resolve_user_path(raw: &str, data_dir: &Path) -> PathBuf {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return data_dir.to_path_buf();
-    }
-    if let Some(rest) = trimmed.strip_prefix("~/")
-        && let Ok(home) = std::env::var("HOME")
-    {
-        return PathBuf::from(home).join(rest);
-    }
-    PathBuf::from(trimmed)
 }
 
 /// The agent's `kino mcp` arguments. An app on its own data folder (`--data-dir`) names it, so
@@ -9322,7 +5564,7 @@ fn iso_epoch_secs(iso: &str) -> Option<u64> {
 }
 
 /// When a video last changed, in words ("Just now", "3 hours ago", "Yesterday", "2 weeks
-/// ago"). The videos list sorts by these, so every label is one `updated_recency_secs` reads.
+/// ago"). `projects::last_opened_day` reads these.
 fn friendly_updated_label(iso: &str, now_secs: u64) -> String {
     let Some(then) = iso_epoch_secs(iso) else {
         return "Just now".to_string();
@@ -9456,42 +5698,12 @@ fn format_bytes(bytes: u64) -> String {
 }
 
 #[cfg(test)]
+mod command_tests;
+
+#[cfg(test)]
 mod tests {
+    use super::settings::apply_ui_settings_to_schema;
     use super::*;
-
-    #[test]
-    fn a_failed_render_leaves_a_card_with_its_reason() {
-        use crate::state::RenderFailReason;
-        let queue = Arc::new(Mutex::new(VecDeque::new()));
-        let (notify, _keep) = broadcast::channel(4);
-        let reason = |error: &str| {
-            let event = json!({ "type": "render_failed", "projectId": "p1", "error": error });
-            forward_render_event(&event, &RenderJobs::default(), &queue, &notify);
-            match queue.lock().expect("queue").pop_back() {
-                Some(LiveEvent::RenderFailed(card)) if card.project_id == "p1" => card.reason,
-                other => panic!("no failed card: {other:?}"),
-            }
-        };
-        let full = "write /x.mp4: No space left on device (os error 28)";
-        assert_eq!(reason(full), RenderFailReason::DiskFull);
-        assert_eq!(reason("the encoder stopped early"), RenderFailReason::Other);
-    }
-
-    #[tokio::test]
-    async fn an_export_is_followed_while_its_film_is_still_being_checked() {
-        let (queue, (notify, _keep)) = (Arc::default(), broadcast::channel(4));
-        let jobs = RenderJobs::default();
-        let set = |status: &str| (String::from("R-check"), json!({ "status": status }));
-        jobs.write().await.extend([set("queued")]);
-        let event = json!({ "type": "render_queued", "jobId": "R-check", "projectId": "p1" });
-        forward_render_event(&event, &jobs, &queue, &notify);
-        // The follower holds the jobs for as long as it runs.
-        tokio::time::sleep(RENDER_FOLLOW_EVERY + RENDER_FOLLOW_EVERY / 2).await;
-        assert_eq!(Arc::strong_count(&jobs), 2, "nothing is drawn yet");
-        jobs.write().await.extend([set("completed")]);
-        tokio::time::sleep(RENDER_FOLLOW_EVERY).await;
-        assert_eq!(Arc::strong_count(&jobs), 1);
-    }
 
     #[test]
     fn a_waiting_stop_shows_a_short_headline_not_the_agents_ask() {
@@ -9512,12 +5724,12 @@ mod tests {
 
     fn assert_send_sync_clone<T: Send + Sync + Clone>() {}
 
-    struct TempDir {
-        path: PathBuf,
+    pub(super) struct TempDir {
+        pub(super) path: PathBuf,
     }
 
     impl TempDir {
-        fn new(tag: &str) -> Self {
+        pub(super) fn new(tag: &str) -> Self {
             let nanos = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.as_nanos())
@@ -9570,6 +5782,7 @@ mod tests {
         bridge.note_agent_start("p1", &AgentStart::Started("Claude Code".into()));
         assert!(bridge.agent_missing.is_empty());
         assert_eq!(tool_words("mcp__kino__look"), "Looking at frames");
+        assert_eq!(tool_words("record"), "Filming");
         // Agent apps that name every kino call alike say nothing; kino.<verb> names still read.
         assert_eq!(known_tool_words("call_mcp_tool"), None);
         assert_eq!(tool_words("kino.edit"), "Editing");
@@ -9914,7 +6127,7 @@ mod tests {
         assert_eq!((asked[0].id.as_str(), asked[0].options.len()), ("T1", 1));
     }
 
-    async fn wait_for_sync_until<F>(
+    pub(super) async fn wait_for_sync_until<F>(
         bridge: &LiveDesktopBridge,
         wake: &mut broadcast::Receiver<()>,
         predicate: F,
@@ -10426,7 +6639,6 @@ mod tests {
 
         let mut payload = WorkspaceSyncPayload {
             projects: state.projects.clone(),
-            folders: Vec::new(),
             active_project: Some(state.project.clone()),
             layers: fresh_layers,
             spoken: Vec::new(),
@@ -10460,6 +6672,7 @@ mod tests {
             held: false,
             recording_secs: Some(65),
             recording_snapshot: kino_agent::recorder::RecordingSnapshot::default(),
+            filming: None,
             active_chat_provider: None,
             active_chat_has_session: false,
             active_chat_message_count: 0,
@@ -10478,7 +6691,6 @@ mod tests {
             stop_on_color: false,
             stop_on_sound: false,
             selected_agent_app: "Claude Code".to_string(),
-            export_encoder: "auto".to_string(),
             export_preset: "Standard MP4 (1080p)".to_string(),
             synced_settings: state.settings.clone(),
             approval_mode: ApprovalMode::Ask,
@@ -10495,6 +6707,28 @@ mod tests {
 
         // A running recording shows on the top bar with its time.
         assert!(state.recording && state.recording_elapsed_secs == 65);
+
+        // A clip kino films of a page is not the person's recording.
+        let mut films = payload.clone();
+        films.recording_snapshot.active = true;
+        films.recording_snapshot.take = true;
+        films.apply_to(&mut state);
+        assert!(!state.recording && !state.recorder_snapshot.active);
+
+        // A shoot shows on its own video, and any other screen has a way to it.
+        let other = crate::fixtures::fixture("filming").expect("the fixture");
+        films.filming = other.filming.clone();
+        let shoot = films.filming.as_mut().expect("a shoot");
+        shoot.project = "another".into();
+        films.apply_to(&mut state);
+        assert!(state.filming.is_none() && state.films_out_of_sight().is_some());
+        let open = state.project.id.clone();
+        films.filming.as_mut().expect("a shoot").project = open;
+        films.apply_to(&mut state);
+        assert!(state.films_on_stage() && state.films_out_of_sight().is_none());
+        films.filming = None;
+        films.apply_to(&mut state);
+        assert!(state.films_out_of_sight().is_none());
         assert!(state.layers[2].selected);
         assert!(!state.layers[0].selected);
         assert!(state.storyboard[1].selected);
@@ -10505,330 +6739,13 @@ mod tests {
         );
 
         // A new question opens over Home; once known, later syncs leave the person on Home.
-        payload.decision = AppState::demo_decision_try().decision;
+        payload.decision = AppState::demo_decision_try().video.decision;
         state.stage_mode = StageMode::NewVideo;
         payload.apply_to(&mut state);
         assert!(matches!(state.stage_mode, StageMode::Decision(_)));
         state.stage_mode = StageMode::NewVideo;
         payload.apply_to(&mut state);
         assert_eq!(state.stage_mode, StageMode::NewVideo);
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn save_settings_preserves_rotate_mode_stage_theme_across_syncs() {
-        let temp = TempDir::new("rotate-stage");
-        let mut cfg = ServiceConfig::new(&temp.path);
-        cfg.no_outside = true;
-        let service = Arc::new(AgentService::open(cfg).expect("open AgentService"));
-
-        let bridge =
-            LiveDesktopBridge::start(Arc::clone(&service), tokio::runtime::Handle::current());
-        let mut wake = bridge.subscribe_wake();
-
-        let settings = SettingsState {
-            stage_mode: StageBackgroundMode::Rotate,
-            pinned_stage_id: "rain-glass".to_string(),
-            stage_theme_id: "mist-pine".to_string(),
-            ..SettingsState::default()
-        };
-
-        bridge.send(UiCommand::SaveSettings {
-            settings: Box::new(settings),
-            rev: 7,
-        });
-        let (patch, _) =
-            wait_for_sync_until(&bridge, &mut wake, |p, _| p.stage_theme_id == "mist-pine").await;
-        assert_eq!(patch.settings_rev, 7);
-        assert_eq!(patch.stage_theme_id, "mist-pine");
-        assert_eq!(patch.synced_settings.stage_theme_id, "mist-pine");
-        assert_eq!(patch.synced_settings.pinned_stage_id, "rain-glass");
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn the_mode_shown_is_the_saved_one_also_when_a_save_fails() {
-        let temp = TempDir::new("approval-mode");
-        let mut cfg = ServiceConfig::new(&temp.path);
-        cfg.no_outside = true;
-        let service = Arc::new(AgentService::open(cfg).expect("open AgentService"));
-        let bridge =
-            LiveDesktopBridge::start(Arc::clone(&service), tokio::runtime::Handle::current());
-        let mut wake = bridge.subscribe_wake();
-        let mut state = AppState::demo_populated();
-
-        let mode = ApprovalMode::Auto;
-        bridge.send(UiCommand::SetApprovalMode {
-            mode,
-            project_id: None,
-        });
-        let saved = |p: &WorkspaceSyncPayload, _: Option<&Document>| p.approval_mode == mode;
-        let (patch, _) = wait_for_sync_until(&bridge, &mut wake, saved).await;
-        patch.apply_to(&mut state);
-        assert_eq!(state.approval_mode, mode);
-        // The rows in Settings keep what the person saved: Auto writes no rule of its own.
-        assert_eq!(state.settings.approval_final_render, "ask");
-
-        // A folder in the place of the settings file: the next save fails.
-        let file = temp.path.join("agent").join("dashboard.json");
-        fs::remove_file(&file).expect("settings file");
-        fs::create_dir_all(file.join("full")).expect("folder");
-        state.approval_mode = ApprovalMode::Ask;
-        let ask = ApprovalMode::Ask;
-        bridge.send(UiCommand::SetApprovalMode {
-            mode: ask,
-            project_id: None,
-        });
-        let mut told = None;
-        for _ in 0..40 {
-            for event in bridge.drain_events() {
-                match event {
-                    LiveEvent::WorkspaceSynced { state_patch, .. } => {
-                        state_patch.apply_to(&mut state);
-                    }
-                    LiveEvent::ErrorFlash(text) => told = Some(text),
-                    _ => {}
-                }
-            }
-            if told.is_some() {
-                break;
-            }
-            let _ = tokio::time::timeout(Duration::from_millis(150), wake.recv()).await;
-        }
-        let told = told.expect("the person is told");
-        assert!(told.starts_with("Could not switch to Ask: "), "{told}");
-        assert_eq!(state.approval_mode, mode);
-
-        // The same for a setting that could not be saved.
-        state.settings.approval_final_render = "deny".to_string();
-        bridge.send(UiCommand::SaveSettings {
-            settings: Box::new(state.settings.clone()),
-            rev: 1,
-        });
-        let back = |p: &WorkspaceSyncPayload, _: Option<&Document>| p.settings_rev == 1;
-        let (patch, _) = wait_for_sync_until(&bridge, &mut wake, back).await;
-        patch.apply_to(&mut state);
-        assert_eq!(state.settings.approval_final_render, "ask");
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn auto_lets_go_in_the_shown_project_only_and_after_a_hold() {
-        let temp = TempDir::new("auto-lets-go");
-        let mut cfg = ServiceConfig::new(&temp.path);
-        cfg.no_outside = true;
-        let service = Arc::new(AgentService::open(cfg).expect("open AgentService"));
-        service
-            .call(
-                ToolVerb::Project,
-                json!({ "action": "new", "name": "Shown", "duration": 5.0 }),
-                desktop_caller(None),
-            )
-            .await
-            .expect("new project");
-        let shown = service.current_project().read().expect("open project");
-        let ask = |kind: &str, project: &str| {
-            let (service, project) = (Arc::clone(&service), project.to_string());
-            let kinds = vec![kino_agent::approvals::ask(kind, "a call".to_string(), None)];
-            async move {
-                let request = kino_store::ApprovalRequest {
-                    project_id: Some(project),
-                    verb: "status".to_string(),
-                    input: json!({ "full": kinds[0].kind == "share-link" }),
-                    kinds,
-                    client: None,
-                    agent: None,
-                    rev: None,
-                    nobody: None,
-                };
-                (service.dashboard_state().request_approval(request).await).expect("ask");
-            }
-        };
-        ask("final-render", &shown).await;
-        ask("final-render", "elsewhere").await;
-        ask("share-link", &shown).await;
-        let waits = |project: &str| pending_approvals(&service, Some(project)).len();
-
-        let bridge =
-            LiveDesktopBridge::start(Arc::clone(&service), tokio::runtime::Handle::current());
-        let mut wake = bridge.subscribe_wake();
-        let mode = ApprovalMode::Auto;
-        // On hold nothing goes on, whatever the mode says.
-        bridge.send(UiCommand::ToggleHold { held: true });
-        bridge.send(UiCommand::SetApprovalMode {
-            mode,
-            project_id: Some(shown.clone()),
-        });
-        let on = |p: &WorkspaceSyncPayload, _: Option<&Document>| p.approval_mode == mode;
-        wait_for_sync_until(&bridge, &mut wake, on).await;
-        assert_eq!(waits(&shown), 2);
-        // The end of the hold lets go what waited here. What Auto never covers still waits.
-        bridge.send(UiCommand::ToggleHold { held: false });
-        for _ in 0..40 {
-            if waits(&shown) == 1 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        assert_eq!((waits(&shown), waits("elsewhere")), (1, 1));
-
-        // "Always allow" runs beside the bridge, and the window gets the rule: the next setting
-        // it saves keeps it.
-        let left = pending_approvals(&service, Some(&shown));
-        bridge.send(UiCommand::AnswerDecision {
-            target: DecisionTarget::new(shown.clone(), left[0].id.clone()),
-            kind: DecisionKind::Approval,
-            choice_index: None,
-            approved: Some(true),
-            always: true,
-            note: None,
-        });
-        let ruled = |p: &WorkspaceSyncPayload, _: Option<&Document>| {
-            p.synced_settings.approval_share_link == "allow"
-        };
-        wait_for_sync_until(&bridge, &mut wake, ruled).await;
-        assert_eq!(waits(&shown), 0);
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_stop_answered_in_the_app_settles_first_and_tells_the_agent() {
-        let temp = TempDir::new("stop-answer");
-        let mut cfg = ServiceConfig::new(&temp.path);
-        cfg.no_outside = true;
-        let service = AgentService::open(cfg).expect("open AgentService");
-        service
-            .call(
-                ToolVerb::Project,
-                json!({ "action": "new", "name": "Stops", "duration": 5.0 }),
-                desktop_caller(None),
-            )
-            .await
-            .expect("new project");
-        let pid = service.current_project().read().expect("open project");
-        let rev = service
-            .store()
-            .get_project_readonly(&pid)
-            .await
-            .expect("read")
-            .expect("project")
-            .revision;
-        let ask = |id: &str, rev: u64| {
-            json!({ "id": id, "kind": "rough", "status": "waiting", "question": "Approve the rough cut?",
-                "askedAt": "2026-12-16T00:00:00Z", "rev": rev })
-        };
-        service
-            .agent_state()
-            .update(&pid, |state| {
-                state.brief = Some(json!({ "controls": { "skipUnder": { "rough": 0 } } }));
-                state.stops.push(ask("C1", rev));
-            })
-            .await
-            .expect("ask C1");
-        let (first, second) = (
-            DecisionTarget::new(pid.clone(), "C1"),
-            DecisionTarget::new(pid.clone(), "C2"),
-        );
-        let redo = |target, note: &str| {
-            answer_decision_live(
-                &service,
-                target,
-                DecisionKind::Stop,
-                None,
-                Some(false),
-                false,
-                Some(note.to_string()),
-            )
-        };
-        assert_eq!(redo(&second, "early").await, Err(AnswerError::Stale));
-        assert_eq!(
-            redo(&first, "warmer").await.as_deref(),
-            Ok("Sent revision request for checkpoint.")
-        );
-        assert_eq!(redo(&first, "again").await, Err(AnswerError::Stale));
-        let state = service.agent_state().read(&pid).await.expect("state");
-        assert_eq!(
-            state.inbox.last().expect("told")["text"],
-            "C1 rough: the person asked for a redo in kino: \"warmer\". Fix only what they named, check, then ask again: notes {action:\"checkpoint\", id:\"rough\"}."
-        );
-        // Asked at a revision the work has moved on from: it lapses, and the answer says why.
-        service
-            .agent_state()
-            .update(&pid, |state| state.stops.push(ask("C2", rev + 5)))
-            .await
-            .expect("ask C2");
-        assert_eq!(
-            redo(&second, "cooler").await,
-            Err(AnswerError::Failed(format!(
-                "C2 no longer waits: the work changed after it was asked (rev {}, now rev {rev}). The agent asks again.",
-                rev + 5
-            )))
-        );
-        let state = service.agent_state().read(&pid).await.expect("state");
-        assert_eq!(state.stops[1]["status"], "lapsed");
-    }
-
-    #[tokio::test]
-    async fn a_permission_is_answered_only_by_its_own_id_in_its_own_project() {
-        let temp = TempDir::new("allow-target");
-        let service = AgentService::open(ServiceConfig::new(&temp.path)).expect("open");
-        let answer = |project: &str, id: &str, always: bool| {
-            let target = DecisionTarget::new(project, id);
-            let service = &service;
-            async move {
-                answer_decision_live(
-                    service,
-                    &target,
-                    DecisionKind::Approval,
-                    None,
-                    Some(true),
-                    always,
-                    None,
-                )
-                .await
-            }
-        };
-        let ask = |kind: &str, summary: &str| {
-            let request = kino_store::ApprovalRequest {
-                kinds: vec![kino_store::ApprovalKindSpec {
-                    kind: kind.to_string(),
-                    summary: summary.to_string(),
-                    targets: None,
-                    spec: None,
-                }],
-                project_id: Some("p1".to_string()),
-                verb: "edit".to_string(),
-                input: json!({}),
-                client: None,
-                agent: None,
-                rev: None,
-                nobody: None,
-            };
-            service.dashboard_state().request_approval(request)
-        };
-        ask("test-kind", "a test call").await.expect("ask");
-        for (project, id) in [("p2", "Q1"), ("p1", "Q9"), ("p1", ""), ("", "Q1")] {
-            let refused = answer(project, id, true).await;
-            assert_eq!(refused, Err(AnswerError::Stale));
-        }
-        let waits = pending_approvals(&service, None);
-        assert_eq!((waits.len(), waits[0].id.as_str()), (1, "Q1"));
-        assert_eq!(waits[0].project_id, "p1");
-        // "Always allow" saves the rule and answers, in one call.
-        let rule = || service.dashboard_state().settings().policy_for("test-kind");
-        assert_eq!(rule(), ApprovalPolicy::Ask);
-        let done = answer("p1", "Q1", true).await;
-        assert_eq!(done.as_deref(), Ok("Always allowed."));
-        assert_eq!(rule(), ApprovalPolicy::Allow);
-        assert!(pending_approvals(&service, None).is_empty());
-        // "Export anyway" asks in the engine's words, and its yes is never a rule.
-        let words = "Export \"Reel\" anyway? Stand-in text is still there.";
-        ask(EXPORT_ANYWAY, words).await.expect("ask");
-        let shown = project_open_decision(&service, "p1", &AgentState::default()).expect("shown");
-        assert_eq!(
-            (shown.question.as_str(), shown.primary_label.as_str()),
-            (words, "Export anyway")
-        );
-        let done = answer("p1", "Q2", true).await;
-        assert!(done.is_ok(), "{done:?}");
-        let settings = service.dashboard_state().settings();
-        assert_eq!(settings.policy_for(EXPORT_ANYWAY), ApprovalPolicy::Ask);
     }
 
     #[test]
@@ -10880,30 +6797,6 @@ mod tests {
         assert_eq!(told(&failed, "draft", false), None);
         let failed = told(&failed, "final", false).expect("a final that failed");
         assert_eq!(failed.title, "Reel didn't save");
-    }
-
-    #[test]
-    fn clear_cache_target_accepts_singular_and_plural_without_wiping_other_caches() {
-        let temp = TempDir::new("cache-clear");
-        let seg_dir = temp.path.join("cache").join("segments");
-        let flow_dir = temp.path.join("cache").join("flow");
-        fs::create_dir_all(&seg_dir).expect("create segments");
-        fs::create_dir_all(&flow_dir).expect("create flow");
-        let seg_file = seg_dir.join("seg-1.ts");
-        let flow_file = flow_dir.join("flow-1.mkv");
-        fs::write(&seg_file, b"segment-data").expect("write seg");
-        fs::write(&flow_file, b"flow-data").expect("write flow");
-
-        // Clearing "frame" (singular) or "frames" (plural) must NOT wipe preview segments.
-        let (removed, _) = clear_cache_target(&temp.path, "frame");
-        assert!(removed >= 1);
-        assert!(!flow_file.exists());
-        assert!(seg_file.exists());
-
-        // Clearing "preview" removes segment files.
-        let (removed_prev, _) = clear_cache_target(&temp.path, "preview");
-        assert_eq!(removed_prev, 1);
-        assert!(!seg_file.exists());
     }
 
     #[test]
@@ -11010,7 +6903,7 @@ mod tests {
     }
 
     #[test]
-    fn live_work_steps_merges_agy_tools_skips_mcp_wrappers_and_titles_break_on_words() {
+    fn live_work_steps_merges_agy_tools_and_skips_mcp_wrappers() {
         let mut thread = kino_agent::chat::ChatThread {
             version: 1,
             id: "c1".into(),
@@ -11079,336 +6972,6 @@ mod tests {
 
         thread.state = ChatRunState::Ended;
         assert!(live_work_steps(&snap, Some(&thread), "p1", None).is_empty());
-
-        let title = derive_project_title(
-            "make me a trailer for my app godspeed which is found in ~/Code/learnharness. should be 40-50 seconds long.",
-            None,
-        );
-        assert_eq!(title, "make me a trailer for my app godspeed which is");
-        assert!(!title.ends_with(" f"));
-    }
-
-    #[test]
-    fn connection_events_report_connected_updated_and_already_connected() {
-        use std::os::unix::fs::PermissionsExt;
-        let temp = TempDir::new("conn-events");
-        let app_skill = temp.path.join("kino.app/Contents/Resources/skills/kino");
-        fs::create_dir_all(app_skill.join("references")).unwrap();
-        fs::write(app_skill.join("SKILL.md"), "---\nname: kino\n---\none\n").unwrap();
-        let kino_bin = temp.path.join("kino.app/Contents/MacOS/kino");
-        fs::create_dir_all(kino_bin.parent().unwrap()).unwrap();
-        fs::write(&kino_bin, "").unwrap();
-        fs::set_permissions(&kino_bin, fs::Permissions::from_mode(0o755)).unwrap();
-        let tools = temp.path.join("tools");
-        fs::create_dir_all(&tools).unwrap();
-        let agy_bin = tools.join("agy");
-        fs::write(&agy_bin, "").unwrap();
-        fs::set_permissions(&agy_bin, fs::Permissions::from_mode(0o755)).unwrap();
-        let home = temp.path.join("home");
-        fs::create_dir_all(&home).unwrap();
-
-        let opts = SetupOptions {
-            home: home.clone(),
-            kino_bin,
-            skill_source: Some(app_skill),
-            client: SetupClient::All,
-            dry_run: false,
-            uninstall: false,
-            include_mcp: true,
-            include_skill: true,
-            backup_dir: temp.path.join("backups"),
-        };
-        let env = HashMap::from([("SHELL".to_string(), "/bin/zsh".to_string())]);
-        let manager = ConnectionManager::new(opts, &env, tools.to_str().unwrap());
-
-        let first_flash = |events: Vec<LiveEvent>| {
-            events.into_iter().find_map(|ev| match ev {
-                LiveEvent::StatusFlash(s) => Some(s),
-                _ => None,
-            })
-        };
-
-        assert_eq!(
-            first_flash(connection_events(
-                &manager,
-                ConnectionJob::Connect(SingleClient::Agy),
-                true
-            ))
-            .as_deref(),
-            Some("Connected Antigravity. Start a new Antigravity session to use kino there.")
-        );
-        assert_eq!(
-            first_flash(connection_events(
-                &manager,
-                ConnectionJob::Connect(SingleClient::Agy),
-                true
-            ))
-            .as_deref(),
-            Some("Antigravity is already connected.")
-        );
-
-        let agy_cfg = SingleClient::Agy.mcp_config_path(&home);
-        fs::write(
-            &agy_cfg,
-            r#"{"mcpServers":{"kino":{"command":"/old/kino","args":["mcp"],"disabled":true}}}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            first_flash(connection_events(
-                &manager,
-                ConnectionJob::Connect(SingleClient::Agy),
-                true
-            ))
-            .as_deref(),
-            Some("Updated Antigravity. Start a new Antigravity session to pick up the change.")
-        );
-    }
-
-    #[tokio::test]
-    async fn rewind_chat_live_supports_chat_only_video_only_and_video_and_chat() {
-        use crate::state::RewindScope;
-        let temp = TempDir::new("rewind-live");
-        let service =
-            AgentService::open(kino_agent::ServiceConfig::new(&temp.path)).expect("open service");
-        let mut bridge_state = BridgeRuntimeState::new();
-        let queue = Arc::new(Mutex::new(VecDeque::new()));
-        let (notify, _) = broadcast::channel(16);
-
-        let created = service
-            .call(
-                ToolVerb::Project,
-                json!({ "action": "create", "name": "Rewind Test", "width": 1920, "height": 1080 }),
-                desktop_caller(None),
-            )
-            .await
-            .expect("create project");
-        let pid = created.data["project"].as_str().unwrap().to_string();
-        let rev1 = service
-            .store()
-            .get_project_readonly(&pid)
-            .await
-            .unwrap()
-            .unwrap()
-            .revision;
-        let thread = service
-            .chat()
-            .create_thread(&service, ProviderKind::ClaudeCode, Some(&pid))
-            .await
-            .expect("create thread");
-        let m1 = service
-            .chat()
-            .append_user_message_at_rev(&service, &thread.id, "[0:05] First note", Some(rev1))
-            .expect("m1");
-        service
-            .chat()
-            .append_agent_message(&service, &thread.id, "Reply 1", None, None, Vec::new())
-            .expect("a1");
-
-        // Make an edit so the project moves to rev2.
-        service
-            .call(
-                ToolVerb::Edit,
-                json!({
-                    "project": pid,
-                    "ops": [{ "op": "update_project", "properties": { "name": "Renamed v2" } }]
-                }),
-                desktop_caller(Some(pid.clone())),
-            )
-            .await
-            .expect("edit project");
-        let rev2 = service
-            .store()
-            .get_project_readonly(&pid)
-            .await
-            .unwrap()
-            .unwrap()
-            .revision;
-        assert_ne!(rev1, rev2);
-
-        let m2 = service
-            .chat()
-            .append_user_message_at_rev(&service, &thread.id, "Second note", Some(rev2))
-            .expect("m2");
-
-        // 1. ChatOnly: truncates chat at m2, keeps project name "Renamed v2", restores draft.
-        rewind_chat_live(
-            &service,
-            &mut bridge_state,
-            &queue,
-            &notify,
-            &m2.id,
-            RewindScope::ChatOnly,
-        )
-        .await;
-        let doc = service
-            .store()
-            .get_project_readonly(&pid)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(doc.document.name, "Renamed v2");
-        let reloaded = service.chat().load_thread(&thread.id).unwrap().unwrap();
-        assert_eq!(reloaded.messages.len(), 2);
-        let events: Vec<LiveEvent> = queue.lock().unwrap().drain(..).collect();
-        assert!(
-            events
-                .iter()
-                .any(|e| matches!(e, LiveEvent::RestoreDraft(t) if t == "Second note"))
-        );
-
-        // 2. VideoOnly: restores video to rev1, keeps m1 + a1 in chat.
-        rewind_chat_live(
-            &service,
-            &mut bridge_state,
-            &queue,
-            &notify,
-            &m1.id,
-            RewindScope::VideoOnly,
-        )
-        .await;
-        let doc = service
-            .store()
-            .get_project_readonly(&pid)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(doc.document.name, "Rewind Test");
-        let reloaded = service.chat().load_thread(&thread.id).unwrap().unwrap();
-        assert_eq!(reloaded.messages.len(), 2);
-
-        // 3. Edit again, then VideoAndChat back to m1: restores video AND truncates chat + strips tag.
-        service
-            .call(
-                ToolVerb::Edit,
-                json!({
-                    "project": pid,
-                    "ops": [{ "op": "update_project", "properties": { "name": "Renamed v3" } }]
-                }),
-                desktop_caller(Some(pid.clone())),
-            )
-            .await
-            .expect("edit project again");
-        queue.lock().unwrap().clear();
-        rewind_chat_live(
-            &service,
-            &mut bridge_state,
-            &queue,
-            &notify,
-            &m1.id,
-            RewindScope::VideoAndChat,
-        )
-        .await;
-        let doc = service
-            .store()
-            .get_project_readonly(&pid)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(doc.document.name, "Rewind Test");
-        let reloaded = service.chat().load_thread(&thread.id).unwrap().unwrap();
-        assert!(reloaded.messages.is_empty());
-        let events: Vec<LiveEvent> = queue.lock().unwrap().drain(..).collect();
-        assert!(
-            events
-                .iter()
-                .any(|e| matches!(e, LiveEvent::RestoreDraft(t) if t == "First note"))
-        );
-    }
-
-    #[test]
-    fn panel_sizes_persist_and_survive_ui_prefs_updates() {
-        let dir = std::env::temp_dir().join(format!("kino-panel-sizes-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).expect("create temp dir");
-        assert_eq!(read_panel_sizes(&dir), crate::state::PanelSizes::default());
-
-        let saved = crate::state::PanelSizes {
-            drawer_width: Some(520.0),
-            timeline_height: Some(380.0),
-            stacked_drawer_height: Some(310.0),
-        };
-        save_panel_sizes(&dir, &saved).expect("save panel sizes");
-        assert_eq!(read_panel_sizes(&dir), saved);
-
-        // Saving theme/settings prefs must never erase panel_sizes.
-        write_persisted_ui_prefs(
-            &dir,
-            ThemeMode::Light,
-            ThemePreference::Light,
-            Some("still-water"),
-            Some(false),
-        )
-        .expect("write ui prefs");
-        assert_eq!(read_panel_sizes(&dir), saved);
-        assert_eq!(read_persisted_theme_mode(&dir), Some(ThemeMode::Light));
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn permissions_prefs_persist_and_survive_ui_prefs_updates() {
-        let dir = std::env::temp_dir().join(format!("kino-perm-prefs-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).expect("create temp dir");
-        assert_eq!(read_permissions_prefs(&dir), PermissionsPrefs::default());
-
-        let saved = PermissionsPrefs {
-            dismissed: true,
-            checked_folders: vec!["desktop".to_string(), "downloads".to_string()],
-        };
-        save_permissions_prefs(&dir, &saved).expect("save permissions prefs");
-        assert_eq!(read_permissions_prefs(&dir), saved);
-
-        // Saving theme/settings prefs must never erase permissions prefs.
-        write_persisted_ui_prefs(
-            &dir,
-            ThemeMode::Dark,
-            ThemePreference::Dark,
-            Some("rain-glass"),
-            Some(true),
-        )
-        .expect("write ui prefs");
-        assert_eq!(read_permissions_prefs(&dir), saved);
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn performance_presets_round_trip_through_schema() {
-        use crate::settings::PerfPreset;
-        let storage = CachedStorageSnapshot {
-            measured_at: Instant::now(),
-            storage_bytes: 0,
-            preview_cache_used_bytes: 0,
-            frame_cache_used_bytes: 0,
-            render_cache_used_bytes: 0,
-            installed_stage_packs: Vec::new(),
-            ffmpeg_ok: true,
-            ffprobe_ok: true,
-            gifski_ok: true,
-        };
-        let data_dir = Path::new("/tmp/kino-perf-roundtrip");
-        for preset in PerfPreset::ALL {
-            let mut ui = SettingsState::default();
-            let (frames, free_mem, helpers) = preset.values();
-            ui.render_frames_at_once = frames;
-            ui.render_free_mem_pct = free_mem;
-            ui.max_helper_agents = helpers;
-
-            let mut dash = kino_schema::DashboardSettings::default();
-            apply_ui_settings_to_schema(&ui, &mut dash);
-
-            let synced = build_synced_settings(
-                &dash,
-                data_dir,
-                &storage,
-                "concrete",
-                Some(ThemeMode::Dark),
-                Some(ThemePreference::Dark),
-                &[],
-            );
-            assert_eq!(PerfPreset::of(&synced), Some(preset));
-        }
     }
 
     #[test]
@@ -11720,202 +7283,5 @@ mod tests {
         let with_board = storyboard_from_document(&board_doc);
         assert_eq!(with_board.len(), 1);
         assert_eq!(with_board[0].title, "Cold open");
-    }
-
-    #[tokio::test]
-    async fn queue_steer_promote_and_remove_live_commands_work_end_to_end() {
-        let temp = TempDir::new("queue-steer-live");
-        let mut cfg = kino_agent::ServiceConfig::new(&temp.path);
-        cfg.no_outside = true;
-        let service = AgentService::open(cfg).expect("open service");
-        let mut bridge_state = BridgeRuntimeState::new();
-        let queue = Arc::new(Mutex::new(VecDeque::new()));
-        let (notify, _) = broadcast::channel(16);
-        let rt = tokio::runtime::Handle::current();
-
-        let created = service
-            .call(
-                ToolVerb::Project,
-                json!({ "action": "create", "name": "Queue Test", "width": 1920, "height": 1080 }),
-                desktop_caller(None),
-            )
-            .await
-            .expect("create project");
-        let pid = created.data["project"].as_str().unwrap().to_string();
-        let thread = service
-            .chat()
-            .create_thread(&service, ProviderKind::ClaudeCode, Some(&pid))
-            .await
-            .expect("create thread");
-
-        // Start an active run so QueueChat holds prompts instead of sending immediately.
-        let _run0 = service
-            .chat()
-            .start_run_tracked(&service, &thread.id)
-            .expect("start run 1");
-
-        handle_ui_command(
-            &service,
-            &rt,
-            UiCommand::QueueChat {
-                text: "tighten intro pacing".to_string(),
-                frame_time: Some(2.0),
-                range: None,
-                spot: None,
-            },
-            &mut bridge_state,
-            &queue,
-            &notify,
-        )
-        .await;
-        handle_ui_command(
-            &service,
-            &rt,
-            UiCommand::QueueChat {
-                text: "boost bass on drop".to_string(),
-                frame_time: None,
-                range: None,
-                spot: None,
-            },
-            &mut bridge_state,
-            &queue,
-            &notify,
-        )
-        .await;
-
-        let (snap, _) = build_workspace_snapshot(&service).await;
-        assert_eq!(snap.queued_messages.len(), 2);
-        assert_eq!(snap.queued_messages[0].text, "tighten intro pacing");
-        assert_eq!(snap.queued_messages[0].frame_time_secs, Some(2.0));
-        assert_eq!(snap.queued_messages[1].text, "boost bass on drop");
-        // Queued prompts must not leak into agent_state.inbox while waiting.
-        let agent_st = service.agent_state().read(&pid).await.unwrap();
-        assert!(agent_st.inbox.is_empty());
-
-        // Remove the second queued prompt.
-        let second_id = snap.queued_messages[1].id.clone();
-        handle_ui_command(
-            &service,
-            &rt,
-            UiCommand::RemoveQueuedChat {
-                queued_id: second_id,
-            },
-            &mut bridge_state,
-            &queue,
-            &notify,
-        )
-        .await;
-        let (snap_after_remove, _) = build_workspace_snapshot(&service).await;
-        assert_eq!(snap_after_remove.queued_messages.len(), 1);
-
-        // An agent that can listen mid-turn gets the note and keeps running.
-        let (run_live, mut cancel_live) = service
-            .chat()
-            .start_run_tracked(&service, &thread.id)
-            .expect("start live run");
-        let mut notes = service
-            .chat()
-            .open_notes(&thread.id, run_live, ProviderKind::Agy);
-        handle_ui_command(
-            &service,
-            &rt,
-            UiCommand::SteerChat {
-                text: "warmer light".to_string(),
-                frame_time: None,
-                range: None,
-                spot: None,
-            },
-            &mut bridge_state,
-            &queue,
-            &notify,
-        )
-        .await;
-        assert_eq!(notes.try_recv().as_deref(), Ok("warmer light"));
-        assert!(!*cancel_live.borrow_and_update());
-        assert!(service.chat().is_active_run(&thread.id, run_live));
-        // A note for another app is not handed to this one.
-        assert!(
-            !service
-                .chat()
-                .tell_running_agent(&thread.id, "@codex take over")
-        );
-        let (_run1, mut cancel1) = service
-            .chat()
-            .start_run_tracked(&service, &thread.id)
-            .expect("start run without an ear");
-
-        // Steer immediately cancels run 1, appends to chat + inbox with steer=true, and keeps queue intact.
-        handle_ui_command(
-            &service,
-            &rt,
-            UiCommand::SteerChat {
-                text: "use high contrast black and white".to_string(),
-                frame_time: None,
-                range: None,
-                spot: None,
-            },
-            &mut bridge_state,
-            &queue,
-            &notify,
-        )
-        .await;
-        assert!(*cancel1.borrow_and_update());
-        let agent_st = service.agent_state().read(&pid).await.unwrap();
-        assert_eq!(agent_st.inbox.len(), 2);
-        assert_eq!(agent_st.inbox[1]["steer"], json!(true));
-        let (snap_after_steer, _) = build_workspace_snapshot(&service).await;
-        assert_eq!(snap_after_steer.queued_messages.len(), 1);
-        assert!(
-            snap_after_steer
-                .chat_messages
-                .iter()
-                .any(|m| m.text.contains("high contrast black and white"))
-        );
-
-        // Promote the remaining queued prompt immediately.
-        let first_id = snap_after_steer.queued_messages[0].id.clone();
-        handle_ui_command(
-            &service,
-            &rt,
-            UiCommand::SendQueuedChatNow {
-                queued_id: first_id,
-            },
-            &mut bridge_state,
-            &queue,
-            &notify,
-        )
-        .await;
-        let (snap_after_promote, _) = build_workspace_snapshot(&service).await;
-        assert!(snap_after_promote.queued_messages.is_empty());
-        assert!(
-            snap_after_promote
-                .chat_messages
-                .iter()
-                .any(|m| m.text.contains("tighten intro pacing"))
-        );
-
-        // QueueChat when idle falls through and sends immediately so nothing gets stranded.
-        handle_ui_command(
-            &service,
-            &rt,
-            UiCommand::QueueChat {
-                text: "export preview".to_string(),
-                frame_time: None,
-                range: None,
-                spot: None,
-            },
-            &mut bridge_state,
-            &queue,
-            &notify,
-        )
-        .await;
-        let (snap_idle, _) = build_workspace_snapshot(&service).await;
-        assert!(snap_idle.queued_messages.is_empty());
-        assert!(
-            snap_idle
-                .chat_messages
-                .iter()
-                .any(|m| m.text.contains("export preview"))
-        );
     }
 }

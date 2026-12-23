@@ -76,6 +76,15 @@ pub struct OperationReceipt {
     pub extra: BTreeMap<String, Value>,
 }
 
+/// The last saved version that still had these scenes, kept so a deleted scene can come back.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeletedScenes {
+    pub revision: u64,
+    /// The deleted scenes' names.
+    pub scenes: Vec<String>,
+}
+
 /// Stored project entry in `store.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -92,6 +101,8 @@ pub struct ProjectRecord {
     pub history_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history_revisions: Option<Vec<u64>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deleted_scenes: Vec<DeletedScenes>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operation_receipts: Option<Vec<OperationReceipt>>,
     #[serde(flatten)]

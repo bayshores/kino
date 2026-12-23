@@ -17,8 +17,6 @@ mod tests;
 
 /// Standard internal mixing and export sample rate (48 kHz).
 pub const OUTPUT_SAMPLE_RATE: u32 = 48_000;
-/// Standard output channel count (stereo).
-pub const OUTPUT_CHANNELS: usize = 2;
 /// Default LRU decoded-clip memory budget (128 MiB).
 pub const DEFAULT_CACHE_BYTES: usize = 128 * 1024 * 1024;
 /// Standard true-peak brickwall ceiling in dBTP (`-1.0 dBTP`).
@@ -52,10 +50,9 @@ pub enum AudioError {
 // Primary crate re-exports.
 pub use analyze::{
     AUDIO_LEVELS_VERSION, AUDIO_PEAK_VERSION, AUDIO_PEAKS_PER_SECOND, AudioBands,
-    AudioPeaksEnvelope, AudioPeaksSidecar, BandHits, LEVELS_PER_SECOND, LoudnessGainPlan,
-    LoudnessPoint, LoudnessReport, LoudnessTarget, MAX_AUDIO_PEAKS, analyze_loudness, band_edges,
-    extract_audio_bands, extract_audio_bands_mono, extract_waveform_peaks,
-    extract_waveform_peaks_default, hits_of, plan_loudness_gain,
+    AudioPeaksEnvelope, AudioPeaksSidecar, BandHits, LEVELS_PER_SECOND, LoudnessPoint,
+    LoudnessReport, LoudnessTarget, MAX_AUDIO_PEAKS, analyze_loudness, band_edges,
+    extract_audio_bands_mono, extract_waveform_peaks, extract_waveform_peaks_default, hits_of,
 };
 pub use decode::{
     AudioProbeInfo, ClipCacheKey, ClipCacheStats, ClipSound, DecodedClipCache, StereoAudio,
@@ -70,9 +67,8 @@ pub use dsp::{
     equal_power_fade_out, hold_encoded_peaks, linear_to_db, pan_gains,
 };
 pub use export::{
-    ExportAudioCodec, ExportStats, FfmpegAudioExportOptions, WavSampleFormat,
-    build_ffmpeg_pipe_args, encode_wav_bytes, stream_export_to_ffmpeg, stream_mixer_f32le,
-    stream_mixer_to_wav, write_wav_file, write_wav_to_writer,
+    ExportStats, WavSampleFormat, encode_wav_bytes, stream_mixer_to_wav, write_wav_file,
+    write_wav_to_writer,
 };
 pub use fx::{
     FdnReverb, ParametricEq4Processor, SaturationProcessor, SidechainDucker, StereoDelay,

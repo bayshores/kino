@@ -1,8 +1,8 @@
-//! Complete 162-rule quality catalog and execution runner.
+//! Complete 170-rule quality catalog and execution runner.
 //!
 //! Objective-gate catalog:
-//! - 162 rules total: 30 `Error`, 86 `Warn`, 46 `Info`
-//! - 15 pixel rules (`needs_pixels: true`)
+//! - 170 rules total: 31 `Error`, 93 `Warn`, 46 `Info`
+//! - 17 pixel rules and 3 of the deep check (`needs_pixels: true`)
 //! - 1 `final_only` gate (`effect_fit`)
 //! - 1 `ask_only` rule (`source_jump`)
 //! - 1 `unlisted` rule (`script_layer_error`)
@@ -16,6 +16,7 @@ use rayon::prelude::*;
 
 use crate::auto_fix::{fix_ops_for, keep_layouts};
 use crate::check_view::{CheckView, CheckViewOptions, create_check_view};
+use crate::level::STYLE_ERRORS;
 use crate::pixels::{
     CachedFrameProvider, check_contrast, check_dark_under_title, check_flashing,
     check_frozen_picture, check_luma_jump, check_program_error, check_program_no_effect,
@@ -24,7 +25,8 @@ use crate::pixels::{
     check_text_on_busy,
 };
 use crate::rules::{
-    audio, direction, footage, layout, motion, style, tells, typography, voice_bed,
+    audio, direction, footage, glyphs, layout, motion, perception, sound_craft, style, tells,
+    typography, voice_bed,
 };
 use crate::types::{
     AutoFixSuggestion, CheckContext, CheckOptions, CheckReport, Finding, QualityError, Severity,
@@ -32,10 +34,10 @@ use crate::types::{
 };
 use crate::waivers::{apply_waivers, stale_waivers};
 
-/// Evaluator signature for all 146 non-pixel rules.
+/// Evaluator signature for the 150 data rules.
 pub type DataRuleFn = fn(&CheckView, &CheckContext<'_>) -> Vec<Finding>;
 
-/// Evaluator signature for all 15 pixel rules.
+/// Evaluator signature for the 17 pixel rules.
 pub type PixelRuleFn = fn(&CheckView, &CheckContext<'_>, &CachedFrameProvider<'_>) -> Vec<Finding>;
 
 /// Rule execution kind.
@@ -43,9 +45,12 @@ pub type PixelRuleFn = fn(&CheckView, &CheckContext<'_>, &CachedFrameProvider<'_
 pub enum RuleEvaluator {
     Data(DataRuleFn),
     Pixel(PixelRuleFn),
+    /// Judged on what the deep check measured and added to the report after the rules ran
+    /// (`rules::perception::check_perception`, `CheckReport::add_findings`).
+    Deep,
 }
 
-/// Static catalog entry for one of the 162 quality rules.
+/// Static catalog entry for one of the 170 quality rules.
 #[derive(Clone, Copy)]
 pub struct RuleSpec {
     pub code: &'static str,
@@ -55,8 +60,18 @@ pub struct RuleSpec {
     pub ask_only: bool,
     pub unlisted: bool,
     pub taste: bool,
+    /// The rule reads what GPU programs draw (cuts, sections, techniques, moving backdrops): a
+    /// check of only rules without this does not draw them.
+    pub reads_programs: bool,
     pub summary: &'static str,
     pub evaluator: RuleEvaluator,
+}
+
+impl RuleSpec {
+    const fn reads_programs(mut self) -> Self {
+        self.reads_programs = true;
+        self
+    }
 }
 
 const fn data_rule(
@@ -75,6 +90,7 @@ const fn data_rule(
         ask_only: false,
         unlisted: false,
         taste,
+        reads_programs: false,
         summary,
         evaluator: RuleEvaluator::Data(evaluator),
     }
@@ -97,8 +113,24 @@ const fn pixel_rule(
         ask_only,
         unlisted,
         taste,
+        reads_programs: false,
         summary,
         evaluator: RuleEvaluator::Pixel(evaluator),
+    }
+}
+
+const fn deep_rule(code: &'static str, summary: &'static str) -> RuleSpec {
+    RuleSpec {
+        code,
+        severity: Severity::Warn,
+        needs_pixels: true,
+        final_only: false,
+        ask_only: false,
+        unlisted: false,
+        taste: false,
+        reads_programs: false,
+        summary,
+        evaluator: RuleEvaluator::Deep,
     }
 }
 
@@ -134,62 +166,6 @@ pub const TASTE_RULES: &[&str] = &[
     "hook_readable",
     "text_only_open",
 ];
-
-/// Error rules about style, not about something broken: said, and never in a final's way.
-pub const STYLE_ERRORS: &[&str] = &[
-    "linear_motion",
-    "spring_on_fade",
-    "lone_zoom",
-    "repetitive_motion",
-    "monotone_caption_layout",
-    "void_text_monologue",
-    "fake_ui_mockup",
-];
-
-/// Rules worth one try: they stop a final once, then it goes on and says what is left.
-pub const LOOK_RULES: &[&str] = &[
-    "type_min",
-    "reading_time",
-    "safe_zone",
-    "soft_upscale",
-    "font_fallback",
-    "edge_linger",
-    "luma_jump",
-    "overlay_covers_subject",
-    "effect_fit",
-    "program_no_effect",
-    "music_hard_stop",
-    "voice_under_bed",
-    "uncredited_synth_sfx",
-    "head_cut_off",
-    "perception_focal_occlusion",
-];
-
-/// Rules no "export anyway" passes: a danger to who watches, and what the person turned down.
-pub const ALWAYS_RULES: &[&str] = &["flashing", "rejected_text", "style_avoided"];
-
-/// How much one finding matters to a final render.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Level {
-    /// Said, never in the way.
-    Taste,
-    /// Stops a final once.
-    Look,
-    /// Stops a final until it is fixed, or the person exports anyway.
-    Broken,
-}
-
-/// The level of `finding`; `real` is a real edit, whose technical warnings count too.
-pub fn level_of(finding: &Finding, real: bool) -> Level {
-    if !blocks_final(finding, real) {
-        Level::Taste
-    } else if LOOK_RULES.contains(&finding.rule.as_str()) {
-        Level::Look
-    } else {
-        Level::Broken
-    }
-}
 
 /// Warnings while editing that become hard gates at final render (`FINAL_GATES`).
 pub const FINAL_GATES: &[&str] = &["effect_fit"];
@@ -228,7 +204,7 @@ pub const SILENCED_BY: &[(&str, &[&str])] = &[
     ("text_slides", &["hold"]),
 ];
 
-/// Canonical 162-rule quality catalog in evaluation order.
+/// Canonical 170-rule quality catalog in evaluation order.
 pub static RULES: &[RuleSpec] = &[
     // 1..28: Error gates
     data_rule(
@@ -262,7 +238,7 @@ pub static RULES: &[RuleSpec] = &[
         "no unintended overlap, covering or clipping of text or logos",
         false,
         false,
-    ),
+    ).reads_programs(),
     data_rule(
         "safe_zone",
         Severity::Error,
@@ -279,7 +255,7 @@ pub static RULES: &[RuleSpec] = &[
         false,
         false,
         false,
-    ),
+    ).reads_programs(),
     pixel_rule(
         "flashing",
         Severity::Error,
@@ -288,7 +264,7 @@ pub static RULES: &[RuleSpec] = &[
         false,
         false,
         false,
-    ),
+    ).reads_programs(),
     pixel_rule(
         "luma_jump",
         Severity::Error,
@@ -297,7 +273,7 @@ pub static RULES: &[RuleSpec] = &[
         false,
         false,
         false,
-    ),
+    ).reads_programs(),
     pixel_rule(
         "frozen_picture",
         Severity::Error,
@@ -324,7 +300,7 @@ pub static RULES: &[RuleSpec] = &[
         false,
         false,
         false,
-    ),
+    ).reads_programs(),
     data_rule(
         "assertions",
         Severity::Error,
@@ -380,7 +356,7 @@ pub static RULES: &[RuleSpec] = &[
         "two different texts are not both seen over 25% opacity in one place for > 2 frames",
         false,
         false,
-    ),
+    ).reads_programs(),
     data_rule(
         "speech_cut",
         Severity::Error,
@@ -428,7 +404,7 @@ pub static RULES: &[RuleSpec] = &[
         "no technique the style spec avoids (error when by user, warn when guessed)",
         false,
         false,
-    ),
+    ).reads_programs(),
     data_rule(
         "spine_drift",
         Severity::Info,
@@ -469,7 +445,15 @@ pub static RULES: &[RuleSpec] = &[
         false,
         false,
     ),
-    // 29..155: Warning and Info rules in canonical evaluation order
+    // Then the Warning and Info rules in canonical evaluation order
+    data_rule(
+        "missing_glyphs",
+        Severity::Warn,
+        glyphs::missing_glyphs,
+        "a font here draws every character of each text (else it renders as a box)",
+        false,
+        false,
+    ),
     data_rule(
         "covered_layer",
         Severity::Warn,
@@ -639,7 +623,7 @@ pub static RULES: &[RuleSpec] = &[
         "something visibly moves at least every 1.5s",
         false,
         false,
-    ),
+    ).reads_programs(),
     data_rule(
         "frozen_screen",
         Severity::Warn,
@@ -699,7 +683,7 @@ pub static RULES: &[RuleSpec] = &[
         false,
         false,
         false,
-    ),
+    ).reads_programs(),
     pixel_rule(
         "program_slow",
         Severity::Warn,
@@ -708,7 +692,7 @@ pub static RULES: &[RuleSpec] = &[
         false,
         false,
         false,
-    ),
+    ).reads_programs(),
     pixel_rule(
         "render_artifact",
         Severity::Warn,
@@ -765,7 +749,7 @@ pub static RULES: &[RuleSpec] = &[
         "loud music never runs 2.5s with no cut and no clip at full strength over 40% frame",
         false,
         false,
-    ),
+    ).reads_programs(),
     data_rule(
         "music_follow",
         Severity::Info,
@@ -885,7 +869,7 @@ pub static RULES: &[RuleSpec] = &[
         "advice: video >= 8s with music and 4+ visible actions has >= 1 sound effect",
         false,
         false,
-    ),
+    ).reads_programs(),
     data_rule(
         "text_load",
         Severity::Warn,
@@ -893,7 +877,7 @@ pub static RULES: &[RuleSpec] = &[
         "texts on screen together ask for <= 24 chars/s and <= 2 separate texts over footage",
         false,
         false,
-    ),
+    ).reads_programs(),
     data_rule(
         "word_load",
         Severity::Warn,
@@ -917,7 +901,7 @@ pub static RULES: &[RuleSpec] = &[
         "durations in the band for the layer's size",
         false,
         false,
-    ),
+    ).reads_programs(),
     data_rule(
         "exit_ratio",
         Severity::Info,
@@ -949,7 +933,7 @@ pub static RULES: &[RuleSpec] = &[
         "first entrance 0.1 to 0.3s after a cut",
         false,
         true,
-    ),
+    ).reads_programs(),
     data_rule(
         "easing_repeat",
         Severity::Info,
@@ -973,7 +957,7 @@ pub static RULES: &[RuleSpec] = &[
         "sections not all the same length",
         false,
         false,
-    ),
+    ).reads_programs(),
     data_rule(
         "no_rhythm",
         Severity::Warn,
@@ -997,7 +981,7 @@ pub static RULES: &[RuleSpec] = &[
         "something changes within hold + 2s",
         false,
         false,
-    ),
+    ).reads_programs(),
     data_rule(
         "off_beat",
         Severity::Warn,
@@ -1005,7 +989,7 @@ pub static RULES: &[RuleSpec] = &[
         "an accent near a beat lands on it (1 frame to 70ms off is a near miss)",
         false,
         true,
-    ),
+    ).reads_programs(),
     data_rule(
         "rhythm_arc",
         Severity::Warn,
@@ -1013,7 +997,7 @@ pub static RULES: &[RuleSpec] = &[
         "with a rhythm, not 3 equally busy 2-bar phrases in a row",
         false,
         true,
-    ),
+    ).reads_programs(),
     data_rule(
         "centered_run",
         Severity::Info,
@@ -1021,7 +1005,7 @@ pub static RULES: &[RuleSpec] = &[
         "not everything centered in 3 sections in a row",
         false,
         false,
-    ),
+    ).reads_programs(),
     data_rule(
         "card_grid",
         Severity::Info,
@@ -1125,7 +1109,7 @@ pub static RULES: &[RuleSpec] = &[
         "hard cut of large layers does not chop a fast move into a still shot",
         false,
         false,
-    ),
+    ).reads_programs(),
     data_rule(
         "judder",
         Severity::Warn,
@@ -1173,7 +1157,7 @@ pub static RULES: &[RuleSpec] = &[
         "not a fade or blur at every section change (3+)",
         false,
         false,
-    ),
+    ).reads_programs(),
     data_rule(
         "blurred_backdrop",
         Severity::Info,
@@ -1221,7 +1205,7 @@ pub static RULES: &[RuleSpec] = &[
         "6+ shots: stdev/mean >= 0.6 or matching saved references",
         false,
         false,
-    ),
+    ).reads_programs(),
     data_rule(
         "split_card_layout",
         Severity::Warn,
@@ -1245,7 +1229,7 @@ pub static RULES: &[RuleSpec] = &[
         "no 3+ sequential centered monologue text reveals over a flat/dot-grid void without real footage",
         false,
         false,
-    ),
+    ).reads_programs(),
     data_rule(
         "repetitive_motion",
         Severity::Error,
@@ -1278,7 +1262,7 @@ pub static RULES: &[RuleSpec] = &[
         false,
         false,
         true,
-    ),
+    ).reads_programs(),
     pixel_rule(
         "reference_range",
         Severity::Warn,
@@ -1303,7 +1287,7 @@ pub static RULES: &[RuleSpec] = &[
         "no 6-shot timing run copying a saved reference verbatim",
         false,
         false,
-    ),
+    ).reads_programs(),
     data_rule(
         "seen_before",
         Severity::Warn,
@@ -1311,7 +1295,7 @@ pub static RULES: &[RuleSpec] = &[
         "layout and edit structure do not repeat another kino project",
         false,
         false,
-    ),
+    ).reads_programs(),
     data_rule(
         "type_seen",
         Severity::Warn,
@@ -1327,7 +1311,7 @@ pub static RULES: &[RuleSpec] = &[
         "ending layout does not repeat another kino project",
         false,
         false,
-    ),
+    ).reads_programs(),
     data_rule(
         "text_slides",
         Severity::Info,
@@ -1343,7 +1327,7 @@ pub static RULES: &[RuleSpec] = &[
         "in >= 8s video, at least one designed device (two from 70s)",
         false,
         false,
-    ),
+    ).reads_programs(),
     data_rule(
         "plain_beats",
         Severity::Info,
@@ -1359,7 +1343,7 @@ pub static RULES: &[RuleSpec] = &[
         "monotony guard: transitions, accents and entrances do not repeat excessively",
         false,
         false,
-    ),
+    ).reads_programs(),
     data_rule(
         "metronome",
         Severity::Warn,
@@ -1367,7 +1351,7 @@ pub static RULES: &[RuleSpec] = &[
         "shot lengths spread by >= 20%",
         false,
         false,
-    ),
+    ).reads_programs(),
     data_rule(
         "cut_motivation",
         Severity::Warn,
@@ -1375,7 +1359,7 @@ pub static RULES: &[RuleSpec] = &[
         "with >= 8 cuts, <= 40% fall on no beat, word edge or motion peak",
         false,
         false,
-    ),
+    ).reads_programs(),
     data_rule(
         "beat_kick",
         Severity::Warn,
@@ -1391,7 +1375,7 @@ pub static RULES: &[RuleSpec] = &[
         "adjacent sections differ in >= 2 of cut rate, motion, picture and framing scale",
         false,
         false,
-    ),
+    ).reads_programs(),
     data_rule(
         "style_wanted",
         Severity::Warn,
@@ -1399,7 +1383,7 @@ pub static RULES: &[RuleSpec] = &[
         "techniques backed by the style spec appear in the edit",
         false,
         false,
-    ),
+    ).reads_programs(),
     data_rule(
         "role_font_drift",
         Severity::Warn,
@@ -1415,7 +1399,7 @@ pub static RULES: &[RuleSpec] = &[
         "with style.moves, no designed technique outside the declared moves",
         false,
         true,
-    ),
+    ).reads_programs(),
     data_rule(
         "brand_consistency",
         Severity::Warn,
@@ -1439,7 +1423,7 @@ pub static RULES: &[RuleSpec] = &[
         "median shot length changes <= 3x between neighboring 8s windows unless motivated",
         false,
         false,
-    ),
+    ).reads_programs(),
     data_rule(
         "ending_count",
         Severity::Warn,
@@ -1463,7 +1447,7 @@ pub static RULES: &[RuleSpec] = &[
         "between first and last 10%, no stretch > 4s with no picture on a dark frame",
         false,
         true,
-    ),
+    ).reads_programs(),
     data_rule(
         "hook_readable",
         Severity::Warn,
@@ -1471,7 +1455,7 @@ pub static RULES: &[RuleSpec] = &[
         "first 3s show >= 8% type or >= 30% clear picture for 1s",
         false,
         true,
-    ),
+    ).reads_programs(),
     data_rule(
         "text_only_open",
         Severity::Info,
@@ -1479,7 +1463,7 @@ pub static RULES: &[RuleSpec] = &[
         "in promo/ad >= 8s, <= 3s of first 4s show text with no picture or logo",
         false,
         true,
-    ),
+    ).reads_programs(),
     data_rule(
         "signature_missing",
         Severity::Info,
@@ -1495,7 +1479,7 @@ pub static RULES: &[RuleSpec] = &[
         "in >= 8s video, <= 3 designed devices, <= 40% designed shots, <= 2 text looks",
         false,
         false,
-    ),
+    ).reads_programs(),
     data_rule(
         "effect_fit",
         Severity::Warn,
@@ -1503,7 +1487,7 @@ pub static RULES: &[RuleSpec] = &[
         "in a music edit, loud effects sit on motivating cues and respect rest/spacing",
         true,
         false,
-    ),
+    ).reads_programs(),
     data_rule(
         "restraint",
         Severity::Warn,
@@ -1511,7 +1495,7 @@ pub static RULES: &[RuleSpec] = &[
         "transitions only at shot changes, one color grade at a time, no repeated clips or letterboxing",
         false,
         true,
-    ),
+    ).reads_programs(),
     data_rule(
         "seam_lock",
         Severity::Warn,
@@ -1519,7 +1503,7 @@ pub static RULES: &[RuleSpec] = &[
         "picture changes near a song seam land within 1 frame of it",
         false,
         false,
-    ),
+    ).reads_programs(),
     data_rule(
         "rest_fit",
         Severity::Warn,
@@ -1527,7 +1511,7 @@ pub static RULES: &[RuleSpec] = &[
         "during music rests no cut, accent or fast move starts",
         false,
         false,
-    ),
+    ).reads_programs(),
     data_rule(
         "request_unmet",
         Severity::Warn,
@@ -1543,6 +1527,51 @@ pub static RULES: &[RuleSpec] = &[
         "in >= 8s video, at least half of the project's active deck is used",
         false,
         false,
+    ).reads_programs(),
+    data_rule(
+        "song_join_defect",
+        Severity::Warn,
+        sound_craft::check_song_join_defect,
+        "a song is joined on its phrases, not inside a sung line, with no jump in energy or key",
+        false,
+        false,
+    ),
+    data_rule(
+        "mid_vocal_chop",
+        Severity::Warn,
+        sound_craft::check_mid_vocal_chop,
+        "no volume drop of 75% within 0.6s inside a sung line",
+        false,
+        false,
+    ),
+    data_rule(
+        "uncredited_synth_sfx",
+        Severity::Warn,
+        sound_craft::check_uncredited_synth_sfx,
+        "fewer than 3 short WAV effects with no source that look made by a script",
+        false,
+        false,
+    ),
+    pixel_rule(
+        perception::BLANK_RULE,
+        Severity::Error,
+        perception::check_blank_frames,
+        "the rendered picture is not one flat tone while layers should show",
+        false,
+        false,
+        false,
+    ),
+    deep_rule(
+        "perception_ocr_clipped",
+        "deep check: the text read off the rendered frame is whole and inside the frame",
+    ),
+    deep_rule(
+        "perception_ocr_missing",
+        "deep check: each text can be read off the rendered frame",
+    ),
+    deep_rule(
+        "perception_focal_occlusion",
+        "deep check: no layer covers a face or the subject of the picture",
     ),
 ];
 
@@ -1710,6 +1739,7 @@ fn run_spec(
                 Vec::new()
             }
         }
+        RuleEvaluator::Deep => Vec::new(),
     };
 
     as_advice(spec, &mut found);
@@ -1738,12 +1768,12 @@ pub fn unseen_without_pixels(codes: Option<&[String]>) -> Option<String> {
         Some(codes) => codes.iter().any(|c| c == code),
         None => !ask_only,
     };
-    let mut left: Vec<&str> = (RULES.iter())
-        .filter(|rule| rule.needs_pixels && asked(rule.code, rule.ask_only))
+    let left: Vec<&str> = (RULES.iter())
+        .filter(|rule| {
+            matches!(rule.evaluator, RuleEvaluator::Pixel(_)) && asked(rule.code, rule.ask_only)
+        })
         .map(|rule| rule.code)
         .collect();
-    let blank = crate::rules::perception::BLANK_RULE;
-    left.extend(asked(blank, false).then_some(blank));
     let pairs: Vec<&str> = (crate::seen::SEEN_RULES.iter().copied())
         .filter(|code| asked(code, false))
         .collect();
@@ -1852,14 +1882,6 @@ pub fn run_quality(
                 notes.push(n);
             }
         }
-    }
-    if let Some(perception) = ctx.perception.as_ref() {
-        all_findings.extend(crate::rules::perception::check_perception(perception));
-    } else if let Some(provider) = cached.as_ref().filter(|_| {
-        let blank = crate::rules::perception::BLANK_RULE;
-        use_pixels && (options.codes.as_ref()).is_none_or(|codes| codes.iter().any(|c| c == blank))
-    }) {
-        all_findings.extend(crate::rules::perception::check_blank_frames(view, provider));
     }
 
     crate::seen::once_for_copies(view, &mut all_findings);
@@ -1974,46 +1996,6 @@ pub fn run_data_quality(
     run_quality(view, &options, ctx, document_waivers)
 }
 
-/// The rules that read what programs do; a check of others alone does not draw them.
-const PROGRAM_RULES: &[&str] = &[
-    "program_error",
-    "program_no_effect",
-    "program_slow",
-    "flashing",
-    "contrast",
-    "held_static",
-    "void_text_monologue",
-    "overlap",
-    "text_ghost",
-    "static_scene",
-    "story_stall",
-    "hook_readable",
-    "text_only_open",
-    "reference_drift",
-    "music_stall",
-    // They count shots, and a program can cut inside one layer.
-    "centered_run",
-    "cut_mid_move",
-    "cut_motivation",
-    "duration_band",
-    "effect_fit",
-    "even_shot_lengths",
-    "first_entrance",
-    "flat_sections",
-    "luma_jump",
-    "metronome",
-    "off_beat",
-    "pacing_jump",
-    "reference_closeness",
-    "rest_fit",
-    "rhythm_arc",
-    "scene_lengths",
-    "seam_lock",
-    "silent_edit",
-    "soft_cuts",
-    "text_load",
-];
-
 /// Build a `CheckView` for a scene and execute quality checks.
 pub fn check_scene(
     document: &Document,
@@ -2035,7 +2017,7 @@ pub fn check_scene(
         && (options.codes.as_ref()).is_none_or(|codes| {
             codes
                 .iter()
-                .any(|code| PROGRAM_RULES.contains(&code.as_str()))
+                .any(|code| rule_of(code).is_some_and(|rule| rule.reads_programs))
         })
     {
         let rate = options.sample_fps.filter(|fps| *fps >= 20.0);

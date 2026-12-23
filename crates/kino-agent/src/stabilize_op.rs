@@ -15,8 +15,10 @@ use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
 use crate::AgentService;
+use crate::file_cache::{cache_key, file_stamp, prune};
+use crate::numbers::round;
 use crate::reach_ops::Reached;
-use crate::track_op::{cache_key, cutout_helper, file_stamp, library_file, probe_video, prune};
+use crate::track_op::{cutout_helper, library_file, probe_video};
 
 pub const MAX_ZOOM: f64 = 1.15;
 pub const DEFAULT_SMOOTH: f64 = 1.0;
@@ -33,11 +35,6 @@ pub fn help() -> &'static str {
 }
 
 type Move = [f64; 4];
-
-fn round(value: f64, places: i32) -> f64 {
-    let scale = 10f64.powi(places);
-    (value * scale).round() / scale
-}
 
 /// Gaussian smoothing of `values` with `sigma` in samples; the kernel is cut at `radius`.
 pub fn gaussian_smooth(values: &[f64], sigma: f64, radius: Option<usize>) -> Vec<f64> {
@@ -402,11 +399,12 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
                 zoom,
             )
             .await?;
-            std::fs::create_dir_all(&cache_dir).map_err(|e| e.to_string())?;
-            let temp = cache_dir.join(format!(".{key}.tmp"));
-            if std::fs::write(&temp, format!("{}\n", fresh.0)).is_ok() {
-                let _ = std::fs::rename(&temp, &saved_path);
-            }
+            // Made again next time when it cannot be kept.
+            let _ = kino_store::atomic::write_atomic_fast(
+                &saved_path,
+                format!("{}\n", fresh.0).as_bytes(),
+                kino_store::atomic::FILE_MODE,
+            );
             prune(&cache_dir, MAX_CACHED_PLANS);
             (fresh.0, fresh.1, false)
         }

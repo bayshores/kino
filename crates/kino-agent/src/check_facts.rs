@@ -17,7 +17,7 @@ use kino_quality::{
     AskItem, BurnedTextData, BurnedWordFrame, BurnedWordLine, CheckContext, ClipDamage,
     ClipLineSpec, DeckSpec, HouseMemoryEntry, HouseMoment, LengthSpec, MediaHolds, MediaSize,
     ReferenceFingerprint, ReferenceHeard, ReferenceSpec, SavedLineSpec, SeenRefMoment,
-    SongBandHits, SourceShotSpan, StyleContext, TECHNIQUES,
+    SongBandHits, SoundFile, SourceShotSpan, StyleContext, TECHNIQUES,
 };
 use kino_render_gpu::shot_detect::{DetectedShot, HoldPattern};
 use kino_schema::{BoardShot, Document, LayerType, Scene};
@@ -118,9 +118,10 @@ pub struct CheckFacts {
     /// reference has its motion measured.
     #[serde(skip)]
     pub(crate) flow_reader: Option<std::sync::Arc<crate::ref_text::HelperFlow>>,
-    /// Pre-computed local Tier-3 perception facts (only populated on `deep: true` or pre-final checks).
-    #[serde(skip)]
-    pub perception: Option<kino_quality::types::PerceptionFacts>,
+    /// The measured songs the scenes play, by `src` (`song_join_defect`, `mid_vocal_chop`).
+    pub music_maps: BTreeMap<String, kino_audio_plan::MusicMap>,
+    /// Where each sound file came from, by `src` (`uncredited_synth_sfx`).
+    pub sound_files: BTreeMap<String, SoundFile>,
     /// Live scalar visual-sameness (SigLIP cosine) and 6-axis DNA distance against recent house projects.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub house_similarity: Option<HouseSimilarityFacts>,
@@ -241,7 +242,8 @@ impl CheckFacts {
             .unwrap_or_default()
             .into_iter()
             .collect();
-        ctx.perception = self.perception.clone();
+        ctx.music_maps = self.music_maps.clone().into_iter().collect();
+        ctx.sound_files = self.sound_files.clone().into_iter().collect();
         ctx.saved_lines = self.saved_lines.get(scene_id).cloned().unwrap_or_default();
     }
 
@@ -337,6 +339,7 @@ fn gather_inner(
     let scenes: Vec<&Scene> = doc.scenes.iter().collect();
     facts.speech = crate::heard_speech::scene_speech(svc, doc, state.brief.as_ref(), &scenes);
     facts.song_bands = crate::heard_speech::scene_song_bands(svc, &scenes, &facts.speech);
+    facts.music_maps = music_maps(svc, &scenes);
     let codes = crate::refs::assign_codes(&state.codes, doc, &BTreeMap::new());
     facts.saved_lines = all_saved_lines(svc, doc, state.brief.as_ref(), &scenes, &codes);
     // One small record file per saved reference; an unmeasured one (a link this app did not
@@ -692,6 +695,17 @@ pub fn video_scene(doc: &Document) -> Option<&Scene> {
         })
 }
 
+/// The songs `scenes` play that are measured already, by `src`; never decodes.
+pub(crate) fn music_maps(
+    svc: &AgentService,
+    scenes: &[&Scene],
+) -> BTreeMap<String, kino_audio_plan::MusicMap> {
+    (scenes.iter())
+        .flat_map(|scene| crate::music_maps::music_maps_for(svc, scene))
+        .map(|(src, map)| (src, (*map).clone()))
+        .collect()
+}
+
 /// Sizes, names, shots and holds of the media the document draws. Each record is read once.
 fn add_media_facts(svc: &AgentService, doc: &Document, facts: &mut CheckFacts) {
     let mut records: HashMap<String, Option<kino_store::MediaRecord>> = HashMap::new();
@@ -717,6 +731,15 @@ fn add_media_facts(svc: &AgentService, doc: &Document, facts: &mut CheckFacts) {
             let src = layer.src.clone();
             if let Some(name) = &record.name {
                 facts.media_names.insert(src.clone(), name.clone());
+            }
+            if layer.layer_type == LayerType::Audio {
+                let extra = &record.extra;
+                let path = extra.get("originalPath").or_else(|| extra.get("path"));
+                let file = SoundFile {
+                    credited: extra.contains_key("credit") || extra.contains_key("source"),
+                    path: path.and_then(Value::as_str).unwrap_or_default().to_string(),
+                };
+                facts.sound_files.insert(src.clone(), file);
             }
             // Of the files kino makes from another one, only a cut-out is see-through.
             let see_through = matches!(record.mime.as_deref(), Some("video/webm" | "image/png"));
@@ -1112,16 +1135,10 @@ fn asked_items(brief: &BriefState, state: &AgentState) -> (Vec<AskItem>, Vec<Str
     let notes = state
         .notes
         .iter()
-        .filter(|note| note.get("from").and_then(Value::as_str) == Some("you"))
-        .filter(|note| {
-            !matches!(
-                note.get("status").and_then(Value::as_str),
-                Some("dismissed" | "rejected" | "deleted")
-            )
-        })
-        .filter_map(|note| note.get("text").and_then(Value::as_str))
+        .filter_map(crate::note::Note::read)
+        .filter(|note| note.is_from_person() && !note.is_dropped())
+        .map(|note| note.text)
         .filter(|text| !text.trim().is_empty())
-        .map(str::to_string)
         .collect();
     (asks, notes)
 }
@@ -1605,19 +1622,15 @@ pub(crate) fn store_cached_perception(data_dir: &std::path::Path, mut entry: Cac
     }
     let key = (entry.project_id.clone(), entry.rev, entry.scene_id.clone());
     let dir = perception_dir(data_dir);
-    if std::fs::create_dir_all(&dir).is_ok()
-        && let Ok(bytes) = serde_json::to_vec(&entry)
-    {
+    if let Ok(bytes) = serde_json::to_vec(&entry) {
         let target = dir.join(perception_file_name(
             &entry.project_id,
             entry.rev,
             &entry.scene_id,
         ));
-        let partial = target.with_extension("json.partial");
-        if std::fs::write(&partial, &bytes).is_ok() && std::fs::rename(&partial, &target).is_ok() {
+        let mode = kino_store::atomic::FILE_MODE;
+        if kino_store::atomic::write_atomic_fast(&target, &bytes, mode).is_ok() {
             prune_perception_disk(&dir, &target);
-        } else {
-            let _ = std::fs::remove_file(&partial);
         }
     }
     if let Ok(mut cache) = perception_lru().lock() {
@@ -1729,7 +1742,6 @@ fn expected_layers_at(
         }
         let bx = [x0, y0, w, h];
         let is_bg = item.scene_background
-            || item.kind == "background"
             || item.role.as_deref() == Some("background")
             || scene
                 .layers
@@ -1740,7 +1752,7 @@ fn expected_layers_at(
             continue;
         }
         any_visible = true;
-        if item.kind == "text" {
+        if item.kind == LayerType::Text {
             let text = item
                 .text
                 .clone()
@@ -2346,6 +2358,28 @@ mod tests {
         );
         assert!(texts.is_empty());
         assert!(overlays.is_empty());
+    }
+
+    /// The check compares the video with what the person wrote in the app, never with an agent's
+    /// own note, whatever name that agent signs with.
+    #[tokio::test]
+    async fn a_note_from_the_app_is_an_ask_and_an_agents_note_is_not() {
+        let dir = std::env::temp_dir().join(format!("kino-asked-{}", uuid::Uuid::new_v4()));
+        let svc = AgentService::open(crate::ServiceConfig::new(&dir)).expect("open svc");
+        for (channel, text) in [("desktop", "Bigger logo"), ("mcp", "Try a warmer grade")] {
+            let note = serde_json::json!({ "project": "p1", "action": "add", "author": "You", "text": text });
+            svc.call(
+                crate::types::ToolVerb::Notes,
+                note,
+                crate::types::CallerContext::for_channel(channel),
+            )
+            .await
+            .expect("note");
+        }
+        let state = svc.agent_state().read("p1").await.expect("state");
+        let (_, notes) = asked_items(&BriefState::default(), &state);
+        assert_eq!(notes, ["Bigger logo"]);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

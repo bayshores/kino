@@ -15,13 +15,58 @@ use crate::check::entries;
 use crate::final_tries::{key_of, tries};
 use crate::refs::assign_codes;
 use crate::stage_media::StageMedia;
-use crate::types::{AgentError, ToolResponse};
+use crate::types::{AgentError, CallerContext, ToolResponse, ToolVerb};
 
 /// The most warnings one answer lists; the worst come first.
 const MOST: usize = 40;
 const PICTURE_EDGE: u32 = 1280;
-/// Where the last answer that stopped the agent is kept (service.rs writes it).
-pub(crate) const LAST_STOP: &str = "lastStop";
+/// Where the last answer that stopped the agent is kept.
+const LAST_STOP: &str = "lastStop";
+
+/// What one answer does to the kept stop, which the app shows until a change is saved.
+pub(crate) enum StopNote {
+    Same,
+    Stopped(Value),
+    Gone,
+}
+
+impl StopNote {
+    /// `changes`: the call is one that changes the project. The person's own call in the app says
+    /// nothing about the agent.
+    pub(crate) fn of(
+        resp: &ToolResponse,
+        verb: ToolVerb,
+        caller: &CallerContext,
+        changes: bool,
+    ) -> Self {
+        if caller.channel == "desktop" {
+            return Self::Same;
+        }
+        let Some(signal) = resp.data.get("signal") else {
+            return if resp.ok && changes {
+                Self::Gone
+            } else {
+                Self::Same
+            };
+        };
+        let words = resp.text.lines().next().unwrap_or_default();
+        let words = crate::service::truncate_chars_utf8(words, 300);
+        let at = chrono::Utc::now().to_rfc3339();
+        Self::Stopped(json!({ "signal": signal, "verb": verb.as_str(), "words": words, "at": at }))
+    }
+
+    pub(crate) fn keep(&self, state: &mut kino_store::AgentState) {
+        match self {
+            Self::Same => {}
+            Self::Stopped(stop) => {
+                state.extra.insert(LAST_STOP.to_string(), stop.clone());
+            }
+            Self::Gone => {
+                state.extra.remove(LAST_STOP);
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]

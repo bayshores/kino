@@ -23,14 +23,13 @@ use std::process::Stdio;
 
 use kino_audio_plan::lip_sync::{ClipFrames, open_shares};
 use kino_platform::helpers::{CutoutEnginesInfo, MeasureHelper, MeasureJobs};
+use kino_schema::color::hex_byte;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::file_cache::{cache_key, file_stamp, prune};
 use crate::footage_measure::{error_tail, read_frame};
-use crate::track_op::{
-    LOW_CONFIDENCE, cache_key, decode_command, file_box_at, file_stamp, make_track, prune,
-    track_size,
-};
+use crate::track_op::{LOW_CONFIDENCE, decode_command, file_box_at, make_track, track_size};
 
 const FORMAT: u32 = 3;
 const MOST_KEPT: usize = 60;
@@ -170,12 +169,7 @@ impl MouthCurve {
             .map(|text| {
                 text.as_bytes()
                     .chunks(2)
-                    .map(|cell| {
-                        std::str::from_utf8(cell)
-                            .ok()
-                            .and_then(|hex| u8::from_str_radix(hex, 16).ok())
-                            .map_or(-1.0, |v| f32::from(v) / 255.0)
-                    })
+                    .map(|cell| hex_byte(cell).map_or(-1.0, |v| f32::from(v) / 255.0))
                     .collect()
             })
             .collect();
@@ -301,13 +295,8 @@ pub(crate) fn measure(
         open: open.into_iter().map(|v| v.map(round)).collect(),
         looks,
     };
-    if std::fs::create_dir_all(cache).is_ok()
-        && let Ok(text) = serde_json::to_vec(&curve)
-    {
-        let temp = cache.join(format!(".{key}.tmp"));
-        if std::fs::write(&temp, text).is_ok() {
-            let _ = std::fs::rename(&temp, &kept);
-        }
+    if let Ok(text) = serde_json::to_vec(&curve) {
+        let _ = kino_store::atomic::write_atomic_fast(&kept, &text, kino_store::atomic::FILE_MODE);
         prune(cache, MOST_KEPT);
     }
     Ok(curve)

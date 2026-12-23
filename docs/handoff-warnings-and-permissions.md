@@ -51,7 +51,8 @@ moment with the spot framed in red (URL-encode the id). No frame when it is abou
   `can_continue`, `meanwhile`; the same in one line of text.
 - Each `check` line says if it blocks, goes out after one try, or is only taste.
 - `look {mode:"frame", ref:"<warning id>"}`: the same marked picture.
-- It cannot allow deletes, overwrites, share links, extra agents or "export anyway", nor end a pause.
+- It cannot allow deletes, overwrites, share links, extra agents, a risky button while filming or
+  "export anyway", nor end a pause.
 
 ## Try it
 

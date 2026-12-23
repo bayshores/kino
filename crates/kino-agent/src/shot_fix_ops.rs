@@ -873,7 +873,7 @@ fn picture_shots(view: &CheckView) -> Vec<Shot> {
             times: picked.iter().map(|&p| view.times[shown[p].0]).collect(),
             boxes: picked.iter().map(|&p| Some(shown[p].1)).collect(),
             wholes: picked.iter().map(|&p| box_at(item, shown[p].0)).collect(),
-            video: item.kind == "video",
+            video: item.kind == LayerType::Video,
             share,
             first: view.times[shown[0].0],
             at: 0,

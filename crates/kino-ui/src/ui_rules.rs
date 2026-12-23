@@ -28,6 +28,7 @@ pub enum ControlRole {
     ModelSwitcher,
     ScreenRecorder,
     ApprovalMode,
+    SteerFilming,
 }
 
 impl ControlRole {
@@ -50,6 +51,7 @@ impl ControlRole {
             Self::ModelSwitcher => "active model switcher",
             Self::ScreenRecorder => "screen recorder control",
             Self::ApprovalMode => "Ask or Auto switch",
+            Self::SteerFilming => "filming controls",
         }
     }
 }
@@ -275,39 +277,16 @@ mod tests {
         &lines[i..end]
     }
 
-    /// Whether a condition only reads the theme (matte or glass): switching themes redraws the whole
-    /// window, so a different weight or border there moves nothing while someone points or picks.
-    fn theme_only(condition: &str) -> bool {
-        let rest = condition
-            .replace("crate::theme::matte_look()", "")
-            .replace("matte_look()", "")
-            .replace("matte", "")
-            .replace(['!', '(', ')', '&', '|'], "");
-        rest.trim().is_empty()
-    }
-
     /// R1: a weight picked by a state, written straight on an element.
     fn weight_flip(lines: &[String], i: usize) -> bool {
-        let line = &lines[i];
-        line.match_indices("font_weight(if ").any(|(at, _)| {
-            let condition = line[at + "font_weight(if ".len()..]
-                .split(" {")
-                .next()
-                .unwrap_or_default();
-            !theme_only(condition)
-        })
+        lines[i].contains("font_weight(if ")
     }
 
     /// R2: a border added or removed by a condition (`.when(..., |el| el.border_1())`).
     fn border_toggle(lines: &[String], i: usize) -> bool {
         let line = &lines[i];
-        let Some(at) = line.find(".when(").or_else(|| line.find(".when_some(")) else {
-            return false;
-        };
-        let condition = line[at..]
-            .split_once('(')
-            .map_or("", |(_, rest)| rest.split(", |").next().unwrap_or(rest));
-        !theme_only(condition) && block(lines, i, 6).iter().any(|l| adds_border(l))
+        (line.contains(".when(") || line.contains(".when_some("))
+            && block(lines, i, 6).iter().any(|l| adds_border(l))
     }
 
     /// Whether `line` sets a border width (`border_1()`, `border_t_1()`, `border_0()`...).
@@ -467,8 +446,6 @@ mod tests {
         assert!(border_toggle(&rim, 0));
         let tint = lines(".when(selected, |el| el.border_color(rim))");
         assert!(!border_toggle(&tint, 0));
-        let theme = lines(".when(!crate::theme::matte_look(), |el| el.border_1())");
-        assert!(!border_toggle(&theme, 0));
         let count = lines(".min_w(px(stops as f32 * 58.0))");
         assert!(size_from_count(&count, 0));
         let hover =
@@ -517,7 +494,7 @@ mod tests {
         for file in [
             "topbar.rs",
             "new_video.rs",
-            "projects.rs",
+            "home_shelf_view.rs",
             "settings_tiles.rs",
             "drawer.rs",
             "stage.rs",
@@ -588,60 +565,14 @@ mod tests {
             .any(|l| !is_comment(l) && (l.contains("age % ") || l.contains(".fract()")))
     }
 
-    /// R7: detect raw `linear_gradient(` painted directly inside a `loop_canvas(` callback
-    /// outside `components.rs`.
-    fn raw_looping_gradient(file: &str, lines: &[String], i: usize) -> bool {
-        if file == "components.rs" || !lines[i].contains("loop_canvas(") {
+    /// R7: detect raw `linear_gradient(` painted directly inside a `loop_canvas(` callback.
+    fn raw_looping_gradient(lines: &[String], i: usize) -> bool {
+        if !lines[i].contains("loop_canvas(") {
             return false;
         }
         block(lines, i, 25)
             .iter()
             .any(|l| !is_comment(l) && l.contains("linear_gradient("))
-    }
-
-    /// R7: detect loud neon outer drop shadows (`opacity(0.4..0.9)`) inside a looping bezel.
-    fn loud_bezel_halo(lines: &[String], i: usize) -> bool {
-        if !lines[i].contains("fn paint_luminous_bezel_surface") {
-            return false;
-        }
-        let end = lines.len().min(i + 80);
-        let body = &lines[i..end];
-        body.iter().any(|l| {
-            !is_comment(l)
-                && l.contains("outer_shadows")
-                && [
-                    ".opacity(0.4",
-                    ".opacity(0.5",
-                    ".opacity(0.6",
-                    ".opacity(0.7",
-                    ".opacity(0.8",
-                    ".opacity(0.9",
-                ]
-                .iter()
-                .any(|p| l.contains(p))
-        })
-    }
-
-    /// R7: extract `const MAX_BEZEL_PERIOD_SECS: f32 = <num>;` and require >= 5.0 seconds.
-    fn check_calm_bezel_period(src_text: &str) -> Result<(), String> {
-        let marker = "MAX_BEZEL_PERIOD_SECS: f32 = ";
-        let Some(at) = src_text.find(marker) else {
-            return Err("missing MAX_BEZEL_PERIOD_SECS constant".to_string());
-        };
-        let rest = &src_text[at + marker.len()..];
-        let num_str: String = rest
-            .chars()
-            .take_while(|c| c.is_ascii_digit() || *c == '.')
-            .collect();
-        let secs: f32 = num_str
-            .parse()
-            .map_err(|_| format!("invalid MAX_BEZEL_PERIOD_SECS: {num_str}"))?;
-        if secs < 5.0 {
-            return Err(format!(
-                "MAX_BEZEL_PERIOD_SECS={secs}s is too frantic (must be >= 5.0s)"
-            ));
-        }
-        Ok(())
     }
 
     #[test]
@@ -675,16 +606,9 @@ mod tests {
                         i + 1
                     ));
                 }
-                if raw_looping_gradient(&source.file, &source.lines, i) {
+                if raw_looping_gradient(&source.lines, i) {
                     bad.push(format!(
-                        "  {}:{}: raw linear_gradient inside loop_canvas (use components::paint_luminous_bezel_surface)",
-                        source.file,
-                        i + 1
-                    ));
-                }
-                if loud_bezel_halo(&source.lines, i) {
-                    bad.push(format!(
-                        "  {}:{}: loud outer halo opacity in paint_luminous_bezel_surface",
+                        "  {}:{}: raw linear_gradient inside loop_canvas (use cinema::button)",
                         source.file,
                         i + 1
                     ));
@@ -693,18 +617,9 @@ mod tests {
         }
         assert_none(
             "R7: cheap CSS-style radar sweeps and raw unlayered animated gradients are banned. \
-             Use recessed optical surfaces with thin illuminated bezels and GPU inset shadows \
-             (components::paint_luminous_bezel_surface).",
+             Light up a control with cinema::button (.lit, .glow) or cinema::lit_box.",
             bad,
         );
-
-        let components_src = fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("src")
-                .join("components.rs"),
-        )
-        .expect("read components.rs");
-        check_calm_bezel_period(&components_src).expect("calm bezel period");
 
         // Synthetic tests proving R7 catches bad patterns and passes good ones.
         let lines = |s: &str| s.lines().map(str::to_owned).collect::<Vec<_>>();
@@ -721,11 +636,7 @@ mod tests {
         let raw_grad = lines(
             "card.child(loop_canvas(\"glow\", true, move |b, _, _, w| {\n    w.paint_quad(fill(b, linear_gradient(120.0, a, b)));\n}));",
         );
-        assert!(raw_looping_gradient("settings_tiles.rs", &raw_grad, 0));
-        assert!(!raw_looping_gradient("components.rs", &raw_grad, 0));
-
-        assert!(check_calm_bezel_period("pub const MAX_BEZEL_PERIOD_SECS: f32 = 2.0;").is_err());
-        assert!(check_calm_bezel_period("pub const MAX_BEZEL_PERIOD_SECS: f32 = 7.0;").is_ok());
+        assert!(raw_looping_gradient(&raw_grad, 0));
     }
 
     /// R8: detect editable text field regressions (bypassing `input.rs`, missing `SelectAll`,

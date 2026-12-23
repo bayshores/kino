@@ -8,30 +8,11 @@ use kino_schema::{Animation, Document, Layer, LayerType, Scene};
 use serde_json::{Value, json};
 
 use crate::AgentService;
+use crate::call_target::{call_scene, need_project};
 use crate::inspect_lists::{self, MAX_INSPECT, Picked};
 use crate::inspect_stored::{animation_values, layer_values};
 use crate::refs::{RefKind, RefResolver, assign_codes, code_of, ref_name};
 use crate::types::{AgentError, CallerContext, ToolResponse};
-
-fn resolve_project_id(
-    svc: &AgentService,
-    input: &Value,
-    caller: &CallerContext,
-) -> Result<String, AgentError> {
-    input
-        .get("project")
-        .or_else(|| input.get("projectId"))
-        .and_then(Value::as_str)
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .or_else(|| caller.project_id.clone())
-        .or_else(|| svc.current_project().read())
-        .ok_or_else(|| {
-            AgentError::NotFound(
-                "No open project. Pass project=\"<id>\" or open one first.".to_string(),
-            )
-        })
-}
 
 fn animation_summary(anim: &Animation, codes: &kino_store::AgentCodes) -> Value {
     let code = code_of(anim.id(), codes).unwrap_or(anim.id());
@@ -212,26 +193,6 @@ fn layer_summary(layer: &Layer, codes: &kino_store::AgentCodes) -> Value {
         }
     }
     out
-}
-
-fn select_scene<'a>(
-    doc: &'a Document,
-    resolver: &RefResolver,
-    requested: Option<&str>,
-) -> Result<&'a Scene, AgentError> {
-    if let Some(req) = requested.filter(|s| !s.trim().is_empty()) {
-        let id = resolver
-            .resolve(req, RefKind::Scene)
-            .map_err(|e| AgentError::NotFound(e.message))?;
-        return doc
-            .scenes
-            .iter()
-            .find(|s| s.id == id)
-            .ok_or_else(|| AgentError::NotFound(format!("Scene \"{req}\" not found.")));
-    }
-    doc.scenes
-        .first()
-        .ok_or_else(|| AgentError::NotFound("Project has no scenes.".to_string()))
 }
 
 fn project_fields(detail: Value, fields: Option<&[String]>) -> Value {
@@ -564,7 +525,7 @@ async fn inspect(
     input: &Value,
     caller: &CallerContext,
 ) -> Result<ToolResponse, AgentError> {
-    let project_id = resolve_project_id(svc, input, caller)?;
+    let project_id = need_project(svc, input, caller)?;
     let entry = svc
         .store()
         .get_project_readonly(&project_id)
@@ -624,7 +585,7 @@ async fn inspect(
     // 1c. Targets (`targets`, `target`, `layers`, a `layer` list, `speech`): names, codes,
     // selectors and globs, `cues[...]`, `speech:<layer>[...]` and `cuts` (inspect_lists.rs).
     // One scene alone is the scene inspector below.
-    let mut single_scene: Option<String> = None;
+    let mut unnamed_scene = doc.scenes.first();
     if let Some(targets) = &given {
         if targets.is_empty() {
             return Err(AgentError::InvalidInput(inspect_lists::NO_TARGETS.into()));
@@ -672,10 +633,11 @@ async fn inspect(
             .collect();
         if speech.is_empty()
             && cues.is_empty()
-            && rest.len() == 1
-            && resolver.resolve(&rest[0], RefKind::Scene).is_ok()
+            && let [only] = rest.as_slice()
+            && let Ok(id) = resolver.resolve(only, RefKind::Scene)
+            && let Some(scene) = doc.scenes.iter().find(|scene| scene.id == id)
         {
-            single_scene = Some(rest[0].clone());
+            unnamed_scene = Some(scene);
         } else {
             let mut texts = vec![format!("rev {}", entry.revision)];
             let mut data = json!({ "project": doc.id, "rev": entry.revision });
@@ -789,16 +751,7 @@ async fn inspect(
     }
 
     // 3. Inspect a scene (with optional `section` filter and optional `at=t` evaluation).
-    let scene_target_from_targets = single_scene;
-    let scene = select_scene(
-        doc,
-        &resolver,
-        input
-            .get("scene")
-            .or_else(|| input.get("sceneId"))
-            .and_then(Value::as_str)
-            .or(scene_target_from_targets.as_deref()),
-    )?;
+    let scene = call_scene(doc, &codes, input, unnamed_scene)?;
     let evaluated = match at_time {
         Some(t) => Some(
             evaluate_scene(scene, t)

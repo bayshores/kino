@@ -91,38 +91,12 @@ impl SettingsBounds {
     pub const SCRIM_OPACITY: NumericBound = NumericBound { min: 0, max: 70 };
 }
 
+pub use crate::approval_rules::{
+    ALWAYS_ASK_KINDS, APPROVAL_KINDS, AUTO_KINDS, ApprovalMode, ApprovalPolicy,
+    STOP_APPROVAL_KINDS, STOP_KINDS,
+};
+
 pub const MAX_STAGE_LIST: usize = 100;
-
-pub const APPROVAL_KINDS: [&str; 7] = [
-    "final-render",
-    "delete-scene",
-    "delete-project",
-    "overwrite-export",
-    "large-import",
-    "share-link",
-    "crew-budget",
-];
-
-pub const STOP_KINDS: [&str; 4] = ["board", "rough", "color", "sound"];
-pub const STOP_APPROVAL_KINDS: [&str; 4] = [
-    "checkpoint-board",
-    "checkpoint-rough",
-    "checkpoint-color",
-    "checkpoint-sound",
-];
-
-/// What Auto mode allows without asking: work inside the project that can be undone or made again.
-/// Never a share link, deleting a project or writing over an export.
-pub const AUTO_KINDS: [&str; 8] = [
-    "final-render",
-    "large-import",
-    "delete-scene",
-    "crew-budget",
-    "checkpoint-board",
-    "checkpoint-rough",
-    "checkpoint-color",
-    "checkpoint-sound",
-];
 
 pub const EXPORT_ASPECTS: [&str; 4] = ["16:9", "9:16", "1:1", "4:5"];
 pub const EXPORT_RESOLUTIONS: [&str; 3] = ["720p", "1080p", "4k"];
@@ -137,26 +111,6 @@ fn stage_id_regex() -> &'static Regex {
 /// True when `id` matches `STAGE_ID_PATTERN` (`/^[a-z0-9][a-z0-9-]{0,63}$/`).
 pub fn is_valid_stage_id(id: &str) -> bool {
     stage_id_regex().is_match(id)
-}
-
-/// Approval policy for guarded actions and checkpoints.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ApprovalPolicy {
-    #[default]
-    Ask,
-    Allow,
-    Deny,
-}
-
-/// Whether kino asks the person at each stop (Ask), or lets the kinds in [`AUTO_KINDS`] go on by
-/// themselves (Auto). A rule the person saved for one kind always wins.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ApprovalMode {
-    #[default]
-    Ask,
-    Auto,
 }
 
 /// Supported export container formats.
@@ -521,7 +475,10 @@ impl DashboardSettings {
     }
 
     fn saved_policy(&self, kind: &str) -> ApprovalPolicy {
-        self.approvals.get(kind).copied().unwrap_or_default()
+        match self.approvals.get(kind).copied().unwrap_or_default() {
+            ApprovalPolicy::Allow if ALWAYS_ASK_KINDS.contains(&kind) => ApprovalPolicy::Ask,
+            saved => saved,
+        }
     }
 
     /// True when `other` has the same rules on what an agent may do alone: the approvals and
@@ -631,6 +588,9 @@ pub fn load_settings(stored: &Value) -> (DashboardSettings, Vec<String>) {
                             "ask" => {
                                 settings.approvals.insert(kind.clone(), ApprovalPolicy::Ask);
                             }
+                            "allow" if ALWAYS_ASK_KINDS.contains(&kind.as_str()) => dropped.push(
+                                format!("approvals.{kind}: kino always asks for this, so it is ask or deny"),
+                            ),
                             "allow" => {
                                 settings
                                     .approvals

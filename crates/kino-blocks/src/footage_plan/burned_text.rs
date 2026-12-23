@@ -14,11 +14,11 @@ use serde_json::{Map, Value, json};
 use super::{jmax, jmin, js_num, order, whole};
 
 /// `SUBTITLE_LOW`: a line whose middle sits this low or lower is subtitle-low.
-pub const SUBTITLE_LOW: f64 = 0.72;
+pub(crate) const SUBTITLE_LOW: f64 = 0.72;
 /// `SUBTITLE_CENTER`: ... and whose middle is within this distance across of the middle.
-pub const SUBTITLE_CENTER: f64 = 0.15;
+pub(crate) const SUBTITLE_CENTER: f64 = 0.15;
 /// `MARK_FRAMES`: a mark shows on at least this share of the frames read (2 at least).
-pub const MARK_FRAMES: f64 = 0.5;
+pub(crate) const MARK_FRAMES: f64 = 0.5;
 /// `SAME_PLACE`: two boxes are one place when their middles are this close.
 const SAME_PLACE: f64 = 0.04;
 /// `MARK_LINE_MOST`: a logo-sized line is at most this wide and high.
@@ -26,9 +26,9 @@ pub const MARK_LINE_MOST: [f64; 2] = [0.25, 0.1];
 /// `MARK_EDGE`: a mark lies within this distance of one frame edge.
 pub const MARK_EDGE: f64 = 0.2;
 /// `WORD_LINE_LEAST`: a line under this share of the picture's height is too small to read.
-pub const WORD_LINE_LEAST: f64 = 0.012;
+pub(crate) const WORD_LINE_LEAST: f64 = 0.012;
 /// `WORD_LINES_MOST`: a frame keeps at most this many lines, the tallest first.
-pub const WORD_LINES_MOST: usize = 48;
+pub(crate) const WORD_LINES_MOST: usize = 48;
 /// `SHIFT_MOST`: a found in-point shift may move this far (seconds).
 pub const SHIFT_MOST: f64 = 1.0;
 
@@ -112,7 +112,7 @@ pub fn plain_words(text: &str) -> String {
 }
 
 /// `markPlaced(box)`: a logo-sized box within MARK_EDGE of an edge.
-pub fn mark_placed([x, y, w, h]: [f64; 4]) -> bool {
+pub(crate) fn mark_placed([x, y, w, h]: [f64; 4]) -> bool {
     if w > MARK_LINE_MOST[0] || h > MARK_LINE_MOST[1] {
         return false;
     }
@@ -120,13 +120,13 @@ pub fn mark_placed([x, y, w, h]: [f64; 4]) -> bool {
 }
 
 /// `subtitleLow(box)`: low and near the middle across.
-pub fn subtitle_low(bx: [f64; 4]) -> bool {
+pub(crate) fn subtitle_low(bx: [f64; 4]) -> bool {
     let [cx, cy] = middle_of(bx);
     cy >= SUBTITLE_LOW && (cx - 0.5).abs() <= SUBTITLE_CENTER
 }
 
 /// `cornerName(box)`: "top-left", "top", "bottom-right", ... (thirds), or "middle".
-pub fn corner_name(bx: [f64; 4]) -> String {
+pub(crate) fn corner_name(bx: [f64; 4]) -> String {
     let [cx, cy] = middle_of(bx);
     let third = |value: f64| {
         if value < 1.0 / 3.0 {
@@ -152,7 +152,7 @@ pub fn corner_name(bx: [f64; 4]) -> String {
 }
 
 /// `wordCount(text)`: the runs between spaces with a letter or digit in them.
-pub fn word_count(text: &str) -> usize {
+pub(crate) fn word_count(text: &str) -> usize {
     text.split_whitespace()
         .filter(|word| WORDY.is_match(word))
         .count()
@@ -177,17 +177,17 @@ fn hash_key(plain: &str) -> String {
 }
 
 /// `wordsKey(text)`: one key for a line's words, case and marks ignored.
-pub fn words_key(text: &str) -> String {
+pub(crate) fn words_key(text: &str) -> String {
     hash_key(&plain_words(text))
 }
 
 /// `tickKey(text)`: the same key with each run of digits as one "0".
-pub fn tick_key(text: &str) -> String {
+pub(crate) fn tick_key(text: &str) -> String {
     hash_key(&DIGITS.replace_all(&plain_words(text), "0"))
 }
 
 /// `wordShaped(word)`: a word kino takes as a word (stroke texture read as "Iill" is not one).
-pub fn word_shaped(word: &str) -> bool {
+pub(crate) fn word_shaped(word: &str) -> bool {
     let core = END_MARKS.replace_all(word, "").to_string();
     if NUMBER.is_match(&core) {
         let digits = DIGIT.find_iter(&core).count();
@@ -206,7 +206,7 @@ pub fn word_shaped(word: &str) -> bool {
 }
 
 /// `readsAsWords(text)`: a line with a word in it, not only stroke texture.
-pub fn reads_as_words(text: &str) -> bool {
+pub(crate) fn reads_as_words(text: &str) -> bool {
     text.split_whitespace().any(word_shaped)
 }
 
@@ -390,7 +390,7 @@ pub fn burned_text_facts(frames: &Value) -> Value {
 }
 
 /// `wordSubtitles(burned)`: a clip's subtitles that read as words.
-pub fn word_subtitles(burned: &Value) -> Vec<&Value> {
+pub(crate) fn word_subtitles(burned: &Value) -> Vec<&Value> {
     burned
         .get("subtitles")
         .and_then(Value::as_array)
@@ -437,7 +437,7 @@ pub fn subtitle_ranges(burned: &Value) -> Vec<Value> {
 }
 
 /// `subtitlesIn(ranges, from, to)`: the ranges the file stretch [from, to] overlaps.
-pub fn subtitles_in(ranges: &[Value], from: f64, to: f64) -> Vec<&Value> {
+pub(crate) fn subtitles_in(ranges: &[Value], from: f64, to: f64) -> Vec<&Value> {
     ranges
         .iter()
         .filter(|range| num(range.get("from")) < to && num(range.get("to")) > from)

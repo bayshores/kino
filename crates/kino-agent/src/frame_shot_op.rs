@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use crate::AgentService;
 use crate::reach_ops::Reached;
 
-pub const HELP: &str = "frame_shot {layer | layers}: kino's own framing for video layers placed by hand: a crop on the subject marked (mark_subject), else on the faces kino found in the file, or the whole shot as a card over a blurred copy of itself when no crop keeps them. kino reads the file's size and the faces a full check saved (none yet: the receipt says so). mark_subject first to aim it; a layer in a group is refused.";
+pub const HELP: &str = "frame_shot {layer | layers}: kino's own framing for video layers placed by hand: a crop on the subject marked (mark_subject), else on the faces kino found in the file, or the whole shot as a card over a blurred copy of itself when no crop keeps them. kino reads the file's size and the faces a full check or the footage measure saved (none yet: the receipt says so). mark_subject first to aim it; a layer in a group is refused.";
 
 /// The most layers one frame_shot names (`resolveTargetLayers` max).
 const MOST_LAYERS: usize = 50;
@@ -32,9 +32,26 @@ fn strings(value: Option<&Value>) -> Vec<String> {
     }
 }
 
+/// The faces kept beside a video file, for every op that aims at one: the people scan's, else the
+/// footage measure's, else none. A measure made without the face finder has samples (light,
+/// change) but no `faces` in any of them: no faces were measured.
+pub(crate) fn saved_samples(file: &Path) -> Value {
+    let scanned = scanned_samples(file);
+    if scanned.as_array().is_some_and(|list| !list.is_empty()) {
+        return scanned;
+    }
+    let looked_for_faces = |samples: &Value| {
+        (samples.as_array()).is_some_and(|list| list.iter().any(|s| s["faces"].is_array()))
+    };
+    crate::footage_measure::kept_footage(file)
+        .map(|mut kept| kept["samples"].take())
+        .filter(looked_for_faces)
+        .unwrap_or(scanned)
+}
+
 /// The samples of the people scan saved beside the file: `.subjects-v1` when saliency ran on it,
 /// else `.people-v1` (the original's `usableSubjects ?? peopleCache.saved`), else none.
-pub(crate) fn saved_samples(file: &Path) -> Value {
+fn scanned_samples(file: &Path) -> Value {
     let subjects = crate::footage_compose::saved_subjects(file);
     if subjects.is_array() {
         return subjects;
@@ -318,3 +335,6 @@ pub fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Reached, 
         notes,
     })
 }
+
+#[cfg(test)]
+mod call_tests;

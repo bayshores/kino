@@ -4,7 +4,7 @@ Glow and bloom, light rays (god rays) and lens flares: effects you put on a laye
 
 Contents: Stacked shadows and strokes, Light (glow, rays, flares, rim light, edge lines), Color as meaning, Cost and reduced motion.
 
-Related, not light: `vignette` and `grain` (finish), `duotone` and `tritone` (grade), `focus-band` (depth of field). Rim light: `glow` on a cut-out, or `light-rays`. Fields: `library {topic:"effects", name:"<effect>"}`.
+Related, not light: `vignette` and `grain` (finish), `duotone` and `tritone` (grade), `focus-band` (depth of field). Rim light: `rim-light` on a cut-out. Fields: `library {topic:"effects", name:"<effect>"}`.
 
 ## Stacked shadows and strokes
 
@@ -13,15 +13,14 @@ Related, not light: `vignette` and `grain` (finish), `duotone` and `tritone` (gr
 
 ## Light: glow, rays and flares
 
-- `glow` adds the layer's bright parts back on top, blurred. `threshold` picks how bright a part
-  must be (0 with `softness` 0 glows all of it: neon on a title); `passes` 2–6 add wider blurs
-  (deep glow); `threshold` defaults to `"auto"`: on a video or image the render ramps from the
-  layer's own 90th to 99th luma percentile, so a dark clip glows from its own highlights (the
-  receipt gives it); a number sets it by hand, and the receipt says when it is at or
-  above the layer's 99th percentile (under 1% glows); `color` with `colorMix` tints it (a red tint at the bright edges is halation).
-  `mode:"behind"`: halo under the layer, fill keeps its color; `"spill"`: lines in bright areas stay. A glowing word on a face: `place {layers, on:"mouth"|"eyes"|"between-eyes"|"face"|"above-head", of:<video>}` after `mark_subject {layer, t, box, part:"face"}` (t: scene seconds, default your last look at it; an estimate: look, then `offset:[x, y]`) or `{part:"mouth"}` (exact).
-- `rim-light` lights the edge of a layer's own shape (cut-out subject, text, shape) in one call: `color` "auto" (the layer's edge hue), `width` 8 (4 lobes), `angle` "auto" or degrees (0 above), `spread` 20; `edge:"outside"` is a ring outline alone, `style:"lobes"` uneven electric lobes. `smooth` rounds matte steps; `core` 0.3 mixes the line toward white; `haze` 0.8 adds a wide dim falloff (`hazeSpread` 140, 0 off). Glow, shadows and rims on a cut-out skip its faded border.
-- `edge-lines` draws line art of a layer's picture: a line (`color`, `width` 3) wherever the brightness jumps. `threshold` 0.05 (lower finds fainter edges), `smooth` 1; the picture stays under, dimmed by `dim` 0.7 (no grade needed; a dark one before it hides the edges); `adapt` 1 lifts the dark end and lowers the threshold to 60%, so a dark clip still gets lines (0 is the plain threshold); the line is white unless `color` is set; `background:"transparent"` draws the lines alone. One subject's edge as a vector path to stroke, neon or draw on: `cut_out` with `output:"outline"` (`color`, `width`, `step`, `detail`), a path layer that follows the subject frame by frame.
+- `glow` adds the layer's picture back on top, blurred; `passes` 2–6 add wider blurs (deep glow).
+  `threshold` picks how bright a part must be. Its default `"auto"` is 0: all of the layer glows
+  (neon on a title). Nothing is measured from the clip, so for footage set a number yourself: 0.7
+  glows only the highlights, lower for a dark clip, with `softness` as the width of the ramp above
+  it. `color` with `colorMix` tints it (a red tint at the bright edges is halation).
+  `mode:"behind"`: halo under the layer, fill keeps its color. A glowing word on a face: `place {layers, on:"mouth"|"eyes"|"between-eyes"|"face"|"above-head", of:<video>}` after `mark_subject {layer, t, box, part:"face"}` (t: scene seconds; an estimate: look, then `offset:[x, y]`) or `{part:"mouth"}` (exact).
+- `rim-light` lights the edge of a layer's own shape (cut-out subject, text, shape) in one call: `color` "auto" (white), `width` "auto" (4), `angle` "auto" (-45, lower left) or the lit side in degrees (0 left, 90 top, 180 right), `intensity` 0 to 4; `edge:"outside"` draws the light just outside the shape instead, on the side opposite `angle` only (not a ring around it; the layer still shows), `style:"lobes"` uneven electric lobes that crawl (`lobeSize`, `crawl`, `lobeRate`, `flicker`); `lightOnly` draws the light alone. Add `glow` for a soft falloff.
+- `edge-lines` draws line art of a layer's picture: a line (`color`, `width` "auto", 1.5 px) wherever the brightness jumps. `threshold` "auto" is 0.12 for every clip (lower finds fainter edges); the picture stays under, dimmed by `dim` 0.7 (no grade needed; a dark one before it hides the edges); the line is white unless `color` is set; `background:"transparent"` draws the lines alone. One subject's edge as a vector path to stroke, neon or draw on: `cut_out` with `output:"outline"` (`color`, `width`, `step`, `detail`), a path layer that follows the subject frame by frame.
 - `light-rays` streaks light out from `centerX`/`centerY` (fractions of the layer's box).
   `source:"bright"` streaks the bright parts (sun through trees); `source:"behind"` puts a light
   of `lightSize` behind the layer, so its shapes cast shadows between the rays. `length` and
@@ -78,13 +77,7 @@ accent. Reduced motion: no glow, no sweep, just the color on and off.
 
 ## Cost, reduced motion and Lottie
 
-- Light effects are SVG filters and shapes, drawn the same in the dashboard and exports. Rays
-  cost the most (about 3× a glow at 1080p), then flares, then glow; measured times:
-  `library {topic:"rules", name:"light"}`.
-- While rays play on a stage over 1280×720 device pixels, the dashboard draws 1280×720 and
-  enlarges it (label `drawn at 1280×720`; the tooltip adds `while playing (light rays)`). On a 2× Mac screen with the stage zoomed to fill the window, one rays layer plays at
-  30 fps (about 6 at full size); two full-frame ones about 25, three about 17. The paused
-  picture and exports keep full resolution.
+- Light effects are GPU shaders, drawn by the same code in the dashboard and exports.
 - With reduced motion on, short Light animations (under 1 s, like a flash on a beat) are drawn
   calmly in the dashboard preview. Exports are not changed.
 - Lottie draws Light as embedded image frames (a warning names the layer), laid over the

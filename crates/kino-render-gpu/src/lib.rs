@@ -27,7 +27,6 @@ mod program_gpu;
 pub mod quality_bridge;
 pub mod raster_cache;
 pub mod shot_detect;
-pub mod surface_bridge;
 mod text_hash;
 pub mod zip_export;
 
@@ -58,7 +57,6 @@ pub use raster_cache::{
     ExternalDepthFrame, ExternalLayerSource, ExternalRgbaFrame, LineArtDrawing, MemoryLayerSource,
     MusicFrame, ScriptFrameAsk,
 };
-pub use surface_bridge::{ZeroCopyNv12Surface, supports_zero_copy_nv12};
 
 #[derive(Debug, Error)]
 pub enum RenderError {

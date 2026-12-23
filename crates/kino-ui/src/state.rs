@@ -5,9 +5,13 @@
 //! - `.riv` files are described as `"Animated vector"` / `"Vector rig"` / `"Animated vector (.riv)"`.
 //! - No `"A · B"` dot-separated label strings and no connection jargon.
 
+mod on_stage;
+
 use gpui::actions;
+pub use on_stage::FilmedVideo;
 use serde::{Deserialize, Serialize};
 
+pub use crate::open_video::OpenVideo;
 use crate::theme::{ThemeMode, ThemePreference};
 
 actions!(
@@ -56,9 +60,7 @@ pub enum AppScreen {
     /// Primary Morphing Stage ("Your video").
     #[default]
     YourVideo,
-    /// Secondary Screen 1: Projects grid (Active / Trash).
-    Projects,
-    /// Secondary Screen 2: Settings (5 left-nav sections).
+    /// Settings (5 left-nav sections).
     Settings(SettingsSection),
 }
 
@@ -126,7 +128,7 @@ pub enum NewVideoPopover {
     Agent,
 }
 
-/// Filter tab on the Projects screen (`Mine`, `Tests`, `Trash`).
+/// Which projects the row on Home shows (`Mine`, `Tests`, `Trash`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ProjectsFilter {
     #[default]
@@ -395,13 +397,6 @@ impl DecisionKind {
     /// The question puts options side by side; a checkpoint or a permission has none to compare.
     pub fn compares_options(self) -> bool {
         !matches!(self, Self::Stop | Self::Approval)
-    }
-
-    pub fn uses_media_width(self) -> bool {
-        matches!(
-            self,
-            Self::Stop | Self::TrySketch | Self::Variants | Self::Judge | Self::Pick
-        )
     }
 }
 
@@ -732,7 +727,7 @@ pub struct ProjectMeta {
     pub updated_label: String,
     pub aspect_label: String,
     pub trashed: bool,
-    /// The folder the video sits in on the Projects screen (its name), set by agents.
+    /// The name of the folder the video is kept in, set by agents.
     #[serde(default)]
     pub folder: Option<String>,
 }
@@ -783,7 +778,7 @@ pub enum LayerKind {
     Effect,
 }
 
-/// Single row in the expanded timeline (`TIMELINE_ROW_H = 18px`).
+/// Single row in the expanded timeline.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TimelineLayer {
     pub id: String,
@@ -820,6 +815,19 @@ pub struct VoiceState {
     pub work_phase: String,
 }
 
+impl VoiceState {
+    /// An agent starts on `phase` ("Working on your note") now.
+    pub fn start(&mut self, phase: String) {
+        self.working = true;
+        self.work_started_at_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|since| i64::try_from(since.as_millis()).ok());
+        self.headline = format!("{phase}...");
+        self.work_phase = phase;
+    }
+}
+
 /// A render that runs now. The numbers are the engine's own; nothing is guessed.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ActiveRender {
@@ -842,6 +850,9 @@ pub struct ActiveRender {
     /// the timeline's place. An agent's own draft leaves the timeline alone.
     #[serde(default)]
     pub takes_stage: bool,
+    /// The engine's id of it; empty until the engine took it.
+    #[serde(default)]
+    pub job_id: String,
 }
 
 impl ActiveRender {
@@ -1173,7 +1184,6 @@ pub struct CrewMember {
     pub index: usize,
     pub status: String,
     pub working: bool,
-    pub held: bool,
     pub watched: bool,
     pub task_summary: String,
     /// The app the agent runs in ("Claude Code", "Codex"); empty when it did not say.
@@ -1418,6 +1428,9 @@ pub struct SettingsState {
     pub approval_overwrite_export: String,
     pub approval_share_link: String,
     pub approval_crew_budget: String,
+    pub approval_film_site: String,
+    pub approval_film_app: String,
+    pub approval_film_risky: String,
     pub limit_final_render_frames: u32,
     pub limit_import_mb: u32,
     // Export
@@ -1469,6 +1482,26 @@ pub struct SettingsState {
     pub share_links: Vec<ShareLinkItem>,
 }
 
+impl SettingsState {
+    /// Keeps the rule the person picked for one approval kind.
+    pub fn set_approval_rule(&mut self, kind: &str, policy: String) {
+        let rule = match kind {
+            "final-render" => &mut self.approval_final_render,
+            "large-import" => &mut self.approval_large_import,
+            "delete-scene" => &mut self.approval_delete_scene,
+            "delete-project" => &mut self.approval_delete_project,
+            "overwrite-export" => &mut self.approval_overwrite_export,
+            "share-link" => &mut self.approval_share_link,
+            "crew-budget" => &mut self.approval_crew_budget,
+            "film-site" => &mut self.approval_film_site,
+            "film-app" => &mut self.approval_film_app,
+            "film-risky" => &mut self.approval_film_risky,
+            _ => return,
+        };
+        *rule = policy;
+    }
+}
+
 impl Default for SettingsState {
     fn default() -> Self {
         Self {
@@ -1512,6 +1545,9 @@ impl Default for SettingsState {
             approval_overwrite_export: "ask".to_string(),
             approval_share_link: "ask".to_string(),
             approval_crew_budget: "ask".to_string(),
+            approval_film_site: "ask".to_string(),
+            approval_film_app: "ask".to_string(),
+            approval_film_risky: "ask".to_string(),
             limit_final_render_frames: 600,
             limit_import_mb: 200,
             export_encoder: "auto".to_string(),
@@ -1659,6 +1695,8 @@ pub struct PanelSizes {
 /// Complete single-source-of-truth UI state rendered by `crates/kino-ui`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AppState {
+    /// The open video, and everything about it: another video is another value.
+    pub video: OpenVideo,
     pub app_version: String,
     /// The agents and the `kino` command on this Mac; `None` until the first look.
     pub connections: Option<kino_agent::connections::Connections>,
@@ -1666,81 +1704,26 @@ pub struct AppState {
     pub stage_mode: StageMode,
     pub drawer_tab: DrawerTab,
     pub drawer_open: bool,
-    pub drawer_pinned: bool,
-    pub drawer_idle_rail: bool,
     pub timeline_open: bool,
     #[serde(default)]
     pub panel_sizes: PanelSizes,
     pub follow_agent: bool,
-    pub playing: bool,
-    pub playhead_secs: f64,
     pub held: bool,
     /// Whether kino asks the person at each stop (Ask), or lets the safe ones go on (Auto). Each
     /// sync sets it to the saved mode.
     pub approval_mode: kino_schema::ApprovalMode,
-    /// The agent app (its name) the open video's last note did not find: nothing works on it.
-    pub agent_missing: Option<String>,
     pub recording: bool,
     pub chat_notes_only: bool,
-    /// The mood on screen, which waits out short changes (`light_field::MoodHold`). `None` = the
+    /// The mood on screen, which waits out short changes (`situation::MoodHold`). `None` = the
     /// one the rest of the state says.
     #[serde(skip)]
-    pub shown_mood: Option<crate::light_field::Mood>,
+    pub shown_mood: Option<crate::situation::Mood>,
     /// An agent worked a moment ago: Pause and Stop stay through the gaps between its steps.
     #[serde(skip)]
     pub just_worked: bool,
     pub activity_raw_calls: bool,
-    pub projects_trash_tab: bool,
     pub overlay: OverlayState,
-
-    // Active project data
-    pub project: ProjectMeta,
-    pub brief_summary: String,
-    pub plan_steps: Vec<String>,
-    /// The steps the agent has taken this turn, oldest first; the running one last.
-    pub live_steps: Vec<WorkStep>,
-    /// What the agent opened this turn, for the stage before the first picture; newest last.
-    #[serde(default)]
-    pub desk: Vec<crate::desk::DeskEntry>,
-    pub plan_progress: Option<PlanProgress>,
-    /// Step lists opened in full (a message id, or `LIVE_STEPS_ID`).
-    pub open_steps: std::collections::HashSet<String>,
-    pub layers: Vec<TimelineLayer>,
-    /// The open video's spoken sentences (every scene), from the voices' kept transcripts.
-    #[serde(default)]
-    pub spoken: Vec<crate::lanes::SpokenLine>,
-    /// The parts of the video the agents hold now (crew locks).
-    #[serde(default)]
-    pub held_parts: Vec<crate::lanes::HeldPart>,
-    /// The shown scene's voice, captions, music and agent lanes, built with `layers`.
-    #[serde(default)]
-    pub lanes: crate::lanes::TimelineLanes,
-    pub voice: VoiceState,
-    pub chat_messages: Vec<ChatMessage>,
-    /// Prompts waiting to run automatically after the current agent turn finishes.
-    #[serde(default)]
-    pub queued_messages: Vec<QueuedChatItem>,
-    pub activity_turns: Vec<ActivityTurn>,
     pub crew: Vec<CrewMember>,
-    /// What the agent studies now (found and saved references), shown in the activity view.
-    pub studying: StudyingView,
-    /// The open video's findings; `None` until this revision has been checked.
-    pub checks: Option<Vec<QualityCheck>>,
-    pub stops: Vec<StopCheckpoint>,
-    pub media: Vec<MediaItem>,
-    pub renders: Vec<RenderRecord>,
-
-    // Morphing Stage payloads
-    pub decision: Option<DecisionPayload>,
-    pub reference: Option<ReferencePayload>,
-    pub storyboard: Vec<StoryboardShot>,
-    /// Where the footage changes in a video built as one scene, in seconds.
-    #[serde(default)]
-    pub cuts: Vec<f64>,
-    /// The video opened on the moment its Home picture shows: the first Play starts the film from
-    /// the beginning.
-    #[serde(default)]
-    pub opened_on_picture: bool,
 
     // New Video composer state
     pub new_video_prompt: String,
@@ -1757,66 +1740,24 @@ pub struct AppState {
     pub new_video_attachments: Vec<String>,
     pub stage_unlock_banner: Option<String>,
     pub last_stage_edition_id: Option<String>,
-
-    // Main stage parity state
-    pub scenes: Vec<SceneSummary>,
-    pub active_scene_index: usize,
     pub stage_zoom_pct: u16,
     pub stage_full_quality: bool,
     pub stage_maximized: bool,
     pub recording_elapsed_secs: u64,
-    pub stage_notes: Vec<PinnedStageNote>,
-    pub reactions: Vec<ReactionMark>,
-    #[serde(default)]
-    pub locked_beats: Vec<f64>,
     #[serde(default)]
     pub redo_popover_open: bool,
     #[serde(default)]
     pub home_vault_open: bool,
     pub needs_items: Vec<NeedsItem>,
-    /// Note states, stopped edits and material needs in the chat view.
-    #[serde(default)]
-    pub notes_view: NotesView,
-    pub viewer_comments: Vec<ViewerComment>,
-    pub unread_changes_count: usize,
-    /// Layers or Film shots selected on the timeline for `Ask Agent`.
-    #[serde(default)]
-    pub pointed_items: Vec<PointedTimelineItem>,
-    /// Pasted files that go with the note being written.
-    #[serde(default)]
-    pub note_files: Vec<NoteFile>,
-    /// The version the person last marked seen: later turns mark what they changed.
-    #[serde(default)]
-    pub seen_rev: u64,
-    /// The turn the person is reviewing (`[` and `]` step through turns).
-    #[serde(default)]
-    pub reviewed_turn: Option<String>,
-    /// The newest version follow mode already moved to.
-    #[serde(default)]
-    pub followed_rev: u64,
-    /// Times in the shown scene the agent rendered to look at (reviewed or newest turn).
-    #[serde(default)]
-    pub looked_times: Vec<f64>,
 
     // Secondary screens & overlays parity state
     pub projects: Vec<ProjectMeta>,
-    /// Folder names in the order agents made them; videos in one folder sit together.
-    #[serde(default)]
-    pub folders: Vec<String>,
     /// The card of the render that just finished (hides itself after a while).
     #[serde(default)]
     pub render_done: Option<RenderDoneCard>,
     /// The render that did not save, until the next one starts.
     #[serde(default)]
     pub render_failed: Option<RenderFailedCard>,
-    /// The time range the person pointed at on the timeline (start, end seconds); a note sent
-    /// while it is up is about that range.
-    #[serde(default)]
-    pub pointed_range: Option<(f64, f64)>,
-    /// The spot the person clicked on the frame while writing a frame note (0..1 of the
-    /// picture's width and height); the note is pinned there.
-    #[serde(default)]
-    pub pointed_spot: Option<(f32, f32)>,
     pub projects_filter: ProjectsFilter,
     pub projects_query: String,
     pub selected_project_index: usize,
@@ -1880,15 +1821,6 @@ pub struct AppState {
     /// Pending target waiting for confirmation inside the model switcher popover.
     #[serde(default)]
     pub model_switch_pending: Option<PendingModelSwitch>,
-    /// Provider key that owns the active chat thread (synced from `ChatThread::app`).
-    #[serde(default)]
-    pub active_chat_provider: Option<String>,
-    /// True when the active chat thread has a CLI resume session id.
-    #[serde(default)]
-    pub active_chat_has_session: bool,
-    /// Total message count in the active chat thread.
-    #[serde(default)]
-    pub active_chat_message_count: usize,
     /// True when the unified prompt composer is in multi-agent Swarm mode.
     #[serde(default)]
     pub swarm_mode: bool,
@@ -1898,18 +1830,12 @@ pub struct AppState {
     /// Editable worker slots (2..=4) in the Swarm team editor.
     #[serde(default)]
     pub swarm_slots: Vec<SwarmSlotDraft>,
-    /// Active or most recent persisted swarm session for the open project.
-    #[serde(default)]
-    pub swarm_session: Option<kino_agent::swarm::SwarmSession>,
-    /// Worker id currently expanded inside the compact live Swarm strip above chat.
-    #[serde(default)]
-    pub swarm_expanded_worker: Option<String>,
-    /// Optional worker id targeted by the bottom chat composer (`None` steers all active agents).
-    #[serde(default)]
-    pub swarm_steer_target: Option<String>,
     /// Session id dismissed from the live Swarm strip once all workers finish.
     #[serde(default)]
     pub swarm_strip_dismissed_id: Option<String>,
+    /// The video kino films a web page for, whichever one is open.
+    #[serde(default)]
+    pub filmed_video: Option<FilmedVideo>,
     /// Screen Recorder popover open state (anchored below `topbar-record`).
     #[serde(default)]
     pub recorder_popover_open: bool,
@@ -1969,35 +1895,6 @@ impl AppState {
     /// the stage waits instead of showing a blank frame, and the timeline stays away.
     pub fn video_empty(&self) -> bool {
         !self.scenes.is_empty() && self.scenes.iter().all(|s| s.empty)
-    }
-
-    /// True while the stage shows the video itself. A question that only needs words or a yes
-    /// is asked in the side panel, so the video stays; comparing two takes, the reference and the
-    /// storyboard need the stage.
-    pub fn stage_shows_video(&self) -> bool {
-        self.stage_mode == StageMode::Live || self.asks_in_panel() || self.picks_on_film()
-    }
-
-    /// True while the person picks one of a few made versions: they stand under the film, and the
-    /// one under the pointer plays on it.
-    pub fn picks_on_film(&self) -> bool {
-        matches!(
-            self.stage_mode,
-            StageMode::Decision(DecisionKind::TrySketch | DecisionKind::Variants)
-        ) && self
-            .decision
-            .as_ref()
-            .is_some_and(|decision| !decision.options.is_empty())
-    }
-
-    /// True while an open question is shown in the side panel, over the conversation.
-    pub fn asks_in_panel(&self) -> bool {
-        matches!(
-            self.stage_mode,
-            StageMode::Decision(
-                DecisionKind::TryQuestion | DecisionKind::Stop | DecisionKind::Approval
-            )
-        )
     }
 
     /// True when the active stage has no visual layers to show yet (either completely empty, or
@@ -2110,48 +2007,17 @@ impl AppState {
     /// Shows `project` before the engine has sent what is in it. Nothing of the video shown until
     /// now stays, and nothing in this one counts as new.
     pub fn show_project(&mut self, project: ProjectMeta) {
-        if self.project.id != project.id {
-            self.layers.clear();
-            self.spoken.clear();
-            self.held_parts.clear();
-            self.lanes = Default::default();
-            self.scenes.clear();
-            self.storyboard.clear();
-            self.cuts.clear();
-            self.brief_summary.clear();
-            self.plan_steps.clear();
-            self.live_steps.clear();
-            self.desk.clear();
-            self.plan_progress = None;
-            self.chat_messages.clear();
-            self.queued_messages.clear();
-            self.activity_turns.clear();
-            self.checks = None;
-            self.stops.clear();
-            self.notes_view = NotesView::default();
-            self.stage_notes.clear();
-            self.reactions.clear();
-            self.viewer_comments.clear();
-            self.media.clear();
-            self.renders.clear();
-            self.decision = None;
-            self.active_scene_index = 0;
+        if self.project.id == project.id {
+            self.project = project;
+            self.open_on_picture();
+            self.reviewed_turn = None;
+            self.followed_rev = self.project.rev;
+        } else {
+            self.video = OpenVideo::opened(project);
         }
-        self.open_on_picture(&project.id, project.duration_secs);
-        self.project = project;
-        self.reviewed_turn = None;
-        self.followed_rev = self.project.rev;
         crate::turn_review::mark_seen(self);
     }
 
-    /// Puts the playhead of a video just opened on the moment its Home picture shows.
-    pub fn open_on_picture(&mut self, project_id: &str, duration_secs: f64) {
-        let share = crate::projects::picture_share(project_id);
-        self.playhead_secs = share.map_or(0.0, |share| share * duration_secs.max(0.0));
-        self.opened_on_picture = self.playhead_secs > 0.0;
-    }
-
-    /// The locked moment inside the shot at the playhead: that shot counts as locked.
     /// The cut or locked beat nearest `secs`, when it is at most `reach` seconds away.
     pub fn cut_near(&self, secs: f64, reach: f64) -> Option<f64> {
         let mut end = 0.0;
@@ -2168,6 +2034,7 @@ impl AppState {
             .map(|(cut, _)| cut)
     }
 
+    /// The locked moment inside the shot at the playhead: that shot counts as locked.
     pub fn locked_beat_here(&self) -> Option<f64> {
         let (start, end) = self.shot_span_at(self.playhead_secs);
         self.locked_beats
@@ -2193,80 +2060,28 @@ impl AppState {
         }
     }
 
-    /// Minimal empty 1-second project fixture (verifies empty sections are completely omitted).
-    pub fn demo_empty_1s() -> Self {
-        let project = ProjectMeta {
-            id: "empty-1s".to_string(),
-            title: "Untitled video".to_string(),
-            width: 1920,
-            height: 1080,
-            fps: 30,
-            duration_secs: 1.0,
-            rev: 1,
-            updated_label: "Just now".to_string(),
-            aspect_label: "16:9 1080p".to_string(),
-            trashed: false,
-            folder: None,
-        };
-
+    /// Home on a kino with no videos: no projects, chat or renders.
+    pub fn fresh(settings: SettingsState) -> Self {
         Self {
-            app_version: "0.9".to_string(),
+            video: OpenVideo::empty(),
+            app_version: env!("CARGO_PKG_VERSION").to_string(),
             connections: None,
             screen: AppScreen::YourVideo,
-            stage_mode: StageMode::Live,
+            stage_mode: StageMode::NewVideo,
             drawer_tab: DrawerTab::Chat,
-            drawer_open: true,
-            drawer_pinned: false,
-            drawer_idle_rail: false,
-            timeline_open: true,
+            drawer_open: false,
+            timeline_open: false,
             panel_sizes: PanelSizes::default(),
             follow_agent: true,
-            playing: false,
-            playhead_secs: 0.0,
             held: false,
             approval_mode: kino_schema::ApprovalMode::Ask,
-            agent_missing: None,
             recording: false,
             chat_notes_only: false,
             shown_mood: None,
             just_worked: false,
             activity_raw_calls: false,
-            projects_trash_tab: false,
             overlay: OverlayState::None,
-            project: project.clone(),
-            brief_summary: String::new(),
-            plan_steps: Vec::new(),
-            live_steps: Vec::new(),
-            desk: Vec::new(),
-            plan_progress: None,
-            open_steps: std::collections::HashSet::new(),
-            layers: Vec::new(),
-            spoken: Vec::new(),
-            held_parts: Vec::new(),
-            lanes: Default::default(),
-            voice: VoiceState {
-                working: false,
-                headline: "Ready when you are.".to_string(),
-                can_undo: false,
-                inline_confirm_prompt: None,
-                active_render: None,
-                work_started_at_ms: None,
-                work_phase: String::new(),
-            },
-            chat_messages: Vec::new(),
-            queued_messages: Vec::new(),
-            activity_turns: Vec::new(),
             crew: Vec::new(),
-            studying: StudyingView::default(),
-            checks: None,
-            stops: Vec::new(),
-            media: Vec::new(),
-            renders: Vec::new(),
-            decision: None,
-            reference: None,
-            storyboard: Vec::new(),
-            cuts: Vec::new(),
-            opened_on_picture: false,
             new_video_prompt: String::new(),
             new_video_format: "16:9 1080p".to_string(),
             new_video_aspect: "16:9".to_string(),
@@ -2278,38 +2093,16 @@ impl AppState {
             new_video_attachments: Vec::new(),
             stage_unlock_banner: None,
             last_stage_edition_id: None,
-            scenes: vec![SceneSummary {
-                id: "scene-1".to_string(),
-                name: "Main scene".to_string(),
-                duration_secs: 1.0,
-                empty: false,
-            }],
-            active_scene_index: 0,
-            stage_zoom_pct: 0,
+            stage_zoom_pct: 100,
             stage_full_quality: false,
             stage_maximized: false,
             recording_elapsed_secs: 0,
-            stage_notes: Vec::new(),
-            reactions: Vec::new(),
-            locked_beats: Vec::new(),
             redo_popover_open: false,
             home_vault_open: false,
             needs_items: Vec::new(),
-            notes_view: NotesView::default(),
-            viewer_comments: Vec::new(),
-            unread_changes_count: 0,
-            seen_rev: 0,
-            reviewed_turn: None,
-            followed_rev: 0,
-            looked_times: Vec::new(),
-            projects: vec![project],
-            folders: Vec::new(),
+            projects: Vec::new(),
             render_done: None,
             render_failed: None,
-            pointed_range: None,
-            pointed_items: Vec::new(),
-            note_files: Vec::new(),
-            pointed_spot: None,
             projects_filter: ProjectsFilter::Mine,
             projects_query: String::new(),
             selected_project_index: 0,
@@ -2320,7 +2113,7 @@ impl AppState {
             palette_selected_index: 0,
             share_role: "Watch".to_string(),
             share_last_created_url: None,
-            settings: SettingsState::default(),
+            settings,
             status_flash: None,
             crash_log: None,
             whats_new_card: false,
@@ -2336,16 +2129,11 @@ impl AppState {
             model_switch_open: false,
             model_switch_provider: None,
             model_switch_pending: None,
-            active_chat_provider: None,
-            active_chat_has_session: false,
-            active_chat_message_count: 0,
             swarm_mode: false,
             swarm_picker: None,
             swarm_slots: Vec::new(),
-            swarm_session: None,
-            swarm_expanded_worker: None,
-            swarm_steer_target: None,
             swarm_strip_dismissed_id: None,
+            filmed_video: None,
             recorder_popover_open: false,
             recorder_snapshot: kino_agent::recorder::RecordingSnapshot::default(),
             recorder_permission_screen: None,
@@ -2358,6 +2146,34 @@ impl AppState {
             recorder_name_draft: String::new(),
             recorder_loading: false,
             recorder_error: None,
+        }
+    }
+
+    /// Minimal empty 1-second project fixture (verifies empty sections are completely omitted).
+    pub fn demo_empty_1s() -> Self {
+        let project = ProjectMeta {
+            id: "empty-1s".to_string(),
+            ..ProjectMeta::default()
+        };
+        let scenes = vec![SceneSummary {
+            id: "scene-1".to_string(),
+            name: "Main scene".to_string(),
+            duration_secs: 1.0,
+            empty: false,
+        }];
+        Self {
+            app_version: "0.9".to_string(),
+            stage_mode: StageMode::Live,
+            drawer_open: true,
+            timeline_open: true,
+            stage_zoom_pct: 0,
+            projects: vec![project.clone()],
+            video: OpenVideo {
+                project,
+                scenes,
+                ..OpenVideo::empty()
+            },
+            ..Self::fresh(SettingsState::default())
         }
     }
 
@@ -2691,7 +2507,6 @@ impl AppState {
                 index: 0,
                 status: "Editing opening title".to_string(),
                 working: true,
-                held: false,
                 watched: true,
                 task_summary: "Timing typography to beat".to_string(),
                 app: "Claude Code".to_string(),
@@ -2711,7 +2526,6 @@ impl AppState {
                 index: 1,
                 status: "Lighting 3D turntable".to_string(),
                 working: true,
-                held: false,
                 watched: false,
                 task_summary: "Adjusting rim light angle".to_string(),
                 app: "Codex".to_string(),
@@ -3149,8 +2963,17 @@ mod tests {
         let mut other = state.project.clone();
         other.id = "another".into();
         state.playhead_secs = 5.0;
+        state.locked_beats = vec![4.0];
+        state.pointed_range = Some((1.0, 2.0));
+        state.pointed_spot = Some((0.5, 0.5));
+        state.note_files = vec![NoteFile {
+            name: "a.png".into(),
+            src: "/api/media/a.png".into(),
+        }];
         state.show_project(other);
         assert!(state.layers.is_empty() && state.activity_turns.is_empty());
+        assert!(state.locked_beats.is_empty() && state.note_files.is_empty());
+        assert_eq!((state.pointed_range, state.pointed_spot), (None, None));
         assert!(state.shot_spans().is_empty());
         assert_eq!((state.unread_changes_count, state.playhead_secs), (0, 0.0));
     }

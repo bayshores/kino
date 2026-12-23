@@ -18,9 +18,6 @@ use serde_json::{Value, json};
 
 pub const ROLL: Behavior = Behavior::new(roll);
 
-/// How the time per item goes from the first to the last.
-pub const RAMPS: [&str; 3] = ["expo", "linear", "none"];
-
 /// Seconds each of `count` items shows, from `first` to `last`: expo shrinks by the same ratio
 /// each step (a long first look, then a run of quick ones), linear by the same amount, none keeps
 /// every one at `first`.

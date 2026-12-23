@@ -14,17 +14,10 @@ use serde_json::{Map, Value, json};
 
 use crate::refs::{RefKind, RefResolver};
 use crate::snap;
-
-/// The layout op names.
-pub const LAYOUT_OP_TYPES: &[&str] = &["place", "align", "snap", "distribute", "stack", "fit"];
+use crate::translate::TranslationError;
 
 /// The sides of another layer that `place` takes.
 const SIDES: [&str; 4] = ["below", "above", "left_of", "right_of"];
-
-/// True for `place`, `align`, `snap`, `distribute`, `stack` and `fit`.
-pub fn is_layout_op(op_type: &str) -> bool {
-    LAYOUT_OP_TYPES.contains(&op_type)
-}
 
 /// `library {topic:"op", name}` for these ops.
 pub fn help(op_type: &str) -> Option<&'static str> {
@@ -165,11 +158,11 @@ fn prepare_region(
 
 /// `place`: one side of a layer, or a slot. Anything else is refused, never put somewhere else.
 fn prepare_place(obj: &mut Map<String, Value>, resolver: &RefResolver) -> Result<(), String> {
-    if ["around", "side", "on", "of", "follow"]
+    if ["around", "side", "follow"]
         .iter()
         .any(|key| obj.contains_key(*key))
     {
-        return Err("place around a subject or on a face is not built in this version of kino. Look at the shot, then use a slot, or below, above, left_of or right_of a layer.".to_string());
+        return Err("place around a subject is not built in this version of kino. Look at the shot, then use a slot, below, above, left_of or right_of a layer, or on: face with of: the video.".to_string());
     }
     if !obj.contains_key("slot")
         && let Some(slot) = obj.remove("in")
@@ -932,3 +925,40 @@ pub fn apply(
     next.scenes[index].layers = layers;
     Ok((next, notes))
 }
+
+/// `add_layer {place: {below: "title", gap: 24}}`: the op without it, and what it says.
+pub(crate) fn split_place(mut op: Value, kind: &str) -> (Value, Option<Value>) {
+    if kind != "add_layer" {
+        return (op, None);
+    }
+    let own = op.as_object_mut().and_then(|o| o.remove("place"));
+    let inner = (op.get_mut("properties").and_then(Value::as_object_mut))
+        .and_then(|properties| properties.remove("place"));
+    (op, own.or(inner))
+}
+
+/// The `place` op for the layer `made`.
+pub(crate) fn place_op(place: Value, made: Option<Value>) -> Result<Value, String> {
+    let Value::Object(mut place) = place else {
+        return Err("it is an object.".to_string());
+    };
+    place.insert("type".to_string(), json!("place"));
+    place.insert("layers".to_string(), json!([made.unwrap_or_default()]));
+    Ok(Value::Object(place))
+}
+
+/// What an `add_layer` with a wrong `place` answers.
+pub(crate) fn place_refused(index: usize, op_type: &str, message: &str) -> TranslationError {
+    TranslationError {
+        index,
+        op_type: Some(op_type.to_string()),
+        message: format!("place: {message}"),
+        fix_hint: Some("place: {below: \"title\", gap: 24}, or {slot: \"top-right\"}.".to_string()),
+        suggestions: Vec::new(),
+        example: None,
+        suggested_fix: None,
+    }
+}
+
+#[cfg(test)]
+mod call_tests;

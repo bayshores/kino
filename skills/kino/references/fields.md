@@ -46,7 +46,7 @@ Coordinates: `x`/`y` are top-left scene pixels; `scaleX`/`scaleY` (`scale`) and 
 
 ## Layout
 
-- `place {layers, below|above|left_of|right_of: <layer>, gap?, align?: start|center|end, offset?: [x, y]} or {layers, slot, align?: left|center|right, valign?: top|middle|bottom, offset?}`
+- `place {layers, below|above|left_of|right_of: <layer>, gap?, align?: start|center|end, offset?: [x, y]} or {layers, slot, align?: left|center|right, valign?: top|middle|bottom, offset?} or {layers, on: mouth|eyes|between-eyes|face|above-head, of: <video layer>, at?, offset?: [x, y] (% of the face box), gap? (above-head)}`
 - `align {layers, to: left|center|right|top|middle|bottom (or a list of two), within?: safe|frame|<slot>|<layer>}`
 - `snap {layers, to?: auto|<layer>, reach?}`
 - `distribute {layers, axis?: x|y, within?}`
