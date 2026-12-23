@@ -31,9 +31,12 @@ mod panel_problem;
 mod panel_team;
 pub mod permissions;
 pub mod projects;
+pub mod reach;
 pub mod recorder_popover;
 pub mod reference;
 pub mod rewind_inline;
+#[cfg(test)]
+mod screen_reader;
 pub mod select_text;
 pub mod settings;
 mod settings_icons;

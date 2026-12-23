@@ -32,7 +32,7 @@ pub fn clock(secs: f64) -> String {
 
 /// The time now and the film's length in full ink ("0:24.70 / 0:46"). Its room fits the longest
 /// time, so nothing beside it moves while it ticks.
-pub fn time_words(now: f64, length: f64, theme: &KinoTheme) -> Div {
+pub fn time_words(now: f64, length: f64, theme: &KinoTheme) -> gpui::Stateful<Div> {
     let size = 21.0;
     // What the digits take in this narrow face: 0.56 em each, a colon or dot 0.27 em.
     let room: f32 = clock(length)
@@ -47,6 +47,13 @@ pub fn time_words(now: f64, length: f64, theme: &KinoTheme) -> Div {
         .text_size(px(size))
         .font_weight(FontWeight::MEDIUM)
         .text_color(cinema::ink(theme))
+        .id("film-time")
+        .role(gpui::Role::Label)
+        .aria_value(format!(
+            "{} of {}",
+            clock(now.min(length)),
+            format_short_time(length)
+        ))
         .child(div().min_w(px(room * size)).child(clock(now.min(length))))
         .child(format!("/ {}", format_short_time(length)))
 }
@@ -125,15 +132,24 @@ pub fn film_strip(
             f64::from(((x - bounds.origin.x) / bounds.size.width.max(px(1.0))).clamp(0.0, 1.0))
         }
     };
+    let step = seek.clone();
     let (down, drag) = ((share_at.clone(), seek.clone()), (share_at, seek));
     let white = cinema::ink(theme);
-    div()
-        .id(id)
-        .w_full()
+    let at = f64::from(blocks.at);
+    let bar = crate::reach::slider(
+        div().id(id),
+        "Move through the film",
+        format!("{:.0}%", at * 100.0),
+        move |up, window, cx| {
+            let by = if up { 0.02 } else { -0.02 };
+            step((at + by).clamp(0.0, 1.0), window, cx);
+        },
+    );
+    bar.w_full()
         .h(px(height))
         .flex_shrink_0()
+        // reach: allow (a slider)
         .cursor_pointer()
-        .aria_label("Move through the film")
         .on_mouse_down(MouseButton::Left, move |event, window, cx| {
             cx.stop_propagation();
             (down.1)(down.0(event.position.x), window, cx);
@@ -424,14 +440,11 @@ pub fn saving_screen(
                                 .text_size(px(28.0))
                                 .line_height(px(34.0))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child("Saving the film"),
+                                .child(crate::reach::says("Saving the film")),
                         )
-                        .child(
-                            div()
-                                .text_size(px(19.0))
-                                .line_height(px(28.0))
-                                .child(render.progress_words()),
-                        ),
+                        .child(div().text_size(px(19.0)).line_height(px(28.0)).child(
+                            crate::reach::words("film-saving-words", render.progress_words()),
+                        )),
                 )
                 .child(
                     cinema::button("film-stop-saving", "Stop saving", theme)
@@ -550,14 +563,14 @@ pub fn saved_screen(
                         .whitespace_nowrap()
                         .overflow_hidden()
                         .text_ellipsis()
-                        .child(title.to_string()),
+                        .child(crate::reach::says(title.to_string())),
                 )
                 .child(
                     div()
                         .when(!stacked, |facts| facts.pb(px(22.0)))
                         .text_size(px(19.0))
                         .line_height(px(30.0))
-                        .child(card.facts()),
+                        .child(crate::reach::says(card.facts())),
                 )
                 .children(beside),
         );

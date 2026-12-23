@@ -7,6 +7,8 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 
 ## 2026-12-22
 
+- VoiceOver reads buttons, notes, questions and news.
+- Tab shows a line around the button it is on.
 - The whole video shows, also when paused.
 - One background runs behind the video and the panel.
 - Your video's name sits by the window buttons.

@@ -10,6 +10,7 @@ use gpui::{
 
 use crate::drawer::DrawerEvent;
 use crate::overlays::{rewind_options_for, rewindable_messages};
+use crate::reach::Reach;
 use crate::state::AppState;
 use crate::theme::{BundledFonts, Geometry, KinoTheme};
 
@@ -51,6 +52,7 @@ where
                 list = list.child(
                     row(
                         SharedString::from(format!("rewind-note-{}", msg.id)),
+                        format!("{}, {}", msg.text, msg.timestamp_label),
                         picked,
                         theme,
                     )
@@ -105,6 +107,7 @@ where
                 list = list.child(
                     row(
                         SharedString::from(format!("rewind-scope-{index}")),
+                        format!("{}, {}", option.label, option.detail),
                         picked,
                         theme,
                     )
@@ -217,9 +220,11 @@ where
 }
 
 /// One pickable row; the picked one wears the accent fill.
-fn row(id: SharedString, picked: bool, theme: &KinoTheme) -> gpui::Stateful<Div> {
+fn row(id: SharedString, name: String, picked: bool, theme: &KinoTheme) -> gpui::Stateful<Div> {
     div()
         .id(id)
+        .control(gpui::Role::RadioButton, name, theme)
+        .aria_selected(picked)
         .relative()
         .w_full()
         .px(px(10.0))
@@ -252,7 +257,7 @@ fn chip(
 ) -> gpui::Stateful<Div> {
     div()
         .id(id)
-        .role(gpui::Role::Button)
+        .control(gpui::Role::Button, label, theme)
         .px(px(6.0))
         .py(px(1.0))
         .rounded(px(6.0))

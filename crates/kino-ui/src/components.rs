@@ -8,11 +8,13 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, BorderStyle, Bounds, BoxShadow, Corners, Div, Edges, ElementId, FontWeight, Hsla,
-    MouseButton, PaintQuad, PathBuilder, Pixels, Point, SharedString, Stateful, Window, canvas,
-    div, hsla, linear_color_stop, linear_gradient, point, prelude::*, px, size, transparent_black,
+    MouseButton, PaintQuad, PathBuilder, Pixels, Point, Role, SharedString, Stateful, Window,
+    canvas, div, hsla, linear_color_stop, linear_gradient, point, prelude::*, px, size,
+    transparent_black,
 };
 
 use crate::motion::{HoverWash, MotionSpec, Tween, WashTone, hover_wash, mix, tween_on};
+use crate::reach::Reach;
 use crate::state::{DockLayout, VoiceState};
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hex, hexa};
 
@@ -1431,13 +1433,18 @@ pub fn crystal_button(
     // New words cross-fade and the button eases to their width, so a count or a status that
     // changes never makes the button (or its neighbors) jump.
     let label: SharedString = label.into();
-    crystal_button_words(
+    let button = crystal_button_words(
         id,
-        crate::motion::text_swap("state-label", label),
+        crate::motion::text_swap("state-label", label.clone()),
         tone,
         height,
         theme,
-    )
+    );
+    // Without words it is only a look, or a button that names itself.
+    if label.is_empty() {
+        return button;
+    }
+    button.control(Role::Button, label, theme)
 }
 
 /// `crystal_button` with its words built by the caller (for words that change often, such as a
@@ -1470,6 +1477,7 @@ pub fn crystal_button_words(
         .items_center()
         .justify_center()
         .gap(px(7.0))
+        // reach: allow (named just below)
         .cursor_pointer()
         .child(crate::motion::key_fade(
             "state-wash",
@@ -1588,6 +1596,8 @@ pub fn morphing_glass_control(
 
     let mut btn = div()
         .id(id)
+        .control(Role::Button, label_str.clone(), theme)
+        .aria_selected(active)
         .h(px(28.0))
         .px(px(8.0 + 4.0 * t))
         .rounded(px(999.0))
@@ -1655,6 +1665,7 @@ pub fn optical_glass_switch(
         .rounded(px(999.0))
         .relative()
         .shadow(optical_drop_shadows(track_mat, false, theme))
+        .role(Role::Switch)
         .cursor_pointer()
         .child(switch_track(t, theme))
         .child(control_wash(999.0, checked, theme))
@@ -1852,10 +1863,20 @@ pub fn optical_glass_slider_interactive(
     let down_cb = Rc::clone(&on_change);
     let move_cb = Rc::clone(&on_change);
 
-    let mut container = div()
-        .id(id.clone())
+    let step_cb = Rc::clone(&on_change);
+    let slider = crate::reach::slider(
+        div().id(id.clone()),
+        "Amount",
+        format!("{:.0}%", frac * 100.0),
+        move |up, window, cx| {
+            let by = if up { 0.05 } else { -0.05 };
+            step_cb((frac + by).clamp(0.0, 1.0), window, cx);
+        },
+    );
+    let mut container = slider
         .h(px(28.0))
         .relative()
+        // reach: allow (a slider)
         .cursor_pointer()
         .child(crate::components::control_wash(8.0, false, theme))
         .on_mouse_down(MouseButton::Left, move |event, window, cx| {
@@ -1940,9 +1961,11 @@ pub fn compact_button(
     } else {
         theme.fg0
     };
+    let label: SharedString = label.into();
 
     div()
         .id(id)
+        .control(Role::Button, label.clone(), theme)
         .h(px(Geometry::BTN_COMPACT_H))
         .px(px(12.0))
         .rounded(px(999.0))
@@ -1970,7 +1993,7 @@ pub fn compact_button(
         ))
         .child(control_wash(999.0, active, theme))
         .child(state_label(
-            label.into(),
+            label,
             active,
             (theme.fg0, theme.sapphire_ink),
             (FontWeight::MEDIUM, FontWeight::SEMIBOLD),
@@ -2003,8 +2026,10 @@ pub fn primary_button(
     if !crate::theme::matte_look() {
         return crystal_button(id, label, CrystalTone::Sapphire, height, theme);
     }
+    let label: SharedString = label.into();
     div()
         .id(id)
+        .control(Role::Button, label.clone(), theme)
         .h(px(height))
         .px(px(14.0))
         .rounded(px(7.0))
@@ -2023,7 +2048,7 @@ pub fn primary_button(
         .gap(px(7.0))
         .cursor_pointer()
         .child(control_wash(7.0, false, theme))
-        .child(label.into())
+        .child(label)
 }
 
 /// Highlighted primary action crystal pill (`Pick 1`, `Pick 2`, decision confirm).
@@ -2094,6 +2119,7 @@ pub fn icon_button(
         .border_color(border)
         .text_color(theme.fg0)
         .text_size(px(Geometry::TEXT_BODY))
+        .role(Role::Button)
         .cursor_pointer()
         .hover(move |s| s.bg(hover_bg))
         .child(control_wash(icon_radius, false, theme))
@@ -2116,9 +2142,12 @@ pub fn segment_item(
     };
     let fg = if active { on_fg } else { theme.fg1 };
     let off_fg = theme.fg1;
+    let label: SharedString = label.into();
 
     let mut el = div()
         .id(id)
+        .control(Role::RadioButton, label.clone(), theme)
+        .aria_selected(active)
         .h_full()
         .px(px(12.0))
         .rounded(px(999.0))
@@ -2147,7 +2176,7 @@ pub fn segment_item(
     // The words change ink and weight along with the sliding pill.
     el.child(
         state_label(
-            label.into(),
+            label,
             active,
             (off_fg, on_fg),
             (FontWeight::MEDIUM, FontWeight::BOLD),
@@ -3576,6 +3605,7 @@ pub fn optical_cta_button(
 
     if enabled {
         btn = btn
+            .role(Role::Button)
             .cursor_pointer()
             .child(control_wash(radius, true, theme));
     } else {

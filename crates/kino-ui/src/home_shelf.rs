@@ -801,11 +801,13 @@ impl HomeShelf {
                         .justify_center()
                         .text_size(px(20.0))
                         .text_color(cinema::ink(theme))
-                        .child(if state.projects_query.trim().is_empty() {
-                            "Nothing here"
-                        } else {
-                            "No project with that name"
-                        }),
+                        .child(crate::reach::says(
+                            if state.projects_query.trim().is_empty() {
+                                "Nothing here"
+                            } else {
+                                "No project with that name"
+                            },
+                        )),
                 );
             }
         }

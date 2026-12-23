@@ -28,6 +28,8 @@ pub(super) struct FilmView {
     pub saved: SoftValue,
     /// The last sign of the pointer or the keyboard while the film is grown.
     woken_at: Option<Instant>,
+    /// VoiceOver is on: the bar stays, since its keys cannot be found while it is hidden.
+    pub(super) voice_over: bool,
     pointer: Option<Point<Pixels>>,
     grown_since: Option<Instant>,
     /// Redraws when the bar is due to leave.
@@ -58,6 +60,7 @@ impl FilmView {
         Self {
             saved: SoftValue::new(saved, GROW),
             woken_at: None,
+            voice_over: false,
             pointer: None,
             grown_since: film_grown(state).then(now),
             bar_timer: None,
@@ -226,6 +229,7 @@ impl KinoWorkspaceView {
         self.state.render_done.is_none()
             && self.film.grown_since.is_some()
             && (!self.state.playing
+                || self.film.voice_over
                 || self
                     .film
                     .woken_at

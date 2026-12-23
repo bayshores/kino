@@ -90,7 +90,7 @@ fn group_title(title: &str, fonts: &BundledFonts) -> Div {
         .font_family(fonts.display.clone())
         .text_size(px(26.0))
         .font_weight(FontWeight::SEMIBOLD)
-        .child(title.to_string())
+        .child(crate::reach::says(title.to_string()))
 }
 
 /// Widest a row's control gets; the choices of every row share this edge.
@@ -122,9 +122,11 @@ fn setting_row(
                     div()
                         .text_size(px(20.0))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(title.into()),
+                        .child(crate::reach::says(title)),
                 )
-                .children(note.map(|note| div().text_size(px(15.0)).child(note))),
+                .children(
+                    note.map(|note| div().text_size(px(15.0)).child(crate::reach::says(note))),
+                ),
         )
         .child(div().max_w_full().child(control))
 }
@@ -139,7 +141,7 @@ fn word(text: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(16.0))
         .font_weight(FontWeight::SEMIBOLD)
-        .child(text.into())
+        .child(crate::reach::says(text))
 }
 
 /// Off and On; a click on the other one sends `event`.
@@ -250,10 +252,10 @@ where
                 .text_size(px(15.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .whitespace_nowrap()
-                .child(crate::motion::text_swap(
-                    SharedString::from(format!("{key}-value")),
-                    value,
-                )),
+                .child(
+                    crate::motion::text_swap(SharedString::from(format!("{key}-value")), value)
+                        .spoken(),
+                ),
         )
         .child(nudge("inc", "+", "More", inc))
 }
@@ -333,10 +335,8 @@ where
     let s = &state.settings;
     let scrim_pct = s.scrim_pct.min(70);
     let on_scrim = on_event.clone();
-    let scrim_slider = div()
-        .w(px(CONTROL_W))
-        .max_w_full()
-        .child(optical_glass_slider_interactive(
+    let scrim_slider = div().w(px(CONTROL_W)).max_w_full().child(
+        optical_glass_slider_interactive(
             "apr-scrim-slider",
             scrim_pct as f32 / 70.0,
             None,
@@ -345,7 +345,9 @@ where
                 let pct = (frac * 70.0).round().clamp(0.0, 70.0) as u8;
                 on_scrim(SettingsEvent::SetScrimPct(pct), window, cx);
             },
-        ));
+        )
+        .aria_label("Dark layer"),
+    );
 
     let is_plain = s.stage_mode == StageBackgroundMode::Plain;
     let mode_of = |value: &str| match value {
@@ -596,7 +598,7 @@ where
                 .font_family(fonts.display.clone())
                 .text_size(px(26.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .child("Backgrounds"),
+                .child(crate::reach::says("Backgrounds")),
         )
         .child(
             div()
@@ -717,7 +719,7 @@ where
             div()
                 .text_size(px(20.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .child("More backgrounds"),
+                .child(crate::reach::says("More backgrounds")),
         );
     for chunk in CURATED_STAGE_PACKS.chunks(cols) {
         let mut r = div().w_full().flex().flex_row().gap(px(10.0));
@@ -1208,7 +1210,13 @@ where
             .items_center()
             .justify_center()
             .child(ring)
-            .child(div().relative().child(word(shape.name)));
+            .child(
+                div()
+                    .relative()
+                    .text_size(px(16.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(shape.name),
+            );
         div()
             .w(px(CARD_H * shape.ratio))
             .h(px(CARD_H))

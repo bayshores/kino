@@ -102,7 +102,7 @@ fn day_lines(day: &WhatsNewDay, size: f32, theme: &KinoTheme) -> Div {
                 .text_size(px(size))
                 .line_height(px(size * 1.4))
                 .text_color(ink(theme))
-                .child(line.clone()),
+                .child(crate::reach::says(line.clone())),
         );
     }
     list
@@ -171,7 +171,7 @@ pub fn render_whats_new_card(
                 div()
                     .text_size(px(22.0))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("New on {}", day.label())),
+                    .child(crate::reach::says(format!("New on {}", day.label()))),
             )
             .child(day_lines(day, 14.0, &theme))
             .child(
@@ -202,7 +202,7 @@ pub fn render_whats_new_list(theme: &KinoTheme) -> Div {
                         .text_size(px(17.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(ink(theme))
-                        .child(day.label()),
+                        .child(crate::reach::says(day.label())),
                 )
                 .child(day_lines(day, 15.0, theme)),
         );

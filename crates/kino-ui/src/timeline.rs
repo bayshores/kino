@@ -15,6 +15,7 @@ use gpui::{
 use crate::cinema;
 use crate::lanes::LaneBlock;
 use crate::motion::mix;
+use crate::reach::Reach;
 use crate::stage_film::{FilmBlocks, film_strip};
 use crate::state::{AppState, LayerKind, StoryboardShot, TimelineLayer, format_short_time};
 use crate::theme::{BundledFonts, KinoTheme, hexa};
@@ -665,11 +666,16 @@ where
                     );
                 }
                 let (to, on_block) = (block.start, on_event.clone());
+                let on_key = on_event.clone();
                 rows.hits.push(
                     over(place)
                         .id(SharedString::from(format!("{id}-{index}")))
                         .cursor_pointer()
+                        .role(gpui::Role::Button)
                         .aria_label(words)
+                        .also_by_key(move |window, cx| {
+                            on_key(TimelineEvent::SeekTo(to), window, cx);
+                        })
                         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                             on_block(TimelineEvent::SeekTo(to), window, cx);
                             cx.stop_propagation();
@@ -863,6 +869,8 @@ where
 
     div()
         .id("timeline")
+        .role(gpui::Role::Group)
+        .aria_label("Timeline")
         .relative()
         .w_full()
         .h(px(frame.height))
@@ -1267,6 +1275,7 @@ where
     let picked = shot.selected;
     let id = shot.id.clone();
     let (on_body, on_menu) = (on_event.clone(), on_event.clone());
+    let on_key = on_event.clone();
     let cut = |name: String, moved: &StoryboardShot| {
         let on_trim = on_event.clone();
         let kind = ClipDragKind::TrimShot {
@@ -1292,7 +1301,18 @@ where
                 .id(SharedString::from(format!("film-drag-{}", shot.id)))
                 .size_full()
                 .cursor_pointer()
-                .aria_label(format!("Shot {}", shot.title))
+                .role(gpui::Role::Button)
+                .aria_label(format!("Shot {}, {}", index + 1, shot.title))
+                .aria_selected(picked)
+                .also_by_key(move |window, cx| {
+                    let pick = TimelineEvent::SelectShot {
+                        idx: index,
+                        toggle: false,
+                        range: false,
+                    };
+                    on_key(pick, window, cx);
+                    on_key(TimelineEvent::SeekTo(start), window, cx);
+                })
                 .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
                     let toggle = ev.modifiers.platform || ev.modifiers.control;
                     let range = ev.modifiers.shift;
@@ -1362,6 +1382,7 @@ where
         .id("timeline-seek-catcher")
         .absolute()
         .inset_0()
+        // reach: allow (the ruler does the same)
         .cursor_pointer()
         .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
             let additive = ev.modifiers.platform || ev.modifiers.control || ev.modifiers.shift;
@@ -1475,13 +1496,24 @@ where
     )
     .absolute()
     .inset_0();
-    div()
-        .id("timeline-ruler")
+    let now = track.start + f64::from(playhead_x / track.px_per_sec());
+    let on_step = on_press.clone();
+    let ruler = crate::reach::slider(
+        div().id("timeline-ruler"),
+        "Playhead",
+        crate::decision::format_precise_short_time(now),
+        move |up, window, cx| {
+            let to = if up { now + 1.0 } else { now - 1.0 };
+            on_step(TimelineEvent::SeekTo(to.max(0.0)), window, cx);
+        },
+    );
+    ruler
         .absolute()
         .left_0()
         .top_0()
         .w_full()
         .h(px(RULER_H))
+        // reach: allow (a slider)
         .cursor_pointer()
         .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
             let secs = track.time_at(ev.position.x, at.get());
@@ -1643,6 +1675,7 @@ where
     let edge_w = 8.0_f32.min((place.w * 0.25).max(4.0));
     let (layer_id, already_selected) = (layer.id.clone(), layer.selected);
     let id_body = layer_id.clone();
+    let (id_key, on_key) = (layer_id.clone(), on_event.clone());
     let id_body_r = layer_id.clone();
     let id_left = layer_id.clone();
     let id_right = layer_id.clone();
@@ -1657,7 +1690,17 @@ where
                 .id(SharedString::from(format!("clip-body-{layer_id}")))
                 .size_full()
                 .cursor_pointer()
+                .role(gpui::Role::Button)
                 .aria_label(layer.name.clone())
+                .aria_selected(already_selected)
+                .also_by_key(move |window, cx| {
+                    let pick = TimelineEvent::SelectLayer {
+                        id: id_key.clone(),
+                        toggle: false,
+                        range: false,
+                    };
+                    on_key(pick, window, cx);
+                })
                 .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
                     let toggle = ev.modifiers.platform || ev.modifiers.control;
                     let range = ev.modifiers.shift;
@@ -1812,8 +1855,7 @@ where
             .cursor_pointer()
             .text_color(theme.fg0)
             .whitespace_nowrap()
-            .role(gpui::Role::Button)
-            .aria_label(words)
+            .control(gpui::Role::Button, words, theme)
             .child(crate::components::control_wash(999.0, false, theme))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(move |_, window, cx| on_ev(ev.clone(), window, cx))
@@ -1943,6 +1985,7 @@ where
                 on_ev: F| {
         div()
             .id(id)
+            .control(gpui::Role::MenuItem, words, theme)
             .relative()
             .w_full()
             .h(px(32.0))
@@ -2093,8 +2136,7 @@ where
             .items_center()
             .cursor_pointer()
             .text_color(theme.fg0)
-            .role(gpui::Role::Button)
-            .aria_label(words)
+            .control(gpui::Role::Button, words, theme)
             .child(crate::components::control_wash(999.0, false, theme))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(words)

@@ -12,6 +12,7 @@ use crate::components::{
     ChipTone, CrystalTone, OpticalMaterial, badge_chip, compact_button, crystal_button,
     hairline_divider, machined_well, page_card, paint_optical_surface, play_prism_mark,
 };
+use crate::reach::Reach;
 use crate::stage::{StageEvent, StageEventHandler};
 use crate::state::{AppState, GoYourVideo, ReferencePayload, format_short_time};
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hexa};
@@ -134,6 +135,7 @@ pub fn render_reference(
         Geometry::BTN_PRIMARY_H,
         theme,
     )
+    .control(gpui::Role::Button, play_label, theme)
     .px(px(16.0))
     .gap(px(0.0))
     // One width for both labels ("Pause preview" is the longer), so the reason line beside the

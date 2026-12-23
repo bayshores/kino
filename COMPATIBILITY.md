@@ -17,7 +17,7 @@ How to read it:
 ## Open items at a glance
 
 - **Reachability**: 27 of the 93 historical audit rows remain open (16 PARTIAL, 11 UI/NATIVE);
-  VoiceOver has not been manually verified. See [Reachability audit](#reachability-audit).
+  VoiceOver has not been listened to by a person yet. See [Reachability audit](#reachability-audit).
 - **Live model and real-app runs**: multi-agent crew, provider sign-in, and long direction evals
   are tested with stub binaries and fixtures rather than live cloud model calls.
 - **Mac distribution**: no Intel build; notarized `.dmg` has not been verified on a fresh Mac.
@@ -179,5 +179,6 @@ The historical editor-era audit (93 rows: 66 PASS, 16 PARTIAL, 11 UI/NATIVE; ful
   backgrounds, pointer snapping).
 - **UI/NATIVE (11)**: desktop and OS interactions no agent op reproduces directly (app startup, shared
   shortcuts, command palette, help, macOS menus, accessibility, clipboard, selection, Escape).
-- **VoiceOver**: accessibility hooks exist in `crates/kino-platform/src/a11y.rs`, but a manual
-  VoiceOver pass has not been completed.
+- **VoiceOver**: PARTIAL. `kino-ui`'s `screen_reader` tests read the tree gpui gives VoiceOver on
+  29 screens: every control has a name, and questions, messages, dialogs and news are in it. Nobody
+  has listened to it with VoiceOver on, and Tab can still leave an open dialog.

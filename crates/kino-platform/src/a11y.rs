@@ -132,6 +132,17 @@ impl LiveRegionElement {
         el
     }
 
+    /// Speaks `value` when it appears and each time it changes, and takes no room on screen.
+    pub fn unseen(id: impl Into<ElementId>, value: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            label: SharedString::default(),
+            value: value.into(),
+            politeness: accesskit::Live::Polite,
+            child: div().absolute().size_0().into_any_element(),
+        }
+    }
+
     pub fn label(&self) -> &SharedString {
         &self.label
     }
@@ -162,7 +173,9 @@ impl Element for LiveRegionElement {
     }
 
     fn write_a11y_info(&self, node: &mut accesskit::Node) {
-        node.set_label(self.label.to_string());
+        if !self.label.is_empty() {
+            node.set_label(self.label.to_string());
+        }
         node.set_value(self.value.to_string());
         node.set_live(self.politeness);
     }

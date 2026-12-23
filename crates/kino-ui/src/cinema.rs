@@ -925,6 +925,7 @@ impl RenderOnce for LitBox {
             .rounded(px(self.radius))
             .border_2()
             .border_color(transparent_black())
+            // reach: allow (the box handed in says what it is)
             .cursor_pointer()
             .tab_index(0)
             .focus_visible(move |s| s.border_color(ring));
