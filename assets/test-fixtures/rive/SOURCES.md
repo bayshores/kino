@@ -10,4 +10,4 @@ downloaded on 2026-11-21 and kept unchanged. That repository is under the MIT li
 SHA-256 `631cd4c477cdbeaa7e69399aa4641b6abaf2f3f9da88f1206348a47d313d43cb`. One artboard with a
 van on a red ground and three animations: `bounce`, `idle`, `curves`. Native tests draw it as a
 real `.riv` file in a script layer (`crates/kino-agent/src/media_import.rs` and
-`crates/kino-agent/src/lib.rs`).
+`crates/kino-agent/src/model_files/call_tests.rs`).

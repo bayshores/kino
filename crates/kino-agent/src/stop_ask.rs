@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::AgentService;
 use crate::board_ask::{Stepped, ask_next, checked_line, other_waits};
 use crate::board_look::sec;
-use crate::brief_save::Refusal;
+use crate::refusal::Refusal;
 use crate::stops::StopKind;
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
@@ -142,7 +142,7 @@ pub(crate) fn checkpoint_step(
             "Save the brief first (library guide direction): a stop checks the work against it.",
         ));
     }
-    if let Some(round) = (state.stops.iter().rev()).find(|round| round["status"] == "waiting") {
+    if let Some(round) = (state.stops.iter().rev()).find(|round| crate::stops::is_waiting(round)) {
         return Ok(if round["kind"] == kind {
             waiting(round)
         } else {

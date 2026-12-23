@@ -16,7 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use kino_text::{FontRegistrationMetadata, FontRegistry, FontStyle};
 use serde_json::{Value, json};
@@ -28,8 +28,6 @@ const MAX_FONT: u64 = 30 * 1024 * 1024;
 const MAX_FOUNDRY: u64 = 2 * 1024 * 1024;
 /// The faces folder's limit (`MAX_FACE_CACHE`).
 pub(crate) const MAX_FACE_CACHE: u64 = 400 * 1024 * 1024;
-#[cfg_attr(test, allow(dead_code))]
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 /// A foundry face is one subset that covers every character.
 const SUBSET: &str = "latin";
 const UNICODE_RANGE: &str = "U+0-10FFFF";
@@ -1308,7 +1306,7 @@ async fn fetch(url: &str, _most: u64, label: &str) -> Result<Vec<u8>, String> {
 async fn fetch(url: &str, most: u64, label: &str) -> Result<Vec<u8>, String> {
     {
         let client = reqwest::Client::builder()
-            .timeout(REQUEST_TIMEOUT)
+            .timeout(std::time::Duration::from_secs(15))
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| format!("{label} request failed: {e}"))?;

@@ -3904,6 +3904,7 @@ dependencies = [
  "kino-program",
  "kino-quality",
  "kino-schema",
+ "kino-store",
  "kino-text",
  "libc",
  "lru",

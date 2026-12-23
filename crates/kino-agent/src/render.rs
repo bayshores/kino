@@ -2117,7 +2117,7 @@ async fn plan_render(
         options.height = Some(draft_h);
         options.fps = draft_fps;
         let state = svc.agent_state().read(&project_id).await?;
-        let open = crate::order::open_stops(&state, &settings, &doc);
+        let open = crate::nobody::stops_that_hold(&state, &settings, &doc);
         if !open.is_empty() {
             let listed = open
                 .iter()
@@ -3093,7 +3093,7 @@ pub(crate) fn level_stretch(
         Ok(out) => return failed(String::from_utf8_lossy(&out.stderr).trim().to_string()),
         Err(e) => return failed(e.to_string()),
     }
-    fs::rename(&remuxed, clip).map_err(|e| e.to_string())?;
+    kino_store::atomic::move_into_place(&remuxed, clip).map_err(|e| e.to_string())?;
     Ok(leveled)
 }
 
@@ -3163,6 +3163,9 @@ fn output_file(path: PathBuf, format: ExportOutputFormat, project: &str) -> Path
     let name = if name.is_empty() { "video" } else { &name };
     path.join(format!("{name}.{}", format.extension()))
 }
+
+#[cfg(test)]
+mod call_tests;
 
 #[cfg(test)]
 mod tests {

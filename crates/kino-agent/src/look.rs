@@ -8,9 +8,10 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -458,19 +459,37 @@ fn shot_picture_file(library: &MediaLibrary, key: &str) -> Option<PathBuf> {
 /// The kept picture under `key`, marked as used now so the oldest unused files go first.
 fn kept_shot_picture(library: &MediaLibrary, key: &str) -> Option<RgbaFrameBuffer> {
     let path = shot_picture_file(library, key)?;
-    let picture = image::open(&path).ok()?.to_rgba8();
+    if !path.is_file() {
+        return None;
+    }
+    let Ok(picture) = image::open(&path) else {
+        // A damaged file: without it the picture is drawn and kept again.
+        let _ = fs::remove_file(&path);
+        return None;
+    };
+    let picture = picture.to_rgba8();
     if let Ok(file) = fs::File::options().append(true).open(&path) {
         let _ = file.set_modified(std::time::SystemTime::now());
     }
     Some(RgbaFrameBuffer::from_rgba_image(picture))
 }
 
-/// A picture kept on its own measures the folder again after this many (about 1 MiB of them).
+/// The folder is measured again after this many new pictures (about 1 MiB of them).
 const PRUNE_EVERY: usize = 32;
 
-/// Keeps `cache/shots` under its limit, the pictures used longest ago first.
-fn prune_shot_pictures(library: &MediaLibrary) {
-    if let Some(root) = library.media_root().parent() {
+/// Writes a new picture to the cache. The only place that does, so `cache/shots` stays under its
+/// limit: the pictures used longest ago go first.
+fn store_shot_picture(library: &MediaLibrary, key: &str, frame: &RgbaFrameBuffer) {
+    static WRITTEN: AtomicUsize = AtomicUsize::new(0);
+    let Some(path) = shot_picture_file(library, key).filter(|path| !path.is_file()) else {
+        return;
+    };
+    if write_still_image(frame, &path, Some(SHOT_PICTURE_QUALITY)).is_ok()
+        && WRITTEN
+            .fetch_add(1, Ordering::Relaxed)
+            .is_multiple_of(PRUNE_EVERY)
+        && let Some(root) = library.media_root().parent()
+    {
         let now = Utc::now().timestamp_millis().max(0) as u64;
         let _ = CachePruner::new(root).prune_shot_pictures(None, now);
     }
@@ -485,117 +504,123 @@ pub fn keep_shot_picture(
     frame: &RgbaFrameBuffer,
 ) -> Option<String> {
     let key = shot_picture_key(doc, ask.scene_index, ask.time_secs)?;
-    let path = shot_picture_file(library, &key)?;
-    if !path.is_file() && write_still_image(frame, &path, Some(SHOT_PICTURE_QUALITY)).is_ok() {
-        // These come one at a time as the film plays: the folder is measured now and then.
-        static WRITTEN: AtomicUsize = AtomicUsize::new(0);
-        if WRITTEN
-            .fetch_add(1, Ordering::Relaxed)
-            .is_multiple_of(PRUNE_EVERY)
-        {
-            prune_shot_pictures(library);
-        }
-    }
+    store_shot_picture(library, &key, frame);
     Some(key)
 }
 
-/// Makes the small pictures of a video's shots, one after another on one low-priority thread.
-/// `next` gives the picture to make now (so the caller can always name the one nearest the
-/// playhead) and ends the job with `None`; `made` gets each answer. A picture that did not
-/// change, or is in the cache (`cache/shots`, 16 MiB, oldest files deleted first), costs no
-/// render: the renderer starts with the first picture that needs it.
-pub fn shot_pictures(
-    library: &MediaLibrary,
+/// Gives the picture to make now, so the caller can always name the one nearest the playhead.
+/// `None` ends the job.
+type NextPicture = Box<dyn FnMut() -> Option<ShotPictureAsk> + Send>;
+/// Gets each answer.
+type PictureMade = Box<dyn FnMut(ShotPictureAsk, ShotPictureAnswer) + Send>;
+
+struct ShotPictureJob {
     doc: Arc<Document>,
-    mut next: impl FnMut() -> Option<ShotPictureAsk> + Send + 'static,
-    mut made: impl FnMut(ShotPictureAsk, ShotPictureAnswer) + Send + 'static,
-) -> std::io::Result<()> {
-    let library = library.clone();
-    std::thread::Builder::new()
-        .name("kino-shot-pictures".to_string())
-        .spawn(move || {
-            lower_thread_priority();
-            let media = StageMedia::new(&library);
-            // Making a renderer compiles every shader: most of the cost of a short job.
-            let mut compositor = SPARE_RENDERER.take();
-            if let Some(kept) = &mut compositor {
-                media.prepare(kept, &doc);
-            }
-            let mut wrote = false;
-            while let Some(ask) = next() {
-                let answer = match shot_picture_key(&doc, ask.scene_index, ask.time_secs) {
-                    None => ShotPictureAnswer::Missing,
-                    Some(key) if ask.held_key.as_ref() == Some(&key) => {
-                        ShotPictureAnswer::Unchanged
-                    }
-                    Some(key) => {
-                        let frame = kept_shot_picture(&library, &key).or_else(|| {
-                            let frame = draw_shot_picture(&media, &mut compositor, &doc, &ask)?;
-                            if let Some(path) = shot_picture_file(&library, &key) {
-                                wrote |=
-                                    write_still_image(&frame, &path, Some(SHOT_PICTURE_QUALITY))
-                                        .is_ok();
-                            }
-                            Some(frame)
-                        });
-                        match frame {
-                            Some(frame) => ShotPictureAnswer::Picture { key, frame },
-                            None => ShotPictureAnswer::Missing,
-                        }
-                    }
-                };
-                made(ask, answer);
-            }
-            if wrote {
-                prune_shot_pictures(&library);
-            }
-            // The caller hears that the job is over before this thread waits.
-            drop((next, made));
-            if let Some(compositor) = compositor {
-                SPARE_RENDERER.keep(compositor);
-            }
-        })
-        .map(|_| ())
+    next: NextPicture,
+    made: PictureMade,
 }
 
-/// The renderer the last picture job used, kept for the next one. Holds one at most.
-struct SpareRenderer {
-    kept: Mutex<Option<GpuCompositor>>,
-    taken: Condvar,
+/// Makes the small pictures of a video's shots, one after another on one low-priority thread of
+/// its own. The thread waits without work between jobs and ends with the last handle.
+#[derive(Clone)]
+pub struct ShotPicturePainter {
+    jobs: mpsc::Sender<ShotPictureJob>,
 }
 
-static SPARE_RENDERER: SpareRenderer = SpareRenderer {
-    kept: Mutex::new(None),
-    taken: Condvar::new(),
-};
+/// How long the renderer stays in memory with nothing to draw.
+const RENDERER_KEPT: Duration = Duration::from_secs(60);
 
-/// How long a spare renderer stays in memory with nothing to draw.
-const SPARE_RENDERER_KEPT: Duration = Duration::from_secs(60);
-
-impl SpareRenderer {
-    fn take(&self) -> Option<GpuCompositor> {
-        let compositor = self.kept.lock().ok()?.take();
-        self.taken.notify_all();
-        compositor
+impl ShotPicturePainter {
+    pub fn start(library: &MediaLibrary) -> Self {
+        let library = library.clone();
+        let (jobs, asked) = mpsc::channel();
+        let started = std::thread::Builder::new()
+            .name("kino-shot-pictures".to_string())
+            .spawn(move || paint_shot_pictures(&library, &asked));
+        if let Err(error) = started {
+            eprintln!("kino: the shot pictures cannot be made: {error}");
+        }
+        Self { jobs }
     }
 
-    /// Keeps `compositor` and waits on this thread until a job takes it or its time is over.
-    fn keep(&self, compositor: GpuCompositor) {
-        let Ok(mut kept) = self.kept.lock() else {
+    /// Makes the pictures `next` names. One that did not change, or is in the cache
+    /// (`cache/shots`, 16 MiB, oldest files deleted first), costs no render.
+    pub fn paint(
+        &self,
+        doc: Arc<Document>,
+        next: impl FnMut() -> Option<ShotPictureAsk> + Send + 'static,
+        made: impl FnMut(ShotPictureAsk, ShotPictureAnswer) + Send + 'static,
+    ) {
+        // A thread that did not start drops the job, which tells the caller it is over.
+        let _ = self.jobs.send(ShotPictureJob {
+            doc,
+            next: Box::new(next),
+            made: Box::new(made),
+        });
+    }
+}
+
+fn paint_shot_pictures(library: &MediaLibrary, asked: &mpsc::Receiver<ShotPictureJob>) {
+    lower_thread_priority();
+    // Making a renderer compiles every shader, most of the cost of a short job: it starts with
+    // the first picture that needs it and stays for the next jobs.
+    let mut compositor: Option<GpuCompositor> = None;
+    loop {
+        let job = if compositor.is_none() {
+            asked.recv().ok()
+        } else {
+            match asked.recv_timeout(RENDERER_KEPT) {
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    compositor = None;
+                    continue;
+                }
+                job => job.ok(),
+            }
+        };
+        let Some(job) = job else {
             return;
         };
-        if kept.is_some() {
-            return;
-        }
-        *kept = Some(compositor);
-        if let Ok((mut kept, waited)) =
-            self.taken
-                .wait_timeout_while(kept, SPARE_RENDERER_KEPT, |kept| kept.is_some())
-            && waited.timed_out()
-        {
-            *kept = None;
-        }
+        // One broken picture ends its job, not the thread; its renderer goes too.
+        let kept = compositor.take();
+        let painted = AssertUnwindSafe(|| paint_shot_picture_job(library, job, kept));
+        compositor = catch_unwind(painted).ok().flatten();
     }
+}
+
+/// Does one job and gives the renderer back for the next one.
+fn paint_shot_picture_job(
+    library: &MediaLibrary,
+    job: ShotPictureJob,
+    mut compositor: Option<GpuCompositor>,
+) -> Option<GpuCompositor> {
+    let ShotPictureJob {
+        doc,
+        mut next,
+        mut made,
+    } = job;
+    let media = StageMedia::new(library);
+    if let Some(kept) = &mut compositor {
+        media.prepare(kept, &doc);
+    }
+    while let Some(ask) = next() {
+        let answer = match shot_picture_key(&doc, ask.scene_index, ask.time_secs) {
+            None => ShotPictureAnswer::Missing,
+            Some(key) if ask.held_key.as_ref() == Some(&key) => ShotPictureAnswer::Unchanged,
+            Some(key) => {
+                let frame = kept_shot_picture(library, &key).or_else(|| {
+                    let frame = draw_shot_picture(&media, &mut compositor, &doc, &ask)?;
+                    store_shot_picture(library, &key, &frame);
+                    Some(frame)
+                });
+                match frame {
+                    Some(frame) => ShotPictureAnswer::Picture { key, frame },
+                    None => ShotPictureAnswer::Missing,
+                }
+            }
+        };
+        made(ask, answer);
+    }
+    compositor
 }
 
 fn draw_shot_picture(
@@ -856,7 +881,7 @@ async fn ensure_watch_video(
                 "Could not render watch video: {err}"
             )));
         }
-        fs::rename(&tmp, &out_bg)?;
+        kino_store::atomic::move_into_place(&tmp, &out_bg)?;
         let pruner = CachePruner::new(&data_dir_bg);
         let now_ms = Utc::now().timestamp_millis().max(0) as u64;
         let _ = pruner.prune_look(None, None, now_ms);
@@ -2423,6 +2448,9 @@ fn resolve_media_file(svc: &AgentService, src: &str) -> Option<PathBuf> {
 }
 
 #[cfg(test)]
+mod call_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::ServiceConfig;
@@ -2503,6 +2531,49 @@ mod tests {
         other.scenes[0].layers[0].text = "Two".to_string();
         assert_ne!(key(&other, 1.0), first);
         assert_eq!(shot_picture_key(&doc, 7, 1.0), None, "no such scene");
+    }
+
+    /// One picture that breaks ends its job only: the same thread does the next one.
+    #[test]
+    fn the_shot_picture_thread_outlives_a_broken_job() {
+        let root = std::env::temp_dir().join(format!("kino-shot-painter-{}", uuid::Uuid::new_v4()));
+        let library = MediaLibrary::open(root.join("media")).expect("library");
+        let doc = Arc::new(kino_schema::create_document());
+        let painter = ShotPicturePainter::start(&library);
+        painter.paint(Arc::clone(&doc), || panic!("a broken picture"), |_, _| {});
+        let key = shot_picture_key(&doc, 0, 0.0).expect("key");
+        let mut asks = vec![ShotPictureAsk {
+            shot_id: "s".into(),
+            slot: 0,
+            scene_index: 0,
+            time_secs: 0.0,
+            held_key: None,
+        }];
+        let (tell, told) = mpsc::channel();
+        painter.clone().paint(
+            doc,
+            move || asks.pop(),
+            move |_, answer| {
+                let _ = tell.send(answer);
+            },
+        );
+        let wait = Duration::from_secs(10);
+        let answer = told.recv_timeout(wait).expect("the next job is done");
+        assert!(matches!(answer, ShotPictureAnswer::Picture { key: made, .. } if made == key));
+        assert!(kept_shot_picture(&library, &key).is_some(), "in the cache");
+        let file = shot_picture_file(&library, &key).expect("a file");
+        fs::write(&file, b"damaged").expect("write");
+        assert!(kept_shot_picture(&library, &key).is_none());
+        assert!(
+            !file.is_file(),
+            "a damaged picture makes room for a new one"
+        );
+        drop(painter);
+        assert_eq!(
+            told.recv_timeout(wait),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+        let _ = fs::remove_dir_all(root);
     }
 
     #[tokio::test]

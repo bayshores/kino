@@ -21,6 +21,7 @@ use kino_store::{AgentCodes, AgentState};
 use serde_json::{Value, json};
 
 use crate::AgentService;
+use crate::numbers::num;
 use crate::refs::ref_name;
 use crate::stage_media::scene_sound;
 use crate::types::{AgentError, ToolResponse};
@@ -37,10 +38,6 @@ const MOST_ROWS: usize = 16;
 fn round_to(value: f64, places: i32) -> f64 {
     let scale = 10f64.powi(places);
     (value * scale + 0.5).floor() / scale
-}
-
-fn num(value: f64) -> String {
-    format!("{}", value + 0.0)
 }
 
 fn fetch_call() -> String {

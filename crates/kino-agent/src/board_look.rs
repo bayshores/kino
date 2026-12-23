@@ -27,6 +27,7 @@ use serde_json::{Value, json};
 
 use crate::AgentService;
 use crate::look::cache_picture;
+use crate::numbers::num;
 use crate::stage_media::StageMedia;
 use crate::types::{AgentError, ToolResponse};
 
@@ -65,15 +66,6 @@ fn captions_top() -> f64 {
 /// `Math.round`: halves go up, also below zero.
 fn js_round(value: f64) -> i64 {
     (value + 0.5).floor() as i64
-}
-
-/// Formats a finite float cleanly (whole numbers without trailing `.0`).
-pub(crate) fn num(value: f64) -> String {
-    if value == 0.0 {
-        "0".to_string()
-    } else {
-        format!("{value}")
-    }
 }
 
 /// Seconds to the hundredth, as kino prints them.

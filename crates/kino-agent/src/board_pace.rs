@@ -19,7 +19,7 @@ use kino_schema::board::{Board, BoardInPoint, BoardShot};
 use kino_schema::{Animation, Document, Layer, LayerType, Scene};
 use serde_json::Value;
 
-use crate::board_look::num;
+use crate::numbers::num;
 
 /// Beat times listed in the look's text (the snap uses them all, to the board's end).
 const TIMES_SHOWN: usize = 7;

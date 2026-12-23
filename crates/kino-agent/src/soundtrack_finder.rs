@@ -3835,10 +3835,7 @@ fn keep_preview(
         let _ = fs::remove_file(&part);
         return None;
     }
-    if fs::rename(&part, &target).is_err() {
-        let _ = fs::remove_file(&part);
-        return None;
-    }
+    kino_store::atomic::move_into_place(&part, &target).ok()?;
     prune_previews(&dir);
     Some(json!({ "from": from, "seconds": len }))
 }

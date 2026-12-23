@@ -327,9 +327,10 @@ fn build_snapshot_jobs(
             800,
         ));
 
-        // 3 Secondary Screens
+        // Home with every project in a row, then Settings
         let mut projects = AppState::demo_populated();
-        projects.screen = AppScreen::Projects;
+        projects.stage_mode = StageMode::NewVideo;
+        projects.home_vault_open = true;
         jobs.push((
             format!("projects-{tag}.png"),
             with_mode(projects),

@@ -1532,14 +1532,14 @@ async fn action_approval_decision(
             }),
         )
         .await;
-        return Ok(ToolResponse::ok(
-            json!({ "approval": record }),
-            format!(
-                "{} approval {id}.",
-                if allow { "Approved" } else { "Rejected" }
-            ),
-        )
-        .with_events(vec![event]));
+        let text = match &record.result {
+            Some(result) if result.is_error => {
+                format!("Approved {id}, but it did not run: {}", result.text)
+            }
+            _ if allow => format!("Approved approval {id}."),
+            _ => format!("Rejected approval {id}."),
+        };
+        return Ok(ToolResponse::ok(json!({ "approval": record }), text).with_events(vec![event]));
     }
 
     // Else a checkpoint stop (C1, or S1 of an older kino), answered as the app's card does.
@@ -1734,7 +1734,7 @@ async fn action_brief(
             let (step, next, data) = answer(state);
             let text = saved_text(state, &changes, &step, &video);
             let origin = state.extra.get("origin").cloned();
-            Ok::<_, crate::brief_save::Refusal>((text, next, data, state.brief.clone(), origin))
+            Ok::<_, crate::refusal::Refusal>((text, next, data, state.brief.clone(), origin))
         })
         .await?;
     let (text, next, mut data, brief, origin) = match saved {
@@ -1759,7 +1759,7 @@ async fn action_brief(
 }
 
 /// A refused brief save, with the original's code and details (closest, lines, example).
-pub(crate) fn refusal_response(refused: crate::brief_save::Refusal) -> ToolResponse {
+pub(crate) fn refusal_response(refused: crate::refusal::Refusal) -> ToolResponse {
     let mut response = ToolResponse::error(&refused.code, &refused.message);
     for (key, value) in refused.details {
         response.data[key] = value;
@@ -1824,14 +1824,15 @@ async fn action_tries(
         let doc = entry.as_ref().map(|e| e.document.as_ref());
         let state = svc.agent_state().read(project_id).await?;
         let rejections = crate::tries::read_taste_rejections(svc, &state);
-        let (options, has_ops, dur) = Box::pin(crate::footage_compose::synthesize_sound_auditions(
-            svc,
-            doc,
-            &state,
-            &rejections,
-            input,
-        ))
-        .await?;
+        let (options, has_ops, dur, not_placed) =
+            Box::pin(crate::footage_compose::synthesize_sound_auditions(
+                svc,
+                doc,
+                &state,
+                &rejections,
+                input,
+            ))
+            .await?;
         let question = input
             .get("question")
             .or_else(|| input.get("prompt"))
@@ -1906,11 +1907,11 @@ async fn action_tries(
             json!({ "projectId": project_id, "round": round }),
             if rendering {
                 format!(
-                    "Created sound audition round {id}: {q} Its 3 contrasting audio directions render in the background; look {{mode:\"try\"}} inspects them."
+                    "Created sound audition round {id}: {q} Its 3 contrasting audio directions render in the background; look {{mode:\"try\"}} inspects them.{not_placed}"
                 )
             } else {
                 format!(
-                    "Created sound audition round {id}: {q} Pick A, B, or C to lock the music energy arc, song moves, and editorial SFX palette before animating."
+                    "Created sound audition round {id}: {q} Pick A, B, or C to lock the music energy arc, song moves, and editorial SFX palette before animating.{not_placed}"
                 )
             },
         )
@@ -1935,7 +1936,7 @@ async fn action_tries(
             .unwrap_or_default();
         let state = svc.agent_state().read(project_id).await?;
         let rejections = crate::tries::read_taste_rejections(svc, &state);
-        let (options, sketch_dur) =
+        let (options, sketch_dur, not_placed) =
             Box::pin(crate::footage_compose::synthesize_executable_sketches(
                 svc,
                 doc,
@@ -2022,7 +2023,7 @@ async fn action_tries(
         return Ok(ToolResponse::ok(
             json!({ "projectId": project_id, "round": round }),
             format!(
-                "Created 3 executable 6s sketches in round {id}: {q} Clips render in the background; inspect them with look {{mode:\"try\"}} before picking.{missing_fonts}"
+                "Created 3 executable 6s sketches in round {id}: {q} Clips render in the background; inspect them with look {{mode:\"try\"}} before picking.{missing_fonts}{not_placed}"
             ),
         )
         .with_next("look {\"mode\":\"try\"}")
@@ -2725,6 +2726,9 @@ fn action_crew(
     };
     Ok(ToolResponse::ok(json!({ "released": freed }), text))
 }
+
+#[cfg(test)]
+mod call_tests;
 
 #[cfg(test)]
 mod tests {

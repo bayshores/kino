@@ -57,7 +57,6 @@ pub(crate) const BASE_FIXTURES: &[&str] = &[
     "decision",
     "reference",
     "storyboard",
-    "projects",
     "permissions",
     "studying",
 ];
@@ -212,7 +211,6 @@ fn base(name: &str) -> AppState {
         "decision" => return AppState::demo_decision_try(),
         "reference" => return AppState::demo_reference_sound(),
         "storyboard" => s.stage_mode = StageMode::Storyboard,
-        "projects" => s.screen = AppScreen::Projects,
         "permissions" => {
             use kino_platform::{FolderStatus, PermissionKind, PermissionStatus};
             s.overlay = OverlayState::Permissions;
@@ -911,7 +909,7 @@ impl FixturePictures {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::light_field::{Mood, mood_of};
+    use crate::situation::{Mood, mood_of};
 
     #[test]
     fn every_fixture_builds_with_clean_words_and_an_unknown_name_is_an_error() {

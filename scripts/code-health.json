@@ -1,37 +1,11 @@
 {
  "about": "Known problems, checked by scripts/code-health.py. Lower with --update. Raise by hand only, with a sentence under why.",
  "banned": {
-  "allow_dead_code": {
-   "crates/kino-agent/src/font_catalog.rs": 1,
-   "crates/kino-agent/src/look_frames.rs": 1,
-   "crates/kino-agent/src/sound_rank.rs": 1,
-   "crates/kino-anim/src/components.rs": 1,
-   "crates/kino-ops/src/helpers.rs": 1,
-   "crates/kino-quality/src/check_view.rs": 2
-  },
-  "fs_rename": {
-   "crates/kino-agent/src/connections.rs": 1,
-   "crates/kino-agent/src/depth_file.rs": 1,
-   "crates/kino-agent/src/inspire_sounds.rs": 1,
-   "crates/kino-agent/src/local_models.rs": 1,
-   "crates/kino-agent/src/look.rs": 1,
-   "crates/kino-agent/src/ref_fetch.rs": 1,
-   "crates/kino-agent/src/references.rs": 1,
-   "crates/kino-agent/src/render.rs": 1,
-   "crates/kino-agent/src/setup.rs": 1,
-   "crates/kino-agent/src/soundtrack_finder.rs": 1,
-   "crates/kino-agent/src/transcripts.rs": 1,
-   "crates/kino-agent/src/voice_cache.rs": 1,
-   "crates/kino-render-gpu/src/export.rs": 1,
-   "crates/kino-render-gpu/src/ffmpeg_pipe.rs": 2,
-   "crates/kino-render-gpu/src/gif_codec.rs": 1,
-   "crates/kino-render-gpu/src/look.rs": 2,
-   "crates/kino-render-gpu/src/zip_export.rs": 1,
-   "crates/kino-server/src/stage_themes.rs": 3,
-   "crates/kino-store/src/history.rs": 1
-  },
+  "allow_dead_code": {},
+  "fs_rename": {},
   "own_hex_color_reader": {},
-  "own_project_or_scene_finder": {}
+  "own_project_or_scene_finder": {},
+  "shared_counter_in_tests": {}
  },
  "copies": [
   [
@@ -175,7 +149,7 @@
  ],
  "files": {
   "crates/kino-agent/src/bare_gaps.rs": 1600,
-  "crates/kino-agent/src/board.rs": 1300,
+  "crates/kino-agent/src/board.rs": 1200,
   "crates/kino-agent/src/board_ask.rs": 2400,
   "crates/kino-agent/src/board_look.rs": 1400,
   "crates/kino-agent/src/board_op.rs": 4500,
@@ -196,7 +170,7 @@
   "crates/kino-agent/src/font_catalog.rs": 1400,
   "crates/kino-agent/src/font_like.rs": 1700,
   "crates/kino-agent/src/footage_compose.rs": 4600,
-  "crates/kino-agent/src/footage_finder.rs": 4000,
+  "crates/kino-agent/src/footage_finder.rs": 3900,
   "crates/kino-agent/src/footage_take.rs": 1800,
   "crates/kino-agent/src/heroes.rs": 1400,
   "crates/kino-agent/src/inspire.rs": 1500,
@@ -327,22 +301,18 @@
   "crates/kino-text/src/layout.rs": 1200,
   "crates/kino-text/src/registry.rs": 1100,
   "crates/kino-ui/src/cinema.rs": 1300,
-  "crates/kino-ui/src/components.rs": 1100,
   "crates/kino-ui/src/desk_view.rs": 1500,
   "crates/kino-ui/src/drawer.rs": 4300,
-  "crates/kino-ui/src/home_shelf.rs": 1300,
   "crates/kino-ui/src/input.rs": 1800,
-  "crates/kino-ui/src/light_field.rs": 1100,
-  "crates/kino-ui/src/live_bridge.rs": 9300,
+  "crates/kino-ui/src/live_bridge.rs": 5700,
   "crates/kino-ui/src/markdown.rs": 1400,
   "crates/kino-ui/src/motion.rs": 3500,
-  "crates/kino-ui/src/new_video.rs": 2400,
+  "crates/kino-ui/src/new_video.rs": 2300,
   "crates/kino-ui/src/overlays.rs": 1800,
-  "crates/kino-ui/src/projects.rs": 1100,
   "crates/kino-ui/src/settings_panels.rs": 2000,
-  "crates/kino-ui/src/shell.rs": 8200,
+  "crates/kino-ui/src/shell.rs": 8000,
   "crates/kino-ui/src/stage.rs": 1400,
-  "crates/kino-ui/src/state.rs": 3000,
+  "crates/kino-ui/src/state.rs": 2800,
   "crates/kino-ui/src/timeline.rs": 2400
  },
  "functions": {
@@ -558,13 +528,11 @@
   "crates/kino-ui/src/drawer.rs::render_single_step_row": 300,
   "crates/kino-ui/src/drawer.rs::render_step_rows": 400,
   "crates/kino-ui/src/drive.rs::drive_workspace_with": 300,
-  "crates/kino-ui/src/home_tools.rs::render_tools_page": 300,
   "crates/kino-ui/src/input.rs::apply_key_down": 300,
   "crates/kino-ui/src/input.rs::render_editable_multiline_sized": 300,
-  "crates/kino-ui/src/live_bridge.rs::apply_to": 300,
   "crates/kino-ui/src/live_bridge.rs::build_workspace_snapshot_inner": 600,
   "crates/kino-ui/src/live_bridge.rs::desk_entries": 300,
-  "crates/kino-ui/src/live_bridge.rs::handle_ui_command": 1700,
+  "crates/kino-ui/src/live_bridge.rs::handle_ui_command": 300,
   "crates/kino-ui/src/markdown.rs::render_block_list": 300,
   "crates/kino-ui/src/model_switch.rs::render_model_popover": 700,
   "crates/kino-ui/src/new_video.rs::render_active_popover": 400,
@@ -572,15 +540,13 @@
   "crates/kino-ui/src/overlays.rs::render_project_switcher": 300,
   "crates/kino-ui/src/overlays.rs::render_share_popover": 300,
   "crates/kino-ui/src/permissions.rs::render_permissions_overlay": 300,
-  "crates/kino-ui/src/projects.rs::render_vault_contents": 300,
   "crates/kino-ui/src/reference.rs::render_reference": 300,
   "crates/kino-ui/src/settings.rs::panel_overlay": 300,
   "crates/kino-ui/src/settings_panels.rs::render_backgrounds_card": 300,
-  "crates/kino-ui/src/shell.rs::handle_drawer_event": 400,
+  "crates/kino-ui/src/shell.rs::handle_drawer_event": 300,
   "crates/kino-ui/src/shell.rs::handle_settings_event": 400,
   "crates/kino-ui/src/shell.rs::handle_stage_event": 500,
   "crates/kino-ui/src/shell.rs::handle_timeline_event": 500,
-  "crates/kino-ui/src/shell.rs::new": 300,
   "crates/kino-ui/src/shell.rs::on_key_down": 600,
   "crates/kino-ui/src/shell.rs::render": 800,
   "crates/kino-ui/src/shell_layout.rs::render_wide_stage": 300,
@@ -591,7 +557,6 @@
  },
  "unused": {
   "crates/kino-agent/src/board.rs": [
-   "board_open_words",
    "board_pages"
   ],
   "crates/kino-agent/src/brief.rs": [
@@ -1084,9 +1049,6 @@
   ],
   "crates/kino-ui/src/live_bridge.rs": [
    "runtime_handle"
-  ],
-  "crates/kino-ui/src/new_video.rs": [
-   "render_new_video"
   ],
   "crates/kino-ui/src/overlays.rs": [
    "render_overlay"

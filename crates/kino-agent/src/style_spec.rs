@@ -7,7 +7,7 @@
 use serde_json::{Map, Value, json};
 use std::sync::LazyLock;
 
-use crate::brief_save::Refusal;
+use crate::refusal::Refusal;
 
 const TAGS: usize = 16;
 const LINES: usize = 8;

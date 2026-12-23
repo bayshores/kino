@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use kino_schema::{Document, VideoEncoder, VideoQuality};
+use kino_store::atomic::move_into_place;
 use kino_text::FontRegistry;
 use serde::{Deserialize, Serialize};
 
@@ -976,7 +977,7 @@ where
 
     let run_result = run_result.and_then(|size| {
         if job.options.output_path != asked.options.output_path {
-            std::fs::rename(&job.options.output_path, &asked.options.output_path)?;
+            move_into_place(&job.options.output_path, &asked.options.output_path)?;
         }
         Ok(size)
     });

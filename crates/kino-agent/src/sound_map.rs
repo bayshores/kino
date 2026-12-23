@@ -17,6 +17,7 @@ use kino_store::{AgentCodes, AgentState, MediaLibrary};
 use serde_json::json;
 
 use crate::AgentService;
+use crate::numbers::num;
 use crate::refs::ref_name;
 use crate::stage_media::{StageMedia, scene_sound};
 use crate::types::{AgentError, ToolResponse};
@@ -109,11 +110,6 @@ fn js_round(value: f64) -> f64 {
 
 fn round1(value: f64) -> f64 {
     js_round(value * 10.0) / 10.0
-}
-
-/// Formats a finite float cleanly without "-0".
-fn num(value: f64) -> String {
-    format!("{}", value + 0.0)
 }
 
 fn level(point: &Level, short: bool) -> f64 {

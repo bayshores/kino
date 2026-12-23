@@ -3,8 +3,9 @@
 
 use std::collections::HashSet;
 
-use kino_schema::{CueKind, Document, Scene};
-use serde_json::{Value, json};
+use kino_audio_plan::{common::fit_music_head, is_move_layer};
+use kino_schema::{CueKind, Document, Layer, LayerType, Scene};
+use serde_json::{Map, Value, json};
 
 /// Whether kino gave a cue this name: `<prefix><kind>-<number>` ("song-drop-1", "dna-turn-2").
 /// A person's own marker ("music", "song-ideas") has no number after a kind.
@@ -46,8 +47,12 @@ pub(super) fn with_cues(existing: &[Value], add: &[Value], new_song: bool) -> Ve
 
 /// Takes out of a scene what compose {footage} made in it before: its layers, its moves (with the
 /// clip timing they changed put back) and what check fixes added for them (`<layer>-...`).
-/// `saved` is the scene's `footage` record; both composers write it with `record_made`.
-pub(super) fn clear_made(scene: &mut Value, saved: &Value) {
+/// `saved` is the scene's `footage` record; both composers write it with `record_made`. The sound
+/// of a picked audition goes only when the new cut brings a song (`new_song`), so a cut never
+/// loses its song to nothing.
+pub(super) fn clear_made(built: &mut Scene, saved: &Value, new_song: bool) -> Result<(), String> {
+    let mut value = serde_json::to_value(&*built).map_err(|e| e.to_string())?;
+    let scene = &mut value;
     let list = |key: &str| -> Vec<String> {
         saved
             .get(key)
@@ -71,12 +76,15 @@ pub(super) fn clear_made(scene: &mut Value, saved: &Value) {
     for layer in &layers {
         let id = layer["id"].as_str().unwrap_or("");
         // Projects saved before compose {from:"dna"} kept `made`, and the sounds place_sounds
-        // {from:"dna"} added later, are known by their fixed names.
-        let fixed_name = from_dna(saved) && (id.starts_with("dna-") || id.starts_with("sfx-dna-"));
+        // {from:"dna"} added later, are known by their fixed names; so is the sound of a picked
+        // audition, over either composer's cut.
+        let fixed_name = (new_song && id.starts_with("sound-audition-"))
+            || (from_dna(saved) && (id.starts_with("dna-") || id.starts_with("sfx-dna-")));
         if fixed_name || move_of(layer).is_some_and(|m| moves.contains(&m)) {
             gone.insert(id.to_string());
         }
     }
+    gone.extend(whole_songs(built, &gone));
     // removeMove: each move's restore puts its layers' timing back, its animations go.
     let mut kept_layers = layers;
     for id in &moves {
@@ -139,6 +147,8 @@ pub(super) fn clear_made(scene: &mut Value, saved: &Value) {
     }
     kept_layers.retain(|layer| !gone.contains(layer["id"].as_str().unwrap_or("")));
     scene["layers"] = Value::Array(kept_layers);
+    *built = serde_json::from_value(value).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 /// Whether a scene's `footage` record was written by compose {from:"dna"}.
@@ -174,16 +184,18 @@ pub(super) fn clear_cues(doc: &mut Document, scene_id: &str, saved: &Value) {
 
 /// Takes what either composer made in a scene out of it, layers, moves and cues, before a new cut
 /// is built there. The scene's record keeps what was asked for and says the next cut is a
-/// {from:"dna"} one.
-pub(crate) fn clear_earlier_cut(doc: &mut Document, scene_id: &str) -> Result<(), String> {
+/// {from:"dna"} one. `new_song`: see `clear_made`.
+pub(crate) fn clear_earlier_cut(
+    doc: &mut Document,
+    scene_id: &str,
+    new_song: bool,
+) -> Result<(), String> {
     let Some(scene) = doc.scenes.iter_mut().find(|s| s.id == scene_id) else {
         return Ok(());
     };
     // A project saved before scenes kept a record: its dna- layers are known by their names.
     let saved = (scene.footage.clone()).unwrap_or_else(|| json!({ "from": "dna" }));
-    let mut value = serde_json::to_value(&*scene).map_err(|e| e.to_string())?;
-    clear_made(&mut value, &saved);
-    *scene = serde_json::from_value(value).map_err(|e| e.to_string())?;
+    clear_made(scene, &saved, new_song)?;
     if let Some(record) = scene.footage.as_mut().and_then(Value::as_object_mut) {
         record.insert("from".into(), json!("dna"));
         record.remove("made");
@@ -191,6 +203,72 @@ pub(crate) fn clear_earlier_cut(doc: &mut Document, scene_id: &str) -> Result<()
     }
     clear_cues(doc, scene_id, &saved);
     Ok(())
+}
+
+/// The id of the song a picked sound audition leaves in a scene.
+const PICKED_SONG: &str = "sound-audition-music";
+
+/// The song a compose `op` asks for: the one it names, or else the file of the one picked in a
+/// sound audition of the `scene` it builds again.
+pub(super) fn asked_song(op: &Map<String, Value>, scene: Option<&Scene>) -> Option<Value> {
+    let named = op.get("music").filter(|music| !music.is_null());
+    named.cloned().or_else(|| {
+        let picked = scene?.layers.iter().find(|l| l.id == PICKED_SONG)?;
+        (!picked.src.is_empty()).then(|| json!(picked.src))
+    })
+}
+
+/// The names an audio layer answers to: its id and, for a piece of a song that was cut, the id
+/// of the song's first piece.
+fn song_names(layer: &Layer) -> impl Iterator<Item = &str> {
+    std::iter::once(layer.id.as_str()).chain(fit_music_head(layer))
+}
+
+/// The audio layers that play the songs `songs` names, however each was cut since: the pieces of
+/// fit_music and song_move, the parts named after the song and the slices of song_move.
+fn whole_songs(scene: &Scene, songs: &HashSet<String>) -> Vec<String> {
+    let audio = || (scene.layers.iter()).filter(|l| l.layer_type == LayerType::Audio);
+    let named = |l: &Layer| song_names(l).any(|name| songs.contains(name));
+    let files: HashSet<&str> = audio()
+        .filter(|l| named(l) && !l.src.is_empty())
+        .map(|l| l.src.as_str())
+        .collect();
+    let part = |l: &Layer| {
+        (songs.iter()).any(|s| {
+            l.id.strip_prefix(s)
+                .is_some_and(|rest| rest.starts_with('-'))
+        })
+    };
+    audio()
+        .filter(|l| named(l) || (files.contains(l.src.as_str()) && (is_move_layer(l) || part(l))))
+        .map(|l| l.id.clone())
+        .collect()
+}
+
+/// Takes the sound a new cut or a picked audition replaces out of a scene: the {from:"dna"}
+/// composer's and an earlier audition's and, for a new `song`, the older composer's song. The
+/// voice and the clips' own sound that one placed stay, and so does a layer it did not make.
+pub(crate) fn clear_replaced_sound(scene: &mut Scene, song: bool) {
+    let made = scene.footage.as_ref().and_then(|f| f["made"].as_array());
+    let older_song = |name: &str| {
+        // Beside another scene with footage its ids end with the scene's name.
+        song && (name == "music" || name.starts_with("music-"))
+            && made.is_some_and(|made| made.iter().any(|id| id.as_str() == Some(name)))
+    };
+    let replaced = |name: &str| {
+        ["dna-", "sfx-dna-", "sound-audition-"]
+            .iter()
+            .any(|p| name.starts_with(p))
+            || older_song(name)
+    };
+    let songs: HashSet<String> = (scene.layers.iter())
+        .filter(|l| l.layer_type == LayerType::Audio)
+        .flat_map(song_names)
+        .filter(|name| replaced(name))
+        .map(str::to_string)
+        .collect();
+    let gone = whole_songs(scene, &songs);
+    scene.layers.retain(|l| !gone.contains(&l.id));
 }
 
 /// The ids a scene holds before compose builds in it.

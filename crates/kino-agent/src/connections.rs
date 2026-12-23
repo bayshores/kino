@@ -291,10 +291,7 @@ impl ConnectionManager {
         let staged = link.with_file_name(format!(".kino-link-{}", std::process::id()));
         let _ = fs::remove_file(&staged);
         std::os::unix::fs::symlink(&self.opts.kino_bin, &staged)?;
-        if let Err(err) = fs::rename(&staged, &link) {
-            let _ = fs::remove_file(&staged);
-            return Err(err.into());
-        }
+        kino_store::atomic::move_into_place(&staged, &link)?;
         Ok(link)
     }
 

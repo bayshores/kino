@@ -77,13 +77,7 @@ accent. Reduced motion: no glow, no sweep, just the color on and off.
 
 ## Cost, reduced motion and Lottie
 
-- Light effects are SVG filters and shapes, drawn the same in the dashboard and exports. Rays
-  cost the most (about 3× a glow at 1080p), then flares, then glow; measured times:
-  `library {topic:"rules", name:"light"}`.
-- While rays play on a stage over 1280×720 device pixels, the dashboard draws 1280×720 and
-  enlarges it (label `drawn at 1280×720`; the tooltip adds `while playing (light rays)`). On a 2× Mac screen with the stage zoomed to fill the window, one rays layer plays at
-  30 fps (about 6 at full size); two full-frame ones about 25, three about 17. The paused
-  picture and exports keep full resolution.
+- Light effects are GPU shaders, drawn by the same code in the dashboard and exports.
 - With reduced motion on, short Light animations (under 1 s, like a flash on a beat) are drawn
   calmly in the dashboard preview. Exports are not changed.
 - Lottie draws Light as embedded image frames (a warning names the layer), laid over the

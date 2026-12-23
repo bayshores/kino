@@ -25,7 +25,7 @@ use crate::auth::{HEADER_OWNER, HEADER_SHARE, constant_time_eq, sanitize_json_se
 use crate::runtime::{generate_owner_token, read_runtime_record, runtime_file_path};
 use crate::stage_themes::StageThemeManager;
 use crate::ws::PRESENCE_COLORS;
-use crate::{ServerConfig, ServerOptions, build_router, spawn_server};
+use crate::{ServerConfig, ServerOptions, build_router_with_state, spawn_server};
 
 fn temp_service() -> (TempDir, Arc<AgentService>) {
     let dir = TempDir::new().expect("tempdir");
@@ -40,6 +40,10 @@ fn loopback_config(token: Option<&str>) -> ServerConfig {
         token: token.map(str::to_string),
         cors_origin: None,
     }
+}
+
+fn build_router(service: Arc<AgentService>, config: ServerConfig) -> axum::Router {
+    build_router_with_state(service, config, ServerOptions::default()).0
 }
 
 async fn read_json(resp: axum::response::Response) -> Value {
@@ -431,7 +435,21 @@ async fn projects_ops_history_and_agent_bridge() {
     let bad_json = read_json(bad_verb).await;
     assert!(bad_json["error"].as_str().unwrap().contains("status"));
 
-    // `kino watch` reads the snapshot
+    // `kino watch` reads the snapshot: the record, and a note as soon as it is left
+    let note = json!({ "project": project_id, "action": "add", "text": "slower at the end" });
+    let noted = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/agent/notes")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(note.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(read_json(noted).await["ok"], true);
     let snapshot = app
         .clone()
         .oneshot(
@@ -446,6 +464,7 @@ async fn projects_ops_history_and_agent_bridge() {
     let snapshot = read_json(snapshot).await;
     assert_eq!(snapshot["projectId"], project_id);
     assert_eq!(snapshot["record"]["revision"], 2);
+    assert_eq!(snapshot["agent"]["notes"][0]["text"], "slower at the end");
 }
 
 #[tokio::test]

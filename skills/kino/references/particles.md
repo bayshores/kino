@@ -35,9 +35,10 @@ leaks. No stock overlay file is needed. Hand-drawn pen strokes, doodles and hatc
   generator as embedded frames (each distinct frame once), refuses one on the add blend, and
   refuses frames over 64 million pixels in all. A full-frame 1080p generator fits with render
   `options:{imageDPIRatio:"original"}`, 30 fps or less and a loop of 1 s or less.
-- Counts are capped per look (embers 1,500, sparks 800, snow, dust, rain and streaks 2,000,
-  bokeh 300). Fog and light-leaks have no count: each is one soft wash over the whole box, set by
-  size and opacity. The dashboard plays them at 30 fps;
+- More count stops adding dots at 560 for embers, 105 for bokeh and 190 for sparks (48 drawn at
+  once); snow, dust, rain and streaks draw every one, up to 2,000. Count 0 still draws a few
+  embers, sparks and bokeh: fade opacity to 0 to end them. Fog and light-leaks have no count: each
+  is one soft wash over the whole box, set by size and opacity. The dashboard plays them at 30 fps;
   a 1080p video of fog or light-leaks takes about 0.1 s a frame (APNG about 0.5 s), a PNG sequence
   or GIF about 0.3 s.
 - Embers and sparks twinkle fast; `check` reports flashing when big, bright twinkling particles

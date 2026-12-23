@@ -7,7 +7,7 @@ use gpui::{Div, div, prelude::*, px};
 
 use crate::drawer::{film_has_stage, status_word};
 use crate::lettering::{Ink, Word, render_word, word_height};
-use crate::light_field::{Mood, shown_mood};
+use crate::situation::{Mood, shown_mood};
 use crate::state::{AppScreen, AppState, OverlayState, StageMode};
 
 /// How long a word is on the stage before it fades: 1.2 s to draw itself in, then a breath.
@@ -146,5 +146,26 @@ mod tests {
         assert_eq!(step(&mut state, Mood::Cut, 1001), None);
         let done = step(&mut state, Mood::Done, 1002);
         assert_eq!(done, Some(Word::WatchThis));
+    }
+
+    /// A saved film keeps the stage until it is closed, also when there is a problem or a pause.
+    #[test]
+    fn no_word_plays_over_a_film_that_was_just_saved() {
+        let start = crate::motion::now();
+        let mut state = fixture("saving").expect("fixture");
+        state.shown_mood = None;
+        state.agent_missing = Some("Claude Code".into());
+        let mut words = WordsSaid::default();
+        assert_eq!(words.step(&state, start), None);
+        let saved = fixture("saved").expect("fixture");
+        state.voice = saved.voice.clone();
+        state.render_done = saved.render_done;
+        for (playing, secs) in [(true, 1), (false, 2)] {
+            state.playing = playing;
+            let word = words.step(&state, start + Duration::from_secs(secs));
+            assert_eq!(word, None, "playing: {playing}");
+        }
+        state.held = true;
+        assert!(film_has_stage(&state), "paused");
     }
 }

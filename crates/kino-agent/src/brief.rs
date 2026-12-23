@@ -13,7 +13,8 @@ use kino_store::AgentState;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::brief_save::{Changes, Refusal};
+use crate::brief_save::Changes;
+use crate::refusal::Refusal;
 use crate::types::AgentError;
 
 /// All brief line names in canonical display order.

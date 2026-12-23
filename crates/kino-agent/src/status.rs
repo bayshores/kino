@@ -17,7 +17,7 @@ use crate::board::board_pace_summary;
 use crate::brief::brief_checklist;
 use crate::call_target::{call_project, call_scene, worked_on_scene};
 use crate::refs::{assign_codes, code_of, ref_name};
-use crate::stops::{stops_summary, waiting_stop};
+use crate::stops::{StopStatus, is_waiting, read_of, stops_summary, waiting_stop};
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
 const LAYERS_PER_PAGE: usize = 30;
@@ -786,15 +786,13 @@ fn board_approval_lapsed(state: &kino_store::AgentState, round: &Value) -> bool 
 }
 
 fn round_is_non_passing(state: &kino_store::AgentState, round: &Value) -> bool {
-    let status = round["status"].as_str().unwrap_or("");
-    let read = round["answer"]["read_as"]
-        .as_str()
-        .or_else(|| round["readAs"].as_str());
-    matches!(
-        status,
-        "waiting" | "lapsed" | "rejected" | "reopened" | "cleared"
-    ) || (status == "answered" && read == Some("redo"))
-        || board_approval_lapsed(state, round)
+    use StopStatus::{Answered, Cleared, Lapsed, Rejected, Reopened, Waiting};
+    let redo = match StopStatus::of(round) {
+        Some(Waiting | Lapsed | Rejected | Reopened | Cleared) => true,
+        Some(Answered) => read_of(round) == Some("redo"),
+        _ => false,
+    };
+    redo || board_approval_lapsed(state, round)
 }
 
 fn next_stop_step(
@@ -846,7 +844,7 @@ pub(crate) fn status_move(
         .stops
         .iter()
         .rev()
-        .find(|round| round["status"] == "waiting")
+        .find(|round| is_waiting(round))
         .or_else(|| {
             let target = stop?;
             state
@@ -862,7 +860,9 @@ pub(crate) fn status_move(
                 .iter()
                 .rev()
                 // An "open" round is a nameless stop an older kino made: no person was asked.
-                .find(|round| round["kind"] != "critique" && round["status"] != "open")
+                .find(|round| {
+                    round["kind"] != "critique" && StopStatus::of(round) != Some(StopStatus::Open)
+                })
         });
     let Some(round) = active_round else {
         if let Some(kind @ ("rough" | "color" | "sound")) = stop
@@ -896,13 +896,10 @@ pub(crate) fn status_move(
         Some(next_kind) => next_stop_step(next_kind, ask, state, video),
         None => next_move(state, video, None),
     };
-    let status = round["status"].as_str().unwrap_or("");
-    // The original's answer object, or this app's flat readAs (stop_answer.rs).
-    let read = round["answer"]["read_as"]
-        .as_str()
-        .or_else(|| round["readAs"].as_str());
+    let status = StopStatus::of(round);
+    let read = read_of(round);
     let (words, (step, call)) = match status {
-        "waiting" => {
+        Some(StopStatus::Waiting) => {
             let at: String = round["askedAt"]
                 .as_str()
                 .unwrap_or("")
@@ -916,9 +913,11 @@ pub(crate) fn status_move(
                 ("wait for their answer in kino".to_string(), Some(wait)),
             )
         }
-        "lapsed" => ("lapsed".to_string(), check_then_ask()),
+        Some(StopStatus::Lapsed) => ("lapsed".to_string(), check_then_ask()),
         // A redo (this app stores it as rejected).
-        "rejected" | "answered" if status == "rejected" || read == Some("redo") => {
+        Some(own @ (StopStatus::Rejected | StopStatus::Answered))
+            if own == StopStatus::Rejected || read == Some("redo") =>
+        {
             let fix = json!({ "tool": "edit", "input": { "ops": [{ "op": "update_layer", "layer": "<the layer they named>", "properties": { "<field>": "<new value>" } }] } });
             (
                 "redo".to_string(),
@@ -929,7 +928,9 @@ pub(crate) fn status_move(
             )
         }
         // Reopened by the person (this app stores it as cleared).
-        "reopened" | "cleared" => ("reopened".to_string(), check_then_ask()),
+        Some(StopStatus::Reopened | StopStatus::Cleared) => {
+            ("reopened".to_string(), check_then_ask())
+        }
         _ if board_approval_lapsed(state, round) => {
             let words = if round["allowedBy"] == crate::stops::BY_AUTO {
                 "changed since Auto mode allowed it"
@@ -939,21 +940,19 @@ pub(crate) fn status_move(
             (words.to_string(), check_then_ask())
         }
         _ => {
-            let words = if status == crate::stops::NO_PERSON_STATUS {
-                crate::stops::UNSEEN
-            } else if status == "allowed" {
-                match round["allowedBy"].as_str() {
+            let words = match status {
+                Some(StopStatus::NoPerson) => crate::stops::UNSEEN,
+                Some(StopStatus::Allowed) => match round["allowedBy"].as_str() {
                     Some("chat") => "allowed in chat",
                     Some(crate::stops::BY_AUTO) => "allowed by Auto mode",
                     _ => "allowed",
-                }
-            } else {
-                match read {
+                },
+                _ => match read {
                     Some("stop asking") => "allowed in chat",
                     Some("approve with notes") => "approved (notes)",
-                    _ if status == "approved_with_notes" => "approved (notes)",
+                    _ if status == Some(StopStatus::ApprovedWithNotes) => "approved (notes)",
                     _ => "approved",
-                }
+                },
             };
             (words.to_string(), onward())
         }
@@ -1248,7 +1247,7 @@ pub async fn handle_status(
     lines.push(format!("step: {step}"));
 
     // Past the build: every gate left before the final render, computed once and also driving `next:`.
-    let prebuild = state.stops.iter().any(|round| round["status"] == "waiting")
+    let prebuild = state.stops.iter().any(is_waiting)
         || crate::order::open_stops(&state, &settings, doc)
             .iter()
             .any(|(kind, _)| *kind == "board");

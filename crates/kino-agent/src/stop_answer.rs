@@ -24,7 +24,8 @@ use kino_store::{AgentState, ApprovalAnswer, ApprovalRecord, ReadonlyProjectEntr
 use serde_json::{Value, json};
 
 use crate::AgentService;
-use crate::brief_save::{Changes, Refusal, apply_changes, call_text, reply_count};
+use crate::brief_save::{Changes, apply_changes, call_text, reply_count};
+use crate::refusal::Refusal;
 use crate::stop_record::{Recorded, Reply, Via, record_answer, tell_answered, waited_ms};
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
@@ -886,7 +887,7 @@ pub(crate) fn answer_step(
             of_kind
                 .iter()
                 .rev()
-                .find(|&&i| state.stops[i]["status"] == "waiting")
+                .find(|&&i| crate::stops::is_waiting(&state.stops[i]))
                 .copied()
         })
         .or_else(|| of_kind.last().copied());

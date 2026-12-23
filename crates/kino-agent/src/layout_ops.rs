@@ -583,3 +583,6 @@ pub fn apply(
     next.scenes[index].layers = layers;
     Ok((next, notes))
 }
+
+#[cfg(test)]
+mod call_tests;

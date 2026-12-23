@@ -31,6 +31,7 @@ use crate::AgentService;
 use crate::footage_finder::{
     TempFolder, is_video_id, number, one_line, round_to, runtime_args, short, text_of, ytdlp_args,
 };
+use crate::numbers::clock;
 use crate::ref_fetch::{BOT_CHECK, NO_JS_RUNTIME};
 
 /// A shot or a clip shares at least this many seconds with a line to hold it (`MIN_OVERLAP_SECONDS`).
@@ -102,12 +103,6 @@ static UNSPACED: LazyLock<Regex> =
 
 fn round1(value: f64) -> f64 {
     round_to(value, 1)
-}
-
-/// `clockOf`: whole seconds, "0:41".
-fn clock(seconds: f64) -> String {
-    let total = seconds.max(0.0).round() as u64;
-    format!("{}:{:02}", total / 60, total % 60)
 }
 
 /// A JSON number as the original prints it: 3 for 3.0.

@@ -14,7 +14,7 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Instant, UNIX_EPOCH};
+use std::time::Instant;
 
 use kino_anim::playback::{media_frame_state, media_playback_range};
 use kino_anim::{EvalContext, evaluate_layer};
@@ -24,9 +24,10 @@ use kino_ops::{media_id_from_source, world_matrix_of};
 use kino_platform::helpers::{CutoutEnginesInfo, HelperDiscovery, HelperKind, TrackedBox};
 use kino_schema::{Document, Layer, LayerPin, Scene, SceneTrack};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 use crate::AgentService;
+use crate::file_cache::{cache_key, file_stamp, prune};
+use crate::numbers::round;
 use crate::reach_ops::Reached;
 use crate::surface_track::{self, Followed, Pick};
 
@@ -60,11 +61,6 @@ pub fn help(op_type: &str) -> Option<&'static str> {
         "pose" => crate::pose_op::HELP,
         _ => return None,
     })
-}
-
-pub(crate) fn round(value: f64, places: i32) -> f64 {
-    let scale = 10f64.powi(places);
-    (value * scale).round() / scale
 }
 
 pub(crate) fn label(layer: &Layer) -> &str {
@@ -413,55 +409,6 @@ pub(crate) fn library_file(svc: &AgentService, layer: &Layer) -> Result<(String,
         return Err(missing());
     }
     Ok((id, path))
-}
-
-/// A cache key part for a file: its size and modified time.
-pub(crate) fn file_stamp(path: &Path) -> (u64, u128) {
-    std::fs::metadata(path)
-        .map(|m| {
-            let modified = m
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map_or(0, |d| d.as_millis());
-            (m.len(), modified)
-        })
-        .unwrap_or((0, 0))
-}
-
-/// The hex key for `parts`.
-pub(crate) fn cache_key(parts: &Value) -> String {
-    let digest = Sha256::digest(parts.to_string().as_bytes());
-    digest.iter().take(16).map(|b| format!("{b:02x}")).collect()
-}
-
-/// Deletes the oldest entries of `dir` past `keep`.
-pub(crate) fn prune(dir: &Path, keep: usize) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let mut found: Vec<(std::time::SystemTime, PathBuf)> = entries
-        .flatten()
-        .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
-        .map(|e| {
-            let time = e
-                .metadata()
-                .and_then(|m| m.modified())
-                .unwrap_or(UNIX_EPOCH);
-            (time, e.path())
-        })
-        .collect();
-    if found.len() <= keep {
-        return;
-    }
-    found.sort();
-    for (_, path) in found.iter().take(found.len() - keep) {
-        if path.is_dir() {
-            let _ = std::fs::remove_dir_all(path);
-        } else {
-            let _ = std::fs::remove_file(path);
-        }
-    }
 }
 
 /// The video's size and frame rate from ffprobe.
@@ -1154,6 +1101,9 @@ pub async fn track(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
         notes: vec![note],
     })
 }
+
+#[cfg(test)]
+mod call_tests;
 
 #[cfg(test)]
 mod tests {

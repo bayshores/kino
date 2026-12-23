@@ -1499,3 +1499,6 @@ pub(crate) fn bare_strip_lines(scene: &Scene, codes: &AgentCodes) -> Vec<String>
     }
     lines
 }
+
+#[cfg(test)]
+mod call_tests;

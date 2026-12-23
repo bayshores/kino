@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::AgentService;
+use crate::numbers::{clock, num, round};
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
 /// Limits for sound search results: kept count, max duration in seconds, and peak bar count.
@@ -89,27 +90,6 @@ pub(crate) struct Shape {
     /// CLAP's `{model, vector}` of the sounding stretch, when the model is installed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub embedding: Option<kino_ml::embeddings::StoredEmbedding>,
-}
-
-/// Rounds `value` to `places` decimal places with halves rounded toward +infinity.
-fn round(value: f64, places: i32) -> f64 {
-    let scale = 10f64.powi(places);
-    (value * scale + 0.5).floor() / scale
-}
-
-fn num(value: f64) -> String {
-    crate::board_look::num(value)
-}
-
-/// Formats a duration in seconds as `m:ss` or `h:mm:ss` (e.g. `0:05`, `1:02:03`).
-fn clock(seconds: f64) -> String {
-    let whole = (seconds.max(0.0) + 0.5).floor() as u64;
-    let (hours, minutes, rest) = (whole / 3600, (whole % 3600) / 60, whole % 60);
-    if hours > 0 {
-        format!("{hours}:{minutes:02}:{rest:02}")
-    } else {
-        format!("{minutes}:{rest:02}")
-    }
 }
 
 /// Whitespace runs as one space, at most `most` characters.
@@ -830,7 +810,8 @@ fn measure_sound(
         }
         shape.loudness = crate::ref_heard::file_lufs(&preview);
         let kept = dir.join(format!("{video}.m4a"));
-        fs::rename(&preview, &kept).map_err(|e| format!("its preview could not be kept: {e}"))?;
+        kino_store::atomic::move_into_place(&preview, &kept)
+            .map_err(|e| format!("its preview could not be kept: {e}"))?;
         crate::ref_fetch::prune_clips(&dir, SOUNDS_KEPT_BYTES, &kept);
         Ok(shape)
     })();
@@ -1038,6 +1019,17 @@ pub(crate) async fn import(
     Some(import_found(svc, &data_dir, &id).await)
 }
 
+/// The `file` of a found sound's credit. Until credits kept their kind, only this told it.
+const PREVIEW_FILE: &str = "AAC from YouTube";
+/// The `kind` in the credit of an imported sound effect.
+const EFFECT: &str = "effect";
+
+/// Whether an imported sound's credit says it is a sound effect found here. A song can have the
+/// same video's id.
+pub(crate) fn is_found_effect(credit: &Value) -> bool {
+    credit["kind"] == EFFECT || credit["file"] == PREVIEW_FILE
+}
+
 async fn import_found(
     svc: &AgentService,
     data_dir: &Path,
@@ -1065,7 +1057,8 @@ async fn import_found(
         credit["verified"] = json!(true);
     }
     credit["line"] = json!(line);
-    credit["file"] = json!("AAC from YouTube");
+    credit["file"] = json!(PREVIEW_FILE);
+    credit["kind"] = json!(EFFECT);
     let mut fields = Map::new();
     fields.insert("credit".into(), credit);
     let name: String = format!("{}.m4a", record.title).chars().take(200).collect();
@@ -1084,6 +1077,9 @@ async fn import_found(
     );
     Ok(ToolResponse::ok(json!({ "media": &made.record }), text))
 }
+
+#[cfg(test)]
+mod call_tests;
 
 #[cfg(test)]
 mod tests {

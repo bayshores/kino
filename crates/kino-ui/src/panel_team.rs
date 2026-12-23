@@ -56,14 +56,24 @@ fn shown_swarm(state: &AppState) -> Option<&[SwarmWorkerState]> {
         .map(|s| s.workers.as_slice())
 }
 
-/// How many agents work together now; 0 or 1 is no team.
+/// How many agents work on the open video now. A pause of one agent that rests is no work.
+pub(crate) fn agents_at_work(state: &AppState) -> usize {
+    match active_swarm_count(state) {
+        0 => state.crew.iter().filter(|c| c.working).count(),
+        swarm => swarm,
+    }
+}
+
+/// How many agents Pause and Stop act on, the paused ones too; 0 or 1 is no team.
 pub fn team_size(state: &AppState) -> usize {
     let swarm = active_swarm_count(state);
     if swarm > 0 {
         return swarm;
     }
     if state.show_crew_bar() {
-        state.crew.iter().filter(|c| c.working || c.held).count()
+        // Pause holds every agent at once, also one that rests.
+        let crew = state.crew.iter();
+        crew.filter(|c| c.working || state.held).count()
     } else {
         0
     }
@@ -127,7 +137,7 @@ fn worker_row(state: &AppState, worker: &SwarmWorkerState) -> TeamRow {
 
 fn member_row(state: &AppState, member: &CrewMember) -> TeamRow {
     let key = format!("crew-{}", member.id);
-    let words = if member.held {
+    let words = if state.held {
         "Paused"
     } else if member.working && !member.task_summary.trim().is_empty() {
         member.task_summary.trim()
@@ -148,18 +158,9 @@ fn member_row(state: &AppState, member: &CrewMember) -> TeamRow {
             format!("{}{outcome}: {}", call.verb, call.why.trim())
         }
     }));
-    let hold = if member.held { "Resume" } else { "Pause" };
-    let mut actions = vec![
-        (
-            "Watch",
-            member.watched,
-            DrawerEvent::CrewWatch(member.id.clone()),
-        ),
-        (hold, false, DrawerEvent::CrewHold(member.id.clone())),
-    ];
-    if member.working {
-        actions.push(("Stop", false, DrawerEvent::CrewStop(member.id.clone())));
-    }
+    // The engine pauses and stops everyone at once: the panel's own Pause and Stop do that.
+    let watch = DrawerEvent::CrewWatch(member.id.clone());
+    let actions = vec![("Watch", member.watched, watch)];
     TeamRow {
         title: if role.is_empty() {
             format_agent_label(member.index, state.crew.len())
@@ -167,7 +168,7 @@ fn member_row(state: &AppState, member: &CrewMember) -> TeamRow {
             role_words(role)
         },
         words: words.to_string(),
-        doing: if member.held {
+        doing: if state.held {
             Doing::Waiting
         } else if member.working {
             Doing::Working
@@ -375,6 +376,11 @@ mod tests {
         let rows = team_rows(&state);
         assert_eq!(rows.len(), 4);
         assert_eq!(rows[0].words, "Trimming the graph to 5 seconds");
+        // The engine has one Pause and one Stop for everyone, so a row offers neither.
+        let buttons: Vec<&str> = rows[0].actions.iter().map(|action| action.0).collect();
+        assert_eq!(buttons, ["Watch"]);
+        state.held = true;
+        assert!(team_rows(&state).iter().all(|row| row.words == "Paused"));
         state.crew.truncate(1);
         assert!(team_rows(&state).is_empty());
     }

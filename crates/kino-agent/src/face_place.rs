@@ -25,7 +25,7 @@ pub(crate) fn is_on_face(op: &Map<String, Value>) -> bool {
 }
 
 fn round(value: f64) -> f64 {
-    crate::track_op::round(value, 2)
+    crate::numbers::round(value, 2)
 }
 
 /// The video layer `of` names, in the scene of the placed layers.
@@ -69,13 +69,7 @@ fn known_of(svc: &AgentService, video: &Layer) -> (Option<(f64, f64)>, Value) {
         .zip(number("height"))
         .filter(|(width, height)| *width > 0.0 && *height > 0.0);
     let file = svc.media().media_path(&id);
-    let mut samples = crate::frame_shot_op::saved_samples(&file);
-    if samples.as_array().is_none_or(Vec::is_empty)
-        && let Some(mut kept) = crate::footage_measure::kept_footage(&file)
-    {
-        samples = kept["samples"].take();
-    }
-    (size, samples)
+    (size, crate::frame_shot_op::saved_samples(&file))
 }
 
 pub(crate) async fn apply(
@@ -279,6 +273,9 @@ fn in_group_of(layer: &Layer, layers: &[Layer], ids: &[&str]) -> bool {
     std::iter::successors(parent(layer), |group| parent(group))
         .any(|group| ids.contains(&group.id.as_str()))
 }
+
+#[cfg(test)]
+mod call_tests;
 
 #[cfg(test)]
 mod tests {

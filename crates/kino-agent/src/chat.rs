@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use chrono::{DateTime, Local, Utc};
 use kino_store::{ensure_private_dir, write_atomic};
@@ -19,6 +19,11 @@ use crate::AgentService;
 use crate::crew::fallback_agent_name;
 use crate::providers::{ChatStreamEvent, NoteReceiver, ProviderKind};
 use crate::types::AgentError;
+
+mod queue;
+
+use queue::Sending;
+pub use queue::{MAX_QUEUED_MESSAGES, QueuedClaim, QueuedMessage};
 
 /// Maximum messages persisted per chat thread.
 pub const MAX_MESSAGES_KEPT: usize = 200;
@@ -34,9 +39,6 @@ pub const MAX_CHAT_FOLDERS: usize = 100;
 
 /// Maximum number of idle chat threads cached in memory.
 const MAX_IDLE_CHATS_IN_MEMORY: usize = 20;
-
-/// Maximum queued follow-up prompts kept per chat thread.
-pub const MAX_QUEUED_MESSAGES: usize = 20;
 
 /// Maximum messages included in a dashboard snapshot.
 const SNAPSHOT_MESSAGES_SHOWN: usize = 50;
@@ -182,32 +184,6 @@ pub struct ChatMessage {
     pub project_rev: Option<u64>,
 }
 
-/// A prompt queued by the user to run automatically after the active agent turn ends.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct QueuedMessage {
-    pub id: String,
-    pub text: String,
-    pub at: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub frame_time_ms: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub range_ms: Option<(i64, i64)>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub spot: Option<(i64, i64)>,
-}
-
-impl QueuedMessage {
-    pub fn frame_time_secs(&self) -> Option<f64> {
-        self.frame_time_ms.map(|ms| ms as f64 / 1000.0)
-    }
-
-    pub fn range_secs(&self) -> Option<(f64, f64)> {
-        self.range_ms
-            .map(|(a, b)| (a as f64 / 1000.0, b as f64 / 1000.0))
-    }
-}
-
 /// Full persisted chat thread stored at `<data_dir>/agent/chat/<id>/chat.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -332,6 +308,54 @@ impl ChatThread {
         }
     }
 
+    /// Adds a message with the next free id, and gives a copy of it.
+    fn add_message(&mut self, role: ChatRole, text: &str) -> ChatMessage {
+        let msg = ChatMessage {
+            id: format!("m{}", self.next_message),
+            role,
+            text: truncate_utf8(text, MAX_MESSAGE_BYTES),
+            at: Utc::now().to_rfc3339(),
+            agent_id: None,
+            agent_name: (role == ChatRole::Agent).then(|| fallback_agent_name(0)),
+            mentions: Vec::new(),
+            tool_calls: Vec::new(),
+            project_rev: None,
+        };
+        self.next_message += 1;
+        self.messages.push(msg.clone());
+        msg
+    }
+
+    /// Adds the person's message, and routes the chat to whoever it names.
+    fn add_user_message(
+        &mut self,
+        text: &str,
+        project_rev: Option<u64>,
+    ) -> Result<ChatMessage, AgentError> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(AgentError::InvalidInput(
+                "Chat message text cannot be empty.".to_string(),
+            ));
+        }
+        self.routing = resolve_routing(text, self.app);
+        self.add_message(ChatRole::User, text);
+        let msg = self.messages.last_mut().expect("just added");
+        msg.mentions = self.routing.mentions.clone();
+        msg.project_rev = project_rev;
+        Ok(msg.clone())
+    }
+
+    /// The agent went on, so the calls that ran before are done.
+    fn end_running_tools(&mut self) {
+        for tool in &mut self.live_tools {
+            if tool.finished_at.is_none() && tool.status == "running" {
+                tool.status = "done".to_string();
+                tool.finished_at = Some(Utc::now().to_rfc3339());
+            }
+        }
+    }
+
     fn enforce_bounds(&mut self) {
         if self.messages.len() > MAX_MESSAGES_KEPT {
             let drop_n = self.messages.len() - MAX_MESSAGES_KEPT;
@@ -441,12 +465,39 @@ fn truncate_utf8(text: &str, max_bytes: usize) -> String {
     text[..cut].to_string()
 }
 
+/// Forgets the oldest idle chat when memory holds too many. Its file stays.
+fn trim_threads(threads: &mut HashMap<String, ChatThread>) {
+    if threads.len() > MAX_IDLE_CHATS_IN_MEMORY {
+        let victim = threads
+            .values()
+            .filter(|t| !t.state.is_alive())
+            .min_by(|a, b| a.updated_at.cmp(&b.updated_at))
+            .map(|t| t.id.clone());
+        if let Some(id) = victim {
+            threads.remove(&id);
+        }
+    }
+}
+
+/// Where a changed chat goes.
+enum Keep {
+    /// The chat's file, and memory.
+    Saved,
+    /// Memory only: what a running turn shows, which the end of the turn saves.
+    InMemory,
+    /// Nothing changed.
+    Unchanged,
+}
+
 /// Persistent manager for per-project chat threads, streaming chunks, permissions,
 /// and active Tokio run cancellation handles.
 #[derive(Clone)]
 pub struct ChatManager {
     chat_dir: PathBuf,
     threads: Arc<RwLock<HashMap<String, ChatThread>>>,
+    /// One lock per chat, held while `change_thread` works on it.
+    changing: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
+    sending: Sending,
     active_cancels: Arc<RwLock<HashMap<String, (u64, RunCancelHandle)>>>,
     next_run_id: Arc<AtomicU64>,
 }
@@ -457,6 +508,8 @@ impl ChatManager {
         Self {
             chat_dir: data_dir.as_ref().join("agent").join("chat"),
             threads: Arc::new(RwLock::new(HashMap::new())),
+            changing: Arc::default(),
+            sending: Arc::default(),
             active_cancels: Arc::new(RwLock::new(HashMap::new())),
             next_run_id: Arc::new(AtomicU64::new(1)),
         }
@@ -541,8 +594,11 @@ impl ChatManager {
         let mut parsed: ChatThread = serde_json::from_slice(&bytes)
             .map_err(|e| AgentError::Internal(format!("corrupt chat thread {chat_id}: {e}")))?;
         parsed.enforce_bounds();
-        self.cache_thread(parsed.clone());
-        Ok(Some(parsed))
+        let mut guard = self.threads.write().expect("chat threads lock poisoned");
+        // A change made while the file was read is newer than the file's words.
+        let thread = guard.entry(chat_id.to_string()).or_insert(parsed).clone();
+        trim_threads(&mut guard);
+        Ok(Some(thread))
     }
 
     /// Look up the chat thread linked to `project_id` in its persisted `AgentState`.
@@ -570,11 +626,10 @@ impl ChatManager {
         chat_id: &str,
         project_id: &str,
     ) -> Result<ChatThread, AgentError> {
-        let mut thread = self.require_thread(chat_id)?;
-        thread.project_id = Some(project_id.to_string());
-        thread.updated_at = Utc::now().to_rfc3339();
-        self.save_thread(&thread)?;
-        self.cache_thread(thread.clone());
+        let (thread, ()) = self.change_thread(chat_id, |thread| {
+            thread.project_id = Some(project_id.to_string());
+            Ok((Keep::Saved, ()))
+        })?;
         self.link_project_state(svc, project_id, &thread.id).await?;
         self.emit_chat_event(svc, &thread, None);
         Ok(thread)
@@ -591,39 +646,20 @@ impl ChatManager {
         reset_session: bool,
         system_note: Option<&str>,
     ) -> Result<ChatThread, AgentError> {
-        let mut thread = self.require_thread(thread_id)?;
-        let old_app = thread.app;
-        thread.app = new_provider;
-        thread.routing.target_provider = None;
-        if reset_session || old_app != new_provider {
-            thread.session = None;
-        }
-        let now = Utc::now().to_rfc3339();
-        let mut appended: Option<ChatMessage> = None;
-        if let Some(note) = system_note {
-            let trimmed = note.trim();
-            if !trimmed.is_empty() {
-                let clean = trimmed.replace('\u{2014}', ", ");
-                let msg = ChatMessage {
-                    id: format!("m{}", thread.next_message),
-                    role: ChatRole::System,
-                    text: truncate_utf8(&clean, MAX_MESSAGE_BYTES),
-                    at: now.clone(),
-                    agent_id: None,
-                    agent_name: None,
-                    mentions: Vec::new(),
-                    tool_calls: Vec::new(),
-                    project_rev: None,
-                };
-                thread.next_message += 1;
-                thread.messages.push(msg.clone());
-                appended = Some(msg);
+        let (thread, appended) = self.change_thread(thread_id, |thread| {
+            let old_app = thread.app;
+            thread.app = new_provider;
+            thread.routing.target_provider = None;
+            if reset_session || old_app != new_provider {
+                thread.session = None;
             }
-        }
-        thread.updated_at = now;
-        thread.enforce_bounds();
-        self.save_thread(&thread)?;
-        self.cache_thread(thread.clone());
+            let note = system_note.map(str::trim).filter(|note| !note.is_empty());
+            let appended = note.map(|note| {
+                let clean = note.replace('\u{2014}', ", ");
+                thread.add_message(ChatRole::System, &clean)
+            });
+            Ok((Keep::Saved, appended))
+        })?;
         self.emit_chat_event(svc, &thread, appended.as_ref());
         Ok(thread)
     }
@@ -647,32 +683,9 @@ impl ChatManager {
         text: &str,
         project_rev: Option<u64>,
     ) -> Result<ChatMessage, AgentError> {
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
-            return Err(AgentError::InvalidInput(
-                "Chat message text cannot be empty.".to_string(),
-            ));
-        }
-        let mut thread = self.require_thread(chat_id)?;
-        let routing = resolve_routing(trimmed, thread.app);
-        let msg = ChatMessage {
-            id: format!("m{}", thread.next_message),
-            role: ChatRole::User,
-            text: truncate_utf8(trimmed, MAX_MESSAGE_BYTES),
-            at: Utc::now().to_rfc3339(),
-            agent_id: None,
-            agent_name: None,
-            mentions: routing.mentions.clone(),
-            tool_calls: Vec::new(),
-            project_rev,
-        };
-        thread.next_message += 1;
-        thread.routing = routing;
-        thread.messages.push(msg.clone());
-        thread.updated_at = msg.at.clone();
-        thread.enforce_bounds();
-        self.save_thread(&thread)?;
-        self.cache_thread(thread.clone());
+        let (thread, msg) = self.change_thread(chat_id, |thread| {
+            Ok((Keep::Saved, thread.add_user_message(text, project_rev)?))
+        })?;
         self.emit_chat_event(svc, &thread, Some(&msg));
         Ok(msg)
     }
@@ -687,31 +700,30 @@ impl ChatManager {
         message_id: &str,
     ) -> Result<ChatMessage, AgentError> {
         let _ = self.cancel_run(svc, chat_id);
-        let mut thread = self.require_thread(chat_id)?;
-        let Some(idx) = thread.messages.iter().position(|m| m.id == message_id) else {
-            return Err(AgentError::InvalidInput(format!(
-                "Message \"{message_id}\" was not found in this chat."
-            )));
-        };
-        if thread.messages[idx].role != ChatRole::User {
-            return Err(AgentError::InvalidInput(
-                "Can only rewind to one of your own notes.".to_string(),
-            ));
-        }
-        let removed = thread.messages[idx].clone();
-        thread.messages.truncate(idx);
-        thread.queued.clear();
-        thread.session = None;
-        thread.state = ChatRunState::Idle;
-        thread.active_tool = None;
-        thread.live_tools.clear();
-        thread.run_started_at_ms = None;
-        thread.streaming_words.clear();
-        thread.error = None;
-        thread.last_reply = None;
-        thread.updated_at = Utc::now().to_rfc3339();
-        self.save_thread(&thread)?;
-        self.cache_thread(thread.clone());
+        let (thread, removed) = self.change_thread(chat_id, |thread| {
+            let Some(idx) = thread.messages.iter().position(|m| m.id == message_id) else {
+                return Err(AgentError::InvalidInput(format!(
+                    "Message \"{message_id}\" was not found in this chat."
+                )));
+            };
+            if thread.messages[idx].role != ChatRole::User {
+                return Err(AgentError::InvalidInput(
+                    "Can only rewind to one of your own notes.".to_string(),
+                ));
+            }
+            let removed = thread.messages[idx].clone();
+            thread.messages.truncate(idx);
+            thread.queued.clear();
+            thread.session = None;
+            thread.state = ChatRunState::Idle;
+            thread.active_tool = None;
+            thread.live_tools.clear();
+            thread.run_started_at_ms = None;
+            thread.streaming_words.clear();
+            thread.error = None;
+            thread.last_reply = None;
+            Ok((Keep::Saved, removed))
+        })?;
         self.emit_chat_event(svc, &thread, None);
         Ok(removed)
     }
@@ -726,93 +738,21 @@ impl ChatManager {
         agent_name: Option<&str>,
         tool_calls: Vec<ToolCallSummary>,
     ) -> Result<ChatMessage, AgentError> {
-        let mut thread = self.require_thread(chat_id)?;
-        let resolved_name = agent_name
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned)
-            .unwrap_or_else(|| fallback_agent_name(0));
-        let msg = ChatMessage {
-            id: format!("m{}", thread.next_message),
-            role: ChatRole::Agent,
-            text: truncate_utf8(text, MAX_MESSAGE_BYTES),
-            at: Utc::now().to_rfc3339(),
-            agent_id: agent_id.map(ToOwned::to_owned),
-            agent_name: Some(resolved_name),
-            mentions: Vec::new(),
-            tool_calls,
-            project_rev: None,
-        };
-        thread.next_message += 1;
-        thread.streaming_words.clear();
-        thread.messages.push(msg.clone());
-        thread.updated_at = msg.at.clone();
-        thread.enforce_bounds();
-        self.save_thread(&thread)?;
-        self.cache_thread(thread.clone());
+        let name = agent_name.map(str::trim).filter(|s| !s.is_empty());
+        let (thread, msg) = self.change_thread(chat_id, |thread| {
+            thread.streaming_words.clear();
+            thread.add_message(ChatRole::Agent, text);
+            let msg = thread.messages.last_mut().expect("just added");
+            msg.agent_id = agent_id.map(ToOwned::to_owned);
+            if let Some(name) = name {
+                msg.agent_name = Some(name.to_string());
+            }
+            msg.tool_calls = tool_calls;
+            let msg = msg.clone();
+            Ok((Keep::Saved, msg))
+        })?;
         self.emit_chat_event(svc, &thread, Some(&msg));
         Ok(msg)
-    }
-
-    /// Enqueue a prompt to run automatically after the current agent turn finishes.
-    pub fn enqueue_message(
-        &self,
-        svc: &AgentService,
-        chat_id: &str,
-        text: &str,
-        frame_time: Option<f64>,
-        range: Option<(f64, f64)>,
-        spot: Option<(i64, i64)>,
-    ) -> Result<QueuedMessage, AgentError> {
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
-            return Err(AgentError::InvalidInput(
-                "Queued message cannot be empty.".to_string(),
-            ));
-        }
-        let mut thread = self.require_thread(chat_id)?;
-        if thread.queued.len() >= MAX_QUEUED_MESSAGES {
-            return Err(AgentError::InvalidInput(format!(
-                "{MAX_QUEUED_MESSAGES} messages are already waiting. Send or remove one first."
-            )));
-        }
-        let item = QueuedMessage {
-            id: format!("q{}", thread.next_queued),
-            text: truncate_utf8(trimmed, MAX_MESSAGE_BYTES),
-            at: Utc::now().to_rfc3339(),
-            frame_time_ms: frame_time.map(|t| (t * 1000.0).round() as i64),
-            range_ms: range
-                .map(|(a, b)| ((a * 1000.0).round() as i64, (b * 1000.0).round() as i64)),
-            spot,
-        };
-        thread.next_queued += 1;
-        thread.queued.push(item.clone());
-        thread.updated_at = Utc::now().to_rfc3339();
-        thread.enforce_bounds();
-        self.save_thread(&thread)?;
-        self.cache_thread(thread.clone());
-        self.emit_chat_event(svc, &thread, None);
-        Ok(item)
-    }
-
-    /// Remove and return a specific queued prompt by id: the person took it out, or it was sent.
-    /// A sender saves the message in the chat first, so that a failure never loses it.
-    pub fn remove_queued(
-        &self,
-        svc: &AgentService,
-        chat_id: &str,
-        queued_id: &str,
-    ) -> Result<Option<QueuedMessage>, AgentError> {
-        let mut thread = self.require_thread(chat_id)?;
-        let Some(idx) = thread.queued.iter().position(|q| q.id == queued_id) else {
-            return Ok(None);
-        };
-        let item = thread.queued.remove(idx);
-        thread.updated_at = Utc::now().to_rfc3339();
-        self.save_thread(&thread)?;
-        self.cache_thread(thread.clone());
-        self.emit_chat_event(svc, &thread, None);
-        Ok(Some(item))
     }
 
     /// Register a new active provider run and return a Tokio cancellation receiver.
@@ -831,7 +771,7 @@ impl ChatManager {
         svc: &AgentService,
         chat_id: &str,
     ) -> Result<(u64, watch::Receiver<bool>), AgentError> {
-        let mut thread = self.require_thread(chat_id)?;
+        self.require_thread(chat_id)?;
         let run_id = self.next_run_id.fetch_add(1, Ordering::Relaxed);
         let (handle, rx) = RunCancelHandle::new();
         {
@@ -843,15 +783,15 @@ impl ChatManager {
                 prev.cancel();
             }
         }
-        thread.state = ChatRunState::Starting;
-        thread.error = None;
-        thread.active_tool = None;
-        thread.live_tools.clear();
-        thread.run_started_at_ms = Some(Utc::now().timestamp_millis());
-        thread.streaming_words.clear();
-        thread.updated_at = Utc::now().to_rfc3339();
-        self.save_thread(&thread)?;
-        self.cache_thread(thread.clone());
+        let (thread, ()) = self.change_thread(chat_id, |thread| {
+            thread.state = ChatRunState::Starting;
+            thread.error = None;
+            thread.active_tool = None;
+            thread.live_tools.clear();
+            thread.run_started_at_ms = Some(Utc::now().timestamp_millis());
+            thread.streaming_words.clear();
+            Ok((Keep::Saved, ()))
+        })?;
         self.emit_chat_event(svc, &thread, None);
         Ok((run_id, rx))
     }
@@ -907,17 +847,17 @@ impl ChatManager {
         };
         if let Some(handle) = cancelled_handle {
             handle.cancel();
-            if let Some(mut thread) = self.load_thread(chat_id)? {
-                thread.state = ChatRunState::Cancelled;
-                thread.active_tool = None;
-                let reached = calls_reaching_protected_places(&thread.live_tools);
-                keep_reached_calls(&mut thread.messages, reached);
-                thread.live_tools.clear();
-                thread.run_started_at_ms = None;
-                thread.streaming_words.clear();
-                thread.updated_at = Utc::now().to_rfc3339();
-                self.save_thread(&thread)?;
-                self.cache_thread(thread.clone());
+            if self.load_thread(chat_id)?.is_some() {
+                let (thread, ()) = self.change_thread(chat_id, |thread| {
+                    thread.state = ChatRunState::Cancelled;
+                    thread.active_tool = None;
+                    let reached = calls_reaching_protected_places(&thread.live_tools);
+                    keep_reached_calls(&mut thread.messages, reached);
+                    thread.live_tools.clear();
+                    thread.run_started_at_ms = None;
+                    thread.streaming_words.clear();
+                    Ok((Keep::Saved, ()))
+                })?;
                 self.emit_chat_event(svc, &thread, None);
             }
             Ok(true)
@@ -945,30 +885,23 @@ impl ChatManager {
         if delta.is_empty() {
             return Ok(());
         }
-        let mut thread = self.require_thread(chat_id)?;
-        thread.state = ChatRunState::Running;
-        let now = Utc::now().to_rfc3339();
-        for tool in &mut thread.live_tools {
-            if tool.finished_at.is_none() && tool.status == "running" {
-                tool.status = "done".to_string();
-                tool.finished_at = Some(now.clone());
+        let (thread, ()) = self.change_thread(chat_id, |thread| {
+            thread.state = ChatRunState::Running;
+            thread.end_running_tools();
+            thread.streaming_words.push_str(delta);
+            if thread.streaming_words.len() > MAX_MESSAGE_BYTES {
+                let drop_to = thread
+                    .streaming_words
+                    .ceil_char_boundary(thread.streaming_words.len() - MAX_MESSAGE_BYTES);
+                thread.streaming_words.drain(..drop_to);
             }
-        }
-        thread.streaming_words.push_str(delta);
-        if thread.streaming_words.len() > MAX_MESSAGE_BYTES {
-            let drop_to = thread
-                .streaming_words
-                .ceil_char_boundary(thread.streaming_words.len() - MAX_MESSAGE_BYTES);
-            thread.streaming_words.drain(..drop_to);
-        }
-        let project_id = thread.project_id.clone();
-        let words = thread.streaming_words.clone();
-        self.cache_thread(thread);
+            Ok((Keep::InMemory, ()))
+        })?;
         svc.emit_event(json!({
             "type": "chat-words",
-            "projectId": project_id,
+            "projectId": thread.project_id,
             "id": chat_id,
-            "words": words,
+            "words": thread.streaming_words,
         }));
         Ok(())
     }
@@ -981,26 +914,20 @@ impl ChatManager {
         summary: ToolCallSummary,
     ) -> Result<(), AgentError> {
         const MAX_LIVE_TOOLS: usize = 32;
-        let mut thread = self.require_thread(chat_id)?;
-        thread.state = ChatRunState::Running;
-        thread.active_tool = Some(summary.name.clone());
-        let now = Utc::now().to_rfc3339();
-        for prev in &mut thread.live_tools {
-            if prev.finished_at.is_none() && prev.status == "running" {
-                prev.status = "done".to_string();
-                prev.finished_at = Some(now.clone());
+        let (thread, ()) = self.change_thread(chat_id, |thread| {
+            thread.state = ChatRunState::Running;
+            thread.active_tool = Some(summary.name.clone());
+            thread.end_running_tools();
+            thread.live_tools.push(summary.clone());
+            if thread.live_tools.len() > MAX_LIVE_TOOLS {
+                let excess = thread.live_tools.len() - MAX_LIVE_TOOLS;
+                thread.live_tools.drain(..excess);
             }
-        }
-        thread.live_tools.push(summary.clone());
-        if thread.live_tools.len() > MAX_LIVE_TOOLS {
-            let excess = thread.live_tools.len() - MAX_LIVE_TOOLS;
-            thread.live_tools.drain(..excess);
-        }
-        let project_id = thread.project_id.clone();
-        self.cache_thread(thread);
+            Ok((Keep::InMemory, ()))
+        })?;
         svc.emit_event(json!({
             "type": "chat-tool",
-            "projectId": project_id,
+            "projectId": thread.project_id,
             "id": chat_id,
             "tool": summary,
         }));
@@ -1014,32 +941,21 @@ impl ChatManager {
         chat_id: &str,
         ok: bool,
     ) -> Result<(), AgentError> {
-        let mut thread = self.require_thread(chat_id)?;
-        let now = Utc::now().to_rfc3339();
-        let mut changed = false;
-        if let Some(last) = thread
-            .live_tools
-            .iter_mut()
-            .rev()
-            .find(|t| t.finished_at.is_none() && t.status == "running")
-        {
-            last.status = if ok {
-                "done".to_string()
-            } else {
-                "failed".to_string()
-            };
-            last.finished_at = Some(now);
-            changed = true;
-        }
-        if thread.active_tool.take().is_some() {
-            changed = true;
-        }
-        let project_id = thread.project_id.clone();
-        self.cache_thread(thread);
+        let (thread, changed) = self.change_thread(chat_id, |thread| {
+            let running = (thread.live_tools.iter_mut().rev())
+                .find(|t| t.finished_at.is_none() && t.status == "running");
+            let mut changed = running.is_some();
+            if let Some(last) = running {
+                last.status = if ok { "done" } else { "failed" }.to_string();
+                last.finished_at = Some(Utc::now().to_rfc3339());
+            }
+            changed |= thread.active_tool.take().is_some();
+            Ok((Keep::InMemory, changed))
+        })?;
         if changed {
             svc.emit_event(json!({
                 "type": "chat-tool",
-                "projectId": project_id,
+                "projectId": thread.project_id,
                 "id": chat_id,
                 "done": true,
                 "ok": ok,
@@ -1051,19 +967,21 @@ impl ChatManager {
     /// Transition a `Starting` thread to `Running` when thinking tokens begin, so the UI stops
     /// showing "Starting..." as soon as the model is actively reasoning.
     pub fn mark_thinking(&self, svc: &AgentService, chat_id: &str) -> Result<(), AgentError> {
-        let mut thread = self.require_thread(chat_id)?;
-        if thread.state != ChatRunState::Starting {
-            return Ok(());
+        let (thread, changed) = self.change_thread(chat_id, |thread| {
+            if thread.state != ChatRunState::Starting {
+                return Ok((Keep::Unchanged, false));
+            }
+            thread.state = ChatRunState::Running;
+            Ok((Keep::InMemory, true))
+        })?;
+        if changed {
+            svc.emit_event(json!({
+                "type": "chat-state",
+                "projectId": thread.project_id,
+                "id": chat_id,
+                "state": "running",
+            }));
         }
-        thread.state = ChatRunState::Running;
-        let project_id = thread.project_id.clone();
-        self.cache_thread(thread);
-        svc.emit_event(json!({
-            "type": "chat-state",
-            "projectId": project_id,
-            "id": chat_id,
-            "state": "running",
-        }));
         Ok(())
     }
 
@@ -1076,23 +994,22 @@ impl ChatManager {
         kind: &str,
         summary: &str,
     ) -> Result<PermissionRecord, AgentError> {
-        let mut thread = self.require_thread(chat_id)?;
-        let record = PermissionRecord {
-            id: format!("perm-{}", thread.next_permission),
-            tool_name: tool_name.to_string(),
-            kind: kind.to_string(),
-            summary: summary.to_string(),
-            status: PermissionStatus::Pending,
-            always: false,
-            requested_at: Utc::now().to_rfc3339(),
-            resolved_at: None,
-            note: None,
-        };
-        thread.next_permission += 1;
-        thread.permissions.push(record.clone());
-        thread.updated_at = record.requested_at.clone();
-        self.save_thread(&thread)?;
-        self.cache_thread(thread.clone());
+        let (thread, record) = self.change_thread(chat_id, |thread| {
+            let record = PermissionRecord {
+                id: format!("perm-{}", thread.next_permission),
+                tool_name: tool_name.to_string(),
+                kind: kind.to_string(),
+                summary: summary.to_string(),
+                status: PermissionStatus::Pending,
+                always: false,
+                requested_at: Utc::now().to_rfc3339(),
+                resolved_at: None,
+                note: None,
+            };
+            thread.next_permission += 1;
+            thread.permissions.push(record.clone());
+            Ok((Keep::Saved, record))
+        })?;
         svc.emit_event(json!({
             "type": "chat-permission",
             "projectId": thread.project_id,
@@ -1112,27 +1029,24 @@ impl ChatManager {
         always: bool,
         note: Option<&str>,
     ) -> Result<PermissionRecord, AgentError> {
-        let mut thread = self.require_thread(chat_id)?;
-        let now = Utc::now().to_rfc3339();
-        let record = thread
-            .permissions
-            .iter_mut()
-            .find(|p| p.id == permission_id)
-            .ok_or_else(|| {
-                AgentError::NotFound(format!("Permission \"{permission_id}\" was not found."))
-            })?;
-        record.status = if approved {
-            PermissionStatus::Approved
-        } else {
-            PermissionStatus::Denied
-        };
-        record.always = always;
-        record.resolved_at = Some(now.clone());
-        record.note = note.map(ToOwned::to_owned);
-        let updated = record.clone();
-        thread.updated_at = now;
-        self.save_thread(&thread)?;
-        self.cache_thread(thread.clone());
+        let (thread, updated) = self.change_thread(chat_id, |thread| {
+            let record = thread
+                .permissions
+                .iter_mut()
+                .find(|p| p.id == permission_id)
+                .ok_or_else(|| {
+                    AgentError::NotFound(format!("Permission \"{permission_id}\" was not found."))
+                })?;
+            record.status = if approved {
+                PermissionStatus::Approved
+            } else {
+                PermissionStatus::Denied
+            };
+            record.always = always;
+            record.resolved_at = Some(Utc::now().to_rfc3339());
+            record.note = note.map(ToOwned::to_owned);
+            Ok((Keep::Saved, record.clone()))
+        })?;
         svc.emit_event(json!({
             "type": "chat-permission",
             "projectId": thread.project_id,
@@ -1181,13 +1095,13 @@ impl ChatManager {
     ) -> Result<(), AgentError> {
         match event {
             ChatStreamEvent::Session { id } => {
-                let mut thread = self.require_thread(chat_id)?;
-                if thread.session.as_deref() != Some(id.as_str()) {
+                self.change_thread(chat_id, |thread| {
+                    if thread.session.as_ref() == Some(id) {
+                        return Ok((Keep::Unchanged, ()));
+                    }
                     thread.session = Some(id.clone());
-                    thread.updated_at = Utc::now().to_rfc3339();
-                    self.save_thread(&thread)?;
-                    self.cache_thread(thread);
-                }
+                    Ok((Keep::Saved, ()))
+                })?;
                 // The app is open: nothing is starting any more.
                 self.mark_thinking(svc, chat_id)?;
             }
@@ -1237,9 +1151,10 @@ impl ChatManager {
                 )?;
             }
             ChatStreamEvent::Problem { text } => {
-                let mut thread = self.require_thread(chat_id)?;
-                thread.error = Some(text.clone());
-                self.cache_thread(thread);
+                self.change_thread(chat_id, |thread| {
+                    thread.error = Some(text.clone());
+                    Ok((Keep::InMemory, ()))
+                })?;
             }
             ChatStreamEvent::End {
                 ok, text, error, ..
@@ -1314,59 +1229,39 @@ impl ChatManager {
         reply: Option<&str>,
         error: Option<&str>,
     ) -> Result<ChatThread, AgentError> {
-        let mut thread = self.require_thread(chat_id)?;
-        let was_cancelled = thread.state == ChatRunState::Cancelled;
-        thread.state = if was_cancelled {
-            ChatRunState::Cancelled
-        } else if ok {
-            ChatRunState::Ended
-        } else {
-            ChatRunState::Failed
-        };
-        thread.active_tool = None;
-        let reached = calls_reaching_protected_places(&thread.live_tools);
-        thread.live_tools.clear();
-        thread.run_started_at_ms = None;
-        thread.streaming_words.clear();
-        thread.error = if ok || was_cancelled {
-            None
-        } else {
-            error.map(ToOwned::to_owned)
-        };
-        let mut appended: Option<ChatMessage> = None;
-        if ok
-            && let Some(text) = reply
-            && !text.trim().is_empty()
-        {
-            thread.last_reply = Some(truncate_utf8(text, MAX_MESSAGE_BYTES));
-            let same_as_last = thread.messages.last().is_some_and(|m| {
-                m.role == ChatRole::Agent && m.text == truncate_utf8(text, MAX_MESSAGE_BYTES)
-            });
-            if !same_as_last {
-                let msg = ChatMessage {
-                    id: format!("m{}", thread.next_message),
-                    role: ChatRole::Agent,
-                    text: truncate_utf8(text, MAX_MESSAGE_BYTES),
-                    at: Utc::now().to_rfc3339(),
-                    agent_id: None,
-                    agent_name: Some(fallback_agent_name(0)),
-                    mentions: Vec::new(),
-                    tool_calls: Vec::new(),
-                    project_rev: None,
-                };
-                thread.next_message += 1;
-                thread.messages.push(msg.clone());
-                appended = Some(msg);
+        let reply = reply.filter(|text| ok && !text.trim().is_empty());
+        let (thread, appended) = self.change_thread(chat_id, |thread| {
+            let was_cancelled = thread.state == ChatRunState::Cancelled;
+            thread.state = if was_cancelled {
+                ChatRunState::Cancelled
+            } else if ok {
+                ChatRunState::Ended
+            } else {
+                ChatRunState::Failed
+            };
+            thread.active_tool = None;
+            let reached = calls_reaching_protected_places(&thread.live_tools);
+            thread.live_tools.clear();
+            thread.run_started_at_ms = None;
+            thread.streaming_words.clear();
+            thread.error = error
+                .filter(|_| !ok && !was_cancelled)
+                .map(ToOwned::to_owned);
+            let mut appended: Option<ChatMessage> = None;
+            if let Some(text) = reply {
+                let text = truncate_utf8(text, MAX_MESSAGE_BYTES);
+                let last = thread.messages.last();
+                if !last.is_some_and(|m| m.role == ChatRole::Agent && m.text == text) {
+                    appended = Some(thread.add_message(ChatRole::Agent, &text));
+                }
+                thread.last_reply = Some(text);
             }
-        }
-        keep_reached_calls(&mut thread.messages, reached);
-        if !ok && error.is_some_and(|e| e.contains("could not find this chat")) {
-            thread.session = None;
-        }
-        thread.updated_at = Utc::now().to_rfc3339();
-        thread.enforce_bounds();
-        self.save_thread(&thread)?;
-        self.cache_thread(thread.clone());
+            keep_reached_calls(&mut thread.messages, reached);
+            if !ok && error.is_some_and(|e| e.contains("could not find this chat")) {
+                thread.session = None;
+            }
+            Ok((Keep::Saved, appended))
+        })?;
         self.emit_chat_event(svc, &thread, appended.as_ref());
         Ok(thread)
     }
@@ -1403,6 +1298,38 @@ impl ChatManager {
         })
     }
 
+    /// The only way to change a chat: reads it, changes it and keeps it under the chat's own lock,
+    /// so two changes at once are both kept. `change` works on the newest chat and says where the
+    /// result goes; after an error nothing is kept. It must not change the same chat again inside.
+    fn change_thread<T>(
+        &self,
+        chat_id: &str,
+        change: impl FnOnce(&mut ChatThread) -> Result<(Keep, T), AgentError>,
+    ) -> Result<(ChatThread, T), AgentError> {
+        let lock = {
+            let mut changing = self.changing.lock().expect("chat locks poisoned");
+            if changing.len() >= MAX_IDLE_CHATS_IN_MEMORY && !changing.contains_key(chat_id) {
+                // Only the map holds a lock that nobody uses.
+                changing.retain(|_, lock| Arc::strong_count(lock) > 1);
+            }
+            Arc::clone(changing.entry(chat_id.to_string()).or_default())
+        };
+        let _changing = lock.lock().expect("chat lock poisoned");
+        let mut thread = self.require_thread(chat_id)?;
+        let (keep, answer) = change(&mut thread)?;
+        match keep {
+            Keep::Saved => {
+                thread.updated_at = Utc::now().to_rfc3339();
+                thread.enforce_bounds();
+                self.save_thread(&thread)?;
+                self.cache_thread(thread.clone());
+            }
+            Keep::InMemory => self.cache_thread(thread.clone()),
+            Keep::Unchanged => {}
+        }
+        Ok((thread, answer))
+    }
+
     fn save_thread(&self, thread: &ChatThread) -> Result<(), AgentError> {
         let folder = self.thread_folder(&thread.id);
         ensure_private_dir(&folder)?;
@@ -1415,16 +1342,7 @@ impl ChatManager {
     fn cache_thread(&self, thread: ChatThread) {
         let mut guard = self.threads.write().expect("chat threads lock poisoned");
         guard.insert(thread.id.clone(), thread);
-        if guard.len() > MAX_IDLE_CHATS_IN_MEMORY {
-            let victim = guard
-                .values()
-                .filter(|t| !t.state.is_alive())
-                .min_by(|a, b| a.updated_at.cmp(&b.updated_at))
-                .map(|t| t.id.clone());
-            if let Some(id) = victim {
-                guard.remove(&id);
-            }
-        }
+        trim_threads(&mut guard);
     }
 
     fn trim_disk_folders(&self) {
@@ -1608,6 +1526,46 @@ mod tests {
         assert_eq!(reloaded.permissions.len(), 1);
         assert_eq!(reloaded.permissions[0].status, PermissionStatus::Approved);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn changes_made_at_the_same_time_are_all_kept() {
+        let dir = std::env::temp_dir().join(format!("kino-chat-at-once-{}", Uuid::new_v4()));
+        let svc = AgentService::open(ServiceConfig::new(&dir)).expect("open service");
+        let mgr = ChatManager::new(&dir);
+        let thread = mgr
+            .create_thread(&svc, ProviderKind::ClaudeCode, None)
+            .await
+            .expect("create thread");
+        std::thread::scope(|s| {
+            for n in 0..8 {
+                let (mgr, svc, id) = (&mgr, &svc, &thread.id);
+                s.spawn(move || {
+                    for _ in 0..2 {
+                        mgr.append_user_message(svc, id, &format!("note {n}"))
+                            .expect("append");
+                        mgr.enqueue_message(svc, id, &format!("later {n}"), None, None, None)
+                            .expect("queue");
+                        mgr.push_stream_chunk(svc, id, "a").expect("a word");
+                    }
+                });
+            }
+        });
+        let now = mgr.load_thread(&thread.id).expect("read").expect("thread");
+        assert_eq!(
+            (
+                now.messages.len(),
+                now.queued.len(),
+                now.streaming_words.len()
+            ),
+            (16, 16, 16)
+        );
+        let saved = ChatManager::new(&dir).load_thread(&thread.id);
+        let saved = saved.expect("read").expect("thread");
+        assert_eq!((saved.messages.len(), saved.queued.len()), (16, 16));
+        let ids: std::collections::HashSet<_> = saved.messages.iter().map(|m| &m.id).collect();
+        assert_eq!(ids.len(), 16, "no two messages share an id");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
