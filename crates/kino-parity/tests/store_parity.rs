@@ -1,29 +1,23 @@
 //! End-to-end frozen-fixture parity tests for `kino-store` + `kino-ops`:
 //! legacy workspace load/mutate/ops/receipts/on-disk schema round-trip,
-//! 3-way stale merge parity against the frozen canonical output,
-//! and O(1) perf-budget verification against `crates/kino-store/tests/fixtures/perf-budget.json`.
+//! and 3-way stale merge parity against the frozen canonical output.
+//! What a call may cost is checked in `call_budget.rs`.
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use kino_ops::{OperationContext, apply_operations};
 use kino_parity::{assert_json_approx_eq, read_fixture_json, repo_root};
-use kino_schema::{LayerType, create_document, create_layer_with_id, create_scene_with_id};
 use kino_store::tokio::runtime::Runtime;
 use kino_store::{
-    AgentStateStore, ApplyOperationsInput, CommentActor, NewCommentInput, PerfSnapshot,
-    ProjectStore, SaveEasingInput, StoreError, UpdateProjectOptions, current_turn,
-    global_perf_counters,
+    ApplyOperationsInput, CommentActor, NewCommentInput, ProjectStore, SaveEasingInput, StoreError,
+    UpdateProjectOptions,
 };
 use serde_json::{Value, json};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-static PERF_COUNTER_GUARD: Mutex<()> = Mutex::new(());
-
 struct TempDir(PathBuf);
 
 impl TempDir {
@@ -74,7 +68,6 @@ fn copy_legacy_fixture(src: &Path, dst: &Path) {
 
 #[test]
 fn store_legacy_rust_roundtrip_with_ops_and_receipts() {
-    let _guard = PERF_COUNTER_GUARD.lock().unwrap_or_else(|e| e.into_inner());
     let rt = build_rt();
     let temp = TempDir::new("kino-parity-store-roundtrip");
 
@@ -289,7 +282,6 @@ fn store_legacy_rust_roundtrip_with_ops_and_receipts() {
 
 #[test]
 fn store_three_way_merge_parity_with_frozen_fixture() {
-    let _guard = PERF_COUNTER_GUARD.lock().unwrap_or_else(|e| e.into_inner());
     let rt = build_rt();
     let rust_temp = TempDir::new("kino-parity-merge-rust");
 
@@ -346,170 +338,4 @@ fn store_three_way_merge_parity_with_frozen_fixture() {
 
     assert_json_approx_eq(expected_res, &rust_res, 1e-6, "store_3way_merge")
         .expect("store 3-way merge parity against frozen fixture");
-}
-
-#[test]
-fn store_perf_budget_parity_against_kino_json() {
-    let _guard = PERF_COUNTER_GUARD.lock().unwrap_or_else(|e| e.into_inner());
-    let rt = build_rt();
-    let budget_path = repo_root().join("crates/kino-store/tests/fixtures/perf-budget.json");
-    let raw = fs::read_to_string(&budget_path)
-        .expect("read crates/kino-store/tests/fixtures/perf-budget.json");
-    let budget: Value = serde_json::from_str(&raw).expect("parse perf-budget.json");
-    let calls_budget = budget["calls"].as_object().expect("budget.calls object");
-
-    let measure = |project_count: usize| -> BTreeMap<String, PerfSnapshot> {
-        rt.block_on(async {
-            let temp = TempDir::new("kino-parity-perf-budget");
-            let store = ProjectStore::open(&temp.0).expect("open store");
-            let agent_state = AgentStateStore::new(&temp.0);
-
-            for i in 0..project_count {
-                let mut doc = create_document();
-                doc.id = format!("p{i}");
-                doc.name = format!("p{i}");
-                let mut scene = create_scene_with_id("s1");
-                scene.duration = 4.0;
-                let mut rect = create_layer_with_id(LayerType::Rectangle, "box");
-                rect.name = "box".to_string();
-                rect.x = 100.0;
-                rect.y = 200.0;
-                rect.width = 200.0;
-                rect.height = 200.0;
-                scene.layers = vec![rect];
-                doc.scenes = vec![scene];
-                store.create_project(doc, None).await.expect("create");
-            }
-
-            // Warmup to establish cached store + agent state.
-            let _ = store.get_project("p0").await.expect("warmup get");
-            agent_state
-                .update("p0", |st| {
-                    let turn = current_turn(st, 1_700_000_000_000);
-                    turn.calls += 1;
-                })
-                .await
-                .expect("warmup state");
-
-            let counters = global_perf_counters();
-            let mut out = BTreeMap::new();
-
-            // status
-            let before = counters.snapshot();
-            let _ = store.get_project("p0").await.expect("status get");
-            let _ = store.list_projects().await.expect("status list");
-            agent_state.update("p0", |_| {}).await.expect("noop state");
-            agent_state
-                .update("p0", |st| {
-                    current_turn(st, 1_700_000_001_000).calls += 1;
-                })
-                .await
-                .expect("status state");
-            out.insert("status".to_string(), counters.snapshot().delta(&before));
-
-            // inspect
-            let before = counters.snapshot();
-            let _ = store.get_project_readonly("p0").await.expect("inspect get");
-            agent_state
-                .update("p0", |st| {
-                    current_turn(st, 1_700_000_002_000).calls += 1;
-                })
-                .await
-                .expect("inspect state");
-            out.insert("inspect".to_string(), counters.snapshot().delta(&before));
-
-            // edit (via real kino_ops::apply_operations)
-            let before = counters.snapshot();
-            let p0 = store
-                .get_project("p0")
-                .await
-                .expect("edit get")
-                .expect("p0");
-            let ops = vec![json!({
-                "type": "update_layer",
-                "sceneId": "s1",
-                "layerId": "box",
-                "properties": { "x": 180.0 }
-            })];
-            let applied = apply_operations(&p0.document, &ops, &OperationContext::default())
-                .expect("apply edit op");
-            store
-                .update_project(
-                    "p0",
-                    applied.document,
-                    p0.revision,
-                    UpdateProjectOptions::default(),
-                )
-                .await
-                .expect("edit update");
-            agent_state
-                .update("p0", |st| {
-                    current_turn(st, 1_700_000_003_000).calls += 1;
-                })
-                .await
-                .expect("edit state");
-            out.insert("edit".to_string(), counters.snapshot().delta(&before));
-
-            out
-        })
-    };
-
-    let costs_1 = measure(1);
-    let costs_20 = measure(20);
-
-    for call in ["status", "inspect", "edit"] {
-        let c1 = &costs_1[call];
-        let c20 = &costs_20[call];
-        assert_eq!(
-            (
-                c1.store_parses,
-                c1.store_writes,
-                c1.store_document_texts,
-                c1.state_writes,
-                c1.font_registries_built
-            ),
-            (
-                c20.store_parses,
-                c20.store_writes,
-                c20.store_document_texts,
-                c20.state_writes,
-                c20.font_registries_built
-            ),
-            "O(1) store invariant violated for `{call}`: 1-project={c1:?} vs 20-project={c20:?}"
-        );
-
-        let b = calls_budget
-            .get(call)
-            .unwrap_or_else(|| panic!("missing `{call}` in perf-budget.json"));
-        assert!(
-            c20.store_parses <= b["storeParses"].as_u64().unwrap(),
-            "{call}: storeParses {} > budget {}",
-            c20.store_parses,
-            b["storeParses"]
-        );
-        assert!(
-            c20.store_writes <= b["storeWrites"].as_u64().unwrap(),
-            "{call}: storeWrites {} > budget {}",
-            c20.store_writes,
-            b["storeWrites"]
-        );
-        assert!(
-            c20.store_document_texts <= b["storeDocumentTexts"].as_u64().unwrap(),
-            "{call}: storeDocumentTexts {} > budget {}",
-            c20.store_document_texts,
-            b["storeDocumentTexts"]
-        );
-        assert!(
-            c20.state_writes <= b["stateWrites"].as_u64().unwrap(),
-            "{call}: stateWrites {} > budget {}",
-            c20.state_writes,
-            b["stateWrites"]
-        );
-        assert!(
-            c20.font_registries_built <= b["fontRegistriesBuilt"].as_u64().unwrap(),
-            "{call}: fontRegistriesBuilt {} > budget {}",
-            c20.font_registries_built,
-            b["fontRegistriesBuilt"]
-        );
-    }
 }

@@ -2507,7 +2507,6 @@ mod tests {
 
     #[tokio::test]
     async fn look_video_renders_and_reuses_cached_mp4_and_review_skips_pngs() {
-        let _perf = crate::tests::perf_gate().read().await;
         let dir = std::env::temp_dir().join(format!("kino-look-video-{}", uuid::Uuid::new_v4()));
         let svc = AgentService::open(ServiceConfig::new(&dir)).expect("open service");
         let created = svc

@@ -59,7 +59,7 @@ pub use media::{
     is_sidecar_of, is_valid_media_id, media_allowed_in, parse_media_source, record_project_use,
     released_media_record,
 };
-pub use perf::{PerfCounters, PerfSnapshot, global_perf_counters};
+pub use perf::{OwnCounters, PerfCounters, PerfSnapshot, global_perf_counters};
 pub use pieces::{
     ExportPieceResult, ImportPieceResult, PieceFileLimits, PieceMediaCheck, PieceStore,
     SavePieceInput, StoredPiece, piece_line,

@@ -3296,7 +3296,6 @@ mod tests {
 
     #[tokio::test]
     async fn record_house_memory_writes_signatures_and_steers_subsequent_proposals() {
-        let _perf = crate::tests::perf_gate().read().await;
         let root = std::env::temp_dir().join(format!("kino-house-recall-{}", Uuid::new_v4()));
         let svc =
             AgentService::open(crate::types::ServiceConfig::new(root.clone())).expect("service");
@@ -3566,7 +3565,6 @@ mod tests {
 
     #[tokio::test]
     async fn render_action_queue_lists_jobs_without_starting_a_new_render() {
-        let _perf = crate::tests::perf_gate().read().await;
         let root = std::env::temp_dir().join(format!("kino-render-queue-{}", Uuid::new_v4()));
         let svc =
             AgentService::open(crate::types::ServiceConfig::new(root.clone())).expect("service");
@@ -3660,7 +3658,6 @@ mod tests {
 
     #[tokio::test]
     async fn render_wait_times_out_cleanly_with_next_wait_call() {
-        let _perf = crate::tests::perf_gate().read().await;
         let root = std::env::temp_dir().join(format!("kino-render-wait-{}", Uuid::new_v4()));
         let svc =
             AgentService::open(crate::types::ServiceConfig::new(root.clone())).expect("service");

@@ -31,6 +31,8 @@ SECTIONS = ("files", "functions", "copies", "unused", "banned")
 
 RENAME, OWN_FINDER, DEAD_CODE = "fs_rename", "own_project_or_scene_finder", "allow_dead_code"
 HEX_COLOR = "own_hex_color_reader"
+SHARED_COUNT = "shared_counter_in_tests"
+TEST_MARK = re.compile(r"#\[(?:\w+::)?test\b")
 BANNED = {
     RENAME: (
         # Called by its path, or imported in a group: use std::fs::{self, rename}.
@@ -58,6 +60,12 @@ BANNED = {
         ),
         "reads a hex color by itself. Call kino_schema::color::hex_rgba (or hex_byte for one byte): "
         "it reads #rgb, #rgba, #rrggbb and #rrggbbaa the same way everywhere.",
+    ),
+    SHARED_COUNT: (
+        re.compile(r"\bglobal_perf_counters\(\)"),
+        "reads the counter of the whole program in a file with several tests. Tests run at the same "
+        "moment, so another one changes the number and this one fails now and then. Read "
+        "store.counters() or agent_state.counters(), or give the test a file of its own.",
     ),
 }
 
@@ -206,10 +214,11 @@ def measure(root):
             if rule == RENAME and path == "crates/kino-store/src/atomic.rs":
                 continue
             # A test may move a file on purpose, or read the color it checks by itself.
-            hits = sum(
-                not (rule in (RENAME, HEX_COLOR) and source.in_test(hit.start()))
-                for hit in pattern.finditer(source.code)
-            )
+            places = [source.in_test(hit.start()) for hit in pattern.finditer(source.code)]
+            if rule == SHARED_COUNT:
+                hits = places.count(True) if len(TEST_MARK.findall(source.code)) > 1 else 0
+            else:
+                hits = len(places) - (places.count(True) if rule in (RENAME, HEX_COLOR) else 0)
             if hits:
                 now["banned"][f"{rule} {path}"] = hits
         if source.is_test:
@@ -542,6 +551,10 @@ def self_test():
     expect("a hex color read as one number is caught", caught({"a.rs": whole}, "banned"))
     shared = "fn red(text: &str) {\n    hex_rgba(text);\n    u64::from_str_radix(&key[..16], 16);\n}\n"
     expect("the shared color reader and other hex numbers pass", not problems_of({"a.rs": shared})[1])
+    counting = "#[test]\nfn a() {\n    global_perf_counters().snapshot();\n}\n"
+    two = test_module % (counting + "#[tokio::test]\nasync fn b() {}\n")
+    expect("a shared counter beside other tests is caught", caught({"a.rs": two}, "banned"))
+    expect("a shared counter in a test alone passes", not problems_of({"a.rs": test_module % counting})[1])
 
     path = "crates/demo/src/a.rs"
     now, _ = problems_of({"a.rs": long_file})

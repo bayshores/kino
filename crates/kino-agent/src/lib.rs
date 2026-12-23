@@ -823,17 +823,9 @@ mod tests {
         Board, BoardCrop, BoardFollow, BoardInPoint, BoardPacing, BoardShot, BoardSound,
         BoardSubject, BoardText, create_document,
     };
-    use kino_store::global_perf_counters;
     use serde_json::json;
     use std::path::PathBuf;
-    use std::sync::OnceLock;
-    use tokio::sync::RwLock as AsyncRwLock;
     use uuid::Uuid;
-
-    pub(crate) fn perf_gate() -> &'static AsyncRwLock<()> {
-        static GATE: OnceLock<AsyncRwLock<()>> = OnceLock::new();
-        GATE.get_or_init(|| AsyncRwLock::new(()))
-    }
 
     struct TempWorkspace {
         dir: PathBuf,
@@ -881,7 +873,6 @@ mod tests {
 
     #[tokio::test]
     async fn every_recipe_on_a_field_page_applies() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("field-pages");
         let svc = ws.service();
         let pid = create_sample_project(&svc, "Field pages").await;
@@ -931,7 +922,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_name_made_in_an_edit_works_for_its_later_ops_and_programs() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("names-in-one-edit");
         let svc = ws.service();
         let pid = create_sample_project(&svc, "Names").await;
@@ -1070,7 +1060,6 @@ mod tests {
 
     #[tokio::test]
     async fn status_edit_inspect_check_history_pipeline() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("pipeline");
         let svc = ws.service();
         let caller = CallerContext::for_channel("test");
@@ -1360,7 +1349,6 @@ mod tests {
 
     #[tokio::test]
     async fn edit_dry_run_and_retry_cache() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("retry");
         let svc = ws.service();
         let caller = CallerContext::for_channel("test");
@@ -1417,7 +1405,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_note_goes_working_fixed_and_back_and_always_holds_for_later_edits() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("note-life");
         let svc = ws.service();
         let you = CallerContext::for_channel("desktop");
@@ -1524,7 +1511,6 @@ mod tests {
 
     #[tokio::test]
     async fn the_person_answers_stopped_edits_and_material_needs() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("stopped-needs");
         let svc = ws.service();
         let you = CallerContext::for_channel("desktop");
@@ -1725,7 +1711,6 @@ mod tests {
 
     #[tokio::test]
     async fn place_on_a_face_puts_layers_where_the_shot_shows_it() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("place-on-face");
         let svc = ws.service();
         let pid = create_sample_project(&svc, "Faces").await;
@@ -1814,7 +1799,6 @@ mod tests {
 
     #[tokio::test]
     async fn edit_refuses_fields_kino_does_not_have_and_saves_nothing() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("unknown-fields");
         let svc = ws.service();
         let pid = create_sample_project(&svc, "Fields").await;
@@ -1873,7 +1857,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_waiver_that_matches_nothing_says_where_its_code_is() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("idle-waiver");
         let svc = ws.service();
         let pid = create_sample_project(&svc, "Waivers").await;
@@ -1907,7 +1890,6 @@ mod tests {
 
     #[tokio::test]
     async fn edit_retry_applies_fix_by_op_number() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("retry-fix");
         let svc = ws.service();
         let pid = create_sample_project(&svc, "Fix").await;
@@ -1980,7 +1962,6 @@ mod tests {
 
     #[tokio::test]
     async fn library_fonts_like_ranks_installed_faces_by_the_lettering() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("fonts-like");
         let svc = ws.service();
         let picture = ws.dir.join("title.png");
@@ -2040,7 +2021,6 @@ mod tests {
 
     #[tokio::test]
     async fn edit_set_font_sets_text_layers_and_notes_the_rest() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("set-font");
         let svc = ws.service();
         let pid = create_sample_project(&svc, "Fonts").await;
@@ -2617,7 +2597,6 @@ mod tests {
 
     #[tokio::test]
     async fn layout_ops_align_distribute_stack_and_fit_layers() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("layout-ops");
         let svc = ws.service();
         let pid = create_sample_project(&svc, "Layout").await;
@@ -2695,7 +2674,6 @@ mod tests {
 
     #[tokio::test]
     async fn edit_variants_make_scenes_beside_the_original_and_pick_one() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("variants");
         let svc = ws.service();
         let pid = create_sample_project(&svc, "Variants").await;
@@ -2849,7 +2827,6 @@ mod tests {
 
     #[tokio::test]
     async fn compose_draws_the_text_it_is_given_and_changes_only_what_is_named() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("compose");
         let svc = ws.service();
         let pid = create_sample_project(&svc, "Compose").await;
@@ -2930,7 +2907,6 @@ mod tests {
 
     #[tokio::test]
     async fn hear_media_measures_a_real_waveform_tempo_and_beats() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("hear-media");
         let svc = ws.service();
         // Eight seconds of clicks at 100 beats a minute.
@@ -3016,7 +2992,6 @@ mod tests {
 
     #[tokio::test]
     async fn add_captions_replace_takes_a_found_songs_kept_lrclib_lines() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("lyrics");
         let svc = ws.service();
         let rate = 16_000u32;
@@ -3079,7 +3054,6 @@ mod tests {
 
     #[tokio::test]
     async fn speech_ops_read_the_kept_transcript_levels_and_sync_curves() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("speech-ops");
         let svc = ws.service();
         // Four seconds of clicks; the words are a transcript kept beside the file, as whisper
@@ -3445,7 +3419,6 @@ mod tests {
 
     #[tokio::test]
     async fn an_imported_sound_keeps_peaks_so_cuts_read_its_level() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("import-peaks");
         let svc = ws.service();
         // FFmpeg decodes the peaks (nothing plays); skipped without it.
@@ -4545,7 +4518,6 @@ mod tests {
 
     #[tokio::test]
     async fn board_shots_keep_their_clip_sound_with_keep_line() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("board-keep");
         let svc = ws.service();
         // A five-second clip with sound (made by ffmpeg, nothing plays); skipped without ffmpeg.
@@ -4688,7 +4660,6 @@ mod tests {
 
     #[tokio::test]
     async fn compose_footage_builds_an_edit_from_the_clips_and_again_replaces_it() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("compose-footage");
         let svc = ws.service();
         let pid = create_sample_project(&svc, "Orbit trailer").await;
@@ -4845,7 +4816,6 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn record_keeps_the_video_with_its_pointer_and_clicks() {
-        let _guard = perf_gate().read().await;
         // Compacting keeps kinds of keys, never text; drags, marks and the frame.
         let meta = json!({ "frame": { "width": 800, "height": 600 }, "duration": 2.0, "scale": 2 });
         let events = [
@@ -5197,7 +5167,6 @@ done
     /// (KINO_CUTOUT_HELPER, or kino.app's own); without it each is refused in plain words.
     #[tokio::test]
     async fn footage_follows_and_steadies() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("footage");
         let svc = &ws.service();
         let created = svc.store().create_project(create_document(), None).await;
@@ -6020,7 +5989,6 @@ done
 
     #[test]
     fn reach_ops_copy_apply_and_use_saved_pieces() {
-        let _guard = perf_gate().blocking_read();
         // The body runs deep calls (rendering, shader checks): it gets its own
         // thread with a larger stack than the 2 MiB test default.
         std::thread::Builder::new()
@@ -6940,7 +6908,6 @@ done
 
     #[tokio::test]
     async fn create_files_a_video_in_a_folder_by_name_and_makes_a_new_one() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("create-folder");
         let svc = ws.service();
         let caller = CallerContext::for_channel("test");
@@ -6978,7 +6945,6 @@ done
 
     #[tokio::test]
     async fn manage_keeps_folders_comments_trash_and_credits() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("manage");
         let svc = ws.service();
         let caller = CallerContext::for_channel("test");
@@ -7428,7 +7394,6 @@ done
 
     #[tokio::test]
     async fn final_render_waits_for_open_findings_then_writes_captions_and_credits() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("render-sidecars");
         let svc = ws.service();
         let caller = CallerContext::for_channel("test");
@@ -7825,7 +7790,6 @@ done
 
     #[tokio::test]
     async fn move_builds_from_the_scene_and_makes_itself_again_by_id() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("move");
         let svc = ws.service();
         let pid = create_sample_project(&svc, "Move").await;
@@ -7916,7 +7880,6 @@ done
 
     #[tokio::test]
     async fn format_fills_a_whole_video_from_its_slots() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("format");
         let svc = ws.service();
         let pid = create_sample_project(&svc, "Format").await;
@@ -7940,7 +7903,6 @@ done
 
     #[tokio::test]
     async fn a_briefed_video_finds_references_and_its_board_before_the_first_build() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("order-gates");
         let svc = ws.service();
         let caller = CallerContext::for_channel("test");
@@ -8244,7 +8206,6 @@ done
 
     #[tokio::test]
     async fn stops_and_hold_block_writes_but_allow_reads() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("gates");
         let svc = ws.service();
         let caller = CallerContext::for_channel("test");
@@ -8560,7 +8521,6 @@ done
 
     #[tokio::test]
     async fn notes_answer_records_a_chat_approval_and_your_call() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("answer-chat");
         let svc = ws.service();
         let caller = CallerContext::for_channel("test");
@@ -8635,7 +8595,6 @@ done
 
     #[tokio::test]
     async fn a_stop_nobody_can_answer_goes_on_and_is_never_called_approved() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("no-person");
         let svc = ws.service();
         let caller = CallerContext::for_channel("mcp");
@@ -8744,7 +8703,6 @@ done
     /// joins it, and with nobody there the next one goes on by itself.
     #[tokio::test]
     async fn a_long_final_asks_first_and_its_answer_starts_one_job() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("long-final");
         let svc = ws.service();
         let mut settings = svc.dashboard_state().settings();
@@ -8875,7 +8833,6 @@ done
     /// checkpoint and the long export. Deleting the project and another project's export keep waiting.
     #[tokio::test]
     async fn turning_auto_on_releases_what_waits_in_this_project_only() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("auto-release");
         let svc = ws.service();
         let auto = kino_schema::ApprovalMode::Auto;
@@ -8982,7 +8939,6 @@ done
 
     #[tokio::test]
     async fn a_file_from_disk_takes_its_credit_at_import_or_in_an_edit() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("disk-credit");
         let svc = ws.service();
         let pid = create_sample_project(&svc, "Credit").await;
@@ -9082,7 +9038,6 @@ done
 
     #[tokio::test]
     async fn notes_wait_goes_on_when_the_person_answers_in_kino() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("wait-stop");
         let svc = ws.service();
         let caller = CallerContext::for_channel("test");
@@ -9141,7 +9096,6 @@ done
 
     #[tokio::test]
     async fn notes_plan_done_and_withdraw() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("plan-withdraw");
         let svc = ws.service();
         let caller = CallerContext::for_channel("test");
@@ -9193,7 +9147,6 @@ done
 
     #[tokio::test]
     async fn notes_deck_deals_rerolls_and_swaps_and_publish_answers() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("notes-deck");
         let svc = ws.service();
         let caller = CallerContext::for_channel("test");
@@ -9398,7 +9351,6 @@ done
 
     #[tokio::test]
     async fn brief_and_board_diff_roundtrip() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("brief-board");
         let svc = ws.service();
         let pid = create_sample_project(&svc, "Board Test").await;
@@ -9830,7 +9782,6 @@ done
 
     #[tokio::test]
     async fn all_ten_verbs_dispatch_cleanly() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("all-ten");
         let svc = ws.service();
         let caller = CallerContext::for_channel("test");
@@ -9970,7 +9921,6 @@ done
     #[tokio::test]
     async fn a_youtube_reference_is_downloaded_once_and_studied() {
         use std::os::unix::fs::PermissionsExt;
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("yt-ref");
         let stub = ws.dir.join("bin").join("yt-dlp");
         let mut cfg = ServiceConfig::new(&ws.dir);
@@ -10204,7 +10154,6 @@ done
     #[tokio::test]
     async fn an_inspire_sounds_search_measures_and_imports_a_youtube_sound() {
         use std::os::unix::fs::PermissionsExt;
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("yt-sounds");
         std::fs::create_dir_all(ws.dir.join("bin")).expect("bin");
         let wav = ws.dir.join("knock.wav");
@@ -10422,7 +10371,6 @@ done
     #[tokio::test]
     async fn an_imported_model_and_rive_file_draw_in_a_look_frame_and_a_render() {
         use base64::Engine as _;
-        let _guard = perf_gate().read().await;
         if kino_platform::WkWebViewScriptHost::discover_binary(None).is_none() {
             eprintln!("skipped: this build has no kino-script-host");
             return;
@@ -10533,7 +10481,6 @@ done
 
     #[test]
     fn look_honors_its_fields_and_shows_what_changed_since() {
-        let _guard = perf_gate().blocking_read();
         // Look renders and checks in one call: like the app's workers (WORKER_STACK), the body
         // gets a larger stack than the 2 MiB test default.
         std::thread::Builder::new()
@@ -11473,7 +11420,6 @@ done
 
     #[tokio::test]
     async fn viewer_and_critic_packets_record_their_answers() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("look-viewer");
         let svc = ws.service();
         let pid = create_sample_project(&svc, "Viewer").await;
@@ -11552,7 +11498,6 @@ done
 
     #[tokio::test]
     async fn perf_budget_readonly_verbs_never_write_store() {
-        let _exclusive = perf_gate().write().await;
         let ws = TempWorkspace::new("perf-budget");
         let svc = ws.service();
         let caller = CallerContext::for_channel("test");
@@ -11574,30 +11519,36 @@ done
                 json!({ "project": pid, "action": "list" }),
             ),
         ] {
-            let before = global_perf_counters().snapshot();
+            let before = (
+                svc.store().counters().snapshot(),
+                svc.agent_state().counters().snapshot(),
+            );
             let resp = svc
                 .call(verb, payload, caller.clone())
                 .await
                 .expect("readonly call");
             assert!(resp.ok);
-            let after = global_perf_counters().snapshot();
-            let delta = after.delta(&before);
+            let store = svc.store().counters().snapshot().delta(&before.0);
+            let state = svc.agent_state().counters().snapshot().delta(&before.1);
             assert_eq!(
-                delta.store_writes,
+                store.store_writes,
                 0,
                 "{} must not write store.json",
                 verb.as_str()
             );
             assert!(
-                delta.state_writes <= 1,
+                state.state_writes <= 1,
                 "{} wrote agent state {} times (budget <= 1)",
                 verb.as_str(),
-                delta.state_writes
+                state.state_writes
             );
         }
 
         // Verify edit writes store.json exactly once and agent state <= 2 times.
-        let before_edit = global_perf_counters().snapshot();
+        let before_edit = (
+            svc.store().counters().snapshot(),
+            svc.agent_state().counters().snapshot(),
+        );
         let edit_resp = svc
             .call(
                 ToolVerb::Edit,
@@ -11607,15 +11558,17 @@ done
             .await
             .expect("edit");
         assert!(edit_resp.ok);
-        let edit_delta = global_perf_counters().snapshot().delta(&before_edit);
-        assert_eq!(
-            edit_delta.store_writes, 1,
-            "edit must write store.json once"
-        );
+        let store = svc.store().counters().snapshot().delta(&before_edit.0);
+        let state = svc
+            .agent_state()
+            .counters()
+            .snapshot()
+            .delta(&before_edit.1);
+        assert_eq!(store.store_writes, 1, "edit must write store.json once");
         assert!(
-            edit_delta.state_writes <= 2,
+            state.state_writes <= 2,
             "edit wrote agent state {} times (budget <= 2)",
-            edit_delta.state_writes
+            state.state_writes
         );
     }
 
@@ -11642,7 +11595,6 @@ done
     /// colors match without the kino-measure helper too.
     #[tokio::test]
     async fn two_clips_that_line_up_are_found_and_cut_together() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("match-cut");
         let svc = &ws.service();
         let created = svc.store().create_project(create_document(), None).await;
@@ -11709,7 +11661,6 @@ done
 
     #[tokio::test]
     async fn check_knows_the_media_size_from_its_record() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("check-media");
         let svc = ws.service();
         let mut doc = create_document();
@@ -11746,7 +11697,6 @@ done
 
     #[tokio::test]
     async fn check_names_kino_own_fonts_once_a_measured_reference_is_saved() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("check-own-fonts");
         let svc = ws.service();
         let mut doc = create_document();
@@ -11940,7 +11890,6 @@ done
 
     #[tokio::test]
     async fn frame_shot_frames_a_video_from_its_media_record_and_burned_marks() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("frame-shot");
         let svc = ws.service();
         let mut doc = create_document();
@@ -12015,7 +11964,6 @@ done
 
     #[tokio::test]
     async fn check_holds_the_video_to_the_brief_length() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("check-length");
         let svc = ws.service();
         let pid = create_sample_project(&svc, "Length").await;
@@ -12082,7 +12030,6 @@ done
     #[tokio::test]
     async fn footage_finder_searches_scans_and_lists_youtube_videos() {
         use std::os::unix::fs::PermissionsExt;
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("footage-finder");
         std::fs::create_dir_all(ws.dir.join("bin")).expect("bin");
         // 6 s at 320x180: a moving test pattern, then a flat orange shot.
@@ -12733,7 +12680,6 @@ done
 
     #[tokio::test]
     async fn check_variety_line_offers_unused_scanned_shots_of_one_found_video() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("variety");
         let svc = ws.service();
         let mut doc = create_document();
@@ -12849,7 +12795,6 @@ done
 
     #[tokio::test]
     async fn check_names_what_a_final_needs_its_waivers_techniques_returns_and_a_repeat() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("check-lines");
         let svc = ws.service();
         let mut doc = create_document();
@@ -13115,7 +13060,6 @@ done
 
     #[tokio::test]
     async fn check_auto_fix_keeps_a_fix_that_removes_its_finding() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("check-autofix");
         let svc = ws.service();
         // A new scene has a pure white background: `pure_frame`, with a safe fix.
@@ -13169,7 +13113,6 @@ done
 
     #[tokio::test]
     async fn a_programs_default_name_and_layer_scope_the_animation_name() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("program-names");
         let svc = ws.service();
         let caller = CallerContext::for_channel("test");
@@ -13228,7 +13171,6 @@ done
 
     #[tokio::test]
     async fn outline_text_reads_a_bundled_face() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("outline-bundled");
         let svc = ws.service();
         let pid = create_sample_project(&svc, "Outline").await;
@@ -13261,7 +13203,6 @@ done
 
     #[tokio::test]
     async fn refs_short_codes_layer_job_and_gone_tracking() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("refs");
         let svc = ws.service();
         let caller = CallerContext::for_channel("test");
@@ -13340,7 +13281,6 @@ done
 
     #[tokio::test]
     async fn names_are_looked_up_in_the_ops_scene_first_and_a_rebuilt_layer_keeps_its_code() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("scene-first");
         let svc = ws.service();
         let caller = CallerContext::for_channel("test");
@@ -13408,7 +13348,6 @@ done
 
     #[tokio::test]
     async fn edit_idempotent_receipt_and_three_way_merge() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("idempotent-merge");
         let svc = ws.service();
         let caller = CallerContext::for_channel("test");
@@ -13461,7 +13400,6 @@ done
     #[tokio::test]
     #[ignore = "hand-run --release benchmark: 30 projects, 60 animated layers each"]
     async fn perf_30_projects_60_layers_bench() {
-        let _exclusive = perf_gate().write().await;
         let ws = TempWorkspace::new("perf-30x60");
         let svc = ws.service();
         let caller = CallerContext::for_channel("perf");
@@ -13560,78 +13498,6 @@ done
             .ok
         );
         assert!(svc.call(ToolVerb::Edit, json!({ "project": project, "ops": [{ "op": "update_layer", "layer": "layer 1", "properties": { "x": 299 } }] }), caller.clone()).await.unwrap().ok);
-
-        // Verify store.json & state write counts against tests/perf-budget.json.
-        for (verb, payload, exp_store_writes, exp_doc_texts, max_state_writes) in [
-            (
-                ToolVerb::Status,
-                json!({ "project": project }),
-                0u64,
-                0u64,
-                1u64,
-            ),
-            (
-                ToolVerb::Inspect,
-                json!({ "project": project, "targets": ["s1"] }),
-                0,
-                0,
-                1,
-            ),
-            (
-                ToolVerb::Check,
-                json!({ "project": project, "pixels": false }),
-                0,
-                0,
-                1,
-            ),
-            (
-                ToolVerb::Edit,
-                json!({ "project": project, "ops": [{ "op": "update_layer", "layer": "layer 1", "properties": { "x": 300 } }] }),
-                1,
-                1,
-                2,
-            ),
-        ] {
-            let before = global_perf_counters().snapshot();
-            let resp = svc.call(verb, payload, caller.clone()).await.unwrap();
-            assert!(resp.ok, "{} failed: {}", verb.as_str(), resp.text);
-            let delta = global_perf_counters().snapshot().delta(&before);
-            println!(
-                "budget {}: storeParses={} storeWrites={} storeDocumentTexts={} stateWrites={} fontRegistriesBuilt={}",
-                verb.as_str(),
-                delta.store_parses,
-                delta.store_writes,
-                delta.store_document_texts,
-                delta.state_writes,
-                delta.font_registries_built
-            );
-            assert_eq!(delta.store_parses, 0, "{} storeParses", verb.as_str());
-            assert_eq!(
-                delta.store_writes,
-                exp_store_writes,
-                "{} storeWrites",
-                verb.as_str()
-            );
-            assert_eq!(
-                delta.store_document_texts,
-                exp_doc_texts,
-                "{} storeDocumentTexts",
-                verb.as_str()
-            );
-            assert!(
-                delta.state_writes <= max_state_writes,
-                "{} stateWrites={} > {}",
-                verb.as_str(),
-                delta.state_writes,
-                max_state_writes
-            );
-            assert_eq!(
-                delta.font_registries_built,
-                0,
-                "{} fontRegistriesBuilt",
-                verb.as_str()
-            );
-        }
 
         fn median_ms(mut samples: Vec<f64>) -> f64 {
             samples.sort_by(|a, b| a.total_cmp(b));
@@ -13737,7 +13603,6 @@ done
 
     #[tokio::test]
     async fn check_runs_speech_song_bands_burned_text_and_clip_damage_from_saved_sidecars() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("check-sidecars");
         let svc = ws.service();
         let media_dir = ws.dir.join("media");
@@ -14032,7 +13897,6 @@ done
 
     #[tokio::test]
     async fn speech_only_video_without_footage_triggers_viewer_and_needs_unchecked() {
-        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("speech-only-gates");
         let svc = ws.service();
         let media_dir = ws.dir.join("media");

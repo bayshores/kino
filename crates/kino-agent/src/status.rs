@@ -1421,7 +1421,6 @@ async fn list_projects_summary(svc: &AgentService) -> Result<ToolResponse, Agent
 mod tests {
     use super::*;
     use kino_schema::{LayerType, create_document, create_layer_with_id, create_scene_with_id};
-    use kino_store::global_perf_counters;
     use std::sync::Arc;
 
     fn assert_single_json_next(next: Option<&str>) {
@@ -1434,7 +1433,6 @@ mod tests {
 
     #[tokio::test]
     async fn empty_workspace_next_uses_create_and_valid_json() {
-        let _perf = crate::tests::perf_gate().read().await;
         let dir = std::env::temp_dir().join(format!("kino-status-empty-{}", uuid::Uuid::new_v4()));
         let svc = AgentService::open(crate::ServiceConfig::new(&dir)).expect("open svc");
         let resp = handle_status(&svc, &json!({}), &CallerContext::for_channel("test"))
@@ -1450,7 +1448,6 @@ mod tests {
 
     #[tokio::test]
     async fn repeated_status_collapses_unchanged_layers_with_zero_state_writes() {
-        let _perf = crate::tests::perf_gate().write().await;
         let dir = std::env::temp_dir().join(format!("kino-status-delta-{}", uuid::Uuid::new_v4()));
         let store = Arc::new(kino_store::Store::open(&dir).expect("open store"));
         let mut doc = create_document();
@@ -1480,21 +1477,21 @@ mod tests {
         };
         let anon_caller = CallerContext::for_channel("shared-chan");
 
-        let before_first = global_perf_counters().snapshot();
+        let before_first = svc.agent_state().counters().snapshot();
         let first = handle_status(&svc, &json!({ "project": "p-delta" }), &caller_a)
             .await
             .expect("first status");
-        let first_delta = global_perf_counters().snapshot().delta(&before_first);
+        let first_delta = svc.agent_state().counters().snapshot().delta(&before_first);
         assert_eq!(first_delta.state_writes, 0);
         assert!(first.text.contains("Title"), "{}", first.text);
         assert!(first.data.get("delta").is_none());
         assert_single_json_next(first.next.as_deref());
 
-        let before = global_perf_counters().snapshot();
+        let before = svc.agent_state().counters().snapshot();
         let second = handle_status(&svc, &json!({ "project": "p-delta" }), &caller_a)
             .await
             .expect("second status");
-        let delta = global_perf_counters().snapshot().delta(&before);
+        let delta = svc.agent_state().counters().snapshot().delta(&before);
         assert_eq!(delta.state_writes, 0);
         assert!(
             second.text.contains("unchanged since last status"),
@@ -1573,7 +1570,6 @@ mod tests {
 
     #[tokio::test]
     async fn empty_scene_with_video_media_routes_to_compose_footage() {
-        let _perf = crate::tests::perf_gate().read().await;
         let dir = std::env::temp_dir().join(format!("kino-status-vid-{}", uuid::Uuid::new_v4()));
         let store = Arc::new(kino_store::Store::open(&dir).expect("open store"));
         let mut doc = create_document();
@@ -1684,7 +1680,6 @@ mod tests {
 
     #[tokio::test]
     async fn empty_scene_next_includes_all_three_imported_project_videos() {
-        let _perf = crate::tests::perf_gate().read().await;
         let dir = std::env::temp_dir().join(format!("kino-status-3vid-{}", uuid::Uuid::new_v4()));
         let store = Arc::new(kino_store::Store::open(&dir).expect("open store"));
         let mut doc = create_document();
@@ -1837,7 +1832,6 @@ mod tests {
 
     #[tokio::test]
     async fn pre_action_status_cheat_sheet_includes_all_clips_spans_contrast_and_stays_compact() {
-        let _perf = crate::tests::perf_gate().read().await;
         let dir = std::env::temp_dir().join(format!("kino-status-sheet-{}", uuid::Uuid::new_v4()));
         let store = Arc::new(kino_store::Store::open(&dir).expect("open store"));
         let mut doc = create_document();

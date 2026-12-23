@@ -2516,7 +2516,6 @@ mod tests {
 
     #[tokio::test]
     async fn grouped_check_auto_fix_heals_more_than_twelve_blockers_and_emits_compact_next() {
-        let _perf = crate::tests::perf_gate().read().await;
         let root = std::env::temp_dir().join(format!("kino-check-grouped-{}", Uuid::new_v4()));
         let svc = AgentService::open(ServiceConfig::new(root.clone())).expect("service");
         let caller = CallerContext::for_channel("test");
@@ -2623,7 +2622,6 @@ mod tests {
 
     #[tokio::test]
     async fn check_json_final_render_blocked_matches_open_final_gates_note() {
-        let _perf = crate::tests::perf_gate().read().await;
         let root = std::env::temp_dir().join(format!("kino-check-gates-{}", uuid::Uuid::new_v4()));
         let svc = AgentService::open(ServiceConfig::new(root.clone())).expect("open");
         let caller = CallerContext::default();
@@ -2684,7 +2682,6 @@ mod tests {
 
     #[tokio::test]
     async fn check_json_blocks_final_render_when_checkpoint_stop_waits() {
-        let _perf = crate::tests::perf_gate().read().await;
         let root = std::env::temp_dir().join(format!("kino-check-stop-{}", uuid::Uuid::new_v4()));
         let svc = AgentService::open(ServiceConfig::new(root.clone())).expect("open");
         let caller = CallerContext::default();
@@ -2741,7 +2738,6 @@ mod tests {
     /// rules are asked for, they stay out.
     #[tokio::test]
     async fn sound_rules_answer_only_when_the_rules_asked_for_name_them() {
-        let _perf = crate::tests::perf_gate().read().await;
         let root = std::env::temp_dir().join(format!("kino-check-sfx-{}", Uuid::new_v4()));
         let svc = AgentService::open(ServiceConfig::new(root.clone())).expect("open");
         let call = |verb, input| svc.call(verb, input, CallerContext::default());

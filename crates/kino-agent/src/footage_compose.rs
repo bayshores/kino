@@ -4736,7 +4736,6 @@ mod tests {
 
     #[tokio::test]
     async fn compose_footage_finish_runs_pixel_checks_and_grouped_auto_fixes() {
-        let _perf = crate::tests::perf_gate().read().await;
         let dir = TempDir::new("finish-pass");
         let svc =
             crate::AgentService::open(crate::types::ServiceConfig::new(dir.path().to_path_buf()))
@@ -4832,7 +4831,6 @@ mod tests {
 
     #[tokio::test]
     async fn run_grouped_auto_fixes_honors_skip_ops_and_preserves_blocking_invariant() {
-        let _perf = crate::tests::perf_gate().read().await;
         let root = std::env::temp_dir().join(format!("kino-grouped-skip-{}", uuid::Uuid::new_v4()));
         let svc =
             crate::AgentService::open(crate::ServiceConfig::new(root.clone())).expect("service");
@@ -4982,7 +4980,6 @@ mod tests {
 
     #[tokio::test]
     async fn delete_all_and_compose_footage_in_one_batch_keeps_single_scene_and_focus() {
-        let _perf = crate::tests::perf_gate().read().await;
         let root =
             std::env::temp_dir().join(format!("kino-compose-single-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).expect("mkdir");
@@ -5094,7 +5091,6 @@ mod tests {
 
     #[tokio::test]
     async fn compose_footage_punch_in_never_refuses_its_own_plan_across_seeds() {
-        let _perf = crate::tests::perf_gate().read().await;
         let root =
             std::env::temp_dir().join(format!("kino-compose-punch-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).expect("mkdir");
@@ -5271,7 +5267,6 @@ mod tests {
 
     #[tokio::test]
     async fn hypothesis_b_end_to_end_dna_transfer_diverges_with_zero_hard_defects() {
-        let _perf = crate::tests::perf_gate().read().await;
         use kino_quality::{CheckContext, CheckOptions, Severity, check_scene};
         use kino_schema::{
             AccentDna, ActDna, ActRole, CameraCurveDna, CameraMoveKind, ColorSpace, GradeDna,
@@ -6088,7 +6083,6 @@ mod tests {
     #[tokio::test]
     async fn notes_try_auto_synthesizes_three_executable_contrasting_sketches_with_zero_hard_defects()
      {
-        let _perf = crate::tests::perf_gate().read().await;
         use kino_quality::{CheckContext, CheckOptions, Severity, check_scene};
         use kino_schema::{ColorSpace, LayerType};
 
@@ -6276,7 +6270,6 @@ mod tests {
 
     #[tokio::test]
     async fn notes_try_kind_sound_returns_three_contrasting_non_game_auditions() {
-        let _perf = crate::tests::perf_gate().read().await;
         let dir = TempDir::new("p4-sound-audition");
         let store = Arc::new(kino_store::Store::open(dir.path()).expect("store"));
         let mut cfg = crate::ServiceConfig::new(dir.path());
@@ -6383,7 +6376,6 @@ mod tests {
 
     #[tokio::test]
     async fn ten_consecutive_saas_briefs_diverge_across_house_memory_with_zero_hard_defects() {
-        let _perf = crate::tests::perf_gate().read().await;
         use kino_quality::{CheckContext, CheckOptions, Severity, check_scene};
         use kino_schema::{ColorSpace, LayerType};
 
@@ -6711,7 +6703,6 @@ mod tests {
 
     #[tokio::test]
     async fn dna_compose_replaces_what_the_older_composer_made_and_records_its_own() {
-        let _perf = crate::tests::perf_gate().read().await;
         let (_dir, svc, doc) = composed_before("compose-replaces").await;
         let op = json!({ "sceneId": "s1", "footage": [{ "media": "workspace.mp4" }],
             "music": "bed", "duration": 8.0, "seed": 7 });
@@ -6764,7 +6755,6 @@ mod tests {
 
     #[tokio::test]
     async fn dna_compose_refuses_a_music_name_it_does_not_know() {
-        let _perf = crate::tests::perf_gate().read().await;
         let (_dir, svc, doc) = composed_before("compose-music").await;
         let op = json!({ "sceneId": "s1", "footage": [{ "media": "workspace.mp4" }],
             "music": "bedd.wav", "duration": 8.0 });
@@ -6779,7 +6769,6 @@ mod tests {
 
     #[tokio::test]
     async fn compose_never_drops_a_voice_without_saying_so() {
-        let _perf = crate::tests::perf_gate().read().await;
         let (dir, svc, doc) = composed_before("compose-voice").await;
         // Asked for by name, the reference composer refuses and names both ways to go on.
         for (key, value) in [("from", "dna"), ("grammar", "daylight-editorial")] {
@@ -6900,7 +6889,6 @@ mod tests {
 
     #[tokio::test]
     async fn compose_sketches_and_auditions_place_sounds_that_are_not_imported_yet() {
-        let _perf = crate::tests::perf_gate().read().await;
         let dir = TempDir::new("found-sounds");
         let mut cfg = crate::ServiceConfig::new(dir.path());
         cfg.no_outside = true;

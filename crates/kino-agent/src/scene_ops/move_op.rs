@@ -1658,7 +1658,6 @@ mod tests {
 
     #[tokio::test]
     async fn move_op_passes_saved_subjects_alpha_grids_shot_colors_and_clip_events() {
-        let _perf = crate::tests::perf_gate().read().await;
         let dir = TempDir::new("move-facts");
         let svc = AgentService::open(ServiceConfig::new(dir.path().to_path_buf())).expect("svc");
         let caller = CallerContext::default();

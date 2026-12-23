@@ -1503,7 +1503,6 @@ mod tests {
 
     #[tokio::test]
     async fn clips_with_kept_moments_still_get_their_burned_text() {
-        let _perf = crate::tests::perf_gate().read().await;
         let dir = std::env::temp_dir().join(format!("kino-heroes-text-{}", uuid::Uuid::new_v4()));
         let svc = AgentService::open(crate::ServiceConfig::new(&dir)).expect("service");
         let id = "44444444-0000-4000-8000-000000000001.mp4";

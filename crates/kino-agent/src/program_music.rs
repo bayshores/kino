@@ -330,7 +330,6 @@ mod tests {
 
     #[tokio::test]
     async fn programs_and_behaviors_follow_the_song_and_a_silent_scene_says_so() {
-        let _perf = crate::tests::perf_gate().read().await;
         let dir = std::env::temp_dir().join(format!("kino-music-{}", uuid::Uuid::new_v4()));
         let mut config = ServiceConfig::new(&dir);
         config.no_outside = true;

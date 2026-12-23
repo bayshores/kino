@@ -1127,7 +1127,6 @@ mod tests {
 
     #[tokio::test]
     async fn an_agent_cannot_change_the_approvals_the_mode_or_the_limits() {
-        let _perf = crate::tests::perf_gate().read().await;
         let dir = std::env::temp_dir().join(format!("kino-rules-test-{}", uuid::Uuid::new_v4()));
         let svc = AgentService::open(ServiceConfig::new(dir.clone())).expect("open svc");
         let mut mine = svc.dashboard_state().settings();
@@ -1169,7 +1168,6 @@ mod tests {
 
     #[tokio::test]
     async fn project_create_emits_valid_json_next_on_success_and_bad_background() {
-        let _perf = crate::tests::perf_gate().read().await;
         let dir = std::env::temp_dir().join(format!("kino-proj-test-{}", uuid::Uuid::new_v4()));
         let svc = AgentService::open(ServiceConfig::new(dir.clone())).expect("open svc");
         let caller = CallerContext::default();

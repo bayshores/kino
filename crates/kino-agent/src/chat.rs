@@ -1512,7 +1512,6 @@ mod tests {
 
     #[tokio::test]
     async fn chat_thread_persistence_streaming_permissions_and_cancel() {
-        let _perf = crate::tests::perf_gate().read().await;
         let dir = std::env::temp_dir().join(format!("kino-chat-test-{}", Uuid::new_v4()));
         let svc = AgentService::open(ServiceConfig::new(&dir)).expect("open service");
         let mgr = ChatManager::new(&dir);
@@ -1614,7 +1613,6 @@ mod tests {
 
     #[tokio::test]
     async fn append_with_project_rev_and_rewind_to_message() {
-        let _perf = crate::tests::perf_gate().read().await;
         let dir = std::env::temp_dir().join(format!("kino-chat-rewind-{}", Uuid::new_v4()));
         let svc = AgentService::open(ServiceConfig::new(&dir)).expect("open service");
         let mgr = ChatManager::new(&dir);
@@ -1686,7 +1684,6 @@ mod tests {
 
     #[tokio::test]
     async fn queue_fifo_and_generation_guarded_steer_never_clobbers_newer_run() {
-        let _perf = crate::tests::perf_gate().read().await;
         let dir = std::env::temp_dir().join(format!("kino-chat-queue-{}", Uuid::new_v4()));
         let svc = AgentService::open(ServiceConfig::new(&dir)).expect("open service");
         let mgr = ChatManager::new(&dir);
@@ -1772,7 +1769,6 @@ mod tests {
 
     #[tokio::test]
     async fn switch_thread_provider_or_session_resets_safely() {
-        let _perf = crate::tests::perf_gate().read().await;
         let dir = std::env::temp_dir().join(format!("kino-chat-switch-{}", Uuid::new_v4()));
         let svc = AgentService::open(ServiceConfig::new(&dir)).expect("open service");
         let mgr = ChatManager::new(&dir);

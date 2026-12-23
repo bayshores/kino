@@ -2597,7 +2597,6 @@ mod tests {
 
     #[tokio::test]
     async fn edit_collects_batch_errors_emits_prefilled_retry_and_self_sufficient_receipt() {
-        let _perf = crate::tests::perf_gate().read().await;
         let dir = std::env::temp_dir().join(format!("kino-edit-ux-{}", uuid::Uuid::new_v4()));
         let store = std::sync::Arc::new(kino_store::Store::open(&dir).expect("store"));
         let mut doc = kino_schema::create_document();
@@ -2780,7 +2779,6 @@ mod tests {
 
     #[tokio::test]
     async fn compute_check_delta_dedups_by_rule_and_target_and_detects_real_edit_transition() {
-        let _perf = crate::tests::perf_gate().read().await;
         let dir = std::env::temp_dir().join(format!("kino-delta-test-{}", uuid::Uuid::new_v4()));
         let store = std::sync::Arc::new(kino_store::Store::open(&dir).expect("open store"));
         let mut before_doc = kino_schema::create_document();

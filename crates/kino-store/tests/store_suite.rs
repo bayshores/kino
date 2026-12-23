@@ -575,20 +575,14 @@ async fn shares_auth_caching_limit_redaction_and_single_use_links() {
         .unwrap()
         .expect("authorized");
     assert_eq!(auth1.id, created.grant.id);
-    let before = kino_store::global_perf_counters().snapshot();
+    let before = shares.counters().snapshot();
     let auth2 = shares
         .authorize(&created.token)
         .await
         .unwrap()
         .expect("cached authorized");
     assert_eq!(auth2.id, created.grant.id);
-    assert_eq!(
-        kino_store::global_perf_counters()
-            .snapshot()
-            .delta(&before)
-            .share_parses,
-        0
-    );
+    assert_eq!(shares.counters().snapshot().delta(&before).share_parses, 0);
 
     // Wrong secret fails constant-time check
     assert!(!same_secret(&created.token, "wrong-secret"));
@@ -920,15 +914,9 @@ async fn agent_state_lru_rotation_current_house_and_taste() {
     let agent = AgentStateStore::with_max_event_lines(&temp.0, 10);
 
     // Dirty check: no-op update writes 0 times
-    let before = kino_store::global_perf_counters().snapshot();
+    let before = agent.counters().snapshot();
     agent.update("p1", |_| {}).await.unwrap();
-    assert_eq!(
-        kino_store::global_perf_counters()
-            .snapshot()
-            .delta(&before)
-            .state_writes,
-        0
-    );
+    assert_eq!(agent.counters().snapshot().delta(&before).state_writes, 0);
 
     // Mutating update writes once; subsequent no-op writes 0 times
     agent
@@ -942,15 +930,9 @@ async fn agent_state_lru_rotation_current_house_and_taste() {
         })
         .await
         .unwrap();
-    let before2 = kino_store::global_perf_counters().snapshot();
+    let before2 = agent.counters().snapshot();
     agent.update("p1", |_| {}).await.unwrap();
-    assert_eq!(
-        kino_store::global_perf_counters()
-            .snapshot()
-            .delta(&before2)
-            .state_writes,
-        0
-    );
+    assert_eq!(agent.counters().snapshot().delta(&before2).state_writes, 0);
 
     // Recent decks index returns p1 for another project
     let decks = agent.recent_decks("p2", 5).await.unwrap();
