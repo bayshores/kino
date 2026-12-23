@@ -260,7 +260,7 @@ impl KinoWorkspaceView {
     pub(super) fn title_pill(
         &self,
         theme: &KinoTheme,
-        window_w: f32,
+        (window_w, stage_w): (f32, f32),
         shown: f32,
         cx: &mut Context<Self>,
     ) -> Option<gpui::Div> {
@@ -277,7 +277,9 @@ impl KinoWorkspaceView {
                 .left(px(left))
                 .flex()
                 .items_center()
-                .gap(px(16.0))
+                .gap(px(8.0))
+                // The address under it goes no further than the picture.
+                .w(px((stage_w - left - FILM_SIDE).max(0.0)))
                 .when(shown < 1.0, |el| el.opacity(shown))
                 .child(render_title_pill(
                     &self.state,

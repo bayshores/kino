@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -45,6 +46,24 @@ pub struct ShootClip {
     pub name: String,
     /// The clip's media id and its seconds, once it is filmed.
     pub filmed: Option<(String, f64)>,
+    /// The person wants it filmed again.
+    pub again: bool,
+}
+
+/// The last shoot of a video, after it ended: its clips stay on the screen. Kept until the next
+/// shoot begins.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ShootEnd {
+    pub project: String,
+    /// The site or the app the clips were filmed on.
+    pub place: String,
+    /// The site or the app that was to come next and did not open.
+    pub missed: Option<String>,
+    pub size: (f64, f64),
+    pub top: f64,
+    pub clips: Vec<ShootClip>,
+    /// The person pressed Stop filming.
+    pub stopped: bool,
 }
 
 /// kino's pointer: on its way to `to` for `ms`, in points of the page.
@@ -57,10 +76,17 @@ pub struct ShootHand {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ShootScreen {
     pub project: String,
-    /// The address the page is at.
+    /// What the clips are filmed on: `site:<origin>`, or `app:<bundle id>:<path>`. The page can be
+    /// on another allowed site.
+    pub place: String,
+    /// The address the page is at, `app:<bundle id>` for a Mac app.
     pub url: String,
-    /// The page's width and height in points.
+    /// The name of the Mac app that is filmed. `None` for a page.
+    pub app: Option<String>,
+    /// The width and height of the page or the app's window in points.
     pub size: (f64, f64),
+    /// The height of the title bar in that window. The film leaves it out, and the look has it.
+    pub top: f64,
     pub now: ShootNow,
     pub wish: Option<ShootWish>,
     /// The clip the camera films.
@@ -84,6 +110,13 @@ pub struct ShootScreen {
     pub looks: u32,
 }
 
+impl ShootScreen {
+    /// Whether this address is on the site the clips are filmed on, so that they stay.
+    pub fn films_at(&self, address: &str) -> bool {
+        crate::shoot_place::site_key(address).is_some_and(|key| key == self.place)
+    }
+}
+
 pub(crate) fn clips_shown(clips: &[Clip]) -> Vec<ShootClip> {
     let shown = |clip: &Clip| ShootClip {
         name: clip.name.clone(),
@@ -91,8 +124,16 @@ pub(crate) fn clips_shown(clips: &[Clip]) -> Vec<ShootClip> {
             ClipState::Filmed { media_id, seconds } => Some((media_id.clone(), *seconds)),
             ClipState::Planned => None,
         },
+        again: false,
     };
     clips.iter().map(shown).collect()
+}
+
+/// Which clips the person wants again stays known when the list is made anew.
+pub(crate) fn keep_marks(before: &[ShootClip], clips: &mut [ShootClip]) {
+    for clip in clips.iter_mut().filter(|clip| clip.filmed.is_some()) {
+        clip.again |= (before.iter()).any(|known| known.again && known.name == clip.name);
+    }
 }
 
 impl AgentService {
@@ -118,6 +159,7 @@ impl AgentService {
             if let (Some(before), Some(next)) = (shown.as_ref(), screen.as_mut()) {
                 next.wish = before.wish;
                 next.nobody_waits = before.nobody_waits;
+                keep_marks(&before.clips, &mut next.clips);
             }
             *shown = screen;
         }
@@ -170,11 +212,28 @@ impl AgentService {
         screen.as_ref().and_then(|screen| screen.wish)
     }
 
+    /// The person's words of `sent` reached the agent, and the pause they were written in ends.
+    /// One that began after them goes on, and so does the pause of another video.
+    pub async fn go_on_after(&self, project: &str, sent: Instant) -> Result<(), AgentError> {
+        let since = *self.shoots().paused.lock().expect("shoot pause");
+        let films = (self.shoot_screen()).is_some_and(|screen| screen.project == project);
+        if !films || since.is_some_and(|since| since > sent) {
+            return Ok(());
+        }
+        self.steer_shoot(project, ShootButton::GoOn).await
+    }
+
     /// The person pressed a button of the filming screen. Pause, Again and Stop count from the
     /// next action on.
-    pub async fn steer_shoot(&self, button: ShootButton) -> Result<(), AgentError> {
-        let screen = (self.shoot_screen()).ok_or_else(|| wrong("Nothing is being filmed."))?;
+    pub async fn steer_shoot(&self, project: &str, button: ShootButton) -> Result<(), AgentError> {
+        let screen = (self
+            .shoot_screen()
+            .filter(|screen| screen.project == project))
+        .ok_or_else(|| wrong("Nothing is being filmed."))?;
         self.shoots().used_now();
+        if button == ShootButton::Pause {
+            *self.shoots().paused.lock().expect("shoot pause") = Some(Instant::now());
+        }
         let wish = match button {
             ShootButton::Pause => Some(ShootWish::Pause),
             ShootButton::GoOn => None,
@@ -194,7 +253,7 @@ impl AgentService {
             // Also when the shoot ends by something else before a step sees the wish.
             let known = self.dashboard_state();
             if let Err(error) = known.stop_filming(&screen.project).await {
-                eprintln!("kino: the yes to film a page was not taken back: {error}");
+                eprintln!("kino: the yes to film was not taken back: {error}");
             }
         }
         let mut too_late = false;

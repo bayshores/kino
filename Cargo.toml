@@ -26,7 +26,7 @@ members = [
 
 [workspace.package]
 # The one version of kino: the app, the CLI and the update feed all read it.
-version = "0.2.2"
+version = "0.2.3"
 edition = "2024"
 license = "AGPL-3.0-only"
 publish = false

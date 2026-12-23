@@ -19,7 +19,7 @@ real workspace or running app). In CI (`.github/workflows/ci.yml`), tests split 
   directories, strict Cargo layer checks, valid markdown links), code health, unused dependencies
   (`cargo machete`), and `cargo fmt --all -- --check`.
 - **`core-engine` (Linux):** pure-Rust Layer 1 and Layer 2 crates (`kino-schema`, `kino-geom`,
-  `kino-text`, `kino-anim`, `kino-audio-plan`, `kino-ops`, `kino-blocks`, `kino-quality`,
+  `kino-text`, `kino-program`, `kino-anim`, `kino-audio-plan`, `kino-ops`, `kino-blocks`, `kino-quality`,
   `kino-store`, `kino-parity`).
 - **`clippy` (macOS):** full workspace clippy with `-D warnings`.
 - **`render-audio-ml` (macOS):** Metal GPU compositor, audio DSP, local ML, and macOS platform

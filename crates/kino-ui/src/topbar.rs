@@ -19,7 +19,7 @@ use crate::ui_rules::{ControlRole, claim_control};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TopbarEvent {
     GoYourVideo,
-    /// Opens the video kino films a web page for.
+    /// Opens the video kino films a page or an app for.
     ShowFilming,
     /// Always the Home screen, with its row of projects shut.
     GoHome,
@@ -73,7 +73,7 @@ where
                 div().opacity(t).child(pill)
             }))
             .children(
-                (crate::drawer::agent_can_pause(state) && !state.films_on_stage()).then(|| {
+                (crate::drawer::agent_can_pause(state) && !state.steers_shoot()).then(|| {
                     render_agent_controls(AgentControls::of(state), theme, on_event.clone())
                 }),
             );

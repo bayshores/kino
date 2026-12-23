@@ -285,6 +285,8 @@ pub(super) struct Outgoing<'a> {
     pub(super) spot: Option<(i64, i64)>,
     /// For the turn that runs now, not after it.
     pub(super) steer: bool,
+    /// The pause of the camera from before this moment ends once the note is saved.
+    pub(super) go_on: Option<Instant>,
     /// The right to send it, when it waited in the chat's queue. It leaves the queue only once it
     /// is saved in the chat, so a message that could not be sent still waits there. The right ends
     /// with that save: the turn it starts may take the next message at once.
@@ -299,6 +301,7 @@ impl<'a> Outgoing<'a> {
             range: item.range_secs(),
             spot: item.spot,
             steer: false,
+            go_on: None,
             claim: Some(claim),
         }
     }
@@ -341,6 +344,7 @@ pub(super) async fn send_chat_message_live(
         range,
         spot,
         steer,
+        go_on,
         claim,
     } = message;
     // A pointed range starts where the note's time is.
@@ -421,7 +425,7 @@ pub(super) async fn send_chat_message_live(
         Some((x, y)) => format!("{display_text} (pinned at {x},{y} on the frame)"),
         None => display_text.clone(),
     };
-    let _ = service
+    let told = service
         .agent_state()
         .update(project_id, |st| {
             kino_agent::nobody::person_is_here(st);
@@ -444,6 +448,13 @@ pub(super) async fn send_chat_message_live(
         .await;
     if steer {
         service.person_spoke(project_id);
+    }
+    // The note ends the paused take. A camera that went on before it would film more of what the
+    // person does not want.
+    if let Some(sent) = go_on.filter(|_| told.is_ok())
+        && let Err(error) = service.go_on_after(project_id, sent).await
+    {
+        push_event(queue, notify, LiveEvent::ErrorFlash(error.to_string()));
     }
 
     if heard {
@@ -1104,6 +1115,7 @@ mod tests {
                 frame_time: None,
                 range: None,
                 spot: None,
+                go_on: None,
             },
             &mut bridge_state,
             &queue,
@@ -1133,6 +1145,7 @@ mod tests {
                 frame_time: None,
                 range: None,
                 spot: None,
+                go_on: None,
             },
             &mut bridge_state,
             &queue,

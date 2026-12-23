@@ -170,12 +170,12 @@ impl ThemeMode {
     }
 }
 
-/// Responsive layout breakpoint matching Section 2E of the UX spec.
+/// Responsive layout breakpoint, as in docs/rust-gpui-ux-spec.md (3B).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Breakpoint {
     /// Wide desktop (`w >= 1160px`): side-docked drawer, timeline auto-open when `h >= 760px`.
     Wide,
-    /// Medium desktop (`720px <= w < 1160px`): bottom drawer, compact shot strip by default.
+    /// Medium desktop (`720px <= w < 1160px`): side panel at full height, timeline under the video.
     Medium,
     /// Narrow window (`w < 720px`): single scrolling column inside fixed window chrome.
     Narrow,
@@ -458,7 +458,8 @@ impl KinoTheme {
     }
 }
 
-/// Shared layout geometry, typography sizes, and responsive formulas from Section 2A/2B/2E.
+/// Shared layout geometry, typography sizes, and responsive formulas
+/// (docs/rust-gpui-ux-spec.md, 2 and 3).
 pub struct Geometry;
 
 impl Geometry {
