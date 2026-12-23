@@ -26,14 +26,15 @@ pub const SHARE_LINK_RESULT: &str = "Created sharing link (secret omitted)";
 #[serde(rename_all = "lowercase")]
 pub enum AccessRole {
     Owner,
-    Edit,
+    /// Also what an edit link saved by an older kino is now: links no longer change a video.
+    #[serde(alias = "edit")]
     Comment,
     View,
 }
 
 impl AccessRole {
     pub fn is_share_role(self) -> bool {
-        matches!(self, Self::View | Self::Comment | Self::Edit)
+        matches!(self, Self::View | Self::Comment)
     }
 }
 
@@ -42,7 +43,6 @@ impl AccessRole {
 #[serde(rename_all = "camelCase")]
 pub struct Access {
     pub role: AccessRole,
-    pub can_edit: bool,
     pub can_comment: bool,
     pub can_export: bool,
     pub manage_shares: bool,
@@ -64,11 +64,7 @@ impl Access {
     ) -> Self {
         Self {
             role,
-            can_edit: matches!(role, AccessRole::Owner | AccessRole::Edit),
-            can_comment: matches!(
-                role,
-                AccessRole::Owner | AccessRole::Edit | AccessRole::Comment
-            ),
+            can_comment: matches!(role, AccessRole::Owner | AccessRole::Comment),
             can_export: true,
             manage_shares: role == AccessRole::Owner,
             project_id,
@@ -494,7 +490,7 @@ impl ShareStore {
         let has_control = label.chars().any(|c| (c as u32) <= 0x1F);
         if !is_id(project_id) || !role.is_share_role() || label.len() > 100 || has_control {
             return Err(StoreError::share(
-                "Choose view, comment, or edit access and a label of at most 100 characters.",
+                "Choose view or comment access and a label of at most 100 characters.",
             ));
         }
 

@@ -400,6 +400,10 @@ async fn manage_keeps_folders_comments_trash_and_credits() {
         r#"{"origin":"http://127.0.0.1:4781"}"#,
     )
     .expect("runtime");
+    let edit = json!({ "action": "share", "id": pid, "role": "edit" });
+    let refused = svc.call(ToolVerb::Project, edit, agent.clone()).await;
+    let said = refused.expect_err("no edit links").to_string();
+    assert!(said.contains("role is view or comment"), "{said}");
     let asked = svc
         .call(
             ToolVerb::Project,

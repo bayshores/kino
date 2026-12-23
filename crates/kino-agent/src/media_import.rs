@@ -131,33 +131,6 @@ pub struct ImportedMedia {
     pub note: Option<String>,
 }
 
-/// The file ending kino keeps a type under, or `None` when it cannot import it.
-pub fn extension_for_mime(mime: &str) -> Option<&'static str> {
-    let mime = match mime {
-        "audio/x-m4a" => "audio/mp4",
-        "audio/x-wav" => "audio/wav",
-        other => other,
-    };
-    MEDIA_TYPES
-        .iter()
-        .find(|(_, kept)| *kept == mime)
-        .map(|(extension, _)| *extension)
-}
-
-/// The type an upload sent without one (or as application/octet-stream) is kept as, from the
-/// ending of its file name (`UPLOAD_EXTENSION_MIMES`), such as a .glb, .riv or .cube the browser
-/// has no type for.
-pub fn mime_for_file_name(name: &str) -> Option<&'static str> {
-    let ending = Path::new(name)
-        .extension()?
-        .to_string_lossy()
-        .to_ascii_lowercase();
-    MEDIA_TYPES
-        .iter()
-        .find(|(e, _)| *e == ending)
-        .map(|(_, mime)| *mime)
-}
-
 /// Whether a file's first bytes are the container its type promises (`mediaSignatureMatches`);
 /// a type without a known signature never matches.
 pub fn media_signature_matches(mime: &str, header: &[u8]) -> bool {

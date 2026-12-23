@@ -3940,7 +3940,6 @@ dependencies = [
  "futures-util",
  "http-body-util",
  "kino-agent",
- "kino-ops",
  "kino-render-gpu",
  "kino-schema",
  "kino-store",

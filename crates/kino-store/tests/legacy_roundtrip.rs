@@ -16,9 +16,9 @@ use std::path::{Path, PathBuf};
 
 use kino_schema::{LayerType, create_document, create_layer_with_id, create_scene_with_id};
 use kino_store::{
-    AccessRole, AgentStateStore, ApplyOperationsInput, CommentActor, MediaLibrary, NewCommentInput,
-    ProjectStore, SaveEasingInput, UpdateProjectOptions, comment_key_hash,
-    create_operation_request, current_turn,
+    AccessRole, AgentStateStore, CommentActor, MediaLibrary, NewCommentInput, ProjectStore,
+    SaveEasingInput, UpdateProjectOptions, comment_key_hash, create_operation_request,
+    current_turn,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -384,34 +384,25 @@ async fn rust_created_store_with_receipts_and_comments_matches_legacy_format() {
     scene.layers.push(layer);
     doc.scenes = vec![scene];
 
-    store.create_project(doc, None).await.unwrap();
+    store.create_project(doc.clone(), None).await.unwrap();
 
     let ops = json!([{ "op": "rename", "name": "Renamed Via Receipt" }]);
-    let applied = store
-        .apply_project_operations(
-            "fresh-rust",
-            ApplyOperationsInput {
-                revision: 1,
-                operations: ops.clone(),
-                request_id: Some("rust-req-42".to_string()),
-                scope: "owner".to_string(),
-            },
-            |d, _| {
-                let mut next = d.clone();
-                next.name = "Renamed Via Receipt".to_string();
-                next.scenes[0].layers[0].text = "Updated".to_string();
-                Ok(next)
-            },
-        )
-        .await
-        .unwrap();
-    assert_eq!(applied.entry.revision, 2);
-
     // Verify the canonical SHA-256 fingerprint for this operations request payload.
     let req = create_operation_request(Some("rust-req-42"), "owner", 1, &ops)
         .unwrap()
         .unwrap();
     assert_eq!(req.fingerprint, expected_fp);
+    doc.name = "Renamed Via Receipt".to_string();
+    doc.scenes[0].layers[0].text = "Updated".to_string();
+    let options = UpdateProjectOptions {
+        request: Some(req.clone()),
+        ..Default::default()
+    };
+    let applied = store
+        .update_project("fresh-rust", doc, 1, options)
+        .await
+        .unwrap();
+    assert_eq!(applied.entry.revision, 2);
 
     let key_hash = comment_key_hash(Some("abcdef0123456789abcdef0123456789"))
         .unwrap()

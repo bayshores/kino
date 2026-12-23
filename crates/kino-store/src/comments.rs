@@ -71,10 +71,7 @@ pub struct CommentPatch {
 
 /// True when `role` is allowed to create, edit, move, resolve, or delete comments.
 pub fn can_write_comments(role: AccessRole) -> bool {
-    matches!(
-        role,
-        AccessRole::Owner | AccessRole::Edit | AccessRole::Comment
-    )
+    matches!(role, AccessRole::Owner | AccessRole::Comment)
 }
 
 fn is_id_str(s: &str) -> bool {

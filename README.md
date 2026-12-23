@@ -57,8 +57,8 @@ loops. No external stock footage.
   with its crop, and a storyboard (`board`) lists every shot for you to approve before the build.
 - **Sound.** Volume fades, ducking under a voice-over, voice isolation on your computer, brief-driven
   soundtrack search, and a limiter on the exported mix.
-- **Local and private.** No signup, login or billing. Sharing uses view, comment and edit links
-  you can revoke.
+- **Local and private.** No signup, login or billing. Sharing uses view and comment links you can
+  revoke.
 
 ## Quick start
 
