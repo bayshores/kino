@@ -19,17 +19,14 @@ pub(super) type RenderJobs = Arc<tokio::sync::RwLock<HashMap<String, Value>>>;
 
 /// Starts a render of the open video.
 pub(super) async fn start_render(
-    service: &AgentService,
-    bridge_state: &mut BridgeRuntimeState,
-    queue: &Arc<Mutex<VecDeque<LiveEvent>>>,
-    notify: &broadcast::Sender<()>,
+    ctx: &mut CommandCtx<'_>,
     format: &str,
     quality: &str,
     out: Option<String>,
 ) {
-    let Some(pid) = service.current_project().read() else {
+    let Some(pid) = ctx.service.current_project().read() else {
         let text = "Open a project before rendering.".to_string();
-        push_event(queue, notify, LiveEvent::ErrorFlash(text));
+        ctx.fail(text);
         return;
     };
     let fmt = normalize_render_format(format);
@@ -43,15 +40,15 @@ pub(super) async fn start_render(
     if let Some(out) = out {
         input["out"] = Value::String(out);
     }
-    let flash = match ask_engine(service, ToolVerb::Render, input, Some(pid.clone())).await {
+    let flash = match ask_engine(ctx.service, ToolVerb::Render, input, Some(pid.clone())).await {
         Ok(resp) => {
             let job = &resp.data["job"];
             let job_id = event_words(job, "id");
             if !job_id.is_empty() {
-                while bridge_state.asked_renders.len() >= MAX_ASKED_RENDERS {
-                    bridge_state.asked_renders.pop_front();
+                while ctx.state.asked_renders.len() >= MAX_ASKED_RENDERS {
+                    ctx.state.asked_renders.pop_front();
                 }
-                bridge_state.asked_renders.push_back(job_id.clone());
+                ctx.state.asked_renders.push_back(job_id.clone());
             }
             let render = ActiveRender {
                 format_label: format!("{} {}", qual_label(&qual), fmt.to_ascii_uppercase()),
@@ -61,30 +58,23 @@ pub(super) async fn start_render(
                 job_id,
                 ..ActiveRender::default()
             };
-            push_event(queue, notify, LiveEvent::RenderProgress(render));
+            ctx.tell(LiveEvent::RenderProgress(render));
             LiveEvent::StatusFlash(format!("Started {qual} {fmt} render."))
         }
         Err(why) => LiveEvent::ErrorFlash(format!("Could not start render: {why}")),
     };
     // After a refusal too: the window already shows a render, which goes away again.
-    emit_full_sync(service, bridge_state, queue, notify).await;
-    push_event(queue, notify, flash);
+    ctx.sync().await;
+    ctx.tell(flash);
 }
 
 /// Stops the render `job_id`. The window does not know the id of a render it just asked for: then
 /// the one that runs for `project_id` stops, first of all one the person started. Never a render
 /// of another video.
-pub(super) async fn cancel_render(
-    service: &AgentService,
-    bridge_state: &mut BridgeRuntimeState,
-    queue: &Arc<Mutex<VecDeque<LiveEvent>>>,
-    notify: &broadcast::Sender<()>,
-    job_id: String,
-    project_id: String,
-) {
+pub(super) async fn cancel_render(ctx: &mut CommandCtx<'_>, job_id: String, project_id: String) {
     let job_id = if job_id.is_empty() {
-        let jobs = service.render_jobs().read().await;
-        let asked = &bridge_state.asked_renders;
+        let jobs = ctx.service.render_jobs().read().await;
+        let asked = &ctx.state.asked_renders;
         jobs.values()
             .filter(|job| event_words(job, "projectId") == project_id)
             .filter(|job| matches!(job["status"].as_str(), Some("queued" | "running")))
@@ -95,16 +85,16 @@ pub(super) async fn cancel_render(
     };
     let Some(job_id) = job_id else {
         let text = "No active render job to cancel.".to_string();
-        push_event(queue, notify, LiveEvent::StatusFlash(text));
+        ctx.say(text);
         return;
     };
     let input = json!({ "action": "cancel", "id": job_id });
     // The engine's own event tells the window that the render ended.
-    let canceled = ask_engine(service, ToolVerb::Render, input, Some(project_id)).await;
-    emit_full_sync(service, bridge_state, queue, notify).await;
+    let canceled = ask_engine(ctx.service, ToolVerb::Render, input, Some(project_id)).await;
+    ctx.sync().await;
     if let Err(why) = canceled {
         let text = format!("Could not cancel render: {why}");
-        push_event(queue, notify, LiveEvent::ErrorFlash(text));
+        ctx.fail(text);
     }
 }
 
@@ -214,4 +204,49 @@ fn follow_render(
             );
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_failed_render_leaves_a_card_with_its_reason() {
+        use crate::state::RenderFailReason;
+        let queue = Arc::new(Mutex::new(VecDeque::new()));
+        let (notify, _keep) = broadcast::channel(4);
+        let reason = async |error: &str| {
+            let event = json!({ "type": "render_failed", "projectId": "p1", "error": error });
+            forward_render_event(&event, &renders::RenderJobs::default(), &queue, &notify).await;
+            match queue.lock().expect("queue").pop_back() {
+                Some(LiveEvent::RenderEnded {
+                    project_id,
+                    outcome: RenderOutcome::Failed(card),
+                }) if project_id == "p1" && card.project_id == "p1" => card.reason,
+                other => panic!("no failed card: {other:?}"),
+            }
+        };
+        let full = "write /x.mp4: No space left on device (os error 28)";
+        assert_eq!(reason(full).await, RenderFailReason::DiskFull);
+        assert_eq!(
+            reason("the encoder stopped early").await,
+            RenderFailReason::Other
+        );
+    }
+
+    #[tokio::test]
+    async fn an_export_is_followed_while_its_film_is_still_being_checked() {
+        let (queue, (notify, _keep)) = (Arc::default(), broadcast::channel(4));
+        let jobs = renders::RenderJobs::default();
+        let set = |status: &str| (String::from("R-check"), json!({ "status": status }));
+        jobs.write().await.extend([set("queued")]);
+        let event = json!({ "type": "render_queued", "jobId": "R-check", "projectId": "p1" });
+        forward_render_event(&event, &jobs, &queue, &notify).await;
+        // The follower holds the jobs for as long as it runs.
+        tokio::time::sleep(renders::RENDER_FOLLOW_EVERY * 3 / 2).await;
+        assert_eq!(Arc::strong_count(&jobs), 2, "nothing is drawn yet");
+        jobs.write().await.extend([set("completed")]);
+        tokio::time::sleep(renders::RENDER_FOLLOW_EVERY).await;
+        assert_eq!(Arc::strong_count(&jobs), 1);
+    }
 }

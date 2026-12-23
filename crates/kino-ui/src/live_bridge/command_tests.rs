@@ -3,6 +3,7 @@
 use kino_agent::ServiceConfig;
 use kino_agent::timeline_edit::TimelineEditOp;
 
+use super::stage_packs::install_curated_stage_pack;
 use super::tests::TempDir;
 use super::*;
 
