@@ -76,6 +76,7 @@ pub enum SettingsSection {
     Alerts,
     Performance,
     Storage,
+    Icon,
     Updates,
 }
 
@@ -91,6 +92,7 @@ impl SettingsSection {
             Self::Alerts => "Alerts",
             Self::Performance => "Performance",
             Self::Storage => "Storage",
+            Self::Icon => "App icon",
             Self::Updates => "Updates",
         }
     }
@@ -1367,6 +1369,9 @@ fn on_by_default() -> bool {
 /// Persisted user settings reflected across `Settings` and live UI chrome.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SettingsState {
+    /// The picture in the Dock.
+    #[serde(default)]
+    pub app_icon: kino_schema::AppIcon,
     pub stage_theme_id: String,
     pub pinned_stage_id: String,
     pub stage_mode: StageBackgroundMode,
@@ -1467,6 +1472,7 @@ pub struct SettingsState {
 impl Default for SettingsState {
     fn default() -> Self {
         Self {
+            app_icon: kino_schema::AppIcon::default(),
             stage_theme_id: "rain-glass".to_string(),
             pinned_stage_id: "rain-glass".to_string(),
             stage_mode: StageBackgroundMode::Rotate,

@@ -179,6 +179,9 @@ chmod 755 "${MACOS_DIR}/kino"
 cp "${ICON_SRC}" "${RESOURCES_DIR}/kino-icon.icns"
 # The PNG the Claude Desktop extension carries (Settings, Agents, Claude Desktop, Extension).
 cp "${REPO_ROOT}/assets/kino-icon.png" "${RESOURCES_DIR}/kino-icon.png"
+# The icons to pick from in Settings, App icon.
+mkdir -p "${RESOURCES_DIR}/app-icons"
+cp "${REPO_ROOT}"/assets/app-icons/*.webp "${RESOURCES_DIR}/app-icons/"
 
 if [[ -d "${FONTS_SRC}" ]]; then
   mkdir -p "${RESOURCES_DIR}/fonts"
