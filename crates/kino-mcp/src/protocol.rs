@@ -68,15 +68,6 @@ pub trait ToolBackend: Send + Sync {
             ))
         })
     }
-
-    /// Acknowledge that a dashboard note was pushed over `notifications/claude/channel`.
-    fn mark_channel_sent(
-        &self,
-        _project_id: &str,
-        _note_id: &str,
-    ) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
-        Box::pin(async {})
-    }
 }
 
 impl ToolBackend for AgentService {
@@ -616,7 +607,7 @@ impl ProtocolState {
         caller
     }
 
-    async fn format_channel_notification(&mut self, event: &Value) -> Option<String> {
+    fn format_channel_notification(&mut self, event: &Value) -> Option<String> {
         let event_type = event.get("type").and_then(Value::as_str)?;
         let project_id = event
             .get("projectId")
@@ -673,8 +664,6 @@ impl ProtocolState {
                 } else {
                     format!("{text} ({})", where_parts.join(", "))
                 };
-
-                self.backend.mark_channel_sent(project_id, note_id).await;
 
                 Some(serialize_notification(
                     "notifications/claude/channel",
@@ -791,7 +780,7 @@ where
             event_res = recv_optional_event(&mut event_rx), if event_rx.is_some() => {
                 match event_res {
                     Ok(event) => {
-                        if let Some(notif) = state.format_channel_notification(&event).await {
+                        if let Some(notif) = state.format_channel_notification(&event) {
                             write_json_line(&mut writer, &notif).await?;
                         }
                     }
