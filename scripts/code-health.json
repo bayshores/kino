@@ -259,7 +259,7 @@
   "crates/kino-ops/src/helpers.rs": 2900,
   "crates/kino-ops/src/merge.rs": 1200,
   "crates/kino-ops/src/transform.rs": 1700,
-  "crates/kino-platform/src/helpers.rs": 1400,
+  "crates/kino-platform/src/helpers.rs": 1200,
   "crates/kino-platform/src/shell.rs": 1100,
   "crates/kino-program/src/assemble.rs": 1700,
   "crates/kino-quality/src/auto_fix.rs": 1400,
@@ -989,7 +989,6 @@
   "crates/kino-store/src/media.rs": [
    "assert_media_access",
    "carry_knowledge",
-   "drop_made_media",
    "remember_media_use"
   ],
   "crates/kino-store/src/pieces.rs": [

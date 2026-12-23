@@ -84,6 +84,8 @@ mod light;
 mod pages;
 #[path = "shell_paste.rs"]
 mod paste;
+#[path = "shell_shoot.rs"]
+mod shoot;
 #[path = "shell_side.rs"]
 mod side;
 #[path = "shell_slash.rs"]
@@ -463,6 +465,8 @@ pub struct KinoWorkspaceView {
     film: film::FilmView,
     /// The versions the agent asks the person to pick from (see `shell_choices.rs`).
     choices: choices::ChoiceView,
+    /// kino films a web page for this video (see `shell_shoot.rs`).
+    shoot: shoot::ShootView,
     /// How much of the page is there: it leaves while the recorder's page stands in its place.
     recorder_behind: AnimatedFloat,
     /// "Stop and use it" was clicked: the recording goes into the prompt once it is saved.
@@ -589,6 +593,7 @@ impl KinoWorkspaceView {
         let initial_redo_open = state.redo_popover_open;
         let film = film::FilmView::new(&state);
         let choices = choices::ChoiceView::new(state.picks_on_film());
+        let shoot = shoot::ShootView::new(state.films_on_stage());
         let initial_stage_max = if film::film_grown(&state) { 1.0 } else { 0.0 };
         let initial_new_video_popover = state.new_video_popover;
 
@@ -645,6 +650,7 @@ impl KinoWorkspaceView {
             viewing_task: None,
             window_active: true,
             choices,
+            shoot,
             live_ambient_enabled: false,
             ambient_player: None,
             ambient_theme_id: None,
@@ -1728,7 +1734,7 @@ impl KinoWorkspaceView {
     /// Asks for the frame at the playhead, at the size the stage shows it, unless it is the one
     /// asked for last. Called on every draw of the window, so nothing else has to remember to.
     fn refresh_preview_frame(&mut self) {
-        if self.active_resize.is_some() || self.choice_on_stage() {
+        if self.active_resize.is_some() || self.choice_on_stage() || self.films_here() {
             return;
         }
         let Some(document) = self.shown.document.clone() else {
@@ -2974,7 +2980,9 @@ impl KinoWorkspaceView {
             });
             return;
         }
-        let steer = intent == ChatSendIntent::Steer;
+        // What the person says while kino films ("wrong version") counts now, not after the turn.
+        let steer = intent == ChatSendIntent::Steer
+            || (intent == ChatSendIntent::Normal && self.state.filming.is_some());
         if !steer && self.any_agent_working() {
             let next_id = self.state.queued_messages.len() + 1;
             self.state
@@ -4825,6 +4833,7 @@ impl KinoWorkspaceView {
             StageEvent::WatchDecisionOption(idx) => {
                 self.watch_choice(idx);
             }
+            StageEvent::SteerShoot(button) => self.steer_shoot(button),
             StageEvent::PickDecisionOption(idx) => {
                 let picked = self
                     .state
@@ -6172,7 +6181,7 @@ impl KinoWorkspaceView {
     }
 
     fn on_toggle_play(&mut self, _: &TogglePlay, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.video_on_screen() {
+        if !self.video_on_screen() || self.films_here() {
             return;
         }
         self.last_play_action_at = Some(Instant::now());
@@ -6185,7 +6194,7 @@ impl KinoWorkspaceView {
         if self.key_on_project_row("left", cx) {
             return;
         }
-        if !self.video_on_screen() {
+        if !self.video_on_screen() || self.films_here() {
             return;
         }
         self.state.playing = false;
@@ -6199,7 +6208,7 @@ impl KinoWorkspaceView {
         if self.key_on_project_row("right", cx) {
             return;
         }
-        if !self.video_on_screen() {
+        if !self.video_on_screen() || self.films_here() {
             return;
         }
         self.state.playing = false;
@@ -7181,6 +7190,7 @@ impl Render for KinoWorkspaceView {
             .animate_to(self.zoom_aim(), crate::motion::now(), reduce_motion);
         self.timeline_zoom_anim.sample(window, reduce_motion);
         self.aim_choices(window, reduce_motion, cx);
+        self.aim_shoot(window, reduce_motion, cx);
         self.aim_film(window, reduce_motion, cx);
 
         let recorder_page = self.state.recorder_popover_open

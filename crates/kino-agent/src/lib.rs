@@ -182,7 +182,7 @@ mod shoot;
 mod shoot_actions;
 mod shoot_op;
 mod shoot_press;
-mod shoot_screen;
+pub mod shoot_screen;
 mod shoot_store;
 mod shoot_take;
 mod shot_fix_ops;

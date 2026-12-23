@@ -23,7 +23,8 @@ impl KinoWorkspaceView {
         // The pictures of a film being saved, and choices, take the open timeline's room.
         let open = self.state.timeline_open
             || self.saving_render().is_some()
-            || self.state.picks_on_film();
+            || self.state.picks_on_film()
+            || self.state.films_on_stage();
         let target_h = if open { open_h } else { SHOT_STRIP_TOTAL_H };
         let held = self
             .active_resize
@@ -36,10 +37,15 @@ impl KinoWorkspaceView {
             )
     }
 
+    /// Whether the edge over the timeline can be dragged: only while the timeline itself is there.
+    pub(super) fn timeline_resizes(&self) -> bool {
+        self.state.timeline_open && self.state.timeline_ready() && !self.state.films_on_stage()
+    }
+
     /// How much of the timeline to show (0 to 1). A new video with nothing built yet has none;
     /// it glides in with the agent's first edit. Opening another video snaps.
     pub(super) fn timeline_shown(&mut self, window: &mut Window, reduce_motion: bool) -> f32 {
-        let target = if self.state.timeline_ready() {
+        let target = if self.state.timeline_ready() || self.state.films_on_stage() {
             1.0
         } else {
             0.0

@@ -90,6 +90,7 @@ pub(super) fn film_grown(state: &AppState) -> bool {
         && !state.redo_popover_open
         && state.voice.inline_confirm_prompt.is_none()
         && state.decision.is_none()
+        && state.filming.is_none()
         && (state.stage_maximized || state.render_done.is_some())
 }
 
@@ -167,7 +168,9 @@ impl KinoWorkspaceView {
         let at = now();
         let grown = (self.stage_max_anim.value_at(at) / ROW_GONE_AT).clamp(0.0, 1.0);
         // The row is out before the pictures are in, so their words never cross.
-        let taken = self.film.saving.value_at(at).max(self.choices_shown());
+        let taken = (self.film.saving.value_at(at))
+            .max(self.choices_shown())
+            .max(self.shoot_shown());
         grown.max((taken * 2.0).clamp(0.0, 1.0))
     }
 

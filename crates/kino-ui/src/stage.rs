@@ -89,6 +89,8 @@ pub enum StageEvent {
     DismissUnlockBanner,
     PickDecisionOption(usize),
     WatchDecisionOption(usize),
+    /// A button of the filming screen.
+    SteerShoot(kino_agent::shoot_screen::ShootButton),
     ApproveDecision {
         with_note: bool,
     },

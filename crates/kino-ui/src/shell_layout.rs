@@ -300,7 +300,8 @@ impl KinoWorkspaceView {
             .state
             .stage_shows_video()
             .then(|| transport_row(&self.state, theme, under_w, &row_options))
-            .flatten();
+            .flatten()
+            .filter(|_| self.shoot_shown() < 0.5);
         let stage_el = render_stage_with_options(
             &self.state,
             theme,
@@ -326,7 +327,7 @@ impl KinoWorkspaceView {
             .flex_shrink_0()
             // The growing film reaches past this column, under the panel that fades away.
             .when(keep >= 1.0, |el| el.overflow_hidden())
-            .child(stage_el);
+            .child(self.stage_or_page(theme, (left_col_w, stage_h), stage_el));
 
         let mut row = div()
             .relative()
@@ -361,7 +362,7 @@ impl KinoWorkspaceView {
                     })
                     .child(timeline_el),
             );
-            if self.state.timeline_open && self.state.timeline_ready() && keep >= 0.99 {
+            if self.timeline_resizes() && keep >= 0.99 {
                 let splitter = self
                     .render_panel_splitter(
                         "wide-timeline-splitter",
@@ -440,7 +441,8 @@ impl KinoWorkspaceView {
                     .child(transport)
             }))
             .child(self.film_saving(theme, under_film))
-            .child(self.film_choices(theme, under_film));
+            .child(self.film_choices(theme, under_film))
+            .children(self.film_shoot(theme, under_film));
         let head_shown = head_shown * shown;
         if head_shown > 0.01 {
             let mut build = || self.floating_head(theme, drawer_w, left_col_w, false, cx);
@@ -558,7 +560,7 @@ impl KinoWorkspaceView {
             .flex()
             .flex_col()
             .gap(px(NARROW_GAP * keep))
-            .child(stage_el);
+            .child(self.stage_or_page(theme, (col_w, stage_h), stage_el));
         if timeline_h >= 1.0 {
             let timeline_el =
                 self.render_timeline_interactive(theme, col_w, open_timeline_h, window, cx);
@@ -575,8 +577,9 @@ impl KinoWorkspaceView {
                         .child(timeline_el),
                 )
                 .child(self.film_saving(theme, (col_w, timeline_h)))
-                .child(self.film_choices(theme, (col_w, timeline_h)));
-            if self.state.timeline_open && self.state.timeline_ready() && keep >= 0.99 {
+                .child(self.film_choices(theme, (col_w, timeline_h)))
+                .children(self.film_shoot(theme, (col_w, timeline_h)));
+            if self.timeline_resizes() && keep >= 0.99 {
                 let splitter = self
                     .render_panel_splitter(
                         "narrow-timeline-splitter",

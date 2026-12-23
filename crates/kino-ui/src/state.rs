@@ -1910,6 +1910,11 @@ impl AppState {
             .is_some_and(|decision| !decision.options.is_empty())
     }
 
+    /// True while kino films a web page for this video: the page has the film's place.
+    pub fn films_on_stage(&self) -> bool {
+        self.filming.is_some() && self.screen == AppScreen::YourVideo
+    }
+
     /// True while an open question is shown in the side panel, over the conversation.
     pub fn asks_in_panel(&self) -> bool {
         matches!(

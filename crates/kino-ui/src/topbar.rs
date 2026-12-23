@@ -71,10 +71,15 @@ where
                 div().opacity(t).child(pill)
             }))
             .children(
-                crate::drawer::agent_can_pause(state).then(|| {
+                (crate::drawer::agent_can_pause(state) && !state.films_on_stage()).then(|| {
                     render_agent_controls(AgentControls::of(state), theme, on_event.clone())
                 }),
             );
+    }
+
+    if state.films_on_stage() {
+        // There is no cut to save or to look back on while the page has the stage.
+        return row;
     }
 
     let recording = state.recorder_snapshot.active || state.recording;

@@ -542,7 +542,8 @@ async fn the_buttons_steer_a_take() {
         "actions": [{ "wait": "slow" }, { "click": "Export" }, { "wait": "slow" }] });
 
     let (filmed, ()) = tokio::join!(set.send(take.clone()), async {
-        until(&|| shown().now == ShootNow::Filming).await;
+        // The first action runs, not only the camera.
+        until(&|| shown().now == ShootNow::Filming && !shown().doing.is_empty()).await;
         press(ShootButton::Pause).await.unwrap();
         until(&|| recorder.snapshot().paused).await;
         assert_eq!(set.asked("click"), 0);

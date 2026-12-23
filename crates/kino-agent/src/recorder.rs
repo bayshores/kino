@@ -253,16 +253,26 @@ impl Recorder {
     /// recording, also while paused; before one, it comes on when the next recording starts. Turn
     /// it off while nobody can see it.
     pub async fn watch(&self, on: bool) -> Result<(), AgentError> {
-        {
-            let mut live = self.live.lock().expect("live picture");
-            live.wanted = on;
-            if !on {
-                live.reader = None;
-            }
+        self.want_live(on);
+        self.follow_wanted().await
+    }
+
+    /// The first half of `watch`, which waits for nothing. The last call counts, in whatever order
+    /// the second halves then run.
+    pub fn want_live(&self, on: bool) {
+        let mut live = self.live.lock().expect("live picture");
+        live.wanted = on;
+        if !on {
+            live.reader = None;
         }
+    }
+
+    /// The second half of `watch`: the helper does what was asked for last.
+    pub async fn follow_wanted(&self) -> Result<(), AgentError> {
         let state = self.state.lock().await;
         // Off is always passed on: a recording that stopped by itself can leave the helper's live
         // picture on, and the next recording would then make pictures nobody sees.
+        let on = self.live.lock().expect("live picture").wanted;
         if on && state.active.is_none() {
             return Ok(());
         }

@@ -74,6 +74,7 @@ mod recorder;
 mod renders;
 mod settings;
 mod shares;
+mod shoot;
 mod stage_packs;
 mod storage;
 mod swarm;
@@ -460,6 +461,8 @@ pub struct WorkspaceSyncPayload {
     pub recording_secs: Option<u64>,
     /// Live snapshot of the screen recorder (active/paused/clock/marks/last saved).
     pub recording_snapshot: kino_agent::recorder::RecordingSnapshot,
+    /// kino films a web page for the open video.
+    pub filming: Option<kino_agent::shoot_screen::ShootScreen>,
     /// Provider key that owns the active chat thread (`claude-code`, `codex`, `agy`).
     pub active_chat_provider: Option<String>,
     /// True when the active chat thread holds a CLI resume session id.
@@ -515,13 +518,18 @@ impl WorkspaceSyncPayload {
         state.held = self.held;
         state.approval_mode = self.approval_mode;
         state.agent_missing = self.agent_missing.clone();
-        state.recording = self.recording_secs.is_some() || self.recording_snapshot.active;
-        state.recording_elapsed_secs = if self.recording_snapshot.active {
-            self.recording_snapshot.elapsed_secs
+        // A clip kino films of a page is the filming screen's, not the recorder's.
+        let own = !self.recording_snapshot.take;
+        let snapshot = own.then(|| self.recording_snapshot.clone());
+        let snapshot = snapshot.unwrap_or_default();
+        let clock = self.recording_secs.filter(|_| own);
+        state.recording = clock.is_some() || snapshot.active;
+        state.recording_elapsed_secs = if snapshot.active {
+            snapshot.elapsed_secs
         } else {
-            self.recording_secs.unwrap_or(0)
+            clock.unwrap_or(0)
         };
-        state.recorder_snapshot = self.recording_snapshot.clone();
+        state.recorder_snapshot = snapshot;
         state.active_chat_provider = self.active_chat_provider.clone();
         state.active_chat_has_session = self.active_chat_has_session;
         state.active_chat_message_count = self.active_chat_message_count;
@@ -578,6 +586,7 @@ impl WorkspaceSyncPayload {
                 .collect();
 
             state.project = proj.clone();
+            state.filming = self.filming.clone();
             state.layers = self.layers.clone();
             state.spoken = self.spoken.clone();
             state.held_parts = self.held_parts.clone();
@@ -3229,9 +3238,13 @@ async fn build_workspace_snapshot_inner(
         apply_update_state(&mut synced_settings, &updater.state());
     }
 
+    let filming = (service.shoot_screen()).filter(|screen| {
+        (active_project.as_ref()).is_some_and(|open: &ProjectMeta| open.id == screen.project)
+    });
     let payload = WorkspaceSyncPayload {
         projects,
         active_project,
+        filming,
         layers,
         spoken,
         held_parts,
@@ -6650,6 +6663,7 @@ mod tests {
             held: false,
             recording_secs: Some(65),
             recording_snapshot: kino_agent::recorder::RecordingSnapshot::default(),
+            filming: None,
             active_chat_provider: None,
             active_chat_has_session: false,
             active_chat_message_count: 0,
@@ -6684,6 +6698,13 @@ mod tests {
 
         // A running recording shows on the top bar with its time.
         assert!(state.recording && state.recording_elapsed_secs == 65);
+
+        // A clip kino films of a page is not the person's recording.
+        let mut films = payload.clone();
+        films.recording_snapshot.active = true;
+        films.recording_snapshot.take = true;
+        films.apply_to(&mut state);
+        assert!(!state.recording && !state.recorder_snapshot.active);
         assert!(state.layers[2].selected);
         assert!(!state.layers[0].selected);
         assert!(state.storyboard[1].selected);

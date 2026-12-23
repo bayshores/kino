@@ -11,7 +11,7 @@ use crate::stage_word::{WORD_STAYS, WordsSaid};
 use crate::theme::KinoTheme;
 
 /// The shadow under the film: a wide soft one and a close one, both without a color of their own.
-fn film_shadow(dark: bool) -> Vec<BoxShadow> {
+pub(super) fn film_shadow(dark: bool) -> Vec<BoxShadow> {
     // On the pale theme it ends before the side panel, whose fades show the bare light.
     let (wide, close) = if dark {
         ((18.0, 60.0, 0.45), (2.0, 10.0, 0.25))
@@ -118,7 +118,8 @@ impl KinoWorkspaceView {
     ) -> AnyElement {
         let film_shows = self.video_on_screen()
             && self.state.stage_shows_video()
-            && !self.state.stage_awaiting_visuals();
+            && !self.state.stage_awaiting_visuals()
+            && !self.films_here();
         self.light.set_mood(shown_mood(&self.state));
         let (left, top) = self.stage_origin;
         let (x, y) = self.stage_frame_place.get();

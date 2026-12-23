@@ -386,6 +386,7 @@ async fn begin(call: &Call, options: &Value, open: &mut Open) -> Result<ToolResp
         clip: None,
         done: (0, 0),
         seconds: 0,
+        held: false,
         clips: clips_shown(&shoot.clips),
         doing: format!("Opening {site}"),
         hand: ShootHand {

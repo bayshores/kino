@@ -68,6 +68,8 @@ pub struct ShootScreen {
     pub done: (usize, usize),
     /// How long the clip runs already, without its pauses.
     pub seconds: u64,
+    /// The camera stands still: a pause began.
+    pub held: bool,
     pub clips: Vec<ShootClip>,
     /// "Clicking “Export”". The page can have written the name in it.
     pub doing: String,
@@ -95,7 +97,9 @@ impl AgentService {
     pub fn shoot_screen(&self) -> Option<ShootScreen> {
         let mut screen = (self.shoots().screen.lock().expect("shoot screen")).clone()?;
         if screen.now == ShootNow::Filming {
-            screen.seconds = self.recorder().active_seconds().unwrap_or(0);
+            let recording = self.recorder().snapshot();
+            screen.seconds = recording.elapsed_secs;
+            screen.held = recording.paused;
         }
         Some(screen)
     }

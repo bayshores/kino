@@ -176,6 +176,9 @@ impl Shoot {
             screen.now = ShootNow::Filming;
             screen.clip = Some(name.into());
             screen.done = (0, filmed.len());
+            // What it did last was still with the camera off.
+            screen.doing.clear();
+            screen.aim = None;
         });
         let (done, end) = tokio::select! {
             played = roll(&mut self.page, call, filmed, &film, self.hold) => played,

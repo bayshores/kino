@@ -36,6 +36,7 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 - Short colors like #f80 work everywhere.
 - Your agent asks before it records your screen.
 - Your agent can film a web page by itself.
+- Watch, pause or stop it while it films your site.
 
 ## 2026-12-22
 
