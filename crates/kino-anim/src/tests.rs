@@ -1176,6 +1176,64 @@ fn scene_drift_applies_only_to_large_media_and_respects_reduced_motion() {
     assert_eq!(design_tree.nodes[0].transform.scale_x, 1.0);
 }
 
+/// A text change reads `range` the way `text_range_progress` (animations) does: by name, as an
+/// object, with the documented camelCase fields. An unreadable range is no range.
+#[test]
+fn text_effects_and_animations_read_the_same_range() {
+    let fonts = kino_text::FontRegistry::with_bundled();
+    let opts = RenderTreeOptions {
+        design: false,
+        include_finish: false,
+        fonts: Some(&fonts),
+        shape_text: true,
+    };
+    for range in [
+        json!("typewriter"),
+        json!("center-out"),
+        json!("random"),
+        json!("wave"),
+        json!({ "preset": "typewriter" }),
+        json!({ "preset": "random", "seed": 7 }),
+        json!([{ "shape": "ramp-up", "easeHigh": 0.8, "easeLow": 0.5 }]),
+        json!("no-such-preset"),
+    ] {
+        let mut layer = create_layer_with_id(LayerType::Text, "swap");
+        layer.text = "OLD".into();
+        layer.font_family = "Inter".into();
+        let change = json!({
+            "kind": "change-text", "id": "ct", "name": "Swap", "start": 0.0, "text": "ABCDEF",
+            "overlap": true,
+            "in": {
+                "preset": "fade-in", "duration": 1.0, "easing": "linear", "unit": "letters",
+                "stagger": 0.0, "order": "forward", "range": range
+            }
+        });
+        layer
+            .animations
+            .push(serde_json::from_value(change).unwrap());
+        let mut scene = create_scene_with_id("s-range");
+        scene.layers.push(layer);
+        let tree = build_render_tree_for_scene(&scene, 0.4, &opts).unwrap();
+        let RenderNodeKind::Text(text) = &tree.nodes[0].kind else {
+            panic!("expected Text node");
+        };
+        for (i, letter) in ["A", "B", "C", "D", "E", "F"].iter().enumerate() {
+            let shown = (text.units.iter())
+                .find(|u| u.text == *letter)
+                .map_or(0.0, |u| u.opacity);
+            let expected = crate::text_range_progress(&range, 0.4, i, 6);
+            assert!(
+                (shown - expected).abs() < 1e-6,
+                "{range}: letter {letter} drew at {shown}, not {expected}"
+            );
+        }
+    }
+    assert_eq!(
+        crate::text_range_progress(&json!("no-such-preset"), 0.4, 0, 6),
+        0.4
+    );
+}
+
 #[test]
 fn per_unit_kinetic_text_stagger_scatter_clip_loop_and_change_text() {
     use kino_schema::{CounterAnimation, ScatterSpec, TextChangeAnimation, TextEffect, TextLoop};

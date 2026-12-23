@@ -1251,13 +1251,16 @@ fn parse_sweep(v: Option<&Value>, fallback: f64) -> SweepValue {
     }
 }
 
-fn parse_range_selectors(raw: &Value) -> Vec<TextRangeSelector> {
+/// Reads a `range`: a preset name, an object, or a list of them. The only reader, for
+/// animations and text effects alike. An item that is neither an object nor a preset is no
+/// range, so the text plays without one.
+pub(crate) fn parse_range_selectors(raw: &Value) -> Vec<TextRangeSelector> {
     let list: Vec<&Value> = match raw {
         Value::Array(a) => a.iter().collect(),
         other => vec![other],
     };
     list.into_iter()
-        .map(|item| {
+        .filter_map(|item| {
             let mut sel = TextRangeSelector::default();
             let obj = item.as_object();
             let preset_name = item
@@ -1291,8 +1294,11 @@ fn parse_range_selectors(raw: &Value) -> Vec<TextRangeSelector> {
                         sel.end = Some(SweepValue::Fixed(0.35));
                         sel.offset = Some(SweepValue::Sweep([-0.35, 1.0]));
                     }
+                    _ if obj.is_none() => return None,
                     _ => {}
                 }
+            } else if obj.is_none() {
+                return None;
             }
             if let Some(m) = obj {
                 if let Some(s) = m.get("shape").and_then(|v| v.as_str()) {
@@ -1354,7 +1360,7 @@ fn parse_range_selectors(raw: &Value) -> Vec<TextRangeSelector> {
                     sel.correlation = Some(v);
                 }
             }
-            sel
+            Some(sel)
         })
         .collect()
 }
