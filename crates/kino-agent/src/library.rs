@@ -31,6 +31,10 @@ use crate::types::{AgentError, CallerContext, ToolResponse};
 use kino_blocks::scene::moves::fields::SHEETS;
 use kino_blocks::scene::moves::sheet_named;
 
+mod find;
+mod guides;
+use guides::{GUIDES, guide_names};
+
 /// The exact `library` topics accepted by the MCP catalog (`crates/kino-mcp/src/tools.rs`).
 pub const MCP_LIBRARY_TOPICS: [&str; 20] = [
     "topics",
@@ -80,40 +84,6 @@ const INSIDE_A_SHOT_MD: &str = include_str!("../../../skills/kino/references/ins
 const SOUND_CODE_MD: &str = include_str!("../../../skills/kino/references/sound-code.md");
 
 const GUIDE_MAX_CHARS: usize = 6_000;
-
-const OTHER_REFERENCE_GUIDES: &[&str] = &[
-    "behaviors",
-    "blur",
-    "building-blocks",
-    "captions-beats-sequences",
-    "check-and-look",
-    "clips",
-    "color",
-    "critique",
-    "cutout",
-    "drawing",
-    "edits",
-    "footage",
-    "ideas",
-    "inspire",
-    "lettering",
-    "light",
-    "lines",
-    "media",
-    "motion",
-    "moves",
-    "needs",
-    "particles",
-    "render",
-    "sound",
-    "soundtrack",
-    "spine",
-    "stops",
-    "storyboard",
-    "taste",
-    "techniques",
-    "viewer",
-];
 
 /// All canonical `library` topics accepted internally/CLI (MCP advertises only `MCP_LIBRARY_TOPICS`).
 pub const LIBRARY_TOPICS: [&str; 28] = [
@@ -301,12 +271,12 @@ pub async fn handle_library(
         "blocks" => topic_blocks(search),
         "easings" => topic_easings(name, search),
         "text_effects" => topic_text_effects(search),
-        "search" => topic_search(search),
+        "search" => Ok(find::answer(search, None)),
         "guide" => topic_guide(name),
         "looks" => topic_looks(name, search),
         "moves" => topic_moves(svc, name, search),
         "recipes" => topic_recipes(name, search),
-        "transitions" => topic_transitions(search),
+        "transitions" => topic_transitions(name.unwrap_or(search)),
         "effects" => topic_effects(name, search),
         "presets" => topic_presets(name, search),
         "fonts" if input.get("like").is_some_and(|like| !like.is_null()) => {
@@ -1596,12 +1566,10 @@ fn topic_op(name: Option<&str>, search: &str) -> Result<ToolResponse, AgentError
         .with_next(next));
     }
 
-    let q = search.to_ascii_lowercase();
-    let matched: Vec<&str> = all_ops
-        .iter()
-        .map(String::as_str)
-        .filter(|op| q.is_empty() || op.contains(&q))
-        .collect();
+    if !search.is_empty() {
+        return Ok(find::answer(search, Some("op")));
+    }
+    let matched: Vec<&str> = all_ops.iter().map(String::as_str).collect();
     let next_op = matched.first().copied().unwrap_or("add_layer");
     Ok(ToolResponse::ok(
         json!({ "topic": "op", "ops": matched }),
@@ -1715,57 +1683,6 @@ fn topic_text_effects(search: &str) -> Result<ToolResponse, AgentError> {
     ))
 }
 
-fn topic_search(search: &str) -> Result<ToolResponse, AgentError> {
-    let q = search.to_ascii_lowercase();
-    let known = all_known_ops();
-    let ops: Vec<&str> = known
-        .iter()
-        .map(String::as_str)
-        .filter(|s| q.is_empty() || s.contains(&q))
-        .take(15)
-        .collect();
-    let looks: Vec<&str> = LOOK_NAMES
-        .iter()
-        .copied()
-        .filter(|s| q.is_empty() || s.to_ascii_lowercase().contains(&q))
-        .take(10)
-        .collect();
-    let presets: Vec<&str> = PRESETS
-        .iter()
-        .map(|(id, _, _)| *id)
-        .filter(|s| q.is_empty() || s.to_ascii_lowercase().contains(&q))
-        .take(10)
-        .collect();
-    let rules: Vec<&str> = RULES
-        .iter()
-        .filter(|r| !r.unlisted)
-        .filter(|r| {
-            q.is_empty()
-                || r.code.to_ascii_lowercase().contains(&q)
-                || r.summary.to_ascii_lowercase().contains(&q)
-        })
-        .map(|r| r.code)
-        .take(10)
-        .collect();
-    Ok(ToolResponse::ok(
-        json!({
-            "topic": "search",
-            "query": search,
-            "ops": ops,
-            "looks": looks,
-            "presets": presets,
-            "rules": rules,
-        }),
-        format!(
-            "Search \"{search}\": {} op(s), {} look(s), {} preset(s), {} rule(s).",
-            ops.len(),
-            looks.len(),
-            presets.len(),
-            rules.len()
-        ),
-    ))
-}
-
 fn cap_guide_text(raw: &str, max_chars: usize) -> String {
     if raw.chars().count() <= max_chars {
         return raw.trim_end().to_string();
@@ -1868,11 +1785,16 @@ fn topic_guide(name: Option<&str>) -> Result<ToolResponse, AgentError> {
             PROGRAMS_MD.trim_end().to_string(),
             "library {topic:\"guide\", name:\"programs-3d\"} for 3D letters, throwing, piling up and light, \"programs-more\" for liquid, picture motion and transitions, \"drawn-places\" for a solid place the camera flies through, \"models\" for a scanned statue or any .glb in it, \"programs-examples\" for whole programs; edit {\"ops\":[{\"op\":\"add_animation\",\"layer\":\"<layer>\",\"effect\":\"program\",\"code\":\"<WGSL>\"}]}",
         ),
+        other if let Some(guide) = GUIDES.iter().find(|guide| guide.0 == other) => (
+            guide.0,
+            guide.1.trim_end().to_string(),
+            "library {\"topic\":\"search\",\"search\":\"<what you want to do>\"}",
+        ),
         _ => (
             "workflow",
             format!(
-                "Workflow: status -> edit (batch ops) -> check (quality gates) -> look (inspect frames) -> render (draft then final).\nEmbedded guides: programs (write your own GPU effects), sound-code (write your own sounds), data-lists (one table of events for both), inside-a-shot (light a clip from inside, fly through a photo), places (rooms and streets you draw, with cut-out figures in them), drawn-places (a solid place one program makes, for the camera to fly through), models (a real 3D object to light, melt, slice or burst into dots), pose (a drawn figure that waves, looks up or walks), direction, framing, recording, lip-sync (a mouth to a voice).\nOther reference docs in skills/kino/references/: {}.",
-                OTHER_REFERENCE_GUIDES.join(", ")
+                "Workflow: status -> edit (batch ops) -> check (quality gates) -> look (inspect frames) -> render (draft then final).\nEmbedded guides: programs (write your own GPU effects), sound-code (write your own sounds), data-lists (one table of events for both), inside-a-shot (light a clip from inside, fly through a photo), places (rooms and streets you draw, with cut-out figures in them), drawn-places (a solid place one program makes, for the camera to fly through), models (a real 3D object to light, melt, slice or burst into dots), pose (a drawn figure that waves, looks up or walks), direction, framing, recording, lip-sync (a mouth to a voice).\nMore guides, read the same way by name: {}.",
+                guide_names().join(", ")
             ),
             "library {\"topic\":\"guide\",\"name\":\"direction\"}",
         ),
@@ -1882,7 +1804,7 @@ fn topic_guide(name: Option<&str>) -> Result<ToolResponse, AgentError> {
             "topic": "guide",
             "name": canonical,
             "available": ["programs", "programs-3d", "programs-more", "programs-examples", "sound-code", "data-lists", "inside-a-shot", "places", "bent-time", "drawn-places", "models", "pose", "direction", "framing", "recording", "lip-sync"],
-            "references": OTHER_REFERENCE_GUIDES,
+            "references": guide_names(),
             "text": text,
         }),
         text,
