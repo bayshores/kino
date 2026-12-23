@@ -299,6 +299,17 @@ pub struct PlaybackWindow {
     pub hold: bool,
 }
 
+/// How the motion of an expanded layer runs apart from the scene's clock (`Scene::time_bend`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimeBend {
+    /// `[scene second, second of the motion, seconds of motion a second]`, in order of time.
+    pub knots: Vec<[f64; 3]>,
+    /// How many of the layer's playback windows lie around it.
+    #[serde(default)]
+    pub inside: usize,
+}
+
 /// Tracked-object pin attached to a layer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1526,6 +1537,9 @@ pub struct Layer {
     pub ui_zoom: Option<f64>,
     #[serde(default)]
     pub playback_windows: Vec<PlaybackWindow>,
+    /// The bends of the scenes it was nested in, outer to inner.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub time_bends: Vec<TimeBend>,
 
     // Animations
     #[serde(default)]
@@ -1710,6 +1724,7 @@ pub fn create_layer_with_id(layer_type: LayerType, id: impl Into<String>) -> Lay
         log: None,
         ui_zoom: None,
         playback_windows: Vec::new(),
+        time_bends: Vec::new(),
         animations: Vec::new(),
         component_scene_id: is_component.then(String::new),
         component_start: is_component.then_some(0.0),

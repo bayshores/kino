@@ -51,6 +51,7 @@ For a place with real shapes (rocks, arches, hills, towers, sunbeams), one progr
 - `shoot` cuts between spots, a camera for each shot. `spot` "S3" is of the newest sheet, "2/S3" of sheet 2;
   `eye` and `look` give your own. `to` moves the camera until the next cut: another spot, or `push` (0.3:
   30% nearer), `orbit` (degrees around what it looks at), `rise` and `slide` in pixels.
+- `bend_time` holds, slows or replays the motion while these cameras go on: [bent-time](bent-time.md).
 - `focus_on {layer, start, duration, fstop}` keeps that layer sharp and blurs what is nearer or
   farther. It follows the camera's and the layer's moves, so set those first. A second one at a later
   `start` pulls the focus over to something else: `{"op":"focus_on","at":[960,500,3000],"start":2,"duration":0.8}`.

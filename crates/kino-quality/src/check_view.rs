@@ -1344,6 +1344,7 @@ fn can_fast_eval(layer: &Layer) -> bool {
     if layer.pin.is_some()
         || layer.text_loop.is_some()
         || !layer.playback_windows.is_empty()
+        || !layer.time_bends.is_empty()
         || layer.layer_type == LayerType::Component
     {
         return false;

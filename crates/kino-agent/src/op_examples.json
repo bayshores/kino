@@ -10,6 +10,7 @@
 ,{"op":"apply_easing","name":"My easing","animationIds":["A1","A2"]}
 ,{"op":"apply_look","look":"bold"}
 ,{"op":"apply_text_effect","name":"My effect","layers":["title"],"time":0.5}
+,{"op":"bend_time","moves":[{"at":1,"speed":0,"over":0.3},{"at":2.5,"catch_up":true,"over":1}],"keep":["title"]}
 ,{"op":"board","music":"music","shots":[{"cue":0,"dur":3,"pacing":"beat_cut","media":"clip","in":2,"crop":"whole","subject":{"what":"the runner","box":[40,20,20,60]},"follow":"steady","text":{"text":"Run"},"sound":"none","move":{"none":"cut"},"why":"opens on the action"}]}
 ,{"op":"borrow_rhythm","ref":"yt:dQw4w9WgXcQ","fit":true}
 ,{"op":"bulk_create","scene":"Scene 1","rows":[["id","title"],["anna","Hi Anna"],["ben","Hi Ben"]]}

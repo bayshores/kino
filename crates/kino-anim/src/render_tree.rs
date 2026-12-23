@@ -35,6 +35,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::AnimError;
+use crate::bend::Bent;
 use crate::components::{ExpandComponentsOptions, expand_components};
 use crate::effects::{EvaluatedEffect, effects_at};
 use crate::evaluate::STEPS_AT;
@@ -47,7 +48,7 @@ use crate::evaluate::{
 };
 use crate::playback::{
     MediaFrameState, has_media_play, layer_to_text_style, media_design_time, media_frame_state,
-    media_shown, media_sound_time, resolve_playback,
+    media_shown, media_sound_time, resolve_playback, resolve_sound,
 };
 use crate::still::hold_programs;
 use crate::unseen::{Read, take_marks};
@@ -298,6 +299,9 @@ pub struct RenderNode {
     /// lies on the group's box.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lens: Option<RenderCamera>,
+    /// Where the layer is in the scene's motion, when that is bent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bent: Option<Bent>,
 }
 
 impl RenderNode {
@@ -622,6 +626,11 @@ fn evaluate_media_for(
         }
     };
     let sound_time = if matches!(layer.layer_type, LayerType::Video | LayerType::Audio) {
+        let clock = if design {
+            time
+        } else {
+            resolve_sound(layer, time)
+        };
         media_sound_time(layer, clock)
     } else {
         0.0
@@ -1463,6 +1472,9 @@ fn build_node(
     let time = bctx.time;
     let opts = bctx.opts;
     let layer = items[idx].layer;
+    let bent =
+        (!opts.design && !layer.time_bends.is_empty()).then(|| resolve_playback(layer, time).scene);
+    let moment = bent.map_or(time, |bent| bent.time);
     let state = if opts.design {
         crate::evaluate::effective_box_style(layer)
     } else {
@@ -1476,7 +1488,7 @@ fn build_node(
             scene_end: Some(scene.duration),
         };
         let mut evaluated = evaluate_layer(layer, time, &ctx)?;
-        crate::evaluate::apply_scene_drift(&mut evaluated, scene, idx, time, bctx.reduced_motion);
+        crate::evaluate::apply_scene_drift(&mut evaluated, scene, idx, moment, bctx.reduced_motion);
         evaluated
     };
 
@@ -1827,7 +1839,7 @@ fn build_node(
         world_bounds,
         extra: with_boil_step(
             serde_json::to_value(&state.extra).unwrap_or(Value::Null),
-            time,
+            moment,
         ),
         line_art: if opts.design {
             None
@@ -1840,6 +1852,7 @@ fn build_node(
         stand,
         flat: false,
         lens,
+        bent,
     };
     if layer.flat {
         node.lay_flat();
@@ -2020,6 +2033,7 @@ fn build_shown(
                 stand: None,
                 flat: group_layer.flat,
                 lens: None,
+                bent: None,
             };
             below.push(wrapper);
             return Ok(below);
@@ -2166,7 +2180,8 @@ fn evaluate_camera<'l>(
             laid: None,
         };
         if !opts.design && !reduced_motion && cam_state.handheld_shake > 0.0 {
-            cam_state = camera_with_handheld(cam_state, time, width, height);
+            let at = resolve_playback(layer, time).scene.time;
+            cam_state = camera_with_handheld(cam_state, at, width, height);
         }
         let steps = evaluated.extra.get(STEPS_AT).and_then(Value::as_str);
         return Ok(Some(RenderCamera {
@@ -2288,6 +2303,26 @@ impl ReadyScene {
             reduced_motion,
             naps: OnceCell::new(),
         }
+    }
+
+    /// The same scene with its motion as written, for what a program remembers or looks back at:
+    /// `None` when nothing bends its time.
+    pub fn unbent(&self) -> Option<Self> {
+        let bends = |l: &Layer| !l.time_bends.is_empty();
+        if self.drawn.time_bend.is_none() && !self.drawn.layers.iter().any(bends) {
+            return None;
+        }
+        let mut drawn = self.drawn.clone();
+        drawn.time_bend = None;
+        for layer in &mut drawn.layers {
+            layer.time_bends.clear();
+        }
+        Some(Self {
+            drawn,
+            unseen: self.unseen.clone(),
+            reduced_motion: self.reduced_motion,
+            naps: OnceCell::new(),
+        })
     }
 
     /// The layers with nothing in them that no program and no mask needs: a picture can do without

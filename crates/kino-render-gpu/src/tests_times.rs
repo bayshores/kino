@@ -207,3 +207,24 @@ fn both_shots_of_a_transition_show_other_moments() {
         }
     }
 }
+
+#[test]
+fn a_clip_stands_still_and_runs_back_with_bent_time() {
+    let plain = document(vec![clip("clip", 0.0)]);
+    let mut bent = plain.clone();
+    bent.scenes[0].time_bend = Some(kino_schema::SceneBend {
+        knots: vec![
+            [1.0, 1.0, 1.0],
+            [1.0, 1.0, 0.0],
+            [2.0, 1.0, 0.0],
+            [2.0, 1.0, -1.0],
+        ],
+        only: None,
+        keep: Vec::new(),
+    });
+    let mut comp = GpuCompositor::new().expect("a GPU");
+    for (time, content) in [(0.5, 0.5), (1.6, 1.0), (2.5, 0.5)] {
+        let wanted = draw(&mut comp, &plain, content);
+        assert!(draw(&mut comp, &bent, time) == wanted, "at {time} s");
+    }
+}

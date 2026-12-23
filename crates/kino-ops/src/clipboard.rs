@@ -19,7 +19,8 @@ use uuid::Uuid;
 
 use crate::OpsError;
 use crate::animations::{
-    fresh_animation_ids, map_animation_tree, selected_animation_entries, stand_on_copies,
+    bend_of_copies, fresh_animation_ids, map_animation_tree, selected_animation_entries,
+    stand_on_copies,
 };
 use crate::components::{next_scene_position, override_references, remap_component_overrides};
 use crate::grouping::{
@@ -1496,7 +1497,17 @@ pub fn paste_scene(
 
     let mut next_doc = match contents {
         None => base,
-        Some(inner) => paste_layers(&base, &new_scene_id, inner, fonts, None)?.document,
+        Some(inner) => {
+            let mut pasted = paste_layers(&base, &new_scene_id, inner, fonts, None)?;
+            let scenes = pasted.document.scenes.iter_mut();
+            for bend in scenes
+                .filter(|s| s.id == new_scene_id)
+                .filter_map(|s| s.time_bend.as_mut())
+            {
+                bend_of_copies(bend, &pasted.id_map);
+            }
+            pasted.document
+        }
     };
 
     let (w, h) = next_doc

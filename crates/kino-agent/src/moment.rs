@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use kino_anim::{PROGRAM_EFFECT, runs_on, shown_range};
+use kino_anim::{PROGRAM_EFFECT, runs_on, shown_in};
 use kino_program::FROM_SHOT;
 use kino_schema::{
     Animation, Document, EffectAnimation, KeepStill, Layer, LayerRole, LayerType, Scene,
@@ -56,7 +56,7 @@ fn seen(layer: &Layer, scene: &Scene) -> Option<(f64, f64)> {
     if !layer.visible || layer.is_mask || layer.layer_type == LayerType::Audio {
         return None;
     }
-    shown_range(layer, scene.duration)
+    shown_in(scene, layer)
 }
 
 /// Someone made this for the moment: a set piece, a script, or a GPU program that plays in it.

@@ -641,6 +641,14 @@ pub fn split_options(argv: &[String]) -> Result<(GlobalOptions, Vec<String>), Us
                 ));
             }
             options.data_dir = Some(absolute_folder(dir));
+        } else if word.starts_with("--data-dir ") || word.starts_with("--project ") {
+            // Both words in one pair of quotes. Read as text it would be ignored, and the call
+            // would change the person's own projects instead of the ones named here.
+            let (name, value) = word.split_once(' ').unwrap_or((word, ""));
+            return Err(UsageError(format!(
+                "\"{word}\" came as one word, so nothing was run. Pass two: {name} \"{}\"",
+                value.trim()
+            )));
         } else {
             words.push(word.clone());
         }

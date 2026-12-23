@@ -113,6 +113,9 @@ pub const MAX_ASSERTIONS: usize = 100;
 pub const MAX_CUES: usize = 5_000;
 pub const MAX_CLIP_LINKS: usize = 100;
 pub const MAX_RESTS: usize = 20;
+/// Points in the bent time of a scene, and its fastest speed either way.
+pub const MAX_BEND_KNOTS: usize = 200;
+pub const MAX_BEND_SPEED: f64 = 20.0;
 pub const MAX_BRANDS: usize = 20;
 pub const MAX_TEMPLATE_FIELDS: usize = 12;
 pub const MAX_MOVES: usize = 60;

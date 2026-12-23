@@ -50,8 +50,8 @@ pub use dna::{
 pub use document::{
     Brand, BrandColors, BrandFont, BrandLogo, BulkVariant, CheckWaiver, ClipLink, ColorSpace,
     ComponentPlayback, Cue, CueBand, CueKind, Document, MotionFeel, Rhythm, Scene, SceneAssertion,
-    SceneFinish, SceneMove, SceneRest, SceneTemplate, SceneTrack, SceneVariant, SourceEntry,
-    TemplateField, VideoType, create_document, create_scene, create_scene_with_id,
+    SceneBend, SceneFinish, SceneMove, SceneRest, SceneTemplate, SceneTrack, SceneVariant,
+    SourceEntry, TemplateField, VideoType, create_document, create_scene, create_scene_with_id,
 };
 pub use fps::{FPS_HELP, FrameRate, NTSC_DEN, NTSC_NUMERATORS, NTSC_TOLERANCE};
 pub use layer::{
@@ -61,8 +61,8 @@ pub use layer::{
     MAX_TEXT_PATH_POINTS, MaskMode, MediaFreeze, MediaInterpolation, MediaPitch, ParametricEq4,
     PathBounds, PlaybackWindow, ProceduralBackdropPreset, ProceduralBackdropSpec, ReverbFx,
     SaturationFx, SidechainDuckFx, StandSpec, StemMixSpec, TextAlign, TextCase, TextLoop,
-    TextPathKind, TextPathSpec, TextRangeStyle, TextResize, TextStyleRange, TransientShaperFx,
-    VerticalAlign, create_layer, create_layer_with_id,
+    TextPathKind, TextPathSpec, TextRangeStyle, TextResize, TextStyleRange, TimeBend,
+    TransientShaperFx, VerticalAlign, create_layer, create_layer_with_id,
 };
 pub use limits::*;
 pub use migrate::{migrate_document_value, migrate_layers_value, migrate_scene_value};

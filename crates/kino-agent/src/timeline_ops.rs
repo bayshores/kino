@@ -407,6 +407,16 @@ pub async fn apply(
             let label = label(&doc.scenes[index]);
             let id = doc.scenes[index].id.clone();
             let receipt = shift_scene(&mut doc, &id, round(at), by).map_err(plan_error)?;
+            if let Some(bend) = &mut doc.scenes[index].time_bend {
+                let mut before = 0.0;
+                for knot in &mut bend.knots {
+                    for second in knot[..2].iter_mut().filter(|s| **s >= at) {
+                        *second = round((*second + by).max(0.0));
+                    }
+                    knot[0] = knot[0].max(before);
+                    before = knot[0];
+                }
+            }
             let parts = [
                 Some(receipt.shift),
                 Some(receipt.scene),
@@ -1088,6 +1098,10 @@ fn retime_scene(
             .map(|(_, rest)| rest.clone())
             .collect();
         scene.rests = (!kept.is_empty()).then_some(kept);
+    }
+    // Bent time is stretched with the motion it bends.
+    for knot in scene.time_bend.iter_mut().flat_map(|bend| &mut bend.knots) {
+        (knot[0], knot[1]) = (map(knot[0]), map(knot[1]));
     }
     scene.duration = round(duration);
     if let Some(template) = scene.template.as_mut() {

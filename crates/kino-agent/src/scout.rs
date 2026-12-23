@@ -204,7 +204,7 @@ impl Job {
 
     fn places(&self) -> Vec<&Layer> {
         let shown = |l: &&Layer| {
-            let range = kino_anim::playback::shown_range(l, self.scene.duration);
+            let range = kino_anim::shown_in(&self.scene, l);
             l.visible
                 && is_drawn_place(l)
                 && range.is_some_and(|(a, b)| a <= self.time && self.time <= b)
@@ -635,7 +635,7 @@ pub(crate) async fn look_cameras(
                 .iter()
                 .filter(|l| l.visible && is_drawn_place(l));
             let range = places
-                .find_map(|l| kino_anim::playback::shown_range(l, scene.duration))
+                .find_map(|l| kino_anim::shown_in(scene, l))
                 .unwrap_or((0.0, scene.duration));
             round((range.0 + range.1) * 0.5, 2)
         }

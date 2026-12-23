@@ -48,6 +48,8 @@ struct On<'a> {
     steps: Option<&'a str>,
     effects: Vec<&'a str>,
     mask: Option<(&'a str, bool)>,
+    /// The jumps of bent time behind it.
+    jumps: usize,
 }
 
 fn on_in(tree: &RenderTree) -> HashMap<&str, On<'_>> {
@@ -58,6 +60,7 @@ fn on_in(tree: &RenderTree) -> HashMap<&str, On<'_>> {
             steps: camera.steps.as_deref(),
             effects: Vec::new(),
             mask: None,
+            jumps: 0,
         };
         (&camera.id, on)
     }
@@ -76,6 +79,7 @@ fn on_in(tree: &RenderTree) -> HashMap<&str, On<'_>> {
                     .map(|fx| fx.operation_id.as_str())
                     .collect(),
                 mask: mask.map(|mask| (mask.id.as_str(), mask.visible)),
+                jumps: node.bent.map_or(0, |bent| bent.jumps),
             };
             out.insert(&node.id, on);
             out.extend(node.lens.as_ref().map(eye));

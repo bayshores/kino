@@ -15,7 +15,7 @@ use kino_anim::{
 use kino_geom::{TimingContext, TimingCue, TimingSpan, resolve_at_value};
 use kino_schema::{
     Animation, ComposedAnimation, Document, EasingSpec, KeepStill, Layer, LayerType, ResizeAnchor,
-    Scene, SceneMove, VisibilityAnimation, is_valid_id, parse_document_value,
+    Scene, SceneBend, SceneMove, VisibilityAnimation, is_valid_id, parse_document_value,
 };
 use kino_text::{FontRegistry, counter_text_problem};
 use serde_json::{Map, Value};
@@ -76,6 +76,16 @@ pub(crate) fn stand_on_copies(layer: &mut Layer, ids: &HashMap<String, String>) 
         && let Some(id) = ids.get(&stand.on)
     {
         stand.on = id.clone();
+    }
+}
+
+/// The bent time of a scene whose layers were copied, for the copies.
+pub(crate) fn bend_of_copies(bend: &mut SceneBend, ids: &HashMap<String, String>) {
+    let named = (bend.only.iter_mut().flatten()).chain(&mut bend.keep);
+    for id in named {
+        if let Some(copy) = ids.get(id) {
+            id.clone_from(copy);
+        }
     }
 }
 

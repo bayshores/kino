@@ -472,3 +472,47 @@ async fn a_sheet_of_camera_spots_is_filmed_by_shoot() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_hit_shows_again_from_another_camera() {
+    let ws = Workspace::new();
+    let made = ws.call(
+        ToolVerb::Project,
+        json!({ "action": "create", "name": "Bend" }),
+    );
+    let made = made.await;
+    let project = made.data["project"]
+        .as_str()
+        .expect("a project")
+        .to_string();
+    let edit = |ops: Value| ws.call(ToolVerb::Edit, json!({ "project": project, "ops": ops }));
+    let ball = edit(json!([
+        { "op": "add_layer", "layerType": "camera", "name": "eye" },
+        { "op": "add_layer", "layerType": "rectangle", "name": "ball", "x": 0, "y": 400, "width": 200, "height": 200, "fill": "#ff0000" },
+        { "op": "add_animation", "layer": "ball", "kind": "custom", "name": "roll", "start": 0, "duration": 4, "easing": "linear", "from": { "x": 0 }, "to": { "x": 1600 } },
+        { "op": "add_layer", "layerType": "text", "name": "words", "text": "again", "x": 100, "y": 100 },
+        { "op": "set_cue", "name": "hit", "time": 2 },
+    ]))
+    .await;
+    assert!(ball.ok, "{}", ball.text);
+    let bend = edit(json!([
+        { "op": "bend_time", "moves": [{ "at": "cue:hit", "to": 1 }], "keep": "words" },
+        { "op": "shoot", "shots": [
+            { "at": 0, "eye": [960, 540, -1200], "look": [960, 540, 0] },
+            { "at": "cue:hit", "eye": [300, 200, -900], "look": [500, 500, 0] }] },
+    ]))
+    .await;
+    assert!(bend.ok, "{}", bend.text);
+    assert!(bend.text.contains("from 1 s on"), "{}", bend.text);
+    let entry = ws.1.store().get_project_readonly(&project).await;
+    let doc = entry.expect("a store").expect("a project").document.clone();
+    let scene = &doc.scenes[0];
+    let options = kino_anim::RenderTreeOptions::default();
+    let ready = kino_anim::ReadyScene::of(&doc, &scene.id, &options, false).expect("ready");
+    let ball = |time: f64| {
+        let tree = ready.tree(time, &options).expect("a tree");
+        let node = tree.nodes.iter().find(|n| n.name == "ball");
+        node.expect("the ball").bent.expect("bent").time
+    };
+    assert_eq!((ball(1.5), ball(2.5)), (1.5, 1.5));
+}

@@ -22,7 +22,7 @@ use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use crate::OpsError;
-use crate::animations::{fresh_animation_ids, map_animation_tree, stand_on_copies};
+use crate::animations::{bend_of_copies, fresh_animation_ids, map_animation_tree, stand_on_copies};
 use crate::clipboard::{duplicate_layers, rebase_values};
 use crate::grouping::group_layers;
 use crate::programs::relink;
@@ -647,6 +647,10 @@ pub fn duplicate_scene_in_document(
                 copy
             })
             .collect();
+        scene.time_bend = source.time_bend.clone();
+        if let Some(bend) = &mut scene.time_bend {
+            bend_of_copies(bend, &id_map);
+        }
     }
 
     let mut next = document.clone();

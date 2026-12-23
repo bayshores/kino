@@ -3,6 +3,7 @@
 //! and the renderer-agnostic `RenderTree` display-list IR for kino.
 
 pub mod behavior;
+pub mod bend;
 pub mod components;
 pub mod easing;
 pub mod effects;
@@ -44,6 +45,7 @@ pub use behavior::{
     has_offsets, loops, oscillate_offset, overshoot_offset, ramp_offset, randomize_offset,
     retime_behavior, wave_at, wiggle_offset,
 };
+pub use bend::{Bent, bent_layers, shown_in};
 pub use components::{
     ExpandComponentsOptions, MAX_COMPONENT_DEPTH, MAX_COMPONENT_PATH_SEGMENTS, MAX_EXPANDED_LAYERS,
     MAX_OVERRIDES_PER_DOCUMENT, MAX_OVERRIDES_PER_INSTANCE, OverrideMap, ResolvedComponentPath,
@@ -99,8 +101,9 @@ pub use playback::{
     has_media_play, is_gif_layer, is_remapped, is_reversed, max_play_duration, max_play_offset,
     media_design_time, media_frame_rate_of, media_frame_state, media_interpolation_of,
     media_motion_blur_of, media_pitch_of, media_playback_range, media_scene_time, media_shown,
-    media_sound_time, motion_blur_strength, play_seconds_for, resolve_playback, shown_range,
-    speed_at_clock, speed_at_file_time, stepped_play_time, video_frame_index, video_sync_state,
+    media_sound_time, motion_blur_strength, play_seconds_for, resolve_playback, resolve_sound,
+    shown_range, speed_at_clock, speed_at_file_time, stepped_play_time, video_frame_index,
+    video_sync_state,
 };
 pub use presets::{
     CatalogPresetDefinition, GeneratedPresetValues, PRESET_DIRECTIONS, PRESETS, WIPE_PARAMETERS,

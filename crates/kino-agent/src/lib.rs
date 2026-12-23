@@ -10,6 +10,7 @@ mod audio_measure;
 pub mod audio_peaks;
 pub mod background;
 mod bare_gaps;
+mod bend_op;
 pub mod blocks_bridge;
 pub mod board;
 mod board_ask;

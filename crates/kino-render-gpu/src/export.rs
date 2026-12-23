@@ -1069,6 +1069,23 @@ fn stable_scene_fingerprint(
     fps: f64,
 ) -> String {
     let mut serialized = serde_json::to_string(scene).unwrap_or_default();
+    // So are the scenes it shows, and the scenes those show.
+    let mut shown = vec![scene.id.as_str()];
+    let mut next = 0;
+    while let Some(&id) = shown.get(next) {
+        next += 1;
+        let Some(one) = doc.scenes.iter().find(|s| s.id == id) else {
+            continue;
+        };
+        if next > 1 {
+            serialized += &serde_json::to_string(one).unwrap_or_default();
+        }
+        for id in (one.layers.iter()).filter_map(|l| l.component_scene_id.as_deref()) {
+            if !shown.contains(&id) {
+                shown.push(id);
+            }
+        }
+    }
     // What its programs read is part of the picture.
     if let Some(lists) = &doc.data_lists {
         serialized += &serde_json::to_string(lists).unwrap_or_default();
@@ -1430,5 +1447,20 @@ mod tests {
         let art2 = run_export_job(&job2, &runtime, &mut r2).unwrap();
         assert_eq!(art2.reused_segments, art2.total_segments);
         assert!(art2.output_path.exists());
+    }
+
+    #[test]
+    fn a_change_in_a_scene_shown_inside_another_is_drawn_again() {
+        let (doc, _) = sample_doc();
+        let mut doc = (*doc).clone();
+        let mut outer = doc.scenes[0].clone();
+        outer.id = "outer".into();
+        outer.layers[0].component_scene_id = Some(doc.scenes[0].id.clone());
+        doc.scenes.push(outer);
+        let key = |doc: &Document| stable_scene_fingerprint(doc, &doc.scenes[1], 160, 90, 30.0);
+        let before = key(&doc);
+        assert_eq!(key(&doc), before);
+        doc.scenes[0].layers[0].width = 20.0;
+        assert_ne!(key(&doc), before);
     }
 }

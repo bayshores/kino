@@ -39,6 +39,7 @@ pub const REACH_OP_TYPES: &[&str] = &[
     "make_sound",
     "credit",
     "shoot",
+    "bend_time",
     crate::footage_compose::OP,
 ];
 
@@ -53,6 +54,7 @@ pub fn is_reach_op(op_type: &str) -> bool {
 pub fn help(op_type: &str) -> Option<&'static str> {
     Some(match op_type {
         "shoot" => crate::shoot_op::HELP,
+        "bend_time" => crate::bend_op::HELP,
         "copy_layers" => {
             "copy_layers {fromProject?, fromScene?, layers, scene?, replaceLayers?}: copy source names/codes across projects with component dependencies, media and fresh IDs. replaceLayers names destination layers for Paste and Replace."
         }
@@ -734,6 +736,7 @@ pub async fn apply(
             crate::camera_op::measured(svc, doc, (scene, place), legs)
         }),
         "shoot" => Box::pin(crate::shoot_op::apply(svc, doc, op, fonts)).await,
+        "bend_time" => Box::pin(crate::bend_op::apply(svc, doc, op, fonts)).await,
         "add_side" | "stand" => {
             crate::stage_op::apply(doc, op, fonts, &|scene, layer, time, at| {
                 crate::stage_op::measured(svc, doc, (scene, layer), time, at)

@@ -16,16 +16,16 @@ use crate::limits::{
     DOCUMENT_VERSION, HIGHPASS_MAX, HIGHPASS_MIN, LETTER_SPACING_LIMIT, LETTERBOX_MAX,
     LETTERBOX_MIN, LINE_HEIGHT_MAX, LINE_HEIGHT_MIN, LOWPASS_MIN, LOWPASS_OPEN,
     MAX_ANIMATION_GROUP_DEPTH, MAX_ANIMATION_KEYS, MAX_ANIMATIONS_PER_LAYER, MAX_ANIMATIONS_TOTAL,
-    MAX_ASSERTIONS, MAX_BRANDS, MAX_CANVAS_COORDINATE, MAX_CLIP_LINKS, MAX_COMPONENT_DEPTH,
-    MAX_COMPONENT_PATH_SEGMENTS, MAX_COORDINATE, MAX_CUES, MAX_DIMENSION, MAX_DOCUMENT_BYTES,
-    MAX_LAYERS_PER_SCENE, MAX_LAYERS_TOTAL, MAX_MEDIA_FRAME_RATE, MAX_MEDIA_SECONDS,
-    MAX_MEDIA_SPEED, MAX_MOVES, MAX_OVERRIDES_PER_DOCUMENT, MAX_OVERRIDES_PER_INSTANCE,
-    MAX_PIN_SAMPLES, MAX_PLAYBACK_WINDOWS, MAX_RESTS, MAX_SCENES, MAX_SHUTTER_ANGLE,
-    MAX_STACKED_SHADOWS, MAX_STACKED_STROKES, MAX_STRING_LENGTH, MAX_TEMPLATE_FIELDS,
-    MAX_TEXT_STYLE_RANGES, MAX_TIME, MAX_TRACKS, MAX_VOLUME, MAX_WAIVERS, MIN_MEDIA_FRAME_RATE,
-    MIN_MEDIA_SPEED, MORPH_MAX, MORPH_MIN, PERSPECTIVE_MAX, PERSPECTIVE_MIN, SCENE_GAP,
-    SHADOW_BLUR_LIMIT, SHADOW_OFFSET_LIMIT, SOURCE_MAX_COUNT, SOURCE_MAX_NAME, SOURCE_MAX_TEXT,
-    TILT_LIMIT,
+    MAX_ASSERTIONS, MAX_BEND_KNOTS, MAX_BEND_SPEED, MAX_BRANDS, MAX_CANVAS_COORDINATE,
+    MAX_CLIP_LINKS, MAX_COMPONENT_DEPTH, MAX_COMPONENT_PATH_SEGMENTS, MAX_COORDINATE, MAX_CUES,
+    MAX_DIMENSION, MAX_DOCUMENT_BYTES, MAX_LAYERS_PER_SCENE, MAX_LAYERS_TOTAL,
+    MAX_MEDIA_FRAME_RATE, MAX_MEDIA_SECONDS, MAX_MEDIA_SPEED, MAX_MOVES,
+    MAX_OVERRIDES_PER_DOCUMENT, MAX_OVERRIDES_PER_INSTANCE, MAX_PIN_SAMPLES, MAX_PLAYBACK_WINDOWS,
+    MAX_RESTS, MAX_SCENES, MAX_SHUTTER_ANGLE, MAX_STACKED_SHADOWS, MAX_STACKED_STROKES,
+    MAX_STRING_LENGTH, MAX_TEMPLATE_FIELDS, MAX_TEXT_STYLE_RANGES, MAX_TIME, MAX_TRACKS,
+    MAX_VOLUME, MAX_WAIVERS, MIN_MEDIA_FRAME_RATE, MIN_MEDIA_SPEED, MORPH_MAX, MORPH_MIN,
+    PERSPECTIVE_MAX, PERSPECTIVE_MIN, SCENE_GAP, SHADOW_BLUR_LIMIT, SHADOW_OFFSET_LIMIT,
+    SOURCE_MAX_COUNT, SOURCE_MAX_NAME, SOURCE_MAX_TEXT, TILT_LIMIT,
 };
 use crate::migrate::{migrate_document_value, strip_legacy_overrides_from_entry};
 use crate::recording::validate_recording_value;
@@ -2813,6 +2813,21 @@ fn normalize_quality_scene_fields(
                     ),
                 );
             }
+        }
+    }
+
+    if let Some(bend) = scene.get("timeBend").filter(|bend| !bend.is_null()) {
+        let at = format!("{path}.timeBend.knots");
+        let knots = require_object(bend, &format!("{path}.timeBend"))?.get("knots");
+        let knots = require_array(knots.unwrap_or(&Value::Null), &at, MAX_BEND_KNOTS)?;
+        let mut before = 0.0;
+        for (i, knot) in knots.iter().enumerate() {
+            let at = format!("{at}[{i}]");
+            let knot = require_array(knot, &at, 3)?;
+            before = require_number(knot.first(), &format!("{at}[0]"), before, MAX_TIME)?;
+            require_number(knot.get(1), &format!("{at}[1]"), 0.0, f64::MAX)?;
+            let most = MAX_BEND_SPEED;
+            require_number(knot.get(2), &format!("{at}[2]"), -most, most)?;
         }
     }
 

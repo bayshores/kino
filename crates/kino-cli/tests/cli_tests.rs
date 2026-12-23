@@ -365,6 +365,7 @@ fn verb_parser_project_import_record_and_global_options() {
         vec!["status", "--project", "--json"],
         vec!["status", "--data-dir"],
         vec!["--data-dir=", "status"],
+        vec!["status", "--data-dir /tmp/one-word"],
     ] {
         assert!(
             parse_command(&s(&bad)).is_err(),

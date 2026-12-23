@@ -329,6 +329,20 @@ pub struct SceneMove {
     pub extra: BTreeMap<String, Value>,
 }
 
+/// Bent time in a scene (`bend_time`). Cameras and sounds always keep the scene's own clock.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneBend {
+    /// `[scene second, second of the motion, seconds of motion a second]`, in order of time.
+    pub knots: Vec<[f64; 3]>,
+    /// Bends these layers (and what is inside them), not the whole scene.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<Vec<String>>,
+    /// These layers go on as written.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keep: Vec<String>,
+}
+
 /// Variant metadata on a scene (`scene.variant`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -415,6 +429,9 @@ pub struct Scene {
     pub variant: Option<SceneVariant>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template: Option<SceneTemplate>,
+    /// Bent time: the motion freezes, slows, runs back or jumps while cameras and sound go on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_bend: Option<SceneBend>,
     /// Preserves any unknown or future scene fields across round-trips.
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
@@ -496,6 +513,7 @@ pub fn create_scene_with_id(id: impl Into<String>) -> Scene {
         footage: None,
         variant: None,
         template: None,
+        time_bend: None,
         extra: BTreeMap::new(),
     }
 }

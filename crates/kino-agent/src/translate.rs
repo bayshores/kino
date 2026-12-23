@@ -2690,39 +2690,39 @@ fn translate_one_op(
 
     // Resolve layer references first (so we can infer `sceneId` from the layer when omitted).
     let mut inferred_scene: Option<String> = None;
-    if op_type == "duck_audio"
-        && let Some(one) = obj.get("under").filter(|v| v.is_string()).cloned()
-    {
-        obj.insert("under".into(), Value::Array(vec![one]));
-    }
-    if op_type == "duck_audio"
-        && let Some(under) = obj.get("under").and_then(Value::as_array).cloned()
-    {
-        let mut ids = Vec::with_capacity(under.len());
-        for entry in under {
-            match entry.as_str() {
-                Some(raw) => {
-                    let id =
-                        resolver
-                            .resolve(raw, RefKind::Layer)
-                            .map_err(|e| TranslationError {
-                                index: raw_idx,
-                                op_type: Some(op_type.clone()),
-                                message: e.message,
-                                fix_hint: Some(
-                                    "Run `inspect` or `status` to see layer short codes (L1, L2)."
-                                        .to_string(),
-                                ),
-                                suggestions: e.suggestions,
-                                example: None,
-                                suggested_fix: None,
-                            })?;
-                    ids.push(Value::String(id));
-                }
-                None => ids.push(entry),
-            }
+    let lists: &[&str] = match op_type.as_str() {
+        "duck_audio" => &["under"],
+        "bend_time" => &["only", "keep"],
+        _ => &[],
+    };
+    for list in lists {
+        let given = match obj.get(*list) {
+            Some(one) if one.is_string() => vec![one.clone()],
+            Some(Value::Array(many)) => many.clone(),
+            _ => continue,
+        };
+        let mut ids = Vec::with_capacity(given.len());
+        for entry in given {
+            let Some(raw) = entry.as_str() else {
+                ids.push(entry);
+                continue;
+            };
+            let id = resolver
+                .resolve(raw, RefKind::Layer)
+                .map_err(|e| TranslationError {
+                    index: raw_idx,
+                    op_type: Some(op_type.clone()),
+                    message: e.message,
+                    fix_hint: Some(
+                        "Run `inspect` or `status` to see layer short codes (L1, L2).".to_string(),
+                    ),
+                    suggestions: e.suggestions,
+                    example: None,
+                    suggested_fix: None,
+                })?;
+            ids.push(Value::String(id));
         }
-        obj.insert("under".into(), Value::Array(ids));
+        obj.insert((*list).into(), Value::Array(ids));
     }
     for field in [
         "layerId",

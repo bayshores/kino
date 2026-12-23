@@ -43,7 +43,7 @@ use crate::behavior::{
 };
 use crate::easing::{easing_at_or_linear, solve_spring, spring_progress};
 use crate::playback::{
-    MAX_MEDIA_SPEED, MAX_VOLUME, layer_to_text_style, media_shown, resolve_playback,
+    MAX_MEDIA_SPEED, MAX_VOLUME, layer_to_text_style, media_shown, resolve_playback, resolve_sound,
 };
 use crate::presets::{discrete_progress, preset_values};
 
@@ -3148,7 +3148,7 @@ pub fn evaluate_layer(layer: &Layer, time: f64, ctx: &EvalContext<'_>) -> Result
     }
     let mut styled = effective_box_style(layer);
     let playback = resolve_playback(&styled, time);
-    let pin_time = time;
+    let pin_time = playback.scene.time;
     let clock = playback.time;
 
     let enabled = enabled_animations(&styled.animations)?;
@@ -3840,6 +3840,9 @@ pub fn background_paint_at(
         return Ok(Some(scene.background.clone()));
     }
     let bg = background_layer(scene);
+    let time = crate::bend::background_bend(scene).map_or(time, |bend| {
+        crate::bend::Bent::straight(time).by(&bend.knots).time
+    });
     let eval = evaluate_layer(&bg, time, &EvalContext::layer_default())?;
     Ok(Some(eval.fill))
 }
@@ -4112,7 +4115,7 @@ pub fn volume_at(layer: &Layer, time: f64) -> f64 {
         layer,
         &layer_map,
         &ordered,
-        resolve_playback(layer, time).time,
+        resolve_sound(layer, time),
         &EvalContext::layer_default(),
         Some(&["volume"]),
         true,
@@ -4201,7 +4204,7 @@ fn filter_cutoff_at(
         layer,
         &layer_map,
         &ordered,
-        resolve_playback(layer, time).time,
+        resolve_sound(layer, time),
         &EvalContext::layer_default(),
         Some(&[key]),
         true,

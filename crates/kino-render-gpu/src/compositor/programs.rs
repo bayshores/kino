@@ -392,9 +392,37 @@ fn seen(p: &NodePassCtx<'_>, tree: RenderTree) -> Tree {
     })
 }
 
+fn moment_of(p: &NodePassCtx<'_>, shot: &Shot<'_>, time: f64) -> Result<RenderTree, RenderError> {
+    if p.written {
+        shot.written(time, p.opts, p.fonts)
+    } else {
+        shot.tree(time, p.opts, p.fonts)
+    }
+}
+
 fn tree_at(p: &NodePassCtx<'_>, time: f64) -> Result<Option<Tree>, RenderError> {
-    let tree = p.shot.map(|shot| shot.tree(time, p.opts, p.fonts));
+    let tree = p.shot.map(|shot| moment_of(p, shot, time));
     Ok(tree.transpose()?.map(|tree| seen(p, tree)))
+}
+
+/// Runs `work` in the motion of `node` as it is written, at the moment of it that shows: what a
+/// program remembers and looks back at does not care how time bends.
+fn as_written<R>(
+    p: &mut NodePassCtx<'_>,
+    node: &RenderNode,
+    work: impl FnOnce(&mut NodePassCtx<'_>) -> R,
+) -> R {
+    let Some(bent) = node.bent else {
+        return work(p);
+    };
+    let kept = (
+        std::mem::replace(&mut p.written, true),
+        std::mem::replace(&mut p.time, bent.time),
+        (p.held.take(), p.tree_now.take()),
+    );
+    let done = work(p);
+    (p.written, p.time, (p.held, p.tree_now)) = kept;
+    done
 }
 
 /// The scene as it is now, sampled once for a frame.
@@ -402,7 +430,7 @@ fn tree_now(p: &mut NodePassCtx<'_>) -> Result<Option<Tree>, RenderError> {
     if let Some(known) = p.tree_now.as_ref().filter(|t| t.time == p.time) {
         return Ok(Some(known.clone()));
     }
-    let mut tree = p.shot.map(|shot| shot.tree(p.time, p.opts, p.fonts));
+    let mut tree = p.shot.map(|shot| moment_of(p, shot, p.time));
     if let (Some(Ok(tree)), Some(held)) = (&mut tree, p.held.filter(|held| held.at == p.time)) {
         // What a program reads keeps one picture per frame too.
         hold_media(&mut tree.nodes, held.media);
@@ -736,12 +764,13 @@ fn frame_of(
     let mut hash = DefaultHasher::new();
     node.id.hash(&mut hash);
     // `p.time` is the tick's own time inside `step`, so a state hears each tick's music.
+    let time = node.bent.map_or(p.time, |bent| bent.time);
     let music = (header.hears())
-        .then(|| p.external?.music(p.shot?.scene_id, p.time))
+        .then(|| p.external?.music(p.shot?.scene_id, time))
         .flatten()
         .unwrap_or(MusicFrame::REST);
     let began = if is_change(call) {
-        p.time - seconds
+        time - seconds
     } else {
         call.start
     };
@@ -806,7 +835,7 @@ fn read_shape(
     if reads & (1 << binding::DEPTH) != 0 {
         let map = p
             .external
-            .and_then(|e| e.depth_map(&node.id, p.clip_time()))
+            .and_then(|e| e.depth_map(&node.id, p.clip_time_of(node)))
             .or_else(|| p.depth_frames.get(&Some(node.id.clone())).cloned())
             .ok_or_else(|| problem(
                     node,
@@ -958,16 +987,19 @@ fn letter_job<'a, 'c: 'a>(
 
 /// Seconds a program's own shutter is open. When the scene already draws this frame several times,
 /// that is each time's own share, so nothing is blurred twice.
-fn shutter_of(p: &NodePassCtx<'_>, header: &Header) -> f32 {
+fn shutter_of(p: &NodePassCtx<'_>, node: &RenderNode, header: &Header) -> f32 {
     // A painted picture's, or that of dots and surfaces: a program has one of them.
     let open = header.light.shutter.max(header.open);
     if open <= 0.0 || p.opts.design {
         return 0.0;
     }
-    match p.shutter_share {
+    // Slowed motion goes less far while it is open, and frozen motion nowhere.
+    let speed = node.bent.map_or(1.0, |bent| bent.speed.abs()) as f32;
+    let open = match p.shutter_share {
         Some(share) => share as f32,
         None => open / 360.0 / p.opts.fps.max(1.0) as f32,
-    }
+    };
+    open * speed
 }
 
 /// The dots a layer is cut into.
@@ -1383,7 +1415,9 @@ pub(super) fn run(
     };
     let mut dots = None;
     if program.has_step || program.has_fly {
-        let state = run_steps(p, enc, node, (fx, call), &ready, state, tick)?;
+        let state = as_written(p, node, |p| {
+            run_steps(p, enc, node, (fx, call), &ready, state, tick)
+        })?;
         views.was = Some(state.now.clone());
         views.now = Some(state.now);
         views.was2 = state.now2;
@@ -1396,7 +1430,9 @@ pub(super) fn run(
     }
     if reads & (1 << binding::PAST) != 0 {
         let into = (&mut views, &mut frame);
-        past::read_past(p, enc, node, (fx, call), program, into)?;
+        as_written(p, node, |p| {
+            past::read_past(p, enc, node, (fx, call), program, into)
+        })?;
     }
     read_shape(p, enc, node, cur, reads, &mut views)?;
     let from = if header.shots && reads & (1 << binding::FROM) != 0 {
@@ -1427,7 +1463,9 @@ pub(super) fn run(
     }
     let into = (&mut views, &mut frame);
     around::read_around(p, enc, node, (fx, call), program, into)?;
-    views.flow = read_moves(p, enc, node, (fx, call), header, moves, p.time)?;
+    views.flow = as_written(p, node, |p| {
+        read_moves(p, enc, node, (fx, call), header, moves, p.time)
+    })?;
     views.inks = store(p).ink_map(device, queue, enc, &views, program.draw_inks);
     let canvas = ([p.out_w, p.out_h], p.scene_w);
     views.rims = store(p).rims(device, queue, enc, (&views, program.draw_rims), canvas);
@@ -1478,7 +1516,7 @@ pub(super) fn run(
     if let Some(paint) = &ready.paint {
         // When the scene draws this frame several times, those looks already blur it.
         if header.open > 0.0 && p.shutter_share.is_none() {
-            frame.size[2] = shutter_of(p, header);
+            frame.size[2] = shutter_of(p, node, header);
         }
         let bind = store(p).bind(device, queue, &frame, &views);
         let slot = slot(p, node, fx, false);
@@ -1523,7 +1561,7 @@ pub(super) fn run(
             draw,
             who: ((&node.id, &node.name), &fx.operation_id),
             scene_h: p.scene_h,
-            open: shutter_of(p, header),
+            open: shutter_of(p, node, header),
         };
         store(p)
             .draw_stage(ctx, enc, &job, into, format)

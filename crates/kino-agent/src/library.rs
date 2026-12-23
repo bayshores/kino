@@ -73,6 +73,7 @@ const PROGRAMS_EXAMPLES_MD: &str =
     include_str!("../../../skills/kino/references/programs-examples.md");
 const DATA_LISTS_MD: &str = include_str!("../../../skills/kino/references/data-lists.md");
 const PLACES_MD: &str = include_str!("../../../skills/kino/references/places.md");
+const BENT_TIME_MD: &str = include_str!("../../../skills/kino/references/bent-time.md");
 const DRAWN_PLACES_MD: &str = include_str!("../../../skills/kino/references/drawn-places.md");
 const MODELS_MD: &str = include_str!("../../../skills/kino/references/models.md");
 const POSE_MD: &str = include_str!("../../../skills/kino/references/pose.md");
@@ -1832,6 +1833,11 @@ fn topic_guide(name: Option<&str>) -> Result<ToolResponse, AgentError> {
             PLACES_MD.trim_end().to_string(),
             "edit {\"ops\":[{\"op\":\"add_layer\",\"layerType\":\"camera\",\"name\":\"eye\"},{\"op\":\"add_side\",\"side\":\"floor\",\"name\":\"ground\"},{\"op\":\"stand\",\"layer\":\"<cut-out>\",\"on\":\"ground\"}]}",
         ),
+        "bent-time" | "bend_time" => (
+            "bent-time",
+            BENT_TIME_MD.trim_end().to_string(),
+            "edit {\"ops\":[{\"op\":\"bend_time\",\"moves\":[{\"at\":\"cue:<hit>\",\"speed\":0,\"over\":0.15},{\"at\":4,\"to\":1}]}]}",
+        ),
         "drawn-places" | "drawn-place" | "solid" => (
             "drawn-places",
             DRAWN_PLACES_MD.trim_end().to_string(),
@@ -1875,7 +1881,7 @@ fn topic_guide(name: Option<&str>) -> Result<ToolResponse, AgentError> {
         json!({
             "topic": "guide",
             "name": canonical,
-            "available": ["programs", "programs-3d", "programs-more", "programs-examples", "sound-code", "data-lists", "inside-a-shot", "places", "drawn-places", "models", "pose", "direction", "framing", "recording", "lip-sync"],
+            "available": ["programs", "programs-3d", "programs-more", "programs-examples", "sound-code", "data-lists", "inside-a-shot", "places", "bent-time", "drawn-places", "models", "pose", "direction", "framing", "recording", "lip-sync"],
             "references": OTHER_REFERENCE_GUIDES,
             "text": text,
         }),

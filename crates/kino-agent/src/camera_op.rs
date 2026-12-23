@@ -587,7 +587,7 @@ fn fly_to(
             .iter()
             .filter(|l| l.visible && is_drawn_place(l));
         for place in places.filter(|_| !legs.is_empty()) {
-            let shown = kino_anim::playback::shown_range(place, shot.scene.duration);
+            let shown = kino_anim::shown_in(shot.scene, place);
             let shown = shown.unwrap_or((0.0, 0.0));
             let there: Vec<_> = (legs.iter().copied())
                 .filter(|(time, _)| shown.0 <= *time && *time <= shown.1)
@@ -789,7 +789,7 @@ fn focus_on(doc: &Document, op: &Value, fonts: Option<&FontRegistry>) -> Result<
     let duration = number(op, "duration")?.unwrap_or(0.5).max(0.0);
     let camera = shot.camera(op, start)?;
     let shown = |l: &Layer| {
-        let range = kino_anim::playback::shown_range(l, shot.scene.duration);
+        let range = kino_anim::shown_in(shot.scene, l);
         range.map_or(shot.last(), |(_, to)| to.min(shot.last()))
     };
     // It follows until the camera or the layer goes, or until a later focus takes over.

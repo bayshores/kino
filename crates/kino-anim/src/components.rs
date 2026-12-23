@@ -5,12 +5,13 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use kino_geom::prng::stable_hash_with_salt;
 use kino_schema::{
     Animation, ComponentVisibility, Document, Layer, LayerType, MAX_TIME, PlaybackWindow, Scene,
-    create_layer_with_id, is_valid_id,
+    TimeBend, create_layer_with_id, is_valid_id,
 };
 use kino_text::FontRegistry;
 use serde_json::{Map, Value};
 
 use crate::AnimError;
+use crate::bend;
 use crate::effects::relink_inputs;
 use crate::evaluate::{
     animation_tree_entries, box_style_patch, effective_box_style, is_legacy_style_override,
@@ -844,6 +845,8 @@ struct InstanceFrame<'a> {
     reference_stack: Vec<String>,
     inherited_visible: bool,
     playback_windows: Vec<PlaybackWindow>,
+    /// The bends of the scenes around the instance that move it.
+    time_bends: Vec<TimeBend>,
     wrapper_id: Option<String>,
     wrapper_path: Option<String>,
     preserve_root_animations: bool,
@@ -926,6 +929,7 @@ fn materialize_instance(
     wrapper.width = source_scene.width;
     wrapper.height = source_scene.height;
     wrapper.visible = frame.inherited_visible && instance.visible;
+    wrapper.time_bends = frame.time_bends.clone();
     wrapper.playback_windows = frame.playback_windows.clone();
     wrapper.playback_windows.push(window.clone());
     wrapper.component_overrides = None;
@@ -1016,6 +1020,11 @@ fn materialize_instance(
     held_window.hold = true;
     child_windows.push(held_window);
     background.playback_windows = child_windows.clone();
+    background.time_bends = frame.time_bends.clone();
+    background.time_bends.extend(
+        bend::background_bend(source_scene)
+            .map(|bend| bend::placed(bend, child_offset, child_windows.len())),
+    );
     if !ctx.fresh_ids {
         background.extra.insert(
             "componentOwnerId".to_string(),
@@ -1068,6 +1077,7 @@ fn materialize_instance(
     let mut next_reference_stack = frame.reference_stack;
     next_reference_stack.push(source_scene.id.clone());
 
+    let bent = bend::bent_layers(source_scene);
     for (index, source_layer) in source_layers.iter().enumerate() {
         // Its camera looks only at what is inside (`RenderNode::lens`); layers that are saved into
         // the scene around it never bring one.
@@ -1091,6 +1101,16 @@ fn materialize_instance(
         let visible = effective_visibility(source_layer, &source_by_id, wrapper_visible)?;
         let windows = inherited_windows(source_layer, &source_by_id, &child_windows, child_offset)?;
         let needed = unseen || read.needs(source_layer, &source_by_id);
+        let mut time_bends = frame.time_bends.clone();
+        let own = source_scene.time_bend.as_ref();
+        time_bends.extend(
+            own.filter(|_| bent.contains(source_layer.id.as_str()))
+                .map(|bend| bend::placed(bend, child_offset, child_windows.len())),
+        );
+        time_bends.extend(source_layer.time_bends.iter().map(|bend| TimeBend {
+            knots: bend::moved(&bend.knots, child_offset),
+            inside: bend.inside + child_windows.len(),
+        }));
 
         if source_layer.layer_type == LayerType::Component {
             let nested_wrapper_id = layer_ids[&source_layer.id].clone();
@@ -1116,6 +1136,7 @@ fn materialize_instance(
                     reference_stack: next_reference_stack.clone(),
                     inherited_visible: visible,
                     playback_windows: windows,
+                    time_bends,
                     wrapper_id: Some(nested_wrapper_id),
                     wrapper_path: Some(path),
                     preserve_root_animations: false,
@@ -1150,6 +1171,7 @@ fn materialize_instance(
             mark(&mut copied, source_layer.visible);
         }
         copied.playback_windows = windows;
+        copied.time_bends = time_bends;
         copied.media_start = add_time(
             copied.media_start,
             child_offset,
@@ -1224,12 +1246,24 @@ pub fn expand_components(
         fonts: options.fonts,
     };
 
+    // Layers that are saved stay in the scene, so its own bend goes on moving them.
+    let bent = match options.fresh_ids {
+        true => HashSet::new(),
+        false => bend::bent_layers(scene),
+    };
     for layer in &scene.layers {
+        let own = (scene.time_bend.as_ref()).filter(|_| bent.contains(layer.id.as_str()));
+        let mut time_bends: Vec<TimeBend> = own
+            .map(|bend| bend::placed(bend, 0.0, 0))
+            .into_iter()
+            .collect();
+        time_bends.extend(layer.time_bends.iter().cloned());
         let is_selected_component = layer.layer_type == LayerType::Component
             && options.selected_id.is_none_or(|sel| sel == layer.id);
         if !is_selected_component {
             let mut copied = layer.clone();
             copied.playback_windows = inherited_windows(layer, &scene_layers_by_id, &[], 0.0)?;
+            copied.time_bends = time_bends;
             if !options.fresh_ids {
                 copied.visible = effective_visibility(layer, &scene_layers_by_id, true)?;
                 if !copied.visible && read.needs(layer, &scene_layers_by_id) {
@@ -1253,6 +1287,7 @@ pub fn expand_components(
                 reference_stack: Vec::new(),
                 inherited_visible,
                 playback_windows: windows,
+                time_bends,
                 wrapper_id: None,
                 wrapper_path: None,
                 preserve_root_animations: true,

@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, RwLock};
 
+use crate::bend::Bent;
 use kino_schema::{
     Animation, ComponentPlayback, ComponentVisibility, Document, Layer, LayerType, MAX_TIME,
     MediaFreeze, MediaInterpolation, MediaPitch,
@@ -66,6 +67,8 @@ pub struct MediaFrameState {
 pub struct PlaybackClock {
     pub visible: bool,
     pub time: f64,
+    /// Where the layer is in the motion of its scene, whatever window holds it.
+    pub scene: Bent,
 }
 
 /// Audio/video playback range inside a scene after intersecting `playbackWindows`.
@@ -726,11 +729,17 @@ pub fn gif_frame_index(durations: &[f64], source_time: f64) -> isize {
     durations.len() as isize - 1
 }
 
-/// Ordered outer-to-inner playback window resolution.
+/// Ordered outer-to-inner playback window and time bend resolution.
 pub fn resolve_playback(layer: &Layer, time: f64) -> PlaybackClock {
     let mut clock = time;
+    let mut scene = Bent::straight(time);
     let mut visible = layer.visible;
-    for window in &layer.playback_windows {
+    let mut bends = layer.time_bends.iter().peekable();
+    for (place, window) in layer.playback_windows.iter().enumerate() {
+        while let Some(bend) = bends.next_if(|bend| bend.inside <= place) {
+            clock = Bent::straight(clock).by(&bend.knots).time;
+            scene = scene.by(&bend.knots);
+        }
         if clock + MEDIA_SAMPLE_TOLERANCE < window.start
             && !matches!(
                 window.visibility,
@@ -751,10 +760,22 @@ pub fn resolve_playback(layer: &Layer, time: f64) -> PlaybackClock {
             clock = clock.clamp(window.start, window.end);
         }
     }
+    for bend in bends {
+        clock = Bent::straight(clock).by(&bend.knots).time;
+        scene = scene.by(&bend.knots);
+    }
     PlaybackClock {
         visible,
         time: clock,
+        scene,
     }
+}
+
+/// The clock a layer's sound keeps, whatever bends the time of the picture.
+pub fn resolve_sound(layer: &Layer, time: f64) -> f64 {
+    (layer.playback_windows.iter())
+        .filter(|window| window.hold)
+        .fold(time, |clock, window| clock.clamp(window.start, window.end))
 }
 
 /// Media plays once inside its source windows; held visual frames never repeat audio.
@@ -810,7 +831,10 @@ pub fn shown_range(layer: &Layer, duration: f64) -> Option<(f64, f64)> {
             to = to.min(a);
         }
     }
-    (to > from).then_some((from, to))
+    if to <= from {
+        return None;
+    }
+    crate::bend::shown_again(layer, (from, to), duration)
 }
 
 /// Source timestamp (seconds) that a video/audio layer's sound plays at layer clock `time`.
@@ -1211,6 +1235,9 @@ pub fn get_scene_playback_duration(
         } else {
             0.0
         };
+        if scene.time_bend.is_some() {
+            duration = duration.max(scene.duration);
+        }
         for anim in enabled_animations(&scene.background_animations)? {
             let d = match &anim {
                 Animation::In(t) | Animation::Out(t) | Animation::Custom(t) => t.duration,

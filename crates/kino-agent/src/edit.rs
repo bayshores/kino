@@ -616,6 +616,7 @@ fn referenced_ids(op: &Value) -> Vec<&str> {
     }
     let lists = match kind {
         "add_sequence" => vec!["scenes", "layerIds", "animationIds", "items"],
+        "bend_time" => vec!["only", "keep", "layerIds", "animationIds", "items"],
         "duck_audio" => vec!["under", "layerIds", "animationIds", "items"],
         _ => vec!["layerIds", "animationIds", "items"],
     };

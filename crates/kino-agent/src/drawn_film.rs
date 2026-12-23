@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use kino_anim::{PROGRAM_EFFECT, animation_tree_entries, runs_on, shown_range};
+use kino_anim::{PROGRAM_EFFECT, animation_tree_entries, runs_on, shown_in};
 use kino_schema::{Animation, BoardShot, EffectAnimation, Layer, LayerType, Scene};
 
 use crate::board_look::plural;
@@ -105,7 +105,7 @@ impl DrawnFilm {
             add(&effect, on, (0.0, scene.duration), String::new());
         }
         for layer in scene.layers.iter().filter(|layer| layer.visible) {
-            let Some(shown) = shown_range(layer, scene.duration) else {
+            let Some(shown) = shown_in(scene, layer) else {
                 continue;
             };
             if layer.layer_type == LayerType::Audio {

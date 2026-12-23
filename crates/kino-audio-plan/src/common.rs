@@ -600,6 +600,17 @@ fn chain_drawn_at(chain: &[&Layer], time: f64) -> bool {
         if !item.visible {
             return false;
         }
+        // Sound goes by the scene's own clock, whatever bends time for the picture.
+        let straight;
+        let item = if item.time_bends.is_empty() {
+            item
+        } else {
+            straight = Layer {
+                time_bends: Vec::new(),
+                ..(*item).clone()
+            };
+            &straight
+        };
         evaluate_layer(item, time, &ctx).is_ok_and(|l| l.visible)
     })
 }

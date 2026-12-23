@@ -264,6 +264,7 @@ fn planned(
     let scene = document.scenes.iter_mut().find(|s| s.id == scene_id);
     let scene = scene.ok_or("No such scene.")?;
     let size = [scene.width, scene.height];
+    let straight = scene.time_bend.is_none();
     let end = times.last().copied().unwrap_or(0.0).min(scene.duration);
     let name = op.get("name").and_then(Value::as_str).unwrap_or("shot");
     let mine = |layer: &kino_schema::Layer| {
@@ -376,6 +377,11 @@ fn planned(
             "; outside them the scene still has {}",
             others.join(", ")
         ));
+    }
+    if moving > 0 && straight {
+        note.push_str(
+            "; bend_time can hold or replay the motion under a moving shot (library bent-time)",
+        );
     }
     Ok(Reached {
         document,

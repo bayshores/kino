@@ -82,6 +82,8 @@ struct Shot<'a> {
     ready: ReadyScene,
     /// A number for the whole document, for what programs keep from frame to frame.
     hash: OnceCell<u64>,
+    /// The same with its motion as written, when time is bent in it.
+    unbent: OnceCell<Option<ReadyScene>>,
 }
 
 impl<'a> Shot<'a> {
@@ -98,6 +100,7 @@ impl<'a> Shot<'a> {
             scene_id,
             ready,
             hash: OnceCell::new(),
+            unbent: OnceCell::new(),
         })
     }
 
@@ -108,10 +111,31 @@ impl<'a> Shot<'a> {
         opts: &RenderFrameOptions,
         fonts: &FontRegistry,
     ) -> Result<RenderTree, RenderError> {
-        let mut tree = (self
-            .ready
-            .picture(time, 1.0 / opts.fps.max(1.0), &tree_opts(opts, fonts)))
-        .map_err(|e| RenderError::Render(e.to_string()))?;
+        self.tree_of(&self.ready, time, opts, fonts)
+    }
+
+    /// The same moment of the motion as it is written, whatever bends time in the scene: what a
+    /// program remembers, and what it looks back at, is the same however often it shows.
+    fn written(
+        &self,
+        time: f64,
+        opts: &RenderFrameOptions,
+        fonts: &FontRegistry,
+    ) -> Result<RenderTree, RenderError> {
+        let unbent = self.unbent.get_or_init(|| self.ready.unbent());
+        self.tree_of(unbent.as_ref().unwrap_or(&self.ready), time, opts, fonts)
+    }
+
+    fn tree_of(
+        &self,
+        ready: &ReadyScene,
+        time: f64,
+        opts: &RenderFrameOptions,
+        fonts: &FontRegistry,
+    ) -> Result<RenderTree, RenderError> {
+        let mut tree = ready
+            .picture(time, 1.0 / opts.fps.max(1.0), &tree_opts(opts, fonts))
+            .map_err(|e| RenderError::Render(e.to_string()))?;
         if !opts.skip_effects.is_empty() {
             drop_effects(&mut tree.nodes, &opts.skip_effects);
         }
@@ -1007,6 +1031,7 @@ impl GpuCompositor {
             world: None,
             cards: None,
             shot,
+            written: false,
             opts,
             in_echo_sample: false,
             scene_w,
@@ -1421,6 +1446,8 @@ struct NodePassCtx<'a> {
     /// What stands in the place that is drawn next.
     cards: Option<Rc<Cards>>,
     shot: Option<&'a Shot<'a>>,
+    /// Moments are those of the motion as it is written (`Shot::written`).
+    written: bool,
     opts: &'a RenderFrameOptions,
     in_echo_sample: bool,
     scene_w: f32,
@@ -1468,6 +1495,11 @@ impl NodePassCtx<'_> {
         let held = self.held.filter(|held| held.at == self.time);
         held.map_or(self.time, |held| held.frame)
     }
+
+    /// The same for the footage of `node`, whose time may be bent.
+    fn clip_time_of(&self, node: &RenderNode) -> f64 {
+        (node.bent).map_or_else(|| self.clip_time(), |bent| bent.time)
+    }
 }
 
 /// The most a lens blurs any part of the layer, in scene pixels.
@@ -1495,7 +1527,7 @@ fn runs_away(p: &NodePassCtx<'_>, node: &RenderNode) -> bool {
 fn resolve_depth_frame(p: &NodePassCtx<'_>, node: &RenderNode) -> Option<ExternalDepthFrame> {
     let dc = node.depth_cut.as_ref()?;
     if let Some(ext) = p.external
-        && let Some(frame) = ext.depth_frame(dc.media_layer_id.as_deref(), p.clip_time())
+        && let Some(frame) = ext.depth_frame(dc.media_layer_id.as_deref(), p.clip_time_of(node))
     {
         return Some(frame);
     }
@@ -2753,6 +2785,8 @@ fn apply_post_stack(
                     .view
                     .clone();
                 if let Some(shot) = p.shot {
+                    // Echoes follow the motion, so they stand still with it.
+                    let now = node.bent.map_or(p.time, |bent| bent.time);
                     // Real multi-frame temporal echo trail buffer honoring count & every_s
                     let mut trail_a = RenderTarget::new(
                         &p.ctx.device,
@@ -2774,12 +2808,12 @@ fn apply_post_stack(
 
                     let mut has_any_ghost = false;
                     for k in (1..=count).rev() {
-                        let past_t = p.time - f64::from(k) * every_s;
+                        let past_t = now - f64::from(k) * every_s;
                         if past_t < -1e-6 {
                             continue;
                         }
                         let sample_t = past_t.max(0.0);
-                        let past_tree = shot.tree(sample_t, p.opts, p.fonts)?;
+                        let past_tree = shot.written(sample_t, p.opts, p.fonts)?;
                         let Some(found) = find_node_by_id(&past_tree.nodes, &node.id) else {
                             continue;
                         };
@@ -2796,9 +2830,11 @@ fn apply_post_stack(
                         let prev_echo_flag = p.in_echo_sample;
                         p.time = sample_t;
                         p.in_echo_sample = true;
+                        let prev_written = std::mem::replace(&mut p.written, true);
                         let render_res =
                             render_node_into(p, enc, &ghost, &sample_rt, ClipRegion::default());
                         p.time = prev_time;
+                        p.written = prev_written;
                         p.in_echo_sample = prev_echo_flag;
                         render_res?;
 

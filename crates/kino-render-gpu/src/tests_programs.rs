@@ -1562,3 +1562,51 @@ fn a_program_lights_a_shot_from_inside_and_moves_through_it() {
     assert!((30..90).contains(&red), "{red}");
     assert!(green + red > W as usize - 8, "{green} {red}");
 }
+
+#[test]
+fn bent_time_shows_the_motion_with_everything_it_remembers() {
+    use kino_schema::SceneBend;
+    // Frozen at 1 s until 2 s, back at half speed until 3 s, then on from 2 s.
+    let knots = vec![
+        [1.0, 1.0, 1.0],
+        [1.0, 1.0, 0.0],
+        [2.0, 1.0, 0.0],
+        [2.0, 1.0, -0.5],
+        [3.0, 0.5, -0.5],
+        [3.0, 2.0, 1.0],
+    ];
+    let paint = "\nfn paint(uv: vec2f) -> vec4f {";
+    let codes = [
+        format!(
+            "//! spill\n//! scale 1\nfn step(uv: vec2f) -> vec4f {{ return max(was(uv - vec2f(0.004, 0.0)) * 0.98, layer(uv) * fract(frame * 0.05)); }}{paint} return vec4f(state(uv).rgb, 1.0); }}"
+        ),
+        format!(
+            "//! spill\n//! history 20 every 0.05{paint} return before(0.4, uv) + layer(uv) * 0.3; }}"
+        ),
+        format!("//! spill{paint} return vec4f(abs(flow(uv)) * 40.0, time * 0.3, 1.0); }}"),
+    ];
+    let mut comp = GpuCompositor::new().expect("a GPU");
+    for code in codes {
+        let mut plain = stage(&code, &[]);
+        let slide = serde_json::json!({ "id": "go", "name": "go", "kind": "custom", "start": 0,
+            "duration": 4, "easing": "linear", "from": { "x": 0 }, "to": { "x": 200 } });
+        let slide: Animation = serde_json::from_value(slide).expect("an animation");
+        plain.scenes[0].layers[1].animations.push(slide);
+        let mut bent = plain.clone();
+        bent.scenes[0].time_bend = Some(SceneBend {
+            knots: knots.clone(),
+            only: None,
+            keep: Vec::new(),
+        });
+        for (time, content) in [(0.5, 0.5), (1.5, 1.0), (2.4, 0.8), (3.5, 2.5), (1.8, 1.0)] {
+            let seen = draw(&mut comp, &bent, time).expect("draws");
+            let wanted = draw(&mut comp, &plain, content).expect("draws");
+            let off = seen
+                .iter()
+                .zip(&wanted)
+                .filter(|(a, b)| a.abs_diff(**b) > 2);
+            let off = off.count();
+            assert!(off == 0, "{off} bytes differ at {time} s of {code}");
+        }
+    }
+}

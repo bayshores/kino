@@ -218,7 +218,7 @@ fn plain(layer: &Layer) -> bool {
 /// may change it outside its own window (an effect, a counter, staggered units): then every time
 /// is evaluated.
 fn windows_of(layer: &Layer) -> Option<Vec<(f64, f64)>> {
-    if !layer.playback_windows.is_empty() {
+    if !layer.playback_windows.is_empty() || !layer.time_bends.is_empty() {
         return None;
     }
     // Staggered units (letters, words) run past the window; only text has them.
