@@ -77,6 +77,7 @@ All six first-party Swift helpers live in `crates/kino-platform/swift/` and are 
   VideoToolbox motion blur and frame interpolation (macOS 15.4+ on Apple silicon).
 - **`kino-recorder`** ([kino-recorder.swift](../crates/kino-platform/swift/kino-recorder.swift)):
   ScreenCaptureKit screen recording without the pointer, logging pointer/click/key metadata.
+  `watch` also puts a small live copy of the picture in shared memory (960 px, up to 30 fps).
 - **`kino-script-host`** ([kino-script-host.swift](../crates/kino-platform/swift/kino-script-host.swift)):
   Sandboxed `WKWebView` frame renderer for script, Three.js 3D, and Rive layers (macOS 14+).
 

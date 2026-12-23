@@ -13,12 +13,15 @@
 // every display frame and each pointer image is saved once. Clicks and keys come from a
 // listen-only event tap, which also tells a program's posted events (an agent) from hardware
 // ones (a person). Without that permission clicks are seen by polling (source "unknown").
+// While watch is on, a small copy of the picture also goes to shared memory, so kino can show it.
 import AppKit
 import ApplicationServices
 import AVFoundation
 import CoreMedia
 import Foundation
+import os
 import ScreenCaptureKit
+import VideoToolbox
 
 let VERSION = "kino-recorder 1"
 
@@ -261,6 +264,162 @@ func keyKind(_ event: CGEvent) -> (kind: String, mods: [String], shortcut: Bool)
   return ("other", mods, shortcut)
 }
 
+// MARK: - Live picture
+
+// The C function shm_open takes a changing number of arguments, which Swift cannot call. This is
+// the same system call with a fixed number of them.
+@_silgen_name("__shm_open")
+func darwinShmOpen(_ name: UnsafePointer<CChar>, _ flags: Int32, _ mode: Int32) -> Int32
+// Everything written before this line is visible to the other program before anything written after it.
+@_silgen_name("OSMemoryBarrier")
+func memoryBarrier()
+
+// Where things are in the shared memory. The reader has the same numbers: crates/kino-platform/src/live_picture.rs.
+//   byte 0           the number of the newest complete picture (1, 2, 3...; 0 means none yet)
+//   byte 64 and 128  one header per slot: state (8 bytes), width (4), height (4)
+//   byte 4096        the pixels of slot 0, then those of slot 1
+// Picture n goes in slot n % 2. Its state is 2n - 1 while it is being written and 2n when complete.
+enum LiveLayout {
+  static let maxSide = 960
+  static let fps = 30
+  static let pixelStart = 4096
+  // One byte of brightness per pixel, and half as much again for color.
+  static let slotBytes = maxSide * maxSide * 3 / 2
+  static let bytes = pixelStart + 2 * slotBytes
+}
+
+/// A small copy of what is being filmed, in memory that kino reads. One lasts from watch on until
+/// watch off or the end of the recording. The scaling runs on its own queue and at most one
+/// picture waits for it, so a slow moment skips live pictures and never recorded ones. The queue is
+/// not low priority: on a busy Mac that left the live picture still for up to 0.4 seconds, and the
+/// recording got no smoother for it.
+final class LivePicture: @unchecked Sendable {
+  private struct State {
+    var waiting: CVPixelBuffer? = nil
+    var busy = false
+    var closed = false
+    var due = DispatchTime(uptimeNanoseconds: 0)
+  }
+
+  // Random, so another program cannot guess it (macOS allows 31 characters).
+  let name = "/kino-" + (0..<3).map { _ in String(format: "%08x", UInt32.random(in: .min ... .max)) }.joined()
+  private let memory: UnsafeMutableRawPointer
+  private let queue = DispatchQueue(label: "kino.recorder.live", qos: .userInitiated)
+  private let state = OSAllocatedUnfairLock(uncheckedState: State())
+  // Used only on queue.
+  private var number: UInt64 = 0
+  private var scaler: VTPixelTransferSession?
+  private var small: CVPixelBuffer?
+
+  init() throws {
+    func failure(_ step: String) -> RecorderError {
+      RecorderError(code: "watch", message: "The live picture did not start (\(step): \(String(cString: strerror(errno)))).")
+    }
+    // O_EXCL refuses a name that exists; 0600 lets only this user open it.
+    let file = darwinShmOpen(name, O_CREAT | O_EXCL | O_RDWR, 0o600)
+    guard file >= 0 else { throw failure("shm_open") }
+    defer { close(file) }
+    guard ftruncate(file, off_t(LiveLayout.bytes)) == 0,
+          let mapped = mmap(nil, LiveLayout.bytes, PROT_READ | PROT_WRITE, MAP_SHARED, file, 0), mapped != MAP_FAILED else {
+      let error = failure("memory")
+      shm_unlink(name)
+      throw error
+    }
+    memory = mapped
+  }
+
+  deinit {
+    end()
+    munmap(memory, LiveLayout.bytes)
+    if let scaler { VTPixelTransferSessionInvalidate(scaler) }
+  }
+
+  /// Takes the name away and stops publishing. The memory itself goes when nobody uses it.
+  func end() {
+    let first = state.withLock { state in
+      defer { state.closed = true; state.waiting = nil }
+      return !state.closed
+    }
+    if first { shm_unlink(name) }
+  }
+
+  /// Called for every captured picture: only remembers it, so the capture queue is not held up.
+  func offer(_ picture: CVPixelBuffer) {
+    let due: DispatchTime? = state.withLockUnchecked { state in
+      if state.closed { return nil }
+      state.waiting = picture
+      if state.busy { return nil }
+      state.busy = true
+      return state.due
+    }
+    if let due { schedule(due) }
+  }
+
+  private func schedule(_ due: DispatchTime) {
+    queue.asyncAfter(deadline: max(due, .now())) { [self] in
+      let picture: CVPixelBuffer? = state.withLockUnchecked { state in
+        // At most fps pictures a second, also when one came late.
+        let frame = UInt64(1_000_000_000 / LiveLayout.fps), now = DispatchTime.now().uptimeNanoseconds
+        state.due = DispatchTime(uptimeNanoseconds: max(state.due.uptimeNanoseconds, now - frame) + frame)
+        defer { state.waiting = nil }
+        return state.waiting
+      }
+      if let picture { publish(picture) }
+      let next: DispatchTime? = state.withLockUnchecked { state in
+        state.busy = state.waiting != nil
+        return state.busy ? state.due : nil
+      }
+      if let next { schedule(next) }
+    }
+  }
+
+  private func publish(_ picture: CVPixelBuffer) {
+    let fullWidth = Double(CVPixelBufferGetWidth(picture)), fullHeight = Double(CVPixelBufferGetHeight(picture))
+    let fit = min(1, Double(LiveLayout.maxSide) / max(fullWidth, fullHeight))
+    let even = { (value: Double) in max(2, 2 * Int(value / 2)) }
+    guard let small = target(width: even(fullWidth * fit), height: even(fullHeight * fit)), let scaler,
+          VTPixelTransferSessionTransferImage(scaler, from: picture, to: small) == noErr else { return }
+    write(small)
+  }
+
+  // The picture to scale into, in the exact form gpui draws: full-range 420f, with the BT.601
+  // color matrix its shader uses (the recording itself is video-range BT.709).
+  private func target(width: Int, height: Int) -> CVPixelBuffer? {
+    if scaler == nil {
+      VTPixelTransferSessionCreate(allocator: nil, pixelTransferSessionOut: &scaler)
+      if let scaler { VTSessionSetProperty(scaler, key: kVTPixelTransferPropertyKey_DestinationYCbCrMatrix, value: kCVImageBufferYCbCrMatrix_ITU_R_601_4) }
+    }
+    if let small, CVPixelBufferGetWidth(small) == width, CVPixelBufferGetHeight(small) == height { return small }
+    small = nil
+    let surface = [kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary] as CFDictionary
+    CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, surface, &small)
+    return small
+  }
+
+  private func write(_ small: CVPixelBuffer) {
+    CVPixelBufferLockBaseAddress(small, .readOnly)
+    defer { CVPixelBufferUnlockBaseAddress(small, .readOnly) }
+    let width = CVPixelBufferGetWidth(small), height = CVPixelBufferGetHeight(small)
+    number += 1
+    let slot = Int(number % 2), header = 64 * (slot + 1)
+    memory.storeBytes(of: 2 * number - 1, toByteOffset: header, as: UInt64.self)
+    memoryBarrier()
+    memory.storeBytes(of: UInt32(width), toByteOffset: header + 8, as: UInt32.self)
+    memory.storeBytes(of: UInt32(height), toByteOffset: header + 12, as: UInt32.self)
+    // Rows are packed: a color row is as many bytes as a brightness row, and there are half as many.
+    var out = memory + LiveLayout.pixelStart + slot * LiveLayout.slotBytes
+    for (plane, rows) in [(0, height), (1, height / 2)] {
+      guard let from = CVPixelBufferGetBaseAddressOfPlane(small, plane) else { return }
+      let stride = CVPixelBufferGetBytesPerRowOfPlane(small, plane)
+      for row in 0..<rows { memcpy(out, from + row * stride, width); out += width }
+    }
+    memoryBarrier()
+    memory.storeBytes(of: 2 * number, toByteOffset: header, as: UInt64.self)
+    memoryBarrier()
+    memory.storeBytes(of: number, as: UInt64.self)
+  }
+}
+
 // MARK: - Recording
 
 struct Options {
@@ -361,6 +520,9 @@ final class Recording: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Se
   var lastSample: CMSampleBuffer? = nil
   var lastSampleTime = CMTime.zero
   var holder: DispatchSourceTimer? = nil
+  // The newest captured picture (also while paused) and who wants a small copy; only on mediaQueue.
+  var newest: CVPixelBuffer? = nil
+  var live: LivePicture? = nil
   var lastActivity = hostNow()
   var stoppedReason: String? = nil
   var errorText: String? = nil
@@ -556,8 +718,22 @@ final class Recording: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Se
     if let copy = retimed(last, minus: .zero, at: next), input.append(copy) { lastSampleTime = next }
   }
 
+  /// Starts or stops the live picture. A still screen sends nothing new, so the newest picture goes first.
+  func watch(_ live: LivePicture?) {
+    mediaQueue.async { [self] in
+      self.live = live
+      if let newest { live?.offer(newest) }
+    }
+  }
+
   func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
     guard sample.isValid, let writer, writer.status == .writing else { return }
+    if type == .screen {
+      guard let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
+            let raw = attachments.first?[.status] as? Int, SCFrameStatus(rawValue: raw) == .complete else { return }
+      // Before the pause check: a paused recording still shows its picture.
+      if let picture = CMSampleBufferGetImageBuffer(sample) { newest = picture; live?.offer(picture) }
+    }
     let pts = CMSampleBufferGetPresentationTimeStamp(sample)
     lock.lock()
     let recording = state == "recording" && pausedSince == nil
@@ -566,8 +742,6 @@ final class Recording: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Se
     lock.unlock()
     guard recording else { return }
     if type == .screen {
-      guard let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
-            let raw = attachments.first?[.status] as? Int, SCFrameStatus(rawValue: raw) == .complete else { return }
       if first == nil {
         lock.lock(); firstFrame = pts; lock.unlock()
         DispatchQueue.main.async { [self] in sampleInput() }
@@ -806,6 +980,8 @@ final class Recording: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Se
         if let last = lastSample, let input = videoInput, total > CMTimeAdd(lastSampleTime, CMTime(value: 1, timescale: 60)),
            let copy = retimed(last, minus: .zero, at: total), input.isReadyForMoreMediaData { input.append(copy) }
         lastSample = nil
+        newest = nil
+        live = nil
         guard let writer, writer.status == .writing else { done.resume(); return }
         if first == nil { writer.cancelWriting(); done.resume(); return }
         videoInput?.markAsFinished(); systemInput?.markAsFinished(); micInput?.markAsFinished()
@@ -846,18 +1022,33 @@ let METHODS: [[String: Any]] = [
   ["name": "mark", "about": "Labels this moment (\"open Export\"); kino turns marks into cues and zoom targets.", "params": ["label": "a few words"]],
   ["name": "pause", "about": "Pauses: nothing is recorded until resume, and the pause is cut out of the video.", "params": [:]],
   ["name": "resume", "about": "Resumes a paused recording.", "params": [:]],
+  ["name": "watch", "about": "serve only: shows the picture live: a small copy (longest side 960 pixels, at most 30 a second) goes to shared memory while a recording runs or is paused. Works before start too. Each on answers a new shm name; ends with off or with the recording.", "params": ["on": "true | false"]],
   ["name": "stop", "about": "Stops and finishes the files; answers the summary.", "params": [:]],
   ["name": "record", "about": "call only: start, then wait for a stop rule, Ctrl-C or a closed stdin, and print the summary.", "params": ["(same as start)": ""]],
 ]
 
 final class Service: @unchecked Sendable {
   var recording: Recording?
+  var live: LivePicture?
   let lock = NSLock()
 
   func current() throws -> Recording {
     lock.lock(); defer { lock.unlock() }
     guard let recording else { throw RecorderError(code: "state", message: "Nothing is recording.") }
     return recording
+  }
+
+  func watch(_ on: Bool) throws -> [String: Any] {
+    let next = on ? try LivePicture() : nil
+    let old = lock.withLock {
+      let old = live
+      live = next
+      if let recording, recording.state != "stopped" { recording.watch(next) }
+      return old
+    }
+    old?.end()
+    guard let next else { return ["on": false] }
+    return ["on": true, "shm": next.name, "bytes": LiveLayout.bytes, "maxSide": LiveLayout.maxSide, "fps": LiveLayout.fps, "format": "420f"]
   }
 
   func handle(_ method: String, _ params: [String: Any]) async throws -> [String: Any] {
@@ -878,8 +1069,12 @@ final class Service: @unchecked Sendable {
       let next: Recording? = lock.withLock {
         if let recording, recording.state != "stopped" { return nil }
         let next = Recording(options: options)
-        next.onStopped = { summary in writeLine(["event": "stopped", "summary": summary]) }
+        next.onStopped = { [weak self] summary in
+          _ = try? self?.watch(false)
+          writeLine(["event": "stopped", "summary": summary])
+        }
         recording = next
+        if let live { next.watch(live) }
         return next
       }
       guard let next else { throw RecorderError(code: "state", message: "A recording is already running; stop it first.") }
@@ -888,6 +1083,9 @@ final class Service: @unchecked Sendable {
     case "mark": return try current().mark((params["label"] as? String) ?? "")
     case "pause": return try current().pause()
     case "resume": return try current().resume()
+    case "watch":
+      guard let on = params["on"] as? Bool else { throw RecorderError(code: "options", message: "watch needs on: true or false.") }
+      return try watch(on)
     case "stop": return try await current().stop(reason: (params["reason"] as? String).map { ["agent", "person"].contains($0) ? $0 : "agent" } ?? "agent")
     default: throw RecorderError(code: "method", message: "Unknown method \(method); schema lists them.")
     }
@@ -896,6 +1094,7 @@ final class Service: @unchecked Sendable {
   func stopForExit() async {
     let recording = lock.withLock { self.recording }
     if let recording, recording.state != "stopped" { _ = await recording.stop(reason: "agent") }
+    _ = try? watch(false)
   }
 }
 
@@ -955,6 +1154,8 @@ func call(_ method: String, _ json: String) {
   let params = ((try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any]) ?? [:]
   Task {
     do {
+      // This program ends after one answer, and its live picture with it.
+      if method == "watch" { throw RecorderError(code: "method", message: "watch works only in serve.") }
       if method == "record" {
         onSignals { Task { _ = try? await service.handle("stop", ["reason": "person"]) } }
         _ = try await service.handle("start", params)

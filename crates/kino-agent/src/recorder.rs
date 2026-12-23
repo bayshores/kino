@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use kino_platform::helpers::{HelperDiscovery, HelperKind, RecorderHelper};
+use kino_platform::{LivePictureReader, SurfaceFrame};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::sync::Mutex;
@@ -202,10 +203,19 @@ pub(crate) struct Filmed {
     pub facts: Value,
 }
 
+/// The live picture: whether the app wants it, and where it is read from while a recording runs.
+#[derive(Default)]
+struct Live {
+    wanted: bool,
+    reader: Option<LivePictureReader>,
+}
+
 /// The recorder an [`AgentService`] keeps: one recording at a time.
 #[derive(Default)]
 pub struct Recorder {
     state: Mutex<State>,
+    // Apart from `state`, so drawing a frame never waits for a recording step.
+    live: StdMutex<Live>,
     helper_path: StdMutex<Option<PathBuf>>,
 }
 
@@ -230,6 +240,71 @@ impl Recorder {
             .try_lock()
             .map(|state| state.snapshot())
             .unwrap_or_default()
+    }
+
+    /// Turns the live picture of what is being filmed on or off (off at first). It works during a
+    /// recording, also while paused; before one, it comes on when the next recording starts. Turn
+    /// it off while nobody can see it.
+    pub async fn watch(&self, on: bool) -> Result<(), AgentError> {
+        {
+            let mut live = self.live.lock().expect("live picture");
+            live.wanted = on;
+            if !on {
+                live.reader = None;
+            }
+        }
+        let state = self.state.lock().await;
+        // Off is always passed on: a recording that stopped by itself can leave the helper's live
+        // picture on, and the next recording would then make pictures nobody sees.
+        if on && state.active.is_none() {
+            return Ok(());
+        }
+        self.sync_watch(&state).await
+    }
+
+    /// Tells the helper, if one runs, whether the live picture is wanted now.
+    async fn sync_watch(&self, state: &State) -> Result<(), AgentError> {
+        let wanted = {
+            let live = self.live.lock().expect("live picture");
+            if live.reader.is_some() {
+                return Ok(());
+            }
+            live.wanted
+        };
+        let Some(helper) = &state.helper else {
+            return Ok(());
+        };
+        // Not through `call`, which closes the helper on an error: the recording goes on without
+        // its live picture.
+        let answer = helper
+            .call("watch", json!({ "on": wanted }), None)
+            .await
+            .map_err(failed)?;
+        if wanted {
+            let reader = match LivePictureReader::open(&answer) {
+                Ok(reader) => reader,
+                Err(error) => {
+                    // Nobody can read it, so the helper need not make it.
+                    let _ = helper.call("watch", json!({ "on": false }), None).await;
+                    return Err(failed(error));
+                }
+            };
+            let mut live = self.live.lock().expect("live picture");
+            if live.wanted {
+                live.reader = Some(reader);
+            }
+        }
+        Ok(())
+    }
+
+    /// The newest live picture, ready for `gpui::surface`, or `None` when there is no new one since
+    /// the last call. Never waits, so the app can ask at every frame it draws.
+    pub fn live_frame(&self) -> Option<SurfaceFrame> {
+        self.live.try_lock().ok()?.reader.as_mut()?.newest()
+    }
+
+    fn drop_live(&self) {
+        self.live.lock().expect("live picture").reader = None;
     }
 
     /// Dismiss the last saved recording notice without blocking the UI thread.
@@ -289,6 +364,7 @@ impl Recorder {
             Ok(value) => Ok(value),
             Err(error) => {
                 // A helper that quit starts again at the next call.
+                self.drop_live();
                 helper.close().await;
                 state.helper = None;
                 Err(failed(error))
@@ -315,6 +391,7 @@ impl Recorder {
 
     async fn finish(&self, state: &mut State, svc: &AgentService, summary: &Value) -> Option<Done> {
         let active = state.active.take()?;
+        self.drop_live();
         let kept = keep(
             svc,
             &active.folder,
@@ -891,6 +968,10 @@ impl Recorder {
         svc.emit_event(
             json!({ "type": "recording", "state": "recording", "id": id, "project": project }),
         );
+        if self.live.lock().expect("live picture").wanted {
+            // A recording without its live picture is still a good recording.
+            let _ = self.sync_watch(state).await;
+        }
         let missing = if status.get("events").and_then(Value::as_str) == Some("polling") {
             " Clicks are seen without telling an agent's from a person's (no Input Monitoring permission)."
         } else {

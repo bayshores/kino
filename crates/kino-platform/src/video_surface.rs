@@ -129,6 +129,7 @@ mod macos {
 
     use std::collections::HashSet;
     use std::path::Path;
+    use std::ptr::NonNull;
     use std::time::Instant;
 
     use gpui::ObjectFit;
@@ -139,16 +140,19 @@ mod macos {
         AVPlayer, AVPlayerItem, AVPlayerItemVideoOutput, AVPlayerLooper, AVPlayerLooperStatus,
         AVQueuePlayer,
     };
-    use objc2_core_foundation::{CFRetained, CFString};
+    use objc2_core_foundation::{CFDictionary, CFRetained, CFString};
     use objc2_core_media::{CMTime, CMTimeFlags};
     use objc2_core_video::{
-        CVPixelBuffer, CVPixelBufferGetHeight, CVPixelBufferGetHeightOfPlane,
-        CVPixelBufferGetIOSurface, CVPixelBufferGetPixelFormatType, CVPixelBufferGetPlaneCount,
-        CVPixelBufferGetWidth, CVPixelBufferGetWidthOfPlane, kCVPixelBufferIOSurfacePropertiesKey,
-        kCVPixelBufferMetalCompatibilityKey, kCVPixelBufferPixelFormatTypeKey,
-        kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+        CVPixelBuffer, CVPixelBufferGetBaseAddressOfPlane, CVPixelBufferGetBytesPerRowOfPlane,
+        CVPixelBufferGetHeight, CVPixelBufferGetHeightOfPlane, CVPixelBufferGetIOSurface,
+        CVPixelBufferGetPixelFormatType, CVPixelBufferGetPlaneCount, CVPixelBufferGetWidth,
+        CVPixelBufferGetWidthOfPlane, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags,
+        CVPixelBufferPool, CVPixelBufferUnlockBaseAddress, kCVPixelBufferHeightKey,
+        kCVPixelBufferIOSurfacePropertiesKey, kCVPixelBufferMetalCompatibilityKey,
+        kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferPoolAllocationThresholdKey,
+        kCVPixelBufferWidthKey, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
     };
-    use objc2_foundation::{NSDictionary, NSNumber, NSString, NSURL};
+    use objc2_foundation::{NSDictionary, NSMutableDictionary, NSNumber, NSString, NSURL};
     use objc2_io_surface as _;
 
     #[inline]
@@ -161,6 +165,12 @@ mod macos {
     fn as_any_object<T>(obj: &T) -> &AnyObject {
         // SAFETY: Objective-C object references share the exact layout of AnyObject.
         unsafe { &*(obj as *const T as *const AnyObject) }
+    }
+
+    #[inline]
+    fn as_cf<K, V>(dictionary: &NSDictionary<K, V>) -> &CFDictionary {
+        // SAFETY: NSDictionary and CFDictionary are toll-free bridged on macOS.
+        unsafe { &*(dictionary as *const NSDictionary<K, V> as *const CFDictionary) }
     }
 
     /// Builds `AVPlayerItemVideoOutput` pixel buffer attributes targeting GPUI 0.3.0's zero-copy
@@ -185,6 +195,92 @@ mod macos {
                 as_any_object(&*empty_iosurface_props),
             ],
         )
+    }
+
+    /// Reused `420f` buffers of one size, for pictures that come as plain bytes. At most
+    /// [`SurfacePool::MOST`] exist at once, so a slow screen cannot make memory grow.
+    pub(crate) struct SurfacePool {
+        pool: CFRetained<CVPixelBufferPool>,
+        limit: Retained<NSDictionary<NSString, NSNumber>>,
+        size: (usize, usize),
+    }
+
+    impl SurfacePool {
+        /// Enough for the picture on screen, the next one and those the GPU is still reading.
+        pub(crate) const MOST: usize = 6;
+
+        pub(crate) fn new(width: usize, height: usize) -> Option<Self> {
+            let attributes = NSMutableDictionary::dictionaryWithDictionary(
+                &build_nv12_pixel_buffer_attributes(),
+            );
+            // SAFETY: CoreVideo's constant key strings.
+            let (width_key, height_key, limit_key) = unsafe {
+                (
+                    cf_string_as_ns_string(kCVPixelBufferWidthKey),
+                    cf_string_as_ns_string(kCVPixelBufferHeightKey),
+                    cf_string_as_ns_string(kCVPixelBufferPoolAllocationThresholdKey),
+                )
+            };
+            attributes.insert(width_key, as_any_object(&*NSNumber::new_usize(width)));
+            attributes.insert(height_key, as_any_object(&*NSNumber::new_usize(height)));
+            let mut pool = std::ptr::null_mut();
+            // SAFETY: NSDictionary and CFDictionary are the same object type, and `pool` is
+            // writable.
+            let pool = unsafe {
+                CVPixelBufferPool::create(
+                    None,
+                    None,
+                    Some(as_cf(&attributes)),
+                    NonNull::from(&mut pool),
+                );
+                CFRetained::from_raw(NonNull::new(pool)?)
+            };
+            let most = NSNumber::new_usize(Self::MOST);
+            Some(Self {
+                pool,
+                limit: NSDictionary::from_slices(&[limit_key], &[&*most]),
+                size: (width, height),
+            })
+        }
+
+        pub(crate) fn size(&self) -> (usize, usize) {
+            self.size
+        }
+
+        /// Copies one picture of this pool's size: `height` packed rows of brightness, then half
+        /// as many rows of color. `None` when every buffer is still in use.
+        ///
+        /// # Safety
+        /// `from` must be readable for `width * height * 3 / 2` bytes. Another program may write
+        /// them meanwhile; the caller then throws the copy away.
+        pub(crate) unsafe fn copy_nv12(&self, mut from: *const u8) -> Option<SurfaceFrame> {
+            let (width, height) = self.size;
+            let mut buffer = std::ptr::null_mut();
+            // SAFETY: the pool and the limit live through the call, and `buffer` is writable. The
+            // rows written are inside each plane, which has this size and stays locked.
+            unsafe {
+                CVPixelBufferPool::create_pixel_buffer_with_aux_attributes(
+                    None,
+                    &self.pool,
+                    Some(as_cf(&self.limit)),
+                    NonNull::from(&mut buffer),
+                );
+                let buffer = CFRetained::from_raw(NonNull::new(buffer)?);
+                if CVPixelBufferLockBaseAddress(&buffer, CVPixelBufferLockFlags(0)) != 0 {
+                    return None;
+                }
+                for (plane, rows) in [(0, height), (1, height / 2)] {
+                    let to = CVPixelBufferGetBaseAddressOfPlane(&buffer, plane) as *mut u8;
+                    let stride = CVPixelBufferGetBytesPerRowOfPlane(&buffer, plane);
+                    for row in 0..rows {
+                        std::ptr::copy_nonoverlapping(from, to.add(row * stride), width);
+                        from = from.add(width);
+                    }
+                }
+                CVPixelBufferUnlockBaseAddress(&buffer, CVPixelBufferLockFlags(0));
+                Some(SurfaceFrame::from_pixel_buffer(buffer))
+            }
+        }
     }
 
     fn cmtime_from_seconds(seconds: f64) -> CMTime {
@@ -815,6 +911,8 @@ mod fallback {
 
 #[cfg(not(target_os = "macos"))]
 pub use fallback::{AmbientLoopPlayer, ClipVideoPlayer};
+#[cfg(target_os = "macos")]
+pub(crate) use macos::SurfacePool;
 #[cfg(target_os = "macos")]
 pub use macos::{AmbientLoopPlayer, ClipVideoPlayer};
 
