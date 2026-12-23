@@ -14,6 +14,11 @@ use kino_ui::{
     register_workspace_keybindings,
 };
 
+/// A picture this run may delete: several worktrees run this suite at the same time.
+fn temp_picture(name: impl AsRef<str>) -> PathBuf {
+    std::env::temp_dir().join(format!("{}-{}", std::process::id(), name.as_ref()))
+}
+
 fn verify_png(path: &PathBuf, min_w: u32, min_h: u32) -> (u32, u32, u64) {
     let meta = fs::metadata(path).expect("snapshot PNG exists");
     assert!(
@@ -124,7 +129,7 @@ fn main() {
     // 1. Verify bundled TTF font resolution inside full KinoWorkspaceView.
     let font_check_path = match &keep_dir {
         Some(dir) => dir.join("workspace-font-check.png"),
-        None => std::env::temp_dir().join("kino-workspace-font-check.png"),
+        None => temp_picture("kino-workspace-font-check.png"),
     };
     let captured_fonts = Arc::new(Mutex::new(None::<BundledFonts>));
     let captured_fonts_clone = Arc::clone(&captured_fonts);
@@ -1218,7 +1223,7 @@ fn main() {
             "drawer-activity-solo-studying",
             {
                 use kino_ui::state::{FoundRef, SavedRefView, StudyingView};
-                let strip = std::env::temp_dir().join("kino-p7-studying-strip.jpg");
+                let strip = temp_picture("kino-p7-studying-strip.jpg");
                 let picture = image::RgbImage::from_fn(1440, 135, |x, y| {
                     let frame = (x / 240) as u8;
                     image::Rgb([40 + frame * 30, 60 + (y as u8 / 3), 160 - frame * 18])
@@ -1346,7 +1351,7 @@ ffmpeg -i out.mp4 -af ebur128 -f null -
             let filename = format!("kino-p7-{name}-{mode_tag}.png");
             let out_path = match &keep_dir {
                 Some(dir) => dir.join(&filename),
-                None => std::env::temp_dir().join(&filename),
+                None => temp_picture(&filename),
             };
 
             capture_workspace_png(state, *w, *h, &out_path).expect("capture_workspace_png");
@@ -1377,7 +1382,7 @@ ffmpeg -i out.mp4 -af ebur128 -f null -
             let filename = format!("kino-p7-{name}-{mode_tag}.png");
             let out_path = match &keep_dir {
                 Some(dir) => dir.join(&filename),
-                None => std::env::temp_dir().join(&filename),
+                None => temp_picture(&filename),
             };
 
             capture_workspace_png(state, *w, *h, &out_path).expect("capture_workspace_png");
@@ -1389,7 +1394,7 @@ ffmpeg -i out.mp4 -af ebur128 -f null -
             }
         }
     }
-    let _ = fs::remove_file(std::env::temp_dir().join("kino-p7-studying-strip.jpg"));
+    let _ = fs::remove_file(temp_picture("kino-p7-studying-strip.jpg"));
 
     steady_menus();
     every_screen_has_no_redundant_controls();
@@ -1635,7 +1640,7 @@ fn every_screen_has_no_redundant_controls() {
             let filename = format!("r6-{name}-{tag}.png");
             let out_path = match &keep_dir {
                 Some(dir) => dir.join(&filename),
-                None => std::env::temp_dir().join(&filename),
+                None => temp_picture(&filename),
             };
             capture_workspace_png(state, 1280, 800, &out_path).unwrap_or_else(|e| {
                 panic!(
@@ -1996,7 +2001,7 @@ fn multi_prompt_queue_and_steer_renders_cleanly_dark_and_light(keep_dir: Option<
     use kino_ui::state::QueuedChatItem;
     use kino_ui::{DriveStep, drive_workspace};
 
-    let temp_dir = std::env::temp_dir().join("kino-queue-steer-qa");
+    let temp_dir = temp_picture("kino-queue-steer-qa");
     let out_dir = keep_dir
         .map(PathBuf::from)
         .unwrap_or_else(|| temp_dir.clone());
@@ -2109,7 +2114,7 @@ fn capture_model_swarm_recorder_qa_pngs() {
 
     let out_dir = match std::env::var_os("KINO_MODEL_SWARM_RECORDER_QA") {
         Some(v) if !v.is_empty() && v != "1" => PathBuf::from(v),
-        _ => std::env::temp_dir().join("kino-ui-qa"),
+        _ => temp_picture("kino-ui-qa"),
     };
     fs::create_dir_all(&out_dir).expect("create ui-qa dir");
 
