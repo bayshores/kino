@@ -2049,6 +2049,7 @@ async fn dashboard_post_notes_handler(
             st.next_note += 1;
             let entry = json!({
                 "id": id,
+                "from": "you",
                 "author": author,
                 "text": note_text,
                 "at": Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
