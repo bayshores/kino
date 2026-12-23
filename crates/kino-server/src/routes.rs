@@ -1865,6 +1865,7 @@ async fn answer_approval_inner(
             move |entry| async move { kino_agent::approvals::run_approved(&service, entry).await },
         )
         .await?;
+    kino_agent::approvals::tell_agent(&state.service, &approval).await;
 
     state.sse.publish(
         json!({

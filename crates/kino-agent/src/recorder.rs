@@ -190,6 +190,18 @@ impl State {
     }
 }
 
+/// What one start would film, looked up before the person is asked.
+pub(crate) struct Filmed {
+    /// The start's target, held to the exact window or display that was found.
+    pub target: Value,
+    /// What the person's yes covers: the app, display or area, then the microphone and sound.
+    pub covers: Vec<String>,
+    /// For the agent and the rules: "recording the Notes window".
+    pub summary: String,
+    /// For the question the person reads (kino-ui `approval_words`).
+    pub facts: Value,
+}
+
 /// The recorder an [`AgentService`] keeps: one recording at a time.
 #[derive(Default)]
 pub struct Recorder {
@@ -615,23 +627,170 @@ impl Recorder {
         }
     }
 
-    async fn start(
+    /// What `start` with these options would film. It changes nothing: no recording starts, and
+    /// it fails like start does when one runs already or macOS does not allow recording yet.
+    pub(crate) async fn what_start_films(
+        &self,
+        svc: &AgentService,
+        options: &Value,
+    ) -> Result<Filmed, AgentError> {
+        let mut guard = self.state.lock().await;
+        let state = &mut *guard;
+        self.finish_if_stopped(state, svc).await;
+        none_running(state)?;
+        self.screen_allowed(state, svc).await?;
+        let no_target = Map::new();
+        let wanted = match options.get("target") {
+            None | Some(Value::Null) => &no_target,
+            Some(Value::Object(target)) => target,
+            Some(_) => {
+                return Err(failed(
+                    "target is {display:<id>}, {window:<id>}, {app:\"<name>\"} or {area:{x, y, width, height}}.",
+                ));
+            }
+        };
+        let mut filmed = if wanted.contains_key("window") || wanted.contains_key("app") {
+            self.find_window(state, svc, wanted).await?
+        } else {
+            self.find_display(state, svc, wanted).await?
+        };
+        // Anything but false counts as on: better one question too many than a silent microphone.
+        let on = |key: &str| {
+            !matches!(
+                options.get(key),
+                None | Some(Value::Null | Value::Bool(false))
+            )
+        };
+        let mut heard = Vec::new();
+        for (key, cover, words) in [
+            ("mic", "mic", "the microphone"),
+            ("audio", "sound", "the computer's sound"),
+        ] {
+            filmed.facts[cover] = json!(on(key));
+            if on(key) {
+                filmed.covers.push(cover.to_string());
+                heard.push(words);
+            }
+        }
+        if !heard.is_empty() {
+            let heard = heard.join(" and ");
+            filmed.summary.push_str(&format!(" with {heard}"));
+        }
+        Ok(filmed)
+    }
+
+    /// The window a `{window:<id>}` or `{app:"<name>"}` target means, by the recorder's own rule
+    /// (an app's largest window on the screen). A yes covers the app: its windows come and go.
+    async fn find_window(
         &self,
         state: &mut State,
         svc: &AgentService,
-        options: &Value,
-        project: Option<String>,
-    ) -> Result<(Value, String), AgentError> {
-        if let Some(active) = &state.active {
-            return Err(failed(format!(
-                "A recording is already running ({}); stop it first: project {{action:\"record\", options:{{step:\"stop\"}}}}.",
-                active.id
-            )));
+        wanted: &Map<String, Value>,
+    ) -> Result<Filmed, AgentError> {
+        let area =
+            |w: &Value| w["width"].as_f64().unwrap_or(0.0) * w["height"].as_f64().unwrap_or(0.0);
+        let id = match wanted.get("window") {
+            Some(id) => Some(
+                json_count(Some(id))
+                    .ok_or_else(|| failed("window is a number from options:{step:\"windows\"}."))?,
+            ),
+            None => None,
+        };
+        let mut found = None;
+        // A window id may be a hidden one, which is only in the longer list.
+        for all in [false, true] {
+            let params = match id {
+                Some(_) => json!({ "all": all }),
+                None if all => break,
+                None => json!({ "app": wanted.get("app") }),
+            };
+            let listed = self.call(state, svc, "windows", params).await?;
+            let windows = listed["windows"].as_array().cloned().unwrap_or_default();
+            found = match id {
+                Some(_) => windows.into_iter().find(|w| json_count(w.get("id")) == id),
+                None => windows
+                    .into_iter()
+                    .max_by(|a, b| area(a).total_cmp(&area(b))),
+            };
+            if found.is_some() {
+                break;
+            }
         }
-        let recovered = self.recover(state, svc).await;
+        let window = found.ok_or_else(|| {
+            failed("No such window; options:{step:\"windows\"} lists the ones kino can record.")
+        })?;
+        let text = |key: &str| {
+            window[key]
+                .as_str()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+        };
+        let app = text("app")
+            .or(text("bundleId"))
+            .unwrap_or("app")
+            .to_string();
+        let cover = text("bundleId").unwrap_or(&app).to_lowercase();
+        Ok(Filmed {
+            target: json!({ "window": window["id"] }),
+            covers: vec![format!("app:{cover}")],
+            summary: format!("recording the {app} window"),
+            facts: json!({ "filmed": "window", "appName": app }),
+        })
+    }
+
+    /// The display, or the area of one, that any other target means (the main display when it
+    /// names none).
+    async fn find_display(
+        &self,
+        state: &mut State,
+        svc: &AgentService,
+        wanted: &Map<String, Value>,
+    ) -> Result<Filmed, AgentError> {
+        let listed = self.call(state, svc, "displays", json!({})).await?;
+        let displays = listed["displays"].as_array().cloned().unwrap_or_default();
+        let asked = wanted.get("display").filter(|id| !id.is_null());
+        let display = displays
+            .iter()
+            .find(|d| match asked {
+                Some(id) => json_count(d.get("id")) == json_count(Some(id)),
+                None => d["main"] == true,
+            })
+            .or(displays.first().filter(|_| asked.is_none()))
+            .ok_or_else(|| failed("No such display; options:{step:\"displays\"} lists them."))?;
+        let id = &display["id"];
+        let screen = match (displays.len(), display["main"] == true) {
+            (1, _) => "only",
+            (_, true) => "main",
+            _ => "other",
+        };
+        let Some(area) = wanted.get("area").and_then(Value::as_object) else {
+            return Ok(Filmed {
+                target: json!({ "display": id }),
+                covers: vec![format!("display:{id}")],
+                summary: format!("recording display {id}"),
+                facts: json!({ "filmed": "display", "screen": screen }),
+            });
+        };
+        let n = |key: &str| area.get(key).and_then(Value::as_f64).unwrap_or(0.0);
+        let (x, y, width, height) = (n("x"), n("y"), n("width"), n("height"));
+        Ok(Filmed {
+            target: json!({ "display": id,
+                "area": { "x": x, "y": y, "width": width, "height": height } }),
+            covers: vec![format!("area:{id}:{x},{y},{width},{height}")],
+            summary: format!("recording a {width}x{height} area of display {id}"),
+            facts: json!({ "filmed": "area", "screen": screen }),
+        })
+    }
+
+    /// What macOS allows kino to do, once it allows recording the screen. When it does not yet,
+    /// macOS asks the person and this is an error that says so.
+    async fn screen_allowed(
+        &self,
+        state: &mut State,
+        svc: &AgentService,
+    ) -> Result<Value, AgentError> {
         let permissions = self.call(state, svc, "permissions", json!({})).await?;
-        let has = |k: &str| permissions.get(k).and_then(Value::as_bool).unwrap_or(false);
-        if !has("screen") {
+        if permissions["screen"] != true {
             let _ = self
                 .call(
                     state,
@@ -644,6 +803,20 @@ impl Recorder {
                 "kino needs Screen Recording permission. macOS has asked the person: System Settings > Privacy & Security > Screen Recording, turn kino on (macOS may ask to reopen kino), then start again.",
             ));
         }
+        Ok(permissions)
+    }
+
+    async fn start(
+        &self,
+        state: &mut State,
+        svc: &AgentService,
+        options: &Value,
+        project: Option<String>,
+    ) -> Result<(Value, String), AgentError> {
+        none_running(state)?;
+        let recovered = self.recover(state, svc).await;
+        let permissions = self.screen_allowed(state, svc).await?;
+        let has = |k: &str| permissions.get(k).and_then(Value::as_bool).unwrap_or(false);
         let id = format!(
             "rec-{}-{}",
             chrono::Utc::now().format("%Y%m%d%H%M%S"),
@@ -721,6 +894,17 @@ impl Recorder {
             "recording {id}: {target} ({rules}).{missing} Mark each step with project {{action:\"record\", options:{{step:\"mark\", label:\"<what happens>\"}}}}; stop with options:{{step:\"stop\"}}."
         );
         Ok((status, text))
+    }
+}
+
+/// One recording at a time.
+fn none_running(state: &State) -> Result<(), AgentError> {
+    match &state.active {
+        Some(active) => Err(failed(format!(
+            "A recording is already running ({}); stop it first: project {{action:\"record\", options:{{step:\"stop\"}}}}.",
+            active.id
+        ))),
+        None => Ok(()),
     }
 }
 
