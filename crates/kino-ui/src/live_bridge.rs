@@ -392,7 +392,8 @@ pub struct WorkspaceSyncPayload {
     pub queued_messages: Vec<QueuedChatItem>,
     pub activity_turns: Vec<ActivityTurn>,
     pub crew: Vec<CrewMember>,
-    pub checks: Vec<QualityCheck>,
+    /// `None` until this revision has been checked.
+    pub checks: Option<Vec<QualityCheck>>,
     pub stops: Vec<StopCheckpoint>,
     pub needs_items: Vec<NeedsItem>,
     pub notes_view: NotesView,
@@ -661,7 +662,7 @@ impl WorkspaceSyncPayload {
             state.queued_messages.clear();
             state.activity_turns.clear();
             state.crew = self.crew.clone();
-            state.checks.clear();
+            state.checks = None;
             state.stops.clear();
             // Stops waiting in other projects still need the person.
             state.needs_items = self.needs_items.clone();
@@ -839,7 +840,10 @@ struct CachedProjectDimensions {
 }
 
 struct BridgeRuntimeState {
-    check_cache: VecDeque<((String, u64), Vec<QualityCheck>)>,
+    /// Findings by project and revision; `None` for a revision that could not be checked.
+    check_cache: VecDeque<((String, u64), Option<Vec<QualityCheck>>)>,
+    /// Checks the open video beside the bridge; `None` for a one-off snapshot.
+    check_worker: Option<CheckWorker>,
     /// Spoken sentences by project and revision (at most `MAX_CHECK_CACHE_ENTRIES`, oldest out).
     spoken_cache: VecDeque<((String, u64), Vec<SpokenLine>)>,
     project_meta_cache: HashMap<String, CachedProjectDimensions>,
@@ -880,6 +884,41 @@ struct BridgeRuntimeState {
     desk_peaks_worker: Option<DeskPeaksWorker>,
     /// Bounded cache of saved reference strips and sound marks under `inspire/` keyed by file mtime.
     studying_cache: StudyingCache,
+}
+
+/// Checks one revision at a time away from the bridge's own task: a long film takes many seconds,
+/// and the timeline, the chat and every click wait for that task.
+struct CheckWorker {
+    service: Arc<AgentService>,
+    rt: tokio::runtime::Handle,
+    done: mpsc::UnboundedSender<CheckedRevision>,
+    running: bool,
+}
+
+/// A project's id and revision with its findings (`None` when it could not be checked).
+type CheckedRevision = ((String, u64), Option<Vec<QualityCheck>>);
+
+impl CheckWorker {
+    /// Starts a check unless one runs. The sync after that one asks again for the newest revision.
+    fn schedule(&mut self, project_id: &str, rev: u64) {
+        if std::mem::replace(&mut self.running, true) {
+            return;
+        }
+        let key = (project_id.to_string(), rev);
+        let service = Arc::clone(&self.service);
+        let done = self.done.clone();
+        let rt = self.rt.clone();
+        self.rt.spawn(async move {
+            let project_id = key.0.clone();
+            let checks = tokio::task::spawn_blocking(move || {
+                rt.block_on(Box::pin(run_readonly_checks(&service, &project_id)))
+            })
+            .await
+            .ok()
+            .flatten();
+            let _ = done.send((key, checks));
+        });
+    }
 }
 
 /// Maximum number of desk sound waveform peak entries kept in memory.
@@ -1430,6 +1469,7 @@ impl BridgeRuntimeState {
             asking_models: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             settings_rev: 0,
             check_cache: VecDeque::new(),
+            check_worker: None,
             spoken_cache: VecDeque::new(),
             project_meta_cache: HashMap::new(),
             storage_cache: None,
@@ -1497,26 +1537,30 @@ impl BridgeRuntimeState {
         self.project_meta_cache.insert(project_id, dims);
     }
 
-    fn get_cached_checks(&self, project_id: &str, rev: u64) -> Option<Vec<QualityCheck>> {
-        self.check_cache
+    /// The findings of this revision, once known. Asks for the check when nobody has.
+    fn checks_of(&mut self, project_id: &str, rev: u64) -> Option<Vec<QualityCheck>> {
+        let kept = self
+            .check_cache
             .iter()
-            .find(|((pid, r), _)| pid == project_id && *r == rev)
-            .map(|(_, checks)| checks.clone())
+            .find(|((pid, r), _)| pid == project_id && *r == rev);
+        if let Some((_, checks)) = kept {
+            return checks.clone();
+        }
+        if let Some(worker) = &mut self.check_worker {
+            worker.schedule(project_id, rev);
+        }
+        None
     }
 
-    fn insert_cached_checks(&mut self, project_id: String, rev: u64, checks: Vec<QualityCheck>) {
-        if let Some(existing) = self
-            .check_cache
-            .iter_mut()
-            .find(|((pid, r), _)| pid == &project_id && *r == rev)
-        {
-            existing.1 = checks;
-            return;
+    /// Keeps a finished check, so the next one may start.
+    fn keep_checks(&mut self, checked: CheckedRevision) {
+        if let Some(worker) = &mut self.check_worker {
+            worker.running = false;
         }
         while self.check_cache.len() >= MAX_CHECK_CACHE_ENTRIES {
             self.check_cache.pop_front();
         }
-        self.check_cache.push_back(((project_id, rev), checks));
+        self.check_cache.push_back(checked);
     }
 
     fn get_cached_spoken(&self, project_id: &str, rev: u64) -> Option<Vec<SpokenLine>> {
@@ -1576,6 +1620,13 @@ impl LiveDesktopBridge {
             bridge_state.links = Some(links);
             bridge_state.desk_peaks_worker =
                 Some(DeskPeaksWorker::new(&svc_bg, &rt_bg, &queue_bg, &notify_bg));
+            let (checks_done, mut checked) = mpsc::unbounded_channel();
+            bridge_state.check_worker = Some(CheckWorker {
+                service: Arc::clone(&svc_bg),
+                rt: rt_bg.clone(),
+                done: checks_done,
+                running: false,
+            });
             // The kept model lists, so the agent button names a chosen model before the menu
             // opens (one small file read; no agent app is asked here).
             let kept = ModelCache::load(&ModelCache::path_in(&svc_bg.config().data_dir));
@@ -1630,6 +1681,10 @@ impl LiveDesktopBridge {
                             forward_render_event(&ev, &queue_bg, &notify_bg);
                             tell_export(&svc_bg, &mut bridge_state, &ev).await;
                         }
+                    }
+                    Some(revision) = checked.recv() => {
+                        bridge_state.keep_checks(revision);
+                        emit_full_sync(&svc_bg, &mut bridge_state, &queue_bg, &notify_bg).await;
                     }
                     event_res = agent_events.recv() => {
                         match event_res {
@@ -1944,7 +1999,7 @@ pub fn build_clean_empty_state(
         queued_messages: Vec::new(),
         activity_turns: Vec::new(),
         crew: Vec::new(),
-        checks: Vec::new(),
+        checks: None,
         stops: Vec::new(),
         media: Vec::new(),
         renders: Vec::new(),
@@ -5856,7 +5911,7 @@ async fn build_workspace_snapshot_inner(
     let mut chat_messages = Vec::new();
     let mut queued_messages = Vec::new();
     let mut activity_turns = Vec::new();
-    let mut checks = Vec::new();
+    let mut checks = None;
     let mut stops = Vec::new();
     let mut needs_items = Vec::new();
     let mut notes_view = NotesView::default();
@@ -6013,14 +6068,8 @@ async fn build_workspace_snapshot_inner(
         notes_view = project_notes_view(&agent_state, &chat_messages);
         needs_items.extend(notes_needs(&pid, &notes_view));
 
-        // Cached read-only data quality checks (zero writes to store/agent_state).
-        if let Some(cached) = bridge_state.get_cached_checks(&pid, rev) {
-            checks = cached;
-        } else {
-            let fresh = run_readonly_checks(service, &pid).await;
-            bridge_state.insert_cached_checks(pid.clone(), rev, fresh.clone());
-            checks = fresh;
-        }
+        // Checked beside this task: the count joins the panel once it is known.
+        checks = bridge_state.checks_of(&pid, rev);
 
         // Open decision priority: pending approval -> waiting stop -> waiting try round.
         decision = project_open_decision(service, &pid, &agent_state);
@@ -6042,12 +6091,14 @@ async fn build_workspace_snapshot_inner(
         }
         media = project_media_items(media_records, &pid);
         // A check that points at a file says the file's name, not its internal address.
-        if checks.iter().any(|c| c.detail.contains("/api/media/")) {
+        if let Some(checks) = &mut checks
+            && checks.iter().any(|c| c.detail.contains("/api/media/"))
+        {
             let names: Vec<(String, String)> = media
                 .iter()
                 .map(|m| (m.id.clone(), m.name.clone()))
                 .collect();
-            for check in &mut checks {
+            for check in checks {
                 check.detail = plain_check_detail(&check.detail, &names);
             }
         }
@@ -6293,22 +6344,21 @@ async fn build_workspace_snapshot_inner(
     (payload, active_doc)
 }
 
-async fn run_readonly_checks(service: &AgentService, project_id: &str) -> Vec<QualityCheck> {
+async fn run_readonly_checks(
+    service: &AgentService,
+    project_id: &str,
+) -> Option<Vec<QualityCheck>> {
     let caller = desktop_caller(Some(project_id.to_string()));
-    let Ok(resp) = handle_check(
+    // Only the findings are read here, and none of them needs the whole mix measured.
+    let resp = handle_check(
         service,
-        &json!({ "project": project_id, "pixels": false, "limit": 20 }),
+        &json!({ "project": project_id, "pixels": false, "listen": false, "limit": 20 }),
         &caller,
     )
     .await
-    else {
-        return Vec::new();
-    };
-
-    let Some(findings) = resp.data.get("findings").and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    checks_from_findings(findings)
+    .ok()?;
+    let findings = resp.data.get("findings").and_then(Value::as_array)?;
+    Some(checks_from_findings(findings))
 }
 
 /// The drawer's rows for a check's findings. The engine names each scene's finding on its own (an
@@ -9839,13 +9889,30 @@ mod tests {
                     .expect("external edit");
                 assert!(edit_resp.ok);
                 // The call is written down just after its edit is, so it may come one sync later.
+                // So do the findings: the check runs beside the syncs.
                 let (patch_after_edit, doc_after_edit) =
                     wait_for_sync_until(&bridge, &mut wake, |p, _| {
                         p.layers.len() == 1
+                            && p.checks.is_some()
                             && p.crew.first().is_some_and(|agent| !agent.recent.is_empty())
                     })
                     .await;
                 assert_eq!(patch_after_edit.layers[0].name, "Headline");
+                let (done, mut checked) = mpsc::unbounded_channel();
+                let mut own = BridgeRuntimeState::new();
+                own.check_worker = Some(CheckWorker {
+                    service: Arc::clone(&service),
+                    rt: tokio::runtime::Handle::current(),
+                    done,
+                    running: false,
+                });
+                assert!(own.checks_of(&pid, 2).is_none(), "nobody waits for it");
+                assert!(own.checks_of(&pid, 3).is_none(), "one check at a time");
+                let first = checked.recv().await.expect("the finished check");
+                assert_eq!(first.0, (pid.clone(), 2));
+                assert!(checked.try_recv().is_err());
+                own.keep_checks(first);
+                assert!(own.checks_of(&pid, 2).is_some());
                 assert_eq!(doc_after_edit.expect("doc").scenes[0].layers.len(), 1);
                 // The agent shows on the crew card with its latest call, also when it works alone.
                 let agent = patch_after_edit

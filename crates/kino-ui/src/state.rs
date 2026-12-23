@@ -1135,6 +1135,13 @@ pub struct ActivityTurn {
     pub looked: Vec<InspectedFrame>,
 }
 
+impl ActivityTurn {
+    /// The turn saved something. A turn that only looked at the video is not an edit.
+    pub fn edited(&self) -> bool {
+        self.after_rev > 0 || !self.calls.is_empty()
+    }
+}
+
 /// Active agent session. Its card shows for one agent too; the multi-agent controls (watch,
 /// pause, stop) only appear when `crew.len() >= 2`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1687,7 +1694,8 @@ pub struct AppState {
     pub crew: Vec<CrewMember>,
     /// What the agent studies now (found and saved references), shown in the activity view.
     pub studying: StudyingView,
-    pub checks: Vec<QualityCheck>,
+    /// The open video's findings; `None` until this revision has been checked.
+    pub checks: Option<Vec<QualityCheck>>,
     pub stops: Vec<StopCheckpoint>,
     pub media: Vec<MediaItem>,
     pub renders: Vec<RenderRecord>,
@@ -2010,12 +2018,11 @@ impl AppState {
         self.crew.len() >= 2
     }
 
-    /// Count of non-ok quality checks surfaced as a small chip on Drawer -> `Project`.
-    pub fn open_check_count(&self) -> usize {
-        self.checks
-            .iter()
-            .filter(|c| c.severity != CheckSeverity::Ok)
-            .count()
+    /// How many things in the open video want a fix; `None` while the check still runs.
+    pub fn open_check_count(&self) -> Option<usize> {
+        let checks = self.checks.as_ref()?;
+        let open = checks.iter().filter(|c| c.severity != CheckSeverity::Ok);
+        Some(open.count())
     }
 
     /// Returns the active Stage Theme metadata.
@@ -2086,7 +2093,7 @@ impl AppState {
             self.chat_messages.clear();
             self.queued_messages.clear();
             self.activity_turns.clear();
-            self.checks.clear();
+            self.checks = None;
             self.stops.clear();
             self.notes_view = NotesView::default();
             self.stage_notes.clear();
@@ -2217,7 +2224,7 @@ impl AppState {
             activity_turns: Vec::new(),
             crew: Vec::new(),
             studying: StudyingView::default(),
-            checks: Vec::new(),
+            checks: None,
             stops: Vec::new(),
             media: Vec::new(),
             renders: Vec::new(),
@@ -2682,7 +2689,7 @@ impl AppState {
                 }],
             },
         ];
-        state.checks = vec![
+        state.checks = Some(vec![
             QualityCheck {
                 id: "chk-1".to_string(),
                 severity: CheckSeverity::Warning,
@@ -2697,7 +2704,7 @@ impl AppState {
                 detail: "All headlines stay inside title-safe bounds.".to_string(),
                 frame_time_secs: 2.0,
             },
-        ];
+        ]);
         state.stops = vec![
             StopCheckpoint {
                 id: "stop-storyboard".to_string(),
@@ -2944,7 +2951,7 @@ mod tests {
 
         let populated = AppState::demo_populated();
         assert!(populated.show_crew_bar());
-        assert_eq!(populated.open_check_count(), 1);
+        assert_eq!(populated.open_check_count(), Some(1));
     }
 
     #[test]

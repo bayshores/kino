@@ -412,7 +412,7 @@ fn render_drawer_rail_with<F>(
 where
     F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    let open_checks = state.open_check_count();
+    let open_checks = state.open_check_count().unwrap_or(0);
     let dot_color = if state.held {
         theme.needs_orange
     } else if state.voice.working {
@@ -579,10 +579,12 @@ fn cut_facts(state: &AppState) -> Option<String> {
         return None;
     }
     facts.push(count(shots, "shot", "shots"));
-    facts.push(match state.open_check_count() {
-        0 => "no problems found".to_string(),
-        n => count(n, "thing to fix", "things to fix"),
-    });
+    match state.open_check_count() {
+        Some(0) => facts.push("no problems found".to_string()),
+        Some(n) => facts.push(count(n, "thing to fix", "things to fix")),
+        // Still checking: it says nothing about problems.
+        None => {}
+    }
     Some(facts.join(", "))
 }
 
@@ -928,8 +930,13 @@ fn edits_history_open(state: &AppState) -> bool {
 /// How many edits there are and whether their history is open, for the button that switches
 /// between it and the chat. `None` when one of the two is empty.
 pub(crate) fn edits_toggle(state: &AppState) -> Option<(usize, bool)> {
-    let both = !state.activity_turns.is_empty() && !state.chat_messages.is_empty();
-    both.then(|| (state.activity_turns.len(), edits_history_open(state)))
+    let count = edit_count(state);
+    let both = count > 0 && !state.chat_messages.is_empty();
+    both.then(|| (count, edits_history_open(state)))
+}
+
+fn edit_count(state: &AppState) -> usize {
+    state.activity_turns.iter().filter(|t| t.edited()).count()
 }
 
 fn render_chat_view<F>(
@@ -1043,15 +1050,13 @@ where
         .flex_col()
         .gap(px(4.0));
 
-    let dedicated_edits = edits_open && !state.activity_turns.is_empty();
-    let external_turns_only = !dedicated_edits
-        && !state.chat_notes_only
-        && visible.is_empty()
-        && !state.activity_turns.is_empty();
+    let edit_count = edit_count(state);
+    let dedicated_edits = edits_open && edit_count > 0;
+    let external_turns_only =
+        !dedicated_edits && !state.chat_notes_only && visible.is_empty() && edit_count > 0;
 
     if dedicated_edits {
         let on_back = on_event.clone();
-        let total = state.activity_turns.len();
         list = list.child(
             div()
                 .w_full()
@@ -1080,7 +1085,7 @@ where
                                 .font_family(fonts.display.clone())
                                 .text_size(px(12.0))
                                 .text_color(quiet_ink(theme))
-                                .child(total.to_string()),
+                                .child(edit_count.to_string()),
                         ),
                 )
                 // Without a chat to switch to, Edits is not in the row above and this is the way out.
@@ -1107,7 +1112,7 @@ where
         let turns: Vec<&ActivityTurn> = state
             .activity_turns
             .iter()
-            .filter(|turn| turn_matches_filter(turn, &state.activity_filter))
+            .filter(|turn| turn.edited() && turn_matches_filter(turn, &state.activity_filter))
             .collect();
         if turns.is_empty() && !state.activity_filter.is_empty() {
             list = list.child(
@@ -4243,6 +4248,13 @@ mod status_and_edits_tests {
         state.open_steps.remove(EDITS_HISTORY_ID);
         state.reviewed_turn = None;
         state.activity_filter.clear();
+
+        // A turn that only looked at the video is not counted as an edit.
+        let edits = edits_toggle(&state).map(|(count, _)| count);
+        let mut looked = state.activity_turns[0].clone();
+        (looked.after_rev, looked.calls) = (0, Vec::new());
+        state.activity_turns.insert(0, looked);
+        assert!(edits.is_some() && edits_toggle(&state).map(|(count, _)| count) == edits);
 
         // Opening Edits turns off Frame notes.
         toggle_edits_history(&mut state);
