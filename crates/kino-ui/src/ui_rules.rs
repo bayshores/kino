@@ -183,6 +183,10 @@ mod tests {
         ),
         ("HoverTool", "the tool card badge is absolutely placed"),
         (
+            "HoverHomeTool",
+            "the card only plays its clip, inside its own box",
+        ),
+        (
             "WatchDecisionOption",
             "sizes come from the window alone and the outline is absolutely placed",
         ),

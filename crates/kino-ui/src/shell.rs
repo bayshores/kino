@@ -65,8 +65,7 @@ use crate::timeline::{
     TimelineMarqueeRect, timeline_items_in_marquee,
 };
 use crate::tool_browser::{
-    CLIP_REST, CLIP_STEP, ToolClip, browser_columns, find_tool, matching_tools, message_with_tools,
-    move_cursor,
+    ToolClip, browser_columns, matching_tools, message_with_tools, move_cursor,
 };
 use crate::topbar::{TopbarEvent, render_page_strip};
 
@@ -98,6 +97,8 @@ mod side;
 mod slash;
 #[path = "shell_timeline.rs"]
 mod timeline;
+#[path = "shell_tools.rs"]
+mod tools;
 
 use note::Note;
 
@@ -462,6 +463,7 @@ pub struct KinoWorkspaceView {
     home_tools: SoftValue,
     /// The project pictures of Home.
     home_shelf: crate::home_shelf::HomeShelf,
+    home_cards: crate::home_cards::HomeCards,
     /// A picked tool's chip on its way into the prompt box.
     chip_flight: Option<crate::home_tools::ChipFlight>,
     /// Redraws Home for the drift of its pictures while nothing else does.
@@ -503,7 +505,7 @@ pub struct KinoWorkspaceView {
     tool_cursor: Option<usize>,
     tool_hovered: Option<&'static str>,
     tool_scroll: ScrollHandle,
-    /// The clip playing in the tool browser; at most one is in memory.
+    /// The clip playing in the tool browser or on Home; at most one is in memory.
     tool_clip: Option<ToolClip>,
     tool_clip_wanted: Option<&'static str>,
     /// Reads the wanted clip and redraws while it plays. Dropping it stops both.
@@ -685,6 +687,7 @@ impl KinoWorkspaceView {
             ),
             home_tools: SoftValue::new(if initial_tools { 1.0 } else { 0.0 }, MotionSpec::TRAVEL),
             home_shelf: crate::home_shelf::HomeShelf::new(),
+            home_cards: crate::home_cards::HomeCards::new(),
             chip_flight: None,
             drift_live: false,
             drift_task: None,
@@ -2492,6 +2495,13 @@ impl KinoWorkspaceView {
             return;
         }
 
+        if self.active_field == ActiveTextField::NewVideoPrompt
+            && self.home_box_key(event, window, cx)
+        {
+            cx.notify();
+            return;
+        }
+
         let is_paste = (event.keystroke.modifiers.platform || event.keystroke.modifiers.control)
             && event.keystroke.key.eq_ignore_ascii_case("v");
         let clipboard = if is_paste {
@@ -2631,24 +2641,8 @@ impl KinoWorkspaceView {
             }
             TextKeyOutcome::Changed => {
                 cx.stop_propagation();
-                if field == ActiveTextField::NewVideoPrompt
-                    && self.state.settings.easter_eggs
-                    && let Some(secret_id) =
-                        kino_schema::match_easter_egg_phrase(&self.state.new_video_prompt)
-                {
-                    let already = self
-                        .state
-                        .settings
-                        .unlocked_stages
-                        .iter()
-                        .any(|u| u == secret_id);
-                    if !already {
-                        self.unlock_stage_edition(
-                            secret_id,
-                            &format!("Unlocked secret edition: {secret_id}."),
-                            cx,
-                        );
-                    }
+                if field == ActiveTextField::NewVideoPrompt {
+                    self.unlock_typed_phrase(cx);
                 }
                 cx.notify();
             }
@@ -2695,6 +2689,18 @@ impl KinoWorkspaceView {
                 self.submit_active_field(submitted, true, cx);
                 cx.notify();
             }
+        }
+    }
+
+    /// A secret phrase in the prompt box unlocks its stage edition, once.
+    fn unlock_typed_phrase(&mut self, cx: &mut Context<Self>) {
+        let settings = &self.state.settings;
+        let typed = &self.state.new_video_prompt;
+        if settings.easter_eggs
+            && let Some(secret) = kino_schema::match_easter_egg_phrase(typed)
+            && !settings.unlocked_stages.iter().any(|u| u == secret)
+        {
+            self.unlock_stage_edition(secret, &format!("Unlocked secret edition: {secret}."), cx);
         }
     }
 
@@ -3066,65 +3072,6 @@ impl KinoWorkspaceView {
         self.active_field = ActiveTextField::None;
     }
 
-    /// Opens the tools: Home's own page, or the browser over the chat box.
-    fn open_tools(&mut self) {
-        self.state.overlay = OverlayState::None;
-        let on_home = self.state.stage_mode == StageMode::NewVideo;
-        self.state.screen = AppScreen::YourVideo;
-        if on_home {
-            self.close_project_row();
-            self.set_new_video_popover(NewVideoPopover::None);
-        } else {
-            self.state.drawer_open = true;
-            self.state.drawer_tab = DrawerTab::Chat;
-        }
-        self.state.tools_open = true;
-        self.state.tool_query.clear();
-        self.tool_cursor = None;
-        self.tool_scroll.scroll_to_item(0);
-        self.active_field = ActiveTextField::ToolSearch;
-        self.pending_focus_window = true;
-    }
-
-    /// Closes the tool browser. `to_note` puts the caret back in the note.
-    fn close_tools(&mut self, to_note: bool) {
-        if !self.state.tools_open {
-            return;
-        }
-        self.state.tools_open = false;
-        self.tool_cursor = None;
-        self.tool_hovered = None;
-        if to_note {
-            self.active_field = self.note_field();
-            self.pending_focus_window = true;
-        } else if self.active_field == ActiveTextField::ToolSearch {
-            self.active_field = ActiveTextField::None;
-        }
-    }
-
-    /// The field the tools go with: Home's prompt, or the note on a video.
-    fn note_field(&self) -> ActiveTextField {
-        if self.state.stage_mode == StageMode::NewVideo {
-            ActiveTextField::NewVideoPrompt
-        } else {
-            ActiveTextField::ChatComposer
-        }
-    }
-
-    /// Adds a tool to the note, or takes it off.
-    fn toggle_tool(&mut self, id: &str) {
-        let tools = &mut self.state.chat_tools;
-        match tools.iter().position(|added| added == id) {
-            Some(at) => {
-                tools.remove(at);
-            }
-            None => {
-                tools.push(id.to_string());
-                self.fly_tool(id);
-            }
-        }
-    }
-
     fn create_share_link(&mut self, role: String, label: String) {
         let next_idx = self.state.settings.share_links.len() + 1;
         let final_label = if label.trim().is_empty() {
@@ -3438,13 +3385,7 @@ impl KinoWorkspaceView {
                 self.focus_text_field(ActiveTextField::ToolSearch, window, cx);
             }
             DrawerEvent::ToggleTool(id) => self.toggle_tool(id),
-            DrawerEvent::HoverTool(id, over) => {
-                if over {
-                    self.tool_hovered = Some(id);
-                } else if self.tool_hovered == Some(id) {
-                    self.tool_hovered = None;
-                }
-            }
+            DrawerEvent::HoverTool(id, over) => self.hover_tool(id, over),
             DrawerEvent::OpenNeedsItem(item_id) => {
                 if let Some(item) = self
                     .state
@@ -4685,6 +4626,7 @@ impl KinoWorkspaceView {
                 self.active_field = ActiveTextField::NewVideoPrompt;
                 self.pending_focus_window = true;
             }
+            StageEvent::HoverHomeTool(id, over) => self.hover_tool(id, over),
             StageEvent::OpenHomeTools => {
                 if self.state.tools_open {
                     self.close_tools(true);
@@ -6843,54 +6785,6 @@ impl KinoWorkspaceView {
         }));
     }
 
-    /// Plays the clip of the one card the pointer or the arrow keys are on. Nothing plays, and no
-    /// clip stays in memory, while the browser is closed or covered, the window is not the active
-    /// one, or Reduce Motion is on.
-    fn sync_tool_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.state.tools_open && self.tool_clip_wanted.is_none() {
-            return;
-        }
-        let chat_box_shows = self.state.screen == AppScreen::YourVideo
-            && self.state.overlay == OverlayState::None
-            && (self.state.stage_mode == StageMode::NewVideo || self.state.drawer_open);
-        if !chat_box_shows {
-            self.close_tools(false);
-        }
-        let playing = self.state.tools_open
-            && !self.state.settings.reduce_motion
-            && window.is_window_active();
-        let wanted = playing
-            .then(|| {
-                let cursor = self
-                    .tool_cursor
-                    .and_then(|at| matching_tools(&self.state.tool_query).get(at).copied());
-                self.tool_hovered.and_then(find_tool).or(cursor)
-            })
-            .flatten();
-        let wanted_id = wanted.map(|tool| tool.id);
-        if wanted_id == self.tool_clip_wanted {
-            return;
-        }
-        self.tool_clip_wanted = wanted_id;
-        if let Some(clip) = self.tool_clip.take() {
-            cx.drop_image(clip.picture, Some(window));
-        }
-        self.tool_clip_task = wanted.map(|tool| {
-            cx.spawn(async move |weak, cx| {
-                cx.background_executor().timer(CLIP_REST).await;
-                let read = cx
-                    .background_executor()
-                    .spawn(async move { ToolClip::read(tool) });
-                let Some(clip) = read.await else { return };
-                let mut alive = weak.update(cx, |this, _| this.tool_clip = Some(clip.start()));
-                while alive.is_ok() {
-                    alive = weak.update(cx, |_, cx| cx.notify());
-                    cx.background_executor().timer(CLIP_STEP).await;
-                }
-            })
-        });
-    }
-
     /// Asks the engine for the picture of the first video drawn in this pass that has none.
     /// One request at a time, and only for videos on screen: the list of wanted pictures is
     /// filled while Home's pictures are drawn, and emptied here.
@@ -7812,11 +7706,7 @@ impl Render for KinoWorkspaceView {
             let compact =
                 !crate::whats_new::card_fits(f32::from(size.width), f32::from(size.height));
             root = root.child(crate::whats_new::render_whats_new_card(
-                // One thing at a time: the news waits behind the permissions, the row of
-                // projects and the tools page.
-                self.state.whats_new_card
-                    && self.state.overlay != OverlayState::Permissions
-                    && !(self.state.home_vault_open || self.state.tools_open),
+                self.news_shows(),
                 compact,
                 &self.fonts,
                 cx.listener(|view, _, _, cx| {
