@@ -136,8 +136,7 @@ pub fn finish(work: &Path, folder: &Path, stem: &Value) -> Result<CachedStems, S
     let text = serde_json::to_string_pretty(stem).map_err(|e| e.to_string())?;
     fs::write(work.join("stem.json"), format!("{text}\n"))
         .map_err(|e| format!("The voice stems could not be kept: {e}"))?;
-    if let Err(error) = fs::rename(work, folder) {
-        let _ = fs::remove_dir_all(work);
+    if let Err(error) = kino_store::atomic::move_into_place(work, folder) {
         return cached(folder).ok_or(format!("The voice stems could not be kept: {error}"));
     }
     Ok(CachedStems {

@@ -33,7 +33,6 @@ use uuid::Uuid;
 
 use crate::OpsError;
 use crate::animations::fresh_animation_ids;
-use crate::merge::same_json_value;
 
 /// Default cubic-bezier easing for a doodle's hand-drawn stroke.
 pub const HAND_DRAWN_EASING: [f64; 4] = [0.22, 0.08, 0.85, 0.92];
@@ -2807,10 +2806,4 @@ pub fn frame_shot(
         patch,
         backdrop: None,
     })
-}
-
-/// Keep `same_json_value` imported cleanly.
-#[allow(dead_code)]
-fn _same_helper(a: &Value, b: &Value) -> bool {
-    same_json_value(a, b)
 }

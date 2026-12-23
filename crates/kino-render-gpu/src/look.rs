@@ -17,7 +17,7 @@ use tiny_skia::{
     Rect, Stroke, StrokeDash, Transform,
 };
 
-use crate::ffmpeg_pipe::{FrameRenderer, RgbaFrameBuffer, probe_media};
+use crate::ffmpeg_pipe::{FrameRenderer, RgbaFrameBuffer, move_into_place, probe_media};
 use crate::{FfmpegPipeConfig, RenderError};
 
 // ============================================================================
@@ -1153,7 +1153,7 @@ impl CheckProxyManager {
 
         match status {
             Ok(s) if s.success() => {
-                fs::rename(&part, &target)?;
+                move_into_place(&part, &target)?;
                 let _ = trim_cache_dir(
                     &self.cache_dir,
                     "mp4",
@@ -1375,7 +1375,7 @@ impl PosterGenerator {
             enc.encode(rgb.as_raw(), out_w, out_h, image::ExtendedColorType::Rgb8)
                 .map_err(|e| RenderError::Render(format!("poster JPEG encode error: {e}")))?;
         }
-        fs::rename(&part, target)?;
+        move_into_place(&part, target)?;
         let _ = trim_cache_dir(&self.cache_dir, "jpg", self.max_bytes, Duration::ZERO);
         Ok(())
     }

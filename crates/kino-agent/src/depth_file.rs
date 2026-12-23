@@ -189,7 +189,7 @@ impl Writer {
         let covered = stretches(data_dir, id, media);
         let name = format!("{}-{first}-{last}.depth", key_of(id, media));
         let target = folder(data_dir).join(name);
-        std::fs::rename(&self.partial, &target)?;
+        kino_store::atomic::move_into_place(&self.partial, &target)?;
         for (a, b, path) in covered {
             if a >= first && b <= last && path != target {
                 let _ = std::fs::remove_file(path);

@@ -21,7 +21,8 @@ use crate::ffmpeg_pipe::{
     Mp4CodecChoice, OutputAuditReport, PipeEncodeSpec, PipeQuality, PipeVideoFormat,
     PreviewFastSpec, RenderCredit, RgbaFrameBuffer, SegmentCache, concat_segments,
     export_segment_plan, extract_caption_events, frame_reference, inspect_rendered_output,
-    seconds_left, segments_apply, write_caption_sidecars, write_credits_sidecar, write_still_image,
+    move_into_place, seconds_left, segments_apply, write_caption_sidecars, write_credits_sidecar,
+    write_still_image,
 };
 use crate::gif_codec::{GifEncodeOptions, encode_gif_streaming};
 use crate::lottie::{LottieExportOptions, LottieImageDpi, write_lottie_file};
@@ -976,7 +977,7 @@ where
 
     let run_result = run_result.and_then(|size| {
         if job.options.output_path != asked.options.output_path {
-            std::fs::rename(&job.options.output_path, &asked.options.output_path)?;
+            move_into_place(&job.options.output_path, &asked.options.output_path)?;
         }
         Ok(size)
     });

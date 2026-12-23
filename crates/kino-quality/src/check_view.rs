@@ -242,9 +242,7 @@ struct LocalEval {
     z: f64,
     /// How it is turned in the room its scene's camera looks at.
     tilt: Option<TiltState>,
-    #[allow(dead_code)]
     width: f64,
-    #[allow(dead_code)]
     height: f64,
 }
 

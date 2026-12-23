@@ -609,7 +609,7 @@ pub(crate) async fn fetch_model(
         if received != spec.bytes || hex != spec.sha256 {
             return Err(format!("the download did not match ({received} bytes)"));
         }
-        std::fs::rename(&partial, &target).map_err(|e| e.to_string())?;
+        kino_store::atomic::move_into_place(&partial, &target).map_err(|e| e.to_string())?;
         Ok(target.clone())
     }
     .await;

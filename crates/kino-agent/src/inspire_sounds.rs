@@ -830,7 +830,8 @@ fn measure_sound(
         }
         shape.loudness = crate::ref_heard::file_lufs(&preview);
         let kept = dir.join(format!("{video}.m4a"));
-        fs::rename(&preview, &kept).map_err(|e| format!("its preview could not be kept: {e}"))?;
+        kino_store::atomic::move_into_place(&preview, &kept)
+            .map_err(|e| format!("its preview could not be kept: {e}"))?;
         crate::ref_fetch::prune_clips(&dir, SOUNDS_KEPT_BYTES, &kept);
         Ok(shape)
     })();

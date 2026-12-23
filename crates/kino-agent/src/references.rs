@@ -895,9 +895,9 @@ pub(crate) fn measure_file(
             });
         }
     }
-    let _ = fs::remove_dir_all(&dir);
-    if strips.is_empty() || fs::rename(&partial, &dir).is_err() {
+    if strips.is_empty() || kino_store::atomic::replace_folder(&partial, &dir).is_err() {
         let _ = fs::remove_dir_all(&partial);
+        let _ = fs::remove_dir_all(&dir);
         record.no_strips = Some("ffmpeg made no strip from it".into());
         return record;
     }

@@ -1988,16 +1988,6 @@ pub(crate) fn record_named_with_footage<'r>(
     found.first().copied()
 }
 
-/// A clip by its file name (with or without the ending), id or address. This project's first.
-#[allow(dead_code)]
-pub(crate) fn record_named<'r>(
-    records: &'r [MediaRecord],
-    project_id: &str,
-    raw: &str,
-) -> Option<&'r MediaRecord> {
-    record_named_with_footage(records, project_id, raw, None)
-}
-
 /// A media file as `source` draws it.
 struct Clip<'a> {
     src: &'a str,

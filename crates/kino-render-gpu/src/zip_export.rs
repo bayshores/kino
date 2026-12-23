@@ -14,7 +14,7 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, DateTime, ZipWriter};
 
 use crate::RenderError;
-use crate::ffmpeg_pipe::{FrameRenderer, RgbaFrameBuffer};
+use crate::ffmpeg_pipe::{FrameRenderer, RgbaFrameBuffer, move_into_place};
 
 /// Maximum entries in a classic ZIP / PNG sequence archive (65,535).
 pub const MAX_ZIP_ENTRIES: usize = 0xffff;
@@ -247,7 +247,7 @@ impl PngSequenceZipWriter {
             .map_err(|e| RenderError::Render(format!("ZIP finish error: {e}")))?;
         buf_file.flush()?;
         drop(buf_file);
-        fs::rename(&self.tmp_path, &self.output_path)?;
+        move_into_place(&self.tmp_path, &self.output_path)?;
         let size_bytes = fs::metadata(&self.output_path)
             .map(|m| m.len())
             .unwrap_or(0);
@@ -408,6 +408,19 @@ mod tests {
         assert!(g.register("Scene/Frame.png").is_ok());
         assert!(g.register("scene/frame.png").is_err());
         assert!(g.register("scene").is_err());
+    }
+
+    #[test]
+    fn a_zip_that_cannot_get_its_name_leaves_nothing_behind() {
+        let guard = TempDirGuard::new("no-left-over");
+        let taken = guard.0.join("sequence.zip");
+        fs::create_dir(&taken).unwrap();
+        let zip = PngSequenceZipWriter::create(&taken, true).unwrap();
+        assert!(zip.finish().is_err());
+        let names: Vec<_> = (fs::read_dir(&guard.0).unwrap().flatten())
+            .map(|entry| entry.file_name())
+            .collect();
+        assert_eq!(names, ["sequence.zip"]);
     }
 
     #[test]
