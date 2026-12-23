@@ -10,9 +10,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::stop_answer::Follow;
 pub use crate::stop_record::answer_in_app;
-use crate::stop_record::{Reply, Via, record_answer};
+use crate::stop_record::{HeldAnswer, Reply, Via, record_answer, takes_shape, tell_or_hold};
 use crate::types::{AgentError, CallerContext};
 
 /// Checkpoint kind matching kino's creative direction milestones.
@@ -270,13 +269,10 @@ pub fn ask_stop(
     record
 }
 
-/// Closes the rounds nobody answered (all, or the one with `id`) and returns how many. Only the
-/// person closes a stop that waits for them: from an agent that is refused, and nothing changes.
-pub(crate) fn clear_stops(
-    state: &mut AgentState,
-    id: Option<&str>,
-    by_person: bool,
-) -> Result<usize, String> {
+/// Closes the open stops an older kino left (all, or the one with `id`) and returns how many. A
+/// stop that waits for the person ends only with their answer: when it is all there is to close,
+/// that is refused.
+pub(crate) fn clear_stops(state: &mut AgentState, id: Option<&str>) -> Result<usize, String> {
     let named = |round: &Value| {
         id.is_none_or(|id| {
             round["id"]
@@ -284,26 +280,26 @@ pub(crate) fn clear_stops(
                 .is_some_and(|own| own.eq_ignore_ascii_case(id))
         })
     };
-    let waits = state
-        .stops
-        .iter()
-        .find(|round| named(round) && StopStatus::of(round) == Some(StopStatus::Waiting));
-    if let Some(round) = waits.filter(|_| !by_person) {
-        return Err(format!(
-            "{} waits for the person: only they can clear it (in the kino app). Record what they said in the chat with notes answer, or wait with notes wait.",
-            round["id"].as_str().unwrap_or("This stop")
-        ));
-    }
     let now = Utc::now().to_rfc3339();
     let mut cleared = 0;
-    for round in state.stops.iter_mut() {
-        if named(round) && is_unanswered(round) {
-            round["status"] = json!(StopStatus::Cleared);
-            round["clearedAt"] = json!(now);
-            cleared += 1;
+    let mut waits = None;
+    for round in state.stops.iter_mut().filter(|round| named(round)) {
+        match StopStatus::of(round) {
+            Some(StopStatus::Open) => {
+                round["status"] = json!(StopStatus::Cleared);
+                round["clearedAt"] = json!(now);
+                cleared += 1;
+            }
+            Some(StopStatus::Waiting) => waits = round["id"].as_str(),
+            _ => {}
         }
     }
-    Ok(cleared)
+    match waits {
+        Some(id) if cleared == 0 => Err(format!(
+            "{id} waits for the person, so it cannot be cleared. They answer it in the kino app (Approve, Approve with note or Redo): wait with notes wait. Or they answer in the chat: record their words with notes answer."
+        )),
+        _ => Ok(cleared),
+    }
 }
 
 /// Who said a stop may go on without the person (a round's `allowedBy`): Auto mode, never the
@@ -586,7 +582,8 @@ pub(crate) struct AnsweredOn<'a> {
 /// Records the person's answer in the app to stop `id`: settles the waiting round first
 /// (`settle_before_answer`), refusing if it is no longer waiting. Otherwise the answer is recorded
 /// as one from the chat is (`stop_record::record_answer`), and the agent hears it in its inbox.
-/// Returns the shape the scene takes now (`stop_record::answer_in_app` gives it that shape).
+/// When the scene takes a new shape first, returns the answer held until then
+/// (`stop_record::answer_in_app` gives the scene that shape).
 pub(crate) fn dashboard_answer(
     state: &mut AgentState,
     settings: &kino_schema::DashboardSettings,
@@ -594,7 +591,7 @@ pub(crate) fn dashboard_answer(
     id: &str,
     decision: StopDecision,
     words: Option<&str>,
-) -> Result<Follow, String> {
+) -> Result<Option<HeldAnswer>, String> {
     crate::nobody::person_is_here(state);
     settle_before_answer(state, settings, on.doc, on.rev, on.work);
     let Some(index) = state.stops.iter().position(|round| {
@@ -632,16 +629,10 @@ pub(crate) fn dashboard_answer(
             "{stop}: the person asked for a redo in kino: {said}. Fix only what they named{which}, {check_first}then ask again: notes {{action:\"checkpoint\", id:\"{kind}\"}}."
         ),
     };
-    let now = Utc::now();
-    state.inbox.push(json!({
-        "id": format!("inbox-{}", now.timestamp_millis()),
-        "kind": "stop",
-        "stopId": id,
-        "text": text,
-        "at": now.to_rfc3339(),
-    }));
+    let mut told = crate::notes::inbox_entry("stop", text);
+    told["stopId"] = json!(id);
     state.turn_break = Some(true);
-    Ok(recorded.follow)
+    Ok(tell_or_hold(state, index, recorded.follow, told))
 }
 
 /// Enforce workspace hold and project checkpoint stop gates before a mutating operation.
@@ -668,6 +659,14 @@ pub fn check_write_gate(
             stop.id,
             stop.kind.as_str(),
             stop.question
+        )));
+    }
+    if !caller.force_stop
+        && let Some(round) = state.stops.iter().rev().find(|round| takes_shape(round))
+    {
+        let id = round["id"].as_str().unwrap_or("");
+        return Err(AgentError::Stopped(format!(
+            "{id} was answered in kino, and kino is giving the scene the shape they chose. Wait until it is done before editing: notes {{action:\"wait\", id:\"{id}\"}}."
         )));
     }
     Ok(())

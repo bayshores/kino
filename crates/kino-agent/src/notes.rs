@@ -211,7 +211,7 @@ pub async fn handle_notes(
             ))
             .await
         }
-        "clear_stop" | "clear-stop" => action_clear_stop(svc, &project_id, input, caller).await,
+        "clear_stop" | "clear-stop" => action_clear_stop(svc, &project_id, input).await,
         "board" => action_board(svc, &project_id, input).await,
         "brief" => action_brief(svc, &project_id, input, caller).await,
         "tries" | "try" | "ask" => action_tries(svc, &project_id, input).await,
@@ -1606,7 +1606,6 @@ async fn action_clear_stop(
     svc: &AgentService,
     project_id: &str,
     input: &Value,
-    caller: &CallerContext,
 ) -> Result<ToolResponse, AgentError> {
     let target = input
         .get("id")
@@ -1618,7 +1617,7 @@ async fn action_clear_stop(
     let cleared = svc
         .agent_state()
         .update(project_id, |state| {
-            crate::stops::clear_stops(state, target.as_deref(), by_person(caller))
+            crate::stops::clear_stops(state, target.as_deref())
         })
         .await?
         .map_err(AgentError::InvalidInput)?;
@@ -2747,10 +2746,10 @@ fn action_crew(
 mod tests {
     use super::*;
 
-    /// `clear_stop` and the summary see the stop that waits for the person, and only the person
-    /// clears it: else an agent could pass the gate that stop holds.
+    /// `clear_stop` and the summary see the stop that waits for the person, and nothing clears
+    /// it: else an agent could pass the gate that stop holds.
     #[tokio::test]
-    async fn the_person_clears_a_waiting_stop_and_an_agent_cannot() {
+    async fn clear_stop_closes_an_old_open_stop_and_never_one_that_waits() {
         let dir = std::env::temp_dir().join(format!("kino-clear-{}", uuid::Uuid::new_v4()));
         let svc = AgentService::open(crate::ServiceConfig::new(&dir)).expect("open");
         svc.agent_state()
@@ -2763,10 +2762,7 @@ mod tests {
             })
             .await
             .expect("stops");
-        let (you, agent) = (
-            CallerContext::for_channel("desktop"),
-            CallerContext::for_channel("mcp"),
-        );
+        let agent = CallerContext::for_channel("mcp");
         let summary = handle_notes(
             &svc,
             &json!({ "project": "p1", "action": "summary" }),
@@ -2776,14 +2772,20 @@ mod tests {
         .expect("summary");
         assert_eq!(summary.data["openStops"], 2);
         let clear = json!({ "project": "p1", "action": "clear_stop", "id": "C1" });
-        assert!(handle_notes(&svc, &clear, &agent).await.is_err());
-        let cleared = handle_notes(&svc, &clear, &you).await.expect("clear");
+        let refused = handle_notes(&svc, &clear, &agent).await.expect_err("waits");
+        assert!(
+            refused.to_string().contains("Approve with note or Redo"),
+            "{refused}"
+        );
+        // With no id it still closes the stop an older kino left, and the waiting one stays.
+        let all = json!({ "project": "p1", "action": "clear_stop" });
+        let cleared = handle_notes(&svc, &all, &agent).await.expect("clear");
         assert_eq!(cleared.data["cleared"], 1);
         let state = svc.agent_state().read("p1").await.expect("state");
-        assert_eq!(state.stops[0]["status"], "open");
-        assert_eq!(state.stops[1]["status"], "cleared");
-        assert_eq!(state.stops[1]["shown"], json!(["S1"]));
-        assert!(crate::stops::waiting_stop(&state).is_none());
+        assert_eq!(state.stops[0]["status"], "cleared");
+        assert_eq!(state.stops[1]["status"], "waiting");
+        // Nothing left that clears: the answer says who the waiting one is for.
+        assert!(handle_notes(&svc, &all, &agent).await.is_err());
         let _ = std::fs::remove_dir_all(dir);
     }
 }

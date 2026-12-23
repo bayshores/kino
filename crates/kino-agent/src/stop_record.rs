@@ -185,8 +185,80 @@ pub(crate) fn record_answer(
     })
 }
 
+/// The field of an answered round that says since when kino gives the scene the answer's shape.
+const SHAPING_SINCE: &str = "shapingSince";
+/// The longest an answered round holds the agent for that: an app that closed in the middle never
+/// says it is done.
+const SHAPING_LIMIT_MS: i64 = 120_000;
+
+/// True while kino gives the scene the shape an answer in the app settled. Until it is done the
+/// round holds the agent as a waiting one does (`stops::check_write_gate`, `stop_wait`).
+pub(crate) fn takes_shape(round: &Value) -> bool {
+    round[SHAPING_SINCE]
+        .as_str()
+        .and_then(|since| DateTime::parse_from_rfc3339(since).ok())
+        .is_some_and(|since| {
+            (Utc::now() - since.with_timezone(&Utc)).num_milliseconds() < SHAPING_LIMIT_MS
+        })
+}
+
+/// An answer in the app that also gives the scene a new shape: `told`, the agent's inbox line,
+/// is held until `finish_shape` made that shape.
+pub(crate) struct HeldAnswer {
+    named: Option<&'static str>,
+    told: Value,
+}
+
+/// Tells the agent the answer to the round at `index` (`told`), or, when the scene takes a new
+/// shape first, marks the round and hands the line back.
+pub(crate) fn tell_or_hold(
+    state: &mut AgentState,
+    index: usize,
+    follow: Follow,
+    told: Value,
+) -> Option<HeldAnswer> {
+    let Some(named) = follow else {
+        state.inbox.push(told);
+        return None;
+    };
+    state.stops[index][SHAPING_SINCE] = json!(Utc::now().to_rfc3339());
+    Some(HeldAnswer { named, told })
+}
+
+/// Gives the scene the shape of a held answer, then in one save the round no longer holds the
+/// agent and the agent hears the answer and what changed.
+async fn finish_shape(
+    svc: &AgentService,
+    project_id: &str,
+    id: &str,
+    held: HeldAnswer,
+    caller: &CallerContext,
+) -> Result<(), StoreError> {
+    let line = shape_line(svc, project_id, held.named, caller).await;
+    svc.agent_state()
+        .update(project_id, |state| {
+            for round in state.stops.iter_mut().filter(|round| {
+                round["id"]
+                    .as_str()
+                    .is_some_and(|own| own.eq_ignore_ascii_case(id))
+            }) {
+                if let Some(round) = round.as_object_mut() {
+                    round.remove(SHAPING_SINCE);
+                }
+            }
+            let stop = held.told["stopId"].clone();
+            state.inbox.push(held.told);
+            if !line.is_empty() {
+                let mut shaped = crate::notes::inbox_entry("stop", line);
+                shaped["stopId"] = stop;
+                state.inbox.push(shaped);
+            }
+        })
+        .await
+}
+
 /// The person's answer to stop `id` in the app: recorded on the project as it is now, then the
-/// scene takes the shape it settled and the agent reads that in its inbox. `Err` says why the
+/// scene takes the shape it settled, and only then the agent hears both. `Err` says why the
 /// answer was not recorded.
 pub async fn answer_in_app(
     svc: &AgentService,
@@ -210,23 +282,17 @@ pub async fn answer_in_app(
         work: work.as_deref(),
     };
     let settings = svc.dashboard_state().settings();
-    let follow = svc
+    let held = svc
         .agent_state()
         .update(project_id, |state| {
             dashboard_answer(state, &settings, &on, id, decision, Some(words))
         })
         .await
         .map_err(|why| failed("Save stop answer", why))??;
-    if let Some(named) = follow {
-        let line = shape_line(svc, project_id, named, caller).await;
-        if !line.is_empty() {
-            let mut told = crate::notes::inbox_entry("stop", line);
-            told["stopId"] = json!(id);
-            svc.agent_state()
-                .update(project_id, |state| state.inbox.push(told))
-                .await
-                .map_err(|why| failed("Save stop answer", why))?;
-        }
+    if let Some(held) = held {
+        finish_shape(svc, project_id, id, held, caller)
+            .await
+            .map_err(|why| failed("Save stop answer", why))?;
     }
     tell_answered(svc, project_id, id, decision != StopDecision::Reject);
     Ok(())
@@ -246,4 +312,87 @@ pub(crate) fn tell_answered(
     });
     svc.emit_event(event.clone());
     event
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::ToolVerb;
+
+    /// Between the answer in the app and the scene's new shape the agent neither hears "Go on"
+    /// nor edits the old frame; then it reads both lines at once.
+    #[tokio::test]
+    async fn the_agent_hears_an_answer_in_the_app_once_the_scene_has_its_shape() {
+        let dir = std::env::temp_dir().join(format!("kino-shape-{}", uuid::Uuid::new_v4()));
+        let svc = AgentService::open(crate::ServiceConfig::new(&dir)).expect("open");
+        let (you, agent) = (
+            CallerContext::for_channel("desktop"),
+            CallerContext::for_channel("mcp"),
+        );
+        let mut doc = kino_schema::create_document();
+        (doc.scenes[0].width, doc.scenes[0].height) = (1920.0, 1080.0);
+        let made = svc.store().create_project(doc, None).await.expect("create");
+        let (pid, id) = (made.document.id.as_str(), "C1");
+        svc.agent_state()
+            .update(pid, |state| {
+                state.stops = vec![json!({ "id": id, "kind": "rough", "status": "waiting",
+                    "question": "", "askedAt": "2026-01-01T00:00:00Z", "rev": 1,
+                    "shape": { "scene": "16:9", "footage": "landscape", "size": [1920, 1080] } })];
+            })
+            .await
+            .expect("stop");
+        let wait = json!({ "project": pid, "action": "wait", "id": id, "seconds": 0 });
+        let edit = json!({ "project": pid, "ops": [{ "op": "add_layer", "layerType": "text",
+            "name": "Title", "properties": { "text": "Hi" } }] });
+
+        let on = AnsweredOn {
+            doc: None,
+            rev: 1,
+            work: None,
+        };
+        let settings = svc.dashboard_state().settings();
+        let words = Some("Make it for my phone");
+        let held = svc
+            .agent_state()
+            .update(pid, |state| {
+                dashboard_answer(
+                    state,
+                    &settings,
+                    &on,
+                    id,
+                    StopDecision::ApproveWithNotes,
+                    words,
+                )
+            })
+            .await
+            .expect("save")
+            .expect("answer")
+            .expect("a new shape");
+        let early = svc.call(ToolVerb::Notes, wait.clone(), agent.clone()).await;
+        let early = early.expect("wait");
+        assert_eq!(early.data["status"], "waiting", "{}", early.text);
+        assert!(!early.text.contains("approved"), "{}", early.text);
+        let refused = svc.call(ToolVerb::Edit, edit.clone(), agent.clone()).await;
+        assert!(matches!(refused, Err(crate::AgentError::Stopped(_))));
+
+        finish_shape(&svc, pid, id, held, &you)
+            .await
+            .expect("shape");
+        let entry = svc.store().get_project_readonly(pid).await.expect("read");
+        let entry = entry.expect("project");
+        let scene = &entry.document.scenes[0];
+        assert_eq!((scene.width, scene.height), (1080.0, 1920.0));
+        let done = svc.call(ToolVerb::Notes, wait, agent).await.expect("wait");
+        assert_eq!(done.data["status"], "approved_with_notes");
+        let said = done.text.find("C1 rough approved by the person in kino");
+        let shaped = done.text.find("shape: they named portrait: kino made");
+        assert!(said.is_some() && said < shaped, "{}", done.text);
+        // The answer no longer holds anyone, nor does one whose app closed in the middle.
+        let mut state = svc.agent_state().read(pid).await.expect("state");
+        let round = &mut state.stops[0];
+        assert!(round.get(SHAPING_SINCE).is_none());
+        round[SHAPING_SINCE] = json!("2026-01-01T00:00:00Z");
+        assert!(!takes_shape(round));
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
