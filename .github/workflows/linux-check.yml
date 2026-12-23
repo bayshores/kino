@@ -23,7 +23,7 @@ jobs:
       - name: Install FFmpeg, software Vulkan and ALSA headers
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg mesa-vulkan-drivers libvulkan1 libasound2-dev pkg-config
+          sudo apt-get install -y --no-install-recommends ffmpeg mesa-vulkan-drivers libvulkan1 libasound2-dev pkg-config
 
       - uses: dtolnay/rust-toolchain@stable
 
