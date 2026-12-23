@@ -32,6 +32,9 @@ const PROJECT_ACTIONS: [&str; 12] = [
     "manage",
 ];
 
+/// The answer to an agent that tries to change the approvals, the stops, Auto mode or a limit.
+const PERSON_ONLY_SETTINGS: &str = "Not saved: approvals, stops, the approval mode and limits are the person's to change, in kino Settings. An agent cannot change them.";
+
 fn resolve_project_id(
     svc: &AgentService,
     input: &Value,
@@ -77,7 +80,7 @@ pub async fn handle_project(
         "delete" | "archive" | "trash" => action_delete(svc, input, caller).await,
         "export" => action_export(svc, input, caller).await,
         "import" => action_import(svc, input, caller).await,
-        "settings" => action_settings(svc, input).await,
+        "settings" => action_settings(svc, input, caller).await,
         "share" => action_share(svc, input, caller).await,
         "record" => action_record(svc, input).await,
         "manage" => {
@@ -992,7 +995,11 @@ async fn action_import(
     .with_events(vec![event]))
 }
 
-async fn action_settings(svc: &AgentService, input: &Value) -> Result<ToolResponse, AgentError> {
+async fn action_settings(
+    svc: &AgentService,
+    input: &Value,
+    caller: &CallerContext,
+) -> Result<ToolResponse, AgentError> {
     let current = svc.dashboard_state().settings();
     let patch_obj = input.get("settings").or_else(|| input.get("patch"));
     let appearance_patch = input.get("appearance");
@@ -1047,10 +1054,24 @@ async fn action_settings(svc: &AgentService, input: &Value) -> Result<ToolRespon
         }
     }
 
-    let (next_settings, warnings) = load_settings(&merged);
+    let (mut next_settings, warnings) = load_settings(&merged);
+    // What an agent may do alone is the person's to change. Compared after loading, so no
+    // spelling or half-made patch gets around it.
+    let by_person =
+        matches!(caller.channel.as_str(), "desktop" | "dashboard") && caller.approved.is_none();
+    if !by_person && !next_settings.same_rules(&current) {
+        return Ok(ToolResponse::error("person_only", PERSON_ONLY_SETTINGS)
+            .with_next("Go on without it; ask the person if a rule is in your way."));
+    }
     let saved = svc
         .dashboard_state()
-        .replace_settings(next_settings)
+        .change_settings(|settings| {
+            if !by_person {
+                // The person may have changed a rule since this call read them.
+                next_settings.take_rules_of(settings);
+            }
+            *settings = next_settings;
+        })
         .await?;
 
     let event = json!({
@@ -1093,6 +1114,48 @@ fn merge_json(target: &mut Value, patch: &Value) {
 mod tests {
     use super::*;
     use crate::ServiceConfig;
+
+    #[tokio::test]
+    async fn an_agent_cannot_change_the_approvals_the_mode_or_the_limits() {
+        let _perf = crate::tests::perf_gate().read().await;
+        let dir = std::env::temp_dir().join(format!("kino-rules-test-{}", uuid::Uuid::new_v4()));
+        let svc = AgentService::open(ServiceConfig::new(dir.clone())).expect("open svc");
+        let mut mine = svc.dashboard_state().settings();
+        (mine.approvals).insert("final-render".into(), kino_schema::ApprovalPolicy::Deny);
+        let mine = svc.dashboard_state().replace_settings(mine).await.unwrap();
+        let send = |channel: &str, patch: Value| {
+            let input = json!({ "action": "settings", "settings": patch });
+            let (svc, caller) = (svc.clone(), CallerContext::for_channel(channel));
+            async move { handle_project(&svc, &input, &caller).await.expect("answer") }
+        };
+        for patch in [
+            json!({ "approvalMode": "auto" }),
+            json!({ "approvals": { "share-link": "allow" } }),
+            json!({ "approvals": { "checkpoint-rough": "allow" }, "channels": true }),
+            json!({ "approvals": null }),
+            json!({ "limits": { "finalRenderFrames": 100_000 } }),
+            json!({ "limits": { "skipBoardUnder": 60 } }),
+            json!("anything"),
+        ] {
+            for channel in ["mcp", "cli", "http", "approved"] {
+                let refused = send(channel, patch.clone()).await;
+                assert_eq!(
+                    refused.error_code.as_deref(),
+                    Some("person_only"),
+                    "{patch}"
+                );
+            }
+        }
+        assert_eq!(svc.dashboard_state().settings(), mine);
+        // The looks stay open to agents, also when the rules are sent back unchanged.
+        let same = json!({ "approvalMode": "ask", "appearance": { "scrimOpacity": 30 } });
+        assert!(send("mcp", same).await.ok);
+        assert!(send("desktop", json!({ "approvalMode": "auto" })).await.ok);
+        let now = svc.dashboard_state().settings();
+        assert_eq!(now.appearance.scrim_opacity, 30);
+        assert_eq!(now.approval_mode, kino_schema::ApprovalMode::Auto);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[tokio::test]
     async fn project_create_emits_valid_json_next_on_success_and_bad_background() {

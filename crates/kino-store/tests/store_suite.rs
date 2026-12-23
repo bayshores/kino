@@ -13,19 +13,20 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kino_schema::{
-    ApprovalPolicy, HISTORY_LIMIT, LayerType, PieceCanvas, PieceKind, PieceMedia, create_document,
-    create_layer_with_id, create_scene_with_id,
+    ApprovalMode, ApprovalPolicy, HISTORY_LIMIT, LayerType, PieceCanvas, PieceKind, PieceMedia,
+    create_document, create_layer_with_id, create_scene_with_id,
 };
 use kino_store::{
-    Access, AccessRole, AgentStateStore, ApplyOperationsInput, ApprovalAnswer, ApprovalKindSpec,
-    ApprovalRequest, ApprovedRunReply, CachePruner, CommentActor, CommentPatch,
-    CurrentProjectStore, DIR_MODE, DashboardStateStore, DraftRenderPruneOptions, FILE_MODE,
-    HouseMemory, HouseMemoryRecord, MAX_ACTIVE_SHARES_PER_PROJECT, MEDIA_SIDECAR_SUFFIXES,
-    MediaLibrary, MediaRecord, NewCommentInput, PieceFileLimits, PieceStore, ProjectHistory,
-    ProjectStore, ReentrantLock, RenderPruneThrottle, RuntimeInfo, SaveEasingInput, SavePieceInput,
-    SaveTextEffectInput, ShareLinkPayload, ShareStore, TasteLog, UpdateProjectOptions,
-    author_id_for_key_hash, comment_key_hash, create_operation_request, default_merge_documents,
-    family_of, hide_share_secrets, read_runtime_file, render_stem, same_secret, write_atomic,
+    APPROVALS_KEPT, Access, AccessRole, AgentStateStore, ApplyOperationsInput, ApprovalAnswer,
+    ApprovalDecision, ApprovalKindSpec, ApprovalRequest, ApprovedRunReply, CachePruner,
+    CommentActor, CommentPatch, CurrentProjectStore, DIR_MODE, DashboardStateStore,
+    DraftRenderPruneOptions, FILE_MODE, HouseMemory, HouseMemoryRecord,
+    MAX_ACTIVE_SHARES_PER_PROJECT, MEDIA_SIDECAR_SUFFIXES, MediaLibrary, MediaRecord,
+    NewCommentInput, PieceFileLimits, PieceStore, ProjectHistory, ProjectStore, ReentrantLock,
+    RenderPruneThrottle, RuntimeInfo, SaveEasingInput, SavePieceInput, SaveTextEffectInput,
+    ShareLinkPayload, ShareStore, TasteLog, UpdateProjectOptions, VIA_AUTO, author_id_for_key_hash,
+    comment_key_hash, create_operation_request, default_merge_documents, family_of,
+    hide_share_secrets, read_runtime_file, render_stem, same_secret, write_atomic,
     write_atomic_fast, write_runtime_file,
 };
 use serde_json::{Value, json};
@@ -1320,6 +1321,111 @@ fn pruners_cover_all_five_bounded_disk_caches() {
     assert_eq!(poster_rep.count, 1);
     assert!(!pruner.posters_dir().join("old.jpg").exists());
     assert!(pruner.posters_dir().join("new.jpg").exists());
+}
+
+#[tokio::test]
+async fn auto_mode_allows_covered_kinds_on_record_and_asks_for_the_rest() {
+    let temp = TempDir::new("kino-store-auto");
+    let dash = DashboardStateStore::open(temp.0.join("agent")).expect("open");
+    let request = |kinds: &[&str], verb: &str, input: Value| ApprovalRequest {
+        nobody: None,
+        kinds: (kinds.iter())
+            .map(|kind| ApprovalKindSpec {
+                kind: kind.to_string(),
+                summary: format!("do {kind}"),
+                targets: None,
+                spec: None,
+            })
+            .collect(),
+        project_id: Some("p1".to_string()),
+        verb: verb.to_string(),
+        input,
+        client: None,
+        agent: None,
+        rev: None,
+    };
+    let render = |kinds: &[&str]| request(kinds, "render", json!({ "quality": "final" }));
+    let import = || request(&["large-import"], "project", json!({ "action": "import" }));
+    let pending = |decision: ApprovalDecision| match decision {
+        ApprovalDecision::Pending { id, .. } => id,
+        other => panic!("expected pending, got {other:?}"),
+    };
+    let set_mode = async |mode: ApprovalMode| {
+        let mut settings = dash.settings();
+        settings.approval_mode = mode;
+        dash.replace_settings(settings).await.expect("mode");
+    };
+    let by_auto = |answer: &str| ApprovalAnswer {
+        decision: answer.to_string(),
+        always: true,
+        note: String::new(),
+        via: VIA_AUTO.to_string(),
+        words: String::new(),
+    };
+    let not_run = |_| async { panic!("nothing runs") };
+
+    // Ask mode asks, and an answer that claims to come from Auto mode is refused.
+    let asked = pending(
+        dash.request_approval(render(&["final-render"]))
+            .await
+            .unwrap(),
+    );
+    let refused = dash
+        .answer_approval(&asked, by_auto("allow"), not_run)
+        .await;
+    assert!(refused.is_err());
+
+    // Auto mode lets the same call go on, on a record that is not the person's answer.
+    set_mode(ApprovalMode::Auto).await;
+    let allowed = dash.request_approval(render(&["final-render"])).await;
+    let Ok(ApprovalDecision::Allowed { id: Some(id) }) = allowed else {
+        panic!("expected allowed on record, got {allowed:?}");
+    };
+    let record = dash.get_approval(&id).expect("record");
+    assert_eq!(record.status, "allowed");
+    assert_eq!(record.via.as_deref(), Some(VIA_AUTO));
+    assert!(record.result.is_some() && record.always.is_none());
+    assert_eq!(dash.get_approval(&asked).unwrap().status, "replaced");
+
+    // A share link always asks.
+    let share = request(&["share-link"], "project", json!({ "action": "share" }));
+    pending(dash.request_approval(share).await.unwrap());
+
+    // One covered and one uncovered kind: it asks, for the uncovered one only.
+    let mixed = render(&["final-render", "overwrite-export"]);
+    let mixed = pending(dash.request_approval(mixed).await.unwrap());
+    assert_eq!(
+        dash.get_approval(&mixed).unwrap().kinds,
+        ["overwrite-export"]
+    );
+    let refused = dash
+        .answer_approval(&mixed, by_auto("allow"), not_run)
+        .await;
+    assert!(refused.is_err());
+
+    // "Never" still refuses.
+    let mut never = dash.settings();
+    (never.approvals).insert("final-render".to_string(), ApprovalPolicy::Deny);
+    dash.replace_settings(never).await.unwrap();
+    assert!(matches!(
+        dash.request_approval(render(&["final-render"])).await,
+        Ok(ApprovalDecision::Denied { .. })
+    ));
+
+    // An import Auto mode allowed is spent: back in Ask mode the same import asks again.
+    let allowed = dash.request_approval(import()).await;
+    assert!(matches!(allowed, Ok(ApprovalDecision::Allowed { .. })));
+    set_mode(ApprovalMode::Ask).await;
+    pending(dash.request_approval(import()).await.unwrap());
+
+    // Many records never push out a question that waits.
+    set_mode(ApprovalMode::Auto).await;
+    for n in 0..=APPROVALS_KEPT {
+        let scene = request(&["delete-scene"], "edit", json!({ "n": n }));
+        dash.request_approval(scene).await.unwrap();
+    }
+    assert_eq!(dash.approvals(None).len(), APPROVALS_KEPT);
+    assert_eq!(dash.get_approval(&mixed).unwrap().status, "pending");
 }
 
 #[tokio::test]

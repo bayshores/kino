@@ -511,6 +511,7 @@ pub(crate) fn how_passed(round: &Value) -> String {
         let by = match round["allowedBy"].as_str() {
             Some("chat") => "allowed in chat",
             Some("controls") => "allowed by the person's controls",
+            Some(crate::stops::BY_AUTO) => "allowed by Auto mode",
             _ => "allowed",
         };
         return format!("{by}, {}", clock(at));

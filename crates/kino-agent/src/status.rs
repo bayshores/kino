@@ -977,10 +977,10 @@ pub(crate) fn status_move(
             let words = if status == crate::stops::NO_PERSON_STATUS {
                 crate::stops::UNSEEN
             } else if status == "allowed" {
-                if round["allowedBy"] == "chat" {
-                    "allowed in chat"
-                } else {
-                    "allowed"
+                match round["allowedBy"].as_str() {
+                    Some("chat") => "allowed in chat",
+                    Some(crate::stops::BY_AUTO) => "allowed by Auto mode",
+                    _ => "allowed",
                 }
             } else {
                 match read {

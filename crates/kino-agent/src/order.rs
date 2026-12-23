@@ -11,7 +11,7 @@
 //! only when that step is next.
 //! Plain functions over the document and the agent state; only ProjectFiles reads files.
 
-use kino_schema::{Animation, ApprovalPolicy, DashboardSettings, Document, LayerType};
+use kino_schema::{Animation, DashboardSettings, Document, LayerType};
 use kino_store::AgentState;
 use regex_lite::Regex;
 use serde_json::{Value, json};
@@ -1322,7 +1322,7 @@ pub(crate) fn cuts_video(doc: &Document) -> bool {
 }
 
 pub(crate) fn by_person(caller: &CallerContext) -> bool {
-    caller.channel == "desktop" || caller.approved.is_some()
+    caller.channel == "desktop" || caller.person_approved()
 }
 
 /// Whether this video has a board stop to wait for: a briefed video at least as long as the
@@ -1336,17 +1336,9 @@ pub(crate) fn board_stop_applies(
     if !brief_saved(state) {
         return false;
     }
-    let controls = state.brief.as_ref().map(|b| &b["controls"]);
-    let skip_under = controls
-        .and_then(|c| c["skipUnder"]["board"].as_u64())
-        .unwrap_or(settings.limits.skip_board_under) as f64;
-    if seconds_of(document) < skip_under {
-        return false;
-    }
-    !match controls.and_then(|c| c["stops"]["board"].as_str()) {
-        Some(value) => value == "go",
-        None => settings.approvals.get("checkpoint-board") == Some(&ApprovalPolicy::Allow),
-    }
+    let (skip_under, _, _) = crate::stops::stop_rule(state, settings, "board");
+    seconds_of(document) >= skip_under.unwrap_or(0) as f64
+        && !crate::stops::goes_on_alone(state, settings, "board")
 }
 
 /// The stops a video meets, in order, and the ones "stop asking"
@@ -1433,7 +1425,7 @@ pub(crate) fn open_stops<'a>(
     STOP_KINDS
         .into_iter()
         .filter_map(|kind| {
-            let (skip_under, allowed, _) = crate::stops::stop_rule(state, settings, kind);
+            let (skip_under, _, _) = crate::stops::stop_rule(state, settings, kind);
             if seconds < skip_under.unwrap_or(0) as f64 {
                 return None;
             }
@@ -1443,7 +1435,8 @@ pub(crate) fn open_stops<'a>(
                 Some(round) => round_passed(state, round),
                 None => switchable && replies >= crate::brief::REPLY_LIMIT,
             };
-            let released = allowed || (switchable && asking_off);
+            let released =
+                crate::stops::goes_on_alone(state, settings, kind) || (switchable && asking_off);
             (!passed && !released).then_some((kind, round))
         })
         .collect()
@@ -2447,9 +2440,10 @@ mod tests {
 
         // Setting checkpoint-board to Allow releases all storyboard gates for minimal briefs.
         let mut allowed_settings = settings.clone();
-        allowed_settings
-            .approvals
-            .insert("checkpoint-board".into(), ApprovalPolicy::Allow);
+        allowed_settings.approvals.insert(
+            "checkpoint-board".into(),
+            kino_schema::ApprovalPolicy::Allow,
+        );
         assert!(!board_stop_applies(&state, &allowed_settings, &doc));
         assert!(board_gate(&state, &allowed_settings, &caller, &doc, false).is_none());
         assert!(plan_gate(&state, &allowed_settings, &caller, &doc).is_none());

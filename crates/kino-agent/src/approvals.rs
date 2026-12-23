@@ -24,6 +24,9 @@ pub struct Approved {
     pub kinds: Vec<String>,
     pub targets: BTreeMap<String, Vec<String>>,
     pub rev: Option<u64>,
+    /// Auto mode allowed it, not a person (CallerContext::person_approved).
+    #[serde(default)]
+    pub by_auto: bool,
 }
 
 /// One thing the person is asked to allow.
@@ -178,13 +181,10 @@ pub fn run_approved(
         caller.client = entry.client.clone();
         caller.approved = Some(Approved {
             id: entry.id.clone(),
-            kinds: if entry.kinds.is_empty() {
-                vec![entry.kind.clone()]
-            } else {
-                entry.kinds.clone()
-            },
+            kinds: entry.all_kinds(),
             targets: entry.targets.clone().unwrap_or_default(),
             rev: entry.rev,
+            by_auto: entry.via.as_deref() == Some(kino_store::VIA_AUTO),
         });
         match svc
             .call(verb, entry.input.unwrap_or_else(|| json!({})), caller)

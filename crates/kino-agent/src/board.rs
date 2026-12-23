@@ -19,7 +19,7 @@ const ONE_FRAME: f64 = 1.0 / 30.0;
 
 /// One approval of the storyboard kept in `AgentState.boards`: the board round it passed
 /// (`stop`), the board's own rev, the project
-/// rev the round showed, who passed it ("chat", "settings" or "dashboard"), the reply's reading,
+/// rev the round showed, who passed it ("chat", "settings", "auto" or "dashboard"), the reply's reading,
 /// the file its music layer played, a copy of the board, and what happened since.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -556,7 +556,8 @@ pub fn board_open_words(state: &AgentState) -> Option<String> {
 
 /// Records a passed board round, keeping a copy of the board it showed and the file its music
 /// layer played (last 20 entries). An approval adds an entry and never changes one.
-/// `by`: "chat" (the agent recorded the person's reply), "settings" or "dashboard".
+/// `by`: "chat" (the agent recorded the person's reply), "settings", "auto" (Auto mode) or
+/// "dashboard".
 pub fn freeze_board(
     state: &mut AgentState,
     doc: &Document,

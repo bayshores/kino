@@ -2028,13 +2028,20 @@ fn board_checkpoint(
             "rev": rev, "workPrint": work, "client": client, "allowedBy": by, "allowedAt": at,
             "offer": [],
         }));
-        crate::board::freeze_board(state, doc, &id, "settings");
-        let next = "say in one line that the storyboard passed by their settings, then build.";
+        let frozen_by = crate::stops::frozen_by(by);
+        crate::board::freeze_board(state, doc, &id, frozen_by);
+        let (who, passed_by) = if by == crate::stops::BY_AUTO {
+            ("Auto mode", "Auto mode")
+        } else {
+            ("the person's settings", "their settings")
+        };
+        let next =
+            format!("say in one line that the storyboard passed by {passed_by}, then build.");
         return Ok(Stepped {
             text: format!(
-                "{id} board allowed (the person's settings): kino keeps this board as the approved one.\nstep: {next}"
+                "{id} board allowed ({who}): kino keeps this board as the approved one.\nstep: {next}"
             ),
-            data: json!({ "status": "allowed", "id": id, "kind": "board", "rev": rev, "by": "settings", "next": next }),
+            data: json!({ "status": "allowed", "id": id, "kind": "board", "rev": rev, "by": frozen_by, "next": next }),
             next: String::new(),
         });
     }

@@ -1037,7 +1037,7 @@ pub(crate) async fn kept_layers_check(
     codes: &kino_store::AgentCodes,
     dry_run: bool,
 ) -> Result<Option<ToolResponse>, AgentError> {
-    if by_person(caller) || caller.approved.is_some() {
+    if by_person(caller) || caller.person_approved() {
         return Ok(None);
     }
     let has = |doc: &kino_schema::Document, id: &str| {

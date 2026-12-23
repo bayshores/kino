@@ -319,6 +319,10 @@ pub fn clear_stop(
     cleared
 }
 
+/// Who said a stop may go on without the person (a round's `allowedBy`): Auto mode, never the
+/// person's own rule for that stop.
+pub(crate) const BY_AUTO: &str = "auto";
+
 /// Resolves the effective rule for one stop kind from brief controls or user settings:
 /// skip-under length in seconds (`None`: never
 /// skipped), whether the stop is allowed without the person, and who said so.
@@ -343,10 +347,26 @@ pub(crate) fn stop_rule(
         Some(value) if !value.is_empty() => (skip_under, value == "go", "controls"),
         _ => {
             let key = format!("checkpoint-{kind}");
-            let allowed = settings.approvals.get(&key) == Some(&kino_schema::ApprovalPolicy::Allow);
-            (skip_under, allowed, "settings")
+            let allowed = settings.policy_for(&key) == kino_schema::ApprovalPolicy::Allow;
+            let by = if settings.allowed_by_auto(&key) {
+                BY_AUTO
+            } else {
+                "settings"
+            };
+            (skip_under, allowed, by)
         }
     }
+}
+
+/// True when this stop never waits for the person: the brief's controls or a saved rule allow
+/// it, or Auto mode does and nothing in its ask is theirs alone to answer.
+pub(crate) fn goes_on_alone(
+    state: &AgentState,
+    settings: &kino_schema::DashboardSettings,
+    kind: &str,
+) -> bool {
+    let (_, allowed, by) = stop_rule(state, settings, kind);
+    allowed && (by != BY_AUTO || !for_the_person(state, kind))
 }
 
 /// Returns true when a stop's ask contains items only the user can answer: the
@@ -448,11 +468,26 @@ pub(crate) fn settle_waiting(
                 "at": at,
             }));
         }
+        if by == BY_AUTO {
+            // An agent that waits for this stop (notes wait) reads this line and goes on.
+            state.inbox.push(json!({
+                "id": format!("inbox-{}", Utc::now().timestamp_millis()),
+                "kind": "stop",
+                "stopId": id,
+                "text": format!("{id} {kind} goes on: Auto mode is on, the person did not look at it. Go on."),
+                "at": at,
+            }));
+        }
         if kind == "board" {
-            crate::board::freeze_board(state, doc, &id, "settings");
+            crate::board::freeze_board(state, doc, &id, frozen_by(by));
         }
     }
     Some(state.stops[index].clone())
+}
+
+/// Who a frozen board says passed it, for a stop the person did not answer.
+pub(crate) fn frozen_by(by: &str) -> &'static str {
+    if by == BY_AUTO { BY_AUTO } else { "settings" }
 }
 
 /// A stop as the dashboard names it: "rough cut", "color pass".
@@ -478,6 +513,7 @@ fn answered_for(round: &Value) -> String {
             Some("same-work") => {
                 format!("answered with {}", round["covers"].as_str().unwrap_or(""))
             }
+            Some(BY_AUTO) => "allowed by Auto mode".to_string(),
             _ => "allowed by your settings".to_string(),
         };
     }
@@ -510,6 +546,9 @@ fn no_longer_waits(round: &Value, rev: u64) -> Option<String> {
         "waiting" | "open" => return None,
         "allowed" if round["allowedBy"] == "settings" => {
             format!("{id} no longer waits: your settings allow the {label} now.")
+        }
+        "allowed" if round["allowedBy"] == BY_AUTO => {
+            format!("{id} no longer waits: Auto mode let the {label} go on.")
         }
         "lapsed" if round["lapsedBy"].is_string() => format!(
             "{id} no longer waits: you reopened {}. The agent asks again.",

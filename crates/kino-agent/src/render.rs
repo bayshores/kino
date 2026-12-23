@@ -1432,7 +1432,12 @@ fn approval_response(svc: &AgentService, asked: &kino_store::ApprovalRecord) -> 
         return ToolResponse::ok(data, text)
             .with_next("Go on with other work, or ask the person again in one line.");
     }
-    let mut text = format!("{id} {status}: {}", asked.summary);
+    let by = if asked.via.as_deref() == Some(kino_store::VIA_AUTO) {
+        " by Auto mode"
+    } else {
+        ""
+    };
+    let mut text = format!("{id} {status}{by}: {}", asked.summary);
     if let Some(result) = &asked.result {
         text.push_str(&format!("\n{}", result.text));
     }
