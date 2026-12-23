@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use chrono::Utc;
 use kino_ops::merge::{MergeOptions, merge_documents_with_options};
 use kino_schema::Document;
-use kino_store::UpdateProjectOptions;
+use kino_store::{AgentState, AgentTurn, ProjectEntry, UpdateProjectOptions};
 use serde_json::{Value, json};
 
 use crate::AgentService;
@@ -108,6 +108,74 @@ fn diff_documents(before: &Document, after: &Document, codes: &kino_store::Agent
     })
 }
 
+/// The versions before and after a turn's change as it stands now. A redone turn made its change
+/// at the redo, not at its first edits.
+fn applied_span(turn: &AgentTurn) -> Option<(u64, u64)> {
+    if let Some(rev) = turn.extra.get("redoneRev").and_then(Value::as_u64) {
+        return Some((rev.saturating_sub(1), rev));
+    }
+    let before = turn.edits.first()?.get("before")?.as_u64()?;
+    let after = turn.edits.last()?.get("after")?.as_u64()?;
+    Some((before, after))
+}
+
+/// One undo that can be redone: the version it made, and its turn (None: it stepped back over a
+/// save that has no turn).
+struct Undone {
+    rev: u64,
+    turn: Option<String>,
+}
+
+fn undone_turn(turn: &AgentTurn) -> Option<Undone> {
+    if turn.reverted != Some(true) {
+        return None;
+    }
+    Some(Undone {
+        rev: turn.extra.get("revertedRev")?.as_u64()?,
+        turn: Some(turn.id.clone()),
+    })
+}
+
+/// The undo that was made last and is not redone yet.
+fn last_undone(state: &AgentState) -> Option<Undone> {
+    let plain = state.extra.get("lastUndoRev").and_then(Value::as_u64);
+    let plain = plain.map(|before| Undone {
+        rev: before + 1,
+        turn: None,
+    });
+    let turns = state.turns.iter().filter_map(undone_turn);
+    turns.chain(plain).max_by_key(|undone| undone.rev)
+}
+
+/// The project with the change from version `from` to version `to` made on it, and the number of
+/// values that were also changed later (the asked change wins those). All other later edits stay.
+/// Undo and redo both go through here, so neither can put an old version over newer work.
+async fn replay_change(
+    svc: &AgentService,
+    entry: &ProjectEntry,
+    from: u64,
+    to: u64,
+    gone: impl Fn(u64) -> String,
+) -> Result<(Document, usize), AgentError> {
+    let kept = async |rev: u64| {
+        svc.store()
+            .get_project_revision(&entry.document.id, rev)
+            .await?
+            .ok_or_else(|| AgentError::NotFound(gone(rev)))
+    };
+    let target = kept(to).await?;
+    if entry.revision == from {
+        return Ok((target, 0));
+    }
+    let base = kept(from).await?;
+    let options = MergeOptions {
+        preserve_changed_ours: true,
+    };
+    let merged = merge_documents_with_options(&base, &target, &entry.document, options)
+        .map_err(|e| AgentError::Internal(format!("Undo merge failed: {e}")))?;
+    Ok((merged.document, merged.conflicts.len()))
+}
+
 /// Execute the `history` verb (`list`, `undo`/`revert`, `redo`, `restore`, `diff`).
 pub async fn handle_history(
     svc: &AgentService,
@@ -177,7 +245,7 @@ async fn handle_list(svc: &AgentService, project_id: &str) -> Result<ToolRespons
             .last()
             .and_then(|e| e.get("after"))
             .and_then(Value::as_u64);
-        let revertible = match first_before {
+        let revertible = match applied_span(t).map(|(before, _)| before) {
             Some(rev) => svc
                 .store()
                 .get_project_revision(project_id, rev)
@@ -254,8 +322,8 @@ async fn handle_undo(
         None => state
             .turns
             .iter()
-            .rev()
-            .find(|t| !t.edits.is_empty() && t.reverted != Some(true))
+            .filter(|t| !t.edits.is_empty() && t.reverted != Some(true))
+            .max_by_key(|t| applied_span(t).map(|(_, after)| after))
             .cloned(),
     };
 
@@ -273,26 +341,19 @@ async fn handle_undo(
                 turn.id
             )));
         }
-        let b = turn
-            .edits
-            .first()
-            .and_then(|e| e.get("before"))
-            .and_then(Value::as_u64)
-            .ok_or_else(|| {
-                AgentError::Internal("Turn edit missing before revision.".to_string())
-            })?;
-        let a = turn
-            .edits
-            .last()
-            .and_then(|e| e.get("after"))
-            .and_then(Value::as_u64)
-            .unwrap_or(entry.revision);
+        let (b, a) = applied_span(&turn)
+            .ok_or_else(|| AgentError::Internal("Turn edit missing its revisions.".to_string()))?;
         (b, a, Some(turn.id))
     } else if turn_req.is_some() {
         return Err(AgentError::NotFound(format!(
             "Turn \"{}\" not found.",
             turn_req.unwrap_or("")
         )));
+    } else if last_undone(&state).is_some_and(|undone| undone.rev == entry.revision) {
+        // One step back from an undo would bring the undone edit back.
+        return Err(AgentError::InvalidInput(
+            "Nothing left to undo: the last change is already undone.".to_string(),
+        ));
     } else if entry.revision > 1 {
         (entry.revision - 1, entry.revision, None)
     } else {
@@ -301,39 +362,14 @@ async fn handle_undo(
         ));
     };
 
-    let before_doc = svc
-        .store()
-        .get_project_revision(project_id, before_rev)
-        .await?
-        .ok_or_else(|| {
-            AgentError::NotFound(format!(
-                "Revision {before_rev} is older than the 50 kept snapshots and cannot be undone."
-            ))
-        })?;
-
-    let (next_doc, conflict_count) = if entry.revision == after_rev {
-        (before_doc, 0usize)
-    } else {
-        let after_doc = svc
-            .store()
-            .get_project_revision(project_id, after_rev)
-            .await?
-            .ok_or_else(|| {
-                AgentError::NotFound(format!(
-                    "Revision {after_rev} is no longer kept for 3-way undo merge."
-                ))
-            })?;
-        let merged = merge_documents_with_options(
-            &after_doc,
-            &before_doc,
-            &entry.document,
-            MergeOptions {
-                preserve_changed_ours: true,
-            },
-        )
-        .map_err(|e| AgentError::Internal(format!("Undo merge failed: {e}")))?;
-        (merged.document, merged.conflicts.len())
-    };
+    let (next_doc, conflict_count) = replay_change(svc, &entry, after_rev, before_rev, |rev| {
+        if rev == before_rev {
+            format!("Revision {rev} is older than the 50 kept snapshots and cannot be undone.")
+        } else {
+            format!("Revision {rev} is no longer kept for 3-way undo merge.")
+        }
+    })
+    .await?;
 
     let updated = svc
         .store()
@@ -361,11 +397,11 @@ async fn handle_undo(
                 t.extra
                     .insert("revertedAt".to_string(), json!(Utc::now().to_rfc3339()));
                 t.extra.insert("revertedRev".to_string(), json!(new_rev));
-                t.extra.insert("redoRev".to_string(), json!(after_rev));
+                t.extra.remove("redoneRev");
             } else {
                 draft
                     .extra
-                    .insert("lastUndoRev".to_string(), json!(entry.revision));
+                    .insert("lastUndoRev".to_string(), json!(new_rev - 1));
             }
             settle_board(
                 draft,
@@ -413,58 +449,37 @@ async fn handle_redo(
     let state = svc.agent_state().read(project_id).await?;
 
     let turn_req = input.get("turn").and_then(Value::as_str);
-    let reverted_turn = match turn_req {
-        Some(tid) => state
-            .turns
-            .iter()
-            .find(|t| t.id.eq_ignore_ascii_case(tid.trim()) && t.reverted == Some(true))
-            .cloned(),
-        None => state
-            .turns
-            .iter()
-            .rev()
-            .find(|t| t.reverted == Some(true))
-            .cloned(),
+    let undone = match turn_req {
+        Some(tid) => {
+            let turn = state
+                .turns
+                .iter()
+                .find(|t| t.id.eq_ignore_ascii_case(tid.trim()))
+                .ok_or_else(|| AgentError::NotFound(format!("Turn \"{tid}\" not found.")))?;
+            undone_turn(turn).ok_or_else(|| {
+                AgentError::InvalidInput(format!("Turn {} is not undone.", turn.id))
+            })?
+        }
+        None => last_undone(&state).ok_or_else(|| {
+            AgentError::InvalidInput("Nothing to redo (no reverted turn found).".to_string())
+        })?,
     };
 
-    let (target_rev, turn_id_opt) = if let Some(turn) = reverted_turn {
-        let rev = turn
-            .extra
-            .get("redoRev")
-            .and_then(Value::as_u64)
-            .or_else(|| {
-                turn.edits
-                    .last()
-                    .and_then(|e| e.get("after"))
-                    .and_then(Value::as_u64)
-            })
-            .ok_or_else(|| {
-                AgentError::NotFound("No redo snapshot recorded for turn.".to_string())
-            })?;
-        (rev, Some(turn.id))
-    } else if let Some(last_undo) = state.extra.get("lastUndoRev").and_then(Value::as_u64) {
-        (last_undo, None)
-    } else {
-        return Err(AgentError::InvalidInput(
-            "Nothing to redo (no reverted turn found).".to_string(),
-        ));
-    };
-
-    let snapshot = svc
-        .store()
-        .get_project_revision(project_id, target_rev)
-        .await?
-        .ok_or_else(|| {
-            AgentError::NotFound(format!(
-                "Revision {target_rev} is no longer in the 50-revision history."
-            ))
-        })?;
+    // A redo takes back what the undo changed: from the version the undo made to the one before.
+    let target_rev = undone.rev.saturating_sub(1);
+    let turn_id_opt = undone.turn;
+    let (next_doc, conflict_count) = replay_change(svc, &entry, undone.rev, target_rev, |rev| {
+        format!(
+            "Revision {rev} is no longer in the 50-revision history, so this edit cannot be redone."
+        )
+    })
+    .await?;
 
     let updated = svc
         .store()
         .update_project(
             project_id,
-            snapshot,
+            next_doc,
             entry.revision,
             UpdateProjectOptions::with_ops_merge(),
         )
@@ -482,8 +497,10 @@ async fn handle_redo(
                 && let Some(t) = draft.turns.iter_mut().find(|t| &t.id == tid)
             {
                 t.reverted = Some(false);
+                t.extra.insert("redoneRev".to_string(), json!(new_rev));
+            } else {
+                draft.extra.remove("lastUndoRev");
             }
-            draft.extra.remove("lastUndoRev");
             settle_board(
                 draft,
                 &entry.document,
@@ -493,7 +510,7 @@ async fn handle_redo(
         })
         .await?;
 
-    let text = format!("redid rev {target_rev} -> now rev {new_rev}");
+    let text = format!("redid rev {target_rev} -> now rev {new_rev}, {conflict_count} conflict(s)");
     Ok(ToolResponse::ok(
         json!({
             "project": project_id,
@@ -501,6 +518,7 @@ async fn handle_redo(
             "turn": turn_id_opt,
             "redoneRev": target_rev,
             "rev": new_rev,
+            "conflicts": conflict_count,
             "diff": diff,
             "board": board,
         }),
@@ -652,4 +670,88 @@ async fn handle_diff(
         }),
         text,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::timeline_edit::{TimelineEditOp, commit_timeline_edit};
+    use crate::types::ToolVerb;
+    use kino_schema::{LayerType, create_document, create_layer_with_id};
+
+    async fn history(svc: &AgentService, input: Value) -> Result<ToolResponse, AgentError> {
+        svc.call(ToolVerb::History, input, CallerContext::for_channel("test"))
+            .await
+    }
+
+    async fn delete(svc: &AgentService, project: &str, layer: &str) {
+        let op = TimelineEditOp::DeleteLayers {
+            scene_index: 0,
+            layer_ids: vec![layer.to_string()],
+        };
+        commit_timeline_edit(svc, project, &op).await.expect(layer);
+    }
+
+    async fn layers(svc: &AgentService, project: &str) -> String {
+        let entry = svc.store().get_project_readonly(project).await;
+        let doc = entry.unwrap().unwrap().document;
+        let ids: Vec<&str> = doc.scenes[0].layers.iter().map(|l| l.id.as_str()).collect();
+        ids.join(" ")
+    }
+
+    #[tokio::test]
+    async fn redo_brings_back_the_last_undone_edit_and_keeps_later_ones() {
+        let _perf = crate::tests::perf_gate().read().await;
+        let dir = std::env::temp_dir().join(format!("kino-redo-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("folder");
+        let svc = AgentService::open(crate::ServiceConfig::new(&dir)).expect("service");
+        let mut doc = create_document();
+        doc.scenes[0].layers = ["a", "b", "c", "d"]
+            .map(|id| create_layer_with_id(LayerType::Rectangle, id))
+            .to_vec();
+        let id = svc
+            .store()
+            .create_project(doc, None)
+            .await
+            .unwrap()
+            .document
+            .id;
+        let undo = json!({ "action": "undo", "project": id });
+        let redo = json!({ "action": "redo", "project": id });
+
+        delete(&svc, &id, "a").await;
+        delete(&svc, &id, "b").await;
+        history(&svc, undo.clone()).await.expect("undo b");
+        history(&svc, undo.clone()).await.expect("undo a");
+        assert_eq!(layers(&svc, &id).await, "a b c d");
+        // Nothing is left to undo: one undo more must not bring an edit back.
+        assert!(history(&svc, undo.clone()).await.is_err());
+
+        // An edit made after the undo stays, and the edits come back in their first order.
+        delete(&svc, &id, "c").await;
+        history(&svc, redo.clone()).await.expect("redo a");
+        assert_eq!(layers(&svc, &id).await, "b d");
+        // Undo takes back the redone edit, not the older one that is last in the list.
+        history(&svc, undo.clone()).await.expect("undo a again");
+        assert_eq!(layers(&svc, &id).await, "a b d");
+        history(&svc, redo.clone()).await.expect("redo a again");
+        history(&svc, redo.clone()).await.expect("redo b");
+        assert_eq!(layers(&svc, &id).await, "d");
+        assert!(history(&svc, redo.clone()).await.is_err());
+
+        // A version that is no longer kept is refused, and nothing changes.
+        history(&svc, undo).await.expect("undo b");
+        svc.agent_state()
+            .update(&id, |draft| {
+                for turn in draft.turns.iter_mut().filter(|t| t.reverted == Some(true)) {
+                    turn.extra.insert("revertedRev".to_string(), json!(900));
+                }
+            })
+            .await
+            .expect("state");
+        let refused = history(&svc, redo).await.unwrap_err().to_string();
+        assert!(refused.contains("no longer"), "{refused}");
+        assert_eq!(layers(&svc, &id).await, "b d");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

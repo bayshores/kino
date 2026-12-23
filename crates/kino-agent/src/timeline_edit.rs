@@ -4,12 +4,14 @@
 //! records its own undoable turn in `AgentState` so `Cmd+Z` / `Cmd+Shift+Z` and agent reads treat
 //! user timeline edits exactly like agent edits.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chrono::Utc;
 use kino_anim::{effective_media_duration, has_media_play, ordered_visibility_operations};
 use kino_ops::{delay_layers, duplicate_scene_in_document, duplicate_selection, split_layer};
-use kino_schema::{Animation, Document, Layer, MAX_TIME, MediaFreeze, VisibilityAnimation};
+use kino_schema::{
+    Animation, Board, Document, Layer, LayerType, MAX_TIME, MediaFreeze, VisibilityAnimation,
+};
 use kino_store::{UpdateProjectOptions, current_turn};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -97,6 +99,8 @@ const MIN_SHOT_DURATION: f64 = 0.2;
 const MAX_SHOT_DURATION: f64 = 600.0;
 const SPLIT_MARGIN: f64 = 0.05;
 const EDGE_EPS: f64 = 0.01;
+/// How far a clip may run over a cut (a dissolve, a sound's tail) and still belong to its shot.
+const CUT_OVERLAP: f64 = 1.0;
 
 fn round3(v: f64) -> f64 {
     (v * 1000.0).round() / 1000.0
@@ -133,6 +137,7 @@ pub fn layer_time_span(layer: &Layer, scene_dur: f64) -> (f64, f64) {
                 if start_opt.is_none() {
                     start_opt = Some(op.start.max(0.0));
                 }
+                end_opt = None;
                 visible = true;
             } else if !op.is_show && visible {
                 end_opt = Some(op.start.max(0.0));
@@ -156,6 +161,30 @@ pub fn layer_time_span(layer: &Layer, scene_dur: f64) -> (f64, f64) {
     (start, end)
 }
 
+fn visibility_at(start: f64) -> VisibilityAnimation {
+    VisibilityAnimation {
+        id: Uuid::new_v4().to_string(),
+        name: String::new(),
+        start,
+        enabled: Some(true),
+        extra: BTreeMap::new(),
+    }
+}
+
+fn show_at(start: f64) -> Animation {
+    let mut show = visibility_at(start);
+    show.id = format!("show-{}", show.id);
+    show.name = "Show".to_string();
+    Animation::Show(show)
+}
+
+fn hide_at(start: f64) -> Animation {
+    let mut hide = visibility_at(start);
+    hide.id = format!("hide-{}", hide.id);
+    hide.name = "Hide".to_string();
+    Animation::Hide(hide)
+}
+
 /// Updates a non-media layer's displayed timing bar AND its `Show` / `Hide` visibility operations
 /// so rendering hides the layer outside `[start, end]`.
 pub fn set_non_media_span(layer: &mut Layer, start: f64, end: f64, scene_dur: f64) {
@@ -169,22 +198,10 @@ pub fn set_non_media_span(layer: &mut Layer, start: f64, end: f64, scene_dur: f6
         .retain(|a| !matches!(a, Animation::Show(_) | Animation::Hide(_)));
 
     if start > EDGE_EPS {
-        layer.animations.push(Animation::Show(VisibilityAnimation {
-            id: format!("show-{}", Uuid::new_v4()),
-            name: "Show".to_string(),
-            start,
-            enabled: Some(true),
-            extra: BTreeMap::new(),
-        }));
+        layer.animations.push(show_at(start));
     }
     if end < scene_dur - EDGE_EPS {
-        layer.animations.push(Animation::Hide(VisibilityAnimation {
-            id: format!("hide-{}", Uuid::new_v4()),
-            name: "Hide".to_string(),
-            start: end,
-            enabled: Some(true),
-            extra: BTreeMap::new(),
-        }));
+        layer.animations.push(hide_at(end));
     }
 }
 
@@ -207,57 +224,153 @@ fn collect_with_descendants(layers: &[Layer], seed_ids: &[String]) -> HashSet<St
     drop
 }
 
-/// Collects layers that lie completely inside `[span_start, span_end)` with small tolerance.
-fn layers_within_span(
-    layers: &[Layer],
-    span_start: f64,
-    span_end: f64,
-    scene_dur: f64,
-) -> Vec<String> {
-    layers
-        .iter()
-        .filter(|layer| {
-            let (s, e) = layer_time_span(layer, scene_dur);
-            s >= span_start - EDGE_EPS && e <= span_end + EDGE_EPS
-        })
-        .map(|l| l.id.clone())
-        .collect()
+/// Moves `ids` in time by `delta` seconds, with everything on them that has a time.
+fn shift_layers(mut doc: Document, scene_id: &str, ids: &HashSet<String>, delta: f64) -> Document {
+    let Some(index) = doc.scenes.iter().position(|s| s.id == scene_id) else {
+        return doc;
+    };
+    // `delay_layers` stops Show and Hide points at the scene's end, but the callers change the
+    // scene's length together with this move.
+    let length = std::mem::replace(&mut doc.scenes[index].duration, f64::INFINITY);
+    let mut next = delay_layers(&doc, scene_id, ids, delta);
+    let scene = &mut next.scenes[index];
+    scene.duration = length;
+    for layer in &mut scene.layers {
+        // `delay_layers` moved the Play range of media; other layers keep their bar here.
+        let has_bar = layer.media_duration > 0.0 || layer.media_start > 0.0;
+        if ids.contains(&layer.id) && !has_media_play(layer) && has_bar {
+            layer.media_start = round3((layer.media_start + delta).max(0.0));
+        }
+    }
+    next
 }
 
-/// Shifts layers and their animations starting at or after `cutoff` by `delta` seconds.
-fn ripple_shift_after(
+/// When each storyboard shot plays: one after the other, from 0 s.
+fn shot_spans(board: &Board) -> Vec<(f64, f64)> {
+    let mut cursor = 0.0_f64;
+    let next = |shot: &kino_schema::BoardShot| {
+        let start = cursor;
+        cursor += shot.dur.max(MIN_SHOT_DURATION);
+        (start, cursor)
+    };
+    board.shots.iter().map(next).collect()
+}
+
+/// The shot a layer with this time span belongs to. None when it runs over several shots (music,
+/// captions, a title over a cut) or lies outside the storyboard. A clip that runs a little over
+/// a cut still belongs to its shot.
+fn shot_of((start, end): (f64, f64), shots: &[(f64, f64)]) -> Option<usize> {
+    let middle = (start + end) / 2.0;
+    let home = shots
+        .iter()
+        .position(|&(from, to)| middle >= from && middle < to)?;
+    let (from, to) = shots[home];
+    let over = CUT_OVERLAP.min((end - start) / 3.0) + EDGE_EPS;
+    let covers_another = shots
+        .iter()
+        .enumerate()
+        .any(|(i, &(from, to))| i != home && start <= from + EDGE_EPS && end >= to - EDGE_EPS);
+    (start >= from - over && end <= to + over && !covers_another).then_some(home)
+}
+
+/// The second a layer counts from when shots before it change: the start of its shot, else its
+/// own start.
+fn counts_from(span: (f64, f64), shots: &[(f64, f64)]) -> f64 {
+    shot_of(span, shots).map_or(span.0, |home| shots[home].0)
+}
+
+/// Every shot edit (delete, trim, duplicate, reorder) moves the video here, so the storyboard and
+/// the picture cannot part. `shift_of` gives, for a layer's id and time span, the seconds it moves
+/// (None: it is left alone). A grouped layer goes where its group goes. The first scene, which the
+/// storyboard describes, becomes `duration` seconds long.
+fn move_layers_with_shots(
     doc: &mut Document,
-    scene_id: &str,
-    cutoff: f64,
-    delta: f64,
-    scene_dur_before: f64,
+    duration: f64,
+    shift_of: impl Fn(&str, (f64, f64)) -> Option<f64>,
 ) {
-    if delta.abs() < 1e-6 {
-        return;
-    }
-    let Some(scene) = doc.scenes.iter().find(|s| s.id == scene_id) else {
+    let Some(scene) = doc.scenes.first() else {
         return;
     };
-    let shift_ids: HashSet<String> = scene
-        .layers
-        .iter()
-        .filter(|l| {
-            let (s, _) = layer_time_span(l, scene_dur_before);
-            s >= cutoff - EDGE_EPS
-        })
-        .map(|l| l.id.clone())
-        .collect();
-    if shift_ids.is_empty() {
-        return;
+    let scene_id = scene.id.clone();
+    let length = scene.duration.max(MIN_CLIP_DURATION);
+    let mut spans: HashMap<String, (f64, f64)> = HashMap::new();
+    let mut own: HashMap<&str, f64> = HashMap::new();
+    let mut parents: HashMap<&str, &str> = HashMap::new();
+    for layer in &scene.layers {
+        let span = layer_time_span(layer, length);
+        if let Some(shift) = shift_of(&layer.id, span) {
+            own.insert(&layer.id, shift);
+            spans.insert(layer.id.clone(), span);
+        }
+        if let Some(parent) = &layer.parent_id {
+            parents.insert(&layer.id, parent);
+        }
     }
-    let shifted = delay_layers(doc, scene_id, &shift_ids, delta);
-    *doc = shifted;
-    if let Some(scene) = doc.scenes.iter_mut().find(|s| s.id == scene_id) {
-        for layer in &mut scene.layers {
-            if shift_ids.contains(&layer.id) {
-                layer.media_start = round3((layer.media_start + delta).max(0.0));
+
+    let mut groups: BTreeMap<i64, HashSet<String>> = BTreeMap::new();
+    for layer in &scene.layers {
+        let mut shift = own.get(layer.id.as_str());
+        let mut above = parents.get(layer.id.as_str());
+        for _ in 0..scene.layers.len() {
+            let Some(parent) = above else {
+                break;
+            };
+            if let Some(theirs) = own.get(parent) {
+                shift = Some(theirs);
+                // The group's own Show and Hide keep it inside its shot.
+                spans.remove(&layer.id);
+            }
+            above = parents.get(parent);
+        }
+        if let Some(shift) = shift {
+            let ms = (shift * 1000.0).round() as i64;
+            groups.entry(ms).or_default().insert(layer.id.clone());
+        }
+    }
+
+    for (ms, ids) in &groups {
+        let shift = *ms as f64 / 1000.0;
+        if *ms != 0 {
+            *doc = shift_layers(doc.clone(), &scene_id, ids, shift);
+        }
+        for layer in &mut doc.scenes[0].layers {
+            if let Some(&(start, end)) = spans.get(&layer.id).filter(|_| ids.contains(&layer.id)) {
+                keep_to_span(layer, start + shift, end + shift, duration);
             }
         }
+    }
+    doc.scenes[0].duration = duration;
+}
+
+/// Keeps a moved layer inside `[start, end]`. A layer needs no Show when it starts with the video
+/// and no Hide when it ends with it, so one that moves away from there gets them.
+fn keep_to_span(layer: &mut Layer, start: f64, end: f64, scene_dur: f64) {
+    let ends_early = end < scene_dur - EDGE_EPS;
+    let ops = ordered_visibility_operations(&layer.animations);
+    if has_media_play(layer) {
+        let speed = layer.media_speed.unwrap_or(1.0).abs().max(0.05);
+        if start < 0.0 {
+            // The part that would play before the video starts is cut off.
+            layer.media_offset = round3(layer.media_offset - start * speed);
+            if layer.media_duration > 0.0 {
+                layer.media_duration = round3(end.max(MIN_CLIP_DURATION));
+            }
+        }
+        let shown = end - start.max(0.0);
+        if ends_early && effective_media_duration(layer) > shown + EDGE_EPS {
+            layer.media_duration = round3(shown);
+        }
+        // A clip is only on screen while it plays, unless it holds its first or last frame.
+        let holds = layer.media_freeze != MediaFreeze::None || !ops.is_empty();
+        if layer.layer_type == LayerType::Audio || !holds {
+            return;
+        }
+    }
+    if start > EDGE_EPS && ops.first().is_none_or(|op| !op.is_show) {
+        layer.animations.push(show_at(round3(start)));
+    }
+    if ends_early && ops.last().is_none_or(|op| op.is_show) {
+        layer.animations.push(hide_at(round3(end)));
     }
 }
 
@@ -346,7 +459,7 @@ pub fn apply_timeline_edit(
                 });
             }
 
-            let mut next = delay_layers(doc, &scene_id, &selected, actual_delta);
+            let mut next = shift_layers(doc.clone(), &scene_id, &selected, actual_delta);
             let scene_mut = next
                 .scenes
                 .get_mut(*scene_index)
@@ -357,7 +470,6 @@ pub fn apply_timeline_edit(
                     continue;
                 }
                 if has_media_play(layer) {
-                    layer.media_start = round3((layer.media_start + actual_delta).max(0.0));
                     let eff = effective_media_duration(layer);
                     if eff.is_finite() {
                         max_end = max_end.max(layer.media_start + eff);
@@ -635,50 +747,44 @@ pub fn apply_timeline_edit(
                 if board.shots.iter().all(|s| drop.contains(&s.id)) {
                     return Err("Cannot delete the last shot.".to_string());
                 }
-                let scene_id = next.scenes.first().map(|s| s.id.clone());
-                let scene_dur = next
-                    .scenes
-                    .first()
-                    .map(|s| s.duration.max(MIN_CLIP_DURATION))
-                    .unwrap_or(1.0);
-                // Collect removed spans in reverse order so ripple shifts do not shift earlier indices.
-                let mut removed_spans = Vec::new();
-                let mut cursor = 0.0_f64;
-                for shot in &board.shots {
-                    let s = cursor;
-                    let d = shot.dur.max(MIN_SHOT_DURATION);
-                    cursor += d;
-                    if drop.contains(&shot.id) {
-                        removed_spans.push((s, s + d, d));
-                    }
-                }
-                if removed_spans.is_empty() {
+                let shots = shot_spans(board);
+                let gone: Vec<bool> = board.shots.iter().map(|s| drop.contains(&s.id)).collect();
+                if !gone.contains(&true) {
                     return Err("Selected shots were not found.".to_string());
                 }
                 if let Some(board_mut) = &mut next.board {
                     board_mut.shots.retain(|s| !drop.contains(&s.id));
                 }
                 recompute_board_cues(&mut next);
-                let total_removed_dur: f64 = removed_spans.iter().map(|(_, _, d)| *d).sum();
-                if let Some(sid) = scene_id {
-                    for (start, end, dur) in removed_spans.into_iter().rev() {
-                        let inside = next
-                            .scenes
-                            .first()
-                            .map(|sc| layers_within_span(&sc.layers, start, end, scene_dur))
-                            .unwrap_or_default();
-                        if !inside.is_empty()
-                            && let Some(sc) = next.scenes.first_mut()
-                        {
-                            let drop_layers = collect_with_descendants(&sc.layers, &inside);
-                            sc.layers.retain(|l| !drop_layers.contains(&l.id));
-                        }
-                        ripple_shift_after(&mut next, &sid, end, -dur, scene_dur);
-                    }
-                    if let Some(sc) = next.scenes.first_mut() {
-                        sc.duration =
-                            round3((sc.duration - total_removed_dur).max(MIN_SHOT_DURATION));
-                    }
+                // The seconds taken out up to a time.
+                let removed_before = |time: f64| -> f64 {
+                    let spans = shots.iter().zip(&gone);
+                    spans
+                        .filter(|((_, to), gone)| **gone && *to <= time + EDGE_EPS)
+                        .map(|((from, to), _)| to - from)
+                        .sum()
+                };
+                if let Some(scene) = next.scenes.first_mut() {
+                    let length = scene.duration.max(MIN_CLIP_DURATION);
+                    let inside: Vec<String> = scene
+                        .layers
+                        .iter()
+                        .filter(|l| {
+                            shot_of(layer_time_span(l, length), &shots).is_some_and(|i| gone[i])
+                        })
+                        .map(|l| l.id.clone())
+                        .collect();
+                    let drop_layers = collect_with_descendants(&scene.layers, &inside);
+                    scene.layers.retain(|l| !drop_layers.contains(&l.id));
+                    let left = scene.duration - removed_before(f64::INFINITY);
+                    move_layers_with_shots(
+                        &mut next,
+                        round3(left.max(MIN_SHOT_DURATION)),
+                        |_, span| {
+                            let earlier = removed_before(counts_from(span, &shots));
+                            (earlier > 0.0).then_some(-earlier)
+                        },
+                    );
                 }
                 let n = shot_ids.len();
                 let summary = if n == 1 {
@@ -726,32 +832,21 @@ pub fn apply_timeline_edit(
             let clamped = round3(new_duration.clamp(MIN_SHOT_DURATION, MAX_SHOT_DURATION));
             let mut next = doc.clone();
             if let Some(board) = &mut next.board {
-                let mut cursor = 0.0_f64;
-                let mut found: Option<(f64, f64)> = None;
-                for shot in &mut board.shots {
-                    let dur = shot.dur.max(MIN_SHOT_DURATION);
-                    if shot.id == *shot_id {
-                        let old_end = cursor + dur;
-                        let delta = round3(clamped - dur);
-                        shot.dur = clamped;
-                        found = Some((old_end, delta));
-                        break;
-                    }
-                    cursor += dur;
-                }
-                let (old_end, delta) = found.ok_or_else(|| "Shot not found.".to_string())?;
+                let shots = shot_spans(board);
+                let index = board
+                    .shots
+                    .iter()
+                    .position(|s| s.id == *shot_id)
+                    .ok_or_else(|| "Shot not found.".to_string())?;
+                board.shots[index].dur = clamped;
                 recompute_board_cues(&mut next);
-                if let Some(sid) = next.scenes.first().map(|s| s.id.clone()) {
-                    let scene_dur = next
-                        .scenes
-                        .first()
-                        .map(|s| s.duration.max(MIN_CLIP_DURATION))
-                        .unwrap_or(1.0);
-                    ripple_shift_after(&mut next, &sid, old_end, delta, scene_dur);
-                    if let Some(sc) = next.scenes.first_mut() {
-                        sc.duration =
-                            round3((sc.duration + delta).clamp(MIN_SHOT_DURATION, MAX_TIME));
-                    }
+                let (start, old_end) = shots[index];
+                let delta = round3(clamped - (old_end - start));
+                if let Some(length) = next.scenes.first().map(|s| s.duration) {
+                    let length = round3((length + delta).clamp(MIN_SHOT_DURATION, MAX_TIME));
+                    move_layers_with_shots(&mut next, length, |_, span| {
+                        (counts_from(span, &shots) >= old_end - EDGE_EPS).then_some(delta)
+                    });
                 }
                 Ok(TimelineEditOutcome {
                     document: next,
@@ -797,53 +892,40 @@ pub fn apply_timeline_edit(
                     return Err("Selected shots were not found.".to_string());
                 }
                 for idx in indices.into_iter().rev() {
-                    let (shot_copy, span_start, span_end, dur) = {
-                        let board = next.board.as_ref().unwrap();
-                        let mut cursor = 0.0_f64;
-                        for s in &board.shots[..idx] {
-                            cursor += s.dur.max(MIN_SHOT_DURATION);
-                        }
-                        let orig = &board.shots[idx];
-                        let d = orig.dur.max(MIN_SHOT_DURATION);
-                        let mut copy = orig.clone();
-                        copy.id = format!("shot-{}", Uuid::new_v4());
-                        (copy, cursor, cursor + d, d)
-                    };
+                    let board = next.board.as_ref().unwrap();
+                    let shots = shot_spans(board);
+                    let mut shot_copy = board.shots[idx].clone();
+                    shot_copy.id = format!("shot-{}", Uuid::new_v4());
                     let new_id = shot_copy.id.clone();
-                    if let Some(sid) = next.scenes.first().map(|s| s.id.clone()) {
-                        let scene_dur = next
-                            .scenes
-                            .first()
-                            .map(|s| s.duration.max(MIN_CLIP_DURATION))
-                            .unwrap_or(1.0);
-                        let inside = next
-                            .scenes
-                            .first()
-                            .map(|sc| {
-                                layers_within_span(&sc.layers, span_start, span_end, scene_dur)
-                            })
-                            .unwrap_or_default();
-                        ripple_shift_after(&mut next, &sid, span_end, dur, scene_dur);
-                        if !inside.is_empty()
-                            && let Ok(dup) = duplicate_selection(
+                    let (start, end) = shots[idx];
+                    let dur = end - start;
+                    if let Some(scene) = next.scenes.first() {
+                        let sid = scene.id.clone();
+                        let length = scene.duration.max(MIN_CLIP_DURATION);
+                        let new_length = round3((scene.duration + dur).min(MAX_TIME));
+                        let inside: Vec<String> = scene
+                            .layers
+                            .iter()
+                            .filter(|l| shot_of(layer_time_span(l, length), &shots) == Some(idx))
+                            .map(|l| l.id.clone())
+                            .collect();
+                        let mut copies = HashSet::new();
+                        if !inside.is_empty() {
+                            let dup = duplicate_selection(
                                 &next, &sid, &inside, 0.0, 0.0, None, None, None,
                             )
-                        {
-                            let dup_set: HashSet<String> = dup.root_ids.iter().cloned().collect();
-                            let shifted = delay_layers(&dup.document, &sid, &dup_set, dur);
-                            next = shifted;
-                            if let Some(sc) = next.scenes.first_mut() {
-                                for layer in &mut sc.layers {
-                                    if dup_set.contains(&layer.id) {
-                                        layer.media_start =
-                                            round3((layer.media_start + dur).max(0.0));
-                                    }
-                                }
+                            .map_err(|e| e.to_string())?;
+                            next = dup.document;
+                            copies =
+                                collect_with_descendants(&next.scenes[0].layers, &dup.root_ids);
+                        }
+                        move_layers_with_shots(&mut next, new_length, |id, span| {
+                            if copies.contains(id) || counts_from(span, &shots) >= end - EDGE_EPS {
+                                Some(dur)
+                            } else {
+                                (shot_of(span, &shots) == Some(idx)).then_some(0.0)
                             }
-                        }
-                        if let Some(sc) = next.scenes.first_mut() {
-                            sc.duration = round3((sc.duration + dur).min(MAX_TIME));
-                        }
+                        });
                     }
                     if let Some(board) = &mut next.board {
                         board.shots.insert(idx + 1, shot_copy);
@@ -906,9 +988,32 @@ pub fn apply_timeline_edit(
                         select_shot_ids: vec![shot_id.clone()],
                     });
                 }
+                let before = shot_spans(board);
+                let mut order: Vec<usize> = (0..board.shots.len()).collect();
+                let moved = order.remove(from);
+                order.insert(to, moved);
                 let shot = board.shots.remove(from);
                 board.shots.insert(to, shot);
+                let mut shifts = vec![0.0; before.len()];
+                for (old, (start, _)) in order.into_iter().zip(shot_spans(board)) {
+                    shifts[old] = start - before[old].0;
+                }
                 recompute_board_cues(&mut next);
+                if let Some(length) = next.scenes.first().map(|s| s.duration) {
+                    move_layers_with_shots(&mut next, length, |_, span| {
+                        if let Some(home) = shot_of(span, &before) {
+                            return Some(shifts[home]);
+                        }
+                        // A layer over several shots moves only when they all move together.
+                        let mut under = before.iter().zip(&shifts).filter(|((from, to), _)| {
+                            span.0 < to - EDGE_EPS && span.1 > from + EDGE_EPS
+                        });
+                        let (_, first) = under.next()?;
+                        under
+                            .all(|(_, shift)| (shift - first).abs() < EDGE_EPS)
+                            .then_some(*first)
+                    });
+                }
                 Ok(TimelineEditOutcome {
                     document: next,
                     summary: "Reordered shot.".to_string(),
@@ -1155,37 +1260,193 @@ mod tests {
         assert!(!aud.visible);
     }
 
-    #[test]
-    fn board_shots_delete_trim_duplicate_reorder_and_refuse_last() {
-        let mut doc = sample_doc();
-        let mk_shot = |id: &str, cue: f64, dur: f64| BoardShot {
-            id: id.to_string(),
-            cue,
-            dur,
-            pacing: BoardPacing::Free,
-            media: String::new(),
-            in_point: BoardInPoint::None("none".to_string()),
-            crop: BoardCrop::Keyword("whole".to_string()),
-            subject: BoardSubject::None("none".to_string()),
-            follow: BoardFollow::None,
-            text: BoardText::None("none".to_string()),
-            sound: BoardSound::None("none".to_string()),
-            move_spec: None,
-            why: id.to_string(),
-            alts: Vec::new(),
-            speed: None,
-            lift: None,
-            drop: None,
-            extra: BTreeMap::new(),
-        };
+    /// `doc` with a storyboard of shots `s1`, `s2`, ... of these lengths.
+    fn with_board(mut doc: Document, lengths: &[f64]) -> Document {
+        let mut cue = 0.0;
+        let mut shots = Vec::new();
+        for (index, &dur) in lengths.iter().enumerate() {
+            let id = format!("s{}", index + 1);
+            shots.push(BoardShot {
+                why: id.clone(),
+                id,
+                cue,
+                dur,
+                pacing: BoardPacing::Free,
+                media: "none".to_string(),
+                in_point: BoardInPoint::None("none".to_string()),
+                crop: BoardCrop::Keyword("whole".to_string()),
+                subject: BoardSubject::None("none".to_string()),
+                follow: BoardFollow::None,
+                text: BoardText::None("none".to_string()),
+                sound: BoardSound::None("none".to_string()),
+                move_spec: None,
+                alts: Vec::new(),
+                speed: None,
+                lift: None,
+                drop: None,
+                extra: BTreeMap::new(),
+            });
+            cue += dur;
+        }
         doc.board = Some(Board {
             rev: 1,
             music: "none".to_string(),
             calls: Vec::new(),
             open: Vec::new(),
-            shots: vec![mk_shot("s1", 0.0, 4.0), mk_shot("s2", 4.0, 6.0)],
+            shots,
             extra: BTreeMap::new(),
         });
+        doc
+    }
+
+    fn clip(id: &str, start: f64, end: f64) -> Layer {
+        let mut layer = create_layer_with_id(LayerType::Video, id);
+        layer.media_start = start;
+        layer.media_duration = end - start;
+        layer.media_source_duration = 60.0;
+        layer
+    }
+
+    /// Three shots (0-4, 4-6, 6-10 s) cut like a real edit: a dissolve between the first two,
+    /// titles that are open to the start and the end of the video, a title over two shots, and
+    /// captions and music over everything.
+    fn film() -> Document {
+        let text = |id: &str| create_layer_with_id(LayerType::Text, id);
+        let mut opening = text("opening");
+        set_non_media_span(&mut opening, 0.0, 4.0, 10.0);
+        let mut closing = text("closing");
+        set_non_media_span(&mut closing, 6.0, 10.0, 10.0);
+        let mut over_two = text("over-two");
+        set_non_media_span(&mut over_two, 4.5, 9.0, 10.0);
+        let mut group = create_layer_with_id(LayerType::Group, "group");
+        set_non_media_span(&mut group, 6.5, 9.5, 10.0);
+        let mut child = text("child");
+        child.parent_id = Some("group".to_string());
+        let mut music = create_layer_with_id(LayerType::Audio, "music");
+        music.src = "/api/media/m1".to_string();
+        music.media_duration = 10.0;
+
+        let mut doc = create_document();
+        doc.scenes[0].duration = 10.0;
+        doc.scenes[0].layers = vec![
+            clip("a", 0.0, 4.3),
+            clip("b", 3.7, 6.0),
+            clip("c", 6.0, 10.0),
+            opening,
+            closing,
+            over_two,
+            group,
+            child,
+            text("captions"),
+            music,
+        ];
+        with_board(doc, &[4.0, 2.0, 4.0])
+    }
+
+    fn span(doc: &Document, id: &str) -> (f64, f64) {
+        let scene = &doc.scenes[0];
+        let layer = scene.layers.iter().find(|l| l.id == id).expect(id);
+        let (start, end) = layer_time_span(layer, scene.duration);
+        (round3(start), round3(end))
+    }
+
+    #[test]
+    fn reordering_a_shot_moves_its_layers_and_leaves_what_runs_over_the_move() {
+        let reorder = |doc: &Document, id: &str, to: usize| {
+            let op = TimelineEditOp::ReorderShot {
+                shot_id: id.to_string(),
+                target_index: to,
+            };
+            apply_timeline_edit(doc, &op).expect("reorder").document
+        };
+
+        // The last shot goes first: the other two follow it, 4 s later.
+        let doc = reorder(&film(), "s3", 0);
+        let ids: Vec<&str> = doc
+            .board
+            .as_ref()
+            .unwrap()
+            .shots
+            .iter()
+            .map(|s| s.id.as_str())
+            .collect();
+        assert_eq!(ids, ["s3", "s1", "s2"]);
+        assert_eq!(doc.scenes[0].duration, 10.0);
+        assert_eq!(span(&doc, "c"), (0.0, 4.0));
+        assert_eq!(span(&doc, "a"), (4.0, 8.3));
+        assert_eq!(span(&doc, "b"), (7.7, 10.0));
+        // Titles that were open to an end of the video stay inside their shot.
+        assert_eq!(span(&doc, "closing"), (0.0, 4.0));
+        assert_eq!(span(&doc, "opening"), (4.0, 8.0));
+        assert_eq!(span(&doc, "group"), (0.5, 3.5));
+        // What runs over shots that part ways keeps its time: titles, captions and music.
+        assert_eq!(span(&doc, "over-two"), (4.5, 9.0));
+        assert_eq!(span(&doc, "captions"), (0.0, 10.0));
+        assert_eq!(span(&doc, "music"), (0.0, 10.0));
+
+        // And back again.
+        let back = reorder(&doc, "s3", 2);
+        for id in ["a", "b", "c", "opening", "closing", "group"] {
+            assert_eq!(span(&back, id), span(&film(), id), "{id}");
+        }
+
+        // A title over two shots that move together moves with them.
+        let doc = reorder(&film(), "s1", 2);
+        assert_eq!(span(&doc, "over-two"), (0.5, 5.0));
+        assert_eq!(span(&doc, "a"), (6.0, 10.0));
+        // The dissolve's first 0.3 s would play before the video starts: it is cut off.
+        assert_eq!(span(&doc, "b"), (0.0, 2.0));
+        let b = doc.scenes[0].layers.iter().find(|l| l.id == "b").unwrap();
+        assert_eq!(b.media_offset, 0.3);
+    }
+
+    #[test]
+    fn deleting_trimming_and_duplicating_shots_moves_each_clip_once() {
+        let moved = apply_timeline_edit(
+            &film(),
+            &TimelineEditOp::MoveLayers {
+                scene_index: 0,
+                layer_ids: vec!["b".to_string()],
+                delta_secs: 1.0,
+            },
+        )
+        .expect("move");
+        assert_eq!(span(&moved.document, "b"), (4.7, 7.0));
+
+        let edit = |op: TimelineEditOp| apply_timeline_edit(&film(), &op).expect("edit").document;
+        let deleted = edit(TimelineEditOp::DeleteShots {
+            shot_ids: vec!["s1".to_string()],
+        });
+        assert!(!deleted.scenes[0].layers.iter().any(|l| l.id == "a"));
+        assert_eq!(span(&deleted, "c"), (2.0, 6.0));
+        assert_eq!(span(&deleted, "closing"), (2.0, 6.0));
+
+        let trimmed = edit(TimelineEditOp::TrimShot {
+            shot_id: "s2".to_string(),
+            new_duration: 7.0,
+        });
+        assert_eq!(span(&trimmed, "c"), (11.0, 15.0));
+        assert_eq!(span(&trimmed, "closing"), (11.0, 15.0));
+
+        let doubled = edit(TimelineEditOp::DuplicateShots {
+            shot_ids: vec!["s3".to_string()],
+        });
+        let spans: Vec<(f64, f64)> = doubled.scenes[0]
+            .layers
+            .iter()
+            .filter(|l| l.layer_type == LayerType::Video)
+            .map(|l| span(&doubled, &l.id))
+            .collect();
+        assert!(
+            spans.contains(&(6.0, 10.0)) && spans.contains(&(10.0, 14.0)),
+            "{spans:?}"
+        );
+        assert_eq!(span(&doubled, "closing"), (6.0, 10.0));
+    }
+
+    #[test]
+    fn board_shots_delete_trim_duplicate_reorder_and_refuse_last() {
+        let doc = with_board(sample_doc(), &[4.0, 6.0]);
 
         let err = apply_timeline_edit(
             &doc,
