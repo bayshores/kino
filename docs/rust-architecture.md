@@ -115,7 +115,7 @@ The GPUI app collapses 27 older screens, tabs, and popovers into a calm, predict
   approvals, tries, and blind picks), `Reference`, and `Storyboard`.
 - **1 Slim 3-View Drawer**: `Chat` (conversation and frame notes), `Activity` (live tool calls,
   turn diffs, inspected frames, and automatic multi-agent controls), and `Project` (brief, plan,
-  checks, media, and renders). Folds to a `36px` edge rail after 2 minutes of inactivity.
+  checks, media, and renders).
 - **3 Secondary Screens**: `Projects`, `Studio` (saved references), and `Settings` (6
   sections), plus lightweight overlays (`Cmd+K` / `:` Command Palette, `?` Shortcuts, Share
   Popover).

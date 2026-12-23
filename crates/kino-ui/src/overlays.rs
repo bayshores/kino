@@ -358,16 +358,6 @@ fn item_entrance<E: gpui::Styled + IntoElement + 'static>(
         .rise(MotionSpec::ITEM_RISE_PX)
 }
 
-/// How much a small menu dims the app behind it. None in the matte look: the menu's own
-/// surface and shadow separate it, and a dim flash on every menu click reads as heavy.
-fn menu_dim() -> f32 {
-    if crate::theme::matte_look() {
-        0.0
-    } else {
-        0.28
-    }
-}
-
 /// The fill of everything that stands over the page: nearly solid, so words stay crisp, with a
 /// little of the window's light coming through.
 pub(crate) fn sheet_fill(theme: &KinoTheme) -> Hsla {
@@ -1420,7 +1410,7 @@ where
             TopbarEvent::ToggleTimeline,
         ));
     }
-    let panel_shown = state.drawer_open && (!state.drawer_idle_rail || state.drawer_pinned);
+    let panel_shown = state.drawer_open;
     stage_views.push(topbar_row(
         "topbar-notes",
         if panel_shown {
@@ -1481,7 +1471,6 @@ where
     div()
         .absolute()
         .inset_0()
-        .bg(theme.modal_backdrop().opacity(menu_dim()))
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             on_backdrop(OverlayEvent::Close, window, cx);
         })
@@ -1601,7 +1590,6 @@ where
     div()
         .absolute()
         .inset_0()
-        .bg(theme.modal_backdrop().opacity(menu_dim()))
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             on_backdrop(OverlayEvent::Close, window, cx);
         })

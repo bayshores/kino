@@ -1,4 +1,4 @@
-//! The Director notes panel beside the stage, plus its quiet `36px` idle edge rail.
+//! The Director notes panel beside the stage.
 //!
 //! One unified tabless stream carries chat notes, live agent work, the expandable plan,
 //! references being studied, multi-agent Crew controls (when 2+ agents run), and inline
@@ -9,11 +9,8 @@ use gpui::{
     SharedString, Stateful, Window, canvas, div, prelude::*, px, size, transparent_black,
 };
 
-use crate::cinema::ButtonSize;
-use crate::components::{
-    ChipTone, OpticalMaterial, badge_chip, compact_button, liquid_glass_sheet,
-    optical_drop_shadows, optical_surface_backdrop, primary_button,
-};
+use crate::cinema::{ButtonSize, button};
+use crate::components::{OpticalMaterial, badge_chip, optical_surface_backdrop};
 use crate::input::render_editable_multiline;
 use crate::lettering::{Ink, Word};
 use crate::light_field::{Mood, shown_mood};
@@ -24,8 +21,7 @@ use crate::slash_menu::{NOTE_BOX_PLACE, SlashView, render_slash_menu};
 use crate::state::{
     ActivityTurn, AppState, ChatMessage, DrawerTab, FoundRef, InspectedFrame, MaterialNeed,
     NeedsItem, NoteRow, NoteStatus, OverlayState, StageMode, StoppedEdit, StudyingView,
-    ToggleDrawer, ToolCallItem, UndoTurn, WorkStep, approval_mode_name, format_moment,
-    format_short_time,
+    ToolCallItem, WorkStep, approval_mode_name, format_moment, format_short_time,
 };
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hex, hexa};
 use crate::tool_browser::{BrowserView, render_tool_browser, render_tool_chips};
@@ -151,7 +147,6 @@ fn follow_chat_feed(state: &AppState) -> gpui::ScrollHandle {
 /// Interactive events emitted by controls inside the 3-View Drawer.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DrawerEvent {
-    ExpandRail,
     SelectTab(DrawerTab),
     SetChatNotesOnly(bool),
     /// Opens a step list in full, or folds it again (a message id, or the live list's id).
@@ -275,29 +270,7 @@ pub fn turn_matches_filter(turn: &ActivityTurn, filter: &str) -> bool {
     words.iter().all(|word| text.contains(word.as_str()))
 }
 
-/// Renders the 2-view drawer or its slim `36px` idle-folded edge rail with default action dispatch.
-pub fn render_drawer(
-    state: &AppState,
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
-    width: f32,
-) -> AnyElement {
-    render_drawer_with(
-        state,
-        theme,
-        fonts,
-        width,
-        DrawerInputState::default(),
-        None,
-        |event, window, cx| match event {
-            DrawerEvent::ExpandRail => window.dispatch_action(Box::new(ToggleDrawer), cx),
-            DrawerEvent::UndoTurn => window.dispatch_action(Box::new(UndoTurn), cx),
-            _ => {}
-        },
-    )
-}
-
-/// Renders the consolidated chat + live activity drawer or its slim `36px` idle-folded edge rail,
+/// Renders the consolidated chat + live activity drawer,
 /// routing every click through `on_event`. `status` stands between the stream and the note box. No tab bar is shown because chat and activity share one
 /// unified stream.
 pub fn render_drawer_with<F>(
@@ -312,10 +285,6 @@ pub fn render_drawer_with<F>(
 where
     F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    if (state.drawer_idle_rail && !state.drawer_pinned) || width <= Geometry::DRAWER_RAIL_W + 4.0 {
-        return render_drawer_rail_with(state, theme, fonts, on_event);
-    }
-
     let body = render_chat_view(state, theme, fonts, width, input, status, on_event.clone());
 
     // No box of its own: the panel's column (`shell_side.rs`) stands on the light.
@@ -414,83 +383,6 @@ where
                     ),
                 ),
         )
-}
-
-/// Renders the quiet `DRAWER_RAIL_W` (`36px`) idle edge rail when the drawer is auto-folded.
-pub fn render_drawer_rail(state: &AppState, theme: &KinoTheme, fonts: &BundledFonts) -> AnyElement {
-    render_drawer_rail_with(state, theme, fonts, |_, window, cx| {
-        window.dispatch_action(Box::new(ToggleDrawer), cx);
-    })
-}
-
-fn render_drawer_rail_with<F>(
-    state: &AppState,
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
-    on_event: F,
-) -> AnyElement
-where
-    F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
-{
-    let open_checks = state.open_check_count().unwrap_or(0);
-    let dot_color = if state.held {
-        theme.needs_orange
-    } else if state.voice.working {
-        theme.accent
-    } else {
-        theme.ok
-    };
-
-    let mut rail = liquid_glass_sheet(theme, 20.0)
-        .id("drawer-idle-rail")
-        .control(gpui::Role::Button, "Open the chat", theme)
-        .w(px(Geometry::DRAWER_RAIL_W))
-        .h_full()
-        .flex_shrink_0()
-        .py(px(12.0))
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_between()
-        .cursor_pointer()
-        .child(crate::components::control_wash(999.0, false, theme))
-        .on_click(move |_, window, cx| on_event(DrawerEvent::ExpandRail, window, cx))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_end()
-                        .gap(px(2.0))
-                        .h(px(10.0))
-                        .child(div().w(px(2.0)).h(px(5.0)).rounded(px(1.0)).bg(dot_color))
-                        .child(div().w(px(2.0)).h(px(10.0)).rounded(px(1.0)).bg(dot_color))
-                        .child(div().w(px(2.0)).h(px(7.0)).rounded(px(1.0)).bg(dot_color)),
-                )
-                .child(
-                    div()
-                        .font_family(fonts.display.clone())
-                        .text_size(px(12.0))
-                        .text_color(theme.fg_mid)
-                        .child("‹"),
-                ),
-        );
-
-    if open_checks > 0 {
-        rail = rail.child(badge_chip(
-            open_checks.to_string(),
-            ChipTone::Yellow,
-            theme,
-            fonts,
-        ));
-    }
-
-    rail.into_any_element()
 }
 
 /// The ink of labels and inactive names: full strength, their size sets them apart.
@@ -1638,22 +1530,19 @@ where
                 .items_center()
                 .gap(px(8.0))
                 .child(
-                    primary_button(
-                        "drawer-plan-approve",
-                        "Approve plan",
-                        Geometry::BTN_COMPACT_H,
-                        theme,
-                    )
-                    .on_click(move |_, window, cx| {
-                        on_approve(DrawerEvent::ApprovePlan, window, cx);
-                    }),
+                    button("drawer-plan-approve", "Approve plan", theme)
+                        .size(ButtonSize::Small)
+                        .lit(0.5)
+                        .on_click(move |_, window, cx| {
+                            on_approve(DrawerEvent::ApprovePlan, window, cx);
+                        }),
                 )
                 .child(
-                    compact_button("drawer-plan-change", "Suggest changes", false, theme).on_click(
-                        move |_, window, cx| {
+                    button("drawer-plan-change", "Suggest changes", theme)
+                        .size(ButtonSize::Small)
+                        .on_click(move |_, window, cx| {
                             on_change(DrawerEvent::FocusComposer, window, cx);
-                        },
-                    ),
+                        }),
                 ),
         );
     }
@@ -2921,17 +2810,12 @@ where
 
     let answer = |key: &str, label: &'static str, primary: bool, action: NoteActionKind| {
         let on_answer = on_event.clone();
-        compact_button(
-            SharedString::from(format!("note-{key}-{id}")),
-            label,
-            primary,
-            theme,
-        )
-        .role(gpui::Role::Button)
-        .aria_label(label)
-        .on_click(move |_, window, cx| {
-            on_answer(DrawerEvent::NoteAnswer(action.clone()), window, cx);
-        })
+        button(SharedString::from(format!("note-{key}-{id}")), label, theme)
+            .size(ButtonSize::Small)
+            .lit(if primary { 0.5 } else { 0.0 })
+            .on_click(move |_, window, cx| {
+                on_answer(DrawerEvent::NoteAnswer(action.clone()), window, cx);
+            })
     };
     match note.status {
         NoteStatus::Fixed => {
@@ -2994,17 +2878,16 @@ where
     F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
 {
     let let_label = SharedString::from("Allow edit");
-    let button = |key: &str, label: SharedString, keep: bool| {
+    let answer = |key: &str, label: SharedString, keep: bool| {
         let on_answer = on_event.clone();
         let id = item.id.clone();
-        compact_button(
+        button(
             SharedString::from(format!("stopped-{key}-{id}")),
-            label.clone(),
-            keep,
+            label,
             theme,
         )
-        .role(gpui::Role::Button)
-        .aria_label(label)
+        .size(ButtonSize::Small)
+        .lit(if keep { 0.5 } else { 0.0 })
         .on_click(move |_, window, cx| {
             on_answer(
                 DrawerEvent::NoteAnswer(NoteActionKind::Stopped {
@@ -3038,8 +2921,8 @@ where
                 .flex_row()
                 .flex_wrap()
                 .gap(px(6.0))
-                .child(button("keep", "Keep".into(), true))
-                .child(button("let", let_label, false)),
+                .child(answer("keep", "Keep".into(), true))
+                .child(answer("let", let_label, false)),
         )
 }
 
@@ -3140,14 +3023,12 @@ where
         );
     }
     let plain = |key: &str, label: &'static str, answer: &str| {
-        compact_button(
+        button(
             SharedString::from(format!("need-{key}-{}", need.id)),
             label,
-            false,
             theme,
         )
-        .role(gpui::Role::Button)
-        .aria_label(label)
+        .size(ButtonSize::Small)
         .on_click(send(answer.to_string()))
     };
     card.child(
@@ -3935,7 +3816,6 @@ fn render_activity_turn<F>(
 where
     F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    let matte = crate::theme::matte_look();
     // What happened and when read as one line from the left; the one action sits at the right.
     let changed = !turn.calls.is_empty();
     let on_review = on_event.clone();
@@ -3981,13 +3861,9 @@ where
         );
     let mut turn_header = div()
         .w_full()
-        .min_h(px(if matte {
-            40.0
-        } else {
-            Geometry::ACTIVITY_ROW_MIN_H
-        }))
+        .min_h(px(40.0))
         .px(px(12.0))
-        .py(px(if matte { 6.0 } else { 8.0 }))
+        .py(px(6.0))
         .flex()
         .flex_row()
         .items_center()
@@ -3997,12 +3873,12 @@ where
     if turn.can_undo {
         let on_undo = on_event.clone();
         turn_header = turn_header.child(
-            compact_button(
+            button(
                 SharedString::from(format!("turn-undo-{}", turn.id)),
                 "Undo",
-                false,
                 theme,
             )
+            .size(ButtonSize::Small)
             .on_click(move |_, window, cx| on_undo(DrawerEvent::UndoTurn, window, cx)),
         );
     } else if reviewed && turn.can_revert {
@@ -4012,37 +3888,31 @@ where
         turn_header = turn_header.child(
             crate::motion::entrance(
                 SharedString::from(format!("turn-revert-in-{}", turn.id)),
-                compact_button(
-                    SharedString::from(format!("turn-revert-{}", turn.id)),
-                    "Revert",
-                    false,
-                    theme,
-                )
-                .aria_label(format!("Revert {}", turn.summary))
-                .on_click(move |_, window, cx| {
-                    on_revert(DrawerEvent::RevertTurn(revert_id.clone()), window, cx)
-                }),
+                div().child(
+                    button(
+                        SharedString::from(format!("turn-revert-{}", turn.id)),
+                        "Revert",
+                        theme,
+                    )
+                    .size(ButtonSize::Small)
+                    .spoken(format!("Revert {}", turn.summary))
+                    .on_click(move |_, window, cx| {
+                        on_revert(DrawerEvent::RevertTurn(revert_id.clone()), window, cx)
+                    }),
+                ),
             )
             .duration(crate::motion::MotionSpec::ITEM_ENTER),
         );
     }
 
-    let turn_mat = OpticalMaterial::LiquidGlass {
-        sheet: false,
-        over_stage: false,
-    };
-    let turn_radius = if matte { 10.0 } else { 16.0 };
-
     let section = div()
         .w_full()
-        .rounded(px(turn_radius))
+        .rounded(px(10.0))
         .relative()
-        .when(matte, |d| d.bg(theme.bg1))
-        .shadow(optical_drop_shadows(turn_mat, false, theme))
+        .bg(theme.bg1)
         .flex()
         .flex_col()
         .overflow_hidden()
-        .child(optical_surface_backdrop(turn_mat, turn_radius, theme))
         .child(turn_header);
 
     let mut opened = div().w_full().flex().flex_col();
@@ -4081,16 +3951,18 @@ where
             opened = opened.child(
                 div()
                     .w_full()
-                    .when(matte, |d| d.px(px(12.0)).pt(px(2.0)).pb(px(8.0)))
+                    .px(px(12.0))
+                    .pt(px(2.0))
+                    .pb(px(8.0))
                     .flex()
                     .justify_start()
                     .child(
-                        compact_button(
+                        button(
                             "activity-raw-toggle",
                             if raw_calls { "Hide details" } else { "Details" },
-                            false,
                             theme,
                         )
+                        .size(ButtonSize::Small)
                         .on_click(move |_, window, cx| {
                             on_raw(DrawerEvent::ToggleRawCalls, window, cx)
                         }),
@@ -4109,7 +3981,7 @@ where
     section.child(crate::components::steady_rim(
         SharedString::from(format!("turn-rim-{}", turn.id)),
         reviewed,
-        turn_radius,
+        10.0,
         theme.accent,
     ))
 }
@@ -4156,12 +4028,7 @@ where
                     .flex_row()
                     .items_center()
                     .gap(px(Geometry::GAP))
-                    .child(badge_chip(
-                        call.tool_name.clone(),
-                        ChipTone::Neutral,
-                        theme,
-                        fonts,
-                    ))
+                    .child(badge_chip(call.tool_name.clone(), theme, fonts))
                     .child(
                         div()
                             .flex_1()
@@ -4209,12 +4076,12 @@ where
         let on_see = on_event.clone();
         let call_id = call.id.clone();
         trailing = trailing.child(
-            compact_button(
+            button(
                 SharedString::from(format!("call-see-{}", call.id)),
                 "View",
-                false,
                 theme,
             )
+            .size(ButtonSize::Small)
             .on_click(move |_, window, cx| {
                 on_see(DrawerEvent::SeeCall(call_id.clone()), window, cx);
             }),
@@ -4224,12 +4091,12 @@ where
     if show_call_undo && call.can_undo {
         let on_undo = on_event.clone();
         trailing = trailing.child(
-            compact_button(
+            button(
                 SharedString::from(format!("call-undo-{}", call.id)),
                 "Undo",
-                false,
                 theme,
             )
+            .size(ButtonSize::Small)
             .on_click(move |_, window, cx| on_undo(DrawerEvent::UndoTurn, window, cx)),
         );
     }
@@ -4342,12 +4209,7 @@ where
                                 .text_color(theme.fg0)
                                 .child(frame.label.clone()),
                         )
-                        .child(badge_chip(
-                            format_short_time(frame.time_secs),
-                            ChipTone::Neutral,
-                            theme,
-                            fonts,
-                        )),
+                        .child(badge_chip(format_short_time(frame.time_secs), theme, fonts)),
                 )
                 .child(
                     div()
