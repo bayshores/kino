@@ -29,14 +29,14 @@ pub const TRANSPORT_BELOW_H: f32 = 64.0;
 /// Room the agent's caption leaves at the right of its line for Pause, Stop and Export.
 const CAPTION_LEAVES: f32 = 340.0;
 /// Room above the video for the window buttons, and what stands on their line.
-pub const FILM_TOP: f32 = 58.0;
+pub const FILM_TOP: f32 = 62.0;
 
 /// The video's corners in its place are this round; a grown one has none.
-pub const FILM_CORNER: f32 = 14.0;
+pub const FILM_CORNER: f32 = 6.0;
 
 /// Room at the left and right of the video, of the transport row and of the timeline, so their
 /// edges stand on one line. The window buttons' pill starts there too.
-pub const FILM_SIDE: f32 = 14.0;
+pub const FILM_SIDE: f32 = 16.0;
 
 /// Interactive events emitted by controls inside the Morphing Stage.
 #[derive(Clone, Debug, PartialEq)]
@@ -139,10 +139,12 @@ pub struct StageOptions {
     pub compact_under_stage: bool,
     /// How far the film has grown from its place over the whole window (0 to 1).
     pub grow: f32,
-    /// 1 = the film is the saved one: it stays at the top, with its words under it.
+    /// 1 = the film is the saved one: it stands whole, with its words under it.
     pub saved: f32,
     /// How much of the transport row is gone (0 to 1): the film grew, or is being saved.
     pub row_gone: f32,
+    /// The layout draws the transport row itself (`transport_row`): it is wider than the stage.
+    pub row_apart: bool,
     /// Show the agent's current line as a caption on the stage (used when Director notes,
     /// which normally carries it, is closed).
     pub show_voice_caption: bool,
@@ -391,9 +393,9 @@ fn mode_panel(stage_w: f32, stage_h: f32, pad: f32) -> Div {
 }
 
 /// Where the film sits in the stage: left, top, width and height. In its place it stands whole
-/// between the window buttons and the transport row; grown it covers the window when that cuts little, and else sits in the middle. A saved film goes to
-/// the top.
-fn film_place(
+/// between the window buttons and the transport row; grown it covers the window when that cuts
+/// little, and else sits in the middle. A saved film stands whole over its words and buttons.
+pub(crate) fn film_place(
     (stage_w, stage_h): (f32, f32),
     grow: f32,
     saved: f32,
@@ -421,15 +423,16 @@ fn film_place(
     let grown = {
         let (w, h) = fit(stage_w, stage_h);
         let cover = (stage_w / w).max(stage_h / h);
-        let free = 1.0 - saved;
-        let scale = if cover <= MOST_CUT {
-            1.0 + (cover - 1.0) * free
-        } else {
-            1.0
-        };
+        let scale = if cover <= MOST_CUT { cover } else { 1.0 };
         let (w, h) = (w * scale, h * scale);
-        [(stage_w - w) * 0.5, (stage_h - h) * 0.5 * free, w, h]
+        [(stage_w - w) * 0.5, (stage_h - h) * 0.5, w, h]
     };
+    let done = {
+        let foot = crate::stage_film::saved_foot(stage_w);
+        let (w, h) = fit(stage_w - 2.0 * FILM_SIDE, stage_h - FILM_TOP - foot);
+        [(stage_w - w) * 0.5, FILM_TOP, w, h]
+    };
+    let grown: [f32; 4] = std::array::from_fn(|i| grown[i] + (done[i] - grown[i]) * saved);
     let [x, y, w, h] = std::array::from_fn(|i| rest[i] + (grown[i] - rest[i]) * grow);
     (x, y, w, h)
 }
@@ -456,13 +459,6 @@ pub fn render_live_stage(
 
     // Controls over footage stay dark with light ink in both app themes.
     let dark_theme = KinoTheme::for_mode(ThemeMode::Dark, theme.reduce_transparency);
-    let redo_t = if options.redo_popover_t > 0.0 {
-        options.redo_popover_t
-    } else if state.redo_popover_open {
-        1.0
-    } else {
-        0.0
-    };
     let dismiss_redo_cb = options.on_event.clone();
 
     // A video with nothing built yet has nothing to play: no row until the agent's first edit,
@@ -599,11 +595,32 @@ pub fn render_live_stage(
         );
     }
 
+    if !options.row_apart {
+        panel = panel.children(transport_row(state, theme, stage_w, options));
+    }
+    panel.into_any_element()
+}
+
+/// The transport row at the foot of a box `room_w` wide, with the reasons to redo a shot over it.
+/// It uses the options `row_gone`, `redo_popover_t` and `on_event`.
+pub fn transport_row(
+    state: &AppState,
+    theme: &KinoTheme,
+    room_w: f32,
+    options: &StageOptions,
+) -> Option<impl IntoElement + use<>> {
     let row_shown = 1.0 - options.row_gone.clamp(0.0, 1.0);
     if row_shown <= 0.004 {
-        return panel.into_any_element();
+        return None;
     }
-    let row_w = (stage_w - 2.0 * FILM_SIDE).max(200.0);
+    let redo_t = if options.redo_popover_t > 0.0 {
+        options.redo_popover_t
+    } else if state.redo_popover_open {
+        1.0
+    } else {
+        0.0
+    };
+    let row_w = (room_w - 2.0 * FILM_SIDE).max(200.0);
     let mut row = div()
         .absolute()
         .left(px(FILM_SIDE))
@@ -625,14 +642,11 @@ pub fn render_live_stage(
             options.on_event.as_ref(),
         ));
     }
-
-    panel
-        .child(crate::motion::presence(
-            "stage-transport",
-            playable,
-            move |t| row.when(t * row_shown < 1.0, |el| el.opacity(t * row_shown)),
-        ))
-        .into_any_element()
+    Some(crate::motion::presence(
+        "stage-transport",
+        !state.video_empty(),
+        move |t| row.when(t * row_shown < 1.0, |el| el.opacity(t * row_shown)),
+    ))
 }
 
 /// What the voice caption shows; kept while the caption fades out.
@@ -735,7 +749,7 @@ fn render_voice_caption(
             "voice-meter-glass",
             working,
             14.0,
-            move || crate::components::status_meter(mode, hex(0x80c8ff)),
+            move || crate::components::status_meter(mode, hex(crate::cinema::SILVER)),
         ))
         .child(
             div()
@@ -766,7 +780,8 @@ fn render_video_canvas(
     // the window (`shell_light.rs`), and the first one fades in. While the video has no visual layers built yet, the desk shows
     // what the agent opens.
     let video_image = video_image.filter(|_| !awaiting_visuals);
-    let corner = px(FILM_CORNER * (1.0 - options.grow).clamp(0.0, 1.0));
+    let covering = options.grow.clamp(0.0, 1.0) * (1.0 - options.saved.clamp(0.0, 1.0));
+    let corner = px(FILM_CORNER * (1.0 - covering));
     // The box has the video's shape to the pixel, so the picture fills it without a gap; a
     // picture of another shape is still shown whole.
     let fit_of = |image: &Arc<RenderImage>| {
@@ -968,7 +983,7 @@ fn render_safe_area_overlay(frame_w: f32, frame_h: f32) -> Div {
                 .top(px(title_y))
                 .bottom(px(title_y))
                 .border_1()
-                .border_color(hexa(0x58b2ff77)),
+                .border_color(hexa(0xd6e4f277)),
         )
 }
 
@@ -1197,6 +1212,7 @@ pub(crate) fn play_button(
     let on_event = on_event.cloned();
     crate::cinema::button(id, if playing { "Pause" } else { "Play" }, theme)
         .width(96.0)
+        .lit(0.6)
         .mark(crate::components::play_morph_mark(
             "play-mark",
             crate::cinema::ink(theme),
@@ -1226,12 +1242,15 @@ fn render_transport_row(
         }
     };
     let tight = width < 660.0;
-    // Beside the open panel of the smallest window the lock goes without its drawing.
+    // Beside the open panel of a small window the buttons are small, the lock goes without its
+    // drawing, and at the narrowest only the F key fills the window.
     let bare = width < 480.0;
-    let quiet = |id: &'static str, label: &'static str| {
-        crate::cinema::button(id, label, theme)
-            .quiet()
-            .glow(theme.accent)
+    let pill = |id: &'static str, label: &'static str| {
+        crate::cinema::button(id, label, theme).size(if bare {
+            crate::cinema::ButtonSize::Small
+        } else {
+            crate::cinema::ButtonSize::Medium
+        })
     };
     let asked = state.voice.inline_confirm_prompt.clone();
     let asking = asked.is_some();
@@ -1242,7 +1261,6 @@ fn render_transport_row(
             .gap(px(8.0))
             .child(
                 div()
-                    .pr(px(4.0))
                     .whitespace_nowrap()
                     .text_size(px(15.0))
                     .font_weight(FontWeight::MEDIUM)
@@ -1265,15 +1283,14 @@ fn render_transport_row(
         let first = if state.voice.active_render.is_some() {
             // An agent's own render runs beside the work: it can be stopped from here.
             Some(
-                quiet("voice-cancel-render", "Stop saving")
-                    .on_click(send(StageEvent::CancelRender)),
+                pill("voice-cancel-render", "Stop saving").on_click(send(StageEvent::CancelRender)),
             )
         } else {
             (state.voice.can_undo && width >= 560.0)
-                .then(|| quiet("voice-undo", "Undo").on_click(send(StageEvent::Undo)))
+                .then(|| pill("voice-undo", "Undo").on_click(send(StageEvent::Undo)))
         };
         let ink = crate::cinema::ink(theme);
-        let lock = quiet(
+        let lock = pill(
             "stage-lock-beat",
             match (tight, locked) {
                 (false, false) => "Lock shot",
@@ -1283,7 +1300,7 @@ fn render_transport_row(
             },
         )
         .width(match (bare, tight) {
-            (true, _) => 70.0,
+            (true, _) => 54.0,
             (_, true) => 92.0,
             _ => 124.0,
         })
@@ -1305,32 +1322,33 @@ fn render_transport_row(
                 locked,
             ))
         };
-        let redo = quiet(
-            "stage-redo-beat",
-            if tight { "Retake" } else { "Redo shot" },
-        )
-        .spoken("Ask for this shot again")
-        .on_click(send(StageEvent::ToggleRedoPopover));
+        let redo = pill("stage-redo-beat", if tight { "Redo" } else { "Redo shot" })
+            .spoken("Ask for this shot again")
+            .on_click(send(StageEvent::ToggleRedoPopover));
         // While the first cut is laid out there is no finished shot to lock or ask for again.
         let laying_out = state.scenes.iter().any(|scene| scene.empty);
-        crate::stage_film::button_group(theme)
+        div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(if tight { 4.0 } else { 8.0 }))
             .children(first)
             .when(!laying_out, |group| group.child(lock).child(redo))
-            .child(
-                quiet(
+            .children((width >= 420.0).then(|| {
+                pill(
                     "stage-full-screen",
                     if tight { "Full" } else { "Full screen" },
                 )
                 .spoken("Show the film over the whole window")
-                .on_click(send(StageEvent::FullScreen)),
-            )
+                .on_click(send(StageEvent::FullScreen))
+            }))
     };
     div()
         .w(px(width))
         .h(px(TRANSPORT_ROW_H))
         .flex()
         .items_center()
-        .gap(px(if bare { 10.0 } else { 16.0 }))
+        .gap(px(if bare { 6.0 } else { 16.0 }))
         .child(play_button("stage-play", state.playing, theme, on_event))
         .child(crate::stage_film::time_words(
             state.playhead_secs,
@@ -1404,7 +1422,7 @@ fn render_redo_popover(
 
     let anchor_bottom = transport_row_h + 10.0 + (1.0 - t) * 6.0;
     let backing = match theme.mode {
-        ThemeMode::Dark => hexa(0x080c15fb),
+        ThemeMode::Dark => hexa(0x0c1117fb),
         ThemeMode::Light => hexa(0xf8fafefc),
     };
 
@@ -1503,4 +1521,25 @@ pub fn build_voice_trailing(
     }
 
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_film_stands_whole_in_its_place_and_over_the_saved_words() {
+        for shape in [(1920, 1080), (1080, 1080), (1080, 1920)] {
+            for (w, h) in [(1280.0, 800.0), (900.0, 700.0), (640.0, 520.0)] {
+                let foot = crate::stage_film::saved_foot(w);
+                for (grow, saved, under) in [(0.0, 0.0, TRANSPORT_BELOW_H), (1.0, 1.0, foot)] {
+                    let (x, y, film_w, film_h) = film_place((w, h), grow, saved, shape);
+                    assert!(x >= FILM_SIDE - 1.0 && x + film_w <= w - FILM_SIDE + 1.0);
+                    assert!(y >= FILM_TOP - 0.01 && y + film_h <= h - under + 0.01);
+                    let aspect = shape.0 as f32 / shape.1 as f32;
+                    assert!((film_w / film_h - aspect).abs() < 0.02);
+                }
+            }
+        }
+    }
 }

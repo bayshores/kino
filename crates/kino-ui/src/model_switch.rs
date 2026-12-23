@@ -397,7 +397,7 @@ where
     let installed = provider_installed(state, browse_key);
 
     let pop_w = (width - 24.0).clamp(280.0, 420.0);
-    let surface_bg = if dark { hex(0x181a1f) } else { hex(0xfafbfc) };
+    let surface_bg = if dark { hex(0x0c1117) } else { hex(0xfafbfc) };
     let border_col = if dark {
         hexa(0xffffff1c)
     } else {
@@ -409,9 +409,9 @@ where
         hexa(0x12161f08)
     };
     let selected_bg = if dark {
-        hexa(0x3a82f62e)
+        hexa(0xd6e4f22e)
     } else {
-        hexa(0x2563eb1c)
+        hexa(0x22334522)
     };
 
     // Provider segmented selector row.
@@ -701,11 +701,11 @@ where
         let advisory = analyze_model_switch(&ctx);
         if advisory.requires_confirm {
             let warn_bg = if dark {
-                hexa(0x5c3d1a55)
+                hexa(0xff6b6126)
             } else {
-                hexa(0xbd641816)
+                hexa(0xb3261e16)
             };
-            let warn_fg = if dark { hex(0xffe0b8) } else { hex(0x7c3a06) };
+            let warn_fg = if dark { hex(0xffd9d5) } else { hex(0x7a1610) };
             let mut warn_box = div()
                 .w_full()
                 .p(px(10.0))
@@ -756,10 +756,11 @@ where
                         .child(control_wash(8.0, true, theme))
                         .child(label)
                 };
-            let sapphire_bg = hex(0x2563eb);
-            let amber_bg = if dark { hex(0xc2610c) } else { hex(0xb45309) };
+            let main_bg = theme.accent;
+            let stop_bg = theme.err;
             let neutral_bg = theme.fg0.opacity(if dark { 0.12 } else { 0.08 });
-            let white_ink = hex(0xffffff);
+            let main_ink = theme.on_accent;
+            let stop_ink = if dark { theme.on_accent } else { hex(0xffffff) };
 
             match advisory.mode {
                 SwitchConfirmMode::RunningTurn => {
@@ -768,8 +769,8 @@ where
                             action_btn(
                                 "ms-confirm-next-turn",
                                 "Apply next turn",
-                                sapphire_bg,
-                                white_ink,
+                                main_bg,
+                                main_ink,
                             )
                             .on_click(move |_, window, cx| {
                                 on_primary(
@@ -786,8 +787,8 @@ where
                             action_btn(
                                 "ms-confirm-stop-now",
                                 "Stop & switch now",
-                                amber_bg,
-                                white_ink,
+                                stop_bg,
+                                stop_ink,
                             )
                             .on_click(move |_, window, cx| {
                                 on_secondary(
@@ -803,9 +804,9 @@ where
                 }
                 SwitchConfirmMode::SameProvider => {
                     let (keep_bg, keep_fg, fresh_bg, fresh_fg) = if advisory.strong_fresh_hint {
-                        (neutral_bg, theme.fg0, sapphire_bg, white_ink)
+                        (neutral_bg, theme.fg0, main_bg, main_ink)
                     } else {
-                        (sapphire_bg, white_ink, neutral_bg, theme.fg0)
+                        (main_bg, main_ink, neutral_bg, theme.fg0)
                     };
                     actions = actions
                         .child(
@@ -845,8 +846,8 @@ where
                         action_btn(
                             "ms-confirm-cross",
                             "Switch provider (fresh session)",
-                            sapphire_bg,
-                            white_ink,
+                            main_bg,
+                            main_ink,
                         )
                         .on_click(move |_, window, cx| {
                             on_primary(

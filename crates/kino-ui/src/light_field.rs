@@ -1,11 +1,10 @@
-//! The one soft light behind the whole window. Its color says what the edit is doing: orange while
-//! an agent edits, teal and blue while it mixes sound, blue when it is the person's turn, green
-//! when a film is saved or ready, red for a problem.
+//! The one soft light behind the whole window: a cold glow on near-black (pale on the light theme).
+//! Where it lies says what the edit is doing: low while an agent edits, at the side panel when it
+//! is the person's turn. Only a problem gives it a color, a dark red.
 //!
 //! How it flows: `mood_of` reads the state, `LightField` asks a background task for that mood's
 //! picture (drawn once, then kept), and `layer` paints it over the full window, fading each new
-//! picture in above the ones already showing. It runs on behind the video with no dark hole, and
-//! `spill_color` joins the two: the video's own color tints the whole field a little.
+//! picture in above the ones already showing. No color of the video ever reaches it.
 
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -29,8 +28,6 @@ pub const FIELD_W: usize = 720;
 pub const FIELD_H: usize = 470;
 /// How long the light takes to change.
 pub const LIGHT_FADE: Duration = Duration::from_millis(1400);
-/// `spill_color` reads this part of a frame's width in from its right and bottom edge.
-const SPILL_DEEP: f32 = 0.13;
 
 /// The space the shapes are placed in; the picture is stretched over the window.
 const SPACE_W: f32 = 1440.0;
@@ -43,7 +40,6 @@ const GRID_H: usize = SPACE_H as usize / CELL + 2;
 const KEPT: usize = 12;
 /// Pictures fading at once; a further change waits for the oldest fade to end.
 const MAX_LAYERS: usize = 4;
-const LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722];
 const LIGHT_EASE: CubicBezier = CubicBezier::new(0.4, 0.0, 0.2, 1.0);
 
 /// What the light says.
@@ -96,11 +92,6 @@ impl Mood {
         Self::Set,
         Self::Play,
     ];
-
-    /// Whether the video is on screen, so its color reaches the field.
-    fn takes_spill(self) -> bool {
-        !matches!(self, Self::Home | Self::Line | Self::Tools | Self::Set)
-    }
 }
 
 /// The mood for what the app shows and what the agents do now.
@@ -287,18 +278,6 @@ fn works_on_sound(state: &AppState) -> bool {
 struct FieldKey {
     mood: Mood,
     light: bool,
-    /// The video's color.
-    spill: Option<[u8; 3]>,
-}
-
-impl FieldKey {
-    fn new(mood: Mood, light: bool, spill: Option<[u8; 3]>) -> Self {
-        Self {
-            mood,
-            light,
-            spill: spill.filter(|_| mood.takes_spill()),
-        }
-    }
 }
 
 /// Colors from the faintest light to the strongest, as sRGB hex.
@@ -311,147 +290,74 @@ struct Shape {
     seed: f32,
     dark: [Ramp; 2],
     light: [Ramp; 2],
-    /// Strength of the dark colors.
-    gain: f32,
     /// Full strength is measured under the video only (from y 630 down).
     below_video: bool,
 }
 
-const DARK: f32 = 0.38;
 const RAMP_STOPS: [f32; 4] = [0.0, 0.35, 0.7, 1.0];
 
-const ORANGE: [Ramp; 2] = [
-    [0x110605, 0x300f07, 0x78290d, 0xbd4c12],
-    [0x10060a, 0x300d12, 0x6c1d1a, 0xa03a1c],
+/// Silver light on near-black: barely there at its faintest, a cold gray at its strongest.
+const COLD: [Ramp; 2] = [
+    [0x06080b, 0x06090c, 0x080b10, 0x0a0f14],
+    [0x06080b, 0x06080c, 0x07090d, 0x090c11],
 ];
-const TEAL: [Ramp; 2] = [
-    [0x061319, 0x08303c, 0x0b5a68, 0x12788a],
-    [0x071022, 0x0b2449, 0x104479, 0x17609a],
+const COLD_RED: [Ramp; 2] = [
+    [0x06080b, 0x0d090c, 0x1a0b0f, 0x2c0e13],
+    [0x06080b, 0x0a090d, 0x140b10, 0x210d13],
 ];
-const CALL_BLUE: [Ramp; 2] = [
-    [0x080c1a, 0x10204a, 0x1b4196, 0x2a62d2],
-    [0x07101c, 0x0c2744, 0x134a7a, 0x1c6aa8],
-];
-const BLUE: [Ramp; 2] = [
-    [0x070a12, 0x0f1c38, 0x1d3f78, 0x3568b8],
-    [0x060d14, 0x0c2436, 0x16476a, 0x2873a4],
-];
-const GREEN: [Ramp; 2] = [
-    [0x06120c, 0x0b2a1a, 0x135032, 0x1d7348],
-    [0x06141a, 0x0b2a2e, 0x114a48, 0x186a5c],
-];
-const RED: [Ramp; 2] = [
-    [0x110508, 0x330b14, 0x7a1826, 0xb92c38],
-    [0x0e0510, 0x2a0c1c, 0x5c1630, 0x94253e],
-];
-
-const PALE_TEAL: [Ramp; 2] = [
-    [0xe7f0f1, 0xd4e8eb, 0xbbdfe5, 0xa2d6de],
-    [0xe8eef4, 0xd5e3f0, 0xbdd5ea, 0xa6c8e5],
-];
-const PALE_BLUE: [Ramp; 2] = [
-    [0xe9eef4, 0xd9e4f2, 0xc1d4ef, 0xa9c5ec],
-    [0xe7eff3, 0xd4e6ee, 0xbddbe9, 0xa5cfe3],
-];
-const PALE_GREEN: [Ramp; 2] = [
-    [0xe9f0ec, 0xd8e9df, 0xbfe2cc, 0xa5dab8],
-    [0xe6eff1, 0xd3e7e9, 0xbbe0de, 0xa2d8cf],
-];
-/// Saving and saved: greener than the mint that stands behind the edit.
-const PALE_LEAF: [Ramp; 2] = [
-    [0xe8f2e6, 0xd2ead0, 0xb3deb2, 0x97d198],
-    [0xe6f1ea, 0xcee8d8, 0xaedcc2, 0x92d0aa],
+const PALE: [Ramp; 2] = [
+    [0xf1f4f7, 0xe9eef3, 0xdde6ee, 0xcfdbe6],
+    [0xf1f4f7, 0xebeff3, 0xe1e8ee, 0xd6dfe8],
 ];
 const PALE_RED: [Ramp; 2] = [
-    [0xf3eceb, 0xf2dddc, 0xf1c8c8, 0xf0b3b4],
-    [0xf2ecec, 0xefdcdc, 0xecc6c9, 0xe9b1b6],
+    [0xf3f1f3, 0xf3e6e8, 0xf2d6d8, 0xf0c3c5],
+    [0xf2f1f4, 0xf1e7ea, 0xeedadd, 0xebcacf],
 ];
+/// What lies behind a film that plays: the plain ground, with no light on it.
+const GROUND_DARK: u32 = 0x06080b;
+const GROUND_LIGHT: u32 = 0xeef1f5;
 
-/// How much of a mood's own dim color lies everywhere in the editor and Settings, so the field
-/// runs on behind the video and is nowhere black.
-const AIR: f32 = 0.34;
-/// How much of the video's color the whole dark field takes, and the whole light one.
-const SPILL_DARK: f32 = 0.05;
-const SPILL_LIGHT: f32 = 0.1;
-/// A dark field this bright takes no more of the video's color, so white words stay readable.
-const SPILL_FULL: f32 = 0.05;
-
-/// The dim blue air over Home's dark light (its rain picture's own average color).
-const HOME_AIR: u32 = 0x061119;
-
-/// Where the light of each mood lies. `None`: Play has no ribbon, only the film's own color.
-fn shape(mood: Mood, light: bool) -> Option<Shape> {
-    let shape = |path, seed, dark, light| Shape {
+/// Where the light of each mood lies. `None`: Play has none, so nothing pulls
+/// the eye off the film.
+fn shape(mood: Mood) -> Option<Shape> {
+    let shape = |path, seed| Shape {
         path,
         seed,
-        dark,
-        light,
-        gain: DARK,
+        dark: COLD,
+        light: PALE,
         below_video: false,
     };
-    // On the light theme the edit stands on one mint field, as in the design; what kino does is
-    // then told by the words and by the shades below for sound, questions, saving and problems.
-    if light && matches!(mood, Mood::Draft | Mood::Cut | Mood::Team) {
-        return Some(shape(
-            &[
-                [0., 900., 130., 0.5],
-                [560., 860., 130., 0.7],
-                [1050., 850., 130., 0.75],
-                [1310., 620., 130., 0.6],
-                [1330., 330., 130., 0.6],
-                [1270., 110., 140., 1.0],
-            ],
-            5.2,
-            ORANGE,
-            PALE_GREEN,
-        ));
-    }
     Some(match mood {
-        Mood::Home => Shape {
-            gain: DARK * 0.9,
-            ..shape(
-                &[
-                    [-60., 960., 150., 0.5],
-                    [420., 930., 150., 0.8],
-                    [760., 900., 170., 1.0],
-                    [1150., 930., 150., 0.75],
-                    [1500., 960., 140., 0.5],
-                ],
-                1.3,
-                BLUE,
-                PALE_BLUE,
-            )
-        },
-        Mood::Line => Shape {
-            gain: DARK * 0.9,
-            ..shape(
-                &[
-                    [-60., 560., 160., 0.45],
-                    [400., 520., 200., 0.75],
-                    [720., 500., 250., 1.0],
-                    [1040., 520., 200., 0.75],
-                    [1500., 560., 160., 0.45],
-                ],
-                1.3,
-                BLUE,
-                PALE_BLUE,
-            )
-        },
-        Mood::Tools => Shape {
-            gain: DARK * 0.9,
-            ..shape(
-                &[
-                    [-60., 960., 130., 0.3],
-                    [420., 640., 200., 0.7],
-                    [720., 600., 230., 1.0],
-                    [1050., 640., 200., 0.7],
-                    [1500., 960., 130., 0.3],
-                ],
-                1.3,
-                BLUE,
-                PALE_BLUE,
-            )
-        },
+        Mood::Home => shape(
+            &[
+                [-60., 960., 150., 0.5],
+                [420., 930., 150., 0.8],
+                [760., 900., 170., 1.0],
+                [1150., 930., 150., 0.75],
+                [1500., 960., 140., 0.5],
+            ],
+            1.3,
+        ),
+        Mood::Line => shape(
+            &[
+                [-60., 560., 160., 0.45],
+                [400., 520., 200., 0.75],
+                [720., 500., 250., 1.0],
+                [1040., 520., 200., 0.75],
+                [1500., 560., 160., 0.45],
+            ],
+            1.3,
+        ),
+        Mood::Tools => shape(
+            &[
+                [-60., 960., 130., 0.3],
+                [420., 640., 200., 0.7],
+                [720., 600., 230., 1.0],
+                [1050., 640., 200., 0.7],
+                [1500., 960., 130., 0.3],
+            ],
+            1.3,
+        ),
         Mood::Draft => shape(
             &[
                 [60., 860., 110., 1.0],
@@ -461,8 +367,6 @@ fn shape(mood: Mood, light: bool) -> Option<Shape> {
                 [1290., 150., 150., 0.95],
             ],
             2.6,
-            ORANGE,
-            PALE_GREEN,
         ),
         Mood::Cut => Shape {
             below_video: true,
@@ -476,8 +380,6 @@ fn shape(mood: Mood, light: bool) -> Option<Shape> {
                     [1280., 130., 130., 0.8],
                 ],
                 0.4,
-                ORANGE,
-                PALE_GREEN,
             )
         },
         Mood::Team => shape(
@@ -490,8 +392,6 @@ fn shape(mood: Mood, light: bool) -> Option<Shape> {
                 [1290., 130., 130., 0.8],
             ],
             0.4,
-            ORANGE,
-            PALE_GREEN,
         ),
         Mood::Mix => Shape {
             below_video: true,
@@ -505,8 +405,6 @@ fn shape(mood: Mood, light: bool) -> Option<Shape> {
                     [1290., 90., 150., 0.75],
                 ],
                 2.1,
-                TEAL,
-                PALE_TEAL,
             )
         },
         Mood::Pick => shape(
@@ -518,8 +416,6 @@ fn shape(mood: Mood, light: bool) -> Option<Shape> {
                 [1290., 320., 170., 1.0],
             ],
             3.3,
-            BLUE,
-            PALE_BLUE,
         ),
         Mood::Wait => Shape {
             below_video: true,
@@ -532,8 +428,6 @@ fn shape(mood: Mood, light: bool) -> Option<Shape> {
                     [1330., 90., 150., 0.6],
                 ],
                 3.3,
-                CALL_BLUE,
-                PALE_BLUE,
             )
         },
         Mood::Save => shape(
@@ -546,8 +440,6 @@ fn shape(mood: Mood, light: bool) -> Option<Shape> {
                 [1290., 130., 150., 0.85],
             ],
             5.2,
-            GREEN,
-            PALE_LEAF,
         ),
         Mood::Done => Shape {
             below_video: true,
@@ -561,22 +453,22 @@ fn shape(mood: Mood, light: bool) -> Option<Shape> {
                     [1270., 110., 140., 1.0],
                 ],
                 5.2,
-                GREEN,
-                PALE_LEAF,
             )
         },
-        Mood::Stop => shape(
-            &[
-                [330., 960., 120., 0.12],
-                [1000., 900., 110., 0.25],
-                [1300., 840., 130., 0.4],
-                [1290., 330., 170., 1.0],
-                [1330., 90., 150., 0.6],
-            ],
-            3.3,
-            RED,
-            PALE_RED,
-        ),
+        Mood::Stop => Shape {
+            dark: COLD_RED,
+            light: PALE_RED,
+            ..shape(
+                &[
+                    [330., 960., 120., 0.12],
+                    [1000., 900., 110., 0.25],
+                    [1300., 840., 130., 0.4],
+                    [1290., 330., 170., 1.0],
+                    [1330., 90., 150., 0.6],
+                ],
+                3.3,
+            )
+        },
         Mood::Set => shape(
             &[
                 [150., 900., 170., 0.35],
@@ -585,8 +477,6 @@ fn shape(mood: Mood, light: bool) -> Option<Shape> {
                 [1250., 240., 230., 0.8],
             ],
             3.9,
-            BLUE,
-            PALE_BLUE,
         ),
         Mood::Play => return None,
     })
@@ -596,12 +486,9 @@ fn linear(hex: u32) -> [f32; 3] {
     [16, 8, 0].map(|shift| (((hex >> shift) & 0xff) as f32 / 255.0).powf(2.2))
 }
 
-fn linear_rgb(rgb: [u8; 3]) -> [f32; 3] {
-    rgb.map(|v| (f32::from(v) / 255.0).powf(2.2))
-}
-
+#[cfg(test)]
 fn luminance(c: [f32; 3]) -> f32 {
-    c[0] * LUMA[0] + c[1] * LUMA[1] + c[2] * LUMA[2]
+    c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722
 }
 
 /// `a` moved toward `b` by `t`.
@@ -612,11 +499,6 @@ fn blend(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
 fn smooth(v: f32) -> f32 {
     let v = v.clamp(0.0, 1.0);
     v * v * (3.0 - 2.0 * v)
-}
-
-fn smoother(v: f32) -> f32 {
-    let v = v.clamp(0.0, 1.0);
-    v * v * v * (v * (6.0 * v - 15.0) + 10.0)
 }
 
 /// Bends the space, so no light is a straight band.
@@ -689,72 +571,21 @@ fn drift(x: f32, y: f32, seed: f32) -> f32 {
 
 /// The mood's light on every grid point, in linear color.
 fn field(mood: Mood, light: bool) -> Vec<[f32; 3]> {
-    let Some(shape) = shape(mood, light) else {
-        return vec![linear(if light { 0xeceeed } else { 0x0c0d0e }); GRID_W * GRID_H];
+    let Some(shape) = shape(mood) else {
+        let ground = if light { GROUND_LIGHT } else { GROUND_DARK };
+        return vec![linear(ground); GRID_W * GRID_H];
     };
     let [near, far] = if light { shape.light } else { shape.dark }.map(|ramp| ramp.map(linear));
-    let gain = if light { 1.0 } else { shape.gain };
-    let air = match mood {
-        Mood::Home | Mood::Line | Mood::Tools if !light => linear(HOME_AIR).map(|v| v * 0.62),
-        _ if !light => blend(near[1], far[1], 0.5).map(|v| v * AIR),
-        _ => [0.0; 3],
-    };
     grid()
         .zip(ribbon(&shape))
         .map(|((x, y), v)| {
-            let color = blend(
+            blend(
                 ramp_color(&near, v),
                 ramp_color(&far, v),
                 drift(x, y, shape.seed),
-            );
-            // The air fills the dark parts; the brightest spots stay as they are for the words.
-            std::array::from_fn(|i| color[i] * gain + air[i] * (1.0 - v))
+            )
         })
         .collect()
-}
-
-/// Tints the field with the video's color: a little in the editor, more while the film plays.
-fn spill(colors: &mut [[f32; 3]], key: &FieldKey) {
-    let Some(rgb) = key.spill else {
-        return;
-    };
-    let mut tint = linear_rgb(rgb);
-    let mut amount = 1.0;
-    if key.light {
-        // On the light theme only the hue reaches the field, never the picture's darkness: a
-        // dark picture gives little of it instead of washing the field to white.
-        let top = tint.iter().copied().fold(0.0, f32::max);
-        if top < 0.004 {
-            return;
-        }
-        amount = smooth(top / 0.08);
-        tint = tint.map(|v| 0.5 + 0.5 * v / top);
-    } else {
-        // A bright video must not take white words in a box under 7:1.
-        let bright = luminance(tint);
-        let most = 0.11;
-        if bright > most {
-            tint = tint.map(|v| v * most / bright);
-        }
-    }
-    for ((x, y), color) in grid().zip(colors) {
-        if key.mood == Mood::Play {
-            let across = 0.8 + 0.2 * drift(x, y, 3.9);
-            let glow = across * (0.45 + 0.55 * (-((y - 470.0) / 360.0).powi(2)).exp());
-            *color = if key.light {
-                blend(*color, tint, 0.5 * glow * amount)
-            } else {
-                std::array::from_fn(|i| color[i] * 0.5 + tint[i] * 0.42 * glow)
-            };
-            continue;
-        }
-        *color = if key.light {
-            blend(*color, tint, SPILL_LIGHT * amount)
-        } else {
-            let room = 1.0 - (luminance(*color) / SPILL_FULL).min(1.0);
-            std::array::from_fn(|i| color[i] + tint[i] * SPILL_DARK * room)
-        };
-    }
 }
 
 /// Fixed grain of about one level, the same on every picture: dark ramps show no bands, and the
@@ -771,8 +602,7 @@ fn grain(x: usize, y: usize) -> f32 {
 
 /// One field picture as opaque BGRA pixels, `FIELD_W` by `FIELD_H`.
 fn paint(key: &FieldKey) -> Vec<u8> {
-    let mut colors = field(key.mood, key.light);
-    spill(&mut colors, key);
+    let colors = field(key.mood, key.light);
     // Encoded before the blend: the blend then needs no power function for each pixel.
     let levels: Vec<[f32; 3]> = colors
         .iter()
@@ -904,7 +734,7 @@ pub enum Edge {
 /// scrolls under it fades out instead of being cut. Put it last in a `relative` box. It takes no
 /// clicks. `strength` (0 to 1) is 0 where nothing is hidden behind the edge.
 pub fn soft_edge(edge: Edge, depth: f32, strength: f32) -> Div {
-    const STEPS: usize = 14;
+    const STEPS: usize = 24;
     let across = div().absolute();
     let mut strip = match edge {
         Edge::Top => across.top_0().left_0().right_0().h(px(depth)),
@@ -960,7 +790,6 @@ fn light_here((image, alpha): &(Arc<RenderImage>, f32)) -> Div {
 /// The light behind the window: the mood asked for, the pictures kept, and the fade that runs.
 pub struct LightField {
     mood: Mood,
-    spill: Option<[u8; 3]>,
     /// The newest used last.
     kept: Vec<FieldPicture>,
     stack: FadeStack<FieldPicture>,
@@ -983,7 +812,6 @@ impl LightField {
     pub fn new() -> Self {
         Self {
             mood: Mood::Home,
-            spill: None,
             kept: Vec::new(),
             stack: FadeStack { items: Vec::new() },
             job: None,
@@ -1077,20 +905,6 @@ impl LightField {
         self.mood = mood;
     }
 
-    /// The video's own color (`spill_color` of its shown frame), or `None` with no video. A shift
-    /// of one step keeps the color, so a frame on the line between two steps does not flicker.
-    pub fn set_spill(&mut self, rgb: Option<[u8; 3]>) {
-        if let (Some(old), Some(new)) = (self.spill, rgb)
-            && old
-                .iter()
-                .zip(new)
-                .all(|(a, b)| a.abs_diff(b) <= SPILL_STEP)
-        {
-            return;
-        }
-        self.spill = rgb;
-    }
-
     /// The light over the full window: the root's first child. Call it on every draw; it asks for
     /// frames only while it fades, and redraws the view `cx` belongs to when a picture is ready.
     pub fn layer<V: 'static>(
@@ -1100,7 +914,10 @@ impl LightField {
         cx: &mut Context<V>,
     ) -> AnyElement {
         let light = theme.mode == ThemeMode::Light;
-        let wanted = FieldKey::new(self.mood, light, self.spill);
+        let wanted = FieldKey {
+            mood: self.mood,
+            light,
+        };
         let length = if motion_reduced(cx) {
             REDUCED_FADE
         } else {
@@ -1204,94 +1021,11 @@ impl LightField {
     }
 }
 
-/// The step `spill_color` rounds to.
-const SPILL_STEP: u8 = 16;
-
-/// The average color of a frame's right and bottom edge, in steps of 16 levels. Reads under 800
-/// pixels whatever the frame's size.
-pub fn spill_color(rgba: &[u8], w: usize, h: usize) -> [u8; 3] {
-    const ALONG: usize = 64;
-    const DEEP: usize = 6;
-    if w == 0 || h == 0 || rgba.len() < w * h * 4 {
-        return [0; 3];
-    }
-    let depth = (w as f32 * SPILL_DEEP).min(h as f32).max(1.0) as usize;
-    let mut sum = [0.0_f32; 3];
-    let mut add = |x: usize, y: usize| {
-        let at = (y.min(h - 1) * w + x.min(w - 1)) * 4;
-        for (total, v) in sum.iter_mut().zip(&rgba[at..at + 3]) {
-            // Squares stand in for linear light.
-            *total += f32::from(*v) * f32::from(*v);
-        }
-    };
-    for a in 0..ALONG {
-        for d in 0..DEEP {
-            let back = (d * depth + depth / 2) / DEEP;
-            add((w - 1).saturating_sub(back), (a * h + h / 2) / ALONG);
-            add((a * w + w / 2) / ALONG, (h - 1).saturating_sub(back));
-        }
-    }
-    let count = (2 * ALONG * DEEP) as f32;
-    sum.map(|v| {
-        let step = f32::from(SPILL_STEP);
-        (((v / count).sqrt() / step).round() * step) as u8
-    })
-}
-
-/// How far the lower part of a frame has faded, for the saved film: its words stand on the light
-/// there. Everywhere else a frame is always whole. In steps of 1/24, so a film that settles makes
-/// a few pictures and not one per frame.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct StageFade {
-    /// 0 = whole, `StageFade::STEPS` = the saved film.
-    pub foot: u8,
-}
-
-impl StageFade {
-    pub const STEPS: u8 = 24;
-
-    /// The step for a share of 0 to 1.
-    pub fn step(share: f32) -> u8 {
-        (share.clamp(0.0, 1.0) * f32::from(Self::STEPS)).round() as u8
-    }
-
-    /// Fades the lower part of `rgba` (any order, alpha last).
-    pub fn apply(self, rgba: &mut [u8], w: usize, h: usize) {
-        if self.foot == 0 || w == 0 || h == 0 || rgba.len() < w * h * 4 {
-            return;
-        }
-        let foot = f32::from(self.foot) / f32::from(Self::STEPS);
-        let rows = h as f32;
-        let clear = rows * (1.0 - 0.23 * foot);
-        let whole = rows * (1.0 - 0.41 * foot);
-        for y in (whole as usize)..h {
-            let k = smoother(((clear - y as f32 - 0.5) / (clear - whole).max(1.0)).clamp(0.0, 1.0));
-            fade_row(rgba, w, y, (k * 255.0).round() as u8);
-        }
-    }
-}
-
-fn fade_row(rgba: &mut [u8], w: usize, y: usize, k: u8) {
-    for px in rgba[y * w * 4..(y + 1) * w * 4].as_chunks_mut::<4>().0 {
-        px[3] = scale_alpha(px[3], k);
-    }
-}
-
-/// `alpha * k / 255`, rounded.
-fn scale_alpha(alpha: u8, k: u8) -> u8 {
-    let v = u16::from(alpha) * u16::from(k) + 128;
-    ((v + (v >> 8)) >> 8) as u8
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::state::{ActiveRender, RenderDoneCard, SettingsSection, WorkStep};
     use kino_agent::swarm::{SwarmSession, SwarmWorkerState};
-
-    fn key(mood: Mood, light: bool, spill: Option<[u8; 3]>) -> FieldKey {
-        FieldKey::new(mood, light, spill)
-    }
 
     /// Contrast of `ink` on the field color `spot` with boxes of `fills` in between, one on the
     /// other. The graphics card mixes a box in as encoded values, so this does too.
@@ -1307,10 +1041,10 @@ mod tests {
         a.max(b) / a.min(b)
     }
 
-    /// Every mood, in both themes, over any video, on the bare field and in every box that holds
+    /// Every mood, in both themes, on the bare field and in every box that holds
     /// words, also with macOS "Increase contrast" and "Reduce transparency".
     #[test]
-    fn text_keeps_its_contrast_on_every_mood_whatever_the_video_shows() {
+    fn text_keeps_its_contrast_on_every_mood() {
         let mut low = Vec::new();
         for (mood, light) in Mood::ALL.into_iter().flat_map(|m| [(m, false), (m, true)]) {
             let mode = if light {
@@ -1318,41 +1052,34 @@ mod tests {
             } else {
                 ThemeMode::Dark
             };
-            let bare = field(mood, light);
-            for video in [None, Some([240; 3]), Some([240, 32, 16]), Some([0; 3])] {
-                let mut colors = bare.clone();
-                spill(&mut colors, &key(mood, light, video));
-                // The spot where the theme's ink stands out least: the brightest one behind
-                // white words, the darkest one behind black words.
-                let spot = colors
-                    .into_iter()
-                    .map(|c| (luminance(c) * if light { -1.0 } else { 1.0 }, c))
-                    .max_by(|a, b| a.0.total_cmp(&b.0))
-                    .expect("a field")
-                    .1;
-                for (solid, strong) in [(false, false), (false, true), (true, false)] {
-                    let theme = KinoTheme::for_mode(mode, solid).with_contrast(strong);
-                    let boxes = theme.boxes;
-                    let marker = crate::cinema::marker_fill(
-                        gpui::rgb(crate::cinema::REST_GLOW).into(),
-                        &theme,
-                    );
-                    let stacks: [(&str, &[gpui::Hsla]); 7] = [
-                        ("field", &[]),
-                        ("soft", &[boxes.soft]),
-                        ("shade", &[boxes.shade]),
-                        ("veil", &[boxes.veil]),
-                        ("marker", &[boxes.shade, marker]),
-                        ("bubble", &[boxes.bubble]),
-                        ("sheet", &[boxes.sheet]),
-                    ];
-                    for (name, fills) in stacks {
-                        let contrast = contrast_on(spot, fills, theme.fg0);
-                        if contrast < 7.0 {
-                            low.push(format!(
-                                "{mood:?} {mode:?} {video:?} {name} solid={solid} strong={strong}: {contrast:.2}"
-                            ));
-                        }
+            let colors = field(mood, light);
+            // The spot where the theme's ink stands out least: the brightest one behind
+            // white words, the darkest one behind black words.
+            let spot = colors
+                .into_iter()
+                .map(|c| (luminance(c) * if light { -1.0 } else { 1.0 }, c))
+                .max_by(|a, b| a.0.total_cmp(&b.0))
+                .expect("a field")
+                .1;
+            for (solid, strong) in [(false, false), (false, true), (true, false)] {
+                let theme = KinoTheme::for_mode(mode, solid).with_contrast(strong);
+                let boxes = theme.boxes;
+                let marker = crate::cinema::marker_fill(crate::cinema::rest_glow(&theme), &theme);
+                let stacks: [(&str, &[gpui::Hsla]); 7] = [
+                    ("field", &[]),
+                    ("soft", &[boxes.soft]),
+                    ("shade", &[boxes.shade]),
+                    ("veil", &[boxes.veil]),
+                    ("marker", &[boxes.shade, marker]),
+                    ("bubble", &[boxes.bubble]),
+                    ("sheet", &[boxes.sheet]),
+                ];
+                for (name, fills) in stacks {
+                    let contrast = contrast_on(spot, fills, theme.fg0);
+                    if contrast < 7.0 {
+                        low.push(format!(
+                            "{mood:?} {mode:?} {name} solid={solid} strong={strong}: {contrast:.2}"
+                        ));
                     }
                 }
             }
@@ -1541,36 +1268,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn small_color_changes_keep_the_spill() {
-        let (w, h) = (320, 180);
-        let frame = |right: [u8; 3]| -> Vec<u8> {
-            (0..w * h)
-                .flat_map(|_| [right[0], right[1], right[2], 255])
-                .collect()
-        };
-        assert_eq!(spill_color(&frame([64, 32, 0]), w, h), [64, 32, 0]);
-        let mut light = LightField::new();
-        light.set_spill(Some(spill_color(&frame([72, 32, 0]), w, h)));
-        let first = light.spill;
-        light.set_spill(Some(spill_color(&frame([71, 33, 0]), w, h)));
-        assert_eq!(light.spill, first, "one step is no change");
-        light.set_spill(Some(spill_color(&frame([200, 33, 0]), w, h)));
-        assert_ne!(light.spill, first);
-    }
-
-    #[test]
-    fn a_frame_stays_whole_and_only_the_saved_film_loses_its_foot() {
-        let (w, h) = (224, 126);
-        let mut px = vec![255_u8; w * h * 4];
-        StageFade::default().apply(&mut px, w, h);
-        assert!(px.iter().all(|v| *v == 255));
-        let foot = StageFade::STEPS;
-        StageFade { foot }.apply(&mut px, w, h);
-        assert_eq!(px[3], 255);
-        assert_eq!(px[w * h * 4 - 1], 0);
-    }
-
     /// Run by hand: `KINO_FIELD_OUT=<dir> cargo test -p kino-ui --lib light_field -- --ignored
     /// --nocapture` writes every mood as a PNG and prints times and contrasts.
     #[test]
@@ -1581,7 +1278,7 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("folder");
         for light in [false, true] {
             for mood in Mood::ALL {
-                let key = key(mood, light, Some([16, 48, 32]));
+                let key = FieldKey { mood, light };
                 let began = Instant::now();
                 let mut pixels = paint(&key);
                 let took = began.elapsed();
@@ -1599,12 +1296,5 @@ mod tests {
                 println!("{name}: {took:?}");
             }
         }
-        let (w, h) = (1920, 1080);
-        let frame = vec![200_u8; w * h * 4];
-        let began = Instant::now();
-        for _ in 0..50 {
-            std::hint::black_box(spill_color(&frame, w, h));
-        }
-        println!("spill_color 1920x1080: {:?}", began.elapsed() / 50);
     }
 }

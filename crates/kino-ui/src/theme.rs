@@ -269,7 +269,7 @@ impl BoxFills {
         let [soft, shade, veil, marker, bubble, sheet] =
             match (mode.is_dark(), reduce_transparency, increase_contrast) {
                 (true, true, false) => [
-                    0x262c30ff, 0x14181aff, 0x202629ff, 0x3a4246ff, 0x262c30ff, 0x101314ff,
+                    0x1c2229ff, 0x0c1117ff, 0x0c1117ff, 0x39424cff, 0x1c2229ff, 0x0c1117ff,
                 ],
                 (true, true, true) => [
                     0x000000ff, 0x000000ff, 0x000000ff, 0x33393cff, 0x000000ff, 0x000000ff,
@@ -278,16 +278,16 @@ impl BoxFills {
                     0x00000080, 0x000000a6, 0x00000080, 0xffffff33, 0x00000080, 0x050708fa,
                 ],
                 (true, false, false) => [
-                    0xffffff1c, 0x00000052, 0xffffff1c, 0xffffff34, 0xffffff1c, 0x0c1012f2,
+                    0xc9d8e814, 0x0c1117f2, 0x0c1117f2, 0xd6e4f238, 0xc9d8e81c, 0x0c1117fa,
                 ],
                 (false, true, _) => [
-                    0xffffffff, 0xffffffff, 0xf5faf8ff, 0xcfe4dcff, 0xffffffff, 0xffffffff,
+                    0xe2e8eeff, 0xe6ebf0ff, 0xffffffff, 0xffffffff, 0xe2e8eeff, 0xffffffff,
                 ],
                 (false, false, true) => [
-                    0xffffffd9, 0xffffffe6, 0xffffffcc, 0xcfe4dcff, 0xffffffe6, 0xfffffffc,
+                    0xffffffd9, 0xffffffe6, 0xffffffcc, 0xd3dee8ff, 0xffffffe6, 0xfffffffc,
                 ],
                 (false, false, false) => [
-                    0xffffff8c, 0xffffff99, 0xffffff73, 0xffffffd9, 0xffffff94, 0xf7fbf9f5,
+                    0x2233451a, 0xffffffb3, 0xffffffb3, 0x22334524, 0x22334518, 0xf8fafcfa,
                 ],
             }
             .map(hexa);
@@ -519,9 +519,9 @@ impl KinoTheme {
     pub fn over_picture(mut self) -> Self {
         if !self.reduce_transparency {
             let fill = hexa(if self.mode.is_dark() {
-                0x0b0d0ec4
+                0x0b1015d1
             } else {
-                0xf7fbf9cc
+                0xf6f9fccc
             });
             let boxes = &mut self.boxes;
             (boxes.soft, boxes.shade, boxes.veil, boxes.bubble) = (fill, fill, fill, fill);
@@ -552,31 +552,73 @@ impl KinoTheme {
         self.dock_pill_active = self.boxes.bubble;
     }
 
-    /// The matte look in the light theme: near-black ink on the pale field, no outlines. The four
-    /// `bg` surfaces are for the few places that must be solid.
+    /// The light theme: near-black ink on a cold pale ground, no outlines. The four `bg` surfaces
+    /// are for the few places that must be solid.
     fn apply_matte_light(&mut self) {
-        self.bg0 = hex(0xf6f6f7);
-        self.well = hex(0xededee);
-        self.bg1 = hex(0xfcfcfd);
+        self.bg0 = hex(0xf3f5f7);
+        self.well = hex(0xebeef0);
+        self.bg1 = hex(0xfbfcfd);
         self.bg2 = hex(0xffffff);
-        self.apply_field_inks(hex(0x0b1614));
-        self.accent = hex(0x1264d8);
-        self.bar = hex(0x77777d);
-        self.bar_active = hex(0x3c3c42);
-        self.stage_plain_bg = hex(0xf6f6f7);
+        self.apply_field_inks(hex(0x0a0f14));
+        self.bar = hex(0x6d767f);
+        self.bar_active = hex(0x2c343c);
+        self.stage_plain_bg = self.bg0;
+        self.apply_silver(hex(0x22303e), hex(0xffffff));
+        self.err = hex(0xb3261e);
+        (self.sapphire_top, self.sapphire_bottom) = (hex(0xffffff), hex(0xe6ecf2));
+        self.agent_palette = [0xb9c9d8, 0xd3dee8, 0x9fb3c6, 0xe4ebf2].map(hex);
     }
 
-    /// The matte look in the dark theme: white ink on the dark field, no outlines.
+    /// The dark theme: white ink and silver light on near-black, no outlines.
     fn apply_matte_dark(&mut self) {
-        self.bg0 = hex(0x0c0c0d);
-        self.well = hex(0x101011);
-        self.bg1 = hex(0x151516);
-        self.bg2 = hex(0x1b1b1d);
+        self.bg0 = hex(0x06080b);
+        self.well = hex(0x080a0c);
+        self.bg1 = hex(0x0d0f12);
+        self.bg2 = hex(0x14171a);
         self.apply_field_inks(hex(0xffffff));
-        self.accent = hex(0x4c9dff);
-        self.bar = hex(0x4a4a4f);
-        self.bar_active = hex(0xa0a0a6);
-        self.stage_plain_bg = hex(0x0c0c0d);
+        self.bar = hex(0x3b444d);
+        self.bar_active = hex(0x9caab8);
+        self.stage_plain_bg = self.bg0;
+        self.apply_silver(hex(0xe8f1fa), hex(0x0b1015));
+        self.err = hex(0xff6b61);
+        (self.sapphire_top, self.sapphire_bottom) = (hex(0x1a222b), hex(0x0d1217));
+        self.agent_palette = [0xe6eef6, 0xb8c8d8, 0x93a7bb, 0xcfd6dd].map(hex);
+    }
+
+    /// One accent, `silver` with `on` for words over it, in place of the blue, green and orange of
+    /// the older look. What kino does is told by words and by light; only trouble keeps a color.
+    fn apply_silver(&mut self, silver: Hsla, on: Hsla) {
+        (self.accent, self.on_accent) = (silver, on);
+        (self.ok, self.yellow, self.on_yellow) = (silver, silver, on);
+        (self.needs_orange, self.on_needs_orange) = (silver, on);
+        (self.solid, self.on_solid) = (silver, on);
+        (self.sapphire_ink, self.lock_ink, self.redo_ink) = (self.fg0, self.fg0, self.fg0);
+        self.dock_pill_active = silver.opacity(0.2);
+        let (rim, glow) = (silver.opacity(0.4), silver.opacity(0.25));
+        let (top, bottom) = (self.bg2, self.bg1);
+        (self.sapphire_rim, self.sapphire_glow) = (rim, glow);
+        (self.lock_top, self.lock_bottom) = (top, bottom);
+        (self.lock_rim, self.lock_glow) = (rim, glow);
+        (self.redo_top, self.redo_bottom) = (top, bottom);
+        (self.redo_rim, self.redo_glow) = (rim, glow);
+        let sheen = silver.opacity(0.2);
+        (self.auro_sapphire_top, self.auro_sapphire_bottom) = (top, bottom);
+        (self.auro_sapphire_pool, self.auro_sapphire_sheen) = (glow, sheen);
+        self.auro_sapphire_rim = rim;
+        (self.auro_seaglass_top, self.auro_seaglass_bottom) = (top, bottom);
+        (self.auro_seaglass_pool, self.auro_seaglass_sheen) = (glow, sheen);
+        self.auro_seaglass_rim = rim;
+        (self.auro_tungsten_top, self.auro_tungsten_bottom) = (top, bottom);
+        (self.auro_tungsten_pool, self.auro_tungsten_sheen) = (glow, sheen);
+        self.auro_tungsten_rim = rim;
+        (self.lens_sapphire_top, self.lens_sapphire_bottom) = (top, bottom);
+        (self.lens_sapphire_caustic, self.lens_sapphire_rim) = (glow, rim);
+        (self.cta_cobalt_bg, self.cta_cobalt_bottom) = (top, bottom);
+        (self.cta_cobalt_border, self.cta_cobalt_fg) = (rim, self.fg0);
+        (self.cta_sapphire_bg, self.cta_sapphire_bottom) = (top, bottom);
+        (self.cta_sapphire_border, self.cta_sapphire_fg) = (rim, self.fg0);
+        (self.cta_slate_bg, self.cta_slate_bottom) = (top, bottom);
+        (self.cta_slate_border, self.cta_slate_fg) = (rim, self.fg0);
     }
 
     /// Words on the light: one ink, a little lighter where something matters less, never a dim
@@ -1402,21 +1444,20 @@ mod tests {
     }
 
     #[test]
-    fn fixed_ink_tokens_never_flip_across_themes() {
-        let dark = KinoTheme::dark();
-        let light = KinoTheme::light();
-        let expected_ink = hex(0x121212);
-
-        assert_eq!(dark.on_yellow, expected_ink);
-        assert_eq!(light.on_yellow, expected_ink);
-        assert_eq!(dark.on_who, expected_ink);
-        assert_eq!(light.on_who, expected_ink);
-        assert_eq!(dark.yellow, hex(KinoTheme::YELLOW_HEX));
-        assert_eq!(light.yellow, hex(KinoTheme::YELLOW_HEX));
-        assert_eq!(light.voice, expected_ink);
-        assert_eq!(light.voice_bg, hex(KinoTheme::YELLOW_HEX));
-        assert_eq!(dark.voice, hex(KinoTheme::YELLOW_HEX));
-        assert_eq!(dark.voice_bg.a, 0.0);
+    fn words_on_a_filled_accent_or_agent_read_in_both_themes() {
+        for theme in [KinoTheme::dark(), KinoTheme::light()] {
+            let on_agents = theme.agent_palette.map(|fill| (theme.on_who, fill));
+            let on_accents = [
+                (theme.on_accent, theme.accent),
+                (theme.on_yellow, theme.yellow),
+                (theme.on_solid, theme.solid),
+                (theme.on_needs_orange, theme.needs_orange),
+            ];
+            for (words, fill) in on_agents.into_iter().chain(on_accents) {
+                let ratio = contrast_ratio(words, fill);
+                assert!(ratio >= 4.5, "{words:?} on {fill:?}: {ratio:.2}");
+            }
+        }
     }
 
     #[test]
@@ -1428,7 +1469,8 @@ mod tests {
                     assert_eq!(surface.a, 1.0);
                     let c = gpui::Rgba::from(surface);
                     let spread = c.r.max(c.g).max(c.b) - c.r.min(c.g).min(c.b);
-                    assert!(spread < 0.02, "surface has a color tint: {c:?}");
+                    // Cool steel at most, never a color.
+                    assert!(spread < 0.04, "surface has a color tint: {c:?}");
                 }
             }
         }
@@ -1470,7 +1512,7 @@ mod tests {
         assert_eq!(Geometry::drawer_width_for_inner(1440.0), 320.0);
         assert_eq!(Geometry::drawer_width_for_inner(1120.0), 320.0);
         assert_eq!(Geometry::drawer_width_for_inner(2400.0), 440.0);
-        assert_eq!(Geometry::drawer_width_beside_film(1280.0, 800.0), 385.0);
+        assert_eq!(Geometry::drawer_width_beside_film(1280.0, 800.0), 388.0);
         assert_eq!(Geometry::drawer_width_beside_film(1440.0, 1000.0), 320.0);
         assert_eq!(Geometry::drawer_width_beside_film(1600.0, 500.0), 440.0);
         assert_eq!(Geometry::page_margin_for_width(1440.0), 20.0);

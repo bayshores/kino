@@ -12,7 +12,8 @@ use gpui::{
 
 /// The width over which the right edge fades out.
 pub const EDGE_FADE: f32 = 72.0;
-const EDGE_STEPS: usize = 9;
+/// Three pixels each: wider parts show as stripes on the light theme.
+const EDGE_STEPS: usize = 24;
 
 /// A box in the sheet: left, top, width, height.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -61,15 +62,34 @@ pub enum Mark {
     Picture {
         place: Place,
         within: Place,
-        radius: f32,
+        /// How round its left and its right corners are.
+        round: (f32, f32),
         image: Arc<RenderImage>,
     },
+    /// Light or shade that goes from one color into another, along `angle` (180 = downward).
+    Shade {
+        place: Place,
+        round: (f32, f32),
+        angle: f32,
+        colors: (Hsla, Hsla),
+    },
+}
+
+fn sides((left, right): (f32, f32)) -> Corners<Pixels> {
+    Corners {
+        top_left: px(left),
+        bottom_left: px(left),
+        top_right: px(right),
+        bottom_right: px(right),
+    }
 }
 
 impl Mark {
     fn place(&self) -> Place {
         match self {
-            Mark::Box { place, .. } | Mark::Words { place, .. } => *place,
+            Mark::Box { place, .. } | Mark::Words { place, .. } | Mark::Shade { place, .. } => {
+                *place
+            }
             Mark::Picture { within, .. } => *within,
         }
     }
@@ -128,19 +148,36 @@ impl Mark {
             Mark::Picture {
                 place,
                 within,
-                radius,
+                round,
                 image,
             } => {
                 let seen = within.at(origin).intersect(&place.at(origin));
                 let _ = window.paint_image(
                     seen,
                     cover(place.at(origin), image),
-                    Corners::all(px(*radius)),
+                    sides(*round),
                     image.clone(),
                     0,
                     false,
                 );
             }
+            Mark::Shade {
+                place,
+                round,
+                angle,
+                colors: (from, to),
+            } => window.paint_quad(gpui::quad(
+                place.at(origin),
+                sides(*round),
+                gpui::linear_gradient(
+                    *angle,
+                    gpui::linear_color_stop(*from, 0.0),
+                    gpui::linear_color_stop(*to, 1.0),
+                ),
+                px(0.0),
+                gpui::transparent_black(),
+                gpui::BorderStyle::Solid,
+            )),
         }
     }
 }

@@ -286,8 +286,8 @@ fn render_waveform_panel(
         ThemeMode::Light => hexa(0x69748866),
     };
     let beat_col = match theme.mode {
-        ThemeMode::Dark => hexa(0x58e4b5ee),
-        ThemeMode::Light => hexa(0x13885cee),
+        ThemeMode::Dark => hexa(0xffffffee),
+        ThemeMode::Light => hexa(0x0a0f14ee),
     };
     let baseline_col = match theme.mode {
         ThemeMode::Dark => hexa(0xffffff18),

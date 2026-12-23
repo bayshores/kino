@@ -160,7 +160,7 @@ where
         choice_row(id, spoken, ["Off", "On"], usize::from(on), theme)
             .compact()
             // Off keeps a plain marker, so a lit switch always means On.
-            .when(!on, |row| row.glow(hex(0x8b98ad)))
+            .when(!on, |row| row.glow(cinema::rest_glow(theme).opacity(0.5)))
             .on_pick(move |_, window, cx| on_pick(event.clone(), window, cx)),
     )
 }
@@ -1169,7 +1169,7 @@ where
 {
     const CARD_H: f32 = 144.0;
     const RADIUS: f32 = 14.0;
-    let glow = hex(0x5688ee);
+    let glow = cinema::rest_glow(theme);
     let cards = SHAPES.iter().map(|shape| {
         let picked = state.settings.export_aspect == shape.value;
         let on_pick = on_event.clone();
@@ -1187,7 +1187,7 @@ where
                     cx,
                 );
             });
-        let (words, light) = (ink(theme), if theme.mode.is_dark() { 0.62 } else { 0.4 });
+        let (words, light) = (ink(theme), if theme.mode.is_dark() { 0.22 } else { 0.3 });
         let ring = crate::motion::tween_on(
             ElementId::Name(SharedString::from(format!("{id}-ring"))),
             picked,

@@ -2,35 +2,23 @@
 
 use std::sync::Arc;
 
-use gpui::{
-    AnyElement, BoxShadow, Context, ImageId, RenderImage, Window, div, point, prelude::*, px,
-};
+use gpui::{AnyElement, BoxShadow, Context, RenderImage, Window, div, point, prelude::*, px};
 
 use super::KinoWorkspaceView;
-use crate::light_field::{MoodHold, StageFade, mood_of, shown_mood};
+use crate::light_field::{MoodHold, mood_of, shown_mood};
 use crate::stage::FILM_CORNER;
-use crate::stage_frames::{LitPicture, lit_picture};
 use crate::stage_word::{WORD_STAYS, WordsSaid};
 use crate::theme::KinoTheme;
 
-/// The stage's picture, kept until another picture takes its place.
-pub(super) struct Lit {
-    /// The picture it was made from: itself for a frame that was drawn for the stage.
-    of: ImageId,
-    fade: StageFade,
-    picture: LitPicture,
-}
-
-impl Lit {
-    pub fn new(of: ImageId, picture: LitPicture, fade: StageFade) -> Self {
-        Self { of, fade, picture }
-    }
-}
-
 /// The shadow under the film: a wide soft one and a close one, both without a color of their own.
 fn film_shadow(dark: bool) -> Vec<BoxShadow> {
-    let (wide, close) = if dark { (0.45, 0.25) } else { (0.2, 0.12) };
-    [(18.0, 60.0, wide), (2.0, 10.0, close)]
+    // On the pale theme it ends before the side panel, whose fades show the bare light.
+    let (wide, close) = if dark {
+        ((18.0, 60.0, 0.45), (2.0, 10.0, 0.25))
+    } else {
+        ((8.0, 16.0, 0.22), (2.0, 6.0, 0.12))
+    };
+    [wide, close]
         .map(|(down, blur, strength)| BoxShadow {
             color: gpui::black().opacity(strength),
             offset: point(px(0.0), px(down)),
@@ -44,44 +32,10 @@ fn film_shadow(dark: bool) -> Vec<BoxShadow> {
 impl KinoWorkspaceView {
     /// The picture for the stage: the video's latest frame, or, until that is drawn, its card
     /// picture, so an opened video never shows an empty stage first.
-    pub(super) fn stage_picture(&mut self) -> Option<Arc<RenderImage>> {
-        let whole = self
-            .video_image
+    pub(super) fn stage_picture(&self) -> Option<Arc<RenderImage>> {
+        self.video_image
             .clone()
-            .or_else(|| crate::projects::cached_poster(&self.state.project.id));
-        let Some(whole) = whole else {
-            self.keep_lit(None);
-            return None;
-        };
-        let fade = self.stage_fade();
-        // A frame that was drawn for the stage stays until the next one is drawn.
-        if let Some(kept) = self.lit.as_ref().filter(|kept| {
-            kept.of == whole.id && (kept.fade == fade || kept.picture.image.id == whole.id)
-        }) {
-            return Some(kept.picture.image.clone());
-        }
-        let size = whole.size(0);
-        let made = whole.as_bytes(0).and_then(|bgra| {
-            lit_picture(
-                size.width.0 as u32,
-                size.height.0 as u32,
-                bgra.to_vec(),
-                fade,
-            )
-        });
-        let Some(made) = made else {
-            return Some(whole);
-        };
-        let image = made.image.clone();
-        self.keep_lit(Some(Lit::new(whole.id, made, fade)));
-        Some(image)
-    }
-
-    /// How the picture fades now: only the saved film's lower part does.
-    pub(super) fn stage_fade(&self) -> StageFade {
-        StageFade {
-            foot: StageFade::step(self.film.saved.value_at(crate::motion::now())),
-        }
+            .or_else(|| crate::projects::cached_poster(&self.state.project.id))
     }
 
     /// The light comes up from the dark, once. Only the app's own window calls this, as it opens.
@@ -89,11 +43,13 @@ impl KinoWorkspaceView {
         self.light.rise_from_dark();
     }
 
-    /// The film is grown over the window, so it lies under the window buttons.
+    /// The film is grown over the window, so it lies under the window buttons. A saved one stands
+    /// below them.
     pub(super) fn picture_under_window_buttons(&self) -> bool {
         self.video_on_screen()
             && !self.state.stage_awaiting_visuals()
             && self.stage_max_anim.value_at(crate::motion::now()) > 0.5
+            && self.film.saved.value_at(crate::motion::now()) < 0.5
     }
 
     /// Takes over what the person changed in macOS while another app was in front. "Increase
@@ -115,14 +71,6 @@ impl KinoWorkspaceView {
 
     /// Puts `next` in place of the stage's picture and gives the old one's memory back. A frame
     /// that was drawn for the stage is given back where it is replaced.
-    pub(super) fn keep_lit(&mut self, next: Option<Lit>) {
-        if let Some(old) = std::mem::replace(&mut self.lit, next)
-            && old.of != old.picture.image.id
-        {
-            self.retired_images.push(old.picture.image);
-        }
-    }
-
     /// Settles the mood on screen, and plays its word over the stage when it is a new one.
     pub(super) fn settle_mood(&mut self, cx: &mut Context<Self>) {
         let now = crate::motion::now();
@@ -172,12 +120,6 @@ impl KinoWorkspaceView {
             && self.state.stage_shows_video()
             && !self.state.stage_awaiting_visuals();
         self.light.set_mood(shown_mood(&self.state));
-        self.light.set_spill(
-            self.lit
-                .as_ref()
-                .filter(|_| film_shows)
-                .map(|lit| lit.picture.spill),
-        );
         let (left, top) = self.stage_origin;
         let (x, y) = self.stage_frame_place.get();
         let (w, h) = self.stage_frame_size.get();
@@ -190,14 +132,14 @@ impl KinoWorkspaceView {
         } else {
             self.stage_max_anim.value_at(now) * (1.0 - self.film.saved.value_at(now))
         };
-        // It lifts the film off the page in its place. A film that covers the window needs none, and
-        // a saved one has no lower edge.
-        let most = (1.0 - self.stage_max_anim.value_at(now).clamp(0.0, 1.0))
-            * (1.0 - self.film.saved.value_at(now).clamp(0.0, 1.0));
+        // It lifts the film off the page in its place. A film that covers the window needs none.
+        let most = 1.0
+            - self.stage_max_anim.value_at(now).clamp(0.0, 1.0)
+                * (1.0 - self.film.saved.value_at(now).clamp(0.0, 1.0));
         let cast = film_shadow(theme.mode.is_dark());
         let around = crate::motion::presence(
             "stage-shadow",
-            film_shows && self.lit.is_some() && !self.stage_picture_away(),
+            film_shows && self.stage_picture().is_some() && !self.stage_picture_away(),
             move |t| {
                 div()
                     .absolute()
@@ -220,7 +162,7 @@ impl KinoWorkspaceView {
                     div()
                         .absolute()
                         .inset_0()
-                        .bg(crate::theme::hex(0x0a0d0e).opacity(grown.min(1.0))),
+                        .bg(crate::theme::hex(0x06080b).opacity(grown.min(1.0))),
                 )
             })
             .child(around)

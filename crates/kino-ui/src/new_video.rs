@@ -134,7 +134,7 @@ impl DockPalette {
                 dark_surface: true,
                 ink: hex(0xf3f5f9),
                 ink_mid: hexa(0xeef2f8d4),
-                hint: hex(0xb9cbf2),
+                hint: hex(0xffffff),
                 ink_muted: hexa(0xd6deeb99),
                 pill_bg: hexa(0xffffff12),
                 pill_border: hexa(0xffffff26),
@@ -234,7 +234,7 @@ pub(crate) fn home_picture(state: &AppState) -> Option<Arc<RenderImage>> {
 
 /// What Home's picture fades into on the light theme, where the light itself is too pale for
 /// Home's words.
-pub(crate) const HOME_FOOT: u32 = 0x0d2146;
+pub(crate) const HOME_FOOT: u32 = 0x06080b;
 
 fn asset_cache() -> &'static Mutex<HashMap<String, CachedStageThemeAssets>> {
     static CACHE: OnceLock<Mutex<HashMap<String, CachedStageThemeAssets>>> = OnceLock::new();
@@ -1755,8 +1755,8 @@ fn render_prompt_card(
         .relative()
         .rounded(px(20.0))
         .w(px(card_w))
-        // Over the picture the box is a deep blue, so its words never stand on raindrops.
-        .when(over_picture, |el| el.bg(hexa(0x0a1633d0)))
+        // Over the picture the box is nearly solid, so its words never stand on raindrops.
+        .when(over_picture, |el| el.bg(hexa(0x0c1117f2)))
         .p(px(12.0))
         .font_family(fonts.ui_sans.clone())
         .flex()
@@ -1791,7 +1791,8 @@ fn render_prompt_card(
     tween("nv-card-h", card_h, move |h| card.h(px(h)))
 }
 
-/// Start. It is dim and does nothing until there is a prompt or footage; then its light comes up.
+/// Start. Its light comes up once there is a prompt or footage; before that a press puts the
+/// caret in the prompt.
 fn start_video_button(
     state: &AppState,
     theme: &KinoTheme,
@@ -1802,8 +1803,7 @@ fn start_video_button(
     cinema::button("nv-submit", "Start", theme)
         .size(ButtonSize::Large)
         .width(108.0)
-        .lit(0.85)
-        .disabled(!start_ready(state))
+        .lit(if start_ready(state) { 0.85 } else { 0.0 })
         .on_click(move |_, _, _| {
             if let Some(handler) = &cb {
                 handler(StageEvent::SubmitNewVideo);

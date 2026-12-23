@@ -7,7 +7,7 @@
 //! - The menu under the title is in `overlays.rs` (`render_project_switcher`); Pause and Stop are
 //!   with the agent's state in `drawer.rs` (`render_panel_status`).
 
-use gpui::{AnyElement, App, Div, Hsla, Window, div, prelude::*, px, relative};
+use gpui::{AnyElement, App, Div, Window, div, prelude::*, px, relative};
 
 use crate::cinema::{ButtonSize, button};
 use crate::motion::{presence_keep, presence_w, tween};
@@ -93,7 +93,6 @@ where
         let (count, open) = edits.unwrap_or_default();
         let on_edits = on_event.clone();
         let toggle = button("chat-toggle-edits", format!("Edits {count}"), theme)
-            .glow(crate::drawer::state_ink(state).accent)
             .lit(if open { 0.62 } else { 0.0 })
             .spoken(if open {
                 "Close edit history".to_string()
@@ -127,7 +126,7 @@ pub fn title_w(window_w: f32) -> f32 {
     (window_w * 0.2).clamp(110.0, 204.0)
 }
 
-/// The project's title, `width` wide. A click opens the menu with everything the top bar used to
+/// The project's title, at most `width` wide. A click opens the menu with everything the top bar used to
 /// hold.
 pub fn render_title_pill<F>(state: &AppState, theme: &KinoTheme, width: f32, on_event: F) -> Div
 where
@@ -141,18 +140,16 @@ where
         theme,
     )
     .menu(open)
-    .wide()
-    .glow(crate::drawer::state_ink(state).accent)
     .spoken(format!("{}, video menu", state.project.title))
     .on_click(move |_, window, cx| on_event(TopbarEvent::ToggleProjectSwitcher, window, cx));
     div()
         .relative()
-        .w(px(width))
+        .max_w(px(width))
         .child(crate::motion::remember_place(TITLE_PLACE))
         .child(title)
 }
 
-/// Export, lit in the color of what goes on. A click opens the export menu, or the exports while
+/// Export, the main button of the row. A click opens the export menu, or the exports while
 /// one runs.
 fn export_button<F>(state: &AppState, theme: &KinoTheme, on_event: F) -> crate::cinema::Button
 where
@@ -165,7 +162,6 @@ where
     };
     let busy = running.is_some();
     button("topbar-render", "Export", theme)
-        .glow(crate::drawer::state_ink(state).accent)
         .lit(0.62)
         .spoken(spoken)
         .on_click(move |_, window, cx| {
@@ -218,7 +214,6 @@ pub struct AgentControls {
     held: bool,
     /// They act on everyone in the team.
     team: bool,
-    glow: Hsla,
 }
 
 impl AgentControls {
@@ -228,7 +223,6 @@ impl AgentControls {
         Self {
             held: state.held,
             team: crate::panel_team::team_size(state) > 1,
-            glow: crate::drawer::state_ink(state).accent,
         }
     }
 }
@@ -239,7 +233,7 @@ pub fn render_agent_controls<F>(controls: AgentControls, theme: &KinoTheme, on_e
 where
     F: Fn(TopbarEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    let AgentControls { held, team, glow } = controls;
+    let AgentControls { held, team } = controls;
     let (word, spoken) = match (held, team) {
         (true, false) => ("Resume", "Resume agent"),
         (true, true) => ("Resume all", "Resume all agents"),
@@ -252,7 +246,7 @@ where
         ("Stop", "Stop agent")
     };
     let on_stop = on_event.clone();
-    let small = |b: crate::cinema::Button| b.size(ButtonSize::Small).glow(glow);
+    let small = |b: crate::cinema::Button| b.size(ButtonSize::Small);
     div()
         .flex()
         .flex_row()
@@ -329,10 +323,12 @@ where
         .h(px(Geometry::TOPBAR_H))
         .flex_shrink_0()
         .pl(px(Geometry::mac_left_pad_for_width(window_w, fullscreen)))
-        .pr(px(24.0))
+        .pr(px(crate::stage::FILM_SIDE))
+        // In line with the window buttons, as in the editor.
+        .pt(px(Geometry::PANEL_PAD))
         .flex()
         .flex_row()
-        .items_center()
+        .items_start()
         .justify_between()
         .child(left)
         .child(right)

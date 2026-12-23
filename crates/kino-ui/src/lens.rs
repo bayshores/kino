@@ -1,8 +1,9 @@
-//! The material of kino's buttons: a dark glass capsule with the light held in its rim.
+//! The material of kino's buttons: a plain pill that turns to black glass as its light comes up. A
+//! soft light then lies low inside it, and a thin rim catches it at two corners.
 //!
 //! In one frame:
-//! 1. `Glass` holds what never changes for one size: how deep each pixel lies under the rim and
-//!    which part of the light it catches. It is worked out once per size and kept.
+//! 1. `Glass` holds what never changes for one size: how much of each pixel the button covers, and
+//!    how much of its rim runs through it. It is worked out once per size and kept.
 //! 2. `Look` says how strong the light is, where the pointer is and how far a press has spread.
 //! 3. `picture` mixes the two into one small picture. A resting button keeps its picture; one
 //!    that moves makes a new one per frame and gives the last one back.
@@ -22,20 +23,22 @@ const STEPS: f32 = 120.0;
 /// Pictures that wait before they are given back: more than one frame can take out of use.
 const LEAVING_MAX: usize = 24;
 /// Where the light rests along the button before the pointer comes.
-pub(crate) const HOME: f32 = 0.72;
+pub(crate) const HOME: f32 = 0.5;
 
 /// How a button looks in one frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Look {
     pub color: Hsla,
-    /// 0 = only a faint rim, 1 = fully lit.
+    /// The fill of the plain pill, with its opacity.
+    pub rest: Hsla,
+    /// 0 = the plain pill, 1 = fully lit glass.
     pub light: f32,
     /// Where the light gathers, as a fraction of the width.
     pub middle: f32,
     /// The press: where it hit (fractions) and how far it has spread, 0 to 1. 1 = over.
     pub press: ([f32; 2], f32),
     pub dark: bool,
-    /// How much of the glass itself shows: 0 for a button in a group that rests.
+    /// How much of the plain pill shows: 0 for a button in a group that rests.
     pub body: f32,
 }
 
@@ -43,6 +46,7 @@ pub(crate) struct Look {
 struct Key {
     size: [u32; 3],
     color: u32,
+    rest: [u32; 2],
     light: u16,
     middle: u16,
     press: [u16; 3],
@@ -53,10 +57,12 @@ struct Key {
 impl Look {
     fn key(&self, size: [u32; 3]) -> Key {
         let step = |v: f32| (v.clamp(0.0, 1.0) * STEPS).round() as u16;
-        let c = self.color.to_rgb();
-        let color = [c.r, c.g, c.b].iter().fold(0, |key, part| {
-            key << 8 | ((part.clamp(0.0, 1.0) * 63.0).round() as u32 * 255 / 63)
-        });
+        let steps_of = |c: gpui::Rgba, steps: f32| {
+            [c.r, c.g, c.b].iter().fold(0, |key, part| {
+                key << 8 | (part.clamp(0.0, 1.0) * steps).round() as u32
+            })
+        };
+        let rest = self.rest.to_rgb();
         let ([x, y], spread) = self.press;
         let press = if spread >= 1.0 {
             [0, 0, STEPS as u16]
@@ -65,7 +71,8 @@ impl Look {
         };
         Key {
             size,
-            color,
+            color: steps_of(self.color.to_rgb(), 63.0),
+            rest: [steps_of(rest, 255.0), (rest.a * 255.0).round() as u32],
             light: step(self.light),
             middle: step(self.middle),
             press,
@@ -80,15 +87,11 @@ impl Look {
 struct Spot {
     /// How much of the pixel the button covers.
     cover: u8,
-    /// Light bent into the rim, stronger low down.
+    /// Light bent into the edge, stronger low down.
     bend: u8,
-    /// The bright thread just inside the rim, low down.
-    thread: u8,
-    /// Its faint answer at the top.
-    top: u8,
-    /// The rim's own hairline, low and high.
-    rim_low: u8,
+    /// The rim's own hairline, and how close to its two bright corners it is.
     rim: u8,
+    corner: u8,
 }
 
 struct Glass {
@@ -120,14 +123,13 @@ impl Glass {
                     across.max(0.0).hypot(down.max(0.0)) + across.max(down).min(0.0) - radius;
                 let (depth, low) = ((-edge).max(0.0), y / h);
                 let part = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-                let rim = bell((edge + 0.6) / 0.6);
+                // The top right corner and the bottom left one lie toward the light.
+                let corner = ((x / w - 0.5) - (low - 0.5)).abs().powf(1.5);
                 spots.push(Spot {
                     cover: part(0.5 - edge * scale),
                     bend: part((-depth / (h * 0.15)).exp() * (0.22 + 0.78 * smooth(0.0, 1.0, low))),
-                    thread: part(bell((depth - 3.2) / 1.1) * smooth(0.35, 1.0, low)),
-                    top: part(bell((depth - 2.2) / 1.0) * (1.0 - smooth(0.1, 0.6, low))),
-                    rim_low: part(rim * smooth(0.1, 1.0, low)),
-                    rim: part(rim * (1.0 - low * 0.6)),
+                    rim: part(1.0 - ((edge + 0.6).abs() - 0.35).max(0.0) / 0.6),
+                    corner: part(corner),
                 });
             }
         }
@@ -139,26 +141,30 @@ impl Glass {
 fn pixels(glass: &Glass, look: &Look) -> Vec<u8> {
     let [w, h, _] = glass.size;
     let (wide, high) = (w as f32, h as f32);
-    let c = look.color.to_rgb();
-    let color = [c.b, c.g, c.r];
-    let (ground, hot, floor) = if look.dark {
-        ([0.047, 0.031, 0.020], color.map(|v| v * 0.42 + 0.58), 0.80)
-    } else {
-        ([1.0, 1.0, 1.0], color.map(|v| v * 0.86), 0.72)
-    };
+    let channels = |c: gpui::Rgba| [c.b, c.g, c.r];
+    let color = channels(look.color.to_rgb());
+    let rest = look.rest.to_rgb();
+    let (plain, plain_solid) = (channels(rest), rest.a * look.body.clamp(0.0, 1.0));
     let k = look.light.clamp(0.0, 1.0);
+    // The glass takes the place of the plain pill as the light comes up.
+    let glass_solid = smooth(0.0, 0.5, k) * 0.94;
+    let ground = if look.dark {
+        [0.082, 0.063, 0.043]
+    } else {
+        [1.0, 1.0, 1.0]
+    };
+    let solid = glass_solid + plain_solid * (1.0 - glass_solid);
+    let base: [f32; 3] = std::array::from_fn(|i| {
+        let under = plain[i] * plain_solid * (1.0 - glass_solid);
+        (ground[i] * glass_solid + under) / solid.max(0.001)
+    });
+    let pool_most = if look.dark { 0.58 } else { 0.7 } * k.powf(1.1);
+    let rim_most = smooth(0.0, 0.5, k);
     let ([press_x, press_y], spread) = look.press;
     let pressed = spread < 1.0;
-    // Per column: the light that gathers at `middle`, and its answer on the other side.
-    let columns: Vec<[f32; 3]> = (0..w)
-        .map(|x| {
-            let x = (x as f32 + 0.5) / wide;
-            [
-                bell((x - look.middle) / 0.33),
-                bell((x - (1.0 - look.middle)) / 0.26),
-                bell((x - look.middle) / 0.42),
-            ]
-        })
+    // Per column: the light that gathers at `middle`.
+    let columns: Vec<f32> = (0..w)
+        .map(|x| bell(((x as f32 + 0.5) / wide - look.middle) / 0.33))
         .collect();
     let mut out = Vec::with_capacity(glass.spots.len() * 4);
     for (at, spot) in glass.spots.iter().enumerate() {
@@ -167,36 +173,35 @@ fn pixels(glass: &Glass, look: &Look) -> Vec<u8> {
             continue;
         }
         let (column, row) = (at % w as usize, at / w as usize);
-        let [near, across, wash] = columns[column];
+        let near = columns[column];
         let part = |v: u8| f32::from(v) / 255.0;
         let low = (row as f32 + 0.5) / high;
-        let mut tint = part(spot.bend) * (0.16 + 0.20 * k + near * (0.12 + 1.0 * k))
-            + wash * low * k * k * 0.34;
-        let mut glint = part(spot.thread) * near * (0.06 + 0.94 * k)
-            + part(spot.top) * across * (0.10 + 0.22 * k)
-            + part(spot.rim) * (0.10 + 0.14 * k)
-            + part(spot.rim_low) * near * (0.18 + 0.70 * k);
+        // A round light that stands on the lower edge.
+        let across = (column as f32 + 0.5 - look.middle * wide) / high * 0.62;
+        let away = (across.hypot(1.05 - low) / 0.95).min(1.0);
+        let mut light = (1.0 - away).powi(2) * pool_most + part(spot.bend) * near * 0.32 * k * k;
+        light +=
+            part(spot.rim) * (rim_most * (0.22 + 0.62 * part(spot.corner)) + near * 0.45 * k * k);
         if pressed {
             // A soft wave of light runs out from where the press hit.
             let far = ((column as f32 - press_x * wide) / high)
                 .hypot((row as f32 - press_y * high) / high);
             let reach = spread * (wide / high) * 1.15;
             let wave = bell((far - reach) / (0.30 + 0.35 * spread)) * (1.0 - spread).powi(2);
-            tint += wave * 0.75;
-            glint += wave * 0.16 + wave * part(spot.rim) * 0.7;
+            light += wave * 0.42 + wave * part(spot.rim) * 0.5;
         }
-        let (tint, glint) = (tint.min(1.0), glint.min(1.0));
+        let light = light.min(1.0);
         // Half a level of fixed grain hides the steps of 8-bit color.
         let grain = (column as u32).wrapping_mul(0x9e37) ^ (row as u32).wrapping_mul(0x79b9);
         let grain = ((grain.wrapping_mul(0x5bd1) >> 8) & 0xff) as f32 / 255.0;
+        // Light adds to what shows: over a clear pill it brings its own body.
+        let shown = light + solid * (1.0 - light);
         for channel in 0..3 {
-            let v = ground[channel] + (color[channel] - ground[channel]) * tint;
-            let v = v + (hot[channel] - v) * glint;
+            let under = base[channel] * solid * (1.0 - light);
+            let v = (color[channel] * light + under) / shown.max(0.001);
             out.push((v * 254.0 + grain) as u8);
         }
-        let body = look.body + (1.0 - look.body) * tint.max(glint);
-        let solid = floor + (1.0 - floor) * tint.max(glint);
-        out.push((part(spot.cover) * body * solid * 255.0).round() as u8);
+        out.push((part(spot.cover) * shown * 255.0).round() as u8);
     }
     out
 }
@@ -297,7 +302,8 @@ mod tests {
 
     fn look() -> Look {
         Look {
-            color: hex(0x2ec4a8),
+            color: hex(0xd6e4f2),
+            rest: hex(0x10161d),
             light: 0.0,
             middle: HOME,
             press: ([0.5, 0.5], 1.0),
@@ -317,7 +323,7 @@ mod tests {
         };
         assert!(green(&left, 56, 82) > green(&left, 190, 82).saturating_add(40));
         assert!(green(&left, 56, 82) > green(&look(), 56, 82).saturating_add(60));
-        // Clear outside the round corner, dark glass in the middle.
+        // Clear outside the round corner, a plain dark pill in the middle.
         assert_eq!(pixels(&glass, &look())[3], 0);
         assert!(green(&look(), 112, 44) < 30);
         let press = |spread| Look {

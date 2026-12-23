@@ -359,7 +359,6 @@ where
     } else {
         "Open".to_string()
     };
-    let glow = Ink::wait().accent;
     div()
         .w_full()
         .flex_shrink_0()
@@ -385,7 +384,6 @@ where
                 .child(
                     div().pt(px(4.0)).child(
                         crate::cinema::button("drawer-needs-open", open, theme)
-                            .glow(glow)
                             .lit(0.5)
                             .wide()
                             .on_click(move |_, window, cx| {
@@ -504,20 +502,20 @@ fn note_chip(tone: u8, theme: &KinoTheme, fonts: &BundledFonts) -> Div {
 /// The lettering for what goes on: the word and its colors.
 pub(crate) fn status_word(state: &AppState) -> (Word, Ink) {
     if state.held {
-        return (Word::HoldOn, Ink::wait());
+        return (Word::HoldOn, Ink::silver());
     }
     match shown_mood(state) {
-        Mood::Mix => (Word::MixingItUp, Ink::mix()),
-        Mood::Team => (Word::InTheKitchen, Ink::cut()),
-        Mood::Draft => (Word::GettingToWork, Ink::cut()),
+        Mood::Mix => (Word::MixingItUp, Ink::silver()),
+        Mood::Team => (Word::InTheKitchen, Ink::silver()),
+        Mood::Draft => (Word::GettingToWork, Ink::silver()),
         // It waits for you: an open question, a plan to read, something it needs, or a video
         // with nothing in it yet.
-        Mood::Pick | Mood::Wait => (Word::YourCall, Ink::wait()),
+        Mood::Pick | Mood::Wait => (Word::YourCall, Ink::silver()),
         Mood::Stop => (Word::HoldOn, Ink::stop()),
-        Mood::Save => (Word::WaitForIt, Ink::done()),
-        Mood::Done | Mood::Play if just_saved(state) => (Word::WaitForIt, Ink::done()),
-        Mood::Done | Mood::Play => (Word::WatchThis, Ink::done()),
-        _ => (Word::CuttingItUp, Ink::cut()),
+        Mood::Save => (Word::WaitForIt, Ink::silver()),
+        Mood::Done | Mood::Play if just_saved(state) => (Word::WaitForIt, Ink::silver()),
+        Mood::Done | Mood::Play => (Word::WatchThis, Ink::silver()),
+        _ => (Word::CuttingItUp, Ink::silver()),
     }
 }
 
@@ -713,7 +711,7 @@ where
 }
 
 /// What goes on, right over the note box: the team, then the state in words with Pause and Stop
-/// while an agent works. `team_h` is the most the team takes; `show_controls` is false while
+/// while an agent works. `team_h` is the most the team takes (0 hides it); `show_controls` is false while
 /// Pause and Stop stand elsewhere.
 pub fn render_panel_status<F>(
     state: &AppState,
@@ -740,7 +738,7 @@ where
     let asks_or_saves = state.asks_in_panel() || film_has_stage(state);
     let controls = (show_controls && agent_can_pause(state) && !asks_or_saves)
         .then(|| crate::topbar::AgentControls::of(state));
-    let team = crate::panel_team::team_view(state);
+    let team = crate::panel_team::team_view(state).filter(|_| team_h > 0.0);
     let on_team = on_event.clone();
     let team = presence_keep_h("panel-team-room", team, move |team, t| {
         let rows = crate::panel_team::render_team(team, &theme, move |event, window, cx| {
@@ -1299,16 +1297,20 @@ where
     let list = div()
         .relative()
         .flex_1()
-        .min_h(px(72.0))
+        // An open question in a low panel takes the room of the older messages.
+        .min_h(px(if state.decision.is_some() { 0.0 } else { 72.0 }))
         .w_full()
         .flex()
         .flex_col()
         .child(list)
-        .child(crate::light_field::soft_edge(
-            crate::light_field::Edge::Top,
-            40.0,
-            if hidden_above { 1.0 } else { 0.0 },
-        ));
+        .child(
+            crate::light_field::soft_edge(
+                crate::light_field::Edge::Top,
+                40.0,
+                if hidden_above { 1.0 } else { 0.0 },
+            )
+            .left(px(Geometry::PANEL_PAD)),
+        );
     root = root
         .child(filter_slot)
         .child(list)
@@ -1377,15 +1379,15 @@ where
         theme.ok
     };
     let card_bg = if draft {
-        if dark { hex(0x11151d) } else { hex(0xf0eee8) }
+        if dark { hex(0x0c1117) } else { hex(0xebeef0) }
     } else {
         theme.fg0.opacity(if dark { 0.045 } else { 0.04 })
     };
     let card_border = if draft {
         if dark {
-            hexa(0xf5a52455)
+            hexa(0xd6e4f255)
         } else {
-            hexa(0xd9770648)
+            hexa(0x22334548)
         }
     } else {
         transparent_black()
@@ -1730,13 +1732,9 @@ fn step_group_running_label(summary: &str, count: usize) -> String {
     }
 }
 
-/// Warm accent color for the vertical left state bar on an actively running step.
+/// The light of the vertical left state bar on an actively running step.
 fn running_bar_accent(theme: &KinoTheme) -> Hsla {
-    if theme.mode == ThemeMode::Dark {
-        hex(0xff5f38)
-    } else {
-        hex(0xd94826)
-    }
+    crate::cinema::rest_glow(theme)
 }
 
 /// Calm breathing vertical left state bar for an actively running single step or group.
@@ -2128,7 +2126,7 @@ where
         !raw_target.is_empty() && !raw_target.eq_ignore_ascii_case(step.summary.trim());
     let expanded = has_target && open_steps.contains(&step_key);
     let row_bg = if !step.done {
-        if dark { hex(0x1c212d) } else { hex(0xffffff) }
+        if dark { hex(0x1c2229) } else { hex(0xffffff) }
     } else {
         transparent_black()
     };
@@ -2375,7 +2373,7 @@ where
                 let toggle = on_event.clone();
                 let click_key = group_key.clone();
                 let row_bg = if any_running {
-                    if dark { hex(0x1c212d) } else { hex(0xffffff) }
+                    if dark { hex(0x1c2229) } else { hex(0xffffff) }
                 } else {
                     transparent_black()
                 };
@@ -3148,7 +3146,6 @@ fn render_chat_composer<F>(
 where
     F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    let glow = state_ink(state).accent;
     let ink = crate::cinema::ink(theme);
 
     let on_model_pop = on_event.clone();
@@ -3191,7 +3188,6 @@ where
                 .size(ButtonSize::Small)
                 .width(34.0)
                 .spoken("Add a tool")
-                .glow(glow)
                 .lit(if state.tools_open { 0.9 } else { 0.0 })
                 .on_click(move |_, window, cx| on_tools(DrawerEvent::ToggleTools, window, cx)),
         )
@@ -3203,7 +3199,6 @@ where
                 } else {
                     "Make the note about this moment"
                 })
-                .glow(glow)
                 .lit(if input.comment_on_frame { 0.9 } else { 0.0 })
                 .on_click(move |_, window, cx| {
                     on_comment(DrawerEvent::ToggleCommentOnFrame, window, cx);
@@ -3216,7 +3211,6 @@ where
         crate::cinema::button(id, label, theme)
             .size(ButtonSize::Small)
             .spoken(spoken)
-            .glow(glow)
             .on_click(move |_, window, cx| on_send(event.clone(), window, cx))
     };
     let queue = send(
@@ -3253,7 +3247,7 @@ where
             })
             .duration(COMPOSER_SWAP),
         )
-        .child(send("chat-send", label, spoken, event).lit(if empty { 0.0 } else { 0.6 }));
+        .child(send("chat-send", label, spoken, event).lit(if empty { 0.0 } else { 0.7 }));
 
     // What is attached to the note: who it is for, the picked clips, the tools.
     let steered = (crate::swarm_sheet::active_swarm_count(state) > 0)
@@ -3321,7 +3315,7 @@ where
     } else {
         "Your note".to_string()
     };
-    let hint_ink = crate::motion::mix(glow, ink, 0.4);
+    let hint_ink = ink;
     let on_focus = on_event.clone();
     let words = div()
         .id("chat-composer-input")
