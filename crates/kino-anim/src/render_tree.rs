@@ -24,11 +24,10 @@ use kino_schema::{
 };
 use kino_text::{
     CounterOp, CounterSpec, Easing as TextEasing, FontRegistry, ShapedGlyph, ShapedText,
-    TextChangeOp, TextEffect as KinoTextEffect, TextEffectPreset, TextLayoutInput,
-    TextRangeSelector, TextTimelineOp, TextUnitBox, TextUnitMode,
-    TextUnitOrder as KinoTextUnitOrder, TextUnitVisualState, apply_text_effect,
-    easing_at as text_easing_at, is_string_drawn, layout_text_with_path, resize_text_box,
-    text_range_progress as text_fx_range_progress, text_schedule_at, text_units,
+    TextChangeOp, TextEffect as KinoTextEffect, TextEffectPreset, TextLayoutInput, TextTimelineOp,
+    TextUnitBox, TextUnitMode, TextUnitOrder as KinoTextUnitOrder, TextUnitVisualState,
+    apply_text_effect, easing_at as text_easing_at, is_string_drawn, layout_text_with_path,
+    resize_text_box, text_range_progress as text_fx_range_progress, text_schedule_at, text_units,
     unit_delay as text_fx_unit_delay, unit_glyphs,
 };
 use serde::{Deserialize, Serialize};
@@ -43,8 +42,8 @@ use crate::evaluate::{
     EvalContext, OrderedVisibilityOp, RevealState, UnitGroupPosition, WipeEdges, WipeField,
     background_paint_at, enabled_animations, evaluate_layer, flatten_animations, highpass_at,
     letterbox_bar, lowpass_at, mask_style, mask_switched_off, normalize_reveal_value,
-    ordered_visibility_operations, resolve_initial_animations, shown_by, speed_at, text_loop_unit,
-    volume_at, wipe_edges, wipe_field, with_scene_finish,
+    ordered_visibility_operations, parse_range_selectors, resolve_initial_animations, shown_by,
+    speed_at, text_loop_unit, volume_at, wipe_edges, wipe_field, with_scene_finish,
 };
 use crate::playback::{
     MediaFrameState, has_media_play, layer_to_text_style, media_design_time, media_frame_state,
@@ -876,19 +875,6 @@ fn parse_text_effect_preset(name: &str) -> TextEffectPreset {
     }
 }
 
-fn convert_schema_range_selectors(raw: Option<&Value>) -> Vec<TextRangeSelector> {
-    let Some(val) = raw else {
-        return Vec::new();
-    };
-    if let Ok(list) = serde_json::from_value::<Vec<TextRangeSelector>>(val.clone()) {
-        return list;
-    }
-    if let Ok(single) = serde_json::from_value::<TextRangeSelector>(val.clone()) {
-        return vec![single];
-    }
-    Vec::new()
-}
-
 fn convert_schema_text_effect(fx: &SchemaTextEffect) -> KinoTextEffect {
     KinoTextEffect {
         preset: parse_text_effect_preset(&fx.preset),
@@ -902,7 +888,7 @@ fn convert_schema_text_effect(fx: &SchemaTextEffect) -> KinoTextEffect {
         distance: fx.distance,
         smoothing: fx.smoothing.as_ref().map(convert_schema_easing),
         smoothing_intensity: fx.smoothing_intensity.unwrap_or(50).min(100) as u8,
-        range: convert_schema_range_selectors(fx.range.as_ref()),
+        range: (fx.range.as_ref()).map_or_else(Vec::new, parse_range_selectors),
     }
 }
 
