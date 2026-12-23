@@ -143,7 +143,7 @@ impl UpdateProjectOptions {
     }
 }
 
-/// Result of [`ProjectStore::update_project`] and [`ProjectStore::apply_project_operations`].
+/// Result of [`ProjectStore::update_project`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateProjectResult {
@@ -157,19 +157,8 @@ pub struct UpdateProjectResult {
     pub previous_document: Option<Document>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_revision: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rebased: Option<bool>,
     #[serde(flatten)]
     pub metadata: BTreeMap<String, Value>,
-}
-
-/// Input for [`ProjectStore::apply_project_operations`].
-#[derive(Debug, Clone)]
-pub struct ApplyOperationsInput {
-    pub revision: u64,
-    pub operations: Value,
-    pub request_id: Option<String>,
-    pub scope: String,
 }
 
 /// Input for saving a custom easing.
@@ -1102,112 +1091,10 @@ impl ProjectStore {
                 conflicts: conflicts_out,
                 previous_document: prev_doc_out,
                 previous_revision: prev_rev_out,
-                rebased: None,
                 metadata: options.result_metadata,
             };
 
             if let Some(req) = options.request {
-                let mut receipt_result = serde_json::to_value(&result)?;
-                if let Some(obj) = receipt_result.as_object_mut() {
-                    obj.remove("document");
-                }
-                let receipts = project.operation_receipts.get_or_insert_with(Vec::new);
-                receipts.push(OperationReceipt {
-                    id: req.id,
-                    scope: req.scope,
-                    fingerprint: req.fingerprint,
-                    revision: project.revision,
-                    result: receipt_result,
-                    extra: BTreeMap::new(),
-                });
-                if receipts.len() > REQUEST_LIMIT {
-                    let drop_count = receipts.len() - REQUEST_LIMIT;
-                    receipts.drain(0..drop_count);
-                }
-            }
-
-            Ok(result)
-        })
-        .await
-    }
-
-    /// Apply operations to a project with idempotent `operationReceipts` and automatic rebase
-    /// when `input.revision < current.revision`.
-    pub async fn apply_project_operations<F>(
-        &self,
-        id: &str,
-        input: ApplyOperationsInput,
-        apply_ops: F,
-    ) -> StoreResult<UpdateProjectResult>
-    where
-        F: FnOnce(&Document, &Value) -> StoreResult<Document>,
-    {
-        validate_id(id, "Project ID")?;
-        if input.revision == 0 {
-            return Err(StoreError::invalid_revision(
-                "Expected revision must be a positive integer.",
-            ));
-        }
-        let request = create_operation_request(
-            input.request_id.as_deref(),
-            &input.scope,
-            input.revision,
-            &input.operations,
-        )?;
-
-        self.mutate(|state| {
-            let project = require_active_project_mut(
-                state,
-                id,
-                "A trashed project must be restored before it can be updated.",
-            )?;
-
-            if let Some(ref req) = request
-                && let Some(first_result) = self.operation_result(project, req)?
-            {
-                return Ok(first_result);
-            }
-
-            if input.revision > project.revision {
-                return Err(StoreError::conflict(project.entry()));
-            }
-            let rebased = input.revision != project.revision;
-
-            let next_doc = match apply_ops(&project.document, &input.operations)
-                .and_then(|d| validate_document(&d))
-            {
-                Ok(doc) => {
-                    if doc.id != id {
-                        return Err(StoreError::invalid_document(
-                            "Document ID must match the project ID.",
-                        ));
-                    }
-                    doc
-                }
-                Err(err) => {
-                    if rebased {
-                        return Err(StoreError::conflict(project.entry()));
-                    }
-                    return Err(err);
-                }
-            };
-
-            project.document = Arc::new(next_doc);
-            project.doc_json = None;
-            project.revision += 1;
-            project.updated_at = now_iso();
-
-            let result = UpdateProjectResult {
-                entry: project.entry(),
-                merged: None,
-                conflicts: None,
-                previous_document: None,
-                previous_revision: None,
-                rebased: if rebased { Some(true) } else { None },
-                metadata: BTreeMap::new(),
-            };
-
-            if let Some(req) = request {
                 let mut receipt_result = serde_json::to_value(&result)?;
                 if let Some(obj) = receipt_result.as_object_mut() {
                     obj.remove("document");

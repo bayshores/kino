@@ -517,7 +517,7 @@ async fn action_record(
     Ok(ToolResponse::ok(data, text))
 }
 
-/// share {id, role}: a capability link (view, comment or edit) for the person to send. The person
+/// share {id, role}: a capability link (view or comment) for the person to send. The person
 /// allows it first (approvals.rs); the app keeps the link.
 pub(crate) async fn action_share(
     svc: &AgentService,
@@ -529,10 +529,9 @@ pub(crate) async fn action_share(
     let role = match role_name {
         "view" => kino_store::AccessRole::View,
         "comment" => kino_store::AccessRole::Comment,
-        "edit" => kino_store::AccessRole::Edit,
         _ => {
             return Err(AgentError::InvalidInput(
-                "role is view, comment or edit.".into(),
+                "role is view or comment: a share link cannot change the video.".into(),
             ));
         }
     };

@@ -8,9 +8,11 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 ## 2026-12-23
 
 - Your agent can film a Mac app by itself.
+- The hint on Home moves, and leaves when you click it.
 - All your projects are in one row on Home.
 - Find a video by its folder name on Home.
 - Back to video opens it just as you left it.
+- Share links are for watching and commenting only.
 - An agent's draft no longer hides your export.
 - A song you pick replaces the old one and stays.
 - Notes reach a working team at once.

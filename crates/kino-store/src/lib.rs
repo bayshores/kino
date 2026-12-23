@@ -77,11 +77,11 @@ pub use shares::{
     hide_share_secrets, random_token_secret_43, same_secret,
 };
 pub use store::{
-    ApplyOperationsInput, DeleteFolderResult, FolderSummary, MergeFn, MergeResult,
-    OperationRequest, ProjectEntry, ProjectStore, ProjectSummary, ReadonlyProjectEntry,
-    SaveEasingInput, SaveTextEffectInput, UpdateProjectOptions, UpdateProjectResult,
-    copy_project_document, create_operation_request, default_merge_documents, kino_ops_merge_fn,
-    valid_operation_request, validate_document, validate_id, validate_name,
+    DeleteFolderResult, FolderSummary, MergeFn, MergeResult, OperationRequest, ProjectEntry,
+    ProjectStore, ProjectSummary, ReadonlyProjectEntry, SaveEasingInput, SaveTextEffectInput,
+    UpdateProjectOptions, UpdateProjectResult, copy_project_document, create_operation_request,
+    default_merge_documents, kino_ops_merge_fn, valid_operation_request, validate_document,
+    validate_id, validate_name,
 };
 
 /// Alias for [`ProjectStore`] used by higher-level service crates.

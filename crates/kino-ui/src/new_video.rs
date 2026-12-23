@@ -25,11 +25,12 @@ use crate::components::{
 };
 use crate::input::render_editable_multiline_sized;
 use crate::motion::{MotionSpec, entrance, key_fade, lerp, mix, presence_keep, tween, tween_on};
+use crate::prompt_hint::PromptHint;
 use crate::reach::Reach;
 use crate::stage::{StageEvent, StageEventHandler};
 use crate::state::{
-    AgentModelChoice, AppState, NewVideoPopover, StageBackgroundMode, StageMotionMode,
-    stage_theme_by_id,
+    AgentModelChoice, AppState, NewVideoPopover, STAGE_THEMES, StageBackgroundMode,
+    StageMotionMode, stage_theme_by_id,
 };
 use crate::theme::{BundledFonts, Geometry, KinoTheme, hex, hexa};
 use crate::tool_browser;
@@ -882,9 +883,16 @@ fn render_prompt_input_box(
         placeholder,
         prompt_focused,
         20.0,
-        (palette.hint, palette.ink),
+        // `PromptHint` draws the hint; here its words only name the field for a screen reader.
+        (gpui::transparent_black(), palette.ink),
         theme,
     );
+    let hint = PromptHint {
+        lines: hint_lines(&state.settings.stage_theme_id, placeholder),
+        shown: !prompt_focused && state.new_video_prompt.is_empty(),
+        color: palette.hint,
+        ink: palette.ink,
+    };
 
     // Words past the box's lines scroll; each change made at the end brings the caret back into
     // view without jumping away when editing earlier lines.
@@ -917,7 +925,22 @@ fn render_prompt_input_box(
                 cb();
             }
         })
-        .child(content)
+        .child(div().relative().w_full().child(content).child(hint))
+}
+
+/// How many hints the empty prompt box shows in turn.
+const HINTS: usize = 4;
+
+/// The hints of the empty prompt box: the look's own words first, then those of the looks after it.
+fn hint_lines(look: &str, own: &str) -> Vec<SharedString> {
+    let at = STAGE_THEMES.iter().position(|meta| meta.id == look);
+    let after = STAGE_THEMES.iter().cycle().skip(at.map_or(0, |at| at + 1));
+    let others = after.map(|meta| meta.placeholder).filter(|w| *w != own);
+    std::iter::once(own)
+        .chain(others)
+        .take(HINTS)
+        .map(|words| SharedString::from(words.to_string()))
+        .collect()
 }
 
 /// Rounds an eased amount that is a hair from either end to that end, so resting looks stay exact.

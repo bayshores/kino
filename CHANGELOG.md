@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Removed
+- Share links that change a video. A share link is for watching or commenting; an edit link made earlier now opens as a comment link. The three routes only edit links used are gone: saving a project, applying ops and uploading media (#249).
+
 ## [0.2.2] - 2026-12-19
 
 The native Mac app (Rust), signed and notarized for Apple silicon: `kino-0.2.2-mac-arm64.dmg`, with the zip and `kino-update.json` that in-app updates read.

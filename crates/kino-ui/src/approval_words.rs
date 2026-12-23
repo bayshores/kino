@@ -71,7 +71,6 @@ fn plain_question(kinds: &[&str], facts: &Value) -> Option<String> {
             let may = match text("role")? {
                 "view" => "watch",
                 "comment" => "comment on",
-                "edit" => "edit",
                 _ => return None,
             };
             Some(format!("Make a link anyone can use to {may} this video?"))
@@ -358,11 +357,7 @@ mod tests {
             "Delete the folder Ads and move its 2 videos to Trash?"
         );
 
-        for (role, may) in [
-            ("view", "watch"),
-            ("comment", "comment on"),
-            ("edit", "edit"),
-        ] {
+        for (role, may) in [("view", "watch"), ("comment", "comment on")] {
             assert_eq!(
                 asked(&["share-link"], json!({ "role": role })),
                 format!("Make a link anyone can use to {may} this video?")

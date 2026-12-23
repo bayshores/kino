@@ -296,7 +296,7 @@
   "crates/kino-schema/src/stage_themes.rs": 1400,
   "crates/kino-store/src/agent_state.rs": 1700,
   "crates/kino-store/src/dashboard_state.rs": 1200,
-  "crates/kino-store/src/store.rs": 1800,
+  "crates/kino-store/src/store.rs": 1700,
   "crates/kino-text/src/color_font.rs": 2500,
   "crates/kino-text/src/layout.rs": 1200,
   "crates/kino-text/src/registry.rs": 1100,

@@ -1,22 +1,17 @@
-//! Media files: list, upload, and serving with byte ranges (`/api/media`).
+//! Media files: list and serving with byte ranges (`/api/media`).
 
 use std::collections::BTreeSet;
-use std::fs;
 
 use axum::Json;
-use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, Query, State};
-use axum::http::{HeaderMap, Method, StatusCode, header};
-use axum::response::{IntoResponse, Response};
-use kino_agent::media_import::{extension_for_mime, import_media_file, mime_for_file_name};
-use kino_schema::MAX_UPLOAD_BYTES;
-use kino_store::{Access, MediaRecord, is_valid_media_id, percent_decode_component};
-use serde::Deserialize;
+use axum::http::{HeaderMap, Method};
+use axum::response::Response;
+use kino_store::{Access, MediaRecord, is_valid_media_id};
 use serde_json::{Value, json};
 
 use super::ShareQuery;
 use crate::ServerState;
-use crate::auth::{ApiError, HEADER_AGENT, authorize_request, require_edit};
+use crate::auth::{ApiError, authorize_request};
 use crate::serve_file::serve_regular_file;
 
 pub(super) async fn list_media_handler(
@@ -48,98 +43,6 @@ async fn allowed_media_ids(
         .await?;
     let doc = entry.as_ref().map(|e| e.document.as_ref());
     Ok(state.service.media().allowed_media(access, doc)?)
-}
-
-#[derive(Debug, Default, Deserialize)]
-pub(super) struct MediaUploadQuery {
-    share: Option<String>,
-    project: Option<String>,
-}
-
-pub(super) async fn upload_media_handler(
-    State(state): State<ServerState>,
-    headers: HeaderMap,
-    Query(q): Query<MediaUploadQuery>,
-    body: Bytes,
-) -> Result<Response, ApiError> {
-    let access = authorize_request(&headers, q.share.as_deref(), &state).await?;
-    require_edit(&access)?;
-
-    if headers.contains_key(HEADER_AGENT) && state.service.dashboard_state().hold().on {
-        return Err(ApiError::locked(
-            "Agent writes are on hold in the dashboard.",
-        ));
-    }
-    if body.is_empty() {
-        return Err(ApiError::bad_request("Uploaded media file is empty."));
-    }
-    if body.len() > MAX_UPLOAD_BYTES {
-        return Err(ApiError::payload_too_large(
-            "Uploaded media exceeds maximum allowed size.",
-        ));
-    }
-
-    let project_id = access.project_id.clone().or(q.project);
-    if let Some(ref pid) = project_id {
-        let project = state
-            .service
-            .store()
-            .get_project(pid)
-            .await?
-            .ok_or_else(|| ApiError::not_found("Upload project was not found."))?;
-        if project.trashed_at.is_some() {
-            return Err(ApiError::gone(
-                "Restore this file from Trash before uploading media.",
-            ));
-        }
-    }
-
-    let raw_ct = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    // The name as sent, percent-decoded (kept literal when it does not decode).
-    let file_name = headers
-        .get("x-file-name")
-        .and_then(|v| v.to_str().ok())
-        .filter(|name| !name.is_empty())
-        .map(|name| percent_decode_component(name).unwrap_or_else(|| name.to_string()));
-    // A browser sends a .glb, .stl, .obj, .riv or .cube with no type: its name's ending tells.
-    let mime = match raw_ct.as_str() {
-        "" | "application/octet-stream" => file_name
-            .as_deref()
-            .and_then(mime_for_file_name)
-            .unwrap_or(&raw_ct),
-        _ => &raw_ct,
-    };
-    let ext = extension_for_mime(mime).ok_or_else(|| {
-        ApiError::bad_request(
-            "This media type is not supported. Use an image, video, audio file, font, .cube LUT, .glb, .stl or .obj model or .riv file.",
-        )
-    })?;
-
-    // The bytes wait in the private media folder until the import has read and copied them.
-    let library = state.service.media();
-    let arrived = tempfile::Builder::new()
-        .prefix(".upload-")
-        .suffix(&format!(".{ext}"))
-        .tempfile_in(library.media_root())
-        .map_err(|e| ApiError::internal(e.to_string()))?;
-    fs::write(arrived.path(), &body).map_err(|e| ApiError::internal(e.to_string()))?;
-    // A refused file (a .glb with Draco, a .riv of another format) answers the check's own words.
-    let record = import_media_file(library, arrived.path(), file_name.as_deref(), project_id)
-        .await
-        .map_err(|error| match error {
-            kino_agent::AgentError::InvalidInput(said) => ApiError::bad_request(said),
-            other => ApiError::from(other),
-        })?
-        .record;
-    Ok((StatusCode::CREATED, Json(record)).into_response())
 }
 
 pub(super) async fn media_file_handler(

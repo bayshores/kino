@@ -17,16 +17,15 @@ use kino_schema::{
     create_document, create_layer_with_id, create_scene_with_id,
 };
 use kino_store::{
-    APPROVALS_KEPT, Access, AccessRole, AgentStateStore, ApplyOperationsInput, ApprovalAnswer,
-    ApprovalDecision, ApprovalKindSpec, ApprovalRequest, ApprovedRunReply, CachePruner,
-    CommentActor, CommentPatch, CurrentProjectStore, DIR_MODE, DashboardStateStore,
-    DraftRenderPruneOptions, FILE_MODE, HouseMemory, HouseMemoryRecord,
-    MAX_ACTIVE_SHARES_PER_PROJECT, MEDIA_SIDECAR_SUFFIXES, MediaLibrary, MediaRecord,
-    NewCommentInput, PieceFileLimits, PieceStore, ProjectHistory, ProjectStore, ReentrantLock,
-    RenderPruneThrottle, RuntimeInfo, SaveEasingInput, SavePieceInput, SaveTextEffectInput,
-    ShareLinkPayload, ShareStore, TasteLog, UpdateProjectOptions, VIA_AUTO, author_id_for_key_hash,
-    comment_key_hash, create_operation_request, default_merge_documents, family_of,
-    hide_share_secrets, read_runtime_file, render_stem, same_secret, write_atomic,
+    APPROVALS_KEPT, Access, AccessRole, AgentStateStore, ApprovalAnswer, ApprovalDecision,
+    ApprovalKindSpec, ApprovalRequest, ApprovedRunReply, CachePruner, CommentActor, CommentPatch,
+    CurrentProjectStore, DIR_MODE, DashboardStateStore, DraftRenderPruneOptions, FILE_MODE,
+    HouseMemory, HouseMemoryRecord, MAX_ACTIVE_SHARES_PER_PROJECT, MEDIA_SIDECAR_SUFFIXES,
+    MediaLibrary, MediaRecord, NewCommentInput, PieceFileLimits, PieceStore, ProjectHistory,
+    ProjectStore, ReentrantLock, RenderPruneThrottle, RuntimeInfo, SaveEasingInput, SavePieceInput,
+    SaveTextEffectInput, ShareLinkPayload, ShareStore, TasteLog, UpdateProjectOptions, VIA_AUTO,
+    author_id_for_key_hash, comment_key_hash, create_operation_request, default_merge_documents,
+    family_of, hide_share_secrets, read_runtime_file, render_stem, same_secret, write_atomic,
     write_atomic_fast, write_runtime_file,
 };
 use serde_json::{Value, json};
@@ -261,80 +260,34 @@ async fn store_crud_merge_receipts_history_cap_and_comments() {
         "concurrent edit to same text field must report conflict"
     );
 
-    // Idempotent apply_project_operations with operationReceipts
+    // Saving with a request id: a replay answers with the first result and changes nothing
     let ops = json!([{ "op": "set_name", "name": "Spot Idempotent" }]);
-    let first_apply = store
-        .apply_project_operations(
-            "p1",
-            ApplyOperationsInput {
-                revision: 3,
-                operations: ops.clone(),
-                request_id: Some("req-001".to_string()),
-                scope: "owner".to_string(),
-            },
-            |doc, _ops| {
-                let mut next = doc.clone();
-                next.name = "Spot Idempotent".to_string();
-                Ok(next)
-            },
-        )
-        .await
-        .expect("first apply");
-    assert_eq!(first_apply.entry.revision, 4);
-
-    // Replay with same requestId + same ops returns cached receipt WITHOUT incrementing revision!
-    let replay = store
-        .apply_project_operations(
-            "p1",
-            ApplyOperationsInput {
-                revision: 3,
-                operations: ops.clone(),
-                request_id: Some("req-001".to_string()),
-                scope: "owner".to_string(),
-            },
-            |_doc, _ops| panic!("idempotent replay must never execute operation twice!"),
-        )
-        .await
-        .expect("idempotent replay");
+    let save = |name: &str, ops: &Value| {
+        let mut next = merged.entry.document.clone();
+        next.name = name.to_string();
+        let options = UpdateProjectOptions {
+            request: create_operation_request(Some("req-001"), "owner", 3, ops).unwrap(),
+            ..Default::default()
+        };
+        store.update_project("p1", next, 3, options)
+    };
+    let first = save("Spot Idempotent", &ops).await.expect("first save");
+    assert_eq!(first.entry.revision, 4);
+    let replay = save("Never saved", &ops).await.expect("replay");
     assert_eq!(replay.entry.revision, 4);
     assert_eq!(replay.entry.document.name, "Spot Idempotent");
 
-    // Reusing same requestId with DIFFERENT ops MUST fail with ERR_REQUEST_ID_REUSE
-    let reuse_err = store
-        .apply_project_operations(
-            "p1",
-            ApplyOperationsInput {
-                revision: 3,
-                operations: json!([{ "op": "different" }]),
-                request_id: Some("req-001".to_string()),
-                scope: "owner".to_string(),
-            },
-            |doc, _| Ok(doc.clone()),
-        )
-        .await
-        .expect_err("request id reuse must fail");
+    // The same request id with different ops is refused
+    let other_ops = json!([{ "op": "different" }]);
+    let reuse_err = save("Other", &other_ops).await.expect_err("id reuse");
     assert_eq!(reuse_err.code(), "ERR_REQUEST_ID_REUSE");
 
-    // Rebase from older revision (rev 2 -> applied on rev 4 -> becomes rev 5 with rebased=true)
-    let rebased = store
-        .apply_project_operations(
-            "p1",
-            ApplyOperationsInput {
-                revision: 2,
-                operations: json!([{ "op": "bump" }]),
-                request_id: Some("req-002".to_string()),
-                scope: "owner".to_string(),
-            },
-            |doc, _| {
-                let mut next = doc.clone();
-                next.scenes[0].duration = 6.0;
-                Ok(next)
-            },
-        )
+    let mut longer = first.entry.document.clone();
+    longer.scenes[0].duration = 6.0;
+    store
+        .update_project("p1", longer, 4, UpdateProjectOptions::default())
         .await
-        .expect("rebased apply");
-    assert_eq!(rebased.rebased, Some(true));
-    assert_eq!(rebased.entry.revision, 5);
+        .expect("revision 5");
 
     // Comments CRUD with anonymous author key hash security
     let key_hash = comment_key_hash(Some("0123456789abcdef0123456789abcdef"))
@@ -556,10 +509,10 @@ async fn shares_auth_caching_limit_redaction_and_single_use_links() {
     let shares = ShareStore::open(&temp.0).expect("open shares");
 
     let created = shares
-        .create("proj-1", AccessRole::Edit, "Client review")
+        .create("proj-1", AccessRole::Comment, "Client review")
         .await
         .expect("create share");
-    assert_eq!(created.grant.role, AccessRole::Edit);
+    assert_eq!(created.grant.role, AccessRole::Comment);
     assert!(created.token.starts_with(&created.grant.id));
 
     // Verify shares.json has 0o600 permissions and does not contain raw token
@@ -622,6 +575,14 @@ async fn shares_auth_caching_limit_redaction_and_single_use_links() {
     );
     assert_eq!(shares.pending_links().take("Q1").unwrap().url, sample_url);
     assert!(shares.pending_links().take("Q1").is_none());
+
+    // An edit link an older kino saved still opens, as a comment link
+    let old = raw_file.replace(r#""role":"comment""#, r#""role":"edit""#);
+    assert_ne!(old, raw_file);
+    fs::write(shares.path(), old).unwrap();
+    let reopened = ShareStore::open(&temp.0).expect("reopen shares");
+    let opened = reopened.authorize(&created.token).await.unwrap();
+    assert_eq!(opened.expect("still opens").role, AccessRole::Comment);
 
     // Revoking disables authorization
     shares
@@ -741,7 +702,7 @@ async fn media_retention_sidecars_and_piece_zip_security() {
     let mut doc_with_media = sample_doc("other-proj", "Other");
     doc_with_media.scenes[0].layers[0].src = format!("/api/media/{media_unused}");
     let other_access = Access::for_role(
-        AccessRole::Edit,
+        AccessRole::Comment,
         Some("other-proj".to_string()),
         Some(Uuid::new_v4().to_string()),
     );

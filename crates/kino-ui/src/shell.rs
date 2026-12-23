@@ -9165,6 +9165,10 @@ mod tests {
         view.read_with(cx, |v, _| {
             assert!(v.state.new_video_prompt.is_empty());
         });
+
+        // A click beside the box lets go of it, so its hint comes back.
+        cx.simulate_click(gpui::point(px(6.0), px(400.0)), gpui::Modifiers::default());
+        view.read_with(cx, |v, _| assert_eq!(v.active_field, ActiveTextField::None));
     }
 
     /// An engine on an empty folder of its own, gone with this value.
