@@ -140,6 +140,17 @@ struct DashboardFile {
     filming_stopped: Vec<String>,
 }
 
+impl DashboardFile {
+    fn keep_approval(&mut self, record: ApprovalRecord) {
+        self.approvals.push(record);
+        while self.approvals.len() > APPROVALS_KEPT {
+            // The oldest answered one goes first: a question that waits is not lost.
+            let answered = (self.approvals.iter()).position(|a| a.status != "pending");
+            self.approvals.remove(answered.unwrap_or(0));
+        }
+    }
+}
+
 fn default_one() -> u64 {
     1
 }
@@ -649,6 +660,12 @@ impl DashboardStateStore {
             });
 
             let primary_kind = asking[0].kind.clone();
+            // The facts of every kind it asks for, side by side.
+            let mut facts = serde_json::Map::new();
+            for spec in asking.iter().filter_map(|k| k.spec.as_ref()) {
+                facts.extend(spec.as_object().cloned().unwrap_or_default());
+            }
+            let spec = (!facts.is_empty()).then_some(Value::Object(facts));
             if let Some(allowed) = inner.saved.approvals.iter_mut().find(|a| {
                 a.status == "allowed"
                     && a.used != Some(true)
@@ -663,7 +680,7 @@ impl DashboardStateStore {
             } else if let Some(pending) = inner
                 .saved
                 .approvals
-                .iter()
+                .iter_mut()
                 .find(|a| {
                     a.status == "pending"
                         && a.kind == primary_kind
@@ -679,12 +696,16 @@ impl DashboardStateStore {
                 })
                 .filter(|_| nobody.is_none() && !by_auto)
             {
-                return Ok(ApprovalDecision::Pending {
+                // The same question, with what it says now.
+                let changed = pending.spec != spec;
+                pending.spec = spec;
+                let decision = ApprovalDecision::Pending {
                     id: pending.id.clone(),
                     summary: pending.summary.clone(),
                     rev: pending.rev,
                     replaced: None,
-                });
+                };
+                (decision, changed)
             } else {
                 let id = format!("Q{}", inner.saved.next_approval);
                 inner.saved.next_approval += 1;
@@ -725,13 +746,6 @@ impl DashboardStateStore {
                         targets_map.insert(k.kind.clone(), t.clone());
                     }
                 }
-                // The facts of every kind it asks for, side by side.
-                let mut facts = serde_json::Map::new();
-                for spec in asking.iter().filter_map(|k| k.spec.as_ref()) {
-                    facts.extend(spec.as_object().cloned().unwrap_or_default());
-                }
-                let spec = (!facts.is_empty()).then_some(Value::Object(facts));
-
                 let record = ApprovalRecord {
                     id: id.clone(),
                     kind: primary_kind,
@@ -776,13 +790,7 @@ impl DashboardStateStore {
                     }),
                     extra: BTreeMap::new(),
                 };
-                inner.saved.approvals.push(record);
-                while inner.saved.approvals.len() > APPROVALS_KEPT {
-                    // The oldest answered one goes first: a question that waits is not lost.
-                    let answered =
-                        (inner.saved.approvals.iter()).position(|a| a.status != "pending");
-                    inner.saved.approvals.remove(answered.unwrap_or(0));
-                }
+                inner.saved.keep_approval(record);
                 let decision = if by_auto || nobody.is_some() {
                     ApprovalDecision::Allowed { id: Some(id) }
                 } else {

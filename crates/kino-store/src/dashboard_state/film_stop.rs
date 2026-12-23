@@ -1,10 +1,15 @@
 //! Filming where kino itself clicks and types, on a page or in a Mac app: Stop, pressed meanwhile,
-//! makes that video ask again before the next one.
+//! makes that video ask again before the next one. A yes they give with no question is saved here.
+
+use std::collections::BTreeMap;
 
 use kino_schema::ApprovalPolicy;
 
-use super::{ApprovalRecord, DashboardFile, DashboardStateStore, FILM_APP, FILM_SITE};
-use crate::error::StoreResult;
+use super::{
+    ApprovalKindSpec, ApprovalRecord, ApprovalResult, DashboardFile, DashboardStateStore, FILM_APP,
+    FILM_SITE, now_iso,
+};
+use crate::error::{StoreError, StoreResult};
 
 /// Videos remembered as stopped while a page was filmed.
 const STOPS_KEPT: usize = 50;
@@ -68,6 +73,85 @@ impl DashboardStateStore {
             saved.filming_stopped.drain(..old);
         }
         self.persist().await
+    }
+
+    /// The person asked for this film themselves, in the app: that is their yes for this video,
+    /// saved like an answered question. A question about the same thing that waits is answered by it.
+    pub async fn film_by_person(
+        &self,
+        project_id: &str,
+        film: ApprovalKindSpec,
+    ) -> StoreResult<ApprovalRecord> {
+        let _held = self.begin_change()?;
+        let (yes, before) = {
+            let mut inner = self.inner.lock().expect("dashboard lock poisoned");
+            let saved = &mut inner.saved;
+            let targets = film.targets.unwrap_or_default();
+            let policy = saved.policy(Some(project_id), &film.kind, Some(&targets));
+            if policy == ApprovalPolicy::Deny {
+                let rule = match film.kind.as_str() {
+                    FILM_APP => "Record your screen",
+                    _ => "Film a web page",
+                };
+                let why = format!("“{rule}” is set to Never. Change that in Settings first.");
+                return Err(StoreError::dashboard(400, why));
+            }
+            let before = saved.clone();
+            let about = |a: &ApprovalRecord| {
+                a.project_id.as_deref() == Some(project_id)
+                    && (a.targets.iter().flatten()).any(|(k, t)| *k == film.kind && *t == targets)
+            };
+            let waiting = (saved.approvals.iter()).position(|a| a.status == "pending" && about(a));
+            let mut yes = match waiting {
+                Some(at) => saved.approvals.remove(at),
+                None => {
+                    let id = format!("Q{}", saved.next_approval);
+                    saved.next_approval += 1;
+                    ApprovalRecord {
+                        id,
+                        kind: film.kind.clone(),
+                        kinds: vec![film.kind.clone()],
+                        project_id: Some(project_id.to_string()),
+                        verb: "project".to_string(),
+                        input: None,
+                        r#match: String::new(),
+                        client: None,
+                        agent: None,
+                        targets: Some(BTreeMap::from([(film.kind, targets)])),
+                        rev: None,
+                        summary: film.summary,
+                        status: String::new(),
+                        spec: film.spec,
+                        resend: false,
+                        used: None,
+                        created_at: now_iso(),
+                        answered_at: None,
+                        note: String::new(),
+                        always: None,
+                        via: None,
+                        words: None,
+                        result: None,
+                        extra: BTreeMap::new(),
+                    }
+                }
+            };
+            yes.status = "allowed".to_string();
+            yes.answered_at = Some(now_iso());
+            yes.via = Some("dashboard".to_string());
+            yes.result = Some(ApprovalResult {
+                text: "The person asked for this film themselves.".to_string(),
+                is_error: false,
+                job: None,
+            });
+            saved.filming_stopped.retain(|id| id != project_id);
+            saved.keep_approval(yes.clone());
+            (yes, before)
+        };
+        if let Err(error) = self.persist().await {
+            self.inner.lock().expect("dashboard lock poisoned").saved = before;
+            return Err(error);
+        }
+        Ok(yes.public_copy())
     }
 
     /// Whether they pressed Stop, and allowed no page or app since.

@@ -11,7 +11,7 @@
 // only the thing that look or find gave that number and name, wherever it has moved by then.
 //
 //   open {store, url, allow?, width?, height?}   goto {url}   back   reload   close
-//   allow {origins}   removeStore {store}   signIn {on?}
+//   allow {origins}   removeStore {store}   signIn {on?, front?}
 //   look {path, maxWidth?}   find {name, kind?}|{n}   presses {key, mods?}
 //   move {x, y, ms?}   click {n, name, words?}   type {text, msPerKey?}   key {key, mods?, presses?}
 //   scroll {dy, ms?, x?, y?}   select {n|name, value}   wait {ms}|{text, limit?}|{quiet, limit?}
@@ -456,6 +456,8 @@ final class Browser: NSObject {
         signIn(on)
         // WebKit writes the cookies of a sign-in a moment later. A page closed before loses them.
         if !on { await pause(2) }
+      } else if params.values["front"] as? Bool == true, signingIn {
+        toFront()
       }
       return ["on": signingIn]
     default: break
@@ -646,8 +648,7 @@ final class Browser: NSObject {
       window.ignoresMouseEvents = false
       window.makeFirstResponder(web)
       showAddress()
-      app.activate(ignoringOtherApps: true)
-      window.makeKeyAndOrderFront(nil)
+      toFront()
     } else {
       window.quiet = true
       window.ignoresMouseEvents = true
@@ -667,6 +668,11 @@ final class Browser: NSObject {
       dialogs = []
       blocked = nil
     }
+  }
+
+  func toFront() {
+    app.activate(ignoringOtherApps: true)
+    window?.makeKeyAndOrderFront(nil)
   }
 
   /// The person sees whose page asks for their password.

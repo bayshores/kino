@@ -8,27 +8,23 @@
 //! wrap, when its agent is silent for ten minutes, or when a call is dropped.
 
 use std::collections::HashMap;
-use std::net::{IpAddr, UdpSocket};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
-use kino_platform::browser::{AppFound, BrowserHelper, BrowserOpen};
+use kino_platform::browser::{BrowserHelper, BrowserOpen};
 use kino_platform::{CancellationToken, HelperDiscovery, HelperKind};
-use kino_store::{CachePruner, FILM_SITE, read_runtime_file};
+use kino_store::CachePruner;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, OwnedMutexGuard};
-use url::Url;
 
 use crate::AgentService;
-use crate::approvals::ask;
-use crate::record_ask::person_says;
-use crate::shoot_actions::{
-    Call, End, Page, origin_of, page_words, read_actions, refusal, site_of,
-};
+use crate::shoot_actions::{Call, End, Page, page_words, read_actions, refusal};
 use crate::shoot_app::app_to_film;
-use crate::shoot_screen::{ShootHand, ShootNow, ShootScreen, ShootWish, clips_shown};
+use crate::shoot_end::Ended;
+use crate::shoot_place::{Films, Place, site_to_film};
+use crate::shoot_screen::{ShootHand, ShootNow, ShootScreen, ShootWish};
 use crate::shoot_store;
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
@@ -95,9 +91,13 @@ pub(crate) struct Shoots {
     pub(crate) open: Arc<Mutex<Option<Shoot>>>,
     /// What the app shows of it (shoot_screen.rs).
     pub(crate) screen: StdMutex<Option<ShootScreen>>,
+    /// The last shoot, once it is over (shoot_end.rs).
+    pub(crate) ended: StdMutex<Option<Ended>>,
     /// Its browser, for the Done button of a sign-in, which waits for no step.
     pub(crate) browser: StdMutex<Option<Arc<BrowserHelper>>>,
     setup: StdMutex<Setup>,
+    /// When the person pressed Pause last.
+    pub(crate) paused: StdMutex<Option<Instant>>,
     /// The person wrote something while the step that runs now was at work.
     pub(crate) spoke: AtomicBool,
     /// The recording a take runs now, for when that take ends in a panic.
@@ -114,7 +114,13 @@ pub(crate) struct Shoot {
     /// The page's cookies and saved data, deleted when the shoot ends (shoot_store.rs).
     store: String,
     pub(crate) page: Page,
+    /// What the clips were filmed on. The page can be at another allowed address by now.
+    pub(crate) place: Place,
+    /// The place that is asked for and did not open yet.
+    pub(crate) opens: Option<Place>,
     pub(crate) clips: Vec<Clip>,
+    /// Clips the person wants again that a wrap was refused for.
+    pub(crate) told_again: Vec<String>,
     pub(crate) hold: Duration,
     /// A sign_in answered before the person was done.
     signs_in: bool,
@@ -284,7 +290,7 @@ async fn browser_quit(svc: &AgentService, browser: &Arc<BrowserHelper>) {
 }
 
 /// Puts words in the agent's inbox, for what happens with no step to answer.
-async fn tell_agent(svc: &AgentService, project: &str, words: String) {
+pub(crate) async fn tell_agent(svc: &AgentService, project: &str, words: String) {
     let line = crate::notes::inbox_entry("stop", words);
     let state = svc.agent_state();
     let saved = state.update(project, |state| state.inbox.push(line)).await;
@@ -316,7 +322,9 @@ async fn run(call: &Call, step: Step, open: &mut Open) -> Result<ToolResponse, A
         return begin(call, options, open).await;
     }
     if step == Step::Wrap {
-        let shoot = open.take().ok_or_else(|| wrong("No shoot is open."))?;
+        let none = || wrong("No shoot is open.");
+        open.as_mut().ok_or_else(none)?.may_wrap(&call.svc)?;
+        let shoot = open.take().ok_or_else(none)?;
         return Ok(shoot.wrap(&call.svc).await);
     }
     let shoot = open.as_mut().ok_or_else(|| wrong("No shoot is open."))?;
@@ -328,94 +336,14 @@ async fn run(call: &Call, step: Step, open: &mut Open) -> Result<ToolResponse, A
     }
 }
 
-/// What a shoot films.
-pub(crate) enum Films {
-    Site { origin: String },
-    App(AppFound),
-}
-
-/// What the agent wants filmed: the person allowed it, and it is not open yet.
-pub(crate) struct Subject {
-    /// The helper that opens it.
-    pub browser: BrowserHelper,
-    /// What the person reads: the site or the app's name.
-    pub place: String,
-    /// The address, `app:<bundle id>` for an app.
-    pub url: String,
-    pub films: Films,
-}
-
-/// The page at `url`, once the person allowed its site. `Err` holds the answer to give instead.
-async fn site_to_film(
-    call: &Call,
-    options: &Value,
-) -> Result<Result<Subject, ToolResponse>, AgentError> {
-    if let Some(no) = call.refused(false).await? {
-        return Ok(Err(no));
-    }
-    let url = read_address(options)?;
-    if is_kino(&call.svc, &url).await {
-        return Err(wrong(
-            "That address is kino itself, and a page there could press Allow. Film another address.",
-        ));
-    }
-    let origin = url.origin().ascii_serialization();
-    let site = site_of(&origin).to_string();
-    let question = ask(
-        FILM_SITE,
-        format!("filming {site}"),
-        Some(vec![format!("site:{origin}")]),
-    )
-    .with_facts(json!({ "site": site }));
-    let after =
-        "Nothing is open or filmed yet, also when they allow it: then send this shoot again.";
-    let project = Some(call.project.as_str());
-    let (svc, caller, input) = (&call.svc, &call.caller, &call.input);
-    if let Some(answer) = person_says(svc, caller, question, project, input, after).await? {
-        return Ok(Err(answer));
-    }
-    Ok(Ok(Subject {
-        browser: BrowserHelper::new(helper_binary(svc, HelperKind::Browser)?),
-        place: site,
-        url: url.into(),
-        films: Films::Site { origin },
-    }))
-}
-
 /// shoot {url or app, clips, width?, height?}: asks the person, then opens it. Sent again for the
-/// same video it opens another page or app and keeps the clips.
+/// same video it opens another page or app. The clips stay when it is the same place.
 async fn begin(call: &Call, options: &Value, open: &mut Open) -> Result<ToolResponse, AgentError> {
     let names = read_clips(options, open.is_none())?;
-    // The same limits as kino-browser's, checked while the page before is still open.
-    let side = |key: &str, usual: f64, least: f64, most: f64| match &options[key] {
-        Value::Null => Ok(usual),
-        value => (value.as_f64().filter(|side| (least..=most).contains(side))).ok_or_else(|| {
-            wrong(format!(
-                "{key} is a number of points from {least} to {most}."
-            ))
-        }),
-    };
-    let size = (
-        side("width", 1280.0, 320.0, 3840.0)?,
-        side("height", 800.0, 240.0, 2400.0)?,
-    );
-    let app = match (&options["app"], &options["url"]) {
-        (Value::Null, _) => None,
-        (Value::String(app), Value::Null) if !app.trim().is_empty() => Some(app.trim()),
-        (_, Value::Null) => {
-            return Err(wrong(
-                "app is the name of a Mac app, its bundle id or the path of its .app.",
-            ));
-        }
-        _ => {
-            return Err(wrong(
-                "Give url to film a web page or app to film a Mac app, not both.",
-            ));
-        }
-    };
-    let allowed = match app {
-        Some(app) => app_to_film(call, app, open.as_ref().map(|shoot| &shoot.page)).await?,
-        None => site_to_film(call, options).await?,
+    let size = read_size(options)?;
+    let allowed = match read_app(options)? {
+        Some(app) => app_to_film(call, app, &names, open.as_ref()).await?,
+        None => site_to_film(call, options, &names, open.as_ref()).await?,
     };
     let subject = match allowed {
         Ok(subject) => subject,
@@ -424,16 +352,28 @@ async fn begin(call: &Call, options: &Value, open: &mut Open) -> Result<ToolResp
 
     let hold = call.svc.shoots().setup.lock().expect("shoot setup").hold;
     let browser = Arc::new(subject.browser);
-    let before = open.take();
-    let first = before.is_none();
-    let (id, mut origins, store, mut clips, stays) = match before {
-        Some(old) => {
-            let stays = shoot_store::let_go(&call.svc, &old.page.browser).await;
-            (old.id, old.origins, old.store, old.clips, stays)
-        }
+    let first = open.is_none();
+    let (id, store) = match open.as_ref() {
+        Some(old) => (old.id.clone(), old.store.clone()),
         None => {
             let id = uuid::Uuid::new_v4().to_string();
-            (id.clone(), Vec::new(), id, Vec::new(), None)
+            (id.clone(), id)
+        }
+    };
+    // This can fail, and then the page before stays open.
+    if let Films::Site { .. } = &subject.films {
+        shoot_store::remember(&call.svc, &store)?;
+    }
+    let (mut origins, mut clips, told_again, place, stays) = match open.take() {
+        Some(old) => {
+            old.keeps_its_clips(&call.svc);
+            let stays = shoot_store::let_go(&call.svc, &old.page.browser).await;
+            (old.origins, old.clips, old.told_again, old.place, stays)
+        }
+        None => {
+            let clips = (call.svc).clips_from_before(&call.project, &subject.place);
+            let place = subject.place.clone();
+            (Vec::new(), clips, Vec::new(), place, None)
         }
     };
     let app = match &subject.films {
@@ -443,7 +383,7 @@ async fn begin(call: &Call, options: &Value, open: &mut Open) -> Result<ToolResp
             }
             None
         }
-        Films::App(_) => Some(subject.place.clone()),
+        Films::App(_) => Some(subject.place.name.clone()),
     };
     for name in names {
         find_clip(&mut clips, &name);
@@ -465,23 +405,24 @@ async fn begin(call: &Call, options: &Value, open: &mut Open) -> Result<ToolResp
         hand: (size.0 / 2.0, size.1 * 0.6),
         notes: stays.into_iter().collect(),
     };
-    let shoot = Shoot {
+    let mut shoot = Shoot {
         id: id.clone(),
         project: call.project.clone(),
         origins: origins.clone(),
         store: store.clone(),
         page,
+        place,
+        opens: Some(subject.place.clone()),
         clips,
+        told_again,
         hold,
         signs_in: false,
         last_used: Instant::now(),
     };
-    if app.is_none() {
-        shoot_store::remember(&call.svc, &store)?;
-    }
     *call.svc.shoots().browser.lock().expect("shoot browser") = Some(browser.clone());
     call.svc.set_shoot_screen(Some(ShootScreen {
         project: call.project.clone(),
+        place: subject.place.key.clone(),
         url: subject.url.clone(),
         app,
         size,
@@ -493,8 +434,8 @@ async fn begin(call: &Call, options: &Value, open: &mut Open) -> Result<ToolResp
         seconds: 0,
         held: false,
         nobody_waits: false,
-        clips: clips_shown(&shoot.clips),
-        doing: format!("Opening {}", subject.place),
+        clips: call.svc.clips_going_to(&shoot),
+        doing: format!("Opening {}", subject.place.name),
         hand: ShootHand {
             to: shoot.page.hand,
             ms: 0.0,
@@ -531,70 +472,71 @@ async fn begin(call: &Call, options: &Value, open: &mut Open) -> Result<ToolResp
             **open = Some(shoot);
             return Err(wrong("The person stopped filming."));
         }
-        Err(error) => {
-            // Nothing is on the page, so nothing stays open for it.
-            let ended = shoot.wrap(&call.svc).await.text;
-            return Err(wrong(format!(
-                "{}. The shoot ended with it: start again with step shoot. {ended}",
-                refusal(&error)
-            )));
-        }
+        Err(error) => return Err(shoot.did_not_open(&call.svc, refusal(&error)).await),
     };
+    let name = subject.place.name;
+    if let Err(why) = shoot.page.arrived(&answer) {
+        let why = format!("{name} did not open: {why}");
+        return Err(shoot.did_not_open(&call.svc, why).await);
+    }
     let shoot = open.insert(shoot);
+    shoot.is_open(&call.svc);
     let page = &mut shoot.page;
     page.window = answer.window.unwrap_or_default();
     page.ours = answer.ours;
     if first {
         tokio::spawn(end_when_silent(call.svc.clone(), id));
     }
-    let arrived = page.arrived(&answer);
     // An app's window has the size it could take, or the one the person gave it.
     page.hand = (page.size.0 / 2.0, page.size.1 * 0.6);
     page.show(&call.svc);
     (call.svc).show_shoot(|screen| screen.hand.to = page.hand);
-    if let Err(why) = arrived {
-        return Err(wrong(format!("{} did not open: {why}.", subject.place)));
-    }
     let opened = match &subject.films {
         Films::App(_) if !answer.ours => format!(
-            "{} was open already, so this is the person's own window. kino leaves it where it is and open.",
-            subject.place
+            "{name} was open already, so this is the person's own window. kino leaves it where it is and open."
         ),
-        Films::App(_) => format!("{} is open, with the camera off.", subject.place),
+        Films::App(_) => format!("{name} is open, with the camera off."),
         Films::Site { .. } => "The page is open, with the camera off.".into(),
     };
     let status = match answer.status {
         Some(status) if status >= 400 => format!(" The site answered with error {status}."),
         _ => String::new(),
     };
-    let names: Vec<&str> = shoot.clips.iter().map(|clip| clip.name.as_str()).collect();
     let said = format!(
-        "{opened}{status} Clips: {}. Try the way with step do, film each clip with step take, then wrap.",
-        names.join("; ")
+        "{opened}{status} {} Try the way with step do, film each clip with step take, then wrap.",
+        shoot.clips_told(&call.svc)
     );
     shoot.look(call, said).await
 }
 
-/// The address of a shoot. Without a scheme a place on this Mac or network is http.
-fn read_address(options: &Value) -> Result<Url, AgentError> {
-    let text = options["url"].as_str().map(str::trim).unwrap_or_default();
-    if text.is_empty() {
-        return Err(wrong(
-            "shoot needs url, the address to film, for example http://localhost:3000, or app, the name of a Mac app.",
-        ));
-    }
-    let full = if text.contains("://") {
-        text.to_string()
-    } else {
-        let host = text.split(['/', ':']).next().unwrap_or_default();
-        let near =
-            host == "localhost" || host.ends_with(".local") || host.parse::<IpAddr>().is_ok();
-        format!("{}://{text}", if near { "http" } else { "https" })
+fn read_size(options: &Value) -> Result<(f64, f64), AgentError> {
+    // The same limits as kino-browser's, checked while the page before is still open.
+    let side = |key: &str, usual: f64, least: f64, most: f64| match &options[key] {
+        Value::Null => Ok(usual),
+        value => (value.as_f64().filter(|side| (least..=most).contains(side))).ok_or_else(|| {
+            wrong(format!(
+                "{key} is a number of points from {least} to {most}."
+            ))
+        }),
     };
-    Url::parse(&full)
-        .ok()
-        .filter(|url| origin_of(url.as_str()).is_some() && url.host_str().is_some())
-        .ok_or_else(|| wrong("url must be an http or https address."))
+    Ok((
+        side("width", 1280.0, 320.0, 3840.0)?,
+        side("height", 800.0, 240.0, 2400.0)?,
+    ))
+}
+
+/// The Mac app to film. `None` for a web page.
+fn read_app(options: &Value) -> Result<Option<&str>, AgentError> {
+    match (&options["app"], &options["url"]) {
+        (Value::Null, _) => Ok(None),
+        (Value::String(app), Value::Null) if !app.trim().is_empty() => Ok(Some(app.trim())),
+        (_, Value::Null) => Err(wrong(
+            "app is the name of a Mac app, its bundle id or the path of its .app.",
+        )),
+        _ => Err(wrong(
+            "Give url to film a web page or app to film a Mac app, not both.",
+        )),
+    }
 }
 
 fn read_clips(options: &Value, needed: bool) -> Result<Vec<String>, AgentError> {
@@ -625,33 +567,6 @@ pub(crate) fn find_clip<'a>(clips: &'a mut Vec<Clip>, name: &str) -> &'a mut Cli
             clips.len() - 1
         });
     &mut clips[at]
-}
-
-/// Whether an address is the server of this kino, by any of this Mac's names and numbers.
-async fn is_kino(svc: &AgentService, url: &Url) -> bool {
-    let port = url.port_or_known_default();
-    let here = svc.shoots().own_port.load(Ordering::Relaxed);
-    // The file tells of a server in another process.
-    let there = || {
-        let kino = read_runtime_file(&svc.config().data_dir.join("runtime.json"))?;
-        Url::parse(&kino.origin).ok()?.port_or_known_default()
-    };
-    if port != Some(here) && port != there() {
-        return false;
-    }
-    let host = url.host_str().unwrap_or_default().trim_matches(['[', ']']);
-    if host == "localhost" || host.ends_with(".localhost") {
-        return true;
-    }
-    let Ok(places) = tokio::net::lookup_host((host, port.unwrap_or(80))).await else {
-        return false;
-    };
-    // An address this Mac can listen on is its own.
-    let own =
-        |ip: IpAddr| ip.is_loopback() || ip.is_unspecified() || UdpSocket::bind((ip, 0)).is_ok();
-    places
-        .into_iter()
-        .any(|place| own(place.ip().to_canonical()))
 }
 
 pub(crate) fn helper_binary(svc: &AgentService, kind: HelperKind) -> Result<PathBuf, AgentError> {
@@ -908,6 +823,7 @@ impl Shoot {
     /// Closes the page, forgets its cookies, and deletes the older takes nothing uses. Answers why
     /// an app stays open.
     async fn close(self, svc: &AgentService) -> Option<String> {
+        self.keeps_its_clips(svc);
         svc.set_shoot_screen(None);
         *svc.shoots().browser.lock().expect("shoot browser") = None;
         let stays = shoot_store::let_go(svc, &self.page.browser).await;

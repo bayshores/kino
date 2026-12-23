@@ -596,7 +596,7 @@ where
     let part = |t: f32| div().w_full().pt(px(PART_GAP)).opacity(t);
     // An open question takes the place of Pause and Stop.
     // The filming screen has its own Pause and Stop.
-    let asks_or_saves = state.asks_in_panel() || film_has_stage(state) || state.films_on_stage();
+    let asks_or_saves = state.asks_in_panel() || film_has_stage(state) || state.steers_shoot();
     let controls = (show_controls && agent_can_pause(state) && !asks_or_saves)
         .then(|| crate::topbar::AgentControls::of(state));
     let team = crate::panel_team::team_view(state).filter(|_| team_h > 0.0);

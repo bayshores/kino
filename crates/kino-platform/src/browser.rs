@@ -347,6 +347,13 @@ impl BrowserHelper {
         self.session.call("signIn", params, None).await
     }
 
+    /// Brings the page to the front again. False when the person is done with it: then it stays
+    /// where it is.
+    pub async fn show_sign_in(&self) -> Result<bool, PlatformError> {
+        let answer = self.about_sign_in(json!({ "front": true })).await?;
+        Ok(answer["on"] == true)
+    }
+
     /// Whether the person still has the page. Closing its window ends that too.
     pub async fn signs_in(&self) -> Result<bool, PlatformError> {
         let answer = self.about_sign_in(json!({})).await?;

@@ -37,6 +37,27 @@ pub const FILM_CORNER: f32 = 6.0;
 /// edges stand on one line. The window buttons' pill starts there too.
 pub const FILM_SIDE: f32 = 16.0;
 
+/// The buttons and clips of the filming screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FilmEvent {
+    /// Pause, Go on, Start clip over, Stop filming, or Done after signing in.
+    Steer(kino_agent::shoot_screen::ShootButton),
+    /// Change: another address.
+    Change,
+    CancelChange,
+    /// The typed address is the one to film.
+    FilmThis,
+    FocusAddress,
+    /// Play this filmed clip on the stage, or stop it when it plays.
+    Watch(String),
+    /// Film the clip on the stage again.
+    WatchedAgain,
+    BackToFilming,
+    FilmTheRest,
+    ShowSignIn,
+    BackToVideo,
+}
+
 /// Interactive events emitted by controls inside the Morphing Stage.
 #[derive(Clone, Debug, PartialEq)]
 pub enum StageEvent {
@@ -90,7 +111,7 @@ pub enum StageEvent {
     PickDecisionOption(usize),
     WatchDecisionOption(usize),
     /// A button of the filming screen.
-    SteerShoot(kino_agent::shoot_screen::ShootButton),
+    Film(FilmEvent),
     ApproveDecision {
         with_note: bool,
     },

@@ -1130,6 +1130,7 @@ fn main() {
                     primary_label: "Approve".to_string(),
                     secondary_label: Some("Approve with note".to_string()),
                     reject_label: Some("Redo".to_string()),
+                    film: None,
                 });
                 s
             },
@@ -1157,6 +1158,7 @@ fn main() {
                     primary_label: "Allow".to_string(),
                     secondary_label: Some("Always allow".to_string()),
                     reject_label: Some("Deny".to_string()),
+                    film: None,
                 });
                 s
             },
@@ -1199,6 +1201,7 @@ fn main() {
                     primary_label: "Pick 1".to_string(),
                     secondary_label: Some("Pick 2".to_string()),
                     reject_label: Some("Same".to_string()),
+                    film: None,
                 });
                 s
             },

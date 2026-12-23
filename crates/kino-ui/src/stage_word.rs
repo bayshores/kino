@@ -37,7 +37,7 @@ impl WordsSaid {
             && !state.playing
             && !state.held
             && !film_has_stage(state)
-            && state.filming.is_none()
+            && !state.films_on_stage()
     }
 
     /// The word to play now, when what goes on has just become something else. Opening a project

@@ -120,6 +120,8 @@ pub struct OpenVideo {
     /// kino films a page or an app for this video right now.
     #[serde(default)]
     pub filming: Option<kino_agent::shoot_screen::ShootScreen>,
+    #[serde(default)]
+    pub film_desk: crate::state::FilmDesk,
 }
 
 impl OpenVideo {
@@ -186,6 +188,7 @@ impl OpenVideo {
             swarm_expanded_worker: None,
             swarm_steer_target: None,
             filming: None,
+            film_desk: Default::default(),
         }
     }
 

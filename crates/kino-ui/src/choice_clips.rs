@@ -3,9 +3,10 @@
 //! (`kino_agent::try_clips`); a thread of its own reads them, one at a time.
 //!
 //! A clip plays once, at its own pace, and stays on its last frame. The thread waits while
-//! nothing is asked and ends with the round.
+//! nothing is asked and ends with the round. A filmed clip the person looks at (`watch`) plays
+//! over and over instead.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::time::Duration;
@@ -33,6 +34,14 @@ enum Ask {
     Stop,
 }
 
+/// What happens after a clip's last frame.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum End {
+    /// It stays, and the choices have small pictures too.
+    Stays,
+    Repeats,
+}
+
 /// What the thread sends back.
 pub enum ChoiceFrame {
     /// The small picture of a choice.
@@ -54,11 +63,22 @@ impl ChoiceClips {
     /// Starts reading `clips`, one file per choice in order; a file that is not there is a choice
     /// without a picture.
     pub fn start(clips: Vec<PathBuf>) -> (Self, mpsc::UnboundedReceiver<ChoiceFrame>) {
+        Self::spawn(clips, End::Stays)
+    }
+
+    /// Plays one clip over and over until this is dropped, or only shows a picture of it.
+    pub fn watch(clip: PathBuf, still: bool) -> (Self, mpsc::UnboundedReceiver<ChoiceFrame>) {
+        let (clips, frames) = Self::spawn(vec![clip], End::Repeats);
+        clips.play(0, still);
+        (clips, frames)
+    }
+
+    fn spawn(clips: Vec<PathBuf>, end: End) -> (Self, mpsc::UnboundedReceiver<ChoiceFrame>) {
         let (asks, inbox) = channel();
         let (tx, rx) = mpsc::unbounded_channel();
         let started = std::thread::Builder::new()
             .name("kino-choices".to_string())
-            .spawn(move || read(&clips, &inbox, &tx));
+            .spawn(move || read(&clips, end, &inbox, &tx));
         if let Err(error) = started {
             eprintln!("kino: the choices cannot be read: {error}");
         }
@@ -74,9 +94,15 @@ impl ChoiceClips {
     }
 }
 
-fn read(clips: &[PathBuf], inbox: &Receiver<Ask>, tx: &mpsc::UnboundedSender<ChoiceFrame>) {
+fn read(
+    clips: &[PathBuf],
+    end: End,
+    inbox: &Receiver<Ask>,
+    tx: &mpsc::UnboundedSender<ChoiceFrame>,
+) {
     let config = FfmpegPipeConfig::default();
-    for (index, clip) in clips.iter().enumerate() {
+    let small = if end == End::Stays { clips } else { &[] };
+    for (index, clip) in small.iter().enumerate() {
         if let Some(small) = middle(&config, clip, SMALL_W)
             && let Some(image) = rgba_to_render_image(small.0, small.1, &small.2)
             && tx.send(ChoiceFrame::Small(index, image)).is_err()
@@ -114,39 +140,21 @@ fn read(clips: &[PathBuf], inbox: &Receiver<Ask>, tx: &mpsc::UnboundedSender<Cho
             next = inbox.recv().ok();
             continue;
         }
-        let opened = FfmpegPipeDecoder::open(
-            &config,
-            clip,
-            &PipeDecodeOptions {
-                width: Some(LARGE_W),
-                fps: Some(FPS),
-                ..PipeDecodeOptions::default()
-            },
-        );
-        if let Ok(mut frames) = opened {
-            let mut first = true;
-            while let Ok(Some(frame)) = frames.read_next_frame() {
-                // A newer ask takes over at once.
-                match inbox.try_recv() {
-                    Ok(ask) => {
-                        next = Some(ask);
-                        break;
-                    }
-                    Err(TryRecvError::Disconnected) => return,
-                    Err(TryRecvError::Empty) => {}
+        let mut first = true;
+        loop {
+            let shown = match play_once(&config, clip, inbox, |pixels| {
+                send(std::mem::take(&mut first), pixels)
+            }) {
+                Played::Asked(ask) => {
+                    next = Some(ask);
+                    break;
                 }
-                if !send(first, (frame.width, frame.height, frame.data)) {
-                    return;
-                }
-                first = false;
-                match inbox.recv_timeout(Duration::from_secs_f64(1.0 / FPS)) {
-                    Ok(ask) => {
-                        next = Some(ask);
-                        break;
-                    }
-                    Err(RecvTimeoutError::Disconnected) => return,
-                    Err(RecvTimeoutError::Timeout) => {}
-                }
+                Played::Gone => return,
+                Played::Out(shown) => shown,
+            };
+            // A clip that cannot be read is not tried again.
+            if end == End::Stays || shown == 0 {
+                break;
             }
         }
         if next.is_none() {
@@ -155,24 +163,79 @@ fn read(clips: &[PathBuf], inbox: &Receiver<Ask>, tx: &mpsc::UnboundedSender<Cho
     }
 }
 
-type Pixels = (u32, u32, Vec<u8>);
-
-/// The frame in the middle of a clip, where most openings have arrived.
-/// The picture in the middle of a clip, `width` wide. Waits for ffmpeg: never on the window's
-/// thread.
-pub(crate) fn middle_picture(clip: &PathBuf, width: u32) -> Option<Arc<RenderImage>> {
-    let (w, h, pixels) = middle(&FfmpegPipeConfig::default(), clip, width)?;
-    crate::shell::rgba_to_render_image(w, h, &pixels)
+/// How one play of a clip ended.
+enum Played {
+    /// To its end, after this many frames.
+    Out(usize),
+    Asked(Ask),
+    Gone,
 }
 
-fn middle(config: &FfmpegPipeConfig, clip: &PathBuf, width: u32) -> Option<Pixels> {
+/// Plays a clip at its own pace, unless something newer is asked for.
+fn play_once(
+    config: &FfmpegPipeConfig,
+    clip: &Path,
+    inbox: &Receiver<Ask>,
+    mut show: impl FnMut(Pixels) -> bool,
+) -> Played {
+    let options = PipeDecodeOptions {
+        width: Some(LARGE_W),
+        fps: Some(FPS),
+        ..PipeDecodeOptions::default()
+    };
+    let Ok(mut frames) = FfmpegPipeDecoder::open(config, clip, &options) else {
+        return Played::Out(0);
+    };
+    let mut shown = 0;
+    while let Ok(Some(frame)) = frames.read_next_frame() {
+        // A newer ask takes over at once.
+        match inbox.try_recv() {
+            Ok(ask) => return Played::Asked(ask),
+            Err(TryRecvError::Disconnected) => return Played::Gone,
+            Err(TryRecvError::Empty) => {}
+        }
+        if !show((frame.width, frame.height, frame.data)) {
+            return Played::Gone;
+        }
+        shown += 1;
+        match inbox.recv_timeout(Duration::from_secs_f64(1.0 / FPS)) {
+            Ok(ask) => return Played::Asked(ask),
+            Err(RecvTimeoutError::Disconnected) => return Played::Gone,
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+    }
+    Played::Out(shown)
+}
+
+type Pixels = (u32, u32, Vec<u8>);
+
+/// Pictures of a clip, `width` wide: one from the middle of each of `count` equal parts. Waits for
+/// ffmpeg: never on the window's thread.
+pub(crate) fn pictures(clip: &Path, width: u32, count: usize) -> Vec<Arc<RenderImage>> {
+    let config = FfmpegPipeConfig::default();
+    let place = |part: usize| (part as f64 + 0.5) / count as f64;
+    (0..count)
+        .filter_map(|part| {
+            let (w, h, pixels) = picture(&config, clip, width, place(part))?;
+            crate::shell::rgba_to_render_image(w, h, &pixels)
+        })
+        .collect()
+}
+
+/// The frame in the middle of a clip, where most openings have arrived.
+fn middle(config: &FfmpegPipeConfig, clip: &Path, width: u32) -> Option<Pixels> {
+    picture(config, clip, width, 0.5)
+}
+
+/// The frame `share` (0 to 1) into a clip.
+fn picture(config: &FfmpegPipeConfig, clip: &Path, width: u32, share: f64) -> Option<Pixels> {
     if !clip.is_file() {
         return None;
     }
     let length = probe_media(config, clip).ok()?.duration_secs.unwrap_or(0.0);
     let options = PipeDecodeOptions {
         width: Some(width),
-        start_secs: Some(length * 0.5),
+        start_secs: Some(length * share),
         max_frames: Some(1),
         ..PipeDecodeOptions::default()
     };

@@ -82,18 +82,24 @@ mod home;
 mod layout;
 #[path = "shell_light.rs"]
 mod light;
+#[path = "shell_note.rs"]
+mod note;
 #[path = "shell_pages.rs"]
 mod pages;
 #[path = "shell_paste.rs"]
 mod paste;
 #[path = "shell_shoot.rs"]
 mod shoot;
+#[path = "shell_shoot_steer.rs"]
+mod shoot_steer;
 #[path = "shell_side.rs"]
 mod side;
 #[path = "shell_slash.rs"]
 mod slash;
 #[path = "shell_timeline.rs"]
 mod timeline;
+
+use note::Note;
 
 pub use pages::HOME_PROMPT_PLACE;
 use pages::{Opening, PageMove, page_key_of};
@@ -297,30 +303,6 @@ impl PanelGlide {
             self.size.snap(target);
         }
         self.size.sample(window, reduce_motion)
-    }
-}
-
-/// A note for the agent.
-struct Note {
-    /// The words as the person reads them in the chat.
-    text: String,
-    /// The words as the agent gets them.
-    for_agent: String,
-    frame_time: Option<f64>,
-    range: Option<(f64, f64)>,
-    /// The spot on the frame it is about, in the video's pixels.
-    spot: Option<(i64, i64)>,
-}
-
-impl Note {
-    fn new(text: String, frame_time: Option<f64>) -> Self {
-        Self {
-            for_agent: text.clone(),
-            text,
-            frame_time,
-            range: None,
-            spot: None,
-        }
     }
 }
 
@@ -1106,7 +1088,10 @@ impl KinoWorkspaceView {
         flash: String,
     ) {
         self.state.stage_mode = StageMode::Live;
-        if let Some(decision) = self.state.decision.take() {
+        if let Some(mut decision) = self.state.decision.take() {
+            if let Some(ask) = decision.film.take() {
+                self.state.answered_film(ask, approved == Some(true));
+            }
             self.state.status_flash = Some(flash);
             self.send_bridge_cmd(UiCommand::AnswerDecision {
                 target: decision.target,
@@ -1570,6 +1555,8 @@ impl KinoWorkspaceView {
                 }
                 LiveEvent::RestoreDraft(text) => self.show_draft(text),
                 LiveEvent::MessageBack(text) => {
+                    // An agent that was not told of the place does not open it.
+                    self.state.film_desk.opening = None;
                     // What was typed since stays, below it.
                     let typed = self.chat_draft.trim();
                     self.show_draft(if typed.is_empty() {
@@ -2628,6 +2615,12 @@ impl KinoWorkspaceView {
                 event,
                 clipboard.as_deref(),
             ),
+            ActiveTextField::FilmAddress => match &mut self.state.film_desk.change {
+                Some(change) => {
+                    apply_key_down(field, &mut change.typed, event, clipboard.as_deref())
+                }
+                None => TextKeyOutcome::Ignored,
+            },
         };
 
         match outcome {
@@ -2680,8 +2673,10 @@ impl KinoWorkspaceView {
                 crate::input::focus_changed(ActiveTextField::None);
                 if field == ActiveTextField::ToolSearch {
                     self.close_tools(true);
+                } else if self.leave_film_desk(cx) {
+                    // The address field or the filmed clip is gone, and the agent goes on.
                 } else if field == ActiveTextField::ChatComposer {
-                    if self.any_agent_working() {
+                    if self.state.any_agent_working() {
                         self.stop_active_agent();
                         self.last_escape_at = None;
                     } else if self.video_on_screen() {
@@ -2716,7 +2711,7 @@ impl KinoWorkspaceView {
                 self.submit_new_video(cx);
             }
             ActiveTextField::ChatComposer | ActiveTextField::StageNote => {
-                let intent = if self.any_agent_working() {
+                let intent = if self.state.any_agent_working() {
                     if urgent {
                         ChatSendIntent::Steer
                     } else {
@@ -2758,6 +2753,7 @@ impl KinoWorkspaceView {
             ActiveTextField::ProjectsSearch | ActiveTextField::ActivityFilter => {
                 self.active_field = ActiveTextField::None;
             }
+            ActiveTextField::FilmAddress => self.film_other_site(cx),
             ActiveTextField::ShareLabel => {
                 let label = std::mem::take(&mut self.share_label_draft);
                 let role = self.share_role_draft.clone();
@@ -2950,6 +2946,7 @@ impl KinoWorkspaceView {
             frame_time,
             range,
             spot: spot_px,
+            go_on: None,
         };
         self.send_note(note, intent);
     }
@@ -2967,6 +2964,7 @@ impl KinoWorkspaceView {
             frame_time,
             range,
             spot,
+            go_on,
         } = note;
         if crate::swarm_sheet::active_swarm_count(&self.state) > 0 {
             let worker_id = self.state.swarm_steer_target.clone();
@@ -2979,13 +2977,14 @@ impl KinoWorkspaceView {
             self.send_bridge_cmd(UiCommand::SteerSwarm {
                 worker_id,
                 note: with_frame_tag(&text, frame_time, range),
+                go_on,
             });
             return;
         }
         // What the person says while kino films ("wrong version") counts now, not after the turn.
         let steer = intent == ChatSendIntent::Steer
             || (intent == ChatSendIntent::Normal && self.state.filming.is_some());
-        if !steer && self.any_agent_working() {
+        if !steer && self.state.any_agent_working() {
             let next_id = self.state.queued_messages.len() + 1;
             self.state
                 .queued_messages
@@ -3011,6 +3010,7 @@ impl KinoWorkspaceView {
                 frame_time,
                 range,
                 spot,
+                go_on,
             },
             (Some((start, end)), _, _) => UiCommand::SendRangeNote { text, start, end },
             (None, Some((x, y)), Some(time)) => UiCommand::SendSpotNote { text, time, x, y },
@@ -3380,7 +3380,7 @@ impl KinoWorkspaceView {
                 if self.engine_off() {
                     return;
                 }
-                let was_working = self.any_agent_working();
+                let was_working = self.state.any_agent_working();
                 if let Some(pos) = self
                     .state
                     .queued_messages
@@ -3824,6 +3824,7 @@ impl KinoWorkspaceView {
                 self.send_bridge_cmd(UiCommand::SteerSwarm {
                     worker_id: Some(worker_id),
                     note: "Pause after current step.".to_string(),
+                    go_on: None,
                 });
             }
             SwarmEvent::StopWorker(worker_id) => {
@@ -4849,7 +4850,7 @@ impl KinoWorkspaceView {
             StageEvent::WatchDecisionOption(idx) => {
                 self.watch_choice(idx);
             }
-            StageEvent::SteerShoot(button) => self.steer_shoot(button),
+            StageEvent::Film(event) => self.handle_film_event(event, cx),
             StageEvent::PickDecisionOption(idx) => {
                 let picked = self
                     .state
@@ -5579,10 +5580,6 @@ impl KinoWorkspaceView {
         }
     }
 
-    fn any_agent_working(&self) -> bool {
-        self.state.voice.working || self.state.crew.iter().any(|c| c.working)
-    }
-
     /// Stops the agent of the conversation.
     fn stop_agent_turn(&mut self) {
         self.state.voice.working = false;
@@ -5629,7 +5626,7 @@ impl KinoWorkspaceView {
     fn confirm_rewind(&mut self, message_id: String, scope: crate::state::RewindScope) {
         use crate::state::RewindScope;
         self.state.overlay = OverlayState::None;
-        if self.any_agent_working() {
+        if self.state.any_agent_working() {
             self.stop_active_agent();
         }
         if self.live_bridge.is_none() {
@@ -5775,7 +5772,9 @@ impl KinoWorkspaceView {
                 self.handle_stage_event(StageEvent::CancelRender, cx);
             }
             "x" => self.stop_active_agent(),
-            "h" if self.state.held && self.films_here() => self.steer_shoot(ShootButton::GoOn),
+            "h" if self.state.held && self.state.steers_shoot() => {
+                self.steer_shoot(ShootButton::GoOn, cx)
+            }
             "h" => {
                 self.state.held = !self.state.held;
                 self.send_bridge_cmd(UiCommand::ToggleHold {
@@ -6273,6 +6272,7 @@ impl KinoWorkspaceView {
             ActiveTextField::SettingsExportFolder => &mut self.state.settings.export_folder,
             ActiveTextField::SettingsFreesoundKey => &mut self.state.settings.freesound_key,
             ActiveTextField::ActivityFilter => &mut self.state.activity_filter,
+            ActiveTextField::FilmAddress => &mut self.state.film_desk.change.as_mut()?.typed,
         })
     }
 
@@ -6602,13 +6602,16 @@ impl KinoWorkspaceView {
             // The film over the window closes before anything under it is touched or stopped.
             self.leave_film(cx);
             cx.notify();
+        } else if self.state.overlay == OverlayState::None && self.leave_film_desk(cx) {
+            // The address field or the filmed clip on the stage, and the agent goes on.
+            cx.notify();
         } else if self.active_field.is_active() {
             let field = self.active_field;
             self.active_field = ActiveTextField::None;
             if matches!(self.state.overlay, OverlayState::Palette { .. }) {
                 self.state.overlay = OverlayState::None;
             } else if field == ActiveTextField::ChatComposer {
-                if self.any_agent_working() {
+                if self.state.any_agent_working() {
                     self.stop_active_agent();
                     self.last_escape_at = None;
                 } else if self.video_on_screen() {
@@ -6664,7 +6667,7 @@ impl KinoWorkspaceView {
             self.state.voice.inline_confirm_prompt = None;
             cx.notify();
         } else if self.state.screen == AppScreen::YourVideo && self.video_on_screen() {
-            if self.any_agent_working() {
+            if self.state.any_agent_working() {
                 self.stop_active_agent();
                 self.last_escape_at = None;
             } else if !self.state.pointed_items.is_empty() || self.shown.timeline.selection_active {
@@ -7037,7 +7040,7 @@ impl KinoWorkspaceView {
     /// The agent's answer, from the moment it is done until its next turn. An old answer in a
     /// video that was just opened is not news.
     fn fresh_reply(&mut self) -> Option<gpui::SharedString> {
-        let working = self.any_agent_working();
+        let working = self.state.any_agent_working();
         if working {
             self.last_reply = None;
         } else if self.was_working.as_ref() == Some(&self.state.project.id) {
@@ -8261,6 +8264,7 @@ mod tests {
                 primary_label: String::new(),
                 secondary_label: None,
                 reject_label: None,
+                film: None,
             });
             let (view, cx) = cx.add_window_view(|_, cx| {
                 KinoWorkspaceView::with_exact_state(state, BundledFonts::default(), None, cx)
@@ -9201,7 +9205,7 @@ mod tests {
     }
 
     /// An engine on an empty folder of its own, gone with this value.
-    struct TestEngine {
+    pub(super) struct TestEngine {
         folder: std::path::PathBuf,
         rt: tokio::runtime::Runtime,
         service: Arc<AgentService>,
@@ -9209,7 +9213,9 @@ mod tests {
 
     impl TestEngine {
         /// The engine, the window's bridge to it, and the commands that window sends.
-        fn start(name: &str) -> (Self, LiveDesktopBridge, mpsc::UnboundedReceiver<UiCommand>) {
+        pub(super) fn start(
+            name: &str,
+        ) -> (Self, LiveDesktopBridge, mpsc::UnboundedReceiver<UiCommand>) {
             let folder = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
             let _ = std::fs::create_dir_all(&folder);
             let rt = tokio::runtime::Builder::new_current_thread()

@@ -90,7 +90,7 @@ pub(super) fn film_grown(state: &AppState) -> bool {
         && !state.redo_popover_open
         && state.voice.inline_confirm_prompt.is_none()
         && state.decision.is_none()
-        && state.filming.is_none()
+        && !state.films_on_stage()
         && (state.stage_maximized || state.render_done.is_some())
 }
 
