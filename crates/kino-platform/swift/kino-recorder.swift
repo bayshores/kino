@@ -288,8 +288,10 @@ enum LiveLayout {
 }
 
 /// A small copy of what is being filmed, in memory that kino reads. One lasts from watch on until
-/// watch off or the end of the recording. The scaling runs on its own low-priority queue, and at
-/// most one picture waits for it, so a slow moment skips live pictures and never recorded ones.
+/// watch off or the end of the recording. The scaling runs on its own queue and at most one
+/// picture waits for it, so a slow moment skips live pictures and never recorded ones. The queue is
+/// not low priority: on a busy Mac that left the live picture still for up to 0.4 seconds, and the
+/// recording got no smoother for it.
 final class LivePicture: @unchecked Sendable {
   private struct State {
     var waiting: CVPixelBuffer? = nil
@@ -301,7 +303,7 @@ final class LivePicture: @unchecked Sendable {
   // Random, so another program cannot guess it (macOS allows 31 characters).
   let name = "/kino-" + (0..<3).map { _ in String(format: "%08x", UInt32.random(in: .min ... .max)) }.joined()
   private let memory: UnsafeMutableRawPointer
-  private let queue = DispatchQueue(label: "kino.recorder.live", qos: .utility)
+  private let queue = DispatchQueue(label: "kino.recorder.live", qos: .userInitiated)
   private let state = OSAllocatedUnfairLock(uncheckedState: State())
   // Used only on queue.
   private var number: UInt64 = 0
