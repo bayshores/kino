@@ -151,7 +151,7 @@ mod tests {
     fn a_title_full_of_symbols_gets_a_short_name_with_its_maker() {
         for (title, maker, shown) in [
             (
-                "8 CUTTERS. 1 HARBOR. 🌟 | Night Rowing Special 👾. ",
+                "8 CUTTERS. 1 HARBOR. 🌟 | Night Rowing Club Special 👾. ",
                 "𝕿𝖎𝖉𝖊 🍀 and 5 more",
                 "\"8 CUTTERS. 1 HARBOR\" by Tide and 5 more",
             ),
