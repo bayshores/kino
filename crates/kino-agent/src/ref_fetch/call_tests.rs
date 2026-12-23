@@ -43,7 +43,7 @@ async fn a_youtube_reference_is_downloaded_once_and_studied() {
     assert!(
         refused
             .to_string()
-            .contains("Install it (brew install yt-dlp)"),
+            .contains(super::NO_YTDLP),
         "{refused}"
     );
     let unmeasured = call(ToolVerb::Edit, borrow.clone()).await.expect("edit");
