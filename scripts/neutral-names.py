@@ -39,6 +39,8 @@ AI_CREDIT = re.compile(rf"(?im)^.*(?:co-authored-by:.*\b{AI}\b|generated with .*
 @functools.lru_cache(maxsize=1_000_000)
 def hashed(name):
     return hashlib.sha256(name.encode()).hexdigest()[:16]
+
+
 def names_in(line, names):
     words = WORD.findall(line.lower())
     runs = (
