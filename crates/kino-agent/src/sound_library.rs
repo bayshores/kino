@@ -9,7 +9,7 @@
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 use kino_ml::catalogs::{SoundEffectEntry, SoundLibraryCatalog};
@@ -52,6 +52,45 @@ impl From<LibraryError> for AgentError {
             "not_found" => AgentError::NotFound(error.message),
             _ => AgentError::Internal(error.message),
         }
+    }
+}
+
+/// What a dry run would have brought into the media library: each sound once.
+#[derive(Default)]
+pub(crate) struct WouldImport(Mutex<Vec<String>>);
+
+impl WouldImport {
+    /// Notes a sound and gives a record that stands for it in the preview. Nothing is saved or
+    /// downloaded.
+    fn sound(&self, id: &str, name: &str, seconds: f64) -> Result<MediaRecord, String> {
+        let said = if name == id {
+            id.to_string()
+        } else {
+            format!("\"{name}\" ({id})")
+        };
+        if let Ok(mut all) = self.0.lock()
+            && !all.contains(&said)
+        {
+            all.push(said);
+        }
+        serde_json::from_value(
+            json!({ "id": format!("not-imported-{}", id.replace(':', "-")),
+            "name": name, "mime": "audio/wav", "duration": seconds, "credit": { "id": id } }),
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    /// The receipt's line, or none when every sound is in the library already.
+    pub(crate) fn note(&self) -> Option<String> {
+        let all = self.0.lock().ok()?;
+        let s = if all.len() == 1 { "" } else { "s" };
+        (!all.is_empty()).then(|| {
+            format!(
+                "the edit would import {} sound{s} into the media library: {}",
+                all.len(),
+                all.join(", ")
+            )
+        })
     }
 }
 
@@ -106,6 +145,13 @@ pub(crate) async fn library_sound_media(
     let Some(catalog) = catalog else {
         return Err(NO_LIBRARY.to_string());
     };
+    if let Some(would_import) = &svc.would_import {
+        let seconds = library_seconds(catalog, id)
+            .ok_or_else(|| format!("kino's sound library has no {id}."))?;
+        let record = would_import.sound(id, id, seconds)?;
+        media.push(record.clone());
+        return Ok(record);
+    }
     let _one = IMPORTING.lock().await;
     // Another call may have brought it in while this one waited.
     let known = svc
@@ -124,6 +170,14 @@ pub(crate) async fn library_sound_media(
     Ok(record)
 }
 
+/// The length the catalog gives `sfx:<id>` or `music:<id>`, or none when it has no such sound.
+fn library_seconds(catalog: &SoundLibraryCatalog, id: &str) -> Option<f64> {
+    match split_id(id)? {
+        ("music", id) => (catalog.music.iter().find(|t| t.id == id)).map(|t| t.seconds),
+        (_, id) => (catalog.sounds.iter().find(|s| s.id == id)).map(|s| s.seconds),
+    }
+}
+
 /// A sound effect found online (`yt:<id>`, measured, its preview on disk) as a media record, like
 /// `library_sound_media`: the one already imported, else imported now with its credit.
 pub(crate) async fn found_sound_media(
@@ -133,6 +187,14 @@ pub(crate) async fn found_sound_media(
 ) -> Result<MediaRecord, String> {
     if let Some(known) = held_found_sound(media, id) {
         return Ok(known.clone());
+    }
+    if let Some(would_import) = &svc.would_import {
+        let sound = crate::inspire_sounds::read_sound(&svc.config().data_dir, id)
+            .ok_or_else(|| format!("{id} is not a found sound."))?;
+        let seconds = sound.sound.map_or(sound.duration, |s| s.length);
+        let record = would_import.sound(id, &sound.title, seconds)?;
+        media.push(record.clone());
+        return Ok(record);
     }
     let _one = IMPORTING.lock().await;
     let all = svc.media().read_all_records().unwrap_or_default();
@@ -153,11 +215,11 @@ pub(crate) async fn found_sound_media(
     Ok(record)
 }
 
-/// The imported sound of a found sound effect. A clip of the same video is not it.
+/// The imported sound of a found sound effect. A clip or a song of the same video is not it.
 pub(crate) fn held_found_sound<'a>(media: &'a [MediaRecord], id: &str) -> Option<&'a MediaRecord> {
     media.iter().find(|item| {
-        credit_id(item) == id
-            && (item.mime.as_deref()).is_some_and(|mime| mime.starts_with("audio/"))
+        let credit = item.extra.get("credit");
+        credit_id(item) == id && credit.is_some_and(crate::inspire_sounds::is_found_effect)
     })
 }
 

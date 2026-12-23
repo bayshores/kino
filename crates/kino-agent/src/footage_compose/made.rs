@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use kino_schema::{CueKind, Document, Scene};
+use kino_schema::{CueKind, Document, LayerType, Scene};
 use serde_json::{Value, json};
 
 /// Whether kino gave a cue this name: `<prefix><kind>-<number>` ("song-drop-1", "dna-turn-2").
@@ -71,8 +71,10 @@ pub(super) fn clear_made(scene: &mut Value, saved: &Value) {
     for layer in &layers {
         let id = layer["id"].as_str().unwrap_or("");
         // Projects saved before compose {from:"dna"} kept `made`, and the sounds place_sounds
-        // {from:"dna"} added later, are known by their fixed names.
-        let fixed_name = from_dna(saved) && (id.starts_with("dna-") || id.starts_with("sfx-dna-"));
+        // {from:"dna"} added later, are known by their fixed names; so is the sound of a picked
+        // audition, over either composer's cut.
+        let fixed_name = id.starts_with("sound-audition-")
+            || (from_dna(saved) && (id.starts_with("dna-") || id.starts_with("sfx-dna-")));
         if fixed_name || move_of(layer).is_some_and(|m| moves.contains(&m)) {
             gone.insert(id.to_string());
         }
@@ -191,6 +193,19 @@ pub(crate) fn clear_earlier_cut(doc: &mut Document, scene_id: &str) -> Result<()
     }
     clear_cues(doc, scene_id, &saved);
     Ok(())
+}
+
+/// Takes the older composer's song out of a scene, for another song. The voice and the clips' own
+/// sound it placed stay, and so does a layer it did not make.
+pub(crate) fn clear_older_song(scene: &mut Scene) {
+    let made: Vec<&str> = (scene.footage.iter())
+        .filter_map(|saved| saved["made"].as_array())
+        .flatten()
+        .filter_map(Value::as_str)
+        // Beside another scene with footage its ids end with the scene's name.
+        .filter(|id| *id == "music" || id.starts_with("music-"))
+        .collect();
+    (scene.layers).retain(|l| l.layer_type != LayerType::Audio || !made.contains(&l.id.as_str()));
 }
 
 /// The ids a scene holds before compose builds in it.

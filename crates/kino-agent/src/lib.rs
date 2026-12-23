@@ -323,6 +323,8 @@ pub struct AgentService {
     /// media library's fonts), one entry, kept by [`BaseFontsKey`].
     base_fonts: Arc<StdMutex<Option<(BaseFontsKey, kino_text::FontRegistry)>>>,
     recorder: Arc<recorder::Recorder>,
+    /// Set on the copy a dry run works with (`for_dry_run`): sounds are noted here, not imported.
+    would_import: Option<Arc<sound_library::WouldImport>>,
 }
 
 /// One scene's kept bare lines: (project id, revision, scene id, lines).
@@ -398,7 +400,21 @@ impl AgentService {
             bare_lines: Arc::new(StdMutex::new(VecDeque::new())),
             base_fonts: Arc::new(StdMutex::new(None)),
             recorder: Arc::new(recorder::Recorder::default()),
+            would_import: None,
         })
+    }
+
+    /// This service for a dry run: the same project and files, but it notes the sounds an edit
+    /// would import instead of importing them.
+    pub(crate) fn for_dry_run(&self) -> Self {
+        Self {
+            would_import: Some(Arc::default()),
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn is_dry_run(&self) -> bool {
+        self.would_import.is_some()
     }
 
     /// Open a workspace store at `config.data_dir` and build an `AgentService`.

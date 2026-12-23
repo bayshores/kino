@@ -81,6 +81,7 @@ pub(crate) async fn document_with(
     }
     if is_canonical_engine_ops(ops) {
         let mut working = doc.clone();
+        let mut ops = ops.to_vec();
         let adds = |prefix: &str| {
             ops.iter().any(|op| {
                 op["type"] == "add_layer"
@@ -88,8 +89,10 @@ pub(crate) async fn document_with(
             })
         };
         // A sketch is a whole new cut. An audition brings only sound, so only the sound it
-        // replaces goes. Other ops change what is there.
+        // replaces goes, and a cut longer than it keeps its length. Other ops change what is
+        // there.
         let (cut, audition) = (adds("dna-"), adds("sound-audition-"));
+        let song = adds("sound-audition-music");
         if cut {
             crate::footage_compose::clear_earlier_cut(&mut working, scene_id)?;
         }
@@ -101,9 +104,22 @@ pub(crate) async fn document_with(
                     && (l.id.starts_with("dna-") || l.id.starts_with("sfx-dna-"));
                 !(cut_sound || l.id.starts_with("sound-audition-"))
             });
+            if song {
+                crate::footage_compose::clear_older_song(scene);
+            }
+            for op in ops
+                .iter_mut()
+                .filter(|op| audition && op["type"] == "update_scene")
+            {
+                if let Some(length) = op.pointer_mut("/properties/duration")
+                    && length.as_f64().is_some_and(|own| own < scene.duration)
+                {
+                    *length = json!(scene.duration);
+                }
+            }
         }
         let applied =
-            kino_ops::apply_operations(&working, ops, &kino_ops::OperationContext::default())
+            kino_ops::apply_operations(&working, &ops, &kino_ops::OperationContext::default())
                 .map_err(|e| first_line(&e.to_string()))?;
         return Ok(crate::face_at_call::with_faces(svc, doc, applied.document).await);
     }
@@ -1105,6 +1121,32 @@ mod tests {
         );
         let (layers, _) = left_after(&svc, &dna, add("sound-audition-music", "audio")).await;
         assert_eq!(layers, ["dna-shot-1", "sound-audition-music"]);
+        let mut older = doc(
+            json!({ "made": ["shot-1", "music", "voice"], "moves": [] }),
+            &[
+                ("shot-1", LayerType::Rectangle),
+                ("music", LayerType::Audio),
+                ("voice", LayerType::Audio),
+                ("mine", LayerType::Audio),
+            ],
+        );
+        // An audition is a few seconds long: a longer cut under it keeps its length.
+        let state = AgentState::default();
+        for (cut, kept) in [(14.0, 14.0), (3.0, 6.0)] {
+            older.scenes[0].duration = cut;
+            let ops = [
+                json!({ "type": "update_scene", "sceneId": "s1", "properties": { "duration": 6.0 } }),
+                add("sound-audition-music", "audio"),
+            ];
+            let made = document_with(&svc, &older, &state, "s1", &ops).await;
+            assert_eq!(made.expect("applied").scenes[0].duration, kept);
+        }
+        // The older composer's song goes too; its voice and a person's own sound stay.
+        let (layers, _) = left_after(&svc, &older, add("sound-audition-music", "audio")).await;
+        assert_eq!(layers, ["shot-1", "voice", "mine", "sound-audition-music"]);
+        // Sounds alone bring no other song, so the one there stays.
+        let (layers, _) = left_after(&svc, &older, add("sound-audition-sfx-1", "audio")).await;
+        assert!(layers.contains(&"music".to_string()), "{layers:?}");
         // Any other engine op changes the cut and takes nothing out of it.
         let rename = json!({ "type": "update_layer", "sceneId": "s1", "layerId": "dna-shot-1",
             "properties": { "name": "Opening" } });

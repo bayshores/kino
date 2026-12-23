@@ -1685,6 +1685,8 @@ pub async fn handle_edit(
         .or_else(|| effective_input.get("dry_run"))
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let dry_svc = dry_run.then(|| svc.for_dry_run());
+    let svc = dry_svc.as_ref().unwrap_or(svc);
     let receipt_id = effective_input
         .get("receiptId")
         .or_else(|| effective_input.get("requestId"))
@@ -2076,6 +2078,7 @@ pub async fn handle_edit(
 
     // 3. Dry-run returns preview diff without writing store.json or agent_state.
     if dry_run {
+        block_notes.extend(svc.would_import.iter().filter_map(|sounds| sounds.note()));
         let preview_codes = assign_codes(&base_codes, &working_doc, &translated.reserved_codes);
         let diff = summarize_diff(&entry.document, &working_doc, &preview_codes);
         let mut text = format!(
