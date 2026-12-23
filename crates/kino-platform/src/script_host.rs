@@ -200,8 +200,8 @@ fn base64_encode(input: &[u8]) -> String {
     out
 }
 
-/// POSIX shared-memory (`shm_open` / `mmap`) reader for raw RGBA frames written by
-/// `kino-script-host`.
+/// POSIX shared-memory (`shm_open` / `mmap`) reader for the pictures a helper writes: raw RGBA
+/// frames from `kino-script-host` and the live picture from `kino-recorder` (`live_picture.rs`).
 #[cfg(unix)]
 pub(crate) struct ShmFrameReader {
     name: String,
@@ -260,19 +260,43 @@ impl ShmFrameReader {
         if byte_len == 0 {
             return Ok(Vec::new());
         }
+        let mapped = self.map(shm_name, byte_len)?;
+        let mut out = vec![0u8; byte_len];
+        // SAFETY: `map` keeps at least `byte_len` bytes mapped read-only.
+        unsafe {
+            let src = std::slice::from_raw_parts(mapped, byte_len);
+            out.copy_from_slice(src);
+        }
+        Ok(out)
+    }
 
+    /// Maps at least `byte_len` bytes of `shm_name` read-only and gives where they start. They stay
+    /// mapped until another name, a larger `byte_len`, `reset` or drop.
+    pub(crate) fn map(
+        &mut self,
+        shm_name: &str,
+        byte_len: usize,
+    ) -> Result<*const u8, PlatformError> {
         // Re-map if shm name changed or the host grew the shm capacity.
         if self.name != shm_name || self.mapped_len < byte_len || self.ptr.is_null() {
             self.remap(shm_name, byte_len)?;
         }
+        Ok(self.ptr as *const u8)
+    }
 
-        let mut out = vec![0u8; byte_len];
-        // SAFETY: `self.ptr` is mapped read-only for at least `self.mapped_len >= byte_len` bytes.
-        unsafe {
-            let src = std::slice::from_raw_parts(self.ptr as *const u8, byte_len);
-            out.copy_from_slice(src);
+    /// Takes the name away from the memory mapped now, so nothing is left behind if the helper
+    /// crashes. What is mapped keeps working.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn unlink(&self) {
+        unsafe extern "C" {
+            fn shm_unlink(name: *const std::ffi::c_char) -> std::ffi::c_int;
         }
-        Ok(out)
+        if let Ok(name) = CString::new(self.name.as_str()) {
+            // SAFETY: `name` is a NUL-terminated string that lives through the call.
+            unsafe {
+                shm_unlink(name.as_ptr());
+            }
+        }
     }
 
     fn remap(&mut self, shm_name: &str, min_len: usize) -> Result<(), PlatformError> {
@@ -837,6 +861,89 @@ impl ScriptHost for WkWebViewScriptHost {
     }
 }
 
+/// Shared memory a test writes the way a helper does; gone when dropped.
+#[cfg(all(test, unix))]
+pub(crate) struct TestRegion {
+    pub(crate) name: String,
+    pub(crate) ptr: *mut u8,
+    len: usize,
+}
+
+// SAFETY: the memory is made to be shared; tests order their own writes.
+#[cfg(all(test, unix))]
+unsafe impl Sync for TestRegion {}
+
+#[cfg(all(test, unix))]
+impl TestRegion {
+    pub(crate) fn create(tag: &str, len: usize) -> Self {
+        unsafe extern "C" {
+            fn shm_open(
+                name: *const std::ffi::c_char,
+                oflag: std::ffi::c_int,
+                ...
+            ) -> std::ffi::c_int;
+            fn ftruncate(fd: std::ffi::c_int, length: i64) -> std::ffi::c_int;
+            fn mmap(
+                addr: *mut std::ffi::c_void,
+                len: usize,
+                prot: std::ffi::c_int,
+                flags: std::ffi::c_int,
+                fd: std::ffi::c_int,
+                offset: i64,
+            ) -> *mut std::ffi::c_void;
+            fn close(fd: std::ffi::c_int) -> std::ffi::c_int;
+        }
+        const O_CREAT: std::ffi::c_int = 0x0200;
+        const O_RDWR: std::ffi::c_int = 0x0002;
+        const PROT_READ_WRITE: std::ffi::c_int = 1 | 2;
+        const MAP_SHARED: std::ffi::c_int = 1;
+
+        let name = format!("/kino_test_{tag}_{}", std::process::id());
+        let c_name = CString::new(name.as_str()).unwrap();
+        // SAFETY: plain libc calls on a new region of `len` bytes, each checked.
+        unsafe {
+            let fd = shm_open(c_name.as_ptr(), O_CREAT | O_RDWR, 0o600 as std::ffi::c_uint);
+            assert!(
+                fd >= 0,
+                "shm_open failed: {}",
+                std::io::Error::last_os_error()
+            );
+            assert_eq!(ftruncate(fd, len as i64), 0);
+            let ptr = mmap(
+                std::ptr::null_mut(),
+                len,
+                PROT_READ_WRITE,
+                MAP_SHARED,
+                fd,
+                0,
+            );
+            assert!(!ptr.is_null() && ptr as isize != -1);
+            close(fd);
+            Self {
+                name,
+                ptr: ptr as *mut u8,
+                len,
+            }
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+impl Drop for TestRegion {
+    fn drop(&mut self) {
+        unsafe extern "C" {
+            fn munmap(addr: *mut std::ffi::c_void, len: usize) -> std::ffi::c_int;
+            fn shm_unlink(name: *const std::ffi::c_char) -> std::ffi::c_int;
+        }
+        let name = CString::new(self.name.as_str()).unwrap();
+        // SAFETY: `ptr` and `len` come from `create`.
+        unsafe {
+            munmap(self.ptr as *mut _, self.len);
+            shm_unlink(name.as_ptr());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -853,68 +960,17 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn posix_shm_frame_reader_roundtrips_rgba_pixels() {
-        unsafe extern "C" {
-            fn shm_open(
-                name: *const std::ffi::c_char,
-                oflag: std::ffi::c_int,
-                ...
-            ) -> std::ffi::c_int;
-            fn ftruncate(fd: std::ffi::c_int, length: i64) -> std::ffi::c_int;
-            fn mmap(
-                addr: *mut std::ffi::c_void,
-                len: usize,
-                prot: std::ffi::c_int,
-                flags: std::ffi::c_int,
-                fd: std::ffi::c_int,
-                offset: i64,
-            ) -> *mut std::ffi::c_void;
-            fn munmap(addr: *mut std::ffi::c_void, len: usize) -> std::ffi::c_int;
-            fn close(fd: std::ffi::c_int) -> std::ffi::c_int;
-            fn shm_unlink(name: *const std::ffi::c_char) -> std::ffi::c_int;
-        }
-
-        const O_CREAT: std::ffi::c_int = 0x0200;
-        const O_RDWR: std::ffi::c_int = 0x0002;
-        const PROT_READ: std::ffi::c_int = 1;
-        const PROT_WRITE: std::ffi::c_int = 2;
-        const MAP_SHARED: std::ffi::c_int = 1;
-
-        let shm_name = format!("/kino_plat_test_{}", std::process::id());
-        let c_name = CString::new(shm_name.as_str()).unwrap();
         let pixel_bytes: Vec<u8> = vec![255, 0, 128, 255, 10, 20, 30, 255, 1, 2, 3, 4, 9, 8, 7, 6];
-        let alloc_len = 4096usize;
-
+        let region = TestRegion::create("rgba", 4096);
+        // SAFETY: the region is 4096 bytes, more than the pixels.
         unsafe {
-            shm_unlink(c_name.as_ptr());
-            let fd = shm_open(c_name.as_ptr(), O_CREAT | O_RDWR, 0o600 as std::ffi::c_uint);
-            assert!(
-                fd >= 0,
-                "shm_open failed: {}",
-                std::io::Error::last_os_error()
-            );
-            assert_eq!(ftruncate(fd, alloc_len as i64), 0);
-            let ptr = mmap(
-                std::ptr::null_mut(),
-                alloc_len,
-                PROT_READ | PROT_WRITE,
-                MAP_SHARED,
-                fd,
-                0,
-            );
-            assert!(!ptr.is_null() && ptr as isize != -1);
-            std::ptr::copy_nonoverlapping(pixel_bytes.as_ptr(), ptr as *mut u8, pixel_bytes.len());
-
-            let mut reader = ShmFrameReader::new();
-            let read_back = reader
-                .read_rgba(&shm_name, pixel_bytes.len())
-                .expect("read_rgba should succeed");
-            assert_eq!(read_back, pixel_bytes);
-
-            reader.reset();
-            munmap(ptr, alloc_len);
-            close(fd);
-            shm_unlink(c_name.as_ptr());
+            std::ptr::copy_nonoverlapping(pixel_bytes.as_ptr(), region.ptr, pixel_bytes.len());
         }
+        let mut reader = ShmFrameReader::new();
+        let read_back = reader
+            .read_rgba(&region.name, pixel_bytes.len())
+            .expect("read_rgba should succeed");
+        assert_eq!(read_back, pixel_bytes);
     }
 
     #[cfg(unix)]

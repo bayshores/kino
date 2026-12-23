@@ -90,6 +90,7 @@ impl ServerState {
         config: ServerConfig,
         options: ServerOptions,
     ) -> Self {
+        service.served_at(config.bind_addr.port());
         let sse = Arc::new(SseHub::with_keepalive(
             Arc::clone(service.dashboard_state()),
             options.sse_keepalive,

@@ -5,7 +5,10 @@
 //! - `.riv` files are described as `"Animated vector"` / `"Vector rig"` / `"Animated vector (.riv)"`.
 //! - No `"A · B"` dot-separated label strings and no connection jargon.
 
+mod on_stage;
+
 use gpui::actions;
+pub use on_stage::FilmedVideo;
 use serde::{Deserialize, Serialize};
 
 pub use crate::open_video::OpenVideo;
@@ -1830,6 +1833,9 @@ pub struct AppState {
     /// Session id dismissed from the live Swarm strip once all workers finish.
     #[serde(default)]
     pub swarm_strip_dismissed_id: Option<String>,
+    /// The video kino films a web page for, whichever one is open.
+    #[serde(default)]
+    pub filmed_video: Option<FilmedVideo>,
     /// Screen Recorder popover open state (anchored below `topbar-record`).
     #[serde(default)]
     pub recorder_popover_open: bool,
@@ -1889,35 +1895,6 @@ impl AppState {
     /// the stage waits instead of showing a blank frame, and the timeline stays away.
     pub fn video_empty(&self) -> bool {
         !self.scenes.is_empty() && self.scenes.iter().all(|s| s.empty)
-    }
-
-    /// True while the stage shows the video itself. A question that only needs words or a yes
-    /// is asked in the side panel, so the video stays; comparing two takes, the reference and the
-    /// storyboard need the stage.
-    pub fn stage_shows_video(&self) -> bool {
-        self.stage_mode == StageMode::Live || self.asks_in_panel() || self.picks_on_film()
-    }
-
-    /// True while the person picks one of a few made versions: they stand under the film, and the
-    /// one under the pointer plays on it.
-    pub fn picks_on_film(&self) -> bool {
-        matches!(
-            self.stage_mode,
-            StageMode::Decision(DecisionKind::TrySketch | DecisionKind::Variants)
-        ) && self
-            .decision
-            .as_ref()
-            .is_some_and(|decision| !decision.options.is_empty())
-    }
-
-    /// True while an open question is shown in the side panel, over the conversation.
-    pub fn asks_in_panel(&self) -> bool {
-        matches!(
-            self.stage_mode,
-            StageMode::Decision(
-                DecisionKind::TryQuestion | DecisionKind::Stop | DecisionKind::Approval
-            )
-        )
     }
 
     /// True when the active stage has no visual layers to show yet (either completely empty, or
@@ -2156,6 +2133,7 @@ impl AppState {
             swarm_picker: None,
             swarm_slots: Vec::new(),
             swarm_strip_dismissed_id: None,
+            filmed_video: None,
             recorder_popover_open: false,
             recorder_snapshot: kino_agent::recorder::RecordingSnapshot::default(),
             recorder_permission_screen: None,

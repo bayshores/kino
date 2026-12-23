@@ -54,13 +54,13 @@ use crate::notices::{NoticeChange, NoticeSource, NoticeStep, NoticeView, Notices
 use crate::state::{
     ActiveRender, ActivityTurn, AppState, CREW_RECENT_SHOWN, ChatMessage, CheckSeverity,
     CrewCallChip, CrewMember, DecisionKind, DecisionOption, DecisionPayload, DecisionTarget,
-    DockLayout, FoundRef, InspectedFrame, InstalledStagePack, LayerKind, MaterialNeed, MediaItem,
-    NeedOption, NeedsItem, NoteFile, NoteRow, NoteStatus, NotesView, OpenVideo, PinnedStageNote,
-    PlanProgress, PlanStepItem, ProjectMeta, QualityCheck, QueuedChatItem, REACTION_MARK_LAG_SECS,
-    ReactionKind, ReactionMark, RenderRecord, SavedRefView, SceneSummary, SettingsState,
-    ShareLinkItem, StageBackgroundMode, StageMode, StageMotionMode, StopCheckpoint, StoppedEdit,
-    StoryboardShot, StudyingView, TimelineLayer, ToolCallItem, ViewerComment, VoiceState, WorkStep,
-    approval_mode_name, format_moment, format_short_time,
+    DockLayout, FilmedVideo, FoundRef, InspectedFrame, InstalledStagePack, LayerKind, MaterialNeed,
+    MediaItem, NeedOption, NeedsItem, NoteFile, NoteRow, NoteStatus, NotesView, OpenVideo,
+    PinnedStageNote, PlanProgress, PlanStepItem, ProjectMeta, QualityCheck, QueuedChatItem,
+    REACTION_MARK_LAG_SECS, ReactionKind, ReactionMark, RenderRecord, SavedRefView, SceneSummary,
+    SettingsState, ShareLinkItem, StageBackgroundMode, StageMode, StageMotionMode, StopCheckpoint,
+    StoppedEdit, StoryboardShot, StudyingView, TimelineLayer, ToolCallItem, ViewerComment,
+    VoiceState, WorkStep, approval_mode_name, format_moment, format_short_time,
 };
 use crate::theme::{ThemeMode, ThemePreference};
 
@@ -74,6 +74,7 @@ mod recorder;
 mod renders;
 mod settings;
 mod shares;
+mod shoot;
 mod stage_packs;
 mod storage;
 mod swarm;
@@ -460,6 +461,8 @@ pub struct WorkspaceSyncPayload {
     pub recording_secs: Option<u64>,
     /// Live snapshot of the screen recorder (active/paused/clock/marks/last saved).
     pub recording_snapshot: kino_agent::recorder::RecordingSnapshot,
+    /// kino films a web page for the open video.
+    pub filming: Option<kino_agent::shoot_screen::ShootScreen>,
     /// Provider key that owns the active chat thread (`claude-code`, `codex`, `agy`).
     pub active_chat_provider: Option<String>,
     /// True when the active chat thread holds a CLI resume session id.
@@ -514,14 +517,24 @@ impl WorkspaceSyncPayload {
         state.projects = self.projects.clone();
         state.held = self.held;
         state.approval_mode = self.approval_mode;
-        state.agent_missing = self.agent_missing.clone();
-        state.recording = self.recording_secs.is_some() || self.recording_snapshot.active;
-        state.recording_elapsed_secs = if self.recording_snapshot.active {
-            self.recording_snapshot.elapsed_secs
-        } else {
-            self.recording_secs.unwrap_or(0)
+        let filmed = |screen: &kino_agent::shoot_screen::ShootScreen| FilmedVideo {
+            project: screen.project.clone(),
+            signs_in: screen.now == kino_agent::shoot_screen::ShootNow::SigningIn,
         };
-        state.recorder_snapshot = self.recording_snapshot.clone();
+        state.filmed_video = self.filming.as_ref().map(filmed);
+        state.agent_missing = self.agent_missing.clone();
+        // A clip kino films of a page is the filming screen's, not the recorder's.
+        let own = !self.recording_snapshot.take;
+        let snapshot = own.then(|| self.recording_snapshot.clone());
+        let snapshot = snapshot.unwrap_or_default();
+        let clock = self.recording_secs.filter(|_| own);
+        state.recording = clock.is_some() || snapshot.active;
+        state.recording_elapsed_secs = if snapshot.active {
+            snapshot.elapsed_secs
+        } else {
+            clock.unwrap_or(0)
+        };
+        state.recorder_snapshot = snapshot;
         state.active_chat_provider = self.active_chat_provider.clone();
         state.active_chat_has_session = self.active_chat_has_session;
         state.active_chat_message_count = self.active_chat_message_count;
@@ -578,6 +591,8 @@ impl WorkspaceSyncPayload {
                 .collect();
 
             state.project = proj.clone();
+            let shoot = self.filming.clone();
+            state.filming = shoot.filter(|screen| screen.project == proj.id);
             state.layers = self.layers.clone();
             state.spoken = self.spoken.clone();
             state.held_parts = self.held_parts.clone();
@@ -3109,7 +3124,7 @@ async fn build_workspace_snapshot_inner(
             status: presence
                 .active_tool
                 .as_deref()
-                .map(|v| format!("Running {v}"))
+                .map(tool_words)
                 .unwrap_or_else(|| "Idle".to_string()),
             working: busy,
             watched: idx == 0,
@@ -3232,6 +3247,7 @@ async fn build_workspace_snapshot_inner(
     let payload = WorkspaceSyncPayload {
         projects,
         active_project,
+        filming: service.shoot_screen(),
         layers,
         spoken,
         held_parts,
@@ -3559,6 +3575,7 @@ fn known_tool_words(name: &str) -> Option<&'static str> {
         "look" => "Looking at frames",
         "render" => "Rendering",
         "project" => "Setting up the project",
+        "record" => "Filming",
         "library" => "Searching library",
         "inspect" => "Inspecting layers",
         "history" => "Checking history",
@@ -5760,6 +5777,7 @@ mod tests {
         bridge.note_agent_start("p1", &AgentStart::Started("Claude Code".into()));
         assert!(bridge.agent_missing.is_empty());
         assert_eq!(tool_words("mcp__kino__look"), "Looking at frames");
+        assert_eq!(tool_words("record"), "Filming");
         // Agent apps that name every kino call alike say nothing; kino.<verb> names still read.
         assert_eq!(known_tool_words("call_mcp_tool"), None);
         assert_eq!(tool_words("kino.edit"), "Editing");
@@ -6649,6 +6667,7 @@ mod tests {
             held: false,
             recording_secs: Some(65),
             recording_snapshot: kino_agent::recorder::RecordingSnapshot::default(),
+            filming: None,
             active_chat_provider: None,
             active_chat_has_session: false,
             active_chat_message_count: 0,
@@ -6683,6 +6702,28 @@ mod tests {
 
         // A running recording shows on the top bar with its time.
         assert!(state.recording && state.recording_elapsed_secs == 65);
+
+        // A clip kino films of a page is not the person's recording.
+        let mut films = payload.clone();
+        films.recording_snapshot.active = true;
+        films.recording_snapshot.take = true;
+        films.apply_to(&mut state);
+        assert!(!state.recording && !state.recorder_snapshot.active);
+
+        // A shoot shows on its own video, and any other screen has a way to it.
+        let other = crate::fixtures::fixture("filming").expect("the fixture");
+        films.filming = other.filming.clone();
+        let shoot = films.filming.as_mut().expect("a shoot");
+        shoot.project = "another".into();
+        films.apply_to(&mut state);
+        assert!(state.filming.is_none() && state.films_out_of_sight().is_some());
+        let open = state.project.id.clone();
+        films.filming.as_mut().expect("a shoot").project = open;
+        films.apply_to(&mut state);
+        assert!(state.films_on_stage() && state.films_out_of_sight().is_none());
+        films.filming = None;
+        films.apply_to(&mut state);
+        assert!(state.films_out_of_sight().is_none());
         assert!(state.layers[2].selected);
         assert!(!state.layers[0].selected);
         assert!(state.storyboard[1].selected);

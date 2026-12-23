@@ -1,10 +1,11 @@
 //! Clean async typed wrappers, binary discovery, SHA-256 version-hash staleness verification,
-//! and guaranteed `SIGKILL` cancellation for all five bundled macOS Swift helpers:
+//! and guaranteed `SIGKILL` cancellation for all six bundled macOS Swift helpers:
 //! 1. `kino-recorder`: ScreenCaptureKit screen recording + events JSONL (`serve` mode)
 //! 2. `kino-cutout`: Apple Vision foreground/person matte, `--track` object tracking, `--stabilize`
 //! 3. `kino-measure`: Apple Vision optical flow, OCR, feature prints, saliency, faces, pose, `--sounds`
 //! 4. `kino-frames`: VideoToolbox `VTFrameProcessor` motion blur and frame interpolation
 //! 5. `kino-voice`: `AVAudioEngine` `AUSoundIsolation` offline voice isolation
+//! 6. `kino-browser`: a web page kino drives and films behind all windows (client in `browser.rs`)
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -17,13 +18,14 @@ use std::time::{Duration, SystemTime};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
-use tokio::sync::{Mutex, Notify};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::process::{Child, Command};
+use tokio::sync::Notify;
 
 use crate::PlatformError;
+use crate::serve_session::ServeSession;
 
-/// The five bundled macOS Swift helper binaries shipped with Kino.
+/// The six bundled macOS Swift helper binaries shipped with Kino.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum HelperKind {
     Recorder,
@@ -31,15 +33,17 @@ pub enum HelperKind {
     Measure,
     Frames,
     Voice,
+    Browser,
 }
 
 impl HelperKind {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Recorder,
         Self::Cutout,
         Self::Measure,
         Self::Frames,
         Self::Voice,
+        Self::Browser,
     ];
 
     pub fn binary_name(self) -> &'static str {
@@ -49,6 +53,7 @@ impl HelperKind {
             Self::Measure => "kino-measure",
             Self::Frames => "kino-frames",
             Self::Voice => "kino-voice",
+            Self::Browser => "kino-browser",
         }
     }
 
@@ -59,6 +64,7 @@ impl HelperKind {
             Self::Measure => "KINO_MEASURE_HELPER",
             Self::Frames => "KINO_FRAMES_HELPER",
             Self::Voice => "KINO_VOICE_HELPER",
+            Self::Browser => "KINO_BROWSER_HELPER",
         }
     }
 
@@ -70,6 +76,7 @@ impl HelperKind {
             Self::Measure => "7",
             Self::Frames => "1",
             Self::Voice => "1",
+            Self::Browser => "1",
         }
     }
 
@@ -81,6 +88,7 @@ impl HelperKind {
             Self::Measure => "crates/kino-platform/swift/kino-measure.swift",
             Self::Frames => "crates/kino-platform/swift/kino-frames.swift",
             Self::Voice => "crates/kino-platform/swift/kino-voice.swift",
+            Self::Browser => "crates/kino-platform/swift/kino-browser.swift",
         }
     }
 }
@@ -518,98 +526,20 @@ pub struct RecordingFolderData {
     pub video_path: PathBuf,
 }
 
-struct RecorderSession {
-    child: Child,
-    stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
-    next_id: u64,
-    async_events: Vec<Value>,
-}
-
 /// Async typed wrapper around `kino-recorder serve` JSON-lines protocol.
 pub struct RecorderHelper {
-    binary_path: PathBuf,
-    session: Mutex<Option<RecorderSession>>,
+    session: ServeSession,
 }
 
 impl RecorderHelper {
     pub fn new(binary_path: impl Into<PathBuf>) -> Self {
         Self {
-            binary_path: binary_path.into(),
-            session: Mutex::new(None),
+            session: ServeSession::new(HelperKind::Recorder, binary_path.into()),
         }
     }
 
     pub fn binary_path(&self) -> &Path {
-        &self.binary_path
-    }
-
-    async fn ensure_session<'a>(
-        binary: &Path,
-        slot: &'a mut Option<RecorderSession>,
-    ) -> Result<&'a mut RecorderSession, PlatformError> {
-        if slot.is_some() {
-            return Ok(slot.as_mut().expect("present"));
-        }
-        let mut child = Command::new(binary)
-            .arg("serve")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()?;
-
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| PlatformError::Platform("missing kino-recorder stdin".into()))?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| PlatformError::Platform("missing kino-recorder stdout".into()))?;
-        let mut reader = BufReader::new(stdout);
-
-        let ready_res = tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                let mut line = String::new();
-                let n = reader.read_line(&mut line).await?;
-                if n == 0 {
-                    return Err(PlatformError::Platform(
-                        "kino-recorder exited before ready".into(),
-                    ));
-                }
-                if let Ok(val) = serde_json::from_str::<Value>(line.trim())
-                    && val.get("event").and_then(Value::as_str) == Some("ready")
-                {
-                    return Ok(());
-                }
-            }
-        })
-        .await;
-
-        match ready_res {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => {
-                sigkill_and_reap(&mut child).await;
-                return Err(e);
-            }
-            Err(_) => {
-                sigkill_and_reap(&mut child).await;
-                return Err(PlatformError::Timeout {
-                    timeout_ms: 5000,
-                    context: "kino-recorder serve ready".into(),
-                });
-            }
-        }
-
-        *slot = Some(RecorderSession {
-            child,
-            stdin,
-            stdout: reader,
-            next_id: 1,
-            async_events: Vec::new(),
-        });
-        Ok(slot.as_mut().expect("just inserted"))
+        self.session.binary_path()
     }
 
     pub async fn call(
@@ -618,60 +548,7 @@ impl RecorderHelper {
         params: Value,
         cancel: Option<&CancellationToken>,
     ) -> Result<Value, PlatformError> {
-        let mut guard = self.session.lock().await;
-        let session = Self::ensure_session(&self.binary_path, &mut guard).await?;
-        let id = session.next_id;
-        session.next_id += 1;
-
-        let line = format!(
-            "{}\n",
-            json!({ "id": id, "method": method, "params": params })
-        );
-        session.stdin.write_all(line.as_bytes()).await?;
-        session.stdin.flush().await?;
-
-        let read_fut = async {
-            loop {
-                let mut resp_line = String::new();
-                let n = session.stdout.read_line(&mut resp_line).await?;
-                if n == 0 {
-                    return Err(PlatformError::Platform(
-                        "kino-recorder closed stdout unexpectedly".into(),
-                    ));
-                }
-                let Ok(msg) = serde_json::from_str::<Value>(resp_line.trim()) else {
-                    continue;
-                };
-                if msg.get("event").is_some() {
-                    session.async_events.push(msg);
-                    continue;
-                }
-                if msg.get("id").and_then(Value::as_u64) == Some(id) {
-                    if let Some(err) = msg.get("error") {
-                        let m = err
-                            .get("message")
-                            .and_then(Value::as_str)
-                            .unwrap_or("recorder error");
-                        return Err(PlatformError::Platform(m.to_string()));
-                    }
-                    return Ok(msg.get("result").cloned().unwrap_or(Value::Null));
-                }
-            }
-        };
-
-        if let Some(token) = cancel {
-            tokio::select! {
-                res = read_fut => res,
-                _ = token.cancelled() => {
-                    if let Some(mut s) = guard.take() {
-                        sigkill_and_reap(&mut s.child).await;
-                    }
-                    Err(PlatformError::Canceled("kino-recorder canceled via SIGKILL".into()))
-                }
-            }
-        } else {
-            read_fut.await
-        }
+        self.session.call(method, params, cancel).await
     }
 
     pub async fn permissions(&self) -> Result<RecorderPermissions, PlatformError> {
@@ -728,25 +605,17 @@ impl RecorderHelper {
     }
 
     pub async fn drain_events(&self) -> Vec<Value> {
-        let mut guard = self.session.lock().await;
-        guard
-            .as_mut()
-            .map(|s| std::mem::take(&mut s.async_events))
-            .unwrap_or_default()
+        self.session.drain_events().await
+    }
+
+    /// Whether the helper still runs: after a call failed, true means it only said no.
+    pub async fn is_running(&self) -> bool {
+        self.session.is_running().await
     }
 
     /// Terminates the `kino-recorder` child cleanly (or with `SIGKILL` if unresponsive).
     pub async fn close(&self) {
-        let mut guard = self.session.lock().await;
-        if let Some(mut s) = guard.take() {
-            drop(s.stdin);
-            if tokio::time::timeout(Duration::from_secs(2), s.child.wait())
-                .await
-                .is_err()
-            {
-                sigkill_and_reap(&mut s.child).await;
-            }
-        }
+        self.session.close().await;
     }
 
     /// Reads `recording.json`, `events.jsonl` (skipping a truncated trailing line), and resolves

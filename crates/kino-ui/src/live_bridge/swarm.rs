@@ -48,6 +48,10 @@ pub(super) async fn steer(ctx: &mut CommandCtx<'_>, worker_id: Option<String>, n
         ctx.fail(text);
         return;
     }
+    if worker_id.is_none() {
+        // A note for one agent does not end what another one films.
+        ctx.service.person_spoke(&pid);
+    }
     if let Some(wid) = worker_id {
         ctx.service.swarm().update_worker_status(
             &pid,

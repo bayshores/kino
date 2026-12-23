@@ -275,6 +275,9 @@ impl KinoWorkspaceView {
                 .absolute()
                 .top(px(Geometry::PANEL_PAD))
                 .left(px(left))
+                .flex()
+                .items_center()
+                .gap(px(16.0))
                 .when(shown < 1.0, |el| el.opacity(shown))
                 .child(render_title_pill(
                     &self.state,
@@ -287,6 +290,7 @@ impl KinoWorkspaceView {
                         });
                     },
                 ))
+                .child(self.filmed_address(theme))
         })
     }
 

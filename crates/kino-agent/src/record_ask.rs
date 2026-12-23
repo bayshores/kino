@@ -13,7 +13,7 @@
 //!    agent starts again when it is ready, so kino never records with no agent at work.
 
 use kino_schema::ApprovalPolicy;
-use kino_store::FILM_APP;
+use kino_store::{ApprovalKindSpec, FILM_APP};
 use serde_json::{Value, json};
 
 use crate::AgentService;
@@ -39,13 +39,43 @@ pub(crate) async fn before_start(
             "nothing records yet. Have the app ready, then send the same start again: it records at once.",
         )));
     }
-    let policy = svc.dashboard_state().settings().policy_for(FILM_APP);
-    // Never: refused before kino looks at any window.
+    let what = "recording this Mac's screen";
+    if let Some(no) = cannot_ask(svc, caller, FILM_APP, what, project, input).await? {
+        return Ok(Err(no));
+    }
+
+    let filmed = svc.recorder().what_start_films(svc, options).await?;
+    let held = {
+        let mut held = options.clone();
+        held["target"] = filmed.target;
+        held
+    };
+    let question = ask(FILM_APP, filmed.summary, Some(filmed.covers)).with_facts(filmed.facts);
+    let after = "Nothing records yet, also when they allow it: then have the app ready and send this start again.";
+    Ok(
+        match person_says(svc, caller, question, project, input, after).await? {
+            Some(answer) => Err(answer),
+            None => Ok(held),
+        },
+    )
+}
+
+/// The refusal when the rule for `kind` is Never, and an error when no video is there to show a
+/// question beside. Asked before kino looks at any window or page.
+pub(crate) async fn cannot_ask(
+    svc: &AgentService,
+    caller: &CallerContext,
+    kind: &str,
+    what: &str,
+    project: Option<&str>,
+    input: &Value,
+) -> Result<Option<ToolResponse>, AgentError> {
+    let policy = svc.dashboard_state().settings().policy_for(kind);
     if policy == ApprovalPolicy::Deny {
-        let asks = vec![ask(FILM_APP, "recording this Mac's screen", None)];
+        let asks = vec![ask(kind, what, None)];
         let verb = ToolVerb::Project;
         if let Some(no) = approval_for(svc, caller, asks, project, verb, input, None).await? {
-            return Ok(Err(no));
+            return Ok(Some(no));
         }
     }
     // The app shows a question beside its video: with no video nobody would see it.
@@ -59,27 +89,30 @@ pub(crate) async fn before_start(
     {
         return Err(AgentError::NotFound(format!("Project \"{id}\" not found.")));
     }
+    Ok(None)
+}
 
-    let filmed = svc.recorder().what_start_films(svc, options).await?;
-    let held = {
-        let mut held = options.clone();
-        held["target"] = filmed.target;
-        held
-    };
+/// `None` when the person allowed all of `question` for this video before, or a rule allows it
+/// now. Otherwise the answer to give; while it waits for them, `after` says what comes next.
+pub(crate) async fn person_says(
+    svc: &AgentService,
+    caller: &CallerContext,
+    question: ApprovalKindSpec,
+    project: Option<&str>,
+    input: &Value,
+    after: &str,
+) -> Result<Option<ToolResponse>, AgentError> {
+    let covers = question.targets.as_deref().unwrap_or_default();
     let known = svc.dashboard_state();
-    if project.is_some_and(|id| known.person_allowed(id, FILM_APP, &filmed.covers)) {
-        return Ok(Ok(held));
+    if project.is_some_and(|id| known.person_allowed(id, &question.kind, covers)) {
+        return Ok(None);
     }
-    let asks = vec![ask(FILM_APP, filmed.summary, Some(filmed.covers)).with_facts(filmed.facts)];
     let verb = ToolVerb::Project;
-    let Some(mut answer) = approval_for(svc, caller, asks, project, verb, input, None).await?
-    else {
-        return Ok(Ok(held));
-    };
-    if answer.data["status"] == "awaiting_approval" {
-        answer.text.push_str(
-            "\nNothing records yet, also when they allow it: then have the app ready and send this start again.",
-        );
+    let mut answer = approval_for(svc, caller, vec![question], project, verb, input, None).await?;
+    if let Some(answer) = &mut answer
+        && answer.data["status"] == "awaiting_approval"
+    {
+        answer.text.push_str(&format!("\n{after}"));
     }
-    Ok(Err(answer))
+    Ok(answer)
 }

@@ -45,8 +45,8 @@ Mac app under `Contents/Resources/licenses/` and `Contents/Resources/fonts/`.
   GPL-3.0-or-later): high-quality animated GIF encoding, compiled into `kino-render-gpu` and
   optionally bundled as an external `gifski` binary.
 - **macOS Swift Helpers** (`kino-script-host`, `kino-recorder`, `kino-cutout`, `kino-measure`,
-  `kino-frames`, `kino-voice`): first-party kino helpers licensed under AGPL-3.0-only, linked
-  against Apple system frameworks (AppKit, WebKit, AVFoundation, Vision, VideoToolbox,
+  `kino-frames`, `kino-voice`, `kino-browser`): first-party kino helpers licensed under AGPL-3.0-only,
+  linked against Apple system frameworks (AppKit, WebKit, AVFoundation, Vision, VideoToolbox,
   ScreenCaptureKit).
 - **pkgconf** (ISC, BSD-4-Clause, BSD-2-Clause, MIT; build-only): kept in build provenance
   archives when building bundled media tools from source.

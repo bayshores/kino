@@ -25,6 +25,7 @@ use gpui::{
 };
 use image::{Frame, RgbaImage};
 use kino_agent::AgentService;
+use kino_agent::shoot_screen::ShootButton;
 use kino_platform::{AmbientLoopPlayer, VideoSurfaceProvider};
 use kino_schema::{ApprovalMode, Document};
 use kino_store::MediaLibrary;
@@ -50,11 +51,12 @@ use crate::state::{
 };
 use crate::state::{
     ActiveRender, AppScreen, AppState, ChatMessage, CheckForUpdates, CloseOverlay, CopyText,
-    CutText, DecisionKind, DrawerTab, GoProjects, GoSettings, GoYourVideo, NewVideoPopover,
-    OpenLicenses, OpenPalette, OpenPermissions, OpenTools, OpenVideo, OverlayState, PasteText,
-    ReactionKind, ReactionMark, SelectAll, SettingsSection, StageBackgroundMode, StageMode,
-    StageMotionMode, StartRender, StepBack, StepForward, ToggleDrawer, ToggleFollowAgent,
-    TogglePlay, ToggleShortcuts, ToggleTheme, ToggleTimeline, UndoTurn, format_moment,
+    CutText, DecisionKind, DrawerTab, FilmedVideo, GoProjects, GoSettings, GoYourVideo,
+    NewVideoPopover, OpenLicenses, OpenPalette, OpenPermissions, OpenTools, OpenVideo,
+    OverlayState, PasteText, ReactionKind, ReactionMark, SelectAll, SettingsSection,
+    StageBackgroundMode, StageMode, StageMotionMode, StartRender, StepBack, StepForward,
+    ToggleDrawer, ToggleFollowAgent, TogglePlay, ToggleShortcuts, ToggleTheme, ToggleTimeline,
+    UndoTurn, format_moment,
 };
 use crate::statusbar::{render_crash_notice, render_status_toast_in};
 use crate::theme::{Breakpoint, BundledFonts, Geometry, KinoTheme, ThemeMode, ThemePreference};
@@ -84,6 +86,8 @@ mod light;
 mod pages;
 #[path = "shell_paste.rs"]
 mod paste;
+#[path = "shell_shoot.rs"]
+mod shoot;
 #[path = "shell_side.rs"]
 mod side;
 #[path = "shell_slash.rs"]
@@ -463,6 +467,8 @@ pub struct KinoWorkspaceView {
     film: film::FilmView,
     /// The versions the agent asks the person to pick from (see `shell_choices.rs`).
     choices: choices::ChoiceView,
+    /// kino films a web page for this video (see `shell_shoot.rs`).
+    shoot: shoot::ShootView,
     /// How much of the page is there: it leaves while the recorder's page stands in its place.
     recorder_behind: AnimatedFloat,
     /// "Stop and use it" was clicked: the recording goes into the prompt once it is saved.
@@ -589,6 +595,7 @@ impl KinoWorkspaceView {
         let initial_redo_open = state.redo_popover_open;
         let film = film::FilmView::new(&state);
         let choices = choices::ChoiceView::new(state.picks_on_film());
+        let shoot = shoot::ShootView::new(state.films_on_stage());
         let initial_stage_max = if film::film_grown(&state) { 1.0 } else { 0.0 };
         let initial_new_video_popover = state.new_video_popover;
 
@@ -645,6 +652,7 @@ impl KinoWorkspaceView {
             viewing_task: None,
             window_active: true,
             choices,
+            shoot,
             live_ambient_enabled: false,
             ambient_player: None,
             ambient_theme_id: None,
@@ -849,6 +857,10 @@ impl KinoWorkspaceView {
         if self.engine_off() {
             return;
         }
+        if self.films_here() {
+            self.state.status_flash = Some("Export when the filming is done.".to_string());
+            return;
+        }
         self.state.voice.active_render = Some(ActiveRender {
             format_label: label,
             project_id: self.state.project.id.clone(),
@@ -875,7 +887,7 @@ impl KinoWorkspaceView {
     /// True when the video and its controls are showing. Keys that play, step, undo, export
     /// or mark the video only work then.
     fn video_on_screen(&self) -> bool {
-        self.state.screen == AppScreen::YourVideo && self.state.stage_mode != StageMode::NewVideo
+        self.state.video_on_screen()
     }
 
     fn send_bridge_cmd(&self, cmd: UiCommand) {
@@ -1728,7 +1740,7 @@ impl KinoWorkspaceView {
     /// Asks for the frame at the playhead, at the size the stage shows it, unless it is the one
     /// asked for last. Called on every draw of the window, so nothing else has to remember to.
     fn refresh_preview_frame(&mut self) {
-        if self.active_resize.is_some() || self.choice_on_stage() {
+        if self.active_resize.is_some() || self.choice_on_stage() || self.films_here() {
             return;
         }
         let Some(document) = self.shown.document.clone() else {
@@ -2056,7 +2068,7 @@ impl KinoWorkspaceView {
                         let ref_active = this.state.stage_mode == StageMode::Reference
                             && this.state.reference.as_ref().is_some_and(|r| r.playing);
                         // Another screen covers the video: it must not sound on behind it.
-                        this.state.playing &= this.video_on_screen();
+                        this.state.playing &= this.video_on_screen() && !this.films_here();
                         if !this.state.playing && !ref_active {
                             this.end_playback();
                             return false;
@@ -2239,7 +2251,8 @@ impl KinoWorkspaceView {
 
             // Global single-key workspace shortcuts (when no text field is focused).
             let mods = &event.keystroke.modifiers;
-            let video = self.video_on_screen();
+            let films = self.films_here();
+            let video = self.video_on_screen() && !films;
             if video && (mods.platform || mods.control) && !mods.alt {
                 let k = event.keystroke.key.as_str();
                 let handled = match (k, mods.shift) {
@@ -2283,7 +2296,20 @@ impl KinoWorkspaceView {
                 let handled = match (k, mods.shift) {
                     // Every key but "1" (back to the video) acts on the video, so it does
                     // nothing on Home or Settings.
+                    // While kino films, the ones about the agent and its question still work.
+                    ("x" | "h" | "/", false) if films => self.agent_key(k, cx),
+                    ("a" | "d", _) | ("y", false) if films && self.state.decision.is_some() => {
+                        self.handle_stage_event(
+                            match k {
+                                "d" => StageEvent::RejectDecision,
+                                _ => StageEvent::ApproveDecision { with_note: false },
+                            },
+                            cx,
+                        );
+                        true
+                    }
                     (key, _) if !video && key != "1" => false,
+                    ("x" | "h" | "/", false) => self.agent_key(k, cx),
                     ("backspace", false) | ("delete", false)
                         if self.shown.timeline.selection_active =>
                     {
@@ -2294,21 +2320,6 @@ impl KinoWorkspaceView {
                         self.state.playing = false;
                         self.sync_playback_loop(cx);
                         self.seek_to(0.0);
-                        true
-                    }
-                    ("x", false) => {
-                        if self.state.voice.active_render.is_some() {
-                            self.handle_stage_event(StageEvent::CancelRender, cx);
-                        } else {
-                            self.stop_active_agent();
-                        }
-                        true
-                    }
-                    ("h", false) => {
-                        self.state.held = !self.state.held;
-                        self.send_bridge_cmd(UiCommand::ToggleHold {
-                            held: self.state.held,
-                        });
                         true
                     }
                     ("s", false) => {
@@ -2448,13 +2459,6 @@ impl KinoWorkspaceView {
                     }
                     ("_", _) | ("-", true) => {
                         self.state.stage_maximized = false;
-                        true
-                    }
-                    ("/", false) => {
-                        self.state.drawer_tab = DrawerTab::Activity;
-                        self.state.drawer_open = true;
-                        self.state.stage_maximized = false;
-                        self.active_field = ActiveTextField::ActivityFilter;
                         true
                     }
                     ("m", false)
@@ -2918,8 +2922,12 @@ impl KinoWorkspaceView {
         let spot_px =
             spot.map(|(x, y)| ((x * w as f32).round() as i64, (y * h as f32).round() as i64));
 
-        // With Swarm mode on and no team at work, the words launch a fresh one.
-        if self.state.swarm_mode && crate::swarm_sheet::active_swarm_count(&self.state) == 0 {
+        // With Swarm mode on and no team at work, the words launch a fresh one. While kino films,
+        // they are about the filming.
+        if self.state.swarm_mode
+            && self.state.filming.is_none()
+            && crate::swarm_sheet::active_swarm_count(&self.state) == 0
+        {
             crate::swarm_sheet::ensure_default_slots(&mut self.state);
             let slots = self.state.swarm_slots.clone();
             self.show_as_said(text, frame_time);
@@ -2974,7 +2982,9 @@ impl KinoWorkspaceView {
             });
             return;
         }
-        let steer = intent == ChatSendIntent::Steer;
+        // What the person says while kino films ("wrong version") counts now, not after the turn.
+        let steer = intent == ChatSendIntent::Steer
+            || (intent == ChatSendIntent::Normal && self.state.filming.is_some());
         if !steer && self.any_agent_working() {
             let next_id = self.state.queued_messages.len() + 1;
             self.state
@@ -3197,6 +3207,16 @@ impl KinoWorkspaceView {
     ) {
         match event {
             TopbarEvent::GoYourVideo => self.go_your_video(cx),
+            TopbarEvent::ShowFilming => {
+                let filmed = self.state.filmed_video.clone();
+                let Some(FilmedVideo { project, .. }) = filmed else {
+                    return;
+                };
+                if self.state.project.id == project {
+                    self.go_your_video(cx);
+                }
+                self.open_project_by_id(project, cx);
+            }
             // The kino name always leads to one place: Home, with the videos panel closed.
             // The videos panel has its own way in (the bar at the bottom of Home).
             TopbarEvent::GoHome => {
@@ -4526,6 +4546,10 @@ impl KinoWorkspaceView {
     fn handle_stage_event(&mut self, event: StageEvent, cx: &mut Context<Self>) {
         match event {
             StageEvent::TogglePlay => {
+                // A media key too: the page that is filmed covers the video.
+                if self.films_here() {
+                    return;
+                }
                 if self
                     .last_play_action_at
                     .is_some_and(|t| t.elapsed() < Duration::from_millis(80))
@@ -4825,6 +4849,7 @@ impl KinoWorkspaceView {
             StageEvent::WatchDecisionOption(idx) => {
                 self.watch_choice(idx);
             }
+            StageEvent::SteerShoot(button) => self.steer_shoot(button),
             StageEvent::PickDecisionOption(idx) => {
                 let picked = self
                     .state
@@ -5747,6 +5772,30 @@ impl KinoWorkspaceView {
         }
     }
 
+    /// X stops an export or the agent, H holds it, and / looks through what it did.
+    fn agent_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        match key {
+            "x" if self.state.voice.active_render.is_some() && !self.films_here() => {
+                self.handle_stage_event(StageEvent::CancelRender, cx);
+            }
+            "x" => self.stop_active_agent(),
+            "h" if self.state.held && self.films_here() => self.steer_shoot(ShootButton::GoOn),
+            "h" => {
+                self.state.held = !self.state.held;
+                self.send_bridge_cmd(UiCommand::ToggleHold {
+                    held: self.state.held,
+                });
+            }
+            _ => {
+                self.state.drawer_tab = DrawerTab::Activity;
+                self.state.drawer_open = true;
+                self.state.stage_maximized = false;
+                self.active_field = ActiveTextField::ActivityFilter;
+            }
+        }
+        true
+    }
+
     fn run_palette_command(&mut self, cmd_id: &str, cx: &mut Context<Self>) {
         match cmd_id {
             "theme" => {
@@ -6172,7 +6221,7 @@ impl KinoWorkspaceView {
     }
 
     fn on_toggle_play(&mut self, _: &TogglePlay, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.video_on_screen() {
+        if !self.video_on_screen() || self.films_here() {
             return;
         }
         self.last_play_action_at = Some(Instant::now());
@@ -6185,7 +6234,7 @@ impl KinoWorkspaceView {
         if self.key_on_project_row("left", cx) {
             return;
         }
-        if !self.video_on_screen() {
+        if !self.video_on_screen() || self.films_here() {
             return;
         }
         self.state.playing = false;
@@ -6199,7 +6248,7 @@ impl KinoWorkspaceView {
         if self.key_on_project_row("right", cx) {
             return;
         }
-        if !self.video_on_screen() {
+        if !self.video_on_screen() || self.films_here() {
             return;
         }
         self.state.playing = false;
@@ -6268,7 +6317,7 @@ impl KinoWorkspaceView {
             }
             return;
         }
-        if self.video_on_screen() && self.state.timeline_open && self.state.timeline_ready() {
+        if self.video_on_screen() && self.timeline_resizes() {
             for layer in &mut self.state.layers {
                 layer.selected = true;
             }
@@ -6350,7 +6399,7 @@ impl KinoWorkspaceView {
     }
 
     fn on_undo_turn(&mut self, _: &UndoTurn, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.video_on_screen() {
+        if !self.video_on_screen() || self.films_here() {
             return;
         }
         self.last_undo_action_at = Some(Instant::now());
@@ -6370,7 +6419,8 @@ impl KinoWorkspaceView {
         if !self.video_on_screen() {
             return;
         }
-        if !self.stop_saving() {
+        // A film being saved is out of sight while kino films, so this key does not end it.
+        if self.films_here() || !self.stop_saving() {
             let label = self.state.settings.export_preset.clone();
             let (format, quality) = parse_export_choice(&label);
             self.begin_render(label, format, quality);
@@ -6440,7 +6490,7 @@ impl KinoWorkspaceView {
     }
 
     fn on_redo_turn(&mut self, _: &RedoTurn, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.video_on_screen() {
+        if !self.video_on_screen() || self.films_here() {
             return;
         }
         self.state.voice.inline_confirm_prompt = None;
@@ -7181,6 +7231,7 @@ impl Render for KinoWorkspaceView {
             .animate_to(self.zoom_aim(), crate::motion::now(), reduce_motion);
         self.timeline_zoom_anim.sample(window, reduce_motion);
         self.aim_choices(window, reduce_motion, cx);
+        self.aim_shoot(window, reduce_motion, cx);
         self.aim_film(window, reduce_motion, cx);
 
         let recorder_page = self.state.recorder_popover_open

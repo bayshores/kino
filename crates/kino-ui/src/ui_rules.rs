@@ -28,6 +28,7 @@ pub enum ControlRole {
     ModelSwitcher,
     ScreenRecorder,
     ApprovalMode,
+    SteerFilming,
 }
 
 impl ControlRole {
@@ -50,6 +51,7 @@ impl ControlRole {
             Self::ModelSwitcher => "active model switcher",
             Self::ScreenRecorder => "screen recorder control",
             Self::ApprovalMode => "Ask or Auto switch",
+            Self::SteerFilming => "filming controls",
         }
     }
 }

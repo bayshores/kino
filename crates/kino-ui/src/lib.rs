@@ -55,6 +55,7 @@ mod stage;
 mod stage_choices;
 mod stage_film;
 pub mod stage_frames;
+mod stage_shoot;
 pub mod stage_sound;
 mod stage_word;
 pub mod state;

@@ -3845,6 +3845,12 @@ impl CheckView {
         self.chain_of(item).iter().any(|e| e.is_mask)
     }
 
+    /// A clip kino filmed off a screen: it rests between clicks, and its zooms follow them.
+    pub fn is_filmed_screen(&self, item: &ViewItem) -> bool {
+        self.layer_of(&item.id)
+            .is_some_and(|layer| layer.recording.is_some())
+    }
+
     pub fn is_helper_layer(&self, item: &ViewItem) -> bool {
         if self.in_mask(item) {
             return true;

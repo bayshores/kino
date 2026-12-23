@@ -295,8 +295,10 @@ if [[ "${SKIP_SCRIPT_HOST}" -eq 0 ]]; then
   fi
 fi
 
-# Bundle the 5 macOS Swift helpers: reuse prebuilt only if newer than Swift source, else compile via swiftc
-for helper in kino-recorder kino-cutout kino-measure kino-frames kino-voice; do
+# Bundle the other macOS Swift helpers: reuse prebuilt only if newer than Swift source, else compile via swiftc
+for helper in kino-recorder kino-cutout kino-measure kino-frames kino-voice kino-browser; do
+  HELPER_MIN_OS="13.0"
+  [[ "${helper}" == "kino-browser" ]] && HELPER_MIN_OS="14.0"
   HELPER_SRC="${REPO_ROOT}/crates/kino-platform/swift/${helper}.swift"
   HELPER_DST="${HELPERS_DIR}/${helper}"
   PREBUILT_HELPER=""
@@ -314,9 +316,9 @@ for helper in kino-recorder kino-cutout kino-measure kino-frames kino-voice; do
     cp "${PREBUILT_HELPER}" "${HELPER_DST}"
     chmod 755 "${HELPER_DST}"
   elif [[ -f "${HELPER_SRC}" ]] && command -v xcrun >/dev/null 2>&1 && xcrun --find swiftc >/dev/null 2>&1; then
-    echo "==> Compiling ${helper} (${HOST_ARCH}-apple-macos13.0, ${SWIFT_OPT})..."
+    echo "==> Compiling ${helper} (${HOST_ARCH}-apple-macos${HELPER_MIN_OS}, ${SWIFT_OPT})..."
     xcrun swiftc "${SWIFT_OPT}" \
-      -target "${HOST_ARCH}-apple-macos13.0" \
+      -target "${HOST_ARCH}-apple-macos${HELPER_MIN_OS}" \
       -o "${HELPER_DST}" \
       "${HELPER_SRC}"
     chmod 755 "${HELPER_DST}"
