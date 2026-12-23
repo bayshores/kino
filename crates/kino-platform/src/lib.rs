@@ -82,11 +82,12 @@ pub use script_host::{
 };
 pub use shell::{
     AgentAppKind, CLAUDE_DESKTOP_DEFAULT_APP, DesktopLink, InstanceLock, ProjectLink,
-    WindowSurfaceMaterial, claude_desktop_bundle, claude_desktop_manifest, cursor_install_link,
-    desktop_link_url, format_dock_badge, is_allowed_external_url, is_outside_blocked,
-    kino_mcp_config, launch_agent_sign_in, open_external_url, open_file, own_program,
-    parse_desktop_link, resolve_window_material, reveal_in_finder, save_claude_desktop_bundle,
-    set_dock_badge, supports_liquid_glass, vscode_install_link, write_agent_sign_in_script,
+    WindowSurfaceMaterial, app_icon_file, claude_desktop_bundle, claude_desktop_manifest,
+    cursor_install_link, desktop_link_url, format_dock_badge, is_allowed_external_url,
+    is_outside_blocked, kino_mcp_config, launch_agent_sign_in, open_external_url, open_file,
+    own_program, parse_desktop_link, resolve_window_material, reveal_in_finder,
+    save_claude_desktop_bundle, set_dock_badge, set_dock_icon, supports_liquid_glass,
+    vscode_install_link, write_agent_sign_in_script,
 };
 pub use updater::{
     AppUpdater, AppUpdaterState, DEFAULT_STARTUP_DELAY_MS, UpdateStatus, UpdaterConfig,

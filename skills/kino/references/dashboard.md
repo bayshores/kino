@@ -21,6 +21,10 @@ change nothing in the project:
 
 In a shell: `kino check why="see what blocks a final render" next="fix the title's contrast"`.
 
+The person can ask you for another app icon: `project {action:"settings",
+appearance:{appIcon:"splice"}}` (`countdown`, `splice`, `film-frame`, `jump-cut`, `keyframe`,
+`slate`). It shows in the Dock while kino is open.
+
 ## History and notes
 
 - Your edits are grouped into turns. `history` lists them; `history {action:"revert", turn}`

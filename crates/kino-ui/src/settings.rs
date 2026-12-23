@@ -33,6 +33,7 @@ pub enum SettingsEvent {
     SetStageMode(crate::state::StageBackgroundMode),
     SetStageMotion(crate::state::StageMotionMode),
     /// Use this background on Home from now on.
+    PickAppIcon(kino_schema::AppIcon),
     PickBackground(String),
     ToggleEasterEggs,
     SetScrimPct(u8),
@@ -314,6 +315,7 @@ pub(crate) enum Tile {
     Alerts,
     Performance,
     Storage,
+    Icon,
     Updates,
     Shortcuts,
 }
@@ -330,6 +332,7 @@ impl Tile {
             Self::Alerts => Some(SettingsSection::Alerts),
             Self::Performance => Some(SettingsSection::Performance),
             Self::Storage => Some(SettingsSection::Storage),
+            Self::Icon => Some(SettingsSection::Icon),
             Self::Updates => Some(SettingsSection::Updates),
             Self::Shortcuts => None,
         }
@@ -345,6 +348,7 @@ impl Tile {
             Self::Alerts => "alerts",
             Self::Performance => "performance",
             Self::Storage => "storage",
+            Self::Icon => "icon",
             Self::Updates => "updates",
             Self::Shortcuts => "shortcuts",
         }
@@ -361,6 +365,7 @@ impl Tile {
             Self::Alerts => "Alerts",
             Self::Performance => "Performance",
             Self::Storage => "Storage",
+            Self::Icon => "App icon",
             Self::Updates => "Updates",
             Self::Shortcuts => "Shortcuts",
         }
@@ -378,6 +383,7 @@ impl Tile {
             SettingsSection::Alerts => Self::Alerts,
             SettingsSection::Performance => Self::Performance,
             SettingsSection::Storage => Self::Storage,
+            SettingsSection::Icon => Self::Icon,
             SettingsSection::Updates => Self::Updates,
         })
     }
@@ -400,7 +406,7 @@ const PAGE_MAX_W: f32 = 1200.0;
 const TILES_TOP: f32 = 72.0;
 
 /// Where every tile goes in a `w` by `h` page, and how tall the page is. A wide window has three
-/// rows of four places (Home and Storage take two); narrower ones have more rows and scroll.
+/// rows of four places (Home takes two); narrower ones have more rows and scroll.
 pub(crate) fn layout_tiles(w: f32, h: f32) -> (Vec<(Tile, Rect)>, f32) {
     use Tile::*;
     let (places, rows): (usize, &[&[Tile]]) = if w >= 1060.0 {
@@ -409,7 +415,7 @@ pub(crate) fn layout_tiles(w: f32, h: f32) -> (Vec<(Tile, Rect)>, f32) {
             &[
                 &[Theme, Home, Agents],
                 &[Video, Stops, Alerts, Performance],
-                &[Storage, Updates, Shortcuts],
+                &[Storage, Icon, Updates, Shortcuts],
             ],
         )
     } else if w >= 640.0 {
@@ -420,7 +426,7 @@ pub(crate) fn layout_tiles(w: f32, h: f32) -> (Vec<(Tile, Rect)>, f32) {
                 &[Theme, Agents],
                 &[Video, Stops],
                 &[Alerts, Performance],
-                &[Storage],
+                &[Storage, Icon],
                 &[Updates, Shortcuts],
             ],
         )
@@ -436,6 +442,7 @@ pub(crate) fn layout_tiles(w: f32, h: f32) -> (Vec<(Tile, Rect)>, f32) {
                 &[Alerts],
                 &[Performance],
                 &[Storage],
+                &[Icon],
                 &[Updates],
                 &[Shortcuts],
             ],
@@ -457,7 +464,7 @@ pub(crate) fn layout_tiles(w: f32, h: f32) -> (Vec<(Tile, Rect)>, f32) {
     for row in rows {
         let mut x = left;
         for tile in *row {
-            let wide = places > 1 && matches!(tile, Home | Storage);
+            let wide = places > 1 && matches!(tile, Home);
             let tw = if wide {
                 2.0 * place_w + TILE_GAP
             } else {
@@ -950,7 +957,7 @@ mod tests {
     #[test]
     fn wide_tiles_fill_the_window_without_overlapping() {
         let (tiles, height) = layout_tiles(1280.0, 736.0);
-        assert_eq!(tiles.len(), 10);
+        assert_eq!(tiles.len(), 11);
         assert!(height <= 736.0 + 0.5, "three rows fit: {height}");
         for (i, (_, a)) in tiles.iter().enumerate() {
             assert!(a.x >= 0.0 && a.x + a.w <= 1280.0 - 21.0);
@@ -961,7 +968,7 @@ mod tests {
             }
         }
         let (narrow, narrow_h) = layout_tiles(480.0, 750.0);
-        assert_eq!(narrow.len(), 10);
+        assert_eq!(narrow.len(), 11);
         assert!(narrow_h > 750.0, "a narrow window scrolls");
     }
 

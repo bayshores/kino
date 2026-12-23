@@ -119,8 +119,12 @@ All bundled and built-in catalog fonts are licensed under the **SIL Open Font Li
   each control connects to. Details: [CREDITS.md](crates/kino-ui/assets/agents/CREDITS.md).
 - **Stage Themes** (`assets/stage-themes/`): original procedural kino artwork licensed under
   AGPL-3.0-only.
-- **App icon reflections** (`scripts/icon-art.py`): uses Blender's `studio.exr` (CC0 HDRI by Greg
-  Zaal, Poly Haven).
+- **App icons** (`assets/app-icons/`, made by `scripts/app-icons.py`): original kino artwork over CC0
+  1.0 photos of mannequins and a marble statue, from rawpixel
+  ([3291757](https://www.rawpixel.com/image/3291757), [431911](https://www.rawpixel.com/image/431911),
+  [6030372](https://www.rawpixel.com/image/6030372), [7976512](https://www.rawpixel.com/image/7976512))
+  and Flickr ([7541224272](https://www.flickr.com/photos/29507259@N02/7541224272),
+  [50671128451](https://www.flickr.com/photos/191273461@N04/50671128451)).
 - **Studio tool clips** (`crates/kino-ui/assets/studio/`): made with kino from "Spring" (Blender
   Studio, CC BY 4.0, https://creativecommons.org/licenses/by/4.0/), "Sintel" (Copyright Blender
   Foundation, CC BY 3.0, https://creativecommons.org/licenses/by/3.0/) and a Rive animation
