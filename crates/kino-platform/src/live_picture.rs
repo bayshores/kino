@@ -186,7 +186,8 @@ mod tests {
 
     /// Width, height and the first byte of a picture.
     fn seen(frame: &SurfaceFrame) -> (usize, usize, u8) {
-        let buffer = frame.pixel_buffer();
+        let kept = frame.clone().into_pixel_buffer();
+        let buffer = &*kept;
         // SAFETY: the buffer is locked while its first byte is read.
         unsafe {
             CVPixelBufferLockBaseAddress(buffer, CVPixelBufferLockFlags::ReadOnly);
@@ -209,7 +210,8 @@ mod tests {
         publish(&region, 1, (960, 600), 40, true);
         let frame = reader.newest().expect("the first picture");
         assert_eq!(seen(&frame), (960, 600, 40));
-        let buffer = frame.pixel_buffer();
+        let kept = frame.clone().into_pixel_buffer();
+        let buffer = &*kept;
         assert_eq!(
             CVPixelBufferGetPixelFormatType(buffer),
             kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
@@ -251,7 +253,8 @@ mod tests {
                     }
                     continue;
                 };
-                let buffer = frame.pixel_buffer();
+                let kept = frame.clone().into_pixel_buffer();
+                let buffer = &*kept;
                 // SAFETY: the buffer is locked, and a row has 960 bytes.
                 unsafe {
                     CVPixelBufferLockBaseAddress(buffer, CVPixelBufferLockFlags::ReadOnly);
