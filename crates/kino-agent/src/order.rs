@@ -847,6 +847,10 @@ pub(crate) trait ProjectReads: Sync {
     fn song(&self, _state: &AgentState) -> Option<crate::audio_measure::SongFacts> {
         None
     }
+    /// Whether kino could film the app this video is about (film_first.rs).
+    fn can_film(&self, _stills_do: bool) -> bool {
+        false
+    }
     fn has_speech(
         &self,
         _doc: &Document,
@@ -879,6 +883,10 @@ impl ProjectReads for ProjectFiles<'_> {
 
     fn song(&self, state: &AgentState) -> Option<crate::audio_measure::SongFacts> {
         crate::audio_measure::song_facts(self.svc, self.project_id, state)
+    }
+
+    fn can_film(&self, stills_do: bool) -> bool {
+        crate::film_first::can_film(self.svc, self.project_id, stills_do)
     }
 
     fn has_speech(

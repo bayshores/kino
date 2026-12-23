@@ -501,3 +501,37 @@ async fn a_silent_shoot_ends_by_itself() {
     let list = set.svc.config().data_dir.join("film-stores.json");
     assert!(!list.exists(), "all are crossed off");
 }
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_video_about_an_app_with_no_footage_names_the_shoot_as_its_next_step() {
+    let set = Set::new("film-first").await;
+    let made = json!({ "action": "create", "id": "tides", "name": "Tides", "duration": 20 });
+    let agent = || CallerContext::for_channel("mcp");
+    let call = |verb, input| set.svc.call(verb, input, agent());
+    call(ToolVerb::Project, made).await.unwrap();
+    let ask = "Make a 20 s demo of localhost:3000 for our landing page.";
+    let brief = json!({ "action": "brief", "project": "tides", "ask": ask });
+    let saved = call(ToolVerb::Notes, brief).await.unwrap();
+    let step = "there is no footage of the app yet: film it";
+    assert!(saved.text.contains(step), "{}", saved.text);
+    assert!(saved.text.contains("localhost:3000"), "{}", saved.text);
+    let status = || {
+        call(
+            ToolVerb::Status,
+            json!({ "project": "tides", "fresh": true }),
+        )
+    };
+    assert!(status().await.unwrap().text.contains(step));
+
+    // While the person has the question, and after a no, the other steps go on.
+    let options = json!({ "step": "shoot", "url": "localhost:3000", "clips": ["Export it"] });
+    let asked = set.send_for("tides", options).await.unwrap();
+    assert_eq!(asked.data["status"], "awaiting_approval", "{}", asked.text);
+    assert!(!status().await.unwrap().text.contains(step));
+    let id = &asked.data["id"];
+    let person = CallerContext::for_channel("desktop");
+    let deny = json!({ "action": "reject", "project": "tides", "id": id });
+    set.svc.call(ToolVerb::Notes, deny, person).await.unwrap();
+    assert!(!status().await.unwrap().text.contains(step));
+}

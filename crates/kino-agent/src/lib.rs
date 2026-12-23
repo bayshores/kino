@@ -54,6 +54,7 @@ mod explore;
 mod explore_grow;
 mod face_at_call;
 mod face_place;
+mod film_first;
 mod film_words;
 mod final_gates;
 mod font_catalog;

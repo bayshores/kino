@@ -1848,6 +1848,10 @@ pub(crate) fn next_move(
             Some(brief_call(guess_all(&missing, brief))),
         );
     }
+    // A video about an app needs that app on screen: filming it comes before any direction.
+    if !built && let Some((step, call)) = crate::film_first::film_step(state, video.picture) {
+        return (step, Some(call));
+    }
     // Past a rough first pass, the direction is locked before anything else.
     let layers = video.layers();
     let house = if layers > crate::direction_lock::ROUGH_LAYERS {

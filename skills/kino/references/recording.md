@@ -43,6 +43,7 @@ Contents: Recording · Steps and marks · Filming a web page · Editing a record
 ## Filming a web page
 
 kino films an address in its own browser, behind the person's windows. Their pointer stays theirs.
+A video about an app with no footage of it starts here (`status` says so): never draw a pretend one.
 
 - `{step:"shoot", url:"http://localhost:3000", clips:["Make a project", "Export it"]}` (`width`,
   `height`, default 1280x800) asks the person once per video for each address, then opens it and
