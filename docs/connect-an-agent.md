@@ -7,9 +7,9 @@ for an agent's own app, the ten tools, the quality checker, and the `kino` comma
 
 Nothing to install or set up: no plugin, no `kino setup`, no terminal.
 
-1. Open kino. With no video yet, the stage holds a prompt box. Under it is one chip for each agent
-   app found on this computer: Claude Code (`claude`), Codex (`codex`), Antigravity (`agy`).
-2. Pick one, type what you want, press Enter. kino starts that program from your own install, one
+1. Open kino. Home has a prompt box. Its agent menu lists the agent apps found on this computer:
+   Claude Code (`claude`), Codex (`codex`), Antigravity (`agy`), with their models.
+2. Pick one, type what you want, press Enter. You can drop or paste (`Cmd+V`) files and pictures in. kino starts that program from your own install, one
    turn at a time (`claude -p`, `codex exec`, `agy acp`), with kino's MCP server for that chat
    only. Your agent app's own settings files are not changed.
 3. The dashboard follows the project the agent makes. Later messages, notes and Continue go on in
@@ -18,12 +18,12 @@ Nothing to install or set up: no plugin, no `kino setup`, no terminal.
 - **Your subscription, your login.** The program signs itself in the way it always does. kino has
   no login, never opens a credential file, and asks the app itself whether it is signed in
   (`claude auth status`, `codex login status`, an empty ACP session for Antigravity). When an agent
-  is signed out, First-Open, Chat, Voice, Crew and Settings all show its status and sign-in command
-  (with one-click Open Terminal in the Mac app), and kino rechecks automatically when you switch
+  is signed out, Home, the chat and Settings show its status and its sign-in command, with a button
+  that opens Terminal, and kino rechecks automatically when you switch
   back after signing in. Run `kino doctor` (or `cargo run -p kino-app -- doctor`) any time to check
   Rust/kino, FFmpeg, ffprobe, Gifski, Swift helpers and agent sign-in from the command line.
-- **What the agent may use.** kino's ten tools only, unless the setting "Let that agent read
-  files and the web" is on. kino never gives it a shell. Claude Code runs with
+- **What the agent may use.** kino's ten tools only, unless "Read files and the web" is on in
+  Settings, Agents. kino never gives it a shell. Claude Code runs with
   `--strict-mcp-config` and no built-in tools; Codex runs in its read-only sandbox with its shell
   tool off.
 - **Antigravity's limits.** `agy acp` has no switch for its own tools: kino refuses every
@@ -31,7 +31,11 @@ Nothing to install or set up: no plugin, no `kino setup`, no terminal.
   already allowed in Antigravity's own settings still runs without asking, and your own MCP
   servers stay available to it. kino's server is named `kino_app` there, so it cannot be mixed up
   with a `kino` entry of your own.
-- **Settings, agents:** "Agent app kino starts" (Auto is the first one that is ready).
+- **How often it asks.** Ask mode stops for you at the storyboard, the rough cut, color and sound,
+  and before big steps. Auto mode goes on by itself where Settings, "Stop to check" says so; share
+  links, deleting a video, overwriting an export and recording your screen still ask. Switch beside the note box, or type
+  `/auto` or `/ask`. An agent cannot switch it.
+- **Commands.** `/` in the note box lists every command, the same list as `Cmd+K`.
 
 The code: `crates/kino-ui/src/stage.rs`, `crates/kino-agent/src/chat.rs` (the chats),
 `crates/kino-agent/src/providers.rs` (each app's command line and output parser), and
@@ -71,7 +75,7 @@ files.
   on `PATH`) as a stdio server. An agent without the skill reads the same guide with
   `library {topic:"guide"}`, and each reference with `library {topic:"guide", name:"edits"}` (the
   reference's file name).
-- **The dashboard's settings screen** (Settings > Agents) shows the exact MCP configuration. The
+- **Settings, Agents** has "Copy setup" for the exact MCP configuration. The
   agent keeps its own account; kino never reads its login or tokens. An MCP client on a hosted
   instance can use `KINO_SHARE_TOKEN` for a scoped file link or `KINO_OWNER_TOKEN` for operator
   access.
@@ -145,4 +149,5 @@ standalone local execution on the workspace data folder.
 
 Besides the chat of the prompt box ("In the kino app" above), kino tracks connected and helper
 agents in `crates/kino-agent/src/crew.rs`, with per-part edit locks so parallel agents do not
-overwrite each other's layers. You can hold or stop agent writes from the dashboard at any time.
+overwrite each other's layers. You can pause or stop any of them in the app at any time, and a note you
+send while a team works reaches every agent.
