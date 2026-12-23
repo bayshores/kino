@@ -1784,15 +1784,16 @@ fn playable_targets(
         .collect()
 }
 
-/// CLAP-matched non-game editorial SFX targets for `sound_dna.accents`, from the sounds already in
-/// the media library. `import_dna_sfx_targets` also reaches found and built-in sounds.
+/// CLAP-matched non-game editorial SFX targets for `sound_dna.accents`. The choice is among every
+/// sound kino knows, and a pick that is not in the media library yet is left out: choosing among
+/// the media library alone would put its least bad clip, a voice line, on every cut.
+/// `import_dna_sfx_targets` imports such a pick instead.
 pub(crate) fn resolve_dna_sfx_targets(
     svc: &AgentService,
     sound_dna: &kino_schema::SoundDna,
     media: &[MediaRecord],
 ) -> Vec<kino_blocks::ResolvedSfxTarget> {
-    let mut candidates = collect_editorial_dna_candidates(svc, media);
-    candidates.retain(|c| matches!(c.at, SoundAt::Media(_)));
+    let candidates = collect_editorial_dna_candidates(svc, media);
     let playable = candidates.iter().filter_map(held).collect();
     playable_targets(pick_dna_sounds(svc, sound_dna, &candidates), &playable)
 }
@@ -1805,9 +1806,8 @@ fn held(sound: &DnaSfxCandidate) -> Option<(String, Playable)> {
     Some((sound.id.clone(), Playable { src, name }))
 }
 
-/// The same targets from every sound kino knows: a pick that is found online or built in is
-/// imported into the media library first. Also returns why a pick could not come in; when none
-/// could, the targets come from the media library alone.
+/// The same targets, with each pick that is found online or built in imported into the media
+/// library first. Also returns why a pick could not come in.
 pub(crate) async fn import_dna_sfx_targets(
     svc: &AgentService,
     sound_dna: &kino_schema::SoundDna,
@@ -1847,14 +1847,10 @@ pub(crate) async fn import_dna_sfx_targets(
             Err(problem) => problems.push(format!("{}: {problem}", sound.name)),
         }
     }
-    let mut targets = playable_targets(picks, &playable);
-    if targets.is_empty() {
-        targets = resolve_dna_sfx_targets(svc, sound_dna, media);
-    }
-    (targets, problems)
+    (playable_targets(picks, &playable), problems)
 }
 
-/// The candidate that fits each accent best.
+/// The candidate that fits each accent best. An accent that no candidate fits has no pick.
 fn pick_dna_sounds(
     svc: &AgentService,
     sound_dna: &kino_schema::SoundDna,
@@ -1923,6 +1919,7 @@ fn pick_dna_sounds(
             let mut scored: Vec<(&DnaSfxCandidate, usize)> = candidates
                 .iter()
                 .map(|c| (c, keyword_match_score(&accent.label, &c.words_text)))
+                .filter(|(_, score)| *score > 0)
                 .collect();
             scored.sort_by(|a, b| {
                 used_ids
@@ -2024,6 +2021,9 @@ pub(crate) async fn apply_from_dna(
             .to_string();
         if let Some(problem) = problems.first() {
             refusal.push_str(&format!(" The best match could not come in: {problem}"));
+        } else if !dna.sound.accents.is_empty() {
+            let labels: Vec<&str> = (dna.sound.accents.iter().map(|a| a.label.as_str())).collect();
+            refusal.push_str(&format!(" None fits \"{}\".", labels.join("\", \"")));
         }
         return Err(refusal);
     }
@@ -2381,6 +2381,55 @@ mod tests {
         assert_eq!(targets[0].peak_offset_s, 0.2);
         // What is not in the media library yet has no address a layer could hold.
         assert!(resolve_dna_sfx_targets(&svc, &dna, &[]).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn dna_sounds_never_use_an_unrelated_clip_from_the_media_library() {
+        let dir = std::env::temp_dir().join(format!("kino-dna-voice-{}", uuid::Uuid::new_v4()));
+        let store = Arc::new(kino_store::Store::open(&dir).expect("store"));
+        let svc = AgentService::new(store, crate::ServiceConfig::new(&dir)).expect("service");
+        let clip = |id: &str, name: &str| -> MediaRecord {
+            serde_json::from_value(json!({ "id": id, "name": name, "mime": "audio/wav",
+                "src": format!("/api/media/{id}"), "duration": 3.0 }))
+            .expect("record")
+        };
+        let chosen = |label: &str, media: &[MediaRecord]| -> Vec<String> {
+            let accent = kino_schema::AccentDna {
+                label: label.into(),
+                ..Default::default()
+            };
+            let dna = kino_schema::SoundDna {
+                accents: vec![accent],
+                ..Default::default()
+            };
+            let targets = resolve_dna_sfx_targets(&svc, &dna, media);
+            targets.into_iter().map(|target| target.name).collect()
+        };
+        let shutter = "analog camera shutter click";
+        let voice = clip("0a.wav", "Narration take 2");
+        // No shared word: not chosen, whether a built-in sound fits (shutter) or none does (zorble).
+        for label in [shutter, "zorble wobble"] {
+            assert!(chosen(label, std::slice::from_ref(&voice)).is_empty());
+        }
+        // One shared word does not beat the built-in shutter, which is not imported yet.
+        assert!(chosen(shutter, &[clip("0b.wav", "Click here to join")]).is_empty());
+        // A clip that fits best is chosen.
+        let own = clip("0c.wav", "Old analog camera shutter click");
+        assert_eq!(chosen(shutter, &[voice, own.clone()]), [own.name.unwrap()]);
+        // Placing them says which words nothing fits.
+        let doc = kino_schema::create_document();
+        let op = json!({ "op": "place_sounds", "from": "dna", "dna": { "pacingRef": "yt:ref",
+            "sound": { "bpm": 100.0, "accents": [{ "label": "zorble wobble" }] } } });
+        let state = kino_store::AgentState::default();
+        let refused = match apply_from_dna(&svc, &doc, &op, &state, None).await {
+            Ok(placed) => panic!("placed: {:?}", placed.notes),
+            Err(refused) => refused,
+        };
+        assert!(
+            refused.ends_with(" None fits \"zorble wobble\"."),
+            "{refused}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
