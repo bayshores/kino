@@ -133,10 +133,17 @@ impl KinoWorkspaceView {
             return;
         }
         self.state.approval_mode = mode;
-        self.send_bridge_cmd(UiCommand::SetApprovalMode { mode });
+        // The project on screen at the click: Auto lets go on what waits there, and nowhere else.
+        let shown = self.state.project.id.clone();
+        self.send_bridge_cmd(UiCommand::SetApprovalMode {
+            mode,
+            project_id: (self.video_on_screen() && !shown.is_empty()).then_some(shown),
+        });
         self.say(match mode {
             ApprovalMode::Ask => "Ask is on. kino asks before big steps.",
-            ApprovalMode::Auto => "Auto is on. kino goes on without asking.",
+            ApprovalMode::Auto => {
+                "Auto is on. kino still asks before sharing, deleting a video or replacing a file."
+            }
         });
     }
 
@@ -184,11 +191,32 @@ impl KinoWorkspaceView {
         }
     }
 
-    /// What the agent studies stands in the conversation.
+    /// Every tool call of the agent, in the edit history.
+    pub(super) fn show_transcript(&mut self, cx: &mut Context<Self>) {
+        if drawer::edit_count(&self.state) > 0 {
+            self.state.activity_raw_calls = true;
+        }
+        self.show_edits(cx);
+    }
+
+    /// The frames the agent looked at last, also when it changed nothing. Says so when it has
+    /// looked at none.
+    pub(super) fn show_looked_frames(&mut self, cx: &mut Context<Self>) {
+        self.open_chat_panel(cx);
+        if drawer::open_looked_frames(&mut self.state) {
+            drawer::show_feed_top();
+        } else {
+            self.say("The agent has not looked at any frames yet.");
+        }
+    }
+
+    /// What the agent studies stands at the top of the conversation.
     pub(super) fn show_references(&mut self, cx: &mut Context<Self>) {
         self.open_chat_panel(cx);
         if self.state.studying.is_empty() {
             self.say("This video has no saved references.");
+        } else {
+            drawer::show_feed_top();
         }
     }
 

@@ -5983,12 +5983,10 @@ impl KinoWorkspaceView {
                 crate::drawer::set_chat_notes_only(&mut self.state, true);
                 self.sync_ambient_player(cx);
             }
-            "activity" | "agent" | "log" | "seen" => self.show_edits(cx),
+            "activity" | "agent" | "log" => self.show_edits(cx),
+            "seen" => self.show_looked_frames(cx),
             "inspire" | "references" => self.show_references(cx),
-            "transcript" => {
-                self.state.activity_raw_calls = !self.state.activity_raw_calls;
-                self.show_edits(cx);
-            }
+            "transcript" => self.show_transcript(cx),
             "checks" => self.say_checks(),
             "auto" => self.switch_approval_mode(ApprovalMode::Auto),
             "ask" => self.switch_approval_mode(ApprovalMode::Ask),
@@ -6014,12 +6012,13 @@ impl KinoWorkspaceView {
                 self.sync_ambient_player(cx);
             }
             "try" | "variants" | "picks" => {
-                if let Some(dec) = &self.state.decision {
+                let open = self.state.decision.as_ref().map(|open| open.kind);
+                if let Some(kind) = open.filter(|kind| kind.compares_options()) {
                     self.state.screen = AppScreen::YourVideo;
-                    self.state.stage_mode = StageMode::Decision(dec.kind);
+                    self.state.stage_mode = StageMode::Decision(kind);
                     self.sync_ambient_player(cx);
                 } else {
-                    self.state.status_flash = Some("No question is open now.".to_string());
+                    self.state.status_flash = Some("No options to compare now.".to_string());
                 }
             }
             "render" | "export" => {
@@ -6114,14 +6113,7 @@ impl KinoWorkspaceView {
     }
 
     fn go_crew_or_agents(&mut self) {
-        if self.state.show_crew_bar() {
-            self.state.screen = AppScreen::YourVideo;
-            self.state.drawer_open = true;
-            self.state.drawer_idle_rail = false;
-            self.state.drawer_tab = DrawerTab::Activity;
-        } else {
-            self.state.screen = AppScreen::Settings(SettingsSection::Agents);
-        }
+        self.state.screen = AppScreen::Settings(SettingsSection::Agents);
     }
 
     // --- GPUI action handlers ---
@@ -7977,6 +7969,10 @@ impl Render for KinoWorkspaceView {
             ),
             ("spoken-reply", self.fresh_reply()),
             (
+                "spoken-commands",
+                self.slash_view().map(|list| list.spoken().into()),
+            ),
+            (
                 "spoken-toast",
                 toast.as_ref().map(|(text, _)| text.clone().into()),
             ),
@@ -9413,11 +9409,11 @@ mod tests {
 
         // "/" opens the list. The arrows go around its ends.
         cx.simulate_keystrokes("/");
-        view.read_with(cx, |v, _| assert_eq!(lit(v), "chat"));
+        view.read_with(cx, |v, _| assert_eq!(lit(v), "render"));
         cx.simulate_keystrokes("up");
-        view.read_with(cx, |v, _| assert_eq!(lit(v), "rewind"));
+        view.read_with(cx, |v, _| assert_eq!(lit(v), "boxes"));
         cx.simulate_keystrokes("down down");
-        view.read_with(cx, |v, _| assert_eq!(lit(v), "notes"));
+        view.read_with(cx, |v, _| assert_eq!(lit(v), "draft"));
         // More letters start at the best match.
         cx.simulate_keystrokes("r e n");
         view.read_with(cx, |v, _| assert_eq!(lit(v), "render"));
@@ -9482,26 +9478,69 @@ mod tests {
 
         // "/auto" and the button switch the same thing, by the same command.
         cx.simulate_keystrokes("/ a u t o enter");
-        view.update_in(cx, |v, window, cx| {
-            assert_eq!(v.state.approval_mode, ApprovalMode::Auto);
-            v.handle_drawer_event(
-                DrawerEvent::SwitchApprovalMode(ApprovalMode::Ask),
-                window,
-                cx,
-            );
-            assert_eq!(v.state.approval_mode, ApprovalMode::Ask);
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.state.approval_mode, ApprovalMode::Auto)
         });
-        assert!(matches!(
-            &sent()[..],
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let button = cx.debug_bounds("chat-mode").expect("the mode button");
+        cx.simulate_click(button.center(), gpui::Modifiers::default());
+        // The keyboard stays with the note: a space is typed there and presses nothing.
+        cx.simulate_keystrokes("space");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("space").expect("space"),
+        });
+        view.update(cx, |v, _| {
+            assert_eq!(v.state.approval_mode, ApprovalMode::Ask);
+            assert_eq!(std::mem::take(&mut v.chat_draft), " ");
+        });
+        // Each switch says which project was on screen.
+        let shown = view.read_with(cx, |v, _| v.state.project.id.clone());
+        let switched: Vec<_> = (sent().into_iter())
+            .map(|cmd| match cmd {
+                UiCommand::SetApprovalMode { mode, project_id } => (mode, project_id),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            switched,
             [
-                UiCommand::SetApprovalMode {
-                    mode: ApprovalMode::Auto
-                },
-                UiCommand::SetApprovalMode {
-                    mode: ApprovalMode::Ask
-                },
+                (ApprovalMode::Auto, Some(shown.clone())),
+                (ApprovalMode::Ask, Some(shown)),
             ]
-        ));
+        );
+
+        // A permission has no options to compare.
+        view.update_in(cx, |v, _, cx| {
+            let asked = crate::fixtures::fixture("waiting")
+                .expect("fixture")
+                .decision;
+            v.state.decision = asked.map(|open| crate::state::DecisionPayload {
+                kind: crate::state::DecisionKind::Approval,
+                ..open
+            });
+            assert!(v.state.decision.is_some());
+            v.run_slash_command("try", cx);
+            let told = v.state.status_flash.as_deref();
+            assert_eq!(told, Some("No options to compare now."));
+            assert_eq!(v.state.stage_mode, StageMode::Live);
+            v.state.decision = None;
+
+            // "/agents" is a page also when a team works; "/seen" and "/transcript" say what is
+            // missing and change nothing.
+            assert!(v.state.show_crew_bar());
+            v.run_slash_command("agents", cx);
+            assert_eq!(v.state.screen, AppScreen::Settings(SettingsSection::Agents));
+            v.state.screen = AppScreen::YourVideo;
+            v.state.activity_raw_calls = false;
+            let turns = std::mem::take(&mut v.state.activity_turns);
+            v.run_slash_command("transcript", cx);
+            assert!(!v.state.activity_raw_calls);
+            v.run_slash_command("seen", cx);
+            let told = v.state.status_flash.as_deref();
+            assert_eq!(told, Some("The agent has not looked at any frames yet."));
+            v.state.activity_turns = turns;
+            v.show_chat(cx);
+        });
 
         // A path or an unknown word is a note, sent as typed.
         view.update(cx, |v, _| v.state.chat_tools.clear());

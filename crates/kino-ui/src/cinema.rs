@@ -836,9 +836,14 @@ impl RenderOnce for Button {
             None => el.flex_shrink_0(),
         };
         let live = !self.disabled;
+        // As `Reach::control`: a mouse click leaves the keyboard where it was, so the next Space
+        // or Enter goes to the note being typed and does not press this again.
         let el = el.when(live, |el| {
             el.cursor_pointer()
                 .tab_index(0)
+                .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                    window.prevent_default();
+                })
                 .focus_visible(move |s| s.border_color(ink))
         });
         let rest = if live { self.lit } else { 0.0 };

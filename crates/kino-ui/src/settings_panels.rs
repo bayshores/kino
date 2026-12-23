@@ -1281,16 +1281,17 @@ fn mode_line(mode: ApprovalMode) -> &'static str {
     }
 }
 
-/// What Auto does with a row that is set to "Ask me". `None` in Ask mode, and for a row set to
-/// Allow or Never: those hold in both modes.
+/// What Auto mode does with a row, as it is set now. `None` in Ask mode. Every row has its note
+/// while Auto is on, so a pick changes the words and never the height.
 pub(crate) fn auto_note(mode: ApprovalMode, kind: &str, saved: &str) -> Option<&'static str> {
-    if mode == ApprovalMode::Ask || !saved.eq_ignore_ascii_case("ask") {
+    if mode == ApprovalMode::Ask {
         return None;
     }
-    Some(if AUTO_KINDS.contains(&kind) {
-        "Auto goes on without asking."
-    } else {
-        "Auto still asks you."
+    Some(match saved.to_ascii_lowercase().as_str() {
+        "allow" => "Goes on in both modes.",
+        "deny" => "Never goes on, also in Auto.",
+        _ if AUTO_KINDS.contains(&kind) => "Auto goes on without asking.",
+        _ => "Auto still asks you.",
     })
 }
 

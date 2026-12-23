@@ -32,6 +32,7 @@ pub struct PaletteCommand {
 
 /// Returns all kino catalog commands reflecting live `held` and `follow_agent` state.
 pub fn palette_commands(state: &AppState) -> Vec<PaletteCommand> {
+    let comparing = (state.decision.as_ref()).is_some_and(|open| open.kind.compares_options());
     vec![
         PaletteCommand {
             id: "chat",
@@ -72,7 +73,7 @@ pub fn palette_commands(state: &AppState) -> Vec<PaletteCommand> {
         PaletteCommand {
             id: "agents",
             words: "agents",
-            hint: "Multi-agent controls or agent settings",
+            hint: "Your agents and their settings",
             keys: Some("F2"),
         },
         PaletteCommand {
@@ -108,20 +109,20 @@ pub fn palette_commands(state: &AppState) -> Vec<PaletteCommand> {
         PaletteCommand {
             id: "try",
             words: "try options",
-            hint: if state.decision.is_some() {
+            hint: if comparing {
                 "Compare options for one moment"
             } else {
-                "No question is open now"
+                "No options to compare now"
             },
             keys: None,
         },
         PaletteCommand {
             id: "variants",
             words: "variants",
-            hint: if state.decision.is_some() {
+            hint: if comparing {
                 "Compare and pick a visual variant"
             } else {
-                "No question is open now"
+                "No options to compare now"
             },
             keys: None,
         },
@@ -166,7 +167,7 @@ pub fn palette_commands(state: &AppState) -> Vec<PaletteCommand> {
         PaletteCommand {
             id: "auto",
             words: "auto",
-            hint: "Work without asking first",
+            hint: "Ask less often",
             keys: None,
         },
         PaletteCommand {

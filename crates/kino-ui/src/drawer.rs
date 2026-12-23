@@ -91,6 +91,14 @@ fn step_chat_scroll_follow(
     }
 }
 
+/// Shows the feed from its top, where the references stand, and stops following the newest message
+/// until the person scrolls down to it.
+pub(crate) fn show_feed_top() {
+    CHAT_FOLLOW_FRAMES.with(|frames| frames.set(0));
+    CHAT_PINNED_BOTTOM.with(|pinned| pinned.set(false));
+    CHAT_SCROLL.with(|scroll| scroll.set_offset(gpui::point(px(0.0), px(0.0))));
+}
+
 /// Follows the Notes feed down when a message or step arrives or its room changes, unless the person has scrolled
 /// up to read (more than `CHAT_PIN_THRESHOLD_PX` from the end).
 fn follow_chat_feed(state: &AppState) -> gpui::ScrollHandle {
@@ -943,6 +951,27 @@ pub(crate) fn edit_count(state: &AppState) -> usize {
     state.activity_turns.iter().filter(|t| t.edited()).count()
 }
 
+/// The turns the edit history lists: every edit, and the turn the person opened by its frames
+/// ("/seen"), which may have changed nothing.
+fn history_turns(state: &AppState) -> impl Iterator<Item = &ActivityTurn> {
+    let opened = state.reviewed_turn.as_deref();
+    (state.activity_turns.iter()).filter(move |t| t.edited() || opened == Some(t.id.as_str()))
+}
+
+/// Opens the edit history on the newest turn in which the agent looked at frames. `false` when it
+/// has not looked at any.
+pub(crate) fn open_looked_frames(state: &mut AppState) -> bool {
+    let newest = (state.activity_turns.iter()).find(|turn| !turn.looked.is_empty());
+    let Some(id) = newest.map(|turn| turn.id.clone()) else {
+        return false;
+    };
+    state.activity_filter.clear();
+    state.chat_notes_only = false;
+    state.reviewed_turn = Some(id);
+    crate::turn_review::refresh_marks(state);
+    true
+}
+
 fn render_chat_view<F>(
     state: &AppState,
     theme: &KinoTheme,
@@ -1055,7 +1084,7 @@ where
         .gap(px(4.0));
 
     let edit_count = edit_count(state);
-    let dedicated_edits = edits_open && edit_count > 0;
+    let dedicated_edits = edits_open && history_turns(state).next().is_some();
     let external_turns_only =
         !dedicated_edits && !state.chat_notes_only && visible.is_empty() && edit_count > 0;
 
@@ -1082,15 +1111,19 @@ where
                                 .text_size(px(13.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.fg0)
-                                .child("Edit history"),
+                                .child(if edit_count > 0 {
+                                    "Edit history"
+                                } else {
+                                    "Frames the agent looked at"
+                                }),
                         )
-                        .child(
+                        .children((edit_count > 0).then(|| {
                             div()
                                 .font_family(fonts.display.clone())
                                 .text_size(px(12.0))
                                 .text_color(quiet_ink(theme))
-                                .child(edit_count.to_string()),
-                        ),
+                                .child(edit_count.to_string())
+                        })),
                 )
                 // Without a chat to switch to, Edits is not in the row above and this is the way out.
                 .children(edits_toggle(state).is_none().then(|| {
@@ -1113,10 +1146,8 @@ where
     }
 
     if dedicated_edits || external_turns_only {
-        let turns: Vec<&ActivityTurn> = state
-            .activity_turns
-            .iter()
-            .filter(|turn| turn.edited() && turn_matches_filter(turn, &state.activity_filter))
+        let turns: Vec<&ActivityTurn> = history_turns(state)
+            .filter(|turn| turn_matches_filter(turn, &state.activity_filter))
             .collect();
         if turns.is_empty() && !state.activity_filter.is_empty() {
             list = list.child(
@@ -3189,7 +3220,7 @@ where
         ApprovalMode::Auto => (
             ApprovalMode::Ask,
             0.9,
-            "Auto goes on without asking. Switch to Ask",
+            "kino asks less often. Switch to Ask",
         ),
     };
     let button = crate::cinema::button("chat-approval-mode", approval_mode_name(mode), theme)
@@ -3202,7 +3233,9 @@ where
         });
     // The same clock as the agent's name and Queue, so the row never gets wider than its box.
     crate::motion::tween_on("chat-mode-room", shown, move |t| {
-        let room = div().pl(px(6.0)).opacity(t).child(button);
+        let room = (div().pl(px(6.0)).opacity(t))
+            .debug_selector(|| "chat-mode".into())
+            .child(button);
         div().when(t > 0.0, |el| {
             el.child(crate::motion::ease_size(
                 "mode-width",
@@ -4378,8 +4411,28 @@ mod status_and_edits_tests {
         let edits = edits_toggle(&state).map(|(count, _)| count);
         let mut looked = state.activity_turns[0].clone();
         (looked.after_rev, looked.calls) = (0, Vec::new());
+        looked.id = "looked".to_string();
+        looked.looked = vec![InspectedFrame {
+            label: "Intro".to_string(),
+            time_secs: 1.0,
+            note: String::new(),
+            scene_id: String::new(),
+        }];
         state.activity_turns.insert(0, looked);
         assert!(edits.is_some() && edits_toggle(&state).map(|(count, _)| count) == edits);
+        // "/seen" opens it all the same, also in a video without any edit.
+        let mut only_looked = state.clone();
+        only_looked.activity_turns.truncate(1);
+        assert!(open_looked_frames(&mut only_looked) && edits_history_open(&only_looked));
+        assert_eq!(history_turns(&only_looked).count(), 1);
+        only_looked.activity_turns.clear();
+        assert!(!open_looked_frames(&mut only_looked));
+        // "/references" shows the feed's top, also while the feed still follows a new message.
+        CHAT_SCROLL.with(|scroll| scroll.set_offset(gpui::point(px(0.0), px(-900.0))));
+        CHAT_FOLLOW_FRAMES.with(|frames| frames.set(2));
+        show_feed_top();
+        assert_eq!(CHAT_SCROLL.with(|scroll| scroll.offset().y), px(0.0));
+        assert_eq!(CHAT_FOLLOW_FRAMES.with(|frames| frames.get()), 0);
 
         // Opening Edits turns off Frame notes.
         toggle_edits_history(&mut state);

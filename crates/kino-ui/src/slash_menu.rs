@@ -7,12 +7,15 @@ use gpui::{
     point, prelude::*, px,
 };
 
+use kino_schema::ApprovalMode;
+
 use crate::drawer::DrawerEvent;
 use crate::motion::{MotionSpec, lerp, place_on_screen, presence_keep, tween, tween_on};
 use crate::overlays::{
     PALETTE_PICK, PaletteCommand, hold_note, overlay_glass_sheet, palette_commands, picked_fill,
     sheet_fill,
 };
+use crate::reach::Reach;
 use crate::state::AppState;
 use crate::theme::KinoTheme;
 
@@ -75,23 +78,39 @@ fn slash_query(draft: &str) -> Option<String> {
     Some(typed.trim_end().to_ascii_lowercase())
 }
 
-/// How well a command fits: 0 its name starts with the typed words, 1 a later word of its name
-/// does, 2 a word of its description does.
-fn match_rank(command: &PaletteCommand, query: &str) -> Option<u8> {
-    let starts = |word: &str| word.to_ascii_lowercase().starts_with(query);
-    if starts(typed_word(command)) || starts(command.words) {
-        Some(0)
-    } else if command.words.split(' ').any(starts) {
-        Some(1)
-    } else if command
-        .hint
-        .split(|c: char| !c.is_alphanumeric())
-        .any(starts)
-    {
-        Some(2)
+/// Every name a command is found by, the one that is typed first. "/export" is a render too.
+fn names(command: &PaletteCommand) -> impl Iterator<Item = &'static str> {
+    let second = (command.id == "render").then_some("export");
+    [typed_word(command), command.words]
+        .into_iter()
+        .chain(second)
+}
+
+/// How well a command fits, the best lowest: 0 a name starts with the typed words, 1 a later word
+/// of its name does, 2 a word of its description does. With it the length of the name that fits:
+/// a shorter one is closer to what is typed.
+fn match_rank(command: &PaletteCommand, query: &str) -> Option<(u8, usize)> {
+    let starts = |word: &&str| word.to_ascii_lowercase().starts_with(query);
+    let word = typed_word(command);
+    let mut hint = command.hint.split(|c: char| !c.is_alphanumeric());
+    if let Some(name) = names(command).find(starts) {
+        Some((0, name.len()))
+    } else if command.words.split(' ').any(|part| starts(&part)) {
+        Some((1, word.len()))
+    } else if hint.any(|part| starts(&part)) {
+        Some((2, word.len()))
     } else {
         None
     }
+}
+
+/// The commands "/" shows first, before a letter is typed. The mode is the one that is off.
+fn first_commands(state: &AppState) -> [&'static str; 6] {
+    let other_mode = match state.approval_mode {
+        ApprovalMode::Ask => "auto",
+        ApprovalMode::Auto => "ask",
+    };
+    ["render", "draft", other_mode, "hold", "rewind", "tools"]
 }
 
 /// The commands the note box's words find, best first. Empty when the words are a normal note.
@@ -108,25 +127,30 @@ pub fn slash_rows(state: &AppState, draft: &str) -> Vec<SlashRow> {
             run: format!("hold {note}"),
         }];
     }
-    let mut found: Vec<(u8, usize, SlashRow)> = palette_commands(state)
+    let first = first_commands(state);
+    let mut found: Vec<((u8, usize), SlashRow)> = palette_commands(state)
         .iter()
+        // The person is in the chat: "/chat" is found by its name only.
+        .filter(|command| !query.is_empty() || command.id != "chat")
         .filter_map(|command| {
-            let rank = match_rank(command, &query)?;
-            let word = typed_word(command);
+            let rank = if query.is_empty() {
+                let place = first.iter().position(|id| *id == command.id);
+                (0, place.unwrap_or(first.len()))
+            } else {
+                match_rank(command, &query)?
+            };
             let row = SlashRow {
                 id: command.id,
-                word,
+                word: typed_word(command),
                 hint: command.hint,
                 run: command.id.to_string(),
             };
-            Some((rank, word.len(), row))
+            Some((rank, row))
         })
         .collect();
-    if !query.is_empty() {
-        // Commands that fit as well keep the palette's order.
-        found.sort_by_key(|(rank, length, _)| (*rank, *length));
-    }
-    found.into_iter().map(|(_, _, row)| row).collect()
+    // Commands that fit as well keep the palette's order.
+    found.sort_by_key(|(rank, _)| *rank);
+    found.into_iter().map(|(_, row)| row).collect()
 }
 
 /// What Enter does. `lit` is the row with the light on it while the list is open; with the list
@@ -145,7 +169,7 @@ pub fn slash_enter(state: &AppState, draft: &str, lit: Option<usize>) -> SlashEn
     }
     let in_full = palette_commands(state)
         .into_iter()
-        .find(|command| typed_word(command) == query || command.words == query);
+        .find(|command| names(command).any(|name| name == query));
     match in_full {
         Some(command) => SlashEnter::Run(command.id.to_string()),
         None if query == "hold" => SlashEnter::Say("Agent edits are on hold. Type /release."),
@@ -212,6 +236,20 @@ pub struct SlashView {
     pub scroll: ScrollHandle,
 }
 
+impl SlashView {
+    /// What a screen reader says when the list opens, gets shorter or its light moves. The typing
+    /// stays in the note box, so nothing else tells about the list.
+    pub(crate) fn spoken(&self) -> String {
+        let lit = self.lit.min(self.rows.len().saturating_sub(1));
+        let Some(row) = self.rows.get(lit) else {
+            return String::new();
+        };
+        let (at, count) = (lit + 1, self.rows.len());
+        let commands = if count == 1 { "command" } else { "commands" };
+        format!("{}. {}. {at} of {count} {commands}", row.word, row.hint)
+    }
+}
+
 /// How high the list may be: it never reaches the top of the window.
 fn list_height(rows: usize, note_box_top: Option<f32>) -> f32 {
     let all = rows as f32 * (ROW_H + ROW_GAP) - ROW_GAP + 2.0 * PAD;
@@ -271,7 +309,14 @@ where
         .flex_col()
         .gap(px(ROW_GAP));
     for (at, row) in view.rows.iter().enumerate() {
-        rows = rows.child(slash_row(row, at == view.lit, theme, on_event.clone()));
+        let place = (at + 1, view.rows.len());
+        rows = rows.child(slash_row(
+            row,
+            place,
+            at == view.lit,
+            theme,
+            on_event.clone(),
+        ));
     }
     overlay_glass_sheet(theme, 16.0, 0.0)
         // It lies on the conversation: none of its words may show through.
@@ -295,7 +340,13 @@ where
         .child(rows)
 }
 
-fn slash_row<F>(row: &SlashRow, lit: bool, theme: &KinoTheme, on_event: F) -> impl IntoElement
+fn slash_row<F>(
+    row: &SlashRow,
+    (at, count): (usize, usize),
+    lit: bool,
+    theme: &KinoTheme,
+    on_event: F,
+) -> impl IntoElement
 where
     F: Fn(DrawerEvent, &mut Window, &mut App) + 'static,
 {
@@ -307,9 +358,14 @@ where
             let run = row.run.clone();
             div()
                 .id(SharedString::from(format!("slash-row-{}", row.id)))
-                .role(Role::ListBoxOption)
-                .aria_label(format!("{}. {}", row.word, row.hint))
+                .control(
+                    Role::ListBoxOption,
+                    format!("{}. {}", row.word, row.hint),
+                    &theme,
+                )
                 .aria_selected(lit)
+                .aria_position_in_set(at)
+                .aria_size_of_set(count)
                 .relative()
                 .w_full()
                 .h(px(ROW_H))
@@ -361,9 +417,17 @@ mod tests {
     #[test]
     fn a_slash_finds_commands_by_name_first() {
         let state = AppState::demo_populated();
-        // The slash alone lists every command, in the palette's order, each as one word.
+        // The slash alone lists what is used most first, then every other command but "chat", in
+        // the palette's order, each as one word.
         let all = slash_rows(&state, "/");
-        assert_eq!(all.len(), palette_commands(&state).len());
+        assert_eq!(all.len(), palette_commands(&state).len() - 1);
+        let first = ["render", "draft", "auto", "hold", "rewind", "tools"];
+        assert_eq!(&words(&state, "/")[..7], [&first[..], &["notes"]].concat());
+        assert!(!all.iter().any(|row| row.id == "chat"));
+        assert_eq!(words(&state, "/chat")[0], "chat");
+        let mut in_auto = state.clone();
+        in_auto.approval_mode = ApprovalMode::Auto;
+        assert_eq!(words(&in_auto, "/")[2], "ask");
         for (at, row) in all.iter().enumerate() {
             assert!(!row.word.contains(' '), "{} is not one word", row.word);
             assert!(!all[..at].iter().any(|other| other.word == row.word));
@@ -376,6 +440,12 @@ mod tests {
         assert_eq!(&found[..3], ["render", "rewind", "references"]);
         assert!(found[3..].contains(&"cancel"), "{found:?}");
         assert_eq!(words(&state, "/REN")[0], "render");
+        // "Export" is a second name of the render, not only a word of the draft.
+        assert_eq!(&words(&state, "/export")[..2], ["render", "draft"]);
+        assert_eq!(
+            slash_enter(&state, "/export", None),
+            SlashEnter::Run("render".to_string())
+        );
         // The whole name works too, for the commands that are typed as one word of it.
         assert_eq!(words(&state, "/safe ar"), ["safe"]);
         assert_eq!(words(&state, "/au")[0], "auto");
@@ -417,6 +487,18 @@ mod tests {
         assert_eq!(slash_enter(&state, "/ren", None), SlashEnter::Note);
         assert_eq!(slash_enter(&state, "/render ", None), run("render"));
         assert_eq!(slash_enter(&state, "/cancel render", None), run("cancel"));
+
+        // A screen reader hears the lit row and how many the letters found.
+        let mut view = SlashView {
+            rows: slash_rows(&state, "/rew"),
+            lit: 0,
+            scroll: ScrollHandle::new(),
+        };
+        let rewind = "rewind. Roll back chat and video to an earlier note.";
+        assert_eq!(view.spoken(), format!("{rewind} 1 of 1 command"));
+        view.rows = slash_rows(&state, "/re");
+        view.lit = 1;
+        assert!(view.spoken().starts_with(&format!("{rewind} 2 of ")));
 
         // A hold takes the words after it along.
         let hold = run("hold keep the logo");

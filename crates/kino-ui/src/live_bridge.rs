@@ -39,13 +39,14 @@ use kino_schema::{
     StageMode as SchemaStageMode, StageMotion as SchemaStageMotion, VideoEncoder, VideoQuality,
 };
 use kino_store::{
-    AccessRole, AgentState, ApprovalRecord, CachePruner, DraftRenderPruneOptions, FILE_MODE,
-    read_runtime_file, write_atomic_fast,
+    AccessRole, AgentState, CachePruner, DraftRenderPruneOptions, FILE_MODE, read_runtime_file,
+    write_atomic_fast,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, mpsc};
 
+use crate::approval_words::approval_question;
 use crate::lanes::{HeldPart, SpokenLine, TimelineLanes};
 use crate::notices::{NoticeChange, NoticeSource, NoticeStep, NoticeView, Notices};
 use crate::state::{
@@ -198,11 +199,14 @@ pub enum UiCommand {
         always: bool,
         note: Option<String>,
     },
-    /// A share link was allowed outside the window: keep its address for the share list.
+    /// A permission was answered beside the bridge or outside the window: keep the address of a
+    /// share link it made, and show what changed.
     KeepShareLinks,
     /// Switches between Ask and Auto. The next `WorkspaceSynced` says which mode is saved.
     SetApprovalMode {
         mode: ApprovalMode,
+        /// The project shown at the click: Auto lets go on what waits there, and nowhere else.
+        project_id: Option<String>,
     },
     /// A good or bad mark on the viewing log; made while playing, it covers the seconds before.
     MarkReaction {
@@ -872,6 +876,9 @@ struct BridgeRuntimeState {
     updater: Option<Arc<AppUpdater>>,
     /// The agents and the `kino` command; `None` for a one-off snapshot.
     links: Option<ConnectionWork>,
+    /// Lets work beside the bridge send a command back to it; `None` for a one-off snapshot. Weak:
+    /// it must not keep the bridge running after the window let go of it.
+    cmd_tx: Option<mpsc::WeakUnboundedSender<UiCommand>>,
     /// Each other project's waiting questions, keyed by its agent-state file's size and modified
     /// time.
     elsewhere_needs: HashMap<String, CachedElsewhereNeeds>,
@@ -1484,6 +1491,7 @@ impl BridgeRuntimeState {
             settings_rev: 0,
             check_cache: VecDeque::new(),
             check_worker: None,
+            cmd_tx: None,
             spoken_cache: VecDeque::new(),
             project_meta_cache: HashMap::new(),
             storage_cache: None,
@@ -1622,6 +1630,7 @@ impl LiveDesktopBridge {
         let queue_bg = Arc::clone(&event_queue);
         let notify_bg = notify_tx.clone();
         let rt_bg = rt.clone();
+        let commands_back = cmd_tx.downgrade();
 
         rt.spawn(async move {
             svc_bg.app_seen(1);
@@ -1632,6 +1641,7 @@ impl LiveDesktopBridge {
             let links = ConnectionWork::new(&svc_bg, &queue_bg, &notify_bg);
             rt_bg.spawn(links.clone().run(ConnectionJob::Launch));
             bridge_state.links = Some(links);
+            bridge_state.cmd_tx = Some(commands_back);
             bridge_state.desk_peaks_worker =
                 Some(DeskPeaksWorker::new(&svc_bg, &rt_bg, &queue_bg, &notify_bg));
             let (checks_done, mut checked) = mpsc::unbounded_channel();
@@ -1754,6 +1764,8 @@ impl LiveDesktopBridge {
     ) {
         let service = Arc::clone(&self.service);
         let cmd_tx = self.cmd_tx.clone();
+        let (rt, queue) = (self.rt.clone(), Arc::clone(&self.event_rx));
+        let notify = self.notify_tx.clone();
         self.rt.spawn(async move {
             let Some(step) = crate::notices::read_answer(&answer) else {
                 open(String::new());
@@ -1786,6 +1798,9 @@ impl LiveDesktopBridge {
                     if answered.is_ok() && kind == DecisionKind::Approval && approved == Some(true)
                     {
                         let _ = cmd_tx.send(UiCommand::KeepShareLinks);
+                    }
+                    if answered.is_ok() && kind == DecisionKind::Stop {
+                        release_beside(&service, &rt, project_id.clone(), &queue, &notify);
                     }
                     answered.is_ok()
                 }
@@ -3301,6 +3316,28 @@ async fn launch_swarm_on_project(
     Ok(session.workers.len())
 }
 
+/// In Auto mode, lets go on what waits in the project and Auto covers; nothing in Ask mode. It
+/// runs beside the bridge, because an approved call can take minutes. The service's own events
+/// bring the next sync.
+fn release_beside(
+    service: &AgentService,
+    rt: &tokio::runtime::Handle,
+    project_id: String,
+    queue: &Arc<Mutex<VecDeque<LiveEvent>>>,
+    notify: &broadcast::Sender<()>,
+) {
+    if service.dashboard_state().settings().approval_mode != ApprovalMode::Auto {
+        return;
+    }
+    let (service, queue, notify) = (service.clone(), Arc::clone(queue), notify.clone());
+    rt.spawn(async move {
+        if let Err(why) = release_waiting(&service, &project_id).await {
+            let text = format!("Auto is on, but what waits could not go on: {why}");
+            push_event(&queue, &notify, LiveEvent::ErrorFlash(text));
+        }
+    });
+}
+
 async fn handle_ui_command(
     service: &AgentService,
     rt: &tokio::runtime::Handle,
@@ -3872,6 +3909,10 @@ async fn handle_ui_command(
                         "Agent edits resumed.".to_string()
                     };
                     push_event(queue, notify, LiveEvent::StatusFlash(msg));
+                    // What waited through the hold may go on now.
+                    if !held && let Some(project_id) = service.current_project().read() {
+                        release_beside(service, rt, project_id, queue, notify);
+                    }
                 }
                 Err(err) => {
                     push_event(
@@ -4097,19 +4138,33 @@ async fn handle_ui_command(
             always,
             note,
         } => {
-            let res =
-                answer_decision_live(service, &target, kind, choice_index, approved, always, note)
-                    .await;
-            if res.is_ok() {
-                keep_share_links(service, bridge_state);
-                bridge_state.mark_storage_dirty();
+            let answer = AnswerWork {
+                target,
+                kind,
+                choice_index,
+                approved,
+                always,
+                note,
+            };
+            // An allowed call can take minutes, and the window sends every setting it knows: so
+            // it runs beside the bridge, and "Always allow" reaches the window while it runs.
+            let back = bridge_state.cmd_tx.clone().and_then(|tx| tx.upgrade());
+            if let (DecisionKind::Approval, Some(true), Some(back)) = (kind, approved, back) {
+                let (service, rt) = (service.clone(), rt.clone());
+                let (queue, notify) = (Arc::clone(queue), notify.clone());
+                rt.clone().spawn(async move {
+                    let flash = answer.run(&service, &rt, &queue, &notify).await;
+                    // Brings the sync, and keeps the address of a share link that was allowed.
+                    let _ = back.send(UiCommand::KeepShareLinks);
+                    push_event(&queue, &notify, flash);
+                });
+                return;
             }
+            let flash = answer.run(service, rt, queue, notify).await;
+            keep_share_links(service, bridge_state);
+            bridge_state.mark_storage_dirty();
             // After a refusal too: the window already left the question, so it shows what waits.
             emit_full_sync(service, bridge_state, queue, notify).await;
-            let flash = match res {
-                Ok(done) => LiveEvent::StatusFlash(done),
-                Err(why) => LiveEvent::ErrorFlash(why.to_string()),
-            };
             push_event(queue, notify, flash);
         }
 
@@ -4119,9 +4174,8 @@ async fn handle_ui_command(
             emit_full_sync(service, bridge_state, queue, notify).await;
         }
 
-        UiCommand::SetApprovalMode { mode } => {
-            // The mode is saved here; what waits goes on beside the bridge, because an approved
-            // call can take minutes. The service's own events then bring the next sync.
+        UiCommand::SetApprovalMode { mode, project_id } => {
+            // The mode is saved here; what waits goes on beside the bridge.
             let saved = set_approval_mode(service, mode, None).await;
             // After a failed save too: the window goes back to the mode that is saved.
             emit_full_sync(service, bridge_state, queue, notify).await;
@@ -4130,17 +4184,9 @@ async fn handle_ui_command(
                 push_event(queue, notify, LiveEvent::ErrorFlash(text));
                 return;
             }
-            let open = service.current_project().read();
-            let Some(project_id) = open.filter(|_| mode == ApprovalMode::Auto) else {
-                return;
-            };
-            let (service, queue, notify) = (service.clone(), Arc::clone(queue), notify.clone());
-            rt.spawn(async move {
-                if let Err(why) = release_waiting(&service, &project_id).await {
-                    let text = format!("Auto is on, but what waits could not go on: {why}");
-                    push_event(&queue, &notify, LiveEvent::ErrorFlash(text));
-                }
-            });
+            if let Some(project_id) = project_id {
+                release_beside(service, rt, project_id, queue, notify);
+            }
         }
 
         UiCommand::MarkReaction {
@@ -4796,6 +4842,8 @@ async fn handle_ui_command(
                     emit_full_sync(service, bridge_state, queue, notify).await;
                 }
                 (Err(err), _) => {
+                    // The window goes back to the settings that are saved.
+                    emit_full_sync(service, bridge_state, queue, notify).await;
                     push_event(
                         queue,
                         notify,
@@ -5666,6 +5714,48 @@ fn keep_share_links(service: &AgentService, bridge_state: &mut BridgeRuntimeStat
                 .session_share_urls
                 .insert(grant.to_string(), link.url.clone());
             bridge_state.last_created_share_url = Some(link.url.clone());
+        }
+    }
+}
+
+/// One answer of the person, as `UiCommand::AnswerDecision` brings it.
+struct AnswerWork {
+    target: DecisionTarget,
+    kind: DecisionKind,
+    choice_index: Option<usize>,
+    approved: Option<bool>,
+    always: bool,
+    note: Option<String>,
+}
+
+impl AnswerWork {
+    /// Answers, and gives what the person is told. An answered checkpoint also lets go on the
+    /// permissions that waited behind it, in Auto mode.
+    async fn run(
+        self,
+        service: &AgentService,
+        rt: &tokio::runtime::Handle,
+        queue: &Arc<Mutex<VecDeque<LiveEvent>>>,
+        notify: &broadcast::Sender<()>,
+    ) -> LiveEvent {
+        let answered = Box::pin(answer_decision_live(
+            service,
+            &self.target,
+            self.kind,
+            self.choice_index,
+            self.approved,
+            self.always,
+            self.note,
+        ))
+        .await;
+        match answered {
+            Ok(done) => {
+                if self.kind == DecisionKind::Stop {
+                    release_beside(service, rt, self.target.project_id, queue, notify);
+                }
+                LiveEvent::StatusFlash(done)
+            }
+            Err(why) => LiveEvent::ErrorFlash(why.to_string()),
         }
     }
 }
@@ -6556,7 +6646,7 @@ fn project_open_decision(
         return Some(DecisionPayload {
             kind: DecisionKind::Approval,
             target: DecisionTarget::new(project_id, approval.id.clone()),
-            question: crate::notices::approval_sentence(&approval_label(&approval)),
+            question: approval_question(&approval),
             context_detail: None,
             options: Vec::new(),
             watched_index: 0,
@@ -8128,15 +8218,6 @@ fn project_needs_items(
     out
 }
 
-/// What an approval is for, in a few words: "overwriting reel.mp4 with rev 3".
-fn approval_label(approval: &ApprovalRecord) -> String {
-    if approval.summary.trim().is_empty() {
-        format!("Approve {}", approval.verb)
-    } else {
-        approval.summary.clone()
-    }
-}
-
 /// The permissions agents wait for, in one project or in all (kept in memory by the engine).
 fn pending_approvals(service: &AgentService, project_id: Option<&str>) -> Vec<NeedsItem> {
     service
@@ -8146,7 +8227,7 @@ fn pending_approvals(service: &AgentService, project_id: Option<&str>) -> Vec<Ne
         .filter(|a| a.status == "pending")
         .filter_map(|a| Some((a.project_id.clone()?, a)))
         .map(|(project_id, a)| NeedsItem {
-            label: approval_label(&a),
+            label: approval_question(&a),
             id: a.id,
             detail: String::new(),
             kind: "approval".to_string(),
@@ -10453,7 +10534,10 @@ mod tests {
         let mut state = AppState::demo_populated();
 
         let mode = ApprovalMode::Auto;
-        bridge.send(UiCommand::SetApprovalMode { mode });
+        bridge.send(UiCommand::SetApprovalMode {
+            mode,
+            project_id: None,
+        });
         let saved = |p: &WorkspaceSyncPayload, _: Option<&Document>| p.approval_mode == mode;
         let (patch, _) = wait_for_sync_until(&bridge, &mut wake, saved).await;
         patch.apply_to(&mut state);
@@ -10467,7 +10551,10 @@ mod tests {
         fs::create_dir_all(file.join("full")).expect("folder");
         state.approval_mode = ApprovalMode::Ask;
         let ask = ApprovalMode::Ask;
-        bridge.send(UiCommand::SetApprovalMode { mode: ask });
+        bridge.send(UiCommand::SetApprovalMode {
+            mode: ask,
+            project_id: None,
+        });
         let mut told = None;
         for _ in 0..40 {
             for event in bridge.drain_events() {
@@ -10487,6 +10574,95 @@ mod tests {
         let told = told.expect("the person is told");
         assert!(told.starts_with("Could not switch to Ask: "), "{told}");
         assert_eq!(state.approval_mode, mode);
+
+        // The same for a setting that could not be saved.
+        state.settings.approval_final_render = "deny".to_string();
+        bridge.send(UiCommand::SaveSettings {
+            settings: Box::new(state.settings.clone()),
+            rev: 1,
+        });
+        let back = |p: &WorkspaceSyncPayload, _: Option<&Document>| p.settings_rev == 1;
+        let (patch, _) = wait_for_sync_until(&bridge, &mut wake, back).await;
+        patch.apply_to(&mut state);
+        assert_eq!(state.settings.approval_final_render, "ask");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn auto_lets_go_in_the_shown_project_only_and_after_a_hold() {
+        let temp = TempDir::new("auto-lets-go");
+        let mut cfg = ServiceConfig::new(&temp.path);
+        cfg.no_outside = true;
+        let service = Arc::new(AgentService::open(cfg).expect("open AgentService"));
+        service
+            .call(
+                ToolVerb::Project,
+                json!({ "action": "new", "name": "Shown", "duration": 5.0 }),
+                desktop_caller(None),
+            )
+            .await
+            .expect("new project");
+        let shown = service.current_project().read().expect("open project");
+        let ask = |kind: &str, project: &str| {
+            let (service, project) = (Arc::clone(&service), project.to_string());
+            let kinds = vec![kino_agent::approvals::ask(kind, "a call".to_string(), None)];
+            async move {
+                let request = kino_store::ApprovalRequest {
+                    project_id: Some(project),
+                    verb: "status".to_string(),
+                    input: json!({ "why": kinds[0].kind }),
+                    kinds,
+                    client: None,
+                    agent: None,
+                    rev: None,
+                    nobody: None,
+                };
+                (service.dashboard_state().request_approval(request).await).expect("ask");
+            }
+        };
+        ask("final-render", &shown).await;
+        ask("final-render", "elsewhere").await;
+        ask("share-link", &shown).await;
+        let waits = |project: &str| pending_approvals(&service, Some(project)).len();
+
+        let bridge =
+            LiveDesktopBridge::start(Arc::clone(&service), tokio::runtime::Handle::current());
+        let mut wake = bridge.subscribe_wake();
+        let mode = ApprovalMode::Auto;
+        // On hold nothing goes on, whatever the mode says.
+        bridge.send(UiCommand::ToggleHold { held: true });
+        bridge.send(UiCommand::SetApprovalMode {
+            mode,
+            project_id: Some(shown.clone()),
+        });
+        let on = |p: &WorkspaceSyncPayload, _: Option<&Document>| p.approval_mode == mode;
+        wait_for_sync_until(&bridge, &mut wake, on).await;
+        assert_eq!(waits(&shown), 2);
+        // The end of the hold lets go what waited here. What Auto never covers still waits.
+        bridge.send(UiCommand::ToggleHold { held: false });
+        for _ in 0..40 {
+            if waits(&shown) == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!((waits(&shown), waits("elsewhere")), (1, 1));
+
+        // "Always allow" runs beside the bridge, and the window gets the rule: the next setting
+        // it saves keeps it.
+        let left = pending_approvals(&service, Some(&shown));
+        bridge.send(UiCommand::AnswerDecision {
+            target: DecisionTarget::new(shown.clone(), left[0].id.clone()),
+            kind: DecisionKind::Approval,
+            choice_index: None,
+            approved: Some(true),
+            always: true,
+            note: None,
+        });
+        let ruled = |p: &WorkspaceSyncPayload, _: Option<&Document>| {
+            p.synced_settings.approval_share_link == "allow"
+        };
+        wait_for_sync_until(&bridge, &mut wake, ruled).await;
+        assert_eq!(waits(&shown), 0);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

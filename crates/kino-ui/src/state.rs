@@ -390,6 +390,11 @@ pub enum DecisionKind {
 }
 
 impl DecisionKind {
+    /// The question puts options side by side; a checkpoint or a permission has none to compare.
+    pub fn compares_options(self) -> bool {
+        !matches!(self, Self::Stop | Self::Approval)
+    }
+
     pub fn uses_media_width(self) -> bool {
         matches!(
             self,
