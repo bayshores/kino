@@ -44,7 +44,6 @@ pub enum SettingsEvent {
     InstallCuratedPack(String),
     UninstallPack(String),
     // Agents
-    SelectAgentApp(String),
     ToggleAgentToolsRead,
     ToggleChannels,
     ToggleWebMediaSearch,
@@ -572,15 +571,20 @@ where
             };
             on_open(event, window, cx);
         });
-    let inner = div()
-        .size_full()
-        .relative()
-        .child(crate::motion::remember_place(format!(
-            "settings-tile-{}",
-            tile.key()
-        )))
-        .child(face.picture)
-        .child(words);
+    let picture = face.picture;
+    let play = format!("settings-play-{}", tile.key());
+    let inner = crate::settings_faces::play_on_enter(play, face.secs, move |age| {
+        div()
+            .size_full()
+            .relative()
+            .child(crate::motion::remember_place(format!(
+                "settings-tile-{}",
+                tile.key()
+            )))
+            .child(picture(age))
+            .child(words)
+            .into_any_element()
+    });
     let lit = cinema::lit_box(
         name_id(tile, "light"),
         el,

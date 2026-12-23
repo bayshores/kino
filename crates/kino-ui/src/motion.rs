@@ -1002,6 +1002,18 @@ pub fn motion_reduced(cx: &App) -> bool {
             .is_some_and(|prefs| prefs.reduce)
 }
 
+/// Draws the current view again once, at `due`: for something that changes now and then and needs
+/// no frames in between. Keep `due` and ask once for each.
+pub(crate) fn wake_at(due: Instant, window: &Window, cx: &mut App) {
+    let view = window.current_view();
+    let wait = due.saturating_duration_since(now());
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(wait).await;
+        cx.update(|cx| cx.notify(view));
+    })
+    .detach();
+}
+
 /// Where an `Entrance` is in its run.
 #[derive(Clone, Copy)]
 enum EntrancePhase {
