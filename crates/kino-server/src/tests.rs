@@ -315,7 +315,7 @@ fn runtime_reader_rejects_world_readable_and_symlink_files() {
 // ============================================================================
 
 #[tokio::test]
-async fn projects_ops_history_and_agent_bridge() {
+async fn project_history_and_agent_bridge() {
     let (_dir, service) = temp_service();
     let app = build_router(service.clone(), loopback_config(None));
 
@@ -361,29 +361,23 @@ async fn projects_ops_history_and_agent_bridge() {
     let project_id = doc.id.clone();
     service.store().create_project(doc, None).await.unwrap();
 
-    // Apply op via POST /api/projects/{id}/ops
-    let ops_resp = app
+    // An edit goes through the agent door
+    let edit = json!({ "project": project_id,
+        "ops": [{ "op": "rename_project", "name": "Launch Cut v2" }] });
+    let edited = app
         .clone()
         .oneshot(
             Request::builder()
                 .method(Method::POST)
-                .uri(format!("/api/projects/{project_id}/ops"))
+                .uri("/api/agent/edit")
                 .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(
-                    json!({
-                        "revision": 1,
-                        "operations": [{ "type": "rename_project", "name": "Launch Cut v2" }]
-                    })
-                    .to_string(),
-                ))
+                .body(Body::from(edit.to_string()))
                 .unwrap(),
         )
         .await
         .unwrap();
-    assert_eq!(ops_resp.status(), StatusCode::OK);
-    let ops_json = read_json(ops_resp).await;
-    assert_eq!(ops_json["revision"], 2);
-    assert_eq!(ops_json["document"]["name"], "Launch Cut v2");
+    let edited = read_json(edited).await;
+    assert_eq!(edited["ok"], true, "{edited}");
 
     // History snapshot at rev 1
     let hist = app
@@ -468,27 +462,17 @@ async fn projects_ops_history_and_agent_bridge() {
 }
 
 #[tokio::test]
-async fn media_upload_and_range_serving() {
-    let (_dir, service) = temp_service();
-    let app = build_router(service, loopback_config(None));
-
+async fn media_range_serving() {
+    let (dir, service) = temp_service();
     let payload = encode_rgba_png(2, 1, &[255, 0, 0, 255, 0, 0, 255, 255], true).unwrap();
-    let up = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/media")
-                .header(header::CONTENT_TYPE, "image/png")
-                .header("x-file-name", "sample.png")
-                .body(Body::from(payload.clone()))
-                .unwrap(),
-        )
+    let picture = dir.path().join("sample.png");
+    fs::write(&picture, &payload).unwrap();
+    let library = service.media();
+    let imported = kino_agent::media_import::import_media_file(library, &picture, None, None)
         .await
         .unwrap();
-    assert_eq!(up.status(), StatusCode::CREATED);
-    let meta = read_json(up).await;
-    let id = meta["id"].as_str().unwrap().to_string();
+    let id = imported.record.id;
+    let app = build_router(service, loopback_config(None));
 
     // Full GET via /api/media/{id}/file
     let full = app
@@ -536,65 +520,6 @@ async fn media_upload_and_range_serving() {
         .await
         .unwrap();
     assert_eq!(oob.status(), StatusCode::RANGE_NOT_SATISFIABLE);
-
-    // A .glb or .riv sent with no type is told by its name's ending and checked as an import is;
-    // a refusal answers the check's own sentence, and an unknown type lists what kino takes.
-    let upload = |bytes: Vec<u8>, kind: &str, name: &str| {
-        let app = app.clone();
-        let request = Request::builder()
-            .method(Method::POST)
-            .uri("/api/media")
-            .header(header::CONTENT_TYPE, kind)
-            .header("x-file-name", name)
-            .body(Body::from(bytes))
-            .unwrap();
-        async move {
-            let answer = app.oneshot(request).await.unwrap();
-            (answer.status(), read_json(answer).await)
-        }
-    };
-    let mut gltf =
-        br#"{"asset":{"version":"2.0"},"meshes":[{"primitives":[]}],"nodes":[{"mesh":0}]}"#
-            .to_vec();
-    gltf.resize(gltf.len().div_ceil(4) * 4, b' ');
-    let mut glb = b"glTF".to_vec();
-    glb.extend(2u32.to_le_bytes());
-    glb.extend((20 + gltf.len() as u32).to_le_bytes());
-    glb.extend((gltf.len() as u32).to_le_bytes());
-    glb.extend(b"JSON");
-    glb.extend(&gltf);
-    let (status, model) = upload(glb, "application/octet-stream", "my%20cube.glb").await;
-    assert_eq!(status, StatusCode::CREATED, "{model}");
-    assert_eq!(
-        (&model["mime"], &model["name"], &model["model"]),
-        (
-            &json!("model/gltf-binary"),
-            &json!("my cube.glb"),
-            &json!({ "triangles": 0, "meshes": 1, "nodes": 1, "materials": 0, "images": 0, "animations": 0 })
-        )
-    );
-    let truck = fs::read(
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../assets/test-fixtures/rive/truck.riv"),
-    )
-    .unwrap();
-    let (status, rive) = upload(truck, "", "truck.riv").await;
-    assert_eq!(
-        (status, &rive["mime"]),
-        (StatusCode::CREATED, &json!("application/x-rive"))
-    );
-    let (status, refused) = upload(b"not a rive file".to_vec(), "", "fake.riv").await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(
-        refused["error"],
-        "This file is not a Rive file (.riv): it does not start with RIVE. Export it from the Rive editor as a .riv file."
-    );
-    let (status, refused) = upload(b"text".to_vec(), "text/plain", "notes.txt").await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(
-        refused["error"],
-        "This media type is not supported. Use an image, video, audio file, font, .cube LUT, .glb, .stl or .obj model or .riv file."
-    );
 }
 
 // ============================================================================
@@ -786,51 +711,45 @@ async fn shares_comments_frame_png_and_embedded_share_viewer() {
 }
 
 #[tokio::test]
-async fn an_edit_link_changes_only_its_own_project_and_a_view_link_nothing() {
+async fn a_share_link_opens_only_its_own_project_and_saves_nothing() {
     let (_dir, service) = temp_service();
     let (doc, other) = (make_doc("Shared Cut"), make_doc("Private Cut"));
     let (shared, private) = (doc.id.clone(), other.id.clone());
     for doc in [doc, other] {
         service.store().create_project(doc, None).await.unwrap();
     }
-    let shares = service.shares();
-    let edit = shares.create(&shared, AccessRole::Edit, "").await.unwrap();
-    let view = shares.create(&shared, AccessRole::View, "").await.unwrap();
+    let link = service.shares().create(&shared, AccessRole::Comment, "");
+    let token = link.await.unwrap().token;
     let app = build_router(service, loopback_config(Some(&generate_owner_token())));
-    let send = |method: Method, uri: String, token: &str, body: Value| {
+    let (own, body) = (format!("/api/projects/{shared}"), json!({ "ops": [] }));
+    for (method, uri, status) in [
+        (Method::GET, own.clone(), StatusCode::OK),
+        (
+            Method::GET,
+            format!("/api/projects/{private}"),
+            StatusCode::FORBIDDEN,
+        ),
+        (Method::PUT, own, StatusCode::METHOD_NOT_ALLOWED),
+        (
+            Method::POST,
+            "/api/media".into(),
+            StatusCode::METHOD_NOT_ALLOWED,
+        ),
+        (
+            Method::POST,
+            "/api/agent/edit".into(),
+            StatusCode::FORBIDDEN,
+        ),
+    ] {
         let request = Request::builder()
-            .method(method)
-            .uri(uri)
-            .header(HEADER_SHARE, token)
+            .method(method.clone())
+            .uri(&uri)
+            .header(HEADER_SHARE, &token)
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(body.to_string()))
             .unwrap();
-        let app = app.clone();
-        async move {
-            let answer = app.oneshot(request).await.unwrap();
-            (answer.status(), read_json(answer).await)
-        }
-    };
-
-    let open = "/api/shared-project".to_string();
-    let (status, opened) = send(Method::GET, open, &edit.token, json!({})).await;
-    assert_eq!(
-        (status, &opened["access"]["role"]),
-        (StatusCode::OK, &json!("edit"))
-    );
-    let mut document = opened["document"].clone();
-    document["name"] = json!("Client Cut");
-    let save = json!({ "document": document, "revision": 1 });
-    let rename = json!({ "operations": [{ "type": "rename_project", "name": "Client Cut 2" }] });
-    for (token, id, status) in [
-        (&view.token, &shared, StatusCode::FORBIDDEN),
-        (&edit.token, &private, StatusCode::FORBIDDEN),
-        (&edit.token, &shared, StatusCode::OK),
-    ] {
-        let uri = format!("/api/projects/{id}");
-        let (put, _) = send(Method::PUT, uri.clone(), token, save.clone()).await;
-        let (ops, _) = send(Method::POST, format!("{uri}/ops"), token, rename.clone()).await;
-        assert_eq!((put, ops), (status, status), "{uri}");
+        let answer = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(answer.status(), status, "{method} {uri}");
     }
 }
 
@@ -1339,58 +1258,4 @@ async fn revoking_a_link_or_trashing_its_project_closes_the_open_viewer() {
         );
     }
     running.shutdown().await.unwrap();
-}
-
-#[tokio::test]
-async fn an_op_that_follows_a_sound_is_baked_from_its_measured_level() {
-    let (_dir, service) = temp_service();
-    // Two seconds of 8 kHz mono, 16 bits: a 60 Hz tone in the second one.
-    let sound = (0..16_000).flat_map(|i| {
-        let tone = (f64::from(i) * 60.0 * std::f64::consts::TAU / 8_000.0).sin();
-        let sample = if i < 8_000 { 0.0 } else { tone * 9_000.0 };
-        (sample as i16).to_le_bytes()
-    });
-    let mut wav = b"RIFF".to_vec();
-    wav.extend(32_036_u32.to_le_bytes());
-    wav.extend(b"WAVEfmt ");
-    for word in [16_u32, 0x0001_0001, 8_000, 16_000, 0x0010_0002] {
-        wav.extend(word.to_le_bytes());
-    }
-    wav.extend(b"data");
-    wav.extend(32_000_u32.to_le_bytes());
-    wav.extend(sound);
-    let id = "0123abcd-0000-4000-8000-00000000501f.wav";
-    let file = service.media().media_path(id);
-    fs::create_dir_all(file.parent().unwrap()).unwrap();
-    fs::write(&file, wav).unwrap();
-
-    let mut doc = make_doc("Song");
-    let mut card = kino_schema::create_layer(kino_schema::LayerType::Rectangle);
-    card.id = "card".into();
-    let mut song = kino_schema::create_layer(kino_schema::LayerType::Audio);
-    (song.id, song.src) = ("song".into(), format!("/api/media/{id}"));
-    (song.media_duration, song.media_source_duration) = (2.0, 2.0);
-    doc.scenes[0].layers = vec![card, song];
-    let scene = doc.scenes[0].id.clone();
-    let project = service.store().create_project(doc, None).await.unwrap();
-    let app = build_router(service, loopback_config(None));
-    let ops = json!({ "operations": [{ "type": "add_animation", "sceneId": scene,
-        "layerId": "card", "animation": { "id": "follow", "kind": "custom", "start": 0,
-        "duration": 2, "from": {}, "to": {}, "behavior": { "audio": { "layer": "song",
-        "band": "low", "amount": { "scaleX": 0.1 } } } } }] });
-    let sent = Request::builder()
-        .method(Method::POST)
-        .uri(format!("/api/projects/{}/ops", project.document.id))
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(ops.to_string()))
-        .unwrap();
-    let answer = app.oneshot(sent).await.unwrap();
-    let status = answer.status();
-    let made = read_json(answer).await;
-    assert_eq!(status, StatusCode::OK, "{made}");
-    let animations = &made["document"]["scenes"][0]["layers"][0]["animations"];
-    let levels = &animations[0]["behavior"]["audio"]["levels"];
-    let rate = levels["rate"].as_f64().expect("baked levels");
-    let level = |t: f64| levels["values"][(t * rate) as usize].as_f64().unwrap();
-    assert!(level(0.5) < 0.1 && level(1.5) > 0.9, "{levels}");
 }

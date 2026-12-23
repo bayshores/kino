@@ -333,17 +333,10 @@ pub fn require_project(access: &Access, project_id: &str) -> Result<(), ApiError
     Ok(())
 }
 
-pub fn require_edit(access: &Access) -> Result<(), ApiError> {
-    if !access.can_edit {
-        return Err(ApiError::forbidden("This file is read-only for this link."));
-    }
-    Ok(())
-}
-
 pub fn require_comment(access: &Access) -> Result<(), ApiError> {
     if !access.can_comment {
         return Err(ApiError::forbidden(
-            "This link permits viewing. A comment or edit link is needed to comment.",
+            "This link permits viewing. A comment link is needed to comment.",
         ));
     }
     Ok(())

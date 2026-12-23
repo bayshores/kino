@@ -1117,7 +1117,7 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
                             "role",
                             JsonNode::obj(vec![
                                 ("type", JsonNode::s("string")),
-                                ("enum", JsonNode::str_array(&["view", "comment", "edit"])),
+                                ("enum", JsonNode::str_array(&["view", "comment"])),
                             ]),
                         ),
                         (
@@ -2126,16 +2126,16 @@ mod tests {
             report.instructions_chars,
             INSTRUCTIONS_CHAR_LIMIT
         );
-        // Catalog hash after notes listed tries and project listed settings.
-        assert_eq!(tools_hash(&tools), "f80f4aef575bdbb6");
+        // Catalog hash after share links stopped offering edit.
+        assert_eq!(tools_hash(&tools), "b461f5f1d796291d");
         assert!(
             report.definition_tokens <= 5_400,
             "tool list is {} tokens ({} chars), over 5,400 target",
             report.definition_tokens,
             report.definition_chars
         );
-        assert_eq!(report.definition_chars, 10_467);
-        assert_eq!(report.definition_tokens, 4_985);
+        assert_eq!(report.definition_chars, 10_460);
+        assert_eq!(report.definition_tokens, 4_981);
 
         // No em dashes (U+2014) anywhere in instructions or tool definitions.
         assert!(!AGENT_INSTRUCTIONS.contains('\u{2014}'));

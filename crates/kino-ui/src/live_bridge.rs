@@ -5442,7 +5442,6 @@ fn qual_label(quality: &str) -> &'static str {
 
 fn role_display_label(role: AccessRole) -> &'static str {
     match role {
-        AccessRole::Edit => "Can edit",
         AccessRole::Comment => "Can comment",
         AccessRole::View => "Can view",
         AccessRole::Owner => "Owner",

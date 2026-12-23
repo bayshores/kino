@@ -7,7 +7,6 @@ publish.workspace = true
 
 [dependencies]
 kino-schema = { workspace = true }
-kino-ops = { workspace = true }
 kino-store = { workspace = true }
 kino-agent = { workspace = true }
 kino-render-gpu = { workspace = true }
