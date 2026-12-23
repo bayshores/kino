@@ -10,23 +10,6 @@ use serde_json::{Map, Value, json};
 use crate::reach_ops::Reached;
 use crate::refs::RefResolver;
 
-pub const KIT_OP_TYPES: &[&str] = &[
-    "set_brand",
-    "remove_brand",
-    "source",
-    "split_image",
-    "frame",
-    "mark_subject",
-    "frame_shot",
-    "lift_dark",
-    "deblock_upscaled",
-    "match_references",
-    "board",
-    "match_color",
-    "match_cut",
-    "isolate_voice",
-];
-
 /// Maximum source count and size limits for project brand kits.
 const SOURCE_COUNT: usize = 12;
 const SOURCE_NAME: usize = 60;

@@ -30,17 +30,6 @@ use crate::AgentService;
 use crate::reach_ops::Reached;
 use crate::surface_track::{self, Followed, Pick};
 
-/// The footage ops that run on the kino-cutout helper (and pin, which follows a track).
-pub const FOOTAGE_OP_TYPES: &[&str] = &[
-    "track",
-    "pin",
-    "stabilize",
-    "cut_out",
-    "depth",
-    "lip_sync",
-    "pose",
-];
-
 /// Frames under this confidence hold the last good place.
 pub const LOW_CONFIDENCE: f64 = 0.5;
 pub const MAX_PIN_SAMPLES: usize = 3600;

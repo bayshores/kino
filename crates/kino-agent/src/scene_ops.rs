@@ -37,20 +37,6 @@ mod move_op;
 mod program_transition;
 pub use move_op::moves_library_text;
 
-pub const SCENE_OP_TYPES: &[&str] = &[
-    "move",
-    "recipe",
-    "transition",
-    "compose",
-    "format",
-    "variants",
-    "apply_look",
-];
-
-pub fn is_scene_op(op_type: &str) -> bool {
-    SCENE_OP_TYPES.contains(&op_type)
-}
-
 /// First non-component scene with layers, falling back to the document's first scene.
 pub(crate) fn default_scene(doc: &Document) -> Option<&Scene> {
     doc.scenes

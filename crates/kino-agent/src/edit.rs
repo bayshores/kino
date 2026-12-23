@@ -12,13 +12,14 @@ use kino_store::{UpdateProjectOptions, create_operation_request, current_turn};
 use serde_json::{Value, json};
 
 use crate::AgentService;
-use crate::blocks_bridge::{expand_block_op, is_block_op};
+use crate::blocks_bridge::expand_block_op;
 use crate::board::settle_board;
 use crate::brief::load_brief;
 use crate::crew::{ClaimResult, LockMode, changed_parts_documents};
-use crate::doc_ops::{expand_doc_op, is_doc_op};
+use crate::doc_ops::expand_doc_op;
+use crate::op_list::{Runner, runner};
 use crate::refs::{RefKind, RefResolver, assign_codes, code_of};
-use crate::scene_ops::{SceneBuilder, is_scene_op, picked_families};
+use crate::scene_ops::{SceneBuilder, picked_families};
 use crate::stage_media::StageMedia;
 use crate::translate::{WHEN_WORDS, translate_operations_all};
 use crate::types::{AgentError, CallerContext, ToolResponse};
@@ -914,7 +915,8 @@ pub(crate) async fn apply_agent_ops_all(
                 }
             }
         };
-        if is_doc_op(op_type) || is_scene_op(op_type) {
+        let runs = runner(op_type);
+        if matches!(runs, Some(Runner::Doc | Runner::Scene)) {
             if op_type != "pick_variant" && font_registry.is_none() {
                 let mut fonts = svc.base_fonts();
                 let media = StageMedia::new(svc.media());
@@ -1088,7 +1090,10 @@ pub(crate) async fn apply_agent_ops_all(
             } else {
                 op
             };
-            let expanded = match font_registry.as_ref().filter(|_| is_scene_op(op_type)) {
+            let expanded = match font_registry
+                .as_ref()
+                .filter(|_| runs == Some(Runner::Scene))
+            {
                 Some(fonts) => SceneBuilder {
                     doc: &working_doc,
                     fonts,
@@ -1147,7 +1152,7 @@ pub(crate) async fn apply_agent_ops_all(
                     op,
                 ),
             }
-        } else if op_type == crate::footage_compose::OP {
+        } else if runs == Some(Runner::Footage) {
             match Box::pin(crate::footage_compose::apply(svc, &working_doc, op)).await {
                 Ok((reached, work)) => {
                     block_notes.extend(reached.notes);
@@ -1195,7 +1200,7 @@ pub(crate) async fn apply_agent_ops_all(
                     op,
                 ),
             }
-        } else if crate::reach_ops::is_reach_op(op_type) {
+        } else if runs.is_some_and(Runner::reaches) {
             if font_registry.is_none() {
                 let mut fonts = svc.base_fonts();
                 StageMedia::new(svc.media()).register_fonts(&mut fonts, &working_doc);
@@ -1239,7 +1244,7 @@ pub(crate) async fn apply_agent_ops_all(
                     op,
                 ),
             }
-        } else if crate::layout_ops::is_layout_op(op_type) {
+        } else if runs == Some(Runner::Layout) {
             // Layout ops measure text by its font, so the fonts load the first time one runs.
             if font_registry.is_none() {
                 let mut fonts = svc.base_fonts();
@@ -1259,7 +1264,7 @@ pub(crate) async fn apply_agent_ops_all(
                     op,
                 ),
             }
-        } else if is_block_op(op_type) {
+        } else if runs == Some(Runner::Block) {
             let scene_id = op
                 .get("sceneId")
                 .and_then(Value::as_str)
@@ -1715,8 +1720,7 @@ pub async fn handle_edit(
     let base_codes = assign_codes(&state.codes, &entry.document, &Default::default());
     let mut resolver = RefResolver::new(&entry.document, &base_codes);
 
-    // Route DNA transfer forms (`compose {from:"dna"}` and `color_match {to:"dna"|"yt:..."}`)
-    // onto existing op names before translation so zero new top-level op names are added.
+    // `compose {from:"dna"}` becomes `compose_footage` before the ops are translated.
     let mut normalized_raw_ops: Vec<Value> = Vec::with_capacity(raw_ops.len());
     for raw in &raw_ops {
         let Some(mut obj) = raw.as_object().cloned() else {
@@ -1740,10 +1744,6 @@ pub async fn handle_edit(
                 let retry_code = cache_refused_edit(svc, &project_id, effective_input).await;
                 return Ok(refusal(&retry_code, "bad_op", 0, "compose", &message));
             }
-            normalized_raw_ops.push(Value::Object(obj));
-        } else if op_name == "color_match" {
-            obj.remove("op");
-            obj.insert("type".to_string(), json!("match_color"));
             normalized_raw_ops.push(Value::Object(obj));
         } else {
             normalized_raw_ops.push(raw.clone());

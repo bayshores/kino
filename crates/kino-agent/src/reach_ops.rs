@@ -15,40 +15,8 @@ use kino_text::FontRegistry;
 use serde_json::{Map, Value, json};
 
 use crate::AgentService;
+use crate::op_list::{Runner, runner};
 use crate::refs::{RefKind, RefResolver, assign_codes};
-
-pub const REACH_OP_TYPES: &[&str] = &[
-    "copy_layers",
-    "copy_scene",
-    "copy_animations",
-    "apply_easing",
-    "apply_text_effect",
-    "use_piece",
-    "duplicate_layers",
-    "split_layer",
-    "multi_transform",
-    "import_svg",
-    "trace_image",
-    "set_cue",
-    "remove_cue",
-    "make_template",
-    "use_template",
-    "retime",
-    "shift",
-    "borrow_rhythm",
-    "make_sound",
-    "credit",
-    "shoot",
-    "bend_time",
-    crate::footage_compose::OP,
-];
-
-pub fn is_reach_op(op_type: &str) -> bool {
-    REACH_OP_TYPES.contains(&op_type)
-        || crate::kit_ops::KIT_OP_TYPES.contains(&op_type)
-        || crate::track_op::FOOTAGE_OP_TYPES.contains(&op_type)
-        || crate::stage_op::STAGE_OP_TYPES.contains(&op_type)
-}
 
 /// `library {topic:"op", name}` for these ops.
 pub fn help(op_type: &str) -> Option<&'static str> {
@@ -130,7 +98,8 @@ pub fn prepare(
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    if crate::timeline_ops::TIMELINE_OP_TYPES.contains(&op_type.as_str()) {
+    let runs = runner(&op_type);
+    if runs == Some(Runner::Timeline) {
         return crate::timeline_ops::prepare(obj, resolver, default_scene);
     }
     let resolve_all = |resolver: &RefResolver,
@@ -234,7 +203,7 @@ pub fn prepare(
             .map_err(|e| e.message)?;
         obj.insert("voiceId".into(), json!(id));
     }
-    if crate::stage_op::STAGE_OP_TYPES.contains(&op_type.as_str()) {
+    if runs == Some(Runner::Stage) {
         crate::stage_op::prepare(obj, resolver)?;
     }
     if op_type == "make_sound" {
@@ -753,11 +722,15 @@ pub async fn apply(
             Box::pin(crate::shot_fix_ops::apply(svc, doc, op, fonts)).await
         }
         "board" => Box::pin(crate::board_op::apply(svc, doc, op, fonts)).await,
-        crate::footage_compose::OP => Box::pin(crate::footage_compose::apply(svc, doc, op))
-            .await
-            .map(|(reached, _)| reached),
-        kit if crate::kit_ops::KIT_OP_TYPES.contains(&kit) => crate::kit_ops::apply(svc, doc, op),
-        t if crate::timeline_ops::TIMELINE_OP_TYPES.contains(&t) => {
+        t if runner(t) == Some(Runner::Footage) => {
+            Box::pin(crate::footage_compose::apply(svc, doc, op))
+                .await
+                .map(|(reached, _)| reached)
+        }
+        "set_brand" | "remove_brand" | "source" | "split_image" => {
+            crate::kit_ops::apply(svc, doc, op)
+        }
+        t if runner(t) == Some(Runner::Timeline) => {
             Box::pin(crate::timeline_ops::apply(svc, doc, op, fonts)).await
         }
         other => Err(format!("Unknown operation {other}.")),
