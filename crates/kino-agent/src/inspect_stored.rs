@@ -1,7 +1,7 @@
 //! What `inspect` prints of a layer or an animation beyond its place: every stored value that is
 //! not the usual one, as the JSON an edit takes back.
 
-use kino_schema::{Animation, Layer, create_layer_with_id};
+use kino_schema::{Animation, Layer, LayerType, create_layer_with_id};
 use serde_json::{Map, Value, json};
 
 /// A longer value is cut or counted.
@@ -100,13 +100,22 @@ fn changed(own: &Map<String, Value>, plain: &Map<String, Value>) -> Map<String, 
     out
 }
 
+/// When a clip or sound plays, by the document's word and by the word `edit` takes.
+const PLAYS: [(&str, &str); 2] = [("mediaStart", "start"), ("mediaDuration", "duration")];
+
 /// The layer's values that are not the usual ones, or the `wanted` fields whatever they are.
 pub(crate) fn layer_values(layer: &Layer, wanted: Option<&[String]>) -> String {
     let object = |layer: &Layer| match serde_json::to_value(layer) {
         Ok(Value::Object(o)) => o,
         _ => Map::new(),
     };
-    let own = object(layer);
+    let mut own = object(layer);
+    let plays = matches!(layer.layer_type, LayerType::Video | LayerType::Audio);
+    for (stored, said) in PLAYS.iter().filter(|_| plays) {
+        if let Some(value) = own.get(*stored).cloned() {
+            own.insert((*said).to_string(), value);
+        }
+    }
     let shown = match wanted.filter(|w| !w.is_empty()) {
         Some(wanted) => (wanted.iter())
             .filter_map(|key| Some((key.clone(), short(own.get(key)?))))
@@ -114,7 +123,10 @@ pub(crate) fn layer_values(layer: &Layer, wanted: Option<&[String]>) -> String {
         None => {
             let plain = object(&create_layer_with_id(layer.layer_type, "plain"));
             let mut shown = changed(&own, &plain);
-            shown.retain(|key, _| !LAYER_SAID.contains(&key.as_str()));
+            shown.retain(|key, _| {
+                let twice = plays && PLAYS.iter().any(|(stored, _)| key == stored);
+                !twice && !LAYER_SAID.contains(&key.as_str())
+            });
             shown
         }
     };
@@ -156,7 +168,21 @@ pub(crate) fn animation_values(animation: &Animation, whole: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kino_schema::{LayerType, create_layer_with_id};
+
+    /// An agent sends back what it reads, so a clip's time carries the name `edit` takes.
+    #[test]
+    fn a_clip_shows_when_it_plays_apart_from_its_place_in_the_file() {
+        let mut clip = create_layer_with_id(LayerType::Video, "clip");
+        (clip.media_start, clip.media_duration, clip.media_offset) = (15.0, 5.25, 0.75);
+        let shown = layer_values(&clip, None);
+        for part in ["\"start\":15", "\"duration\":5.25", "\"mediaOffset\":0.75"] {
+            assert!(shown.contains(part), "{part}: {shown}");
+        }
+        assert!(!shown.contains("mediaStart"), "{shown}");
+        let asked = |field: &str| layer_values(&clip, Some(&[field.to_string()]));
+        assert_eq!(asked("start"), "\n    {\"start\":15}");
+        assert_eq!(asked("mediaStart"), "\n    {\"mediaStart\":15}");
+    }
 
     #[test]
     fn values_that_were_chosen_are_printed_as_an_edit_takes_them() {
