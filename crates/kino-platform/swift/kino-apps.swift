@@ -1196,14 +1196,21 @@ final class Apps {
   }
 
   /// Picks from a menu. Many apps make the choices only when it opens, so then it is open for a
-  /// moment, over whatever is on the screen there.
+  /// moment, over whatever is on the screen there. An open menu has the keyboard, also of an app
+  /// behind the others: what the person types then goes to the filmed app. So it opens when they rest.
   func choose(_ thing: Thing, _ value: String) async throws {
     let app = try current().tree
     let menu = { [thing.element, app].lazy.flatMap { list($0, "AXChildren") }.first { text($0, "AXRole") == "AXMenu" && !list($0, "AXChildren").isEmpty } }
-    var open = menu(), pressed = false
+    var open = menu(), pressed = false, opened = Date()
     if open == nil {
       guard let action = ["AXPress", "AXShowMenu"].first(where: actions(thing.element).contains) else { throw Refusal("\"\(thing.name)\" cannot be opened from behind.") }
+      let asked = Date()
+      while restSinceKey() < 1 {
+        guard Date().timeIntervalSince(asked) < 8 else { throw Refusal("The person is typing, and an open menu would catch their keys. Nothing was picked. Try again in a moment.") }
+        await pause(0.05)
+      }
       pressed = true
+      opened = Date()
       Task { _ = await perform(thing.element, action) }
       for _ in 0..<75 where open == nil {
         await pause(0.02)
@@ -1222,7 +1229,13 @@ final class Apps {
       if pressed { _ = await perform(open, "AXCancel") }
       throw Refusal("\(try current().name) did not take that choice. Look again.")
     }
+    if pressed, restSinceKey() < Date().timeIntervalSince(opened) {
+      throw Refusal("The person typed while the menu was open, so their letters may be in \(try current().name). Look, put it right, then do this again.")
+    }
   }
+
+  /// Seconds since the person last pressed a key. Keys that kino sends do not count.
+  func restSinceKey() -> Double { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown) }
 
   // MARK: Keyboard
 
