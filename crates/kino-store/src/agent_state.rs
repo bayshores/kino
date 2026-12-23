@@ -953,13 +953,7 @@ pub struct HouseFingerprint {
 }
 
 fn parse_hex_rgb(hex: &str) -> Option<(f32, f32, f32)> {
-    let clean = hex.trim().trim_start_matches('#');
-    if clean.len() != 6 {
-        return None;
-    }
-    let r = u8::from_str_radix(&clean[0..2], 16).ok()? as f32 / 255.0;
-    let g = u8::from_str_radix(&clean[2..4], 16).ok()? as f32 / 255.0;
-    let b = u8::from_str_radix(&clean[4..6], 16).ok()? as f32 / 255.0;
+    let [r, g, b, _] = kino_schema::color::hex_rgba(hex.trim())?.map(|c| f32::from(c) / 255.0);
     Some((r, g, b))
 }
 

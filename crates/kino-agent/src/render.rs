@@ -1441,7 +1441,8 @@ async fn action_cancel(svc: &AgentService, input: &Value) -> Result<ToolResponse
         ));
     }
 
-    let event = json!({ "type": "render_cancelled", "jobId": job_id });
+    let event =
+        json!({ "type": "render_cancelled", "jobId": job_id, "projectId": snapshot["projectId"] });
     svc.emit_event(event.clone());
     Ok(ToolResponse::ok(
         json!({ "job": snapshot, "signalledActive": cancelled_active }),

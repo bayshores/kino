@@ -31,17 +31,6 @@ SECTIONS = ("files", "functions", "copies", "unused", "banned")
 
 RENAME, OWN_FINDER, DEAD_CODE = "fs_rename", "own_project_or_scene_finder", "allow_dead_code"
 HEX_COLOR = "own_hex_color_reader"
-# Readers older than the HEX_COLOR rule. Take a file out of this list when it calls the shared one.
-OLD_HEX_READERS = {
-    "crates/kino-agent/src/bare_gaps.rs",
-    "crates/kino-anim/src/effects.rs",
-    "crates/kino-ops/src/components.rs",
-    "crates/kino-ops/src/grouping.rs",
-    # kino-program does not depend on kino-schema.
-    "crates/kino-program/src/header.rs",
-    "crates/kino-render-gpu/src/compositor/programs.rs",
-    "crates/kino-store/src/agent_state.rs",
-}
 BANNED = {
     RENAME: (
         # Called by its path, or imported in a group: use std::fs::{self, rename}.
@@ -215,8 +204,6 @@ def measure(root):
                 now["functions"][key] = max(lines, now["functions"].get(key, 0))
         for rule, (pattern, _) in BANNED.items():
             if rule == RENAME and path == "crates/kino-store/src/atomic.rs":
-                continue
-            if rule == HEX_COLOR and path in OLD_HEX_READERS:
                 continue
             # A test may move a file on purpose, or read the color it checks by itself.
             hits = sum(

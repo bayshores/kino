@@ -93,7 +93,8 @@ const BURNED_TEXT_VERSION: u64 = 5;
 /// The burned-in text of a measured clip (marks, subtitles and words by file second), or None when
 /// this computer read no text in it.
 fn burned_text(measured: &Value) -> Option<Value> {
-    if measured["vision"]["text"] != true {
+    // A reading that failed partway is not the clip's text: the record would keep it as complete.
+    if measured["vision"]["text"] != true || !measured["vision"]["error"].is_null() {
         return None;
     }
     let frames: Vec<Value> = (measured["samples"].as_array()?.iter())

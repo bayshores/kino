@@ -5641,7 +5641,7 @@ async fn answer_decision_live(
                     &target.item_id,
                     decision,
                     &note_str,
-                    &caller(),
+                    &desktop_caller(Some(pid.to_string())),
                 )
                 .await
                 .map_err(AnswerError::Failed)?;

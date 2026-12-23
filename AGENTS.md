@@ -118,8 +118,8 @@ cargo run --release -p kino-app -- --snapshot /tmp/kino-snap.png         # offsc
   a screen duplicates a role.
 - No cheap gradients or radar sweeps (Rule R7): never paint repeating slice-sweep shimmers or
   raw unlayered animated gradients on buttons or tiles. Light under a control comes from
-  `cinema::button` (`.lit`, `.glow`) or `cinema::lit_box`; one that loops takes 5 s or longer.
-  Enforced by `kino-ui`'s `no_cheap_gradients_or_radar_sweeps` test.
+  `cinema::button` (`.lit`, `.glow`) or `cinema::lit_box`; a loop takes 5 s or longer (review
+  checks that). `kino-ui`'s `no_cheap_gradients_or_radar_sweeps` test finds slice sweeps.
 - No small gray labels (Rule R8): never set small dimmed text beside or under a value, such as a
   gray "of 0:46" next to the time. Give facts people need (such as the video length) full size and
   full-strength ink; remove the rest.

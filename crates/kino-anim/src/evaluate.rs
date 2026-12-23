@@ -1297,7 +1297,9 @@ pub(crate) fn parse_range_selectors(raw: &Value) -> Vec<TextRangeSelector> {
                         sel.offset = Some(SweepValue::Sweep([-0.35, 1.0]));
                     }
                     _ if obj.is_some_and(|m| {
-                        ["shape", "start", "end"].iter().any(|k| m.contains_key(*k))
+                        ["shape", "start", "end", "offset"]
+                            .iter()
+                            .any(|k| m.contains_key(*k))
                     }) => {}
                     _ => return None,
                 }

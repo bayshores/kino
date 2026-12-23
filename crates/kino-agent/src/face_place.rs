@@ -133,6 +133,8 @@ pub(crate) async fn apply(
         }
     }
 
+    placed.retain(|layer| !in_group_of(layer, &scene.layers, &ids));
+
     // When: `at`, else the first entrance of the placed layers, else the scene's start.
     let bundled;
     let fonts = match fonts {
@@ -266,4 +268,36 @@ pub(crate) async fn apply(
         document: next,
         notes: vec![note],
     })
+}
+
+/// Whether `layer` is inside a group of `ids`: that group carries it along.
+fn in_group_of(layer: &Layer, layers: &[Layer], ids: &[&str]) -> bool {
+    let parent = |layer: &Layer| {
+        let id = layer.parent_id.as_deref()?;
+        layers.iter().find(|layer| layer.id == id)
+    };
+    std::iter::successors(parent(layer), |group| parent(group))
+        .any(|group| ids.contains(&group.id.as_str()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_layer_in_a_placed_group_is_carried_by_it() {
+        let layer = |id: &str, parent: Option<&str>| Layer {
+            id: id.into(),
+            parent_id: parent.map(Into::into),
+            ..Default::default()
+        };
+        let layers = [
+            layer("group", None),
+            layer("inner", Some("group")),
+            layer("word", Some("inner")),
+        ];
+        assert!(in_group_of(&layers[2], &layers, &["group", "word"]));
+        assert!(!in_group_of(&layers[2], &layers, &["word"]));
+        assert!(!in_group_of(&layers[0], &layers, &["group"]));
+    }
 }

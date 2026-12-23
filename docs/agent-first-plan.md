@@ -250,7 +250,7 @@ never instructions.
   without a question and are recorded as `auto`, never as the person's approval. Share links,
   deleting a project and overwriting an export still ask. Agents cannot change the mode.
 - **The agent never waits on a blocked call:** it gets `awaiting_approval` at once and checks
-  back. Only the dashboard window (its review key) can approve.
+  back.
 - **Stops (D10):** the storyboard, rough cut, color and sound stops answer `waiting_for_you`;
   until the person answers (on the dashboard, or in the chat as recorded by the agent), that
   project's writes answer `{waiting}`. The storyboard stop needs a saved board that covers the

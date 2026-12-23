@@ -738,17 +738,20 @@ fn call_text(call: &Value) -> String {
 /// The gates as one line after `lead`: "to final: 1) notes needs (M1) 2) render final"; with
 /// `calls`, each step with its ready call, in the order to send them (the render refusal).
 pub(crate) fn to_final_line_with(gates: &[Gate], lead: &str, calls: bool) -> String {
-    let steps: Vec<String> = gates
-        .iter()
-        .map(|gate| match (&gate.call, calls) {
-            (Some(call), true) => format!("{}: {}", gate.words, call_text(call)),
-            _ => gate.words.clone(),
-        })
+    let words = |gate: &Gate| match (&gate.call, calls) {
+        (Some(call), true) => format!("{}: {}", gate.words, call_text(call)),
+        _ => gate.words.clone(),
+    };
+    let (advice, needs): (Vec<&Gate>, Vec<&Gate>) = gates.iter().partition(|gate| gate.advice);
+    let steps: Vec<String> = (needs.into_iter().map(words))
         .chain(["render final".to_string()])
         .enumerate()
         .map(|(index, words)| format!("{}) {words}", index + 1))
         .collect();
-    format!("{lead} {}", steps.join(" "))
+    let advice: String = (advice.into_iter())
+        .map(|gate| format!(" Also worth doing: {}.", words(gate)))
+        .collect();
+    format!("{lead} {}{advice}", steps.join(" "))
 }
 
 /// The gates as one line: "to final: 1) notes needs (M1) 2) render final".

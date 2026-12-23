@@ -655,7 +655,7 @@ pub fn check_write_gate(
         && let Some(stop) = waiting_stop(state)
     {
         return Err(AgentError::Stopped(format!(
-            "Waiting on checkpoint stop {} ({}): \"{}\". Wait for the person to approve or clear it before editing.",
+            "Waiting on checkpoint stop {} ({}): \"{}\". Wait for the person to answer it before editing.",
             stop.id,
             stop.kind.as_str(),
             stop.question

@@ -1,6 +1,7 @@
 //! Effect catalog (all 68 effects), typed parameter schemas, effect animation evaluation,
 //! and the 7 effect presets.
 
+use kino_schema::color::hex_rgba;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
@@ -602,20 +603,12 @@ fn pulse_share(peak: Option<f64>, share: f64) -> f64 {
 }
 
 fn color_at(from: &str, to: &str, progress: f64) -> String {
-    let parse_byte = |hex: &str, offset: usize| -> f64 {
-        hex.get(offset..offset + 2)
-            .and_then(|s| u8::from_str_radix(s, 16).ok())
-            .unwrap_or(0) as f64
-    };
-    let r = (parse_byte(from, 1) + (parse_byte(to, 1) - parse_byte(from, 1)) * progress)
-        .clamp(0.0, 255.0)
-        .round() as u8;
-    let g = (parse_byte(from, 3) + (parse_byte(to, 3) - parse_byte(from, 3)) * progress)
-        .clamp(0.0, 255.0)
-        .round() as u8;
-    let b = (parse_byte(from, 5) + (parse_byte(to, 5) - parse_byte(from, 5)) * progress)
-        .clamp(0.0, 255.0)
-        .round() as u8;
+    let channels = |hex: &str| hex_rgba(hex).unwrap_or_default().map(f64::from);
+    let (from, to) = (channels(from), channels(to));
+    let [r, g, b] = [0, 1, 2].map(|i| {
+        let value = from[i] + (to[i] - from[i]) * progress;
+        value.clamp(0.0, 255.0).round() as u8
+    });
     format!("#{r:02X}{g:02X}{b:02X}")
 }
 
