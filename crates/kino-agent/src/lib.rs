@@ -610,9 +610,8 @@ impl AgentService {
             sample_fps,
             reuse_still: true,
         };
-        let mut report = check_scene(doc, scene, &opts, &ctx)
+        let report = check_scene(doc, scene, &opts, &ctx)
             .map_err(|e| AgentError::Internal(format!("Quality check failed: {e}")))?;
-        font_help::add_glyph_findings(&mut report, doc, scene, &fonts, (None, ctx.real_edit));
         // A script layer whose drawing did not finish was judged still: the next check draws again.
         if !facts.drawing_unfinished()
             && let Ok(mut guard) = self.check_cache.lock()

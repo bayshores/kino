@@ -2475,7 +2475,8 @@ async fn slow_gates(
             .map(Err);
     }
 
-    // Tier-3 local rendered-frame perception before final video export (cached per (project, rev, scene)).
+    // Notes read from the drawn frames (cached per (project, rev, scene)). They refuse nothing: the
+    // check above already judged the blank frames, waivers and all.
     // Note on audio: mix_scene_audio always routes through AudioMixer's 4x oversampled TruePeakLimiter
     // at -1.0 dBTP (loudness.rs), so apply_true_peak_guard is intentionally not duplicated here.
     let mut perception_notes = String::new();
@@ -2498,27 +2499,7 @@ async fn slow_gates(
             .flatten()
         };
         if let Some(cached) = cached {
-            // A blank frame is the check's to judge, waivers and all: it was read just above.
-            let mut findings = kino_quality::rules::perception::check_perception(&cached.facts);
-            findings.retain(|f| f.rule != kino_quality::rules::perception::BLANK_RULE);
-            let blocking: Vec<_> = findings
-                .iter()
-                .filter(|f| matches!(f.severity, kino_quality::Severity::Error))
-                .collect();
-            if !blocking.is_empty() {
-                let mut lines = vec![format!(
-                    "{} rendered-frame perception error(s) block final render:",
-                    blocking.len()
-                )];
-                for f in blocking.iter().take(6) {
-                    lines.push(format!("  error {}: {}", f.rule, f.message));
-                }
-                let refused = ToolResponse::error("check_failed", lines.join("\n"))
-                    .with_next(r#"check {"deep":true}"#);
-                return open_gates(svc, project_id, rev, doc, caller, still, refused)
-                    .await
-                    .map(Err);
-            }
+            let findings = kino_quality::rules::perception::check_perception(&cached.facts);
             let warns: Vec<_> = findings
                 .iter()
                 .filter(|f| matches!(f.severity, kino_quality::Severity::Warn))
@@ -2672,7 +2653,7 @@ async fn draw(svc: &AgentService, plan: Plan) {
                 );
             }
             if let Some((path, text)) = credits_txt {
-                match write_private(&path, &text) {
+                match write_credits(&path, &text) {
                     Ok(()) => artifact.sidecars.push(path),
                     Err(e) => artifact
                         .warnings
@@ -3031,17 +3012,12 @@ fn credit_sources(
     sources_of(doc, &media, &catalog, &[scene.id.as_str()], range)
 }
 
-/// Write a file only its owner can read (a credits file names what the video plays).
-fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+/// Writes the credits beside the render, in the person's own folder. It names what the video
+/// plays, so a new one is only its owner's to read.
+fn write_credits(path: &Path, text: &str) -> std::io::Result<()> {
+    use kino_store::atomic::{FILE_MODE, write_atomic_shared};
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)?;
-    file.write_all(text.as_bytes())
+    write_atomic_shared(path, FILE_MODE, |file| file.write_all(text.as_bytes())).map(drop)
 }
 
 /// The long side of a draft clip, in pixels (960 x 540 for a 16:9 scene), and its frame rate.

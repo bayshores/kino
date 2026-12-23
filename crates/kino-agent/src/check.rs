@@ -668,16 +668,8 @@ pub(crate) fn run_reports(
             if let Some(deck) = ctx.deck.as_mut() {
                 deck.moves_used = crate::board_pace::edit_uses(Some(scene), None);
             }
-            let mut report = check_scene(doc, scene, options, &ctx)
-                .map_err(|e| AgentError::Internal(format!("Quality check failed: {e}")))?;
-            crate::font_help::add_glyph_findings(
-                &mut report,
-                doc,
-                scene,
-                fonts,
-                (options.codes.as_deref(), ctx.real_edit),
-            );
-            Ok(report)
+            check_scene(doc, scene, options, &ctx)
+                .map_err(|e| AgentError::Internal(format!("Quality check failed: {e}")))
         })
         .collect()
 }
@@ -1286,7 +1278,7 @@ async fn explain_missing_glyphs(
     fonts: &mut FontRegistry,
     codes: &kino_store::AgentCodes,
 ) {
-    use crate::font_help::GLYPHS_RULE;
+    use kino_quality::rules::glyphs::{GLYPHS_FIX, GLYPHS_RULE, layer_glyph_problems};
     let mut explained = 0usize;
     for report in reports.iter_mut() {
         for at in 0..report.findings.len() {
@@ -1311,8 +1303,7 @@ async fn explain_missing_glyphs(
                 continue;
             };
             let fix = &report.auto_fixes[fix_at];
-            let fresh =
-                fix.ops.is_empty() && fix.hint.as_deref() == Some(crate::font_help::GLYPHS_FIX);
+            let fresh = fix.ops.is_empty() && fix.hint.as_deref() == Some(GLYPHS_FIX);
             if !fresh || explained >= MAX_FINDINGS {
                 continue;
             }
@@ -1325,7 +1316,7 @@ async fn explain_missing_glyphs(
             else {
                 continue;
             };
-            let mut characters = crate::font_help::layer_glyph_problems(layer, fonts);
+            let mut characters = layer_glyph_problems(layer, fonts);
             let mut seen = std::collections::HashSet::new();
             characters.retain(|text| seen.insert(text.clone()));
             if characters.is_empty() {
@@ -1365,7 +1356,10 @@ fn glyph_fixes(reports: &[CheckReport], doc: &Document) -> GlyphFixes {
     let op_ctx = OperationContext::default();
     for report in reports {
         for fix in &report.auto_fixes {
-            if fix.rule != crate::font_help::GLYPHS_RULE || !fix.auto || fix.ops.is_empty() {
+            if fix.rule != kino_quality::rules::glyphs::GLYPHS_RULE
+                || !fix.auto
+                || fix.ops.is_empty()
+            {
                 continue;
             }
             let ops: Vec<Value> = fix
@@ -1940,7 +1934,10 @@ pub async fn handle_check(
         .map(|sid| format!(" · {} only", ref_name(sid, &codes)))
         .unwrap_or_default();
     // What a final render needs beyond the counted findings (finalNeedsNote), on a whole check.
-    let mut final_note = if target_scene_id.is_none() && crate::final_gates::has_layers(&doc) {
+    let crate::final_gates::FinalNote {
+        needs: mut final_note,
+        advice: final_advice,
+    } = if target_scene_id.is_none() && crate::final_gates::has_layers(&doc) {
         let settings = svc.dashboard_state().settings();
         crate::final_gates::final_needs_note(
             svc,
@@ -1951,7 +1948,7 @@ pub async fn handle_check(
             (&all_findings, &codes),
         )
     } else {
-        String::new()
+        Default::default()
     };
     let waiting = crate::stops::waiting_stop(&state);
     if let Some(stop) = &waiting
@@ -1965,11 +1962,11 @@ pub async fn handle_check(
         }
     }
     let final_gates_blocked = !final_note.is_empty() || waiting.is_some();
-    let final_note = if final_note.is_empty() {
-        final_note
-    } else {
-        format!(" · {final_note}")
-    };
+    let final_note: String = [final_note, final_advice]
+        .iter()
+        .filter(|part| !part.is_empty())
+        .map(|part| format!(" · {part}"))
+        .collect();
     let mut lines = vec![format!(
         "rev {rev} · {total_errors} err · {total_warns} warn{}{}{}{final_note}{scene_only}{} · {} ms",
         if stops.is_empty() {

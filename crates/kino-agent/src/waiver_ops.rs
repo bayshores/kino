@@ -11,7 +11,6 @@ use kino_store::{AgentCodes, AgentState};
 use serde_json::{Map, Value, json};
 
 use crate::AgentService;
-use crate::font_help::GLYPHS_RULE;
 use crate::inspect_lists::glob;
 use crate::refs::{RefKind, RefResolver, ref_name};
 
@@ -214,12 +213,9 @@ pub(crate) fn idle_waivers(
                 })
                 .collect()
         });
-        let data_rule = match kino_quality::rule_of(code) {
-            Some(rule) => {
-                !(rule.needs_pixels || rule.final_only || kino_quality::SEEN_RULES.contains(&code))
-            }
-            None => code == GLYPHS_RULE,
-        };
+        let data_rule = kino_quality::rule_of(code).is_some_and(|rule| {
+            !(rule.needs_pixels || rule.final_only || kino_quality::SEEN_RULES.contains(&code))
+        });
         if !data_rule && reports.iter().any(|(_, full)| full.is_none()) {
             continue;
         }
