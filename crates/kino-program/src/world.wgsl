@@ -37,7 +37,7 @@ struct KWorld {
     right: vec4f,
     down: vec4f,
     ahead: vec4f,
-    // rays for a pixel on an edge, a turn for them, layers that stand in it, how wide a pixel gets
+    // more rays for a pixel on an edge, the number of its first ray, layers that stand in it, how wide a pixel gets
     // for each unit away
     more: vec4f,
     cards: array<KCard, 8>,
@@ -92,6 +92,10 @@ fn k_wide_at(far: f32) -> f32 { return max(far, 1.0) * k_world.more.w; }
 fn k_ray(at: vec2f) -> vec3f {
     let q = (at - k_u.res.xy * 0.5) / k_u.misc.y;
     return normalize(k_world.right.xyz * q.x + k_world.down.xyz * q.y + k_world.ahead.xyz * k_world.eye.w);
+}
+// Where in its pixel ray number `n` goes: the first through the middle, the others spread evenly.
+fn k_in_pixel(n: f32) -> vec2f {
+    return select(vec2f(0.0), fract(vec2f(n * 0.7548777, n * 0.5698403)) - 0.5, n > 0.0);
 }
 fn k_start() {
     k_begin();
@@ -349,8 +353,8 @@ fn k_through_air(eye: vec3f, dir: vec3f, most: f32, back: vec4f) -> vec4f {
 @fragment
 fn fs_world_ray(@builtin(position) at: vec4f) -> @location(0) vec4f {
     k_start();
-    k_pix = at.xy;
-    let dir = k_ray(at.xy);
+    k_pix = at.xy + k_in_pixel(k_world.more.y);
+    let dir = k_ray(k_pix);
     let t = k_eye_meets(dir);
     if (K_SHOW_CUT && k_short) { return vec4f(9.0, 0.0, 0.0, t); }
     if (t <= 0.0) { return vec4f(0.0, 0.0, 0.0, -1.0); }
@@ -359,10 +363,10 @@ fn fs_world_ray(@builtin(position) at: vec4f) -> @location(0) vec4f {
 @fragment
 fn fs_world(@builtin(position) at: vec4f) -> @location(0) vec4f {
     k_start();
-    k_pix = at.xy;
+    k_pix = at.xy + k_in_pixel(k_world.more.y);
     let met = textureLoad(k_ground, vec2i(at.xy), 0);
     if (K_SHOW_CUT && met.x > 2.0) { return vec4f(1.0, 1.0, 0.0, 1.0); }
-    let c = k_view(k_ray(at.xy), met);
+    let c = k_view(k_ray(k_pix), met);
     if (K_SHOW_CUT && k_spent > K_MOST_WORK) { return vec4f(1.0, 0.0, 1.0, 1.0); }
     return k_write(c);
 }
@@ -388,8 +392,7 @@ fn fs_world_smooth(@builtin(position) at: vec4f) -> @location(0) vec4f {
     var done = 1;
     while (done <= rays && (done == 1 || k_spent / u32(done - 1) * u32(done) < K_MOST_WORK)) {
         k_start();
-        let q = fract(vec2f(f32(done) * 0.7548777, f32(done) * 0.5698403) + k_world.more.y) - 0.5;
-        k_pix = at.xy + q;
+        k_pix = at.xy + k_in_pixel(k_world.more.y + f32(done));
         let dir = k_ray(k_pix);
         let t = k_eye_meets(dir);
         var met = vec4f(0.0, 0.0, 0.0, -1.0);
@@ -484,7 +487,7 @@ fn outline(width: f32) -> f32 {
         let there = textureLoad(k_ground, at, 0);
         if ((there.w > 0.0) != (own.w > 0.0)) { most += 1.0; continue; }
         if (own.w <= 0.0) { continue; }
-        let q = k_world.eye.xyz + k_ray(vec2f(at) + 0.5) * there.w;
+        let q = k_world.eye.xyz + k_ray(vec2f(at) + 0.5 + k_in_pixel(k_world.more.y)) * there.w;
         // Off the plane this pixel lies on, or turned another way.
         let off = abs(dot(q - p, own.xyz)) / (max(length(q - p), k_wide_at(own.w)) + 1e-6);
         most += max(smoothstep(0.35, 0.7, off), smoothstep(0.25, 0.6, 1.0 - dot(own.xyz, there.xyz)));

@@ -278,7 +278,7 @@ impl GpuCompositor {
             ..Default::default()
         };
         self.ensure_targets(ASKED, ASKED, ColorSpace::Srgb);
-        self.shutter_share = None;
+        self.shutter = None;
         let device = self.ctx.device.clone();
         (self.programs)
             .get_or_insert_with(|| ProgramStore::new(&device))

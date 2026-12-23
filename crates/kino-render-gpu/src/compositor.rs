@@ -428,8 +428,8 @@ pub struct GpuCompositor {
     depth_frames: HashMap<Option<String>, ExternalDepthFrame>,
     /// Compiled GPU programs and their kept states, made when a scene first runs one.
     programs: Option<ProgramStore>,
-    /// Seconds of the scene's open shutter one draw stands for, when a frame takes several.
-    shutter_share: Option<f64>,
+    /// The moment of the open shutter that is drawn, when a frame takes several.
+    shutter: Option<Moment>,
 }
 
 impl GpuCompositor {
@@ -447,7 +447,7 @@ impl GpuCompositor {
             staging: None,
             depth_frames: HashMap::new(),
             programs: None,
-            shutter_share: None,
+            shutter: None,
         })
     }
 
@@ -620,7 +620,7 @@ impl GpuCompositor {
             .unwrap_or_else(|| tree.height.round().max(1.0) as u32)
             .max(1);
         self.ensure_targets(w, h, ColorSpace::Srgb);
-        self.shutter_share = None;
+        self.shutter = None;
         self.watched(|this| {
             this.render_single_tree(tree, w, h, opts, external, None, None, true)?;
             this.read_picture(w, h)
@@ -715,7 +715,11 @@ impl GpuCompositor {
             }
         }
 
-        self.shutter_share = (samples > 1).then(|| open_s / f64::from(samples));
+        self.shutter = (samples > 1).then(|| Moment {
+            share: open_s / f64::from(samples),
+            nth: 0,
+            of: samples,
+        });
         if samples <= 1 {
             self.render_single_tree(&base_tree, w, h, opts, external, Some(&shot), None, true)?;
             return Ok((w, h, false));
@@ -735,6 +739,9 @@ impl GpuCompositor {
         let run_per_sample_finish = color_space == ColorSpace::Srgb;
 
         for s in 0..samples {
+            if let Some(moment) = &mut self.shutter {
+                moment.nth = s;
+            }
             let sample_t = from + (f64::from(s) + 0.5) / f64::from(samples) * open_s;
             let mut tree = shot.tree(sample_t, opts, &self.fonts)?;
             hold_media(&mut tree.nodes, &held);
@@ -1045,7 +1052,7 @@ impl GpuCompositor {
             solo_allow: solo_allow.as_ref(),
             programs: &mut self.programs,
             scene_hash: None,
-            shutter_share: self.shutter_share,
+            shutter: self.shutter,
             program_depth: 0,
             ahead: false,
             taken: programs::taken_layers(&tree.nodes, &|id| {
@@ -1462,8 +1469,8 @@ struct NodePassCtx<'a> {
     programs: &'a mut Option<ProgramStore>,
     /// Hash of the scene and what is hidden in it, worked out when a program first needs it.
     scene_hash: Option<u64>,
-    /// Seconds of the scene's open shutter this draw stands for, when a frame takes several.
-    shutter_share: Option<f64>,
+    /// The moment of the open shutter this draw is, when a frame takes several.
+    shutter: Option<Moment>,
     /// How many programs deep this pass is: a program may read a layer that runs one too.
     program_depth: u8,
     /// A program's later frames are being drawn, so what they read runs ahead of the picture.
@@ -1478,6 +1485,16 @@ struct NodePassCtx<'a> {
     around: Option<Rc<programs::Around>>,
     /// The footage of the frame, when this draw is one moment of its open shutter.
     held: Option<Held<'a>>,
+}
+
+/// One of the moments a frame is drawn at while the shutter is open.
+#[derive(Clone, Copy)]
+struct Moment {
+    /// How much of the open time it stands for, in seconds.
+    share: f64,
+    /// Which one it is, from 0, and how many there are.
+    nth: u32,
+    of: u32,
 }
 
 /// Footage keeps one picture per frame, however often an open shutter draws it.

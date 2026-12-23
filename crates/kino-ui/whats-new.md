@@ -14,6 +14,8 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 - Counting numbers no longer shake sideways.
 - Motion can freeze while the camera keeps moving.
 - Agents pick camera spots in 3D places, then cut.
+- 3D scenes export about a third faster.
+- Doodles are drawn as lines, each in its own shape.
 
 ## 2026-12-21
 

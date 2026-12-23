@@ -376,7 +376,7 @@ impl ProgramStore {
         (frame, views): (&ProgramFrame, &ProgramViews),
         looking: Looking,
         cards: Option<&Cards>,
-        // Rays for a pixel on an edge, and a turn for them.
+        // More rays for a pixel on an edge, and the number of its first ray.
         rays: [f32; 2],
         out: &RenderTarget,
         slot: Option<&Slot>,

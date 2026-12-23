@@ -995,8 +995,8 @@ fn shutter_of(p: &NodePassCtx<'_>, node: &RenderNode, header: &Header) -> f32 {
     }
     // Slowed motion goes less far while it is open, and frozen motion nowhere.
     let speed = node.bent.map_or(1.0, |bent| bent.speed.abs()) as f32;
-    let open = match p.shutter_share {
-        Some(share) => share as f32,
+    let open = match p.shutter {
+        Some(moment) => moment.share as f32,
         None => open / 360.0 / p.opts.fps.max(1.0) as f32,
     };
     open * speed
@@ -1365,6 +1365,20 @@ pub(super) fn run_change(
     Ok(())
 }
 
+/// The fewest rays for a pixel on an edge of a place, its first one counted, when the moments of a
+/// frame share them.
+const EDGE_RAYS: u32 = 6;
+
+/// How many more rays a pixel on an edge gets, and the number of its first ray. While the shutter
+/// is open the moments share the rays: each sends its own through another part of the pixel.
+fn edge_rays(moment: Option<(u32, u32)>) -> [f32; 2] {
+    let Some((nth, of)) = moment else {
+        return [EDGE_RAYS as f32, 0.0];
+    };
+    let each = EDGE_RAYS.div_ceil(of.max(1));
+    [(each - 1) as f32, (nth * each) as f32]
+}
+
 /// The eye of a place in a scene without a camera: straight on, `//! lens` pixels away.
 fn usual_eye(header: &Header, scene_h: f32) -> CameraState {
     let mut eye = CameraState::default();
@@ -1474,11 +1488,7 @@ pub(super) fn run(
         let camera = p.looked.unwrap_or_else(|| usual_eye(header, p.scene_h));
         let eye = worlds::looking(p, &camera);
         let cards = p.cards.clone();
-        // Each moment of an open shutter turns its rays another way, so it needs fewer of them.
-        let rays = match p.shutter_share {
-            Some(_) => [3.0, (p.time * 977.0).fract() as f32],
-            None => [6.0, 0.0],
-        };
+        let rays = edge_rays(p.shutter.map(|moment| (moment.nth, moment.of)));
         let slot = slot(p, node, fx, false);
         let seen = (&frame, &views);
         let mut made = store(p).draw_world(
@@ -1496,17 +1506,16 @@ pub(super) fn run(
         if let Some(lens) = camera_lens(&camera, f64::from(p.scene_h)) {
             let linear = frame.misc[2] > 0.5;
             // The same for the lens: the moments together make its blur smooth.
-            let looks = if p.shutter_share.is_some() {
-                16.0
-            } else {
-                64.0
+            let (looks, turn) = match p.shutter {
+                Some(_) => (16.0, (p.time * 977.0).fract() as f32),
+                None => (64.0, 0.0),
             };
             store(p).through_lens(
                 device,
                 enc,
                 &mut made,
                 lens,
-                (frame.misc[1], [looks, rays[1]], linear),
+                (frame.misc[1], [looks, turn], linear),
                 out,
             );
         }
@@ -1515,7 +1524,7 @@ pub(super) fn run(
     }
     if let Some(paint) = &ready.paint {
         // When the scene draws this frame several times, those looks already blur it.
-        if header.open > 0.0 && p.shutter_share.is_none() {
+        if header.open > 0.0 && p.shutter.is_none() {
             frame.size[2] = shutter_of(p, node, header);
         }
         let bind = store(p).bind(device, queue, &frame, &views);
@@ -1597,4 +1606,24 @@ pub(super) fn run(
         p.out_h,
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_moments_of_a_frame_share_the_rays_of_an_edge() {
+        assert_eq!(super::edge_rays(None), [super::EDGE_RAYS as f32, 0.0]);
+        for of in 1..=32 {
+            let mut next = 0.0;
+            for nth in 0..of {
+                let [more, first] = super::edge_rays(Some((nth, of)));
+                assert_eq!(
+                    first, next,
+                    "moment {nth} of {of} goes on where the last stopped"
+                );
+                next = first + more + 1.0;
+            }
+            assert!(next >= super::EDGE_RAYS as f32, "{of} moments: {next}");
+        }
+    }
 }
