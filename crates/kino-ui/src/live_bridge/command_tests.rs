@@ -192,6 +192,33 @@ async fn a_queued_message_that_cannot_be_sent_stays_queued() {
     assert_eq!(words, ["warmer"]);
 }
 
+/// Only the end of a chat turn sends the queue, so a note waits there for nobody else.
+#[tokio::test]
+async fn a_note_does_not_queue_behind_another_agents_call() {
+    let mut desk = Desk::new("outside").await;
+    let crew = desk.service.crew();
+    let on = Some(desk.project.as_str());
+    let outside = crew.register_or_touch(Some("outside"), None, None, Some("codex"), on);
+    crew.presence_start(&desk.service, &outside, on, "edit", None, None, None, None);
+    let told = desk
+        .run(UiCommand::QueueChat {
+            text: "warmer".to_string(),
+            frame_time: Some(0.5),
+            range: None,
+            spot: None,
+        })
+        .await;
+    assert_eq!(error_of(&told), None);
+    let chat = desk.service.chat();
+    let thread = chat.thread_for_project(&desk.service, &desk.project).await;
+    let thread = thread.expect("read").expect("a thread");
+    assert!(thread.queued.is_empty(), "nothing would ever send it");
+    let state = desk.service.agent_state().read(&desk.project).await;
+    let state = state.expect("agent state");
+    assert_eq!(state.inbox.len(), 1, "the working agent hears of it");
+    assert_eq!(state.notes.len(), 1, "it is pinned");
+}
+
 /// The words that go back into the chat box, told after the sync that drops the window's own row.
 fn given_back(events: &[LiveEvent]) -> Vec<&str> {
     let shown = events

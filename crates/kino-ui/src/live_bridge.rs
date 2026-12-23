@@ -4820,11 +4820,7 @@ async fn send_chat_message_live(
         return Err("That message was already sent.".to_string().into());
     }
 
-    let display_text = match (range, frame_time) {
-        (Some((start, end)), _) => format!("[from {start:.1} to {end:.1} s] {text}"),
-        (None, Some(t)) => format!("[{}] {}", format_moment(t), text),
-        (None, None) => text.to_string(),
-    };
+    let display_text = with_frame_tag(text, frame_time, range);
 
     // Steering hands the note to the working agent, which keeps its place. An app that cannot
     // listen mid-turn is stopped, and its chat starts again with the note.
@@ -4906,8 +4902,9 @@ async fn send_chat_message_live(
     Ok((flash, start))
 }
 
-/// Queue a prompt to run automatically once the active agent turn finishes. If the agent already
-/// became idle before the command arrived, sends it right away so nothing gets stranded.
+/// Queue a prompt to run automatically once the chat agent's turn finishes. Without such a turn it
+/// goes right away: only the end of a turn sends the queue, so behind anyone else at work (a team,
+/// an agent of another app) it would wait for good.
 async fn queue_chat_message_live(
     service: &AgentService,
     rt: &tokio::runtime::Handle,
@@ -4927,14 +4924,8 @@ async fn queue_chat_message_live(
             .map_err(|e| format!("Could not create chat thread: {e}"))?,
         Err(err) => return Err(format!("Could not load chat thread: {err}").into()),
     };
-    let crew_working = service.crew().snapshot().live.iter().any(|p| {
-        p.name != "Desktop"
-            && p.project_id.as_deref() == Some(project_id)
-            && (p.running > 0 || p.phase == "working")
-    });
-    let agent_busy =
-        thread.state.is_alive() || service.chat().is_running(&thread.id) || crew_working;
-    if !agent_busy {
+    let has_turn = thread.state.is_alive() || service.chat().is_running(&thread.id);
+    if !has_turn {
         let (flash, start) =
             send_chat_message_live(service, rt, project_id, message, queue, notify).await?;
         return Ok((flash, Some(start)));
@@ -5138,6 +5129,19 @@ fn start_agent_run<'a>(
         });
         Ok(AgentStart::Started(target_provider.label().to_string()))
     })
+}
+
+/// `text` with the moment or stretch of the video it is about in front.
+pub(crate) fn with_frame_tag(
+    text: &str,
+    frame_time: Option<f64>,
+    range: Option<(f64, f64)>,
+) -> String {
+    match (range, frame_time) {
+        (Some((start, end)), _) => format!("[from {start:.1} to {end:.1} s] {text}"),
+        (None, Some(t)) => format!("[{}] {text}", format_moment(t)),
+        (None, None) => text.to_string(),
+    }
 }
 
 /// Removes a leading frame timestamp or range tag added when a note was pinned.

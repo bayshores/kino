@@ -33,7 +33,9 @@ use tokio::sync::mpsc;
 
 use crate::drawer::DrawerEvent;
 use crate::input::{ActiveTextField, TextKeyOutcome, apply_key_down};
-use crate::live_bridge::{FilesFor, LiveDesktopBridge, LiveEvent, UiCommand, note_with_files};
+use crate::live_bridge::{
+    FilesFor, LiveDesktopBridge, LiveEvent, UiCommand, note_with_files, with_frame_tag,
+};
 use crate::motion::{AnimatedFloat, MotionSpec, SoftValue, SurfaceReveal, sample_overlay_motion};
 use crate::new_video::{PromptFocusHandler, locate_stage_theme_loop_path};
 use crate::overlays::{OverlayEvent, filter_palette_commands, render_overlay_moving};
@@ -2930,25 +2932,8 @@ impl KinoWorkspaceView {
         let spot_px =
             spot.map(|(x, y)| ((x * w as f32).round() as i64, (y * h as f32).round() as i64));
 
-        // Unified Swarm submit: when a swarm is active, typing in the bottom composer steers
-        // all active agents (or the single selected agent); when Swarm mode is selected and idle,
-        // typing launches a fresh swarm with the configured roster.
-        let active_swarm = crate::swarm_sheet::active_swarm_count(&self.state);
-        if active_swarm > 0 {
-            let worker_id = self.state.swarm_steer_target.clone();
-            let target_note = crate::swarm_sheet::active_steer_target_label(&self.state);
-            self.show_as_said(text, frame_time);
-            self.state.status_flash = Some(match target_note {
-                Some(role) => format!("Steered {role}."),
-                None => "Steered all active swarm agents.".to_string(),
-            });
-            self.send_bridge_cmd(UiCommand::SteerSwarm {
-                worker_id,
-                note: agent_text,
-            });
-            return;
-        }
-        if self.state.swarm_mode {
+        // With Swarm mode on and no team at work, the words launch a fresh one.
+        if self.state.swarm_mode && crate::swarm_sheet::active_swarm_count(&self.state) == 0 {
             crate::swarm_sheet::ensure_default_slots(&mut self.state);
             let slots = self.state.swarm_slots.clone();
             self.show_as_said(text, frame_time);
@@ -2975,9 +2960,9 @@ impl KinoWorkspaceView {
         self.send_note(note, intent);
     }
 
-    /// Sends `note` to the agent: the one way a note goes, from any button or field. While an
-    /// agent works the note waits for its turn, unless it steers. Without an engine to take it,
-    /// kino says so instead.
+    /// Sends `note` to the agent: the one way a note goes, from any button or field. A team at
+    /// work gets it at once (or the one member picked). While an agent works the note waits for
+    /// its turn, unless it steers. Without an engine to take it, kino says so instead.
     fn send_note(&mut self, note: Note, intent: ChatSendIntent) {
         if self.engine_off() {
             return;
@@ -2989,6 +2974,20 @@ impl KinoWorkspaceView {
             range,
             spot,
         } = note;
+        if crate::swarm_sheet::active_swarm_count(&self.state) > 0 {
+            let worker_id = self.state.swarm_steer_target.clone();
+            let target_note = crate::swarm_sheet::active_steer_target_label(&self.state);
+            self.show_as_said(shown, frame_time);
+            self.state.status_flash = Some(match target_note {
+                Some(role) => format!("Steered {role}."),
+                None => "Steered all active swarm agents.".to_string(),
+            });
+            self.send_bridge_cmd(UiCommand::SteerSwarm {
+                worker_id,
+                note: with_frame_tag(&text, frame_time, range),
+            });
+            return;
+        }
         let steer = intent == ChatSendIntent::Steer;
         if !steer && self.any_agent_working() {
             let next_id = self.state.queued_messages.len() + 1;
@@ -9702,6 +9701,37 @@ mod tests {
             })
             .collect();
         assert_eq!(queued.len(), 3, "{queued:?}");
+    }
+
+    #[gpui::test]
+    fn a_note_from_any_button_goes_to_the_working_team(cx: &mut gpui::TestAppContext) {
+        let (_engine, bridge, mut commands) = TestEngine::start("kino-shell-team-notes");
+        let state = crate::fixtures::fixture("team").expect("fixture");
+        assert!(crate::swarm_sheet::active_swarm_count(&state) > 0);
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            KinoWorkspaceView::with_exact_state(state, BundledFonts::default(), None, cx)
+        });
+        view.update(cx, |v, cx| {
+            v.live_bridge = Some(bridge);
+            v.state.playhead_secs = 2.0;
+            v.shot_note_draft = "slower".to_string();
+            v.submit_active_field(ActiveTextField::ShotNote, false, cx);
+            v.handle_stage_event(StageEvent::RedoWithReason("too fast".into()), cx);
+            v.chat_draft = "warmer".to_string();
+            v.submit_active_field(ActiveTextField::ChatComposer, false, cx);
+        });
+        let steered: Vec<String> = std::iter::from_fn(|| commands.try_recv().ok())
+            .filter_map(|cmd| match cmd {
+                UiCommand::SteerSwarm { note, .. } => Some(note),
+                UiCommand::QueueChat { .. } | UiCommand::SendChat { .. } => {
+                    panic!("the team does not get it: {cmd:?}")
+                }
+                _ => None,
+            })
+            .collect();
+        // The team is told which moment a note is about.
+        let redo = "[0:02] Redo around 0:02: too fast.";
+        assert_eq!(steered, ["[0:02] slower", redo, "warmer"]);
     }
 
     #[gpui::test]
