@@ -109,7 +109,7 @@ pub fn render_decision_with_focus(
         DecisionKind::TryQuestion => render_question_round(decision, theme, fonts, on_event),
         DecisionKind::Stop => render_stop(state, decision, note_focused, theme, fonts, on_event),
         // As wide as in the side panel, so the two answers of a line stay close together.
-        DecisionKind::Approval => approval_answers(theme, on_event).max_w(px(420.0)),
+        DecisionKind::Approval => approval_answers(decision, theme, on_event).max_w(px(420.0)),
         DecisionKind::Judge | DecisionKind::Pick => render_blind_compare(
             decision,
             content_w,
@@ -298,7 +298,7 @@ pub fn render_panel_question(
     }
 
     if decision.kind == DecisionKind::Approval {
-        return column.child(approval_answers(theme, Some(on_event)));
+        return column.child(approval_answers(decision, theme, Some(on_event)));
     }
 
     let primary = worded(&Some(decision.primary_label.clone()), "Approve");
@@ -346,7 +346,12 @@ pub fn render_panel_question(
 
 /// The answers to a permission question, in the order Tab reaches them: Allow, then Always allow
 /// and Deny on one line. There is no note box: the chat explains a no. "Never" is in Settings.
-fn approval_answers(theme: &KinoTheme, on_event: Option<&StageEventHandler>) -> Div {
+/// A question kino always asks has no Always allow (its `secondary_label` is `None`).
+fn approval_answers(
+    decision: &DecisionPayload,
+    theme: &KinoTheme,
+    on_event: Option<&StageEventHandler>,
+) -> Div {
     let press = |event: StageEvent| {
         let on_event = on_event.cloned();
         move |_: &gpui::ClickEvent, _: &mut gpui::Window, _: &mut gpui::App| {
@@ -378,11 +383,13 @@ fn approval_answers(theme: &KinoTheme, on_event: Option<&StageEventHandler>) -> 
                 .flex()
                 .flex_row()
                 .gap(px(8.0))
-                .child(half(
-                    "decision-secondary",
-                    "Always allow",
-                    StageEvent::AlwaysAllowDecision,
-                ))
+                .children(decision.secondary_label.is_some().then(|| {
+                    half(
+                        "decision-secondary",
+                        "Always allow",
+                        StageEvent::AlwaysAllowDecision,
+                    )
+                }))
                 .child(half(
                     "decision-stop-reject",
                     "Deny",
@@ -1309,11 +1316,13 @@ mod tests {
 
     #[gpui::test]
     fn an_approval_has_three_answers_and_no_note_box(cx: &mut gpui::TestAppContext) {
-        for (kind, on_stage) in [
-            (DecisionKind::Approval, false),
-            (DecisionKind::Approval, true),
-            (DecisionKind::Stop, false),
-            (DecisionKind::Stop, true),
+        for (kind, on_stage, always) in [
+            (DecisionKind::Approval, false, true),
+            (DecisionKind::Approval, true, true),
+            // A question kino always asks: no Always allow.
+            (DecisionKind::Approval, false, false),
+            (DecisionKind::Stop, false, false),
+            (DecisionKind::Stop, true, false),
         ] {
             let mut state = AppState::demo_populated();
             state.drawer_open = false;
@@ -1328,7 +1337,7 @@ mod tests {
                 span_end_secs: None,
                 note_text: String::new(),
                 primary_label: String::new(),
-                secondary_label: None,
+                secondary_label: always.then(|| "Always allow".to_string()),
                 reject_label: None,
             });
             let sent = Arc::new(Mutex::new(Vec::new()));
@@ -1350,14 +1359,18 @@ mod tests {
             if kind == DecisionKind::Stop {
                 continue;
             }
-            // Tab reaches each answer, and the fourth press is back at Allow: there is no Never.
-            for _ in 0..4 {
+            // Tab reaches each answer, and one more press is back at Allow: there is no Never.
+            for _ in 0..if always { 4 } else { 3 } {
                 cx.simulate_keystrokes("tab enter");
                 cx.simulate_event(gpui::KeyUpEvent {
                     keystroke: gpui::Keystroke::parse("enter").expect("enter"),
                 });
             }
-            let sent = sent.lock().expect("sent");
+            let mut sent = sent.lock().expect("sent");
+            if !always {
+                assert!(matches!(sent[1], StageEvent::RejectDecision), "{sent:?}");
+                sent.insert(1, StageEvent::AlwaysAllowDecision);
+            }
             assert!(
                 matches!(
                     sent.as_slice(),

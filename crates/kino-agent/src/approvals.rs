@@ -48,6 +48,12 @@ fn asks_person(caller: &CallerContext) -> bool {
     matches!(caller.channel.as_str(), "mcp" | "cli" | "http")
 }
 
+/// True when a guarded call from `caller` needs the person: an agent's own call, or one that runs
+/// again after an answer (which covers only what was allowed).
+pub(crate) fn is_gated(caller: &CallerContext) -> bool {
+    caller.approved.is_some() || asks_person(caller)
+}
+
 /// None when the call may go ahead; otherwise the answer to give (waiting for the person).
 pub async fn approval_for(
     svc: &AgentService,
@@ -75,7 +81,7 @@ pub async fn approval_for(
             .is_none_or(|ids| ids.iter().all(|id| seen.is_some_and(|s| s.contains(id))))
     };
     let needed: Vec<ApprovalKindSpec> = asks.into_iter().filter(|a| !covered(a)).collect();
-    if needed.is_empty() || (approved.is_none() && !asks_person(caller)) {
+    if needed.is_empty() || !is_gated(caller) {
         return Ok(None);
     }
     // A final render or a large import goes on when nobody can answer during this job.
@@ -157,6 +163,46 @@ pub async fn approval_for(
             Ok(Some(ToolResponse::ok(data, text).with_next(next)))
         }
     }
+}
+
+/// Tells the waiting agent the answer in its inbox, with what the allowed call said ("Q1 allowed:
+/// recording ..."). Not for an answer the agent itself brought from the chat: it reads that reply.
+pub async fn tell_agent(svc: &AgentService, answered: &ApprovalRecord) {
+    let Some(project_id) = answered.project_id.as_deref() else {
+        return;
+    };
+    // A deleted video has no inbox any more, and writing to it would make its state file again.
+    if answered.status == "allowed" && answered.all_kinds().iter().any(|k| k == "delete-project") {
+        return;
+    }
+    let id = &answered.id;
+    let by = if answered.via.as_deref() == Some(kino_store::VIA_AUTO) {
+        " by Auto mode"
+    } else {
+        ""
+    };
+    let mut text = match (answered.status.as_str(), &answered.result) {
+        ("allowed", Some(result)) if result.is_error => {
+            format!("{id} allowed{by}, but it did not run: {}", result.text)
+        }
+        ("allowed", Some(result)) => format!("{id} allowed{by}: {}", result.text),
+        // An import is not run here: the agent sends it again itself.
+        ("allowed", None) => format!("{id} allowed{by}: send the same import again."),
+        ("denied", _) => format!(
+            "{id} denied: {}. Do not send it again; ask the person what they want instead.",
+            answered.summary
+        ),
+        _ => return,
+    };
+    if !answered.note.is_empty() {
+        text.push_str(&format!(" They said: {}", answered.note));
+    }
+    let line = crate::notes::inbox_entry("approval", text);
+    let told = svc
+        .agent_state()
+        .update(project_id, |state| state.inbox.push(line));
+    // The answer itself is saved either way, and `render {action:"wait", job:"Q1"}` shows it.
+    let _ = told.await;
 }
 
 /// Runs an allowed approval's stored call again, covered by that approval.

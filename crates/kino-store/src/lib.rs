@@ -3,6 +3,7 @@
 //! `.kinopiece` archives, agent & dashboard state, bounded cache pruners, and perf-budget guards.
 
 pub mod agent_state;
+mod approval_match;
 pub mod atomic;
 pub mod comments;
 pub mod dashboard_state;
@@ -41,9 +42,9 @@ pub use comments::{
 pub use dashboard_state::{
     APPROVALS_KEPT, ApprovalAnswer, ApprovalDecision, ApprovalKindSpec, ApprovalRecord,
     ApprovalRequest, ApprovalResult, ApprovedRunReply, DashboardEvent, DashboardStateStore,
-    EVENTS_KEPT, FINAL_RENDER, GO_ON, HoldState, LARGE_IMPORT, NOT_SEEN, REVIEW_KEYS_KEPT,
-    RUNTIME_FILE_MAX_BYTES, RUNTIME_VERSION, RuntimeInfo, VIA_AUTO, read_runtime_file,
-    write_runtime_file,
+    EVENTS_KEPT, FILM_APP, FINAL_RENDER, GO_ON, HoldState, LARGE_IMPORT, NOT_SEEN,
+    REVIEW_KEYS_KEPT, RUNTIME_FILE_MAX_BYTES, RUNTIME_VERSION, RuntimeInfo, VIA_AUTO,
+    read_runtime_file, write_runtime_file,
 };
 pub use dna_cache::{load_ref_dna, ref_dna_path, save_ref_dna};
 pub use error::{StoreError, StoreResult};

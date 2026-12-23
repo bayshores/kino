@@ -144,7 +144,9 @@ pub mod publish;
 pub mod reach_ops;
 pub mod reactions;
 pub mod ready;
+mod record_ask;
 pub mod recorder;
+pub mod recording_data;
 pub mod ref_dna;
 mod ref_fetch;
 mod ref_fit;
@@ -4763,7 +4765,7 @@ mod tests {
             json!({ "t": 1.0, "type": "mark", "label": "open Export" }),
             json!({ "t": 9.0, "type": "mark", "label": "too late" }),
         ];
-        let compact = recorder::compact_recording(&meta, &events);
+        let compact = recording_data::compact_recording(&meta, &events);
         assert_eq!(compact["frame"], json!([800.0, 600.0]));
         assert_eq!(
             compact["clicks"][0],
@@ -4819,40 +4821,22 @@ mod tests {
             eprintln!("skipping the keep half: no ffmpeg on PATH");
             return;
         }
-        // A stand-in helper: start writes a finished folder, stop says it stopped.
-        let helper = ws.dir.join("kino-recorder.sh");
+        // The stand-in's start writes a finished folder.
         let mut events_text = String::new();
         for event in &events {
             events_text.push_str(&format!("{event}\n"));
         }
         std::fs::write(ws.dir.join("events.jsonl"), events_text).expect("events");
-        std::fs::write(
-            &helper,
-            format!(
-                r#"#!/bin/sh
-echo '{{"event":"ready"}}'
-while IFS= read -r line; do
-  id=$(echo "$line" | sed 's/^{{"id":\([0-9]*\).*/\1/')
-  case "$line" in
-    *'"method":"permissions"'*) echo "{{\"id\":$id,\"result\":{{\"screen\":true,\"accessibility\":true,\"inputMonitoring\":true}}}}" ;;
-    *'"method":"start"'*)
-      folder=$(echo "$line" | sed 's/.*"folder":"\([^"]*\)".*/\1/')
-      mkdir -p "$folder"; cp '{clip}' "$folder/screen.mp4"; cp '{events}' "$folder/events.jsonl"
-      echo '{meta}' > "$folder/recording.json"
-      echo "{{\"id\":$id,\"result\":{{\"target\":{{\"kind\":\"window\",\"app\":\"Notes\"}}}}}}" ;;
-    *'"method":"mark"'*) echo "{{\"id\":$id,\"result\":{{\"label\":\"open Export\",\"t\":1.0}}}}" ;;
-    *'"method":"stop"'*) echo "{{\"id\":$id,\"result\":{{\"state\":\"stopped\",\"stopped\":\"agent\"}}}}" ;;
-  esac
-done
-"#,
+        let helper = stand_in_recorder(
+            &ws.dir,
+            &format!(
+                r#"mkdir -p "$folder"; cp '{clip}' "$folder/screen.mp4"; cp '{events}' "$folder/events.jsonl"
+      echo '{meta}' > "$folder/recording.json""#,
                 clip = clip.display(),
                 events = ws.dir.join("events.jsonl").display(),
                 meta = json!({ "state": "stopped", "stopped": "agent", "frame": { "width": 800, "height": 600 }, "duration": 2.0 }),
             ),
-        )
-        .expect("helper");
-        std::fs::set_permissions(&helper, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .expect("chmod");
+        );
         svc.recorder().use_helper(&helper);
         let started = record(json!({ "step": "start", "name": "Export flow" }))
             .await
@@ -4908,6 +4892,211 @@ done
             serde_json::to_value(layer).expect("layer json")["recording"]["clicks"][0][3],
             json!("left")
         );
+    }
+
+    /// A stand-in kino-recorder: two apps and one display to film, and `on_start` (shell lines,
+    /// with the recording's `$folder`) runs at each start. Every start is kept in starts.log.
+    fn stand_in_recorder(dir: &std::path::Path, on_start: &str) -> std::path::PathBuf {
+        let notes = r#"{\"id\":7,\"app\":\"Notes\",\"bundleId\":\"com.apple.Notes\",\"width\":800,\"height\":600}"#;
+        let palette = r#"{\"id\":8,\"app\":\"Notes\",\"bundleId\":\"com.apple.Notes\",\"width\":90,\"height\":60}"#;
+        let mail = r#"{\"id\":9,\"app\":\"Mail\",\"bundleId\":\"com.apple.mail\",\"width\":900,\"height\":600}"#;
+        // Like a window past the first 60: only a call that names it lists it.
+        let hidden = r#"{\"id\":12,\"app\":\"Maps\",\"bundleId\":\"com.apple.Maps\",\"width\":800,\"height\":600}"#;
+        let helper = dir.join("kino-recorder.sh");
+        std::fs::write(
+            &helper,
+            format!(
+                r#"#!/bin/sh
+echo '{{"event":"ready"}}'
+while IFS= read -r line; do
+  id=$(echo "$line" | sed 's/^{{"id":\([0-9]*\).*/\1/')
+  case "$line" in
+    *'"method":"permissions"'*) echo "{{\"id\":$id,\"result\":{{\"screen\":true,\"accessibility\":true,\"inputMonitoring\":true}}}}" ;;
+    *'"method":"windows"'*'"app":"Notes"'*) echo "{{\"id\":$id,\"result\":{{\"windows\":[{palette},{notes}]}}}}" ;;
+    *'"method":"windows"'*'"window":12'*) echo "{{\"id\":$id,\"result\":{{\"windows\":[{hidden}]}}}}" ;;
+    *'"method":"windows"'*) echo "{{\"id\":$id,\"result\":{{\"windows\":[{mail},{notes}]}}}}" ;;
+    *'"method":"displays"'*) echo "{{\"id\":$id,\"result\":{{\"displays\":[{{\"id\":1,\"main\":true,\"width\":1000,\"height\":800}}]}}}}" ;;
+    *'"method":"start"'*)
+      echo "$line" >> '{starts}'
+      folder=$(echo "$line" | sed 's/.*"folder":"\([^"]*\)".*/\1/')
+      {on_start}
+      echo "{{\"id\":$id,\"result\":{{\"target\":{{\"kind\":\"window\",\"app\":\"Notes\"}}}}}}" ;;
+    *'"method":"mark"'*) echo "{{\"id\":$id,\"result\":{{\"label\":\"open Export\",\"t\":1.0}}}}" ;;
+    *'"method":"stop"'*) echo "{{\"id\":$id,\"result\":{{\"state\":\"stopped\",\"stopped\":\"agent\"}}}}" ;;
+  esac
+done
+"#,
+                starts = dir.join("starts.log").display(),
+            ),
+        )
+        .expect("helper");
+        std::fs::set_permissions(&helper, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .expect("chmod");
+        helper
+    }
+
+    /// An agent's recording waits for the person, once for each app of a video. Allow tells the
+    /// agent, which then starts; another target asks again, Never refuses and ends the yes, and
+    /// the person never asks.
+    #[tokio::test]
+    async fn an_agent_asks_before_it_records() {
+        let ws = TempWorkspace::new("record-ask");
+        let svc = ws.service();
+        svc.recorder().use_helper(stand_in_recorder(&ws.dir, ":"));
+        let starts = || {
+            let log = std::fs::read_to_string(ws.dir.join("starts.log")).unwrap_or_default();
+            log.lines().map(str::to_string).collect::<Vec<_>>()
+        };
+        let send = |channel: &str, project: Option<&str>, options: Value| {
+            let input = json!({ "action": "record", "project": project, "options": options });
+            let (svc, caller) = (&svc, CallerContext::for_channel(channel));
+            async move { svc.call(ToolVerb::Project, input, caller).await }
+        };
+        let notes = json!({ "step": "start", "target": { "app": "Notes" } });
+
+        // A question shows beside its video: with no video the agent is told to open one.
+        let refused = send("mcp", None, notes.clone())
+            .await
+            .expect_err("no video");
+        assert!(
+            refused.to_string().contains("no video is open"),
+            "{refused}"
+        );
+
+        let pid = create_sample_project(&svc, "Filmed").await;
+        let pid = Some(pid.as_str());
+        let answer = |action: &str, id: &Value| {
+            let input = json!({ "action": action, "project": pid, "id": id });
+            let (svc, person) = (&svc, CallerContext::for_channel("desktop"));
+            async move {
+                svc.call(ToolVerb::Notes, input, person)
+                    .await
+                    .expect("answer")
+            }
+        };
+        // Looking is free; the start asks, and nothing records yet.
+        let windows = json!({ "step": "windows" });
+        assert!(send("mcp", pid, windows).await.expect("windows").ok);
+        let asked = send("mcp", pid, notes.clone()).await.expect("ask");
+        assert_eq!(asked.data["status"], "awaiting_approval", "{}", asked.text);
+        assert_eq!(asked.data["summary"], "recording the Notes window");
+        assert!(starts().is_empty() && !svc.recorder().snapshot().active);
+
+        // A start that differs only in length or in how it names the app is the same question.
+        for twin in [
+            json!({ "step": "start", "target": { "app": "Notes" }, "maxSeconds": 60 }),
+            json!({ "step": "start", "target": { "window": 7, "app": null } }),
+        ] {
+            let same = send("mcp", pid, twin).await.expect("same question");
+            assert_eq!(same.data["id"], asked.data["id"], "{}", same.text);
+        }
+        assert_eq!(svc.dashboard_state().pending_count(), 1);
+
+        // Allow records nothing by itself: the agent reads it in its inbox and starts when ready,
+        // on the app's largest window.
+        answer("approve", &asked.data["id"]).await;
+        assert!(starts().is_empty() && !svc.recorder().snapshot().active);
+        let started = send("mcp", pid, notes.clone()).await.expect("start");
+        assert!(
+            (started.text).contains("[inbox] Q1 allowed: nothing records yet.")
+                && started.text.contains("recording rec-")
+                && started.text.contains("the Notes window"),
+            "{}",
+            started.text
+        );
+        assert!(svc.recorder().snapshot().active);
+        assert!(
+            starts().len() == 1 && starts()[0].contains(r#""window":7"#),
+            "{:?}",
+            starts()
+        );
+        let mark = json!({ "step": "mark", "label": "open Export" });
+        send("mcp", pid, mark).await.expect("mark");
+        let twice = send("mcp", pid, notes.clone())
+            .await
+            .expect_err("one at a time");
+        assert!(twice.to_string().contains("already running"), "{twice}");
+        let stop = || send("mcp", pid, json!({ "step": "stop" }));
+        stop().await.expect("stop");
+
+        // The same app again, now by its window: no second question.
+        let window = json!({ "step": "start", "target": { "window": 7 } });
+        let again = send("mcp", pid, window).await.expect("again");
+        assert!(again.text.starts_with("recording rec-"), "{}", again.text);
+        stop().await.expect("stop");
+
+        // More than was allowed asks again: another app, the whole screen, the microphone. The
+        // question names what is really filmed: an area as large as the screen is the whole
+        // screen, and a field that is null asks for nothing.
+        let area = |width: u32, height: u32| {
+            let area = json!({ "x": 0, "y": 0, "width": width, "height": height });
+            json!({ "step": "start", "target": { "area": area } })
+        };
+        let screen = |filmed: &str| json!({ "filmed": filmed, "screen": "only", "mic": false, "sound": false });
+        for (options, facts) in [
+            (area(99999, 99999), screen("display")),
+            (area(1000, 780), screen("display")),
+            (area(500, 400), screen("area")),
+            (
+                json!({ "step": "start", "target": { "display": 1, "app": null } }),
+                screen("display"),
+            ),
+            (
+                json!({ "step": "start", "target": { "window": 12 } }),
+                json!({ "filmed": "window", "appName": "Maps", "mic": false, "sound": false }),
+            ),
+            (
+                json!({ "step": "start", "target": { "app": "Notes" }, "mic": true }),
+                json!({ "filmed": "window", "appName": "Notes", "mic": true, "sound": false }),
+            ),
+            (
+                json!({ "step": "start", "target": { "window": 9 } }),
+                json!({ "filmed": "window", "appName": "Mail", "mic": false, "sound": false }),
+            ),
+            (
+                json!({ "step": "start", "audio": true }),
+                json!({ "filmed": "display", "screen": "only", "mic": false, "sound": true }),
+            ),
+        ] {
+            let asked = send("cli", pid, options).await.expect("ask");
+            assert_eq!(asked.data["status"], "awaiting_approval", "{}", asked.text);
+            let id = &asked.data["id"];
+            let saved = svc.dashboard_state().get_approval(id.as_str().expect("id"));
+            assert_eq!(saved.expect("saved").spec, Some(facts));
+            answer("reject", id).await;
+            let told = send("cli", pid, json!({ "step": "status" }))
+                .await
+                .expect("told");
+            assert!(told.text.contains("denied: recording"), "{}", told.text);
+        }
+        for target in [
+            json!({ "window": 70 }),
+            json!({ "app": "" }),
+            json!({ "area": { "x": 2000, "y": 0, "width": 100, "height": 100 } }),
+        ] {
+            let start = json!({ "step": "start", "target": target });
+            assert!(send("mcp", pid, start).await.is_err(), "nothing to film");
+        }
+        assert_eq!(starts().len(), 2);
+
+        // Never wins over the yes from before. The person's own recording asks nothing.
+        let mut never = svc.dashboard_state().settings();
+        (never.approvals).insert("film-app".into(), kino_schema::ApprovalPolicy::Deny);
+        svc.dashboard_state()
+            .replace_settings(never)
+            .await
+            .expect("never");
+        let refused = send("mcp", pid, notes.clone()).await.expect("refused");
+        assert_eq!(
+            refused.error_code.as_deref(),
+            Some("denied"),
+            "{}",
+            refused.text
+        );
+        let own = send("desktop", pid, notes).await.expect("the person's own");
+        assert!(own.text.starts_with("recording rec-"), "{}", own.text);
+        assert_eq!(starts().len(), 3);
+        stop().await.expect("stop");
     }
 
     /// Footage that follows and steadies: track keeps a path on the scene, pin makes a layer
@@ -6986,13 +7175,13 @@ done
             "{}",
             asked.text
         );
-        // It says first that nothing was rendered, offers a free name, and fails in a shell.
+        // After the inbox (the answer to Q1) it says first that nothing was rendered, offers a
+        // free name, and fails in a shell.
+        let (inbox, reply) = asked.text.split_once('\n').expect("two lines");
+        assert!(inbox.starts_with("[inbox] Q1 allowed: rev "), "{inbox}");
         assert!(
-            asked
-                .text
-                .starts_with("Nothing was rendered; the file there is the old one."),
-            "{}",
-            asked.text
+            reply.starts_with("Nothing was rendered; the file there is the old one."),
+            "{reply}"
         );
         assert!(asked.text.contains("taken-2.png"), "{}", asked.text);
         assert_eq!(asked.exit_code, 1);

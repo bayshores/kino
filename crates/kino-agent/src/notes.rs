@@ -1527,6 +1527,7 @@ async fn action_approval_decision(
                 crate::approvals::run_approved(svc, entry)
             })
             .await?;
+        crate::approvals::tell_agent(svc, &record).await;
         let event = emit_project_event(
             svc,
             project_id,
