@@ -83,7 +83,7 @@ pub struct RenderFrameRequest {
     pub show_cut: Vec<String>,
 }
 
-/// Pluggable frame renderer trait for the 15 pixel quality rules.
+/// Pluggable frame renderer trait for the pixel quality rules.
 ///
 /// Phase 4's `kino-render-gpu` implements this directly, and tests pass synthetic `RgbaFrame` providers.
 pub trait FrameProvider: Send + Sync {

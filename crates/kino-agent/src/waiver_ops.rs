@@ -11,7 +11,6 @@ use kino_store::{AgentCodes, AgentState};
 use serde_json::{Map, Value, json};
 
 use crate::AgentService;
-use crate::check::AUDIO_CRAFT_RULES;
 use crate::font_help::GLYPHS_RULE;
 use crate::inspect_lists::glob;
 use crate::refs::{RefKind, RefResolver, ref_name};
@@ -206,13 +205,11 @@ pub(crate) fn idle_waivers(
         }
         let reports = checked.get_or_insert_with(|| {
             let facts = crate::check_facts::gather(svc, project_id, doc, state, None);
-            let real = crate::critique::real_edit(state, doc);
             (doc.scenes.iter())
                 .filter_map(|scene| {
-                    let mut now = svc
+                    let now = svc
                         .cached_data_check(project_id, revision, doc, scene, None, &facts)
                         .ok()?;
-                    crate::check::append_audio_craft_findings(svc, doc, scene, &mut now, real);
                     Some((now, svc.last_full_check(project_id, &scene.id)))
                 })
                 .collect()
@@ -221,7 +218,7 @@ pub(crate) fn idle_waivers(
             Some(rule) => {
                 !(rule.needs_pixels || rule.final_only || kino_quality::SEEN_RULES.contains(&code))
             }
-            None => AUDIO_CRAFT_RULES.contains(&code) || code == GLYPHS_RULE,
+            None => code == GLYPHS_RULE,
         };
         if !data_rule && reports.iter().any(|(_, full)| full.is_none()) {
             continue;
