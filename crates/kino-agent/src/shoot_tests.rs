@@ -3,6 +3,7 @@ use std::path::Path;
 
 use super::*;
 use crate::ToolVerb;
+use crate::shoot_screen::ShootButton;
 use crate::tests::{TempWorkspace, create_sample_project, gray_clip, stand_in_recorder};
 
 /// A stand-in kino-browser. Every button exists except "Missing", and "Go" is really called
@@ -21,6 +22,10 @@ while IFS= read -r line; do
   item='{"n":1,"kind":"button","name":"Export","box":[10,20,80,40]}'
   rest='"hidden":{"hidden":0,"offscreen":0,"covered":0},"closedFrames":[],"scroll":{"y":0,"height":800,"view":800}'
   case "$line" in
+    *'"method":"signIn"'*)
+      case "$line" in *'"on":true'*) touch 'SIGNS' ;; *'"on":false'*) rm -f 'SIGNS' ;; esac
+      on=false; [ -e 'SIGNS' ] && on=true
+      echo '{"id":'$id',"result":{"on":'$on'}}'; continue ;;
     *'"method":"open"'*|*'"method":"goto"'*) url=$(echo "$line" | sed 's/.*"url":"\([^"]*\)".*/\1/') ;;
     *'"method":"look"'*)
       echo picture > "$(echo "$line" | sed 's/.*"path":"\([^"]*\)".*/\1/')"
@@ -48,7 +53,10 @@ done
 "#;
     let log = dir.join("browser.log").display().to_string();
     let presses = dir.join("presses.json").display().to_string();
-    let script = script.replace("LOG", &log).replace("PRESSES", &presses);
+    let signs = dir.join("signs-in").display().to_string();
+    let script = (script.replace("LOG", &log))
+        .replace("PRESSES", &presses)
+        .replace("SIGNS", &signs);
     std::fs::write(&helper, script).unwrap();
     std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
     helper
@@ -484,6 +492,111 @@ async fn a_take_films_one_clip_and_wrap_deletes_unused_older_ones() {
     assert!(!recorder.snapshot().active);
     let left = std::fs::read_dir(set.svc.config().data_dir.join("recordings")).unwrap();
     assert_eq!(left.count(), 0);
+}
+
+/// Pause stands still and goes on, Film it again starts the same clip over, and Stop filming ends
+/// the shoot, so that the next one asks again.
+#[tokio::test]
+async fn the_buttons_steer_a_take() {
+    let set = Set::new("shoot-buttons").await;
+    let Some(clip) = gray_clip(&set.ws.dir) else {
+        return;
+    };
+    let meta = json!({ "state": "stopped", "stopped": "agent", "duration": 2.0,
+        "frame": { "width": 1280, "height": 800 } });
+    let folder = format!(
+        r#"mkdir -p "$folder"; cp '{}' "$folder/screen.mp4"; echo '{meta}' > "$folder/recording.json""#,
+        clip.display()
+    );
+    let recorder = set.svc.recorder();
+    recorder.use_helper(stand_in_recorder(&set.ws.dir, &folder));
+    std::fs::write(
+        set.ws.dir.join("recorder-hook.sh"),
+        r#"case "$line" in *'"method":"pause"'*|*'"method":"resume"'*)
+          echo "{\"id\":$id,\"result\":{\"seconds\":1.0}}"; continue ;; esac"#,
+    )
+    .unwrap();
+    assert!(set.svc.shoot_screen().is_none());
+    set.open().await;
+    let shown = || set.svc.shoot_screen().expect("a shoot is open");
+    assert_eq!(shown().now, ShootNow::GettingReady);
+    assert_eq!(
+        (shown().looks, shown().clips[0].filmed.is_some()),
+        (1, false)
+    );
+    let press = |button| set.svc.steer_shoot(button);
+    let until = async |ready: &dyn Fn() -> bool| {
+        for _ in 0..250 {
+            if ready() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("it never came");
+    };
+    let take = json!({ "step": "take", "clip": "Export it",
+        "actions": [{ "wait": "slow" }, { "click": "Export" }, { "wait": "slow" }] });
+
+    let (filmed, ()) = tokio::join!(set.send(take.clone()), async {
+        until(&|| shown().now == ShootNow::Filming).await;
+        press(ShootButton::Pause).await.unwrap();
+        until(&|| recorder.snapshot().paused).await;
+        assert_eq!(set.asked("click"), 0);
+        press(ShootButton::GoOn).await.unwrap();
+        until(&|| shown().doing == "Clicking “Export”").await;
+        until(&|| set.asked("click") == 1).await;
+        press(ShootButton::Again).await.unwrap();
+        until(&|| set.films() == 2).await;
+    });
+    assert_eq!(filmed.data["complete"], true, "{}", filmed.text);
+    assert_eq!((set.asked("click"), set.asked("goto")), (2, 1));
+    let clip = shown().clips[0].filmed.clone().expect("filmed");
+    assert_eq!(filmed.data["mediaId"], clip.0);
+    assert_eq!((shown().now, shown().wish), (ShootNow::GettingReady, None));
+
+    let (stopped, ()) = tokio::join!(set.send(take), async {
+        until(&|| set.films() == 3 && shown().now == ShootNow::Filming).await;
+        press(ShootButton::Stop).await.unwrap();
+    });
+    assert!(
+        stopped.text.contains("The person stopped filming")
+            && stopped.data["clips"][0]["src"] == filmed.data["src"],
+        "{}",
+        stopped.text
+    );
+    assert!(set.svc.shoot_screen().is_none() && !recorder.snapshot().active);
+
+    // With no step running, the agent's next answer says it.
+    set.open().await;
+    press(ShootButton::Stop).await.unwrap();
+    assert!(set.svc.shoot_screen().is_none());
+    let next = set.send(json!({ "step": "status" })).await;
+    assert!(next.text.contains("stopped filming"), "{}", next.text);
+}
+
+/// The person has the page alone until they press Done.
+#[tokio::test]
+async fn a_sign_in_waits_for_the_person() {
+    let set = Set::new("shoot-sign-in").await;
+    set.open().await;
+    let (seen, ()) = tokio::join!(set.send(json!({ "step": "sign_in" })), async {
+        while set.svc.shoot_screen().unwrap().now != ShootNow::SigningIn {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(set.asked("look"), 1, "kino reads nothing now");
+        set.svc.steer_shoot(ShootButton::SignedIn).await.unwrap();
+    });
+    assert!(seen.text.contains("is done with the page"), "{}", seen.text);
+    assert_eq!(set.asked("look"), 2);
+
+    // Done between two calls counts too: the page does not come back to the front.
+    let shoots = set.svc.shoots();
+    shoots.open.lock().await.as_mut().unwrap().signs_in = true;
+    let asked = set.asked("signIn");
+    set.send(json!({ "step": "sign_in" })).await;
+    let log = std::fs::read_to_string(set.ws.dir.join("browser.log")).unwrap();
+    assert_eq!(log.matches(r#""on":true"#).count(), 1);
+    assert!(set.asked("signIn") > asked);
 }
 
 #[tokio::test]

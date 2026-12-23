@@ -240,6 +240,19 @@ impl BrowserHelper {
         Ok(serde_json::from_value(answer["items"].take())?)
     }
 
+    /// On: the page comes to the front for the person alone, and every other call is refused. Off:
+    /// it goes back behind all windows.
+    pub async fn sign_in(&self, on: bool) -> Result<(), PlatformError> {
+        let params = json!({ "on": on });
+        self.session.call("signIn", params, None).await.map(drop)
+    }
+
+    /// Whether the person still has the page. Closing its window ends that too.
+    pub async fn signs_in(&self) -> Result<bool, PlatformError> {
+        let answer = self.session.call("signIn", json!({}), None).await?;
+        Ok(answer["on"] == true)
+    }
+
     /// Deletes a store's cookies and saved data. The page that uses it must be closed.
     pub async fn remove_store(&self, store: &str) -> Result<(), PlatformError> {
         let params = json!({ "store": store });

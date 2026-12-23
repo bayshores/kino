@@ -4,7 +4,10 @@
 use serde_json::{Value, json};
 
 use crate::shoot::{Clip, ClipState, Shoot, find_clip, waits};
-use crate::shoot_actions::{Action, Call, End, Page, Target, page_words, read_actions, rolls};
+use crate::shoot_actions::{
+    Action, Call, End, Page, Pause, Target, page_words, read_actions, rolls,
+};
+use crate::shoot_screen::{ShootNow, ShootWish, clips_shown};
 use crate::types::{AgentError, ToolResponse};
 
 /// A clip that runs longer ends by itself.
@@ -37,51 +40,38 @@ impl Shoot {
         if filmed.is_empty() {
             return Err(wrong("A take needs something to film after goto.".into()));
         }
-        let ready = tokio::select! {
-            ready = prepare(&mut self.page, call, before, filmed) => ready,
-            _ = call.dropped.cancelled() => Err(End::Dropped),
-        };
-        if let Err(end) = ready {
-            let why = match end {
-                End::Asks(mut answer) => {
-                    if waits(&answer) {
-                        answer.text.push_str(AGAIN);
+        // Filmed again, it begins on the page it began on.
+        let start = [Action::Goto {
+            to: self.page.url.clone(),
+        }];
+        let mut before = before;
+        let (film, done, end) = loop {
+            match self.film(call, &name, before, filmed).await? {
+                Ok((film, _, Some(End::Person(Pause::Again)))) => {
+                    self.drop_film(call, &film).await;
+                    if before.is_empty() {
+                        before = &start;
                     }
-                    return Ok(*answer);
                 }
-                End::Person(pause) => {
-                    let text = format!("The take did not start: {}.", pause.why());
-                    let data = json!({ "clip": name, "filmed": false });
-                    return Ok(ToolResponse::ok(data, text));
-                }
-                End::Failed(why) => why,
-                End::FilmOver | End::Dropped => "the call was dropped".into(),
-            };
-            return Err(wrong(format!("Nothing was filmed: {why}.")));
-        }
-
-        let recorder = call.svc.recorder();
-        let (svc, window) = (&call.svc, self.page.window);
-        let film = recorder
-            .film_window(svc, window, &name, &call.project, MOST_SECONDS)
-            .await?;
-        *svc.shoots().filming.lock().expect("filming") = Some(film.clone());
-        let (done, end) = tokio::select! {
-            played = roll(&mut self.page, call, filmed, &film, self.hold) => played,
-            _ = call.dropped.cancelled() => (0, Some(End::Dropped)),
+                Ok(played) => break played,
+                Err(end) => return not_filmed(&name, end),
+            }
         };
+        let recorder = call.svc.recorder();
+        let svc = &call.svc;
         // The part filmed until the person spoke is kept. Anything else that went wrong is not.
         let part = matches!(end, Some(End::Person(_) | End::FilmOver));
         let saved = match &end {
+            Some(End::Person(Pause::Stop)) => None,
             None | Some(End::Person(_) | End::FilmOver) => {
                 Some(recorder.end_film(svc, &film).await)
             }
             Some(End::Failed(_) | End::Asks(_) | End::Dropped) => None,
         };
-        if !matches!(saved, Some(Ok(_))) {
-            recorder.throw_away(svc, &film).await;
+        match &saved {
+            Some(Ok(_)) => self.camera_off(call),
+            _ => self.drop_film(call, &film).await,
         }
-        *svc.shoots().filming.lock().expect("filming") = None;
         let count = format!("{done} of {} actions", filmed.len());
         let ((mut data, told), end) = match (saved, end) {
             (Some(saved), end) => (saved?, end),
@@ -98,6 +88,7 @@ impl Shoot {
             (None, end) => {
                 let why = match end {
                     Some(End::Failed(why)) => why,
+                    Some(End::Person(pause)) => pause.why().into(),
                     _ => "the call was dropped".into(),
                 };
                 let at = filmed
@@ -133,6 +124,8 @@ impl Shoot {
         for note in self.page.notes.drain(..) {
             text.push_str(&format!("\n{note}"));
         }
+        let clips = clips_shown(&self.clips);
+        svc.show_shoot(|screen| screen.clips = clips);
         let planned = |clip: &&Clip| matches!(clip.state, ClipState::Planned);
         let left: Vec<&str> = (self.clips.iter().filter(planned))
             .map(|clip| clip.name.as_str())
@@ -143,6 +136,77 @@ impl Shoot {
         });
         Ok(ToolResponse::ok(data, text))
     }
+
+    /// Films the actions once. The inner error is what kept the camera off.
+    async fn film(
+        &mut self,
+        call: &Call,
+        name: &str,
+        before: &[Action],
+        filmed: &[Action],
+    ) -> Result<Result<Played, End>, AgentError> {
+        let ready = tokio::select! {
+            ready = prepare(&mut self.page, call, before, filmed) => ready,
+            _ = call.dropped.cancelled() => Err(End::Dropped),
+        };
+        if let Err(end) = ready {
+            return Ok(Err(end));
+        }
+        let (svc, window) = (&call.svc, self.page.window);
+        let film = (svc.recorder())
+            .film_window(svc, window, name, &call.project, MOST_SECONDS)
+            .await?;
+        *svc.shoots().filming.lock().expect("filming") = Some(film.clone());
+        svc.show_shoot(|screen| {
+            screen.now = ShootNow::Filming;
+            screen.clip = Some(name.into());
+        });
+        let (done, end) = tokio::select! {
+            played = roll(&mut self.page, call, filmed, &film, self.hold) => played,
+            _ = call.dropped.cancelled() => (0, Some(End::Dropped)),
+        };
+        Ok(Ok((film, done, end)))
+    }
+
+    fn camera_off(&self, call: &Call) {
+        *call.svc.shoots().filming.lock().expect("filming") = None;
+        call.svc.show_shoot(|screen| {
+            screen.now = ShootNow::GettingReady;
+            screen.clip = None;
+            screen.aim = None;
+            if screen.wish == Some(ShootWish::Again) {
+                screen.wish = None;
+            }
+        });
+    }
+
+    async fn drop_film(&self, call: &Call, film: &str) {
+        call.svc.recorder().throw_away(&call.svc, film).await;
+        self.camera_off(call);
+    }
+}
+
+/// The recording, how many actions were done and why they ended early.
+type Played = (String, usize, Option<End>);
+
+/// The answer of a take whose camera never started.
+fn not_filmed(name: &str, end: End) -> Result<ToolResponse, AgentError> {
+    let why = match end {
+        End::Asks(mut answer) => {
+            if waits(&answer) {
+                answer.text.push_str(AGAIN);
+            }
+            return Ok(*answer);
+        }
+        End::Person(pause) => {
+            let text = format!("The take did not start: {}.", pause.why());
+            let data = json!({ "clip": name, "filmed": false });
+            return Ok(ToolResponse::ok(data, text));
+        }
+        End::Failed(why) => why,
+        End::FilmOver | End::Dropped => "the call was dropped".into(),
+    };
+    Err(wrong(format!("Nothing was filmed: {why}.")))
 }
 
 /// Makes this the clip's film. The one before waits for wrap.
@@ -217,11 +281,18 @@ async fn roll(
     if let Err(end) = starts(call, film).await {
         return (0, Some(end));
     }
-    let played = page.play(call, actions, Some(film)).await;
-    if played.1.is_none() {
-        tokio::time::sleep(hold).await;
+    let (done, end) = page.play(call, actions, Some(film)).await;
+    if end.is_some() {
+        return (done, end);
     }
-    played
+    tokio::time::sleep(hold).await;
+    // A button pressed since the last action began.
+    let end = match call.svc.shoot_wish() {
+        Some(ShootWish::Again) => Some(End::Person(Pause::Again)),
+        Some(ShootWish::Stop) => Some(End::Person(Pause::Stop)),
+        Some(ShootWish::Pause) | None => None,
+    };
+    (done, end)
 }
 
 /// Whether the recording rolls and gets pictures.

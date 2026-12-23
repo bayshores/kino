@@ -6,12 +6,12 @@
 //   kino-browser --version
 //
 // Lines in: {"id":1,"method":"open","params":{...}}. Lines out: {"id":1,"result":{...}} or
-// {"id":1,"error":{"message":"..."}}, and at any time {"event":"ready"|"crashed"|"signInClosed"}.
+// {"id":1,"error":{"message":"..."}}, and at any time {"event":"ready"|"crashed"}.
 // Positions are page points: from the top left of the page's window, at zoom 1. A click presses
 // only the thing that look or find gave that number and name, wherever it has moved by then.
 //
 //   open {store, url, allow?, width?, height?}   goto {url}   back   reload   close
-//   allow {origins}   removeStore {store}   signIn {on}
+//   allow {origins}   removeStore {store}   signIn {on?}
 //   look {path, maxWidth?}   find {name, kind?}|{n}   presses {key, mods?}
 //   move {x, y, ms?}   click {n, name, words?}   type {text, msPerKey?}   key {key, mods?, presses?}
 //   scroll {dy, ms?, x?, y?}   select {n|name, value}   wait {ms}|{text, limit?}|{quiet, limit?}
@@ -451,10 +451,13 @@ final class Browser: NSObject {
     case "allow": allowed = try origins(params.values["origins"]); return [:]
     case "removeStore": try await removeStore(params.store()); return [:]
     case "signIn":
-      guard let on = params.values["on"] as? Bool else { throw Refusal("signIn needs on: true or false.") }
       _ = try page()
-      signIn(on)
-      return on ? [:] : answer()
+      if let on = params.values["on"] as? Bool {
+        signIn(on)
+        // WebKit writes the cookies of a sign-in a moment later. A page closed before loses them.
+        if !on { await pause(2) }
+      }
+      return ["on": signingIn]
     default: break
     }
 
@@ -999,10 +1002,7 @@ extension Browser: WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandlerWit
 
   /// The person closed the sign-in window: the page goes back behind everything, still open.
   func windowShouldClose(_ window: NSWindow) -> Bool {
-    if signingIn {
-      signIn(false)
-      writeLine(["event": "signInClosed"])
-    }
+    signIn(false)
     return false
   }
 }

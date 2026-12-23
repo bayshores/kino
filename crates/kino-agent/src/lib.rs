@@ -182,6 +182,7 @@ mod shoot;
 mod shoot_actions;
 mod shoot_op;
 mod shoot_press;
+mod shoot_screen;
 mod shoot_store;
 mod shoot_take;
 mod shot_fix_ops;
@@ -245,6 +246,7 @@ use kino_store::{
 use serde_json::Value;
 use tokio::sync::{Mutex, RwLock, broadcast};
 
+pub use shoot_screen::{ShootButton, ShootClip, ShootHand, ShootNow, ShootScreen, ShootWish};
 pub use types::{AgentError, CallerContext, ServiceConfig, ToolResponse, ToolVerb};
 
 /// Default window (ms) during which a dashboard read counts as an active viewer.

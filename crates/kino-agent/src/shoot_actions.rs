@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use kino_platform::browser::{
     BrowserAction, BrowserAnswer, BrowserClick, BrowserDialogKind, BrowserHelper, BrowserItem,
@@ -18,12 +19,15 @@ use crate::approvals::{ask, is_gated};
 use crate::record_ask::{cannot_ask, person_says};
 use crate::recorder::Film;
 use crate::shoot_press::{Press, is_risky, risky_item, risky_key};
+use crate::shoot_screen::{ShootHand, ShootWish};
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
 const MOST_ACTIONS: usize = 40;
 const MOST_TEXT: usize = 2000;
 /// The longest wait one action may ask for.
 const LONGEST_WAIT_MS: f64 = 10_000.0;
+/// A pause longer than this ends the actions, so that the agent's call does not hang.
+const LONGEST_PAUSE: Duration = Duration::from_secs(120);
 /// Characters of a page's names in one answer.
 const PAGE_CHARS: usize = 3000;
 /// Inbox lines kino writes itself. Every other line is the person's, and ends the actions.
@@ -46,7 +50,10 @@ impl Call {
     }
 
     /// Why the actions have to end here, if the person wants something.
-    async fn person_waits(&self) -> Result<Option<Pause>, AgentError> {
+    pub(crate) async fn person_waits(&self) -> Result<Option<Pause>, AgentError> {
+        if self.svc.shoot_wish() == Some(ShootWish::Stop) {
+            return Ok(Some(Pause::Stop));
+        }
         if self.svc.dashboard_state().hold().on {
             return Ok(Some(Pause::Hold));
         }
@@ -55,6 +62,35 @@ impl Call {
             |line: &Value| (line["kind"].as_str()).is_some_and(|kind| KINO_SAYS.contains(&kind));
         let wrote = state.inbox.iter().any(|line| !from_kino(line));
         Ok(wrote.then_some(Pause::Words))
+    }
+
+    /// The same between two actions. It stands still, with the camera off, while the person
+    /// pauses.
+    async fn may_go_on(&self, film: Option<&str>) -> Result<Option<Pause>, AgentError> {
+        let recorder = self.svc.recorder();
+        let mut since: Option<Instant> = None;
+        loop {
+            let wants = match self.svc.shoot_wish() {
+                Some(ShootWish::Again) if film.is_some() => Some(Pause::Again),
+                _ => self.person_waits().await?,
+            };
+            let paused = self.svc.shoot_wish() == Some(ShootWish::Pause);
+            if wants.is_some() || !paused {
+                if let (Some(_), None, Some(film)) = (since, wants, film) {
+                    recorder.hold_film(&self.svc, film, false).await?;
+                }
+                return Ok(wants);
+            }
+            if since.is_none()
+                && let Some(film) = film
+            {
+                recorder.hold_film(&self.svc, film, true).await?;
+            }
+            if since.get_or_insert_with(Instant::now).elapsed() > LONGEST_PAUSE {
+                return Ok(Some(Pause::Film));
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
     }
 
     /// `None` when the person allowed this press. With `spend` the yes is used up by it.
@@ -186,6 +222,24 @@ impl Action {
         }
     }
 
+    /// The words the person reads while it happens.
+    fn doing(&self) -> String {
+        let quoted = |verb: &str, name: &str| format!("{verb} “{}”", page_words(name, 60));
+        match self {
+            Self::Click { on, .. } => match on {
+                Target::Name(name) => quoted("Clicking", name),
+                Target::Number(_) => "Clicking".into(),
+            },
+            Self::Hover { name } => quoted("Pointing at", name),
+            Self::Type { .. } => "Typing".into(),
+            Self::Key { key, .. } => format!("Pressing {key}"),
+            Self::Scroll { .. } => "Scrolling".into(),
+            Self::Goto { to } => format!("Opening {}", page_words(to, 60)),
+            Self::WaitMs(_) | Self::WaitText(_) => "Waiting for the page".into(),
+            Self::Select { value, .. } => quoted("Choosing", value),
+        }
+    }
+
     /// Whether another page, or another part of it, can be in view after it.
     fn moves_on(&self) -> bool {
         matches!(
@@ -257,8 +311,12 @@ pub(crate) fn read_actions(options: &Value, names_only: bool) -> Result<Vec<Acti
 pub(crate) enum Pause {
     Words,
     Hold,
-    /// They paused the recording.
+    /// They paused the recording, and it stayed paused.
     Film,
+    /// They want this clip from its start again. kino does that by itself.
+    Again,
+    /// They pressed Stop filming. The shoot ends.
+    Stop,
 }
 
 impl Pause {
@@ -269,6 +327,8 @@ impl Pause {
                 "the person holds this video, so nothing may change now. Wait until they let go"
             }
             Self::Film => "the person paused the recording. Ask them before you film again",
+            Self::Again => "the person wants this clip filmed again",
+            Self::Stop => "the person stopped filming",
         }
     }
 }
@@ -464,9 +524,13 @@ impl Page {
         if call.dropped.is_canceled() {
             return Err(End::Dropped);
         }
-        if let Some(pause) = call.person_waits().await? {
+        if let Some(pause) = call.may_go_on(film).await? {
             return Err(End::Person(pause));
         }
+        call.svc.show_shoot(|screen| {
+            screen.doing = action.doing();
+            screen.aim = None;
+        });
         self.tell(call, film, &[]).await?;
         let request = match action {
             Action::Click { on, risky } => {
@@ -606,6 +670,10 @@ impl Page {
         let (x, y) = center(item);
         let far = (x - self.hand.0).hypot(y - self.hand.1);
         let ms = (200.0 + far * 0.6).min(900.0);
+        call.svc.show_shoot(|screen| {
+            screen.hand = ShootHand { to: (x, y), ms };
+            screen.aim = Some(item.area);
+        });
         self.act(call, &BrowserAction::Move { x, y, ms }, film)
             .await?;
         self.hand = (x, y);

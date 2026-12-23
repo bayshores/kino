@@ -124,6 +124,28 @@ impl Recorder {
         Ok(state.film(id))
     }
 
+    /// Pauses the take, or lets it go on. A take that is over stays over.
+    pub(crate) async fn hold_film(
+        &self,
+        svc: &AgentService,
+        id: &str,
+        on: bool,
+    ) -> Result<(), AgentError> {
+        let mut guard = self.state.lock().await;
+        let state = &mut *guard;
+        self.finish_if_stopped(state, svc).await;
+        let method = if on { "pause" } else { "resume" };
+        let held = self.film_call(state, svc, id, method, json!({})).await?;
+        if let Some(active) = state.active.as_mut().filter(|_| held.is_some()) {
+            let now = std::time::Instant::now();
+            match on {
+                true => active.pause(now),
+                false => active.resume(now),
+            }
+        }
+        Ok(())
+    }
+
     /// How long the take is by now. `None` when it is over.
     pub(crate) async fn film_seconds(
         &self,

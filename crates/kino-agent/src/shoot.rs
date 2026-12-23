@@ -1,4 +1,4 @@
-//! Filming a web page (`project {action:"record"}`, steps shoot, look, do, take and wrap): kino
+//! Filming a web page (`project {action:"record"}`, steps shoot, look, do, take, sign_in and wrap): kino
 //! opens the page in its own browser behind all windows, tries things with the camera off, then
 //! films one clip from a finished list of actions (shoot_take.rs).
 //!
@@ -26,12 +26,15 @@ use crate::record_ask::person_says;
 use crate::shoot_actions::{
     Call, End, Page, origin_of, page_words, read_actions, refusal, site_of,
 };
+use crate::shoot_screen::{ShootHand, ShootNow, ShootScreen, ShootWish, clips_shown};
 use crate::shoot_store;
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
 const MOST_CLIPS: usize = 12;
 /// A shoot nobody used for this long ends by itself.
 const SILENCE: Duration = Duration::from_secs(600);
+/// How long one call waits for the person to sign in. Agent apps give up on longer calls.
+const SIGN_IN_WAIT: Duration = Duration::from_secs(50);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Step {
@@ -39,14 +42,16 @@ pub(crate) enum Step {
     Look,
     Do,
     Take,
+    SignIn,
     Wrap,
 }
 
-pub(crate) const STEPS: [(&str, Step); 5] = [
+pub(crate) const STEPS: [(&str, Step); 6] = [
     ("shoot", Step::Shoot),
     ("look", Step::Look),
     ("do", Step::Do),
     ("take", Step::Take),
+    ("sign_in", Step::SignIn),
     ("wrap", Step::Wrap),
 ];
 
@@ -80,7 +85,9 @@ impl Default for Setup {
 /// The one shoot of this kino.
 #[derive(Default)]
 pub(crate) struct Shoots {
-    open: Arc<Mutex<Option<Shoot>>>,
+    pub(crate) open: Arc<Mutex<Option<Shoot>>>,
+    /// What the app shows of it (shoot_screen.rs).
+    pub(crate) screen: StdMutex<Option<ShootScreen>>,
     setup: StdMutex<Setup>,
     /// The recording a take runs now, for when that take ends in a panic.
     pub(crate) filming: StdMutex<Option<String>>,
@@ -90,14 +97,16 @@ pub(crate) struct Shoots {
 
 pub(crate) struct Shoot {
     id: String,
-    project: String,
+    pub(crate) project: String,
     /// The addresses the person allowed. The page cannot leave them.
-    origins: Vec<String>,
+    pub(crate) origins: Vec<String>,
     /// The page's cookies and saved data, deleted when the shoot ends (shoot_store.rs).
     store: String,
     pub(crate) page: Page,
     pub(crate) clips: Vec<Clip>,
     pub(crate) hold: Duration,
+    /// A sign_in answered before the person was done.
+    signs_in: bool,
     last_used: Instant,
 }
 
@@ -113,7 +122,7 @@ pub(crate) enum ClipState {
     Filmed { media_id: String, seconds: f64 },
 }
 
-fn wrong(message: impl Into<String>) -> AgentError {
+pub(crate) fn wrong(message: impl Into<String>) -> AgentError {
     AgentError::InvalidInput(message.into())
 }
 
@@ -176,6 +185,11 @@ pub(crate) async fn step(
     };
     let work = tokio::spawn(async move {
         let answer = run(&call, step, &mut open).await;
+        if call.svc.shoot_wish() == Some(ShootWish::Stop)
+            && let Some(shoot) = open.take()
+        {
+            return Ok(shoot.stopped_by_person(&call.svc).await);
+        }
         let gone = match open.as_mut() {
             Some(shoot) => {
                 shoot.last_used = Instant::now();
@@ -236,6 +250,7 @@ async fn run(call: &Call, step: Step, open: &mut Open) -> Result<ToolResponse, A
     match step {
         Step::Look => shoot.look(call, String::new()).await,
         Step::Take => shoot.take(call, options).await,
+        Step::SignIn => shoot.sign_in(call).await,
         _ => shoot.explore(call, options).await,
     }
 }
@@ -302,7 +317,7 @@ async fn begin(call: &Call, options: &Value, open: &mut Open) -> Result<ToolResp
         }
     };
     if !origins.contains(&origin) {
-        origins.push(origin);
+        origins.push(origin.clone());
     }
     for name in names {
         find_clip(&mut clips, &name);
@@ -327,9 +342,28 @@ async fn begin(call: &Call, options: &Value, open: &mut Open) -> Result<ToolResp
         page,
         clips,
         hold: setup.hold,
+        signs_in: false,
         last_used: Instant::now(),
     };
     shoot_store::remember(&call.svc, &store)?;
+    call.svc.set_shoot_screen(Some(ShootScreen {
+        project: call.project.clone(),
+        url: url.to_string(),
+        size,
+        now: ShootNow::GettingReady,
+        wish: None,
+        clip: None,
+        clips: clips_shown(&shoot.clips),
+        doing: format!("Opening {site}"),
+        hand: ShootHand {
+            to: shoot.page.hand,
+            ms: 0.0,
+        },
+        aim: None,
+        picture: shoot.picture(&call.svc),
+        looks: 0,
+        browser: browser.clone(),
+    }));
     let request = BrowserOpen {
         store,
         url: url.into(),
@@ -513,6 +547,10 @@ impl Shoot {
             .await
             .map_err(|error| wrong(format!("{}.", refusal(&error))))?;
         let mut text = vec![said];
+        call.svc.show_shoot(|screen| {
+            screen.url.clone_from(&page.url);
+            screen.looks += 1;
+        });
         text.append(&mut page.notes);
         text.push(seen);
         text.retain(|line| !line.is_empty());
@@ -520,6 +558,46 @@ impl Shoot {
         let mut answer = ToolResponse::ok(data, text.join("\n"));
         crate::look::attach_pictures(&mut answer, &call.input)?;
         Ok(answer)
+    }
+
+    /// sign_in: gives the page to the person until they press Done or close its window. kino reads
+    /// and films nothing meanwhile.
+    async fn sign_in(&mut self, call: &Call) -> Result<ToolResponse, AgentError> {
+        let browser = self.page.browser.clone();
+        let failed = |error| wrong(format!("{}.", refusal(&error)));
+        // Sent again to wait on, it does not bring back a page the person is done with.
+        if !self.signs_in {
+            browser.sign_in(true).await.map_err(failed)?;
+            self.signs_in = true;
+            call.svc.show_shoot(|screen| {
+                screen.now = ShootNow::SigningIn;
+                screen.aim = None;
+            });
+        }
+        let since = Instant::now();
+        while browser.signs_in().await.map_err(failed)? {
+            if call.dropped.is_canceled() {
+                return Err(wrong("The call was dropped."));
+            }
+            let pause = call.person_waits().await?;
+            if pause.is_some() || since.elapsed() > SIGN_IN_WAIT {
+                let why = match pause {
+                    Some(pause) => format!(" Also: {}.", pause.why()),
+                    None => String::new(),
+                };
+                let text = format!(
+                    "The person is still signing in, in kino's browser in front of them.{why} Tell them to press Done when they are in, then send sign_in again to wait on."
+                );
+                return Ok(ToolResponse::ok(json!({ "status": "signing_in" }), text));
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        // Also when they closed the window: this waits until the cookies are kept.
+        browser.sign_in(false).await.map_err(failed)?;
+        self.signs_in = false;
+        (call.svc).show_shoot(|screen| screen.now = ShootNow::GettingReady);
+        let said = "The person is done with the page. Look whether they are signed in.";
+        self.look(call, said.into()).await
     }
 
     /// One picture file for a shoot, replaced by the next look and deleted at the end.
@@ -577,6 +655,7 @@ impl Shoot {
 
     /// Closes the page, forgets its cookies, and deletes the older takes nothing uses.
     async fn close(self, svc: &AgentService) {
+        svc.set_shoot_screen(None);
         let browser = &self.page.browser;
         browser.close().await;
         // A page's store can only go once the page is closed. This starts the helper once more.
@@ -597,7 +676,7 @@ impl Shoot {
     }
 
     /// wrap: closes the page and lists the clips.
-    async fn wrap(self, svc: &AgentService) -> ToolResponse {
+    pub(crate) async fn wrap(self, svc: &AgentService) -> ToolResponse {
         let mut lines = Vec::new();
         let mut clips = Vec::new();
         for clip in &self.clips {
