@@ -130,12 +130,6 @@ pub enum ServerError {
     Other(String),
 }
 
-/// Build the Axum router backed by `service` and `config`.
-pub fn build_router(service: Arc<AgentService>, config: ServerConfig) -> Router {
-    let state = ServerState::new(service, config);
-    build_api_router(state)
-}
-
 /// Build the Axum router and return both the router and its shared [`ServerState`].
 pub fn build_router_with_state(
     service: Arc<AgentService>,

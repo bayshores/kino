@@ -16,7 +16,7 @@ use lru::LruCache;
 use serde::{Deserialize, Serialize};
 
 use crate::RenderError;
-use crate::ffmpeg_pipe::{FrameRenderer, RgbaFrameBuffer};
+use crate::ffmpeg_pipe::{FrameRenderer, RgbaFrameBuffer, move_into_place};
 
 /// Default maximum frames retained in a GIF decoder's RGBA LRU ring.
 pub const DEFAULT_GIF_LRU_FRAMES: usize = 32;
@@ -490,7 +490,7 @@ where
         return Err(err);
     }
 
-    fs::rename(&tmp_path, output_path)?;
+    move_into_place(&tmp_path, output_path)?;
     let size_bytes = fs::metadata(output_path).map(|m| m.len()).unwrap_or(0);
     Ok(GifEncodeStats {
         output_path: Some(output_path.to_path_buf()),

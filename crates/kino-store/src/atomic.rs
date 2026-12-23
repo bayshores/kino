@@ -105,13 +105,16 @@ pub fn sync_dir_handle(handle: &File) -> io::Result<()> {
 
 // Saving a whole file. Nobody ever reads half of one: the bytes go to a temporary file with a name
 // of its own beside the target, which is then renamed over the target. Never write that by hand
-// (`every_save_goes_through_this_file` below fails). Pick by who owns the folder:
+// (scripts/code-health.py finds every other fs::rename). Pick by who owns the folder:
 //
 // | function                | folder                | survives a power cut | for                 |
 // | ----------------------- | --------------------- | -------------------- | ------------------- |
 // | [`write_atomic`]        | kino's own (`0o700`)  | yes                  | what people made    |
 // | [`write_atomic_fast`]   | kino's own (`0o700`)  | no                   | caches, bookkeeping |
 // | [`write_atomic_shared`] | the person's, as it is | yes                 | configs, exports    |
+//
+// Something another program made (a render, a download) is finished already and only needs its
+// name: [`move_into_place`], or [`replace_folder`] when an older folder may have that name.
 
 /// Saves `bytes` as `target` in one of kino's own folders: the folder is made private (`0o700`),
 /// the file is `0o600`, and both are on the disk before this returns.
@@ -167,6 +170,42 @@ pub fn write_atomic_shared(
     })
 }
 
+/// Gives a finished file, link or folder its real name in one step. A file or link that had the
+/// name is replaced; a folder with anything in it is not, that fails. When it fails, `finished` is
+/// deleted, so nothing half-made stays behind. Both must be on the same disk.
+pub fn move_into_place(finished: &Path, target: &Path) -> io::Result<()> {
+    fs::rename(finished, target).inspect_err(|_| remove_any(finished))
+}
+
+/// [`move_into_place`] for a folder that may replace an older one. The old one (a folder, a file or
+/// a link) is only set aside until the new one has its name, and comes back when that fails.
+pub fn replace_folder(finished: &Path, target: &Path) -> io::Result<()> {
+    let old = target.with_file_name(format!(".old-{}", Uuid::new_v4()));
+    let had_old = match fs::rename(target, &old) {
+        Ok(()) => true,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => false,
+        Err(err) => {
+            remove_any(finished);
+            return Err(err);
+        }
+    };
+    let moved = move_into_place(finished, target);
+    if had_old {
+        match &moved {
+            Ok(()) => remove_any(&old),
+            Err(_) => fs::rename(&old, target)?,
+        }
+    }
+    moved
+}
+
+/// Deletes a file, a link (not what it points to) or a folder, as far as that is possible.
+fn remove_any(path: &Path) {
+    if fs::remove_file(path).is_err() {
+        let _ = fs::remove_dir_all(path);
+    }
+}
+
 fn parent_of(target: &Path) -> io::Result<&Path> {
     target.parent().ok_or_else(|| {
         io::Error::new(
@@ -178,7 +217,7 @@ fn parent_of(target: &Path) -> io::Result<&Path> {
 
 /// The one save: a new temporary file (`O_EXCL`, `O_NOFOLLOW`) beside `target`, filled, renamed
 /// over it, and removed when any step fails.
-fn save(
+pub(crate) fn save(
     target: &Path,
     mode: u32,
     sync: bool,
@@ -477,45 +516,45 @@ impl<K: Eq + Hash + Clone, V> LruMap<K, V> {
 mod tests {
     use super::*;
 
-    /// Files that may call `fs::rename`, because they MOVE something finished (a rendered clip, a
-    /// download, a folder) or save once and never replace. A new save uses the functions above.
-    const MOVES: &[&str] = &[
-        "kino-store/src/atomic.rs",
-        // Writes each revision once, and never over another.
-        "kino-store/src/history.rs",
-        "kino-server/src/stage_themes.rs",
-        "kino-agent/src/connections.rs",
-        "kino-agent/src/depth_file.rs",
-        "kino-agent/src/inspire_sounds.rs",
-        "kino-agent/src/local_models.rs",
-        "kino-agent/src/look.rs",
-        "kino-agent/src/ref_fetch.rs",
-        // The strips folder of a reference, renamed into place whole.
-        "kino-agent/src/references.rs",
-        "kino-agent/src/render.rs",
-        "kino-agent/src/setup.rs",
-        "kino-agent/src/soundtrack_finder.rs",
-        "kino-agent/src/transcripts.rs",
-        "kino-agent/src/voice_cache.rs",
-    ];
-
     #[test]
-    fn every_save_goes_through_this_file() {
-        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        for name in ["store", "agent", "ml", "audio", "mcp", "cli", "server"] {
-            let folder = format!("kino-{name}/src");
-            for entry in fs::read_dir(crates.join(&folder)).unwrap().flatten() {
-                let file = format!("{folder}/{}", entry.file_name().to_string_lossy());
-                if !file.ends_with(".rs") || MOVES.contains(&file.as_str()) {
-                    continue;
-                }
-                assert!(
-                    !fs::read_to_string(entry.path())
-                        .unwrap()
-                        .contains("fs::rename("),
-                    "{file} saves by hand: use kino_store::atomic (or add it to MOVES when it moves a finished file)"
-                );
-            }
-        }
+    fn finished_work_gets_its_name_or_leaves_nothing_behind() {
+        let root = std::env::temp_dir().join(format!("kino-place-{}", Uuid::new_v4()));
+        let folder = |name: &str, text: &str| {
+            let path = root.join(name);
+            fs::create_dir_all(&path).unwrap();
+            fs::write(path.join("text"), text).unwrap();
+            path
+        };
+        let names = || {
+            let mut names: Vec<_> = (fs::read_dir(&root).unwrap().flatten())
+                .map(|entry| entry.file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+        let pack = folder("pack", "old");
+        let clip = root.join("clip.part");
+
+        // A folder in use keeps its name, and the file that wanted it is gone.
+        fs::write(&clip, "clip").unwrap();
+        assert!(move_into_place(&clip, &pack).is_err());
+        assert_eq!(names(), ["pack"]);
+        // A new folder takes the name of the old one.
+        replace_folder(&folder("pack.new", "new"), &pack).unwrap();
+        assert_eq!(fs::read_to_string(pack.join("text")).unwrap(), "new");
+        assert_eq!(names(), ["pack"]);
+        // When the new one cannot come, the old one is still there.
+        assert!(replace_folder(&root.join("missing"), &pack).is_err());
+        assert_eq!(fs::read_to_string(pack.join("text")).unwrap(), "new");
+        assert_eq!(names(), ["pack"]);
+        // A link is replaced itself; what it points to stays.
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&pack, &link).unwrap();
+        replace_folder(&folder("link.new", "own"), &link).unwrap();
+        assert_eq!(fs::read_to_string(link.join("text")).unwrap(), "own");
+        assert_eq!(fs::read_to_string(pack.join("text")).unwrap(), "new");
+        assert_eq!(names(), ["link", "pack"]);
+
+        fs::remove_dir_all(root).unwrap();
     }
 }

@@ -505,7 +505,8 @@ pub(crate) fn fetch_clip(
             .ok_or("yt-dlp downloaded nothing.")?;
         let ext = file.extension().map(|e| e.to_string_lossy().into_owned());
         let kept = dir.join(format!("{video_id}.{}", ext.unwrap_or_default()));
-        fs::rename(&file, &kept).map_err(|e| format!("its copy could not be kept: {e}"))?;
+        kino_store::atomic::move_into_place(&file, &kept)
+            .map_err(|e| format!("its copy could not be kept: {e}"))?;
         Ok((kept, page_in(&printed, video_id)))
     });
     let _ = fs::remove_dir_all(&work);

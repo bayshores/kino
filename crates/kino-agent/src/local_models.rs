@@ -260,7 +260,7 @@ fn install(archive: &Path, release: &OnnxRuntimeRelease, folder: &Path) -> Resul
         {
             return Err("ONNX Runtime was not the file kino expects, so it was not kept".into());
         }
-        std::fs::rename(&library, folder.join(ORT_DYLIB_FILENAME)).map_err(io)
+        kino_store::atomic::move_into_place(&library, &folder.join(ORT_DYLIB_FILENAME)).map_err(io)
     })();
     let _ = std::fs::remove_file(&library);
     done

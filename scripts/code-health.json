@@ -1,34 +1,9 @@
 {
  "about": "Known problems, checked by scripts/code-health.py. Lower with --update. Raise by hand only, with a sentence under why.",
  "banned": {
-  "allow_dead_code": {
-   "crates/kino-agent/src/font_catalog.rs": 1,
-   "crates/kino-agent/src/look_frames.rs": 1,
-   "crates/kino-agent/src/sound_rank.rs": 1,
-   "crates/kino-anim/src/components.rs": 1,
-   "crates/kino-ops/src/helpers.rs": 1,
-   "crates/kino-quality/src/check_view.rs": 2
-  },
+  "allow_dead_code": {},
   "fs_rename": {
-   "crates/kino-agent/src/connections.rs": 1,
-   "crates/kino-agent/src/depth_file.rs": 1,
-   "crates/kino-agent/src/inspire_sounds.rs": 1,
-   "crates/kino-agent/src/local_models.rs": 1,
-   "crates/kino-agent/src/look.rs": 1,
-   "crates/kino-agent/src/ref_fetch.rs": 1,
-   "crates/kino-agent/src/references.rs": 1,
-   "crates/kino-agent/src/render.rs": 1,
-   "crates/kino-agent/src/setup.rs": 1,
-   "crates/kino-agent/src/soundtrack_finder.rs": 1,
-   "crates/kino-agent/src/transcripts.rs": 1,
-   "crates/kino-agent/src/voice_cache.rs": 1,
-   "crates/kino-render-gpu/src/export.rs": 1,
-   "crates/kino-render-gpu/src/ffmpeg_pipe.rs": 2,
-   "crates/kino-render-gpu/src/gif_codec.rs": 1,
-   "crates/kino-render-gpu/src/look.rs": 2,
-   "crates/kino-render-gpu/src/zip_export.rs": 1,
-   "crates/kino-server/src/stage_themes.rs": 3,
-   "crates/kino-store/src/history.rs": 1
+   "crates/kino-render-gpu/src/ffmpeg_pipe.rs": 1
   },
   "own_hex_color_reader": {},
   "own_project_or_scene_finder": {}

@@ -856,7 +856,7 @@ async fn ensure_watch_video(
                 "Could not render watch video: {err}"
             )));
         }
-        fs::rename(&tmp, &out_bg)?;
+        kino_store::atomic::move_into_place(&tmp, &out_bg)?;
         let pruner = CachePruner::new(&data_dir_bg);
         let now_ms = Utc::now().timestamp_millis().max(0) as u64;
         let _ = pruner.prune_look(None, None, now_ms);

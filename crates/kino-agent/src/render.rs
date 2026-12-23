@@ -3093,7 +3093,7 @@ pub(crate) fn level_stretch(
         Ok(out) => return failed(String::from_utf8_lossy(&out.stderr).trim().to_string()),
         Err(e) => return failed(e.to_string()),
     }
-    fs::rename(&remuxed, clip).map_err(|e| e.to_string())?;
+    kino_store::atomic::move_into_place(&remuxed, clip).map_err(|e| e.to_string())?;
     Ok(leveled)
 }
 

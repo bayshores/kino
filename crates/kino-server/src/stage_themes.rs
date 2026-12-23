@@ -16,7 +16,7 @@ use kino_schema::{
     CURATED_PACK_REGISTRY, CURATED_STAGE_PACKS, STAGE_PACK_MAX_BYTES, STAGE_PACK_MAX_FILES,
     StageThemeManifest, builtin_stage_themes, is_valid_stage_id, validate_stage_theme_manifest,
 };
-use kino_store::ensure_private_dir;
+use kino_store::atomic::{ensure_private_dir, replace_folder};
 use regex_lite::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -402,26 +402,8 @@ impl StageThemeManager {
         }
 
         let final_dir = themes_root.join(&manifest.id);
-        let backup_dir = themes_root.join(format!(".backup-{}", Uuid::new_v4()));
-        let had_existing = fs::symlink_metadata(&final_dir).is_ok();
-        if had_existing && let Err(err) = fs::rename(&final_dir, &backup_dir) {
-            let _ = fs::remove_dir_all(&staging_dir);
-            return Err(ApiError::internal(format!(
-                "Failed to replace existing stage theme: {err}"
-            )));
-        }
-        if let Err(err) = fs::rename(&staging_dir, &final_dir) {
-            if had_existing {
-                let _ = fs::rename(&backup_dir, &final_dir);
-            }
-            let _ = fs::remove_dir_all(&staging_dir);
-            return Err(ApiError::internal(format!(
-                "Failed to install stage theme: {err}"
-            )));
-        }
-        if had_existing {
-            let _ = fs::remove_dir_all(&backup_dir);
-        }
+        replace_folder(&staging_dir, &final_dir)
+            .map_err(|err| ApiError::internal(format!("Failed to install stage theme: {err}")))?;
 
         Ok(build_theme_view(
             &manifest,

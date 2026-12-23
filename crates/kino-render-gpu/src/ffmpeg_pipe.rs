@@ -317,6 +317,11 @@ impl AudioMuxInput {
     }
 }
 
+/// Gives a finished file its real name in one step, and deletes it when that fails.
+pub(crate) fn move_into_place(finished: &Path, target: &Path) -> std::io::Result<()> {
+    fs::rename(finished, target).inspect_err(|_| drop(fs::remove_file(finished)))
+}
+
 /// Writes the sound of a finished mp4 or webm again, `gain_db` louder or quieter, from the file it
 /// was encoded from. The video stream is copied, so no frame is encoded again.
 pub fn encode_sound_again(
@@ -355,7 +360,7 @@ pub fn encode_sound_again(
         .stdin(Stdio::null())
         .output();
     let why = match ran {
-        Ok(out) if out.status.success() => match fs::rename(&beside, video) {
+        Ok(out) if out.status.success() => match move_into_place(&beside, video) {
             Ok(()) => return Ok(()),
             Err(e) => e.to_string(),
         },
@@ -2505,7 +2510,7 @@ impl SegmentCache {
     pub fn put_file(&self, key: &str, temp_file: &Path) -> Result<PathBuf, RenderError> {
         fs::create_dir_all(&self.dir)?;
         let target = self.segment_path(key);
-        fs::rename(temp_file, &target)?;
+        move_into_place(temp_file, &target)?;
         let _ = self.trim();
         Ok(target)
     }

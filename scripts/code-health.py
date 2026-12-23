@@ -37,8 +37,9 @@ BANNED = {
     RENAME: (
         # Called by its path, or imported in a group: use std::fs::{self, rename}.
         re.compile(r"\bfs::rename\b|\bfs::\{[^;]*\brename\b[^;]*;"),
-        "writes files with its own fs::rename. To save a file, call kino_store's write_atomic or "
-        "write_atomic_fast (crates/kino-store/src/atomic.rs): it is safe when two saves run at once.",
+        "has its own fs::rename. Call kino_store instead (crates/kino-store/src/atomic.rs): "
+        "write_atomic or write_atomic_fast saves a file and is safe when two saves run at once, "
+        "move_into_place gives a finished file its name, replace_folder puts a new folder in place.",
     ),
     OWN_FINDER: (
         re.compile(
@@ -499,8 +500,13 @@ def self_test():
             now = measure(Path(folder))
         return now, new_problems(now, record or read_record("{}"))
 
-    def caught(files, section, record=None):
-        return [problem[0] for problem in problems_of(files, record)[1]] == [section]
+    tested = set()
+
+    def caught(files, kind, record=None):
+        """Whether `files` have one problem, of this kind: a section, or the rule of a banned use."""
+        tested.add(kind)
+        found = problems_of(files, record)[1]
+        return [key.split(" ")[0] if section == "banned" else section for section, key, *_ in found] == [kind]
 
     long_file = "// line\n" * 1001
     long_function = "fn long() {\n" + "    step();\n" * 200 + "}\n"
@@ -527,34 +533,43 @@ def self_test():
     test_use = test_module % "    fn t() {\n        super::lonely();\n    }\n"
     only_tests = {"a.rs": unused + test_use, "lib.rs": "pub use a::lonely;\n// lonely\n"}
     expect("public code that only tests use is caught", caught(only_tests, "unused"))
+    for item in ("struct lonely;", "enum lonely {}", "const lonely: u8 = 1;", "static lonely: u8 = 1;"):
+        expect(f"an unused pub {item.split()[0]} is caught", caught({"a.rs": f"pub {item}\n"}, "unused"))
     expect("public code in use passes", not problems_of({"a.rs": unused, "b.rs": "fn b() { lonely() }\n"})[1])
     kept = {"a.rs": "pub struct Kept;\n", "b.rs": "fn b(kept: &'static Kept) {}\n"}
     expect("a use behind 'static counts as used", not problems_of(kept)[1])
     expect("a name in text counts as used", not problems_of({"a.rs": unused, "b.rs": 'fn b() { x("lonely") }\n'})[1])
 
     rename = "fn save() {\n    std::fs::rename(a, b);\n}\n"
-    expect("a hand-written file save is caught", caught({"a.rs": rename}, "banned"))
+    expect("a hand-written file save is caught", caught({"a.rs": rename}, RENAME))
+    expect("a rename in a test passes", not problems_of({"a.rs": test_module % rename})[1])
+    home = {"../../kino-store/src/atomic.rs": rename}
+    expect("the shared save itself passes", not problems_of(home)[1])
     grouped = "use std::{\n    fs::{self, File, rename},\n    io,\n};\nfn save() {\n    rename(a, b);\n}\n"
-    expect("a rename from a grouped import is caught", caught({"a.rs": grouped}, "banned"))
+    expect("a rename from a grouped import is caught", caught({"a.rs": grouped}, RENAME))
     alone = "use std::fs::{self, File};\nfn save() {\n    names.rename(a);\n}\n"
     expect("another function called rename passes", not problems_of({"a.rs": alone})[1])
-    finder = "fn select_scene() {}\n"
-    expect("a private select_scene is caught", caught({"a.rs": finder}, "banned"))
-    expect("a pub(crate) select_scene is caught", caught({"a.rs": "pub(crate) " + finder}, "banned"))
+    for name in ("resolve_project_id", "resolve_call_project", "resolve_target_project", "select_scene"):
+        finder = f"fn {name}() {{}}\n"
+        expect(f"a private {name} is caught", caught({"a.rs": finder}, OWN_FINDER))
+    expect("a pub(crate) select_scene is caught", caught({"a.rs": "pub(crate) " + finder}, OWN_FINDER))
     shared = "pub(crate) fn call_project() {}\npub(crate) fn call_scene() {}\n"
     expect("the shared finders pass", not problems_of({"a.rs": shared})[1])
-    expect("allow(dead_code) is caught", caught({"a.rs": "#[allow(dead_code)]\nfn a() {}\n"}, "banned"))
+    for hidden in ("allow(dead_code)", "expect(unused, dead_code)", "cfg_attr(test, allow(dead_code))"):
+        expect(f"{hidden} is caught", caught({"a.rs": f"#[{hidden}]\nfn a() {{}}\n"}, DEAD_CODE))
 
     red = "fn red(text: &str) {\n    u8::from_str_radix(&text[1..3], 16);\n}\n"
-    expect("a private hex color reader is caught", caught({"a.rs": red}, "banned"))
+    expect("a private hex color reader is caught", caught({"a.rs": red}, HEX_COLOR))
     whole = "fn rgb(hex: &str) {\n    u32::from_str_radix(hex, 16);\n}\n"
-    expect("a hex color read as one number is caught", caught({"a.rs": whole}, "banned"))
+    expect("a hex color read as one number is caught", caught({"a.rs": whole}, HEX_COLOR))
     shared = "fn red(text: &str) {\n    hex_rgba(text);\n    u64::from_str_radix(&key[..16], 16);\n}\n"
     expect("the shared color reader and other hex numbers pass", not problems_of({"a.rs": shared})[1])
     counting = "#[test]\nfn a() {\n    global_perf_counters().snapshot();\n}\n"
     two = test_module % (counting + "#[tokio::test]\nasync fn b() {}\n")
-    expect("a shared counter beside other tests is caught", caught({"a.rs": two}, "banned"))
+    expect("a shared counter beside other tests is caught", caught({"a.rs": two}, SHARED_COUNT))
     expect("a shared counter in a test alone passes", not problems_of({"a.rs": test_module % counting})[1])
+    untested = sorted((set(SECTIONS) - {"banned"} | set(BANNED)) - tested)
+    expect(f"every kind of problem has a case above {untested or ''}".strip(), not untested)
 
     path = "crates/demo/src/a.rs"
     now, _ = problems_of({"a.rs": long_file})
@@ -598,6 +613,10 @@ def self_test():
         (root / RECORD).unlink()
         passes({"a.rs": "// line\n" * 1201}, update=True)
         expect("a file that only got shorter passes", passes({"a.rs": long_file}))
+        (root / RECORD).write_text("{", "utf-8")
+        expect("a record that cannot be read is caught", not passes({}) and not passes({}, update=True))
+        (root / RECORD).unlink()
+        expect("a missing record is caught", not passes({}))
 
     if failures:
         print(f"{len(failures)} self test(s) failed: scripts/code-health.py no longer catches them. Repair the script.")
