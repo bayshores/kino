@@ -511,7 +511,7 @@ async fn action_delete(
 
 /// record {options:{step}}: a screen recording on this Mac (recorder.rs). The person allows an
 /// agent's start first, once for each app or screen of a video (record_ask.rs); the other steps
-/// are free. The recording belongs to the video the call names, or else the open one.
+/// are free. Steps that film a web page are a shoot (shoot.rs). The recording belongs to the video the call names, or else the open one.
 async fn action_record(
     svc: &AgentService,
     input: &Value,
@@ -519,6 +519,9 @@ async fn action_record(
 ) -> Result<ToolResponse, AgentError> {
     let mut options = input.get("options").cloned().unwrap_or_else(|| json!({}));
     let project = resolve_project_id(svc, input, caller).ok();
+    if let Some(step) = crate::shoot::step_of(&options) {
+        return crate::shoot::step(svc, caller, input, step, project).await;
+    }
     if options["step"] == "start" {
         let asked =
             crate::record_ask::before_start(svc, caller, input, &options, project.as_deref());

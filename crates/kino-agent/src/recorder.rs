@@ -25,6 +25,8 @@ use crate::AgentService;
 use crate::recording_data::{compact_recording, one_sound_track, read_events};
 use crate::types::AgentError;
 
+mod filming;
+
 /// The steps `project {action:"record", options:{step}}` takes.
 pub const RECORD_STEPS: [&str; 9] = [
     "start",
@@ -362,6 +364,11 @@ impl Recorder {
                 self.drop_live();
                 helper.close().await;
                 state.helper = None;
+                // The recording ended with its helper: the next start keeps what it saved.
+                if state.active.take().is_some() {
+                    state.recovered = false;
+                    svc.emit_event(json!({ "type": "recording", "state": "idle" }));
+                }
                 Err(failed(error))
             }
         }
@@ -480,8 +487,9 @@ impl Recorder {
             .unwrap_or("status");
         if !RECORD_STEPS.contains(&name) {
             return Err(failed(format!(
-                "step is one of {}.",
-                RECORD_STEPS.join(", ")
+                "step is one of {}, and to film a web page: {}.",
+                RECORD_STEPS.join(", "),
+                crate::shoot::STEPS.map(|(name, _)| name).join(", ")
             )));
         }
         let mut guard = self.state.lock().await;
@@ -582,7 +590,10 @@ impl Recorder {
                 };
                 Ok((found, text))
             }
-            "start" => self.start(state, svc, options, project).await,
+            "start" => {
+                let pointer = filming::PointerSource::Real;
+                self.start(state, svc, options, project, pointer).await
+            }
             _ => {
                 if state.active.is_none() {
                     if matches!(name, "stop" | "status")
@@ -895,100 +906,6 @@ impl Recorder {
             ));
         }
         Ok(permissions)
-    }
-
-    async fn start(
-        &self,
-        state: &mut State,
-        svc: &AgentService,
-        options: &Value,
-        project: Option<String>,
-    ) -> Result<(Value, String), AgentError> {
-        none_running(state)?;
-        let recovered = self.recover(state, svc).await;
-        let permissions = self.screen_allowed(state, svc).await?;
-        let has = |k: &str| permissions.get(k).and_then(Value::as_bool).unwrap_or(false);
-        let id = format!(
-            "rec-{}-{}",
-            chrono::Utc::now().format("%Y%m%d%H%M%S"),
-            &uuid::Uuid::new_v4().simple().to_string()[..4]
-        );
-        let root = svc.config().data_dir.join("recordings");
-        std::fs::create_dir_all(&root)?;
-        let folder = root.join(format!("{id}.kinorec"));
-        let mut params = Map::new();
-        params.insert("folder".into(), json!(folder));
-        for key in START_FIELDS {
-            if let Some(value) = options.get(key) {
-                params.insert(key.into(), value.clone());
-            }
-        }
-        let keys_on = options
-            .get("keys")
-            .is_some_and(|k| k.as_str() != Some("off"));
-        if keys_on && !has("inputMonitoring") && !has("accessibility") {
-            let _ = self
-                .call(
-                    state,
-                    svc,
-                    "requestPermissions",
-                    json!({ "permissions": ["inputMonitoring"] }),
-                )
-                .await;
-        }
-        let mut status = self
-            .call(state, svc, "start", Value::Object(params.clone()))
-            .await?;
-        let name: String = options
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or(&id)
-            .chars()
-            .take(120)
-            .collect();
-        let target_label = format_target_label(status.get("target"));
-        state.active = Some(Active {
-            id: id.clone(),
-            folder,
-            name,
-            project: project.clone(),
-            started: std::time::Instant::now(),
-            target_label,
-            paused: false,
-            paused_at: None,
-            paused_total: std::time::Duration::ZERO,
-            marks_count: 0,
-            clicks_count: 0,
-        });
-        svc.emit_event(
-            json!({ "type": "recording", "state": "recording", "id": id, "project": project }),
-        );
-        if self.live.lock().expect("live picture").wanted {
-            // A recording without its live picture is still a good recording.
-            let _ = self.sync_watch(state).await;
-        }
-        let missing = if status.get("events").and_then(Value::as_str) == Some("polling") {
-            " Clicks are seen without telling an agent's from a person's (no Input Monitoring permission)."
-        } else {
-            ""
-        };
-        let max = params
-            .get("maxSeconds")
-            .and_then(Value::as_f64)
-            .unwrap_or(600.0);
-        let mut rules = format!("stops itself after {}", seconds(max));
-        if let Some(idle) = params.get("idleSeconds").and_then(Value::as_f64) {
-            rules.push_str(&format!(" or {} without input", seconds(idle)));
-        }
-        let target = describe_target(status.get("target"));
-        if let Some(obj) = status.as_object_mut() {
-            obj.insert("id".into(), json!(id));
-            obj.insert("recovered".into(), json!(recovered));
-        }
-        let text = format!(
-            "recording {id}: {target} ({rules}).{missing} Mark each step with project {{action:\"record\", options:{{step:\"mark\", label:\"<what happens>\"}}}}; stop with options:{{step:\"stop\"}}."
-        );
-        Ok((status, text))
     }
 }
 

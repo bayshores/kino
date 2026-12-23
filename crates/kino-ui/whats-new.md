@@ -16,6 +16,7 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 - Typewriter and wave text presets move again.
 - Effect settings that did nothing now work.
 - Your agent asks before it records your screen.
+- Your agent can film a web page by itself.
 
 ## 2026-12-22
 

@@ -170,7 +170,10 @@ mod script_frames;
 mod seen_names;
 pub mod service;
 pub mod setup;
+mod shoot;
+mod shoot_actions;
 mod shoot_op;
+mod shoot_take;
 mod shot_fix_ops;
 mod skeleton;
 mod sound_code;
@@ -318,6 +321,7 @@ pub struct AgentService {
     /// media library's fonts), one entry, kept by [`BaseFontsKey`].
     base_fonts: Arc<StdMutex<Option<(BaseFontsKey, kino_text::FontRegistry)>>>,
     recorder: Arc<recorder::Recorder>,
+    shoots: Arc<shoot::Shoots>,
 }
 
 /// One scene's kept bare lines: (project id, revision, scene id, lines).
@@ -393,6 +397,7 @@ impl AgentService {
             bare_lines: Arc::new(StdMutex::new(VecDeque::new())),
             base_fonts: Arc::new(StdMutex::new(None)),
             recorder: Arc::new(recorder::Recorder::default()),
+            shoots: Arc::new(shoot::Shoots::default()),
         })
     }
 
@@ -410,6 +415,11 @@ impl AgentService {
     /// The screen recorder (`project {action:"record"}`): one recording at a time.
     pub fn recorder(&self) -> &Arc<recorder::Recorder> {
         &self.recorder
+    }
+
+    /// Filming web pages (`project {action:"record"}`, step shoot): one shoot at a time.
+    pub(crate) fn shoots(&self) -> &shoot::Shoots {
+        &self.shoots
     }
 
     /// Access the immutable service configuration.
@@ -831,12 +841,12 @@ mod tests {
         GATE.get_or_init(|| AsyncRwLock::new(()))
     }
 
-    struct TempWorkspace {
-        dir: PathBuf,
+    pub(crate) struct TempWorkspace {
+        pub(crate) dir: PathBuf,
     }
 
     impl TempWorkspace {
-        fn new(tag: &str) -> Self {
+        pub(crate) fn new(tag: &str) -> Self {
             let dir = std::env::temp_dir().join(format!(
                 "kino-agent-test-{tag}-{}",
                 &Uuid::new_v4().to_string()[..8]
@@ -845,7 +855,7 @@ mod tests {
             Self { dir }
         }
 
-        fn service(&self) -> AgentService {
+        pub(crate) fn service(&self) -> AgentService {
             let mut cfg = ServiceConfig::new(&self.dir);
             cfg.no_outside = true;
             AgentService::open(cfg).expect("open AgentService")
@@ -858,7 +868,7 @@ mod tests {
         }
     }
 
-    async fn create_sample_project(svc: &AgentService, name: &str) -> String {
+    pub(crate) async fn create_sample_project(svc: &AgentService, name: &str) -> String {
         let mut doc = create_document();
         doc.name = name.to_string();
         doc.scenes[0].width = 1280.0;
@@ -4802,25 +4812,9 @@ mod tests {
                 .await
                 .is_err()
         );
-        // Keeping the video needs FFmpeg, which the agent CI job does not install.
-        let clip = ws.dir.join("clip.mp4");
-        let made = std::process::Command::new("ffmpeg")
-            .args([
-                "-v",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                "color=c=gray:s=160x120:d=1",
-                "-pix_fmt",
-                "yuv420p",
-            ])
-            .arg(&clip)
-            .status();
-        if !made.is_ok_and(|s| s.success()) {
-            eprintln!("skipping the keep half: no ffmpeg on PATH");
+        let Some(clip) = gray_clip(&ws.dir) else {
             return;
-        }
+        };
         // The stand-in's start writes a finished folder.
         let mut events_text = String::new();
         for event in &events {
@@ -4908,9 +4902,28 @@ mod tests {
         );
     }
 
+    /// One second of gray video. None without FFmpeg, which keeping a recording needs and the agent
+    /// CI job does not install.
+    pub(crate) fn gray_clip(dir: &std::path::Path) -> Option<PathBuf> {
+        let clip = dir.join("clip.mp4");
+        let color = ["-f", "lavfi", "-i", "color=c=gray:s=160x120:d=1"];
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-v", "error"])
+            .args(color)
+            .args(["-pix_fmt", "yuv420p"])
+            .arg(&clip)
+            .status();
+        if !made.is_ok_and(|s| s.success()) {
+            eprintln!("skipping the keep half: no ffmpeg on PATH");
+            return None;
+        }
+        Some(clip)
+    }
+
     /// A stand-in kino-recorder: two apps and one display to film, and `on_start` (shell lines,
-    /// with the recording's `$folder`) runs at each start. Every start is kept in starts.log.
-    fn stand_in_recorder(dir: &std::path::Path, on_start: &str) -> std::path::PathBuf {
+    /// with the recording's `$folder`) runs at each start. Every start is kept in starts.log, and the
+    /// pointer and marks it is told in the recording's events.
+    pub(crate) fn stand_in_recorder(dir: &std::path::Path, on_start: &str) -> std::path::PathBuf {
         let notes = r#"{\"id\":7,\"app\":\"Notes\",\"bundleId\":\"com.apple.Notes\",\"width\":800,\"height\":600}"#;
         let palette = r#"{\"id\":8,\"app\":\"Notes\",\"bundleId\":\"com.apple.Notes\",\"width\":90,\"height\":60}"#;
         let mail = r#"{\"id\":9,\"app\":\"Mail\",\"bundleId\":\"com.apple.mail\",\"width\":900,\"height\":600}"#;
@@ -4936,7 +4949,15 @@ while IFS= read -r line; do
       {on_start}
       echo "{{\"id\":$id,\"result\":{{\"target\":{{\"kind\":\"window\",\"app\":\"Notes\"}}}}}}" ;;
     *'"method":"watch"'*) echo "$line" >> '{watches}'; echo "{{\"id\":$id,\"result\":{{\"on\":true,\"shm\":\"/kino-none\",\"bytes\":1}}}}" ;;
-    *'"method":"mark"'*) echo "{{\"id\":$id,\"result\":{{\"label\":\"open Export\",\"t\":1.0}}}}" ;;
+    *'"method":"pointer"'*)
+      echo "$line" | sed 's/.*"events":\[\(.*\)\].*/\1/' >> "$folder/events.jsonl"
+      echo "{{\"id\":$id,\"result\":{{}}}}" ;;
+    *'"method":"status"'*) echo "{{\"id\":$id,\"result\":{{\"state\":\"recording\",\"seconds\":1.5}}}}" ;;
+    *'"method":"pause"'*) exit 0 ;;
+    *'"method":"mark"'*)
+      label=$(echo "$line" | sed 's/.*"label":"\([^"]*\)".*/\1/')
+      if [ -d "$folder" ]; then echo "{{\"type\":\"mark\",\"t\":0.4,\"label\":\"$label\"}}" >> "$folder/events.jsonl"; fi
+      echo "{{\"id\":$id,\"result\":{{\"label\":\"open Export\",\"t\":1.0}}}}" ;;
     *'"method":"stop"'*) echo "{{\"id\":$id,\"result\":{{\"state\":\"stopped\",\"stopped\":\"agent\"}}}}" ;;
   esac
 done
@@ -4949,6 +4970,25 @@ done
         std::fs::set_permissions(&helper, std::os::unix::fs::PermissionsExt::from_mode(0o755))
             .expect("chmod");
         helper
+    }
+
+    /// A recorder that quits in the middle of a recording does not block the next one.
+    #[tokio::test]
+    async fn a_recorder_that_quit_leaves_room_for_the_next_recording() {
+        let ws = TempWorkspace::new("record-quit");
+        let svc = ws.service();
+        let recorder = svc.recorder();
+        recorder.use_helper(stand_in_recorder(&ws.dir, ":"));
+        let start = json!({ "step": "start" });
+        let step = |options: Value| {
+            let svc = &svc;
+            async move { recorder.step(svc, &options, None, true).await }
+        };
+        step(start.clone()).await.expect("start");
+        // The stand-in quits at pause.
+        assert!(step(json!({ "step": "pause" })).await.is_err());
+        assert!(!recorder.snapshot().active);
+        step(start).await.expect("the next recording");
     }
 
     /// An agent's recording waits for the person, once for each app of a video. Allow tells the

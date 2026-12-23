@@ -52,7 +52,7 @@ Build footage-led videos cleanly on the first pass with zero gate-retry loops. E
 | `library` | `inspire` (`RefDna`, shorts, YouTube SFX), `op` (fields), `fonts`, `moves`, `blocks`, `soundtrack`, `footage`, `guide`. |
 | `history` | Turns and revisions; `{action:"revert", turn:"T3"}` undoes one turn cleanly. |
 | `notes` | `brief`, `try` (`auto:true` sketches / `kind:"sound"` auditions), `set_plan`, `checkpoint`, `reply`, `ask`, `needs`. |
-| `project` | `create`, `open`, `import` (clips, audio, fonts), `share`, `record`, `manage`. |
+| `project` | `create`, `open`, `import` (clips, audio, fonts), `share`, `record` (the screen, or a web page kino films by itself), `manage`. |
 
 ## Rules
 

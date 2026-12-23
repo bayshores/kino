@@ -251,6 +251,11 @@ impl BrowserHelper {
             .map(drop)
     }
 
+    /// Whether the helper still runs: after a call failed, false means the page is gone too.
+    pub async fn is_open(&self) -> bool {
+        self.session.is_running().await
+    }
+
     /// `crashed` and `signInClosed` events that came while a call waited for its answer.
     pub async fn drain_events(&self) -> Vec<Value> {
         self.session.drain_events().await
@@ -358,10 +363,12 @@ done
         let url = "/x".to_string();
         let refused = browser.act(&BrowserAction::Goto { url }, None).await;
         assert!(refused.unwrap_err().to_string().contains("did not open"));
+        assert!(browser.is_open().await, "a refusal leaves the page open");
 
         // The helper quits during this call. The next one starts a new helper.
         let gone = browser.act(&BrowserAction::Reload {}, None).await;
         assert!(gone.unwrap_err().to_string().contains("kino-browser"));
+        assert!(!browser.is_open().await);
         assert_eq!(browser.open(&page, None).await.unwrap().status, Some(200));
 
         browser.close().await;

@@ -85,7 +85,11 @@ fn plain_question(kinds: &[&str], facts: &Value) -> Option<String> {
         ["crew-budget"] => Some("Let your agent bring in extra agents?".to_string()),
         ["film-app"] => film_app_question(facts),
         ["film-site"] => Some(format!("Film {} for this video?", short(text("site")?))),
-        ["film-risky"] => Some(format!("Press {} while filming?", short(text("pressing")?))),
+        ["film-risky"] => Some(format!(
+            "Press {} on {}?",
+            short(text("pressing")?),
+            short(text("site")?)
+        )),
         _ => None,
     }
 }
@@ -349,8 +353,11 @@ mod tests {
             "Film localhost:3000 for this video?"
         );
         assert_eq!(
-            asked(&["film-risky"], json!({ "pressing": "Delete account" })),
-            "Press Delete account while filming?"
+            asked(
+                &["film-risky"],
+                json!({ "pressing": "Delete account", "site": "localhost:3000" })
+            ),
+            "Press Delete account on localhost:3000?"
         );
     }
 

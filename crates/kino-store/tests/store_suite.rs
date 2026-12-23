@@ -1566,9 +1566,26 @@ async fn a_yes_is_remembered_for_the_same_targets_and_a_risky_button_always_asks
     assert_ne!(ask(&["app:mail"], 30).await, with_mic);
     assert_eq!(dash.pending_count(), 2);
 
-    // Allowed with "always": the button asks again all the same.
-    answer("film-risky", &["button:pay"], "allow").await;
-    answer("film-risky", &["button:pay"], "allow").await;
+    // One yes to a risky button is one press, also with "always" and after a restart.
+    let button = list(&["button:pay"]);
+    for _ in 0..2 {
+        assert!(!dash.person_allowed("p1", "film-risky", &button));
+        assert!(
+            !dash
+                .spend_yes("p1", "film-risky", "button:pay")
+                .await
+                .unwrap()
+        );
+        answer("film-risky", &["button:pay"], "allow").await;
+        assert!(dash.person_allowed("p1", "film-risky", &button));
+        let reopened = DashboardStateStore::open(temp.0.join("agent")).expect("reopen");
+        assert!(
+            reopened
+                .spend_yes("p1", "film-risky", "button:pay")
+                .await
+                .unwrap()
+        );
+    }
     let rule = dash.settings().approvals.get("film-risky").copied();
     assert_ne!(rule, Some(ApprovalPolicy::Allow));
 }

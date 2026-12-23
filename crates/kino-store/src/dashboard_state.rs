@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::approval_match::{filmed_by, question_key};
+use crate::approval_match::{filmed_by, question_key, standing_yes};
 use crate::atomic::{
     FILE_MODE, FileStamp, current_uid, ensure_private_dir, file_stamp, write_atomic,
     write_atomic_fast,
@@ -38,6 +38,10 @@ pub const VIA_AUTO: &str = "auto";
 /// display or area), then the microphone and the sound. A yes to it lasts for the video
 /// (`person_allowed`).
 pub const FILM_APP: &str = "film-app";
+/// Filming a web address in kino's own browser: allowed once per video for each address.
+pub const FILM_SITE: &str = "film-site";
+/// Pressing a button that sends, deletes, pays or publishes: one yes is one press.
+pub const FILM_RISKY: &str = "film-risky";
 
 /// Outcome recorded on an approval once executed or closed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -677,8 +681,8 @@ impl DashboardStateStore {
                         && a.rev == req.rev
                         // The microphone or the sound added or left out is a new question, which
                         // takes the place of this one below.
-                        && filmed.is_none_or(|targets| {
-                            let asked = a.targets.as_ref().and_then(|t| t.get(FILM_APP));
+                        && filmed.is_none_or(|(kind, targets)| {
+                            let asked = a.targets.as_ref().and_then(|t| t.get(kind));
                             asked == Some(targets)
                         })
                 })
@@ -1032,27 +1036,25 @@ impl DashboardStateStore {
     /// What Auto mode or a job with nobody there let go on is not the person's yes.
     pub fn person_allowed(&self, project_id: &str, kind: &str, targets: &[String]) -> bool {
         self.refresh();
-        let inner = self.inner.lock().expect("dashboard lock poisoned");
-        let about = |a: &ApprovalRecord| -> Option<(String, bool)> {
-            let answered: &Vec<String> = a.targets.as_ref()?.get(kind)?;
-            let by_person = matches!(a.via.as_deref(), Some("dashboard" | "chat"));
-            let covers_all = targets.iter().all(|t| answered.contains(t));
-            let says = match a.status.as_str() {
-                "allowed" if by_person && a.used != Some(true) => covers_all.then_some(true),
-                "denied" => {
-                    let part = answered.iter().all(|t| targets.contains(t));
-                    (covers_all || part).then_some(false)
-                }
-                _ => None,
-            }?;
-            Some((a.answered_at.clone()?, says))
-        };
-        (inner.saved.approvals.iter())
-            .filter(|a| a.project_id.as_deref() == Some(project_id))
-            .filter_map(about)
-            // The latest answer; a no wins a tie.
-            .max_by_key(|(at, allowed)| (at.clone(), !allowed))
-            .is_some_and(|(_, allowed)| allowed)
+        let mut inner = self.inner.lock().expect("dashboard lock poisoned");
+        standing_yes(&mut inner.saved.approvals, project_id, kind, targets).is_some()
+    }
+
+    /// Uses up the person's yes to one thing, so the next time asks again. False when there is
+    /// none to use.
+    pub async fn spend_yes(&self, project_id: &str, kind: &str, target: &str) -> StoreResult<bool> {
+        let _held = self.begin_change()?;
+        {
+            let mut inner = self.inner.lock().expect("dashboard lock poisoned");
+            let targets = [target.to_string()];
+            let Some(yes) = standing_yes(&mut inner.saved.approvals, project_id, kind, &targets)
+            else {
+                return Ok(false);
+            };
+            yes.used = Some(true);
+        }
+        self.persist().await?;
+        Ok(true)
     }
 
     pub fn approvals(&self, project_id: Option<&str>) -> Vec<ApprovalRecord> {

@@ -164,6 +164,11 @@ impl ServeSession {
         Err(gone)
     }
 
+    /// Whether the helper runs. A refusal leaves it running; a helper that quit is gone.
+    pub(crate) async fn is_running(&self) -> bool {
+        self.running.lock().await.is_some()
+    }
+
     /// The events that came since the last time, while calls waited for their answers.
     pub(crate) async fn drain_events(&self) -> Vec<Value> {
         let mut slot = self.running.lock().await;
