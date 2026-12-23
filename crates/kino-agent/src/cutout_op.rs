@@ -39,10 +39,11 @@ use crate::cutout_matte::{
 };
 use crate::cutout_mend::{Area, Keyed, Mark, Mender, SLIP, Seen};
 use crate::cutout_outline::{OUTLINE_POINTS, OUTLINE_STEP, outline_path_data, points_box};
+use crate::file_cache::{cache_key, file_stamp, prune};
 use crate::local_models::NotYet;
 use crate::reach_ops::Reached;
 use crate::refs::{RefKind, RefResolver};
-use crate::track_op::{cache_key, cutout_helper, file_stamp, library_file, probe_video, prune};
+use crate::track_op::{cutout_helper, library_file, probe_video};
 
 /// Bumped when the cut-out's look changes, so old kept files are not reused (4: a subject clip's
 /// edge is cleaned against the plate and takes the solid subject's color; 5: a lost subject is held

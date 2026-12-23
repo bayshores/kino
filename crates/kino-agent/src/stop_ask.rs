@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::AgentService;
 use crate::board_ask::{Stepped, ask_next, checked_line, other_waits};
 use crate::board_look::sec;
-use crate::brief_save::Refusal;
+use crate::refusal::Refusal;
 use crate::stops::StopKind;
 use crate::types::{AgentError, CallerContext, ToolResponse};
 

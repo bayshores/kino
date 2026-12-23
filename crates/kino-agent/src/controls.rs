@@ -6,7 +6,7 @@
 
 use serde_json::{Map, Value, json};
 
-use crate::brief_save::Refusal;
+use crate::refusal::Refusal;
 
 /// The stops, and the brief's questions (asked before the brief is settled).
 const CONTROL_STOPS: [&str; 5] = ["questions", "board", "rough", "color", "sound"];

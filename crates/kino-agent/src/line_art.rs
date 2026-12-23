@@ -517,7 +517,7 @@ pub async fn apply(media_root: &Path, doc: &Document, op: &Value) -> Result<Reac
         "mtime": modified as u64, "detail": detail, "rate": round_to(rate, 3),
         "range": [round_to(range[0], 3), round_to(range[1], 3)],
     });
-    let hash = crate::track_op::cache_key(&settings);
+    let hash = crate::file_cache::cache_key(&settings);
     let name = format!(
         "{}-{}-{}-{}-{}.lines",
         &hash[0..8],

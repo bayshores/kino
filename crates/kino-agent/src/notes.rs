@@ -1734,7 +1734,7 @@ async fn action_brief(
             let (step, next, data) = answer(state);
             let text = saved_text(state, &changes, &step, &video);
             let origin = state.extra.get("origin").cloned();
-            Ok::<_, crate::brief_save::Refusal>((text, next, data, state.brief.clone(), origin))
+            Ok::<_, crate::refusal::Refusal>((text, next, data, state.brief.clone(), origin))
         })
         .await?;
     let (text, next, mut data, brief, origin) = match saved {
@@ -1759,7 +1759,7 @@ async fn action_brief(
 }
 
 /// A refused brief save, with the original's code and details (closest, lines, example).
-pub(crate) fn refusal_response(refused: crate::brief_save::Refusal) -> ToolResponse {
+pub(crate) fn refusal_response(refused: crate::refusal::Refusal) -> ToolResponse {
     let mut response = ToolResponse::error(&refused.code, &refused.message);
     for (key, value) in refused.details {
         response.data[key] = value;
