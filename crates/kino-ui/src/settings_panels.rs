@@ -1514,7 +1514,7 @@ where
         ),
         (
             "film-risky",
-            "Press Send, Pay or Delete",
+            "Press risky buttons",
             s.approval_film_risky.as_str(),
         ),
     ] {
