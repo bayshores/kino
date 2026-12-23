@@ -12,6 +12,7 @@ number here differs from the code, the code is right. What the dashboard is for:
 | Home | The question "what's the edit?", the prompt box, tools to add, and your projects as pictures. The pictures float at the bottom; a click lines them up in one row. | `new_video.rs`, `home_shelf.rs`, `home_tools.rs` |
 | Editor | The video, the timeline across the full width under it, and the side panel beside the video. There is no top bar: the title and the buttons stand on the background. | `shell_layout.rs`, `stage.rs`, `timeline.rs`, `drawer.rs` |
 | Full window video | The video over the whole window, with one play bar. Play never forces it. | `shell_film.rs`, `stage_film.rs` |
+| Filming | A red frame and the running time while the camera records, one strip per clip in the timeline's place, and buttons to pause, stop, change the address or film a clip again. | `shell_shoot.rs`, `stage_shoot.rs`, `shoot_row.rs` |
 | Settings | One page of tiles. Each tile draws its setting as it is now; a click opens it in place with every option. | `settings.rs`, `settings_tiles.rs`, `settings_panels.rs` |
 
 The stage changes by itself with the work: a new video, the live picture, a question, a reference,

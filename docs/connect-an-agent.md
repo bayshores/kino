@@ -33,8 +33,9 @@ Nothing to install or set up: no plugin, no `kino setup`, no terminal.
   with a `kino` entry of your own.
 - **How often it asks.** Ask mode stops for you at the storyboard, the rough cut, color and sound,
   and before big steps. Auto mode goes on by itself where Settings, "Stop to check" says so; share
-  links, deleting a video, overwriting an export and recording your screen still ask. Switch beside
-  the note box, or type `/auto` or `/ask`. An agent cannot switch it.
+  links, deleting a video, overwriting an export, recording your screen and opening a Mac app to
+  film it still ask. Switch beside the note box, or type `/auto` or `/ask`. An agent cannot switch
+  it.
 - **Commands.** `/` in the note box lists every command, the same list as `Cmd+K`.
 
 The code: `crates/kino-ui/src/stage.rs`, `crates/kino-agent/src/chat.rs` (the chats),
