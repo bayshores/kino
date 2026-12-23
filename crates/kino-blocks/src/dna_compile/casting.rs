@@ -158,6 +158,23 @@ impl ClipSpanAllocator {
         }
     }
 
+    /// A sped up shot shows more of the file than its time: takes the part after `start + dur` too
+    /// when it is there and not shown elsewhere.
+    pub(super) fn reserve_faster(
+        &mut self,
+        clip_idx: usize,
+        clip: &DnaClipMeta,
+        (start, dur, speed): (f64, f64, f64),
+    ) -> bool {
+        let (from, to) = (start + dur, start + dur * speed);
+        let free = |&(a, b): &(f64, f64)| b <= from + 1e-4 || a >= to - 1e-4;
+        let fits = !clip.picture && to <= clip.usable().1 && self.used[clip_idx].iter().all(free);
+        if fits {
+            self.used[clip_idx].push((from, to));
+        }
+        fits
+    }
+
     pub(super) fn reserve(&mut self, clip_idx: usize, start: f64, dur: f64) {
         self.used[clip_idx].push((start, start + dur));
         self.clip_use_count[clip_idx] += 1;

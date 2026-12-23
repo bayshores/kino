@@ -304,6 +304,11 @@ pub(super) async fn apply(
         )
         .await
     };
+    if let (None, Some(name)) = (&named, &music.name) {
+        notes.push(format!(
+            "song: {name}, the first long sound in the library; music:<name> takes another, music:null none"
+        ));
+    }
     if let Some(name) = treatment_named(asked.get("treatment")) {
         kino_blocks::lay_treatment(&mut direction.dna, name, music.bpm);
     }
@@ -399,14 +404,15 @@ pub(super) async fn apply(
     head.append(&mut notes);
     head.extend((not_placed.iter()).map(|problem| format!("not placed: {problem}")));
     // The look comes from the direction; match:true also matches it to the saved references.
-    let matched = op.get("match") == Some(&Value::Bool(true));
+    let plan = (compiled.summary.iter().cloned())
+        .chain(shot_lines(&compiled, &all_media))
+        .collect();
     let work = FootageWork {
         scene_id: scene_id.clone(),
         created_scene_id: create_scene.then_some(scene_id),
-        matched,
-        plan: compiled.summary,
+        matched: op.get("match") == Some(&Value::Bool(true)),
+        plan,
         direction_dna: Some(direction.dna.compact_for_state()),
-        skip_finish: !matched,
     };
     Ok((
         Reached {
@@ -415,6 +421,24 @@ pub(super) async fn apply(
         },
         work,
     ))
+}
+
+/// One line per shot, for the plan a dry run shows.
+fn shot_lines(compiled: &DnaCompiledPlan, media: &[MediaRecord]) -> Vec<String> {
+    (compiled.slots.iter())
+        .map(|slot| {
+            let name = (media.iter().find(|r| r.id == slot.clip_id))
+                .map_or(slot.clip_id.clone(), record_name);
+            let way_in = slot.optical_transition.as_deref().unwrap_or("hard cut");
+            format!(
+                "shot {}: {name} from {} s, {} to {} s, {way_in}",
+                slot.index + 1,
+                round3(slot.media_offset_s),
+                slot.start_s,
+                slot.end_s
+            )
+        })
+        .collect()
 }
 
 /// The scene's `footage` record: what was asked for, for the next cut, and how this one was made.

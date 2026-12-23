@@ -281,9 +281,14 @@ pub(super) async fn find_song(
     fallback_bpm: f32,
 ) -> kino_blocks::MusicPlan {
     let song = named.or_else(|| first_song(all_media, not_songs));
-    let mut music = music_plan_of(svc, song, fallback_bpm);
     let file = song.map(|r| svc.media().media_path(&r.id));
-    if let Some(file) = file.filter(|f| f.is_file())
+    let file = file.filter(|f| f.is_file());
+    if let Some(file) = &file {
+        // Kept beside the file, where the plan reads it; a file with no beat has a plan too.
+        let _ = facts::beats_of(file.clone(), false).await;
+    }
+    let mut music = music_plan_of(svc, song, fallback_bpm);
+    if let Some(file) = file
         && let Ok(measured) = Box::pin(crate::footage_measure::loudness(&file)).await
     {
         music.loud = measured["loud"].as_f64();
@@ -382,10 +387,18 @@ fn write_measures(clip: &mut kino_blocks::DnaClipMeta, measured: &Value) {
             Some((s["t"].as_f64()?, largest))
         })
         .collect();
-    clip.looks = if marks.is_empty() {
-        faces.clone()
-    } else {
-        marks
+    // What the saved people scan found: faces, people, or where the eye goes.
+    let scanned = || {
+        let samples = measured["subjectSamples"].as_array().into_iter().flatten();
+        samples.filter_map(|s| {
+            let first = s["subjects"].as_array()?.first()?;
+            Some((s["t"].as_f64()?, box_of(&first["box"], 1.0)?))
+        })
+    };
+    clip.looks = match (marks.is_empty(), faces.is_empty()) {
+        (false, _) => marks,
+        (true, false) => faces.clone(),
+        (true, true) => scanned().collect(),
     };
     faces.sort_by(|a, b| a.1[3].total_cmp(&b.1[3]));
     if let Some((_, face)) = faces.get(faces.len() / 2) {

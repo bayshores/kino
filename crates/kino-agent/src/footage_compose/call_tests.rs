@@ -81,12 +81,7 @@ async fn compose_footage_builds_an_edit_from_the_clips_and_again_replaces_it() {
         built.data
     );
     assert!(
-        built.ok
-            && built
-                .text
-                .contains("compose 'Scene 1' from footage: 1920×1080 ")
-            && !built.text.contains(".0 s, ")
-            && built.text.contains("brand orbit made for this edit: "),
+        built.ok && built.text.contains("compose from grammar:") && built.text.contains("font "),
         "{}",
         built.text
     );
@@ -103,13 +98,11 @@ async fn compose_footage_builds_an_edit_from_the_clips_and_again_replaces_it() {
     let made = made_ids(&first);
     assert!(
         made.as_array()
-            .is_some_and(|m| m.iter().any(|id| id == "shot-1")),
+            .is_some_and(|m| m.iter().any(|id| id == "dna-shot-1")),
         "{made}"
     );
-    assert_eq!(
-        first.scenes[0].background,
-        kino_schema::Paint::Solid("#0A0A0C".into())
-    );
+    let world = &first.scenes[0].footage.as_ref().expect("footage")["worldBg"];
+    assert_eq!(json!(first.scenes[0].background), *world);
     // Composing again replaces only what it made.
     let again = Box::pin(edit_call(&svc, compose)).await;
     assert!(again.ok, "{}", again.text);
@@ -122,12 +115,11 @@ async fn compose_footage_builds_an_edit_from_the_clips_and_again_replaces_it() {
         .document;
     assert_eq!(made_ids(&second), made);
     assert_eq!(second.scenes[0].layers.len(), first.scenes[0].layers.len());
-    // In a tall frame the wide clip is a card over its blurred copy, until the people scan
-    // saved beside the file (with saliency) says where the eye goes: then it fills the frame
-    // around it.
-    let shot_kind = |doc: &kino_schema::Document| {
-        let shot = doc.scenes[0].layers.iter().find(|l| l.id == "shot-1");
-        shot.map(|l| l.layer_type).expect("shot-1")
+    // In a tall frame the wide clip fills the frame from its middle, until the people scan saved
+    // beside the file (with saliency) says where the eye goes: then it fills the frame around it.
+    let first_shot = |doc: &kino_schema::Document| {
+        let shot = doc.scenes[0].layers.iter().find(|l| l.id == "dna-shot-1");
+        shot.cloned().expect("dna-shot-1")
     };
     let tall = json!({ "project": pid, "ops": [{ "op": "compose", "footage": ["moving"], "format": "9:16" }] });
     let card = Box::pin(edit_call(&svc, tall.clone())).await;
@@ -135,12 +127,12 @@ async fn compose_footage_builds_an_edit_from_the_clips_and_again_replaces_it() {
     let store = svc.store();
     let carded = store.get_project(&pid).await.expect("read").expect("saved");
     let carded = carded.document;
-    // Default framing fills the 9:16 frame (blur-fill card default retired in P1).
-    assert_eq!(shot_kind(&carded), kino_schema::LayerType::Video);
-    let src = carded.scenes[0].layers.iter().find(|l| l.id == "shot-1");
-    let id = src
-        .and_then(|l| l.src.rsplit('/').next())
-        .expect("media id");
+    let middle = first_shot(&carded);
+    assert!(
+        (middle.x + middle.width / 2.0 - 540.0).abs() < 2.0,
+        "{middle:?}"
+    );
+    let id = middle.src.rsplit('/').next().expect("media id");
     let samples: Vec<Value> = (0..16)
         .map(|i| json!({ "t": f64::from(i) * 0.5, "faces": [], "subjects": [{ "box": [0.1, 0.3, 0.12, 0.3], "kind": "saliency" }] }))
         .collect();
@@ -151,10 +143,9 @@ async fn compose_footage_builds_an_edit_from_the_clips_and_again_replaces_it() {
     assert!(filled.ok, "{}", filled.text);
     let filled = store.get_project(&pid).await.expect("read").expect("saved");
     let filled = filled.document;
-    let shot = filled.scenes[0].layers.iter().find(|l| l.id == "shot-1");
-    let shot = shot.expect("shot-1");
+    let shot = first_shot(&filled);
     assert!(
-        shot.layer_type == kino_schema::LayerType::Video && shot.width > 1080.0,
-        "{shot:?}"
+        shot.width > 1080.0 && shot.x > middle.x + 100.0,
+        "the crop moved to the subject on the left: {shot:?}"
     );
 }

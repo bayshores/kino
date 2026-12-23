@@ -2337,7 +2337,7 @@ pub fn compile_direction_dna(input: &DnaCompileInput) -> Result<DnaCompiledPlan,
         anims.extend(cam_anims);
 
         let effective_speed = maybe_speed.filter(|&spd| {
-            line.is_none() && !clip.picture && media_offset_s + dur_s * spd <= clip.dur_s
+            line.is_none() && allocator.reserve_faster(clip_idx, clip, (media_offset_s, dur_s, spd))
         });
         let mut props = Map::new();
         props.insert("id".into(), json!(layer_id));

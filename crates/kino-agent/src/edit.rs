@@ -1957,7 +1957,7 @@ pub async fn handle_edit(
     let unbuilt = |after: &kino_schema::Document| {
         crate::order::refuse_unbuilt(&state, &settings, caller, &entry.document, after, &picture)
     };
-    if let Some(work) = footage.as_ref().filter(|w| !dry_run && !w.skip_finish) {
+    if let Some(work) = footage.as_ref().filter(|_| !dry_run) {
         if let Some(refused) = unbuilt(&working_doc) {
             return Ok(refused);
         }

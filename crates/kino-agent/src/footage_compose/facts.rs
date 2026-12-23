@@ -40,7 +40,7 @@ async fn words(
 }
 
 /// The beats (and with `shape` the song shape) of a sound file, measured off the async threads.
-async fn beats_of(file: PathBuf, shape: bool) -> Result<(Value, Option<Value>), String> {
+pub(super) async fn beats_of(file: PathBuf, shape: bool) -> Result<(Value, Option<Value>), String> {
     tokio::task::spawn_blocking(move || crate::audio_measure::measure(&file, shape))
         .await
         .map_err(|e| format!("the beat measure stopped: {e}"))?

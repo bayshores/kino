@@ -1032,7 +1032,6 @@ pub(crate) struct FootageWork {
     pub matched: bool,
     pub plan: Vec<String>,
     pub direction_dna: Option<kino_schema::DirectionDna>,
-    pub skip_finish: bool,
 }
 
 /// Load a cached [`kino_schema::RefDna`] from `<data_dir>/inspire/dna/` via
@@ -2344,11 +2343,6 @@ fn parse_beat_headlines(op: &Map<String, Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Whether a compose op, or a scene's `footage` record, names a voice.
-fn names_voice(fields: &Map<String, Value>) -> bool {
-    fields.get("voice").is_some_and(|voice| !voice.is_null())
-}
-
 /// Runs a prepared compose {footage}.
 pub(crate) async fn apply(
     svc: &crate::AgentService,
@@ -2862,7 +2856,6 @@ async fn apply_older(
         matched: op.get("match") != Some(&Value::Bool(false)),
         plan: plan_words,
         direction_dna: None,
-        skip_finish: false,
     };
     Ok((
         Reached {
@@ -2973,20 +2966,20 @@ fn finding_target_id(finding: &kino_quality::Finding) -> Option<String> {
 
 /// Groups non-conflicting safe auto-fixes from `findings` for one finishing round.
 /// Conflicting fixes on the same property or layer position
-/// are deferred to the next round.
+/// are deferred to the next round. `leave` names the rules and the op types it does not touch.
 pub(crate) fn auto_fix_groups(
     findings: &[kino_quality::Finding],
     view: &kino_quality::check_view::CheckView,
     doc: &Document,
     scene_id: &str,
     codes: &kino_store::AgentCodes,
-    skip_ops: &[&str],
+    leave: &[&str],
     tried: &HashSet<String>,
 ) -> Vec<AutoFixGroup> {
     let mut taken: HashSet<String> = HashSet::new();
     let mut groups: Vec<AutoFixGroup> = Vec::new();
     for finding in findings {
-        if finding.waived {
+        if finding.waived || leave.contains(&finding.rule.as_str()) {
             continue;
         }
         let Some(spec) = &finding.fix else {
@@ -3003,7 +2996,7 @@ pub(crate) fn auto_fix_groups(
             ["op", "type"].iter().any(|k| {
                 op.get(*k)
                     .and_then(Value::as_str)
-                    .is_some_and(|name| skip_ops.contains(&name))
+                    .is_some_and(|name| leave.contains(&name))
             })
         });
         if !suggestion.auto || suggestion.ops.is_empty() || skipped {
@@ -3600,10 +3593,11 @@ pub(crate) async fn finish(
         .find(|s| s.id == scene_id)
         .map(|s| s.layers.iter().map(|l| l.id.clone()).collect())
         .unwrap_or_default();
-    let skip: &[&str] = if work.matched {
-        &[]
+    // A font that is not loaded yet stays the cut's font: the edit loads it, or says how to.
+    let leave: &[&str] = if work.matched {
+        &["font_fallback"]
     } else {
-        &["match_references"]
+        &["font_fallback", "match_references"]
     };
     let real = crate::critique::real_edit(&state, &document);
     let fixed = run_grouped_auto_fixes(
@@ -3614,7 +3608,7 @@ pub(crate) async fn finish(
         &fonts,
         Some(&media),
         &mut facts,
-        skip,
+        leave,
         real,
         true,
         std::time::Instant::now() + FIX_TIME,
@@ -3947,7 +3941,6 @@ mod tests {
             matched: false,
             plan: Vec::new(),
             direction_dna: None,
-            skip_finish: false,
         };
 
         // Run the finishing pass directly (pixel checks + grouped auto-fixes).
@@ -6040,7 +6033,7 @@ mod tests {
             "duration": 8.0, "seed": 7 });
         let (reached, work) = Box::pin(apply(&svc, &doc, &op)).await.expect("compose");
         let scene = &reached.document.scenes[0];
-        assert!(work.direction_dna.is_none());
+        assert!(work.direction_dna.is_some());
         assert!(
             scene.layers.iter().any(|l| l.src.contains("777777777702")),
             "the voice is in the cut: {:?}",
@@ -6052,7 +6045,9 @@ mod tests {
         let mut with_sound = reached.document.clone();
         let sound = audition_layer("sound-audition-sfx-1", "/api/media/x.wav");
         with_sound.scenes[0].layers.push(sound);
-        let (reached, _) = Box::pin(apply(&svc, &with_sound, &again))
+        let mut no_song = again.clone();
+        no_song["music"] = Value::Null;
+        let (reached, _) = Box::pin(apply(&svc, &with_sound, &no_song))
             .await
             .expect("compose again");
         let scene = &reached.document.scenes[0];
@@ -6076,7 +6071,7 @@ mod tests {
             let scene = &next.document.scenes[0];
             let songs = scene.layers.iter().filter(|l| l.src == song);
             let songs: Vec<&str> = songs.map(|l| l.id.as_str()).collect();
-            assert_eq!(songs, ["music"], "{:?}", layer_ids(scene));
+            assert_eq!(songs, ["dna-music"], "{:?}", layer_ids(scene));
             assert!(
                 !(layer_ids(scene).iter()).any(|id| id.starts_with("sound-audition-")),
                 "{:?}",
@@ -6100,7 +6095,7 @@ mod tests {
         let scene = &without.document.scenes[0];
         assert!(
             !scene.layers.iter().any(|l| l.src.contains("777777777702"))
-                && !names_voice(scene.footage.as_ref().unwrap().as_object().unwrap())
+                && scene.footage.as_ref().unwrap().get("voice").is_none()
                 && !without
                     .notes
                     .iter()
