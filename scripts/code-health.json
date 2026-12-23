@@ -309,7 +309,7 @@
   "crates/kino-ui/src/motion.rs": 3500,
   "crates/kino-ui/src/new_video.rs": 2300,
   "crates/kino-ui/src/overlays.rs": 1800,
-  "crates/kino-ui/src/settings_panels.rs": 2000,
+  "crates/kino-ui/src/settings_panels.rs": 1800,
   "crates/kino-ui/src/shell.rs": 8000,
   "crates/kino-ui/src/stage.rs": 1400,
   "crates/kino-ui/src/state.rs": 2800,

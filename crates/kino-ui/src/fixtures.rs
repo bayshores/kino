@@ -31,6 +31,7 @@ pub const DESIGN_FIXTURES: &[&str] = &[
     "home-files",
     "note-files",
     "home-projects",
+    "home-news",
     "tools",
     "first-minute",
     "cutting",
@@ -45,6 +46,7 @@ pub const DESIGN_FIXTURES: &[&str] = &[
     "playing",
     "settings",
     "settings-video",
+    "settings-news",
     "recorder",
     "recorder-running",
     "filming",
@@ -85,6 +87,10 @@ pub fn fixture(name: &str) -> Result<AppState, String> {
     check_fixture_name(name)?;
     Ok(match name {
         "home" => home(),
+        "home-news" => AppState {
+            whats_new_card: true,
+            ..home()
+        },
         "home-files" => {
             let mut s = home();
             s.new_video_attachments = vec![
@@ -190,6 +196,7 @@ pub fn fixture(name: &str) -> Result<AppState, String> {
         }
         "settings" => settings(SettingsSection::General),
         "settings-video" => settings(SettingsSection::Video),
+        "settings-news" => settings(SettingsSection::Updates),
         "recorder" => recorder(),
         "recorder-running" => {
             let mut s = recorder();
