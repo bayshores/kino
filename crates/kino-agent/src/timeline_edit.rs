@@ -279,28 +279,46 @@ fn counts_from(span: (f64, f64), shots: &[(f64, f64)]) -> f64 {
     shot_of(span, shots).map_or(span.0, |home| shots[home].0)
 }
 
+/// How a shot edit moves a layer.
+#[derive(Clone, Copy)]
+struct ShotMove {
+    /// The seconds it moves.
+    by: f64,
+    /// Before the move, the seconds in which a clip may hold its first and last frame
+    /// (`mediaFreeze`). It keeps to them only where new neighbors would be covered by it.
+    hold: (f64, f64),
+}
+
+impl ShotMove {
+    /// The shots keep their order, so a held frame goes on as far as it did.
+    fn in_order(by: f64) -> Self {
+        let hold = (f64::NEG_INFINITY, f64::INFINITY);
+        Self { by, hold }
+    }
+}
+
 /// Every shot edit (delete, trim, duplicate, reorder) moves the video here, so the storyboard and
-/// the picture cannot part. `shift_of` gives, for a layer's id and time span, the seconds it moves
+/// the picture cannot part. `move_of` gives, for a layer's id and time span, how it moves
 /// (None: it is left alone). A grouped layer goes where its group goes. The first scene, which the
 /// storyboard describes, becomes `duration` seconds long.
 fn move_layers_with_shots(
     doc: &mut Document,
     duration: f64,
-    shift_of: impl Fn(&str, (f64, f64)) -> Option<f64>,
+    move_of: impl Fn(&str, (f64, f64)) -> Option<ShotMove>,
 ) {
     let Some(scene) = doc.scenes.first() else {
         return;
     };
     let scene_id = scene.id.clone();
     let length = scene.duration.max(MIN_CLIP_DURATION);
-    let mut spans: HashMap<String, (f64, f64)> = HashMap::new();
+    let mut spans: HashMap<String, ((f64, f64), ShotMove)> = HashMap::new();
     let mut own: HashMap<&str, f64> = HashMap::new();
     let mut parents: HashMap<&str, &str> = HashMap::new();
     for layer in &scene.layers {
         let span = layer_time_span(layer, length);
-        if let Some(shift) = shift_of(&layer.id, span) {
-            own.insert(&layer.id, shift);
-            spans.insert(layer.id.clone(), span);
+        if let Some(how) = move_of(&layer.id, span) {
+            own.insert(&layer.id, how.by);
+            spans.insert(layer.id.clone(), (span, how));
         }
         if let Some(parent) = &layer.parent_id {
             parents.insert(&layer.id, parent);
@@ -334,8 +352,9 @@ fn move_layers_with_shots(
             *doc = shift_layers(doc.clone(), &scene_id, ids, shift);
         }
         for layer in &mut doc.scenes[0].layers {
-            if let Some(&(start, end)) = spans.get(&layer.id).filter(|_| ids.contains(&layer.id)) {
-                keep_to_span(layer, start + shift, end + shift, duration);
+            if let Some(&(span, how)) = spans.get(&layer.id).filter(|_| ids.contains(&layer.id)) {
+                let moved = |(from, to): (f64, f64)| (from + shift, to + shift);
+                keep_to_span(layer, moved(span), moved(how.hold), duration);
             }
         }
     }
@@ -343,10 +362,10 @@ fn move_layers_with_shots(
 }
 
 /// Keeps a moved layer inside `[start, end]`. A layer needs no Show when it starts with the video
-/// and no Hide when it ends with it, so one that moves away from there gets them.
-fn keep_to_span(layer: &mut Layer, start: f64, end: f64, scene_dur: f64) {
-    let ends_early = end < scene_dur - EDGE_EPS;
-    let ops = ordered_visibility_operations(&layer.animations);
+/// and no Hide when it ends with it, so one that moves away from there gets them. For a clip the
+/// span is when it plays: a frame it holds before or after that stays on screen inside `hold`.
+fn keep_to_span(layer: &mut Layer, (start, end): (f64, f64), hold: (f64, f64), scene_dur: f64) {
+    let (mut show, mut hide) = (start, end);
     if has_media_play(layer) {
         let speed = layer.media_speed.unwrap_or(1.0).abs().max(0.05);
         if start < 0.0 {
@@ -357,20 +376,28 @@ fn keep_to_span(layer: &mut Layer, start: f64, end: f64, scene_dur: f64) {
             }
         }
         let shown = end - start.max(0.0);
-        if ends_early && effective_media_duration(layer) > shown + EDGE_EPS {
+        if end < scene_dur - EDGE_EPS && effective_media_duration(layer) > shown + EDGE_EPS {
             layer.media_duration = round3(shown);
         }
-        // A clip is only on screen while it plays, unless it holds its first or last frame.
-        let holds = layer.media_freeze != MediaFreeze::None || !ops.is_empty();
-        if layer.layer_type == LayerType::Audio || !holds {
+        if layer.layer_type == LayerType::Audio {
             return;
         }
+        // A clip is only on screen while it plays, so only a held frame needs a Show or a Hide.
+        let (first, last) = match layer.media_freeze {
+            MediaFreeze::None => return,
+            MediaFreeze::First => (true, false),
+            MediaFreeze::Last => (false, true),
+            MediaFreeze::Both => (true, true),
+        };
+        show = if first { start.min(hold.0) } else { 0.0 };
+        hide = if last { end.max(hold.1) } else { scene_dur };
     }
-    if start > EDGE_EPS && ops.first().is_none_or(|op| !op.is_show) {
-        layer.animations.push(show_at(round3(start)));
+    let ops = ordered_visibility_operations(&layer.animations);
+    if show > EDGE_EPS && ops.first().is_none_or(|op| !op.is_show) {
+        layer.animations.push(show_at(round3(show)));
     }
-    if ends_early && ops.last().is_none_or(|op| op.is_show) {
-        layer.animations.push(hide_at(round3(end)));
+    if hide < scene_dur - EDGE_EPS && ops.last().is_none_or(|op| op.is_show) {
+        layer.animations.push(hide_at(round3(hide)));
     }
 }
 
@@ -782,7 +809,7 @@ pub fn apply_timeline_edit(
                         round3(left.max(MIN_SHOT_DURATION)),
                         |_, span| {
                             let earlier = removed_before(counts_from(span, &shots));
-                            (earlier > 0.0).then_some(-earlier)
+                            (earlier > 0.0).then_some(ShotMove::in_order(-earlier))
                         },
                     );
                 }
@@ -845,7 +872,8 @@ pub fn apply_timeline_edit(
                 if let Some(length) = next.scenes.first().map(|s| s.duration) {
                     let length = round3((length + delta).clamp(MIN_SHOT_DURATION, MAX_TIME));
                     move_layers_with_shots(&mut next, length, |_, span| {
-                        (counts_from(span, &shots) >= old_end - EDGE_EPS).then_some(delta)
+                        (counts_from(span, &shots) >= old_end - EDGE_EPS)
+                            .then_some(ShotMove::in_order(delta))
                     });
                 }
                 Ok(TimelineEditOutcome {
@@ -920,10 +948,15 @@ pub fn apply_timeline_edit(
                                 collect_with_descendants(&next.scenes[0].layers, &dup.root_ids);
                         }
                         move_layers_with_shots(&mut next, new_length, |id, span| {
-                            if copies.contains(id) || counts_from(span, &shots) >= end - EDGE_EPS {
-                                Some(dur)
+                            if copies.contains(id) {
+                                // Copies lie above the shots around them.
+                                let hold = (start, end);
+                                Some(ShotMove { by: dur, hold })
+                            } else if counts_from(span, &shots) >= end - EDGE_EPS {
+                                Some(ShotMove::in_order(dur))
                             } else {
-                                (shot_of(span, &shots) == Some(idx)).then_some(0.0)
+                                (shot_of(span, &shots) == Some(idx))
+                                    .then_some(ShotMove::in_order(0.0))
                             }
                         });
                     }
@@ -1000,18 +1033,32 @@ pub fn apply_timeline_edit(
                 }
                 recompute_board_cues(&mut next);
                 if let Some(length) = next.scenes.first().map(|s| s.duration) {
+                    let together = |a: usize, b: usize| (shifts[a] - shifts[b]).abs() < EDGE_EPS;
+                    let count = before.len();
+                    let total = before[count - 1].1;
                     move_layers_with_shots(&mut next, length, |_, span| {
-                        if let Some(home) = shot_of(span, &before) {
-                            return Some(shifts[home]);
-                        }
-                        // A layer over several shots moves only when they all move together.
-                        let mut under = before.iter().zip(&shifts).filter(|((from, to), _)| {
-                            span.0 < to - EDGE_EPS && span.1 > from + EDGE_EPS
-                        });
-                        let (_, first) = under.next()?;
-                        under
-                            .all(|(_, shift)| (shift - first).abs() < EDGE_EPS)
-                            .then_some(*first)
+                        let home = shot_of(span, &before).or_else(|| {
+                            // A layer over several shots moves only when they all move together.
+                            let mut under = (0..count).filter(|&i| {
+                                let (from, to) = before[i];
+                                span.0 < to - EDGE_EPS && span.1 > from + EDGE_EPS
+                            });
+                            let first = under.next()?;
+                            under.all(|i| together(i, first)).then_some(first)
+                        })?;
+                        // A held frame may go on over the shots that move along with its own, and
+                        // past the last shot.
+                        let first = (0..home).rev().take_while(|&i| together(i, home)).last();
+                        let last = (home..count).take_while(|&i| together(i, home)).last();
+                        let from = before[first.unwrap_or(home)].0;
+                        let to = before[last.unwrap_or(home)].1;
+                        let by = shifts[home];
+                        let ends_last = to + by > total - EDGE_EPS;
+                        let to = if ends_last { f64::INFINITY } else { to };
+                        Some(ShotMove {
+                            by,
+                            hold: (from, to),
+                        })
                     });
                 }
                 Ok(TimelineEditOutcome {
@@ -1308,8 +1355,9 @@ mod tests {
     }
 
     /// Three shots (0-4, 4-6, 6-10 s) cut like a real edit: a dissolve between the first two,
-    /// titles that are open to the start and the end of the video, a title over two shots, and
-    /// captions and music over everything.
+    /// titles that are open to the start and the end of the video, a title over two shots,
+    /// captions and music over everything, and a clip that plays 7-8 s and holds its first and
+    /// last frame around that.
     fn film() -> Document {
         let text = |id: &str| create_layer_with_id(LayerType::Text, id);
         let mut opening = text("opening");
@@ -1325,6 +1373,8 @@ mod tests {
         let mut music = create_layer_with_id(LayerType::Audio, "music");
         music.src = "/api/media/m1".to_string();
         music.media_duration = 10.0;
+        let mut held = clip("held", 7.0, 8.0);
+        held.media_freeze = MediaFreeze::Both;
 
         let mut doc = create_document();
         doc.scenes[0].duration = 10.0;
@@ -1339,6 +1389,7 @@ mod tests {
             child,
             text("captions"),
             music,
+            held,
         ];
         with_board(doc, &[4.0, 2.0, 4.0])
     }
@@ -1348,6 +1399,60 @@ mod tests {
         let layer = scene.layers.iter().find(|l| l.id == id).expect(id);
         let (start, end) = layer_time_span(layer, scene.duration);
         (round3(start), round3(end))
+    }
+
+    /// Whether a layer is on screen at each of these times.
+    fn seen(doc: &Document, id: &str, times: &[f64]) -> Vec<bool> {
+        let scene = &doc.scenes[0];
+        let layer = scene.layers.iter().find(|l| l.id == id).expect(id);
+        let shows = |&time: &f64| {
+            kino_anim::evaluate::layer_shows(layer, time, Some(scene.duration)).unwrap()
+        };
+        times.iter().map(shows).collect()
+    }
+
+    #[test]
+    fn a_held_frame_fills_its_shot_after_every_shot_edit() {
+        let edit = |op: TimelineEditOp| apply_timeline_edit(&film(), &op).expect("edit").document;
+        let reorder = |id: &str, to: usize| {
+            edit(TimelineEditOp::ReorderShot {
+                shot_id: id.to_string(),
+                target_index: to,
+            })
+        };
+
+        let deleted = edit(TimelineEditOp::DeleteShots {
+            shot_ids: vec!["s1".to_string()],
+        });
+        assert_eq!(seen(&deleted, "held", &[2.1, 5.9]), [true, true]);
+
+        let trimmed = edit(TimelineEditOp::TrimShot {
+            shot_id: "s2".to_string(),
+            new_duration: 7.0,
+        });
+        assert_eq!(seen(&trimmed, "held", &[11.1, 14.9]), [true, true]);
+
+        // The copy lies above the shots around it, so it must not hold its frames over them.
+        let doubled = edit(TimelineEditOp::DuplicateShots {
+            shot_ids: vec!["s3".to_string()],
+        });
+        assert_eq!(seen(&doubled, "held", &[6.1, 9.9]), [true, true]);
+        let layers = &doubled.scenes[0].layers;
+        let copy = layers
+            .iter()
+            .find(|l| l.media_freeze == MediaFreeze::Both && l.id != "held")
+            .unwrap();
+        assert_eq!(
+            seen(&doubled, &copy.id, &[9.9, 10.1, 13.9]),
+            [false, true, true]
+        );
+
+        // First of all shots: it stops where the next shot starts.
+        let first = reorder("s3", 0);
+        assert_eq!(seen(&first, "held", &[0.1, 3.9, 4.1]), [true, true, false]);
+        // Now before the shot that went last.
+        let middle = reorder("s1", 2);
+        assert_eq!(seen(&middle, "held", &[2.1, 5.9, 6.1]), [true, true, false]);
     }
 
     #[test]
