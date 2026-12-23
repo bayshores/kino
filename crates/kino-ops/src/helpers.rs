@@ -2543,20 +2543,34 @@ const DOODLE_WOBBLE: f64 = 0.02;
 fn build_doodle_path(kind: &str, seed: u32, width: f64, height: f64) -> String {
     let w = width.max(1.0);
     let h = height.max(1.0);
-    let line_contour = |even: &[(f64, f64)]| -> Contour {
+    // `round`: one bent line through the points, where the others run straight between them.
+    let contour = |even: &[(f64, f64)], round: bool| -> Contour {
         let off = |x: f64, y: f64, turn: f64| match seed {
             0 => 0.0,
+            seed if round => {
+                (x * 5.0 + y * 4.0 + turn + f64::from(seed) * 2.4).sin() * DOODLE_WOBBLE
+            }
             seed => (x * 12.9 + y * 78.2 + turn + f64::from(seed) * 2.4).sin() * DOODLE_WOBBLE,
         };
         let moved = |&(x, y): &(f64, f64)| (x + off(x, y, 0.0), y + off(x, y, 1.7));
         let pts: Vec<(f64, f64)> = even.iter().map(moved).collect();
         let start = [pts[0].0 * w, pts[0].1 * h];
         let mut segs = Vec::new();
-        for pair in pts.windows(2) {
-            let p0 = kino_geom::Point::new(pair[0].0 * w, pair[0].1 * h);
-            let p1 = kino_geom::Point::new(pair[1].0 * w, pair[1].1 * h);
-            let c1 = p0.lerp(p1, 1.0 / 3.0);
-            let c2 = p0.lerp(p1, 2.0 / 3.0);
+        let at = |i: usize| kino_geom::Point::new(pts[i].0 * w, pts[i].1 * h);
+        // From `p`, a sixth of the way that leads from `behind` to `ahead`.
+        let toward = |p: kino_geom::Point, behind: kino_geom::Point, ahead: kino_geom::Point| {
+            let (x, y) = (ahead.x - behind.x, ahead.y - behind.y);
+            kino_geom::Point::new(p.x + x / 6.0, p.y + y / 6.0)
+        };
+        let last = pts.len() - 1;
+        for i in 0..last {
+            let (p0, p1) = (at(i), at(i + 1));
+            let (c1, c2) = if round {
+                let (before, after) = (at(i.saturating_sub(1)), at((i + 2).min(last)));
+                (toward(p0, before, p1), toward(p1, after, p0))
+            } else {
+                (p0.lerp(p1, 1.0 / 3.0), p0.lerp(p1, 2.0 / 3.0))
+            };
             segs.push(CubicSegment {
                 c1: [c1.x, c1.y],
                 c2: [c2.x, c2.y],
@@ -2570,11 +2584,14 @@ fn build_doodle_path(kind: &str, seed: u32, width: f64, height: f64) -> String {
         }
     };
 
+    let line_contour = |even: &[(f64, f64)]| contour(even, false);
+    let round_contour = |even: &[(f64, f64)]| contour(even, true);
+
     let contours = match kind {
-        "underline" => vec![line_contour(&[(0.02, 0.55), (0.5, 0.45), (0.98, 0.55)])],
+        "underline" => vec![round_contour(&[(0.02, 0.55), (0.5, 0.45), (0.98, 0.55)])],
         "double-underline" => vec![
-            line_contour(&[(0.02, 0.3), (0.5, 0.25), (0.98, 0.3)]),
-            line_contour(&[(0.05, 0.72), (0.5, 0.68), (0.95, 0.72)]),
+            round_contour(&[(0.02, 0.3), (0.5, 0.25), (0.98, 0.3)]),
+            round_contour(&[(0.05, 0.72), (0.5, 0.68), (0.95, 0.72)]),
         ],
         "cross" => vec![
             line_contour(&[(0.05, 0.05), (0.95, 0.95)]),
@@ -2621,7 +2638,7 @@ fn build_doodle_path(kind: &str, seed: u32, width: f64, height: f64) -> String {
         }
         "spiral" => {
             let turn = |i: usize| on_ring(i as f64 / 12.0, 0.48 * i as f64 / 36.0);
-            vec![line_contour(&(0..=36).map(turn).collect::<Vec<_>>())]
+            vec![round_contour(&(0..=36).map(turn).collect::<Vec<_>>())]
         }
         _ => {
             // A circle that runs a little past its start.
@@ -2630,7 +2647,7 @@ fn build_doodle_path(kind: &str, seed: u32, width: f64, height: f64) -> String {
                 let theta = -2.1 + (std::f64::consts::TAU + 0.4) * (i as f64 / 16.0);
                 pts.push((0.5 + 0.46 * theta.cos(), 0.5 + 0.46 * theta.sin()));
             }
-            vec![line_contour(&pts)]
+            vec![round_contour(&pts)]
         }
     };
     serialize_path(&contours).unwrap_or_default()

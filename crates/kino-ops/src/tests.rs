@@ -3648,6 +3648,18 @@ fn a_doodle_is_drawn_as_a_line_that_shows_and_each_kind_has_its_own_shape() {
     assert_eq!(shapes.len(), kinds.len());
     assert_eq!(shape("star", 3), shape("star", 3));
     assert_ne!(shape("star", 3), shape("star", 4));
+    // A circle bends between its points: the middle of each piece is as far out as its ends.
+    let ring = draw(json!({ "doodle": "circle", "width": 200, "height": 200 })).unwrap();
+    let path = serde_json::to_value(&ring).unwrap()["path"].clone();
+    for contour in kino_geom::parse_path(path.as_str().unwrap()).unwrap() {
+        let mut from = contour.start;
+        for piece in &contour.segments {
+            let mid = |i: usize| (from[i] + 3.0 * (piece.c1[i] + piece.c2[i]) + piece.end[i]) / 8.0;
+            let out = (mid(0) - 100.0).hypot(mid(1) - 100.0);
+            assert!((out - 92.0).abs() < 1.2, "{out}");
+            from = piece.end;
+        }
+    }
     let refused = draw(json!({ "doodle": { "kind": "star", "poses": 3 } })).unwrap_err();
     assert!(refused.to_string().contains("doodle has no poses"));
 }
