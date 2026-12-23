@@ -27,6 +27,7 @@ pub enum ControlRole {
     AgentActivityStatus,
     ModelSwitcher,
     ScreenRecorder,
+    ApprovalMode,
 }
 
 impl ControlRole {
@@ -48,6 +49,7 @@ impl ControlRole {
             Self::AgentActivityStatus => "live agent status meter",
             Self::ModelSwitcher => "active model switcher",
             Self::ScreenRecorder => "screen recorder control",
+            Self::ApprovalMode => "Ask or Auto switch",
         }
     }
 }

@@ -1,6 +1,6 @@
 //! Menus and dialogs rendered above the active workspace without navigating away.
 //!
-//! Covers all 7 `OverlayState` variants: `Palette` (all 26 kino commands), `Shortcuts`,
+//! Covers all 7 `OverlayState` variants: `Palette` (every kino command), `Shortcuts`,
 //! `Share`, `ProjectSwitcher`, `RenderMenu`, `Confirm`, and `DropTarget`.
 //! Every one stands on the same surface, `overlay_glass_sheet`, and a click outside closes it.
 
@@ -107,13 +107,21 @@ pub fn palette_commands(state: &AppState) -> Vec<PaletteCommand> {
         PaletteCommand {
             id: "try",
             words: "try options",
-            hint: "Compare options for one moment",
+            hint: if state.decision.is_some() {
+                "Compare options for one moment"
+            } else {
+                "No question is open now"
+            },
             keys: None,
         },
         PaletteCommand {
             id: "variants",
             words: "variants",
-            hint: "Compare and pick a visual variant",
+            hint: if state.decision.is_some() {
+                "Compare and pick a visual variant"
+            } else {
+                "No question is open now"
+            },
             keys: None,
         },
         PaletteCommand {
@@ -131,7 +139,11 @@ pub fn palette_commands(state: &AppState) -> Vec<PaletteCommand> {
         PaletteCommand {
             id: "cancel",
             words: "cancel render",
-            hint: "Stop the active export",
+            hint: if state.voice.active_render.is_some() {
+                "Stop the active export"
+            } else {
+                "No export is running now"
+            },
             keys: Some("x"),
         },
         PaletteCommand {
@@ -149,6 +161,18 @@ pub fn palette_commands(state: &AppState) -> Vec<PaletteCommand> {
                 "Pause agent edits"
             },
             keys: Some("h"),
+        },
+        PaletteCommand {
+            id: "auto",
+            words: "auto",
+            hint: "Work without asking first",
+            keys: None,
+        },
+        PaletteCommand {
+            id: "ask",
+            words: "ask",
+            hint: "Ask before big steps",
+            keys: None,
         },
         PaletteCommand {
             id: "follow",
@@ -373,7 +397,7 @@ fn key_cap(keys: impl Into<SharedString>, theme: &KinoTheme) -> Div {
 }
 
 /// The light on the picked row of a menu, `t` of it (0 to 1).
-fn picked_fill(theme: &KinoTheme, t: f32) -> Hsla {
+pub(crate) fn picked_fill(theme: &KinoTheme, t: f32) -> Hsla {
     let strength = if theme.mode.is_dark() { 0.2 } else { 0.28 };
     cinema::rest_glow(theme).opacity(strength * t)
 }
@@ -574,7 +598,7 @@ where
 }
 
 /// How long the palette's highlight takes to move to another row (quick, for held arrow keys).
-const PALETTE_PICK: std::time::Duration = std::time::Duration::from_millis(140);
+pub(crate) const PALETTE_PICK: std::time::Duration = std::time::Duration::from_millis(140);
 
 #[allow(clippy::too_many_arguments)]
 fn render_palette<F>(

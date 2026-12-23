@@ -369,7 +369,6 @@ fn approval_answers(theme: &KinoTheme, on_event: Option<&StageEventHandler>) -> 
         .child(
             crate::cinema::button("decision-approve", "Allow", theme)
                 .answer()
-                .glow(crate::lettering::Ink::wait().accent)
                 .on_click(press(StageEvent::ApproveDecision { with_note: false })),
         )
         .child(

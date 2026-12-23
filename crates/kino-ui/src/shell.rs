@@ -26,7 +26,7 @@ use gpui::{
 use image::{Frame, RgbaImage};
 use kino_agent::AgentService;
 use kino_platform::{AmbientLoopPlayer, VideoSurfaceProvider};
-use kino_schema::Document;
+use kino_schema::{ApprovalMode, Document};
 use kino_store::MediaLibrary;
 use smallvec::smallvec;
 use tokio::sync::mpsc;
@@ -82,6 +82,8 @@ mod light;
 mod pages;
 #[path = "shell_side.rs"]
 mod side;
+#[path = "shell_slash.rs"]
+mod slash;
 #[path = "shell_timeline.rs"]
 mod timeline;
 
@@ -411,6 +413,9 @@ pub struct KinoWorkspaceView {
     closing_overlay: Option<(OverlayState, Instant)>,
     /// The tool browser was open when the mouse button went down (see `overlay_at_press`).
     tools_open_at_press: Option<bool>,
+    /// The lit row in the list of commands behind "/", and how far that list is scrolled.
+    slash_cursor: crate::slash_menu::SlashCursor,
+    slash_scroll: ScrollHandle,
     /// The card in the tool browser the arrow keys are on.
     tool_cursor: Option<usize>,
     tool_hovered: Option<&'static str>,
@@ -646,6 +651,8 @@ impl KinoWorkspaceView {
             agent_hover_task: None,
             closing_overlay: None,
             tools_open_at_press: None,
+            slash_cursor: Default::default(),
+            slash_scroll: ScrollHandle::new(),
             tool_cursor: None,
             tool_hovered: None,
             tool_scroll: ScrollHandle::new(),
@@ -2416,7 +2423,18 @@ impl KinoWorkspaceView {
                 clipboard.as_deref(),
             ),
             ActiveTextField::ChatComposer => {
-                apply_key_down(field, &mut self.chat_draft, event, clipboard.as_deref())
+                if !event.keystroke.modifiers.modified()
+                    && self.slash_key(event.keystroke.key.as_str(), cx)
+                {
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
+                let res = apply_key_down(field, &mut self.chat_draft, event, clipboard.as_deref());
+                if matches!(res, TextKeyOutcome::Changed) {
+                    self.note_words_changed();
+                }
+                res
             }
             ActiveTextField::PaletteQuery => {
                 if let OverlayState::Palette { query } = &mut self.state.overlay {
@@ -2794,7 +2812,18 @@ impl KinoWorkspaceView {
         });
     }
 
-    fn submit_chat(&mut self, intent: ChatSendIntent, _cx: &mut Context<Self>) {
+    /// A click on Send. With the list of commands open it runs the lit one, as Enter does.
+    fn send_from_button(&mut self, intent: ChatSendIntent, cx: &mut Context<Self>) {
+        if !self.run_slash_draft(cx) {
+            self.submit_chat(intent, cx);
+        }
+    }
+
+    fn submit_chat(&mut self, intent: ChatSendIntent, cx: &mut Context<Self>) {
+        // Checked on the words as typed: the names of the added tools go in front of them below.
+        if self.run_whole_slash_draft(cx) {
+            return;
+        }
         let text = message_with_tools(&self.state.chat_tools, self.chat_draft.trim());
         if text.is_empty() {
             return;
@@ -3298,15 +3327,9 @@ impl KinoWorkspaceView {
             DrawerEvent::FocusComposer => {
                 self.focus_text_field(ActiveTextField::ChatComposer, window, cx);
             }
-            DrawerEvent::SendChat => {
-                self.submit_chat(ChatSendIntent::Normal, cx);
-            }
-            DrawerEvent::QueueChat => {
-                self.submit_chat(ChatSendIntent::Queue, cx);
-            }
-            DrawerEvent::SteerChat => {
-                self.submit_chat(ChatSendIntent::Steer, cx);
-            }
+            DrawerEvent::SendChat => self.send_from_button(ChatSendIntent::Normal, cx),
+            DrawerEvent::QueueChat => self.send_from_button(ChatSendIntent::Queue, cx),
+            DrawerEvent::SteerChat => self.send_from_button(ChatSendIntent::Steer, cx),
             DrawerEvent::SendQueuedNow(queued_id) => {
                 if self.engine_off() {
                     return;
@@ -3373,6 +3396,17 @@ impl KinoWorkspaceView {
                 }
             }
             DrawerEvent::CloseTools => self.close_tools(false),
+            DrawerEvent::RunSlashCommand(command) => self.run_slash_command(&command, cx),
+            DrawerEvent::CloseSlashMenu => {
+                self.close_slash_menu();
+            }
+            DrawerEvent::SwitchApprovalMode(mode) => self.run_palette_command(
+                match mode {
+                    ApprovalMode::Ask => "ask",
+                    ApprovalMode::Auto => "auto",
+                },
+                cx,
+            ),
             DrawerEvent::FocusToolSearch => {
                 self.focus_text_field(ActiveTextField::ToolSearch, window, cx);
             }
@@ -5892,41 +5926,24 @@ impl KinoWorkspaceView {
                     self.state.timeline_open = !self.state.timeline_open;
                 }
             }
-            "chat" => {
-                self.state.screen = AppScreen::YourVideo;
-                self.state.stage_mode = StageMode::Live;
-                self.state.drawer_open = true;
-                self.state.drawer_idle_rail = false;
-                self.state.drawer_tab = DrawerTab::Chat;
-                self.state.chat_notes_only = false;
-                self.active_field = ActiveTextField::ChatComposer;
-                self.pending_focus_window = true;
-                self.sync_ambient_player(cx);
-            }
+            "chat" => self.show_chat(cx),
             "notes" => {
                 self.state.screen = AppScreen::YourVideo;
                 self.state.drawer_open = true;
                 self.state.drawer_idle_rail = false;
                 self.state.drawer_tab = DrawerTab::Chat;
-                self.state.chat_notes_only = true;
+                crate::drawer::set_chat_notes_only(&mut self.state, true);
                 self.sync_ambient_player(cx);
             }
-            // A video's saved references show in its Activity panel.
-            "activity" | "agent" | "log" | "seen" | "inspire" | "references" => {
-                self.state.screen = AppScreen::YourVideo;
-                self.state.drawer_open = true;
-                self.state.drawer_idle_rail = false;
-                self.state.drawer_tab = DrawerTab::Activity;
-                self.sync_ambient_player(cx);
-            }
+            "activity" | "agent" | "log" | "seen" => self.show_edits(cx),
+            "inspire" | "references" => self.show_references(cx),
             "transcript" => {
-                self.state.screen = AppScreen::YourVideo;
-                self.state.drawer_open = true;
-                self.state.drawer_idle_rail = false;
-                self.state.drawer_tab = DrawerTab::Activity;
                 self.state.activity_raw_calls = !self.state.activity_raw_calls;
-                self.sync_ambient_player(cx);
+                self.show_edits(cx);
             }
+            "checks" => self.say_checks(),
+            "auto" => self.switch_approval_mode(ApprovalMode::Auto),
+            "ask" => self.switch_approval_mode(ApprovalMode::Ask),
             "projects" => {
                 self.state.screen = AppScreen::Projects;
                 self.sync_ambient_player(cx);
@@ -5954,7 +5971,7 @@ impl KinoWorkspaceView {
                     self.state.stage_mode = StageMode::Decision(dec.kind);
                     self.sync_ambient_player(cx);
                 } else {
-                    self.state.status_flash = Some("No open decision right now.".to_string());
+                    self.state.status_flash = Some("No question is open now.".to_string());
                 }
             }
             "render" | "export" => {
@@ -5970,8 +5987,12 @@ impl KinoWorkspaceView {
                 );
             }
             "cancel" => {
-                self.state.voice.active_render = None;
-                self.send_bridge_cmd(UiCommand::CancelRender);
+                if self.state.voice.active_render.take().is_some() {
+                    self.state.status_flash = Some("Stopped saving.".to_string());
+                    self.send_bridge_cmd(UiCommand::CancelRender);
+                } else {
+                    self.state.status_flash = Some("No export is running now.".to_string());
+                }
             }
             "hold" => {
                 self.state.held = !self.state.held;
@@ -6399,6 +6420,7 @@ impl KinoWorkspaceView {
                 self.tool_cursor = (!self.state.tool_query.trim().is_empty()).then_some(0);
                 self.tool_scroll.scroll_to_item(0);
             }
+            ActiveTextField::ChatComposer => self.note_words_changed(),
             _ => {}
         }
     }
@@ -6699,6 +6721,9 @@ impl KinoWorkspaceView {
             cx.notify();
         } else if self.state.tools_open {
             self.close_tools(true);
+            cx.notify();
+        } else if self.close_slash_menu() {
+            // Only the list: the words stay and the agent goes on.
             cx.notify();
         } else if film::film_grown(&self.state) && self.state.overlay == OverlayState::None {
             // The film over the window closes before anything under it is touched or stopped.
@@ -9248,6 +9273,164 @@ mod tests {
         view.read_with(cx, |v, _| {
             assert!(v.state.new_video_prompt.is_empty());
         });
+    }
+
+    #[gpui::test]
+    fn a_slash_in_the_note_runs_commands_and_other_words_are_sent(cx: &mut gpui::TestAppContext) {
+        cx.update(register_workspace_keybindings);
+        let tmp = std::env::temp_dir().join(format!("kino-shell-slash-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio rt");
+        let mut cfg = kino_agent::ServiceConfig::new(&tmp);
+        cfg.no_outside = true;
+        let service = std::sync::Arc::new(kino_agent::AgentService::open(cfg).expect("service"));
+        let (bridge, mut cmd_rx) =
+            LiveDesktopBridge::new_test_capture(service, rt.handle().clone());
+
+        let mut state = AppState::demo_populated();
+        state.screen = AppScreen::YourVideo;
+        state.stage_mode = StageMode::Live;
+        state.drawer_open = true;
+        state.settings.reduce_motion = true;
+        state.held = false;
+        state.decision = None;
+        state.voice.working = true;
+        state.voice.active_render = None;
+        state.chat_tools = vec!["chart".to_string()];
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut v =
+                KinoWorkspaceView::with_exact_state(state, BundledFonts::default(), None, cx);
+            v.live_bridge = Some(bridge);
+            v
+        });
+        view.update_in(cx, |v, window, cx| {
+            v.focus_text_field(ActiveTextField::ChatComposer, window, cx);
+        });
+        let list = |v: &KinoWorkspaceView| {
+            v.slash_view().map_or(Vec::new(), |view| {
+                view.rows.iter().map(|row| row.word).collect::<Vec<_>>()
+            })
+        };
+        let lit = |v: &KinoWorkspaceView| {
+            let view = v.slash_view().expect("the list is open");
+            view.rows[view.lit].word
+        };
+        let mut sent = || std::iter::from_fn(|| cmd_rx.try_recv().ok()).collect::<Vec<_>>();
+
+        // "/" opens the list. The arrows go around its ends.
+        cx.simulate_keystrokes("/");
+        view.read_with(cx, |v, _| assert_eq!(lit(v), "chat"));
+        cx.simulate_keystrokes("up");
+        view.read_with(cx, |v, _| assert_eq!(lit(v), "rewind"));
+        cx.simulate_keystrokes("down down");
+        view.read_with(cx, |v, _| assert_eq!(lit(v), "notes"));
+        // More letters start at the best match.
+        cx.simulate_keystrokes("r e n");
+        view.read_with(cx, |v, _| assert_eq!(lit(v), "render"));
+
+        // Escape closes only the list. One more key opens it again.
+        cx.simulate_keystrokes("escape");
+        view.read_with(cx, |v, _| {
+            assert!(list(v).is_empty());
+            assert_eq!(v.chat_draft, "/ren");
+            assert_eq!(v.active_field, ActiveTextField::ChatComposer);
+            assert!(v.state.voice.working, "the agent goes on");
+        });
+        cx.simulate_keystrokes("backspace");
+        view.read_with(cx, |v, _| assert_eq!(lit(v), "render"));
+        // Only one of the note box's menus is open at once.
+        view.update(cx, |v, cx| {
+            v.handle_model_switch_event(crate::model_switch::ModelSwitchEvent::TogglePopover, cx);
+            assert!(v.state.model_switch_open && list(v).is_empty());
+        });
+        cx.simulate_keystrokes("n");
+        view.read_with(cx, |v, _| {
+            assert!(!v.state.model_switch_open && !list(v).is_empty())
+        });
+        assert!(
+            !sent().iter().any(|cmd| matches!(cmd, UiCommand::StopAgent)),
+            "Escape stopped the agent"
+        );
+
+        // Enter runs the lit command. The note empties, and the added tool stays.
+        cx.simulate_keystrokes("enter");
+        view.read_with(cx, |v, _| {
+            assert!(v.state.voice.active_render.is_some());
+            assert_eq!(v.chat_draft, "");
+            assert_eq!(v.state.chat_tools, ["chart"]);
+        });
+        let commands = sent();
+        assert!(!commands.iter().any(|cmd| matches!(
+            cmd,
+            UiCommand::SendChat { .. } | UiCommand::QueueChat { .. } | UiCommand::SteerChat { .. }
+        )));
+
+        // Tab writes the command out, and a hold takes a note.
+        view.update(cx, |v, _| v.state.voice.active_render = None);
+        cx.simulate_keystrokes("/ h o tab k e e p enter");
+        view.read_with(cx, |v, _| assert!(v.state.held));
+        assert!(matches!(
+            &sent()[..],
+            [UiCommand::HoldWithNote { note }] if note == "keep"
+        ));
+
+        // A click on Send runs the lit command too, and one that has nothing to do says why.
+        view.update_in(cx, |v, window, cx| {
+            v.chat_draft = "/canc".to_string();
+            v.handle_drawer_event(DrawerEvent::SteerChat, window, cx);
+            assert_eq!(v.chat_draft, "");
+            assert_eq!(
+                v.state.status_flash.as_deref(),
+                Some("No export is running now.")
+            );
+        });
+        assert!(sent().is_empty());
+
+        // "/auto" and the button switch the same thing, by the same command.
+        cx.simulate_keystrokes("/ a u t o enter");
+        view.update_in(cx, |v, window, cx| {
+            assert_eq!(v.state.approval_mode, ApprovalMode::Auto);
+            v.handle_drawer_event(
+                DrawerEvent::SwitchApprovalMode(ApprovalMode::Ask),
+                window,
+                cx,
+            );
+            assert_eq!(v.state.approval_mode, ApprovalMode::Ask);
+        });
+        assert!(matches!(
+            &sent()[..],
+            [
+                UiCommand::SetApprovalMode {
+                    mode: ApprovalMode::Auto
+                },
+                UiCommand::SetApprovalMode {
+                    mode: ApprovalMode::Ask
+                },
+            ]
+        ));
+
+        // A path or an unknown word is a note, sent as typed.
+        view.update(cx, |v, _| v.state.chat_tools.clear());
+        for note in ["/Users/x/clip.mp4 use this", "/foo bar"] {
+            view.update(cx, |v, _| v.chat_draft = note.to_string());
+            view.read_with(cx, |v, _| assert!(list(v).is_empty()));
+            cx.simulate_keystrokes("enter");
+            assert!(matches!(
+                &sent()[..],
+                [UiCommand::QueueChat { text, .. }] if text == note
+            ));
+        }
+
+        // A command for another page leaves the note, so its keys do nothing there.
+        cx.simulate_keystrokes("/ s e t t enter");
+        view.read_with(cx, |v, _| {
+            assert!(matches!(v.state.screen, AppScreen::Settings(_)));
+            assert_eq!(v.active_field, ActiveTextField::None);
+        });
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[gpui::test]

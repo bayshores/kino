@@ -19,10 +19,12 @@ use crate::lettering::{Ink, Word};
 use crate::light_field::{Mood, shown_mood};
 use crate::live_bridge::NoteActionKind;
 use crate::motion::presence_keep_h;
+use crate::slash_menu::{NOTE_BOX_PLACE, SlashView, render_slash_menu};
 use crate::state::{
     ActivityTurn, AppState, ChatMessage, DrawerTab, FoundRef, InspectedFrame, MaterialNeed,
     NeedsItem, NoteRow, NoteStatus, OverlayState, StageMode, StoppedEdit, StudyingView,
-    ToggleDrawer, ToolCallItem, UndoTurn, WorkStep, format_moment, format_short_time,
+    ToggleDrawer, ToolCallItem, UndoTurn, WorkStep, approval_mode_name, format_moment,
+    format_short_time,
 };
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hex, hexa};
 use crate::tool_browser::{BrowserView, render_tool_browser, render_tool_chips};
@@ -36,6 +38,8 @@ pub struct DrawerInputState<'a> {
     pub comment_on_frame: bool,
     /// The tool browser over the chat box. `None` shows it at rest, as the state says.
     pub tools: Option<&'a BrowserView>,
+    /// The open list of commands behind "/".
+    pub slash: Option<&'a SlashView>,
     /// Fade (0 to 1) and rise in pixels of the view under the tabs while it changes; the tabs
     /// themselves stay still. `None` shows the view at rest.
     pub body_reveal: Option<(f32, f32)>,
@@ -159,6 +163,11 @@ pub enum DrawerEvent {
     /// The + button: opens or closes the tool browser.
     ToggleTools,
     CloseTools,
+    /// Runs a command from the list behind "/", in the words `run_palette_command` takes.
+    RunSlashCommand(String),
+    CloseSlashMenu,
+    /// Ask or Auto: whether kino goes on without asking.
+    SwitchApprovalMode(kino_schema::ApprovalMode),
     FocusToolSearch,
     /// Adds a tool to the note, or takes it off.
     ToggleTool(&'static str),
@@ -919,7 +928,7 @@ fn format_live_elapsed(started_at_ms: Option<i64>) -> Option<String> {
 }
 
 /// The edit history stands in the chat's place.
-fn edits_history_open(state: &AppState) -> bool {
+pub(crate) fn edits_history_open(state: &AppState) -> bool {
     state.open_steps.contains(EDITS_HISTORY_ID)
         || state.reviewed_turn.is_some()
         || !state.activity_filter.is_empty()
@@ -933,7 +942,7 @@ pub(crate) fn edits_toggle(state: &AppState) -> Option<(usize, bool)> {
     both.then(|| (count, edits_history_open(state)))
 }
 
-fn edit_count(state: &AppState) -> usize {
+pub(crate) fn edit_count(state: &AppState) -> usize {
     state.activity_turns.iter().filter(|t| t.edited()).count()
 }
 
@@ -3133,6 +3142,62 @@ fn composer_hint(state: &AppState, on_frame: bool, steered: Option<&str>) -> Str
 /// How long the note box takes to make room for a second way to send.
 const COMPOSER_SWAP: std::time::Duration = std::time::Duration::from_millis(480);
 
+/// Between the edge of the note box and its row of buttons.
+const COMPOSER_ROW_PAD: f32 = 8.0;
+
+/// "Ask" or "Auto", beside the agent it is about. A click switches. Where the row has no room its
+/// width eases away, and "/auto" and "/ask" still do the same.
+fn render_mode_button<F>(
+    mode: kino_schema::ApprovalMode,
+    shown: bool,
+    theme: &KinoTheme,
+    on_event: F,
+) -> impl IntoElement
+where
+    F: Fn(DrawerEvent, &mut Window, &mut App) + 'static,
+{
+    use kino_schema::ApprovalMode;
+    if shown {
+        crate::ui_rules::claim_control(
+            crate::ui_rules::ControlRole::ApprovalMode,
+            "chat-approval-mode",
+        );
+    }
+    let (other, light, spoken) = match mode {
+        ApprovalMode::Ask => (
+            ApprovalMode::Auto,
+            0.0,
+            "kino asks before big steps. Switch to Auto",
+        ),
+        ApprovalMode::Auto => (
+            ApprovalMode::Ask,
+            0.9,
+            "Auto goes on without asking. Switch to Ask",
+        ),
+    };
+    let button = crate::cinema::button("chat-approval-mode", approval_mode_name(mode), theme)
+        .size(ButtonSize::Small)
+        .width(52.0)
+        .lit(light)
+        .spoken(spoken)
+        .on_click(move |_, window, cx| {
+            on_event(DrawerEvent::SwitchApprovalMode(other), window, cx);
+        });
+    // The same clock as the agent's name and Queue, so the row never gets wider than its box.
+    crate::motion::tween_on("chat-mode-room", shown, move |t| {
+        let room = div().pl(px(6.0)).opacity(t).child(button);
+        div().when(t > 0.0, |el| {
+            el.child(crate::motion::ease_size(
+                "mode-width",
+                crate::motion::SizeAxis::Width,
+                t,
+                room,
+            ))
+        })
+    })
+    .duration(COMPOSER_SWAP)
+}
+
 /// The note box: the words on top; under them the agent, the tools, the moment the note is about,
 /// and Send. What is attached to the note stands over its words.
 fn render_chat_composer<F>(
@@ -3158,8 +3223,8 @@ where
         .cloned()
         .unwrap_or_else(|| BrowserView::at_rest(state));
     let any_working = state.voice.working || state.crew.iter().any(|c| c.working);
-    // Queue and Steer take the room of the agent's name.
-    let two_ways = any_working && !input.composer_text.trim().is_empty();
+    // Queue and Steer take the room of the agent's name. A command runs at once: it has one way.
+    let two_ways = any_working && !input.composer_text.trim().is_empty() && input.slash.is_none();
 
     // The moment the note is about: a stretch, a spot on the picture, or the frame shown.
     let frame_label = match state.pointed_range {
@@ -3172,17 +3237,34 @@ where
     let on_model = on_event.clone();
     let on_tools = on_event.clone();
     let on_comment = on_event.clone();
+    // A narrow panel shows the agent's mark, and the mode steps aside for a longer row.
+    let room = width - 2.0 * (COMPOSER_INSET + COMPOSER_ROW_PAD);
+    let long_moment =
+        input.comment_on_frame && (state.pointed_range.is_some() || state.pointed_spot.is_some());
+    let mode_shown = room >= 330.0 || !(two_ways || long_moment);
     let left = div()
         .flex()
         .flex_row()
         .items_center()
         .gap(px(6.0))
-        .child(crate::model_switch::render_agent_button(
-            state,
-            theme,
-            two_ways,
-            move |ev, w, cx| on_model(DrawerEvent::ModelSwitch(ev), w, cx),
-        ))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .child(crate::model_switch::render_agent_button(
+                    state,
+                    theme,
+                    two_ways || room < 320.0,
+                    move |ev, w, cx| on_model(DrawerEvent::ModelSwitch(ev), w, cx),
+                ))
+                .child(render_mode_button(
+                    state.approval_mode,
+                    mode_shown,
+                    theme,
+                    on_event.clone(),
+                )),
+        )
         .child(
             crate::cinema::button("chat-add-tool", "+", theme)
                 .size(ButtonSize::Small)
@@ -3360,10 +3442,25 @@ where
             any_working,
             theme,
             fonts,
-            on_event,
+            on_event.clone(),
         ))
+        // The commands behind "/" hang over the note box, from where it starts.
+        .child(
+            div()
+                .relative()
+                .w_full()
+                .h(px(0.0))
+                .child(render_slash_menu(
+                    input.slash.cloned(),
+                    width - 2.0 * COMPOSER_INSET,
+                    theme,
+                    on_event,
+                )),
+        )
         .child(
             crate::cinema::slab(crate::cinema::SlabTone::Shade, theme)
+                .relative()
+                .child(crate::motion::remember_place(NOTE_BOX_PLACE))
                 .w_full()
                 .min_h(px(104.0))
                 .flex()
@@ -3374,7 +3471,7 @@ where
                 .child(
                     div()
                         .w_full()
-                        .px(px(8.0))
+                        .px(px(COMPOSER_ROW_PAD))
                         .pb(px(8.0))
                         .flex()
                         .flex_row()

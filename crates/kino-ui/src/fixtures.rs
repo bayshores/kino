@@ -619,6 +619,7 @@ fn mixing() -> AppState {
          until 0:27.",
     );
     work(&mut s, "Mixing sound", 3, 8);
+    s.approval_mode = kino_schema::ApprovalMode::Auto;
     s
 }
 
