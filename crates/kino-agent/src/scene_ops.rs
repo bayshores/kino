@@ -2077,3 +2077,6 @@ fn copy_layers(layers: &[Object], suffix: &str) -> Vec<Object> {
     }
     copies
 }
+
+#[cfg(test)]
+mod call_tests;

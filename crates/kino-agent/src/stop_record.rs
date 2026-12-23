@@ -7,7 +7,7 @@ use kino_store::{AgentState, StoreError};
 use serde_json::{Value, json};
 
 use crate::AgentService;
-use crate::brief_save::Refusal;
+use crate::refusal::Refusal;
 use crate::stop_answer::{Follow, NO_PERSON, save_shape, shape_line};
 use crate::stops::{AnsweredOn, StopDecision, StopStatus, dashboard_answer};
 use crate::types::CallerContext;

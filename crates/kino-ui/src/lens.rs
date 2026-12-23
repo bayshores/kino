@@ -6,13 +6,15 @@
 //!    how much of its rim runs through it. It is worked out once per size and kept.
 //! 2. `Look` says how strong the light is, where the pointer is and how far a press has spread.
 //! 3. `picture` mixes the two into one small picture. A resting button keeps its picture; one
-//!    that moves makes a new one per frame and gives the last one back.
+//!    that moves makes a new one per frame and lets go of the last one.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{App, Bounds, Corners, Hsla, Pixels, RenderImage, Window};
+use gpui::{Bounds, Corners, Hsla, Pixels, RenderImage, Window};
+
+use crate::light_field::smooth;
 
 /// Most pictures kept at once (about 90 KB each); the one unused longest goes first.
 const PICTURES_MAX: usize = 96;
@@ -20,8 +22,6 @@ const PICTURES_MAX: usize = 96;
 const GLASS_MAX: usize = 24;
 /// Steps a light's strength and place are rounded to, so equal looks share one picture.
 const STEPS: f32 = 120.0;
-/// Pictures that wait before they are given back: more than one frame can take out of use.
-const LEAVING_MAX: usize = 24;
 /// Where the light rests along the button before the pointer comes.
 pub(crate) const HOME: f32 = 0.5;
 
@@ -99,11 +99,6 @@ struct Glass {
     spots: Vec<Spot>,
 }
 
-fn smooth(from: f32, to: f32, x: f32) -> f32 {
-    let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
 fn bell(x: f32) -> f32 {
     (-x * x).exp()
 }
@@ -127,7 +122,7 @@ impl Glass {
                 let corner = ((x / w - 0.5) - (low - 0.5)).abs().powf(1.5);
                 spots.push(Spot {
                     cover: part(0.5 - edge * scale),
-                    bend: part((-depth / (h * 0.15)).exp() * (0.22 + 0.78 * smooth(0.0, 1.0, low))),
+                    bend: part((-depth / (h * 0.15)).exp() * (0.22 + 0.78 * smooth(low))),
                     rim: part(1.0 - ((edge + 0.6).abs() - 0.35).max(0.0) / 0.6),
                     corner: part(corner),
                 });
@@ -147,7 +142,7 @@ fn pixels(glass: &Glass, look: &Look) -> Vec<u8> {
     let (plain, plain_solid) = (channels(rest), rest.a * look.body.clamp(0.0, 1.0));
     let k = look.light.clamp(0.0, 1.0);
     // The glass takes the place of the plain pill as the light comes up.
-    let glass_solid = smooth(0.0, 0.5, k) * 0.94;
+    let glass_solid = smooth(k / 0.5) * 0.94;
     let ground = if look.dark {
         [0.082, 0.063, 0.043]
     } else {
@@ -159,7 +154,7 @@ fn pixels(glass: &Glass, look: &Look) -> Vec<u8> {
         (ground[i] * glass_solid + under) / solid.max(0.001)
     });
     let pool_most = if look.dark { 0.58 } else { 0.7 } * k.powf(1.1);
-    let rim_most = smooth(0.0, 0.5, k);
+    let rim_most = smooth(k / 0.5);
     let ([press_x, press_y], spread) = look.press;
     let pressed = spread < 1.0;
     // Per column: the light that gathers at `middle`.
@@ -211,8 +206,6 @@ struct Kept {
     glasses: Vec<Rc<Glass>>,
     /// The last used stands at the end.
     pictures: Vec<(Key, Arc<RenderImage>)>,
-    /// Out of use, but another button may have drawn it this frame: given back a little later.
-    leaving: Vec<Arc<RenderImage>>,
 }
 
 thread_local! {
@@ -243,7 +236,7 @@ fn picture(size: [u32; 3], scale: f32, look: &Look) -> Option<(Key, Arc<RenderIm
     })
 }
 
-/// The moving picture a button drew last, to give back once the next one is there.
+/// The moving picture a button drew last, to let go of once the next one is there.
 #[derive(Default)]
 pub(crate) struct Passing(Option<Key>);
 
@@ -256,7 +249,6 @@ pub(crate) fn paint(
     moving: bool,
     passing: &mut Passing,
     window: &mut Window,
-    cx: &mut App,
 ) {
     let scale = window.scale_factor();
     let device = |v: f32| (v * scale).round().max(0.0) as u32;
@@ -273,22 +265,14 @@ pub(crate) fn paint(
         return;
     };
     let last = passing.0.take().filter(|last| *last != key);
-    let gone = KEPT.with(|kept| {
-        let Kept {
-            pictures, leaving, ..
-        } = &mut *kept.borrow_mut();
+    KEPT.with(|kept| {
+        let pictures = &mut kept.borrow_mut().pictures;
         if let Some(at) = last.and_then(|last| pictures.iter().position(|(k, _)| *k == last)) {
-            leaving.push(pictures.remove(at).1);
+            pictures.remove(at);
         }
-        while pictures.len() > PICTURES_MAX {
-            leaving.push(pictures.remove(0).1);
-        }
-        let over = leaving.len().saturating_sub(LEAVING_MAX);
-        leaving.drain(..over).collect::<Vec<_>>()
+        let over = pictures.len().saturating_sub(PICTURES_MAX);
+        pictures.drain(..over);
     });
-    for image in gone {
-        cx.drop_image(image, Some(window));
-    }
     if moving {
         passing.0 = Some(key);
     }
@@ -332,6 +316,38 @@ mod tests {
         };
         assert!(green(&press(0.05), 112, 44) > green(&press(0.6), 112, 44));
         assert!(green(&press(0.45), 180, 44) > green(&look(), 180, 44));
+    }
+
+    /// Hundreds of looks, resting and moving, leave no more pictures in memory than the limit.
+    #[gpui::test]
+    fn many_looks_hold_a_limited_number_of_pictures(cx: &mut gpui::TestAppContext) {
+        use gpui::{Styled as _, point, px, size};
+        let cx = cx.add_empty_window();
+        let mut made = Vec::new();
+        for frame in 0..400_u16 {
+            let look = Look {
+                light: f32::from(frame % 100 + 1) / STEPS,
+                middle: f32::from(frame / 100) / 4.0,
+                ..look()
+            };
+            let area = size(px(20.0), px(10.0));
+            cx.draw(point(px(0.0), px(0.0)), area, |_, _| {
+                gpui::canvas(
+                    |_, _, _| (),
+                    move |bounds, (), window, _| {
+                        let moving = frame % 2 == 0;
+                        paint(&look, bounds, 5.0, moving, &mut Passing::default(), window);
+                    },
+                )
+                .size_full()
+            });
+            KEPT.with_borrow(|kept| {
+                let (_, last) = kept.pictures.last().expect("a picture");
+                made.push(Arc::downgrade(last));
+            });
+        }
+        let live = made.iter().filter(|image| image.strong_count() > 0).count();
+        assert_eq!(live, PICTURES_MAX, "of {} pictures", made.len());
     }
 
     #[test]

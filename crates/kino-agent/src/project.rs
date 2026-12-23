@@ -217,7 +217,7 @@ async fn action_new(svc: &AgentService, input: &Value) -> Result<ToolResponse, A
         }
     }
 
-    // folder: the group this video sits in on the Projects screen, so one job holds several
+    // folder: the group this video is kept in, which Home's search finds, so one job holds several
     // videos. A name or an id; a name no folder has makes the folder.
     let folder = match input.get("folder") {
         Some(value) => Some(folder_for(svc, value).await?),

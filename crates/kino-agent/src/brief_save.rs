@@ -18,6 +18,7 @@ use serde_json::{Map, Value, json};
 use std::sync::LazyLock;
 
 use crate::brief::{BRIEF_FIELDS, REPLY_LIMIT, REQUIRED_FIELDS};
+use crate::refusal::Refusal;
 
 mod quotes;
 pub(crate) use quotes::*;
@@ -49,29 +50,6 @@ const ASK_ORDER: [&str; 5] = ["message", "look_sound", "never", "plays_on", "mad
 const QUESTION_LIMIT: usize = 3;
 const SHORT_VIDEO_SECONDS: f64 = 8.0;
 const NOT_LINES: [&str; 5] = ["style", "treatments", "length", "controls", "ask"];
-
-/// A refused brief save with its error code, message, and details.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Refusal {
-    pub code: String,
-    pub message: String,
-    pub details: Map<String, Value>,
-}
-
-impl Refusal {
-    pub(crate) fn new(code: &str, message: impl Into<String>) -> Self {
-        Self {
-            code: code.to_string(),
-            message: message.into(),
-            details: Map::new(),
-        }
-    }
-
-    pub(crate) fn with(mut self, key: &str, value: Value) -> Self {
-        self.details.insert(key.to_string(), value);
-        self
-    }
-}
 
 /// What one save changes (the original's briefChanges result).
 #[derive(Debug, Clone, Default)]

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use gpui::{AnyElement, BoxShadow, Context, RenderImage, Window, div, point, prelude::*, px};
 
 use super::KinoWorkspaceView;
-use crate::light_field::{MoodHold, mood_of, shown_mood};
+use crate::situation::{MoodHold, mood_of, shown_mood};
 use crate::stage::FILM_CORNER;
 use crate::stage_word::{WORD_STAYS, WordsSaid};
 use crate::theme::KinoTheme;
@@ -33,7 +33,8 @@ impl KinoWorkspaceView {
     /// The picture for the stage: the video's latest frame, or, until that is drawn, its card
     /// picture, so an opened video never shows an empty stage first.
     pub(super) fn stage_picture(&self) -> Option<Arc<RenderImage>> {
-        self.video_image
+        self.shown
+            .picture
             .clone()
             .or_else(|| crate::projects::cached_poster(&self.state.project.id))
     }
@@ -70,8 +71,6 @@ impl KinoWorkspaceView {
         }
     }
 
-    /// Puts `next` in place of the stage's picture and gives the old one's memory back. A frame
-    /// that was drawn for the stage is given back where it is replaced.
     /// Settles the mood on screen, and plays its word over the stage when it is a new one.
     pub(super) fn settle_mood(&mut self, cx: &mut Context<Self>) {
         let now = crate::motion::now();

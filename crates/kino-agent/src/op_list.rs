@@ -207,6 +207,73 @@ const OTHER_NAMES: &[(&str, Option<&str>, &[&str])] = &[
     ("match_color", None, &["color_match"]),
 ];
 
+/// How an op names the layers it works on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LayersNamed {
+    /// `layer`: a list of them is that many ops.
+    One,
+    /// `layers`: a single `layer` is a list of one.
+    List,
+}
+
+/// The ops that take only one of the two; the rest take either, or no layer.
+const LAYERS_NAMED: &[(LayersNamed, &[&str])] = &[
+    (
+        LayersNamed::One,
+        &[
+            "delete_layer",
+            "add_animation",
+            "convert_to_shape",
+            "outline_text",
+            "ungroup_layer",
+            "remove_mask",
+            "detach_component",
+        ],
+    ),
+    (
+        LayersNamed::List,
+        &[
+            "place",
+            "align",
+            "distribute",
+            "stack",
+            "fit",
+            "align_layers",
+            "group_layers",
+            "create_mask",
+            "move_layers",
+            "duplicate_layers",
+            "update_layers",
+            "set_layer_flags",
+        ],
+    ),
+];
+
+/// The ops on the whole project: the open scene is not filled in for them.
+const NO_SCENE: &[&str] = &[
+    "rename_project",
+    "update_project",
+    "waive_check",
+    "unwaive_check",
+    "add_scene",
+    "set_cues",
+    "set_data",
+    "set_code",
+    "add_sequence",
+    "deal_deck",
+];
+
+pub(crate) fn layers_named(op: &str) -> Option<LayersNamed> {
+    let mut rows = LAYERS_NAMED.iter();
+    let (named, _) = rows.find(|(_, ops)| ops.contains(&op))?;
+    Some(*named)
+}
+
+/// Whether `op` works in one scene, the open one when it names none.
+pub(crate) fn has_a_scene(op: &str) -> bool {
+    !NO_SCENE.contains(&op)
+}
+
 /// What runs `op`; `None` for a name that is no op.
 pub(crate) fn runner(op: &str) -> Option<Runner> {
     OPS.iter()
@@ -407,5 +474,28 @@ mod tests {
                 assert_eq!(known_op(word), Some(*op));
             }
         }
+    }
+
+    #[test]
+    fn every_fact_is_of_a_listed_op() {
+        let mut seen = BTreeSet::new();
+        for op in LAYERS_NAMED.iter().flat_map(|(_, ops)| ops.iter()) {
+            assert!(seen.insert(*op), "{op} names its layers in two ways");
+        }
+        for op in seen.iter().chain(NO_SCENE) {
+            assert!(runner(op).is_some(), "{op} is no op");
+        }
+        assert!(has_a_scene("add_layer") && !has_a_scene("add_scene"));
+    }
+
+    /// The examples load into a map: of two for one op, only the last would ever show.
+    #[test]
+    fn an_op_has_one_example() {
+        let mut seen = BTreeSet::new();
+        let examples: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("op_examples.json")).expect("examples");
+        let ops = examples.iter().map(|one| one["op"].as_str().expect("op"));
+        let twice: Vec<&str> = ops.filter(|op| !seen.insert(*op)).collect();
+        assert!(twice.is_empty(), "two examples: {twice:?}");
     }
 }

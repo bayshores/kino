@@ -25,25 +25,11 @@ impl KinoWorkspaceView {
             || self.saving_render().is_some()
             || self.state.picks_on_film();
         let target_h = if open { open_h } else { SHOT_STRIP_TOTAL_H };
-        let resizing_timeline = self
+        let held = self
             .active_resize
             .is_some_and(|r| r.kind == PanelResizeKind::TimelineHeight);
-        if resizing_timeline {
-            self.last_timeline_open = open;
-            self.timeline_height_anim.snap(target_h);
-        } else if open != self.last_timeline_open {
-            self.last_timeline_open = open;
-            self.timeline_height_anim
-                .animate_to(target_h, crate::motion::now(), reduce_motion);
-        } else if !self
-            .timeline_height_anim
-            .value_at(crate::motion::now(), reduce_motion)
-            .1
-        {
-            self.timeline_height_anim.snap(target_h);
-        }
-        self.timeline_height_anim
-            .sample(window, reduce_motion)
+        self.timeline_box_glide
+            .step((open, target_h), held, reduce_motion, window)
             .clamp(
                 SHOT_STRIP_TOTAL_H,
                 max_h.max(open_h).max(SHOT_STRIP_TOTAL_H),
@@ -101,18 +87,28 @@ impl KinoWorkspaceView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let entity = cx.entity().clone();
-        let preview = self.timeline_drag.as_ref().map(|d| TimelineDragPreview {
-            kind: d.kind.clone(),
-            delta_secs: d.delta_secs,
-            snap_time: d.snap_time,
-            target_shot_index: d.target_shot_index,
-        });
-        let marquee = self.timeline_marquee.as_ref().map(|m| TimelineMarqueeRect {
-            left: m.start_x.min(m.cur_x),
-            top: m.start_y.min(m.cur_y),
-            right: m.start_x.max(m.cur_x),
-            bottom: m.start_y.max(m.cur_y),
-        });
+        let preview = self
+            .shown
+            .timeline
+            .drag
+            .as_ref()
+            .map(|d| TimelineDragPreview {
+                kind: d.kind.clone(),
+                delta_secs: d.delta_secs,
+                snap_time: d.snap_time,
+                target_shot_index: d.target_shot_index,
+            });
+        let marquee = self
+            .shown
+            .timeline
+            .marquee
+            .as_ref()
+            .map(|m| TimelineMarqueeRect {
+                left: m.start_x.min(m.cur_x),
+                top: m.start_y.min(m.cur_y),
+                right: m.start_x.max(m.cur_x),
+                bottom: m.start_y.max(m.cur_y),
+            });
         let reduce_motion = self.state.settings.reduce_motion;
         let zoom = self
             .timeline_zoom_anim
@@ -147,8 +143,8 @@ impl KinoWorkspaceView {
                 edit: TimelineEditUi {
                     preview: preview.as_ref(),
                     marquee,
-                    context_menu: self.timeline_context_menu.as_ref(),
-                    show_selection_bar: self.timeline_selection_active,
+                    context_menu: self.shown.timeline.context_menu.as_ref(),
+                    show_selection_bar: self.shown.timeline.selection_active,
                 },
             },
             move |event, _window, cx| {

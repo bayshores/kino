@@ -436,3 +436,6 @@ pub(crate) fn keep(file: &Path, suffix: &str, value: &impl Serialize) {
             });
     }
 }
+
+#[cfg(test)]
+mod call_tests;

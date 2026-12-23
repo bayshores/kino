@@ -107,7 +107,7 @@ Inside `kino.app/Contents/MacOS/kino` (built by `kino-app`), a single dispatcher
    Add `--data-dir <folder>` to play the script on that folder's real videos through the engine
    link (no local server is started, so an open kino is not disturbed); without it a fixture is used.
 
-## Consolidated 1 + 1 + 3 desktop UX
+## Consolidated desktop UX
 
 The GPUI app collapses 27 older screens, tabs, and popovers into a calm, predictable layout:
 
@@ -117,7 +117,7 @@ The GPUI app collapses 27 older screens, tabs, and popovers into a calm, predict
 - **1 Slim 3-View Drawer**: `Chat` (conversation and frame notes), `Activity` (live tool calls,
   turn diffs, inspected frames, and automatic multi-agent controls), and `Project` (brief, plan,
   checks, media, and renders).
-- **3 Secondary Screens**: `Projects`, `Studio` (saved references), and `Settings` (6
+- **2 Secondary Screens**: `Studio` (saved references) and `Settings` (6
   sections), plus lightweight overlays (`Cmd+K` / `:` Command Palette, `?` Shortcuts, Share
   Popover).
 

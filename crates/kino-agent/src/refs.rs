@@ -1256,3 +1256,6 @@ impl RefResolver {
         }
     }
 }
+
+#[cfg(test)]
+mod call_tests;

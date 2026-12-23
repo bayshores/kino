@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
+use crate::numbers::round;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -32,12 +33,6 @@ const CAVEAT: &str = "each video's graph is scaled to itself (not comparable acr
 pub(crate) struct Replay {
     pub seconds: f64,
     pub values: Vec<f64>,
-}
-
-/// `Number(value.toFixed(places))`.
-fn round(value: f64, places: i32) -> f64 {
-    let scale = 10f64.powi(places);
-    (value * scale).round() / scale
 }
 
 fn median(numbers: &[f64]) -> f64 {

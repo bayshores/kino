@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, UNIX_EPOCH};
 
+use crate::numbers::round;
 use kino_audio_plan::beats::analyze_beats;
 use kino_audio_plan::sfx::{classify_effect, sound_features};
 use kino_ml::{WhisperCliConfig, pcm16_wav_bytes, segments_from_whisper_json};
@@ -1064,11 +1065,6 @@ fn join_spans(mut spans: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
         .filter(|[from, to]| to - from >= MIN_SPAN)
         .map(|[from, to]| [round(from, 1), round(to, 1)])
         .collect()
-}
-
-fn round(value: f64, places: i32) -> f64 {
-    let scale = 10f64.powi(places);
-    (value * scale).round() / scale
 }
 
 #[cfg(test)]

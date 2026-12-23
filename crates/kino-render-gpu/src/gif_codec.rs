@@ -12,6 +12,7 @@ use std::thread;
 use gif::{ColorOutput, DecodeOptions, DisposalMethod};
 use gifski::collector::{ImgVec, RGBA8};
 use gifski::progress::ProgressReporter;
+use kino_store::atomic::move_into_place;
 use lru::LruCache;
 use serde::{Deserialize, Serialize};
 
@@ -490,7 +491,7 @@ where
         return Err(err);
     }
 
-    fs::rename(&tmp_path, output_path)?;
+    move_into_place(&tmp_path, output_path)?;
     let size_bytes = fs::metadata(output_path).map(|m| m.len()).unwrap_or(0);
     Ok(GifEncodeStats {
         output_path: Some(output_path.to_path_buf()),

@@ -11,6 +11,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime};
 
 use image::imageops::FilterType;
+use kino_store::atomic::move_into_place;
 use serde::{Deserialize, Serialize};
 use tiny_skia::{
     Color, FillRule as SkiaFillRule, LineCap, LineJoin, Paint as SkiaPaint, PathBuilder, Pixmap,
@@ -1153,7 +1154,7 @@ impl CheckProxyManager {
 
         match status {
             Ok(s) if s.success() => {
-                fs::rename(&part, &target)?;
+                move_into_place(&part, &target)?;
                 let _ = trim_cache_dir(
                     &self.cache_dir,
                     "mp4",
@@ -1375,7 +1376,7 @@ impl PosterGenerator {
             enc.encode(rgb.as_raw(), out_w, out_h, image::ExtendedColorType::Rgb8)
                 .map_err(|e| RenderError::Render(format!("poster JPEG encode error: {e}")))?;
         }
-        fs::rename(&part, target)?;
+        move_into_place(&part, target)?;
         let _ = trim_cache_dir(&self.cache_dir, "jpg", self.max_bytes, Duration::ZERO);
         Ok(())
     }

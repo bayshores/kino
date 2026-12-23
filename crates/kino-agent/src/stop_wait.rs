@@ -67,7 +67,7 @@ pub(crate) async fn notes_wait(
                 .stops
                 .iter()
                 .rev()
-                .find(|round| round["status"] == "waiting" || takes_shape(round)),
+                .find(|round| crate::stops::is_waiting(round) || takes_shape(round)),
         };
         let Some(round) = round else {
             return Ok(match asked_id {

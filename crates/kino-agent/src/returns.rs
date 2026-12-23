@@ -10,7 +10,7 @@ use kino_audio_plan::shown_with_groups;
 use kino_schema::{Layer, LayerType, Paint, Scene};
 use regex_lite::Regex;
 
-use crate::board_look::num;
+use crate::numbers::num;
 
 /// Places closer than this are one place (a layer and its plate starting together).
 const SAME_PLACE: f64 = 0.25;

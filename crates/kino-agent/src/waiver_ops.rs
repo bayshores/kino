@@ -309,6 +309,9 @@ fn names<'d>(
 }
 
 #[cfg(test)]
+mod call_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

@@ -1453,6 +1453,9 @@ fn cue_events_of(library: &MediaLibrary, scene: &Scene) -> Vec<Value> {
 }
 
 #[cfg(test)]
+mod call_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::AgentService;

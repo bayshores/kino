@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
+use crate::stops::StopStatus;
 use crate::types::{CallerContext, ToolResponse};
 
 const REFERENCES_WANTED: usize = 2;
@@ -1380,8 +1381,8 @@ pub(crate) fn round_passed(state: &AgentState, round: &Value) -> bool {
             return false;
         }
     }
-    let status = round["status"].as_str().unwrap_or("");
-    if status == "allowed" {
+    let status = StopStatus::of(round);
+    if status == Some(StopStatus::Allowed) {
         return match round["allowedBy"].as_str().unwrap_or("") {
             "controls" => state
                 .brief
@@ -1396,15 +1397,15 @@ pub(crate) fn round_passed(state: &AgentState, round: &Value) -> bool {
         };
     }
     // Nobody could answer: the work goes on, and every answer says no person saw it.
-    if status == crate::stops::NO_PERSON_STATUS {
+    if status == Some(StopStatus::NoPerson) {
         return true;
     }
-    let read = round["answer"]["read_as"]
-        .as_str()
-        .or_else(|| round["readAs"].as_str());
+    let read = crate::stops::read_of(round);
     let read = match status {
-        "answered" => read,
-        "approved" | "approved_with_notes" => Some(read.unwrap_or("approve")),
+        Some(StopStatus::Answered) => read,
+        Some(StopStatus::Approved | StopStatus::ApprovedWithNotes) => {
+            Some(read.unwrap_or("approve"))
+        }
         _ => None,
     };
     match read {
@@ -1456,17 +1457,16 @@ pub(crate) fn open_words(kind: &str, round: Option<&Value>) -> String {
     let Some(round) = round else {
         return kind.to_string();
     };
-    let status = round["status"].as_str().unwrap_or("");
-    let redo =
-        status == "rejected" || (status == "answered" && round["answer"]["read_as"] == "redo");
-    let words = match status {
-        _ if redo => "redo",
-        "waiting" => "waiting",
-        "lapsed" => "lapsed",
-        "reopened" => "reopened",
-        "allowed" => "asking again",
+    let words = match StopStatus::of(round) {
+        Some(StopStatus::Rejected) => "redo",
+        Some(StopStatus::Answered) if crate::stops::read_of(round) == Some("redo") => "redo",
+        Some(StopStatus::Allowed) => "asking again",
+        Some(own @ (StopStatus::Waiting | StopStatus::Lapsed | StopStatus::Reopened)) => {
+            own.as_str()
+        }
         _ if kind == "board" => "changed since approved",
-        other => other,
+        Some(other) => other.as_str(),
+        None => round["status"].as_str().unwrap_or(""),
     };
     format!("{kind} ({} {words})", round["id"].as_str().unwrap_or(""))
 }
@@ -1490,7 +1490,7 @@ pub(crate) fn refuse_final_while_stops_open(
     let listed = listed.join(", ");
     let waiting = open
         .iter()
-        .find_map(|(_, round)| round.filter(|round| round["status"] == "waiting"));
+        .find_map(|(_, round)| round.filter(|round| crate::stops::is_waiting(round)));
     let next = match waiting {
         _ if by_person(caller) => {
             "Answer them when your agent asks, or set them to allow in settings \u{203a} stops."
@@ -1503,7 +1503,7 @@ pub(crate) fn refuse_final_while_stops_open(
         None => format!("Ask them in order: notes {{action:\"checkpoint\", id:\"{first_kind}\"}}."),
     };
     // The next call follows the first open stop: wait for the person's answer in kino, else ask it.
-    let call = match first_round.filter(|round| round["status"] == "waiting") {
+    let call = match first_round.filter(|round| crate::stops::is_waiting(round)) {
         Some(round) => Step::new(
             "wait for their answer in kino",
             "notes",
@@ -1937,6 +1937,9 @@ pub(crate) fn refuse_draft_before_board(
         &gate,
     ))
 }
+
+#[cfg(test)]
+mod call_tests;
 
 #[cfg(test)]
 mod tests {

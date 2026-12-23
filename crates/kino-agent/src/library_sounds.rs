@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 
 use crate::AgentService;
 use crate::call_target::{call_scene, need_project, worked_on_scene};
+use crate::numbers::clock;
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
 const MUSIC_PER_PAGE: usize = 12;
@@ -127,11 +128,6 @@ pub(crate) fn find_music<'a>(
         found.retain(|(_, hits)| *hits == asked.len());
     }
     (found.into_iter().map(|(t, _)| t).collect(), whole)
-}
-
-fn clock(seconds: f64) -> String {
-    let whole = seconds.round().max(0.0) as u64;
-    format!("{}:{:02}", whole / 60, whole % 60)
 }
 
 pub(crate) fn track_line(track: &MusicTrackEntry) -> String {

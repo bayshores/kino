@@ -21,6 +21,7 @@ use skrifa::MetadataProvider;
 use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
 
+use crate::numbers::num;
 use crate::{AgentError, AgentService, CallerContext, ToolResponse};
 
 // The height the lettering block is scaled to before measuring, so pixel measures compare across
@@ -116,14 +117,6 @@ fn js_round(value: f64) -> f64 {
 fn round_to(value: f64, places: i32) -> f64 {
     let scale = 10f64.powi(places);
     js_round(value * scale) / scale
-}
-
-/// Formats a finite float cleanly (no "-0", no trailing ".0").
-fn num(value: f64) -> String {
-    if value == 0.0 {
-        return "0".into();
-    }
-    format!("{value}")
 }
 
 fn median(values: &mut [f64]) -> f64 {
@@ -1673,6 +1666,9 @@ pub(crate) fn match_foundry_pair_for_type_dna(
         });
     (display, body)
 }
+
+#[cfg(test)]
+mod call_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {

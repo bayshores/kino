@@ -11,17 +11,13 @@ use kino_schema::{Animation, Document, Layer, Scene};
 use kino_text::FontRegistry;
 use serde_json::{Map, Value, json};
 
+use crate::numbers::round;
 use crate::reach_ops::Reached;
 use crate::refs::{RefResolver, assign_codes};
 use crate::times::{TimeLookup, resolve_at};
 
 pub fn help() -> &'static str {
     "frame {layer, rect:[x, y, w, h], at, to?, cut?, dur?}: the 2D camera. It moves the layer's group (one named \"<layer> camera\" is made around it when it has none; nothing looks different) so the region rect (% of the layer) fills the frame, centered (to:\"center\", the default), or sits with its center at to:[x, y, w] (% of the frame, w its width). cut:true is an instant step at at; else an expo-out move of dur seconds (default 0.7)."
-}
-
-fn round(value: f64, places: i32) -> f64 {
-    let scale = 10f64.powi(places);
-    (value * scale).round() / scale
 }
 
 /// Chooses the camera group's id and declares "<layer> camera", so later ops of the same edit

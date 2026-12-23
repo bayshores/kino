@@ -104,10 +104,7 @@ kino can start Claude Code or Codex agents itself, within the person's start rul
 screen, F2). Each one gets its own name, a task, what it may do (`all`, or
 `look`: look and search only) and a budget of calls and minutes.
 
-- A lead (an agent the person started) asks for a helper with `notes {action:"helper", text,
-  may?}`. kino starts one of your kind on this project; keep working. Its final message comes
-  in your inbox as `◆ Juno (k3) handed back: …`. The person's rules cap the helpers per lead
-  and the agents at once; past them it is refused (`not_allowed`, `at_limit`). A helper cannot start helpers.
+- You cannot start a helper: the person starts agents.
 - When you edit a layer or group, you hold that top-level part (sound layers are `music`, a
   render is `render`) until you make no call for 90 s. Another agent's edit of it answers
   `{crew:"waiting", waiting:"<part>", holder}` and saves nothing: work on another part or try
@@ -118,7 +115,6 @@ screen, F2). Each one gets its own name, a task, what it may do (`all`, or
   wait for the answer. `{crew:"stopped"}`: end your turn now.
 
 ```json
-{"tool":"notes","action":"helper","text":"look at the title and say what to change","may":"look"}
 {"tool":"notes","action":"release"}
 ```
 

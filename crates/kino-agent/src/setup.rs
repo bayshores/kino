@@ -1017,19 +1017,17 @@ fn handle_skill_step(client: SingleClient, opts: &SetupOptions) -> Result<SetupS
         let _ = fs::remove_dir_all(&staged);
         return Err(err);
     }
-    if target.is_symlink() {
-        fs::remove_file(&target)?;
-    } else if target.exists() {
-        if matches!(copy, SkillCopy::Edited | SkillCopy::Unknown) {
-            let backup = opts.backup_dir.join(client.program());
-            if backup.exists() {
-                fs::remove_dir_all(&backup)?;
-            }
-            copy_dir_recursive(&target, &backup)?;
+    if matches!(copy, SkillCopy::Edited | SkillCopy::Unknown)
+        && !target.is_symlink()
+        && target.exists()
+    {
+        let backup = opts.backup_dir.join(client.program());
+        if backup.exists() {
+            fs::remove_dir_all(&backup)?;
         }
-        fs::remove_dir_all(&target)?;
+        copy_dir_recursive(&target, &backup)?;
     }
-    fs::rename(&staged, &target)?;
+    kino_store::atomic::replace_folder(&staged, &target)?;
 
     Ok(SetupStep {
         client,

@@ -326,3 +326,6 @@ fn pick_variant(doc: &Document, op: &Value) -> Result<DocExpansion, String> {
         notes: vec![format!("picked {} ({}).{tail}", scene.id, chosen.label)],
     })
 }
+
+#[cfg(test)]
+mod call_tests;

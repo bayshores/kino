@@ -106,6 +106,9 @@ pub fn new_from_person(event: &Value) -> Option<&Value> {
 }
 
 #[cfg(test)]
+mod call_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

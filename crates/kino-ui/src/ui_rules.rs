@@ -492,7 +492,7 @@ mod tests {
         for file in [
             "topbar.rs",
             "new_video.rs",
-            "projects.rs",
+            "home_shelf_view.rs",
             "settings_tiles.rs",
             "drawer.rs",
             "stage.rs",

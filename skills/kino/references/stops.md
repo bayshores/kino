@@ -114,7 +114,7 @@ answer: the inbox then says `changed their answer (it was A ...)`; undo what the
 An ask while others wait is queued behind them (`T4 is queued behind T3 (1 ahead)`): the app shows
 the first, the rest after it; at most 5 wait (a sixth is refused, `queue_full`). Its wait still
 works. `notes {action:"withdraw", id:"T4"}` takes one back; a wait on it returns `withdrawn`.
-Sound first: when `next:` says "sound first", `notes {action:"radio"}` makes 3 audio-only soundtracks they pick blind; after the pick, `notes {action:"radio", apply:"<id>"}` and cut the picture on its `song-*` cues.
+Sound first: `notes {action:"try", kind:"sound"}` makes 3 sound directions to pick from; cut the picture on the picked song.
 
 People pick a picture or a sound better than words: for looks, cuts or songs give each option a
 `clip`, a tile they play (still and muted until they press play): `{from, to, scene?}` (0.5 to 10 s

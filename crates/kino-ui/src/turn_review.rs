@@ -152,15 +152,16 @@ pub struct FollowMove {
 /// The move for a save newer than the last one followed. Off, or while the video plays, it only
 /// notes the save as followed, so turning follow on (or stopping) never jumps to an old change.
 pub fn follow_move(state: &mut AppState, doc: &Document) -> Option<FollowMove> {
-    let newest = state
+    let video = &mut state.video;
+    let newest = video
         .activity_turns
         .iter()
         .find(|t| t.can_revert && !t.changed_layer_ids.is_empty())?;
-    if newest.after_rev <= state.followed_rev {
+    if newest.after_rev <= video.followed_rev {
         return None;
     }
-    state.followed_rev = newest.after_rev;
-    if !state.follow_agent || state.playing {
+    video.followed_rev = newest.after_rev;
+    if !state.follow_agent || video.playing {
         return None;
     }
     newest.changed_layer_ids.iter().rev().find_map(|id| {

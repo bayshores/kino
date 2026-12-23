@@ -251,6 +251,9 @@ async fn http_get(url: String) -> Result<(u16, String), String> {
 }
 
 #[cfg(test)]
+mod call_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
