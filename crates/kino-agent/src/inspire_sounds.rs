@@ -543,7 +543,7 @@ pub(crate) async fn search(
     if crate::inspire::is_offline(svc) {
         return Err(offline());
     }
-    let project_id = crate::look::resolve_project_id(svc, input, caller)?;
+    let project_id = crate::call_target::need_project(svc, input, caller)?;
     let n = next_search(&svc.agent_state().read(&project_id).await?);
     let command = crate::ref_fetch::ytdlp_command(svc.config().ytdlp.as_deref());
     let asked: String = format!("{words} sound effect")
@@ -936,7 +936,7 @@ pub(crate) async fn ranked(
         )
     };
     let n: u64 = rest.trim().parse().map_err(|_| refused())?;
-    let project_id = crate::look::resolve_project_id(svc, input, caller)?;
+    let project_id = crate::call_target::need_project(svc, input, caller)?;
     let state = svc.agent_state().read(&project_id).await?;
     let search = state
         .extra

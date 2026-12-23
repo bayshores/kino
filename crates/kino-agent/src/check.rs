@@ -18,31 +18,12 @@ use kino_text::FontRegistry;
 use serde_json::{Value, json};
 
 use crate::AgentService;
+use crate::call_target::{call_scene, need_project, worked_on_scene};
 use crate::check_facts::{self, CheckFacts};
 use crate::kept_pictures::PictureFolder;
-use crate::refs::{RefKind, RefResolver, assign_codes, code_of, ref_name};
+use crate::refs::{assign_codes, code_of, ref_name};
 use crate::stage_media::StageMedia;
 use crate::types::{AgentError, CallerContext, ToolResponse};
-
-fn resolve_project_id(
-    svc: &AgentService,
-    input: &Value,
-    caller: &CallerContext,
-) -> Result<String, AgentError> {
-    input
-        .get("project")
-        .or_else(|| input.get("projectId"))
-        .and_then(Value::as_str)
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .or_else(|| caller.project_id.clone())
-        .or_else(|| svc.current_project().read())
-        .ok_or_else(|| {
-            AgentError::NotFound(
-                "No open project. Pass project=\"<id>\" or open one first.".to_string(),
-            )
-        })
-}
 
 fn format_finding(entry: &Entry<'_>, codes: &kino_store::AgentCodes) -> Value {
     let f = entry.finding;
@@ -1388,7 +1369,7 @@ pub async fn handle_check(
     input: &Value,
     caller: &CallerContext,
 ) -> Result<ToolResponse, AgentError> {
-    let project_id = resolve_project_id(svc, input, caller)?;
+    let project_id = need_project(svc, input, caller)?;
     let entry = svc
         .store()
         .get_project_readonly(&project_id)
@@ -1399,7 +1380,6 @@ pub async fn handle_check(
     let mut rev = entry.revision;
     let state = svc.agent_state().read(&project_id).await?;
     let codes = assign_codes(&state.codes, &doc, &Default::default());
-    let resolver = RefResolver::new(&doc, &codes);
 
     let started = std::time::Instant::now();
     let requested_scene = input
@@ -1421,21 +1401,9 @@ pub async fn handle_check(
 
     let target_scene_id = if scope == "all" || scope == "document" || scope == "project" {
         None
-    } else if let Some(req) = requested_scene {
-        let sid = resolver
-            .resolve(req, RefKind::Scene)
-            .map_err(|e| AgentError::NotFound(e.message))?;
-        Some(sid)
     } else {
-        let saved_focus = state.extra.get("focus").and_then(Value::as_str);
-        saved_focus
-            .and_then(|fid| {
-                doc.scenes
-                    .iter()
-                    .find(|s| s.id == fid)
-                    .map(|s| s.id.clone())
-            })
-            .or_else(|| doc.scenes.first().map(|s| s.id.clone()))
+        let worked_on = worked_on_scene(&doc, &state);
+        Some(call_scene(&doc, &codes, input, worked_on)?.id.clone())
     };
 
     let rule_filter: Option<Vec<String>> = input

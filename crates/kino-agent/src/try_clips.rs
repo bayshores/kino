@@ -14,11 +14,12 @@ use kino_store::AgentState;
 use serde_json::{Value, json};
 
 use crate::AgentService;
+use crate::call_target::call_scene;
 use crate::edit::apply_agent_ops;
 use crate::look::{cache_picture, render_times};
 use crate::look_frames::tile;
 use crate::look_plan::{Every, columns_for, sec};
-use crate::refs::{RefKind, RefResolver, assign_codes};
+use crate::refs::{RefResolver, assign_codes};
 use crate::render::{DRAFT_FPS, draft_size, level_stretch, render_stretch};
 use crate::stage_media::StageMedia;
 use crate::translate::translate_operations;
@@ -188,7 +189,8 @@ pub(crate) async fn prepare_round(
     };
     let doc = &entry.document;
     let state = svc.agent_state().read(project_id).await?;
-    let scene = round_scene(doc, &state, input)?;
+    let codes = assign_codes(&state.codes, doc, &Default::default());
+    let scene = call_scene(doc, &codes, input, doc.scenes.first())?;
     let mut documents = Vec::with_capacity(options.len());
     for (index, option) in options.iter().enumerate() {
         let ops = match option.get("ops") {
@@ -261,26 +263,6 @@ pub(crate) async fn prepare_round(
         sound: sketch || kind == Some("sound"),
         documents,
     }))
-}
-
-fn round_scene<'a>(
-    doc: &'a Document,
-    state: &AgentState,
-    input: &Value,
-) -> Result<&'a Scene, AgentError> {
-    let codes = assign_codes(&state.codes, doc, &Default::default());
-    match input.get("scene").and_then(Value::as_str) {
-        Some(raw) => {
-            let id = RefResolver::new(doc, &codes)
-                .resolve(raw, RefKind::Scene)
-                .map_err(|_| {
-                    AgentError::InvalidInput(format!("scene \"{raw}\" is not in this project."))
-                })?;
-            doc.scenes.iter().find(|scene| scene.id == id)
-        }
-        None => doc.scenes.first(),
-    }
-    .ok_or_else(|| AgentError::NotFound("Project has no scenes.".to_string()))
 }
 
 /// Puts what the clips need on a new round: its revision, scene, stretch, status `rendering` and

@@ -320,13 +320,13 @@ pub async fn handle_library(
         "fonts" => topic_fonts(svc, search).await,
         "media" => crate::library_media::topic_media(svc, input, search).await,
         "pieces" => topic_pieces(svc, search),
-        "templates" => topic_templates(svc, caller, search).await,
+        "templates" => topic_templates(svc, input, caller, search).await,
         "formats" => topic_formats(name, search),
         "stage_themes" => topic_stage_themes(name, search),
         "music" => crate::library_sounds::topic_music(svc, input, search, MUSIC_LANES),
         "soundtrack" => {
             if !crate::soundtrack_finder::has_action(input, name, search)
-                && crate::service::resolve_call_project(svc, input, caller).is_none()
+                && crate::call_target::call_project(svc, input, caller).is_none()
             {
                 crate::library_sounds::topic_music(svc, input, search, MUSIC_LANES)
             } else {
@@ -1033,6 +1033,7 @@ fn topic_pieces(svc: &AgentService, search: &str) -> Result<ToolResponse, AgentE
 
 async fn topic_templates(
     svc: &AgentService,
+    input: &Value,
     caller: &CallerContext,
     search: &str,
 ) -> Result<ToolResponse, AgentError> {
@@ -1049,10 +1050,7 @@ async fn topic_templates(
         .collect();
 
     let mut scene_templates = Vec::new();
-    let pid = caller
-        .project_id
-        .clone()
-        .or_else(|| svc.current_project().read());
+    let pid = crate::call_target::call_project(svc, input, caller);
     if let Some(id) = pid
         && let Ok(Some(entry)) = svc.store().get_project_readonly(&id).await
     {

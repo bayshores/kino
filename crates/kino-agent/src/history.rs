@@ -13,28 +13,9 @@ use serde_json::{Value, json};
 
 use crate::AgentService;
 use crate::board::settle_board;
+use crate::call_target::need_project;
 use crate::refs::{assign_codes, closest, code_of};
 use crate::types::{AgentError, CallerContext, ToolResponse};
-
-fn resolve_project_id(
-    svc: &AgentService,
-    input: &Value,
-    caller: &CallerContext,
-) -> Result<String, AgentError> {
-    input
-        .get("project")
-        .or_else(|| input.get("projectId"))
-        .and_then(Value::as_str)
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .or_else(|| caller.project_id.clone())
-        .or_else(|| svc.current_project().read())
-        .ok_or_else(|| {
-            AgentError::NotFound(
-                "No open project. Pass project=\"<id>\" or open one first.".to_string(),
-            )
-        })
-}
 
 fn diff_documents(before: &Document, after: &Document, codes: &kino_store::AgentCodes) -> Value {
     let before_scenes: BTreeMap<&str, &kino_schema::Scene> =
@@ -182,7 +163,7 @@ pub async fn handle_history(
     input: &Value,
     caller: &CallerContext,
 ) -> Result<ToolResponse, AgentError> {
-    let project_id = resolve_project_id(svc, input, caller)?;
+    let project_id = need_project(svc, input, caller)?;
     let action = input
         .get("action")
         .and_then(Value::as_str)

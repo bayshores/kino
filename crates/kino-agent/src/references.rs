@@ -1376,14 +1376,6 @@ pub(crate) async fn study_reference(
     Ok(record)
 }
 
-fn project_of(
-    svc: &AgentService,
-    input: &Value,
-    caller: &CallerContext,
-) -> Result<String, AgentError> {
-    crate::look::resolve_project_id(svc, input, caller)
-}
-
 /// The JSON call text the original prints in its refusals (`library {...}`).
 fn call_text(tool: &str, input: Value) -> String {
     format!("{tool} {input}")
@@ -1517,7 +1509,7 @@ async fn save_one(
             "\"{key}\" is not a reference key: {KEY_HINT}."
         )));
     }
-    let project_id = project_of(svc, input, caller)?;
+    let project_id = crate::call_target::need_project(svc, input, caller)?;
     let entry = svc
         .store()
         .get_project_readonly(&project_id)

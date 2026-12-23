@@ -32,14 +32,19 @@ SECTIONS = ("files", "functions", "copies", "unused", "banned")
 RENAME, OWN_FINDER, DEAD_CODE = "fs_rename", "own_project_or_scene_finder", "allow_dead_code"
 BANNED = {
     RENAME: (
-        re.compile(r"\bfs::rename\b"),
+        # Called by its path, or imported in a group: use std::fs::{self, rename}.
+        re.compile(r"\bfs::rename\b|\bfs::\{[^;]*\brename\b[^;]*;"),
         "writes files with its own fs::rename. To save a file, call kino_store's write_atomic or "
         "write_atomic_fast (crates/kino-store/src/atomic.rs): it is safe when two saves run at once.",
     ),
     OWN_FINDER: (
-        re.compile(r"^ *(?:async )?fn (?:resolve_project_id|select_scene)\b", re.M),
-        "has its own private resolve_project_id or select_scene. Delete it and call the shared "
-        "one in kino-agent, so that every tool finds the same project and scene.",
+        re.compile(
+            r"^ *(?:pub(?:\([^)]*\))? )?(?:async )?fn "
+            r"(?:resolve_project_id|resolve_call_project|resolve_target_project|select_scene)\b",
+            re.M,
+        ),
+        "has its own function that finds the project or the scene of a call. Delete it and use "
+        "crates/kino-agent/src/call_target.rs, so that every tool finds the same project and scene.",
     ),
     DEAD_CODE: (
         re.compile(r"\b(?:allow|expect)\([^)]*\bdead_code\b"),
@@ -511,9 +516,15 @@ def self_test():
 
     rename = "fn save() {\n    std::fs::rename(a, b);\n}\n"
     expect("a hand-written file save is caught", caught({"a.rs": rename}, "banned"))
+    grouped = "use std::{\n    fs::{self, File, rename},\n    io,\n};\nfn save() {\n    rename(a, b);\n}\n"
+    expect("a rename from a grouped import is caught", caught({"a.rs": grouped}, "banned"))
+    alone = "use std::fs::{self, File};\nfn save() {\n    names.rename(a);\n}\n"
+    expect("another function called rename passes", not problems_of({"a.rs": alone})[1])
     finder = "fn select_scene() {}\n"
     expect("a private select_scene is caught", caught({"a.rs": finder}, "banned"))
-    expect("the shared select_scene passes", not problems_of({"a.rs": "pub(crate) " + finder})[1])
+    expect("a pub(crate) select_scene is caught", caught({"a.rs": "pub(crate) " + finder}, "banned"))
+    shared = "pub(crate) fn call_project() {}\npub(crate) fn call_scene() {}\n"
+    expect("the shared finders pass", not problems_of({"a.rs": shared})[1])
     expect("allow(dead_code) is caught", caught({"a.rs": "#[allow(dead_code)]\nfn a() {}\n"}, "banned"))
 
     path = "crates/demo/src/a.rs"

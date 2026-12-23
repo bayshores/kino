@@ -77,22 +77,6 @@ pub fn normalize_caller(caller: &CallerContext) -> CallerContext {
     norm
 }
 
-/// Resolve the project ID targeted by an incoming call, if any.
-pub fn resolve_call_project(
-    svc: &AgentService,
-    input: &Value,
-    caller: &CallerContext,
-) -> Option<String> {
-    input
-        .get("project")
-        .or_else(|| input.get("projectId"))
-        .and_then(Value::as_str)
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .or_else(|| caller.project_id.clone())
-        .or_else(|| svc.current_project().read())
-}
-
 /// Determine whether a given `(verb, input)` mutates the project document and must pass write gates.
 pub fn is_mutating_call(verb: ToolVerb, input: &Value) -> bool {
     match verb {
@@ -345,7 +329,10 @@ pub async fn dispatch(
     raw_caller: CallerContext,
 ) -> Result<ToolResponse, AgentError> {
     let caller = normalize_caller(&raw_caller);
-    let project_id = resolve_call_project(svc, &input, &caller);
+    let project_id = match verb {
+        ToolVerb::Project => crate::call_target::project_tool_project(svc, &input, &caller),
+        _ => crate::call_target::call_project(svc, &input, &caller),
+    };
 
     // 1. Register/touch crew presence for this caller.
     let member = svc.crew().register_or_touch(

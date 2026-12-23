@@ -1,0 +1,267 @@
+//! Which project and which scene a call means. Every tool asks here, so that the same words mean
+//! the same project and the same scene everywhere.
+
+use kino_schema::{Document, Scene};
+use kino_store::{AgentCodes, AgentState};
+use serde_json::Value;
+
+use crate::AgentService;
+use crate::refs::{RefKind, RefResolver};
+use crate::types::{AgentError, CallerContext};
+
+/// The first of these fields that has words in it.
+fn words<'a>(input: &'a Value, keys: &[&str]) -> Option<&'a str> {
+    keys.iter()
+        .filter_map(|key| input.get(*key)?.as_str())
+        .map(str::trim)
+        .find(|text| !text.is_empty())
+}
+
+/// The project a call means: the one it names (`project`), else the caller's own, else the open
+/// one.
+pub(crate) fn call_project(
+    svc: &AgentService,
+    input: &Value,
+    caller: &CallerContext,
+) -> Option<String> {
+    words(input, &["project", "projectId"])
+        .map(str::to_string)
+        .or_else(|| caller.project_id.clone())
+        .or_else(|| svc.current_project().read())
+}
+
+/// [`call_project`], for a call that cannot go on without one.
+pub(crate) fn need_project(
+    svc: &AgentService,
+    input: &Value,
+    caller: &CallerContext,
+) -> Result<String, AgentError> {
+    call_project(svc, input, caller).ok_or_else(|| no_project("project"))
+}
+
+/// The project a call of the `project` tool means. That tool names it with `id`, except where
+/// `id` is the name of a project to be made or is not read.
+pub(crate) fn project_tool_project(
+    svc: &AgentService,
+    input: &Value,
+    caller: &CallerContext,
+) -> Option<String> {
+    let action = words(input, &["action"]).unwrap_or("list");
+    let id_names_it = match action.to_ascii_lowercase().as_str() {
+        "new" | "create" | "settings" | "record" => false,
+        "import" => !crate::project::imports_a_project(input),
+        _ => true,
+    };
+    words(input, &["id"])
+        .filter(|_| id_names_it)
+        .map(str::to_string)
+        .or_else(|| call_project(svc, input, caller))
+}
+
+/// [`project_tool_project`], for an action that cannot go on without one.
+pub(crate) fn need_project_tool_project(
+    svc: &AgentService,
+    input: &Value,
+    caller: &CallerContext,
+) -> Result<String, AgentError> {
+    project_tool_project(svc, input, caller).ok_or_else(|| no_project("id"))
+}
+
+fn no_project(field: &str) -> AgentError {
+    AgentError::NotFound(format!(
+        "No open project. Pass {field}=\"<id>\" or open one first."
+    ))
+}
+
+/// The scene a call names (`scene`: a name, a short code such as s1, or an id), else `unnamed`:
+/// the scene this tool takes when the call names none.
+pub(crate) fn call_scene<'a>(
+    doc: &'a Document,
+    codes: &AgentCodes,
+    input: &Value,
+    unnamed: Option<&'a Scene>,
+) -> Result<&'a Scene, AgentError> {
+    let Some(asked) = words(input, &["scene", "sceneId"]) else {
+        return unnamed.ok_or_else(|| AgentError::NotFound("Project has no scenes.".to_string()));
+    };
+    let id = RefResolver::new(doc, codes)
+        .resolve(asked, RefKind::Scene)
+        .map_err(|missing| AgentError::NotFound(missing.message))?;
+    let found = doc.scenes.iter().find(|scene| scene.id == id);
+    found.ok_or_else(|| AgentError::NotFound(format!("Scene \"{asked}\" not found.")))
+}
+
+/// The scene the agent works on: the one its last edit changed, else the one an edit without a
+/// scene goes to.
+pub(crate) fn worked_on_scene<'a>(doc: &'a Document, state: &AgentState) -> Option<&'a Scene> {
+    let focus = state.extra.get("focus").and_then(Value::as_str);
+    doc.scenes
+        .iter()
+        .find(|scene| Some(scene.id.as_str()) == focus)
+        .or_else(|| crate::scene_ops::default_scene(doc))
+}
+
+#[cfg(test)]
+mod tests {
+    use kino_schema::{create_document, create_scene};
+    use serde_json::{Value, json};
+
+    use crate::types::{AgentError, CallerContext, ServiceConfig, ToolVerb};
+    use crate::{AgentService, stops};
+
+    struct Workspace {
+        dir: std::path::PathBuf,
+        svc: AgentService,
+    }
+
+    impl Workspace {
+        fn new(tag: &str) -> Self {
+            let name = format!("kino-call-target-{tag}-{}", uuid::Uuid::new_v4());
+            let dir = std::env::temp_dir().join(name);
+            let mut config = ServiceConfig::new(&dir);
+            config.no_outside = true;
+            let svc = AgentService::open(config).expect("service");
+            Self { dir, svc }
+        }
+
+        async fn call(&self, verb: ToolVerb, input: Value) -> Result<String, AgentError> {
+            let caller = CallerContext::for_channel("test");
+            let answer = self.svc.call(verb, input, caller).await?;
+            Ok(answer.text)
+        }
+
+        /// A new project with two scenes, "Opening" and "Closing", which is now the open one.
+        async fn project(&self, name: &str) -> String {
+            let mut doc = create_document();
+            doc.name = name.into();
+            doc.scenes[0].name = "Opening".into();
+            let mut closing = create_scene();
+            closing.name = "Closing".into();
+            doc.scenes.push(closing);
+            let made = self.svc.store().create_project(doc, None).await.unwrap();
+            let id = made.document.id.clone();
+            self.svc.current_project().set(Some(id.clone())).unwrap();
+            id
+        }
+    }
+
+    impl Drop for Workspace {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stop_guards_the_project_that_the_project_tool_names() {
+        let ws = Workspace::new("gate");
+        let stopped = ws.project("Stopped").await;
+        let edit = json!({ "project": stopped, "ops": [{ "op": "add_rect", "name": "Card" }] });
+        ws.call(ToolVerb::Edit, edit).await.expect("edit");
+        let mut settings = ws.svc.dashboard_state().settings();
+        settings.limits.skip_board_under = 0;
+        let saved = ws.svc.dashboard_state().replace_settings(settings).await;
+        saved.expect("settings");
+        let stored = ws.svc.store().get_project_readonly(&stopped).await;
+        let rev = stored.unwrap().expect("project").revision;
+        let ask = ws.svc.agent_state().update(&stopped, |draft| {
+            stops::ask_stop(draft, stops::StopKind::Board, "Approve?", rev, None)
+        });
+        ask.await.expect("ask");
+        let free = ws.project("Free").await;
+
+        // "Free" is open: its id is in no field, and the call names the stopped project.
+        let rename = |id: &str| json!({ "action": "rename", "id": id, "name": "New name" });
+        let refused = ws.call(ToolVerb::Project, rename(&stopped)).await;
+        assert!(
+            matches!(refused, Err(AgentError::Stopped(_))),
+            "{refused:?}"
+        );
+
+        // The other way around, and an id that names a project to be made, are not stopped or
+        // are guarded by the open project.
+        ws.svc.current_project().set(Some(stopped)).unwrap();
+        ws.call(ToolVerb::Project, rename(&free))
+            .await
+            .expect("the free project has no stop");
+        let new = json!({ "action": "create", "id": "fresh", "name": "Fresh" });
+        let refused = ws.call(ToolVerb::Project, new).await;
+        assert!(
+            matches!(refused, Err(AgentError::Stopped(_))),
+            "{refused:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn every_tool_says_the_same_when_no_project_is_open() {
+        let ws = Workspace::new("none");
+        let calls = [
+            (ToolVerb::Look, json!({})),
+            (ToolVerb::Inspect, json!({})),
+            (ToolVerb::Check, json!({})),
+            (ToolVerb::Render, json!({})),
+            (ToolVerb::History, json!({})),
+            (ToolVerb::Notes, json!({})),
+            (
+                ToolVerb::Library,
+                json!({ "topic": "sfx", "actions": true }),
+            ),
+            (ToolVerb::Edit, json!({ "ops": [{ "op": "add_rect" }] })),
+            (ToolVerb::Project, json!({ "action": "export" })),
+        ];
+        for (verb, input) in calls {
+            let refused = ws.call(verb, input).await;
+            assert!(
+                matches!(&refused, Err(AgentError::NotFound(why)) if why.starts_with("No open project. Pass ")),
+                "{verb:?}: {refused:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn library_templates_reads_the_project_the_call_names() {
+        let ws = Workspace::new("templates");
+        let mut doc = create_document();
+        doc.scenes[0].template = Some(kino_schema::SceneTemplate {
+            length: 5.0,
+            intro: 1.0,
+            outro: 1.0,
+            fields: Vec::new(),
+        });
+        let made = ws.svc.store().create_project(doc, None).await.unwrap();
+        ws.project("Open and without a template").await;
+        let input = json!({ "topic": "templates", "project": made.document.id });
+        let answer = ws.call(ToolVerb::Library, input).await.expect("templates");
+        assert!(answer.contains(" 1 project scene template"), "{answer}");
+    }
+
+    #[tokio::test]
+    async fn every_tool_reads_a_scene_by_its_code_and_refuses_an_unknown_one() {
+        let ws = Workspace::new("scene");
+        ws.project("Two scenes").await;
+        // The unknown format is refused after the scene is found: nothing renders.
+        let calls = [
+            (ToolVerb::Render, json!({ "format": "no-such-format" })),
+            (
+                ToolVerb::Library,
+                json!({ "topic": "sfx", "actions": true }),
+            ),
+            (ToolVerb::Inspect, json!({})),
+            (ToolVerb::Status, json!({})),
+            (ToolVerb::Check, json!({ "pixels": false, "listen": false })),
+            (ToolVerb::Look, json!({ "mode": "bounds" })),
+        ];
+        for (verb, mut input) in calls {
+            for (scene, known) in [("s2", true), ("closing", true), ("Clsing", false)] {
+                input["scene"] = json!(scene);
+                let answer = ws.call(verb, input.clone()).await;
+                let missing =
+                    matches!(&answer, Err(AgentError::NotFound(why)) if why.contains("Clsing"));
+                assert_eq!(missing, !known, "{verb:?} {scene}: {answer:?}");
+                assert!(
+                    !matches!(&answer, Err(AgentError::NotFound(_))) || !known,
+                    "{verb:?} {scene}: {answer:?}"
+                );
+            }
+        }
+    }
+}

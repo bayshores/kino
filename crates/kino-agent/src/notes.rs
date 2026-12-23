@@ -9,6 +9,7 @@ use kino_store::{ApprovalAnswer, CommentActor, MAX_BOARDS, MAX_NOTES, NewComment
 use serde_json::{Value, json};
 
 use crate::AgentService;
+use crate::call_target::need_project;
 use crate::reactions::{mark_reactions_read, record_reactions, summarize_reactions};
 use crate::tries::{
     create_try_round, list_tries, pick_try_option, record_judge_pair, summary_lines,
@@ -53,27 +54,6 @@ pub const NOTES_ACTIONS: [&str; 35] = [
     "publish",
     "deck",
 ];
-
-fn resolve_project_id(
-    svc: &AgentService,
-    input: &Value,
-    caller: &CallerContext,
-) -> Result<String, AgentError> {
-    input
-        .get("project")
-        .or_else(|| input.get("projectId"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-        .or_else(|| caller.project_id.clone())
-        .or_else(|| svc.current_project().read())
-        .ok_or_else(|| {
-            AgentError::InvalidInput(
-                "No project specified and no current project is open.".to_string(),
-            )
-        })
-}
 
 fn closest_action(raw: &str) -> Option<&'static str> {
     let mut best: Option<(&'static str, usize)> = None;
@@ -150,7 +130,7 @@ pub async fn handle_notes(
         ));
     }
 
-    let project_id = resolve_project_id(svc, input, caller)?;
+    let project_id = need_project(svc, input, caller)?;
     if by_person(caller) && PERSON_SAYS.contains(&raw_action.as_str()) {
         crate::nobody::person_answered(svc, &project_id).await;
     }
