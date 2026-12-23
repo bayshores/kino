@@ -1,5 +1,6 @@
 //! AI tells, template clichés, and hand-drawn quality rules (17 rules).
 
+use kino_schema::LayerType;
 use std::collections::{HashMap, HashSet};
 
 use crate::check_view::{CheckView, ViewItem, area, box_at, intersection, longest_run, runs};
@@ -297,7 +298,7 @@ pub fn check_blurred_backdrop(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<
         }
         let over_blurred = view.items.iter().any(|bg| {
             bg.z < txt.z
-                && matches!(bg.kind.as_str(), "video" | "image")
+                && matches!(bg.kind, LayerType::Video | LayerType::Image)
                 && bg.samples.opacity[mid_i] >= 0.4
                 && view.covers_frame(bg)
                 && (bg.blur >= 4.0
@@ -457,17 +458,15 @@ pub fn check_fade_only_entrances(view: &CheckView, _ctx: &CheckContext<'_>) -> V
         "x", "y", "scaleX", "scaleY", "rotation", "width", "height", "reveal", "skewX", "skewY",
     ];
     const FADE_ONLY: &[&str] = &["opacity", "blur"];
-    const DRAWN: &[&str] = &[
-        "text",
-        "rectangle",
-        "ellipse",
-        "path",
-        "polygon",
-        "star",
-        "line",
-        "image",
-        "video",
-        "group",
+    const DRAWN: &[LayerType] = &[
+        LayerType::Text,
+        LayerType::Rectangle,
+        LayerType::Ellipse,
+        LayerType::Path,
+        LayerType::Star,
+        LayerType::Image,
+        LayerType::Video,
+        LayerType::Group,
     ];
 
     let step = 1.0 / view.fps + 1e-6;
@@ -479,7 +478,7 @@ pub fn check_fade_only_entrances(view: &CheckView, _ctx: &CheckContext<'_>) -> V
         if item.is_mask
             || item.perpetual
             || item.scene_background
-            || !DRAWN.contains(&item.kind.as_str())
+            || !DRAWN.contains(&item.kind)
             || crate::check_view::never_shown(item)
             || crate::check_view::max_opacity(item) < 0.3
         {
@@ -577,7 +576,7 @@ pub fn check_drift_on_every_shot(view: &CheckView, _ctx: &CheckContext<'_>) -> V
         .items
         .iter()
         .filter(|i| {
-            matches!(i.kind.as_str(), "image" | "video")
+            matches!(i.kind, LayerType::Image | LayerType::Video)
                 && !view.is_helper_layer(i)
                 && view.covers_frame(i)
         })
@@ -705,8 +704,10 @@ pub fn check_split_card_layout(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<
         .items
         .iter()
         .filter(|i| {
-            matches!(i.kind.as_str(), "rect" | "ellipse" | "group" | "image")
-                && !view.is_helper_layer(i)
+            matches!(
+                i.kind,
+                LayerType::Rectangle | LayerType::Ellipse | LayerType::Group | LayerType::Image
+            ) && !view.is_helper_layer(i)
         })
         .collect();
     let mut out = Vec::new();
@@ -723,10 +724,9 @@ pub fn check_split_card_layout(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<
                     (0.05..=0.35).contains(&fs) && area(intersection(tb, cb)) <= 0.0
                 }
             });
-            let has_footage = view
-                .items
-                .iter()
-                .any(|m| m.kind == "video" && m.samples.opacity[i] >= 0.5 && view.covers_frame(m));
+            let has_footage = view.items.iter().any(|m| {
+                m.kind == LayerType::Video && m.samples.opacity[i] >= 0.5 && view.covers_frame(m)
+            });
             has_side_card && !has_footage
         });
         if let Some(r) = longest_run(&run_list) {
@@ -991,12 +991,14 @@ pub fn check_fake_ui_mockup(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fin
     let rects: Vec<&ViewItem> = view
         .items
         .iter()
-        .filter(|i| i.kind == "rectangle" && !i.scene_background && !view.is_helper_layer(i))
+        .filter(|i| {
+            i.kind == LayerType::Rectangle && !i.scene_background && !view.is_helper_layer(i)
+        })
         .collect();
     let ellipses: Vec<&ViewItem> = view
         .items
         .iter()
-        .filter(|i| i.kind == "ellipse" && !view.is_helper_layer(i))
+        .filter(|i| i.kind == LayerType::Ellipse && !view.is_helper_layer(i))
         .collect();
 
     for card in &rects {
@@ -1015,7 +1017,7 @@ pub fn check_fake_ui_mockup(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fin
 
             // Skip if real footage or an imported image sits inside this frame (a real framing bezel).
             let frames_real_media = view.items.iter().any(|m| {
-                matches!(m.kind.as_str(), "video" | "image")
+                matches!(m.kind, LayerType::Video | LayerType::Image)
                     && m.samples.opacity[i] >= 0.4
                     && rect_contains_center(cb, box_at(m, i))
             });
@@ -1161,7 +1163,7 @@ pub fn check_void_text_monologue(view: &CheckView, _ctx: &CheckContext<'_>) -> V
         }
         // Any real video or image layer covering >= 20% of the frame breaks the void-slide trope.
         let has_real_media = view.items.iter().any(|it| {
-            matches!(it.kind.as_str(), "video" | "image")
+            matches!(it.kind, LayerType::Video | LayerType::Image)
                 && it.samples.opacity[i] >= 0.45
                 && view.frame_share(box_at(it, i)) >= 0.20
         });

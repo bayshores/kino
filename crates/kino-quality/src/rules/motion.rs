@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use kino_anim::{animation_tree_entries, media_playback_range, volume_at};
-use kino_schema::{Animation, EasingSpec, Layer, TimedAnimation, VideoType};
+use kino_schema::{Animation, EasingSpec, Layer, LayerType, TimedAnimation, VideoType};
 use serde_json::{Value, json};
 
 use crate::check_view::{
@@ -42,7 +42,7 @@ fn on_screen(view: &CheckView, b: Rect) -> Rect {
 }
 
 pub fn is_slow_push(view: &CheckView, item: &ViewItem, tw: &ViewTween) -> bool {
-    if matches!(tw.kind.as_str(), "in" | "out") || item.kind == "text" {
+    if matches!(tw.kind.as_str(), "in" | "out") || item.kind == LayerType::Text {
         return false;
     }
     if tw.duration < SLOW_PUSH_SEC - 0.5 / view.fps
@@ -87,7 +87,7 @@ pub fn is_slow_push(view: &CheckView, item: &ViewItem, tw: &ViewTween) -> bool {
 }
 
 pub fn is_ambient_drift(view: &CheckView, item: &ViewItem, tw: &ViewTween) -> bool {
-    if matches!(tw.kind.as_str(), "in" | "out") || item.kind == "text" {
+    if matches!(tw.kind.as_str(), "in" | "out") || item.kind == LayerType::Text {
         return false;
     }
     if tw.duration < AMBIENT_DRIFT_SEC - 0.5 / view.fps
@@ -347,7 +347,7 @@ pub fn easing_repeat(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
         let Some(item) = view.item_by_id(&m.item_id) else {
             continue;
         };
-        if item.kind == "text"
+        if item.kind == LayerType::Text
             || item.move_id.is_some()
             || m.tween_indices
                 .iter()
@@ -1183,7 +1183,7 @@ pub fn judder(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     }
     let mut findings = Vec::new();
     for item in &view.items {
-        if item.is_mask || item.kind == "group" || never_shown(item) {
+        if item.is_mask || item.kind == LayerType::Group || never_shown(item) {
             continue;
         }
         let has_blur = view.effects.iter().any(|ef| {
@@ -1264,7 +1264,7 @@ fn layer_moving_at(view: &CheckView, item: &ViewItem, index: usize, creep: bool)
 }
 
 fn moves_if_shown(view: &CheckView, item: &ViewItem, index: usize, creep: bool) -> bool {
-    if item.is_mask || item.kind == "group" {
+    if item.is_mask || item.kind == LayerType::Group {
         return false;
     }
     let lookback = ((0.5 * view.fps).round() as usize).max(1);
@@ -1280,7 +1280,7 @@ fn moves_if_shown(view: &CheckView, item: &ViewItem, index: usize, creep: bool) 
     if share < 0.002 || share <= 0.0 {
         return false;
     }
-    if item.kind == "video" && opacity >= 0.3 && share >= 0.03 {
+    if item.kind == LayerType::Video && opacity >= 0.3 && share >= 0.03 {
         // A retime that freezes the clip (to 0) stops its picture after its end.
         let frozen = view
             .retimes
@@ -1516,12 +1516,14 @@ fn card_push(view: &CheckView, run: SampleRun) -> Option<CardPush> {
         .iter()
         .filter(|item| {
             !view.in_mask(item)
-                && item.kind != "group"
+                && item.kind != LayerType::Group
                 && !item.scene_background
                 && item.samples.opacity[middle] >= 0.3
                 && !crate::techniques::covered_at(view, item, middle)
-                && (matches!(item.kind.as_str(), "image" | "video" | "text")
-                    || !view.covers_frame(item))
+                && (matches!(
+                    item.kind,
+                    LayerType::Image | LayerType::Video | LayerType::Text
+                ) || !view.covers_frame(item))
         })
         .collect();
     if shown.is_empty() || duration < 1.2 {
@@ -1724,8 +1726,10 @@ fn hold_motion(view: &CheckView, run: SampleRun, ctx: &CheckContext<'_>) -> Opti
     let middle = (run.from + run.to).div_ceil(2);
     let main = largest_at(
         view.items.iter().filter(|item| {
-            matches!(item.kind.as_str(), "image" | "video" | "text")
-                && !view.is_helper_layer(item)
+            matches!(
+                item.kind,
+                LayerType::Image | LayerType::Video | LayerType::Text
+            ) && !view.is_helper_layer(item)
                 && !matches!(item.role.as_deref(), Some("decor" | "background"))
                 && !item.scene_background
                 && item.samples.opacity[middle] >= 0.3
@@ -1744,13 +1748,13 @@ fn hold_motion(view: &CheckView, run: SampleRun, ctx: &CheckContext<'_>) -> Opti
         return None;
     }
     // A screenshot frozen_screen finds still gets its stronger push instead.
-    let screen = main.kind == "image"
+    let screen = main.kind == LayerType::Image
         && main
             .src
             .as_deref()
             .and_then(|src| ctx.media_sizes.get(src))
             .is_some_and(|size| size.is_screenshot)
-        || main.kind == "image" && main.name.to_ascii_lowercase().contains("screenshot");
+        || main.kind == LayerType::Image && main.name.to_ascii_lowercase().contains("screenshot");
     if screen {
         return None;
     }
@@ -1771,7 +1775,7 @@ fn hold_motion(view: &CheckView, run: SampleRun, ctx: &CheckContext<'_>) -> Opti
         .as_ref()
         .map(|deck| deck.cards.iter().map(|card| card.tag.as_str()).collect())
         .unwrap_or_default();
-    let list = if main.kind == "text" {
+    let list = if main.kind == LayerType::Text {
         TEXT_MOTIONS
     } else {
         PICTURE_MOTIONS
@@ -1836,11 +1840,11 @@ fn hold_motion(view: &CheckView, run: SampleRun, ctx: &CheckContext<'_>) -> Opti
         if *technique == "drift" {
             let distance = travel.min(0.04 * diagonal).round();
             // A picture inside a mask or a clipping group would show its edge: it only gets the push.
-            if main.kind != "text" && !main.clip_ids.is_empty() {
+            if main.kind != LayerType::Text && !main.clip_ids.is_empty() {
                 continue;
             }
             let why = format!("a slow drift of {name} at {}s", sec(start));
-            if main.kind != "text" && free(&["x"]) {
+            if main.kind != LayerType::Text && free(&["x"]) {
                 return Some(motion(
                     technique,
                     None,
@@ -1858,7 +1862,7 @@ fn hold_motion(view: &CheckView, run: SampleRun, ctx: &CheckContext<'_>) -> Opti
                     .filter(|item| {
                         item.id != main.id
                             && !item.is_mask
-                            && item.kind != "group"
+                            && item.kind != LayerType::Group
                             && !item.scene_background
                             && item.samples.opacity[middle] >= 0.3
                             && !view.covers_frame(item)
@@ -1950,7 +1954,7 @@ fn held_finding(
         .iter()
         .filter(|item| {
             !view.is_helper_layer(item)
-                && item.kind != "group"
+                && item.kind != LayerType::Group
                 && !item.scene_background
                 && item.samples.opacity[middle] >= 0.3
                 && !crate::techniques::covered_at(view, item, middle)
@@ -2047,7 +2051,7 @@ pub fn static_scene(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut changed = vec![false; count];
     for item in &view.items {
         let s = &item.samples;
-        let is_vid = item.kind == "video";
+        let is_vid = item.kind == LayerType::Video;
         let mut last = 0usize;
         for idx in 1..count {
             if s.opacity[idx] < 0.05 && s.opacity[last] < 0.05 {
@@ -2437,14 +2441,14 @@ fn ends_on_black(view: &CheckView) -> bool {
         .iter()
         .filter(|i| {
             !i.is_mask
-                && !matches!(i.kind.as_str(), "group" | "audio")
+                && !matches!(i.kind, LayerType::Group | LayerType::Audio)
                 && i.samples.opacity[last] >= 0.05
         })
         .collect();
     for item in &seen {
         if item.samples.opacity[last] >= 0.95
             && !item.source.scene_background
-            && matches!(item.kind.as_str(), "rectangle" | "ellipse")
+            && matches!(item.kind, LayerType::Rectangle | LayerType::Ellipse)
             && view.covers_frame(item)
             && dark_paint(&fill_colors_at(item, last))
             && seen.iter().all(|o| o.id == item.id || o.z <= item.z)
@@ -2552,7 +2556,7 @@ pub fn promo_basics(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
                     && !i.is_mask
                     && !i.scene_background
                     && !view.covers_frame(i)
-                    && i.kind != "group"
+                    && i.kind != LayerType::Group
             })
             .collect()
     };
@@ -3077,7 +3081,7 @@ pub fn repetitive_motion(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Findi
 
     let mut shots: Vec<MediaShotMotion<'_>> = Vec::new();
     for item in &view.items {
-        if !matches!(item.kind.as_str(), "video" | "image")
+        if !matches!(item.kind, LayerType::Video | LayerType::Image)
             || item.is_mask
             || view.is_helper_layer(item)
             || item.scene_background

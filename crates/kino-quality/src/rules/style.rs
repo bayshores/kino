@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use kino_anim::media_playback_range;
-use kino_schema::CueKind;
+use kino_schema::{CueKind, LayerType};
 
 use crate::check_view::{CheckView, ViewItem, box_at, runs, sec};
 use crate::techniques::{
@@ -59,8 +59,8 @@ pub fn check_text_slides(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Findi
         }
         let has_active_footage = view.items.iter().any(|it| {
             it.samples.opacity[i] >= 0.6
-                && ((it.kind == "video" && view.frame_share(box_at(it, i)) >= 0.25)
-                    || (it.kind == "image"
+                && ((it.kind == LayerType::Video && view.frame_share(box_at(it, i)) >= 0.25)
+                    || (it.kind == LayerType::Image
                         && view.frame_share(box_at(it, i)) >= 0.25
                         && view.moving_at(it, t, None)))
         });
@@ -143,7 +143,7 @@ pub fn check_plain_beats(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findin
     let has_footage = view
         .items
         .iter()
-        .any(|i| matches!(i.kind.as_str(), "video" | "image") && !view.is_helper_layer(i));
+        .any(|i| matches!(i.kind, LayerType::Video | LayerType::Image) && !view.is_helper_layer(i));
     if !has_footage {
         return Vec::new();
     }
@@ -470,7 +470,9 @@ pub fn check_flat_sections(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Fin
                 spd_sum += view.speed_at(it, i);
                 spd_n += 1;
                 let b = box_at(it, i);
-                if matches!(it.kind.as_str(), "video" | "image") && view.frame_share(b) >= 0.25 {
+                if matches!(it.kind, LayerType::Video | LayerType::Image)
+                    && view.frame_share(b) >= 0.25
+                {
                     has_pic = true;
                 }
                 scale_sum += view.frame_share(b);
@@ -879,7 +881,7 @@ pub fn check_restraint(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding>
     let videos: Vec<(&ViewItem, f64, f64, f64)> = view
         .items
         .iter()
-        .filter(|i| i.kind == "video" && i.src.is_some())
+        .filter(|i| i.kind == LayerType::Video && i.src.is_some())
         .filter_map(|i| {
             let layer = view.layer_of(&i.id)?;
             if !layer.visible {
@@ -925,7 +927,11 @@ pub fn check_restraint(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding>
     }
 
     // 4. Letterboxed video footage
-    let video_items: Vec<&ViewItem> = view.items.iter().filter(|i| i.kind == "video").collect();
+    let video_items: Vec<&ViewItem> = view
+        .items
+        .iter()
+        .filter(|i| i.kind == LayerType::Video)
+        .collect();
     for &item in &video_items {
         // A cut-out or a clean background has its clip's shape: only the clip is told.
         let cut = item
@@ -1156,8 +1162,10 @@ pub fn check_signature_missing(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<
             m.start <= r.to && m.end >= r.from && m.tags.iter().any(|t| is_designed_technique(t))
         });
         let has_full_media = view.items.iter().any(|it| {
-            matches!(it.kind.as_str(), "video" | "image" | "script")
-                && view.covers_frame(it)
+            matches!(
+                it.kind,
+                LayerType::Video | LayerType::Image | LayerType::Script
+            ) && view.covers_frame(it)
                 && (0..view.times.len()).any(|i| {
                     view.times[i] >= r.from && view.times[i] <= r.to && it.samples.opacity[i] >= 0.4
                 })

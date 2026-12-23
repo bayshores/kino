@@ -94,7 +94,8 @@ impl<'a> CheckViewOptions<'a> {
 pub struct ViewItem {
     pub id: String,
     pub name: String,
-    pub kind: String,
+    /// What it is; a component counts as a group.
+    pub kind: LayerType,
     pub role: Option<String>,
     pub perpetual: bool,
     pub scene_camera: bool,
@@ -2340,9 +2341,9 @@ pub fn create_check_view(
         };
 
         let kind_str = if layer.layer_type == LayerType::Component {
-            "group".to_string()
+            LayerType::Group
         } else {
-            layer.layer_type.as_str().to_string()
+            layer.layer_type
         };
         let is_scene_bg = layer
             .extra
@@ -3149,7 +3150,7 @@ pub fn fill_colors_at(item: &ViewItem, index: usize) -> Vec<String> {
 }
 
 pub fn is_text(item: &ViewItem) -> bool {
-    item.kind == "text" && item.text.as_deref().is_some_and(|s| !s.trim().is_empty())
+    item.kind == LayerType::Text && item.text.as_deref().is_some_and(|s| !s.trim().is_empty())
 }
 
 pub fn is_decor(item: &ViewItem) -> bool {
@@ -3483,7 +3484,7 @@ impl CheckView {
         let videos: Vec<&ViewItem> = self
             .items
             .iter()
-            .filter(|i| i.kind == "video" && i.samples.opacity[index] > 0.5)
+            .filter(|i| i.kind == LayerType::Video && i.samples.opacity[index] > 0.5)
             .collect();
         if videos.is_empty() {
             return Vec::new();
@@ -3491,8 +3492,10 @@ impl CheckView {
         self.items
             .iter()
             .filter(|item| {
-                if matches!(item.kind.as_str(), "video" | "image" | "text")
-                    || item.is_mask
+                if matches!(
+                    item.kind,
+                    LayerType::Video | LayerType::Image | LayerType::Text
+                ) || item.is_mask
                     || !item.painted
                 {
                     return false;
@@ -3734,7 +3737,7 @@ impl CheckView {
                     && !item.perpetual
                     && (is_text(item)
                         || matches!(item.role.as_deref(), Some("logo" | "hero" | "cta"))
-                        || matches!(item.kind.as_str(), "image" | "video"))
+                        || matches!(item.kind, LayerType::Image | LayerType::Video))
                     && max_opacity(item) >= 0.3
                     && !self.covers_frame(item)
             })
@@ -3755,7 +3758,7 @@ impl CheckView {
             else {
                 continue;
             };
-            if page.kind != "group" {
+            if page.kind != LayerType::Group {
                 continue;
             }
             let Some(root) = page
@@ -3765,7 +3768,7 @@ impl CheckView {
             else {
                 continue;
             };
-            if root.kind != "group" {
+            if root.kind != LayerType::Group {
                 continue;
             }
             roots.insert(root.id.clone());
@@ -3778,7 +3781,7 @@ impl CheckView {
             }
         }
         for item in &self.items {
-            if item.kind == "text"
+            if item.kind == LayerType::Text
                 && item
                     .parent_id
                     .as_ref()

@@ -263,7 +263,7 @@ pub async fn hear_media(svc: &AgentService, media_id: &str) -> Option<HeardMedia
 /// Part of every list picture's file name. Raise it when the frames a picture is made from
 /// change (pictures made before showed an empty video as a white block), so kept pictures are
 /// made again; the old files leave with the poster cache's size limit.
-const LIST_POSTER_VERSION: u32 = 3;
+const LIST_POSTER_VERSION: u32 = 4;
 
 /// How far into the first scene (0 to 1) a picture made by [`list_poster`] was taken.
 pub fn list_poster_share(picture: &std::path::Path) -> Option<f64> {

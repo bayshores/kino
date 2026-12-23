@@ -5,6 +5,17 @@ changes reached main (YYYY-MM-DD). The app shows the newest day once on Home aft
 and every day in Settings > Updates. One line per change, under 54 characters (one line on the card), about something
 people can see or do. Programmers' notes go in CHANGELOG.md.
 
+## 2026-12-23
+
+- Redo brings back your last undo, newer work stays.
+- Moving a shot moves its clips with it.
+- Stop works while Antigravity is starting.
+- Sounds matched from a reference are now heard.
+- Building from clips keeps your voice recording.
+- Titles above the black bars show again.
+- Typewriter and wave text presets move again.
+- Effect settings that did nothing now work.
+
 ## 2026-12-22
 
 - Type / in your note to pick a command.

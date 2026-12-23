@@ -18,7 +18,7 @@ fn round2(v: f64) -> f64 {
 }
 
 fn is_media(item: &ViewItem) -> bool {
-    matches!(item.kind.as_str(), "image" | "video")
+    matches!(item.kind, LayerType::Image | LayerType::Video)
 }
 
 fn layer_span(layer: &Layer, duration: f64) -> (f64, f64) {
@@ -246,7 +246,7 @@ pub fn check_frozen_footage(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fin
         .collect();
 
     for item in &view.items {
-        if item.kind != "video" || view.is_helper_layer(item) {
+        if item.kind != LayerType::Video || view.is_helper_layer(item) {
             continue;
         }
         let Some(layer) = view.layer_of(&item.id) else {
@@ -610,7 +610,7 @@ pub fn check_source_cut(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding
     }
     let mut out = Vec::new();
     for item in &view.items {
-        if item.kind != "video" {
+        if item.kind != LayerType::Video {
             continue;
         }
         let Some(src) = item.src.as_deref() else {
@@ -668,7 +668,7 @@ pub fn check_damaged_clip(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findi
     }
     let mut out = Vec::new();
     for item in &view.items {
-        if item.kind != "video" {
+        if item.kind != LayerType::Video {
             continue;
         }
         let Some(damage) = item
@@ -844,7 +844,11 @@ pub fn check_burned_text(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findin
         return Vec::new();
     }
     let mut out = Vec::new();
-    let texts: Vec<&ViewItem> = view.items.iter().filter(|i| i.kind == "text").collect();
+    let texts: Vec<&ViewItem> = view
+        .items
+        .iter()
+        .filter(|i| i.kind == LayerType::Text)
+        .collect();
     for item in &view.items {
         if !is_media(item) {
             continue;
@@ -981,7 +985,7 @@ pub fn check_clip_reuse(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding
     let videos: Vec<&ViewItem> = view
         .items
         .iter()
-        .filter(|i| i.kind == "video" && i.src.is_some() && !i.is_mask)
+        .filter(|i| i.kind == LayerType::Video && i.src.is_some() && !i.is_mask)
         .collect();
     if videos.is_empty() {
         return Vec::new();
@@ -1142,7 +1146,7 @@ pub fn check_clip_reuse(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding
 pub fn check_jump_cut(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut shots: Vec<(&ViewItem, usize, usize)> = Vec::new();
     for item in &view.items {
-        if item.kind != "video"
+        if item.kind != LayerType::Video
             || item.src.is_none()
             || view.is_helper_layer(item)
             || !view.covers_frame(item)
@@ -1390,7 +1394,7 @@ pub fn check_head_cut_off(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findi
 pub fn check_low_fps_motion(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut out = Vec::new();
     for item in &view.items {
-        if item.kind != "video" || view.is_helper_layer(item) {
+        if item.kind != LayerType::Video || view.is_helper_layer(item) {
             continue;
         }
         let Some(layer) = view.layer_of(&item.id) else {
@@ -1520,7 +1524,7 @@ pub fn check_lone_zoom(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding>
 pub fn check_edge_linger(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut out = Vec::new();
     for item in &view.items {
-        if item.kind == "group" || view.is_helper_layer(item) || view.is_perpetual(item) {
+        if item.kind == LayerType::Group || view.is_helper_layer(item) || view.is_perpetual(item) {
             continue;
         }
         let ever_half_in = (0..view.times.len())
@@ -1736,7 +1740,7 @@ pub fn check_frozen_screen(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Find
     let mut out = Vec::new();
     let diag = view.width.hypot(view.height);
     for item in &view.items {
-        if item.kind != "image" {
+        if item.kind != LayerType::Image {
             continue;
         }
         let is_screen = item
@@ -1864,7 +1868,7 @@ pub fn check_out_of_sync(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findin
     let video_items: Vec<&ViewItem> = view
         .items
         .iter()
-        .filter(|i| i.kind == "video" && i.src.is_some())
+        .filter(|i| i.kind == LayerType::Video && i.src.is_some())
         .collect();
 
     for v in &video_items {

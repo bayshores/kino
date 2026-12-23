@@ -1752,7 +1752,6 @@ fn expected_layers_at(
         }
         let bx = [x0, y0, w, h];
         let is_bg = item.scene_background
-            || item.kind == "background"
             || item.role.as_deref() == Some("background")
             || scene
                 .layers
@@ -1763,7 +1762,7 @@ fn expected_layers_at(
             continue;
         }
         any_visible = true;
-        if item.kind == "text" {
+        if item.kind == LayerType::Text {
             let text = item
                 .text
                 .clone()

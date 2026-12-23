@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::OnceLock;
 
 use kino_audio_plan::captions::placeholders_in;
-use kino_schema::{Paint, VideoType};
+use kino_schema::{LayerType, Paint, VideoType};
 use serde_json::json;
 
 use crate::check_view::{
@@ -101,7 +101,7 @@ fn moves_on(view: &CheckView, item: &ViewItem, from: f64, to: f64) -> bool {
         .max_by(|&a, &b| item.samples.opacity[a].total_cmp(&item.samples.opacity[b]));
     let own = place(up.unwrap_or(first));
     (view.items.iter())
-        .filter(|other| other.id != item.id && !other.is_mask && other.kind != "group")
+        .filter(|other| other.id != item.id && !other.is_mask && other.kind != LayerType::Group)
         .any(|other| {
             let on = |at: usize| other.samples.opacity[at] >= 0.3;
             (first + 1..=last)
@@ -613,7 +613,10 @@ pub fn text_collision(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> 
         .filter(|i| {
             i.painted
                 && !i.is_mask
-                && !matches!(i.kind.as_str(), "text" | "image" | "video")
+                && !matches!(
+                    i.kind,
+                    LayerType::Text | LayerType::Image | LayerType::Video
+                )
                 && !view.covers_frame(i)
         })
         .collect();
@@ -1553,7 +1556,7 @@ fn backdrops(view: &CheckView) -> Vec<(&Paint, Option<&ViewItem>)> {
     }
     for item in &view.items {
         if !item.is_mask
-            && !matches!(item.kind.as_str(), "image" | "video")
+            && !matches!(item.kind, LayerType::Image | LayerType::Video)
             && view.covers_frame(item)
             && let Some(fill) = &item.fill
         {
@@ -1897,7 +1900,7 @@ pub fn text_load(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
             return false;
         }
         let has_footage = view.items.iter().any(|it| {
-            it.kind == "video"
+            it.kind == LayerType::Video
                 && !it.is_mask
                 && it.samples.opacity[idx] >= 0.5
                 && area(box_at(it, idx)) >= 0.25 * frame_a
@@ -2005,7 +2008,7 @@ pub fn word_load(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let video_burned: Vec<(&ViewItem, &str, &crate::types::BurnedTextData)> = view
         .items
         .iter()
-        .filter(|i| i.kind == "video" && !i.is_mask)
+        .filter(|i| i.kind == LayerType::Video && !i.is_mask)
         .filter_map(|i| {
             let src = i.src.as_deref()?;
             let bt = ctx.burned_text.get(src)?;

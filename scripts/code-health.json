@@ -6,54 +6,29 @@
    "crates/kino-agent/src/look_frames.rs": 1,
    "crates/kino-agent/src/sound_rank.rs": 1,
    "crates/kino-anim/src/components.rs": 1,
-   "crates/kino-audio-plan/src/music.rs": 1,
    "crates/kino-ops/src/helpers.rs": 1,
-   "crates/kino-quality/src/check_view.rs": 2,
-   "crates/kino-render-gpu/src/surface_bridge.rs": 1
+   "crates/kino-quality/src/check_view.rs": 2
   },
   "fs_rename": {
-   "crates/kino-agent/src/audio_measure.rs": 1,
    "crates/kino-agent/src/check_facts.rs": 1,
    "crates/kino-agent/src/connections.rs": 1,
-   "crates/kino-agent/src/cutout_clear.rs": 1,
-   "crates/kino-agent/src/cutout_op.rs": 2,
    "crates/kino-agent/src/depth_file.rs": 1,
-   "crates/kino-agent/src/font_catalog.rs": 1,
-   "crates/kino-agent/src/footage_finder.rs": 1,
-   "crates/kino-agent/src/footage_scans.rs": 1,
-   "crates/kino-agent/src/footage_spoken.rs": 1,
-   "crates/kino-agent/src/footage_words.rs": 1,
-   "crates/kino-agent/src/found_sheet.rs": 1,
-   "crates/kino-agent/src/import_jobs.rs": 1,
-   "crates/kino-agent/src/inspire_sounds.rs": 2,
-   "crates/kino-agent/src/kept_pictures.rs": 1,
-   "crates/kino-agent/src/line_art.rs": 1,
+   "crates/kino-agent/src/inspire_sounds.rs": 1,
    "crates/kino-agent/src/local_models.rs": 1,
    "crates/kino-agent/src/look.rs": 1,
-   "crates/kino-agent/src/manage_exports.rs": 1,
-   "crates/kino-agent/src/mix_store.rs": 1,
-   "crates/kino-agent/src/mouth_curve.rs": 1,
-   "crates/kino-agent/src/program_models.rs": 1,
    "crates/kino-agent/src/ref_fetch.rs": 1,
    "crates/kino-agent/src/references.rs": 2,
    "crates/kino-agent/src/render.rs": 1,
-   "crates/kino-agent/src/render_jobs.rs": 1,
    "crates/kino-agent/src/setup.rs": 1,
-   "crates/kino-agent/src/sound_heard.rs": 1,
    "crates/kino-agent/src/sound_library.rs": 1,
-   "crates/kino-agent/src/sound_rank.rs": 1,
-   "crates/kino-agent/src/soundtrack_finder.rs": 2,
-   "crates/kino-agent/src/stabilize_op.rs": 1,
-   "crates/kino-agent/src/track_op.rs": 1,
+   "crates/kino-agent/src/soundtrack_finder.rs": 1,
    "crates/kino-agent/src/transcripts.rs": 1,
-   "crates/kino-agent/src/voice_cache.rs": 2,
-   "crates/kino-ml/src/depth.rs": 1,
-   "crates/kino-ml/src/stems.rs": 1,
+   "crates/kino-agent/src/voice_cache.rs": 1,
    "crates/kino-render-gpu/src/export.rs": 1,
    "crates/kino-render-gpu/src/ffmpeg_pipe.rs": 2,
    "crates/kino-render-gpu/src/gif_codec.rs": 1,
    "crates/kino-render-gpu/src/look.rs": 2,
-   "crates/kino-render-gpu/src/zip_export.rs": 2,
+   "crates/kino-render-gpu/src/zip_export.rs": 1,
    "crates/kino-server/src/stage_themes.rs": 3,
    "crates/kino-store/src/history.rs": 1
   },
@@ -80,10 +55,6 @@
   [
    "crates/kino-agent/src/board_look.rs::kind_word",
    "crates/kino-agent/src/move_picks.rs::kind_text"
-  ],
-  [
-   "crates/kino-agent/src/board_op.rs::hex_luminance",
-   "crates/kino-agent/src/footage_compose.rs::hex_relative_luminance"
   ],
   [
    "crates/kino-agent/src/board_op.rs::kind_of",
@@ -215,12 +186,6 @@
    "crates/kino-quality/src/rules/footage.rs::layer_span"
   ],
   [
-   "crates/kino-quality/src/rules/direction.rs::item_span",
-   "crates/kino-quality/src/rules/footage.rs::item_time_span",
-   "crates/kino-quality/src/rules/style.rs::item_span",
-   "crates/kino-quality/src/rules/tells.rs::item_span"
-  ],
-  [
    "crates/kino-schema/src/stage_themes.rs::as_str",
    "crates/kino-ui/src/state.rs::id"
   ],
@@ -243,9 +208,9 @@
   "crates/kino-agent/src/board_ask.rs": 2400,
   "crates/kino-agent/src/board_look.rs": 1400,
   "crates/kino-agent/src/board_op.rs": 4500,
-  "crates/kino-agent/src/brief_save.rs": 2800,
+  "crates/kino-agent/src/brief_save.rs": 2700,
   "crates/kino-agent/src/chat.rs": 1600,
-  "crates/kino-agent/src/check.rs": 2800,
+  "crates/kino-agent/src/check.rs": 2600,
   "crates/kino-agent/src/check_facts.rs": 2100,
   "crates/kino-agent/src/clean_background.rs": 1400,
   "crates/kino-agent/src/commons.rs": 1100,
@@ -271,7 +236,7 @@
   "crates/kino-agent/src/manage.rs": 1100,
   "crates/kino-agent/src/notes.rs": 2800,
   "crates/kino-agent/src/order.rs": 2000,
-  "crates/kino-agent/src/place_sounds.rs": 2200,
+  "crates/kino-agent/src/place_sounds.rs": 1600,
   "crates/kino-agent/src/project.rs": 1200,
   "crates/kino-agent/src/providers.rs": 2000,
   "crates/kino-agent/src/publish.rs": 1400,
@@ -304,7 +269,7 @@
   "crates/kino-agent/src/voice_op.rs": 1200,
   "crates/kino-anim/src/components.rs": 1400,
   "crates/kino-anim/src/effects.rs": 1400,
-  "crates/kino-anim/src/evaluate.rs": 4700,
+  "crates/kino-anim/src/evaluate.rs": 4500,
   "crates/kino-anim/src/playback.rs": 1500,
   "crates/kino-anim/src/presets.rs": 1100,
   "crates/kino-anim/src/render_tree.rs": 2500,
@@ -312,19 +277,16 @@
   "crates/kino-audio-plan/src/captions.rs": 4300,
   "crates/kino-audio-plan/src/common.rs": 1300,
   "crates/kino-audio-plan/src/keep_line.rs": 4200,
-  "crates/kino-audio-plan/src/mix.rs": 4000,
+  "crates/kino-audio-plan/src/mix.rs": 3900,
   "crates/kino-audio-plan/src/music.rs": 6700,
-  "crates/kino-audio-plan/src/sfx.rs": 3200,
+  "crates/kino-audio-plan/src/sfx.rs": 3000,
   "crates/kino-audio-plan/src/song_shape.rs": 1200,
   "crates/kino-audio-plan/src/speech.rs": 3200,
   "crates/kino-audio-plan/src/sync.rs": 1200,
-  "crates/kino-audio/src/dsp.rs": 2500,
+  "crates/kino-audio/src/dsp.rs": 2400,
   "crates/kino-blocks/src/dna_compile.rs": 3400,
-  "crates/kino-blocks/src/draw.rs": 1100,
-  "crates/kino-blocks/src/footage.rs": 1400,
   "crates/kino-blocks/src/footage_plan/ops.rs": 1300,
   "crates/kino-blocks/src/footage_plan/plan.rs": 2600,
-  "crates/kino-blocks/src/looks.rs": 1700,
   "crates/kino-blocks/src/scene/build.rs": 1100,
   "crates/kino-blocks/src/scene/moves/cuts.rs": 1400,
   "crates/kino-blocks/src/scene/moves/product.rs": 1100,
@@ -350,7 +312,7 @@
   "crates/kino-ops/src/clipboard.rs": 2000,
   "crates/kino-ops/src/components.rs": 2600,
   "crates/kino-ops/src/grouping.rs": 2800,
-  "crates/kino-ops/src/helpers.rs": 3000,
+  "crates/kino-ops/src/helpers.rs": 2900,
   "crates/kino-ops/src/merge.rs": 1200,
   "crates/kino-ops/src/transform.rs": 1700,
   "crates/kino-platform/src/helpers.rs": 1400,
@@ -358,15 +320,15 @@
   "crates/kino-program/src/assemble.rs": 1700,
   "crates/kino-quality/src/auto_fix.rs": 1400,
   "crates/kino-quality/src/catalog.rs": 2100,
-  "crates/kino-quality/src/check_view.rs": 4200,
+  "crates/kino-quality/src/check_view.rs": 4100,
   "crates/kino-quality/src/pixels.rs": 4100,
   "crates/kino-quality/src/programs.rs": 1500,
-  "crates/kino-quality/src/rules/audio.rs": 1700,
+  "crates/kino-quality/src/rules/audio.rs": 1600,
   "crates/kino-quality/src/rules/direction.rs": 1900,
   "crates/kino-quality/src/rules/footage.rs": 2000,
   "crates/kino-quality/src/rules/layout.rs": 1900,
   "crates/kino-quality/src/rules/motion.rs": 3300,
-  "crates/kino-quality/src/rules/style.rs": 1300,
+  "crates/kino-quality/src/rules/style.rs": 1200,
   "crates/kino-quality/src/rules/tells.rs": 1300,
   "crates/kino-quality/src/rules/typography.rs": 2400,
   "crates/kino-quality/src/signatures.rs": 1300,
@@ -375,11 +337,11 @@
   "crates/kino-quality/src/variety.rs": 1200,
   "crates/kino-render-gpu/src/compositor.rs": 4800,
   "crates/kino-render-gpu/src/compositor/programs.rs": 1700,
-  "crates/kino-render-gpu/src/effects_gpu.rs": 1600,
-  "crates/kino-render-gpu/src/export.rs": 1400,
-  "crates/kino-render-gpu/src/ffmpeg_pipe.rs": 3400,
-  "crates/kino-render-gpu/src/look.rs": 1800,
-  "crates/kino-render-gpu/src/lottie.rs": 2200,
+  "crates/kino-render-gpu/src/effects_gpu.rs": 1400,
+  "crates/kino-render-gpu/src/export.rs": 1200,
+  "crates/kino-render-gpu/src/ffmpeg_pipe.rs": 3300,
+  "crates/kino-render-gpu/src/look.rs": 1700,
+  "crates/kino-render-gpu/src/lottie.rs": 2100,
   "crates/kino-render-gpu/src/program_gpu.rs": 1400,
   "crates/kino-render-gpu/src/raster_cache.rs": 2200,
   "crates/kino-render-gpu/src/shot_detect.rs": 1200,
@@ -392,7 +354,7 @@
   "crates/kino-server/src/stage_themes.rs": 1600,
   "crates/kino-store/src/agent_state.rs": 1700,
   "crates/kino-store/src/dashboard_state.rs": 1200,
-  "crates/kino-store/src/store.rs": 1900,
+  "crates/kino-store/src/store.rs": 1800,
   "crates/kino-text/src/color_font.rs": 2500,
   "crates/kino-text/src/layout.rs": 1200,
   "crates/kino-text/src/registry.rs": 1100,
@@ -424,13 +386,11 @@
   "crates/kino-agent/src/board_op.rs::board_shot": 400,
   "crates/kino-agent/src/board_op.rs::build": 400,
   "crates/kino-agent/src/board_op.rs::build_ops": 300,
-  "crates/kino-agent/src/board_op.rs::derive_text_defaults": 300,
   "crates/kino-agent/src/board_op.rs::save_board": 300,
   "crates/kino-agent/src/brief_save.rs::brief_changes": 500,
   "crates/kino-agent/src/brief_save.rs::next_move": 400,
   "crates/kino-agent/src/brief_save.rs::seed_from_ask": 300,
   "crates/kino-agent/src/camera_op.rs::fly_to": 400,
-  "crates/kino-agent/src/check.rs::collect_audio_craft_findings": 300,
   "crates/kino-agent/src/check.rs::handle_check": 1000,
   "crates/kino-agent/src/check_facts.rs::add_footage_facts": 300,
   "crates/kino-agent/src/color_match.rs::apply_to_grade_dna": 300,
@@ -474,8 +434,8 @@
   "crates/kino-agent/src/motion_trace.rs::trace_text": 300,
   "crates/kino-agent/src/notes.rs::action_tries": 400,
   "crates/kino-agent/src/pieces.rs::manage": 300,
-  "crates/kino-agent/src/place_sounds.rs::apply_from_dna": 300,
   "crates/kino-agent/src/place_sounds.rs::resolve": 400,
+  "crates/kino-agent/src/place_sounds/dna.rs::apply_from_dna": 300,
   "crates/kino-agent/src/providers.rs::rpc_call": 300,
   "crates/kino-agent/src/providers.rs::run_acp_turn_over_io": 700,
   "crates/kino-agent/src/providers.rs::run_provider_turn": 300,
@@ -540,8 +500,6 @@
   "crates/kino-blocks/src/dna_compile.rs::apply_optical_transition": 400,
   "crates/kino-blocks/src/dna_compile.rs::build_kinetic_text_ops": 600,
   "crates/kino-blocks/src/dna_compile.rs::compile_direction_dna": 900,
-  "crates/kino-blocks/src/footage.rs::compose_footage": 300,
-  "crates/kino-blocks/src/footage.rs::footage_ops": 300,
   "crates/kino-blocks/src/footage_plan/ops.rs::footage_ops": 1100,
   "crates/kino-blocks/src/footage_plan/plan.rs::plan_edit_with_card_lines": 1900,
   "crates/kino-blocks/src/looks.rs::look_of": 600,
@@ -603,7 +561,6 @@
   "crates/kino-render-gpu/src/compositor.rs::apply_post_stack": 500,
   "crates/kino-render-gpu/src/compositor.rs::render_leaf_layer": 500,
   "crates/kino-render-gpu/src/compositor.rs::render_node_into": 300,
-  "crates/kino-render-gpu/src/compositor.rs::render_scene_gpu": 300,
   "crates/kino-render-gpu/src/compositor/programs.rs::run": 300,
   "crates/kino-render-gpu/src/compositor/programs.rs::run_ticks": 300,
   "crates/kino-render-gpu/src/effects_gpu.rs::compile_effect": 1100,
@@ -747,7 +704,6 @@
   ],
   "crates/kino-anim/src/evaluate.rs": [
    "evaluate_scene_background",
-   "has_scene_finish",
    "wipe_field_at"
   ],
   "crates/kino-anim/src/playback.rs": [
@@ -766,165 +722,60 @@
   "crates/kino-anim/src/render_tree.rs": [
    "build_render_tree_for_scene"
   ],
-  "crates/kino-audio-plan/src/beats.rs": [
-   "estimate_period"
-  ],
-  "crates/kino-audio-plan/src/mix.rs": [
-   "with_own_level"
-  ],
-  "crates/kino-audio-plan/src/music.rs": [
-   "StretchDropResult",
-   "default_payoff"
-  ],
-  "crates/kino-audio-plan/src/sfx.rs": [
-   "apply_layered_sfx_hit",
-   "is_pump",
-   "is_voice_heard",
-   "name_and_use",
-   "pick_for_editorial_hit"
-  ],
-  "crates/kino-audio-plan/src/song_shape.rs": [
-   "SAME_SECTIONS_SINCE"
-  ],
-  "crates/kino-audio-plan/src/speech.rs": [
-   "plan_cut_speech",
-   "shift_scene_ranges"
-  ],
   "crates/kino-audio-plan/src/stems.rs": [
    "apply_stem_mix_plan",
    "plan_stem_mix"
   ],
   "crates/kino-audio/src/analyze.rs": [
-   "extract_audio_bands",
    "extract_waveform_peaks_default",
-   "from_sidecar",
-   "plan_loudness_gain",
-   "to_loudness_curve"
+   "from_sidecar"
   ],
   "crates/kino-audio/src/decode.rs": [
    "decode_bytes",
-   "get_by_key",
-   "to_interleaved"
+   "get_by_key"
   ],
   "crates/kino-audio/src/dsp.rs": [
-   "GENTLE",
    "apply_true_peak_guard",
-   "process_interleaved_in_place",
-   "set_master_eq",
-   "tracks_mut",
    "with_audio_fx",
    "with_duration",
    "with_fades",
-   "with_highpass",
    "with_id",
-   "with_level_db",
    "with_level_lines",
-   "with_lowpass",
-   "with_pan",
-   "with_pitch_keep",
    "with_reverse",
-   "with_speed",
    "with_start",
    "with_stem_mix",
-   "with_voice_cleanup",
-   "with_voice_trigger",
-   "with_volume"
+   "with_voice_trigger"
   ],
   "crates/kino-audio/src/export.rs": [
-   "encode_wav_bytes",
-   "stream_export_to_ffmpeg",
-   "with_video_input"
+   "encode_wav_bytes"
   ],
   "crates/kino-audio/src/fx.rs": [
    "time_stretch_wsola"
   ],
   "crates/kino-audio/src/live.rs": [
-   "is_hardware_active",
    "new_headless",
    "pull_block",
-   "set_loop_range",
-   "set_master_volume",
    "set_muted"
-  ],
-  "crates/kino-blocks/src/creative.rs": [
-   "ask_matches",
-   "cut_facts",
-   "cut_lines",
-   "plan_around",
-   "plan_follow"
-  ],
-  "crates/kino-blocks/src/deck.rs": [
-   "deal_seed"
   ],
   "crates/kino-blocks/src/dna_compile.rs": [
    "pacing_curve_from_slots",
    "pearson_correlation"
-  ],
-  "crates/kino-blocks/src/draw.rs": [
-   "doodle_box",
-   "line_art_frame_at",
-   "trace_svg"
-  ],
-  "crates/kino-blocks/src/footage.rs": [
-   "clean_shift",
-   "fit_box",
-   "plan_edit"
   ],
   "crates/kino-blocks/src/footage_plan/burned.rs": [
    "subject_lost"
   ],
   "crates/kino-blocks/src/footage_plan/burned_text.rs": [
    "SHIFT_MOST",
+   "burned_text_facts",
    "clean_shift"
   ],
-  "crates/kino-blocks/src/footage_plan/cards.rs": [
-   "place_cards"
-  ],
   "crates/kino-blocks/src/footage_plan/face_parts.rs": [
-   "FACE_PARTS",
-   "FACE_REACH"
-  ],
-  "crates/kino-blocks/src/footage_plan/layout.rs": [
-   "fit_box"
+   "FACE_REACH",
+   "face_part_point",
+   "pick_face"
   ],
   "crates/kino-blocks/src/footage_plan/plan.rs": [
    "plan_edit"
-  ],
-  "crates/kino-blocks/src/footage_plan/ref_pace.rs": [
-   "beat_seconds_of"
-  ],
-  "crates/kino-blocks/src/footage_plan/treatments.rs": [
-   "is_light"
-  ],
-  "crates/kino-blocks/src/formats.rs": [
-   "CLIP_FACTS_WIDTH",
-   "image_facts",
-   "match_format_preset"
-  ],
-  "crates/kino-blocks/src/looks.rs": [
-   "animation_window",
-   "bool_param",
-   "duration_from_token",
-   "exit_anim",
-   "f64_param",
-   "image_layer_val",
-   "is_light_palette",
-   "last_entrance_end",
-   "path_layer_val",
-   "seeded_style_look",
-   "str_list_param"
-  ],
-  "crates/kino-blocks/src/match_cut.rs": [
-   "match_moments"
-  ],
-  "crates/kino-blocks/src/scene/moves/roll.rs": [
-   "RAMPS"
-  ],
-  "crates/kino-blocks/src/scene/moves/text.rs": [
-   "sized_text"
-  ],
-  "crates/kino-blocks/src/scene/style.rs": [
-   "is_light_world"
   ],
   "crates/kino-cli/src/client.rs": [
    "error_json"
@@ -952,7 +803,6 @@
   ],
   "crates/kino-geom/src/paint.rs": [
    "path_gradient_bounds",
-   "to_hex",
    "to_hsl_string",
    "to_rgb_string"
   ],
@@ -1131,77 +981,19 @@
    "with_fonts",
    "with_frame_provider"
   ],
-  "crates/kino-render-gpu/src/compositor.rs": [
-   "clear_depth_frames",
-   "create_nv12_surface",
-   "raster_cache_mut",
-   "render_frame_nv12_surface",
-   "render_tree_rgba",
-   "set_depth_frame"
-  ],
   "crates/kino-render-gpu/src/effects_gpu.rs": [
    "ALL_SUPPORTED_EFFECT_KEYS",
    "ALL_SUPPORTED_PRESET_KEYS"
   ],
   "crates/kino-render-gpu/src/export.rs": [
-   "ExportBatch",
-   "ExportProgressRegistry",
-   "cleanup_path",
-   "progress_snapshots",
-   "push_job",
-   "run_all",
-   "safe_export_file_name",
-   "with_bundle_zip"
-  ],
-  "crates/kino-render-gpu/src/ffmpeg_pipe.rs": [
-   "RawBytesFrameRenderer",
-   "decode_png",
-   "inspect_motion",
-   "into_pipe_spec",
-   "missing_runs",
-   "shared_frame"
-  ],
-  "crates/kino-render-gpu/src/gif_codec.rs": [
-   "cache_bytes",
-   "cache_len",
-   "decode_all_frames",
-   "decode_frame_at_time",
-   "encode_gif_to_writer"
-  ],
-  "crates/kino-render-gpu/src/look.rs": [
-   "FRAME_RATE",
-   "PROXY_CACHE_BYTES",
-   "REVIEW_EDGE",
-   "REVIEW_ROWS",
-   "compose_side_by_side",
-   "get_ready",
-   "make_from_video"
-  ],
-  "crates/kino-render-gpu/src/lottie.rs": [
-   "composition_bounds",
-   "summarize_lottie"
+   "ExportProgressRegistry"
   ],
   "crates/kino-render-gpu/src/lut.rs": [
-   "format_cube_lut",
    "register_lut"
   ],
-  "crates/kino-render-gpu/src/quality_bridge.rs": [
-   "with_compositor_mut"
-  ],
   "crates/kino-render-gpu/src/raster_cache.rs": [
-   "create_alpha_mask",
    "insert_depth_frame",
-   "insert_rgba",
-   "insert_svg",
    "set_music"
-  ],
-  "crates/kino-render-gpu/src/surface_bridge.rs": [
-   "pixel_buffer_ref",
-   "rgb_to_bt601_full",
-   "supports_zero_copy_nv12"
-  ],
-  "crates/kino-render-gpu/src/zip_export.rs": [
-   "archive_png_sequence"
   ],
   "crates/kino-schema/src/animation.rs": [
    "animated_variable_font_axes",
@@ -1475,5 +1267,9 @@
    "revertable_review"
   ]
  },
- "why": {}
+ "why": {
+  "unused crates/kino-blocks/src/footage_plan/burned_text.rs::burned_text_facts": "Three quality rules read the burnedText facts it makes, but nothing saves them yet: connect it to the media record (#238), then delete this line.",
+  "unused crates/kino-blocks/src/footage_plan/face_parts.rs::face_part_point": "The skill page promises place on:\"mouth\" or \"eyes\", but the op never calls these: connect them (#238), then delete this line.",
+  "unused crates/kino-blocks/src/footage_plan/face_parts.rs::pick_face": "The skill page promises place on:\"mouth\" or \"eyes\", but the op never calls these: connect them (#238), then delete this line."
+ }
 }

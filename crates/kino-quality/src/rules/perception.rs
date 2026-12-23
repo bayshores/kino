@@ -10,6 +10,7 @@ use crate::pixels::{
 use crate::types::{
     CheckContext, Finding, FramePerception, OcrBox, PerceptionFacts, Severity, quote_text,
 };
+use kino_schema::LayerType;
 
 /// Minimum normalized intersection-over-focal-area before an overlay is flagged over a face.
 const FACE_OCCLUSION_SHARE: f64 = 0.25;
@@ -77,11 +78,14 @@ pub fn check_blank_frames(
         item.samples.opacity[index] >= 0.5
             && item.painted
             && !item.is_mask
-            && !matches!(item.kind.as_str(), "group" | "audio" | "camera")
+            && !matches!(
+                item.kind,
+                LayerType::Group | LayerType::Audio | LayerType::Camera
+            )
     };
     let fills = |item: &ViewItem, index: usize| {
         !is_text(item)
-            && !matches!(item.kind.as_str(), "video" | "image")
+            && !matches!(item.kind, LayerType::Video | LayerType::Image)
             && view.frame_share(view.visible_box_at(item, index)) >= 0.95
     };
     let blank = checkpoints(view.duration).into_iter().find_map(|time| {

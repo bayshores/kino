@@ -3511,6 +3511,21 @@ fn music_follow_checks_band_onset_curves_and_stays_quiet_when_synced() {
     );
 }
 
+/// A rectangle was once compared with the name "rect", which no layer has, so it never counted.
+#[test]
+fn split_card_layout_counts_a_rectangle_as_a_card() {
+    let (mut doc, mut scene) = make_doc_and_scene(6.0);
+    let mut card = create_layer(LayerType::Rectangle);
+    card.id = "card".to_string();
+    (card.x, card.y, card.width, card.height) = (1200.0, 300.0, 600.0, 480.0);
+    let text = make_text_layer("title", "Big", 100.0, 300.0, 200.0, 0.0, 6.0, 6.0);
+    scene.layers = vec![card, text];
+    doc.scenes = vec![scene.clone()];
+    let view = create_check_view(&doc, &scene.id, &CheckViewOptions::default()).unwrap();
+    let found = crate::rules::tells::check_split_card_layout(&view, &CheckContext::new());
+    assert_eq!(found.len(), 1, "{found:?}");
+}
+
 #[test]
 fn burned_in_mark_subtitles_and_text_trigger_and_stay_quiet_when_clean() {
     let run = |x: f64, width: f64, offset: f64| {

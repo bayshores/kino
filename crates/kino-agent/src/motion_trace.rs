@@ -11,7 +11,7 @@
 use kino_quality::check_view::{CheckView, ViewItem, area, box_at, intersection};
 use kino_quality::{DrawnPace, Finding, Rect, Severity};
 use kino_render_gpu::look::LookCanvas;
-use kino_schema::{CueKind, Document};
+use kino_schema::{CueKind, Document, LayerType};
 use kino_store::AgentCodes;
 
 use crate::look_plan::sec;
@@ -65,7 +65,11 @@ impl Trace {
 }
 
 fn drawn(item: &ViewItem) -> bool {
-    !item.is_mask && item.kind != "group" && item.kind != "audio" && item.kind != "text"
+    !item.is_mask
+        && !matches!(
+            item.kind,
+            LayerType::Group | LayerType::Audio | LayerType::Text
+        )
 }
 
 /// `box` minus `cut`: up to four pieces.

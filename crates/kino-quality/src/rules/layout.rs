@@ -2,6 +2,7 @@
 //! `glow_blob_pill`, `covered_layer`, `type_covered`, `cut_off_at_rest`, `lopsided`,
 //! `monotone_caption_layout`.
 
+use kino_schema::LayerType;
 use std::collections::{HashMap, HashSet};
 
 use crate::check_view::{
@@ -14,12 +15,11 @@ use crate::types::{CheckContext, FadeChange, Finding, FixSpec, Rect, SampleRun, 
 /// Safe zone rectangle and source description.
 pub fn safe_rect(view: &CheckView) -> (Rect, &'static str) {
     if view.is_portrait() {
-        let left = (120.0 / 1080.0) * view.width;
-        let right = (120.0 / 1080.0) * view.width;
+        let side = (120.0 / 1080.0) * view.width;
         let top = (270.0 / 1920.0) * view.height;
         let bottom = (707.0 / 1920.0) * view.height;
         (
-            Rect::new(left, top, view.width - right, view.height - bottom),
+            Rect::new(side, top, view.width - side, view.height - bottom),
             "Reels and TikTok interface areas from third-party measurements, unverified, 2026-10",
         )
     } else {
@@ -572,7 +572,7 @@ pub fn centered_run(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
 }
 
 fn is_card_shape(item: &ViewItem) -> bool {
-    matches!(item.kind.as_str(), "rectangle" | "group")
+    matches!(item.kind, LayerType::Rectangle | LayerType::Group)
         && item.painted
         && item.radius > 0.0
         && item.rest_width > 0.0
@@ -659,7 +659,7 @@ pub fn accent_stripe(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
         .items
         .iter()
         .filter(|i| {
-            i.kind == "rectangle"
+            i.kind == LayerType::Rectangle
                 && i.role.as_deref() != Some("ui")
                 && i.painted
                 && i.rest_width > 0.0
@@ -743,13 +743,13 @@ pub fn glow_blob_pill(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> 
             .map(|idx| area(box_at(i, idx)))
             .fold(0.0_f64, f64::max);
         (i.blur >= 30.0 * s && largest >= 0.05 * frame_a)
-            || (i.kind == "ellipse"
+            || (i.kind == LayerType::Ellipse
                 && i.fill.as_ref().is_some_and(crate::check_view::is_gradient)
                 && largest >= 0.1 * frame_a)
     });
     let texts: Vec<&ViewItem> = view.items.iter().filter(|i| i.text.is_some()).collect();
     let pill = view.items.iter().find(|i| {
-        if !matches!(i.kind.as_str(), "rectangle" | "group") || !i.painted {
+        if !matches!(i.kind, LayerType::Rectangle | LayerType::Group) || !i.painted {
             return false;
         }
         let short = i.rest_width.min(i.rest_height);
@@ -805,19 +805,21 @@ pub fn covered_layer(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
         {
             return false;
         }
-        if item.kind == "video" {
+        if item.kind == LayerType::Video {
             let src = item.src.as_deref().unwrap_or("").to_ascii_lowercase();
             return src.ends_with(".mp4")
                 || src.ends_with(".m4v")
                 || src.ends_with(".mkv")
                 || src.ends_with(".avi");
         }
-        if item.kind == "image" {
+        if item.kind == LayerType::Image {
             let src = item.src.as_deref().unwrap_or("").to_ascii_lowercase();
             return (src.ends_with(".jpg") || src.ends_with(".jpeg") || src.ends_with(".bmp"))
                 && view.covers_frame(item);
         }
-        item.kind == "rectangle" && item.fill.is_some() && item.paint_alpha.unwrap_or(1.0) >= SOLID
+        item.kind == LayerType::Rectangle
+            && item.fill.is_some()
+            && item.paint_alpha.unwrap_or(1.0) >= SOLID
     };
 
     let covers: Vec<&ViewItem> = view.items.iter().filter(|i| can_cover(i)).collect();
@@ -829,7 +831,7 @@ pub fn covered_layer(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
         if !target.painted
             || target.is_mask
             || target.allow_overlap
-            || matches!(target.kind.as_str(), "group" | "text")
+            || matches!(target.kind, LayerType::Group | LayerType::Text)
             || target.role.as_deref() == Some("background")
             || target.scene_background
             || view.is_helper_layer(target)
@@ -899,8 +901,8 @@ pub fn covered_layer(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
         let from = view.times[seen[0]];
         let to = view.times[*seen.last().unwrap()];
         let is_overlay = matches!(
-            target.kind.as_str(),
-            "rectangle" | "ellipse" | "path" | "star"
+            target.kind,
+            LayerType::Rectangle | LayerType::Ellipse | LayerType::Path | LayerType::Star
         ) && view.covers_frame(target)
             && (target.blend_mode != "normal"
                 || target.paint_alpha.unwrap_or(1.0) < SOLID
@@ -1030,7 +1032,7 @@ pub fn cut_off_at_rest(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding>
     // Collect visually prominent picture layers (>= 8% frame coverage).
     let mut media_map: HashMap<&str, Vec<&ViewItem>> = HashMap::new();
     for item in &view.items {
-        if matches!(item.kind.as_str(), "video" | "image") && !item.is_mask {
+        if matches!(item.kind, LayerType::Video | LayerType::Image) && !item.is_mask {
             for anc in view.chain_of(item) {
                 media_map.entry(anc.id.as_str()).or_default().push(item);
             }
@@ -1065,7 +1067,10 @@ pub fn cut_off_at_rest(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding>
             media_map.contains_key(item.id.as_str())
                 && !item.is_mask
                 && !view.covers_frame(item)
-                && matches!(item.kind.as_str(), "group" | "video" | "image")
+                && matches!(
+                    item.kind,
+                    LayerType::Group | LayerType::Video | LayerType::Image
+                )
         })
         .filter(|item| {
             let share = usual_share(item);
@@ -1557,7 +1562,7 @@ pub fn lopsided(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
         let tiles: Vec<&Piece<'_>> = still
             .iter()
             .filter(|piece| {
-                matches!(piece.item.kind.as_str(), "image" | "video")
+                matches!(piece.item.kind, LayerType::Image | LayerType::Video)
                     && piece.w.min(piece.h) >= tile
             })
             .collect();
@@ -1724,7 +1729,7 @@ pub fn monotone_caption_layout(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec
     let mut raw_entries: Vec<(SequentialTextEntry<'_>, bool, bool)> = Vec::new();
 
     for item in &view.items {
-        if item.kind != "text" || item.is_mask || view.is_helper_layer(item) {
+        if item.kind != LayerType::Text || item.is_mask || view.is_helper_layer(item) {
             continue;
         }
         let Some(text) = item.text.as_deref() else {
