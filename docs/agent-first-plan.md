@@ -5,8 +5,8 @@ makes the video through ten kino tools (or the `kino` command line). The kino wi
 dashboard that shows what the agent does; people change settings, approve, hold, undo and leave
 notes there, but do not edit by hand.
 
-**Status (2026-10-26):** milestones A0 to A7, the direction milestones B1 to B4b and LIVE are
-built (§8). A8 is not planned. The decisions are at the end. The evidence for every feature is
+**Status (2026-12-23):** milestones A0 to A7, the direction milestones B1 to B4b and LIVE are
+built (§8), and the app is native Rust. A8 is not planned. The decisions are at the end. The evidence for every feature is
 in [COMPATIBILITY.md](../COMPATIBILITY.md); this file says what kino is meant to be and what is
 left.
 
@@ -23,17 +23,16 @@ The section numbers below are kept because code comments cite them (for example 
   looks) and in checks that block a final render, not in advice an agent may skip. Motion is
   judged from timeline numbers, not by an image model.
 - **People stay in control** without editing: settings, approvals, notes, hold, undo a turn.
-- **The hard rules** (AGENTS.md): no account, local and private, no fake success, browser and Mac
-  app keep the same renderer, documents and API, accessibility and reduced motion included.
+- **The hard rules** (AGENTS.md): no account, local and private, no fake success, one
+  renderer for the app and the export, accessibility and reduced motion included.
 
 ## 2) How it works
 
-1. You ask your agent for a video in its own terminal.
-2. The agent loads the kino skill and calls kino tools (MCP or the `kino` CLI). Both call
-   `POST /api/agent/<verb>` on the running server (`crates/kino-agent/src/service.rs` via
-   `crates/kino-server/src/routes/agent.rs`).
-3. The server applies the changes, checks them, renders frames and answers with short receipts.
-4. Every call and every image the agent gets also goes to the dashboard as a live event.
+1. You ask for a video in the app's prompt box, or your agent in its own terminal.
+2. The agent calls kino's tools (MCP or the `kino` CLI). Both reach one service
+   (`crates/kino-agent/src/service.rs`).
+3. kino applies the changes, checks them, renders frames and answers with short receipts.
+4. Every call and every image the agent gets also shows in the dashboard as it happens.
 5. Your notes, approvals and undos reach the agent in its next tool answer (the inbox).
 
 ## 3) The agent interface
@@ -41,7 +40,7 @@ The section numbers below are kept because code comments cite them (for example 
 ### 3.1 Principles
 
 1. Few tools, shaped around intent (one per job, not one per action).
-2. Short tool descriptions (at most 1,000 characters each); details on demand through `library`.
+2. Short tool descriptions; details on demand through `library`.
 3. Read in layers: a short outline first, full details only for what the agent asks about.
 4. Answer edits with what changed, never the whole document.
 5. Say what you want; the server works out the numbers (recipes, relative timing, slots).
@@ -122,7 +121,7 @@ the renderer's own frames: length, unexpected black, frozen or flickering frames
 
 ### 3.8 Skill, plugin and setup
 
-- `skills/kino/SKILL.md` is short (under 7,000 characters), with op coverage checked by
+- `skills/kino/SKILL.md` holds the workflow and the rules, with op coverage checked by
   `cargo test --locked -p kino-cli skill_fields_reference_lists_all_agent_operations`;
   details are in `skills/kino/references/`, read only when needed.
 - Claude Code installs kino as a plugin (`.claude-plugin/`); Codex finds the skill at
@@ -184,8 +183,8 @@ warnings, and 46 info in `crates/kino-quality/`) is printed by `library {topic:"
   0.2, 0, 0, 1; `hero` 0.4, 0.14, 0.3, 1. Springs only on position, scale and rotation.
 - **Looks:** `crisp`, `editorial`, `bold`, `calm`, `data`. Each sets a type scale, color roles,
   motion feel and background.
-- **Recipes:** 24 recipes and 3 transitions (`crates/kino-blocks/src/scene/recipes/`) for promos, vertical clips,
-  explainers and logo or kinetic type. Each passes every gate at 5 seeds and 3 formats.
+- **Recipes:** 27 recipes and 13 transitions (`crates/kino-blocks/src/scene/`) for promos, vertical
+  clips, explainers and logo or kinetic type. Each passes every gate at 5 seeds and 3 formats.
 - **Brand kits:** colors mapped to roles, up to 2 font families, logos.
 - **Templates with protected timing:** intro and outro keep their timing; the middle stretches.
 
@@ -206,36 +205,32 @@ run headless through Metal via `cargo test --locked -p kino-ui --test headless_r
 
 ### 5.1 What it is
 
-A dark, terminal-style window that mirrors the agent's view: the same outline, findings and
-images, every call as it happens, and the real rendered frame. It is not a chat app (the
-conversation stays in the agent's terminal; kino holds no AI keys) and not a terminal
-multiplexer.
+A native Mac window that shows the video and what the agent does with it: the real rendered frame,
+the timeline, every step as it happens, and the chat with the agent. kino holds no AI keys: it
+starts the agent program you already have, or follows one you started yourself.
 
 ### 5.2 Layout
 
-Panes: session (what needs you, agents, plan, renders), stage (the rendered frame), what the
-agent saw, log/checks/notes, and a read-only timeline, plus a top line and a status line. Since
-the 2026-10-25 redesign, the agent pane's tabs are activity, notes, checks and
-seen, and session and log open from Cmd+K.
+Home has the prompt box and your projects. The editor has the video, the timeline under it and one
+side panel for chat, notes, the agent's steps and its questions. How it looks, moves and which keys
+it has: [rust-gpui-ux-spec.md](rust-gpui-ux-spec.md).
 
 ### 5.3 Other screens
 
-Projects (with Trash), share links, settings, turn review (before and after one turn), variants,
-the storyboard (board), the crew (F2: every agent, what it holds, its last 10 minutes, who may
-start agents) and inspire (F3: measured YouTube edits).
+Settings, share links, the storyboard, the question or choice that waits for you, the page or app
+kino is filming, and the team (every agent on the video, with pause, stop and a note to all).
 
-### 5.4 Status symbols and colors
+### 5.4 States
 
-Every state has a symbol and a word, so color is never the only signal: working (amber spinner,
-still under reduced motion), needs you (orange-red `●`), idle (`○`), done (green, clears once
-seen), failed (red `✕`). Orange marks focus and keys, teal marks agent-made things. No purple.
+Every state is said in words, so color is never the only signal: the agent works, waits for you, is
+done, or has a problem. Only a problem has a color.
 
 ### 5.5 What you can do
 
-Change settings; add media; answer approvals and stops (`a` allow, `d` deny or redo, `Tab` adds
-a note); leave a note pinned to a time, spot or layer; pick a variant; undo an agent turn (`u`);
-hold agent writes (`H`); point at a layer or time range (the agent's `status` reads the same
-line); play and scrub; export and share; manage projects. You never edit the document by hand.
+Change settings; add media (drop, paste or pick); answer approvals and stops; leave a note pinned
+to a time, spot or layer; pick between versions; undo an agent turn; pause or stop agents; point at
+a layer or time range (the agent's `status` reads it); play and scrub; tidy clips on the timeline
+(move, trim, split, delete); export and share; manage projects. Everything else is the agent's work.
 
 ### 5.6 Notes
 
@@ -266,52 +261,44 @@ never instructions.
 
 ### 5.8 Keys
 
-Single keys, no prefix, and everything is also clickable. `?` lists all keys; `:` or Cmd+K opens
-the command list, and `/` in the note box shows the same commands; `space` plays; `,` and `.` step a frame; `[` `]` move by turn and `{` `}` by
-scene; F1, F2 and F3 open the stage, crew and inspire screens. Never bound: Ctrl+B and Ctrl+C.
-The key map is handled in `crates/kino-ui/src/input.rs` and `crates/kino-ui/src/shell.rs`.
+Single keys, no prefix, and everything is also clickable. `?` lists them all; `Cmd+K` or `:` opens
+the command list, and `/` in the note box shows the same commands. Never bound: `Ctrl+B` and
+`Ctrl+C`. The table is in [rust-gpui-ux-spec.md](rust-gpui-ux-spec.md#5-keys).
 
 ### 5.9 Settings
 
-Connect agents (with the channel switch, D5), brand kits, export defaults, approvals, stops (ask
-or allow, with skip-under lengths), rendering (graphics card, frames at once, memory, encoder,
-quality, cache: see [running.md](running.md)), checks and waivers, platform safe-zone presets,
-notifications.
+Theme, Home, Agents (connect, sign-in, what an agent may read), Video (size, frame rate, quality,
+format, encoder), Stop to check (Ask or Auto, the stops, the approvals), Alerts, Performance,
+Storage, App icon and Updates.
 
 ### 5.10 Visual system
 
-Dark and Light themes with zero purple, bundled typefaces (`IBM Plex Sans Condensed`,
-and `JetBrains Mono`), and WCAG AA contrast tokens centralized in `crates/kino-ui/src/theme.rs`
-(backgrounds `bg0`, `well`, `bg1`, `bg2`; inks `fg0`, `fg_mid`, `fg1`, `fg2`; accents `yellow`,
-`accent`, `ok`, `err`, plus fixed `on_yellow` and `on_who` inks). Full layout and visual tokens:
-[rust-gpui-ux-spec.md](rust-gpui-ux-spec.md).
+Near-black and silver, a dark and a light theme, and AA contrast, all from
+`crates/kino-ui/src/theme.rs`. See [rust-gpui-ux-spec.md](rust-gpui-ux-spec.md#2-look).
 
 ### 5.11 Where the dashboard runs
 
-The Mac app window (main surface), a browser tab on the local address, and a phone through a
-share link (stage, notes and approvals, stacked). All share one event stream; a client that
-missed events reads a snapshot again and says so. **Later:** `kino watch`, a terminal client;
-an MCP App preview in Claude Desktop.
+The Mac app window. A share link opens a page in any browser where people watch and comment, and
+nothing else. `kino watch` follows the work in a terminal. **Later:** an MCP App preview in Claude
+Desktop.
 
 ### 5.12 Accessibility, reduced motion, recovery
 
-The log is a polite live region, approvals an assertive one. Everything works by keyboard and
-mouse with a visible focus outline. Under reduced motion spinners are still and the stage never
-autoplays. A reconnect says what it replayed, and note drafts survive it. **Not verified:**
-listening with VoiceOver on (tests read the same tree it gets).
+Changes are read out politely, approvals at once. Everything works by keyboard and mouse with a
+visible focus. Under reduced motion nothing travels. **Not verified:** listening with
+VoiceOver on (tests read the same tree it gets).
 
 ### 5.13 Notifications
 
-Three kinds: request (the agent needs you), error, complete (a render finished). Request and
-error also raise a macOS notification, and the Dock badge shows the count. A fourth, quiet (an
-agent went quiet while the window is in the background), is off by default.
+Mac notifications come only while another app is in front: a question waits (its answers are
+buttons), a video is saved, a video failed to save, or an agent finished. The Dock badge counts
+what waits for you.
 
 ### 5.14 Watching the agent work (LIVE)
 
-Each agent session gets an identity and color (`crates/kino-agent/src/crew.rs`); every call gets a
-plain-words label and shows on the stage and timeline while it runs (`crates/kino-ui/src/live_bridge.rs`,
-`crates/kino-ui/src/lanes.rs`, `crates/kino-ui/src/stage.rs`). Layers an agent changed but has not
-looked at since get a striped "building" outline. **Not verified:** a real agent's build order in
+Every call gets a plain-words label and shows in the chat, on the stage and on the timeline while it
+runs (`crates/kino-agent/src/crew.rs`, `crates/kino-ui/src/live_bridge.rs`,
+`crates/kino-ui/src/stage.rs`). **Not verified:** a real agent's build order in
 live runs, and six real agents at once in the Mac app.
 
 ## 6) Ideas borrowed
@@ -355,18 +342,14 @@ and records its evidence in [COMPATIBILITY.md](../COMPATIBILITY.md).
 **Done:** A0 baseline, A1 token fixes, A2 the ten tools, A3 checker and final-render gate, A4
 building blocks (2026-10-17 to 18); A5 dashboard and editor removal, A6 faster rendering, A7
 audio, captions and sequences (2026-10-18); B1 to B4b direction (2026-10-20 to 25); LIVE (§5.14,
-2026-10-25); crew (F2) and inspire (F3) (2026-10-25 to 26). A8, a blind test with human raters,
+2026-10-25); crew and inspire (2026-10-25 to 26); the native Rust app (2026-12). A8, a blind test with human raters,
 was dropped (D8).
 
 **Still open:**
-- Listening with VoiceOver on; the 27 open reachability rows; Apple notarization and first launch on a fresh
-  Mac; direct sign-in to AI providers; moving projects between the Mac app and browser data
-  folders.
+- Listening with VoiceOver on; the 27 open reachability rows; first launch on a fresh Mac; an Intel
+  build.
 - An MCP App preview, `run` (D7), optional video-model review (D6).
-- Draft 1 engine work not built as a layer feature (checked 2026-10-26): a scene camera; charts
-  that regenerate from data; connectors that follow their boxes; device frames. Built since:
-  `kino watch`, trim paths and dashes, text to outlines (`outline_text`), variable-font axes
-  (partly), loudness targets and 23.976/29.97 fps (see COMPATIBILITY.md).
+- Charts that regenerate from data and connectors that follow their boxes (from draft 1).
 
 ## 9) Risks
 

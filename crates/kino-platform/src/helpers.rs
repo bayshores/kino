@@ -1,11 +1,12 @@
 //! Clean async typed wrappers, binary discovery, SHA-256 version-hash staleness verification,
-//! and guaranteed `SIGKILL` cancellation for all six bundled macOS Swift helpers:
+//! and guaranteed `SIGKILL` cancellation for all seven bundled macOS Swift helpers:
 //! 1. `kino-recorder`: ScreenCaptureKit screen recording + events JSONL (`serve` mode)
 //! 2. `kino-cutout`: Apple Vision foreground/person matte, `--track` object tracking, `--stabilize`
 //! 3. `kino-measure`: Apple Vision optical flow, OCR, feature prints, saliency, faces, pose, `--sounds`
 //! 4. `kino-frames`: VideoToolbox `VTFrameProcessor` motion blur and frame interpolation
 //! 5. `kino-voice`: `AVAudioEngine` `AUSoundIsolation` offline voice isolation
 //! 6. `kino-browser`: a web page kino drives and films behind all windows (client in `browser.rs`)
+//! 7. `kino-apps`: a Mac app kino drives and films in the same way (the same client)
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -25,7 +26,7 @@ use tokio::sync::Notify;
 use crate::PlatformError;
 use crate::serve_session::ServeSession;
 
-/// The six bundled macOS Swift helper binaries shipped with Kino.
+/// The seven bundled macOS Swift helper binaries shipped with Kino.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum HelperKind {
     Recorder,
@@ -34,16 +35,18 @@ pub enum HelperKind {
     Frames,
     Voice,
     Browser,
+    Apps,
 }
 
 impl HelperKind {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Recorder,
         Self::Cutout,
         Self::Measure,
         Self::Frames,
         Self::Voice,
         Self::Browser,
+        Self::Apps,
     ];
 
     pub fn binary_name(self) -> &'static str {
@@ -54,6 +57,7 @@ impl HelperKind {
             Self::Frames => "kino-frames",
             Self::Voice => "kino-voice",
             Self::Browser => "kino-browser",
+            Self::Apps => "kino-apps",
         }
     }
 
@@ -65,6 +69,7 @@ impl HelperKind {
             Self::Frames => "KINO_FRAMES_HELPER",
             Self::Voice => "KINO_VOICE_HELPER",
             Self::Browser => "KINO_BROWSER_HELPER",
+            Self::Apps => "KINO_APPS_HELPER",
         }
     }
 
@@ -77,6 +82,7 @@ impl HelperKind {
             Self::Frames => "1",
             Self::Voice => "1",
             Self::Browser => "1",
+            Self::Apps => "1",
         }
     }
 
@@ -89,6 +95,7 @@ impl HelperKind {
             Self::Frames => "crates/kino-platform/swift/kino-frames.swift",
             Self::Voice => "crates/kino-platform/swift/kino-voice.swift",
             Self::Browser => "crates/kino-platform/swift/kino-browser.swift",
+            Self::Apps => "crates/kino-platform/swift/kino-apps.swift",
         }
     }
 }

@@ -48,7 +48,7 @@ use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{broadcast, mpsc};
 
-use crate::approval_words::{approval_question, may_always_allow};
+use crate::approval_words::{approval_question, film_ask, may_always_allow};
 use crate::lanes::{HeldPart, SpokenLine, TimelineLanes};
 use crate::notices::{NoticeChange, NoticeSource, NoticeStep, NoticeView, Notices};
 use crate::state::{
@@ -160,6 +160,8 @@ pub enum UiCommand {
         frame_time: Option<f64>,
         range: Option<(f64, f64)>,
         spot: Option<(i64, i64)>,
+        /// The pause of the camera from before this moment ends once the note is saved.
+        go_on: Option<Instant>,
     },
     /// Promote a queued prompt to run now (steering if the agent is working).
     SendQueuedChatNow {
@@ -302,6 +304,8 @@ pub enum UiCommand {
     SteerSwarm {
         worker_id: Option<String>,
         note: String,
+        /// The same as in `SteerChat`.
+        go_on: Option<Instant>,
     },
     /// Cancels a single worker in the open project's active swarm.
     StopSwarmWorker {
@@ -461,8 +465,10 @@ pub struct WorkspaceSyncPayload {
     pub recording_secs: Option<u64>,
     /// Live snapshot of the screen recorder (active/paused/clock/marks/last saved).
     pub recording_snapshot: kino_agent::recorder::RecordingSnapshot,
-    /// kino films a web page for the open video.
+    /// kino films a page or an app for the open video.
     pub filming: Option<kino_agent::shoot_screen::ShootScreen>,
+    /// The last shoot, once it is over.
+    pub shoot_end: Option<kino_agent::shoot_screen::ShootEnd>,
     /// Provider key that owns the active chat thread (`claude-code`, `codex`, `agy`).
     pub active_chat_provider: Option<String>,
     /// True when the active chat thread holds a CLI resume session id.
@@ -678,6 +684,7 @@ impl WorkspaceSyncPayload {
             state.drawer_open = false;
             state.timeline_open = false;
         }
+        state.follow_shoot_end(self.shoot_end.clone());
     }
 }
 
@@ -2593,6 +2600,7 @@ async fn handle_ui_command(
             frame_time,
             range,
             spot,
+            go_on,
         } => {
             let message = Outgoing {
                 text: &text,
@@ -2600,6 +2608,7 @@ async fn handle_ui_command(
                 range,
                 spot,
                 steer: true,
+                go_on,
                 ..Outgoing::default()
             };
             chat::send(&mut ctx, message).await;
@@ -2713,7 +2722,11 @@ async fn handle_ui_command(
         UiCommand::DismissLastRecording => recorder::dismiss_last(&mut ctx).await,
 
         UiCommand::LaunchSwarm { goal, slots } => swarm::launch(&mut ctx, goal, slots).await,
-        UiCommand::SteerSwarm { worker_id, note } => swarm::steer(&mut ctx, worker_id, note).await,
+        UiCommand::SteerSwarm {
+            worker_id,
+            note,
+            go_on,
+        } => swarm::steer(&mut ctx, worker_id, note, go_on).await,
         UiCommand::StopSwarmWorker { worker_id } => swarm::stop_worker(&mut ctx, worker_id).await,
         UiCommand::StopAllSwarm => swarm::stop_all(&mut ctx).await,
 
@@ -3248,6 +3261,7 @@ async fn build_workspace_snapshot_inner(
         projects,
         active_project,
         filming: service.shoot_screen(),
+        shoot_end: service.shoot_end(),
         layers,
         spoken,
         held_parts,
@@ -3437,6 +3451,7 @@ fn project_open_decision(
             .to_string(),
             secondary_label: may_always_allow(&approval).then(|| "Always allow".to_string()),
             reject_label: Some("Deny".to_string()),
+            film: film_ask(&approval),
         });
     }
 
@@ -3455,6 +3470,7 @@ fn project_open_decision(
             primary_label: "Approve".to_string(),
             secondary_label: Some("Approve with note".to_string()),
             reject_label: Some("Redo".to_string()),
+            film: None,
         });
     }
     if let Some(open_stop) = open_notes_stop(agent_state) {
@@ -3476,6 +3492,7 @@ fn project_open_decision(
             primary_label: "Approve".to_string(),
             secondary_label: Some("Approve with note".to_string()),
             reject_label: Some("Redo".to_string()),
+            film: None,
         });
     }
 
@@ -3548,6 +3565,7 @@ fn project_open_decision(
             primary_label,
             secondary_label: None,
             reject_label: Some("Try another".to_string()),
+            film: None,
         });
     }
 
@@ -6673,6 +6691,7 @@ mod tests {
             recording_secs: Some(65),
             recording_snapshot: kino_agent::recorder::RecordingSnapshot::default(),
             filming: None,
+            shoot_end: None,
             active_chat_provider: None,
             active_chat_has_session: false,
             active_chat_message_count: 0,

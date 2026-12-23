@@ -3,7 +3,6 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 
@@ -14,15 +13,15 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::approval_match::{filmed_by, question_key, standing_yes};
-use crate::atomic::{
-    FILE_MODE, FileStamp, current_uid, ensure_private_dir, file_stamp, write_atomic,
-    write_atomic_fast,
-};
+use crate::atomic::{FILE_MODE, FileStamp, ensure_private_dir, file_stamp, write_atomic_fast};
 use crate::error::{StoreError, StoreResult};
 use crate::lock::KeyedSerialQueue;
 use crate::shares::{SHARE_LINK_RESULT, ShareLinkPayload, SingleUseShareLinks, hide_share_secrets};
 
 mod film_stop;
+mod runtime_file;
+
+pub use runtime_file::{RuntimeInfo, read_runtime_file, write_runtime_file};
 
 pub const EVENTS_KEPT: usize = 1_000;
 pub const APPROVALS_KEPT: usize = 200;
@@ -34,7 +33,9 @@ pub const VIA_AUTO: &str = "auto";
 
 /// The approval kind of recording this Mac's screen. Its targets name the picture first (the app,
 /// display or area), then the microphone and the sound. A yes to it lasts for the video
-/// (`person_allowed`).
+/// (`person_allowed`). `drive:open:<bundle id>:<path>` is a Mac app kino opens, clicks and types
+/// in, and `drive:running:...` the same in the person's own open one: a yes to record a window is
+/// none to that, and no rule allows it ahead (`film_stop.rs`).
 pub const FILM_APP: &str = "film-app";
 /// Filming a web address in kino's own browser: allowed once per video for each address.
 pub const FILM_SITE: &str = "film-site";
@@ -136,6 +137,17 @@ struct DashboardFile {
     /// also under Auto mode or Always allow, until they say yes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     filming_stopped: Vec<String>,
+}
+
+impl DashboardFile {
+    fn keep_approval(&mut self, record: ApprovalRecord) {
+        self.approvals.push(record);
+        while self.approvals.len() > APPROVALS_KEPT {
+            // The oldest answered one goes first: a question that waits is not lost.
+            let answered = (self.approvals.iter()).position(|a| a.status != "pending");
+            self.approvals.remove(answered.unwrap_or(0));
+        }
+    }
 }
 
 fn default_one() -> u64 {
@@ -614,12 +626,11 @@ impl DashboardStateStore {
             let mut inner = self.inner.lock().expect("dashboard lock poisoned");
             let saved = &inner.saved;
             let settings = &saved.settings;
-            let policy = |kind: &str| saved.policy(req.project_id.as_deref(), kind);
-            if let Some(denied) = req
-                .kinds
-                .iter()
-                .find(|k| policy(&k.kind) == ApprovalPolicy::Deny)
-            {
+            let policy = |k: &ApprovalKindSpec| {
+                saved.policy(req.project_id.as_deref(), &k.kind, k.targets.as_deref())
+            };
+            let denied = (req.kinds.iter()).find(|k| policy(k) == ApprovalPolicy::Deny);
+            if let Some(denied) = denied {
                 return Ok(ApprovalDecision::Denied {
                     kind: denied.kind.clone(),
                     summary: denied.summary.clone(),
@@ -628,7 +639,7 @@ impl DashboardStateStore {
             let mut asking: Vec<&ApprovalKindSpec> = req
                 .kinds
                 .iter()
-                .filter(|k| policy(&k.kind) != ApprovalPolicy::Allow)
+                .filter(|k| policy(k) != ApprovalPolicy::Allow)
                 .collect();
             // Nothing to ask, but only because of Auto mode: keep a record that says so.
             let by_auto = asking.is_empty();
@@ -648,6 +659,12 @@ impl DashboardStateStore {
             });
 
             let primary_kind = asking[0].kind.clone();
+            // The facts of every kind it asks for, side by side.
+            let mut facts = serde_json::Map::new();
+            for spec in asking.iter().filter_map(|k| k.spec.as_ref()) {
+                facts.extend(spec.as_object().cloned().unwrap_or_default());
+            }
+            let spec = (!facts.is_empty()).then_some(Value::Object(facts));
             if let Some(allowed) = inner.saved.approvals.iter_mut().find(|a| {
                 a.status == "allowed"
                     && a.used != Some(true)
@@ -662,7 +679,7 @@ impl DashboardStateStore {
             } else if let Some(pending) = inner
                 .saved
                 .approvals
-                .iter()
+                .iter_mut()
                 .find(|a| {
                     a.status == "pending"
                         && a.kind == primary_kind
@@ -678,12 +695,16 @@ impl DashboardStateStore {
                 })
                 .filter(|_| nobody.is_none() && !by_auto)
             {
-                return Ok(ApprovalDecision::Pending {
+                // The same question, with what it says now.
+                let changed = pending.spec != spec;
+                pending.spec = spec;
+                let decision = ApprovalDecision::Pending {
                     id: pending.id.clone(),
                     summary: pending.summary.clone(),
                     rev: pending.rev,
                     replaced: None,
-                });
+                };
+                (decision, changed)
             } else {
                 let id = format!("Q{}", inner.saved.next_approval);
                 inner.saved.next_approval += 1;
@@ -724,13 +745,6 @@ impl DashboardStateStore {
                         targets_map.insert(k.kind.clone(), t.clone());
                     }
                 }
-                // The facts of every kind it asks for, side by side.
-                let mut facts = serde_json::Map::new();
-                for spec in asking.iter().filter_map(|k| k.spec.as_ref()) {
-                    facts.extend(spec.as_object().cloned().unwrap_or_default());
-                }
-                let spec = (!facts.is_empty()).then_some(Value::Object(facts));
-
                 let record = ApprovalRecord {
                     id: id.clone(),
                     kind: primary_kind,
@@ -775,13 +789,7 @@ impl DashboardStateStore {
                     }),
                     extra: BTreeMap::new(),
                 };
-                inner.saved.approvals.push(record);
-                while inner.saved.approvals.len() > APPROVALS_KEPT {
-                    // The oldest answered one goes first: a question that waits is not lost.
-                    let answered =
-                        (inner.saved.approvals.iter()).position(|a| a.status != "pending");
-                    inner.saved.approvals.remove(answered.unwrap_or(0));
-                }
+                inner.saved.keep_approval(record);
                 let decision = if by_auto || nobody.is_some() {
                     ApprovalDecision::Allowed { id: Some(id) }
                 } else {
@@ -860,7 +868,7 @@ impl DashboardStateStore {
                 let settings = &inner.saved.settings;
                 let covered = ans.decision == "allow"
                     && (kinds.iter())
-                        .all(|k| inner.saved.policy(project, k) == ApprovalPolicy::Allow)
+                        .all(|k| inner.saved.policy(project, k, None) == ApprovalPolicy::Allow)
                     && kinds.iter().any(|k| settings.allowed_by_auto(k));
                 if !covered {
                     let why = format!("{id} needs the person: Auto mode does not cover it.");
@@ -909,7 +917,7 @@ impl DashboardStateStore {
             let snap = approval.clone();
             let denied = snap.status == "denied";
             let resend = snap.resend;
-            if snap.status == "allowed" && kinds.iter().any(|kind| kind == FILM_SITE) {
+            if snap.status == "allowed" && snap.films_by_itself() {
                 let project = snap.project_id.as_deref();
                 (inner.saved.filming_stopped).retain(|id| project != Some(id.as_str()));
             }
@@ -922,7 +930,8 @@ impl DashboardStateStore {
                 };
                 for k in kinds {
                     // Allowed this once: no rule may let a kind that always asks go on alone.
-                    if policy == ApprovalPolicy::Allow && ALWAYS_ASK_KINDS.contains(&k.as_str()) {
+                    let asks = ALWAYS_ASK_KINDS.contains(&k.as_str()) || snap.drives();
+                    if policy == ApprovalPolicy::Allow && asks {
                         continue;
                     }
                     inner.saved.settings.approvals.insert(k, policy);
@@ -1097,104 +1106,4 @@ impl DashboardStateStore {
     pub fn take_share_link(&self, approval_id: &str) -> Option<ShareLinkPayload> {
         self.share_links.take(approval_id)
     }
-}
-
-// ---- runtime.json --------------------------------------------------------------------------
-
-/// Connection file written by the desktop app (`runtime.json`, `0o600`, `<= 4096 B`, uid-owned,
-/// loopback `http://127.0.0.1:<port>`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RuntimeInfo {
-    pub version: u32,
-    pub origin: String,
-    pub owner_token: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pid: Option<u32>,
-}
-
-fn is_valid_loopback_origin(origin: &str) -> bool {
-    let Some(rest) = origin.strip_prefix("http://127.0.0.1:") else {
-        return false;
-    };
-    if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
-        return false;
-    }
-    rest.parse::<u16>().is_ok_and(|port| port > 0)
-}
-
-fn is_valid_owner_token(token: &str) -> bool {
-    token.len() == 64
-        && token
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
-/// Atomically write `runtime.json` with `0o600` permissions after verifying version, loopback
-/// origin, 64-char hex owner token, and `<= 4096 B` size cap.
-pub fn write_runtime_file(path: &Path, info: &RuntimeInfo) -> StoreResult<()> {
-    if info.version != RUNTIME_VERSION {
-        return Err(StoreError::coded(
-            "ERR_RUNTIME",
-            400,
-            "runtime.json version must be 1.",
-        ));
-    }
-    if !is_valid_loopback_origin(&info.origin) {
-        return Err(StoreError::coded(
-            "ERR_RUNTIME",
-            400,
-            "runtime.json origin must be http://127.0.0.1:<port>.",
-        ));
-    }
-    if !is_valid_owner_token(&info.owner_token) {
-        return Err(StoreError::coded(
-            "ERR_RUNTIME",
-            400,
-            "runtime.json ownerToken must be a 64-character lowercase hex digest.",
-        ));
-    }
-    let bytes = serde_json::to_vec(info)?;
-    if bytes.len() as u64 > RUNTIME_FILE_MAX_BYTES {
-        return Err(StoreError::coded(
-            "ERR_RUNTIME",
-            400,
-            "runtime.json cannot exceed 4096 bytes.",
-        ));
-    }
-    write_atomic(path, &bytes)?;
-    Ok(())
-}
-
-/// Strictly read and validate `runtime.json`:
-/// - Must be a regular file (never a symlink)
-/// - Size `<= 4096` bytes
-/// - Mode `(mode & 0o077) == 0` (owner-only permissions)
-/// - Owned by current user (`meta.uid() == getuid()`)
-/// - Valid JSON with `version == 1`, loopback `http://127.0.0.1:<port>`, 64-hex `ownerToken`.
-///
-/// Returns `None` if any security or format check fails.
-pub fn read_runtime_file(path: &Path) -> Option<RuntimeInfo> {
-    let meta = fs::symlink_metadata(path).ok()?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
-        return None;
-    }
-    if meta.len() > RUNTIME_FILE_MAX_BYTES {
-        return None;
-    }
-    if (meta.mode() & 0o077) != 0 {
-        return None;
-    }
-    if meta.uid() != current_uid() {
-        return None;
-    }
-    let text = fs::read_to_string(path).ok()?;
-    let info: RuntimeInfo = serde_json::from_str(&text).ok()?;
-    if info.version != RUNTIME_VERSION
-        || !is_valid_loopback_origin(&info.origin)
-        || !is_valid_owner_token(&info.owner_token)
-    {
-        return None;
-    }
-    Some(info)
 }

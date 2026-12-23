@@ -489,7 +489,8 @@ async fn action_delete(
 
 /// record {options:{step}}: a screen recording on this Mac (recorder.rs). The person allows an
 /// agent's start first, once for each app or screen of a video (record_ask.rs); the other steps
-/// are free. Steps that film a web page are a shoot (shoot.rs). The recording belongs to the video the call names, or else the open one.
+/// are free. Steps that film a web page or a Mac app are a shoot (shoot.rs). The recording belongs
+/// to the video the call names, or else the open one.
 async fn action_record(
     svc: &AgentService,
     input: &Value,

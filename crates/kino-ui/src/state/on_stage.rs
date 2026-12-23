@@ -1,4 +1,4 @@
-//! What has the stage: the video, a question, or the web page kino films.
+//! What has the stage: the video, a question, or the page or app kino films.
 
 use kino_agent::shoot_screen::ShootNow;
 use serde::{Deserialize, Serialize};
@@ -40,9 +40,19 @@ impl AppState {
         self.has_pick() && shoot.is_none_or(|screen| screen.now == ShootNow::GettingReady)
     }
 
-    /// True while kino films a web page for this video: the page has the film's place.
+    /// True while the filming screen has the film's place.
     pub fn films_on_stage(&self) -> bool {
-        self.filming.is_some() && self.video_on_screen() && !self.picks_on_film()
+        self.film_moment().is_some()
+    }
+
+    /// True while the filming screen has the buttons that hold the agent and let it go on.
+    pub fn steers_shoot(&self) -> bool {
+        self.filming.is_some() && self.films_on_stage()
+    }
+
+    /// True while an agent works on the open video.
+    pub fn any_agent_working(&self) -> bool {
+        self.voice.working || self.crew.iter().any(|member| member.working)
     }
 
     /// True when a video and its controls are showing, not Home or Settings.

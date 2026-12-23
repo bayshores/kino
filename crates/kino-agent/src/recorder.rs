@@ -515,7 +515,7 @@ impl Recorder {
             .unwrap_or("status");
         if !RECORD_STEPS.contains(&name) {
             return Err(failed(format!(
-                "step is one of {}, and to film a web page: {}.",
+                "step is one of {}, and to film a web page or a Mac app: {}.",
                 RECORD_STEPS.join(", "),
                 crate::shoot::STEPS.map(|(name, _)| name).join(", ")
             )));
@@ -956,7 +956,7 @@ fn none_running(state: &State) -> Result<(), AgentError> {
 fn no_take_runs(state: &State) -> Result<(), AgentError> {
     match &state.active {
         Some(active) if active.take => Err(AgentError::Locked(
-            "kino is filming a clip of a web page. It ends by itself: wait, then send this again."
+            "kino is filming a clip of a shoot. It ends by itself: wait, then send this again."
                 .into(),
         )),
         _ => Ok(()),

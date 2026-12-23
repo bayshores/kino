@@ -5,60 +5,51 @@
 **An open-source motion design engine that coding agents drive.**<br>
 Claude Code, Codex, Antigravity or any MCP client makes the video. You watch, approve, undo and leave notes.
 
-[![Alpha v0.2.2](https://img.shields.io/badge/alpha-v0.2.2-FF6B4A?style=flat-square&labelColor=111111)](https://github.com/bayshores/kino/releases/tag/v0.2.2)
+[![Alpha v0.2.2](https://img.shields.io/badge/alpha-v0.2.2-C9D3DE?style=flat-square&labelColor=111111)](https://github.com/bayshores/kino/releases/tag/v0.2.2)
 [![CI](https://github.com/bayshores/kino/actions/workflows/ci.yml/badge.svg)](https://github.com/bayshores/kino/actions/workflows/ci.yml)
-![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-FF6B4A?style=flat-square&labelColor=111111)
-![macOS arm64](https://img.shields.io/badge/macOS-arm64-FF6B4A?style=flat-square&labelColor=111111)
-![Rust + GPUI](https://img.shields.io/badge/Rust-GPUI-FF6B4A?style=flat-square&labelColor=111111)
-![MCP: 10 tools](https://img.shields.io/badge/MCP-10%20tools-FF6B4A?style=flat-square&labelColor=111111)
-![No account](https://img.shields.io/badge/account-none-FF6B4A?style=flat-square&labelColor=111111)
+![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-C9D3DE?style=flat-square&labelColor=111111)
+![macOS arm64](https://img.shields.io/badge/macOS-arm64-C9D3DE?style=flat-square&labelColor=111111)
+![Rust + GPUI](https://img.shields.io/badge/Rust-GPUI-C9D3DE?style=flat-square&labelColor=111111)
+![MCP: 10 tools](https://img.shields.io/badge/MCP-10%20tools-C9D3DE?style=flat-square&labelColor=111111)
+![No account](https://img.shields.io/badge/account-none-C9D3DE?style=flat-square&labelColor=111111)
 
 </div>
 
+<img width="100%" src="docs/demos/app.webp" alt="The kino Mac app: Home with its prompt box, the videos lining up in a row, then one opening in the editor and playing above a timeline with a picture per second">
+
 ## Made with kino
 
-<table>
-<tr>
-<td colspan="2"><img width="100%" src="docs/demos/launch.gif" alt="Native macOS GPUI kino dashboard playing a motion graphics cut live on Metal, with the real-time timeline, layer tracks, transport controls, and agent activity drawer"></td>
-</tr>
-<tr>
-<td colspan="2"><b>Native macOS GPUI dashboard.</b> Live Metal playback of a kino cut alongside the real-time timeline, layer tracks, and agent turn history.</td>
-</tr>
-<tr>
-<td width="50%"><img width="100%" src="docs/demos/ride.gif" alt="A kinetic typography and motion graphics spot rendered in kino: giant MOTION type pushing through into architectural light streaks, FRAME BY FRAME, a whip-pan into a chromatic ribbon shader behind CUT CLEAN., and a zoom-blur into MOVE FAST."></td>
-<td width="50%"><img width="100%" src="docs/demos/reel.gif" alt="A studio montage open rendered in kino: moonlit seascape breaks into a turning 3D ring of tiles from nine procedural Stage Theme loops while STUDIO '26 assembles inside it, then transitions into MADE WITH KINO"></td>
-</tr>
-<tr>
-<td><b>Kinetic spot.</b> Rendered natively in kino with <code>push-through-type</code>, <code>whip-pan</code>, a GPU <code>chromatic-ribbon</code> shader, <code>rgb-split-hit</code>, <code>zoom-blur</code>, and <code>light-sweep</code>.</td>
-<td><b>Montage open.</b> One shot breaks into a turning 3D ring of nine original Stage Theme loops (<code>tile-ring</code>) while the title flies together (<code>assemble</code>).</td>
-</tr>
-</table>
+<img width="100%" src="docs/demos/film.webp" alt="An 11 second film made with kino: a ring of pleated black cloth twists, a cursor crosses a tilted window hung with the same cloth, a disc is cut out of it, and the word kino appears in white pleats">
 
-Each clip is rendered natively with kino on macOS Metal from the `kino` command line (the same
-verbs an agent calls), using bundled SIL OFL fonts and kino's original procedural Stage Theme
-loops. No external stock footage.
+An agent wrote each shot as a GPU program, and kino drew every frame of it. No stock footage, and no
+picture from an image generator.
 
 ## What you get
 
-- **Agents do the editing.** Ten MCP tools, a `kino` command line and a skill file. The whole
-  tool list is capped at 5,800 tokens, and no answer is over about 8,000. Type what you want in
-  the app and kino starts your own Claude Code, Codex or Antigravity (no plugin, no setup); the
-  crew screen starts Claude Code or Codex helpers within a budget you set.
-- **A quality checker.** 28 errors that block a final render and 111 warnings (reading time,
-  contrast, flashing, safe zones, timing), each with a fix the agent can apply.
-- **Building blocks.** One `compose` op builds a whole promo from beats and a brand kit: 24
-  recipes, 3 transitions, 5 looks, a 6x6 slot grid, relative timing, variants and templates.
-  The `move` op adds one of 63 designed set pieces (whip pan, zoom-through, word-by-word captions).
+- **Agents do the editing.** Type what you want in the app and kino starts your own Claude Code,
+  Codex or Antigravity (no plugin, no setup). Or work from the agent's own app: ten MCP tools, a
+  `kino` command line and a skill file. Several agents can share one video, each on its own part.
+- **You stay in charge.** Approve the storyboard and each stop, answer questions, pin notes to a
+  frame, pause or stop an agent, undo its turn. In Auto it asks less often.
+- **A quality checker.** 170 rules: 31 errors that block a final render, 93 warnings and 46 notes
+  (reading time, contrast, flashing, safe zones, timing), with fixes the agent can apply.
+- **Building blocks.** One `compose` op builds a whole promo from beats and a brand kit: 27
+  recipes, 13 transitions, 5 looks, 63 designed moves, a 6x6 slot grid, relative timing, variants
+  and templates.
 - **The full engine.** Layers, keyframes and easings, text animations, 68 effects, masks,
-  components, templates, captions, beat detection, and bulk create from a CSV.
+  components, captions, beat detection, and bulk create from a CSV. Agents can also draw frame by
+  frame, write their own GPU effects, and fly a camera through 3D scenes.
+- **Films your site or Mac app.** kino opens a web page, or a Mac app once you allow it, out of your
+  way, clicks through it, films it and puts the clips in the video. It can record your screen too.
+- **Footage.** Imported videos are split into shots, subjects can be cut out and followed, and a
+  storyboard lists every shot for you to approve before the build.
+- **Sound.** Beat-matched cuts, volume fades, ducking under a voice-over, voice isolation on your
+  computer, soundtrack search, and a limiter on the exported mix.
 - **Exports.** MP4, WebM, MOV (ProRes 4444, also transparent), GIF, APNG, PNG, PNG sequences and
-  Lottie, rendered natively on Metal via WGPU and piped straight into FFmpeg or Gifski.
-- **Footage.** Imported videos are split into shots. `look source` shows a clip's whole frame
-  with its crop, and a storyboard (`board`) lists every shot for you to approve before the build.
-- **Sound.** Volume fades, ducking under a voice-over, voice isolation on your computer, brief-driven
-  soundtrack search, and a limiter on the exported mix.
-- **Local and private.** No signup, login or billing. Sharing uses view and comment links you can
-  revoke.
+  Lottie, drawn on the GPU.
+- **For everyone.** Dark and light themes, every control named for VoiceOver, reduced motion.
+- **Local and private.** No signup, login or billing. A share link lets people watch and comment,
+  and you can turn it off.
 
 ## Quick start
 
@@ -88,8 +79,8 @@ cargo run --release -p kino-app          # build and open the native Mac app
 | `./scripts/release-macos-app.sh` | Builds a signed, notarized `kino.dmg` for distribution (needs a Developer ID certificate) |
 | `cargo test --workspace` | Runs unit, integration, parity, MCP budget, and headless Metal UI tests across every Rust crate |
 
-The app opens on the dashboard, which shows what the agent is doing. Nobody edits by hand: you
-answer approvals and stops, leave notes on the frame, hold agent writes, or undo an agent's turn.
+The app opens on the dashboard, which shows what the agent is doing. The agent does
+the editing: you answer approvals and stops, leave notes on the frame, pause it, or undo its turn.
 Projects are saved in `~/Library/Application Support/kino/data`. Settings, data folders and
 rendering: [docs/running.md](docs/running.md).
 
@@ -115,7 +106,8 @@ the kino skill. It never opens an agent's login or credential files.
 - **Claude Code plugin:** `/plugin marketplace add /path/to/kino`, then `/plugin install kino@kino`
 - **Codex:** `codex mcp add kino -- /Applications/kino.app/Contents/MacOS/kino mcp`. Codex started in this folder
   finds the skill at `.agents/skills/kino`.
-- **Cursor and VS Code:** Settings, Agents, Add opens the app's own install prompt with kino's MCP server (no file to edit). Each row shows a dot once that app has called kino.
+- **Cursor and VS Code:** Settings, Agents opens the app's own install prompt with kino's MCP server
+  (no file to edit). Claude Desktop is in the same list.
 - **Any other MCP client:** run `/Applications/kino.app/Contents/MacOS/kino mcp` (or `kino mcp` once on `PATH`) as a stdio server.
 
 The same verbs work from a terminal once `kino` is on your `PATH` (or via `/Applications/kino.app/Contents/MacOS/kino`):
@@ -135,11 +127,19 @@ Agent instructions: [skills/kino/SKILL.md](skills/kino/SKILL.md).
 kino is a layered Rust workspace (`crates/`). Lower layers never import from higher layers.
 Full architecture guide: [docs/rust-architecture.md](docs/rust-architecture.md).
 
-<p align="center"><img width="100%" src="docs/architecture.png" alt="kino native Rust and GPUI 5-layer workspace architecture: AI coding agents and native macOS GPUI app over Layer 4 (MCP, CLI, agent service, server), Layer 3 (WGPU/Metal GPU, audio, local ML, macOS platform), Layer 2 (atomic store and parity), and Layer 1 (8 pure-Rust core crates)"></p>
+```mermaid
+flowchart TB
+    agents["Your coding agent"] -->|"MCP tools or the kino command"| l4
+    person["You"] --> l5["Mac app<br/>kino-app, kino-ui"]
+    l5 --> l4["Agent service<br/>kino-agent, kino-mcp, kino-cli, kino-server"]
+    l4 --> l3["Picture, sound, on-device models, macOS<br/>kino-render-gpu, kino-audio, kino-ml, kino-platform"]
+    l3 --> l2["Storage and frozen tests<br/>kino-store, kino-parity"]
+    l2 --> l1["Core engine<br/>kino-schema, kino-geom, kino-text, kino-program, kino-anim,<br/>kino-audio-plan, kino-ops, kino-blocks, kino-quality"]
+```
 
 | Folder | What it holds |
 | --- | --- |
-| `crates/kino-schema` .. `kino-quality` | Pure-Rust core engine (8 crates): document schema, geometry, text shaping, animation, audio planning, edit ops, building blocks, and 170 quality rules |
+| `crates/kino-schema` .. `kino-quality` | Pure-Rust core engine (9 crates): document schema, geometry, text shaping, GPU program checks, animation, audio planning, edit ops, building blocks, and 170 quality rules |
 | `crates/kino-store`, `kino-parity` | Atomic workspace storage (`store.json`, media, agent state, `.kinopiece`) and frozen parity fixtures |
 | `crates/kino-render-gpu`, `kino-audio`, `kino-ml`, `kino-platform` | WGPU/Metal compositor and streaming export, Symphonia/Rubato/cpal audio, local ONNX/voice ML, and macOS native Swift/CoreVideo bridges |
 | `crates/kino-agent`, `kino-server`, `kino-mcp`, `kino-cli` | The ten agent tools, Axum HTTP/SSE/WS server, stdio JSON-RPC MCP server, and CLI |
@@ -165,23 +165,23 @@ More: [docs/testing.md](docs/testing.md). Every feature and its evidence: [COMPA
 
 kino is in **alpha** (`v0.2.2`).
 
-Built: the native Rust engine, Metal GPU renderer, audio DSP, local ML, all ten MCP agent tools,
-170 quality rules, building blocks, 63 moves, native GPUI dashboard, stops and storyboard,
-brief-driven soundtrack search, and live agent presence. The plan and what is left:
-[docs/agent-first-plan.md](docs/agent-first-plan.md). The pre-deletion JavaScript implementation
-is preserved in git history under tag `archive/js-reference`.
+Built: the Rust engine, the Metal renderer, sound, on-device models, the ten agent tools, the quality
+rules, the building blocks and the Mac app. What is left:
+[docs/agent-first-plan.md](docs/agent-first-plan.md). The older JavaScript version is kept in git
+history under the tag `archive/js-reference`.
 
 ## Docs
 
 | Doc | What it covers |
 |---|---|
-| [docs/rust-architecture.md](docs/rust-architecture.md) | Layered crate architecture, binary modes, and zero-migration storage |
+| [docs/rust-architecture.md](docs/rust-architecture.md) | Layered crate architecture, binary modes, and storage |
 | [docs/code-map.md](docs/code-map.md) | Which crate and folder does what, for a first change |
 | [docs/running.md](docs/running.md) | Running from source, data folders, rendering settings, the Mac app |
 | [docs/connect-an-agent.md](docs/connect-an-agent.md) | Agent setup, the ten tools, quality checks, the CLI |
+| [docs/rust-gpui-ux-spec.md](docs/rust-gpui-ux-spec.md) | How the app looks, moves and which keys it has |
 | [docs/testing.md](docs/testing.md) | Tests, frozen parity fixtures, and headless Metal snapshots |
 | [AGENTS.md](AGENTS.md) | Rules and commands for contributors and coding agents working on kino |
-| [docs/bundled-tools.md](docs/bundled-tools.md) | The FFmpeg, Gifski, kino-voice and kino-cutout builds inside the Mac app |
+| [docs/bundled-tools.md](docs/bundled-tools.md) | The FFmpeg, Gifski and Swift helper builds inside the Mac app |
 | [COMPATIBILITY.md](COMPATIBILITY.md) | The evidence ledger |
 
 ## Provenance

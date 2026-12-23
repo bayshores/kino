@@ -1481,7 +1481,7 @@ async fn a_yes_is_remembered_for_the_same_targets_and_a_risky_button_always_asks
             kind: "film-app".to_string(),
             summary: "recording".to_string(),
             targets: Some(list(targets)),
-            spec: None,
+            spec: Some(json!({ "seconds": seconds })),
         }];
         let asked = dash.request_approval(ApprovalRequest {
             nobody: None,
@@ -1500,6 +1500,8 @@ async fn a_yes_is_remembered_for_the_same_targets_and_a_risky_button_always_asks
     };
     let first = ask(&["app:notes"], 60).await;
     assert_eq!(ask(&["app:notes"], 30).await, first);
+    let says = dash.get_approval(&first).unwrap().spec;
+    assert_eq!(says, Some(json!({ "seconds": 30 })));
     let with_mic = ask(&["app:notes", "mic"], 30).await;
     assert_ne!(with_mic, first);
     assert_eq!(dash.get_approval(&first).unwrap().status, "replaced");
@@ -1527,11 +1529,11 @@ async fn a_yes_is_remembered_for_the_same_targets_and_a_risky_button_always_asks
         );
     }
     // Stop while a page was filmed: that video asks again, whatever the rule. A yes ends that.
-    let site = async |project: &str| {
+    let films = async |project: &str, kind: &str, target: &str| {
         let kinds = vec![ApprovalKindSpec {
-            kind: "film-site".to_string(),
+            kind: kind.to_string(),
             summary: "filming".to_string(),
-            targets: Some(list(&["site:a"])),
+            targets: Some(list(&[target])),
             spec: None,
         }];
         let asked = dash.request_approval(ApprovalRequest {
@@ -1549,6 +1551,7 @@ async fn a_yes_is_remembered_for_the_same_targets_and_a_risky_button_always_asks
             _ => "goes on",
         }
     };
+    let site = async |project: &str| films(project, "film-site", "site:a").await;
     answer("film-site", &["site:b"], "allow").await;
     dash.change_settings(|s| {
         (s.approvals).insert("film-site".to_string(), ApprovalPolicy::Allow);
@@ -1563,6 +1566,60 @@ async fn a_yes_is_remembered_for_the_same_targets_and_a_risky_button_always_asks
     assert_eq!((site("p1").await, site("p2").await), ("asks", "goes on"));
     answer("film-site", &["site:a"], "allow").await;
     assert!(!dash.filming_stopped("p1"));
+
+    // Clicking in an app asks by itself, whatever the rule for recording it. Stop ends that yes.
+    answer("film-app", &["app:mail"], "allow").await;
+    dash.change_settings(|s| {
+        (s.approvals).insert("film-app".to_string(), ApprovalPolicy::Allow);
+    })
+    .await
+    .expect("rule");
+    assert_eq!(films("p1", "film-app", "app:web").await, "goes on");
+    assert_eq!(films("p1", "film-app", "drive:mail").await, "asks");
+    let drives = || dash.person_allowed("p1", "film-app", &list(&["drive:mail"]));
+    assert!(!drives());
+    answer("film-app", &["drive:mail"], "allow").await;
+    assert!(drives());
+    dash.stop_filming("p1").await.expect("stop");
+    assert!(!drives());
+
+    // What they ask for in the app is a yes with no question. It answers one that waits, ends the
+    // stop, and is refused when their own rule is Never.
+    let film = |target: &str| ApprovalKindSpec {
+        kind: "film-site".to_string(),
+        summary: "filming".to_string(),
+        targets: Some(list(&[target])),
+        spec: None,
+    };
+    assert_eq!(site("p1").await, "asks");
+    let waiting = dash.pending_count();
+    let yes = dash
+        .film_by_person("p1", film("site:a"))
+        .await
+        .expect("yes");
+    assert_eq!(dash.pending_count(), waiting - 1);
+    let saved = dash.get_approval(&yes.id).expect("saved");
+    assert_eq!(
+        (saved.status.as_str(), saved.via.as_deref()),
+        ("allowed", Some("dashboard"))
+    );
+    let other = dash
+        .film_by_person("p1", film("site:c"))
+        .await
+        .expect("yes");
+    assert_ne!(other.id, yes.id);
+    let reopened = DashboardStateStore::open(temp.0.join("agent")).expect("reopen");
+    assert!(!reopened.filming_stopped("p1"));
+    for target in ["site:a", "site:c"] {
+        assert!(reopened.person_allowed("p1", "film-site", &list(&[target])));
+    }
+    dash.change_settings(|s| {
+        (s.approvals).insert("film-site".to_string(), ApprovalPolicy::Deny);
+    })
+    .await
+    .expect("rule");
+    let no = dash.film_by_person("p1", film("site:d")).await;
+    assert!(no.expect_err("never").to_string().contains("Settings"));
 
     let rule = dash.settings().approvals.get("film-risky").copied();
     assert_ne!(rule, Some(ApprovalPolicy::Allow));

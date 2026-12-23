@@ -128,7 +128,7 @@ pub async fn approval_for(
             agent: caller
                 .agent_name
                 .as_ref()
-                .map(|name| json!({ "name": name })),
+                .map(|name| json!({ "name": name, "session": caller.session_id })),
             rev,
         })
         .await?;
@@ -276,6 +276,11 @@ pub fn run_approved(
         let mut caller = CallerContext::for_channel("approved");
         caller.project_id = entry.project_id.clone();
         caller.client = entry.client.clone();
+        // The one that asked did this, not one more agent.
+        caller.session_id = entry
+            .agent
+            .as_ref()
+            .and_then(|agent| agent["session"].as_str().map(str::to_string));
         caller.approved = Some(Approved {
             id: entry.id.clone(),
             kinds: entry.all_kinds(),

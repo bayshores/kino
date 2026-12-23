@@ -1,6 +1,6 @@
 # kino Rust and GPUI Architecture
 
-This guide explains how the native Rust and GPUI rewrite of kino is organized, in plain English.
+This guide explains how the Rust code of kino is organized, in plain English.
 For a file-by-file directory table, see [docs/code-map.md](code-map.md).
 
 ## Why the crates are layered
@@ -15,7 +15,7 @@ Layer 4: Agent & Interfaces       kino-cli, kino-mcp, kino-server -> kino-agent
                                       |
 Layer 3: Media, GPU & macOS       kino-render-gpu, kino-audio, kino-ml, kino-platform
                                       |
-Layer 2: Persistent Storage       kino-store
+Layer 2: Storage and parity       kino-store, kino-parity
                                       |
 Layer 1: Pure Core Engine         kino-quality, kino-blocks, kino-ops
                                   kino-audio-plan, kino-anim, kino-text, kino-geom
@@ -47,10 +47,12 @@ JavaScript reference lives at git tag `archive/js-reference`).
 - **`kino-quality`**: Runs all 170 quality rules (31 errors, 93 warnings, 46 info), parallel
   scene checks, waivers, and automatic fixes.
 
-### Layer 2: Persistent Storage (1 crate)
+### Layer 2: Storage and parity (2 crates)
 
 - **`kino-store`**: Saves and loads workspaces on disk using atomic writes (write to a temp file,
   then rename) and reentrant file locks so concurrent calls never corrupt data.
+- **`kino-parity`**: Tests that hold the engine to frozen results: golden frames, and what one tool
+  call may cost.
 
 ### Layer 3: Media, GPU, ML and macOS Platform (4 crates)
 
@@ -62,7 +64,9 @@ JavaScript reference lives at git tag `archive/js-reference`).
 - **`kino-ml`**: Runs on-device models (ONNX Runtime, `nnnoiseless` voice cleanup, speech
   transcription, and embeddings) locally with no cloud upload.
 - **`kino-platform`**: Wraps macOS system APIs for zero-copy CoreVideo/IOSurface video frames,
-  bundled font registration, accessibility, native helpers, and consent-first app updates (release feed, signature check, swap on restart).
+  bundled font registration, accessibility, the Swift helpers (cut-outs, screen recording, filming a
+  web page, script layers), and consent-first app updates (release feed, signature check, swap on
+  restart).
 
 ### Layer 4: Agent Service, Server, MCP and CLI (4 crates)
 
@@ -73,7 +77,7 @@ JavaScript reference lives at git tag `archive/js-reference`).
   `kino watch` snapshot and stream over Axum HTTP, Server-Sent Events (SSE), and WebSockets. The
   native app does not use it for settings, approvals, notes or renders: it calls the service.
 - **`kino-mcp`**: Speaks stdio JSON-RPC 2.0 to coding agents, serving the exact 10-tool catalog
-  (`4,882 / 5,800` tokens, SHA-256 hash `1ec0c9ec433537b0`) and MCP preview payloads.
+  (a test holds its size under 5,800 tokens) and MCP preview payloads.
 - **`kino-cli`**: Parses terminal commands and forwards verbs or runs local workflows (`serve`,
   `mcp`, `setup`, `doctor`, `watch`).
 
@@ -107,27 +111,17 @@ Inside `kino.app/Contents/MacOS/kino` (built by `kino-app`), a single dispatcher
    Add `--data-dir <folder>` to play the script on that folder's real videos through the engine
    link (no local server is started, so an open kino is not disturbed); without it a fixture is used.
 
-## Consolidated desktop UX
+## The app window
 
-The GPUI app collapses 27 older screens, tabs, and popovers into a calm, predictable layout:
-
-- **1 Morphing Stage ("Your video")**: Automatically shifts between 5 states: `New Video` (with
-  12 Stage Themes and one prompt card), `Live`, `Decision Overlay` (for stops,
-  approvals, tries, and blind picks), `Reference`, and `Storyboard`.
-- **1 Slim 3-View Drawer**: `Chat` (conversation and frame notes), `Activity` (live tool calls,
-  turn diffs, inspected frames, and automatic multi-agent controls), and `Project` (brief, plan,
-  checks, media, and renders).
-- **2 Secondary Screens**: `Studio` (saved references) and `Settings` (6
-  sections), plus lightweight overlays (`Cmd+K` / `:` Command Palette, `?` Shortcuts, Share
-  Popover).
-
-Everything under the video frame locks strictly to the video's left and right edges, the outer
-window never scrolls, and every keyboard shortcut (`F1` to `F4`, `1` to `3`, `Cmd+K`, `:`) stays
-compatible with existing workflows.
+Home, the editor and Settings are the three screens. In the editor the stage changes by itself with
+the work: a new video, the live picture, a question, a reference, the storyboard, or the page or app
+kino is filming. The side panel holds the chat, notes and the agent's steps. Everything else opens
+as a menu or dialog over the screen. Layout, look, movement and keys:
+[rust-gpui-ux-spec.md](rust-gpui-ux-spec.md).
 
 ## Zero-migration compatibility with `store.json`
 
-Upgrading from the Node backend to the Rust binary requires no workspace conversion:
+Workspaces made by kino before the Rust version open without conversion:
 
 - `kino-schema` reads and writes the exact same `DOCUMENT_VERSION` JSON format and preserves every
   unknown or legacy field during round-trips.

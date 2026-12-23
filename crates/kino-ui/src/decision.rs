@@ -872,6 +872,7 @@ mod tests {
                 primary_label: String::new(),
                 secondary_label: always.then(|| "Always allow".to_string()),
                 reject_label: None,
+                film: None,
             });
             let sent = Arc::new(Mutex::new(Vec::new()));
             let keep = Arc::clone(&sent);
