@@ -5,7 +5,7 @@ use gpui::{
     div, img, prelude::*, px,
 };
 use kino_agent::connections::{AgentLink, CommandLink};
-use kino_schema::{AUTO_KINDS, AppIcon, ApprovalMode, CURATED_STAGE_PACKS};
+use kino_schema::{ALWAYS_ASK_KINDS, AUTO_KINDS, AppIcon, ApprovalMode, CURATED_STAGE_PACKS};
 
 use crate::cinema::{self, ButtonSize, SlabTone, choice_row, ink, slab};
 use crate::components::{control_wash, optical_glass_slider_interactive};
@@ -1380,6 +1380,15 @@ pub(crate) fn auto_note(mode: ApprovalMode, kind: &str, saved: &str) -> Option<&
     })
 }
 
+/// The answers a row offers. A kind kino always asks about has no Allow.
+pub(crate) fn policy_choices(kind: &str) -> &'static [(&'static str, &'static str)] {
+    if ALWAYS_ASK_KINDS.contains(&kind) {
+        &[("ask", "Ask me"), ("deny", "Never")]
+    } else {
+        &[("ask", "Ask me"), ("allow", "Allow"), ("deny", "Never")]
+    }
+}
+
 fn stops_panel<F>(state: &AppState, theme: &KinoTheme, fonts: &BundledFonts, on_event: &F) -> Div
 where
     F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
@@ -1493,12 +1502,27 @@ where
             "Extra agents",
             s.approval_crew_budget.as_str(),
         ),
+        (
+            "film-site",
+            "Film a web page",
+            s.approval_film_site.as_str(),
+        ),
+        (
+            "film-app",
+            "Record your screen",
+            s.approval_film_app.as_str(),
+        ),
+        (
+            "film-risky",
+            "Press Send, Pay or Delete",
+            s.approval_film_risky.as_str(),
+        ),
     ] {
         body = body.child(noted_choices(
             &format!("appr-{key}"),
             title,
             auto_note(state.approval_mode, key, current),
-            &[("ask", "Ask me"), ("allow", "Allow"), ("deny", "Never")],
+            policy_choices(key),
             |policy| current.eq_ignore_ascii_case(policy),
             |policy| SettingsEvent::SetApprovalPolicy {
                 key: key.to_string(),

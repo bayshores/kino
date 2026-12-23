@@ -5447,6 +5447,9 @@ impl KinoWorkspaceView {
                     "overwrite-export" => self.state.settings.approval_overwrite_export = policy,
                     "share-link" => self.state.settings.approval_share_link = policy,
                     "crew-budget" => self.state.settings.approval_crew_budget = policy,
+                    "film-site" => self.state.settings.approval_film_site = policy,
+                    "film-app" => self.state.settings.approval_film_app = policy,
+                    "film-risky" => self.state.settings.approval_film_risky = policy,
                     _ => {}
                 }
                 self.send_settings_sync();

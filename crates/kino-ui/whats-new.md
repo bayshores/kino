@@ -15,6 +15,7 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 - Titles above the black bars show again.
 - Typewriter and wave text presets move again.
 - Effect settings that did nothing now work.
+- Your agent asks before it records your screen.
 
 ## 2026-12-22
 
