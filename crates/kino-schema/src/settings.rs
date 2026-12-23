@@ -10,6 +10,55 @@ use serde_json::Value;
 use crate::fps::FrameRate;
 use crate::stage_themes::{DockLayoutId, StageMode, StageMotion};
 
+/// The picture kino wears in the Dock (`assets/app-icons/<id>.webp`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AppIcon {
+    /// Also the app bundle's own icon.
+    #[default]
+    Countdown,
+    Splice,
+    FilmFrame,
+    JumpCut,
+    Keyframe,
+    Slate,
+}
+
+impl AppIcon {
+    pub const ALL: [Self; 6] = [
+        Self::Countdown,
+        Self::Splice,
+        Self::FilmFrame,
+        Self::JumpCut,
+        Self::Keyframe,
+        Self::Slate,
+    ];
+
+    /// The id it is saved under, also the name of its picture file.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Countdown => "countdown",
+            Self::Splice => "splice",
+            Self::FilmFrame => "film-frame",
+            Self::JumpCut => "jump-cut",
+            Self::Keyframe => "keyframe",
+            Self::Slate => "slate",
+        }
+    }
+
+    /// Its name on screen.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Countdown => "Countdown",
+            Self::Splice => "Splice",
+            Self::FilmFrame => "Film frame",
+            Self::JumpCut => "Jump cut",
+            Self::Keyframe => "Keyframe",
+            Self::Slate => "Slate",
+        }
+    }
+}
+
 /// Inclusive integer/string bounds shared across settings validation and UI (`SETTING_BOUNDS`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NumericBound {
@@ -330,6 +379,8 @@ impl Default for AgentsSettings {
 #[serde(rename_all = "camelCase")]
 pub struct AppearanceSettings {
     #[serde(default)]
+    pub app_icon: AppIcon,
+    #[serde(default)]
     pub dock_layout: DockLayoutId,
     #[serde(default)]
     pub stage_mode: StageMode,
@@ -364,6 +415,7 @@ fn default_true() -> bool {
 impl Default for AppearanceSettings {
     fn default() -> Self {
         Self {
+            app_icon: AppIcon::default(),
             dock_layout: DockLayoutId::TahoeGlass,
             stage_mode: StageMode::Rotate,
             pinned_stage_id: default_pinned_stage_id(),
@@ -894,6 +946,13 @@ pub fn load_settings(stored: &Value) -> (DashboardSettings, Vec<String>) {
                                     .push("appearance.dockLayout: invalid dock layout".to_string()),
                             }
                         }
+                        "appIcon" => match serde_json::from_value::<AppIcon>(field_val.clone()) {
+                            Ok(icon) => settings.appearance.app_icon = icon,
+                            Err(_) => dropped.push(format!(
+                                "appearance.appIcon: must be one of {}",
+                                AppIcon::ALL.map(AppIcon::id).join(", ")
+                            )),
+                        },
                         "stageMode" => {
                             match serde_json::from_value::<StageMode>(field_val.clone()) {
                                 Ok(mode) => settings.appearance.stage_mode = mode,

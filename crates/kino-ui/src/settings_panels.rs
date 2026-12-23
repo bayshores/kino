@@ -5,7 +5,7 @@ use gpui::{
     div, img, prelude::*, px,
 };
 use kino_agent::connections::{AgentLink, CommandLink};
-use kino_schema::CURATED_STAGE_PACKS;
+use kino_schema::{AppIcon, CURATED_STAGE_PACKS};
 
 use crate::cinema::{self, ButtonSize, SlabTone, choice_row, ink, slab};
 use crate::components::{control_wash, optical_glass_slider_interactive};
@@ -73,6 +73,7 @@ where
         SettingsSection::Alerts => alerts_panel(state, theme, on_event),
         SettingsSection::Performance => performance_panel(state, theme, on_event),
         SettingsSection::Storage => storage_panel(state, theme, on_event),
+        SettingsSection::Icon => icon_panel(state, panel_w, theme, on_event),
         SettingsSection::Updates => updates_panel(state, theme, fonts, on_event),
     };
     body.into_any_element()
@@ -315,6 +316,90 @@ where
                 on_event,
             ),
         ))
+}
+
+// ============================================================================
+// App icon
+// ============================================================================
+
+/// The six icons, large; a click puts one in the Dock.
+fn icon_panel<F>(state: &AppState, panel_w: f32, theme: &KinoTheme, on_event: &F) -> Div
+where
+    F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    const GAP: f32 = 12.0;
+    let cols = if panel_w >= 520.0 { 3 } else { 2 };
+    let col_w = ((panel_w - GAP * (cols as f32 - 1.0)) / cols as f32).floor();
+    let side = (col_w - 32.0).min(190.0);
+    let (ink, paper) = (ink(theme), theme.bg0);
+    div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .gap_x(px(GAP))
+        .gap_y(px(GAP))
+        .children(AppIcon::ALL.map(|icon| {
+            let in_use = state.settings.app_icon == icon;
+            let on_pick = on_event.clone();
+            let selector = format!("app-icon-{}", icon.id());
+            let mark = crate::motion::presence(
+                SharedString::from(format!("app-icon-in-use-{}", icon.id())),
+                in_use,
+                move |t| {
+                    div()
+                        .absolute()
+                        .right(px(-8.0))
+                        .bottom(px(-8.0))
+                        .size(px(38.0))
+                        .rounded_full()
+                        // A rim keeps the mark apart from a picture of its own color.
+                        .border_3()
+                        .border_color(paper)
+                        .bg(ink)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .opacity(t)
+                        .child(check_mark(paper))
+                },
+            );
+            div()
+                .id(SharedString::from(selector.clone()))
+                .debug_selector(move || selector)
+                .role(Role::Button)
+                .aria_label(icon.name())
+                .aria_toggled(if in_use {
+                    Toggled::True
+                } else {
+                    Toggled::False
+                })
+                .w(px(col_w))
+                .relative()
+                .pt(px(16.0))
+                .pb(px(12.0))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(12.0))
+                .cursor_pointer()
+                .on_click(move |_, window, cx| {
+                    on_pick(SettingsEvent::PickAppIcon(icon), window, cx);
+                })
+                .child(control_wash(22.0, false, theme))
+                .child(
+                    div()
+                        .relative()
+                        .size(px(side))
+                        .child(crate::app_icons::picture(icon, side))
+                        .child(mark),
+                )
+                .child(
+                    div()
+                        .text_size(px(18.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(icon.name()),
+                )
+        }))
 }
 
 // ============================================================================

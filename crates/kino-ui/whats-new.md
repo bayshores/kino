@@ -7,6 +7,7 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 
 ## 2026-12-22
 
+- A new app icon, and five more in Settings.
 - Paste copied pictures and files with Cmd+V.
 - VoiceOver reads buttons, notes, questions and news.
 - Tab shows a line around the button it is on.
