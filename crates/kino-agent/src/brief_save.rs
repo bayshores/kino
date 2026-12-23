@@ -1054,6 +1054,30 @@ pub(crate) fn seed_from_ask(
     (lines, length)
 }
 
+/// ask:"none": no message of a person, on purpose.
+fn says_none(ask: &Value) -> bool {
+    ask.as_str()
+        .is_some_and(|text| text.trim().eq_ignore_ascii_case("none"))
+}
+
+/// The person's messages in a save, whether the call put them in `ask`, in `fields.ask` or in both.
+/// The rest of a save reads only this, so a message is never lost for where it stands. An empty
+/// one or "none" beside a message is left out.
+fn sent_asks(input: &Value) -> Vec<&Value> {
+    let empty = |ask: &Value| ask.is_null() || ask.as_str().is_some_and(|t| t.trim().is_empty());
+    let (top, field) = (input.get("ask"), input["fields"].get("ask"));
+    let mut said: Vec<&Value> = [top, field]
+        .into_iter()
+        .flatten()
+        .filter(|ask| !empty(ask) && !says_none(ask))
+        .collect();
+    said.dedup();
+    if said.is_empty() {
+        said.extend(top.filter(|ask| says_none(ask)).or(field));
+    }
+    said
+}
+
 /// Checks a save ({fields?, log?, no_playback?, ask?}) against the brief as it is now (the original's
 /// briefChanges): every problem of the call is collected, so one resend fixes them all.
 /// `subject`: an edit of a subject in footage, so the style's idea and signature help name it.
@@ -1068,11 +1092,6 @@ pub fn brief_changes(
     let fields = &input["fields"];
     let log = &input["log"];
     let no_playback = &input["no_playback"];
-    let top_ask = input
-        .get("ask")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none"));
     if !fields.is_null() && !fields.is_object() {
         return Err(Refusal::new(
             "bad_input",
@@ -1088,11 +1107,14 @@ pub fn brief_changes(
     let empty = Map::new();
     let sent_fields = fields.as_object().unwrap_or(&empty);
     let sent = |key: &str| sent_fields.contains_key(key);
-    let field_ask = sent_fields
-        .get("ask")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none"));
+    let asks = sent_asks(input);
+    let ask_none = asks.iter().any(|ask| says_none(ask));
+    // One plain message, or two: the short form.
+    let plain_ask = asks
+        .iter()
+        .map(|ask| ask.as_str().map(str::trim).filter(|t| !t.is_empty()))
+        .collect::<Option<Vec<&str>>>()
+        .filter(|texts| !texts.is_empty() && !ask_none);
     let all_shorthand_fields = sent_fields.iter().all(|(k, v)| {
         k == "ask"
             || (k == "length" && (v.is_null() || clean_length(v).is_ok()))
@@ -1104,9 +1126,8 @@ pub fn brief_changes(
         && !sent("style")
         && !sent("treatments")
         && !sent("controls");
-    let minimal_ask = top_ask
-        .or(field_ask)
-        .filter(|_| no_strict_extras && (sent_fields.is_empty() || all_shorthand_fields));
+    let minimal_ask =
+        plain_ask.filter(|_| no_strict_extras && (sent_fields.is_empty() || all_shorthand_fields));
     let picking = sent("treatments") && fields["treatments"].get("pick").is_some();
     let mut lines: Vec<(String, Value)> = sent_fields
         .iter()
@@ -1124,22 +1145,24 @@ pub fn brief_changes(
         && !NOT_LINES.iter().any(|key| sent(key))
         && entries.is_empty()
         && no_playback.is_null()
-        && minimal_ask.is_none()
+        && asks.is_empty()
     {
         return Err(Refusal::new(
             "bad_input",
             "A brief save needs a line in fields, a reply in log or no_playback; send none of them to read the brief.",
         ));
     }
-    if let Some(ask_text) = minimal_ask {
+    if let Some(ask_texts) = minimal_ask {
         let mut changes = Changes {
             auto_seeded: true,
             ..Changes::default()
         };
         let existing_asks = asks_of(Some(current));
-        let clean_ask = trim_to_limit(ask_text, ASK_LIMIT);
-        if !clean_ask.is_empty() && !existing_asks.iter().any(|a| a == &clean_ask) {
-            changes.ask.push(clean_ask.clone());
+        for text in &ask_texts {
+            let clean = trim_to_limit(text, ASK_LIMIT);
+            if !clean.is_empty() && !existing_asks.contains(&clean) {
+                changes.ask.push(clean);
+            }
         }
         if sent("length")
             && let Ok(next) = (!fields["length"].is_null())
@@ -1163,7 +1186,8 @@ pub fn brief_changes(
                 }
             }
         }
-        let (seeded_lines, seeded_len) = seed_from_ask(&clean_ask, None, None);
+        let (seeded_lines, seeded_len) =
+            seed_from_ask(&trim_to_limit(&ask_texts.join(" "), ASK_LIMIT), None, None);
         for (name, line) in seeded_lines {
             if current["fields"][&name].is_null() && !changes.lines.iter().any(|(k, _)| k == &name)
             {
@@ -1215,12 +1239,19 @@ pub fn brief_changes(
             Err(problem) => problems.push(("controls".into(), problem)),
         }
     }
-    let ask_none = sent("ask")
-        && fields["ask"]
-            .as_str()
-            .is_some_and(|a| a.trim().eq_ignore_ascii_case("none"));
-    if sent("ask") && !ask_none {
-        match new_asks(&fields["ask"], current) {
+    if !asks.is_empty() && !ask_none {
+        let together = match asks[..] {
+            [one] => one.clone(),
+            _ => asks
+                .iter()
+                .flat_map(|ask| {
+                    ask.as_array()
+                        .cloned()
+                        .unwrap_or_else(|| vec![(*ask).clone()])
+                })
+                .collect(),
+        };
+        match new_asks(&together, current) {
             Ok(fresh) => changes.ask = fresh,
             Err(problem) => problems.push(("ask".into(), problem)),
         }
@@ -2862,6 +2893,37 @@ mod tests {
             text.contains("\ncontrols (you): board go\nskipped for this video: board (go on)\n"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn the_ask_is_kept_beside_or_inside_detailed_fields() {
+        let ask = "Cut a skate edit. Keep it raw.";
+        let quoted = json!({ "text": "skate", "by": "you", "quote": "Keep it raw" });
+        let style = json!({ "wants": ["cut"], "by": "guessed" });
+        for input in [
+            json!({ "ask": ask, "fields": { "message": quoted, "style": style } }),
+            json!({ "ask": [ask], "fields": { "message": quoted, "style": style } }),
+            json!({ "ask": ask, "fields": { "ask": ask, "message": quoted, "style": style } }),
+            json!({ "ask": "none", "fields": { "ask": ask, "message": quoted } }),
+        ] {
+            let changes = brief_changes(&normalized(None), &input, &[], false, None)
+                .unwrap_or_else(|refused| panic!("{input}: {}", refused.message));
+            assert_eq!(changes.ask, [ask], "{input}");
+            assert!(!changes.ask_none, "{input}");
+        }
+        // Two different messages are both kept, in the short form too.
+        for fields in [
+            json!({ "ask": "For my phone." }),
+            json!({ "ask": "For my phone.", "style": style }),
+        ] {
+            let input = json!({ "ask": ask, "fields": fields });
+            let changes = brief_changes(&normalized(None), &input, &[], false, None).unwrap();
+            assert_eq!(changes.ask, [ask, "For my phone."], "{input}");
+        }
+        // ask:"none" beside the fields says the same as inside them.
+        let input = json!({ "ask": "none", "fields": { "style": style } });
+        let changes = brief_changes(&normalized(None), &input, &[], false, None).unwrap();
+        assert!(changes.ask_none && changes.ask.is_empty());
     }
 
     #[test]
