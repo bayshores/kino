@@ -42,7 +42,7 @@ jobs:
         run: |
           kino=./target/debug/kino
           $kino --data-dir "$RUNNER_TEMP/data" project create id=linux-demo "name=Linux demo" width=640 height=360 duration=2
-          $kino --data-dir "$RUNNER_TEMP/data" edit '[{"op":"add_layer","layerType":"rectangle","name":"box","properties":{"x":40,"y":60,"width":200,"height":200,"fill":"#ff5500"}},{"op":"add_layer","layerType":"text","name":"title","properties":{"text":"Linux","x":280,"y":120,"width":320,"height":120,"fontSize":80,"fill":"#ffffff"}}]'
+          $kino --data-dir "$RUNNER_TEMP/data" edit '[{"op":"add_layer","layerType":"rectangle","name":"box","properties":{"x":40,"y":60,"width":200,"height":200,"fill":"#ff5500"}},{"op":"add_layer","layerType":"text","name":"title","properties":{"text":"Linux","x":280,"y":120,"width":320,"height":120,"fontSize":80,"fill":"#111111"}}]'
 
       - name: Render a draft and check the MP4
         run: |
