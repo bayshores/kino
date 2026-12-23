@@ -66,7 +66,7 @@ pub use helpers::{
     HelperKind, HelperStaleness, MeasureHelper, MeasureJobs, RecorderHelper, VoiceHelper,
     compute_file_sha256, discover_asset,
 };
-pub use live_picture::LivePictureReader;
+pub use live_picture::{LivePicture, LivePictureReader};
 pub use media_keys::{
     MediaKeyAction, NowPlaying, disable_media_keys, set_now_playing, start_media_keys,
 };

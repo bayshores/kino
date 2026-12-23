@@ -2,16 +2,15 @@
 //! writes here what it does; the app reads a copy at any time and never waits for a step.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 
-use kino_platform::browser::BrowserHelper;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::AgentService;
 use crate::shoot::{Clip, ClipState, Shoot, wrong};
 use crate::types::AgentError;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ShootNow {
     /// The page is open and the camera is off.
     GettingReady,
@@ -21,7 +20,7 @@ pub enum ShootNow {
 }
 
 /// What the person's button asked for and no step did yet.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ShootWish {
     Pause,
     /// Film this clip again from its start.
@@ -40,7 +39,7 @@ pub enum ShootButton {
     SignedIn,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ShootClip {
     pub name: String,
     /// The clip's media id and its seconds, once it is filmed.
@@ -48,13 +47,13 @@ pub struct ShootClip {
 }
 
 /// kino's pointer: on its way to `to` for `ms`, in points of the page.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ShootHand {
     pub to: (f64, f64),
     pub ms: f64,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ShootScreen {
     pub project: String,
     /// The address the page is at.
@@ -65,6 +64,10 @@ pub struct ShootScreen {
     pub wish: Option<ShootWish>,
     /// The clip the camera films.
     pub clip: Option<String>,
+    /// How many of the clip's actions are done, and how many there are.
+    pub done: (usize, usize),
+    /// How long the clip runs already, without its pauses.
+    pub seconds: u64,
     pub clips: Vec<ShootClip>,
     /// "Clicking “Export”". The page can have written the name in it.
     pub doing: String,
@@ -74,7 +77,6 @@ pub struct ShootScreen {
     /// The page as the agent saw it last, and how often it looked: the file is written again.
     pub picture: PathBuf,
     pub looks: u32,
-    pub(crate) browser: Arc<BrowserHelper>,
 }
 
 pub(crate) fn clips_shown(clips: &[Clip]) -> Vec<ShootClip> {
@@ -91,7 +93,11 @@ pub(crate) fn clips_shown(clips: &[Clip]) -> Vec<ShootClip> {
 impl AgentService {
     /// The shoot that is open now, for the app.
     pub fn shoot_screen(&self) -> Option<ShootScreen> {
-        self.shoots().screen.lock().expect("shoot screen").clone()
+        let mut screen = (self.shoots().screen.lock().expect("shoot screen")).clone()?;
+        if screen.now == ShootNow::Filming {
+            screen.seconds = self.recorder().active_seconds().unwrap_or(0);
+        }
+        Some(screen)
     }
 
     /// What the person asked for on the screen before still counts on the new one.
@@ -143,8 +149,11 @@ impl AgentService {
             ShootButton::Again => Some(ShootWish::Again),
             ShootButton::Stop => Some(ShootWish::Stop),
             ShootButton::SignedIn => {
-                let back = screen.browser.sign_in(false).await;
-                back.map_err(|error| wrong(error.to_string()))?;
+                let browser = self.shoots().browser.lock().expect("shoot browser").clone();
+                if let Some(browser) = browser {
+                    let back = browser.sign_in(false).await;
+                    back.map_err(|error| wrong(error.to_string()))?;
+                }
                 self.show_shoot(|screen| screen.now = ShootNow::GettingReady);
                 return Ok(());
             }

@@ -175,6 +175,7 @@ impl Shoot {
         svc.show_shoot(|screen| {
             screen.now = ShootNow::Filming;
             screen.clip = Some(name.into());
+            screen.done = (0, filmed.len());
         });
         let (done, end) = tokio::select! {
             played = roll(&mut self.page, call, filmed, &film, self.hold) => played,

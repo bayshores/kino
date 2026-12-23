@@ -1,5 +1,5 @@
 //! Reads the live picture `kino-recorder` publishes while it records (`watch` in
-//! `swift/kino-recorder.swift`): a small copy of what is being filmed, ready for `gpui::surface`.
+//! `swift/kino-recorder.swift`): a small copy of what is being filmed, handed over as plain pixels.
 //!
 //! The helper writes into two slots in shared memory, in turn. Each slot has a state number: odd
 //! while it is being written, even when complete. The reader checks that number before and after
@@ -8,9 +8,16 @@
 use serde_json::Value;
 
 use crate::PlatformError;
-use crate::video_surface::SurfaceFrame;
 
-/// The newest live picture, copied into a few reused buffers. Dropping it lets the memory go.
+/// One live picture: `width * height` pixels of blue, green, red and opaque alpha.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LivePicture {
+    pub width: u32,
+    pub height: u32,
+    pub bgra: Vec<u8>,
+}
+
+/// Reads the newest live picture. Dropping it lets the memory go.
 pub struct LivePictureReader {
     #[cfg(target_os = "macos")]
     inner: macos::Reader,
@@ -37,8 +44,9 @@ impl LivePictureReader {
         }
     }
 
-    /// The newest picture, or `None` when nothing new came since the last one. Never waits.
-    pub fn newest(&mut self) -> Option<SurfaceFrame> {
+    /// The newest picture, or `None` when nothing new came since the last one. Never waits, but it
+    /// turns the colors into pixels, so call it off the window's thread.
+    pub fn newest(&mut self) -> Option<LivePicture> {
         #[cfg(target_os = "macos")]
         {
             self.inner.newest()
@@ -54,9 +62,9 @@ impl LivePictureReader {
 mod macos {
     use std::sync::atomic::{AtomicU64, Ordering, fence};
 
+    use super::LivePicture;
     use crate::PlatformError;
     use crate::script_host::ShmFrameReader;
-    use crate::video_surface::{SurfaceFrame, SurfacePool};
 
     // The same numbers as `LiveLayout` in swift/kino-recorder.swift.
     pub(super) const MAX_SIDE: usize = 960;
@@ -69,11 +77,12 @@ mod macos {
         _memory: ShmFrameReader,
         base: *const u8,
         seen: u64,
-        pool: Option<SurfacePool>,
+        /// The slot as it was copied, used again for each picture.
+        copy: Vec<u8>,
     }
 
-    // SAFETY: the mapped memory and the CoreVideo pool may be used from any thread, and every use
-    // goes through `&mut self`, so only one thread uses them at a time.
+    // SAFETY: the mapped memory may be used from any thread, and every use goes
+    // through `&mut self`, so only one thread uses it at a time.
     unsafe impl Send for Reader {}
 
     impl Reader {
@@ -91,7 +100,7 @@ mod macos {
                 _memory: memory,
                 base,
                 seen: 0,
-                pool: None,
+                copy: Vec::new(),
             })
         }
 
@@ -102,7 +111,7 @@ mod macos {
                 .load(Ordering::Relaxed)
         }
 
-        pub(super) fn newest(&mut self) -> Option<SurfaceFrame> {
+        pub(super) fn newest(&mut self) -> Option<LivePicture> {
             // A second try is only needed when two newer pictures came during one copy.
             for _ in 0..3 {
                 let number = self.number_at(0);
@@ -123,18 +132,22 @@ mod macos {
                 if !fits(width) || !fits(height) {
                     return None;
                 }
-                if self.pool.as_ref().map(SurfacePool::size) != Some((width, height)) {
-                    self.pool = SurfacePool::new(width, height);
-                }
+                self.copy.resize(width * height * 3 / 2, 0);
                 // SAFETY: a slot holds MAX_SIDE x MAX_SIDE pixels, and both sides are within that.
-                let frame = unsafe {
+                // The helper may write it meanwhile; the copy is then thrown away below.
+                unsafe {
                     let pixels = self.base.add(PIXEL_START + slot * SLOT_BYTES);
-                    self.pool.as_ref()?.copy_nv12(pixels)?
-                };
+                    let to = self.copy.as_mut_ptr();
+                    std::ptr::copy_nonoverlapping(pixels, to, self.copy.len());
+                }
                 fence(Ordering::Acquire);
                 if self.number_at(header) == complete {
                     self.seen = number;
-                    return Some(frame);
+                    return Some(LivePicture {
+                        width: width as u32,
+                        height: height as u32,
+                        bgra: super::bgra_of(&self.copy, width, height),
+                    });
                 }
             }
             None
@@ -142,13 +155,35 @@ mod macos {
     }
 }
 
+/// The pixels of a picture that has `height` rows of brightness, then half as many rows of color
+/// (blue and red difference, one pair for four pixels): full range, BT.601, as the helper asks
+/// for.
+#[cfg(target_os = "macos")]
+fn bgra_of(picture: &[u8], width: usize, height: usize) -> Vec<u8> {
+    let (light, color) = picture.split_at(width * height);
+    let mut pixels = Vec::with_capacity(width * height * 4);
+    for (row, line) in light.chunks_exact(width).enumerate() {
+        let pairs = color[row / 2 * width..][..width].as_chunks::<2>().0;
+        for (two, pair) in line.as_chunks::<2>().0.iter().zip(pairs) {
+            // In 1/65536 parts, so whole numbers are enough.
+            let (cb, cr) = (i32::from(pair[0]) - 128, i32::from(pair[1]) - 128);
+            let (blue, red) = (cb * 116_130, cr * 91_881);
+            let green = -cb * 22_554 - cr * 46_802;
+            for light in two {
+                let light = (i32::from(*light) << 16) + (1 << 15);
+                let part = |change: i32| ((light + change) >> 16).clamp(0, 255) as u8;
+                pixels.extend_from_slice(&[part(blue), part(green), part(red), 255]);
+            }
+        }
+    }
+    pixels
+}
+
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
-    use super::LivePictureReader;
     use super::macos::{PIXEL_START, REGION_BYTES, SLOT_BYTES};
+    use super::{LivePicture, LivePictureReader, bgra_of};
     use crate::script_host::TestRegion;
-    use crate::video_surface::SurfaceFrame;
-    use objc2_core_video::*;
     use serde_json::json;
     use std::sync::atomic::{Ordering, fence};
 
@@ -184,50 +219,55 @@ mod tests {
             .expect("open")
     }
 
-    /// Width, height and the first byte of a picture.
-    fn seen(frame: &SurfaceFrame) -> (usize, usize, u8) {
-        let kept = frame.clone().into_pixel_buffer();
-        let buffer = &*kept;
-        // SAFETY: the buffer is locked while its first byte is read.
-        unsafe {
-            CVPixelBufferLockBaseAddress(buffer, CVPixelBufferLockFlags::ReadOnly);
-            let first = *(CVPixelBufferGetBaseAddressOfPlane(buffer, 0) as *const u8);
-            CVPixelBufferUnlockBaseAddress(buffer, CVPixelBufferLockFlags::ReadOnly);
-            (
-                CVPixelBufferGetWidth(buffer),
-                CVPixelBufferGetHeight(buffer),
-                first,
-            )
-        }
+    /// Width, height and the green of the first pixel, which follows the byte the slot is full of.
+    fn seen(picture: &LivePicture) -> (u32, u32, u8) {
+        assert_eq!(
+            picture.bgra.len() as u32,
+            picture.width * picture.height * 4
+        );
+        (picture.width, picture.height, picture.bgra[1])
+    }
+
+    fn green(value: u8) -> u8 {
+        bgra_of(&[value; 6], 2, 2)[1]
+    }
+
+    /// Black, white, gray, and pure red as kino-recorder's colors have it.
+    #[test]
+    fn turns_the_colors_into_pixels() {
+        let first = |light, cb, cr| {
+            let pixels = bgra_of(&[light, light, light, light, cb, cr], 2, 2);
+            assert_eq!(pixels.len(), 16);
+            [pixels[0], pixels[1], pixels[2], pixels[3]]
+        };
+        assert_eq!(first(0, 128, 128), [0, 0, 0, 255]);
+        assert_eq!(first(255, 128, 128), [255, 255, 255, 255]);
+        assert_eq!(first(90, 128, 128), [90, 90, 90, 255]);
+        let [blue, green, red, _] = first(76, 85, 255);
+        assert!(
+            blue <= 1 && green <= 1 && red >= 253,
+            "{blue} {green} {red}"
+        );
     }
 
     #[test]
-    fn hands_over_whole_pictures_once_in_the_form_gpui_draws() {
+    fn hands_over_whole_pictures_once() {
         let region = TestRegion::create("live", REGION_BYTES);
         let mut reader = open(&region);
         assert!(reader.newest().is_none(), "nothing published yet");
 
         publish(&region, 1, (960, 600), 40, true);
         let frame = reader.newest().expect("the first picture");
-        assert_eq!(seen(&frame), (960, 600, 40));
-        let kept = frame.clone().into_pixel_buffer();
-        let buffer = &*kept;
-        assert_eq!(
-            CVPixelBufferGetPixelFormatType(buffer),
-            kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
-        );
-        assert!(CVPixelBufferGetIOSurface(Some(buffer)).is_some());
+        assert_eq!(seen(&frame), (960, 600, green(40)));
         assert!(reader.newest().is_none(), "the same picture is not new");
 
         // Half-written pictures are never handed over; the next whole one is.
         publish(&region, 2, (960, 600), 50, false);
         assert!(reader.newest().is_none());
         publish(&region, 3, (480, 960), 60, true);
-        assert_eq!(seen(&reader.newest().expect("whole")), (480, 960, 60));
         assert_eq!(
-            seen(&frame),
-            (960, 600, 40),
-            "a kept picture stays as it was"
+            seen(&reader.newest().expect("whole")),
+            (480, 960, green(60))
         );
     }
 
@@ -253,19 +293,16 @@ mod tests {
                     }
                     continue;
                 };
-                let kept = frame.clone().into_pixel_buffer();
-                let buffer = &*kept;
-                // SAFETY: the buffer is locked, and a row has 960 bytes.
-                unsafe {
-                    CVPixelBufferLockBaseAddress(buffer, CVPixelBufferLockFlags::ReadOnly);
-                    let first = *(CVPixelBufferGetBaseAddressOfPlane(buffer, 0) as *const u8);
-                    for (plane, rows) in [(0, 960), (1, 480)] {
-                        let start = CVPixelBufferGetBaseAddressOfPlane(buffer, plane) as *const u8;
-                        let stride = CVPixelBufferGetBytesPerRowOfPlane(buffer, plane);
-                        assert!((0..rows).all(|row| *start.add(row * stride) == first));
-                    }
-                    CVPixelBufferUnlockBaseAddress(buffer, CVPixelBufferLockFlags::ReadOnly);
-                }
+                // The top half and the bottom half have one color, made from one byte.
+                let start = &frame.bgra[..4];
+                assert!(
+                    frame
+                        .bgra
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .all(|pixel| pixel == start)
+                );
                 whole += 1;
             }
         });
@@ -273,21 +310,14 @@ mod tests {
     }
 
     #[test]
-    fn keeps_to_its_size_and_memory_limits() {
+    fn keeps_to_its_size_limits() {
         let region = TestRegion::create("limit", REGION_BYTES);
         let mut reader = open(&region);
         for (number, size) in [(1, (962, 600)), (2, (0, 600)), (3, (959, 600))] {
             publish(&region, number, size, 1, true);
             assert!(reader.newest().is_none(), "{size:?}");
         }
-        // Whoever keeps every picture gets no more after a few, until one is let go.
-        let mut kept = Vec::new();
-        for number in 4..40 {
-            publish(&region, number, (64, 64), 1, true);
-            kept.extend(reader.newest());
-        }
-        assert_eq!(kept.len(), crate::video_surface::SurfacePool::MOST);
-        kept.pop();
+        publish(&region, 4, (64, 64), 1, true);
         assert!(reader.newest().is_some());
 
         let small = json!({ "shm": region.name, "bytes": 4096 });

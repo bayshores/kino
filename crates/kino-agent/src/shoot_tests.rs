@@ -546,6 +546,8 @@ async fn the_buttons_steer_a_take() {
         press(ShootButton::Pause).await.unwrap();
         until(&|| recorder.snapshot().paused).await;
         assert_eq!(set.asked("click"), 0);
+        assert!(recorder.snapshot().take);
+        assert_eq!(shown().done, (1, 3), "one wait is over");
         press(ShootButton::GoOn).await.unwrap();
         until(&|| shown().doing == "Clicking “Export”").await;
         until(&|| set.asked("click") == 1).await;

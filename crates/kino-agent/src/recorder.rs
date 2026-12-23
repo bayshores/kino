@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use kino_platform::helpers::{HelperDiscovery, HelperKind, RecorderHelper};
-use kino_platform::{LivePictureReader, SurfaceFrame};
+use kino_platform::{LivePicture, LivePictureReader};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::sync::Mutex;
@@ -60,6 +60,9 @@ const START_FIELDS: [&str; 11] = [
 #[serde(rename_all = "camelCase")]
 pub struct RecordingSnapshot {
     pub active: bool,
+    /// A clip of a shoot, which has its own screen and buttons.
+    #[serde(default)]
+    pub take: bool,
     pub paused: bool,
     pub id: String,
     pub target_label: String,
@@ -164,6 +167,7 @@ impl State {
         match &self.active {
             Some(active) => RecordingSnapshot {
                 active: true,
+                take: active.take,
                 paused: active.paused,
                 id: active.id.clone(),
                 target_label: active.target_label.clone(),
@@ -300,9 +304,9 @@ impl Recorder {
         Ok(())
     }
 
-    /// The newest live picture, ready for `gpui::surface`, or `None` when there is no new one since
-    /// the last call. Never waits, so the app can ask at every frame it draws.
-    pub fn live_frame(&self) -> Option<SurfaceFrame> {
+    /// The newest live picture, or `None` when there is no new one since the last call. Never
+    /// waits, but it makes the pixels, so ask off the window's thread.
+    pub fn live_frame(&self) -> Option<LivePicture> {
         self.live.try_lock().ok()?.reader.as_mut()?.newest()
     }
 

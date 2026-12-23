@@ -90,6 +90,8 @@ pub(crate) struct Shoots {
     pub(crate) open: Arc<Mutex<Option<Shoot>>>,
     /// What the app shows of it (shoot_screen.rs).
     pub(crate) screen: StdMutex<Option<ShootScreen>>,
+    /// Its browser, for the Done button of a sign-in, which waits for no step.
+    pub(crate) browser: StdMutex<Option<Arc<BrowserHelper>>>,
     setup: StdMutex<Setup>,
     /// The recording a take runs now, for when that take ends in a panic.
     pub(crate) filming: StdMutex<Option<String>>,
@@ -374,6 +376,7 @@ async fn begin(call: &Call, options: &Value, open: &mut Open) -> Result<ToolResp
         last_used: Instant::now(),
     };
     shoot_store::remember(&call.svc, &store)?;
+    *call.svc.shoots().browser.lock().expect("shoot browser") = Some(browser.clone());
     call.svc.set_shoot_screen(Some(ShootScreen {
         project: call.project.clone(),
         url: url.to_string(),
@@ -381,6 +384,8 @@ async fn begin(call: &Call, options: &Value, open: &mut Open) -> Result<ToolResp
         now: ShootNow::GettingReady,
         wish: None,
         clip: None,
+        done: (0, 0),
+        seconds: 0,
         clips: clips_shown(&shoot.clips),
         doing: format!("Opening {site}"),
         hand: ShootHand {
@@ -390,7 +395,6 @@ async fn begin(call: &Call, options: &Value, open: &mut Open) -> Result<ToolResp
         aim: None,
         picture: shoot.picture(&call.svc),
         looks: 0,
-        browser: browser.clone(),
     }));
     let stopped = || call.svc.shoot_wish() == Some(ShootWish::Stop);
     if stopped() {
@@ -754,6 +758,7 @@ impl Shoot {
     /// Closes the page, forgets its cookies, and deletes the older takes nothing uses.
     async fn close(self, svc: &AgentService) {
         svc.set_shoot_screen(None);
+        *svc.shoots().browser.lock().expect("shoot browser") = None;
         let browser = &self.page.browser;
         browser.close().await;
         // A page's store can only go once the page is closed. This starts the helper once more.

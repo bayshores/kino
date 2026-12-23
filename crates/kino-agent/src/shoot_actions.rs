@@ -516,6 +516,9 @@ impl Page {
             if let Err(end) = self.one(call, action, film).await {
                 return (done, Some(end));
             }
+            if film.is_some() {
+                (call.svc).show_shoot(|screen| screen.done = (done + 1, actions.len()));
+            }
         }
         (actions.len(), None)
     }
