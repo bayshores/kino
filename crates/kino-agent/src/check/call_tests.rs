@@ -184,7 +184,7 @@ async fn check_names_kino_own_fonts_once_a_measured_reference_is_saved() {
     let expected = format!("W default_font L1: {own} fix: {fix}");
     assert_eq!(line, Some(expected.as_str()), "{text}");
     // An auto fix prints as the ops it sends, ids by their codes.
-    let auto = "E font_fallback L1: \"Title\" asks for Syne 400, which is not loaded, so it draws in Inter 400. fix(auto): {\"op\":\"update_layer\",\"layerId\":\"L1\",\"properties\":{\"fontFamily\":\"Inter\",\"fontWeight\":400,\"fontStyle\":\"normal\"}}";
+    let auto = "E font_fallback L1 (one try, then it goes out): \"Title\" asks for Syne 400, which is not loaded, so it draws in Inter 400. fix(auto): {\"op\":\"update_layer\",\"layerId\":\"L1\",\"properties\":{\"fontFamily\":\"Inter\",\"fontWeight\":400,\"fontStyle\":\"normal\"}}";
     assert!(text.lines().any(|line| line == auto), "{text}");
     // Check reads the label as the type rules' seenRefs (the fonts search words, the like moment).
     let entry = svc.store().get_project_readonly(&pid).await;

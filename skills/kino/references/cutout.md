@@ -27,7 +27,7 @@ The title goes between the clip and its cut-out (`type-behind`: keep it for 1 to
 {"op":"cut_out","layer":"runner","above":"title"}
 ```
 
-`behind:"title"` does this in one call (the text moves right above the clip). The clip's people scan picks the engine: few people, subject; else person, then subject; `engine` overrides it. Type that must read whole goes beside the subject: set its `x`, `y` and `width` in the free room. A title set between a clip and its cut-out is never covered by a later clip.
+`behind:"title"` does this in one call (the text moves right above the clip). The clip's people scan picks the engine: few people, subject; else person, then subject; `engine` overrides it. Type that must read whole goes beside the subject: `place` it in a slot on the free side (lettering reference). A title set between a clip and its cut-out is never covered by a later clip.
 
 ### Outline or glow
 

@@ -1911,12 +1911,33 @@ pub(crate) fn refuse_unbuilt(
     after: &Document,
     picture: Picture,
 ) -> Option<ToolResponse> {
-    if builds_something(before, after) == Some("first")
+    // In auto mode the order is advice: the edit's receipt says it (`order_reminder`).
+    if !settings.is_auto()
+        && builds_something(before, after) == Some("first")
         && let Some(refused) = refuse_out_of_order(state, caller, after, picture)
     {
         return Some(refused);
     }
     refuse_before_board(state, settings, caller, before, after)
+}
+
+/// What auto mode says, once, on the first build instead of refusing it: the step left out.
+pub(crate) fn order_reminder(
+    state: &AgentState,
+    settings: &DashboardSettings,
+    caller: &CallerContext,
+    before: &Document,
+    after: &Document,
+    picture: Picture,
+) -> Option<String> {
+    if !settings.is_auto() || builds_something(before, after) != Some("first") {
+        return None;
+    }
+    let refused = refuse_out_of_order(state, caller, after, picture)?;
+    let next = refused.next.unwrap_or_default();
+    Some(format!(
+        "auto mode: built before its idea was found; the video is better with it: {next}"
+    ))
 }
 
 /// A draft render waits for the storyboard too, for the agent's calls only.
@@ -2469,6 +2490,21 @@ mod tests {
             .is_none()
         );
         assert!(refuse_draft_before_board(&state, &allowed_settings, &caller, &doc).is_none());
+
+        // Auto mode releases a stop, but not one whose ask holds a treatment only the person picks,
+        // nor one whose brief says "wait".
+        let auto = DashboardSettings {
+            approval_mode: kino_schema::ApprovalMode::Auto,
+            ..settings.clone()
+        };
+        assert!(plan_gate(&state, &auto, &caller, &doc).is_none());
+        assert!(open_stops(&state, &auto, &doc).is_empty());
+        let mut unpicked = state.clone();
+        let brief = unpicked.brief.as_mut().unwrap();
+        brief["treatments"] = json!({ "list": [{ "idea": "one" }] });
+        assert!(!crate::stops::goes_on_alone(&unpicked, &auto, "board"));
+        unpicked.brief.as_mut().unwrap()["controls"] = json!({ "stops": { "board": "wait" } });
+        assert!(board_stop_applies(&unpicked, &auto, &doc));
 
         // Approving a board stop also releases the storyboard gates under Ask.
         let mut approved_state = state.clone();

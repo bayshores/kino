@@ -15,8 +15,8 @@ Contents: Ops and names · Refusals and fixes · Examples · Animations · Fonts
   `add_animation` fields without `layer`) or `[{kind:"custom", …}]`. A layer property sent next
   to `properties` (`text`, `x`, …) is moved into them (in `fixed`); any other unknown field is
   refused, never dropped.
-- Text boxes do not grow by themselves: a `width` and `height` that fit, or
-  `textResize:"width-height"`.
+- New text without a `width` gets a box of its words' size. With a `width` the box stays: give a
+  `height` that fits, or `textResize:"width-height"`.
 - Colors are hex (`#00000000` transparent); color words, `rgba()`, `hsl()` and CSS gradients
   convert. Corners: `radius` or `cornerRadii` (four). A property no layer has is refused with
   the closest names; a field an op lacks is ignored, and the receipt's notes give the closest.

@@ -9,6 +9,7 @@ mod drawn_cuts;
 mod flashing;
 pub mod flow;
 mod kept_pictures;
+pub mod level;
 pub mod made_share;
 pub mod pixels;
 pub mod programs;
@@ -36,6 +37,7 @@ pub use check_view::{
     shown_text_at,
 };
 pub use kept_pictures::PictureShelf;
+pub use level::{ALWAYS_RULES, LOOK_RULES, Level, STYLE_ERRORS, level_of};
 pub use made_share::{
     DeckUse, MADE_KINDS, MadeShare, ReferenceMade, made_line, made_share, made_time, reference_made,
 };

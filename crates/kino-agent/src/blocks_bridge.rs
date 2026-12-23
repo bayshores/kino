@@ -4,8 +4,7 @@
 
 use kino_blocks::{
     DealOptions, DoodleOptions, DrawPoint, HatchOptions, PenOptions, PenSample, SplatterOptions,
-    deal_deck, deck_line, doodle_path, hatch_path, pen_path, project_seed, safe_area, slot_box,
-    splatter_path,
+    deal_deck, deck_line, doodle_path, hatch_path, pen_path, project_seed, splatter_path,
 };
 use kino_schema::{Document, Scene};
 use serde_json::{Map, Value, json};
@@ -63,7 +62,6 @@ pub fn expand_block_op(
 
     match op_type {
         "deal_deck" => expand_deal_deck(doc, obj, seed),
-        "place" => expand_place(scene, obj),
         "doodle" => expand_doodle(scene, obj, seed),
         "splatter" => expand_splatter(scene, obj, seed),
         "hatch" => expand_hatch(scene, obj, seed),
@@ -122,66 +120,6 @@ fn expand_deal_deck(
         operations: Vec::new(),
         notes: vec![line],
         metadata: Some(serde_json::to_value(&dealt).unwrap_or(Value::Null)),
-    })
-}
-
-fn expand_place(scene: &Scene, obj: &Map<String, Value>) -> Result<BlockExpansion, String> {
-    let slot = obj
-        .get("slot")
-        .or_else(|| obj.get("in"))
-        .and_then(Value::as_str)
-        .unwrap_or("center");
-    let gap = obj.get("gap").and_then(Value::as_f64).unwrap_or(24.0);
-    let rect = slot_box(scene.width, scene.height, slot, gap)
-        .unwrap_or_else(|_| safe_area(scene.width, scene.height));
-
-    let layer_ids: Vec<String> = if let Some(arr) = obj
-        .get("layerIds")
-        .or_else(|| obj.get("layers"))
-        .and_then(Value::as_array)
-    {
-        arr.iter()
-            .filter_map(Value::as_str)
-            .map(String::from)
-            .collect()
-    } else if let Some(single) = obj
-        .get("layerId")
-        .or_else(|| obj.get("layer"))
-        .and_then(Value::as_str)
-    {
-        vec![single.to_string()]
-    } else {
-        return Err("place requires \"layer\" or \"layers\".".to_string());
-    };
-
-    let mut ops = Vec::new();
-    let fit_size = obj.get("fit").and_then(Value::as_bool).unwrap_or(false);
-    for id in &layer_ids {
-        let mut props = Map::new();
-        props.insert("x".to_string(), json!(rect.x.round()));
-        props.insert("y".to_string(), json!(rect.y.round()));
-        if fit_size {
-            props.insert("width".to_string(), json!(rect.width.round()));
-            props.insert("height".to_string(), json!(rect.height.round()));
-        }
-        ops.push(json!({
-            "type": "update_layer",
-            "sceneId": scene.id,
-            "layerId": id,
-            "properties": Value::Object(props),
-        }));
-    }
-
-    Ok(BlockExpansion {
-        operations: ops,
-        notes: vec![format!(
-            "placed {} layer(s) into slot \"{slot}\"",
-            layer_ids.len()
-        )],
-        metadata: Some(json!({
-            "slot": slot,
-            "box": [rect.x, rect.y, rect.width, rect.height],
-        })),
     })
 }
 

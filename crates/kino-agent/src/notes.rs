@@ -122,7 +122,7 @@ pub async fn handle_notes(
         return action_hold(svc, input, true).await;
     }
     if raw_action == "unhold" {
-        return action_hold(svc, input, false).await;
+        return action_unhold(svc, input, caller).await;
     }
     // Blind comparison picks: pairs of videos the user picks between in the app.
     if raw_action == "judge" && (input.get("videos").is_some() || input.get("pair_id").is_some()) {
@@ -714,9 +714,10 @@ async fn action_pin(
     .with_events(vec![event]))
 }
 
-/// The person, in the kino app (the native bridge's caller). Only they answer these.
-fn by_person(caller: &CallerContext) -> bool {
-    caller.channel == "desktop"
+/// The person: in the kino app (`desktop`, the native bridge's caller), or in the question kino
+/// put up in the app their agent runs in (`asked`, sent by kino's own MCP server).
+pub(crate) fn by_person(caller: &CallerContext) -> bool {
+    matches!(caller.channel.as_str(), "desktop" | "asked")
 }
 
 /// What a person writes or answers in the app: after any of these somebody is there to ask.
@@ -1449,6 +1450,29 @@ async fn finish_need(
     Ok(answer)
 }
 
+/// The person's pause ends with their own click, never with an agent's call.
+async fn action_unhold(
+    svc: &AgentService,
+    input: &Value,
+    caller: &CallerContext,
+) -> Result<ToolResponse, AgentError> {
+    if !crate::approvals::asks_person(caller) {
+        return action_hold(svc, input, false).await;
+    }
+    let mut refused = ToolResponse::error(
+        "yours",
+        "The person paused kino, and only their own click lets it go on.",
+    )
+    .with_next("Tell them in one line what waits. status, look and check work meanwhile.");
+    refused.data["question"] = crate::signal::question(
+        "kino is paused. Let the agent go on?",
+        json!({ "action": "unhold" }),
+        None,
+        json!({ "hold": true }),
+    );
+    Ok(refused)
+}
+
 async fn action_hold(
     svc: &AgentService,
     input: &Value,
@@ -1536,6 +1560,7 @@ async fn action_approval_decision(
             Some(result) if result.is_error => {
                 format!("Approved {id}, but it did not run: {}", result.text)
             }
+            Some(ran) if allow => format!("Approved approval {id}. {}", ran.text),
             _ if allow => format!("Approved approval {id}."),
             _ => format!("Rejected approval {id}."),
         };

@@ -438,7 +438,7 @@ mod tests {
                 let request = kino_store::ApprovalRequest {
                     project_id: Some(project),
                     verb: "status".to_string(),
-                    input: json!({ "why": kinds[0].kind }),
+                    input: json!({ "full": kinds[0].kind == "share-link" }),
                     kinds,
                     client: None,
                     agent: None,
@@ -591,12 +591,11 @@ mod tests {
                 .await
             }
         };
-        service
-            .dashboard_state()
-            .request_approval(kino_store::ApprovalRequest {
+        let ask = |kind: &str, summary: &str| {
+            let request = kino_store::ApprovalRequest {
                 kinds: vec![kino_store::ApprovalKindSpec {
-                    kind: "test-kind".to_string(),
-                    summary: "a test call".to_string(),
+                    kind: kind.to_string(),
+                    summary: summary.to_string(),
                     targets: None,
                     spec: None,
                 }],
@@ -607,9 +606,10 @@ mod tests {
                 agent: None,
                 rev: None,
                 nobody: None,
-            })
-            .await
-            .expect("ask");
+            };
+            service.dashboard_state().request_approval(request)
+        };
+        ask("test-kind", "a test call").await.expect("ask");
         for (project, id) in [("p2", "Q1"), ("p1", "Q9"), ("p1", ""), ("", "Q1")] {
             let refused = answer(project, id, true).await;
             assert_eq!(refused, Err(AnswerError::Stale));
@@ -628,5 +628,18 @@ mod tests {
         assert!(why.starts_with(start) && why.len() > start.len(), "{why}");
         assert_eq!(rule(), ApprovalPolicy::Allow);
         assert!(pending_approvals(&service, None).is_empty());
+        // "Export anyway" asks in the engine's words, and its yes is never a rule.
+        let words = "Export \"Reel\" anyway? Stand-in text is still there.";
+        let kind = kino_store::EXPORT_ANYWAY;
+        ask(kind, words).await.expect("ask");
+        let shown = project_open_decision(&service, "p1", &AgentState::default()).expect("shown");
+        assert_eq!(
+            (shown.question.as_str(), shown.primary_label.as_str()),
+            (words, "Export anyway")
+        );
+        assert_eq!(shown.secondary_label, None);
+        let _ = answer("p1", "Q2", true).await;
+        let settings = service.dashboard_state().settings();
+        assert_eq!(settings.policy_for(kind), ApprovalPolicy::Ask);
     }
 }

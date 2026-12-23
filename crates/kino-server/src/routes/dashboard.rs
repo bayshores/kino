@@ -1,5 +1,6 @@
 //! What `kino watch` reads: a snapshot of the workspace and the live event stream
-//! (`/api/dashboard/snapshot`, `/api/dashboard/stream`).
+//! (`/api/dashboard/snapshot`, `/api/dashboard/stream`), and what waits for the person
+//! (`/api/dashboard/attention`).
 
 use std::sync::Arc;
 
@@ -121,4 +122,52 @@ pub(super) async fn dashboard_stream_handler(
         ],
         sse,
     ))
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(super) struct AttentionQuery {
+    project: Option<String>,
+    scene: Option<String>,
+    id: Option<String>,
+}
+
+/// The video a request names, else the open one.
+fn asked_project(state: &ServerState, named: Option<String>) -> Result<String, ApiError> {
+    named
+        .or_else(|| state.service.current_project().read())
+        .ok_or_else(|| ApiError::not_found("No video is open."))
+}
+
+/// What waits for the person and every open warning (`attention.rs`).
+pub(super) async fn attention_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Query(q): Query<AttentionQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let access = authorize_request(&headers, None, &state).await?;
+    require_owner(&access)?;
+    let project_id = asked_project(&state, q.project)?;
+    let now = kino_agent::attention::read(&state.service, &project_id, q.scene.as_deref()).await?;
+    Ok(Json(sanitize_json_secrets(now)))
+}
+
+/// The frame of one warning with its spot marked.
+pub(super) async fn attention_picture_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Query(q): Query<AttentionQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    let access = authorize_request(&headers, None, &state).await?;
+    require_owner(&access)?;
+    let project_id = asked_project(&state, q.project)?;
+    let id = q.id.unwrap_or_default();
+    let shown = kino_agent::attention::picture(&state.service, &project_id, &id).await?;
+    let bytes = tokio::fs::read(&shown.path)
+        .await
+        .map_err(|e| ApiError::internal(format!("The picture could not be read: {e}")))?;
+    let kind = [
+        (header::CONTENT_TYPE, "image/jpeg"),
+        (header::CACHE_CONTROL, "no-store"),
+    ];
+    Ok((kind, bytes))
 }

@@ -452,6 +452,11 @@ impl Default for DashboardSettings {
 }
 
 impl DashboardSettings {
+    /// Whether the person lets the agent go on by itself where it can.
+    pub fn is_auto(&self) -> bool {
+        self.approval_mode == ApprovalMode::Auto
+    }
+
     /// The rule for one kind of approval or stop: a saved Allow or Deny wins, and Ask becomes
     /// Allow when Auto mode covers the kind.
     pub fn policy_for(&self, kind: &str) -> ApprovalPolicy {

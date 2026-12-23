@@ -40,6 +40,10 @@ Worn type, a word on a made panel, a word behind a subject, fonts like a referen
 - Add `subject:"<clip>"` (a cut-out, or the plain clip: the cut-out is made or reused) and the panel sits under the subject in one call: `move {name:"word-panel", textLayer:"word", layer:"<clip>", subject:"<clip>", at:1}`.
 - The notes give each letter's worst covered share over the move's span and name the letters over 60% with the second: move or shrink the word there.
 
+## Type beside a subject
+
+Look at the shot first (`look {mode:"source", layer, t}`), find the free side, and put the word there by slot: `place {layers:["word"], slot:"D1:F3", align:"right"}`, then `fit {layers:["word"], into:"D1:F3"}` when it is too large. A second line goes by the first: `place {layers:["line2"], below:"word", gap:16}`. `look` again at the start, middle and end of the hold: `type_covered` reads the subject's box and names letters it covers.
+
 ## Fonts by class, open foundries
 
 Every face carries class tags: grotesk, editorial-serif, mono, condensed, heavy, extended, pixel, techno, blackletter, rounded, quirky, display, slab, serif, geometric, typewriter, stencil, caps, script, brush, decorative. `library {topic:"fonts", search:"editorial serif"}` (or `"techno sans"`) lists that class; a class word given to `set_font` as a family says it is a kind and gives that search. 41 faces from open foundries (Velvetyne, Collletttivo, independent; SIL OFL 1.1) are listed with `[<foundry>, OFL]`, carry their license text and credit, and download on demand from a pinned commit (hash checked). Users can also import their own local TTF, OTF, WOFF or WOFF2 font files. `check` may print the advice line `unchosen_font`: display text in a default sans (Inter, Roboto, Arial...) that no brand, style spec, reference line or the person's words chose, with no saved reference moment of type. It offers 3 faces by class that fit the brief's words, and never blocks; keep the default face if it is the right call.

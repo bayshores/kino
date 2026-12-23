@@ -31,9 +31,52 @@ async fn a_long_final_asks_first_and_its_answer_starts_one_job() {
     let out = ws.dir.join("long.mp4");
     let render = json!({ "project": pid, "quality": "final", "out": out });
     let start = || svc.call(ToolVerb::Render, render.clone(), agent.clone());
+    // Auto mode does not ask for the render, unless the person's rule denies it; an agent
+    // cannot turn it on itself.
+    let grab = json!({ "action": "settings", "settings": { "approvalMode": "auto" } });
+    let refused = svc.call(ToolVerb::Project, grab, agent.clone()).await;
+    assert_eq!(
+        refused.expect("refused").error_code.as_deref(),
+        Some("person_only")
+    );
+    assert!(!svc.dashboard_state().settings().is_auto());
+    let ask_mode = svc.dashboard_state().settings();
+    let mut auto = ask_mode.clone();
+    auto.approval_mode = kino_schema::ApprovalMode::Auto;
+    let mut deny = auto.clone();
+    deny.approvals
+        .insert("final-render".into(), kino_schema::ApprovalPolicy::Deny);
+    let render_in = async |settings| {
+        let saved = svc.dashboard_state().replace_settings(settings).await;
+        saved.expect("settings");
+        start().await.expect("render")
+    };
+    let denied = render_in(deny).await;
+    assert_eq!(
+        denied.error_code.as_deref(),
+        Some("denied"),
+        "{}",
+        denied.text
+    );
     // A finding the check would refuse is open: the approval is still asked first.
-    let asked = start().await.expect("ask");
+    let asked = render_in(ask_mode.clone()).await;
     assert_eq!(asked.data["status"], "awaiting_approval", "{}", asked.text);
+    // Over a file, auto mode asks about the file alone.
+    std::fs::write(&out, "old").expect("old file");
+    let over = render_in(auto.clone()).await;
+    assert!(over.text.contains("Replace the file"), "{}", over.text);
+    assert!(!over.text.contains("frames"), "{}", over.text);
+    std::fs::remove_file(&out).expect("old file away");
+    // Auto mode goes past the approval to the check itself.
+    let went_on = render_in(auto).await;
+    assert_eq!(
+        went_on.error_code.as_deref(),
+        Some("check_failed"),
+        "{}",
+        went_on.text
+    );
+    let saved = svc.dashboard_state().replace_settings(ask_mode).await;
+    saved.expect("settings");
     let next = asked.next.as_deref().unwrap_or_default();
     assert!(next.contains("no_person"), "{next}");
     let fix = json!({ "project": pid, "ops": [
@@ -133,4 +176,121 @@ async fn a_long_final_asks_first_and_its_answer_starts_one_job() {
         "{}",
         done.text
     );
+}
+
+/// kino counts the changes that did not clear a problem: what is worth a look goes out after
+/// one, what is broken asks the person after two, and their yes lets this revision out. The
+/// app and the agent read the same warning, with its spot marked.
+#[tokio::test]
+async fn a_stuck_final_asks_the_person_and_every_warning_shows_its_spot() {
+    let ws = TempWorkspace::new("stuck-final");
+    let svc = ws.service();
+    let agent = CallerContext::for_channel("mcp");
+    let pid = create_sample_project(&svc, "Stuck").await;
+    let edit = async |ops: Value| {
+        let input = json!({ "project": pid, "ops": ops });
+        let done = svc.call(ToolVerb::Edit, input, agent.clone()).await;
+        let done = done.expect("edit");
+        assert!(done.ok, "{}", done.text);
+    };
+    edit(json!([
+        { "op": "update_scene", "properties": { "duration": 1.0, "width": 640, "height": 360, "background": "#203040" } },
+        { "op": "add_layer", "layerType": "text", "name": "Line", "properties": {
+            "text": "Lorem ipsum", "fontFamily": "Inter", "fontSize": 40, "color": "#ffffff", "x": 200, "y": 120 } },
+        { "op": "add_layer", "layerType": "text", "name": "Fine", "properties": {
+            "text": "Small", "fontFamily": "Inter", "fontSize": 7, "color": "#ffffff", "x": 280, "y": 240 } },
+        { "op": "waive_check", "code": "reference", "target": "*", "reason": "a quick test" },
+    ]))
+    .await;
+    let render = json!({ "project": pid, "quality": "final", "format": "png", "out": ws.dir.join("stuck.png") });
+    let start = || svc.call(ToolVerb::Render, render.clone(), agent.clone());
+    let first = start().await.expect("first");
+    assert_eq!(
+        first.error_code.as_deref(),
+        Some("check_failed"),
+        "{}",
+        first.text
+    );
+    assert!(
+        first.text.contains("one try, then it goes out"),
+        "{}",
+        first.text
+    );
+    let now = crate::attention::read(&svc, &pid, None)
+        .await
+        .expect("attention");
+    assert_eq!(now["lastStop"]["signal"]["level"], "fix");
+    // The person sees what the agent excused, and why.
+    assert_eq!(now["excused"][0]["reason"], "a quick test");
+    let find = |now: &Value, rule: &str| {
+        let all = now["warnings"].as_array().expect("warnings");
+        let found = all.iter().find(|w| w["rule"] == rule);
+        found
+            .cloned()
+            .unwrap_or_else(|| panic!("no {rule} in {now}"))
+    };
+    let small = find(&now, "type_min");
+    assert_eq!(small["level"], "look");
+    assert_eq!(small["layerName"], "Fine");
+    assert!(small["box"].is_array() && small["why"].as_str().is_some_and(|w| !w.is_empty()));
+    // The agent sees the spot with the id the list gives.
+    let look = json!({ "project": pid, "mode": "frame", "ref": small["id"] });
+    let shown = svc.call(ToolVerb::Look, look, agent.clone()).await;
+    let shown = shown.expect("look");
+    assert_eq!(shown.data["marked"], true, "{}", shown.text);
+    assert!(shown.data["images"][0]["data"].is_string());
+    // One change that did not help: small text goes out, the stand-in text does not.
+    let nudge = async |x: i32| {
+        edit(json!([{ "op": "update_layer", "layer": "Line", "properties": { "x": x } }])).await;
+    };
+    nudge(190).await;
+    let second = start().await.expect("second");
+    assert!(second.text.contains("do not repeat it"), "{}", second.text);
+    assert!(!second.text.contains("type_min"), "{}", second.text);
+    nudge(180).await;
+    let third = start().await.expect("third");
+    assert_eq!(third.data["status"], "awaiting_approval", "{}", third.text);
+    assert_eq!(
+        third.next.as_deref(),
+        Some("render {\"quality\":\"draft\"}")
+    );
+    let now = crate::attention::read(&svc, &pid, None)
+        .await
+        .expect("attention");
+    assert_eq!(now["waiting"][0]["onlyYou"], true);
+    assert_eq!(find(&now, "placeholder_text")["waitingFor"], "person");
+    assert_eq!(find(&now, "type_min")["waitingFor"], "nobody");
+    let question = now["waiting"][0]["question"].as_str().expect("question");
+    assert!(question.contains("(Line"), "{question}");
+    // Asked again after an edit, for another reason: one question, not two. "remove" on the
+    // waiver op takes the waiver back.
+    edit(json!([{ "op": "waive_check", "code": "reference", "target": "*", "remove": true }]))
+        .await;
+    let bare = crate::attention::read(&svc, &pid, None)
+        .await
+        .expect("attention");
+    assert_eq!(bare["excused"], json!([]));
+    edit(json!([{ "op": "waive_check", "code": "reference", "target": "*", "reason": "a quick test" }])).await;
+    let mut again = render.clone();
+    again["why"] = json!("one more time");
+    let asked = svc.call(ToolVerb::Render, again, agent.clone()).await;
+    let asked = asked.expect("asked");
+    assert_eq!(asked.data["status"], "awaiting_approval", "{}", asked.text);
+    let now = crate::attention::read(&svc, &pid, None)
+        .await
+        .expect("attention");
+    assert_eq!(now["waiting"].as_array().map(Vec::len), Some(1));
+    let allow = now["waiting"][0]["allow"].clone();
+    let click = CallerContext::for_channel("desktop");
+    let done = svc
+        .call(ToolVerb::Notes, allow, click)
+        .await
+        .expect("allow");
+    assert!(done.ok, "{}", done.text);
+    let id = now["waiting"][0]["id"].clone();
+    let wait = json!({ "project": pid, "action": "wait", "job": id });
+    let made = svc.call(ToolVerb::Render, wait, agent.clone()).await;
+    let made = made.expect("wait");
+    assert!(made.ok, "{}", made.text);
+    assert!(ws.dir.join("stuck.png").exists(), "{}", made.text);
 }
