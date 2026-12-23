@@ -16,16 +16,16 @@ use crate::limits::{
     DOCUMENT_VERSION, HIGHPASS_MAX, HIGHPASS_MIN, LETTER_SPACING_LIMIT, LETTERBOX_MAX,
     LETTERBOX_MIN, LINE_HEIGHT_MAX, LINE_HEIGHT_MIN, LOWPASS_MIN, LOWPASS_OPEN,
     MAX_ANIMATION_GROUP_DEPTH, MAX_ANIMATION_KEYS, MAX_ANIMATIONS_PER_LAYER, MAX_ANIMATIONS_TOTAL,
-    MAX_ASSERTIONS, MAX_BRANDS, MAX_CANVAS_COORDINATE, MAX_CLIP_LINKS, MAX_COMPONENT_DEPTH,
-    MAX_COMPONENT_PATH_SEGMENTS, MAX_COORDINATE, MAX_CUES, MAX_DIMENSION, MAX_DOCUMENT_BYTES,
-    MAX_LAYERS_PER_SCENE, MAX_LAYERS_TOTAL, MAX_MEDIA_FRAME_RATE, MAX_MEDIA_SECONDS,
-    MAX_MEDIA_SPEED, MAX_MOVES, MAX_OVERRIDES_PER_DOCUMENT, MAX_OVERRIDES_PER_INSTANCE,
-    MAX_PIN_SAMPLES, MAX_PLAYBACK_WINDOWS, MAX_RESTS, MAX_SCENES, MAX_SHUTTER_ANGLE,
-    MAX_STACKED_SHADOWS, MAX_STACKED_STROKES, MAX_STRING_LENGTH, MAX_TEMPLATE_FIELDS,
-    MAX_TEXT_STYLE_RANGES, MAX_TIME, MAX_TRACKS, MAX_VOLUME, MAX_WAIVERS, MIN_MEDIA_FRAME_RATE,
-    MIN_MEDIA_SPEED, MORPH_MAX, MORPH_MIN, PERSPECTIVE_MAX, PERSPECTIVE_MIN, SCENE_GAP,
-    SHADOW_BLUR_LIMIT, SHADOW_OFFSET_LIMIT, SOURCE_MAX_COUNT, SOURCE_MAX_NAME, SOURCE_MAX_TEXT,
-    TILT_LIMIT,
+    MAX_ASSERTIONS, MAX_BEND_KNOTS, MAX_BEND_SPEED, MAX_BRANDS, MAX_CANVAS_COORDINATE,
+    MAX_CLIP_LINKS, MAX_COMPONENT_DEPTH, MAX_COMPONENT_PATH_SEGMENTS, MAX_COORDINATE, MAX_CUES,
+    MAX_DIMENSION, MAX_DOCUMENT_BYTES, MAX_LAYERS_PER_SCENE, MAX_LAYERS_TOTAL,
+    MAX_MEDIA_FRAME_RATE, MAX_MEDIA_SECONDS, MAX_MEDIA_SPEED, MAX_MOVES,
+    MAX_OVERRIDES_PER_DOCUMENT, MAX_OVERRIDES_PER_INSTANCE, MAX_PIN_SAMPLES, MAX_PLAYBACK_WINDOWS,
+    MAX_RESTS, MAX_SCENES, MAX_SHUTTER_ANGLE, MAX_STACKED_SHADOWS, MAX_STACKED_STROKES,
+    MAX_STRING_LENGTH, MAX_TEMPLATE_FIELDS, MAX_TEXT_STYLE_RANGES, MAX_TIME, MAX_TRACKS,
+    MAX_VOLUME, MAX_WAIVERS, MIN_MEDIA_FRAME_RATE, MIN_MEDIA_SPEED, MORPH_MAX, MORPH_MIN,
+    PERSPECTIVE_MAX, PERSPECTIVE_MIN, SCENE_GAP, SHADOW_BLUR_LIMIT, SHADOW_OFFSET_LIMIT,
+    SOURCE_MAX_COUNT, SOURCE_MAX_NAME, SOURCE_MAX_TEXT, TILT_LIMIT,
 };
 use crate::migrate::{migrate_document_value, strip_legacy_overrides_from_entry};
 use crate::recording::validate_recording_value;
@@ -124,6 +124,8 @@ pub fn parse_document_value(raw: Value) -> Result<Document, SchemaError> {
 
     // Document-level quality fields, shutterAngle, brands, board, sources, fps.
     normalize_quality_document_fields(doc)?;
+    crate::data_lists::normalize_data_lists(doc)?;
+    normalize_code_pieces(doc)?;
     normalize_shutter_angle(doc, "document.shutterAngle")?;
     if let Some(Value::Array(scenes_arr)) = doc.get_mut("scenes") {
         for (idx, s) in scenes_arr.iter_mut().enumerate() {
@@ -1592,6 +1594,7 @@ fn validate_pin_value(value: &Value, path: &str) -> Result<(), SchemaError> {
         }
     }
     validate_track_samples(obj.get("path"), &format!("{path}.path"))?;
+    validate_surface(obj.get("surface"), obj.get("path"), path)?;
     Ok(())
 }
 
@@ -1615,6 +1618,32 @@ fn validate_track_samples(value: Option<&Value>, path: &str) -> Result<(), Schem
         }
     }
     Ok(())
+}
+
+/// A followed surface has one row of eight numbers a sample.
+fn validate_surface(
+    rows: Option<&Value>,
+    samples: Option<&Value>,
+    path: &str,
+) -> Result<(), SchemaError> {
+    let Some(rows) = rows.filter(|v| !v.is_null()) else {
+        return Ok(());
+    };
+    let path = format!("{path}.surface");
+    let rows = require_array(rows, &path, MAX_PIN_SAMPLES)?;
+    let same = samples.and_then(Value::as_array).map(Vec::len) == Some(rows.len());
+    let whole = rows.iter().all(|row| {
+        row.as_array().is_some_and(|r| {
+            r.len() == 8 && r.iter().all(|v| v.as_f64().is_some_and(f64::is_finite))
+        })
+    });
+    if same && whole {
+        return Ok(());
+    }
+    Err(SchemaError::validation(
+        path,
+        "must be one row of eight numbers a sample",
+    ))
 }
 
 fn normalize_scene_tracks(scene: &mut Map<String, Value>, path: &str) -> Result<(), SchemaError> {
@@ -1648,6 +1677,145 @@ fn normalize_scene_tracks(scene: &mut Map<String, Value>, path: &str) -> Result<
             ));
         }
         validate_track_samples(obj.get("samples"), &format!("{label}.samples"))?;
+        validate_surface(obj.get("surface"), obj.get("samples"), &label)?;
+    }
+    Ok(())
+}
+
+/// Checks `document.codePieces`: named pieces of code that programs share.
+fn normalize_code_pieces(doc: &mut Map<String, Value>) -> Result<(), SchemaError> {
+    let path = "document.codePieces";
+    let Some(given) = doc.remove("codePieces").filter(|v| !v.is_null()) else {
+        return Ok(());
+    };
+    let Value::Object(pieces) = given else {
+        return Err(SchemaError::validation(path, "must be an object of texts"));
+    };
+    if pieces.len() > crate::limits::MAX_CODE_PIECES {
+        return Err(SchemaError::validation(
+            path,
+            format!(
+                "a project keeps at most {} pieces of code; remove one with code: null",
+                crate::limits::MAX_CODE_PIECES
+            ),
+        ));
+    }
+    for (name, code) in &pieces {
+        let path = format!("{path}.{name}");
+        if !crate::data_lists::is_list_name(name) {
+            return Err(SchemaError::validation(
+                path,
+                "a piece is named with 1 to 32 letters, digits or _, starting with a letter",
+            ));
+        }
+        require_string(Some(code), &path, crate::limits::MAX_PIECE_CODE)?;
+    }
+    if !pieces.is_empty() {
+        doc.insert("codePieces".to_string(), Value::Object(pieces));
+    }
+    Ok(())
+}
+
+/// A `program` effect carries its GPU code and the layers it reads; no other effect does.
+fn normalize_program(
+    anim: &mut Map<String, Value>,
+    is_program: bool,
+    path: &str,
+) -> Result<(), SchemaError> {
+    if !is_program {
+        for field in ["code", "inputs", "data", "models"] {
+            if anim.get(field).is_some_and(|v| !v.is_null()) {
+                return Err(SchemaError::validation(
+                    format!("{path}.{field}"),
+                    "is only for effect \"program\"",
+                ));
+            }
+            anim.remove(field);
+        }
+        return Ok(());
+    }
+    let code = require_string(
+        anim.get("code"),
+        &format!("{path}.code"),
+        crate::limits::MAX_PROGRAM_CODE,
+    )?;
+    if code.trim().is_empty() {
+        return Err(SchemaError::validation(
+            format!("{path}.code"),
+            "must hold the program",
+        ));
+    }
+    match anim.get("data") {
+        None | Some(Value::Null) => {
+            anim.remove("data");
+        }
+        Some(Value::Object(lists)) => {
+            for (name, list) in lists {
+                require_string(Some(list), &format!("{path}.data.{name}"), 128)?;
+            }
+        }
+        Some(_) => {
+            return Err(SchemaError::validation(
+                format!("{path}.data"),
+                "must be an object of names and lists",
+            ));
+        }
+    }
+    match anim.get("models") {
+        None | Some(Value::Null) => {
+            anim.remove("models");
+        }
+        Some(Value::Object(models)) if models.len() <= crate::limits::MAX_PROGRAM_MODELS => {
+            for (name, file) in models {
+                require_string(Some(file), &format!("{path}.models.{name}"), 512)?;
+            }
+        }
+        Some(_) => {
+            return Err(SchemaError::validation(
+                format!("{path}.models"),
+                format!(
+                    "must be an object of names and 3D model files, at most {}",
+                    crate::limits::MAX_PROGRAM_MODELS
+                ),
+            ));
+        }
+    }
+    match anim.get("inputs") {
+        None | Some(Value::Null) => {
+            anim.remove("inputs");
+        }
+        Some(Value::Object(inputs)) => {
+            // A transition's shots are not `//! input` lines; each shot may be several layers.
+            let shot = |name: &str| name.starts_with("from_shot") || name.starts_with("to_shot");
+            let shots = inputs.keys().filter(|name| shot(name)).count();
+            if shots > crate::limits::MAX_PROGRAM_SHOT_LAYERS {
+                return Err(SchemaError::validation(
+                    format!("{path}.inputs"),
+                    format!(
+                        "the two shots of a transition hold at most {} layers; group some of them",
+                        crate::limits::MAX_PROGRAM_SHOT_LAYERS
+                    ),
+                ));
+            }
+            if inputs.len() - shots > crate::limits::MAX_PROGRAM_INPUTS {
+                return Err(SchemaError::validation(
+                    format!("{path}.inputs"),
+                    format!(
+                        "a program reads at most {} other layers",
+                        crate::limits::MAX_PROGRAM_INPUTS
+                    ),
+                ));
+            }
+            for (name, layer) in inputs {
+                require_string(Some(layer), &format!("{path}.inputs.{name}"), 128)?;
+            }
+        }
+        Some(_) => {
+            return Err(SchemaError::validation(
+                format!("{path}.inputs"),
+                "must be an object of input names and layers",
+            ));
+        }
     }
     Ok(())
 }
@@ -1950,6 +2118,7 @@ fn normalize_animation_value(
                     format!("start plus duration cannot exceed {MAX_TIME} seconds"),
                 ));
             }
+            normalize_program(anim, effect_key == "program", path)?;
             let spec = effect_catalog().get(effect_key.as_str());
             let default_easing = spec.map_or("linear", |s| s.easing.as_str());
             if !anim.contains_key("easing") || anim.get("easing").is_some_and(Value::is_null) {
@@ -2007,7 +2176,8 @@ fn normalize_animation_value(
                         ),
                     ));
                 }
-                if hold {
+                // For a program it means something: it runs on after its duration.
+                if hold && !anim.contains_key("code") {
                     anim.remove("hold");
                 }
             }
@@ -2561,6 +2731,8 @@ fn normalize_quality_layer_fields(
         "decor",
         "background",
         "ui",
+        "music",
+        "sfx",
     ];
     match layer.get("role") {
         None | Some(Value::Null) => {
@@ -2641,6 +2813,21 @@ fn normalize_quality_scene_fields(
                     ),
                 );
             }
+        }
+    }
+
+    if let Some(bend) = scene.get("timeBend").filter(|bend| !bend.is_null()) {
+        let at = format!("{path}.timeBend.knots");
+        let knots = require_object(bend, &format!("{path}.timeBend"))?.get("knots");
+        let knots = require_array(knots.unwrap_or(&Value::Null), &at, MAX_BEND_KNOTS)?;
+        let mut before = 0.0;
+        for (i, knot) in knots.iter().enumerate() {
+            let at = format!("{at}[{i}]");
+            let knot = require_array(knot, &at, 3)?;
+            before = require_number(knot.first(), &format!("{at}[0]"), before, MAX_TIME)?;
+            require_number(knot.get(1), &format!("{at}[1]"), 0.0, f64::MAX)?;
+            let most = MAX_BEND_SPEED;
+            require_number(knot.get(2), &format!("{at}[2]"), -most, most)?;
         }
     }
 

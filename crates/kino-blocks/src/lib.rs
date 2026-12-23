@@ -10,6 +10,7 @@ pub mod footage_plan;
 pub mod formats;
 pub mod line_trace;
 pub mod looks;
+pub mod match_cut;
 pub mod scene;
 pub mod splatter;
 pub mod trace;

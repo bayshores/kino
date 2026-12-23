@@ -38,6 +38,17 @@ pub const MAX_TREE_NODES: usize = 250_000;
 pub const MAX_TREE_DEPTH: usize = 64;
 pub const MAX_OBJECT_KEYS: usize = 10_000;
 pub const MAX_STRING_LENGTH: usize = 2_000_000;
+/// The longest GPU program one effect holds, with the shared pieces it carries.
+pub const MAX_PROGRAM_CODE: usize = 72_000;
+/// How many pieces of shared code a project keeps, and how long one is.
+pub const MAX_CODE_PIECES: usize = 24;
+pub const MAX_PIECE_CODE: usize = 24_000;
+/// The most layers one GPU program reads.
+pub const MAX_PROGRAM_INPUTS: usize = 4;
+/// How many 3D models one program reads (`//! model`).
+pub const MAX_PROGRAM_MODELS: usize = 4;
+/// The most layers the two shots of one program transition are made of.
+pub const MAX_PROGRAM_SHOT_LAYERS: usize = 64;
 
 /// Coordinate, dimension, and numeric magnitude bounds.
 pub const MAX_COORDINATE: f64 = 1_000_000.0;
@@ -69,7 +80,7 @@ pub const MORPH_MIN: f64 = 0.05;
 pub const MORPH_MAX: f64 = 1.0;
 
 /// 2.5D tilt and perspective limits.
-pub const TILT_LIMIT: f64 = 89.0;
+pub const TILT_LIMIT: f64 = 90.0;
 pub const PERSPECTIVE_MIN: f64 = 100.0;
 pub const PERSPECTIVE_MAX: f64 = 100_000.0;
 pub const DEFAULT_PERSPECTIVE: f64 = 1_600.0;
@@ -102,6 +113,9 @@ pub const MAX_ASSERTIONS: usize = 100;
 pub const MAX_CUES: usize = 5_000;
 pub const MAX_CLIP_LINKS: usize = 100;
 pub const MAX_RESTS: usize = 20;
+/// Points in the bent time of a scene, and its fastest speed either way.
+pub const MAX_BEND_KNOTS: usize = 200;
+pub const MAX_BEND_SPEED: f64 = 20.0;
 pub const MAX_BRANDS: usize = 20;
 pub const MAX_TEMPLATE_FIELDS: usize = 12;
 pub const MAX_MOVES: usize = 60;
@@ -116,6 +130,8 @@ pub const SOURCE_MAX_TEXT: usize = 8_000;
 pub const BOARD_MAX_SHOTS: usize = 60;
 pub const BOARD_MAX_WHAT: usize = 40;
 pub const BOARD_MAX_WHY: usize = 100;
+/// A shot's own move in words (move.own): what happens and what it is made of.
+pub const BOARD_MAX_OWN: usize = 200;
 pub const BOARD_MAX_CALLS: usize = 6;
 pub const BOARD_MAX_CALL: usize = 100;
 pub const BOARD_MAX_OPEN: usize = 3;

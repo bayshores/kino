@@ -6,9 +6,10 @@ Import a file first: `project {action:"import", file:"/absolute/path.m4a"}` answ
 
 - Sources: the person's files first, else kino's CC0 effects: `library {topic:"sounds", search:"whoosh"}`, then `project {action:"import", file:"sfx:<id>"}`.
 - Place each on an action the picture shows. `mediaStart` is when it plays (the action's frame, or 1-2 frames before a cut); give it `mediaSourceDuration` from the import.
-- library {topic:"sounds"} (no search) lists the cut's visible actions, a sound each; edit {ops:[{op:"place_sounds", at:["a2","a5"]}]} lands each on its frame, under the song by kind (impact 0 LU, whoosh 2, tap 5).
+- library {topic:"sounds", actions:true} lists the cut's visible actions, a sound each; edit {ops:[{op:"place_sounds", at:["a2","a5"]}]} lands each on its frame, under the song by kind (impact 0 LU, whoosh 2, tap 5).
 - `at:"all"`: each action on a song hit (3 frames; others listed), the song pumped under hits, swelled into the top one.
-- Past the limiter a new effect keeps its level; the song dips under it (8 dB at most, 0.2 s; receipt `peak:`). `under` ignores ducks.
+- Past the limiter a new effect comes down to the room the rest of the mix leaves at that moment (receipt `peak:`); the song is never cut for it. `under` ignores ducks.
+- A sound kino does not know is left out, the others are placed: the receipt names the nearest ids and the edit that places only the missing one.
 
 ```json
 {"op":"add_layer","layerType":"audio","name":"buzz","properties":{"src":"/api/media/<id>.mp3","mediaStart":3.2,"mediaSourceDuration":0.8,"volume":0.6}}
@@ -33,7 +34,7 @@ Import a file first: `project {action:"import", file:"/absolute/path.m4a"}` answ
 
 ## Sound: the mix line and its fix
 
-- `check {fix:"auto"}` measures each layer alone at a limiter place and turns down only the loudest cause (a hit, a loud word; within 1 dB a placed sound or clip goes before the song) by its own `xN`; a `keep_line` line keeps its level. A short clip is turned down whole, a long one dips only over the place (0.05 s Peak down / Peak up ramps); a layer whose volume moves there gets a dip that follows its curve.
+- `check {fix:"auto"}` measures each layer alone at a limiter place and turns down the sound effects over the song first (to half at most), and the song only by what is left; with no effect there, only the loudest cause (a loud word; within 1 dB a clip goes before the song) by its own `xN`; a `keep_line` line keeps its level. A short clip is turned down whole, a long one dips only over the place (0.05 s Peak down / Peak up ramps); a layer whose volume moves there gets a dip that follows its curve.
 - With `rules:[...]` the fix turns the mix down only when `"mix"` is among them (`rules:["mix"]` for the mix alone). The `mix fix:` line gives LUFS and true peak before and after and ends 'turned down at N of M places; left: K places, worst ...; clears the rest: <call>'. Send that call: it names `check {fix:"auto"}` only when a rerun reaches the worst place, else it is one edit that dips the song there only.
 - Plain check's mix line gives LUFS before the limiter and, in parentheses, after it (the file's level at `"off"`), and ends 'check {fix:"auto"} turns down N of M places; the rest: <edit>'.
 - A song comes down whole (one `update_layer` volume by the lowest factor any place needs) only when its limiter places cover over 50% of its heard time. Under that it is never lowered whole: its dips stay, dips that would churn (`volume_churn`) join into one, and places it cannot dip without churning are 'not applied' with their `xN`.

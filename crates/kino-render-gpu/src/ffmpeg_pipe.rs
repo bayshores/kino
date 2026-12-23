@@ -23,6 +23,25 @@ use serde_json::Value;
 
 use crate::{FfmpegPipeConfig, RenderError};
 
+/// The threads FFmpeg decodes and encodes with when nobody waits on each frame (an import, a
+/// search for cuts): the other cores stay free for the preview and the person's own programs.
+pub const BACKGROUND_THREADS: &str = "4";
+
+/// FFmpeg runs at low priority, so the preview and an export keep the fast cores.
+pub fn lower_priority(command: &mut Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: setpriority is async-signal-safe and changes only the new child process.
+        unsafe {
+            command.pre_exec(|| {
+                libc::setpriority(libc::PRIO_PROCESS as _, 0, 10);
+                Ok(())
+            });
+        }
+    }
+}
+
 /// Shared raw RGBA frame buffer used across export, look, GIF, ZIP, and shot-detection modules.
 /// Decouples these modules from `GpuCompositor` with zero circular dependencies.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -259,22 +278,22 @@ impl From<VideoQuality> for PipeQuality {
 impl PipeQuality {
     pub fn bitrate_scale(self) -> f64 {
         match self {
-            Self::Draft => 0.25,
-            Self::Small => 0.5,
-            Self::Standard => 1.0,
-            Self::High => 2.0,
+            Self::Small => 0.25,
+            Self::Draft | Self::Standard => 0.5,
+            Self::High => 1.0,
         }
     }
 }
 
-/// Bitrate (bits per second) for an MP4 at `width x height` and `quality`.
-pub fn video_bitrate(width: u32, height: u32, quality: PipeQuality) -> u64 {
-    let base = if width >= 720 && height >= 720 {
-        24_000_000.0
-    } else {
-        12_000_000.0
-    };
-    (base * quality.bitrate_scale()).round() as u64
+/// The bitrate (bits per second) an MP4 aims at: 28 Mbit/s for a final ("high") at 1080p30, more
+/// for a larger picture (79 at 4K) and for more frames a second (42 at 1080p60). Neither grows in
+/// step with the pixels: grain gets finer and frames get more alike. Film grain takes all of it,
+/// a flat picture less.
+pub fn video_bitrate(width: u32, height: u32, fps: f64, quality: PipeQuality) -> u64 {
+    let size = f64::from(width) * f64::from(height) / (1920.0 * 1080.0);
+    let rate = (fps / 30.0).max(1.0);
+    let high = (28_000_000.0 * size.powf(0.75) * rate.powf(0.585)).max(6_000_000.0);
+    (high * quality.bitrate_scale()).round() as u64
 }
 
 /// Format an `f64` or `FrameRate` as an FFmpeg `-framerate` string (exact rational for NTSC).
@@ -316,6 +335,64 @@ impl AudioMuxInput {
         args.push(self.path.to_string_lossy().into_owned());
         args
     }
+
+    fn lossy_codec_args(&self, codec: &str) -> Vec<String> {
+        let rate = format!("{}k", self.bitrate_kbps.max(64));
+        ["-c:a", codec, "-ar", "48000", "-ac", "2", "-b:a", &rate]
+            .map(str::to_string)
+            .to_vec()
+    }
+}
+
+/// Writes the sound of a finished mp4 or webm again, `gain_db` louder or quieter, from the file it
+/// was encoded from. The video stream is copied, so no frame is encoded again.
+pub fn encode_sound_again(
+    config: &FfmpegPipeConfig,
+    video: &Path,
+    format: PipeVideoFormat,
+    audio: &AudioMuxInput,
+    duration_secs: f64,
+    gain_db: f64,
+) -> Result<(), RenderError> {
+    let (codec, container) = match format {
+        PipeVideoFormat::Mp4 => ("aac", "mp4"),
+        PipeVideoFormat::Webm => ("libopus", "webm"),
+        PipeVideoFormat::Mov | PipeVideoFormat::Apng => {
+            return Err(RenderError::Render(
+                "only an mp4 or a webm has its sound encoded again".to_string(),
+            ));
+        }
+    };
+    let beside = video.with_extension(format!("sound.{container}"));
+    let mut command = Command::new(&config.ffmpeg_path);
+    command
+        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"])
+        .arg(video)
+        .args(audio.input_args())
+        .args(["-t", &format!("{duration_secs:.6}")])
+        .args(["-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy"])
+        .args(["-af", &format!("volume={gain_db:.3}dB")])
+        .args(audio.lossy_codec_args(codec));
+    if container == "mp4" {
+        command.args(["-movflags", "+faststart"]);
+    }
+    let ran = command
+        .args(["-f", container])
+        .arg(&beside)
+        .stdin(Stdio::null())
+        .output();
+    let why = match ran {
+        Ok(out) if out.status.success() => match fs::rename(&beside, video) {
+            Ok(()) => return Ok(()),
+            Err(e) => e.to_string(),
+        },
+        Ok(out) => ffmpeg_reason(&String::from_utf8_lossy(&out.stderr), None).to_string(),
+        Err(e) => e.to_string(),
+    };
+    let _ = fs::remove_file(&beside);
+    Err(RenderError::Render(format!(
+        "the sound could not be written again: {why}"
+    )))
 }
 
 /// Full specification for a streaming raw-RGBA `ffmpeg` encode.
@@ -329,6 +406,8 @@ pub struct PipeEncodeSpec {
     pub mp4_codec: Mp4CodecChoice,
     pub mp4_profile: String,
     pub quality: PipeQuality,
+    /// The MP4 bitrate asked for, in bits per second: used instead of what `quality` gives.
+    pub bitrate: Option<u64>,
     pub transparent: bool,
     pub loop_playback: bool,
     pub audio: Option<AudioMuxInput>,
@@ -353,6 +432,7 @@ impl PipeEncodeSpec {
             mp4_codec: Mp4CodecChoice::Auto,
             mp4_profile: "high".to_string(),
             quality: PipeQuality::Standard,
+            bitrate: None,
             transparent: false,
             loop_playback: true,
             audio: None,
@@ -538,7 +618,8 @@ pub fn build_pipe_encode_args(
             let encoder = spec
                 .mp4_codec
                 .ffmpeg_encoder_name(config.prefer_videotoolbox);
-            let bitrate = video_bitrate(spec.width, spec.height, spec.quality);
+            let bitrate = (spec.bitrate)
+                .unwrap_or_else(|| video_bitrate(spec.width, spec.height, spec.fps, spec.quality));
             args.extend(["-c:v".to_string(), encoder.to_string()]);
             match encoder {
                 "h264_videotoolbox" => {
@@ -646,16 +727,7 @@ pub fn build_pipe_encode_args(
                 args.extend(["-g".to_string(), gop.max(1).to_string()]);
             }
             if let Some(audio) = &spec.audio {
-                args.extend([
-                    "-c:a".to_string(),
-                    "aac".to_string(),
-                    "-ar".to_string(),
-                    "48000".to_string(),
-                    "-ac".to_string(),
-                    "2".to_string(),
-                    "-b:a".to_string(),
-                    format!("{}k", audio.bitrate_kbps.max(64)),
-                ]);
+                args.extend(audio.lossy_codec_args("aac"));
             }
             args.extend([
                 "-movflags".to_string(),
@@ -681,16 +753,7 @@ pub fn build_pipe_encode_args(
                 if spec.fast_preset { "6" } else { "4" }.to_string(),
             ]);
             if let Some(audio) = &spec.audio {
-                args.extend([
-                    "-c:a".to_string(),
-                    "libopus".to_string(),
-                    "-ar".to_string(),
-                    "48000".to_string(),
-                    "-ac".to_string(),
-                    "2".to_string(),
-                    "-b:a".to_string(),
-                    format!("{}k", audio.bitrate_kbps.max(64)),
-                ]);
+                args.extend(audio.lossy_codec_args("libopus"));
             }
             args.extend(["-f".to_string(), "webm".to_string()]);
         }
@@ -1214,7 +1277,39 @@ pub struct MediaProbe {
     pub format_name: Option<String>,
     pub size_bytes: Option<u64>,
     pub bit_rate: Option<u64>,
+    /// The camera or phone that recorded the file, when it says so: "Apple iPhone 15".
+    #[serde(default)]
+    pub camera: Option<String>,
 }
+
+impl MediaProbe {
+    /// The decoder to name before `-i` so a see-through picture stays see-through: FFmpeg's own
+    /// VP8 and VP9 decoders drop the alpha channel.
+    pub fn alpha_decoder(&self) -> Option<&'static str> {
+        match self.video_codec.as_deref().filter(|_| self.has_alpha)? {
+            "vp9" => Some("libvpx-vp9"),
+            "vp8" => Some("libvpx"),
+            _ => None,
+        }
+    }
+}
+
+/// Whether an HEVC picture is see-through. Its alpha is a second layer that the stream facts leave
+/// out, so the first decoded frame tells.
+pub fn hevc_has_alpha(config: &FfmpegPipeConfig, path: &Path) -> bool {
+    Command::new(&config.ffprobe_path)
+        .args(["-v", "error", "-select_streams", "v:0"])
+        .args(["-read_intervals", "%+#1", "-show_entries", "frame=pix_fmt"])
+        .args(["-of", "csv=p=0"])
+        .arg(path)
+        .stdin(Stdio::null())
+        .output()
+        .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).starts_with("yuva"))
+}
+
+/// Starts the comment of a file whose frames are sparse (a cut-out of a part of a long clip):
+/// the frame rate it plays at follows.
+pub const FRAME_RATE_TAG: &str = "kino-frame-rate=";
 
 /// Probe media container and stream metadata with `ffprobe`.
 pub fn probe_media(
@@ -1254,6 +1349,7 @@ pub fn probe_media(
         .map_err(|e| RenderError::Render(format!("invalid ffprobe JSON: {e}")))?;
 
     let mut probe = MediaProbe::default();
+    let mut own_rate = None;
     if let Some(fmt) = json.get("format") {
         probe.format_name = fmt
             .get("format_name")
@@ -1262,6 +1358,18 @@ pub fn probe_media(
         probe.duration_secs = parse_json_f64(fmt.get("duration"));
         probe.size_bytes = parse_json_u64(fmt.get("size"));
         probe.bit_rate = parse_json_u64(fmt.get("bit_rate"));
+        let tag = |key: &str| fmt["tags"][key].as_str().map(str::trim).unwrap_or_default();
+        let camera = format!(
+            "{} {}",
+            tag("com.apple.quicktime.make"),
+            tag("com.apple.quicktime.model")
+        );
+        let camera: String = camera.trim().chars().take(80).collect();
+        probe.camera = (!camera.is_empty()).then_some(camera);
+        own_rate = tag("comment")
+            .strip_prefix(FRAME_RATE_TAG)
+            .and_then(|rate| rate.parse::<f64>().ok())
+            .filter(|rate| *rate > 0.0);
     }
     if probe.size_bytes.is_none() {
         probe.size_bytes = fs::metadata(path).ok().map(|m| m.len());
@@ -1333,10 +1441,13 @@ pub fn probe_media(
                                 || f.contains("bgra")
                                 || f.contains("abgr")
                         });
-                    probe.fps = stream
-                        .get("avg_frame_rate")
-                        .and_then(Value::as_str)
-                        .and_then(parse_fraction)
+                    probe.fps = own_rate
+                        .or_else(|| {
+                            stream
+                                .get("avg_frame_rate")
+                                .and_then(Value::as_str)
+                                .and_then(parse_fraction)
+                        })
                         .or_else(|| {
                             stream
                                 .get("r_frame_rate")
@@ -3519,6 +3630,23 @@ mod tests {
         .unwrap();
         assert!(audit.ok, "audit failed: {audit:?}");
         assert_eq!(audit.decoded_frame_count, n_frames);
+    }
+
+    #[test]
+    fn a_final_aims_at_28_mbit_and_more_for_4k_and_60_frames() {
+        let mbit = |w, h, fps, quality| video_bitrate(w, h, fps, quality) / 1_000_000;
+        assert_eq!(mbit(1920, 1080, 30.0, PipeQuality::High), 28);
+        assert_eq!(mbit(1080, 1920, 24.0, PipeQuality::High), 28);
+        assert_eq!(mbit(1920, 1080, 60.0, PipeQuality::High), 42);
+        assert_eq!(mbit(3840, 2160, 30.0, PipeQuality::High), 79);
+        assert_eq!(mbit(1920, 1080, 30.0, PipeQuality::Standard), 14);
+
+        // A bitrate the call named is used as it is.
+        let mut spec = PipeEncodeSpec::mp4(1920, 1080, 30.0, "/tmp/out.mp4");
+        spec.bitrate = Some(40_000_000);
+        let args = build_pipe_encode_args(&FfmpegPipeConfig::default(), &spec).unwrap();
+        let at = args.iter().position(|arg| arg == "-b:v").unwrap();
+        assert_eq!(args[at + 1], "40000000");
     }
 
     #[test]

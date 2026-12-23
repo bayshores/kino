@@ -9,8 +9,8 @@ use kino_anim::{
     volume_at,
 };
 use kino_schema::{
-    AnimatedValues, Animation, Cue, CueKind, Document, EasingSpec, Layer, LayerType, MediaFreeze,
-    Scene, TimedAnimation, VisibilityAnimation, create_layer,
+    AnimatedValues, Animation, Cue, CueKind, Document, EasingSpec, Layer, LayerRole, LayerType,
+    MediaFreeze, Scene, TimedAnimation, VisibilityAnimation, create_layer,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -600,6 +600,17 @@ fn chain_drawn_at(chain: &[&Layer], time: f64) -> bool {
         if !item.visible {
             return false;
         }
+        // Sound goes by the scene's own clock, whatever bends time for the picture.
+        let straight;
+        let item = if item.time_bends.is_empty() {
+            item
+        } else {
+            straight = Layer {
+                time_bends: Vec::new(),
+                ..(*item).clone()
+            };
+            &straight
+        };
         evaluate_layer(item, time, &ctx).is_ok_and(|l| l.visible)
     })
 }
@@ -669,7 +680,8 @@ pub fn hidden_spans(layers: &[Layer], layer: &Layer, start: f64, end: f64) -> Ve
     spans
 }
 
-/// True when the layer and every group around it have `visible == true`.
+/// True when the layer and every group around it have `visible == true`. A clip that is not only
+/// feeds a program: its start and end are no cut of the film.
 pub fn shown_with_groups(layers: &[Layer], layer: &Layer) -> bool {
     layer_chain(layers, layer).iter().all(|item| item.visible)
 }
@@ -991,7 +1003,66 @@ pub fn churn_run(layer: &Layer, scene: &Scene) -> Option<Vec<VolumeTurn>> {
     worst
 }
 
-/// Whether `layer` is a music/bed layer in `scene`.
+/// Words in a sound layer's name that say what it is.
+const MUSIC_WORDS: [&str; 9] = [
+    "music",
+    "song",
+    "soundtrack",
+    "bgm",
+    "instrumental",
+    "score",
+    "tune",
+    "theme",
+    "melody",
+];
+const EFFECT_WORDS: [&str; 7] = [
+    "sfx", "foley", "ambience", "ambient", "atmos", "effect", "effects",
+];
+
+/// Whether a sound layer says it is music (`Some(true)`) or an effect (`Some(false)`): by its
+/// role `music` or `sfx`, else by the `sfx-` id kino gives the effects it places, else by a word
+/// in its name.
+pub fn told_music(layer: &Layer) -> Option<bool> {
+    match layer.role {
+        Some(LayerRole::Music) => return Some(true),
+        Some(LayerRole::Sfx) => return Some(false),
+        _ => {}
+    }
+    if layer.id.starts_with("sfx-") {
+        return Some(false);
+    }
+    let named = |words: &[&str]| {
+        layer
+            .name
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|part| words.iter().any(|word| part.eq_ignore_ascii_case(word)))
+    };
+    if named(&MUSIC_WORDS) {
+        return Some(true);
+    }
+    named(&EFFECT_WORDS).then_some(false)
+}
+
+/// Whether make_sound wrote the layer's sound. It is an effect until the layer says it is music.
+pub fn made_sound(layer: &Layer) -> bool {
+    layer.extra.contains_key("soundCode")
+}
+
+/// Whether a sound is an effect, not a song: it says so, or make_sound wrote it and nothing says
+/// it is music. A steady beat or a saved song shape does not make it a song.
+pub fn is_effect(layer: &Layer) -> bool {
+    told_music(layer).map_or_else(|| made_sound(layer), |music| !music)
+}
+
+/// Whether a layer's role says it is an effect, so nobody is listened for in it.
+pub fn only_effects(layer: &Layer) -> bool {
+    layer.role == Some(LayerRole::Sfx)
+}
+
+/// Whether `layer` is music in `scene`, the one answer every rule and report uses: what the layer
+/// says ([`told_music`]), else `is_music` (its file has a steady beat, or is a found song), else a
+/// long sound without words. A sound written by make_sound is an effect until it says it is music:
+/// steps, bites and ticks keep a steady beat too.
 pub fn is_music_layer(
     layer: &Layer,
     scene: &Scene,
@@ -1001,7 +1072,10 @@ pub fn is_music_layer(
     if layer.layer_type != LayerType::Audio || layer.src.is_empty() || !layer_enabled(layer) {
         return false;
     }
-    if is_music == Some(true) {
+    if is_effect(layer) {
+        return false;
+    }
+    if told_music(layer) == Some(true) || is_music == Some(true) {
         return true;
     }
     if has_words {

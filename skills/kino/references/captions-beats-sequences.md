@@ -87,7 +87,8 @@ Contents: Captions · Type by job · Beats and cues · Sequences
   plays them in order: `cut` (default), `crossfade`, `push`, `wipe`, `zoom`, `whip` (a push smeared
   by a directional blur) or `spin` (a turn under a spin blur), 0.5 s by default. Each takes `ease`;
   wipe `softness` and `shape` (radial, iris, clock...; not in Lottie), zoom `amount`, whip `blur`,
-  spin `turn` and `blur` (library topic sequences). Render the sequence scene. Parts stay editable;
+  spin `turn` and `blur` (library topic sequences). `program` runs your own `code` with `params`
+  between the scenes (programs reference). Render the sequence scene. Parts stay editable;
   the sequence follows them.
 
 ```json

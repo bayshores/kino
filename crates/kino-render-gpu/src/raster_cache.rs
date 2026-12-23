@@ -2,6 +2,7 @@
 //! `usvg` + `resvg`, `kino-text`, `image`), and pluggable `ExternalLayerSource` trait for
 //! `AVFoundation` video frames and `kino-script-host` Three.js/`.riv` raw RGBA frames.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -19,7 +20,7 @@ use kino_geom::shapes::{
     EllipseSpec, RectangleSpec, StarSpec, ellipse_contours, rectangle_contours, star_contours,
 };
 use kino_schema::{FillRule, Gradient, GradientType, Paint, StrokeAlign, StrokeCap, StrokeJoin};
-use kino_text::{ColorGlyphData, FontRegistry, FontSpec, TextLayoutInput};
+use kino_text::{ColorGlyphData, FontRegistry, FontSpec, ShapedText, TextLayoutInput};
 use lru::LruCache;
 use serde_json::Value;
 use tiny_skia::{
@@ -29,11 +30,15 @@ use tiny_skia::{
 };
 
 use crate::RenderError;
+use crate::text_hash::{hash_json, hash_text};
 
 /// Default maximum GPU texture entries kept in `RasterCache`.
 pub const DEFAULT_CACHE_MAX_ENTRIES: usize = 256;
 /// Default maximum GPU texture byte budget (128 MiB).
 pub const DEFAULT_CACHE_MAX_BYTES: usize = 128 * 1024 * 1024;
+/// How many times that limit the drawings of the last two frames may take: a place made of large
+/// panels needs more for one frame, and drops nothing it is about to draw again.
+const FRAME_LIMITS: usize = 4;
 /// Maximum single rasterized layer texture side in pixels.
 pub const MAX_LAYER_TEXTURE_DIM: u32 = 4096;
 
@@ -74,6 +79,40 @@ pub struct LineArtDrawing {
     pub content_hash: u64,
 }
 
+/// What a scene's music does at one moment, for programs (`bass`, `hit`, `beat`, `band(i)`).
+/// Levels are 0..1 against the loudest parts of this scene's own sound.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MusicFrame {
+    pub bass: f32,
+    pub mids: f32,
+    pub treble: f32,
+    pub loud: f32,
+    /// 1 on an onset, then falling.
+    pub hit: f32,
+    /// 0..1 since the last beat and the last bar; both stay 1 while no beat is known.
+    pub beat: f32,
+    pub bar: f32,
+    /// The beat's number; a bar starts where it divides by 4.
+    pub beats: f32,
+    /// Eight bands, lowest first.
+    pub bands: [f32; 8],
+}
+
+impl MusicFrame {
+    /// Silence, with the last beat long gone.
+    pub const REST: Self = Self {
+        bass: 0.0,
+        mids: 0.0,
+        treble: 0.0,
+        loud: 0.0,
+        hit: 0.0,
+        beat: 1.0,
+        bar: 1.0,
+        beats: 0.0,
+        bands: [0.0; 8],
+    };
+}
+
 /// Pluggable frame source for `Video`, `Image`, and `Script` layers.
 ///
 /// `kino-platform` implements this to stream `AVFoundation` video frames and `kino-script-host`
@@ -82,6 +121,12 @@ pub trait ExternalLayerSource: Send + Sync {
     /// Supplies the line art drawing a traced path layer shows at its clip's `source_time`.
     fn line_art(&self, _src: &str, _source_time: f64) -> Option<LineArtDrawing> {
         None
+    }
+
+    /// A 3D model file baked for programs (`//! model bust`), with a number that changes when the
+    /// file does.
+    fn model(&self, _src: &str) -> Result<(u64, Arc<crate::model_bake::BakedModel>), String> {
+        Err("3D models need the project's files".into())
     }
 
     /// Supplies a raw RGBA frame for a `Video` layer at its evaluated `source_time` (seconds).
@@ -114,9 +159,19 @@ pub trait ExternalLayerSource: Send + Sync {
         None
     }
 
+    /// The measured depth of a layer's own picture, for programs (`depth(uv)`): never a guess.
+    fn depth_map(&self, layer_id: &str, time: f64) -> Option<ExternalDepthFrame> {
+        self.depth_frame(Some(layer_id), time)
+    }
+
     /// Supplies an optional normalized depth sidecar frame (`0.0` = near, `1.0` = far)
     /// for a footage layer (`media_layer_id`) or the active scene (`None`).
     fn depth_frame(&self, _media_layer_id: Option<&str>, _time: f64) -> Option<ExternalDepthFrame> {
+        None
+    }
+
+    /// The music of a scene at its own `time` (seconds), or `None` when this source hears none.
+    fn music(&self, _scene_id: &str, _time: f64) -> Option<MusicFrame> {
         None
     }
 }
@@ -143,6 +198,7 @@ pub struct MemoryLayerSource {
     svgs: HashMap<String, String>,
     video_frames: HashMap<String, Vec<ExternalRgbaFrame>>,
     depth_frames: HashMap<Option<String>, ExternalDepthFrame>,
+    music: Option<fn(f64) -> MusicFrame>,
 }
 
 impl MemoryLayerSource {
@@ -189,9 +245,18 @@ impl MemoryLayerSource {
     ) {
         self.depth_frames.insert(media_layer_id, frame);
     }
+
+    /// Every scene's music as a function of its time.
+    pub fn set_music(&mut self, music: fn(f64) -> MusicFrame) {
+        self.music = Some(music);
+    }
 }
 
 impl ExternalLayerSource for MemoryLayerSource {
+    fn music(&self, _scene_id: &str, time: f64) -> Option<MusicFrame> {
+        self.music.map(|music| music(time))
+    }
+
     fn video_frame(
         &self,
         _layer_id: &str,
@@ -322,22 +387,21 @@ pub struct CachedLayerTexture {
     pub scale: f32,
     pub premultiplied: bool,
     pub bytes: usize,
+    /// The frame that drew it last.
+    frame: u64,
 }
 
-/// Key for bounded LRU layer texture caching: `(layer_id, eval_hash)`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct LayerCacheKey {
-    pub layer_id: String,
-    pub eval_hash: u64,
-}
-
-/// Bounded LRU GPU texture cache keyed by `(layer_id, eval_hash)`.
+/// Bounded LRU GPU texture cache keyed by what is drawn (`compute_eval_hash`), so equal layers
+/// share one drawing.
 pub struct RasterCache {
-    entries: LruCache<LayerCacheKey, CachedLayerTexture>,
+    entries: LruCache<u64, CachedLayerTexture>,
     current_bytes: usize,
     max_bytes: usize,
+    frame: u64,
     pub hits: u64,
     pub misses: u64,
+    /// Clips, pictures and scripts that had no frame to give when they were drawn.
+    pub missing: u64,
 }
 
 impl RasterCache {
@@ -347,9 +411,16 @@ impl RasterCache {
             entries: LruCache::new(cap),
             current_bytes: 0,
             max_bytes: max_bytes.max(1024 * 1024),
+            frame: 0,
             hits: 0,
             misses: 0,
+            missing: 0,
         }
+    }
+
+    /// A new frame begins: what the one before it drew stays for this one.
+    pub fn start_frame(&mut self) {
+        self.frame += 1;
     }
 
     pub fn current_bytes(&self) -> usize {
@@ -373,34 +444,23 @@ impl RasterCache {
     /// rasterized texture (shape geometry, fill, stroke, shadows, text, media frame, scale).
     pub fn compute_eval_hash(node: &RenderNode, raster_scale: f32, external_hash: u64) -> u64 {
         let mut h = DefaultHasher::new();
-        node.id.hash(&mut h);
         (raster_scale * 100.0).round().to_bits().hash(&mut h);
         node.transform.width.to_bits().hash(&mut h);
         node.transform.height.to_bits().hash(&mut h);
         node.fill_enabled.hash(&mut h);
-        if let Ok(s) = serde_json::to_string(&node.fill) {
-            s.hash(&mut h);
-        }
-        if let Ok(s) = serde_json::to_string(&node.stroke) {
-            s.hash(&mut h);
-        }
+        hash_json(&node.fill, &mut h);
+        hash_json(&node.stroke, &mut h);
         node.stroke_width.to_bits().hash(&mut h);
         node.stroke_align.hash(&mut h);
-        if let Ok(s) = serde_json::to_string(&node.strokes) {
-            s.hash(&mut h);
+        hash_json(&node.strokes, &mut h);
+        hash_json(&node.shadow, &mut h);
+        hash_json(&node.shadows, &mut h);
+        if let RenderNodeKind::Text(text) = &node.kind {
+            hash_text(text, &mut h);
+        } else {
+            hash_json(&node.kind, &mut h);
         }
-        if let Ok(s) = serde_json::to_string(&node.shadow) {
-            s.hash(&mut h);
-        }
-        if let Ok(s) = serde_json::to_string(&node.shadows) {
-            s.hash(&mut h);
-        }
-        if let Ok(s) = serde_json::to_string(&node.kind) {
-            s.hash(&mut h);
-        }
-        if let Ok(s) = serde_json::to_string(&node.extra) {
-            s.hash(&mut h);
-        }
+        hash_json(&node.extra, &mut h);
         external_hash.hash(&mut h);
         h.finish()
     }
@@ -419,6 +479,16 @@ impl RasterCache {
     ) -> Result<&CachedLayerTexture, RenderError> {
         // Resolve any external RGBA source first so its content_hash participates in cache keying.
         let ext_frame = fetch_external_frame(node, raster_scale, external, time);
+        if ext_frame.is_none()
+            && matches!(
+                node.kind,
+                RenderNodeKind::Video { .. }
+                    | RenderNodeKind::Image { .. }
+                    | RenderNodeKind::Script { .. }
+            )
+        {
+            self.missing += 1;
+        }
         // Traced line art: the drawing its clip shows now. Only the drawing's tag goes into the
         // key, so a held drawing (on twos) is a cache hit and its path is read only on a miss.
         let drawing = node
@@ -430,13 +500,11 @@ impl RasterCache {
             .map(|f| f.content_hash)
             .or(drawing.as_ref().map(|d| d.content_hash))
             .unwrap_or(0);
-        let key = LayerCacheKey {
-            layer_id: node.id.clone(),
-            eval_hash: Self::compute_eval_hash(node, raster_scale, ext_hash),
-        };
+        let key = Self::compute_eval_hash(node, raster_scale, ext_hash);
 
-        if self.entries.contains(&key) {
+        if let Some(entry) = self.entries.get_mut(&key) {
             self.hits += 1;
+            entry.frame = self.frame;
             return Ok(self.entries.get(&key).expect("present"));
         }
 
@@ -450,15 +518,21 @@ impl RasterCache {
             None => node,
         };
         let raster = rasterize_node(node, raster_scale, fonts, ext_frame)?;
-        let entry = upload_raster_to_gpu(device, queue, &node.id, raster);
+        let entry = upload_raster_to_gpu(device, queue, &node.id, raster, self.frame);
         let entry_bytes = entry.bytes;
 
-        while self.current_bytes + entry_bytes > self.max_bytes && !self.entries.is_empty() {
+        while let Some((_, oldest)) = self.entries.peek_lru() {
+            let needed = self.current_bytes + entry_bytes;
+            let in_use = oldest.frame + 1 >= self.frame;
+            let most = self.max_bytes * if in_use { FRAME_LIMITS } else { 1 };
+            if needed <= most {
+                break;
+            }
             if let Some((_, evicted)) = self.entries.pop_lru() {
                 self.current_bytes = self.current_bytes.saturating_sub(evicted.bytes);
             }
         }
-        if let Some((_, replaced)) = self.entries.push(key.clone(), entry) {
+        if let Some((_, replaced)) = self.entries.push(key, entry) {
             self.current_bytes = self.current_bytes.saturating_sub(replaced.bytes);
         }
         self.current_bytes += entry_bytes;
@@ -553,6 +627,7 @@ fn upload_raster_to_gpu(
     queue: &wgpu::Queue,
     label: &str,
     raster: RasterizedLayer,
+    frame: u64,
 ) -> CachedLayerTexture {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
@@ -600,6 +675,7 @@ fn upload_raster_to_gpu(
         scale: raster.scale,
         premultiplied: raster.premultiplied,
         bytes,
+        frame,
     }
 }
 
@@ -669,9 +745,12 @@ fn modifier_config(node: &RenderNode) -> Option<(ShapeModifierConfig, f64)> {
     Some((config, time))
 }
 
-fn compute_layer_padding(node: &RenderNode) -> (f32, f32) {
-    let mut pad_x = 2.0_f32;
-    let mut pad_y = 2.0_f32;
+/// The empty border, in scene pixels, around a layer that draws nothing outside its box.
+pub(crate) const PLAIN_PAD: f32 = 2.0;
+
+fn compute_layer_padding(node: &RenderNode, fonts: Option<&FontRegistry>) -> (f32, f32) {
+    let mut pad_x = PLAIN_PAD;
+    let mut pad_y = PLAIN_PAD;
 
     let max_sw = node
         .strokes
@@ -744,29 +823,28 @@ fn compute_layer_padding(node: &RenderNode) -> (f32, f32) {
                 }
             }
         }
-        pad_x = pad_x.min(1200.0);
-        pad_y = pad_y.min(1200.0);
+        pad_x = pad_x.min(MOST_TEXT_PAD);
+        pad_y = pad_y.min(MOST_TEXT_PAD);
     }
-    // Text-on-path (`arc`, `wave`, `circle`, `bezier`) can curve glyphs beyond the resting box.
+    // Letters reach past their box when lines are set tight, a font is tall or a path bends them.
     if let RenderNodeKind::Text(text_data) = &node.kind
-        && let Some(ref tp) = text_data.text_path
+        && text_data.units.is_empty()
     {
         let local_w = node.transform.width.max(1.0);
         let local_h = node.transform.height.max(1.0);
-        if let Some(ref shaped) = text_data.shaped {
+        if let Some(shaped) = text_layout(text_data, node, fonts) {
             let stroke_margin = node
                 .strokes
                 .iter()
                 .map(|s| s.width)
                 .fold(node.stroke_width, f64::max)
-                + 8.0;
+                + 2.0;
             for line in &shaped.lines {
                 for g in &line.glyphs {
                     if g.hidden {
                         continue;
                     }
-                    let placed = kino_text::outline::place_glyph_outline(g);
-                    if let Some(ink) = placed.ink_box {
+                    if let Some(ink) = kino_text::outline::placed_ink(g) {
                         let x0 = line.x + ink.x - stroke_margin;
                         let y0 = line.y + ink.y - stroke_margin;
                         let x1 = line.x + ink.x + ink.width + stroke_margin;
@@ -787,14 +865,65 @@ fn compute_layer_padding(node: &RenderNode) -> (f32, f32) {
                 }
             }
         } else {
-            let reach = (tp.amplitude.abs() + text_data.font_size * 2.0) as f32;
+            let bend = (text_data.text_path.as_ref())
+                .map_or(0.0, |path| path.amplitude.abs() + text_data.font_size * 1.5);
+            let reach = (bend + text_data.font_size * 0.5) as f32;
             pad_x = pad_x.max(reach);
             pad_y = pad_y.max(reach);
         }
-        pad_x = pad_x.min(1200.0);
-        pad_y = pad_y.min(1200.0);
+        pad_x = pad_x.min(MOST_TEXT_PAD);
+        pad_y = pad_y.min(MOST_TEXT_PAD);
     }
     (pad_x, pad_y)
+}
+
+/// The most that letters reach past their box.
+const MOST_TEXT_PAD: f32 = 1200.0;
+
+/// The box around everything the layer's texture can hold (its own pixels: left, top, width,
+/// height). Letters are not measured for it, so theirs is as wide as can be.
+pub(crate) fn reach_of(node: &RenderNode, raster_scale: f32) -> [f64; 4] {
+    let letters = matches!(&node.kind, RenderNodeKind::Text(text) if text.units.is_empty());
+    let (pad_x, pad_y) = if letters {
+        (MOST_TEXT_PAD, MOST_TEXT_PAD)
+    } else {
+        compute_layer_padding(node, None)
+    };
+    let width = node.transform.width.max(1.0) as f32 + 2.0 * pad_x;
+    let height = node.transform.height.max(1.0) as f32 + 2.0 * pad_y;
+    // The texture ends on a whole pixel.
+    let scale = raster_scale
+        .clamp(0.1, 4.0)
+        .min(most_texture_dim(raster_scale) as f32 / width.max(height));
+    let more = 1.0 / scale;
+    [-pad_x, -pad_y, width + more, height + more].map(f64::from)
+}
+
+/// The longest side of a layer's texture. Only a layer that a program goes close to is drawn at
+/// more than twice the canvas's own detail.
+fn most_texture_dim(raster_scale: f32) -> u32 {
+    if raster_scale > 2.0 {
+        MAX_LAYER_TEXTURE_DIM * 3 / 2
+    } else {
+        MAX_LAYER_TEXTURE_DIM
+    }
+}
+
+/// The empty edge around a layer's box (in its own units) and the pixels per unit it is drawn at.
+pub(crate) fn raster_grid(
+    node: &RenderNode,
+    raster_scale: f32,
+    fonts: Option<&FontRegistry>,
+) -> (f32, f32, f32) {
+    let (pad_x, pad_y) = compute_layer_padding(node, fonts);
+    let total_w = node.transform.width.max(1.0) as f32 + 2.0 * pad_x;
+    let total_h = node.transform.height.max(1.0) as f32 + 2.0 * pad_y;
+    let most = most_texture_dim(raster_scale) as f32;
+    let scale = raster_scale
+        .clamp(0.1, 4.0)
+        .min(most / total_w.max(1.0))
+        .min(most / total_h.max(1.0));
+    (pad_x, pad_y, scale)
 }
 
 fn rasterize_node(
@@ -805,24 +934,12 @@ fn rasterize_node(
 ) -> Result<RasterizedLayer, RenderError> {
     let local_w = node.transform.width.max(1.0) as f32;
     let local_h = node.transform.height.max(1.0) as f32;
-    let (pad_x, pad_y) = compute_layer_padding(node);
-
-    // Clamp raster scale so the texture never exceeds MAX_LAYER_TEXTURE_DIM.
+    let (pad_x, pad_y, scale) = raster_grid(node, raster_scale, fonts);
     let total_w = local_w + 2.0 * pad_x;
     let total_h = local_h + 2.0 * pad_y;
-    let max_scale_x = MAX_LAYER_TEXTURE_DIM as f32 / total_w.max(1.0);
-    let max_scale_y = MAX_LAYER_TEXTURE_DIM as f32 / total_h.max(1.0);
-    let scale = raster_scale
-        .clamp(0.1, 4.0)
-        .min(max_scale_x)
-        .min(max_scale_y);
-
-    let px_w = (total_w * scale)
-        .ceil()
-        .clamp(1.0, MAX_LAYER_TEXTURE_DIM as f32) as u32;
-    let px_h = (total_h * scale)
-        .ceil()
-        .clamp(1.0, MAX_LAYER_TEXTURE_DIM as f32) as u32;
+    let most = most_texture_dim(raster_scale) as f32;
+    let px_w = (total_w * scale).ceil().clamp(1.0, most) as u32;
+    let px_h = (total_h * scale).ceil().clamp(1.0, most) as u32;
 
     // Fast path for external RGBA media without rounded clip or shadows.
     if let Some(ext) = external {
@@ -1002,7 +1119,7 @@ fn rasterize_node(
     }
 
     // Apply single & stacked drop shadows behind the rasterized content.
-    let final_pixmap = apply_drop_shadows(&content, node, scale);
+    let final_pixmap = apply_drop_shadows(content, node, scale);
 
     Ok(RasterizedLayer {
         width: px_w,
@@ -1081,7 +1198,7 @@ fn rasterize_media_with_decorations(
         );
     }
 
-    let final_pixmap = apply_drop_shadows(&canvas, node, scale);
+    let final_pixmap = apply_drop_shadows(canvas, node, scale);
     Ok(RasterizedLayer {
         width: px_w,
         height: px_h,
@@ -1521,9 +1638,8 @@ fn draw_glyph_slice(
         if glyph.outline.contours.is_empty() {
             continue;
         }
-        let placed = kino_text::outline::place_glyph_outline(glyph);
         let mut pb = PathBuilder::new();
-        for c in &placed.contours {
+        for c in &kino_text::outline::placed_contours(glyph) {
             pb.move_to(c.start[0] as f32, c.start[1] as f32);
             for seg in &c.segments {
                 pb.cubic_to(
@@ -1649,7 +1765,7 @@ fn build_unit_clip_mask(
     combined
 }
 
-fn draw_text_units(
+pub(crate) fn draw_text_units(
     pixmap: &mut Pixmap,
     units: &[kino_anim::RenderTextUnit],
     xf: Transform,
@@ -1790,6 +1906,38 @@ fn draw_text_units(
     }
 }
 
+/// Where a text layer's glyphs sit: the layout it came with, or a new one.
+pub(crate) fn text_layout<'a>(
+    text_data: &'a kino_anim::RenderTextData,
+    node: &RenderNode,
+    fonts: Option<&FontRegistry>,
+) -> Option<Cow<'a, ShapedText>> {
+    if let Some(shaped) = &text_data.shaped {
+        return Some(Cow::Borrowed(shaped));
+    }
+    let input = text_data
+        .layout_input
+        .clone()
+        .unwrap_or_else(|| TextLayoutInput {
+            text: text_data.text.clone(),
+            font: FontSpec {
+                family: text_data.font_family.clone(),
+                source: (!text_data.font_source.is_empty()).then(|| text_data.font_source.clone()),
+                weight: text_data.font_weight,
+                ..Default::default()
+            },
+            font_size: text_data.font_size,
+            width: node.transform.width,
+            height: node.transform.height,
+            letter_spacing: text_data.letter_spacing,
+            line_height: Some(text_data.line_height),
+            ..Default::default()
+        });
+    kino_text::layout_text_with_path(&input, text_data.text_path.as_ref(), fonts?)
+        .ok()
+        .map(Cow::Owned)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_text_layer(
     pixmap: &mut Pixmap,
@@ -1806,38 +1954,7 @@ fn draw_text_layer(
         return;
     }
 
-    let owned_shaped;
-    let shaped = if let Some(s) = &text_data.shaped {
-        s
-    } else if let Some(reg) = fonts {
-        let input = if let Some(full) = &text_data.layout_input {
-            full.clone()
-        } else {
-            TextLayoutInput {
-                text: text_data.text.clone(),
-                font: FontSpec {
-                    family: text_data.font_family.clone(),
-                    source: (!text_data.font_source.is_empty())
-                        .then(|| text_data.font_source.clone()),
-                    weight: text_data.font_weight,
-                    ..Default::default()
-                },
-                font_size: text_data.font_size,
-                width: node.transform.width,
-                height: node.transform.height,
-                letter_spacing: text_data.letter_spacing,
-                line_height: Some(text_data.line_height),
-                ..Default::default()
-            }
-        };
-        match kino_text::layout_text_with_path(&input, text_data.text_path.as_ref(), reg) {
-            Ok(s) => {
-                owned_shaped = s;
-                &owned_shaped
-            }
-            Err(_) => return,
-        }
-    } else {
+    let Some(shaped) = text_layout(text_data, node, fonts) else {
         return;
     };
 
@@ -1860,7 +1977,24 @@ fn draw_text_layer(
 }
 
 /// Renders drop shadows behind `content` using fast separable box blur approximation on alpha.
-fn apply_drop_shadows(content: &Pixmap, node: &RenderNode, scale: f32) -> Pixmap {
+fn apply_drop_shadows(content: Pixmap, node: &RenderNode, scale: f32) -> Pixmap {
+    let Some(mut out) = drop_shadows(&content, node, scale) else {
+        return content;
+    };
+    // Composite sharp content over shadows (premultiplied source-over).
+    out.draw_pixmap(
+        0,
+        0,
+        content.as_ref(),
+        &tiny_skia::PixmapPaint::default(),
+        Transform::identity(),
+        None,
+    );
+    out
+}
+
+/// Only the shadows `content` casts, or nothing when the layer has none.
+pub(crate) fn drop_shadows(content: &Pixmap, node: &RenderNode, scale: f32) -> Option<Pixmap> {
     let mut shadow_specs: Vec<(String, f32, f32, f32, f32)> = Vec::new();
     if let Some(sh) = &node.shadow {
         shadow_specs.push((
@@ -1881,7 +2015,7 @@ fn apply_drop_shadows(content: &Pixmap, node: &RenderNode, scale: f32) -> Pixmap
         ));
     }
     if shadow_specs.is_empty() {
-        return content.clone();
+        return None;
     }
 
     let w = content.width() as usize;
@@ -1892,7 +2026,7 @@ fn apply_drop_shadows(content: &Pixmap, node: &RenderNode, scale: f32) -> Pixmap
         alpha_buf[i] = src[i * 4 + 3] as f32 / 255.0;
     }
 
-    let mut out = Pixmap::new(content.width(), content.height()).expect("shadow pixmap");
+    let mut out = Pixmap::new(content.width(), content.height())?;
     let out_data = out.data_mut();
 
     for (color_str, dx, dy, blur, opacity) in shadow_specs {
@@ -1941,16 +2075,7 @@ fn apply_drop_shadows(content: &Pixmap, node: &RenderNode, scale: f32) -> Pixmap
         }
     }
 
-    // Composite sharp content over shadows (premultiplied source-over).
-    out.draw_pixmap(
-        0,
-        0,
-        content.as_ref(),
-        &tiny_skia::PixmapPaint::default(),
-        Transform::identity(),
-        None,
-    );
-    out
+    Some(out)
 }
 
 fn box_blur_alpha(buf: &mut [f32], w: usize, h: usize, radius: usize) {

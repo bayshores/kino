@@ -6,7 +6,10 @@
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
-use kino_anim::{EASINGS, EFFECT_GROUPS, PRESETS, effect_presets, effects, preset_definitions};
+use kino_anim::{
+    EASINGS, EFFECT_GROUPS, EffectParamSchema, PRESETS, PROGRAM_EFFECT, effect_presets, effects,
+    preset_definitions,
+};
 use kino_blocks::scene::recipes::{RECIPES, describe, recipe_names, recipe_of};
 use kino_blocks::scene::transitions::{TRANSITIONS, transition_names};
 use kino_blocks::scene::video_formats::{VIDEO_FORMATS, video_formats_text};
@@ -15,15 +18,16 @@ use kino_blocks::{
     VIDEO_RESOLUTIONS, look_of,
 };
 use kino_ml::{AssetCatalogs, MUSIC_LANES};
-use kino_ops::ENGINE_OPERATION_TYPES;
 use kino_quality::{RULES, TECHNIQUES};
-use kino_schema::{DOCK_LAYOUTS, builtin_stage_themes};
+use kino_schema::{DOCK_LAYOUTS, EASING_FORMS, EasingSpec, builtin_stage_themes};
 use serde_json::{Value, json};
 
 use crate::AgentService;
 use crate::blocks_bridge::BLOCK_OP_TYPES;
-use crate::inspire::{handle_footage_search, handle_inspire};
-use crate::scene_ops::{SCENE_OP_TYPES, moves_library_text, scene_op_help};
+use crate::inspire::handle_inspire;
+use crate::refs::closest;
+use crate::scene_ops::{moves_library_text, scene_op_help};
+use crate::translate::{all_known_ops, known_op};
 use crate::types::{AgentError, CallerContext, ToolResponse};
 use kino_blocks::scene::moves::fields::SHEETS;
 use kino_blocks::scene::moves::sheet_named;
@@ -59,6 +63,22 @@ const OP_FIELDS_MD: &str = include_str!("../../../skills/kino/references/fields.
 const GUIDE_DIRECTION_MD: &str = include_str!("../../../skills/kino/references/direction.md");
 const GUIDE_FRAMING_MD: &str = include_str!("../../../skills/kino/references/framing.md");
 const GUIDE_RECORDING_MD: &str = include_str!("../../../skills/kino/references/recording.md");
+const GUIDE_LIP_SYNC_MD: &str = include_str!("../../../skills/kino/references/lip-sync.md");
+
+/// How to write a GPU program (`library {topic:"effects", name:"program"}`).
+const PROGRAMS_MD: &str = include_str!("../../../skills/kino/references/programs.md");
+const PROGRAMS_MORE_MD: &str = include_str!("../../../skills/kino/references/programs-more.md");
+const PROGRAMS_3D_MD: &str = include_str!("../../../skills/kino/references/programs-3d.md");
+const PROGRAMS_EXAMPLES_MD: &str =
+    include_str!("../../../skills/kino/references/programs-examples.md");
+const DATA_LISTS_MD: &str = include_str!("../../../skills/kino/references/data-lists.md");
+const PLACES_MD: &str = include_str!("../../../skills/kino/references/places.md");
+const BENT_TIME_MD: &str = include_str!("../../../skills/kino/references/bent-time.md");
+const DRAWN_PLACES_MD: &str = include_str!("../../../skills/kino/references/drawn-places.md");
+const MODELS_MD: &str = include_str!("../../../skills/kino/references/models.md");
+const POSE_MD: &str = include_str!("../../../skills/kino/references/pose.md");
+const INSIDE_A_SHOT_MD: &str = include_str!("../../../skills/kino/references/inside-a-shot.md");
+const SOUND_CODE_MD: &str = include_str!("../../../skills/kino/references/sound-code.md");
 
 const GUIDE_MAX_CHARS: usize = 6_000;
 
@@ -160,6 +180,10 @@ pub fn describe_media_kind(name_or_mime: &str) -> &'static str {
     let lower = name_or_mime.to_ascii_lowercase();
     if lower.ends_with(".riv") || lower.contains("x-riv") {
         "Animated vector (.riv)"
+    } else if lower.starts_with("model/")
+        || [".glb", ".stl", ".obj"].iter().any(|e| lower.ends_with(e))
+    {
+        "3D model"
     } else if lower.contains("video")
         || lower.ends_with(".mp4")
         || lower.ends_with(".mov")
@@ -293,23 +317,25 @@ pub async fn handle_library(
         "fonts" if kino_text::grapheme_spans(search).len() == 1 => {
             Ok(crate::font_help::one_character_fonts(svc, search).await)
         }
-        "fonts" => topic_fonts(svc, search),
+        "fonts" => topic_fonts(svc, search).await,
         "media" => crate::library_media::topic_media(svc, input, search).await,
         "pieces" => topic_pieces(svc, search),
         "templates" => topic_templates(svc, caller, search).await,
         "formats" => topic_formats(name, search),
         "stage_themes" => topic_stage_themes(name, search),
-        "music" => topic_music(svc, search),
+        "music" => crate::library_sounds::topic_music(svc, input, search, MUSIC_LANES),
         "soundtrack" => {
             if !crate::soundtrack_finder::has_action(input, name, search)
                 && crate::service::resolve_call_project(svc, input, caller).is_none()
             {
-                topic_music(svc, search)
+                crate::library_sounds::topic_music(svc, input, search, MUSIC_LANES)
             } else {
                 crate::soundtrack_finder::handle(svc, input, caller, name, search).await
             }
         }
         // name:"openverse" searches Openverse instead (sound_search.rs), only with the Settings switch on.
+        // name:"commons" searches Wikimedia Commons recordings (commons.rs).
+        "sfx" if name == Some("commons") => crate::commons::search(svc, input, search, true).await,
         "sfx" if name == Some("openverse") => {
             let max_seconds = input
                 .get("max_seconds")
@@ -332,18 +358,33 @@ pub async fn handle_library(
                 crate::sound_search::sounds_text(&found),
             ))
         }
-        "sfx" => topic_sfx(svc, search),
+        "sfx" if input.get("actions").and_then(Value::as_bool) == Some(true) => {
+            crate::library_sounds::topic_actions(svc, input, caller).await
+        }
+        "sfx" => crate::library_sounds::topic_sounds(svc, input, search),
         "stickers" => topic_stickers(svc, search),
         "luts" => topic_luts(search),
         "techniques" => topic_techniques(name, search),
         "rules" => topic_rules(input, name, search),
         "inspire" => handle_inspire(svc, caller, input, search).await,
-        "footage" if crate::footage_finder::handles(input) => {
-            let mut answer = crate::footage_finder::handle(svc, input, caller).await?;
-            crate::ref_said::add_to_scan(svc, input, caller, &mut answer).await;
+        "footage" if crate::model_finder::handles(input) => {
+            crate::model_finder::search(svc, input, search).await
+        }
+        "footage" => {
+            let mut answer = if crate::footage_finder::handles(input) {
+                let mut answer = crate::footage_finder::handle(svc, input, caller).await?;
+                crate::ref_said::add_to_scan(svc, input, caller, &mut answer).await;
+                answer
+            } else {
+                crate::commons::search(svc, input, search, false).await?
+            };
+            // Words such as "3d model of" ask for an object, which another call finds.
+            if let Some((line, call)) = crate::model_finder::hint(search) {
+                answer.text = format!("{line}\n{}", answer.text);
+                answer.next = Some(call);
+            }
             Ok(answer)
         }
-        "footage" => handle_footage_search(svc, input, search).await,
         other => {
             let hint = closest_topic(other)
                 .map(|t| format!(" Did you mean \"{t}\"?"))
@@ -596,15 +637,32 @@ fn topic_transitions(search: &str) -> Result<ToolResponse, AgentError> {
 
 fn topic_effects(name: Option<&str>, search: &str) -> Result<ToolResponse, AgentError> {
     let all = effects();
+    if name.is_some_and(|n| n.eq_ignore_ascii_case(PROGRAM_EFFECT)) {
+        return Ok(ToolResponse::ok(
+            json!({ "topic": "effects", "effect": PROGRAM_EFFECT }),
+            PROGRAMS_MD.to_string(),
+        ));
+    }
     if let Some(wanted) = name {
         if let Some(def) = all
             .iter()
             .find(|e| e.key.eq_ignore_ascii_case(wanted) || e.label.eq_ignore_ascii_case(wanted))
         {
-            return Ok(ToolResponse::ok(
-                json!({ "topic": "effects", "effect": def }),
-                format!("Effect {} ({}) [{}]", def.key, def.label, def.group),
-            ));
+            let mut text = format!(
+                "Effect {} ({}) [{}]. Settings go in add_animation parameters:",
+                def.key, def.label, def.group
+            );
+            for param in &def.parameters {
+                text.push('\n');
+                text.push_str(&effect_param_line(param));
+            }
+            let call = json!({ "ops": [{
+                "op": "add_animation", "layer": "L1", "effect": def.key, "parameters": {}
+            }] });
+            return Ok(
+                ToolResponse::ok(json!({ "topic": "effects", "effect": def }), text)
+                    .with_next(format!("edit {call}")),
+            );
         }
         return Err(AgentError::NotFound(format!(
             "Unknown effect \"{wanted}\"."
@@ -612,7 +670,7 @@ fn topic_effects(name: Option<&str>, search: &str) -> Result<ToolResponse, Agent
     }
 
     let q = search.to_ascii_lowercase();
-    let items: Vec<Value> = all
+    let found: Vec<_> = all
         .iter()
         .filter(|e| {
             q.is_empty()
@@ -620,6 +678,10 @@ fn topic_effects(name: Option<&str>, search: &str) -> Result<ToolResponse, Agent
                 || e.label.to_ascii_lowercase().contains(&q)
                 || e.group.to_ascii_lowercase().contains(&q)
         })
+        .collect();
+    let keys: Vec<&str> = found.iter().map(|e| e.key.as_str()).collect();
+    let items: Vec<Value> = found
+        .iter()
         .map(|e| json!({ "key": e.key, "label": e.label, "group": e.group, "kind": e.kind }))
         .collect();
     Ok(ToolResponse::ok(
@@ -630,11 +692,37 @@ fn topic_effects(name: Option<&str>, search: &str) -> Result<ToolResponse, Agent
             "effectPresets": effect_presets().len(),
         }),
         format!(
-            "{} effect(s) across {} groups.",
+            "{} effect(s) across {} groups: {}",
             items.len(),
-            EFFECT_GROUPS.len()
+            EFFECT_GROUPS.len(),
+            keys.join(", ")
         ),
     ))
+}
+
+/// One setting as an agent sends it: name, type or choices, range and default.
+fn effect_param_line(param: &EffectParamSchema) -> String {
+    let kind = if param.options.is_empty() {
+        format!("{:?}", param.param_type).to_ascii_lowercase()
+    } else {
+        let values: Vec<&str> = param.options.iter().map(|(v, _)| v.as_str()).collect();
+        values.join("|")
+    };
+    let mut line = format!("{}: {kind}", param.name);
+    match (param.min, param.max) {
+        (Some(min), Some(max)) => line.push_str(&format!(" {min} to {max}")),
+        (Some(min), None) => line.push_str(&format!(" from {min}")),
+        (None, Some(max)) => line.push_str(&format!(" up to {max}")),
+        (None, None) => {}
+    }
+    if !param.unit.is_empty() {
+        line.push_str(&format!(" {}", param.unit));
+    }
+    let default = param.default.to_string();
+    if !param.default.is_null() && default.len() <= 40 {
+        line.push_str(&format!(", default {default}"));
+    }
+    line
 }
 
 fn topic_presets(name: Option<&str>, search: &str) -> Result<ToolResponse, AgentError> {
@@ -667,53 +755,251 @@ fn topic_presets(name: Option<&str>, search: &str) -> Result<ToolResponse, Agent
     ))
 }
 
-fn topic_fonts(svc: &AgentService, search: &str) -> Result<ToolResponse, AgentError> {
-    let q = search.to_ascii_lowercase();
-    if let Some(cat) = load_catalogs(svc) {
-        let items: Vec<Value> = cat
-            .foundry_fonts
-            .families
-            .iter()
-            .filter(|f| {
-                q.is_empty()
-                    || f.family.to_ascii_lowercase().contains(&q)
-                    || f.category.to_ascii_lowercase().contains(&q)
-                    || f.foundry.to_ascii_lowercase().contains(&q)
-            })
-            .take(50)
-            .map(|f| {
-                json!({
-                    "id": f.id,
-                    "family": f.family,
-                    "foundry": f.foundry,
-                    "category": f.category,
-                    "faces": f.faces.len(),
-                    "license": f.license.license_type,
-                })
-            })
-            .collect();
-        return Ok(ToolResponse::ok(
-            json!({ "topic": "fonts", "fonts": items, "total": cat.foundry_fonts.families.len() }),
-            format!(
-                "{} font family match(es) (of {} in foundry catalog).\nset_font {{layerIds, family, weight}} downloads a catalog font when needed.",
-                items.len(),
-                cat.foundry_fonts.families.len()
-            ),
-        ));
+/// One listed face family: bundled with kino, a foundry's, or a Google one set_font downloads.
+struct FontRow {
+    family: String,
+    /// "kino" (bundled), the foundry's name, or "Google".
+    from: String,
+    category: String,
+    classes: Vec<String>,
+    weights: Vec<u16>,
+}
+
+impl FontRow {
+    fn new(
+        family: &str,
+        from: &str,
+        category: &str,
+        stored: Vec<String>,
+        mut weights: Vec<u16>,
+    ) -> Self {
+        let mut classes = crate::fontsource::class_tags_of(family, category);
+        classes.extend(stored);
+        classes.sort();
+        classes.dedup();
+        weights.sort_unstable();
+        weights.dedup();
+        Self {
+            family: family.to_string(),
+            from: from.to_string(),
+            category: category.to_string(),
+            classes,
+            weights,
+        }
     }
 
-    let items: Vec<Value> = FALLBACK_FONTS
+    /// Whether one search word names this family, or its look: class, weight or width.
+    fn answers(&self, word: &str) -> bool {
+        let class = |tag: &str| self.classes.iter().any(|c| c == tag);
+        let heaviest = self.weights.last().copied().unwrap_or(400);
+        let lightest = self.weights.first().copied().unwrap_or(400);
+        let named = self.family.to_lowercase().contains(word) || self.from.to_lowercase() == word;
+        named
+            || match word {
+                "heavy" | "black" => class("heavy") || heaviest >= 800,
+                "bold" => class("heavy") || heaviest >= 700,
+                "light" | "thin" => lightest <= 300,
+                "sans" | "sans-serif" => class("sans") || self.category == "sans-serif",
+                "serif" => class("serif") || self.category == "serif",
+                // Headline faces: drawn for display, or heavy.
+                "display" | "headline" | "title" => class("display") || class("heavy"),
+                _ => crate::fontsource::class_word(word).is_some_and(class),
+            }
+    }
+
+    fn line(&self) -> String {
+        let weights = match (self.weights.first(), self.weights.last()) {
+            (Some(a), Some(b)) if a != b => format!("{a}-{b}"),
+            (Some(a), _) => a.to_string(),
+            _ => String::new(),
+        };
+        let from = match self.from.as_str() {
+            "kino" => "kino",
+            "Google" => "Google",
+            _ => {
+                return format!(
+                    "{} [{}, OFL]: {} {weights}",
+                    self.family,
+                    self.from,
+                    self.classes.join(" ")
+                );
+            }
+        };
+        format!(
+            "{} [{from}]: {} {weights}",
+            self.family,
+            self.classes.join(" ")
+        )
+    }
+}
+
+/// The faces a search finds, each with the search words it answers: the ones that answer every
+/// word, else the ones that answer most. The family named comes first; faces alike in this keep
+/// their order (kino's own, then foundries, then Google's).
+fn rank_fonts<'a, 'w>(
+    rows: &'a [FontRow],
+    q: &str,
+    words: &[&'w str],
+) -> Vec<(&'a FontRow, Vec<&'w str>)> {
+    let named = |row: &FontRow| row.family.to_lowercase() == q;
+    let mut found: Vec<(&FontRow, Vec<&str>)> = rows
         .iter()
-        .filter(|(family, cat)| {
-            q.is_empty()
-                || family.to_ascii_lowercase().contains(&q)
-                || cat.to_ascii_lowercase().contains(&q)
+        .map(|row| {
+            let met = (words.iter().copied())
+                .filter(|word| named(row) || row.answers(word))
+                .collect();
+            (row, met)
         })
-        .map(|(family, cat)| json!({ "family": family, "category": cat }))
+        .collect();
+    let whole = found.iter().any(|(_, met)| met.len() == words.len());
+    found.retain(|(_, met)| !met.is_empty() && (!whole || met.len() == words.len()));
+    found.sort_by_key(|(row, met)| (!named(row), std::cmp::Reverse(met.len())));
+    found
+}
+
+/// Lines in one fonts answer.
+const FONT_LINES: usize = 24;
+
+async fn topic_fonts(svc: &AgentService, search: &str) -> Result<ToolResponse, AgentError> {
+    let mut rows = vec![
+        FontRow::new(
+            "Inter",
+            "kino",
+            "sans-serif",
+            Vec::new(),
+            vec![400, 500, 600, 700],
+        ),
+        FontRow::new(
+            "Montserrat",
+            "kino",
+            "sans-serif",
+            Vec::new(),
+            vec![400, 500, 600, 700],
+        ),
+        FontRow::new("Noto Serif", "kino", "serif", Vec::new(), vec![400, 700]),
+    ];
+    if let Some(cat) = load_catalogs(svc) {
+        rows.extend(cat.foundry_fonts.families.iter().map(|f| {
+            let weights = f.faces.iter().map(|face| face.weight).collect();
+            FontRow::new(
+                &f.family,
+                &f.foundry,
+                &f.category,
+                f.classes.clone(),
+                weights,
+            )
+        }));
+    }
+    let own = rows.len();
+    let downloads = crate::font_catalog::downloads_on(svc);
+    let (google, _) = crate::fontsource::catalog_list(&svc.config().data_dir, downloads).await;
+    for f in google.iter() {
+        let text = |key: &str| f[key].as_str().unwrap_or_default();
+        if rows
+            .iter()
+            .any(|row| row.family.eq_ignore_ascii_case(text("family")))
+        {
+            continue;
+        }
+        let list = |key: &str| f[key].as_array().into_iter().flatten();
+        let classes = list("classes")
+            .filter_map(|c| c.as_str().map(str::to_string))
+            .collect();
+        let weights = list("weights")
+            .filter_map(|w| w.as_u64().map(|w| w as u16))
+            .collect();
+        rows.push(FontRow::new(
+            text("family"),
+            "Google",
+            text("category"),
+            classes,
+            weights,
+        ));
+    }
+    let q = search.trim().to_lowercase();
+    let words: Vec<&str> = q
+        .split([' ', ','])
+        .filter(|word| !matches!(*word, "" | "font" | "fonts" | "typeface" | "face"))
+        .collect();
+    let total = rows.len();
+    let google_total = total - own;
+    let ranked = rank_fonts(&rows, &q, &words);
+    let found: Vec<&FontRow> = if words.is_empty() {
+        rows.iter().take(own).collect()
+    } else {
+        ranked.iter().map(|(row, _)| *row).collect()
+    };
+    let partly = (ranked.first()).is_some_and(|(_, met)| met.len() < words.len());
+    let listed: Vec<String> = if words.is_empty() {
+        vec![
+            found
+                .iter()
+                .map(|row| row.family.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+        ]
+    } else {
+        ranked
+            .iter()
+            .take(FONT_LINES)
+            .map(|(row, met)| match partly {
+                true => format!("{} ({})", row.line(), met.join(", ")),
+                false => row.line(),
+            })
+            .collect()
+    };
+    let shown = if words.is_empty() {
+        found.len()
+    } else {
+        found.len().min(FONT_LINES)
+    };
+    let head = if words.is_empty() {
+        let more = match google_total {
+            0 => String::new(),
+            n => format!(
+                " Also {n} Google families: search a name or a look (condensed, heavy, serif, mono, script, wide)."
+            ),
+        };
+        format!("{shown} kino and foundry font families.{more}")
+    } else if found.is_empty() {
+        let offline = match google_total {
+            0 => " Google's list is not on this computer (downloads are off).",
+            _ => "",
+        };
+        format!(
+            "No font family matches \"{q}\".{offline} Look words: condensed, heavy, bold, light, serif, sans, slab, mono, script, wide, display, rounded, pixel."
+        )
+    } else if partly {
+        format!(
+            "No font family matches every word of \"{q}\". The {shown} nearest, with the words each one matches:"
+        )
+    } else {
+        format!(
+            "{} font family match(es) for \"{q}\"{}.",
+            found.len(),
+            if found.len() > shown {
+                format!(", first {shown}")
+            } else {
+                String::new()
+            }
+        )
+    };
+    let mut lines = vec![head];
+    lines.extend(listed);
+    lines.push(
+        "set_font {layerIds, family, weight} downloads a catalog font when needed.".to_string(),
+    );
+    let items: Vec<Value> = found
+        .iter()
+        .take(50)
+        .map(|row| {
+            json!({ "family": row.family, "from": row.from, "category": row.category,
+                "classes": row.classes, "weights": row.weights })
+        })
         .collect();
     Ok(ToolResponse::ok(
-        json!({ "topic": "fonts", "fonts": items }),
-        format!("{} built-in font family match(es).", items.len()),
+        json!({ "topic": "fonts", "fonts": items, "total": total }),
+        lines.join("\n"),
     ))
 }
 
@@ -901,84 +1187,6 @@ fn topic_stage_themes(name: Option<&str>, search: &str) -> Result<ToolResponse, 
     ))
 }
 
-fn topic_music(svc: &AgentService, search: &str) -> Result<ToolResponse, AgentError> {
-    let q = search.to_ascii_lowercase();
-    let lanes: Vec<Value> = MUSIC_LANES
-        .iter()
-        .map(|(id, desc)| json!({ "id": id, "description": desc }))
-        .collect();
-    let tracks: Vec<Value> = load_catalogs(svc)
-        .map(|cat| {
-            cat.sound_library
-                .music
-                .iter()
-                .filter(|m| {
-                    q.is_empty()
-                        || m.title.to_ascii_lowercase().contains(&q)
-                        || m.genre.to_ascii_lowercase().contains(&q)
-                        || m.energy.to_ascii_lowercase().contains(&q)
-                        || m.moods
-                            .iter()
-                            .any(|md| md.to_ascii_lowercase().contains(&q))
-                })
-                .take(40)
-                .map(|m| {
-                    json!({
-                        "id": m.id,
-                        "title": m.title,
-                        "genre": m.genre,
-                        "bpm": m.bpm,
-                        "energy": m.energy,
-                        "seconds": m.seconds,
-                        "moods": m.moods,
-                        "license": m.license,
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-
-    Ok(ToolResponse::ok(
-        json!({ "topic": "music", "tracks": tracks, "lanes": lanes }),
-        format!(
-            "{} music track(s), {} mood lane(s).",
-            tracks.len(),
-            lanes.len()
-        ),
-    ))
-}
-
-fn topic_sfx(svc: &AgentService, search: &str) -> Result<ToolResponse, AgentError> {
-    let q = search.to_ascii_lowercase();
-    let items: Vec<Value> = load_catalogs(svc)
-        .map(|cat| {
-            cat.sound_library
-                .sounds
-                .iter()
-                .filter(|s| {
-                    q.is_empty()
-                        || s.id.to_ascii_lowercase().contains(&q)
-                        || s.words.to_ascii_lowercase().contains(&q)
-                })
-                .take(50)
-                .map(|s| {
-                    json!({
-                        "id": s.id,
-                        "words": s.words,
-                        "seconds": s.seconds,
-                        "lufs": s.lufs,
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-
-    Ok(ToolResponse::ok(
-        json!({ "topic": "sfx", "sounds": items }),
-        format!("{} sound effect(s).", items.len()),
-    ))
-}
-
 fn topic_stickers(svc: &AgentService, search: &str) -> Result<ToolResponse, AgentError> {
     let q = search.to_ascii_lowercase();
     let doodles: Vec<Value> = DOODLE_KINDS
@@ -1109,6 +1317,36 @@ fn topic_techniques(name: Option<&str>, search: &str) -> Result<ToolResponse, Ag
     ))
 }
 
+/// The long rules behind some fields (light, blur, pen, cut-outs, ...), each named page with its
+/// recipes.
+fn field_pages() -> impl Iterator<Item = (&'static str, &'static str)> {
+    include_str!("field_pages.md")
+        .split("\n## ")
+        .skip(1)
+        .filter_map(|page| page.split_once(": ").map(|(name, _)| (name, page)))
+}
+
+fn field_page(wanted: &str) -> Option<&'static str> {
+    let wanted = wanted.replace('_', "-");
+    field_pages()
+        .find(|(name, _)| name.eq_ignore_ascii_case(&wanted))
+        .map(|(_, page)| page)
+}
+
+/// A page whole, or only its lines that hold the searched word.
+fn page_parts(page: &str, search: &str) -> String {
+    let word = search.trim().to_ascii_lowercase();
+    let mut lines = page.trim().lines();
+    let title = lines.next().unwrap_or_default();
+    let found: Vec<&str> = lines
+        .filter(|line| !line.is_empty() && line.to_ascii_lowercase().contains(&word))
+        .collect();
+    if word.is_empty() || found.is_empty() {
+        return page.trim().to_string();
+    }
+    format!("{title}\n{}", found.join("\n"))
+}
+
 fn topic_rules(
     input: &Value,
     name: Option<&str>,
@@ -1131,8 +1369,18 @@ fn topic_rules(
                 format!("Rule {} [{:?}]: {}", rule.code, rule.severity, rule.summary),
             ));
         }
+        if let Some(page) = field_page(wanted) {
+            return Ok(ToolResponse::ok(
+                json!({ "topic": "rules", "page": wanted }),
+                page_parts(page, search),
+            ));
+        }
         return Err(AgentError::NotFound(format!(
-            "Unknown quality rule \"{wanted}\"."
+            "Unknown rule or page \"{wanted}\". Pages: {}. Rules: library {{topic:\"rules\", search:\"<word>\"}}.",
+            field_pages()
+                .map(|(name, _)| name)
+                .collect::<Vec<_>>()
+                .join(", ")
         )));
     }
 
@@ -1181,16 +1429,17 @@ fn topic_rules(
     ))
 }
 
-fn op_signatures() -> &'static BTreeMap<String, String> {
-    static MAP: OnceLock<BTreeMap<String, String>> = OnceLock::new();
+/// Each op's row in the field sheet: its fields, then the row's note without its brackets.
+fn op_rows() -> &'static BTreeMap<String, (String, String)> {
+    static MAP: OnceLock<BTreeMap<String, (String, String)>> = OnceLock::new();
     MAP.get_or_init(|| {
         let mut map = BTreeMap::new();
         for line in OP_FIELDS_MD.lines() {
-            let trimmed = line.trim();
-            let Some(rest) = trimmed.strip_prefix("- `") else {
-                continue;
-            };
-            let Some(body) = rest.strip_suffix('`') else {
+            let Some((body, note)) = line
+                .trim()
+                .strip_prefix("- `")
+                .and_then(|rest| rest.split_once('`'))
+            else {
                 continue;
             };
             let op_name: String = body
@@ -1198,189 +1447,160 @@ fn op_signatures() -> &'static BTreeMap<String, String> {
                 .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
                 .collect();
             if !op_name.is_empty() && body.contains('{') {
-                map.entry(op_name).or_insert_with(|| body.to_string());
+                let note = note.trim();
+                let note = note
+                    .strip_prefix('(')
+                    .and_then(|n| n.strip_suffix(')'))
+                    .unwrap_or(note);
+                map.entry(op_name)
+                    .or_insert_with(|| (body.to_string(), note.to_string()));
             }
         }
         map
     })
 }
 
-fn minimal_op_example(op: &str, signature: &str) -> Value {
-    match op {
-        "add_layer" => json!({
-            "op": "add_layer",
-            "layerType": "text",
-            "properties": { "name": "title", "text": "Hello", "x": 120, "y": 120 }
-        }),
-        "update_layer" => json!({
-            "op": "update_layer",
-            "layer": "L1",
-            "properties": { "opacity": 0.9 }
-        }),
-        "update_layers" => json!({
-            "op": "update_layers",
-            "layers": ["L1", "L2"],
-            "properties": { "opacity": 0.9 }
-        }),
-        "delete_layer" => json!({ "op": "delete_layer", "layer": "L1" }),
-        "add_animation" => json!({
-            "op": "add_animation",
-            "layer": "L1",
-            "preset": "fade-in",
-            "start": 0.0,
-            "duration": 0.45
-        }),
-        "update_animation" => json!({
-            "op": "update_animation",
-            "layer": "L1",
-            "animation": "A1",
-            "properties": { "duration": 0.6 }
-        }),
-        "delete_animation" => json!({
-            "op": "delete_animation",
-            "layer": "L1",
-            "animation": "A1"
-        }),
-        "duck_audio" => json!({
-            "op": "duck_audio",
-            "layer": "music",
-            "under": ["voice"],
-            "to": -14
-        }),
-        "detect_beats" => json!({ "op": "detect_beats", "layer": "music" }),
-        "fit_music" => json!({ "op": "fit_music", "layer": "music" }),
-        "place_sounds" => json!({ "op": "place_sounds", "at": 0.5 }),
-        "song_move" => json!({ "op": "song_move", "move": "auto" }),
-        "compose" => json!({
-            "op": "compose",
-            "beats": [{ "recipe": "title-card", "text": "Hello" }]
-        }),
-        "recipe" => json!({ "op": "recipe", "name": "title-card", "text": "Hello" }),
-        "move" => json!({ "op": "move", "name": "zoom-in", "at": 0.5 }),
-        "add_scene" => json!({
-            "op": "add_scene",
-            "properties": { "name": "Scene 2", "width": 1920, "height": 1080, "duration": 4.0, "background": "#111111" }
-        }),
-        "update_scene" => json!({
-            "op": "update_scene",
-            "properties": { "duration": 5.0 }
-        }),
-        "add_captions" => json!({ "op": "add_captions", "speech": "voice" }),
-        "set_font" => json!({ "op": "set_font", "layers": ["L1"], "family": "Inter" }),
-        "align" => json!({ "op": "align", "layers": ["L1"], "to": "center" }),
-        "distribute" => json!({ "op": "distribute", "layers": ["L1", "L2"], "axis": "x" }),
-        "stack" => json!({ "op": "stack", "layers": ["L1", "L2"], "direction": "down", "gap": 24 }),
-        "fit" => json!({ "op": "fit", "layers": ["L1"], "into": "safe" }),
-        "group_layers" => json!({ "op": "group_layers", "layers": ["L1", "L2"], "name": "Group" }),
-        "ungroup_layer" => json!({ "op": "ungroup_layer", "layer": "L1" }),
-        "duplicate_layers" => json!({ "op": "duplicate_layers", "layers": ["L1"], "offset": 24 }),
-        "reorder_layer" => json!({ "op": "reorder_layer", "layer": "L1", "to": "top" }),
-        "set_layer_flags" => json!({ "op": "set_layer_flags", "layers": ["L1"], "visible": true }),
-        "rename_project" => json!({ "op": "rename_project", "name": "My Video" }),
-        "update_project" => json!({ "op": "update_project", "properties": { "fps": 30 } }),
-        "waive_check" => {
-            json!({ "op": "waive_check", "code": "contrast", "target": "L1", "reason": "stylistic choice" })
+/// One useful example of every op `edit` takes.
+fn op_examples() -> &'static BTreeMap<String, Value> {
+    static MAP: OnceLock<BTreeMap<String, Value>> = OnceLock::new();
+    MAP.get_or_init(|| {
+        serde_json::from_str::<Vec<Value>>(include_str!("op_examples.json"))
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|op| Some((op["op"].as_str()?.to_string(), op)))
+            .collect()
+    })
+}
+
+/// The ops that take a field called `name`, for one who knows what to set but not the op that sets
+/// it ("rhythm", "set_rhythm"). None for a field many ops have: it tells nothing. A value or a
+/// word of a row's note is no field.
+pub(crate) fn ops_with_field(name: &str) -> Vec<&'static str> {
+    let name = name.strip_prefix("set_").unwrap_or(name);
+    let has = |fields: &str| {
+        fields
+            .split(['{', ','])
+            .flat_map(|part| part.split(" | "))
+            .filter_map(|part| part.split(['?', ':', '}']).next())
+            .any(|field| field.trim() == name)
+    };
+    let mut found = Vec::new();
+    for (op, (fields, _)) in op_rows() {
+        if has(fields.trim_start_matches(op.as_str())) {
+            found.push(op.as_str());
         }
-        "unwaive_check" => json!({ "op": "unwaive_check", "code": "contrast", "target": "L1" }),
-        _ => {
-            // Synthesize a minimal runnable JSON object from required fields in the parsed signature.
-            let mut map = serde_json::Map::new();
-            map.insert("op".to_string(), json!(op));
-            if let Some(start) = signature.find('{')
-                && let Some(end) = signature[start..].find('}')
-            {
-                let inner = &signature[start + 1..start + end];
-                for part in inner.split(',') {
-                    let token = part.trim();
-                    if token.is_empty()
-                        || token.contains('?')
-                        || token.contains("...")
-                        || token.contains('\u{2026}')
-                    {
-                        continue;
-                    }
-                    let field = token.split([':', '|', ' ']).next().unwrap_or("").trim();
-                    if field.is_empty()
-                        || !field.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                    {
-                        continue;
-                    }
-                    let val = match field {
-                        "layers" | "layerIds" | "animationIds" | "scenes" | "items" => {
-                            json!(["L1"])
-                        }
-                        "layer" | "layerId" => json!("L1"),
-                        "animation" | "animationId" => json!("A1"),
-                        "scene" | "sceneId" => json!("s1"),
-                        "properties" | "overrides" | "style" | "slots" => json!({}),
-                        "at" | "start" | "duration" | "delay" | "time" | "from" | "to" => {
-                            json!(0.5)
-                        }
-                        "name" | "code" | "target" | "reason" | "family" | "mediaId" | "text" => {
-                            json!(format!("<{field}>"))
-                        }
-                        _ => json!(format!("<{field}>")),
-                    };
-                    map.entry(field.to_string()).or_insert(val);
-                }
-            }
-            Value::Object(map)
-        }
+    }
+    if found.len() > 3 { Vec::new() } else { found }
+}
+
+/// " Ops named like it: make_sound, place_sounds." for a field that is a word of other ops' names:
+/// one of them may be what was meant. "" without one.
+pub(crate) fn ops_named_like(name: &str) -> String {
+    let one = |word: &str| word.strip_suffix('s').unwrap_or(word).to_string();
+    let name = one(name.strip_prefix("set_").unwrap_or(name));
+    let alike: Vec<String> = all_known_ops()
+        .into_iter()
+        .filter(|op| op.split('_').any(|part| one(part) == name))
+        .take(6)
+        .collect();
+    if alike.is_empty() {
+        String::new()
+    } else {
+        format!(" Ops named like it: {}.", alike.join(", "))
     }
 }
 
-fn topic_op(name: Option<&str>, search: &str) -> Result<ToolResponse, AgentError> {
-    let mut all_ops: Vec<&'static str> = ENGINE_OPERATION_TYPES
-        .iter()
-        .chain(BLOCK_OP_TYPES.iter())
-        .chain(SCENE_OP_TYPES.iter())
-        .chain(crate::reach_ops::REACH_OP_TYPES.iter())
-        .chain(crate::kit_ops::KIT_OP_TYPES.iter())
-        .chain(crate::track_op::FOOTAGE_OP_TYPES.iter())
-        .copied()
-        .collect();
-    all_ops.sort_unstable();
-    all_ops.dedup();
+/// What a number that counts is, for one who looks for an op of that name.
+const COUNTER_HELP: &str = "a number that counts is one text layer with a counter animation:\nadd_animation {layer, animation:{kind:\"counter\", from?:0, to, step?:1, start?, duration?:1, easing?:\"smooth\"}}\nthe layer's own text is the format: \"$1,234.50\", \"0042\", \"87%\" keep their signs, zeros, separators and decimals; every digit gets the same width, so nothing shakes; where the count of digits grows (9 to 10), textAlign \"left\" or \"right\" keeps the others in place. The move `count-up {layer | value, label?}` adds the fade and a label.";
+const COUNTER_CALL: &str = "edit {\"ops\":[{\"op\":\"add_animation\",\"layer\":\"<text layer>\",\"animation\":{\"kind\":\"counter\",\"from\":0,\"to\":100,\"duration\":1.5,\"easing\":\"ease-out\"}}]}";
 
+fn topic_op(name: Option<&str>, search: &str) -> Result<ToolResponse, AgentError> {
+    let all_ops = all_known_ops();
     if let Some(wanted) = name {
-        let lower = wanted.to_ascii_lowercase().replace('-', "_");
-        if let Some(&matched) = all_ops.iter().find(|op| op.eq_ignore_ascii_case(&lower)) {
-            let sig = op_signatures()
-                .get(matched)
-                .cloned()
-                .unwrap_or_else(|| format!("{matched} {{scene?, layer?, ...}}"));
-            let example = minimal_op_example(matched, &sig);
-            let help = scene_op_help(matched)
-                .or_else(|| crate::reach_ops::help(matched))
-                .or_else(|| crate::layout_ops::help(matched));
-            let is_block = BLOCK_OP_TYPES.contains(&matched) || help.is_some();
-            let kind = if is_block { "block" } else { "engine" };
-            let text = match help {
-                Some(help) => format!("{sig}\nexample: {example}\n{help}"),
-                None => format!("{sig}\nexample: {example}"),
+        let Some(matched) = known_op(wanted) else {
+            if ["counter", "count", "number", "countdown"].contains(&wanted) {
+                return Ok(ToolResponse::ok(
+                    json!({ "topic": "op", "op": "add_animation" }),
+                    COUNTER_HELP,
+                )
+                .with_next(COUNTER_CALL));
+            }
+            let setters = ops_with_field(wanted);
+            if let Some(first) = setters.first() {
+                let field = wanted.strip_prefix("set_").unwrap_or(wanted);
+                let mut text = format!("{field} is a field, set by:");
+                for op in &setters {
+                    text.push_str(&format!("\n{}", op_rows()[*op].0));
+                    if let Some(example) = op_examples().get(*op) {
+                        text.push_str(&format!("\n  edit {}", json!({ "ops": [example] })));
+                    }
+                }
+                let alike = ops_named_like(wanted);
+                if !alike.is_empty() {
+                    text.push_str(&format!("\n{}", alike.trim_start()));
+                }
+                let data = json!({ "topic": "op", "field": field, "ops": setters });
+                return Ok(ToolResponse::ok(data, text)
+                    .with_next(format!("library {{topic:\"op\", name:\"{first}\"}}")));
+            }
+            // The guides name moves beside ops; its sheet has the call.
+            if sheet_named(wanted).is_some() {
+                return Ok(ToolResponse::ok(
+                    json!({ "topic": "moves", "move": wanted }),
+                    moves_library_text(Some(wanted)).unwrap_or_default(),
+                ));
+            }
+            let near = closest(wanted, &all_ops, 3);
+            let hint = if near.is_empty() {
+                String::new()
+            } else {
+                format!(" Did you mean {}?", near.join(", "))
             };
-            let next = format!("edit {}", json!({ "ops": [example] }));
-            return Ok(ToolResponse::ok(
-                json!({
-                    "topic": "op",
-                    "name": matched,
-                    "kind": kind,
-                    "signature": sig,
-                    "example": example,
-                }),
-                text,
-            )
-            .with_next(next));
+            return Err(AgentError::NotFound(format!(
+                "Unknown operation \"{wanted}\".{hint}"
+            )));
+        };
+        let matched = matched.as_str();
+        let (sig, note) = op_rows()
+            .get(matched)
+            .cloned()
+            .unwrap_or_else(|| (format!("{matched} {{scene?, layer?, ...}}"), String::new()));
+        let example = op_examples()
+            .get(matched)
+            .cloned()
+            .unwrap_or_else(|| json!({ "op": matched }));
+        let help = scene_op_help(matched)
+            .or_else(|| crate::reach_ops::help(matched))
+            .or_else(|| crate::layout_ops::help(matched));
+        let is_block = BLOCK_OP_TYPES.contains(&matched) || help.is_some();
+        let kind = if is_block { "block" } else { "engine" };
+        // The answer's next line is the example, ready to send.
+        let mut text = sig.clone();
+        for more in [note.as_str(), help.unwrap_or("")] {
+            if !more.is_empty() {
+                text.push('\n');
+                text.push_str(more);
+            }
         }
-        return Err(AgentError::NotFound(format!(
-            "Unknown operation \"{wanted}\"."
-        )));
+        let next = format!("edit {}", json!({ "ops": [example] }));
+        return Ok(ToolResponse::ok(
+            json!({
+                "topic": "op",
+                "name": matched,
+                "kind": kind,
+                "signature": sig,
+                "example": example,
+            }),
+            text,
+        )
+        .with_next(next));
     }
 
     let q = search.to_ascii_lowercase();
     let matched: Vec<&str> = all_ops
-        .into_iter()
-        .filter(|op| q.is_empty() || op.to_ascii_lowercase().contains(&q))
+        .iter()
+        .map(String::as_str)
+        .filter(|op| q.is_empty() || op.contains(&q))
         .collect();
     let next_op = matched.first().copied().unwrap_or("add_layer");
     Ok(ToolResponse::ok(
@@ -1429,30 +1649,48 @@ fn topic_blocks(search: &str) -> Result<ToolResponse, AgentError> {
 
 fn topic_easings(name: Option<&str>, search: &str) -> Result<ToolResponse, AgentError> {
     if let Some(wanted) = name {
-        let lower = wanted.to_ascii_lowercase();
-        if let Some((n, desc)) = EASINGS.iter().find(|(n, _)| n.eq_ignore_ascii_case(&lower)) {
+        if let Some((n, desc)) = EASINGS.iter().find(|(n, _)| n.eq_ignore_ascii_case(wanted)) {
             return Ok(ToolResponse::ok(
                 json!({ "topic": "easings", "name": n, "description": desc }),
                 format!("Easing {n}: {desc}"),
             ));
         }
-        return Err(AgentError::NotFound(format!(
-            "Unknown easing \"{wanted}\"."
-        )));
+        return match EasingSpec::from_value(&json!(wanted)) {
+            Ok(EasingSpec::CubicBezier(curve)) => Ok(ToolResponse::ok(
+                json!({ "topic": "easings", "name": wanted, "curve": curve }),
+                format!("Easing {wanted}: the curve {}", json!(curve)),
+            )),
+            Ok(EasingSpec::Named(n)) => Ok(ToolResponse::ok(
+                json!({ "topic": "easings", "name": n }),
+                format!("Easing {wanted}: the same as {n}"),
+            )),
+            Err(message) => Err(AgentError::NotFound(message.to_string())),
+        };
     }
     let q = search.to_ascii_lowercase();
-    let items: Vec<Value> = EASINGS
+    let found: Vec<&(&str, &str)> = EASINGS
         .iter()
         .filter(|(n, d)| {
             q.is_empty()
                 || n.to_ascii_lowercase().contains(&q)
                 || d.to_ascii_lowercase().contains(&q)
         })
+        .collect();
+    let items: Vec<Value> = found
+        .iter()
         .map(|(n, d)| json!({ "name": n, "description": d }))
         .collect();
+    let names: Vec<&str> = found.iter().map(|(n, _)| *n).collect();
     Ok(ToolResponse::ok(
         json!({ "topic": "easings", "easings": items }),
-        format!("{} easing(s) available.", items.len()),
+        format!(
+            "{}\nAn easing is {EASING_FORMS}",
+            if names.is_empty() {
+                format!("No kino easing has \"{search}\" in it.")
+            } else {
+                names.join(", ")
+            }
+        ),
     ))
 }
 
@@ -1479,12 +1717,11 @@ fn topic_text_effects(search: &str) -> Result<ToolResponse, AgentError> {
 
 fn topic_search(search: &str) -> Result<ToolResponse, AgentError> {
     let q = search.to_ascii_lowercase();
-    let ops: Vec<&str> = ENGINE_OPERATION_TYPES
+    let known = all_known_ops();
+    let ops: Vec<&str> = known
         .iter()
-        .chain(BLOCK_OP_TYPES.iter())
-        .chain(SCENE_OP_TYPES.iter())
-        .copied()
-        .filter(|s| q.is_empty() || s.to_ascii_lowercase().contains(&q))
+        .map(String::as_str)
+        .filter(|s| q.is_empty() || s.contains(&q))
         .take(15)
         .collect();
     let looks: Vec<&str> = LOOK_NAMES
@@ -1546,6 +1783,8 @@ fn cap_guide_text(raw: &str, max_chars: usize) -> String {
     )
 }
 
+const PROGRAM_NEXT: &str = "edit {\"ops\":[{\"op\":\"add_animation\",\"layer\":\"<layer>\",\"effect\":\"program\",\"code\":\"<WGSL>\"}]}";
+
 fn topic_guide(name: Option<&str>) -> Result<ToolResponse, AgentError> {
     let guide_name = name.unwrap_or("workflow").to_ascii_lowercase();
     let (canonical, text, next) = match guide_name.as_str() {
@@ -1564,10 +1803,75 @@ fn topic_guide(name: Option<&str>) -> Result<ToolResponse, AgentError> {
             cap_guide_text(GUIDE_RECORDING_MD, GUIDE_MAX_CHARS),
             "project {\"action\":\"record\",\"options\":{\"step\":\"windows\"}}",
         ),
+        "lip-sync" | "lip_sync" | "lips" => (
+            "lip-sync",
+            GUIDE_LIP_SYNC_MD.trim_end().to_string(),
+            "edit {\"ops\":[{\"op\":\"lip_sync\",\"layer\":\"<clip>\",\"voice\":\"<voice>\"}]}",
+        ),
+        "programs-more" => (
+            "programs-more",
+            PROGRAMS_MORE_MD.trim_end().to_string(),
+            PROGRAM_NEXT,
+        ),
+        "programs-3d" => (
+            "programs-3d",
+            PROGRAMS_3D_MD.trim_end().to_string(),
+            PROGRAM_NEXT,
+        ),
+        "programs-examples" => (
+            "programs-examples",
+            PROGRAMS_EXAMPLES_MD.trim_end().to_string(),
+            PROGRAM_NEXT,
+        ),
+        "data-lists" | "data" => (
+            "data-lists",
+            DATA_LISTS_MD.trim_end().to_string(),
+            "edit {\"ops\":[{\"op\":\"set_data\",\"name\":\"<list>\",\"rows\":[[0.5,300,80]]}]}",
+        ),
+        "places" | "place" | "add_side" | "stand" | "fly_to" | "focus_on" | "shoot" => (
+            "places",
+            PLACES_MD.trim_end().to_string(),
+            "edit {\"ops\":[{\"op\":\"add_layer\",\"layerType\":\"camera\",\"name\":\"eye\"},{\"op\":\"add_side\",\"side\":\"floor\",\"name\":\"ground\"},{\"op\":\"stand\",\"layer\":\"<cut-out>\",\"on\":\"ground\"}]}",
+        ),
+        "bent-time" | "bend_time" => (
+            "bent-time",
+            BENT_TIME_MD.trim_end().to_string(),
+            "edit {\"ops\":[{\"op\":\"bend_time\",\"moves\":[{\"at\":\"cue:<hit>\",\"speed\":0,\"over\":0.15},{\"at\":4,\"to\":1}]}]}",
+        ),
+        "drawn-places" | "drawn-place" | "solid" => (
+            "drawn-places",
+            DRAWN_PLACES_MD.trim_end().to_string(),
+            "edit {\"ops\":[{\"op\":\"add_layer\",\"layerType\":\"camera\",\"name\":\"eye\"},{\"op\":\"add_animation\",\"layer\":\"<rectangle>\",\"effect\":\"program\",\"code\":\"<WGSL with fn solid>\"},{\"op\":\"stand\",\"layer\":\"<cut-out>\",\"on\":\"<rectangle>\"}]}",
+        ),
+        "models" | "model" => (
+            "models",
+            MODELS_MD.trim_end().to_string(),
+            "edit {\"ops\":[{\"op\":\"add_animation\",\"layer\":\"<rectangle>\",\"effect\":\"program\",\"code\":\"<WGSL with //! model bust>\",\"models\":{\"bust\":\"<imported .glb>\"}}]}",
+        ),
+        "pose" => (
+            "pose",
+            POSE_MD.trim_end().to_string(),
+            "edit {\"ops\":[{\"op\":\"pose\",\"layer\":\"<figure>\",\"pins\":{\"head\":[50,12]},\"to\":{\"head\":{\"turn\":-15}}}]}",
+        ),
+        "inside-a-shot" | "depth" => (
+            "inside-a-shot",
+            INSIDE_A_SHOT_MD.trim_end().to_string(),
+            "edit {\"ops\":[{\"op\":\"depth\",\"layer\":\"<clip or picture>\"},{\"op\":\"add_animation\",\"layer\":\"<clip or picture>\",\"effect\":\"program\",\"code\":\"<WGSL>\"}]}",
+        ),
+        "sound-code" | "make_sound" | "make-sound" => (
+            "sound-code",
+            SOUND_CODE_MD.trim_end().to_string(),
+            "edit {\"ops\":[{\"op\":\"make_sound\",\"name\":\"<sound>\",\"at\":0,\"dur\":2,\"watch\":true,\"code\":\"<JavaScript>\"}]}",
+        ),
+        "programs" | "program" => (
+            "programs",
+            PROGRAMS_MD.trim_end().to_string(),
+            "library {topic:\"guide\", name:\"programs-3d\"} for 3D letters, throwing, piling up and light, \"programs-more\" for liquid, picture motion and transitions, \"drawn-places\" for a solid place the camera flies through, \"models\" for a scanned statue or any .glb in it, \"programs-examples\" for whole programs; edit {\"ops\":[{\"op\":\"add_animation\",\"layer\":\"<layer>\",\"effect\":\"program\",\"code\":\"<WGSL>\"}]}",
+        ),
         _ => (
             "workflow",
             format!(
-                "Workflow: status -> edit (batch ops) -> check (quality gates) -> look (inspect frames) -> render (draft then final).\nEmbedded guides: direction, framing, recording.\nOther reference docs in skills/kino/references/: {}.",
+                "Workflow: status -> edit (batch ops) -> check (quality gates) -> look (inspect frames) -> render (draft then final).\nEmbedded guides: programs (write your own GPU effects), sound-code (write your own sounds), data-lists (one table of events for both), inside-a-shot (light a clip from inside, fly through a photo), places (rooms and streets you draw, with cut-out figures in them), drawn-places (a solid place one program makes, for the camera to fly through), models (a real 3D object to light, melt, slice or burst into dots), pose (a drawn figure that waves, looks up or walks), direction, framing, recording, lip-sync (a mouth to a voice).\nOther reference docs in skills/kino/references/: {}.",
                 OTHER_REFERENCE_GUIDES.join(", ")
             ),
             "library {\"topic\":\"guide\",\"name\":\"direction\"}",
@@ -1577,7 +1881,7 @@ fn topic_guide(name: Option<&str>) -> Result<ToolResponse, AgentError> {
         json!({
             "topic": "guide",
             "name": canonical,
-            "available": ["direction", "framing", "recording"],
+            "available": ["programs", "programs-3d", "programs-more", "programs-examples", "sound-code", "data-lists", "inside-a-shot", "places", "bent-time", "drawn-places", "models", "pose", "direction", "framing", "recording", "lip-sync"],
             "references": OTHER_REFERENCE_GUIDES,
             "text": text,
         }),
@@ -1599,26 +1903,137 @@ mod tests {
     }
 
     #[test]
-    fn every_engine_op_has_real_field_docs_and_example() {
-        for op in ENGINE_OPERATION_TYPES {
-            let resp = topic_op(Some(op), "").expect("op doc");
-            assert!(
-                !resp.text.contains("send inside edit"),
-                "{op} returned stub: {}",
-                resp.text
-            );
-            assert!(
-                resp.text.contains('{'),
-                "{op} missing signature: {}",
-                resp.text
-            );
-            assert!(
-                resp.data["example"].is_object(),
-                "{op} missing JSON example"
-            );
-            assert_eq!(resp.data["example"]["op"], *op);
-            assert_single_json_next(resp.next.as_deref());
+    fn a_font_is_found_by_name_or_by_its_look() {
+        let anton = FontRow::new("Anton", "Google", "sans-serif", Vec::new(), vec![400]);
+        for word in ["anton", "condensed", "heavy", "display", "sans"] {
+            assert!(anton.answers(word), "{word}");
         }
+        assert!(!anton.answers("serif") && !anton.answers("mono") && !anton.answers("light"));
+        assert_eq!(anton.line(), "Anton [Google]: condensed heavy sans 400");
+
+        // No face answers every word: the ones that answer most come first, with those words.
+        let inter = FontRow::new("Inter", "kino", "sans-serif", Vec::new(), vec![400]);
+        let slab = FontRow::new("Zilla Slab", "Google", "serif", Vec::new(), vec![400]);
+        let rows = [inter, slab, anton];
+        let ranked = |q: &str| -> Vec<(String, usize)> {
+            let words: Vec<&str> = q.split(' ').collect();
+            (rank_fonts(&rows, q, &words).iter())
+                .map(|(row, met)| (row.family.clone(), met.len()))
+                .collect()
+        };
+        let row = |family: &str, met: usize| (family.to_string(), met);
+        assert_eq!(
+            ranked("condensed heavy stencil signpainter slab"),
+            [row("Anton", 2), row("Zilla Slab", 1)]
+        );
+        // One that answers them all leaves the rest out.
+        assert_eq!(ranked("condensed heavy"), [row("Anton", 2)]);
+        assert_eq!(ranked("zilla slab"), [row("Zilla Slab", 2)]);
+        assert!(ranked("signpainter").is_empty());
+    }
+
+    #[test]
+    fn every_op_edit_takes_has_its_fields_and_an_example_that_translates() {
+        // The names the examples use, so each one is checked as an agent would send it.
+        use kino_schema::{Animation, LayerType, create_layer_with_id, create_scene_with_id};
+        let mut doc = kino_schema::create_document();
+        doc.scenes = ["Scene 1", "End card", "Lower third"]
+            .map(create_scene_with_id)
+            .into();
+        for scene in &mut doc.scenes {
+            scene.name = scene.id.clone();
+        }
+        doc.scenes[2].is_component = true;
+        for (name, kind) in [
+            ("title", LayerType::Text),
+            ("subtitle", LayerType::Text),
+            ("card", LayerType::Rectangle),
+            ("heading", LayerType::Group),
+            ("photo in card", LayerType::Group),
+            ("photo", LayerType::Image),
+            ("clip", LayerType::Video),
+            ("music", LayerType::Audio),
+            ("voice", LayerType::Audio),
+            ("badge", LayerType::Component),
+        ] {
+            let mut layer = create_layer_with_id(kind, name);
+            layer.name = name.into();
+            if kind == LayerType::Text {
+                let fade: Animation = serde_json::from_value(json!({ "id": format!("{name}-in"),
+                    "name": "Fade", "kind": "in", "presetId": "preset-fade", "start": 0,
+                    "duration": 0.5, "easing": "ease-out", "from": {}, "to": {} }))
+                .expect("animation");
+                layer.animations.push(fade);
+            }
+            doc.scenes[0].layers.push(layer);
+        }
+        let codes = crate::refs::assign_codes(&Default::default(), &doc, &Default::default());
+        let ops = all_known_ops();
+        assert_eq!(op_examples().len(), ops.len());
+        let mut refused = Vec::new();
+        for op in &ops {
+            let resp = topic_op(Some(op), "").expect("op doc");
+            let example = &resp.data["example"];
+            assert_eq!(example["op"], json!(op));
+            assert!(
+                op_rows().contains_key(op),
+                "skills/kino/references/fields.md has no row for {op}"
+            );
+            assert!(
+                resp.next
+                    .as_ref()
+                    .is_some_and(|n| n.contains(&example.to_string())),
+                "{op}"
+            );
+            assert_single_json_next(resp.next.as_deref());
+            let mut resolver = crate::refs::RefResolver::new(&doc, &codes);
+            let translated = crate::translate::translate_operations_all(
+                &doc,
+                &mut resolver,
+                "Scene 1",
+                std::slice::from_ref(example),
+            );
+            if let Err(why) = translated {
+                refused.push(format!("{op}: {example} -> {why:?}"));
+            }
+        }
+        assert!(refused.is_empty(), "{}", refused.join("\n"));
+        // Another word for an op answers with the op, and a row's note comes along.
+        let other = topic_op(Some("set_text"), "").expect("op");
+        assert_eq!(other.data["name"], json!("update_layer"));
+        // A field's name, or a made-up op for it, answers with the ops that set it.
+        for word in ["rhythm", "set_rhythm"] {
+            let rhythm = topic_op(Some(word), "").expect("a field").text;
+            for call in ["\"rhythm\":true", "\"rhythm\":{\"bpm\":120"] {
+                assert!(rhythm.contains(call), "{rhythm}");
+            }
+        }
+        let counter = topic_op(Some("counter"), "").expect("what counts").text;
+        assert!(counter.contains("kind:\"counter\""), "{counter}");
+        assert!(topic_op(Some("layer"), "").is_err());
+        // A word of a row's prose is no field, and an op with the word in its name is shown too.
+        assert!(topic_op(Some("caption"), "").is_err());
+        let sound = topic_op(Some("sound"), "").expect("a field").text;
+        assert!(sound.contains("Ops named like it: make_sound"), "{sound}");
+        let fade = topic_op(Some("add_animation"), "").expect("op").text;
+        assert!(
+            fade.contains("spring?") && fade.contains("easing?"),
+            "{fade}"
+        );
+        let easings = topic_easings(None, "").expect("easings").text;
+        assert!(
+            easings.contains("ease-out") && easings.contains("cubic-bezier("),
+            "{easings}"
+        );
+        assert!(topic_easings(Some("easeInOutQuad"), "").is_ok());
+        // The plain text alone names the fields and their ranges.
+        let scene = topic_op(Some("update_scene"), "").expect("op").text;
+        assert!(scene.contains("background?") && scene.contains("letterbox?: 1.2 to 6"));
+        let look = topic_effects(Some("color-look"), "").expect("effect").text;
+        assert!(
+            look.contains("\nlook: matte|") && look.contains("\namount: number 0 to 1"),
+            "{look}"
+        );
     }
 
     #[test]
@@ -1654,7 +2069,7 @@ mod tests {
 
     #[test]
     fn topic_guide_serves_real_embedded_docs_and_valid_next() {
-        for name in ["direction", "framing", "recording"] {
+        for name in ["direction", "framing", "recording", "lip-sync"] {
             let resp = topic_guide(Some(name)).expect("guide");
             assert!(
                 !resp.text.contains("goal, audience, and look"),
@@ -1676,41 +2091,9 @@ mod tests {
 
         let unknown = topic_guide(Some("does-not-exist")).expect("unknown guide fallback");
         assert_eq!(unknown.data["name"], json!("workflow"));
-        assert!(
-            unknown
-                .text
-                .contains("Embedded guides: direction, framing, recording.")
-        );
+        assert!(unknown.text.contains(
+            "Embedded guides: programs (write your own GPU effects), sound-code (write your own sounds), data-lists (one table of events for both), inside-a-shot (light a clip from inside, fly through a photo), places (rooms and streets you draw, with cut-out figures in them), drawn-places (a solid place one program makes, for the camera to fly through), models (a real 3D object to light, melt, slice or burst into dots), pose (a drawn figure that waves, looks up or walks), direction, framing, recording, lip-sync (a mouth to a voice)."
+        ));
         assert_single_json_next(unknown.next.as_deref());
-    }
-
-    #[test]
-    fn op_examples_are_valid_objects_accepted_by_translator_where_applicable() {
-        let mut doc = kino_schema::create_document();
-        doc.scenes.push(kino_schema::create_scene_with_id("s1"));
-        let codes = crate::refs::assign_codes(&Default::default(), &doc, &Default::default());
-        let mut checked_any = 0usize;
-        for op in ENGINE_OPERATION_TYPES {
-            let resp = topic_op(Some(op), "").expect("op doc");
-            let example = &resp.data["example"];
-            assert!(example.is_object(), "{op} example must be object");
-            assert_eq!(example["op"], *op, "{op} example op mismatch");
-            // Validate self-contained creation ops directly through translate_operations_all.
-            if matches!(*op, "add_layer" | "add_scene" | "update_scene") {
-                let mut resolver = crate::refs::RefResolver::new(&doc, &codes);
-                let translated = crate::translate::translate_operations_all(
-                    &doc,
-                    &mut resolver,
-                    "s1",
-                    std::slice::from_ref(example),
-                );
-                assert!(
-                    translated.is_ok(),
-                    "{op} example failed translate_operations_all: {example} -> {translated:?}"
-                );
-                checked_any += 1;
-            }
-        }
-        assert!(checked_any >= 3);
     }
 }

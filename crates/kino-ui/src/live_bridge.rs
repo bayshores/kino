@@ -841,7 +841,7 @@ struct CachedProjectDimensions {
 
 struct BridgeRuntimeState {
     /// Findings by project and revision; `None` for a revision that could not be checked.
-    check_cache: VecDeque<((String, u64), Option<Vec<QualityCheck>>)>,
+    check_cache: VecDeque<CheckedRevision>,
     /// Checks the open video beside the bridge; `None` for a one-off snapshot.
     check_worker: Option<CheckWorker>,
     /// Spoken sentences by project and revision (at most `MAX_CHECK_CACHE_ENTRIES`, oldest out).
@@ -1678,7 +1678,7 @@ impl LiveDesktopBridge {
                         // Drain self-emitted service events already accounted for by
                         // handle_ui_command's sync while forwarding any render updates.
                         while let Ok(ev) = agent_events.try_recv() {
-                            forward_render_event(&ev, &queue_bg, &notify_bg);
+                            forward_render_event(&ev, svc_bg.render_jobs(), &queue_bg, &notify_bg);
                             tell_export(&svc_bg, &mut bridge_state, &ev).await;
                         }
                     }
@@ -1689,11 +1689,11 @@ impl LiveDesktopBridge {
                     event_res = agent_events.recv() => {
                         match event_res {
                             Ok(event) => {
-                                forward_render_event(&event, &queue_bg, &notify_bg);
+                                forward_render_event(&event, svc_bg.render_jobs(), &queue_bg, &notify_bg);
                                 tell_export(&svc_bg, &mut bridge_state, &event).await;
                                 // Coalesce bursts of simultaneous service events into one sync.
                                 while let Ok(extra) = agent_events.try_recv() {
-                                    forward_render_event(&extra, &queue_bg, &notify_bg);
+                                    forward_render_event(&extra, svc_bg.render_jobs(), &queue_bg, &notify_bg);
                                     tell_export(&svc_bg, &mut bridge_state, &extra).await;
                                 }
                                 emit_full_sync(&svc_bg, &mut bridge_state, &queue_bg, &notify_bg)
@@ -2844,8 +2844,12 @@ fn export_notice(
     ))
 }
 
+/// The engine's record of each render, by job id.
+type RenderJobs = Arc<tokio::sync::RwLock<HashMap<String, Value>>>;
+
 fn forward_render_event(
     event: &Value,
+    jobs: &RenderJobs,
     queue: &Arc<Mutex<VecDeque<LiveEvent>>>,
     notify: &broadcast::Sender<()>,
 ) {
@@ -2938,7 +2942,7 @@ fn forward_render_event(
                     ..ActiveRender::default()
                 }),
             );
-            follow_render(event, queue, notify);
+            follow_render(event, jobs, queue, notify);
         }
         _ => {}
     }
@@ -2953,20 +2957,27 @@ fn event_words(event: &Value, key: &str) -> String {
 const RENDER_FOLLOW_EVERY: Duration = Duration::from_millis(500);
 
 /// Tells the window the engine's frame count while the render of a `render_queued` event runs.
-/// Ends with the render; says nothing while the count stands still.
+/// Waits while the film is checked before it is drawn, ends with the render, and says nothing
+/// while the count stands still.
 fn follow_render(
     event: &Value,
+    jobs: &RenderJobs,
     queue: &Arc<Mutex<VecDeque<LiveEvent>>>,
     notify: &broadcast::Sender<()>,
 ) {
     let job_id = event_words(event, "jobId");
     let project_id = event_words(event, "projectId");
-    let (queue, notify) = (Arc::clone(queue), notify.clone());
+    let (jobs, queue, notify) = (Arc::clone(jobs), Arc::clone(queue), notify.clone());
     tokio::spawn(async move {
         let mut told = None;
         loop {
             tokio::time::sleep(RENDER_FOLLOW_EVERY).await;
             let Some(now) = kino_agent::render::running_progress(&job_id) else {
+                let jobs = jobs.read().await;
+                let status = jobs.get(&job_id).and_then(|job| job["status"].as_str());
+                if matches!(status, Some("queued" | "running")) {
+                    continue;
+                }
                 break;
             };
             let count = (now.completed as u64, now.total as u64, now.eta_seconds);
@@ -5144,6 +5155,7 @@ async fn send_chat_message_live(
     let _ = service
         .agent_state()
         .update(project_id, |st| {
+            kino_agent::nobody::person_is_here(st);
             let id = format!("M{}", st.inbox.len() + 1);
             // noteId lets the agent's next call mark the note as being worked on.
             let mut entry = json!({
@@ -7973,7 +7985,7 @@ fn extract_plan_progress(state: &AgentState) -> Option<PlanProgress> {
         s.get("kind").and_then(Value::as_str) == Some("board")
             && matches!(
                 s.get("status").and_then(Value::as_str),
-                Some("approved" | "approved_with_notes" | "allowed")
+                Some("approved" | "approved_with_notes" | "allowed" | "no_person")
             )
     });
     let has_brief = state.brief.as_ref().is_some_and(|b| {
@@ -9287,7 +9299,7 @@ mod tests {
         let (notify, _keep) = broadcast::channel(4);
         let reason = |error: &str| {
             let event = json!({ "type": "render_failed", "projectId": "p1", "error": error });
-            forward_render_event(&event, &queue, &notify);
+            forward_render_event(&event, &RenderJobs::default(), &queue, &notify);
             match queue.lock().expect("queue").pop_back() {
                 Some(LiveEvent::RenderFailed(card)) if card.project_id == "p1" => card.reason,
                 other => panic!("no failed card: {other:?}"),
@@ -9296,6 +9308,22 @@ mod tests {
         let full = "write /x.mp4: No space left on device (os error 28)";
         assert_eq!(reason(full), RenderFailReason::DiskFull);
         assert_eq!(reason("the encoder stopped early"), RenderFailReason::Other);
+    }
+
+    #[tokio::test]
+    async fn an_export_is_followed_while_its_film_is_still_being_checked() {
+        let (queue, (notify, _keep)) = (Arc::default(), broadcast::channel(4));
+        let jobs = RenderJobs::default();
+        let set = |status: &str| (String::from("R-check"), json!({ "status": status }));
+        jobs.write().await.extend([set("queued")]);
+        let event = json!({ "type": "render_queued", "jobId": "R-check", "projectId": "p1" });
+        forward_render_event(&event, &jobs, &queue, &notify);
+        // The follower holds the jobs for as long as it runs.
+        tokio::time::sleep(RENDER_FOLLOW_EVERY + RENDER_FOLLOW_EVERY / 2).await;
+        assert_eq!(Arc::strong_count(&jobs), 2, "nothing is drawn yet");
+        jobs.write().await.extend([set("completed")]);
+        tokio::time::sleep(RENDER_FOLLOW_EVERY).await;
+        assert_eq!(Arc::strong_count(&jobs), 1);
     }
 
     #[test]
@@ -10415,6 +10443,7 @@ mod tests {
                 client: None,
                 agent: None,
                 rev: None,
+                nobody: None,
             })
             .await
             .expect("ask");

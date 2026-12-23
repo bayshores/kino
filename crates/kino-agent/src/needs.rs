@@ -366,6 +366,22 @@ pub(crate) fn needs_checked(state: &AgentState) -> bool {
         .is_some_and(|needs| !needs["checked"].is_null())
 }
 
+/// The final render still waits for this check: a briefed video of 15 s or more with footage or
+/// speech whose material was never recorded as checked.
+pub(crate) fn unchecked(
+    svc: &crate::AgentService,
+    doc: &kino_schema::Document,
+    state: &AgentState,
+) -> bool {
+    !needs_checked(state)
+        && crate::viewer::has_brief(state)
+        && doc.scenes.iter().any(|scene| {
+            !scene.is_component
+                && scene.duration >= NEEDS_UNCHECKED_UNDER
+                && has_footage_or_speech(svc, doc, state.brief.as_ref(), scene)
+        })
+}
+
 /// A scene shows footage: a visible, enabled video layer with a file.
 pub(crate) fn has_footage(scene: &kino_schema::Scene) -> bool {
     scene.layers.iter().any(|layer| {

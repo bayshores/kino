@@ -127,7 +127,7 @@ fn plain_seconds(value: &Value) -> Option<f64> {
 
 /// "after:Title+0.2" with the layer or animation name turned into its ID, so the time resolves
 /// against the document as it is when the op runs.
-fn at_with_ids(value: &Value, resolver: &RefResolver) -> Value {
+pub(crate) fn at_with_ids(value: &Value, resolver: &RefResolver) -> Value {
     let Some((how, name)) = value.as_str().and_then(|w| w.trim().split_once(':')) else {
         return value.clone();
     };
@@ -407,6 +407,16 @@ pub async fn apply(
             let label = label(&doc.scenes[index]);
             let id = doc.scenes[index].id.clone();
             let receipt = shift_scene(&mut doc, &id, round(at), by).map_err(plan_error)?;
+            if let Some(bend) = &mut doc.scenes[index].time_bend {
+                let mut before = 0.0;
+                for knot in &mut bend.knots {
+                    for second in knot[..2].iter_mut().filter(|s| **s >= at) {
+                        *second = round((*second + by).max(0.0));
+                    }
+                    knot[0] = knot[0].max(before);
+                    before = knot[0];
+                }
+            }
             let parts = [
                 Some(receipt.shift),
                 Some(receipt.scene),
@@ -496,17 +506,44 @@ const SHAPES_KEPT: usize = 32;
 type ShapeKey = (PathBuf, u64, Option<std::time::SystemTime>);
 static SHAPES: std::sync::Mutex<Vec<(ShapeKey, Option<Value>)>> = std::sync::Mutex::new(Vec::new());
 
+/// A sound make_sound wrote is a song only when its steady beat lasts this long.
+pub(crate) const MADE_SONG_SECONDS: f64 = 8.0;
+
+/// The credit id in a file's media record, or "" without one.
+fn credit_of(path: &Path) -> String {
+    sidecar(path, ".json")
+        .and_then(|record| record["credit"]["id"].as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
+/// Whether a layer's saved song shape counts: what the layer says it is, else any file but a
+/// library effect or a made sound, on any layer that plays its file (any long sound can have a
+/// shape).
+fn may_be_song(layer: &Layer, path: &Path) -> bool {
+    kino_audio_plan::common::told_music(layer).unwrap_or_else(|| {
+        let credit = credit_of(path);
+        !kino_audio_plan::common::made_sound(layer)
+            && !(credit.starts_with("sfx:") || credit.starts_with("made:"))
+    })
+}
+
 /// Reads a file's saved `.beats` sidecar when the file is a song: not a
 /// sound effect, and a steady beat (a tempo kino is sure of) or a found song (a music or YouTube
 /// song search result measured as a song). The media record (`<file>.json`) is read once.
 pub(crate) fn music_beats(path: &Path) -> Option<Value> {
-    let credit = sidecar(path, ".json")
-        .and_then(|record| record["credit"]["id"].as_str().map(str::to_string))
-        .unwrap_or_default();
+    let credit = credit_of(path);
     if credit.starts_with("sfx:") {
         return None;
     }
     let beats = sidecar(path, ".beats")?;
+    // A few steady taps (knitting needles, a clock) are not a song.
+    if credit.starts_with("made:")
+        && beats["duration"]
+            .as_f64()
+            .is_some_and(|d| d < MADE_SONG_SECONDS)
+    {
+        return None;
+    }
     let bpm = beats["bpm"].as_f64().is_some_and(|b| b > 0.0);
     let steady = bpm && beats["confidence"].as_f64().unwrap_or(1.0) >= SONG_CONFIDENCE;
     let found = bpm
@@ -562,6 +599,9 @@ pub(crate) fn scene_song<'a>(
         let Some(path) = file_of(layer) else {
             continue;
         };
+        if !may_be_song(layer, &path) {
+            continue;
+        }
         if let Some(shape) = saved_song_shape(&path) {
             return Some(SceneSong {
                 layer,
@@ -570,9 +610,12 @@ pub(crate) fn scene_song<'a>(
             });
         }
     }
-    let (layer, beats) = audio
-        .iter()
-        .find_map(|layer| Some((*layer, music_beats(&file_of(layer)?)?)))?;
+    let (layer, beats) = audio.iter().find_map(|layer| {
+        let path = file_of(layer)?;
+        may_be_song(layer, &path)
+            .then(|| music_beats(&path))?
+            .map(|beats| (*layer, beats))
+    })?;
     Some(SceneSong {
         layer,
         shape: None,
@@ -1055,6 +1098,10 @@ fn retime_scene(
             .map(|(_, rest)| rest.clone())
             .collect();
         scene.rests = (!kept.is_empty()).then_some(kept);
+    }
+    // Bent time is stretched with the motion it bends.
+    for knot in scene.time_bend.iter_mut().flat_map(|bend| &mut bend.knots) {
+        (knot[0], knot[1]) = (map(knot[0]), map(knot[1]));
     }
     scene.duration = round(duration);
     if let Some(template) = scene.template.as_mut() {

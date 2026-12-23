@@ -5,7 +5,7 @@
 //! screen yet.
 
 use chrono::Utc;
-use kino_store::{ApprovalAnswer, CommentActor, MAX_BOARDS, MAX_NOTES, MAX_STOPS, NewCommentInput};
+use kino_store::{ApprovalAnswer, CommentActor, MAX_BOARDS, MAX_NOTES, NewCommentInput};
 use serde_json::{Value, json};
 
 use crate::AgentService;
@@ -30,7 +30,7 @@ pub const NOTES_ACTIONS: [&str; 35] = [
     "unhold",
     "approve",
     "reject",
-    "stop",
+    "checkpoint",
     "clear_stop",
     "board",
     "brief",
@@ -151,6 +151,9 @@ pub async fn handle_notes(
     }
 
     let project_id = resolve_project_id(svc, input, caller)?;
+    if by_person(caller) && PERSON_SAYS.contains(&raw_action.as_str()) {
+        crate::nobody::person_answered(svc, &project_id).await;
+    }
 
     match raw_action.as_str() {
         "list" | "get" => action_list(svc, &project_id, input).await,
@@ -194,12 +197,18 @@ pub async fn handle_notes(
         "delete" => action_delete(svc, &project_id, input).await,
         "pin" => action_pin(svc, &project_id, input, true).await,
         "unpin" => action_pin(svc, &project_id, input, false).await,
-        "approve" => action_approval_decision(svc, &project_id, input, true).await,
-        "reject" => action_approval_decision(svc, &project_id, input, false).await,
-        "stop" | "checkpoint" if asks_for_board(input) => {
-            crate::board_ask::notes_checkpoint(svc, &project_id, input, caller).await
+        "approve" | "reject" => {
+            action_approval_decision(svc, &project_id, input, caller, raw_action == "approve").await
         }
-        "stop" | "checkpoint" => action_stop(svc, &project_id, input, caller).await,
+        "stop" | "checkpoint" => {
+            Box::pin(crate::stop_ask::notes_checkpoint(
+                svc,
+                &project_id,
+                input,
+                caller,
+            ))
+            .await
+        }
         "clear_stop" | "clear-stop" => action_clear_stop(svc, &project_id, input).await,
         "board" => action_board(svc, &project_id, input).await,
         "brief" => action_brief(svc, &project_id, input, caller).await,
@@ -715,6 +724,22 @@ async fn action_pin(
 fn by_person(caller: &CallerContext) -> bool {
     caller.channel == "desktop"
 }
+
+/// What a person writes or answers in the app: after any of these somebody is there to ask.
+const PERSON_SAYS: [&str; 12] = [
+    "approve",
+    "reject",
+    "approve_plan",
+    "approve-plan",
+    "add",
+    "reply",
+    "resolve",
+    "reopen",
+    "always",
+    "stopped",
+    "pick",
+    "verdict",
+];
 
 fn person_only(caller: &CallerContext, what: &str) -> Result<(), AgentError> {
     if by_person(caller) {
@@ -1254,7 +1279,26 @@ async fn action_needs(
                 )
             })
             .collect();
-        let text = if lines.is_empty() {
+        // With nothing open and the final render still waiting for the check, the agent's plain
+        // call is that check: it records what needs items:[] records.
+        let mut recorded = false;
+        if lines.is_empty()
+            && caller.channel != "desktop"
+            && let Ok(entry) = svc.store().get_project_readonly(project_id).await
+            && let Some(entry) = entry
+            && crate::needs::unchecked(svc, &entry.document, &state)
+        {
+            svc.agent_state()
+                .update(project_id, |state| {
+                    crate::needs::add_needs(state, Vec::new(), entry.revision, &now)
+                })
+                .await?
+                .map_err(AgentError::InvalidInput)?;
+            recorded = true;
+        }
+        let text = if recorded {
+            "No open needs: recorded that the material is enough for this video.".to_string()
+        } else if lines.is_empty() {
             "No open needs.".to_string()
         } else {
             lines.join("\n")
@@ -1447,9 +1491,16 @@ async fn action_approval_decision(
     svc: &AgentService,
     project_id: &str,
     input: &Value,
+    caller: &CallerContext,
     allow: bool,
 ) -> Result<ToolResponse, AgentError> {
     let id = require_id(input, if allow { "approve" } else { "reject" })?;
+    // The button in the app. What a person said in the chat is recorded as that, with their words.
+    if !by_person(caller) {
+        return Err(AgentError::InvalidInput(format!(
+            "approve and reject are the person's own buttons in the kino app. Record what they said in the chat: notes {{action:\"answer\", id:\"{id}\", words, read_as}}."
+        )));
+    }
     let note_str = input
         .get("note")
         .or_else(|| input.get("reason"))
@@ -1532,73 +1583,6 @@ async fn action_approval_decision(
     Ok(ToolResponse::ok(
         json!({ "projectId": project_id, "stop": updated_stop }),
         format!("Stop {id} {status_val}."),
-    )
-    .with_events(vec![event]))
-}
-
-/// A checkpoint for the storyboard stop (id or kind "board" or "storyboard").
-fn asks_for_board(input: &Value) -> bool {
-    ["id", "kind"].iter().any(|key| {
-        input[*key]
-            .as_str()
-            .map(|value| value.trim().to_lowercase())
-            .is_some_and(|value| value == "board" || value == "storyboard")
-    })
-}
-
-async fn action_stop(
-    svc: &AgentService,
-    project_id: &str,
-    input: &Value,
-    caller: &CallerContext,
-) -> Result<ToolResponse, AgentError> {
-    let reason = input
-        .get("reason")
-        .or_else(|| input.get("text"))
-        .or_else(|| input.get("summary"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("Checkpoint review requested");
-    let kind = input
-        .get("kind")
-        .and_then(Value::as_str)
-        .unwrap_or("checkpoint");
-    let author = author_name(input, caller);
-
-    let stop = svc
-        .agent_state()
-        .update(project_id, |state| {
-            let id = format!("S{}", state.next_stop);
-            state.next_stop += 1;
-            let now = Utc::now().to_rfc3339();
-            let item = json!({
-                "id": id,
-                "kind": kind,
-                "status": "open",
-                "reason": reason,
-                "by": author,
-                "createdAt": now,
-            });
-            state.stops.push(item.clone());
-            if state.stops.len() > MAX_STOPS {
-                let drop_n = state.stops.len() - MAX_STOPS;
-                state.stops.drain(0..drop_n);
-            }
-            item
-        })
-        .await?;
-
-    let event = emit_project_event(
-        svc,
-        project_id,
-        json!({ "type": "stop_created", "projectId": project_id, "stop": stop }),
-    )
-    .await;
-    let id = stop.get("id").and_then(Value::as_str).unwrap_or("?");
-    Ok(ToolResponse::ok(
-        json!({ "projectId": project_id, "stop": stop }),
-        format!("Created checkpoint stop {id} ({kind}): {reason}"),
     )
     .with_events(vec![event]))
 }
@@ -1707,6 +1691,15 @@ async fn action_brief(
     caller: &CallerContext,
 ) -> Result<ToolResponse, AgentError> {
     use crate::brief_save::{Video, brief_data, brief_text, call_text, next_move, saved_text};
+    // `length` sent beside fields is the fields line of that name.
+    let mut input = input.clone();
+    if (input["fields"].is_null() || input["fields"].is_object())
+        && let Some(length) = input.as_object_mut().and_then(|o| o.remove("length"))
+        && !length.is_null()
+    {
+        input["fields"]["length"] = length;
+    }
+    let input = &input;
     if let Some(refused) = crate::brief_save::unknown_keys(input) {
         return Ok(refusal_response(refused));
     }
@@ -1819,6 +1812,23 @@ async fn action_tries(
     {
         return Box::pin(action_pick(svc, project_id, input)).await;
     }
+
+    // Ideas of the newest sheet (`look {mode:"variants", ideas}`), shown to the person as clips.
+    let from_ideas;
+    let input = if input["ideas"].is_array() {
+        let entry = svc.store().get_project_readonly(project_id).await?;
+        let seconds = entry
+            .iter()
+            .flat_map(|e| &e.document.scenes)
+            .filter(|s| !s.is_component)
+            .map(|s| s.duration)
+            .fold(0.0, f64::max);
+        let data_dir = &svc.config().data_dir;
+        from_ideas = crate::idea_sheet::as_sketches(data_dir, project_id, seconds, input)?;
+        &from_ideas
+    } else {
+        input
+    };
 
     let no_explicit_choices = input.get("options").is_none()
         && input.get("variants").is_none()
@@ -2012,7 +2022,9 @@ async fn action_tries(
             })
             .await?;
         let round = round_res?;
+        let mut missing_fonts = String::new();
         if let Some(prepared) = prepared {
+            missing_fonts.clone_from(&prepared.missing_fonts);
             let id = round["id"].as_str().unwrap_or_default().to_string();
             crate::try_clips::spawn_render(svc, project_id.to_string(), id, prepared);
         }
@@ -2027,7 +2039,7 @@ async fn action_tries(
         return Ok(ToolResponse::ok(
             json!({ "projectId": project_id, "round": round }),
             format!(
-                "Created 3 executable 6s sketches in round {id}: {q} Clips render in the background; inspect them with look {{mode:\"try\"}} before picking."
+                "Created 3 executable 6s sketches in round {id}: {q} Clips render in the background; inspect them with look {{mode:\"try\"}} before picking.{missing_fonts}"
             ),
         )
         .with_next("look {\"mode\":\"try\"}")
@@ -2058,7 +2070,9 @@ async fn action_tries(
             .await?;
         let round = round_res?;
         let rendering = prepared.is_some();
+        let mut missing_fonts = String::new();
         if let Some(prepared) = prepared {
+            missing_fonts.clone_from(&prepared.missing_fonts);
             let id = round["id"].as_str().unwrap_or_default().to_string();
             crate::try_clips::spawn_render(svc, project_id.to_string(), id, prepared);
         }
@@ -2074,7 +2088,7 @@ async fn action_tries(
             json!({ "projectId": project_id, "round": round }),
             if rendering {
                 format!(
-                    "Created try round {id}: {q} Its clips render one after another; look {{mode:\"try\"}} shows them once ready."
+                    "Created try round {id}: {q} Its clips render one after another; look {{mode:\"try\"}} shows them once ready.{missing_fonts}"
                 )
             } else {
                 format!("Created try round {id}: {q}")

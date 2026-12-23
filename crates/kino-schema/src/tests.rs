@@ -451,6 +451,10 @@ fn all_eleven_layer_types_and_all_animation_kinds_and_gradients() {
                             intensity: None,
                             from: None,
                             to: [("intensity".into(), json!(0.8))].into(),
+                            code: None,
+                            inputs: Default::default(),
+                            data: Default::default(),
+                            models: Default::default(),
                             keep_still: Some(KeepStill::End),
                             behavior: None,
                             peak: None,
@@ -735,6 +739,33 @@ fn easing_aliases_and_security_and_text_range_rejections() {
         EasingSpec::Named("custom".into()).normalize().unwrap(),
         EasingSpec::CubicBezier([0.5, 0.0, 0.5, 1.0])
     );
+    // The names CSS and animation libraries share, in any spelling, and cubic-bezier().
+    for family in [
+        "Sine", "Quad", "Cubic", "Quart", "Quint", "Expo", "Circ", "Back",
+    ] {
+        for way in ["In", "Out", "InOut"] {
+            let name = format!("ease{way}{family}");
+            assert!(
+                EasingSpec::Named(name.clone()).normalize().is_ok(),
+                "{name}"
+            );
+        }
+    }
+    let curve = |x1, y1, x2, y2| EasingSpec::CubicBezier([x1, y1, x2, y2]);
+    for (word, meant) in [
+        ("easeOutCubic", curve(0.33, 1.0, 0.68, 1.0)),
+        ("ease-in-out-quad", curve(0.45, 0.0, 0.55, 1.0)),
+        ("power2.out", curve(0.33, 1.0, 0.68, 1.0)),
+        ("cubic-bezier(0.35,0.12,0.2,1)", curve(0.35, 0.12, 0.2, 1.0)),
+    ] {
+        assert_eq!(
+            EasingSpec::Named(word.into()).normalize().unwrap(),
+            meant,
+            "{word}"
+        );
+    }
+    let refused = EasingSpec::Named("wobbly".into()).normalize().unwrap_err();
+    assert!(refused.contains("easeOutCubic"), "{refused}");
     assert!(
         EasingSpec::CubicBezier([1.5, 0.0, 0.5, 1.0])
             .normalize()
@@ -1519,4 +1550,35 @@ fn phase5_schema_types_roundtrip_and_omit_defaults_on_legacy_layers() {
     assert_eq!(sm.vocals_db, -18.0);
     assert_eq!(sm.duck_vocals_under_voice_db, 12.0);
     assert_eq!(sm.drum_dropout_windows, vec![(1.5, 2.25), (4.0, 4.5)]);
+}
+
+#[test]
+fn a_document_keeps_lists_of_rows_and_a_followed_object_reads_like_one() {
+    let with = |lists: Value| {
+        parse_document_value(json!({
+            "version": 6, "id": "d", "name": "d", "dataLists": lists,
+            "scenes": [{
+                "id": "main", "name": "main", "width": 640, "height": 360, "duration": 2,
+                "background": "#000000", "layers": [],
+                "tracks": [{"name": "lamp", "layerId": "v", "src": "/api/media/v.mp4", "at": 0.0,
+                    "samples": [[0.0, 320.0, 180.0, 90.0, 60.0, 0.9], [0.5, 9.0, 9.0, 9.0, 9.0, 0.1]]}]
+            }]
+        }))
+    };
+    let doc = with(json!({"bites": [[1.2, 300, 80], 1.9]})).unwrap();
+    let rows = |name| doc.data_rows("main", name).map(|r| r.into_owned());
+    assert_eq!(rows("bites"), Some(vec![vec![1.2, 300.0, 80.0], vec![1.9]]));
+    // Where the object was not really seen, the path has no row.
+    assert_eq!(rows("lamp"), Some(vec![vec![0.0, 320.0, 180.0, 90.0]]));
+    assert_eq!(rows("none"), None);
+    let kept = parse_document(&serialize_document(&doc).unwrap()).unwrap();
+    assert_eq!(kept.data_lists, doc.data_lists);
+    for (bad, says) in [
+        (json!({"bites": [[1, 2, 3, 4, 5]]}), "row 0"),
+        (json!({"bites": vec![1; MAX_DATA_ROWS + 1]}), "at most 4096"),
+        (json!({"2nd": [[1]]}), "starting with a letter"),
+    ] {
+        let refused = with(bad).unwrap_err().to_string();
+        assert!(refused.contains(says), "{refused}");
+    }
 }

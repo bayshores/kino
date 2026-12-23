@@ -45,14 +45,14 @@ pub const LANG_SURE: f64 = 0.5;
 
 /// Pinned metadata for the multilingual Whisper model (`ggml-small.bin`).
 #[derive(Debug, Clone, Copy)]
-pub struct WhisperModelSpec {
-    pub file: &'static str,
-    pub url: &'static str,
+pub struct WhisperModelSpec<'a> {
+    pub file: &'a str,
+    pub url: &'a str,
     pub bytes: u64,
-    pub sha256: &'static str,
+    pub sha256: &'a str,
 }
 
-pub const MULTILINGUAL_MODEL: WhisperModelSpec = WhisperModelSpec {
+pub const MULTILINGUAL_MODEL: WhisperModelSpec<'static> = WhisperModelSpec {
     file: "ggml-small.bin",
     url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin",
     bytes: 487_601_967,
@@ -833,7 +833,8 @@ pub fn with_cuts(words: &[SnappedWord], db: &[f32], duration: f64) -> (Vec<Trans
                 best = frame as f64 * FRAME_SECONDS + FRAME_SECONDS * 0.5;
             }
         }
-        best.clamp(from, to)
+        // A word heard up to (or a little past) the end of the file leaves no room after it.
+        best.clamp(from.min(to), to)
     };
 
     let mut out = Vec::with_capacity(words.len());
@@ -2254,6 +2255,9 @@ mod tests {
         assert_eq!(final_words.len(), 3);
         assert!(final_words[0].cut_sec.unwrap() <= final_words[0].start_sec);
         assert!(tail >= final_words[2].end_sec);
+        // A last word that ends past the end of the file still has a tail.
+        let (_, tail) = with_cuts(&with_unc, &env.db, with_unc[2].end - 0.02);
+        assert!(tail <= with_unc[2].end);
 
         // Verify conversion to kino_audio_plan::speech::Transcript.
         let result = TranscriptResult {

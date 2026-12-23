@@ -244,6 +244,10 @@ pub enum LayerRole {
     Decor,
     Background,
     Ui,
+    /// A sound that is the film's music.
+    Music,
+    /// A sound that is an effect, foley or ambience.
+    Sfx,
 }
 
 /// Per-range text style overrides.
@@ -295,6 +299,17 @@ pub struct PlaybackWindow {
     pub hold: bool,
 }
 
+/// How the motion of an expanded layer runs apart from the scene's clock (`Scene::time_bend`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimeBend {
+    /// `[scene second, second of the motion, seconds of motion a second]`, in order of time.
+    pub knots: Vec<[f64; 3]>,
+    /// How many of the layer's playback windows lie around it.
+    #[serde(default)]
+    pub inside: usize,
+}
+
 /// Tracked-object pin attached to a layer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -308,6 +323,12 @@ pub struct LayerPin {
     pub base: Option<[f64; 2]>,
     /// Samples `[t, cx, cy, w, h, confidence]`.
     pub path: Vec<[f64; 6]>,
+    /// The flat surface the layer lies on, one row a sample of `path` (`kino_geom::Surface`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<Vec<[f64; 8]>>,
+    /// The size on the surface that the layer is stretched to fill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<[f64; 2]>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -1165,6 +1186,108 @@ impl DepthCutSpec {
     }
 }
 
+fn default_stand_shadow() -> f64 {
+    0.45
+}
+
+fn default_stand_color() -> String {
+    "#000000".to_string()
+}
+
+fn default_stand_soft() -> f64 {
+    0.12
+}
+
+fn default_stand_fall_x() -> f64 {
+    0.4
+}
+
+fn default_stand_fall_y() -> f64 {
+    -0.5
+}
+
+/// What a layer stands on in a scene with a camera (`stand`): it throws a shadow on that layer and
+/// may be mirrored in it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StandSpec {
+    /// The floor, wall or other layer of the same group it stands on or hangs in front of.
+    pub on: String,
+    /// How dark the shadow is, 0..1.
+    #[serde(default = "default_stand_shadow")]
+    pub shadow: f64,
+    #[serde(default = "default_stand_color")]
+    pub color: String,
+    /// How far the shadow's edge spreads for each pixel of height above the ground.
+    #[serde(default = "default_stand_soft")]
+    pub soft: f64,
+    /// Where the light throws it: pixels along the ground's own right and down for each pixel of
+    /// height. A floor's down points at the camera, so a negative `fallY` throws it to the back.
+    #[serde(default = "default_stand_fall_x")]
+    pub fall_x: f64,
+    #[serde(default = "default_stand_fall_y")]
+    pub fall_y: f64,
+    /// How strongly the ground mirrors it, 0..1.
+    #[serde(default)]
+    pub mirror: f64,
+    /// How far the reflection blurs for each pixel of height above the ground.
+    #[serde(default)]
+    pub mirror_blur: f64,
+}
+
+impl StandSpec {
+    pub fn new(on: impl Into<String>) -> Self {
+        Self {
+            on: on.into(),
+            shadow: default_stand_shadow(),
+            color: default_stand_color(),
+            soft: default_stand_soft(),
+            fall_x: default_stand_fall_x(),
+            fall_y: default_stand_fall_y(),
+            mirror: 0.0,
+            mirror_blur: 0.0,
+        }
+    }
+
+    /// The number an animation names with `standShadow`, `standSoft`, `standFallX`, `standFallY`,
+    /// `standMirror` or `standMirrorBlur`, and how far it may go.
+    pub fn channel(&mut self, name: &str) -> Option<(&mut f64, [f64; 2])> {
+        Some(match name {
+            "standShadow" => (&mut self.shadow, [0.0, 1.0]),
+            "standSoft" => (&mut self.soft, [0.0, 2.0]),
+            "standFallX" => (&mut self.fall_x, [-20.0, 20.0]),
+            "standFallY" => (&mut self.fall_y, [-20.0, 20.0]),
+            "standMirror" => (&mut self.mirror, [0.0, 1.0]),
+            "standMirrorBlur" => (&mut self.mirror_blur, [0.0, 2.0]),
+            _ => return None,
+        })
+    }
+
+    pub const CHANNELS: [&'static str; 6] = [
+        "standShadow",
+        "standSoft",
+        "standFallX",
+        "standFallY",
+        "standMirror",
+        "standMirrorBlur",
+    ];
+
+    pub fn validate(&self) -> Result<(), String> {
+        let mut own = self.clone();
+        for name in Self::CHANNELS {
+            if let Some((value, [least, most])) = own.channel(name) {
+                let mut field = name["stand".len()..].to_string();
+                field[..1].make_ascii_lowercase();
+                check_spec_range(*value, least, most, &format!("stand.{field}"))?;
+            }
+        }
+        if !is_valid_id(&self.on) {
+            return Err("stand.on must name a layer".to_string());
+        }
+        Ok(())
+    }
+}
+
 /// Maximum number of drum dropout windows allowed in `StemMixSpec`.
 pub const MAX_STEM_DROPOUT_WINDOWS: usize = 256;
 
@@ -1343,6 +1466,12 @@ pub struct Layer {
     /// Monocular depth-map occlusion and depth-driven DOF settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub depth_cut: Option<DepthCutSpec>,
+    /// The layer it stands on, for its shadow and reflection there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stand: Option<StandSpec>,
+    /// The scene's camera leaves it alone: a title, a caption, a credit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flat: bool,
 
     // Vector path
     pub path: String,
@@ -1408,6 +1537,9 @@ pub struct Layer {
     pub ui_zoom: Option<f64>,
     #[serde(default)]
     pub playback_windows: Vec<PlaybackWindow>,
+    /// The bends of the scenes it was nested in, outer to inner.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub time_bends: Vec<TimeBend>,
 
     // Animations
     #[serde(default)]
@@ -1485,8 +1617,9 @@ pub fn create_layer_with_id(layer_type: LayerType, id: impl Into<String>) -> Lay
         name: layer_type.default_name().to_string(),
         layer_type,
         parent_id: None,
-        x: 100.0,
-        y: 100.0,
+        // A camera's place is how far it is from looking straight at the middle.
+        x: if is_camera { 0.0 } else { 100.0 },
+        y: if is_camera { 0.0 } else { 100.0 },
         z: 0.0,
         width: 320.0,
         height: 180.0,
@@ -1557,6 +1690,8 @@ pub fn create_layer_with_id(layer_type: LayerType, id: impl Into<String>) -> Lay
         procedural: None,
         text_path: None,
         depth_cut: None,
+        stand: None,
+        flat: false,
         path: String::new(),
         fill_rule: (layer_type == LayerType::Path).then_some(FillRule::Nonzero),
         converted_from: None,
@@ -1589,6 +1724,7 @@ pub fn create_layer_with_id(layer_type: LayerType, id: impl Into<String>) -> Lay
         log: None,
         ui_zoom: None,
         playback_windows: Vec::new(),
+        time_bends: Vec::new(),
         animations: Vec::new(),
         component_scene_id: is_component.then(String::new),
         component_start: is_component.then_some(0.0),

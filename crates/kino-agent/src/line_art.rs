@@ -55,10 +55,6 @@ pub(crate) const PLACE_KEYS: [&str; 17] = [
     "perspective",
     "playbackWindows",
 ];
-/// Videos past this size are refused: no 4K decoding.
-const MAX_VIDEO_SIDE: u32 = 1920;
-const MAX_VIDEO_SHORT_SIDE: u32 = 1080;
-
 /// One trace at a time: FFmpeg never runs twice at once for line art.
 static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -243,7 +239,7 @@ fn grid_of(width: u32, height: u32) -> (usize, usize) {
 }
 
 /// The source seconds a clip plays over the scene: [first, last].
-fn played_range(layer: &Layer, duration: f64) -> [f64; 2] {
+pub(crate) fn played_range(layer: &Layer, duration: f64) -> [f64; 2] {
     if layer.layer_type != LayerType::Video {
         return [0.0, 0.0];
     }
@@ -495,7 +491,7 @@ pub async fn apply(media_root: &Path, doc: &Document, op: &Value) -> Result<Reac
             tokio::task::spawn_blocking(move || crate::track_op::probe_video(&probe_file))
                 .await
                 .map_err(|e| e.to_string())??;
-        if w.max(h) > MAX_VIDEO_SIDE || w.min(h) > MAX_VIDEO_SHORT_SIDE {
+        if crate::footage_measure::over_1080p(w.into(), h.into()) {
             return Err(format!(
                 "The clip is {w}x{h}; trace_image lines reads videos up to 1080p (no 4K decoding). Import a 1080p copy and trace that."
             ));

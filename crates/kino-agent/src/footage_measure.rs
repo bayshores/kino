@@ -36,21 +36,27 @@ const SIDE: f64 = 480.0;
 /// the next run so its flow has the frame before.
 const HELPER_RUN: usize = 24;
 
-static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(crate) static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// The size a clip is measured at: at most `side` on the long side, even, at least 16.
-fn measure_size(width: f64, height: f64, side: f64) -> (usize, usize) {
+pub(crate) fn measure_size(width: f64, height: f64, side: f64) -> (usize, usize) {
     let scale = (side / width.max(height)).min(1.0);
     let even = |value: f64| (2.0 * js_round(value * scale / 2.0)).max(16.0) as usize;
     (even(width), even(height))
 }
 
-/// The longest side a clip is decoded at: kino never decodes 4K (a smaller copy is the input).
-const MAX_DECODE_SIDE: f64 = 1920.0;
+/// The most pixels of a video frame kino decodes: about 1920x1080 worth, with room for wide
+/// (2048x858) and tall (1920x1200) frames. 1440p and 4K stay out (a smaller copy is the input).
+const MOST_DECODE_PIXELS: f64 = 1920.0 * 1200.0;
+
+/// True when a frame of this size is too big to decode, whatever its shape.
+pub(crate) fn over_1080p(width: f64, height: f64) -> bool {
+    width * height > MOST_DECODE_PIXELS
+}
 
 /// Why a clip of this size is not measured, or None when it may be decoded.
-fn too_big(file: &Path, (width, height): (f64, f64)) -> Option<String> {
-    (width.max(height) > MAX_DECODE_SIDE).then(|| {
+pub(crate) fn too_big(file: &Path, (width, height): (f64, f64)) -> Option<String> {
+    over_1080p(width, height).then(|| {
         let name = file.file_name().map_or_else(
             || file.display().to_string(),
             |n| n.to_string_lossy().into_owned(),
@@ -89,7 +95,7 @@ pub(crate) async fn footage(
     let owned = file.to_path_buf();
     let handle = tokio::runtime::Handle::current();
     let measured =
-        tokio::task::spawn_blocking(move || measure_video(&owned, size, helper, 0, true, &handle))
+        tokio::task::spawn_blocking(move || measure_video(&owned, size, helper, 0, None, &handle))
             .await
             .map_err(|e| format!("the footage measure stopped: {e}"))??;
     keep(file, &suffix, &measured);
@@ -97,7 +103,7 @@ pub(crate) async fn footage(
 }
 
 /// The measure helper and what it can do, when it can read flow or text.
-async fn measure_helper(
+pub(crate) async fn measure_helper(
     repo_root: Option<PathBuf>,
 ) -> Option<(MeasureHelper, kino_platform::helpers::MeasureAbilities)> {
     let path = HelperDiscovery::for_current_process(repo_root).resolve(HelperKind::Measure)?;
@@ -111,10 +117,11 @@ async fn measure_helper(
 /// A footage finder scan copy's measure (the original's `measure(file, {events: false, subjects:
 /// true})`): no events, and where faces are read, where the eye goes (`saliency`) and each whole
 /// body's box (`people`) when this computer's Vision has them. Not kept: the copy is removed after
-/// its scan. One measure at a time, as `footage`.
+/// its scan. One measure at a time, as `footage`. `part` is the seconds measured: (start, length).
 pub(crate) async fn scan_measure(
     file: &Path,
     size: (f64, f64, f64),
+    part: (f64, f64),
     repo_root: Option<PathBuf>,
 ) -> Result<Value, String> {
     if let Some(refused) = too_big(file, (size.0, size.1)) {
@@ -137,7 +144,7 @@ pub(crate) async fn scan_measure(
     let owned = file.to_path_buf();
     let handle = tokio::runtime::Handle::current();
     tokio::task::spawn_blocking(move || {
-        measure_video(&owned, size, helper, subjects, false, &handle)
+        measure_video(&owned, size, helper, subjects, Some(part), &handle)
     })
     .await
     .map_err(|e| format!("the footage measure stopped: {e}"))?
@@ -181,12 +188,12 @@ fn measure_loudness(file: &Path) -> Result<Value, String> {
     Ok(json!({ "version": LOUDNESS_VERSION, "loud": js_round(loud * 10.0) / 10.0, "curve": curve }))
 }
 
-fn ffmpeg() -> PathBuf {
+pub(crate) fn ffmpeg() -> PathBuf {
     kino_render_gpu::FfmpegPipeConfig::default().ffmpeg_path
 }
 
 /// Reads exactly one frame; false at the end of the stream.
-fn read_frame(from: &mut impl Read, frame: &mut [u8]) -> bool {
+pub(crate) fn read_frame(from: &mut impl Read, frame: &mut [u8]) -> bool {
     let mut filled = 0;
     while filled < frame.len() {
         match from.read(&mut frame[filled..]) {
@@ -198,7 +205,7 @@ fn read_frame(from: &mut impl Read, frame: &mut [u8]) -> bool {
 }
 
 /// The last line FFmpeg wrote on its error stream, read on a thread of its own.
-fn error_tail(child: &mut std::process::Child) -> std::thread::JoinHandle<String> {
+pub(crate) fn error_tail(child: &mut std::process::Child) -> std::thread::JoinHandle<String> {
     let stderr = child.stderr.take();
     std::thread::spawn(move || {
         let mut text = String::new();
@@ -233,25 +240,42 @@ fn flow_speeds(flow: &Value, width: f64) -> Option<(f64, f64)> {
     Some((mean / width * FPS, median / width * FPS))
 }
 
-struct HelperRuns<'a> {
+/// Frames handed to the helper a few dozen at a time; one answer a frame, in order.
+pub(crate) struct HelperRuns<'a> {
     helper: &'a MeasureHelper,
     handle: &'a tokio::runtime::Handle,
     size: (usize, usize),
-    pending: Vec<(u8, Vec<u8>)>,
+    pending: Vec<(u16, Vec<u8>)>,
     last: Option<Vec<u8>>,
-    answers: Vec<Value>,
-    error: Option<String>,
+    pub(crate) answers: Vec<Value>,
+    pub(crate) error: Option<String>,
 }
 
-impl HelperRuns<'_> {
-    fn send(&mut self, jobs: u8, frame: Vec<u8>) {
+impl<'a> HelperRuns<'a> {
+    pub(crate) fn new(
+        helper: &'a MeasureHelper,
+        handle: &'a tokio::runtime::Handle,
+        size: (usize, usize),
+    ) -> Self {
+        Self {
+            helper,
+            handle,
+            size,
+            pending: Vec::new(),
+            last: None,
+            answers: Vec::new(),
+            error: None,
+        }
+    }
+
+    pub(crate) fn send(&mut self, jobs: u16, frame: Vec<u8>) {
         self.pending.push((jobs, frame));
         if self.pending.len() >= HELPER_RUN {
             self.flush();
         }
     }
 
-    fn flush(&mut self) {
+    pub(crate) fn flush(&mut self) {
         if self.pending.is_empty() {
             return;
         }
@@ -293,26 +317,25 @@ impl HelperRuns<'_> {
     }
 }
 
-/// `subjects`: the saliency and people job bits asked with the faces; `events` false skips them.
+/// `subjects`: the saliency and people job bits asked with the faces; `part` measures only that
+/// stretch (start, length) of the file, without its events.
 fn measure_video(
     file: &Path,
     (width, height, duration): (f64, f64, f64),
     helper: Option<MeasureHelper>,
-    subjects: u8,
-    events: bool,
+    subjects: u16,
+    part: Option<(f64, f64)>,
     handle: &tokio::runtime::Handle,
 ) -> Result<Value, String> {
     let (w, h) = measure_size(width, height, SIDE);
-    let mut child = Command::new(ffmpeg())
-        .args([
-            "-hide_banner",
-            "-nostdin",
-            "-v",
-            "error",
-            "-threads",
-            "2",
-            "-i",
-        ])
+    let mut command = Command::new(ffmpeg());
+    command.args(["-hide_banner", "-nostdin", "-v", "error", "-threads", "2"]);
+    if let Some((start, length)) = part {
+        command.args(["-ss", &r3(start).to_string(), "-t", &r3(length).to_string()]);
+    }
+    let from = part.map_or(0.0, |(start, _)| start);
+    let mut child = command
+        .arg("-i")
         .arg(file)
         .args(["-map", "0:V:0", "-an", "-sn", "-dn", "-vf"])
         .arg(format!("fps={FPS},scale={w}:{h}:flags=area,format=bgra"))
@@ -324,15 +347,9 @@ fn measure_video(
         .map_err(|e| format!("FFmpeg did not start: {e}"))?;
     let tail = error_tail(&mut child);
     let mut stdout = child.stdout.take().ok_or("FFmpeg gave no picture")?;
-    let mut runs = helper.as_ref().map(|helper| HelperRuns {
-        helper,
-        handle,
-        size: (w, h),
-        pending: Vec::new(),
-        last: None,
-        answers: Vec::new(),
-        error: None,
-    });
+    let mut runs = helper
+        .as_ref()
+        .map(|helper| HelperRuns::new(helper, handle, (w, h)));
     let mut samples: Vec<Value> = Vec::new();
     let mut previous: Option<Vec<f64>> = None;
     let mut frame = vec![0u8; w * h * 4];
@@ -358,8 +375,9 @@ fn measure_video(
                 / gray.len().max(1) as f64
         });
         previous = Some(gray);
-        samples
-            .push(json!({ "t": r3(index as f64 / FPS), "luma": r3(luma), "change": r3(change) }));
+        samples.push(
+            json!({ "t": r3(from + index as f64 / FPS), "luma": r3(luma), "change": r3(change) }),
+        );
         if let Some(runs) = runs.as_mut() {
             let mut jobs = if index > 0 { MeasureJobs::FLOW } else { 0 };
             if index.is_multiple_of(2) {
@@ -453,7 +471,7 @@ fn measure_video(
         "version": FOOTAGE_VERSION, "duration": r3(length), "width": width, "height": height,
         "fps": FPS, "vision": vision, "samples": samples,
     });
-    if !events {
+    if part.is_some() {
         return Ok(measured);
     }
     match clip_events(file, length, (w, h)) {
@@ -623,6 +641,9 @@ mod tests {
         let clip = Path::new("/clips/big.mp4");
         assert_eq!(too_big(clip, (1920.0, 1080.0)), None);
         assert_eq!(too_big(clip, (1080.0, 1920.0)), None);
+        // What the importer keeps as 1080p is measured by its pixels, not its width.
+        assert_eq!(too_big(clip, (2048.0, 858.0)), None);
+        assert!(too_big(clip, (2560.0, 1440.0)).is_some());
         assert_eq!(
             too_big(clip, (3840.0, 2160.0)).as_deref(),
             Some(

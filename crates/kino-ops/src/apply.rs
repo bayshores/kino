@@ -1,4 +1,4 @@
-//! Main transactional editing dispatcher for all 55 `ENGINE_OPERATION_TYPES`.
+//! Main transactional editing dispatcher for all `ENGINE_OPERATION_TYPES`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -48,17 +48,20 @@ use crate::helpers::{
     without_waiver,
 };
 use crate::masking::{create_mask, remove_masks, validate_mask_fields};
+use crate::stand::settle_stand;
 use crate::transform::{
     ALIGNMENT_IDS, align_layers, alignment_frame, edit_layers, move_preset_animations,
 };
 
-/// All 55 supported `ENGINE_OPERATION_TYPES`.
+/// All supported `ENGINE_OPERATION_TYPES`.
 pub const ENGINE_OPERATION_TYPES: &[&str] = &[
-    // Document ops (7)
+    // Document ops (9)
     "rename_project",
     "update_project",
     "waive_check",
     "unwaive_check",
+    "set_data",
+    "set_code",
     "color_filter",
     "add_scene",
     "create_component_from_layers",
@@ -124,6 +127,9 @@ pub struct OperationContext<'a> {
     pub media_by_src: HashMap<String, BulkMediaRecord>,
     pub media_by_id: HashMap<String, UploadedMediaRecord>,
     pub sound_levels: HashMap<String, SoundLevelData>,
+    /// These are the first operations of a longer edit, and a later one may replace or delete a
+    /// program that no longer works: the caller runs `check_programs` when all are in.
+    pub programs_later: bool,
 }
 
 /// Side-channel receipt report emitted by one operation or post-pass (`reports` Map in JS).
@@ -636,7 +642,9 @@ fn semantic_stagger_priority(layer: &Layer) -> u8 {
             kino_schema::LayerRole::Caption | kino_schema::LayerRole::Label => 4,
             kino_schema::LayerRole::Decor
             | kino_schema::LayerRole::Background
-            | kino_schema::LayerRole::Ui => 5,
+            | kino_schema::LayerRole::Ui
+            | kino_schema::LayerRole::Music
+            | kino_schema::LayerRole::Sfx => 5,
         };
     }
     if let Some(role) = layer.extra.get("role").and_then(Value::as_str) {
@@ -950,16 +958,20 @@ fn apply_smart_add_layer_defaults(
             let end = (start + span + added.audio_trail_s.max(0.0)).min(scene.duration);
             if end - start >= kino_audio_plan::common::BED_SECONDS && end > 0.3 {
                 let fade = ((end - start) * 0.1).clamp(0.15, 0.25);
-                added
-                    .animations
-                    .push(kino_audio_plan::common::make_volume_anim(
-                        "Auto tail fade",
-                        (end - fade).max(start),
-                        fade,
-                        "ease-out",
-                        added.volume,
-                        0.0,
-                    ));
+                let mut tail = kino_audio_plan::common::make_volume_anim(
+                    "Auto tail fade",
+                    (end - fade).max(start),
+                    fade,
+                    "ease-out",
+                    added.volume,
+                    0.0,
+                );
+                // Volume moves added later may have the song low or silent by then: the fade
+                // starts from the level it has there, never back up from full.
+                if let Animation::Custom(tail) = &mut tail {
+                    tail.from_current = Some(true);
+                }
+                added.animations.push(tail);
             }
         }
         LayerType::Camera => {
@@ -1020,7 +1032,7 @@ fn apply_single_operation(
         OpsError::Operation("Each operation must have a string type.".to_string())
     })?;
 
-    // ---- 1. Document-level operations (7) ----
+    // ---- 1. Document-level operations (8) ----
     match op_type {
         "rename_project" => {
             let name = op.get("name").and_then(Value::as_str).ok_or_else(|| {
@@ -1042,6 +1054,26 @@ fn apply_single_operation(
             let next = without_waiver(document.check_waivers.as_deref(), op)?;
             document.check_waivers = if next.is_empty() { None } else { Some(next) };
             return Ok(());
+        }
+        "set_data" => {
+            let (Some(name), Some(rows)) = (op.get("name").and_then(Value::as_str), op.get("rows"))
+            else {
+                return Err(OpsError::Operation(
+                    "set_data needs name and rows: {name: \"bites\", rows: [[1.2, 300, 80], [1.9, 420, 95]]}; rows: null removes the list."
+                        .to_string(),
+                ));
+            };
+            return crate::data_lists::set_data(document, name, rows);
+        }
+        "set_code" => {
+            let (Some(name), Some(code)) = (op.get("name").and_then(Value::as_str), op.get("code"))
+            else {
+                return Err(OpsError::Operation(
+                    "set_code needs name and code: {name: \"ink\", code: \"fn ink(uv: vec2f) -> vec4f { ... }\"}; a program pulls it in with a line `//! use ink`, and code: null removes it."
+                        .to_string(),
+                ));
+            };
+            return crate::code_pieces::set_code(document, name, code);
         }
         "color_filter" => {
             let steps = color_filter_steps(document, op)?;
@@ -1402,8 +1434,15 @@ fn apply_single_operation(
                 base.id = custom_id.to_string();
             }
             normalize_phase5_layer_patch(Some(&base), &mut props, "add_layer")?;
+            settle_stand(
+                &document.scenes[scene_idx],
+                Some(&base),
+                &mut props,
+                "add_layer",
+            )?;
             validate_phase5_layer_fields(&[&base], Some(&props), "add_layer")?;
             let mut added = apply_json_patch_to_layer(&base, &props)?;
+            crate::animations::steady_counter_digits(&mut added);
             apply_smart_add_layer_defaults(
                 &mut added,
                 &props,
@@ -1622,9 +1661,10 @@ fn apply_single_operation(
             return Ok(());
         }
         "reorder_layer" => {
-            let lid = op.get("layerId").and_then(Value::as_str).ok_or_else(|| {
-                OpsError::Operation("reorder_layer needs layerId: the ID of a layer.".to_string())
-            })?;
+            let lids = match op.get("layerId").and_then(Value::as_str) {
+                Some(lid) => vec![lid.to_string()],
+                None => parse_layer_id_list(op.get("layerIds"), "reorder_layer")?,
+            };
             let target = match op.get("to") {
                 Some(Value::String(s)) if ORDER_MOVES.contains(&s.as_str()) => match s.as_str() {
                     "front" => ReorderTarget::Front,
@@ -1638,16 +1678,13 @@ fn apply_single_operation(
                 }
                 _ => {
                     return Err(OpsError::Operation(
-                        "reorder_layer needs to: \"front\", \"back\", \"forward\", \"backward\", or a whole number (0 is the bottom of its group)."
+                        "reorder_layer needs to: \"front\", \"back\", \"forward\", \"backward\", or a whole number (0 is the bottom of its group); or above or below: another layer."
                             .to_string(),
                     ));
                 }
             };
-            if let Some(next) = reorder_layers(
-                &document.scenes[scene_idx].layers,
-                &[lid.to_string()],
-                &target,
-            )? {
+            if let Some(next) = reorder_layers(&document.scenes[scene_idx].layers, &lids, &target)?
+            {
                 document.scenes[scene_idx].layers = next;
             }
             return Ok(());
@@ -1763,6 +1800,22 @@ fn apply_single_operation(
                 })?
                 .clone();
             normalize_phase5_layer_patch(None, &mut props, "update_layers")?;
+            if props.contains_key("stand") {
+                let scene = &document.scenes[scene_idx];
+                let mut settled: Option<Map<String, Value>> = None;
+                for layer in scene.layers.iter().filter(|l| layer_ids.contains(&l.id)) {
+                    let mut own = props.clone();
+                    settle_stand(scene, Some(layer), &mut own, "update_layers")?;
+                    if settled.as_ref().is_some_and(|first| *first != own) {
+                        return Err(OpsError::Operation(
+                            "update_layers stand: these layers stand on different things; change each with update_layer."
+                                .to_string(),
+                        ));
+                    }
+                    settled = Some(own);
+                }
+                props = settled.unwrap_or(props);
+            }
             let old_layers: HashMap<String, Layer> = {
                 let scene = &document.scenes[scene_idx];
                 let mut selected_refs = Vec::with_capacity(layer_ids.len());
@@ -2095,6 +2148,12 @@ fn apply_single_operation(
             };
             let poses = changes.remove("poses");
             normalize_phase5_layer_patch(Some(&before), &mut changes, "update_layer")?;
+            settle_stand(
+                &document.scenes[scene_idx],
+                Some(&before),
+                &mut changes,
+                "update_layer",
+            )?;
             validate_path_fill_rule(&[&before], Some(&changes), "update_layer")?;
             validate_mask_fields(&[&before], Some(&changes), "update_layer")?;
             validate_audio_cut_and_fx(&[&before], Some(&changes), "update_layer")?;
@@ -2330,7 +2389,9 @@ pub fn apply_operations(
 
     let mut batch_entrances: Vec<BatchEntrance> = Vec::new();
     for (op_index, given) in operations.iter().enumerate() {
-        for expanded in song_piece_operations(&document, given) {
+        let given = crate::data_lists::keep_rows(&mut document, given)?;
+        let given = crate::carry(document.code_pieces.as_ref(), given)?;
+        for expanded in song_piece_operations(&document, &given) {
             let obj = expanded.as_object().ok_or_else(|| {
                 OpsError::Operation("Each operation must be an object.".to_string())
             })?;
@@ -2381,6 +2442,7 @@ pub fn apply_operations(
         document.check_waivers = if kept.is_empty() { None } else { Some(kept) };
     }
 
+    crate::code_pieces::settle(&mut document);
     let normalized_val = serde_json::to_value(&document)
         .map_err(|e| OpsError::Operation(format!("Failed to serialize document: {e}")))?;
     let mut parsed = parse_document_value(normalized_val)?;
@@ -2390,6 +2452,9 @@ pub fn apply_operations(
         Some(&ctx.sound_levels)
     };
     refresh_behavior_links(&mut parsed, sound_opt)?;
+    if !ctx.programs_later {
+        crate::programs::check_programs(source, &parsed)?;
+    }
 
     Ok(ApplyResult {
         document: parsed,

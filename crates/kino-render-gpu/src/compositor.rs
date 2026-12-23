@@ -5,16 +5,19 @@
 //! `backgroundBlur`, `glass`, all 68 effects + 7 presets, 3D LUTs, scene finish/dither/letterbox,
 //! multi-sample shutter blur, and zero-copy macOS NV12 IOSurface output.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use bytemuck::Pod;
 use kino_anim::{
-    EffectKind, EvaluatedEffect, RenderMediaState, RenderNode, RenderNodeKind, RenderTree,
-    RenderTreeOptions, build_render_tree,
+    EffectKind, EvaluatedEffect, ReadyScene, RenderCamera, RenderMediaState, RenderNode,
+    RenderNodeKind, RenderTree, RenderTreeOptions,
 };
 use kino_geom::camera::{
-    CameraState, camera_dof_blur_px, camera_focal_distance, camera_point_depth,
-    camera_view_projection,
+    CameraState, camera_blur_at, camera_focal_distance, camera_point_depth, camera_view_projection,
 };
 use kino_geom::matrix::{Affine2D, Point};
 use kino_geom::modifiers::{RepeaterConfig, RepeaterResult, repeater_of};
@@ -34,11 +37,19 @@ use crate::gpu_context::{
     RenderTarget, StagingReadback,
 };
 use crate::lut::LutCache;
+use crate::program_gpu::{Cards, ProgramStore, ProgramTime, World};
 use crate::raster_cache::{
     DEFAULT_CACHE_MAX_BYTES, DEFAULT_CACHE_MAX_ENTRIES, ExternalDepthFrame, ExternalLayerSource,
-    RasterCache,
+    PLAIN_PAD, RasterCache,
 };
 use crate::surface_bridge::{Nv12SurfaceEncoder, ZeroCopyNv12Surface};
+
+mod ground;
+mod programs;
+pub(crate) mod shutter;
+mod worlds;
+#[cfg(test)]
+pub(crate) use programs::{effects_reaching, texts_reaching};
 
 /// Export dithering mode applied in the final finish pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -49,70 +60,156 @@ pub enum DitherMode {
     BlueNoise,
 }
 
-/// One shutter sample per this many output pixels covered by the fastest moving corner.
+/// One shutter sample per this many output pixels covered by the fastest move in the picture.
 const SHUTTER_SAMPLE_SPACING_PX: f64 = 8.0;
+/// The most samples an automatic count takes: 32 draws of a frame.
+const MOST_AUTO_SAMPLES: u32 = 32;
 
-/// The scene's render tree at one shutter moment. Preserves full text shaping and per-unit
-/// kinetic typography so shutter samples keep exact alignment, case, italic, variable axes,
-/// kerning, inline style ranges, and moving per-unit text.
-fn sample_tree(
-    doc: &Document,
-    scene_id: &str,
-    time: f64,
-    opts: &RenderFrameOptions,
-    fonts: &FontRegistry,
-    shape_text: bool,
-) -> Result<RenderTree, RenderError> {
-    let tree_opts = RenderTreeOptions {
+fn tree_opts<'a>(opts: &RenderFrameOptions, fonts: &'a FontRegistry) -> RenderTreeOptions<'a> {
+    RenderTreeOptions {
         design: opts.design,
         include_finish: opts.include_finish,
         fonts: Some(fonts),
-        shape_text,
-    };
-    build_render_tree(doc, scene_id, time, &tree_opts)
-        .map_err(|e| RenderError::Render(e.to_string()))
+        shape_text: true,
+    }
 }
 
-/// How far (scene pixels) the fastest corner of any shown layer moves between two trees of the
-/// same scene: each node's box through its world matrix, matched by id.
-pub(crate) fn shutter_reach(open: &[RenderNode], close: &[RenderNode]) -> f64 {
-    fn corners(node: &RenderNode) -> [(f64, f64); 4] {
-        let t = &node.transform;
-        let [a, b, c, d, e, f] = t.world_matrix.0;
-        let at = |x: f64, y: f64| (a * x + c * y + e, b * x + d * y + f);
-        [
-            at(0.0, 0.0),
-            at(t.width, 0.0),
-            at(0.0, t.height),
-            at(t.width, t.height),
-        ]
+/// The scene a frame shows. What is the same at every moment of it is worked out once: a frame with
+/// an open shutter asks for its tree up to 34 times.
+struct Shot<'a> {
+    doc: &'a Document,
+    scene_id: &'a str,
+    ready: ReadyScene,
+    /// A number for the whole document, for what programs keep from frame to frame.
+    hash: OnceCell<u64>,
+    /// The same with its motion as written, when time is bent in it.
+    unbent: OnceCell<Option<ReadyScene>>,
+}
+
+impl<'a> Shot<'a> {
+    fn of(
+        doc: &'a Document,
+        scene_id: &'a str,
+        opts: &RenderFrameOptions,
+        fonts: &FontRegistry,
+    ) -> Result<Self, RenderError> {
+        let ready = ReadyScene::of(doc, scene_id, &tree_opts(opts, fonts), false)
+            .map_err(|e| RenderError::Render(e.to_string()))?;
+        Ok(Self {
+            doc,
+            scene_id,
+            ready,
+            hash: OnceCell::new(),
+            unbent: OnceCell::new(),
+        })
     }
-    fn index<'a>(nodes: &'a [RenderNode], out: &mut HashMap<&'a str, &'a RenderNode>) {
-        for node in nodes {
-            out.insert(node.id.as_str(), node);
-            index(&node.children, out);
-        }
+
+    /// The scene's render tree at one moment.
+    fn tree(
+        &self,
+        time: f64,
+        opts: &RenderFrameOptions,
+        fonts: &FontRegistry,
+    ) -> Result<RenderTree, RenderError> {
+        self.tree_of(&self.ready, time, opts, fonts)
     }
-    let mut before = HashMap::new();
-    index(open, &mut before);
-    let mut after = HashMap::new();
-    index(close, &mut after);
-    let mut fastest: f64 = 0.0;
-    for (id, end) in &after {
-        let Some(start) = before.get(id) else {
-            continue;
-        };
-        if !(start.visible || end.visible) {
-            continue;
+
+    /// The same moment of the motion as it is written, whatever bends time in the scene: what a
+    /// program remembers, and what it looks back at, is the same however often it shows.
+    fn written(
+        &self,
+        time: f64,
+        opts: &RenderFrameOptions,
+        fonts: &FontRegistry,
+    ) -> Result<RenderTree, RenderError> {
+        let unbent = self.unbent.get_or_init(|| self.ready.unbent());
+        self.tree_of(unbent.as_ref().unwrap_or(&self.ready), time, opts, fonts)
+    }
+
+    fn tree_of(
+        &self,
+        ready: &ReadyScene,
+        time: f64,
+        opts: &RenderFrameOptions,
+        fonts: &FontRegistry,
+    ) -> Result<RenderTree, RenderError> {
+        let mut tree = ready
+            .picture(time, 1.0 / opts.fps.max(1.0), &tree_opts(opts, fonts))
+            .map_err(|e| RenderError::Render(e.to_string()))?;
+        if !opts.skip_effects.is_empty() {
+            drop_effects(&mut tree.nodes, &opts.skip_effects);
         }
-        for ((x0, y0), (x1, y1)) in corners(start).into_iter().zip(corners(end)) {
-            let moved = (x1 - x0).hypot(y1 - y0);
-            if moved.is_finite() {
-                fastest = fastest.max(moved);
+        if !opts.blank_text.is_empty() {
+            blank_text(&mut tree.nodes, &opts.blank_text);
+        }
+        if !opts.show_cut.is_empty() {
+            show_cut(&mut tree.nodes, &opts.show_cut);
+        }
+        Ok(tree)
+    }
+
+    fn hash(&self) -> u64 {
+        *self.hash.get_or_init(|| {
+            let mut hash = DefaultHasher::new();
+            let mut add = |part: serde_json::Result<String>| {
+                part.unwrap_or_default().hash(&mut hash);
+            };
+            let doc = self.doc;
+            // Components live in scenes of their own, so all of them count.
+            for scene in &doc.scenes {
+                add(serde_json::to_string(scene));
+            }
+            add(serde_json::to_string(&doc.extra));
+            // The beats a step may have moved to.
+            add(serde_json::to_string(&(
+                &doc.rhythm,
+                &doc.cues,
+                &doc.data_lists,
+                doc.board.as_ref().map(|b| &b.music),
+            )));
+            hash.finish()
+        })
+    }
+}
+
+/// Leaves the letters of these texts undrawn. Their boxes and effects stay, so a program on one
+/// still paints whatever it paints without letters.
+fn blank_text(nodes: &mut [RenderNode], ids: &[String]) {
+    for node in nodes {
+        if ids.contains(&node.id)
+            && let RenderNodeKind::Text(text) = &mut node.kind
+        {
+            node.fill_enabled = false;
+            node.stroke_width = 0.0;
+            node.strokes.clear();
+            node.shadow = None;
+            node.shadows.clear();
+            for unit in &mut text.units {
+                unit.fill_enabled = false;
+                unit.stroke_width = 0.0;
+                unit.strokes.clear();
             }
         }
+        blank_text(&mut node.children, ids);
     }
-    fastest
+}
+
+fn show_cut(nodes: &mut [RenderNode], ids: &[String]) {
+    for node in nodes {
+        for fx in (node.effects.iter_mut()).filter(|fx| ids.contains(&fx.operation_id)) {
+            if let Some(program) = &mut fx.program {
+                program.code.insert_str(0, "//! show cut\n");
+            }
+        }
+        show_cut(&mut node.children, ids);
+    }
+}
+
+fn drop_effects(nodes: &mut [RenderNode], skip: &[String]) {
+    for node in nodes {
+        node.effects.retain(|fx| !skip.contains(&fx.operation_id));
+        drop_effects(&mut node.children, skip);
+    }
 }
 
 fn collect_media<'a>(nodes: &'a [RenderNode], out: &mut HashMap<&'a str, &'a RenderMediaState>) {
@@ -149,8 +246,8 @@ pub struct RenderFrameOptions {
     /// Output dithering mode.
     pub dither: DitherMode,
     /// Explicit shutter motion-blur sample count (`1` = disabled, `0` = auto: as many as the
-    /// fastest move in the frame needs for copies at most 8 px apart, and one draw for a frame
-    /// where nothing moves).
+    /// fastest move in the picture needs for copies at most 8 px apart, up to 32, and one draw
+    /// for a frame where nothing moves). An explicit count is 16 at most.
     pub shutter_samples: u32,
     /// The shutter angle in degrees for this render (render `motionBlur` x 360), in place of the
     /// scene's own; `None` keeps the scene's.
@@ -165,6 +262,12 @@ pub struct RenderFrameOptions {
     pub solo: Option<Vec<String>>,
     /// Optional CSS solid color overriding the scene background.
     pub background_override: Option<String>,
+    /// Animation ids of effects left out of the picture (a check draws a program on and off).
+    pub skip_effects: Vec<String>,
+    /// Text layer IDs whose letters are left out while their effects still run.
+    pub blank_text: Vec<String>,
+    /// Animation ids of programs that paint the pixels whose loops ran out of turns magenta.
+    pub show_cut: Vec<String>,
     /// Clear the canvas to transparent `(0, 0, 0, 0)` instead of drawing the scene background.
     pub transparent_background: bool,
 }
@@ -185,6 +288,9 @@ impl Default for RenderFrameOptions {
             hide: Vec::new(),
             solo: None,
             background_override: None,
+            skip_effects: Vec::new(),
+            blank_text: Vec::new(),
+            show_cut: Vec::new(),
             transparent_background: false,
         }
     }
@@ -195,6 +301,9 @@ struct ClipRegion {
     rect_uv: [f32; 4],
     radius_px: f32,
     active: bool,
+    /// The empty border around a plain side of a place, as parts of its picture; 0 for the rest.
+    /// Such a side reaches half a pixel on, so nothing shines through where two sides meet.
+    border: [f32; 2],
 }
 
 /// Lazily allocated 5-mip `Rgba16Float` pyramid for optical HDR bloom and halation.
@@ -225,7 +334,7 @@ impl BloomPyramid {
     }
 }
 
-struct TargetPool {
+pub(crate) struct TargetPool {
     width: u32,
     height: u32,
     color_space: ColorSpace,
@@ -244,12 +353,16 @@ struct TargetPool {
     bloom: Option<BloomPyramid>,
 }
 
+fn target_format(color_space: ColorSpace) -> wgpu::TextureFormat {
+    match color_space {
+        ColorSpace::Srgb => wgpu::TextureFormat::Rgba8Unorm,
+        ColorSpace::LinearHdr => wgpu::TextureFormat::Rgba16Float,
+    }
+}
+
 impl TargetPool {
     fn new(device: &wgpu::Device, width: u32, height: u32, color_space: ColorSpace) -> Self {
-        let format = match color_space {
-            ColorSpace::Srgb => wgpu::TextureFormat::Rgba8Unorm,
-            ColorSpace::LinearHdr => wgpu::TextureFormat::Rgba16Float,
-        };
+        let format = target_format(color_space);
         let output = (color_space == ColorSpace::LinearHdr).then(|| {
             RenderTarget::new(
                 device,
@@ -300,6 +413,9 @@ impl TargetPool {
     }
 }
 
+/// A frame the GPU stopped after this long was stopped for what is in it.
+const OWN_DOING: Duration = Duration::from_secs(1);
+
 /// Reusable GPU frame compositor backed by `wgpu` (Metal on macOS).
 pub struct GpuCompositor {
     ctx: GpuContext,
@@ -310,6 +426,10 @@ pub struct GpuCompositor {
     targets: Option<TargetPool>,
     staging: Option<StagingReadback>,
     depth_frames: HashMap<Option<String>, ExternalDepthFrame>,
+    /// Compiled GPU programs and their kept states, made when a scene first runs one.
+    programs: Option<ProgramStore>,
+    /// The moment of the open shutter that is drawn, when a frame takes several.
+    shutter: Option<Moment>,
 }
 
 impl GpuCompositor {
@@ -326,6 +446,8 @@ impl GpuCompositor {
             targets: None,
             staging: None,
             depth_frames: HashMap::new(),
+            programs: None,
+            shutter: None,
         })
     }
 
@@ -391,10 +513,52 @@ impl GpuCompositor {
         opts: &RenderFrameOptions,
         external: Option<&dyn ExternalLayerSource>,
     ) -> Result<Vec<u8>, RenderError> {
-        let (w, h, _used_accum) = self.render_scene_gpu(doc, scene_id, time, opts, external)?;
+        self.watched(|this| {
+            let (w, h, _) = this.render_scene_gpu(doc, scene_id, time, opts, external)?;
+            this.read_picture(w, h)
+        })
+    }
+
+    fn read_picture(&mut self, w: u32, h: u32) -> Result<Vec<u8>, RenderError> {
         let pool = self.targets.as_ref().expect("target pool allocated");
         self.ctx
             .readback_texture(&pool.output_target().texture, w, h, &mut self.staging)
+    }
+
+    /// Draws, and makes sure no program was stopped by the GPU on the way: such a frame comes back
+    /// blank without any error. Another app's work can take a short frame down with it, so that one
+    /// is drawn once more with nothing kept; a long one, or a second one, is the program's error.
+    fn watched<T>(
+        &mut self,
+        mut draw: impl FnMut(&mut Self) -> Result<T, RenderError>,
+    ) -> Result<T, RenderError> {
+        let mut again = false;
+        loop {
+            if let Some(programs) = &mut self.programs {
+                programs.watch.start_frame();
+            }
+            let started = Instant::now();
+            let drawn = draw(self);
+            let Some(programs) = &mut self.programs else {
+                return drawn;
+            };
+            let looked = programs.watch.look(&self.ctx.device, &self.ctx.queue);
+            if !programs.watch.stopped() {
+                return drawn.and_then(|drawn| looked.map(|()| drawn));
+            }
+            // Whatever was drawn beside it may be blank as well.
+            self.programs = None;
+            self.raster_cache.clear();
+            if again || started.elapsed() > OWN_DOING {
+                return drawn.and_then(|_| Err(looked.expect_err("it was stopped")));
+            }
+            again = true;
+        }
+    }
+
+    /// What each program cost in the frame drawn last.
+    pub fn program_times(&self) -> &[ProgramTime] {
+        self.programs.as_ref().map_or(&[], |p| p.watch.times())
     }
 
     /// Renders a scene frame into an `RgbaFrameBuffer` compatible with export pipelines.
@@ -406,12 +570,10 @@ impl GpuCompositor {
         opts: &RenderFrameOptions,
         external: Option<&dyn ExternalLayerSource>,
     ) -> Result<RgbaFrameBuffer, RenderError> {
-        let (w, h, _used_accum) = self.render_scene_gpu(doc, scene_id, time, opts, external)?;
-        let pool = self.targets.as_ref().expect("target pool allocated");
-        let data =
-            self.ctx
-                .readback_texture(&pool.output_target().texture, w, h, &mut self.staging)?;
-        RgbaFrameBuffer::new(w, h, data)
+        self.watched(|this| {
+            let (w, h, _) = this.render_scene_gpu(doc, scene_id, time, opts, external)?;
+            RgbaFrameBuffer::new(w, h, this.read_picture(w, h)?)
+        })
     }
 
     /// Renders a scene frame directly into a zero-copy macOS NV12 `IOSurface` (no CPU readback).
@@ -427,8 +589,7 @@ impl GpuCompositor {
         let mut nv12_opts = opts.clone();
         nv12_opts.width = Some(surface.width);
         nv12_opts.height = Some(surface.height);
-        let (_, _, _used_accum) =
-            self.render_scene_gpu(doc, scene_id, time, &nv12_opts, external)?;
+        self.watched(|this| this.render_scene_gpu(doc, scene_id, time, &nv12_opts, external))?;
         let pool = self.targets.as_ref().expect("target pool allocated");
         let view = &pool.output_target().view;
         let mut encoder = self
@@ -459,10 +620,11 @@ impl GpuCompositor {
             .unwrap_or_else(|| tree.height.round().max(1.0) as u32)
             .max(1);
         self.ensure_targets(w, h, ColorSpace::Srgb);
-        self.render_single_tree(tree, w, h, opts, external, None, true)?;
-        let pool = self.targets.as_ref().expect("target pool allocated");
-        self.ctx
-            .readback_texture(&pool.output_target().texture, w, h, &mut self.staging)
+        self.shutter = None;
+        self.watched(|this| {
+            this.render_single_tree(tree, w, h, opts, external, None, None, true)?;
+            this.read_picture(w, h)
+        })
     }
 
     fn ensure_targets(&mut self, width: u32, height: u32, color_space: ColorSpace) {
@@ -480,6 +642,15 @@ impl GpuCompositor {
         }
     }
 
+    /// Builds all of these GPU programs at once, for drawing them one after another soon: each
+    /// takes 50 to 200 ms alone. A program with a mistake is told when it is drawn.
+    pub fn build_programs<'c>(&mut self, codes: impl Iterator<Item = &'c str>, space: ColorSpace) {
+        let device = &self.ctx.device;
+        self.programs
+            .get_or_insert_with(|| ProgramStore::new(device))
+            .build_all(device, codes, target_format(space));
+    }
+
     fn render_scene_gpu(
         &mut self,
         doc: &Document,
@@ -488,16 +659,9 @@ impl GpuCompositor {
         opts: &RenderFrameOptions,
         external: Option<&dyn ExternalLayerSource>,
     ) -> Result<(u32, u32, bool), RenderError> {
-        let base_tree = {
-            let tree_opts = RenderTreeOptions {
-                design: opts.design,
-                include_finish: opts.include_finish,
-                fonts: Some(&self.fonts),
-                shape_text: true,
-            };
-            build_render_tree(doc, scene_id, time, &tree_opts)
-                .map_err(|e| RenderError::Render(e.to_string()))?
-        };
+        self.raster_cache.start_frame();
+        let shot = Shot::of(doc, scene_id, opts, &self.fonts)?;
+        let base_tree = shot.tree(time, opts, &self.fonts)?;
         let color_space = doc
             .scenes
             .iter()
@@ -525,46 +689,39 @@ impl GpuCompositor {
             180.0
         };
         let window_s = (angle / 360.0) / fps;
-        let tree_at = |fonts: &FontRegistry, t: f64, shape_text: bool| {
-            sample_tree(doc, scene_id, t, opts, fonts, shape_text)
-        };
-        let samples = if opts.shutter_samples == 0 {
-            if shutter_deg > 1.0 && !opts.design {
-                // Only a frame that moves is drawn more than once: the reach of the fastest corner
+        let asked = opts.shutter_samples.clamp(0, 16);
+        let blurs = asked > 1 || (asked == 0 && shutter_deg > 1.0 && !opts.design);
+        let mut samples = 1;
+        let (mut from, mut open_s) = (time, 0.0);
+        if blurs {
+            // The shutter never crosses a cut, so every moment of the frame is of its own shot.
+            let open = (time - window_s / 2.0).max(0.0);
+            let close = (time + window_s / 2.0).min(base_tree.duration.max(0.0));
+            let tree = |at: f64| shot.tree(at, opts, &self.fonts);
+            let open = shutter::until_cut(&base_tree, open, tree)?;
+            let close = shutter::until_cut(&base_tree, close, tree)?;
+            (from, open_s) = (open.time, (close.time - open.time).max(0.0));
+            if open_s > 0.0 && asked > 1 {
+                samples = asked;
+            } else if open_s > 0.0 {
+                // Only a frame that moves is drawn more than once: the reach of the fastest move
                 // while the shutter is open, in output pixels, one draw per 8 px.
-                let open = (time - window_s / 2.0).max(0.0);
-                let close = (time + window_s / 2.0).min(base_tree.duration.max(0.0));
-                let reach = if close > open {
-                    shutter_reach(
-                        &tree_at(&self.fonts, open, true)?.nodes,
-                        &tree_at(&self.fonts, close, true)?.nodes,
-                    )
-                } else {
-                    0.0
-                };
-                let px = reach * (w as f64 / base_tree.width.max(1.0));
-                if px < 0.5 {
-                    1
-                } else {
-                    ((px / SHUTTER_SAMPLE_SPACING_PX).ceil() as u32).clamp(2, 16)
+                let px =
+                    shutter::shutter_reach(&open, &close) * (w as f64 / base_tree.width.max(1.0));
+                if px >= 0.5 {
+                    samples = ((px / SHUTTER_SAMPLE_SPACING_PX).ceil() as u32)
+                        .clamp(2, MOST_AUTO_SAMPLES);
                 }
-            } else {
-                1
             }
-        } else {
-            opts.shutter_samples.clamp(1, 16)
-        };
+        }
 
+        self.shutter = (samples > 1).then(|| Moment {
+            share: open_s / f64::from(samples),
+            nth: 0,
+            of: samples,
+        });
         if samples <= 1 {
-            self.render_single_tree(
-                &base_tree,
-                w,
-                h,
-                opts,
-                external,
-                Some((doc, scene_id)),
-                true,
-            )?;
+            self.render_single_tree(&base_tree, w, h, opts, external, Some(&shot), None, true)?;
             return Ok((w, h, false));
         }
 
@@ -582,9 +739,11 @@ impl GpuCompositor {
         let run_per_sample_finish = color_space == ColorSpace::Srgb;
 
         for s in 0..samples {
-            let frac = (s as f64 + 0.5) / samples as f64 - 0.5;
-            let sample_t = (time + frac * window_s).clamp(0.0, base_tree.duration.max(0.0));
-            let mut tree = tree_at(&self.fonts, sample_t, true)?;
+            if let Some(moment) = &mut self.shutter {
+                moment.nth = s;
+            }
+            let sample_t = from + (f64::from(s) + 0.5) / f64::from(samples) * open_s;
+            let mut tree = shot.tree(sample_t, opts, &self.fonts)?;
             hold_media(&mut tree.nodes, &held);
             self.render_single_tree(
                 &tree,
@@ -592,7 +751,12 @@ impl GpuCompositor {
                 h,
                 opts,
                 external,
-                Some((doc, scene_id)),
+                Some(&shot),
+                Some(Held {
+                    at: sample_t,
+                    frame: time,
+                    media: &held,
+                }),
                 run_per_sample_finish,
             )?;
 
@@ -787,7 +951,8 @@ impl GpuCompositor {
         height: u32,
         opts: &RenderFrameOptions,
         external: Option<&dyn ExternalLayerSource>,
-        doc_ctx: Option<(&Document, &str)>,
+        shot: Option<&Shot<'_>>,
+        held: Option<Held<'_>>,
         run_finish: bool,
     ) -> Result<(), RenderError> {
         let color_space = self
@@ -818,6 +983,12 @@ impl GpuCompositor {
         }
 
         let pool = self.targets.as_ref().expect("target pool allocated");
+        programs::build_all(
+            &mut self.programs,
+            &self.ctx.device,
+            &tree.nodes,
+            pool.format,
+        );
         let hidden: HashSet<&str> = opts.hide.iter().map(String::as_str).collect();
         let solo_allow: Option<HashSet<&str>> = opts.solo.as_ref().map(|ids| {
             let requested: HashSet<&str> = ids.iter().map(String::as_str).collect();
@@ -862,7 +1033,12 @@ impl GpuCompositor {
             pool,
             color_space,
             camera: tree.camera.as_ref().map(|c| c.state),
-            doc_ctx,
+            inside: None,
+            looked: None,
+            world: None,
+            cards: None,
+            shot,
+            written: false,
             opts,
             in_echo_sample: false,
             scene_w,
@@ -874,6 +1050,18 @@ impl GpuCompositor {
             design: opts.design,
             hidden: &hidden,
             solo_allow: solo_allow.as_ref(),
+            programs: &mut self.programs,
+            scene_hash: None,
+            shutter: self.shutter,
+            program_depth: 0,
+            ahead: false,
+            taken: programs::taken_layers(&tree.nodes, &|id| {
+                !hidden.contains(id) && solo_allow.as_ref().is_none_or(|allow| allow.contains(id))
+            }),
+            copies: Vec::new(),
+            tree_now: None,
+            around: None,
+            held,
         };
 
         render_node_list(
@@ -1256,7 +1444,17 @@ struct NodePassCtx<'a> {
     pool: &'a TargetPool,
     color_space: ColorSpace,
     camera: Option<CameraState>,
-    doc_ctx: Option<(&'a Document, &'a str)>,
+    /// The nested scene whose own camera is looking now.
+    inside: Option<String>,
+    /// The scene's camera while a layer it leaves alone is drawn: a drawn place looks through it.
+    looked: Option<CameraState>,
+    /// The drawn place the next layers stand in.
+    world: Option<Rc<World>>,
+    /// What stands in the place that is drawn next.
+    cards: Option<Rc<Cards>>,
+    shot: Option<&'a Shot<'a>>,
+    /// Moments are those of the motion as it is written (`Shot::written`).
+    written: bool,
     opts: &'a RenderFrameOptions,
     in_echo_sample: bool,
     scene_w: f32,
@@ -1268,19 +1466,85 @@ struct NodePassCtx<'a> {
     design: bool,
     hidden: &'a HashSet<&'a str>,
     solo_allow: Option<&'a HashSet<&'a str>>,
+    programs: &'a mut Option<ProgramStore>,
+    /// Hash of the scene and what is hidden in it, worked out when a program first needs it.
+    scene_hash: Option<u64>,
+    /// The moment of the open shutter this draw is, when a frame takes several.
+    shutter: Option<Moment>,
+    /// How many programs deep this pass is: a program may read a layer that runs one too.
+    program_depth: u8,
+    /// A program's later frames are being drawn, so what they read runs ahead of the picture.
+    ahead: bool,
+    /// Layers a running transition program draws, so they are not drawn a second time.
+    taken: Rc<HashSet<String>>,
+    /// Which copy of each repeated group around it is being drawn: the group and the copy's number.
+    copies: Vec<(String, usize)>,
+    /// The scene at this frame's time, sampled when a program first reads other layers.
+    tree_now: Option<Rc<RenderTree>>,
+    /// The larger canvas being drawn, when a program reads past the edge of this one.
+    around: Option<Rc<programs::Around>>,
+    /// The footage of the frame, when this draw is one moment of its open shutter.
+    held: Option<Held<'a>>,
 }
 
+/// One of the moments a frame is drawn at while the shutter is open.
+#[derive(Clone, Copy)]
+struct Moment {
+    /// How much of the open time it stands for, in seconds.
+    share: f64,
+    /// Which one it is, from 0, and how many there are.
+    nth: u32,
+    of: u32,
+}
+
+/// Footage keeps one picture per frame, however often an open shutter draws it.
+#[derive(Clone, Copy)]
+struct Held<'a> {
+    /// The moment that is drawn, and the frame's own.
+    at: f64,
+    frame: f64,
+    media: &'a HashMap<&'a str, &'a RenderMediaState>,
+}
+
+impl NodePassCtx<'_> {
+    /// The moment the footage in this draw is from.
+    fn clip_time(&self) -> f64 {
+        let held = self.held.filter(|held| held.at == self.time);
+        held.map_or(self.time, |held| held.frame)
+    }
+
+    /// The same for the footage of `node`, whose time may be bent.
+    fn clip_time_of(&self, node: &RenderNode) -> f64 {
+        (node.bent).map_or_else(|| self.clip_time(), |bent| bent.time)
+    }
+}
+
+/// The most a lens blurs any part of the layer, in scene pixels.
 fn dof_blur_for_node(p: &NodePassCtx<'_>, node: &RenderNode) -> f64 {
     let Some(ref cam) = p.camera else {
         return 0.0;
     };
-    camera_dof_blur_px(cam, node.transform.world_z, f64::from(p.scene_h))
+    let frame = [f64::from(p.scene_w), f64::from(p.scene_h)];
+    let card = node.card();
+    if !runs_away(p, node) {
+        return camera_blur_at(cam, frame, card.middle());
+    }
+    let corners = card.corners();
+    (corners.iter())
+        .map(|corner| camera_blur_at(cam, frame, *corner))
+        .fold(0.0, f64::max)
+}
+
+/// Whether one side of the layer is farther ahead of the lens than another.
+fn runs_away(p: &NodePassCtx<'_>, node: &RenderNode) -> bool {
+    let turned = |cam: &CameraState| cam.pan_deg.abs().max(cam.tilt_deg.abs()) > 2.0;
+    node.transform.has_tilt || p.camera.as_ref().is_some_and(turned)
 }
 
 fn resolve_depth_frame(p: &NodePassCtx<'_>, node: &RenderNode) -> Option<ExternalDepthFrame> {
     let dc = node.depth_cut.as_ref()?;
     if let Some(ext) = p.external
-        && let Some(frame) = ext.depth_frame(dc.media_layer_id.as_deref(), p.time)
+        && let Some(frame) = ext.depth_frame(dc.media_layer_id.as_deref(), p.clip_time_of(node))
     {
         return Some(frame);
     }
@@ -1299,16 +1563,43 @@ fn node_behind_camera(p: &NodePassCtx<'_>, node: &RenderNode) -> bool {
     let w = f64::from(p.scene_w.max(1.0));
     let h = f64::from(p.scene_h.max(1.0));
     let d = camera_focal_distance(h, cam.fov_deg);
-    let center = node
-        .transform
-        .world_matrix
-        .transform_point(node.transform.width * 0.5, node.transform.height * 0.5);
-    let vz = camera_point_depth(cam, w, h, center.x, center.y, node.transform.world_z);
-    !vz.is_finite() || vz <= d * 0.02
+    node.card().corners().iter().all(|[x, y, z]| {
+        let vz = camera_point_depth(cam, w, h, *x, *y, *z);
+        !vz.is_finite() || vz <= d * 0.02
+    })
 }
 
-/// Renders a sibling slice in painter's order. When a 3D camera is active and siblings occupy
-/// distinct `world_z` planes, stably sorts back-to-front (largest `world_z` first).
+/// Nothing of the layer can reach the canvas, its shadows, strokes and letters past the box
+/// included. A blur works on the canvas's own pixels, so it brings nothing in. Copies, effects and
+/// solid bodies are not judged.
+fn off_canvas(p: &NodePassCtx<'_>, node: &RenderNode) -> bool {
+    let beyond = |quad: [f64; 4]| {
+        let size = (p.scene_w, p.scene_h);
+        let mvp = quad_mvp(node, Affine2D::IDENTITY, quad, size, p.camera.as_ref());
+        let corners = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]].map(|[u, v]| {
+            let at = |i: usize| mvp[0][i] * u + mvp[1][i] * v + mvp[3][i];
+            [at(0), at(1), at(3)]
+        });
+        // One that reaches behind the eye can show anywhere.
+        corners.iter().all(|c| c[2] > 1e-4)
+            && [(0, -1.0), (0, 1.0), (1, -1.0), (1, 1.0)]
+                .iter()
+                .any(|(axis, side)| corners.iter().all(|c| c[*axis] * side > c[2]))
+    };
+    let (width, height) = (
+        node.transform.width.max(1.0),
+        node.transform.height.max(1.0),
+    );
+    beyond([0.0, 0.0, width, height])
+        && node.effects.is_empty()
+        && node.effect_preset.is_none()
+        && node.material.is_none()
+        && repeater_for_node(node).is_none()
+        && beyond(crate::raster_cache::reach_of(node, p.raster_scale))
+}
+
+/// Renders siblings from the back to the front. With a camera on, that is by where they are in its
+/// room (`ground::order_of`), each with the shadows and reflections of what stands on it.
 fn render_node_list(
     p: &mut NodePassCtx<'_>,
     enc: &mut wgpu::CommandEncoder,
@@ -1316,31 +1607,29 @@ fn render_node_list(
     dest: &RenderTarget,
     clip: ClipRegion,
 ) -> Result<(), RenderError> {
-    if p.camera.is_some() && nodes.len() > 1 {
-        let mut min_z = f64::INFINITY;
-        let mut max_z = f64::NEG_INFINITY;
-        for n in nodes {
-            if n.layer_type != LayerType::Camera && n.layer_type != LayerType::Audio {
-                min_z = min_z.min(n.transform.world_z);
-                max_z = max_z.max(n.transform.world_z);
-            }
-        }
-        if (max_z - min_z) > 1e-4 {
-            let mut order: Vec<usize> = (0..nodes.len()).collect();
-            order.sort_by(|&a, &b| {
-                nodes[b]
-                    .transform
-                    .world_z
-                    .total_cmp(&nodes[a].transform.world_z)
-            });
-            for idx in order {
-                render_node_into(p, enc, &nodes[idx], dest, clip)?;
-            }
-            return Ok(());
-        }
+    if p.camera.is_none() {
+        return nodes
+            .iter()
+            .try_for_each(|node| render_node_into(p, enc, node, dest, clip));
     }
-    for node in nodes {
-        render_node_into(p, enc, node, dest, clip)?;
+    let order = ground::order_of(p, nodes);
+    for &i in &order {
+        let ground = &nodes[i];
+        let standing: Vec<&RenderNode> = order
+            .iter()
+            .map(|&j| &nodes[j])
+            .filter(|n| ground::stands_on(p, n, ground))
+            .collect();
+        if worlds::is_world(ground) {
+            p.cards = worlds::cards_of(p, enc, &standing)?;
+            let drawn = render_node_into(p, enc, ground, dest, clip);
+            p.cards = None;
+            drawn?;
+        } else if standing.is_empty() {
+            render_node_into(p, enc, ground, dest, clip)?;
+        } else {
+            ground::draw(p, enc, ground, &standing, dest, clip)?;
+        }
     }
     Ok(())
 }
@@ -1369,8 +1658,18 @@ fn render_node_into(
     dest: &RenderTarget,
     clip: ClipRegion,
 ) -> Result<(), RenderError> {
+    if p.camera.is_some() && (node.flat || worlds::is_world(node)) {
+        let camera = p.camera.take();
+        let before = std::mem::replace(&mut p.looked, camera);
+        let drawn = render_node_into(p, enc, node, dest, clip);
+        p.looked = before;
+        p.camera = camera;
+        return drawn;
+    }
+    // The shot a transition brings in may itself start from nothing.
+    let change = programs::change_on(node);
     if !node.visible
-        || node.opacity <= 0.0
+        || (node.opacity <= 0.0 && change.is_none())
         || matches!(node.layer_type, LayerType::Audio | LayerType::Camera)
     {
         return Ok(());
@@ -1389,13 +1688,16 @@ fn render_node_into(
     ) {
         return Ok(());
     }
-    if p.hidden.contains(node.id.as_str()) {
+    if p.hidden.contains(node.id.as_str()) || p.taken.contains(&node.id) {
         return Ok(());
     }
     if let Some(allow) = p.solo_allow
         && !allow.contains(node.id.as_str())
     {
         return Ok(());
+    }
+    if let Some(index) = change {
+        return programs::run_change(p, enc, node, index, dest, clip);
     }
     if node.reveal.as_ref().is_some_and(|r| r.hidden) {
         return Ok(());
@@ -1405,6 +1707,18 @@ fn render_node_into(
         && !media.frame.visible
     {
         return Ok(());
+    }
+
+    let group = matches!(
+        node.kind,
+        RenderNodeKind::Group { .. } | RenderNodeKind::Component
+    );
+    // A shadow or a reflection (`laid`) is drawn apart from the place.
+    if p.world.is_some()
+        && p.camera.is_some_and(|cam| cam.laid.is_none())
+        && (!group || node.lens.is_some())
+    {
+        return worlds::draw_hidden(p, enc, node, dest, clip);
     }
 
     // Group or component container
@@ -1420,6 +1734,8 @@ fn render_node_into(
             clip_content: true,
             ..
         } = node.kind
+            // The picture of a nested place ends at its box by itself.
+            && (node.lens.is_none() || radius > 0.0 || corner_radii.is_some())
         {
             let needs_projected_clip = clip.active
                 || p.camera.is_some()
@@ -1466,6 +1782,11 @@ fn render_node_into(
             || (!is_normal_blend(&node.blend_mode)
                 && (!node.children.is_empty() || repeater.is_some()));
 
+        let place = match node.lens.as_ref() {
+            Some(lens) => Some(draw_place(p, enc, node, lens.state)?),
+            None => None,
+        };
+
         if let Some(rep) = repeater {
             let iso_a = RenderTarget::new(
                 &p.ctx.device,
@@ -1482,10 +1803,11 @@ fn render_node_into(
                 p.pool.format,
                 "kino-group-repeat-copy",
             );
-            for copy in &rep.copies {
+            for (number, copy) in rep.copies.iter().enumerate() {
                 if copy.opacity <= 0.0005 {
                     continue;
                 }
+                p.copies.push((node.id.clone(), number));
                 let copy_world = node.transform.world_matrix.multiply(copy.matrix);
                 let target_for_copy = if copy.opacity < 0.999 {
                     clear_rt(enc, &copy_rt_tmp);
@@ -1493,10 +1815,25 @@ fn render_node_into(
                 } else {
                     &iso_a
                 };
-                for child in &node.children {
-                    let shifted = retransform_node_subtree(child, copy_world);
-                    render_node_into(p, enc, &shifted, target_for_copy, child_clip)?;
+                if let Some(place) = &place {
+                    lay_place(
+                        p,
+                        enc,
+                        node,
+                        place,
+                        copy.matrix,
+                        target_for_copy,
+                        child_clip,
+                    );
+                } else {
+                    let shifted: Vec<RenderNode> = node
+                        .children
+                        .iter()
+                        .map(|child| retransform_node_subtree(child, copy_world))
+                        .collect();
+                    render_node_list(p, enc, &shifted, target_for_copy, child_clip)?;
                 }
+                p.copies.pop();
                 if copy.opacity < 0.999 {
                     composite_quad(
                         p.ctx,
@@ -1548,7 +1885,11 @@ fn render_node_into(
         }
 
         if !needs_group_iso {
-            render_node_list(p, enc, &node.children, dest, child_clip)?;
+            if let Some(place) = &place {
+                lay_place(p, enc, node, place, Affine2D::IDENTITY, dest, child_clip);
+            } else {
+                render_node_list(p, enc, &node.children, dest, child_clip)?;
+            }
             return Ok(());
         }
 
@@ -1562,7 +1903,11 @@ fn render_node_into(
             "kino-group-iso",
         );
         clear_rt(enc, &iso_a);
-        render_node_list(p, enc, &node.children, &iso_a, child_clip)?;
+        if let Some(place) = &place {
+            lay_place(p, enc, node, place, Affine2D::IDENTITY, &iso_a, child_clip);
+        } else {
+            render_node_list(p, enc, &node.children, &iso_a, child_clip)?;
+        }
         let clipped = if let Some((rad, cr)) = projected_clip_radii {
             apply_projected_group_clip(p, enc, node, &iso_a, rad, cr)?
         } else {
@@ -1600,7 +1945,7 @@ fn render_leaf_layer(
     dest: &RenderTarget,
     clip: ClipRegion,
 ) -> Result<(), RenderError> {
-    if node_behind_camera(p, node) {
+    if node_behind_camera(p, node) || off_canvas(p, node) {
         return Ok(());
     }
 
@@ -1967,6 +2312,7 @@ fn render_leaf_layer(
         return Ok(());
     }
 
+    let border = side_border(node, cached_geom, &mvp);
     if !needs_post {
         composite_quad(
             p.ctx,
@@ -1978,7 +2324,7 @@ fn render_leaf_layer(
             node.opacity as f32,
             &node.blend_mode,
             node.reveal.as_ref(),
-            clip,
+            ClipRegion { border, ..clip },
             premul,
             true,
             p.color_space,
@@ -2000,7 +2346,10 @@ fn render_leaf_layer(
         1.0,
         "normal",
         None,
-        ClipRegion::default(),
+        ClipRegion {
+            border,
+            ..ClipRegion::default()
+        },
         premul,
         true,
         p.color_space,
@@ -2064,7 +2413,7 @@ fn encode_backdrop_fx(
         .as_ref()
         .filter(|b| b.enabled && b.radius > 0.0)
     {
-        let sigma = ((bg_blur.radius as f32) * p.raster_scale).clamp(0.5, 32.0);
+        let sigma = ((bg_blur.radius as f32) * p.raster_scale).clamp(0.5, MOST_BLUR);
         encode_blur_2pass(
             p.ctx,
             enc,
@@ -2247,9 +2596,24 @@ fn apply_post_stack(
     }
 
     // 2. Layer blur + automatic focus-distance Circle-of-Confusion DOF blur
-    let effective_blur = node.blur + dof_blur_for_node(p, node);
+    // A card that runs away from the lens is not blurred the same all over.
+    let lens = runs_away(p, node).then(|| ground::lens_on(p, node));
+    let lens = lens.flatten();
+    if let Some(uniforms) = &lens {
+        let ctx = p.ctx;
+        let sharp = programs::store(p).with_mips(&ctx.device, &ctx.queue, enc, &cur, fmt);
+        let target = (&nxt.view, fmt);
+        ground::passes(p).run(&ctx.device, enc, "fs_lens", uniforms, &sharp, target);
+        std::mem::swap(&mut cur, &mut nxt);
+    }
+    let focus = if lens.is_some() {
+        0.0
+    } else {
+        dof_blur_for_node(p, node)
+    };
+    let effective_blur = node.blur + focus;
     if effective_blur > 0.01 {
-        let sigma = ((effective_blur as f32) * p.raster_scale).clamp(0.5, 32.0);
+        let sigma = ((effective_blur as f32) * p.raster_scale).clamp(0.5, MOST_BLUR);
         encode_blur_2pass(
             p.ctx,
             enc,
@@ -2281,6 +2645,12 @@ fn apply_post_stack(
         .clamp(1.0, p.out_h as f32) as u32;
 
     for fx in &all_fx {
+        if let Some(call) = &fx.program {
+            programs::run(p, enc, node, (fx, call), &cur, backdrop_dest, &nxt)
+                .map_err(|e| programs::with_effect(e, fx))?;
+            std::mem::swap(&mut cur, &mut nxt);
+            continue;
+        }
         let is_cpu_particle = matches!(fx.effect.as_str(), "snow" | "dust" | "rain" | "streaks");
         let mut compiled = if is_cpu_particle {
             compile_effect(fx, node_px_w, node_px_h)
@@ -2322,7 +2692,7 @@ fn apply_post_stack(
                 continue;
             }
             EffectAuxPlan::BlurSource { sigma_px, passes } => {
-                let sigma = (sigma_px * p.raster_scale).clamp(0.5, 32.0);
+                let sigma = (sigma_px * p.raster_scale).clamp(0.5, MOST_BLUR);
                 copy_rt(enc, &cur, &p.pool.aux_a);
                 for _ in 0..passes.clamp(1, 4) {
                     encode_blur_2pass(
@@ -2431,7 +2801,9 @@ fn apply_post_stack(
                     .get_or_upload(&p.ctx.device, &p.ctx.queue, "identity")
                     .view
                     .clone();
-                if let Some((doc, scene_id)) = p.doc_ctx {
+                if let Some(shot) = p.shot {
+                    // Echoes follow the motion, so they stand still with it.
+                    let now = node.bent.map_or(p.time, |bent| bent.time);
                     // Real multi-frame temporal echo trail buffer honoring count & every_s
                     let mut trail_a = RenderTarget::new(
                         &p.ctx.device,
@@ -2453,13 +2825,12 @@ fn apply_post_stack(
 
                     let mut has_any_ghost = false;
                     for k in (1..=count).rev() {
-                        let past_t = p.time - f64::from(k) * every_s;
+                        let past_t = now - f64::from(k) * every_s;
                         if past_t < -1e-6 {
                             continue;
                         }
                         let sample_t = past_t.max(0.0);
-                        let past_tree =
-                            sample_tree(doc, scene_id, sample_t, p.opts, p.fonts, true)?;
+                        let past_tree = shot.written(sample_t, p.opts, p.fonts)?;
                         let Some(found) = find_node_by_id(&past_tree.nodes, &node.id) else {
                             continue;
                         };
@@ -2476,9 +2847,11 @@ fn apply_post_stack(
                         let prev_echo_flag = p.in_echo_sample;
                         p.time = sample_t;
                         p.in_echo_sample = true;
+                        let prev_written = std::mem::replace(&mut p.written, true);
                         let render_res =
                             render_node_into(p, enc, &ghost, &sample_rt, ClipRegion::default());
                         p.time = prev_time;
+                        p.written = prev_written;
                         p.in_echo_sample = prev_echo_flag;
                         render_res?;
 
@@ -2921,17 +3294,19 @@ fn upload_depth_tex(
     let w = frame.width.max(1);
     let h = frame.height.max(1);
     let count = (w as usize) * (h as usize);
-    let mut bytes = Vec::with_capacity(count);
+    // Half floats: with 8 bits a slope would turn into steps, and `facing` into stripes.
+    let mut bytes = Vec::with_capacity(count * 2);
     for &v in frame.values.iter().take(count) {
         let clamped = if v.is_finite() {
             v.clamp(0.0, 1.0)
         } else {
             1.0
         };
-        bytes.push((clamped * 255.0).round() as u8);
+        bytes.extend_from_slice(&half::f16::from_f32(clamped).to_le_bytes());
     }
-    if bytes.len() < count {
-        bytes.resize(count, 255);
+    let far = half::f16::ONE.to_le_bytes();
+    while bytes.len() < count * 2 {
+        bytes.extend_from_slice(&far);
     }
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("kino-depth-sidecar"),
@@ -2943,7 +3318,7 @@ fn upload_depth_tex(
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::R8Unorm,
+        format: wgpu::TextureFormat::R16Float,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
         texture_binding_view_dimension: None,
@@ -2958,7 +3333,7 @@ fn upload_depth_tex(
         &bytes,
         wgpu::TexelCopyBufferLayout {
             offset: 0,
-            bytes_per_row: Some(w),
+            bytes_per_row: Some(w * 2),
             rows_per_image: Some(h),
         },
         wgpu::Extent3d {
@@ -3084,8 +3459,8 @@ fn composite_quad(
         color_flags: [
             if is_hdr && src_is_srgb { 1.0 } else { 0.0 },
             if is_hdr { 1.0 } else { 0.0 },
-            0.0,
-            0.0,
+            clip.border[0],
+            clip.border[1],
         ],
     };
     let ubuf = create_uniform_buf(&ctx.device, &ctx.queue, &u, "layer-u");
@@ -3149,6 +3524,9 @@ fn composite_quad(
     pass.draw(0..6, 0..1);
 }
 
+/// The widest blur, in canvas pixels.
+const MOST_BLUR: f32 = 256.0;
+
 #[allow(clippy::too_many_arguments)]
 fn encode_blur_2pass(
     ctx: &GpuContext,
@@ -3161,15 +3539,22 @@ fn encode_blur_2pass(
     sigma: f32,
     color_space: ColorSpace,
 ) {
-    let radius = (sigma * 2.5).ceil().clamp(1.0, 32.0);
-    let h_u = BlurUniforms {
-        params: [1.0 / width.max(1) as f32, 0.0, sigma, radius],
+    // A wide blur is made of two narrower ones, or its samples would lie too far apart.
+    let rounds = if sigma > 40.0 { 2 } else { 1 };
+    let sigma = sigma / (rounds as f32).sqrt();
+    let taps = (sigma * 2.5).ceil().clamp(1.0, 64.0);
+    let apart = (sigma * 2.5 / taps).max(1.0);
+    let across = BlurUniforms {
+        params: [apart / width.max(1) as f32, 0.0, sigma / apart, taps],
     };
-    let v_u = BlurUniforms {
-        params: [0.0, 1.0 / height.max(1) as f32, sigma, radius],
+    let down = BlurUniforms {
+        params: [0.0, apart / height.max(1) as f32, sigma / apart, taps],
     };
-    encode_blur_1pass(ctx, enc, src_view, &tmp.view, &h_u, color_space);
-    encode_blur_1pass(ctx, enc, &tmp.view, &dst.view, &v_u, color_space);
+    for round in 0..rounds {
+        let from = if round == 0 { src_view } else { &dst.view };
+        encode_blur_1pass(ctx, enc, from, &tmp.view, &across, color_space);
+        encode_blur_1pass(ctx, enc, &tmp.view, &dst.view, &down, color_space);
+    }
 }
 
 fn encode_blur_1pass(
@@ -3660,6 +4045,209 @@ fn repeater_for_node(node: &RenderNode) -> Option<RepeaterResult> {
     })
 }
 
+/// The picture of a nested scene that its own camera took, before it is laid on its layer.
+struct Place {
+    picture: RenderTarget,
+    size: [u32; 2],
+}
+
+/// What a nested scene's own camera sees: a picture in the shape of that scene, large enough to
+/// fill the frame.
+fn draw_place(
+    p: &mut NodePassCtx<'_>,
+    enc: &mut wgpu::CommandEncoder,
+    node: &RenderNode,
+    lens: CameraState,
+) -> Result<Place, RenderError> {
+    let (scene_w, scene_h) = (
+        node.transform.width.max(1.0),
+        node.transform.height.max(1.0),
+    );
+    let (frame_w, frame_h) = (f64::from(p.out_w), f64::from(p.out_h));
+    let side = f64::from(p.ctx.device.limits().max_texture_dimension_2d);
+    // A shape far from the frame's gets no more than twice the frame's pixels.
+    let scale = (frame_w / scene_w)
+        .max(frame_h / scene_h)
+        .min((2.0 * frame_w * frame_h / (scene_w * scene_h)).sqrt())
+        .min(side / scene_w.max(scene_h));
+    let pixels = |length: f64| (length * scale).round().max(1.0) as u32;
+    let size = [pixels(scene_w), pixels(scene_h)];
+    let [out_w, out_h] = size;
+    let picture = RenderTarget::new(&p.ctx.device, out_w, out_h, p.pool.format, "kino-place");
+    clear_rt(enc, &picture);
+    let own_pool = if size == [p.out_w, p.out_h] {
+        None
+    } else {
+        let kept = programs::store(p).place.take();
+        let kept = kept.filter(|pool| {
+            (pool.width, pool.height, pool.color_space) == (out_w, out_h, p.color_space)
+        });
+        Some(kept.unwrap_or_else(|| {
+            Box::new(TargetPool::new(&p.ctx.device, out_w, out_h, p.color_space))
+        }))
+    };
+    let mut inside = NodePassCtx {
+        raster_cache: &mut *p.raster_cache,
+        lut_cache: &mut *p.lut_cache,
+        programs: &mut *p.programs,
+        pool: own_pool.as_deref().unwrap_or(p.pool),
+        out_w,
+        out_h,
+        scene_w: scene_w as f32,
+        scene_h: scene_h as f32,
+        raster_scale: (scale as f32).clamp(0.1, 4.0),
+        camera: Some(lens),
+        inside: Some(node.id.clone()),
+        looked: None,
+        world: None,
+        cards: None,
+        // A program in it keeps its state at this size apart.
+        scene_hash: p.scene_hash.filter(|_| own_pool.is_none()),
+        taken: p.taken.clone(),
+        copies: p.copies.clone(),
+        tree_now: p.tree_now.clone(),
+        around: p.around.clone(),
+        ..*p
+    };
+    let drawn = render_node_list(
+        &mut inside,
+        enc,
+        &node.children,
+        &picture,
+        ClipRegion::default(),
+    );
+    if own_pool.is_some() {
+        programs::store(p).place = own_pool;
+    }
+    drawn.map(|()| Place { picture, size })
+}
+
+/// The empty border around a leaning place, in pixels of its picture.
+const PLACE_PAD: u32 = 2;
+
+/// Lays the picture of a nested place on the box of its layer.
+fn lay_place(
+    p: &NodePassCtx<'_>,
+    enc: &mut wgpu::CommandEncoder,
+    node: &RenderNode,
+    place: &Place,
+    copy: Affine2D,
+    dest: &RenderTarget,
+    mut clip: ClipRegion,
+) {
+    let (width, height) = (
+        node.transform.width.max(1.0),
+        node.transform.height.max(1.0),
+    );
+    let on_canvas =
+        |quad: [f64; 4]| quad_mvp(node, copy, quad, (p.scene_w, p.scene_h), p.camera.as_ref());
+    let lay = |enc: &mut wgpu::CommandEncoder,
+               from: &RenderTarget,
+               to: &RenderTarget,
+               mvp: [[f32; 4]; 4],
+               clip: ClipRegion,
+               [w, h]: [u32; 2]| {
+        composite_quad(
+            p.ctx,
+            enc,
+            &from.view,
+            to,
+            &p.pool.alt,
+            mvp,
+            1.0,
+            "normal",
+            None,
+            clip,
+            true,
+            false,
+            p.color_space,
+            w,
+            h,
+        );
+    };
+    let mvp = on_canvas([0.0, 0.0, width, height]);
+    let shown = shown_edges(&mvp, [p.out_w as f32, p.out_h as f32]);
+    // Shown far smaller than it was drawn, it is halved first, so no detail in it flickers.
+    let mut size = place.size;
+    let mut smaller: Option<RenderTarget> = None;
+    loop {
+        let half: [u32; 2] = std::array::from_fn(|i| {
+            if shown[i] <= size[i] as f32 * 0.5 && size[i] > 8 {
+                size[i].div_ceil(2)
+            } else {
+                size[i]
+            }
+        });
+        if half == size {
+            break;
+        }
+        let to = RenderTarget::new(&p.ctx.device, half[0], half[1], p.pool.format, "kino-place");
+        clear_rt(enc, &to);
+        let from = smaller.as_ref().unwrap_or(&place.picture);
+        lay(
+            enc,
+            from,
+            &to,
+            fullscreen_quad_mvp(),
+            ClipRegion::default(),
+            half,
+        );
+        (smaller, size) = (Some(to), half);
+    }
+    let leans = mvp[0][3].abs() + mvp[1][3].abs() > 1e-5;
+    if !leans {
+        let from = smaller.as_ref().unwrap_or(&place.picture);
+        lay(enc, from, dest, mvp, clip, [p.out_w, p.out_h]);
+        return;
+    }
+    // Room around it for a smooth edge.
+    let wide = size.map(|s| s + 2 * PLACE_PAD);
+    let framed = RenderTarget::new(&p.ctx.device, wide[0], wide[1], p.pool.format, "kino-place");
+    clear_rt(enc, &framed);
+    let mut inset = fullscreen_quad_mvp();
+    for row in &mut inset {
+        row[0] *= size[0] as f32 / wide[0] as f32;
+        row[1] *= size[1] as f32 / wide[1] as f32;
+    }
+    let from = smaller.as_ref().unwrap_or(&place.picture);
+    lay(enc, from, &framed, inset, ClipRegion::default(), wide);
+    let pad = f64::from(PLACE_PAD);
+    let (pad_x, pad_y) = (
+        pad * width / f64::from(size[0]),
+        pad * height / f64::from(size[1]),
+    );
+    clip.border = wide.map(|s| PLACE_PAD as f32 / s as f32);
+    let quad = [-pad_x, -pad_y, width + 2.0 * pad_x, height + 2.0 * pad_y];
+    lay(
+        enc,
+        &framed,
+        dest,
+        on_canvas(quad),
+        clip,
+        [p.out_w, p.out_h],
+    );
+}
+
+/// How many pixels long the longer of a quad's two sides is on the canvas, across and down. One
+/// that reaches behind the eye is as large as can be.
+fn shown_edges(mvp: &[[f32; 4]; 4], [out_w, out_h]: [f32; 2]) -> [f32; 2] {
+    let corner = |u: f32, v: f32| {
+        let at = |i: usize| mvp[0][i] * u + mvp[1][i] * v + mvp[3][i];
+        (at(3) > 1e-4).then(|| [at(0) / at(3) * out_w * 0.5, at(1) / at(3) * out_h * 0.5])
+    };
+    let corners = [
+        corner(0.0, 0.0),
+        corner(1.0, 0.0),
+        corner(0.0, 1.0),
+        corner(1.0, 1.0),
+    ];
+    let [Some(a), Some(b), Some(c), Some(d)] = corners else {
+        return [f32::MAX; 2];
+    };
+    let long = |p: [f32; 2], q: [f32; 2]| (p[0] - q[0]).hypot(p[1] - q[1]);
+    [long(a, b).max(long(c, d)), long(a, c).max(long(b, d))]
+}
+
 fn retransform_node_subtree(node: &RenderNode, parent_world: Affine2D) -> RenderNode {
     let mut cloned = node.clone();
     let world = parent_world.multiply(cloned.transform.local_matrix);
@@ -3681,6 +4269,50 @@ struct CachedQuadGeom {
     scale: f32,
 }
 
+/// Where a quad of the layer's own pixels (`[left, top, width, height]`) lands on the canvas: its
+/// corners as 0..1 to clip space.
+fn quad_mvp(
+    node: &RenderNode,
+    copy_matrix: Affine2D,
+    [x, y, width, height]: [f64; 4],
+    (scene_w, scene_h): (f32, f32),
+    camera: Option<&CameraState>,
+) -> [[f32; 4]; 4] {
+    let in_3d = |m: Affine2D| {
+        let [a, b, c, d, e, f] = m.0;
+        Mat4::from_rows([
+            [a, c, 0.0, e],
+            [b, d, 0.0, f],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ])
+    };
+    let quad = in_3d(copy_matrix.multiply(Affine2D([width, 0.0, 0.0, height, x, y])));
+    let (scene_w, scene_h) = (f64::from(scene_w.max(1.0)), f64::from(scene_h.max(1.0)));
+    if let Some(cam) = camera {
+        let model = node.card().model.multiply(quad);
+        return mat4_to_f32_cols(camera_view_projection(cam, scene_w, scene_h).multiply(model));
+    }
+    let mut model = in_3d(node.transform.world_matrix).multiply(quad);
+    if let Some(tilt) = node.transform.tilt_state.as_ref()
+        && node.transform.has_tilt
+    {
+        let center = node.transform.world_matrix.transform_point(
+            node.transform.width.max(1.0) * 0.5,
+            node.transform.height.max(1.0) * 0.5,
+        );
+        model = tilt_matrix4_around_pivot(tilt, center).multiply(model);
+    }
+    // Zero Z row so tilted quads always stay at NDC z = 0.0 while preserving perspective W.
+    let ortho = Mat4::from_rows([
+        [2.0 / scene_w, 0.0, 0.0, -1.0],
+        [0.0, -2.0 / scene_h, 0.0, 1.0],
+        [0.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]);
+    mat4_to_f32_cols(ortho.multiply(model))
+}
+
 fn build_layer_mvp_with_copy(
     node: &RenderNode,
     cached: CachedQuadGeom,
@@ -3689,95 +4321,34 @@ fn build_layer_mvp_with_copy(
     scene_h: f32,
     camera: Option<&CameraState>,
 ) -> [[f32; 4]; 4] {
-    let local_w = node.transform.width.max(1.0);
-    let local_h = node.transform.height.max(1.0);
-    let (x0, y0, qw, qh) = if cached.pad_x == 0.0 && cached.pad_y == 0.0 {
-        (0.0, 0.0, local_w, local_h)
+    let quad = if cached.pad_x == 0.0 && cached.pad_y == 0.0 {
+        let t = &node.transform;
+        [0.0, 0.0, t.width.max(1.0), t.height.max(1.0)]
     } else {
         let inv_s = 1.0 / f64::from(cached.scale.max(1e-5));
-        (
+        [
             -f64::from(cached.pad_x),
             -f64::from(cached.pad_y),
             f64::from(cached.width) * inv_s,
             f64::from(cached.height) * inv_s,
-        )
+        ]
     };
+    quad_mvp(node, copy_matrix, quad, (scene_w, scene_h), camera)
+}
 
-    let uv_to_local = Mat4::from_rows([
-        [qw, 0.0, 0.0, x0],
-        [0.0, qh, 0.0, y0],
-        [0.0, 0.0, 1.0, 0.0],
-        [0.0, 0.0, 0.0, 1.0],
-    ]);
-    let combined_world = node.transform.world_matrix.multiply(copy_matrix);
-    let [a, b, c, d, e, f] = combined_world.0;
-
-    if let Some(cam) = camera {
-        let wz = node.transform.world_z;
-        let world = Mat4::from_rows([
-            [a, c, 0.0, e],
-            [b, d, 0.0, f],
-            [0.0, 0.0, 1.0, wz],
-            [0.0, 0.0, 0.0, 1.0],
-        ]);
-        let mut model = world.multiply(uv_to_local);
-        if node.transform.has_tilt
-            && let Some(ref tilt_state) = node.transform.tilt_state
-        {
-            let center = node
-                .transform
-                .world_matrix
-                .transform_point(local_w * 0.5, local_h * 0.5);
-            let rx = tilt_state.rotate_x.clamp(-89.0, 89.0).to_radians();
-            let ry = tilt_state.rotate_y.clamp(-89.0, 89.0).to_radians();
-            let (sx, cx) = rx.sin_cos();
-            let (sy, cy) = ry.sin_cos();
-            let rot3d = Mat4::from_rows([
-                [cy, 0.0, sy, 0.0],
-                [sy * sx, cx, -cy * sx, 0.0],
-                [-sy * cx, sx, cy * cx, 0.0],
-                [0.0, 0.0, 0.0, 1.0],
-            ]);
-            let tilt_m = Mat4::translate(center.x, center.y, wz)
-                .multiply(rot3d)
-                .multiply(Mat4::translate(-center.x, -center.y, -wz));
-            model = tilt_m.multiply(model);
-        }
-        let vp = camera_view_projection(
-            cam,
-            f64::from(scene_w.max(1.0)),
-            f64::from(scene_h.max(1.0)),
-        );
-        return mat4_to_f32_cols(vp.multiply(model));
+/// The empty border of a plain square-cornered rectangle that leans away from the eye.
+fn side_border(node: &RenderNode, cached: CachedQuadGeom, mvp: &[[f32; 4]; 4]) -> [f32; 2] {
+    let leans = mvp[0][3].abs() + mvp[1][3].abs() > 1e-5;
+    let square = matches!(&node.kind, RenderNodeKind::Rectangle { radius, corner_radii }
+        if *radius <= 0.0 && corner_radii.is_none());
+    // A wider border holds a stroke or a shadow.
+    if !leans || !square || cached.pad_x > PLAIN_PAD || cached.pad_y > PLAIN_PAD {
+        return [0.0; 2];
     }
-
-    let world = Mat4::from_rows([
-        [a, c, 0.0, e],
-        [b, d, 0.0, f],
-        [0.0, 0.0, 1.0, 0.0],
-        [0.0, 0.0, 0.0, 1.0],
-    ]);
-
-    let mut model = world.multiply(uv_to_local);
-    if node.transform.has_tilt
-        && let Some(ref tilt_state) = node.transform.tilt_state
-    {
-        let center = node
-            .transform
-            .world_matrix
-            .transform_point(local_w * 0.5, local_h * 0.5);
-        let tilt_m = tilt_matrix4_around_pivot(tilt_state, center);
-        model = tilt_m.multiply(model);
-    }
-
-    // Zero Z row so tilted quads always stay at NDC z = 0.0 while preserving perspective W.
-    let ortho = Mat4::from_rows([
-        [2.0 / f64::from(scene_w.max(1.0)), 0.0, 0.0, -1.0],
-        [0.0, -2.0 / f64::from(scene_h.max(1.0)), 0.0, 1.0],
-        [0.0, 0.0, 0.0, 0.0],
-        [0.0, 0.0, 0.0, 1.0],
-    ]);
-    mat4_to_f32_cols(ortho.multiply(model))
+    [
+        cached.pad_x * cached.scale / cached.width as f32,
+        cached.pad_y * cached.scale / cached.height as f32,
+    ]
 }
 
 fn build_node_box_mvp(
@@ -3786,79 +4357,9 @@ fn build_node_box_mvp(
     scene_h: f32,
     camera: Option<&CameraState>,
 ) -> [[f32; 4]; 4] {
-    let local_w = node.transform.width.max(1.0);
-    let local_h = node.transform.height.max(1.0);
-    let uv_to_local = Mat4::from_rows([
-        [local_w, 0.0, 0.0, 0.0],
-        [0.0, local_h, 0.0, 0.0],
-        [0.0, 0.0, 1.0, 0.0],
-        [0.0, 0.0, 0.0, 1.0],
-    ]);
-    let [a, b, c, d, e, f] = node.transform.world_matrix.0;
-
-    if let Some(cam) = camera {
-        let wz = node.transform.world_z;
-        let world = Mat4::from_rows([
-            [a, c, 0.0, e],
-            [b, d, 0.0, f],
-            [0.0, 0.0, 1.0, wz],
-            [0.0, 0.0, 0.0, 1.0],
-        ]);
-        let mut model = world.multiply(uv_to_local);
-        if node.transform.has_tilt
-            && let Some(ref tilt_state) = node.transform.tilt_state
-        {
-            let center = node
-                .transform
-                .world_matrix
-                .transform_point(local_w * 0.5, local_h * 0.5);
-            let rx = tilt_state.rotate_x.clamp(-89.0, 89.0).to_radians();
-            let ry = tilt_state.rotate_y.clamp(-89.0, 89.0).to_radians();
-            let (sx, cx) = rx.sin_cos();
-            let (sy, cy) = ry.sin_cos();
-            let rot3d = Mat4::from_rows([
-                [cy, 0.0, sy, 0.0],
-                [sy * sx, cx, -cy * sx, 0.0],
-                [-sy * cx, sx, cy * cx, 0.0],
-                [0.0, 0.0, 0.0, 1.0],
-            ]);
-            let tilt_m = Mat4::translate(center.x, center.y, wz)
-                .multiply(rot3d)
-                .multiply(Mat4::translate(-center.x, -center.y, -wz));
-            model = tilt_m.multiply(model);
-        }
-        let vp = camera_view_projection(
-            cam,
-            f64::from(scene_w.max(1.0)),
-            f64::from(scene_h.max(1.0)),
-        );
-        return mat4_to_f32_cols(vp.multiply(model));
-    }
-
-    let world = Mat4::from_rows([
-        [a, c, 0.0, e],
-        [b, d, 0.0, f],
-        [0.0, 0.0, 1.0, 0.0],
-        [0.0, 0.0, 0.0, 1.0],
-    ]);
-    let mut model = world.multiply(uv_to_local);
-    if node.transform.has_tilt
-        && let Some(ref tilt_state) = node.transform.tilt_state
-    {
-        let center = node
-            .transform
-            .world_matrix
-            .transform_point(local_w * 0.5, local_h * 0.5);
-        let tilt_m = tilt_matrix4_around_pivot(tilt_state, center);
-        model = tilt_m.multiply(model);
-    }
-    let ortho = Mat4::from_rows([
-        [2.0 / f64::from(scene_w.max(1.0)), 0.0, 0.0, -1.0],
-        [0.0, -2.0 / f64::from(scene_h.max(1.0)), 0.0, 1.0],
-        [0.0, 0.0, 0.0, 0.0],
-        [0.0, 0.0, 0.0, 1.0],
-    ]);
-    mat4_to_f32_cols(ortho.multiply(model))
+    let t = &node.transform;
+    let quad = [0.0, 0.0, t.width.max(1.0), t.height.max(1.0)];
+    quad_mvp(node, Affine2D::IDENTITY, quad, (scene_w, scene_h), camera)
 }
 
 fn remap_effect_center_to_canvas(u: &mut crate::effects_gpu::EffectUniforms, node_uv: [f32; 4]) {
@@ -3973,6 +4474,7 @@ fn compute_group_clip(
         rect_uv: node_bounds_uv(node, scene_w, scene_h),
         radius_px: (radius * raster_scale).max(0.0),
         active: true,
+        border: [0.0; 2],
     }
 }
 
@@ -4211,6 +4713,7 @@ fn preset_value_to_evaluated(val: &serde_json::Value, time: f64) -> Option<Evalu
             return None;
         }
         return Some(EvaluatedEffect {
+            program: None,
             operation_id: format!("preset-{name}"),
             effect: name.to_string(),
             kind: EffectKind::Ranged,
@@ -4238,6 +4741,7 @@ fn preset_value_to_evaluated(val: &serde_json::Value, time: f64) -> Option<Evalu
         }
     }
     Some(EvaluatedEffect {
+        program: None,
         operation_id: format!("preset-{effect}"),
         effect,
         kind: EffectKind::Ranged,

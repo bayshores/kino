@@ -10,6 +10,7 @@ pub mod dsp;
 pub mod export;
 pub mod fx;
 pub mod live;
+pub mod music;
 
 #[cfg(test)]
 mod tests;
@@ -57,16 +58,16 @@ pub use analyze::{
     extract_waveform_peaks_default, hits_of, plan_loudness_gain,
 };
 pub use decode::{
-    AudioProbeInfo, ClipCacheKey, ClipCacheStats, DecodedClipCache, StereoAudio, decode_bytes,
-    decode_file, decode_media_sound, decode_source, probe_audio_file, probe_audio_source,
-    resample_planar_stereo,
+    AudioProbeInfo, ClipCacheKey, ClipCacheStats, ClipSound, DecodedClipCache, StereoAudio,
+    decode_bytes, decode_file, decode_media_sound, decode_media_sound_part, decode_source,
+    probe_audio_file, probe_audio_source, resample_planar_stereo,
 };
 pub use dsp::{
     AudioMixer, BiquadCoeffs, BiquadMode, BusCompressor, BusCompressorConfig,
     CUT_MICRO_FADE_SECONDS, DRUM_DROPOUT_FADE_SECONDS, ExternalStemBuffers, LevelLine, MixerConfig,
     MixerTrack, SmoothedBiquad, StereoBiquad, TruePeakLimiter, VoiceCleanupChain,
     apply_true_peak_guard, db_to_linear, drum_dropout_envelope, equal_power_fade_in,
-    equal_power_fade_out, linear_to_db, pan_gains,
+    equal_power_fade_out, hold_encoded_peaks, linear_to_db, pan_gains,
 };
 pub use export::{
     ExportAudioCodec, ExportStats, FfmpegAudioExportOptions, WavSampleFormat,

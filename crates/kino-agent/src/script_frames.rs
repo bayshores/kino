@@ -20,7 +20,7 @@ use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
@@ -82,6 +82,11 @@ impl ScriptLayer {
                 continue;
             };
             match kind {
+                "model" if [".stl", ".obj"].iter().any(|ending| src.ends_with(ending)) => {
+                    refused = Some(format!(
+                        "its model input \"{key}\" is {src}, and a script layer's 3D library reads only .glb models. A GPU program takes this file: models:{{thing:\"{src}\"}}"
+                    ));
+                }
                 "model" | "rive" => {
                     let Some(media) = parse_media_source(&src) else {
                         refused = Some(format!("{src} is not a file in kino's media library"));
@@ -154,11 +159,13 @@ pub(crate) fn draw(
                 .iter()
                 .map(|(key, path, ..)| (key.clone(), path.clone()))
                 .collect(),
+            bytes: Vec::new(),
         },
         frame,
+        limit_ms: None,
         reply,
     };
-    host_thread()?
+    host_thread(0)?
         .send(job)
         .map_err(|_| "the script host stopped".to_string())?;
     let drawn = answer
@@ -174,6 +181,46 @@ pub(crate) fn draw(
     };
     cache().put(frame_key, &picture);
     Ok(picture)
+}
+
+/// One picture of a script that is no layer (`make_sound` reads its samples from it), with its
+/// files' bytes and its own time limit. Not kept.
+pub(crate) fn draw_once(
+    script: String,
+    (width, height): (u32, u32),
+    bytes: Vec<(String, Vec<u8>)>,
+    limit_ms: u64,
+) -> Result<DrawFrameResult, String> {
+    let mut hash = DefaultHasher::new();
+    (&script, width, height, &bytes).hash(&mut hash);
+    let (reply, answer) = mpsc::sync_channel(1);
+    let job = Job {
+        mount_key: hash.finish(),
+        mount: MountSpec {
+            script,
+            width: f64::from(width),
+            height: f64::from(height),
+            pixel_ratio: 1.0,
+            name: String::new(),
+            files: Vec::new(),
+            bytes,
+        },
+        frame: json!({ "time": 0, "duration": 0, "width": width, "height": height }),
+        limit_ms: Some(limit_ms),
+        reply,
+    };
+    let stopped = || "the script host stopped".to_string();
+    // Several at once take a host each; one by itself takes the first, which layers use too.
+    static BUSY: [AtomicUsize; HOSTS] = [const { AtomicUsize::new(0) }; HOSTS];
+    let free = (0..HOSTS).min_by_key(|k| BUSY[*k].load(Ordering::Relaxed));
+    let lane = free.unwrap_or(0);
+    BUSY[lane].fetch_add(1, Ordering::Relaxed);
+    let drawn = host_thread(lane).and_then(|host| {
+        host.send(job).map_err(|_| stopped())?;
+        answer.recv().map_err(|_| stopped())?
+    });
+    BUSY[lane].fetch_sub(1, Ordering::Relaxed);
+    drawn
 }
 
 // ------------------------------------------------------------- whether a script layer's picture changes
@@ -443,6 +490,8 @@ struct MountSpec {
     pixel_ratio: f64,
     name: String,
     files: Vec<(String, PathBuf)>,
+    /// Files given as bytes already read.
+    bytes: Vec<(String, Vec<u8>)>,
 }
 
 impl MountSpec {
@@ -456,6 +505,7 @@ impl MountSpec {
                 .map_err(|error| format!("{} could not be read: {error}", path.display()))?;
             request.models.insert(key, bytes);
         }
+        request.models.extend(self.bytes);
         Ok(request)
     }
 }
@@ -464,14 +514,20 @@ struct Job {
     mount_key: u64,
     mount: MountSpec,
     frame: Value,
+    /// How long loading and one draw may take, when not the usual few seconds.
+    limit_ms: Option<u64>,
     reply: SyncSender<Result<DrawFrameResult, String>>,
 }
 
-/// The one thread that talks to the script host, started on first use. An error when this kino
-/// has no `kino-script-host`.
-fn host_thread() -> Result<&'static Sender<Job>, String> {
-    static THREAD: OnceLock<Result<Sender<Job>, String>> = OnceLock::new();
-    THREAD
+/// How many script hosts run at most, each its own process. Layers are drawn by the first.
+pub(crate) const HOSTS: usize = 3;
+
+/// The thread that talks to a script host, started on first use. An error when this kino has no
+/// `kino-script-host`.
+fn host_thread(lane: usize) -> Result<&'static Sender<Job>, String> {
+    static THREADS: [OnceLock<Result<Sender<Job>, String>>; HOSTS] =
+        [const { OnceLock::new() }; HOSTS];
+    THREADS[lane]
         .get_or_init(|| {
             let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
             let binary = WkWebViewScriptHost::discover_binary(Some(&root)).ok_or_else(|| {
@@ -541,9 +597,12 @@ fn serve(jobs: &mpsc::Receiver<Job>, config: ScriptHostConfig) {
                     break;
                 };
                 let made = match spec.request() {
-                    Ok(made) => runtime
-                        .block_on(host.mount(made))
-                        .map_err(|e| said(e, None)),
+                    Ok(mut made) => {
+                        made.setup_ms = job.limit_ms;
+                        runtime
+                            .block_on(host.mount(made))
+                            .map_err(|e| said(e, None))
+                    }
                     Err(error) => Err(error),
                 };
                 if let Err(reason) = made {
@@ -553,8 +612,10 @@ fn serve(jobs: &mpsc::Receiver<Job>, config: ScriptHostConfig) {
                 }
                 mounted = Some(job.mount_key);
             }
+            let mut ask = draw_request(&job.frame, time);
+            ask.draw_ms = job.limit_ms;
             drawn = runtime
-                .block_on(host.draw(draw_request(&job.frame, time)))
+                .block_on(host.draw(ask))
                 .map_err(|e| said(e, Some(time)));
             if drawn.is_ok() {
                 break;

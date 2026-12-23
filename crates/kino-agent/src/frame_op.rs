@@ -71,7 +71,11 @@ fn cutout_span(scene: &Scene, layer: &Layer) -> Vec<String> {
         .collect();
     let mut ids: HashSet<String> = roots
         .iter()
-        .filter(|l| l.extra.get("cutoutOf").and_then(Value::as_str) == Some(layer.id.as_str()))
+        .filter(|l| {
+            ["cutoutOf", "backgroundOf"]
+                .iter()
+                .any(|key| l.extra.get(*key).and_then(Value::as_str) == Some(layer.id.as_str()))
+        })
         .map(|l| l.id.clone())
         .collect();
     for entry in scene.moves.iter().flatten() {

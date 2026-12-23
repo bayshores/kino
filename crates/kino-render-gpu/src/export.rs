@@ -398,6 +398,8 @@ pub struct ExportOptions {
     pub preview_fast: bool,
     pub video_encoder: VideoEncoder,
     pub video_quality: VideoQuality,
+    /// The bitrate asked for in Mbit/s (`videoQuality: 40`), instead of what the quality gives.
+    pub video_mbps: Option<f64>,
     pub transparent: bool,
     pub loop_playback: bool,
     pub gif_options: GifEncodeOptions,
@@ -438,6 +440,7 @@ impl ExportOptions {
             preview_fast: false,
             video_encoder: VideoEncoder::Auto,
             video_quality: VideoQuality::Standard,
+            video_mbps: None,
             transparent: false,
             loop_playback: true,
             gif_options: GifEncodeOptions::default(),
@@ -457,10 +460,21 @@ impl ExportOptions {
         }
     }
 
+    /// The bitrate asked for, in bits per second.
+    fn asked_bitrate(&self) -> Option<u64> {
+        self.video_mbps.map(|mbps| (mbps * 1e6).round() as u64)
+    }
+
     /// What the frame-quality options add to a cached segment's key ("" when off, so segments
     /// drawn without them keep their keys).
     fn quality_key(&self) -> String {
         let mut key = String::new();
+        if self.video_quality != VideoQuality::Standard {
+            key.push_str(&format!("-q{:?}", self.video_quality));
+        }
+        if let Some(mbps) = self.video_mbps {
+            key.push_str(&format!("-mbps{mbps}"));
+        }
         if let Some(blur) = self.motion_blur {
             key.push_str(&format!("-mb{blur}"));
         }
@@ -617,15 +631,29 @@ pub struct ExportRuntime<'a> {
     pub lottie_images: HashMap<String, RgbaFrameBuffer>,
 }
 
+/// Where a file is made before it gets its own name: `film.part.mp4` for `film.mp4`.
+fn part_path(path: &Path) -> PathBuf {
+    let ending = path.extension().unwrap_or_default().to_string_lossy();
+    path.with_extension(format!("part.{ending}"))
+}
+
 /// Execute a single `ExportJob` across any of the 10 supported formats using a decoupled `FrameRenderer`.
+///
+/// The file has its own name only once it is whole: until then it is `<name>.part.<ending>` beside
+/// it, so a half-made video is never taken for the finished one.
 pub fn run_export_job<R>(
-    job: &ExportJob,
+    asked: &ExportJob,
     runtime: &ExportRuntime<'_>,
     renderer: &mut R,
 ) -> Result<ExportArtifact, RenderError>
 where
     R: FrameRenderer + Send,
 {
+    let mut making = asked.clone();
+    if asked.options.format != ExportOutputFormat::PngSequenceDir {
+        making.options.output_path = part_path(&asked.options.output_path);
+    }
+    let job = &making;
     job.cancellation.check()?;
     let scene = job
         .document
@@ -761,7 +789,7 @@ where
                 total_segments = plan.len();
                 let scene_hash = format!(
                     "{}{}",
-                    stable_scene_fingerprint(scene, width, height, fps),
+                    stable_scene_fingerprint(&job.document, scene, width, height, fps),
                     job.options.quality_key()
                 );
                 let mut seg_paths = Vec::with_capacity(plan.len());
@@ -793,6 +821,7 @@ where
                     } else {
                         PipeQuality::from(job.options.video_quality)
                     };
+                    spec.bitrate = job.options.asked_bitrate();
                     spec.fast_preset = true;
                     spec.frame_count = Some(seg.count);
 
@@ -848,6 +877,7 @@ where
                         } else {
                             PipeQuality::from(job.options.video_quality)
                         };
+                        s.bitrate = job.options.asked_bitrate();
                         s.fast_preset = job.options.preview_fast
                             || job.options.render_quality == RenderQualityTier::Draft;
                         s
@@ -947,9 +977,20 @@ where
         }
     };
 
+    let run_result = run_result.and_then(|size| {
+        if job.options.output_path != asked.options.output_path {
+            std::fs::rename(&job.options.output_path, &asked.options.output_path)?;
+        }
+        Ok(size)
+    });
+    let part = &job.options.output_path;
+    let job = asked;
     let size_bytes = match run_result {
         Ok(sz) => sz,
         Err(e) => {
+            if *part != job.options.output_path {
+                let _ = std::fs::remove_file(part);
+            }
             if job.cancellation.is_cancelled() {
                 job.progress.set_status(ExportJobStatus::Cancelled);
             } else {
@@ -1041,19 +1082,45 @@ fn spawn_pipe_with_fallback(
     }
 }
 
+/// Raise it when the same scene is drawn differently, so that no kept piece of a draft shows the old
+/// drawing.
+const DRAWING: u32 = 2;
+
 fn stable_scene_fingerprint(
+    doc: &kino_schema::Document,
     scene: &kino_schema::Scene,
     width: u32,
     height: u32,
     fps: f64,
 ) -> String {
-    let serialized = serde_json::to_string(scene).unwrap_or_default();
+    let mut serialized = serde_json::to_string(scene).unwrap_or_default();
+    // So are the scenes it shows, and the scenes those show.
+    let mut shown = vec![scene.id.as_str()];
+    let mut next = 0;
+    while let Some(&id) = shown.get(next) {
+        next += 1;
+        let Some(one) = doc.scenes.iter().find(|s| s.id == id) else {
+            continue;
+        };
+        if next > 1 {
+            serialized += &serde_json::to_string(one).unwrap_or_default();
+        }
+        for id in (one.layers.iter()).filter_map(|l| l.component_scene_id.as_deref()) {
+            if !shown.contains(&id) {
+                shown.push(id);
+            }
+        }
+    }
+    // What its programs read is part of the picture.
+    if let Some(lists) = &doc.data_lists {
+        serialized += &serde_json::to_string(lists).unwrap_or_default();
+    }
     let mut hash: u64 = 0xcbf29ce484222325;
     for b in serialized.as_bytes() {
         hash ^= *b as u64;
         hash = hash.wrapping_mul(0x100000001b3);
     }
-    for b in format!("{width}x{height}@{fps:.4}").as_bytes() {
+    for b in format!("{width}x{height}@{fps:.4}#{DRAWING}").as_bytes() {
         hash ^= *b as u64;
         hash = hash.wrapping_mul(0x100000001b3);
     }
@@ -1367,6 +1434,33 @@ mod tests {
     }
 
     #[test]
+    fn a_half_made_file_never_has_the_finished_name() {
+        let guard = TempDirGuard::new("half-made");
+        let (doc, sid) = sample_doc();
+        let film = guard.0.join("film.zip");
+        fs::write(&film, "the last one").unwrap();
+        let mut opts = ExportOptions::mp4(film.clone());
+        opts.format = ExportOutputFormat::PngSequenceZip;
+        opts.fps = Some(10.0);
+        let job = ExportJob::new("j-half", doc, &sid, opts);
+        let runtime = ExportRuntime::default();
+        let files = || fs::read_dir(&guard.0).unwrap().count();
+        let mut stops = |t: f64, w: u32, h: u32| {
+            assert_eq!(fs::read(&film).unwrap(), b"the last one");
+            match t > 0.0 {
+                true => Err(RenderError::Render("no frame".into())),
+                false => RgbaFrameBuffer::solid(w, h, [0, 0, 0, 255]),
+            }
+        };
+        assert!(run_export_job(&job, &runtime, &mut stops).is_err());
+        assert_eq!(files(), 1);
+        let mut draws = |_t: f64, w: u32, h: u32| RgbaFrameBuffer::solid(w, h, [0, 0, 0, 255]);
+        let made = run_export_job(&job, &runtime, &mut draws).unwrap();
+        assert_eq!(made.output_path, film);
+        assert!(fs::read(&film).unwrap().len() > 20 && files() == 1);
+    }
+
+    #[test]
     fn mp4_export_with_2s_segment_cache_reuses_segments_on_second_run() {
         let runtime = ExportRuntime::default();
         if std::process::Command::new(&runtime.ffmpeg.ffmpeg_path)
@@ -1405,5 +1499,20 @@ mod tests {
         let art2 = run_export_job(&job2, &runtime, &mut r2).unwrap();
         assert_eq!(art2.reused_segments, art2.total_segments);
         assert!(art2.output_path.exists());
+    }
+
+    #[test]
+    fn a_change_in_a_scene_shown_inside_another_is_drawn_again() {
+        let (doc, _) = sample_doc();
+        let mut doc = (*doc).clone();
+        let mut outer = doc.scenes[0].clone();
+        outer.id = "outer".into();
+        outer.layers[0].component_scene_id = Some(doc.scenes[0].id.clone());
+        doc.scenes.push(outer);
+        let key = |doc: &Document| stable_scene_fingerprint(doc, &doc.scenes[1], 160, 90, 30.0);
+        let before = key(&doc);
+        assert_eq!(key(&doc), before);
+        doc.scenes[0].layers[0].width = 20.0;
+        assert_ne!(key(&doc), before);
     }
 }

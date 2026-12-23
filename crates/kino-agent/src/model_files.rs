@@ -1,4 +1,4 @@
-//! 3D model (`.glb`) and Rive (`.riv`) asset validation and player setup for script layers:
+//! 3D model (`.glb`; `.stl` and `.obj` are in mesh_files.rs) and Rive (`.riv`) asset validation and player setup for script layers:
 //! checks run on import before keeping an asset, and
 //! the ready script layer that plays an imported .riv with kino's own Rive player.
 //!
@@ -47,14 +47,46 @@ fn outside_file(json: &Value) -> Option<String> {
         .map(|uri| uri.chars().take(80).collect())
 }
 
-/// A .glb's facts `{meshes, nodes, materials, images, animations}`, or one sentence saying why
-/// kino can't use it.
+/// The refusal of a model over [`MAX_MODEL_BYTES`].
+pub(crate) fn model_too_large(bytes: usize) -> String {
+    format!(
+        "This model is {} MB; a model may be at most 64 MB. Simplify it or shrink its textures.",
+        whole_megabytes(bytes)
+    )
+}
+
+/// The triangles a .glb's meshes hold, from the counts its JSON gives (each mesh once).
+fn triangles_of(json: &Value) -> u64 {
+    let list = |value: &Value, key: &str| {
+        let all = value.get(key).and_then(Value::as_array);
+        all.cloned().unwrap_or_default()
+    };
+    let accessors = list(json, "accessors");
+    let corners = |accessor: Option<&Value>| {
+        let at = accessor.and_then(Value::as_u64)? as usize;
+        accessors.get(at)?.get("count").and_then(Value::as_u64)
+    };
+    let meshes = list(json, "meshes");
+    let parts = meshes.iter().flat_map(|mesh| list(mesh, "primitives"));
+    let counts = parts.map(|part| {
+        let named = part.get("indices");
+        let corners = corners(named.or_else(|| part.pointer("/attributes/POSITION")));
+        let corners = corners.unwrap_or(0);
+        match part.get("mode").and_then(Value::as_u64).unwrap_or(4) {
+            4 => corners / 3,
+            // A strip or a fan.
+            5 | 6 => corners.saturating_sub(2),
+            _ => 0,
+        }
+    });
+    counts.fold(0, u64::saturating_add)
+}
+
+/// A .glb's facts `{triangles, meshes, nodes, materials, images, animations}`, or one sentence
+/// saying why kino can't use it.
 pub fn check_glb_model(data: &[u8]) -> Result<Value, String> {
     if data.len() > MAX_MODEL_BYTES {
-        return Err(format!(
-            "This model is {} MB; a model may be at most 64 MB. Simplify it or shrink its textures.",
-            whole_megabytes(data.len())
-        ));
+        return Err(model_too_large(data.len()));
     }
     if data.len() < 20 || &data[..4] != b"glTF" {
         return Err(format!(
@@ -98,6 +130,7 @@ pub fn check_glb_model(data: &[u8]) -> Result<Value, String> {
     }
     let count = |key: &str| json.get(key).and_then(Value::as_array).map_or(0, Vec::len);
     Ok(json!({
+        "triangles": triangles_of(&json),
         "meshes": count("meshes"),
         "nodes": count("nodes"),
         "materials": count("materials"),
@@ -301,6 +334,32 @@ pub fn rive_layer_op(src: &str, frame: Option<(f64, f64)>) -> Value {
 pub fn rive_edit(src: &str, frame: Option<(f64, f64)>) -> String {
     let ops = json!({ "ops": [rive_layer_op(src, frame)] });
     format!("edit {ops}")
+}
+
+/// The guide that shows a program with a model in it.
+pub(crate) const MODEL_GUIDE: &str = r#"library {"topic":"guide","name":"models"}"#;
+
+/// What an imported model is for, after "imported <name> as <src>".
+pub(crate) fn model_use(src: &str, model: &Value) -> String {
+    let facts = crate::mesh_files::facts_text(model);
+    let facts = match facts.is_empty() {
+        true => String::new(),
+        false => format!(" ({facts})"),
+    };
+    let layer = match src.ends_with(".glb") {
+        true => "Or give it to a script layer's model input (script-3d reference).",
+        false => "A script layer's 3D library reads only .glb, not this file.",
+    };
+    let colors = match model.get("materials").and_then(Value::as_str) {
+        Some(name) => {
+            format!(" Its colors are in another file ({name}), which kino does not read.")
+        }
+        None => String::new(),
+    };
+    format!(
+        ", a 3D model{facts}. Put it into a GPU program: write \"//! model thing\" in the code and \
+         give models:{{thing:\"{src}\"}} (any name). {layer}{colors}"
+    )
 }
 
 /// Builds a minimal red unit-cube `.glb` fixture in memory for tests.

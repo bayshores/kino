@@ -276,7 +276,7 @@ pub fn units_without_fonts(text: &str, text_case: TextCase, mode: TextUnitMode) 
             .max(1),
         TextUnitMode::Words => paragraphs
             .iter()
-            .map(|p| p.split_whitespace().count())
+            .map(|p| crate::registry::word_count(p))
             .sum::<usize>()
             .max(1),
         TextUnitMode::Lines => paragraphs.len().max(1),

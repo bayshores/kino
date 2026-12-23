@@ -66,8 +66,8 @@ impl HelperKind {
     pub fn expected_version(self) -> &'static str {
         match self {
             Self::Recorder => "1",
-            Self::Cutout => "5",
-            Self::Measure => "6",
+            Self::Cutout => "6",
+            Self::Measure => "7",
             Self::Frames => "1",
             Self::Voice => "1",
         }
@@ -812,6 +812,8 @@ pub struct CutoutEnginesInfo {
     pub stabilize: bool,
     #[serde(default)]
     pub pick: bool,
+    #[serde(default)]
+    pub depth: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -989,26 +991,28 @@ impl CutoutHelper {
 
 /// Job bitmask sent as the leading byte before each BGRA frame to `kino-measure`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct MeasureJobs(pub u8);
+pub struct MeasureJobs(pub u16);
 
 impl MeasureJobs {
-    pub const FLOW: u8 = 1;
-    pub const TEXT: u8 = 2;
-    pub const PRINT: u8 = 4;
-    pub const SALIENCY: u8 = 8;
-    pub const FACES: u8 = 16;
-    pub const PEOPLE: u8 = 32;
-    pub const FOREGROUND: u8 = 64;
+    pub const FLOW: u16 = 1;
+    pub const TEXT: u16 = 2;
+    pub const PRINT: u16 = 4;
+    pub const SALIENCY: u16 = 8;
+    pub const FACES: u16 = 16;
+    pub const PEOPLE: u16 = 32;
+    pub const FOREGROUND: u16 = 64;
+    pub const SHAPE: u16 = 128;
+    pub const LIPS: u16 = 256;
 
-    pub const fn new(bits: u8) -> Self {
+    pub const fn new(bits: u16) -> Self {
         Self(bits)
     }
 
-    pub const fn with(self, flag: u8) -> Self {
+    pub const fn with(self, flag: u16) -> Self {
         Self(self.0 | flag)
     }
 
-    pub const fn bits(self) -> u8 {
+    pub const fn bits(self) -> u16 {
         self.0
     }
 }
@@ -1028,6 +1032,11 @@ pub struct MeasureAbilities {
     pub people: bool,
     #[serde(default)]
     pub foreground: bool,
+    /// The gap between a face's lips (version 7 and up).
+    #[serde(default)]
+    pub lips: bool,
+    #[serde(default)]
+    pub shape: bool,
     #[serde(default)]
     pub sounds: bool,
 }
@@ -1049,6 +1058,9 @@ pub struct MeasureFrameAnswer {
     pub people: Option<Value>,
     #[serde(default)]
     pub foreground: Option<Value>,
+    #[serde(default)]
+    pub shape: Option<Value>,
+    pub lips: Option<Value>,
     #[serde(default)]
     pub errors: Map<String, Value>,
 }
@@ -1095,7 +1107,7 @@ impl MeasureHelper {
         cancel: Option<&CancellationToken>,
     ) -> Result<Vec<MeasureFrameAnswer>, PlatformError> {
         let frame_bytes = (width as usize) * (height as usize) * 4;
-        let mut payload = Vec::with_capacity(frames.len() * (frame_bytes + 1));
+        let mut payload = Vec::with_capacity(frames.len() * (frame_bytes + 2));
         for (jobs, bgra) in frames {
             if bgra.len() != frame_bytes {
                 return Err(PlatformError::Platform(format!(
@@ -1103,7 +1115,7 @@ impl MeasureHelper {
                     bgra.len()
                 )));
             }
-            payload.push(jobs.bits());
+            payload.extend_from_slice(&jobs.bits().to_le_bytes());
             payload.extend_from_slice(bgra);
         }
 
@@ -1380,11 +1392,11 @@ mod tests {
         let stale = HelperDiscovery::check_binary_hash(&bin, Some("0000")).unwrap();
         assert!(matches!(stale, HelperStaleness::StaleHash { .. }));
 
-        // Version check matches expected ("6") and flags older versions ("4") as stale.
+        // Version check matches expected ("7") and flags older versions ("4") as stale.
         assert!(
             HelperDiscovery::check_reported_version(
                 HelperKind::Measure,
-                "kino-measure 6",
+                "kino-measure 7",
                 sha.clone()
             )
             .is_current()

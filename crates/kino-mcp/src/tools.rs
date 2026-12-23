@@ -78,7 +78,7 @@ pub const LIBRARY_TOPICS: &[&str] = &[
 ];
 
 /// The 3 `library inspire` search kinds.
-pub const SEARCH_KINDS: &[&str] = &["videos", "shorts", "sounds"];
+pub const SEARCH_KINDS: &[&str] = &["videos", "shorts", "sounds", "model"];
 
 /// The 19 `look` modes.
 pub const LOOK_MODES: &[&str] = &[
@@ -87,6 +87,7 @@ pub const LOOK_MODES: &[&str] = &[
     "frame",
     "frames",
     "motion",
+    "audio",
     "zoom",
     "strip",
     "compare",
@@ -103,9 +104,11 @@ pub const LOOK_MODES: &[&str] = &[
     "video",
 ];
 
-/// The 6 tools that preserve unknown input keys instead of stripping them.
-pub const KEEP_UNKNOWN_KEYS_TOOLS: &[&str] =
-    &["edit", "look", "render", "library", "notes", "project"];
+/// The 7 tools that preserve unknown input keys instead of stripping them. `inspect` does so to
+/// name them in its answer.
+pub const KEEP_UNKNOWN_KEYS_TOOLS: &[&str] = &[
+    "edit", "look", "inspect", "render", "library", "notes", "project",
+];
 
 /// The 4 tools that load up front in Claude Code (`_meta["anthropic/alwaysLoad"] = true`).
 pub const ALWAYS_LOAD_TOOLS: &[&str] = &["status", "edit", "check", "look"];
@@ -115,17 +118,18 @@ pub const AGENT_INSTRUCTIONS: &str = concat!(
     "kino makes motion videos: footage-led films, promos, social clips, explainers, kinetic typography and music cut to the beat, rendered to MP4, GIF, WebM, MOV, PNG or Lottie. Use kino's tools whenever the person wants a video or animation made, changed, checked or exported. The loop: mcp__kino__status (project + Pre-Action Cheat Sheet) -> mcp__kino__edit (all changes for a step in one call) -> mcp__kino__check (objective defects) -> mcp__kino__look (real rendered frames) -> mcp__kino__render (export).\n\n",
     "Load the other tools by searching for them when needed: mcp__kino__project (create, open, import media and fonts, share), mcp__kino__library (inspire RefDna, op fields, fonts, moves, blocks), mcp__kino__inspect (exact layer details), mcp__kino__history (undo a turn, restore a version) and mcp__kino__notes (brief, try sketches/sound auditions, plan, notes). Installed as a plugin, the names start with mcp__plugin_kino_kino__ instead.\n\n",
     "Studio Directing Laws (Every Agent):\n",
-    "- Lead trailers with compose {from:\"dna\", ref, footage:[...], title, beats:[...], end} + color_match {to:\"dna\", optics:true} + set_font {from:\"dna\"} + place_sounds {from:\"dna\"} before hand-polishing.\n",
+    "- What people remember is made for this video, from its own subject: a picture that moves by a GPU program you write, with a sound you write. If the same plan would fit another subject, look for a better idea.\n",
+    "- The idea decides the shape. No standard order (logo, three features, end card) and no tour of devices: one shot that changes for 20 s, a loop, a story told backward are all films. Plain cuts and long holds carry the rest.\n",
+    "- A product film makes clear early what the product does, in its real screens. A footage-led cut starts from compose {from:\"dna\", ref, footage:[...]} + color_match {to:\"dna\", optics:true} + place_sounds {from:\"dna\"}.\n",
     "- scale/rotation already pivot at layer center (width/2, height/2): never shift x/y to compensate for a zoom.\n",
-    "- Vary shot grammar every 1-2 cuts (beat-locked 0.15s ease-out snap punch-ins + holds, 3D rotateY/rotateX/perspective hero tilts, full-frame kinetic typography chapter cards, optical transitions, clean holds). Never repeat slow Ken-Burns zoom-drift (repetitive_motion) or stamp 4+ titles in one corner (monotone_caption_layout).\n",
-    "- Tell a clear 3-act story: Act 1 product hook + name -> Act 2 3 distinct feature chapters with full-frame kinetic title breaks + 1 focused screen each -> Act 3 beat-locked climax + clean end card.\n",
+    "- check finds the same slow zoom shot after shot (repetitive_motion) and 4+ titles in one spot (monotone_caption_layout).\n",
     "- Never wildcard-waive (target:\"*\") off_beat or craft errors: fix the edit instead.\n\n",
     "5-Step Cinema Workflow (First-Try Right):\n",
     "- Start with status and answer inbox notes first. A person may be watching in the kino app and can leave notes, approve or undo.\n",
     "- 1) Import footage and audio (project import), then run status, notes brief {ask}, and look mode:\"source\" (usable clip spans, safe zones, speech boundaries, contrast tokens).\n",
-    "- 2) Study 2 vetted references into RefDna: library {topic:\"inspire\", search} -> skip doubt:/same frames slop -> save 2 high-richnessScore refs (name:\"save yt:...\").\n",
-    "- 3) Audition sound (notes {action:\"try\", kind:\"sound\"}) or render 3 contrasting 6s sketches (notes {action:\"try\", auto:true}) and inspect with look {mode:\"try\"} before picking.\n",
-    "- 4) Build the cut via DNA ops above plus J/L-cuts (audioLead/audioTrail), audioFx, and optical transitions.\n",
+    "- 2) Study 2 vetted references into RefDna: library {topic:\"inspire\", search} -> skip doubt:/same frames slop -> save 2 high-richnessScore refs before the first build (name:\"save yt:<a> yt:<b>\", take).\n",
+    "- 3) Before any plan, list 12 ideas in a line each: look {mode:\"variants\", obvious:\"<the film most agents would make: use none of it>\", ideas:[{name, on}]}. kino draws 4 by chance; sketch those on real frames (the same call with ops), each moved by a GPU program you write (library {topic:\"effects\", name:\"program\"}). Build the one a viewer would describe to a friend; notes {action:\"tries\", ideas:[\"V1\",\"V3\"]} shows some to the person.\n",
+    "- 4) Build that idea (edit pick_variant), then the cut around it: compose {from:\"dna\"} for footage, J/L-cuts (audioLead/audioTrail), sounds you write (make_sound).\n",
     "- 5) Inspect look mode:\"review\" and mode:\"versus\", fix objective defects with check fix:\"auto\", then render quality:\"final\".\n",
     "- Every answer ends with next:. Read each edit's receipt instead of calling status again; refer to items by name or code (L1, s1, A1). A refused edit saves nothing: resend via retry and fix.\n",
     "- Ask stops when status next: names them (notes checkpoint). A waiting_for_you stop or 2-to-4-option choice (notes {action:\"ask\", question, options, recommend:\"A\"}) is answered in the kino app: tell them in one line, then notes wait (chat replies go in notes answer).\n",
@@ -685,7 +689,7 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
             (
                 "description",
                 JsonNode::s(
-                    "See frames. sheet (default): 12 by shot; from/to. video: watch mp4. review: moments/seams (final needs). frame: at t or times. frames: from/to, every:n, times. motion: graph+trace. zoom: layer. strip: anim (every:true). compare: rev. changed: since last. variants. try: sketch clip. source: clips/layer crop. board: storyboard. reference: ref at t. versus: vs refs. viewer: fresh viewer. critique: P0s block final.",
+                    "See frames. sheet (default): 12 by shot; from/to. video: watch mp4. review: moments/seams (final needs). frame: at t or times. frames: from/to, every:n, times. motion: graph+trace. audio: the sound as a picture. zoom: layer. strip: anim (every:true). compare: rev. changed: since last. variants. try: sketch clip. source: clips/layer crop. board: storyboard. reference: ref at t. versus: vs refs; from/to runs both. viewer: fresh viewer. critique: P0s block final.",
                 ),
             ),
             (
@@ -1079,7 +1083,7 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
             (
                 "description",
                 JsonNode::s(
-                    "list; create {id, name, width, height, duration}; open/archive {id}; duplicate {id, name}; import {file}; share {id, role}; record {options}; manage {options}.",
+                    "list; create {id, name, width, height, duration}; open/archive {id}; duplicate {id, name}; import {file, credit?: {title, maker, license, link}}; share {id, role}; record {options}; manage {options}.",
                 ),
             ),
             (
@@ -1347,9 +1351,8 @@ impl SchemaValidationError {
 ///
 /// Performs BAML-style silent boundary coercion (stringified numbers/booleans, single scalar
 /// to 1-element array, and safe enum aliases) before returning the validated object.
-/// For the 6 `keepUnknownKeys` tools (`edit`, `look`, `render`, `library`, `notes`, `project`),
-/// unknown keys are preserved verbatim. For the 4 strict tools (`status`, `check`, `inspect`,
-/// `history`), unknown keys are stripped to match Zod `z.object(...)` behavior.
+/// For the tools of `KEEP_UNKNOWN_KEYS_TOOLS` unknown keys are preserved verbatim. For the 3 strict
+/// ones (`status`, `check`, `history`) they are stripped to match Zod `z.object(...)` behavior.
 pub fn validate_tool_input(
     tool_name: &str,
     schema: &JsonNode,
@@ -2119,16 +2122,16 @@ mod tests {
             report.instructions_chars,
             INSTRUCTIONS_CHAR_LIMIT
         );
-        // Catalog hash after updating render description for start/queue/draft clarification.
-        assert_eq!(tools_hash(&tools), "a8e7b0424c982924");
+        // Catalog hash after library took kind "model" (3D objects).
+        assert_eq!(tools_hash(&tools), "1d0dd48a4b40f357");
         assert!(
             report.definition_tokens <= 5_400,
             "tool list is {} tokens ({} chars), over 5,400 target",
             report.definition_tokens,
             report.definition_chars
         );
-        assert_eq!(report.definition_chars, 10_287);
-        assert_eq!(report.definition_tokens, 4_899);
+        assert_eq!(report.definition_chars, 10_393);
+        assert_eq!(report.definition_tokens, 4_950);
 
         // No em dashes (U+2014) anywhere in instructions or tool definitions.
         assert!(!AGENT_INSTRUCTIONS.contains('\u{2014}'));
@@ -2326,7 +2329,7 @@ mod tests {
         .unwrap();
         assert_eq!(v["targets"], json!(["L1"]));
         assert_eq!(v["at"].as_f64(), Some(1.25));
-        assert!(v.get("unknown").is_none());
+        assert_eq!(v["unknown"], 1, "inspect names it in its answer");
 
         let v =
             validate_tool_input("edit", edit_schema, &json!({"ops": {"op": "add_layer"}})).unwrap();
@@ -2482,7 +2485,7 @@ mod tests {
     }
 
     #[test]
-    fn keep_unknown_keys_applies_to_exact_six_tools() {
+    fn keep_unknown_keys_applies_to_the_named_tools() {
         let tools = default_agent_tools();
         for tool in &tools {
             let name = tool.get("name").and_then(JsonNode::as_str).unwrap();

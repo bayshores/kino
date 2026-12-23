@@ -614,10 +614,13 @@ pub(crate) fn build_status_cheat_sheet(
             .to_string(),
     );
     lines.push(
-        "  craft: drive from saved RefDna (compose {from:\"dna\"}) + real screens/footage; product trailers need 3-act clarity: Act 1 hook + name, Act 2 3 feature chapters (full-frame kinetic type + 1 clear screen each), Act 3 beat-locked climax + clean end card."
+        "  craft: what people remember is made for this video, from its own subject (effect:\"program\", make_sound), with plain cuts around it; the idea decides the shape, not a standard order of hook, features and end card; footage cuts from saved RefDna (compose {from:\"dna\"}) + real screens."
             .to_string(),
     );
-    lines.push(format!("  ready next: {next_cmd}"));
+    // A long call (the idea sheet's) is in the answer's own `next:`, whole.
+    if next_cmd.len() <= 400 {
+        lines.push(format!("  ready next: {next_cmd}"));
+    }
 
     let mut text = lines.join("\n");
     if text.len() > MAX_CHEAT_SHEET_CHARS {
@@ -841,6 +844,10 @@ fn next_stop_step(
     video: &crate::brief_save::Video,
 ) -> (String, Option<Value>) {
     if kind == "board" {
+        // Nothing to ask about before a storyboard is saved: the brief's own next step leads there.
+        if video.doc.is_some_and(|doc| doc.board.is_none()) {
+            return crate::brief_save::next_move(state, video, Some(kind));
+        }
         return (
             "ask board, then follow the plan".to_string(),
             Some(ask("board")),
@@ -894,7 +901,8 @@ pub(crate) fn status_move(
                 .stops
                 .iter()
                 .rev()
-                .find(|round| round["kind"] != "critique")
+                // An "open" round is a nameless stop an older kino made: no person was asked.
+                .find(|round| round["kind"] != "critique" && round["status"] != "open")
         });
     let Some(round) = active_round else {
         if let Some(kind @ ("rough" | "color" | "sound")) = stop
@@ -966,7 +974,9 @@ pub(crate) fn status_move(
             ("changed since approved".to_string(), check_then_ask())
         }
         _ => {
-            let words = if status == "allowed" {
+            let words = if status == crate::stops::NO_PERSON_STATUS {
+                crate::stops::UNSEEN
+            } else if status == "allowed" {
                 if round["allowedBy"] == "chat" {
                     "allowed in chat"
                 } else {
@@ -1066,16 +1076,11 @@ pub async fn handle_status(
         .filter(|a| a.status == "pending")
         .collect::<Vec<_>>();
     let active_renders: Vec<Value> = {
-        let jobs = svc.render_jobs().read().await;
-        jobs.values()
-            .filter(|j| {
-                j.get("projectId").and_then(Value::as_str) == Some(project_id.as_str())
-                    && matches!(
-                        j.get("status").and_then(Value::as_str),
-                        Some("queued" | "running")
-                    )
+        let jobs = crate::render_jobs::all(svc).await;
+        jobs.into_iter()
+            .filter(|job| {
+                job["projectId"] == json!(project_id) && crate::render_jobs::is_active(job)
             })
-            .cloned()
             .collect()
     };
 
@@ -1270,7 +1275,19 @@ pub async fn handle_status(
         doc: Some(doc.as_ref()),
         picture: &picture,
     };
-    let (direction, step, call) = status_move(&state, &video, stop);
+    let (direction, mut step, call) = status_move(&state, &video, stop);
+    // The cut is there and nothing else is wrong: the main moment gets a move of its own before the
+    // stops that show the cut. The usual step stays in the line, so declining it is one read away.
+    let shows_the_cut = call.as_ref().is_none_or(|call| {
+        let id = call["input"]["id"].as_str();
+        call["input"]["action"] == "checkpoint" && matches!(id, Some("rough" | "color" | "sound"))
+    });
+    let moment = (shows_the_cut && !hold.on && waiting.is_none() && err_count == 0)
+        .then(|| crate::moment::plain_moment(doc, focus, &state, &codes))
+        .flatten();
+    if let Some(moment) = &moment {
+        step = format!("{}; then {step}", moment.step());
+    }
     lines.push(direction);
     lines.push(format!("step: {step}"));
 
@@ -1307,6 +1324,8 @@ pub async fn handle_status(
     // Every emitted `next:` is strictly ONE valid-JSON executable call.
     let next = if hold.on {
         "inspect {}".to_string()
+    } else if let Some(moment) = &moment {
+        moment.call()
     } else if let Some(call) = &call {
         crate::brief_save::call_text(call)
     } else if let Some(stop) = &waiting {
@@ -1459,6 +1478,7 @@ mod tests {
 
     #[tokio::test]
     async fn empty_workspace_next_uses_create_and_valid_json() {
+        let _perf = crate::tests::perf_gate().read().await;
         let dir = std::env::temp_dir().join(format!("kino-status-empty-{}", uuid::Uuid::new_v4()));
         let svc = AgentService::open(crate::ServiceConfig::new(&dir)).expect("open svc");
         let resp = handle_status(&svc, &json!({}), &CallerContext::for_channel("test"))
@@ -1597,6 +1617,7 @@ mod tests {
 
     #[tokio::test]
     async fn empty_scene_with_video_media_routes_to_compose_footage() {
+        let _perf = crate::tests::perf_gate().read().await;
         let dir = std::env::temp_dir().join(format!("kino-status-vid-{}", uuid::Uuid::new_v4()));
         let store = Arc::new(kino_store::Store::open(&dir).expect("open store"));
         let mut doc = create_document();
@@ -1707,6 +1728,7 @@ mod tests {
 
     #[tokio::test]
     async fn empty_scene_next_includes_all_three_imported_project_videos() {
+        let _perf = crate::tests::perf_gate().read().await;
         let dir = std::env::temp_dir().join(format!("kino-status-3vid-{}", uuid::Uuid::new_v4()));
         let store = Arc::new(kino_store::Store::open(&dir).expect("open store"));
         let mut doc = create_document();
@@ -1850,6 +1872,7 @@ mod tests {
 
     #[tokio::test]
     async fn pre_action_status_cheat_sheet_includes_all_clips_spans_contrast_and_stays_compact() {
+        let _perf = crate::tests::perf_gate().read().await;
         let dir = std::env::temp_dir().join(format!("kino-status-sheet-{}", uuid::Uuid::new_v4()));
         let store = Arc::new(kino_store::Store::open(&dir).expect("open store"));
         let mut doc = create_document();
@@ -1982,7 +2005,11 @@ mod tests {
             "{}",
             resp.text
         );
-        assert!(resp.text.contains("3-act clarity"), "{}", resp.text);
+        assert!(
+            resp.text.contains("the idea decides the shape"),
+            "{}",
+            resp.text
+        );
         assert!(resp.text.contains("ready next:"), "{}", resp.text);
 
         let sheet = &resp.data["cheatSheet"];

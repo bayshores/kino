@@ -18,12 +18,16 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::OpsError;
-use crate::animations::{fresh_animation_ids, map_animation_tree, selected_animation_entries};
+use crate::animations::{
+    bend_of_copies, fresh_animation_ids, map_animation_tree, selected_animation_entries,
+    stand_on_copies,
+};
 use crate::components::{next_scene_position, override_references, remap_component_overrides};
 use crate::grouping::{
     ancestors_of, check_masks, group_effect, group_masks, mask_targets, parent_matrix_of,
     reparent_layer,
 };
+use crate::programs::relink;
 use crate::transform::geometry_of;
 
 /// Clipboard envelope schema version.
@@ -618,6 +622,7 @@ pub fn paste_layers(
     fonts: Option<&FontRegistry>,
     chosen_ids: Option<&HashMap<String, String>>,
 ) -> Result<PasteLayersResult, OpsError> {
+    let envelope = &*crate::code_pieces::with_free_names(document, envelope)?;
     let target = document
         .scenes
         .iter()
@@ -761,6 +766,8 @@ pub fn paste_layers(
         check_waivers: None,
         cues: None,
         clip_links: None,
+        data_lists: None,
+        code_pieces: None,
         brands: None,
         board: None,
         sources: None,
@@ -888,7 +895,11 @@ pub fn paste_layers(
                     .as_ref()
                     .and_then(|pid| ids.get(pid).cloned())
                     .or_else(|| top_parent(layer));
-                next.animations = layer.animations.iter().map(fresh_animation_ids).collect();
+                stand_on_copies(&mut next, ids);
+                next.animations = relink(
+                    layer.animations.iter().map(fresh_animation_ids).collect(),
+                    ids,
+                );
                 if next.layer_type == LayerType::Component
                     && let Some(ref cid) = layer.component_scene_id
                 {
@@ -1199,6 +1210,7 @@ pub fn paste_animations(
     envelope: &ClipboardEnvelope,
     time: Option<f64>,
 ) -> Result<PasteAnimationsResult, OpsError> {
+    let envelope = &*crate::code_pieces::with_free_names(document, envelope)?;
     let scene = document
         .scenes
         .iter()
@@ -1434,6 +1446,7 @@ pub fn paste_scene(
     replace: bool,
     fonts: Option<&FontRegistry>,
 ) -> Result<(Document, String), OpsError> {
+    let envelope = &*crate::code_pieces::with_free_names(document, envelope)?;
     let ClipboardEnvelope::Scene {
         scene: env_scene,
         contents,
@@ -1484,7 +1497,17 @@ pub fn paste_scene(
 
     let mut next_doc = match contents {
         None => base,
-        Some(inner) => paste_layers(&base, &new_scene_id, inner, fonts, None)?.document,
+        Some(inner) => {
+            let mut pasted = paste_layers(&base, &new_scene_id, inner, fonts, None)?;
+            let scenes = pasted.document.scenes.iter_mut();
+            for bend in scenes
+                .filter(|s| s.id == new_scene_id)
+                .filter_map(|s| s.time_bend.as_mut())
+            {
+                bend_of_copies(bend, &pasted.id_map);
+            }
+            pasted.document
+        }
     };
 
     let (w, h) = next_doc
@@ -1533,6 +1556,7 @@ pub fn paste_replace_layers(
     envelope: &ClipboardEnvelope,
     fonts: Option<&FontRegistry>,
 ) -> Result<PasteReplaceResult, OpsError> {
+    let envelope = &*crate::code_pieces::with_free_names(document, envelope)?;
     if target_ids.is_empty() {
         return Err(OpsError::Operation(
             "Select one or more layers to replace.".to_string(),

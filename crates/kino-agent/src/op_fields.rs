@@ -1,7 +1,8 @@
 //! The fields an edit may carry, so one kino does not know is refused by name instead of being
 //! dropped without a word (`properties:{startTime:3}` once did nothing and said nothing).
 
-use serde_json::{Map, Value};
+use kino_schema::{Document, LayerType};
+use serde_json::{Map, Value, json};
 
 use crate::refs::closest;
 
@@ -80,6 +81,8 @@ pub const LAYER_PROPERTY_NAMES: &[&str] = &[
     "procedural",
     "textPath",
     "depthCut",
+    "stand",
+    "flat",
     "stemMix",
     "audioLead",
     "audioTrail",
@@ -158,21 +161,9 @@ pub const LAYER_PROPERTY_NAMES: &[&str] = &[
     "roughenSeed",
     "roughenBoil",
     "roughenAngle",
-    "penSize",
-    "penThinning",
-    "penTaperStart",
-    "penTaperEnd",
-    "penJitter",
-    "penBoil",
-    "penSeed",
-    "hatchGap",
-    "hatchAngle",
-    "hatchSize",
     "zigzagPoints",
     "offsetJoin",
     "roughenStyle",
-    "penOrder",
-    "fillStyle",
     // Shorthands the engine draws when the edit applies.
     "doodle",
     "poses",
@@ -210,7 +201,28 @@ const TIMING_WORDS: &[&str] = &[
 ];
 
 /// Reserved shorthands that produce an explicit unsupported-shorthand refusal if passed.
-const NOT_HERE_YET: &[(&str, &str)] = &[];
+const NOT_HERE_YET: &[(&str, &str)] = &[
+    ("penSize", NO_PEN),
+    ("penThinning", NO_PEN),
+    ("penTaperStart", NO_PEN),
+    ("penTaperEnd", NO_PEN),
+    ("penJitter", NO_PEN),
+    ("penBoil", NO_PEN),
+    ("penSeed", NO_PEN),
+    ("penOrder", NO_PEN),
+    ("fillStyle", NO_HATCH),
+    ("hatchGap", NO_HATCH),
+    ("hatchAngle", NO_HATCH),
+    ("hatchSize", NO_HATCH),
+];
+
+const NO_PEN: &str = "kino does not draw a layer's line with a pen, so the pen fields would show \
+nothing. For an even line set stroke and strokeWidth; for a tapered ink stroke use the pen op: \
+{op:\"pen\", points:[[x, y], ...], size, color}.";
+
+const NO_HATCH: &str = "kino does not draw a layer's fill as hatching, so this field would show \
+nothing. For pen lines in a box use the hatch op: {op:\"hatch\", x, y, width, height, angle, \
+spacing, cross, color}.";
 
 /// Expands the `outlineGlow` text shorthand: hollow letters with a lit outline and a
 /// glow that spreads from it. `{outlineGlow: true | {stroke?, fill?, glow?, width?}}` becomes plain
@@ -337,9 +349,144 @@ pub fn layer_property_problem(props: &Map<String, Value>) -> Option<(String, Vec
         message.push_str(" To hide a layer (its animations cannot show it): {\"visible\":false}; true shows it again.");
     }
     if timing {
-        message.push_str(" A layer has no start or end of its own: an entrance animation hides it until then, such as {op:\"add_animation\", layer, preset:\"preset-fade\", start:3, duration:0.4}, and an exit animation ends it.");
+        message.push_str(" When a layer is on screen: {op:\"update_layer\", layer, start:3, duration:2} (seconds; add_layer takes the same). An entrance: {op:\"add_animation\", layer, preset:\"preset-fade\", start:3, duration:0.4}.");
     }
     Some((message, suggestions))
+}
+
+/// Properties only one layer type draws. Any other plain layer keeps them and shows nothing.
+const TYPE_ONLY: &[(LayerType, &[&str])] = &[
+    (
+        LayerType::Text,
+        &[
+            "text",
+            "textStyleRanges",
+            "fontFamily",
+            "fontSize",
+            "fontWeight",
+            "fontStyle",
+            "lineHeight",
+            "letterSpacing",
+            "textAlign",
+            "verticalAlign",
+            "textResize",
+            "textCase",
+            "textPath",
+        ],
+    ),
+    (LayerType::Ellipse, &["donut", "sweep", "startAngle"]),
+    (LayerType::Star, &["spikes", "starThickness"]),
+];
+
+/// The `letterSpacing` above which the receipt says what it comes to.
+const WIDE_LETTERS: f64 = 30.0;
+
+/// Receipt lines for properties these ops set that change nothing in the finished `doc`, or not
+/// what they seem to, each with what does the job. Groups, components and scripts pass properties on: never named here.
+pub(crate) fn ignored_properties(doc: &Document, ops: &[Value]) -> Vec<String> {
+    let scenes = &doc.scenes;
+    let camera = scenes
+        .iter()
+        .any(|s| s.layers.iter().any(|l| l.layer_type == LayerType::Camera));
+    let mut lines: Vec<String> = Vec::new();
+    for op in ops {
+        if !matches!(
+            op["type"].as_str(),
+            Some("add_layer" | "update_layer" | "update_layers")
+        ) {
+            continue;
+        }
+        let Some(props) = op["properties"].as_object() else {
+            continue;
+        };
+        let ids = [
+            &op["layerId"],
+            &props.get("id").cloned().unwrap_or_default(),
+        ]
+        .into_iter()
+        .filter_map(Value::as_str)
+        .chain(
+            op["layerIds"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str),
+        )
+        .map(String::from)
+        .collect::<Vec<_>>();
+        for layer in scenes
+            .iter()
+            .flat_map(|s| &s.layers)
+            .filter(|l| ids.contains(&l.id))
+        {
+            let name = json!(layer.name);
+            if op["type"] == "update_layer" && (props.contains_key("x") || props.contains_key("y"))
+            {
+                lines.extend(place_in_frame(doc, layer));
+            }
+            lines.extend(wide_letters(layer, props));
+            if !camera && props.get("z").and_then(Value::as_f64).unwrap_or(0.0) != 0.0 {
+                lines.push(format!(
+                    "ignored z on {name}: it is depth for a camera layer, and there is none. Drawing order: {{op:\"reorder_layer\", layer:{name}, to:\"back\"}}"
+                ));
+            }
+            if matches!(
+                layer.layer_type,
+                LayerType::Group | LayerType::Component | LayerType::Script
+            ) {
+                continue;
+            }
+            for (only, fields) in TYPE_ONLY {
+                let set: Vec<&str> = fields
+                    .iter()
+                    .filter(|f| props.get(**f).is_some_and(|v| !v.is_null()))
+                    .copied()
+                    .collect();
+                if layer.layer_type != *only && !set.is_empty() {
+                    lines.push(format!(
+                        "ignored {} on {name}: only {} layers use it",
+                        set.join(", "),
+                        only.as_str()
+                    ));
+                }
+            }
+        }
+    }
+    lines.dedup();
+    lines
+}
+
+/// What a very wide `letterSpacing` comes to in pixels: a number that large was usually meant as
+/// pixels already.
+fn wide_letters(layer: &kino_schema::Layer, props: &Map<String, Value>) -> Option<String> {
+    let given = props.get("letterSpacing").and_then(Value::as_f64)?;
+    if layer.layer_type != LayerType::Text || given.abs() <= WIDE_LETTERS {
+        return None;
+    }
+    let percent = kino_text::letter_spacing_percent(given, layer.font_size);
+    Some(format!(
+        "letterSpacing {given} on {} is a percentage of the font size: {} px after every letter. For {given} px write {}",
+        json!(layer.name),
+        kino_text::letter_spacing_pixels(given, layer.font_size).round(),
+        (percent * 10.0).round() / 10.0
+    ))
+}
+
+/// Where a layer inside a group sits in the frame, when that is not its own x and y.
+fn place_in_frame(doc: &Document, layer: &kino_schema::Layer) -> Option<String> {
+    let scene = (doc.scenes.iter()).find(|s| s.layers.iter().any(|l| l.id == layer.id))?;
+    let group = (scene.layers.iter()).find(|l| Some(&l.id) == layer.parent_id.as_ref())?;
+    let at = kino_ops::layer_world_box(layer, &scene.layers, &doc.scenes, None);
+    let moved = (at.left - layer.x).abs() > 0.5 || (at.top - layer.y).abs() > 0.5;
+    moved.then(|| {
+        format!(
+            "{} is inside the group {}, so its x and y count from the group's corner: in the frame it is at {}, {}",
+            layer.name,
+            group.name,
+            at.left.round(),
+            at.top.round()
+        )
+    })
 }
 
 /// Fields every op may carry, in the short and the long spelling.
@@ -419,10 +566,31 @@ pub fn op_field_problem(op_type: &str, op: &Map<String, Value>) -> Option<(Strin
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn object(value: Value) -> Map<String, Value> {
         value.as_object().cloned().expect("an object")
+    }
+
+    #[test]
+    fn properties_that_change_nothing_are_named_with_what_does_the_job() {
+        let mut doc = kino_schema::create_document();
+        let mut card = kino_schema::create_layer_with_id(LayerType::Rectangle, "card-1");
+        card.name = "card".into();
+        doc.scenes[0].layers.push(card);
+        let ops = [json!({ "type": "update_layer", "layerId": "card-1",
+            "properties": { "z": -1, "fontSize": 40, "x": 5 } })];
+        assert_eq!(
+            ignored_properties(&doc, &ops),
+            [
+                "ignored z on \"card\": it is depth for a camera layer, and there is none. Drawing order: {op:\"reorder_layer\", layer:\"card\", to:\"back\"}",
+                "ignored fontSize on \"card\": only text layers use it",
+            ]
+        );
+        // With a camera, z is real depth.
+        doc.scenes[0]
+            .layers
+            .push(kino_schema::create_layer_with_id(LayerType::Camera, "cam"));
+        assert_eq!(ignored_properties(&doc, &ops).len(), 1);
     }
 
     #[test]
@@ -442,6 +610,10 @@ mod tests {
             json!({ "color": "#00FF00", "x": 0, "y": 0, "blur": 42.0, "opacity": 0.2 })
         );
         assert!(layer_property_problem(&glow).is_none());
+        for (field, says) in [("penSize", "the pen op"), ("fillStyle", "the hatch op")] {
+            let (message, _) = layer_property_problem(&object(json!({ (field): 4 }))).unwrap();
+            assert!(message.contains(says), "{message}");
+        }
         let mut bad = object(json!({ "outlineGlow": { "size": 3 } }));
         assert!(
             expand_outline_glow(&mut bad, 48.0)
@@ -454,7 +626,10 @@ mod tests {
         assert!(hidden.contains("visible"));
         let (timed, _) =
             layer_property_problem(&object(json!({ "startTime": 3 }))).expect("refused");
-        assert!(timed.contains("entrance animation"), "{timed}");
+        assert!(
+            timed.contains("update_layer\", layer, start:3, duration:2"),
+            "{timed}"
+        );
     }
 
     #[test]

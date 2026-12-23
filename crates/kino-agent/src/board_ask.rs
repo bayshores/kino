@@ -18,8 +18,8 @@ use std::collections::HashSet;
 
 use chrono::{SecondsFormat, Utc};
 use kino_schema::{
-    Board, BoardCrop, BoardInPoint, BoardShot, BoardSound, BoardSoundKeep, BoardSubject, BoardText,
-    DashboardSettings, Document, LayerType,
+    Board, BoardCrop, BoardInPoint, BoardMove, BoardShot, BoardSound, BoardSoundKeep, BoardSubject,
+    BoardText, DashboardSettings, Document, LayerType,
 };
 use kino_store::AgentState;
 use serde::{Deserialize, Serialize};
@@ -28,6 +28,7 @@ use serde_json::{Value, json};
 use crate::AgentService;
 use crate::board_look::{Measures, clip, is_unplanned_shot, num, plural, sec};
 use crate::brief_save::Refusal;
+use crate::drawn_film::{DrawnFilm, Program};
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
 // Shots in one ask, unless the person asks for all of them.
@@ -46,6 +47,8 @@ const CHARS_PER_TOKEN: f64 = 2.5;
 const CHANGED_TOKENS: f64 = 105.0;
 const SENTENCE_MAX: usize = 150;
 const SENTENCE_MIN: usize = 60;
+// The board's words for a shot kino draws are cut to this many characters.
+const OWN_WORDS: usize = 100;
 // Shots named in one change line, and what-words for one shot, before the rest are counted.
 const CHANGE_SHOTS: usize = 3;
 const CHANGE_WORDS: usize = 2;
@@ -343,6 +346,44 @@ struct Entry<'a> {
     shot: &'a BoardShot,
     n: usize,
     measures: Measures,
+    /// The programs that draw it, once they are built.
+    drawn: Vec<&'a Program>,
+}
+
+impl Entry<'_> {
+    /// The board's own words for a shot kino draws.
+    fn own(&self) -> Option<&str> {
+        match &self.shot.move_spec {
+            Some(BoardMove::Own { own, .. }) if self.shot.media == "none" => Some(own),
+            _ => None,
+        }
+    }
+
+    /// Whether the shot shows words: the board's, or those its program prints.
+    fn titled(&self) -> bool {
+        matches!(self.shot.text, BoardText::Spec(_))
+            || self.drawn.iter().any(|program| !program.words.is_empty())
+    }
+}
+
+// "drawn by mosaic from title letters", or "" before a program is built.
+fn drawn_by(drawn: &[&Program]) -> String {
+    let list: Vec<String> = drawn
+        .iter()
+        .take(2)
+        .map(|program| match program.reads.as_slice() {
+            [] => program.name.clone(),
+            [one] => format!("{} from {one}", program.name),
+            [first, rest @ ..] => {
+                format!("{} from {first} and {} more", program.name, rest.len())
+            }
+        })
+        .collect();
+    match (list.is_empty(), drawn.len() - list.len()) {
+        (true, _) => String::new(),
+        (_, 0) => format!("drawn by {}", list.join(" and ")),
+        (_, more) => format!("drawn by {} and {more} more", list.join(", ")),
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -410,8 +451,15 @@ fn write_sentence(entry: &Entry, most: Most) -> String {
         }
     };
     let shot = entry.shot;
+    let by = drawn_by(&entry.drawn);
     let picture = if shot.media == "none" {
-        "no footage".to_string()
+        let own = entry.own().map(|own| clip(own, most.what));
+        match (own, by.is_empty()) {
+            (Some(own), true) => own,
+            (Some(own), false) => format!("{own}, {by}"),
+            (None, false) => by,
+            (None, true) => "no footage".to_string(),
+        }
     } else if entry.measures.inside.is_empty() {
         "no subject marked".to_string()
     } else {
@@ -441,7 +489,19 @@ fn write_sentence(entry: &Entry, most: Most) -> String {
         picture
     };
     let text = match &shot.text {
-        BoardText::None(_) => "no text".to_string(),
+        BoardText::None(_) => {
+            let words: Vec<&str> = (entry.drawn.iter())
+                .map(|program| program.words.as_str())
+                .filter(|words| !words.is_empty())
+                .collect();
+            if !words.is_empty() {
+                format!("; \"{}\" drawn", clip(&words.join(" "), most.quote))
+            } else if entry.own().is_some() {
+                String::new()
+            } else {
+                "; no text".to_string()
+            }
+        }
         BoardText::Spec(spec) => {
             let more: String = spec
                 .more
@@ -450,7 +510,7 @@ fn write_sentence(entry: &Entry, most: Most) -> String {
                 .map(|line| format!(" + \"{}\"", clip(&line.text, most.quote)))
                 .collect();
             format!(
-                "\"{}\"{more} in {} {}{}",
+                "; \"{}\"{more} in {} {}{}",
                 clip(&spec.text, most.quote),
                 spec.family,
                 spec.weight,
@@ -486,7 +546,7 @@ fn write_sentence(entry: &Entry, most: Most) -> String {
         }
     };
     format!(
-        "Shot {}, {}: {picture}; {text}{heard}.",
+        "Shot {}, {}: {picture}{text}{heard}.",
         entry.n,
         span_of(shot)
     )
@@ -495,14 +555,14 @@ fn write_sentence(entry: &Entry, most: Most) -> String {
 // The listed shots' sentences within `room` characters in all: the longest sentence gives up 4
 // characters of its longest free word at a time, each kept between SENTENCE_MIN and SENTENCE_MAX.
 fn fit_sentences(entries: &[&Entry], room: f64) -> Vec<String> {
-    let mut most = vec![
-        Most {
-            what: 40,
+    let mut most: Vec<Most> = entries
+        .iter()
+        .map(|entry| Most {
+            what: if entry.own().is_some() { OWN_WORDS } else { 40 },
             quote: QUOTE,
-            sound: 40
-        };
-        entries.len()
-    ];
+            sound: 40,
+        })
+        .collect();
     let mut texts: Vec<String> = entries
         .iter()
         .zip(&most)
@@ -624,7 +684,10 @@ fn plain_line(shots: &[Entry]) -> Option<String> {
 }
 
 // The sound effects in one line; on the video's first ask, where to get some.
-fn sound_line(shots: &[Entry], sound_files: bool, offer: bool) -> Option<String> {
+fn sound_line(shots: &[Entry], made: &str, sound_files: bool, offer: bool) -> Option<String> {
+    if !made.is_empty() {
+        return Some(made.to_string());
+    }
     let heard: Vec<usize> = shots
         .iter()
         .filter(|entry| matches!(entry.shot.sound, BoardSound::Spec(_)))
@@ -914,6 +977,7 @@ pub(crate) struct Facts {
     seconds: f64,
     music: Option<String>,
     audio: Vec<String>,
+    film: DrawnFilm,
 }
 
 impl Facts {
@@ -933,6 +997,7 @@ impl Facts {
         Self {
             frame: frame_of(doc),
             seconds: scene.map_or(0.0, |scene| scene.duration),
+            film: scene.map(DrawnFilm::of).unwrap_or_default(),
             music: crate::board_op::board_span(doc, music).music,
             audio: scene
                 .map(|scene| {
@@ -1027,6 +1092,7 @@ fn board_ask(board: &Board, input: &AskInput) -> Asked {
             shot,
             n: index + 1,
             measures: crate::board_look::shot_measures(shot, facts.frame.0, facts.frame.1),
+            drawn: facts.film.in_shot(shot),
         })
         .collect();
     let mut lines = Vec::new();
@@ -1187,7 +1253,15 @@ fn board_ask(board: &Board, input: &AskInput) -> Asked {
     let listed: Vec<usize> = if input.all {
         ordered.clone()
     } else {
-        ordered.iter().copied().take(ASK_SHOTS).collect()
+        // A shot with a title takes a place before one without.
+        let (titled, rest): (Vec<usize>, Vec<usize>) =
+            ordered.iter().partition(|i| shots[**i].titled());
+        let kept: Vec<usize> = titled.into_iter().chain(rest).take(ASK_SHOTS).collect();
+        ordered
+            .iter()
+            .copied()
+            .filter(|i| kept.contains(i))
+            .collect()
     };
     let missed: Vec<String> = if groups.is_some() {
         since_groups
@@ -1229,15 +1303,19 @@ fn board_ask(board: &Board, input: &AskInput) -> Asked {
     }
     if let Some(sound) = sound_line(
         &shots,
+        &facts.film.sounds_line(),
         input.sound_files,
         input.offer_sound && input.changed.is_none(),
     ) {
         after.push(sound);
     }
     let entries: Vec<&Entry> = listed.iter().map(|i| &shots[*i]).collect();
+    // The words of a drawn shot are all the person has to picture it by.
+    let drawn = entries.iter().filter(|entry| entry.own().is_some()).count();
     lines.extend(fit_sentences(
         &entries,
-        SHOT_TOKENS * CHARS_PER_TOKEN * listed.len() as f64,
+        SHOT_TOKENS * CHARS_PER_TOKEN * (listed.len() - drawn) as f64
+            + (SENTENCE_MAX * drawn) as f64,
     ));
     lines.extend(after);
     Asked {
@@ -1583,15 +1661,15 @@ fn now_iso() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-fn ask_next(id: &str, rev: u64) -> String {
+pub(crate) fn ask_next(id: &str, rev: u64) -> String {
     format!(
-        "it waits in kino (Approve, Approve with note, Redo): tell the person in one line, then notes {{action:\"wait\", id:\"{id}\"}}. A reply in chat instead: notes {{action:\"answer\", id:\"{id}\", rev:{rev}, words, read_as}}."
+        "it waits in kino (Approve, Approve with note, Redo): tell the person in one line, then notes {{action:\"wait\", id:\"{id}\"}}. A reply in chat instead: notes {{action:\"answer\", id:\"{id}\", rev:{rev}, words, read_as}}. Only when your task says nobody can answer: read_as:\"no_person\", with that line of it as words."
     )
 }
 
 /// A line the full check kept for revision `rev` (`cropLine` and `askLine` when
 /// `checked.rev` matches the stop's revision), or "".
-fn checked_line(state: &AgentState, rev: u64, key: &str) -> String {
+pub(crate) fn checked_line(state: &AgentState, rev: u64, key: &str) -> String {
     state
         .checked
         .as_ref()
@@ -1675,6 +1753,22 @@ fn board_waiting(
     counts["listed"] = json!(listed);
     counts["flagged"] = json!(flagged);
     waiting_answer(&id, rev, &ask, Some(counts), &round["styleFrame"])
+}
+
+/// A checkpoint sent while another stop (`round`) waits: that one first.
+pub(crate) fn other_waits(round: &Value) -> Stepped {
+    let id = round["id"].as_str().unwrap_or("");
+    let kind = round["kind"].as_str().unwrap_or("");
+    let label = crate::stops::label_of(kind);
+    let wait = format!("notes {}", json!({ "action": "wait", "id": id }));
+    let next = format!(
+        "Nothing was changed. {id} ({label}) waits for the person in kino: {wait}. Reads, look, check and notes still work."
+    );
+    Stepped {
+        text: next.clone(),
+        data: json!({ "waiting": id, "kind": kind, "next": next }),
+        next: wait,
+    }
 }
 
 /// A waiting board's answer (waitingAnswer). A round with a style frame (`frame`, the facts
@@ -1783,22 +1877,7 @@ pub(crate) fn checkpoint_step(
             }
             return Ok(board_waiting(state, index, board, &facts, given));
         }
-        let label = match kind.as_str() {
-            "rough" => "rough cut",
-            "color" => "color pass",
-            "sound" => "sound pass",
-            "critique" => "critic's open lines",
-            other => other,
-        };
-        let next = format!(
-            "Nothing was changed. {id} ({label}) waits for the person in kino: notes {{action:\"wait\", id:\"{id}\"}}. Reads, look, check and notes still work."
-        );
-        let data = json!({ "waiting": id, "kind": kind, "next": next });
-        return Ok(Stepped {
-            text: data.to_string(),
-            data,
-            next: String::new(),
-        });
+        return Ok(other_waits(round));
     }
     board_checkpoint(state, doc, rev, work, given, &facts, (allowed, by))
 }
@@ -2164,7 +2243,7 @@ pub(crate) async fn notes_checkpoint(
         names: &names,
         footage: &footage,
     };
-    let (stepped, created) = svc
+    let (stepped, created, gone_on) = svc
         .agent_state()
         .update(project_id, |state| {
             let before = state.next_stop;
@@ -2172,9 +2251,24 @@ pub(crate) async fn notes_checkpoint(
             let created = (state.next_stop != before)
                 .then(|| state.stops.last().cloned())
                 .flatten();
-            (stepped, created)
+            let gone_on = stepped.as_ref().ok().and_then(|stepped| {
+                let found = (entry.revision, doc);
+                crate::nobody::answer_for(state, stepped, found, &work, given.client)
+            });
+            (stepped, created, gone_on)
         })
         .await?;
+    if let Some((answered, after)) = gone_on {
+        return Box::pin(crate::stop_answer::finish_answer(
+            svc,
+            project_id,
+            caller,
+            answered,
+            Some(after),
+            Some(entry),
+        ))
+        .await;
+    }
     match stepped {
         Ok(mut stepped) => {
             // A waiting storyboard with a style frame attaches the still.
@@ -2243,7 +2337,7 @@ mod tests {
         let (message, keys) =
             crate::move_picks::moves_needed(&shots, &names, Some(&spine)).expect("refused");
         assert_eq!(keys, [1, 3, 4, 5]);
-        assert!(message.starts_with("no designed move on the hook, reveal or payoff (shots 1, 3, 4, 5). Give one of shots 1, 3, 4, 5 a designed move"));
+        assert!(message.starts_with("no designed move on the hook, reveal or payoff (shots 1, 3, 4, 5). Give one of shots 1, 3, 4, 5 a move of its own {kind:\"drawn\", own"));
         assert!(message.ends_with("Fits: shot 1 (hook, phone footage): transition carry into the screen (app-launch@16.4) or transition zoom-through (phone-film@7.27); shot 3 (reveal, name): type assemble (suite-ad@23.3) or type decode (agent-launch@29.73); shots 4-5 (payoff, footage): camera window-punch-in (phone-film@3.13) or camera frame reframe (agent-launch@11.25)."));
         let line = |layer: &str, text: &str, from: f64, heard: bool| {
             (layer.to_string(), text.to_string(), from, heard)
@@ -2276,6 +2370,86 @@ mod tests {
         assert_eq!(
             shape_ask(Some(&said), (1080.0, 1920.0), &footage, false),
             None
+        );
+    }
+
+    #[test]
+    fn a_drawn_film_is_asked_in_the_boards_words_with_its_programs_and_made_sounds() {
+        let mut doc = kino_schema::create_document();
+        let program = |name: &str, from: f64, to: f64, reads: Value| {
+            let mut layer = kino_schema::create_layer(LayerType::Rectangle);
+            (layer.id, layer.name) = (name.to_string(), name.to_string());
+            layer.animations = serde_json::from_value(json!([{
+                "kind": "effect", "id": format!("fx-{name}"), "name": format!("{name} program"),
+                "effect": "program", "start": from, "duration": to - from, "easing": "linear",
+                "code": "fn effect() {}", "inputs": reads }]))
+            .unwrap();
+            layer
+        };
+        let mut title = kino_schema::create_layer(LayerType::Text);
+        (title.id, title.name) = ("t".into(), "letters".into());
+        (title.text, title.visible) = ("NINE FLOORS DOWN".into(), false);
+        let mut bell = kino_schema::create_layer(LayerType::Audio);
+        (bell.name, bell.src) = ("bell".into(), "media://bell.wav".into());
+        bell.extra.insert("soundCode".into(), json!({}));
+        let scene = &mut doc.scenes[0];
+        scene.duration = 20.0;
+        scene.layers = vec![
+            title,
+            program("floors", 0.0, 18.0, json!({})),
+            program("mosaic", 18.0, 20.0, json!({ "mask": "t" })),
+            bell,
+        ];
+        let shots: Vec<Value> = (0..10)
+            .map(|i| {
+                json!({ "id": format!("S{i}"), "cue": i * 2, "dur": 2, "pacing": "beat_cut",
+                    "media": "none", "in": 0, "crop": "whole", "subject": "none",
+                    "follow": "steady", "text": "none", "sound": "none", "why": "a floor",
+                    "move": { "kind": "drawn", "own": format!("floor {i} breaks its own way") } })
+            })
+            .collect();
+        doc.board = serde_json::from_value(json!({
+            "rev": 1, "music": "none", "calls": [], "open": [], "shots": shots }))
+        .unwrap();
+        let facts = Facts::of(&doc);
+        let input = AskInput {
+            id: "C1",
+            facts: &facts,
+            message: None,
+            idea: None,
+            sound_files: false,
+            offer_sound: true,
+            all: false,
+            changed: None,
+            fresh: None,
+            redone: None,
+            bans: &[],
+            shape: "",
+            crops: "",
+            ask: "",
+            waived: "",
+            heard: "",
+            pick: &[],
+        };
+        let text = board_ask(doc.board.as_ref().unwrap(), &input).text;
+        assert_eq!(
+            line(&text, "Shot 1,").unwrap(),
+            "Shot 1, 0\u{2013}2 s: floor 0 breaks its own way, drawn by floors."
+        );
+        // Eight of the ten are listed, the last one with its title among them.
+        assert_eq!(
+            line(&text, "Shot 10,").unwrap(),
+            "Shot 10, 18\u{2013}20 s: floor 9 breaks its own way, drawn by mosaic from letters; \"NINE FLOORS DOWN\" drawn."
+        );
+        assert!(text.contains("2 more shots: say \"all shots\"."), "{text}");
+        assert!(text.ends_with("\nSounds: 1 made in code (bell)."), "{text}");
+        assert_eq!(
+            facts.film.programs_line(),
+            "Drawn by 2 programs: floors, mosaic (reads letters)."
+        );
+        assert_eq!(
+            crate::drawn_film::made_of(&doc.scenes[0]),
+            "2 GPU programs that draw the picture, no footage and no photos, 1 sound written in code"
         );
     }
 

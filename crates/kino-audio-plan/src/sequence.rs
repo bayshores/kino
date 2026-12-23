@@ -2,11 +2,13 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use kino_anim::{create_component_instance, normalize_easing};
+use kino_anim::{
+    create_component_instance, create_transition_animation, normalize_easing, program_models,
+};
 use kino_schema::limits::{MAX_TIME, SCENE_GAP};
 use kino_schema::{
-    Animation, ComponentVisibility, Document, EasingSpec, EffectAnimation, KeepStill, Paint, Scene,
-    create_scene, create_scene_with_id,
+    Animation, ComponentVisibility, Document, EasingSpec, EffectAnimation, KeepStill, Layer, Paint,
+    Scene, create_scene, create_scene_with_id,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -14,7 +16,16 @@ use serde_json::{Map, Value, json};
 use crate::AudioPlanError;
 use crate::common::{make_timed_animation, make_visibility_anim, new_id, round3};
 
-pub const TRANSITIONS: &[&str] = &["cut", "crossfade", "push", "wipe", "zoom", "whip", "spin"];
+pub const TRANSITIONS: &[&str] = &[
+    "cut",
+    "crossfade",
+    "push",
+    "wipe",
+    "zoom",
+    "whip",
+    "spin",
+    "program",
+];
 pub const TRANSITION_DIRECTIONS: &[&str] = &["left", "right", "up", "down"];
 pub const DEFAULT_TRANSITION_SECONDS: f64 = 0.5;
 pub const MAX_SEQUENCE_PARTS: usize = 50;
@@ -117,6 +128,7 @@ fn allowed_knob_range(kind: &str, key: &str) -> Option<Option<(f64, f64)>> {
                 None
             }
         }
+        "program" => matches!(key, "code" | "params" | "models").then_some(None),
         "zoom" => (key == "amount").then_some(Some((-4.0, 4.0))),
         "whip" => (key == "blur").then_some(Some((0.0, 0.5))),
         "spin" => match key {
@@ -139,6 +151,7 @@ fn own_knob_names(kind: &str) -> &'static [&'static str] {
             "edgeColor",
             "edgeWidth",
         ],
+        "program" => &["code", "params", "models"],
         "zoom" => &["amount"],
         "whip" => &["blur"],
         "spin" => &["turn", "blur"],
@@ -235,6 +248,7 @@ fn normalize_transition(
             return Err(fail(format!("{label}: {kind} has no field {key}{hint}.")));
         }
     }
+    let shaped = cfg.ease.is_some() || cfg.direction.is_some();
     let ease = match cfg.ease.or_else(|| fallback.and_then(|fb| fb.ease.clone())) {
         Some(spec) => {
             let normalized =
@@ -261,6 +275,20 @@ fn normalize_transition(
     }
     if WIPE_FIELDS.iter().any(|k| knobs.contains_key(*k)) {
         validate_wipe_fields(&knobs, label)?;
+    }
+
+    if kind == "program" {
+        if !knobs.get("code").is_some_and(Value::is_string) {
+            return Err(fail(format!(
+                "{label}: program needs code: WGSL with paint(uv) that reads from_shot(uv) and to_shot(uv)."
+            )));
+        }
+        // It draws the change itself, so these would silently do nothing.
+        if shaped {
+            return Err(fail(format!(
+                "{label}: a program shapes `progress` in its own code; leave out ease and direction."
+            )));
+        }
     }
 
     let lent = fallback.and_then(|fb| (fb.kind != "cut").then_some(fb.duration));
@@ -323,6 +351,10 @@ fn make_effect_anim(
         intensity: None,
         from,
         to,
+        code: None,
+        inputs: BTreeMap::new(),
+        data: BTreeMap::new(),
+        models: BTreeMap::new(),
         keep_still,
         behavior: None,
         peak: None,
@@ -384,7 +416,8 @@ fn transition_animations(
     height: f64,
     incoming: bool,
 ) -> Vec<Animation> {
-    if t.kind == "cut" {
+    // A program draws both sides itself (see `program_transition`).
+    if t.kind == "cut" || t.kind == "program" {
         return Vec::new();
     }
     let mut chars = t.kind.chars();
@@ -656,6 +689,36 @@ fn transition_animations(
     }
 }
 
+/// The transition program that brings `incoming` in over the layer `outgoing`.
+fn program_transition(
+    t: &NormalizedTransition,
+    start: f64,
+    outgoing: &str,
+    incoming: &Layer,
+    label: &str,
+) -> Result<Animation, AudioPlanError> {
+    let code = t.knobs.get("code").and_then(Value::as_str);
+    let params = match t.knobs.get("params") {
+        None | Some(Value::Null) => BTreeMap::new(),
+        Some(Value::Object(given)) => given.clone().into_iter().collect(),
+        Some(_) => return Err(fail(format!("{label}: params is an object of settings."))),
+    };
+    let models =
+        program_models(t.knobs.get("models")).map_err(|e| fail(format!("{label}: {e}")))?;
+    let shots = BTreeMap::from([("from_shot".to_string(), outgoing.to_string())]);
+    let mut made = create_transition_animation(
+        code.unwrap_or_default(),
+        shots,
+        incoming,
+        (start, t.duration),
+        new_id(),
+        &params,
+    )
+    .map_err(|e| fail(format!("{label}: {e}")))?;
+    made.models = models;
+    Ok(Animation::Effect(made))
+}
+
 fn describe_transition(t: &NormalizedTransition) -> String {
     if t.kind == "cut" {
         return "cut".to_string();
@@ -795,7 +858,7 @@ pub fn plan_sequence(
         )));
     }
 
-    let mut layers = Vec::with_capacity(parts.len());
+    let mut layers: Vec<Layer> = Vec::with_capacity(parts.len());
     for (idx, part) in parts.iter().enumerate() {
         let start = starts[idx];
         let end = round3(start + part.duration);
@@ -829,6 +892,11 @@ pub fn plan_sequence(
         inst.y = 0.0;
         inst.component_visibility = Some(ComponentVisibility::Both);
         inst.animations = anims;
+        if let Some((t, from)) = incoming.filter(|t| t.kind == "program").zip(layers.last()) {
+            let label = format!("transitions[{}]", idx - 1);
+            let made = program_transition(t, start, &from.id, &inst, &label)?;
+            inst.animations.push(made);
+        }
         layers.push(inst);
     }
 

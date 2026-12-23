@@ -10,6 +10,7 @@
 use std::fs;
 use std::sync::Arc;
 
+use kino_audio_plan::shown_with_groups;
 use kino_quality::Severity;
 use kino_quality::check_view::{CheckViewOptions, create_check_view};
 use kino_schema::{Document, LayerType, Scene};
@@ -485,12 +486,38 @@ fn person_call(state: &AgentState, scene_id: &str, rev: u64) -> Option<(u64, boo
     let stop = state.stops.iter().rev().find(|s| {
         s["kind"] == "critique" && s["scene"] == scene_id && s["rev"].as_u64().unwrap_or(0) >= rev
     })?;
+    // A stop nobody saw is no answer about the lines.
+    if stop["answer"]["read_as"] == crate::stop_answer::NO_PERSON {
+        return None;
+    }
     (stop["status"] == "answered").then(|| {
         (
             stop["rev"].as_u64().unwrap_or(0),
             stop["answer"]["read_as"] == "redo",
         )
     })
+}
+
+/// The latest critic round's lines the person decides (the ones that would cut a designed moment,
+/// and the P0 lines still open), for the critique stop: (scene id, lines), or None when none is.
+pub(crate) fn lines_to_ask(
+    state: &AgentState,
+    doc: &Document,
+    scene: Option<&str>,
+) -> Option<(String, Vec<String>)> {
+    let scene = match scene {
+        Some(name) => doc.scenes.iter().find(|s| s.id == name || s.name == name)?,
+        None => crate::scene_ops::default_scene(doc)?,
+    };
+    let record = critique_of(state, &scene.id);
+    let latest = record.last.or_else(|| record.rounds.last().cloned())?;
+    let lines: Vec<String> = latest["lines"]
+        .as_array()?
+        .iter()
+        .filter(|l| (l["ask"] == true || blocks_render(l)) && stale_reason(l, scene).is_none())
+        .map(line_text)
+        .collect();
+    (!lines.is_empty()).then(|| (scene.id.clone(), lines))
 }
 
 fn waived(doc: &Document, scene_id: &str) -> bool {
@@ -646,10 +673,12 @@ pub(crate) fn stale_critic_notes(state: &AgentState, scene: &Scene) -> Vec<Strin
 }
 
 /// The direction a critic judges by: the idea, the story spine and style bible, else the brief.
-fn critique_direction(state: &AgentState) -> (Vec<String>, Vec<Value>) {
+/// What the film is made of comes from its document, not from what the brief guessed.
+fn critique_direction(state: &AgentState, scene: &Scene) -> (Vec<String>, Vec<Value>) {
     let style = style_of(state);
     let spine = spine_of(&style);
     let mut lines = idea_lines(&style);
+    lines.push(format!("Made of: {}", crate::drawn_film::made_of(scene)));
     if !spine.is_empty() {
         lines.push("Story spine (each beat's purpose):".to_string());
         for beat in &spine {
@@ -675,7 +704,9 @@ fn critique_direction(state: &AgentState) -> (Vec<String>, Vec<Value>) {
     } else {
         lines.push("Brief (no story spine yet):".to_string());
         let brief = state.brief.clone().unwrap_or(Value::Null);
-        for (key, field) in brief["fields"].as_object().into_iter().flatten().take(8) {
+        let guessed = |key: &str, field: &Value| key == "made_from" && field["by"] != "you";
+        let fields = brief["fields"].as_object().into_iter().flatten();
+        for (key, field) in fields.filter(|(key, field)| !guessed(key, field)).take(8) {
             let value = field["text"].as_str().or_else(|| field.as_str());
             if let Some(value) = value {
                 lines.push(format!("  {key}: {}", clip(value, 200)));
@@ -797,7 +828,7 @@ fn cut_times(scene: &Scene, from: f64, to: f64) -> Vec<f64> {
     let mut starts: Vec<f64> = scene
         .layers
         .iter()
-        .filter(|l| l.visible)
+        .filter(|l| shown_with_groups(&scene.layers, l))
         .filter(|l| {
             l.layer_type == LayerType::Video
                 || (l.layer_type == LayerType::Image && l.width * l.height >= half)
@@ -821,7 +852,8 @@ fn shots_at(scene: &Scene, at: f64) -> Vec<Value> {
     scene
         .layers
         .iter()
-        .filter(|l| matches!(l.layer_type, LayerType::Video | LayerType::Image) && l.visible)
+        .filter(|l| matches!(l.layer_type, LayerType::Video | LayerType::Image))
+        .filter(|l| shown_with_groups(&scene.layers, l))
         .filter(|l| {
             kino_anim::media_playback_range(l, scene.duration)
                 .is_some_and(|r| r.start <= at + 1e-6 && at < r.end - 1e-6)
@@ -946,7 +978,7 @@ pub(crate) async fn look_critique(look: PacketLook<'_>) -> Result<ToolResponse, 
         }
     }
 
-    let (direction, spine) = critique_direction(&state);
+    let (direction, spine) = critique_direction(&state, &scene);
     let open_notes: Vec<&Value> = {
         let open: Vec<&Value> = state
             .notes
@@ -999,6 +1031,7 @@ pub(crate) async fn look_critique(look: PacketLook<'_>) -> Result<ToolResponse, 
         fps: None,
         reuse: true,
     };
+    let pace = crate::check::drawn_pace_for(svc, &doc, &scene).await;
     let trace = create_check_view(&doc, &scene.id, &view_options)
         .map(|view| {
             motion_look_text(
@@ -1009,12 +1042,20 @@ pub(crate) async fn look_critique(look: PacketLook<'_>) -> Result<ToolResponse, 
                 to,
                 &report.findings,
                 &codes,
+                pace.clone(),
             )
         })
         .map_err(|e| {
             AgentError::Internal(format!("the motion trace could not read the scene: {e}"))
         })?;
-    let seams = cut_times(&scene, from, to);
+    let mut seams = cut_times(&scene, from, to);
+    let near = |a: f64, b: f64| (a - b).abs() < 0.1;
+    let inside = |cut: &f64| *cut > from && *cut < to;
+    let inner: Vec<f64> = (pace.cuts.iter().copied())
+        .filter(|cut| inside(cut) && !seams.iter().any(|seam| near(*seam, *cut)))
+        .collect();
+    seams.extend(inner);
+    seams.sort_by(f64::total_cmp);
     let mut moments = critique_times(&finding_times, &spine, duration);
     moments.retain(|(t, _)| in_range(*t));
     moments.truncate(36);

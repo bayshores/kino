@@ -3,7 +3,7 @@
 //! document through the clipboard's own copy and paste, so ids are fresh and components, media and
 //! fonts come along. `edit` saves the result like any other op.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use kino_ops::{
     CLIPBOARD_FORMAT, CLIPBOARD_VERSION, ClipboardEnvelope, OperationContext, apply_operations,
@@ -36,6 +36,10 @@ pub const REACH_OP_TYPES: &[&str] = &[
     "retime",
     "shift",
     "borrow_rhythm",
+    "make_sound",
+    "credit",
+    "shoot",
+    "bend_time",
     crate::footage_compose::OP,
 ];
 
@@ -43,11 +47,14 @@ pub fn is_reach_op(op_type: &str) -> bool {
     REACH_OP_TYPES.contains(&op_type)
         || crate::kit_ops::KIT_OP_TYPES.contains(&op_type)
         || crate::track_op::FOOTAGE_OP_TYPES.contains(&op_type)
+        || crate::stage_op::STAGE_OP_TYPES.contains(&op_type)
 }
 
 /// `library {topic:"op", name}` for these ops.
 pub fn help(op_type: &str) -> Option<&'static str> {
     Some(match op_type {
+        "shoot" => crate::shoot_op::HELP,
+        "bend_time" => crate::bend_op::HELP,
         "copy_layers" => {
             "copy_layers {fromProject?, fromScene?, layers, scene?, replaceLayers?}: copy source names/codes across projects with component dependencies, media and fresh IDs. replaceLayers names destination layers for Paste and Replace."
         }
@@ -78,6 +85,8 @@ pub fn help(op_type: &str) -> Option<&'static str> {
         "import_svg" => {
             "import_svg {svg, name?, x?, y?}: editable SVG import into the scene. name names the top-level layers: \"<name>\", \"<name> 2\". Warnings report unsupported fidelity. External resources and scripts are refused."
         }
+        "make_sound" => crate::sound_code::HELP,
+        "credit" => crate::manage::CREDIT_HELP,
         "trace_image" => {
             "trace_image {layer|media, time?, region?, colors?:4, smooth?:1, minArea?:16, background?, as?, name?}: region [x,y,w,h]; colors 2-12; smooth 0-2; background \"auto\"|\"none\"|\"#rrggbb\"; as \"fill\"|\"outline\". A region of a frame becomes a group of flat-color vector paths (\"<name> 1\" largest first) at the region's place; then stroke, roughen, trim-path or animate them. From a layer the region is in scene pixels and time is scene time; from media (an imported src) it is in the file's pixels and seconds into the file."
         }
@@ -85,7 +94,8 @@ pub fn help(op_type: &str) -> Option<&'static str> {
         other => {
             return crate::kit_ops::help(other)
                 .or_else(|| crate::timeline_ops::help(other))
-                .or_else(|| crate::track_op::help(other));
+                .or_else(|| crate::track_op::help(other))
+                .or_else(|| crate::stage_op::help(other));
         }
     })
 }
@@ -164,14 +174,6 @@ pub fn prepare(
             obj.insert(field.into(), json!(ids));
         }
     }
-    if obj.contains_key("animationIds") {
-        let ids = resolve_all(
-            resolver,
-            strings(obj.get("animationIds")),
-            RefKind::Animation,
-        )?;
-        obj.insert("animationIds".into(), json!(ids));
-    }
     if let Some(raw) = obj.get("layerId").and_then(Value::as_str) {
         let id = resolver
             .resolve(raw, RefKind::Layer)
@@ -180,6 +182,18 @@ pub fn prepare(
             scene = resolver.scene_of_layer(&id).map(str::to_string);
         }
         obj.insert("layerId".into(), json!(id));
+    }
+    if obj.contains_key("animationIds") {
+        let layer = obj.get("layerId").and_then(Value::as_str);
+        let ids = strings(obj.get("animationIds"))
+            .iter()
+            .map(|raw| {
+                resolver
+                    .resolve_animation(raw, layer)
+                    .map_err(|e| e.message)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        obj.insert("animationIds".into(), json!(ids));
     }
     // copy_scene without a scene makes a new one; every other op lands in a scene.
     if scene.is_none() && op_type != "copy_scene" && op_type != "apply_easing" {
@@ -192,11 +206,39 @@ pub fn prepare(
     if op_type == "split_layer" || op_type == "duplicate_layers" {
         name_copies(obj, &op_type, resolver);
     }
+    if op_type == "copy_layers" || op_type == "use_piece" {
+        name_brought(obj, resolver);
+    }
+    // The first layer an SVG makes carries the given name: its id is chosen here so later ops of
+    // the same edit can use it.
+    if op_type == "import_svg"
+        && let Some(name) = text(&Value::Object(obj.clone()), "name")
+        && let Some(scene) = obj.get("sceneId").and_then(Value::as_str)
+    {
+        let id = uuid::Uuid::new_v4().to_string();
+        resolver.declare_layer(id.clone(), scene, name);
+        obj.insert("newId".into(), json!(id));
+    }
     if op_type == "trace_image" {
         crate::trace_op::prepare(obj, resolver);
     }
     if op_type == "cut_out" {
         crate::cutout_op::prepare(obj, resolver)?;
+    }
+    // The layer that speaks, by name or code.
+    if op_type == "lip_sync"
+        && let Some(raw) = obj.remove("voice").as_ref().and_then(Value::as_str)
+    {
+        let id = resolver
+            .resolve(raw, RefKind::Layer)
+            .map_err(|e| e.message)?;
+        obj.insert("voiceId".into(), json!(id));
+    }
+    if crate::stage_op::STAGE_OP_TYPES.contains(&op_type.as_str()) {
+        crate::stage_op::prepare(obj, resolver)?;
+    }
+    if op_type == "make_sound" {
+        crate::sound_code::prepare(obj, resolver);
     }
     crate::kit_ops::prepare(obj, resolver);
     if op_type == "frame" {
@@ -278,6 +320,132 @@ fn name_copies(obj: &mut Map<String, Value>, op_type: &str, resolver: &mut RefRe
     obj.insert("copies".into(), json!(copies));
 }
 
+/// What a copy from another project or a saved piece brings, as `[source id, name]` pairs in
+/// `brings`: only its file says so, and translate reads no files. One that cannot be read is left
+/// as it is, so apply says what is wrong.
+pub async fn read_sources(svc: &AgentService, doc: &Document, ops: &mut [Value]) {
+    for op in ops {
+        let kind = op.get("op").or_else(|| op.get("type"));
+        let envelope = match kind.and_then(Value::as_str) {
+            Some("use_piece") => text(op, "piece")
+                .and_then(|name| svc.pieces().find(&name).ok())
+                .and_then(|stored| serde_json::from_value(stored.piece.envelope).ok()),
+            Some("copy_layers") => copied_from_elsewhere(svc, doc, op).await,
+            _ => continue,
+        };
+        let new_name = text(op, "name");
+        let Some(fields) = op.as_object_mut() else {
+            continue;
+        };
+        fields.remove("brings");
+        if let Some(ClipboardEnvelope::Layers { layers, roots, .. }) = envelope {
+            let brings: Vec<Value> = (layers.iter())
+                .map(|layer| {
+                    let renamed =
+                        (new_name.as_ref()).filter(|_| roots.len() == 1 && roots[0].id == layer.id);
+                    json!([layer.id, renamed.unwrap_or(&layer.name)])
+                })
+                .collect();
+            fields.insert("brings".into(), json!(brings));
+        }
+    }
+}
+
+/// The layers a copy_layers takes from another project; `None` for a copy inside this one.
+async fn copied_from_elsewhere(
+    svc: &AgentService,
+    doc: &Document,
+    op: &Value,
+) -> Option<ClipboardEnvelope> {
+    let source = source_document(svc, doc, Some(op.get("fromProject")?.as_str()?))
+        .await
+        .ok()
+        .filter(|source| source.id != doc.id)?;
+    let state = svc.agent_state().read(&source.id).await.ok()?;
+    let codes = assign_codes(&state.codes, &source, &Default::default());
+    let mut resolver = RefResolver::new(&source, &codes);
+    let given = (op.get("layers").or_else(|| op.get("layerIds")))
+        .or_else(|| op.get("sourceLayers"))
+        .or_else(|| op.get("layer"));
+    let (scene, ids) = source_layers(&mut resolver, text(op, "fromScene"), strings(given)).ok()?;
+    copy_layers(&source, &scene?, &ids).ok()
+}
+
+/// The source layers of a copy, looked up in the scene it copies from, and that scene.
+fn source_layers(
+    resolver: &mut RefResolver,
+    from_scene: Option<String>,
+    named: Vec<String>,
+) -> Result<(Option<String>, Vec<String>), String> {
+    let from = from_scene
+        .map(|raw| resolver.resolve(&raw, RefKind::Scene))
+        .transpose()
+        .map_err(|e| e.message)?;
+    // The scene of the op is where the copy goes, never where its layers are looked up.
+    let target = resolver.looked_in().map(str::to_string);
+    resolver.look_in(from.clone());
+    let ids: Result<Vec<String>, String> = (named.iter())
+        .map(|raw| resolver.resolve(raw, RefKind::Layer).map_err(|e| e.message))
+        .collect();
+    resolver.look_in(target);
+    let ids = ids?;
+    let own = (ids.first()).and_then(|id| resolver.scene_of_layer(id).map(str::to_string));
+    Ok((from.or(own), ids))
+}
+
+/// Chooses the ids of the layers a copy_layers or use_piece brings and declares them in the scene
+/// it lands in, so later ops of the same edit can name them there.
+fn name_brought(obj: &mut Map<String, Value>, resolver: &mut RefResolver) {
+    let brought = obj.remove("brings");
+    let mut layers: Vec<(String, String)> = (brought.iter())
+        .flat_map(|list| list.as_array().into_iter().flatten())
+        .filter_map(|pair| Some((pair[0].as_str()?.into(), pair[1].as_str()?.into())))
+        .collect();
+    if brought.is_none()
+        && obj.contains_key("sourceLayers")
+        && let from = obj.get("fromScene").and_then(Value::as_str)
+        && let Ok((_, ids)) = source_layers(
+            resolver,
+            from.map(str::to_string),
+            strings(obj.get("sourceLayers")),
+        )
+    {
+        for id in &ids {
+            let inside = resolver.layers_inside(id);
+            for id in std::iter::once(id).chain(&inside) {
+                if let Some(name) = resolver.layer_name(id) {
+                    layers.push((id.clone(), name.to_string()));
+                }
+            }
+        }
+        obj.insert("sourceLayers".into(), json!(ids));
+    }
+    let Some(scene) = text(&Value::Object(obj.clone()), "sceneId") else {
+        return;
+    };
+    // Layers that replace others keep the replaced ones' ids and names.
+    if !strings(obj.get("replaceLayers")).is_empty() {
+        return;
+    }
+    let mut copies = Map::new();
+    for (source, name) in layers {
+        if !copies.contains_key(&source) {
+            let id = uuid::Uuid::new_v4().to_string();
+            resolver.declare_layer(id.clone(), scene.clone(), name);
+            copies.insert(source, json!(id));
+        }
+    }
+    obj.insert("copyIds".into(), Value::Object(copies));
+}
+
+/// The ids `name_brought` chose, by source id.
+fn chosen_ids(op: &Value) -> HashMap<String, String> {
+    (op.get("copyIds").and_then(Value::as_object).into_iter())
+        .flatten()
+        .filter_map(|(source, id)| Some((source.clone(), id.as_str()?.to_string())))
+        .collect()
+}
+
 /// An item by id, or by a name only one item has.
 fn named<'a, T>(
     items: &'a [T],
@@ -351,7 +519,7 @@ pub async fn apply(
                 .await
                 .map_err(|e| e.to_string())?;
             let codes = assign_codes(&state.codes, &source, &Default::default());
-            let resolver = RefResolver::new(&source, &codes);
+            let mut resolver = RefResolver::new(&source, &codes);
             let mut from_scene = match op.get("fromScene").and_then(Value::as_str) {
                 Some(raw) => Some(
                     resolver
@@ -361,11 +529,26 @@ pub async fn apply(
                 None if source.scenes.len() == 1 => Some(source.scenes[0].id.clone()),
                 None => None,
             };
+            // Programs and sounds come with the lists of numbers they read.
+            let mut with_lists = doc.clone();
+            if source.id != doc.id {
+                let copied =
+                    |s: &&kino_schema::Scene| from_scene.as_ref().is_none_or(|id| *id == s.id);
+                for scene in source.scenes.iter().filter(copied) {
+                    for name in crate::sound_code::lists_read(scene) {
+                        if doc.data_rows("", &name).is_none()
+                            && let Some(rows) = source.data_rows(&scene.id, &name)
+                        {
+                            let lists = with_lists.data_lists.get_or_insert_default();
+                            lists.insert(name, rows.into_owned());
+                        }
+                    }
+                }
+            }
+            let doc = &with_lists;
             if op_type == "copy_layers" {
-                let ids = strings(op.get("sourceLayers"))
-                    .iter()
-                    .map(|raw| resolver.resolve(raw, RefKind::Layer).map_err(|e| e.message))
-                    .collect::<Result<Vec<_>, _>>()?;
+                let named = strings(op.get("sourceLayers"));
+                let (_, ids) = source_layers(&mut resolver, from_scene.clone(), named)?;
                 if ids.is_empty() {
                     return Err("copy_layers needs layers from the source project.".into());
                 }
@@ -387,7 +570,9 @@ pub async fn apply(
                 let target = scene_id(op)?;
                 let replace = strings(op.get("replaceLayers"));
                 return if replace.is_empty() {
-                    let pasted = paste_layers(doc, &target, &envelope, fonts, None).map_err(err)?;
+                    let pasted =
+                        paste_layers(doc, &target, &envelope, fonts, Some(&chosen_ids(op)))
+                            .map_err(err)?;
                     Ok(Reached {
                         document: pasted.document,
                         notes: pasted.notes,
@@ -525,14 +710,44 @@ pub async fn apply(
         "trace_image" => {
             Box::pin(crate::trace_op::apply(&svc.media().media_path(""), doc, op)).await
         }
+        "make_sound" => Box::pin(crate::sound_code::apply(svc, doc, op, fonts)).await,
+        // Checked here; `edit` writes it to the media library once the whole edit is good.
+        "credit" => {
+            let given = crate::manage::given_credit(&op["credit"], None);
+            let given = given.map_err(|e| e.to_string())?;
+            let line = given.as_ref().and_then(|credit| credit["line"].as_str());
+            let line =
+                line.ok_or("credit needs credit: {title, maker, license, link}, or \"own\".")?;
+            let files = crate::manage::credited_files(svc, doc, op).map_err(|e| e.to_string())?;
+            let plural = if files.len() == 1 { "file" } else { "files" };
+            let note = format!("credit kept with {} {plural}: {line}", files.len());
+            Ok(Reached {
+                document: doc.clone(),
+                notes: vec![note],
+            })
+        }
         "frame" => Box::pin(crate::frame_op::apply(svc, doc, op, fonts)).await,
         "mark_subject" => crate::subject_op::apply(doc, op),
         "frame_shot" => crate::frame_shot_op::apply(svc, doc, op),
         "track" => Box::pin(crate::track_op::track(svc, doc, op)).await,
         "pin" => crate::track_op::pin(doc, op),
         "stabilize" => Box::pin(crate::stabilize_op::apply(svc, doc, op)).await,
+        "fly_to" | "focus_on" => crate::camera_op::apply(doc, op, fonts, &|scene, place, legs| {
+            crate::camera_op::measured(svc, doc, (scene, place), legs)
+        }),
+        "shoot" => Box::pin(crate::shoot_op::apply(svc, doc, op, fonts)).await,
+        "bend_time" => Box::pin(crate::bend_op::apply(svc, doc, op, fonts)).await,
+        "add_side" | "stand" => {
+            crate::stage_op::apply(doc, op, fonts, &|scene, layer, time, at| {
+                crate::stage_op::measured(svc, doc, (scene, layer), time, at)
+            })
+        }
+        "depth" => Box::pin(crate::depth_op::apply(svc, doc, op)).await,
         "cut_out" => Box::pin(crate::cutout_op::apply(svc, doc, op)).await,
+        "lip_sync" => Box::pin(crate::lip_sync_op::apply(svc, doc, op)).await,
+        "pose" => crate::pose_op::apply(svc, doc, op, fonts),
         "match_color" => crate::color_match::apply(svc, doc, op),
+        "match_cut" => Box::pin(crate::match_cut_op::apply(svc, doc, op, fonts)).await,
         "isolate_voice" => Box::pin(crate::voice_op::apply(svc, doc, op)).await,
         t if crate::shot_fix_ops::help(t).is_some() => {
             Box::pin(crate::shot_fix_ops::apply(svc, doc, op, fonts)).await
@@ -624,7 +839,8 @@ fn use_piece(
             "at must be a time inside the scene (0 to {duration} s)."
         ));
     }
-    let pasted = paste_layers(doc, &target, &envelope, fonts, None).map_err(|e| e.to_string())?;
+    let pasted = paste_layers(doc, &target, &envelope, fonts, Some(&chosen_ids(op)))
+        .map_err(|e| e.to_string())?;
     if new_name.is_some() && pasted.root_ids.len() != 1 {
         return Err(format!(
             "name renames a single top layer; this piece has {}. Rename them after with update_layer.",
@@ -777,7 +993,7 @@ fn round3(value: f64) -> f64 {
 
 /// The copies' times in seconds: each `at` value (seconds, "f12", "cue:x", "after:x" ...)
 /// resolved in the scene. One time alone is one copy.
-async fn copy_times(
+pub(crate) async fn copy_times(
     svc: &AgentService,
     doc: &Document,
     scene: &kino_schema::Scene,
@@ -1165,7 +1381,17 @@ fn import_svg(doc: &Document, op: &Value) -> Result<Reached, String> {
         explicit_name: name.is_some(),
         name: Some(name.unwrap_or_else(|| "Imported SVG".into())),
     };
-    let imported = kino_ops::import_svg_to_layers(&svg, &options).map_err(|e| e.to_string())?;
+    let mut imported = kino_ops::import_svg_to_layers(&svg, &options).map_err(|e| e.to_string())?;
+    if let Some(id) = text(op, "newId")
+        && let Some(first) = imported.layers.iter().position(|l| l.parent_id.is_none())
+    {
+        let old = std::mem::replace(&mut imported.layers[first].id, id.clone());
+        for layer in &mut imported.layers {
+            if layer.parent_id.as_deref() == Some(old.as_str()) {
+                layer.parent_id = Some(id.clone());
+            }
+        }
+    }
     let mut next = doc.clone();
     let target = next
         .scenes

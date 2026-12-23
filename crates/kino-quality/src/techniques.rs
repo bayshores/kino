@@ -55,7 +55,7 @@ const fn tech(
     }
 }
 
-/// Complete vocabulary of all 58 craft techniques.
+/// Complete vocabulary of all 59 craft techniques.
 pub const TECHNIQUES: &[TechniqueSpec] = &[
     // Transitions (11)
     tech(
@@ -316,7 +316,7 @@ pub const TECHNIQUES: &[TechniqueSpec] = &[
         true,
         true,
     ),
-    // Texture (8)
+    // Texture (9)
     tech(
         "speed-lines",
         "texture",
@@ -364,6 +364,14 @@ pub const TECHNIQUES: &[TechniqueSpec] = &[
         "film look, pulling the eye to the middle",
         true,
         true,
+    ),
+    tech(
+        "gpu-program",
+        "texture",
+        "a GPU program written for this edit draws, bends, scatters or grows the picture",
+        "a look no listed effect gives: a simulation, an odd transition, letters made of something",
+        true,
+        false,
     ),
     tech(
         "depth-blur",
@@ -667,6 +675,9 @@ pub fn covered_at(view: &CheckView, item: &ViewItem, index: usize) -> bool {
         plate.z > item.z
             && (plate.samples.opacity[index] as f64) * plate.paint_alpha.unwrap_or(1.0) >= 0.9
             && !chain.iter().any(|c| c.id == plate.id)
+            // A part cut out of a layer leaves the rest of it in sight.
+            && plate.cutout_of.as_ref() != Some(&item.id)
+            && !crate::programs::see_through(view, plate, index)
     })
 }
 
@@ -888,6 +899,10 @@ fn transition_at(
         .any(|m| preset_of_motion(view, m) == Some("glitch"))
     {
         return Some("glitch-hit");
+    }
+    // The camera's own travel grows and pans what stands in its place: that is no transition.
+    if a.in_room || b.in_room {
+        return None;
     }
     if scale_change(a, before.0, before.1, false) >= 1.25
         || scale_change(b, after.0, after.1, true) >= 1.25
@@ -1538,6 +1553,13 @@ pub fn techniques_used(view: &CheckView) -> BTreeMap<String, Vec<TechniqueUse>> 
                 add(
                     &mut found,
                     "rgb-split",
+                    simple_use(ef.start, Some(&ef.item_id)),
+                );
+            }
+            kino_anim::PROGRAM_EFFECT => {
+                add(
+                    &mut found,
+                    "gpu-program",
                     simple_use(ef.start, Some(&ef.item_id)),
                 );
             }

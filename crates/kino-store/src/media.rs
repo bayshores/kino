@@ -30,10 +30,12 @@ pub const MEDIA_SIDECAR_SUFFIXES: [&str; 10] = [
 ];
 
 /// Dynamic sidecar suffix prefixes (such as `.footage-v2`, `.loudness-v1`, `.lang-base`, `.words-base`).
-const DYNAMIC_SIDECAR_PREFIXES: [&str; 5] = [
+const DYNAMIC_SIDECAR_PREFIXES: [&str; 7] = [
+    ".looks-v",
     ".footage-v",
     ".loudness-v",
     ".heroes-v",
+    ".music-v",
     ".lang-",
     ".words-",
 ];
@@ -209,7 +211,8 @@ fn collect_media_ids_from_value(val: &Value, ids: &mut BTreeSet<String>) {
     }
 }
 
-/// Media an animation reads: a LUT effect's `.cube` file, a picture used as a fill.
+/// Media an animation reads: a LUT effect's `.cube` file, a program's 3D models, a picture used
+/// as a fill.
 fn collect_media_ids_from_animations(animations: &[Animation], ids: &mut BTreeSet<String>) {
     for animation in animations {
         match animation {
@@ -221,6 +224,11 @@ fn collect_media_ids_from_animations(animations: &[Animation], ids: &mut BTreeSe
                 {
                     collect_media_ids_from_value(value, ids);
                 }
+                let models = effect
+                    .models
+                    .values()
+                    .filter_map(|src| parse_media_source(src));
+                ids.extend(models.map(|media| media.id));
             }
             Animation::In(timed) | Animation::Out(timed) | Animation::Custom(timed) => {
                 for value in timed.from.values().chain(timed.to.values()) {
@@ -241,6 +249,7 @@ fn collect_media_ids_from_animations(animations: &[Animation], ids: &mut BTreeSe
 pub fn document_media_ids(document: &Document) -> BTreeSet<String> {
     let mut ids = BTreeSet::new();
     for scene in &document.scenes {
+        collect_media_ids_from_animations(&scene.background_animations, &mut ids);
         for layer in &scene.layers {
             if let Some(parsed) = parse_media_source(&layer.src) {
                 ids.insert(parsed.id);

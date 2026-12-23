@@ -17,10 +17,12 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use kino_anim::PROGRAM_EFFECT;
 use kino_anim::evaluate::hidden_ranges;
 use kino_anim::playback::{is_gif_layer, media_playback_range, media_sound_time};
+use kino_audio_plan::shown_with_groups;
 use kino_blocks::footage_plan::js_num;
-use kino_schema::{Animation, Layer, LayerRole, LayerType, Scene};
+use kino_schema::{Animation, EffectAnimation, Layer, LayerRole, LayerType, Scene};
 use serde_json::Value;
 
 const EPS: f64 = 1e-3;
@@ -207,6 +209,17 @@ fn is_grade(name: &str) -> bool {
     GRADE_EFFECTS.contains(&name.to_lowercase().replace('_', "-").as_str())
 }
 
+/// An effect by name. A program is its own kind, told apart by its code: two programs share
+/// nothing but the word.
+fn effect_kind(effect: &EffectAnimation) -> String {
+    match effect.code.as_deref() {
+        Some(code) if effect.effect == PROGRAM_EFFECT => {
+            format!("effect:program:{}", &kino_program::code_id(code)[..6])
+        }
+        _ => format!("effect:{}", effect.effect),
+    }
+}
+
 /// The kinds of one animation: an effect by name, a move or entrance by each family it changes
 /// (`move:size`, `in:fade`); none for a plain Show or Hide or a color grade.
 fn animation_kinds(animation: &Animation) -> Vec<String> {
@@ -216,7 +229,7 @@ fn animation_kinds(animation: &Animation) -> Vec<String> {
             return if is_grade(&effect.effect) {
                 Vec::new()
             } else {
-                vec![format!("effect:{}", effect.effect)]
+                vec![effect_kind(effect)]
             };
         }
         Animation::In(timed) | Animation::Out(timed) | Animation::Custom(timed) => {
@@ -357,6 +370,7 @@ fn entrance_of(layer: &Layer) -> String {
 }
 
 /// The scene's footage shots in time order (twin layers of one file count once): `footageShots`.
+/// A clip in a hidden group is none: only a program shows it.
 #[must_use]
 pub fn footage_shots(scene: &Scene) -> Vec<FootageShot<'_>> {
     let seconds = if scene.duration.is_finite() {
@@ -370,6 +384,7 @@ pub fn footage_shots(scene: &Scene) -> Vec<FootageShot<'_>> {
         if (!is_image && layer.layer_type != LayerType::Video)
             || layer.src.is_empty()
             || !layer_on(layer)
+            || !shown_with_groups(&scene.layers, layer)
             || truthy(layer.extra.get("cutoutOf"))
         {
             continue;

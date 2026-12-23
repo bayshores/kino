@@ -7,6 +7,7 @@ pub mod color_font;
 pub mod counter;
 pub mod easing;
 pub mod layout;
+mod layout_cache;
 pub mod metrics;
 pub mod outline;
 pub mod registry;
@@ -35,9 +36,7 @@ pub use easing::{
     Easing, NamedEasing, RangeMode, RangeShape, SweepValue, TextRangeSelector, TextUnitOrder,
     easing_at, easing_breakpoints, text_range_progress, total_unit_delay, unit_delay,
 };
-pub use layout::{
-    TextLayoutCache, layout_text, layout_text_with_path, resize_text_box, text_units, unit_glyphs,
-};
+pub use layout::{layout_text, layout_text_with_path, resize_text_box, text_units, unit_glyphs};
 pub use metrics::{
     DEFAULT_FONT_SIZE, DEFAULT_LINE_HEIGHT, LETTER_SPACING_LIMIT, LINE_HEIGHT_MAX, LINE_HEIGHT_MIN,
     LINE_HEIGHT_PRESET_STEP, LetterJitter, LetterJitterOffset, MIN_FONT_SIZE, layout_font_size,
@@ -52,7 +51,7 @@ pub use outline::{
 pub use registry::{
     AxisRange, FaceRun, FontAxes, FontEntry, FontRegistrationMetadata, FontRegistry, FontSpec,
     RegisteredFace, ResolvedFace, STANDARD_AXIS_TAGS, VariationInstance, axes_problem,
-    interpolate_axes, merge_axes, normalize_axes, variation_settings,
+    interpolate_axes, is_word_space, merge_axes, normalize_axes, variation_settings, word_count,
 };
 pub use text_change::{
     ActiveTextDrawing, ActiveTextUnitDrawing, CounterOp, DEFAULT_SLIDE_DISTANCE,
@@ -767,6 +766,43 @@ mod tests {
             assert!(!ub.glyph_indices.is_empty());
         }
 
+        // A no-break space keeps its two words on one line and in one word unit.
+        let words = |text: &str| {
+            let input = TextLayoutInput {
+                text: text.to_string(),
+                font_size: 32.0,
+                width: 170.0,
+                text_resize: TextResize::Height,
+                ..Default::default()
+            };
+            let layout = layout_text(&input, &reg).unwrap();
+            let lines: Vec<String> = layout.lines.iter().map(|l| l.text.clone()).collect();
+            (lines, text_units(&layout, TextUnitMode::Words).len())
+        };
+        let (lines, units) = words("Meet at 10 AM");
+        assert_eq!((lines.len(), units), (2, 4), "{lines:?}");
+        assert!(lines[0].trim_end().ends_with("10"), "{lines:?}");
+        let (lines, units) = words("Meet at 10\u{a0}AM");
+        assert_eq!((lines.len(), units), (2, 3), "{lines:?}");
+        assert_eq!(lines[1], "10\u{a0}AM", "{lines:?}");
+        assert_eq!(word_count("Meet at 10\u{a0}AM"), 3);
+
+        // A blank character no font has takes room and draws nothing: no box.
+        let blank = layout_text(
+            &TextLayoutInput {
+                text: "A\u{2800}\u{a0}B".to_string(),
+                ..Default::default()
+            },
+            &reg,
+        )
+        .unwrap();
+        let glyphs = &blank.lines[0].glyphs;
+        assert_eq!(glyphs.len(), 4);
+        for blank in &glyphs[1..3] {
+            assert!(!blank.missing && blank.outline.svg_path.is_empty());
+            assert!(blank.advance > 0.0);
+        }
+
         // 5. TextCase::Upper and TextCase::Capitalize
         let upper = layout_text(
             &TextLayoutInput {
@@ -1394,16 +1430,18 @@ mod tests {
             ..Default::default()
         };
 
-        let mut cache = TextLayoutCache::default();
-        let shaped1 = cache.get_or_layout(&input, &reg).unwrap();
-        // Changing fixed width/height on WidthHeight resize must still hit the cache!
+        let shaped1 = layout_text(&input, &reg).unwrap();
+        // A side that the text's own size replaces finds the kept layout; a new font does not.
         let mut same_logical = input.clone();
         same_logical.width = 500.0;
         same_logical.height = 200.0;
-        let shaped2 = cache.get_or_layout(&same_logical, &reg).unwrap();
-        assert_eq!(cache.misses(), 1);
-        assert_eq!(cache.hits(), 1);
-        assert_eq!(shaped1.natural_width, shaped2.natural_width);
+        assert_eq!(layout_text(&same_logical, &reg).unwrap(), shaped1);
+        assert_eq!(reg.layouts.len(), 1);
+        assert_eq!(layout::layout_fresh(&same_logical, &reg).unwrap(), shaped1);
+        let mut fewer = reg.clone();
+        assert_eq!(fewer.layouts.len(), 1);
+        fewer.unregister(&fewer.entries()[0].id);
+        assert_eq!((fewer.layouts.len(), reg.layouts.len()), (0, 1));
 
         // First two glyphs ("H", "i") used Inter-700 and got fill/rotation/shift/scale overrides.
         let glyphs = &shaped1.lines[0].glyphs;

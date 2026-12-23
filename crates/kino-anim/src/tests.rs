@@ -265,6 +265,90 @@ fn playback_speed_integral_reverse_and_framerate_match_node_oracle() {
     approx(st.source_time, 4.8442562418696635, 1e-6);
     approx(media_sound_time(&vid, 2.25), 4.8442562418696635, 1e-6);
     approx(media_scene_time(&vid, 2.0).unwrap(), 3.4, 1e-6);
+    let clock = MediaClock::new(&vid);
+    for time in [0.0, 1.3, 2.25, 3.4, 9.0] {
+        assert_eq!(clock.sound_time(time), media_sound_time(&vid, time));
+        assert_eq!(clock.scene_time(time), media_scene_time(&vid, time));
+    }
+
+    // The kept speed map is not read for a clip whose speed changed.
+    if let Animation::Custom(ramp) = &mut vid.animations[0] {
+        ramp.from.insert("speed".into(), json!(1.0));
+        ramp.to.insert("speed".into(), json!(1.0));
+    }
+    approx(file_seconds_played(&vid, 1.5), 1.5, 1e-9);
+}
+
+/// 20 + 0.4 is a little more than 20.4, and frame 612 of a 30 fps film is at 20.4.
+#[test]
+fn clips_and_switches_that_meet_never_share_a_frame() {
+    let clip = |id: &str, start: f64, length: f64| {
+        let mut clip = create_layer_with_id(LayerType::Video, id);
+        clip.src = "/api/media/a.mp4".into();
+        clip.media_start = start;
+        clip.media_duration = length;
+        clip.media_source_duration = 60.0;
+        clip.media_freeze = MediaFreeze::None;
+        clip
+    };
+    let switched = |id: &str, kind: &str, at: f64| {
+        let mut card = create_layer_with_id(LayerType::Rectangle, id);
+        card.animations =
+            serde_json::from_value(json!([{"id": id, "name": id, "kind": kind, "start": at}]))
+                .unwrap();
+        card
+    };
+    let mut scene = create_scene_with_id("s1");
+    scene.duration = 21.0;
+    scene.layers = vec![
+        clip("first", 20.0, 0.4),
+        clip("next", 20.4, 0.6),
+        switched("before", "hide", 20.0 + 0.4),
+        switched("after", "show", 20.4),
+    ];
+    let shown = |time: f64| -> Vec<String> {
+        let states = evaluate_scene(&scene, time).unwrap();
+        let on = states.layers.iter().filter(|state| state.visible);
+        on.map(|state| state.id.clone()).collect()
+    };
+    assert_eq!(shown(611.0 / 30.0), ["first", "before"]);
+    assert_eq!(shown(612.0 / 30.0), ["next", "after"]);
+    // Nothing comes after the end of the scene, so what ends there stays.
+    assert_eq!(shown(21.0), ["next", "after"]);
+}
+
+#[test]
+fn clip_time_keys_choose_the_shown_file_second_and_leave_the_sound_alone() {
+    let mut clip = create_layer_with_id(LayerType::Video, "v1");
+    clip.media_start = 1.0;
+    clip.media_offset = 2.0;
+    clip.media_duration = 4.0;
+    clip.media_source_duration = 5.0;
+    clip.media_freeze = MediaFreeze::None;
+    let mut keys = timed(
+        "ct",
+        1.0,
+        2.0,
+        "linear",
+        BTreeMap::from([("clipTime".into(), json!(2.0))]),
+        BTreeMap::from([("clipTime".into(), json!(2.5))]),
+    );
+    keys.keys = serde_json::from_value(json!([
+        {"t": 0.0, "value": {"clipTime": 2.0}},
+        {"t": 0.5, "value": {"clipTime": 3.0}},
+        {"t": 1.0, "value": {"clipTime": 2.5}},
+    ]))
+    .unwrap();
+    clip.animations.push(Animation::Custom(keys));
+    // Forward to 3 s of the file, a step back to 2.5 s, and the last key holds after its end.
+    for (time, second) in [(1.0, 2.0), (1.5, 2.5), (2.0, 3.0), (2.5, 2.75), (3.5, 2.5)] {
+        let state = media_frame_state(&clip, time);
+        assert!(state.visible && state.playing);
+        approx(state.source_time, second, 1e-9);
+    }
+    // The file would run out after 3 s; the keys hold a frame, so the picture stays to its end.
+    assert!(media_frame_state(&clip, 4.9).visible);
+    approx(media_sound_time(&clip, 2.5), 3.5, 1e-9);
 }
 
 #[test]
@@ -380,6 +464,24 @@ fn linked_components_deterministic_ids_and_overrides_match_node_oracle() {
     doc.scenes[0].component_playback = Some(ComponentPlayback::Scene);
     let dur_scene = get_scene_playback_duration(&doc, "comp-1", None, None).unwrap();
     approx(dur_scene, 3.0, 1e-12);
+
+    // A program inside a component reads the instance's own copy of a layer.
+    let title = &mut doc.scenes[0].layers[0];
+    let program = crate::create_program_animation(
+        "//! input word\nfn paint(uv: vec2f) -> vec4f { return word(uv); }",
+        BTreeMap::from([("word".to_string(), "title".to_string())]),
+        title,
+        3.0,
+        "p",
+        &BTreeMap::new(),
+    )
+    .unwrap();
+    title.animations.push(Animation::Effect(program));
+    let expanded = expand_components(&doc, "main-1", &ExpandComponentsOptions::default()).unwrap();
+    let Animation::Effect(copy) = &expanded.layers[2].animations[1] else {
+        panic!("a program");
+    };
+    assert_eq!(copy.inputs["word"], expanded.layers[2].id);
 }
 
 #[test]
@@ -582,6 +684,8 @@ fn motion_path_auto_orient_pin_last_and_inactive_box_styles() {
             [0.0, 10.0, 10.0, 100.0, 100.0, 1.0],
             [2.0, 210.0, 110.0, 200.0, 200.0, 1.0],
         ],
+        surface: None,
+        fill: None,
         extra: BTreeMap::new(),
     });
 
@@ -594,6 +698,16 @@ fn motion_path_auto_orient_pin_last_and_inactive_box_styles() {
     approx(ev.rotation, 60.0, 1e-6);
     approx(ev.scale_x, 2.0, 1e-6);
     approx(ev.scale_y, 2.0, 1e-6);
+
+    // On a surface twice the size at (300, 200), the layer's own place is measured along it.
+    layer.animations.clear();
+    let pin = layer.pin.as_mut().unwrap();
+    pin.surface = Some(vec![[2.0, 0.0, 300.0, 0.0, 2.0, 200.0, 0.0, 0.0]; 2]);
+    let ev = evaluate_layer(&layer, 1.0, &EvalContext::layer_default()).unwrap();
+    approx(ev.scale_x, 2.0, 1e-6);
+    let center = (ev.x + layer.width / 2.0, ev.y + layer.height / 2.0);
+    approx(center.0, 310.0, 1e-6);
+    approx(center.1, 190.0, 1e-6);
 }
 
 #[test]
@@ -677,6 +791,10 @@ fn effects_at_value_chaining_hold_false_and_pulse() {
         intensity: None,
         from: Some(BTreeMap::from([("strength".into(), json!(0.0))])),
         to: BTreeMap::from([("strength".into(), json!(2.0))]),
+        code: None,
+        inputs: BTreeMap::new(),
+        data: BTreeMap::new(),
+        models: BTreeMap::new(),
         keep_still: Some(KeepStill::Off),
         behavior: None,
         peak: Some(0.5),
@@ -699,6 +817,26 @@ fn effects_at_value_chaining_hold_false_and_pulse() {
         1.0,
         1e-9,
     );
+}
+
+#[test]
+fn a_held_program_keeps_its_last_settings_while_its_clock_runs_on() {
+    let mut layer = create_layer_with_id(LayerType::Rectangle, "r");
+    let code = "//! param heat 0..4 = 0\nfn paint(uv: vec2f) -> vec4f { return layer(uv) * heat; }";
+    let to = BTreeMap::from([("heat".into(), json!(4.0))]);
+    let made = crate::create_program_animation(code, BTreeMap::new(), &layer, 6.0, "p", &to);
+    let mut made = made.unwrap();
+    (made.start, made.duration) = (1.0, 2.0);
+    made.from = Some(BTreeMap::from([("heat".into(), json!(0.0))]));
+    made.keep_still = Some(KeepStill::Off);
+    layer.animations = vec![Animation::Effect(made.clone())];
+    assert!(effects_at(&layer, 5.0).unwrap().is_empty(), "it stops");
+    made.extra.insert("hold".into(), json!(true));
+    layer.animations = vec![Animation::Effect(made)];
+    assert!(effects_at(&layer, 0.5).unwrap().is_empty(), "not before");
+    let held = &effects_at(&layer, 5.0).unwrap()[0];
+    assert_eq!(held.parameters["heat"], json!(4.0));
+    assert_eq!((held.time, held.progress), (4.0, 1.0));
 }
 
 #[test]
@@ -770,6 +908,20 @@ fn render_tree_covers_components_masks_tilt_wipes_finish_and_bounds() {
     doc.scenes = vec![scene];
 
     let tree = build_render_tree(&doc, "s1", 0.5, &RenderTreeOptions::render_default()).unwrap();
+
+    // For drawing, a layer that does not show within a moment is left out and the rest is as it was.
+    let opts = RenderTreeOptions::render_default();
+    let ready = ReadyScene::of(&doc, "s1", &opts, false).unwrap();
+    let drawn = ready.picture(0.7, 0.1, &opts).unwrap().nodes;
+    let mut whole = ready.tree(0.7, &opts).unwrap().nodes;
+    assert_eq!(whole.iter().filter(|n| n.id == "ghost1").count(), 1);
+    whole.retain(|n| n.id != "ghost1");
+    assert_eq!(json!(drawn), json!(whole));
+    let edge = ready.picture(0.55, 0.1, &opts).unwrap().nodes;
+    assert!(
+        edge.iter().any(|n| n.id == "ghost1"),
+        "it was there just now"
+    );
     assert_eq!(tree.width, 1920.0);
     assert_eq!(tree.height, 1080.0);
     assert!(tree.letterbox_bar_px > 100.0);

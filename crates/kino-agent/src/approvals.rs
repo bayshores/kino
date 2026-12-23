@@ -18,7 +18,7 @@ use crate::AgentService;
 use crate::types::{AgentError, CallerContext, ToolResponse, ToolVerb};
 
 /// What an allowed approval covers when its call runs again.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Approved {
     pub id: String,
     pub kinds: Vec<String>,
@@ -75,9 +75,20 @@ pub async fn approval_for(
     if needed.is_empty() || (approved.is_none() && !asks_person(caller)) {
         return Ok(None);
     }
+    // A final render or a large import goes on when nobody can answer during this job.
+    let kinds: Vec<String> = needed.iter().map(|a| a.kind.clone()).collect();
+    let unseen = crate::nobody::may_go_on(&kinds, input, &svc.config().data_dir);
+    let nobody = match project_id.filter(|_| unseen) {
+        Some(id) => {
+            let state = svc.agent_state().read(id).await?;
+            crate::nobody::words(&state).map(str::to_string)
+        }
+        None => None,
+    };
     let decision = svc
         .dashboard_state()
         .request_approval(ApprovalRequest {
+            nobody,
             kinds: needed,
             project_id: project_id.map(ToString::to_string),
             verb: verb.to_string(),
@@ -113,8 +124,13 @@ pub async fn approval_for(
             let renders = rev.map_or(String::new(), |r| {
                 format!("Allowing it renders rev {r}; after an edit it asks again. ")
             });
+            let nobody = if unseen {
+                " Only when your task says nobody can answer: words: that line of the task, read_as:\"no_person\"."
+            } else {
+                ""
+            };
             let next = format!(
-                "Ask the person in the chat now, in one line (what it is, and \"allow it?\"): they answer it in the kino app or in the chat (record a chat answer with notes {{action:\"answer\", id:\"{id}\", words:\"<their words>\", read_as:\"approve\"}}). {renders}Keep working or end your turn; the answer arrives in your inbox."
+                "Ask the person in the chat now, in one line (what it is, and \"allow it?\"): they answer it in the kino app or in the chat (record a chat answer with notes {{action:\"answer\", id:\"{id}\", words:\"<their words>\", read_as:\"approve\"}}).{nobody} {renders}Keep working or end your turn; the answer arrives in your inbox."
             );
             let text = match approved {
                 None => format!("awaiting_approval {id}: {summary}"),
@@ -187,10 +203,9 @@ pub fn run_approved(
                     }),
                 text: reply.text,
                 is_error: !reply.ok,
-                job: reply
-                    .data
-                    .get("job")
-                    .and_then(Value::as_str)
+                job: reply.data["job"]["id"]
+                    .as_str()
+                    .or_else(|| reply.data["job"].as_str())
                     .map(str::to_string),
             },
             Err(err) => failed(err.to_string()),

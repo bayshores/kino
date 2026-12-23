@@ -19,6 +19,95 @@ impl Default for EasingSpec {
     }
 }
 
+/// Every way to write an easing, for refusals and `library {topic:"easings"}`.
+pub const EASING_FORMS: &str = "linear, smooth, natural, ease-in, ease-out, in-out, quart-out, expo-out, back-out, overshoot, elastic, bounce, impulse, swing, spring, steps; the CSS names ease, easeIn/easeOut/easeInOut + Sine, Quad, Cubic, Quart, Quint, Expo, Circ or Back (easeOutCubic); \"cubic-bezier(0.35,0.12,0.2,1)\" or [0.35,0.12,0.2,1]";
+
+/// `cubic-bezier(x1, y1, x2, y2)` as CSS writes it; None when the text is something else.
+fn css_bezier(raw: &str) -> Option<Result<[f64; 4], String>> {
+    let lower = raw.trim().to_ascii_lowercase();
+    let inside = lower
+        .strip_prefix("cubic-bezier")
+        .or_else(|| lower.strip_prefix("cubicbezier"))
+        .or_else(|| lower.strip_prefix("bezier"))?
+        .trim()
+        .strip_prefix('(')?
+        .strip_suffix(')')?;
+    let points: Option<Vec<f64>> = inside.split(',').map(|n| n.trim().parse().ok()).collect();
+    Some(
+        points
+            .and_then(|points| <[f64; 4]>::try_from(points).ok())
+            .ok_or_else(|| {
+                format!(
+                    "easing \"{raw}\" needs four numbers, like cubic-bezier(0.35, 0.12, 0.2, 1)"
+                )
+            }),
+    )
+}
+
+/// The easing names CSS and animation libraries share (easeOutCubic, cubic.inOut, power2.out),
+/// from letters and digits only, as the curve each one stands for.
+fn common_easing(token: &str) -> Option<EasingSpec> {
+    let named = |name: &str| Some(EasingSpec::Named(name.to_string()));
+    if token == "ease" {
+        return Some(EasingSpec::CubicBezier([0.25, 0.1, 0.25, 1.0]));
+    }
+    let rest = token.replacen("ease", "", 1);
+    let (direction, family) = ["inout", "in", "out"]
+        .iter()
+        .enumerate()
+        .find_map(|(i, d)| {
+            let family = rest.strip_prefix(d).or_else(|| rest.strip_suffix(d))?;
+            Some((i, family))
+        })?;
+    // In and out, in, out.
+    let curves = match family {
+        "sine" => [
+            [0.37, 0.0, 0.63, 1.0],
+            [0.12, 0.0, 0.39, 0.0],
+            [0.61, 1.0, 0.88, 1.0],
+        ],
+        "quad" | "power1" => [
+            [0.45, 0.0, 0.55, 1.0],
+            [0.11, 0.0, 0.5, 0.0],
+            [0.5, 1.0, 0.89, 1.0],
+        ],
+        "cubic" | "power2" => [
+            [0.65, 0.0, 0.35, 1.0],
+            [0.32, 0.0, 0.67, 0.0],
+            [0.33, 1.0, 0.68, 1.0],
+        ],
+        "quart" | "power3" => [
+            [0.76, 0.0, 0.24, 1.0],
+            [0.5, 0.0, 0.75, 0.0],
+            [0.25, 1.0, 0.5, 1.0],
+        ],
+        "quint" | "power4" => [
+            [0.83, 0.0, 0.17, 1.0],
+            [0.64, 0.0, 0.78, 0.0],
+            [0.22, 1.0, 0.36, 1.0],
+        ],
+        "expo" => [
+            [0.87, 0.0, 0.13, 1.0],
+            [0.7, 0.0, 0.84, 0.0],
+            [0.16, 1.0, 0.3, 1.0],
+        ],
+        "circ" => [
+            [0.85, 0.0, 0.15, 1.0],
+            [0.55, 0.0, 1.0, 0.45],
+            [0.0, 0.55, 0.45, 1.0],
+        ],
+        "back" => [
+            [0.68, -0.6, 0.32, 1.6],
+            [0.36, 0.0, 0.66, -0.56],
+            [0.34, 1.56, 0.64, 1.0],
+        ],
+        "elastic" if direction == 2 => return named("elastic"),
+        "bounce" if direction == 2 => return named("bounce"),
+        _ => return None,
+    };
+    Some(EasingSpec::CubicBezier(curves[direction]))
+}
+
 impl EasingSpec {
     /// Canonicalize an easing name or cubic bezier curve.
     pub fn normalize(&self) -> Result<Self, String> {
@@ -71,7 +160,14 @@ impl EasingSpec {
                     "spring" | "springphysics" => "spring",
                     "steps" | "stepped" => "steps",
                     "backout" | "easeoutback" | "outback" => "back-out",
-                    _ => return Err(format!("unsupported easing \"{raw}\"")),
+                    other => {
+                        if let Some(points) = css_bezier(raw) {
+                            return points.and_then(|curve| Self::CubicBezier(curve).normalize());
+                        }
+                        return common_easing(other).ok_or_else(|| {
+                            format!("unsupported easing \"{raw}\": use {EASING_FORMS}")
+                        });
+                    }
                 };
                 Ok(Self::Named(canonical.to_string()))
             }
@@ -803,6 +899,19 @@ pub struct EffectAnimation {
     pub from: Option<BTreeMap<String, Value>>,
     #[serde(default)]
     pub to: BTreeMap<String, Value>,
+    /// The GPU program an effect of kind `program` runs (WGSL, see `kino-program`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    /// The layers that program reads: its input name to a layer id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub inputs: BTreeMap<String, String>,
+    /// The lists of numbers it reads: the name in its code to the list's own (`set_data`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub data: BTreeMap<String, String>,
+    /// For effect `program`: the 3D model files the code reads, by the names it gives them
+    /// (`//! model bust`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub models: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_still: Option<KeepStill>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

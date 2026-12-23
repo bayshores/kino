@@ -150,7 +150,10 @@ pub(crate) fn shot_texts(shot: &BoardShot) -> Vec<ShotText<'_>> {
 
 /// Whether a shot is plain, "footage plus words": no designed move, or none named.
 pub(crate) fn is_plain_shot(shot: &BoardShot) -> bool {
-    !matches!(shot.move_spec, Some(BoardMove::Designed { .. }))
+    !matches!(
+        shot.move_spec,
+        Some(BoardMove::Designed { .. } | BoardMove::Own { .. })
+    )
 }
 
 /// Whether a shot names no move at all: neither a designed move nor a chosen plain cut.
@@ -164,6 +167,7 @@ fn kind_word(kind: BoardMoveKind) -> &'static str {
         BoardMoveKind::Transition => "transition",
         BoardMoveKind::Camera => "camera",
         BoardMoveKind::Ui => "ui",
+        BoardMoveKind::Drawn => "drawn",
     }
 }
 
@@ -173,6 +177,9 @@ pub(crate) fn move_words(shot: &BoardShot, most: usize) -> String {
     match &shot.move_spec {
         None => "unknown".to_string(),
         Some(BoardMove::Plain { none }) => format!("none: {}", clip(none, most)),
+        Some(BoardMove::Own { kind, own }) => {
+            format!("{} of its own: {}", kind_word(*kind), clip(own, most))
+        }
         Some(BoardMove::Designed {
             kind,
             name,
@@ -436,7 +443,10 @@ fn shot_line(entry: &Entry) -> String {
     let flagged = |key: &str| flags.iter().any(|f| f.numbers.contains(&key));
     let mut picture: Vec<String> = Vec::new();
     if !has_media(shot) {
-        picture.push("no footage".to_string());
+        // A shot with a move of its own is told by its move, below.
+        if !matches!(shot.move_spec, Some(BoardMove::Own { .. })) {
+            picture.push("no footage".to_string());
+        }
     } else if *missing {
         picture.push("media missing".to_string());
     } else if let Some(least) = measures.inside.iter().min() {
@@ -451,10 +461,15 @@ fn shot_line(entry: &Entry) -> String {
         }
     }
     let mut parts = vec![picture.join(", ")];
+    parts.retain(|part| !part.is_empty() || has_media(shot));
     if let Some(BoardMove::Designed { name, .. }) = &shot.move_spec
         && most.mv > 0
     {
         parts.push(format!("move {name}"));
+    } else if let Some(BoardMove::Own { own, .. }) = &shot.move_spec
+        && most.mv > 0
+    {
+        parts.push(format!("move of its own: {}", clip(own, 60)));
     }
     if most.quote > 0 {
         parts.push(match &shot.text {
@@ -1068,6 +1083,8 @@ pub(crate) fn plan_page(
             ),
             note: if missing {
                 "media missing"
+            } else if matches!(shot.move_spec, Some(BoardMove::Own { .. })) {
+                "drawn by kino"
             } else {
                 "no footage"
             }
@@ -1110,7 +1127,7 @@ pub(crate) fn plan_page(
         };
         format!("more: {which} on page {}", page + 1)
     } else {
-        "step: ask the person (notes checkpoint board)".to_string()
+        ASK_BOARD.to_string()
     };
     let next = if page < pages {
         format!("look {{mode:\"board\", page:{}}}", page + 1)
@@ -1224,6 +1241,9 @@ fn pace_and_bank_lines(
     lines
 }
 
+/// The last page's step.
+const ASK_BOARD: &str = "step: ask the person (notes checkpoint board)";
+
 /// `look {mode:"board", page?}`. Page 1 of a board with shots also says where the picked heroes
 /// are in the edit (kept moments only). A read-only look: nothing is written to the project.
 pub(crate) async fn look_board(
@@ -1290,7 +1310,19 @@ pub(crate) async fn look_board(
     for (key, value) in plan.data.as_object().into_iter().flatten() {
         data[key] = value.clone();
     }
-    Ok(ToolResponse::ok(data, text).with_next(plan.next))
+    // The last page leads to asking the person; while references still count, to those first.
+    let mut next = plan.next;
+    if next.starts_with("notes")
+        && let Some(first) = crate::order::references_first(state, doc)
+    {
+        text = text.replacen(
+            ASK_BOARD,
+            &format!("step: {}, then ask board", first.step),
+            1,
+        );
+        next = format!("{} {}", first.tool, first.input);
+    }
+    Ok(ToolResponse::ok(data, text).with_next(next))
 }
 
 #[cfg(test)]

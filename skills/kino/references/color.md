@@ -2,7 +2,7 @@
 
 ## Color grading
 
-- The Color effects (`curves`, `lut`, `hue-saturation`, `white-balance`, `color-wheels`, `keep-color`, `color-ranges`, `color-look`) go on with `add_animation` and stack in order; grade a group to grade its layers. `library {topic:"rules", name:"color"}` has their fields, the color space (sRGB 0–1, Rec.709 luma) and recipes: teal-orange, bleach-bypass, noir-keep-red.
+- The Color effects (`curves`, `lut`, `hue-saturation`, `white-balance`, `color-wheels`, `keep-color`, `color-ranges`, `color-look`) go on with `add_animation` and stack in order; grade a group to grade its layers. `library {topic:"effects", name:"color-look"}` (or any of those names) lists its settings with ranges and defaults; send them as `add_animation` `parameters`. Ready looks: `color_filter` (below).
 - `exposure` and `saturation` run 0..4, 1 = unchanged (0.5 is half as bright, not half a stop up); text `"+0.5 stop"` or `"-0.7"` is a relative change.
 - Also color: `duotone`, `tritone` (two or three colors by brightness), the finish `grain`, `vignette`; `focus-band` is depth of field (blur.md). `library {topic:"effects"}` lists all effects (add `name` for one's fields).
 - A ready-made grade: `color-look` with `look` matte, ember, frost, ink, dusk, meadow, harbor or punch and `amount` 0 to 1 (e.g. `{look:"harbor", amount:0.6}`).

@@ -210,7 +210,7 @@ const NAME_RULES: &[(&str, &str)] = &[
     ),
     (
         "heavy",
-        r"\bblack\b|heavy|ultra|bowlby|alfa slab|dela gothic|rubik mono|climate crisis",
+        r"\bblack\b|heavy|ultra|\banton\b|bowlby|alfa slab|dela gothic|rubik mono|climate crisis",
     ),
 ];
 

@@ -3,17 +3,56 @@
 use std::collections::HashSet;
 
 use kino_anim::BACKGROUND_OWNER_ID;
-use kino_schema::CheckWaiver;
+use kino_schema::{CheckWaiver, Scene};
 
-use crate::catalog::{RuleSpec, rule_of};
+use crate::catalog::{RuleSpec, blocks_final, rule_of};
 use crate::check_view::CheckView;
-use crate::types::Finding;
+use crate::seen::SEEN_RULES;
+use crate::types::{CheckReport, Finding, Severity, SeverityCounts};
 
 /// Maximum hold length (seconds) waived by a drawn-hold waiver.
 pub const DRAWN_HOLD_SECONDS: f64 = 1.5;
 
 /// Rules where a waiver on either layer in a pair waives the finding.
 pub const EITHER_LAYER_WAIVERS: &[&str] = &["jump_cut"];
+
+/// What a waiver may name besides a finding's own IDs: the scene, and what an item was made from.
+pub trait WaiverScope {
+    fn scene_id(&self) -> &str;
+    /// The layer and component copy an item came from; none for findings that name layers.
+    fn origins(&self, item_id: &str) -> Vec<String>;
+}
+
+impl WaiverScope for CheckView {
+    fn scene_id(&self) -> &str {
+        &self.scene_id
+    }
+
+    fn origins(&self, item_id: &str) -> Vec<String> {
+        let Some(item) = self.item_by_id(item_id) else {
+            return Vec::new();
+        };
+        let layer = Some(&item.source.layer_id)
+            .filter(|id| !id.is_empty() && id.as_str() != BACKGROUND_OWNER_ID);
+        layer
+            .into_iter()
+            .chain(&item.source.instance_id)
+            .chain([&item.id])
+            .cloned()
+            .collect()
+    }
+}
+
+/// A scene as written: the findings made from it name its layers.
+impl WaiverScope for Scene {
+    fn scene_id(&self) -> &str {
+        &self.id
+    }
+
+    fn origins(&self, _item_id: &str) -> Vec<String> {
+        Vec::new()
+    }
+}
 
 /// Result of matching waivers against one finding.
 #[derive(Debug, Clone)]
@@ -23,23 +62,15 @@ pub struct WaiverMatch<'a> {
 }
 
 /// Extracts the target IDs a finding can be waived by.
-pub fn waiver_targets(finding: &Finding, view: &CheckView) -> HashSet<String> {
+pub fn waiver_targets(finding: &Finding, scope: &impl WaiverScope) -> HashSet<String> {
     let mut targets = HashSet::new();
-    targets.insert(view.scene_id.clone());
+    targets.insert(scope.scene_id().to_string());
     if let Some(layer_id) = &finding.layer_id {
         targets.insert(layer_id.clone());
     }
     if let Some(item_id) = &finding.item_id {
         targets.insert(item_id.clone());
-        if let Some(item) = view.item_by_id(item_id) {
-            if !item.source.layer_id.is_empty() && item.source.layer_id != BACKGROUND_OWNER_ID {
-                targets.insert(item.source.layer_id.clone());
-            }
-            if let Some(inst) = &item.source.instance_id {
-                targets.insert(inst.clone());
-            }
-            targets.insert(item.id.clone());
-        }
+        targets.extend(scope.origins(item_id));
     }
     targets
 }
@@ -106,10 +137,10 @@ pub fn is_drawn_hold_waiver(waiver: &CheckWaiver) -> bool {
 /// Matches a single waiver for `finding`.
 pub fn waiver_for<'a>(
     finding: &Finding,
-    view: &CheckView,
+    scope: &impl WaiverScope,
     waivers: &'a [CheckWaiver],
 ) -> Option<&'a CheckWaiver> {
-    let targets = waiver_targets(finding, view);
+    let targets = waiver_targets(finding, scope);
     let row = if finding.rule == "reference_range" {
         range_row_of(finding)
     } else {
@@ -134,11 +165,11 @@ pub fn waiver_for<'a>(
 /// and `EITHER_LAYER_WAIVERS` (`jump_cut`).
 pub fn waivers_for<'a>(
     finding: &Finding,
-    view: &CheckView,
+    scope: &impl WaiverScope,
     waivers: &'a [CheckWaiver],
 ) -> WaiverMatch<'a> {
     if finding.item_ids.len() <= 1 {
-        let matched = waiver_for(finding, view, waivers);
+        let matched = waiver_for(finding, scope, waivers);
         let used = matched.into_iter().collect();
         return WaiverMatch {
             waiver: matched,
@@ -150,7 +181,7 @@ pub fn waivers_for<'a>(
     for item_id in &finding.item_ids {
         let mut probe = finding.clone();
         probe.item_id = Some(item_id.clone());
-        each.push(waiver_for(&probe, view, waivers));
+        each.push(waiver_for(&probe, scope, waivers));
     }
 
     let covered = if EITHER_LAYER_WAIVERS.contains(&finding.rule.as_str()) {
@@ -179,6 +210,28 @@ pub fn waivers_for<'a>(
     }
 }
 
+/// Marks each finding a waiver covers as waived, with its reason. The answer is the index of every
+/// waiver that matched something.
+pub fn apply_waivers(
+    findings: &mut [Finding],
+    scope: &impl WaiverScope,
+    waivers: &[CheckWaiver],
+) -> HashSet<usize> {
+    let mut used = HashSet::new();
+    for finding in findings {
+        let matched = waivers_for(finding, scope, waivers);
+        if let Some(waiver) = matched.waiver {
+            finding.waived = true;
+            finding.waiver_reason = Some(waiver.reason.clone());
+        }
+        used.extend(
+            (matched.used.iter())
+                .filter_map(|one| waivers.iter().position(|cand| std::ptr::eq(cand, *one))),
+        );
+    }
+    used
+}
+
 /// Returns waivers belonging to rules that ran but silenced no finding.
 pub fn stale_waivers(
     waivers: &[CheckWaiver],
@@ -195,8 +248,40 @@ pub fn stale_waivers(
             let Some(rule): Option<&RuleSpec> = rule_of(&waiver.code) else {
                 return false;
             };
-            !rule.ask_only && (pixels_ran || !rule.needs_pixels)
+            let drawn = rule.needs_pixels || SEEN_RULES.contains(&rule.code);
+            !rule.ask_only && (pixels_ran || !drawn)
         })
         .map(|(_, w)| w.clone())
         .collect()
+}
+
+impl CheckReport {
+    /// Adds findings measured outside the rules, waived by the same waivers as the rules' own: the
+    /// counts and the final-render gate follow, and a waiver used here is no longer stale.
+    pub fn add_findings(
+        &mut self,
+        mut added: Vec<Finding>,
+        scope: &impl WaiverScope,
+        waivers: &[CheckWaiver],
+        real: bool,
+    ) {
+        let used = apply_waivers(&mut added, scope, waivers);
+        self.stale_waivers
+            .retain(|stale| !used.iter().any(|&index| &waivers[index] == stale));
+        let (waived, open): (Vec<_>, Vec<_>) = added.into_iter().partition(|f| f.waived);
+        self.waived.extend(waived);
+        self.findings.extend(open);
+        let of = |severity| {
+            (self.findings.iter())
+                .filter(|f| f.severity == severity)
+                .count()
+        };
+        self.counts = SeverityCounts {
+            error: of(Severity::Error),
+            warn: of(Severity::Warn),
+            info: of(Severity::Info),
+            waived: self.waived.len(),
+        };
+        self.final_render_blocked = self.findings.iter().any(|f| blocks_final(f, real));
+    }
 }

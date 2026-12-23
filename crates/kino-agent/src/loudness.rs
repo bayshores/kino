@@ -100,16 +100,25 @@ pub(crate) const LOUDNESS_RANGE: (f64, f64) = (-30.0, -6.0);
 pub struct RefLoudness {
     pub id: String,
     pub lufs: Option<f64>,
+    /// Why it does not count, when it does not.
+    pub left: Option<&'static str>,
 }
 
-/// `"auto"` follows the saved references' measured loudness: the
-/// median of the measured ones, kept inside -30 to -6 LUFS, and why. `None` when none is measured.
-pub fn reference_lead(refs: &[RefLoudness]) -> Option<Lead> {
-    let mut measured: Vec<(&str, f64)> = refs
-        .iter()
+/// Where saved references may take `"auto"` loudness.
+const REFERENCE_BAND: (f64, f64) = (-18.0, -9.0);
+
+fn counted(refs: &[RefLoudness]) -> Vec<(&str, f64)> {
+    refs.iter()
+        .filter(|r| r.left.is_none())
         .filter_map(|r| r.lufs.filter(|l| l.is_finite()).map(|l| (r.id.as_str(), l)))
-        .collect();
-    if measured.is_empty() {
+        .collect()
+}
+
+/// `"auto"` follows the saved references' measured loudness: the median of those that count, kept
+/// inside -18 to -9 LUFS, and why. `None` with fewer than two: one reference does not move it.
+pub fn reference_lead(refs: &[RefLoudness]) -> Option<Lead> {
+    let mut measured = counted(refs);
+    if measured.len() < 2 {
         return None;
     }
     measured.sort_by(|a, b| a.1.total_cmp(&b.1));
@@ -122,7 +131,7 @@ pub fn reference_lead(refs: &[RefLoudness]) -> Option<Lead> {
         },
         1,
     );
-    let (low, high) = LOUDNESS_RANGE;
+    let (low, high) = REFERENCE_BAND;
     let target_lufs = median.max(low).min(high);
     let mut named: Vec<String> = measured
         .iter()
@@ -143,34 +152,38 @@ pub fn reference_lead(refs: &[RefLoudness]) -> Option<Lead> {
     } else {
         String::new()
     };
-    let noun = if count == 1 {
-        "reference"
-    } else {
-        "references"
-    };
     Some(Lead {
         target: "references".into(),
         target_lufs,
         why: Some(format!(
-            "median of {count} saved {noun} ({}){kept}{left}",
+            "median of {count} saved references ({}){kept}{left}",
             named.join(", ")
         )),
     })
 }
 
-/// Fallback `"auto"` loudness lead when no saved reference has measured loudness.
+/// `"auto"` when the saved references do not lead it: what they are, and why they do not count.
 fn without_references(lead: Lead, refs: &[RefLoudness]) -> Lead {
-    let unmeasured: Vec<&str> = refs
-        .iter()
-        .filter(|r| !r.lufs.is_some_and(f64::is_finite))
-        .map(|r| r.id.as_str())
-        .collect();
-    let note = match unmeasured.first() {
-        None => "no saved reference with measured loudness".to_string(),
-        Some(first) => format!(
-            "no saved reference with measured loudness ({} saved without it; library {{topic:\"inspire\", name:\"measure {first}\"}} measures one)",
-            unmeasured.len()
-        ),
+    let measure = |id: &str| format!("library {{topic:\"inspire\", name:\"measure {id}\"}}");
+    let note = if let [(id, lufs)] = counted(refs)[..] {
+        format!(
+            "one saved reference ({id} {lufs}) does not move it: two or more do, or pass loudness:{lufs}"
+        )
+    } else if let Some(out) = refs.iter().find(|r| r.left.is_some()) {
+        let lufs = out.lufs.map_or(String::new(), |lufs| format!(" {lufs}"));
+        format!(
+            "saved reference {}{lufs} does not count: {}",
+            out.id,
+            out.left.unwrap_or_default()
+        )
+    } else if let Some(first) = refs.first() {
+        format!(
+            "no saved reference with measured loudness ({} saved without it; {} measures one)",
+            refs.len(),
+            measure(&first.id)
+        )
+    } else {
+        "no saved reference with measured loudness".to_string()
     };
     let why = match lead.why {
         Some(why) if !why.is_empty() => format!("{why}; {note}"),
@@ -240,7 +253,9 @@ fn is_song(path: &Path, audio: &StereoAudio, analyze: bool) -> bool {
     let credit = sidecar(".json")
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
         .and_then(|v| v["credit"]["id"].as_str().map(str::to_string));
-    if credit.is_some_and(|id| id.starts_with("sfx:")) {
+    let credit = credit.unwrap_or_default();
+    let short = audio.duration_seconds() < crate::timeline_ops::MADE_SONG_SECONDS;
+    if credit.starts_with("sfx:") || (credit.starts_with("made:") && short) {
         return false;
     }
     let steady = |bpm: Option<f64>, confidence: f64| {
@@ -351,8 +366,10 @@ pub(crate) fn auto_lead(
         let from = track.offset_seconds + (track.start_seconds.max(start) - track.start_seconds);
         let to = from + played * track.speed.abs().max(0.01);
         let key = path.display().to_string();
-        if is_song(&path, &track.audio, layer.layer_type == LayerType::Audio) {
-            let lufs = span_lufs(&track.audio, from, to);
+        let song = kino_audio_plan::common::told_music(layer)
+            .unwrap_or_else(|| is_song(&path, &track.audio, layer.layer_type == LayerType::Audio));
+        if song {
+            let lufs = span_lufs(&track.audio, from - track.audio_from, to - track.audio_from);
             match songs.iter_mut().find(|(k, _)| *k == key) {
                 Some((_, song)) => {
                     song.seconds += played;
@@ -588,6 +605,7 @@ mod tests {
         let heard = |id: &str, lufs: Option<f64>| RefLoudness {
             id: id.into(),
             lufs,
+            left: None,
         };
         assert_eq!(reference_lead(&[heard("r1", None)]), None);
         let lead = reference_lead(&[
@@ -612,18 +630,35 @@ mod tests {
             .map(|(n, lufs)| heard(&format!("r{}", n + 1), Some(*lufs)))
             .collect();
         let lead = reference_lead(&loud).unwrap();
-        assert_eq!(lead.target_lufs, -6.0);
+        assert_eq!(lead.target_lufs, -9.0);
         assert_eq!(
             lead.why.as_deref(),
             Some(
-                "median of 5 saved references (r5 -8, r2 -5, r1 -4, r3 -3.5, 1 more) (-4 kept inside -30 to -6)"
+                "median of 5 saved references (r5 -8, r2 -5, r1 -4, r3 -3.5, 1 more) (-4 kept inside -18 to -9)"
             )
         );
+        // One reference, or one not saved for its sound, moves nothing, and says so.
+        let quiet = heard("r1", Some(-19.1));
+        let other = RefLoudness {
+            left: Some("saved for another part, not its sound"),
+            ..heard("r2", Some(-20.0))
+        };
+        assert_eq!(reference_lead(&[quiet.clone(), other.clone()]), None);
         let own = |why: Option<&str>| Lead {
             target: "web".into(),
             target_lufs: -14.0,
             why: why.map(str::to_string),
         };
+        assert_eq!(
+            without_references(own(None), &[quiet]).why.as_deref(),
+            Some(
+                "one saved reference (r1 -19.1) does not move it: two or more do, or pass loudness:-19.1"
+            )
+        );
+        assert_eq!(
+            without_references(own(None), &[other]).why.as_deref(),
+            Some("saved reference r2 -20 does not count: saved for another part, not its sound")
+        );
         assert_eq!(
             without_references(own(None), &[]).why.as_deref(),
             Some("no saved reference with measured loudness")

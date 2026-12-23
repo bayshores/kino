@@ -2,6 +2,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use kino_quality::ProgramTime;
 use kino_quality::pixels::{FrameProvider, RenderFrameRequest, RgbaFrame};
 use kino_quality::types::QualityError;
 use kino_schema::Document;
@@ -13,7 +14,7 @@ use crate::raster_cache::ExternalLayerSource;
 /// Thread-safe `kino_quality::FrameProvider` backed by a `GpuCompositor`.
 ///
 /// Renders frames on the GPU (Metal on macOS) and returns tightly-packed RGBA buffers for all
-/// 13 pixel-based quality rules, honoring `hide`, `solo`, `background`, and `no_grain`.
+/// pixel-based quality rules, honoring every field of `RenderFrameRequest`.
 pub struct GpuFrameProvider {
     document: Document,
     compositor: Mutex<GpuCompositor>,
@@ -102,6 +103,9 @@ impl FrameProvider for GpuFrameProvider {
             hide: req.hide.clone(),
             solo: req.solo.clone(),
             background_override: req.background.clone(),
+            skip_effects: req.skip_effects.clone(),
+            blank_text: req.blank_text.clone(),
+            show_cut: req.show_cut.clone(),
             ..RenderFrameOptions::default()
         };
 
@@ -118,7 +122,19 @@ impl FrameProvider for GpuFrameProvider {
                 &opts,
                 self.external.as_deref(),
             )
-            .map_err(|e| QualityError::Render(format!("gpu render failed: {e}")))?;
+            .map_err(|e| match e {
+                RenderError::Program {
+                    layer,
+                    effect,
+                    message,
+                    ..
+                } => QualityError::Program {
+                    layer,
+                    effect,
+                    message,
+                },
+                e => QualityError::Render(format!("gpu render failed: {e}")),
+            })?;
 
         Ok(RgbaFrame {
             width: w,
@@ -127,5 +143,17 @@ impl FrameProvider for GpuFrameProvider {
             cover: None,
             script_issues: Vec::new(),
         })
+    }
+
+    fn program_times(&self) -> Vec<ProgramTime> {
+        let Ok(comp) = self.compositor.lock() else {
+            return Vec::new();
+        };
+        let times = comp.program_times().iter().map(|t| ProgramTime {
+            effect: t.effect.clone(),
+            step_ms: t.step_ms,
+            draw_ms: t.draw_ms,
+        });
+        times.collect()
     }
 }

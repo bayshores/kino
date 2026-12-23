@@ -197,6 +197,12 @@ pub struct SceneTrack {
     pub at: Option<f64>,
     /// Samples `[t, cx, cy, w, h, confidence]`.
     pub samples: Vec<[f64; 6]>,
+    /// For a followed surface: where it shows, one row a sample (`kino_geom::Surface`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<Vec<[f64; 8]>>,
+    /// The surface's own width and height, when its four corners were given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<[f64; 2]>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -323,6 +329,20 @@ pub struct SceneMove {
     pub extra: BTreeMap<String, Value>,
 }
 
+/// Bent time in a scene (`bend_time`). Cameras and sounds always keep the scene's own clock.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneBend {
+    /// `[scene second, second of the motion, seconds of motion a second]`, in order of time.
+    pub knots: Vec<[f64; 3]>,
+    /// Bends these layers (and what is inside them), not the whole scene.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<Vec<String>>,
+    /// These layers go on as written.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keep: Vec<String>,
+}
+
 /// Variant metadata on a scene (`scene.variant`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -409,6 +429,9 @@ pub struct Scene {
     pub variant: Option<SceneVariant>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template: Option<SceneTemplate>,
+    /// Bent time: the motion freezes, slows, runs back or jumps while cameras and sound go on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_bend: Option<SceneBend>,
     /// Preserves any unknown or future scene fields across round-trips.
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
@@ -442,6 +465,13 @@ pub struct Document {
     pub board: Option<Board>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sources: Option<Vec<SourceEntry>>,
+    /// Named lists of numbers that programs and sounds read (`set_data`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_lists: Option<BTreeMap<String, Vec<Vec<f64>>>>,
+    /// Named pieces of code that programs share (`set_code`, `//! use ink`). Every program carries
+    /// the text of those it uses, so it draws without looking here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_pieces: Option<BTreeMap<String, String>>,
     /// Preserves any unknown or future document fields across Node <-> Rust round-trips.
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
@@ -483,6 +513,7 @@ pub fn create_scene_with_id(id: impl Into<String>) -> Scene {
         footage: None,
         variant: None,
         template: None,
+        time_bend: None,
         extra: BTreeMap::new(),
     }
 }
@@ -504,6 +535,8 @@ pub fn create_document() -> Document {
         brands: None,
         board: None,
         sources: None,
+        data_lists: None,
+        code_pieces: None,
         extra: BTreeMap::new(),
     }
 }

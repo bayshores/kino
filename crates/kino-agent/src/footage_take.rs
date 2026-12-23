@@ -2,7 +2,7 @@
 //! from/to, or clip:yt-<id>) makes chosen shots of a scanned found video clips in the media
 //! library, each with its credit and its F code.
 //!
-//! 1. `plan_take`: only a scanned video imports; shots by their scan numbers, or one stretch (60 s
+//! 1. `plan_take`: only a scanned video imports; shots by their scan numbers, or one stretch (180 s
 //!    at most); 5 min a call and 15 min a project at most.
 //! 2. `join_stretches`: shots under 20 s apart share one stretch, padded 0.5 s, so one yt-dlp call
 //!    downloads every stretch once (1080p at most, never 4K, picture and sound).
@@ -43,7 +43,7 @@ const TAKE_JOIN_SECONDS: f64 = 20.0;
 /// The tallest picture an import downloads.
 const TAKE_HEIGHT: u32 = 1080;
 /// The longest stretch (from, to) one import takes.
-const STRETCH_MOST_SECONDS: f64 = 60.0;
+const STRETCH_MOST_SECONDS: f64 = 180.0;
 /// The most footage one import call takes, and one project in all.
 const CALL_MOST_SECONDS: f64 = 5.0 * 60.0;
 const PROJECT_MOST_SECONDS: f64 = 15.0 * 60.0;
@@ -1151,10 +1151,11 @@ fn take_text(
             })
             .unwrap_or_default();
         lines.push(format!(
-            "{label} {}s {}×{} {} {quiet}{left_out}",
+            "{label} {}s {}×{} {} MB {} {quiet}{left_out}",
             round2(duration),
             field(item, "width").unwrap_or(0.0),
             field(item, "height").unwrap_or(0.0),
+            (item.size.unwrap_or(0) as f64 / 1024.0 / 1024.0 * 10.0).round() / 10.0,
             item.src.as_deref().unwrap_or_default()
         ));
     }
@@ -1466,7 +1467,7 @@ pub(crate) async fn import(
             let svc = svc.clone();
             let candidate = candidate.clone();
             let project = project_id.clone();
-            tokio::spawn(async move {
+            crate::background::spawn(async move {
                 let result = {
                     let _one = TAKING.lock().await;
                     running.running.store(true, Ordering::Relaxed);
@@ -1483,11 +1484,14 @@ pub(crate) async fn import(
         }
     };
     let mut done = job.done.subscribe();
-    let waited = tokio::time::timeout(IMPORT_WAIT, done.wait_for(Option::is_some))
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .and_then(|r| r.clone());
+    let waited = tokio::time::timeout(
+        crate::background::patience(IMPORT_WAIT),
+        done.wait_for(Option::is_some),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .and_then(|r| r.clone());
     let Some(waited) = waited else {
         // Not a refusal: the import keeps going by itself, and this same call reads its result.
         let mut repeat: Vec<(&str, Value)> =

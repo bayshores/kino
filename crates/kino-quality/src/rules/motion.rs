@@ -1255,6 +1255,10 @@ fn motion_at(view: &CheckView, idx: usize, creep: bool) -> bool {
 /// a playing video, a moving mark, an effect animating, a fade of 0.08 or travel fast enough
 /// over the last half second.
 fn layer_moving_at(view: &CheckView, item: &ViewItem, index: usize, creep: bool) -> bool {
+    // A program's motion is seen in the finished picture, so nothing covers it.
+    if crate::programs::moves_at(view, item, index) {
+        return true;
+    }
     // A covered layer never counts: asked last, as it is the costly test.
     moves_if_shown(view, item, index, creep) && !crate::techniques::covered_at(view, item, index)
 }
@@ -1299,7 +1303,10 @@ fn moves_if_shown(view: &CheckView, item: &ViewItem, index: usize, creep: bool) 
     }
     if opacity >= 0.05
         && view.tweens_of(&item.id).iter().any(|tween| {
-            tween.keys.iter().any(|key| key.starts_with("effect."))
+            tween
+                .keys
+                .iter()
+                .any(|key| key.starts_with("effect.") && !key.starts_with("effect.program."))
                 && time > tween.start
                 && time < tween.end
         })
@@ -2055,6 +2062,7 @@ pub fn static_scene(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
                 || s.text_index.as_ref().is_some_and(|ti| ti[idx] != ti[last]);
             if (is_vid && s.opacity[idx] >= 0.05)
                 || s.moving.as_ref().is_some_and(|m| m[idx] > 0)
+                || crate::programs::moves_at(view, item, idx)
                 || differs
             {
                 changed[idx] = true;
@@ -2137,24 +2145,38 @@ pub fn scene_lengths(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> 
     ))]
 }
 
-/// `no_rhythm`: a rhythm is declared when there is sound.
-pub fn no_rhythm(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
+/// `no_rhythm`: a rhythm is declared when there is music.
+pub fn no_rhythm(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
+    let music = |layer: &Layer| super::audio::plays_music(view, ctx, layer);
     if !view.audio || view.rhythm.is_some() {
         return Vec::new();
     }
+    let Some(song) = view.audio_layers.iter().find(|layer| music(layer)) else {
+        return Vec::new();
+    };
+    // The song as an op can name it: by its name when no other layer has it.
+    let named = (view.scene.layers.iter())
+        .filter(|layer| layer.name == song.name)
+        .count();
+    let song = if named == 1 && !song.name.trim().is_empty() {
+        &song.name
+    } else {
+        &song.id
+    };
     vec![
         Finding::new(
             "no_rhythm",
             Severity::Warn,
             format!(
-                "\"{}\" has sound but no rhythm, so motion cannot be checked against the beat.",
+                "\"{}\" has music but no rhythm, so motion cannot be checked against the beat.",
                 view.scene_name
             ),
         )
         .with_measured("none", "a declared beat")
-        .with_fix(FixSpec::hint(
-            "Set the project's rhythm {bpm, offset} to the music's tempo and first beat.",
-        )),
+        .with_fix(FixSpec::hint(format!(
+            "edit {{ops:[{{op:\"detect_beats\", layer:{}, rhythm:true}}]}} finds the tempo and the first beat and sets them; edit {{ops:[{{op:\"update_project\", properties:{{rhythm:{{bpm:120, offset:0}}}}}}]}} sets numbers you know.",
+            Value::from(song.as_str())
+        ))),
     ]
 }
 
@@ -2747,12 +2769,21 @@ pub fn assertions(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
             Finding::new(
                 "assertions",
                 Severity::Error,
-                format!(
-                    "The video is {} s, but the brief asks for {} s (within {} s).",
-                    sec(len.video),
-                    len.seconds,
-                    len.tolerance
-                ),
+                if len.tolerance > len.seconds * 0.101 {
+                    format!(
+                        "The video is {} s, but the brief asks for {} to {} s.",
+                        sec(len.video),
+                        sec(len.seconds - len.tolerance),
+                        sec(len.seconds + len.tolerance)
+                    )
+                } else {
+                    format!(
+                        "The video is {} s, but the brief asks for {} s (within {} s).",
+                        sec(len.video),
+                        len.seconds,
+                        len.tolerance
+                    )
+                },
             )
             .with_measured(
                 format!("{} s", sec(len.video)),
@@ -2767,7 +2798,7 @@ pub fn assertions(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     findings
 }
 
-const REPETITIVE_MOTION_FIX: &str = "Repetitive slow zoom/drift across shots (kino already scales from layer center width/2, height/2 so do not shift x/y when zooming). Vary shot grammar every 1-2 beats: full-frame kinetic title cards, 3D tilt perspective hero shots, beat-locked snap punch-ins (0.15s ease-out then hold), framed split/inset layouts, and compose {from:\"dna\"}.";
+const REPETITIVE_MOTION_FIX: &str = "Repetitive slow zoom/drift across shots (kino already scales from layer center width/2, height/2 so do not shift x/y when zooming). Hold most shots still, and let what is in the shot move. Move the camera only where the story asks for it, in a way that fits that shot.";
 
 fn is_slow_drift_easing(easing: &EasingSpec) -> bool {
     match easing {

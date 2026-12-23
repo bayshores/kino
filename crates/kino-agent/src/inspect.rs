@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use crate::AgentService;
 use crate::inspect_lists::{self, MAX_INSPECT, Picked};
+use crate::inspect_stored::{animation_values, layer_values};
 use crate::refs::{RefKind, RefResolver, assign_codes, code_of, ref_name};
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
@@ -47,17 +48,30 @@ fn animation_summary(anim: &Animation, codes: &kino_store::AgentCodes) -> Value 
             Animation::In(t) | Animation::Out(t) | Animation::Custom(t) => {
                 obj.insert("duration".to_string(), json!(t.duration));
                 obj.insert("easing".to_string(), t.easing.to_value());
+                obj.insert("from".to_string(), json!(t.from));
+                obj.insert("to".to_string(), json!(t.to));
                 if let Some(p) = &t.preset {
                     obj.insert("preset".to_string(), json!(p));
                 }
                 if let Some(keys) = &t.keys {
-                    obj.insert("keyframeCount".to_string(), json!(keys.len()));
+                    obj.insert("keys".to_string(), json!(keys));
                 }
             }
             Animation::Effect(e) => {
                 obj.insert("effect".to_string(), json!(e.effect));
                 obj.insert("duration".to_string(), json!(e.duration));
                 obj.insert("to".to_string(), json!(e.to));
+                if let Some(code) = &e.code {
+                    // The pieces of code it uses are read once, with inspect {targets:["code"]}.
+                    obj.insert("program".to_string(), json!(kino_program::own_code(code)));
+                    obj.insert("inputs".to_string(), json!(e.inputs));
+                    if !e.models.is_empty() {
+                        obj.insert("models".to_string(), json!(e.models));
+                    }
+                    if !e.data.is_empty() {
+                        obj.insert("data".to_string(), json!(e.data));
+                    }
+                }
             }
             Animation::Counter(c) => {
                 obj.insert("duration".to_string(), json!(c.duration));
@@ -74,6 +88,53 @@ fn animation_summary(anim: &Animation, codes: &kino_store::AgentCodes) -> Value 
         }
     }
     base
+}
+
+/// The most animations the text answer lists; the data has them all.
+const ANIMATIONS_LISTED: usize = 12;
+
+/// With more targets than this, the text answer only counts each layer's animations.
+const LAYERS_IN_FULL: usize = 3;
+
+/// A layer's animations in words, one a line: code, name, kind and when they run.
+fn animation_list(layer: &Layer, codes: &kino_store::AgentCodes, values: bool) -> String {
+    let all = &layer.animations;
+    if all.is_empty() {
+        return "no animations".to_string();
+    }
+    let round = |seconds: f64| (seconds * 100.0).round() / 100.0;
+    let mut text = format!(
+        "{} animation{}:",
+        all.len(),
+        if all.len() == 1 { "" } else { "s" }
+    );
+    for anim in all.iter().take(ANIMATIONS_LISTED) {
+        let kind = match anim {
+            Animation::Effect(e) => e.effect.as_str(),
+            _ => anim.kind_str(),
+        };
+        let (start, end) = (round(anim.start()), round(crate::layer_span::end_of(anim)));
+        text.push_str(&format!(
+            "\n  {} {} ({kind}) {}{}{}",
+            code_of(anim.id(), codes).unwrap_or(anim.id()),
+            anim.name(),
+            if end > start {
+                format!("{start}-{end} s")
+            } else {
+                format!("at {start} s")
+            },
+            if anim.is_enabled() { "" } else { ", off" },
+            if values {
+                animation_values(anim, false)
+            } else {
+                String::new()
+            }
+        ));
+    }
+    if all.len() > ANIMATIONS_LISTED {
+        text.push_str(&format!("\n  +{} more", all.len() - ANIMATIONS_LISTED));
+    }
+    text
 }
 
 fn layer_summary(layer: &Layer, codes: &kino_store::AgentCodes) -> Value {
@@ -326,6 +387,7 @@ fn describe_targets(
     // described past that too, while the answer stays under INSPECT_CHARS; the rest are named.
     let mut left: Vec<(String, bool)> = Vec::new();
     let mut size = 0;
+    let full = picked.len() <= LAYERS_IN_FULL;
     for (index, (item, by_name)) in picked.iter().enumerate() {
         let code = code_of(item.id(), codes).unwrap_or(item.id()).to_string();
         if index >= MAX_INSPECT && (!by_name || size >= inspect_lists::INSPECT_CHARS) {
@@ -351,25 +413,41 @@ fn describe_targets(
                     None => stored,
                 };
                 out.lines.push(format!(
-                    "  {code} {} '{}' ({:.0},{:.0} {:.0}x{:.0} op={:.2})",
+                    "  {code} {} '{}' ({:.0},{:.0} {:.0}x{:.0} op={:.2}) {}{}",
                     layer.layer_type.as_str(),
                     layer.name,
                     layer.x,
                     layer.y,
                     layer.width,
                     layer.height,
-                    layer.opacity
+                    layer.opacity,
+                    if full && fields.is_none() {
+                        animation_list(stored, codes, true)
+                    } else {
+                        format!("anims={}", stored.animations.len())
+                    },
+                    if full || fields.is_some() {
+                        layer_values(layer, fields)
+                    } else {
+                        String::new()
+                    }
                 ));
                 out.layers
                     .push(project_fields(layer_summary(layer, codes), fields));
             }
             Picked::Animation(layer, anim) => {
                 out.lines.push(format!(
-                    "  {code} {} ({}) on '{}' start={:.2}s",
+                    "  {code} {} ({}) on '{}' start={:.2}s end={:.2}s{}",
                     anim.kind_str(),
                     anim.name(),
                     layer.name,
-                    anim.start()
+                    anim.start(),
+                    crate::layer_span::end_of(anim),
+                    if full {
+                        animation_values(anim, true)
+                    } else {
+                        String::new()
+                    }
                 ));
                 out.animations.push(animation_summary(anim, codes));
             }
@@ -396,8 +474,92 @@ fn describe_targets(
     Ok(out)
 }
 
-/// Execute the `inspect` verb (strictly read-only on `store.json`).
+/// How much code one answer shows.
+const CODE_SHOWN: usize = 16_000;
+
+/// The names of the shared pieces of code (or the one `wanted`), and each with its text and the
+/// layers that use it.
+fn shared_code(doc: &Document, wanted: &str) -> (Vec<String>, String) {
+    let pieces = doc.code_pieces.iter().flatten();
+    let (mut names, mut lines, mut shown) = (Vec::new(), Vec::new(), 0);
+    for (name, text) in pieces.filter(|(name, _)| wanted.is_empty() || *name == wanted) {
+        let on = match kino_ops::users(doc, name)[..] {
+            [] => "used by no program yet".to_string(),
+            ref on => format!("used on {}", on.join(", ")),
+        };
+        shown += text.len();
+        lines.push(if names.is_empty() || shown <= CODE_SHOWN {
+            format!("{name} ({on}):\n{text}")
+        } else {
+            format!("{name} ({on}): inspect {{targets:[\"code:{name}\"]}} shows its text")
+        });
+        names.push(name.clone());
+    }
+    if names.is_empty() {
+        lines.push(format!(
+            "no shared code{}; set_code {{name, code}} saves a piece",
+            if wanted.is_empty() {
+                String::new()
+            } else {
+                format!(" named {wanted}")
+            }
+        ));
+    }
+    (names, lines.join("\n"))
+}
+
+/// Every key `inspect` reads, and the two the `kino` command adds to a call.
+const KEYS: [&str; 21] = [
+    "targets",
+    "target",
+    "layers",
+    "layer",
+    "layerId",
+    "speech",
+    "fields",
+    "at",
+    "time",
+    "scene",
+    "sceneId",
+    "section",
+    "kind",
+    "what",
+    "limit",
+    "project",
+    "projectId",
+    "why",
+    "next",
+    "client",
+    "by",
+];
+
+/// Execute the `inspect` verb (strictly read-only on `store.json`), and name the keys of the call
+/// that it does not have.
 pub async fn handle_inspect(
+    svc: &AgentService,
+    input: &Value,
+    caller: &CallerContext,
+) -> Result<ToolResponse, AgentError> {
+    let mut answer = inspect(svc, input, caller).await?;
+    let given = input.as_object().into_iter().flatten().map(|(key, _)| key);
+    let unknown: Vec<&str> = given
+        .map(String::as_str)
+        .filter(|key| !KEYS.contains(key))
+        .collect();
+    if !unknown.is_empty() {
+        let line = format!(
+            "inspect has no {}: it takes targets:[names or codes], fields, at, scene, project.",
+            unknown.join(", ")
+        );
+        answer.text = format!("{}\n{line}", answer.text);
+        if let Some(data) = answer.data.as_object_mut() {
+            data.insert("unknownKeys".to_string(), json!(unknown));
+        }
+    }
+    Ok(answer)
+}
+
+async fn inspect(
     svc: &AgentService,
     input: &Value,
     caller: &CallerContext,
@@ -412,7 +574,10 @@ pub async fn handle_inspect(
     let doc = &entry.document;
     let state = svc.agent_state().read(&project_id).await?;
     let codes = assign_codes(&state.codes, doc, &Default::default());
-    let resolver = RefResolver::new(doc, &codes);
+    let mut resolver = RefResolver::new(doc, &codes);
+    let in_scene = (input.get("scene").or_else(|| input.get("sceneId"))).and_then(Value::as_str);
+    let in_scene = in_scene.and_then(|raw| resolver.resolve(raw, RefKind::Scene).ok());
+    resolver.look_in(in_scene);
     let requested_fields = extract_string_list(input.get("fields"));
 
     let at_time = input
@@ -442,10 +607,23 @@ pub async fn handle_inspect(
         ));
     }
 
-    // 1b. Targets (`targets`, `target`, `layers`, a `layer` list, `speech`): names, codes,
+    // 1b. "code": the pieces of code programs share, or one of them with "code:ink".
+    let given = inspect_lists::given_targets(input);
+    if let Some([target]) = given.as_deref()
+        && let Some(one) = target.strip_prefix("code")
+        && (one.is_empty() || one.starts_with(':'))
+        && resolver.resolve(target, RefKind::Layer).is_err()
+    {
+        let (names, text) = shared_code(doc, one.trim_start_matches(':'));
+        return Ok(ToolResponse::ok(
+            json!({ "project": doc.id, "rev": entry.revision, "code": names }),
+            format!("rev {}\n{text}", entry.revision),
+        ));
+    }
+
+    // 1c. Targets (`targets`, `target`, `layers`, a `layer` list, `speech`): names, codes,
     // selectors and globs, `cues[...]`, `speech:<layer>[...]` and `cuts` (inspect_lists.rs).
     // One scene alone is the scene inspector below.
-    let given = inspect_lists::given_targets(input);
     let mut single_scene: Option<String> = None;
     if let Some(targets) = &given {
         if targets.is_empty() {
@@ -577,7 +755,7 @@ pub async fn handle_inspect(
         let code = code_of(&layer.id, &codes).unwrap_or(&layer.id);
         let at_tag = at_time.map(|t| format!(" @ {t:.2}s")).unwrap_or_default();
         let text = format!(
-            "{code} ({}) '{}'{} | pos ({:.1}, {:.1}) size {:.1}x{:.1} opacity {:.2} rot {:.1}deg | {} anim(s)",
+            "{code} ({}) '{}'{} | pos ({:.1}, {:.1}) size {:.1}x{:.1} opacity {:.2} rot {:.1}deg | {}{}",
             layer.layer_type.as_str(),
             layer.name,
             at_tag,
@@ -587,7 +765,16 @@ pub async fn handle_inspect(
             layer.height,
             layer.opacity,
             layer.rotation,
-            layer.animations.len()
+            animation_list(
+                scene
+                    .layers
+                    .iter()
+                    .find(|l| l.id == layer_id)
+                    .unwrap_or(layer),
+                &codes,
+                true,
+            ),
+            layer_values(layer, requested_fields.as_deref()),
         );
         return Ok(ToolResponse::ok(
             json!({

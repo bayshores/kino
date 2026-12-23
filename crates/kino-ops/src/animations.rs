@@ -5,16 +5,17 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use kino_anim::{
-    BACKGROUND_OWNER_ID, EffectKind, EvalContext, StaggerItem, StaggerOrder, StaggerPart,
-    animation_playback_length, animation_tree_entries, background_layer, create_effect_animation,
-    effect_definition, flatten_animations, normalize_preset, ordered_visibility_operations,
-    preset_animation_for_frame, preset_values, preset_values_for_frame, resizable_sides,
-    resolve_initial_animations, resolve_preset, stagger_plan,
+    BACKGROUND_OWNER_ID, EffectKind, EvalContext, PROGRAM_EFFECT, StaggerItem, StaggerOrder,
+    StaggerPart, animation_playback_length, animation_tree_entries, background_layer,
+    create_effect_animation, definition_of, effect_definition, flatten_animations,
+    normalize_preset, ordered_visibility_operations, preset_animation_for_frame,
+    preset_animation_name, preset_values, preset_values_for_frame, resizable_sides,
+    resolve_initial_animations, resolve_preset, shown_range, stagger_plan,
 };
 use kino_geom::{TimingContext, TimingCue, TimingSpan, resolve_at_value};
 use kino_schema::{
     Animation, ComposedAnimation, Document, EasingSpec, KeepStill, Layer, LayerType, ResizeAnchor,
-    Scene, SceneMove, VisibilityAnimation, is_valid_id, parse_document_value,
+    Scene, SceneBend, SceneMove, VisibilityAnimation, is_valid_id, parse_document_value,
 };
 use kino_text::{FontRegistry, counter_text_problem};
 use serde_json::{Map, Value};
@@ -67,6 +68,25 @@ pub fn map_animation_tree_ids(
             .unwrap_or_else(|| anim.id().to_string());
         with_animation_id(anim, new_id)
     })
+}
+
+/// A copied layer stands on the copy of its ground when that was copied with it.
+pub(crate) fn stand_on_copies(layer: &mut Layer, ids: &HashMap<String, String>) {
+    if let Some(stand) = layer.stand.as_mut()
+        && let Some(id) = ids.get(&stand.on)
+    {
+        stand.on = id.clone();
+    }
+}
+
+/// The bent time of a scene whose layers were copied, for the copies.
+pub(crate) fn bend_of_copies(bend: &mut SceneBend, ids: &HashMap<String, String>) {
+    let named = (bend.only.iter_mut().flatten()).chain(&mut bend.keep);
+    for id in named {
+        if let Some(copy) = ids.get(id) {
+            id.clone_from(copy);
+        }
+    }
 }
 
 /// Clone `animation` with fresh UUIDs for itself and every nested child.
@@ -318,6 +338,17 @@ fn fill_layer_supports_color(layer_type: LayerType) -> bool {
     )
 }
 
+/// The call that makes the scene reach `start`, for a time past its end.
+fn longer_scene(start: f64, scene_duration: f64) -> String {
+    if start.is_finite() && start > scene_duration {
+        format!(
+            " Make the scene longer first: {{op:\"update_scene\", properties:{{duration:{start}}}}}."
+        )
+    } else {
+        String::new()
+    }
+}
+
 /// Check a single animation edit/addition against layer and scene rules.
 pub fn animation_edit_problem(
     layer: &Layer,
@@ -330,13 +361,14 @@ pub fn animation_edit_problem(
         let changed = before.is_none_or(|b| (b.start() - v.start).abs() > 1e-12);
         if changed && (!v.start.is_finite() || v.start < 0.0 || v.start > scene_duration) {
             return Some(format!(
-                "{} time {} s must be between 0 and the scene duration ({scene_duration} s).",
+                "{} time {} s must be between 0 and the scene duration ({scene_duration} s).{}",
                 if matches!(after, Animation::Hide(_)) {
                     "Hide"
                 } else {
                     "Show"
                 },
-                v.start
+                v.start,
+                longer_scene(v.start, scene_duration)
             ));
         }
     }
@@ -348,8 +380,9 @@ pub fn animation_edit_problem(
         let changed = before.is_none_or(|b| (b.start() - t.start).abs() > 1e-12);
         if changed && (!t.start.is_finite() || t.start < 0.0 || t.start > scene_duration) {
             return Some(format!(
-                "Change text time {} s must be between 0 and the scene duration ({scene_duration} s).",
-                t.start
+                "Change text time {} s must be between 0 and the scene duration ({scene_duration} s).{}",
+                t.start,
+                longer_scene(t.start, scene_duration)
             ));
         }
     }
@@ -1202,6 +1235,9 @@ fn apply_patch_to_animation(
 
     // Patch preset parameters if present.
     let mut patch_map = patch.clone();
+    if let Animation::Effect(effect) = &mut working {
+        crate::programs::patch(effect, owner, &mut patch_map)?;
+    }
     if let Some(params_val) = patch_map.remove("parameters")
         && let (Animation::In(t) | Animation::Out(t) | Animation::Custom(t), Some(params_obj)) =
             (&mut working, params_val.as_object())
@@ -1268,9 +1304,20 @@ pub fn edit_scene_animations(
         };
         let mut before: Option<Animation> = None;
         let mut after: Option<Animation> = None;
+        // A start in words ("layer+0.4", "after:title", "cue:drop"), as add_animation takes it.
+        let mut patch = change.patch.clone();
+        if let Some(raw) = patch.get("start").filter(|v| v.is_string()).cloned() {
+            let start = match start_from_layer(Some(&raw), &owner, next_scene.duration) {
+                Some(start) => start,
+                None => {
+                    resolve_start_value(Some(&raw), &build_timing_context(document, &next_scene))?
+                }
+            };
+            patch.insert("start".to_string(), Value::from(start));
+        }
         let edited = edit_animation_tree(&list, &change.animation_id, |item| {
             before = Some(item.clone());
-            let updated = apply_patch_to_animation(item, &change.patch, &owner, fonts)?;
+            let updated = apply_patch_to_animation(item, &patch, &owner, fonts)?;
             after = Some(updated.clone());
             Ok(Some(updated))
         })?;
@@ -1912,8 +1959,10 @@ fn with_animation_defaults(raw: &Value) -> Value {
             "effect" => obj
                 .get("effect")
                 .and_then(Value::as_str)
-                .and_then(|k| effect_definition(k).ok())
-                .map(|d| d.label.to_string())
+                .and_then(|key| match key {
+                    PROGRAM_EFFECT => Some("Program".to_string()),
+                    key => effect_definition(key).ok().map(|d| d.label.to_string()),
+                })
                 .unwrap_or_else(|| "Effect".to_string()),
             _ => "Animation".to_string(),
         };
@@ -2061,6 +2110,40 @@ fn resolve_start_value(raw: Option<&Value>, timing: &TimingContext<'_>) -> Resul
     resolve_at_value(val, timing).map_err(|e| OpsError::Operation(e.to_string()))
 }
 
+/// The second `layer` itself comes on screen, to the millisecond.
+fn comes_on(layer: &Layer, scene_duration: f64) -> f64 {
+    let (from, _) = shown_range(layer, scene_duration).unwrap_or((0.0, scene_duration));
+    (from * 1000.0).round() / 1000.0
+}
+
+/// `"layer"` and `"layer+0.4"`: seconds counted from when `layer` itself comes on screen.
+fn start_from_layer(raw: Option<&Value>, layer: &Layer, scene_duration: f64) -> Option<f64> {
+    let offset = raw?.as_str()?.trim().strip_prefix("layer")?.trim();
+    let offset = match offset {
+        "" => 0.0,
+        text if text.starts_with(['+', '-']) => {
+            text.trim_end_matches('s').replace(' ', "").parse().ok()?
+        }
+        _ => return None,
+    };
+    let from = comes_on(layer, scene_duration);
+    Some(((from + offset).max(0.0) * 1000.0).round() / 1000.0)
+}
+
+/// Gives every digit of a layer that counts the same width, so the number does not shake sideways
+/// while it counts. Done when the counter is added, so films already saved keep their look, and
+/// `tabularNumbers: false` stays as given.
+pub(crate) fn steady_counter_digits(layer: &mut Layer) {
+    if layer.tabular_numbers.is_none()
+        && layer
+            .animations
+            .iter()
+            .any(|a| matches!(a, Animation::Counter(_)))
+    {
+        layer.tabular_numbers = Some(true);
+    }
+}
+
 /// Execute `add_animation` using scene-local timing.
 pub fn add_layer_animation(
     scene: &Scene,
@@ -2094,26 +2177,47 @@ pub fn add_layer_animation_with_context(
         })
         .unwrap_or_else(|| Uuid::new_v4().to_string());
 
+    let start_of = |raw: Option<&Value>| match start_from_layer(raw, layer, scene.duration) {
+        Some(start) => Ok(start),
+        None => resolve_start_value(raw, timing),
+    };
     let resolved_op_start = if op.contains_key("start") {
-        Some(resolve_start_value(op.get("start"), timing)?)
+        Some(start_of(op.get("start"))?)
     } else {
         None
     };
+    // Left out, it starts when the layer comes on: from second 0 a later layer's would be over,
+    // or half done, before anyone sees it.
+    let start = resolved_op_start.unwrap_or_else(|| comes_on(layer, scene.duration));
 
     let mut added: Animation = if let Some(raw_val) = raw_anim_opt {
         let mut defaulted = with_animation_defaults(raw_val);
+        if let Some(data) = defaulted.get_mut("data") {
+            *data = serde_json::json!(crate::data_lists::data_names(Some(data))?);
+        }
         if let Some(obj) = defaulted.as_object_mut()
             && let Some(raw_start) = obj.get("start").cloned()
             && raw_start.is_string()
         {
-            let st = resolve_start_value(Some(&raw_start), timing)?;
+            let st = start_of(Some(&raw_start))?;
             obj.insert("start".to_string(), Value::from(st));
         }
-        let parsed: Animation = serde_json::from_value(defaulted)
+        if raw_val.get("start").is_none()
+            && let Some(obj) = defaulted.as_object_mut()
+        {
+            obj.insert("start".to_string(), Value::from(start));
+        }
+        let mut parsed: Animation = serde_json::from_value(defaulted)
             .map_err(|e| OpsError::Operation(format!("Invalid animation: {e}")))?;
+        if let Animation::Effect(effect) = &mut parsed
+            && let Some(code) = &mut effect.code
+        {
+            *code = crate::data_lists::with_data_lines(code, &effect.data);
+        }
         with_animation_id(&parsed, anim_id)
+    } else if op.get("effect").and_then(Value::as_str) == Some(PROGRAM_EFFECT) {
+        Animation::Effect(crate::programs::create(scene, layer, op, start, anim_id)?)
     } else if let Some(effect_key) = op.get("effect").and_then(Value::as_str) {
-        let start = resolved_op_start.unwrap_or(0.0);
         let params: BTreeMap<String, Value> = op
             .get("parameters")
             .and_then(Value::as_object)
@@ -2132,7 +2236,6 @@ pub fn add_layer_animation_with_context(
             .get("preset")
             .and_then(Value::as_str)
             .unwrap_or("fade-in");
-        let start = resolved_op_start.unwrap_or(0.0);
         let mode = op.get("mode").and_then(Value::as_str);
         let params: BTreeMap<String, Value> = op
             .get("parameters")
@@ -2163,6 +2266,13 @@ pub fn add_layer_animation_with_context(
                     {
                         t.from = generated.from;
                         t.to = generated.to;
+                        // Named for the mode and direction asked for, not the preset's own.
+                        if t.preset
+                            .as_ref()
+                            .is_some_and(|p| preset_animation_name(p) == t.name)
+                        {
+                            t.name = preset_animation_name(&resolved_preset);
+                        }
                         t.preset = Some(resolved_preset.clone());
                         t.discrete = generated.discrete;
                     }
@@ -2369,9 +2479,7 @@ pub fn add_layer_animation_with_context(
 
     // Ranged effect windowing.
     if let Animation::Effect(ref mut eff) = added {
-        let is_ranged = effect_definition(&eff.effect)
-            .map(|d| d.kind == EffectKind::Ranged)
-            .unwrap_or(false);
+        let is_ranged = definition_of(eff).is_ok_and(|d| d.kind == EffectKind::Ranged);
         if is_ranged {
             let full = raw_anim_opt;
             if full.is_none()
@@ -2411,6 +2519,7 @@ pub fn add_layer_animation_with_context(
     if let Some(s) = shown {
         layer.animations.push(s);
     }
+    steady_counter_digits(layer);
 
     Ok(report)
 }
@@ -2429,7 +2538,8 @@ pub fn update_layer_animation(
         .and_then(Value::as_object)
         .ok_or_else(|| {
             OpsError::Operation(
-                "update_animation needs properties: an object of fields.".to_string(),
+                "update_animation needs properties: an object of the fields to change, such as { \"start\": 1 }."
+                    .to_string(),
             )
         })?;
     if let Some(prob) = enabled_value_problem(props, "update_animation") {

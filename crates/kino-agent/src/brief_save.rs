@@ -339,7 +339,9 @@ fn closest_sentence(quote: &str, texts: &[String]) -> String {
 
 /// What the person said outside the brief's messages: their stop answers and the notes they typed.
 pub(crate) fn said_elsewhere(state: &AgentState) -> Vec<String> {
-    let stops = state.stops.iter().filter_map(|round| {
+    // A stop no person saw holds the task's words, not a person's answer.
+    let answered = state.stops.iter().filter(|round| !unseen(round));
+    let stops = answered.filter_map(|round| {
         let answer = &round["answer"];
         answer
             .as_str()
@@ -355,6 +357,11 @@ pub(crate) fn said_elsewhere(state: &AgentState) -> Vec<String> {
         .chain(notes)
         .filter(|w| !w.trim().is_empty())
         .collect()
+}
+
+/// A stop that went on without a person.
+fn unseen(round: &Value) -> bool {
+    round["status"] == crate::stops::NO_PERSON_STATUS
 }
 
 /// What the person is known to have said, for the quote check.
@@ -454,34 +461,45 @@ fn yours_problem(name: &str, current: &Value) -> Refusal {
     )
 }
 
-/// The problem with one line, or None (the original's lineProblem).
-fn line_problem(name: &str, line: &Value, current: &Value, said: &Said) -> Option<Refusal> {
+/// Every problem with one line: each limit it breaks, so one resend fixes them all.
+fn line_problems(name: &str, line: &Value, current: &Value, said: &Said) -> Vec<Refusal> {
     if name == "pick" {
-        return Some(Refusal::new("bad_input", "pick goes inside treatments: fields:{treatments:{pick:\"A\", why:\"<why a viewer would retell it, 1 to 80 characters>\"}} for your own pick, or {pick:\"A\", quote:\"<their words>\"} for theirs.").with("didYouMean", json!(["treatments"])));
+        return vec![Refusal::new("bad_input", "pick goes inside treatments: fields:{treatments:{pick:\"A\", why:\"<why a viewer would retell it, 1 to 80 characters>\"}} for your own pick, or {pick:\"A\", quote:\"<their words>\"} for theirs.").with("didYouMean", json!(["treatments"]))];
+    }
+    if ["spine", "signature", "signatures", "fonts", "moments"].contains(&name) {
+        return vec![Refusal::new(
+            "bad_input",
+            format!(
+                "{name} goes inside fields.style, for example: {}",
+                crate::style_spec::STYLE_EXAMPLE
+            ),
+        )];
     }
     if !BRIEF_FIELDS.contains(&name) && name != "about" {
         let mut all: Vec<&str> = BRIEF_FIELDS.to_vec();
         all.extend(["about", "ask", "style", "treatments", "length", "controls"]);
-        return Some(Refusal::new("bad_input", format!("{name} is not a brief line; the lines are {}, about, ask (their message), style (the style spec), treatments, length (seconds) and controls.", BRIEF_FIELDS.join(", "))).with("didYouMean", closest(name, &all)));
+        return vec![Refusal::new("bad_input", format!("{name} is not a brief line; the lines are {}, about, ask (their message), style (the style spec), treatments, length (seconds) and controls.", BRIEF_FIELDS.join(", "))).with("didYouMean", closest(name, &all))];
     }
     if line.is_null() {
-        return (current["by"] == "you").then(|| yours_problem(name, current));
+        let yours = (current["by"] == "you").then(|| yours_problem(name, current));
+        return yours.into_iter().collect();
     }
     let Some(obj) = line.as_object() else {
-        return Some(Refusal::new(
+        return vec![Refusal::new(
             "bad_input",
             format!(
                 "{name} is text (your guess), {{text, by:\"you\"|\"guessed\", quote?}}, or null to remove it."
             ),
-        ));
+        )];
     };
+    let mut found = Vec::new();
     let extra: Vec<&str> = obj
         .keys()
         .map(String::as_str)
         .filter(|k| !LINE_KEYS.contains(k))
         .collect();
     if let Some(first) = extra.first() {
-        return Some(
+        found.push(
             Refusal::new(
                 "bad_input",
                 format!("{name} takes text, by and quote, not {}.", extra.join(", ")),
@@ -491,15 +509,14 @@ fn line_problem(name: &str, line: &Value, current: &Value, said: &Said) -> Optio
     }
     let by = obj.get("by").and_then(Value::as_str).unwrap_or("");
     if by != "you" && by != "guessed" {
-        return Some(Refusal::new(
+        found.push(Refusal::new(
             "bad_input",
             format!(
                 "{name}.by is \"you\" (the person said it; send quote) or \"guessed\" (your call)."
             ),
         ));
-    }
-    if name == "about" && by != "you" && !said.none {
-        return Some(Refusal::new(
+    } else if name == "about" && by != "you" && !said.none {
+        found.push(Refusal::new(
             "bad_input",
             "about is who or what the video is about, in their words: by:\"you\" with quote (by:\"guessed\" only when ask is \"none\"). Quote the part of their message that says what it is for.",
         ));
@@ -517,7 +534,7 @@ fn line_problem(name: &str, line: &Value, current: &Value, said: &Said) -> Optio
         } else {
             "Keep".to_string()
         };
-        return Some(Refusal::new(
+        found.push(Refusal::new(
             "bad_input",
             format!("{problem} {keep} the line short; the quote holds their words."),
         ));
@@ -526,10 +543,11 @@ fn line_problem(name: &str, line: &Value, current: &Value, said: &Said) -> Optio
     if by == "you" {
         let quote = &line["quote"];
         if !has_text(quote) {
-            return Some(Refusal::new("quote_needed", format!("{name} is by:\"you\", so it needs quote: the person's exact words from the chat, copied, not retold. If they did not say it, send by:\"guessed\".")).with("example", json!({ name: { "text": text, "by": "you", "quote": "<their exact words>" } })));
+            found.push(Refusal::new("quote_needed", format!("{name} is by:\"you\", so it needs quote: the person's exact words from the chat, copied, not retold. If they did not say it, send by:\"guessed\".")).with("example", json!({ name: { "text": text, "by": "you", "quote": "<their exact words>" } })));
+            return found;
         }
         if let Some(problem) = text_problem(&format!("{name}.quote"), quote, QUOTE_LIMIT) {
-            return Some(Refusal::new(
+            found.push(Refusal::new(
                 "bad_input",
                 format!("{problem} Copy the part of their message that says it."),
             ));
@@ -537,10 +555,10 @@ fn line_problem(name: &str, line: &Value, current: &Value, said: &Said) -> Optio
         let quote = quote.as_str().unwrap_or("").trim();
         let same = current["by"] == "you" && current["text"] == text && current["quote"] == quote;
         if !same {
-            return quote_problem(&format!("{name}.quote"), quote, said);
+            found.extend(quote_problem(&format!("{name}.quote"), quote, said));
         }
-    } else if has_text(&line["quote"]) {
-        return Some(Refusal::new(
+    } else if by == "guessed" && has_text(&line["quote"]) {
+        found.push(Refusal::new(
             "bad_input",
             format!(
                 "{name} is by:\"guessed\", so it has no quote. If the person said it, send by:\"you\" with the quote."
@@ -548,9 +566,9 @@ fn line_problem(name: &str, line: &Value, current: &Value, said: &Said) -> Optio
         ));
     }
     if current["by"] == "you" && by == "guessed" {
-        return Some(yours_problem(name, current));
+        found.push(yours_problem(name, current));
     }
-    None
+    found
 }
 
 // ---- length and ask ----------------------------------------------------------------------------
@@ -568,10 +586,95 @@ fn seconds_of(value: &Value) -> Value {
     }
 }
 
+/// The first length `text` states, as (seconds, tolerance, its bytes). A range stays a range:
+/// "30 to 40 s" is 35 within 5, "under a minute" 30 within 30, "about 35 s" 35 within 3.5.
+fn stated_length(text: &str) -> Option<(f64, Option<f64>, std::ops::Range<usize>)> {
+    static SAID: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?i)(?:(?:\b(?P<q>under|less than|at most|no (?:more|longer) than|up to",
+            r"|max(?:imum)?(?: of)?|about|around|roughly|approximately)\s+|(?P<near>~)\s*))?",
+            r"(?:\b(?P<between>between)\s+)?",
+            r"\b(?P<a>\d{1,3}(?:\.\d+)?|a|one)",
+            r"(?:\s*(?:s|sec|secs|seconds?)?\s*(?P<joint>-|\x{2013}|\bto\b|\band\b)\s*",
+            r"(?P<b>\d{1,3}(?:\.\d+)?))?",
+            r"\s*(?P<unit>s|sec|secs|seconds?|min|mins|minutes?)\b",
+        ))
+        .unwrap()
+    });
+    SAID.captures_iter(text).find_map(|said| {
+        let unit = if said["unit"].to_ascii_lowercase().starts_with('m') {
+            60.0
+        } else {
+            1.0
+        };
+        let q = said.name("q").map(|q| q.as_str().to_ascii_lowercase());
+        let near = said.name("near").is_some()
+            || matches!(
+                q.as_deref(),
+                Some("about" | "around" | "roughly" | "approximately")
+            );
+        let most = q.is_some() && !near;
+        let a = match said["a"].parse::<f64>() {
+            Ok(a) => a * unit,
+            // "a minute" is a length only where a word says how to read it.
+            Err(_) if unit == 60.0 && (near || most) => unit,
+            Err(_) => return None,
+        };
+        let b = said
+            .name("b")
+            .and_then(|b| b.as_str().parse::<f64>().ok())
+            .map(|b| b * unit);
+        let joined_by_and = said
+            .name("joint")
+            .is_some_and(|j| j.as_str().eq_ignore_ascii_case("and"));
+        let (seconds, tolerance) = match b {
+            Some(b) if b > a && (!joined_by_and || said.name("between").is_some()) => {
+                ((a + b) / 2.0, Some((b - a) / 2.0))
+            }
+            // "6 and 30 s" are two lengths: the second one.
+            Some(b) => (b, None),
+            None if most => (a / 2.0, Some(a / 2.0)),
+            None if near => (a, Some((a * 0.1).max(2.0).min(a))),
+            None => (a, None),
+        };
+        let whole = said.get(0)?.range();
+        (seconds > 0.0 && seconds <= LENGTH_MAX).then_some((seconds, tolerance, whole))
+    })
+}
+
+/// A length as people read it: a wide tolerance is said as its two ends.
+fn length_words(seconds: f64, tolerance: f64) -> String {
+    let round = |n: f64| crate_number((n * 1000.0).round() / 1000.0);
+    if tolerance > seconds * 0.101 {
+        format!(
+            "{} to {} s",
+            round(seconds - tolerance),
+            round(seconds + tolerance)
+        )
+    } else {
+        format!("{} s (within {} s)", round(seconds), round(tolerance))
+    }
+}
+
 fn clean_length(value: &Value) -> Result<Value, String> {
-    let how = "length is the video's length in seconds (30), or {seconds:30, tolerance:1}; null removes it.";
-    let sent = if value.is_number() || value.is_string() {
+    let how = "length is the video's length in seconds (30), a range (\"30-40 s\", {from:30, to:40}) or {seconds:30, tolerance:1}; null removes it.";
+    let worded = value.as_str().and_then(|text| {
+        let text = text.trim();
+        let (seconds, tolerance, at) = stated_length(text)?;
+        (at == (0..text.len())).then(|| json!({ "seconds": seconds, "tolerance": tolerance }))
+    });
+    let sent = if let Some(worded) = worded {
+        worded
+    } else if value.is_number() || value.is_string() {
         json!({ "seconds": seconds_of(value) })
+    } else if let (Some(from), Some(to)) = (
+        value["from"].as_f64(),
+        value["to"]
+            .as_f64()
+            .filter(|_| value.as_object().is_some_and(|o| o.len() == 2)),
+    ) && to >= from
+    {
+        json!({ "seconds": (from + to) / 2.0, "tolerance": (to - from) / 2.0 })
     } else {
         value.clone()
     };
@@ -588,10 +691,10 @@ fn clean_length(value: &Value) -> Result<Value, String> {
     let tolerance = match obj.get("tolerance").map(seconds_of) {
         None | Some(Value::Null) => None,
         Some(t) => match t.as_f64() {
-            Some(t) if t.is_finite() && t >= 0.0 && t < seconds => Some(t),
+            Some(t) if t.is_finite() && t >= 0.0 && t <= seconds => Some(t),
             _ => {
                 return Err(format!(
-                    "{how} tolerance is 0 or more seconds, under the length."
+                    "{how} tolerance is 0 or more seconds, at most the length."
                 ));
             }
         },
@@ -719,13 +822,35 @@ pub(crate) fn seed_from_ask(
     media_hint: Option<&str>,
     doc_duration: Option<f64>,
 ) -> (Vec<(String, Value)>, Option<Value>) {
-    static LENGTH_RE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\b(\d{1,3}(?:\.\d+)?)\s*(?:s|sec|secs|second|seconds)\b").unwrap()
-    });
     static NEVER_RE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)(?:^|[.!?\n,;]\s*)(?:no|don't|do not|avoid|without)\s+([a-z0-9 '-]{2,48}?)(?:[.!?\n,;]|$)")
-            .unwrap()
+        Regex::new(r"(?i)^\s*(?:no|don't|do not|avoid|without)\s+([a-z0-9 '-]{2,48})$").unwrap()
     });
+    // After "no" or "don't": the form of the film ("no cut anywhere") or how to work ("no person
+    // is available", "don't ask"), neither of them a thing in the picture or the sound.
+    static NOT_SEEN_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"^(?:(?:a|an|any|single|visible|hard|jump|more|other|the)\s+)*(?:cuts?|cutting|edits?|splices?)",
+            r"(?:\s+(?:anywhere|at all|between|in|inside|during|until|away|to)\b.*)?$",
+            r"|^(?:any\s+|more\s+|follow-up\s+)?(?:questions?|approvals?|confirmations?|permission|need|hurry|deadline|budget|time limit)\b",
+            r"|^(?:ask|wait|install|download|hurry|bother|forget|spend|guess|assume)\b",
+            r"|^stop\s+(?:until|to|and ask|for)\b",
+            r"|\b(?:is|are|will be)\s+(?:available|here|around|online|reachable|there to|needed|required)\b",
+            r"|\b(?:can|will|to)\s+(?:answer|reply|approve|ask|help)\b",
+        ))
+        .unwrap()
+    });
+    // "no footage", "without photos or video clips": what the film is not made from.
+    static LEFT_OUT_RE: LazyLock<Regex> = LazyLock::new(|| {
+        let kinds = "(?:footage|photos?|images?|clips?|videos?|music|songs?|voiceover|voice|screenshots?|recordings?)";
+        Regex::new(&format!(
+            r"\b(?:no|without|avoid|don't use|do not use|never use)\s+(?:any\s+)?(?:\w+\s+)?{kinds}(?:\s+{kinds})?(?:\s+(?:or|and|nor)\s+(?:\w+\s+)?{kinds})*"
+        ))
+        .unwrap()
+    });
+
+    // "our launch video" is a file; "make a video" is the job.
+    static THEIR_VIDEO_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\b(?:my|our|these|those)\s+(?:\w+\s+)?videos?\b").unwrap());
 
     let cleaned = ask.split_whitespace().collect::<Vec<_>>().join(" ");
     let first_sentence = cleaned
@@ -767,24 +892,40 @@ pub(crate) fn seed_from_ask(
         trim_to_limit(hint, TEXT_LIMIT)
     } else {
         let mut parts: Vec<&str> = Vec::new();
+        let used = LEFT_OUT_RE.replace_all(&lower, " ");
+        if THEIR_VIDEO_RE.is_match(&used) {
+            parts.push("video footage");
+        }
         for (kw, label) in [
             ("clip", "video clips"),
             ("footage", "video footage"),
-            ("video", "video footage"),
             ("photo", "photos"),
             ("image", "images"),
             ("screenshot", "screenshots"),
-            ("screen", "screen recordings"),
+            ("screen rec", "screen recordings"),
+            ("screencast", "screen recordings"),
             ("song", "music track"),
             ("music", "music track"),
             ("beat", "music track"),
             ("voice", "voiceover"),
         ] {
-            if lower.contains(kw) && !parts.contains(&label) {
+            if used.contains(kw) && !parts.contains(&label) {
                 parts.push(label);
             }
         }
-        if parts.is_empty() {
+        let left_out: Vec<&str> = (LEFT_OUT_RE.find_iter(&lower))
+            .map(|found| found.as_str())
+            .filter(|found| {
+                (["footage", "photo", "image", "clip", "video", "recording"].iter())
+                    .any(|kind| found.contains(kind))
+            })
+            .collect();
+        if parts.is_empty() && !left_out.is_empty() {
+            trim_to_limit(
+                &format!("made in kino: {}", left_out.join(", ")),
+                TEXT_LIMIT,
+            )
+        } else if parts.is_empty() {
             "project media (clips, stills, or audio)".to_string()
         } else {
             trim_to_limit(&parts.join(", "), TEXT_LIMIT)
@@ -841,10 +982,11 @@ pub(crate) fn seed_from_ask(
         )
     };
 
-    let never = NEVER_RE
-        .captures_iter(&cleaned)
+    let never: Vec<String> = cleaned
+        .split(['.', '!', '?', ',', ';', ':'])
+        .filter_map(|clause| NEVER_RE.captures(clause))
         .filter_map(|c| c.get(1).map(|m| m.as_str().trim().to_string()))
-        .find(|phrase| {
+        .filter(|phrase| {
             let low = phrase.to_ascii_lowercase();
             !phrase.is_empty()
                 && ![
@@ -860,10 +1002,14 @@ pub(crate) fn seed_from_ask(
                 ]
                 .iter()
                 .any(|filler| low == *filler || low.starts_with(&format!("{filler} ")))
+                && !NOT_SEEN_RE.is_match(&low)
         })
-        .map(|phrase| trim_to_limit(&format!("avoid {phrase}"), TEXT_LIMIT))
-        .filter(|s| s.len() > 6)
-        .unwrap_or_else(|| "none said (no clashing overlays or clutter)".to_string());
+        .collect();
+    let never = if never.is_empty() {
+        "none said (no clashing overlays or clutter)".to_string()
+    } else {
+        trim_to_limit(&format!("avoid {}", never.join(", ")), TEXT_LIMIT)
+    };
 
     let mut plays_line = json!({ "text": plays_text, "by": "guessed" });
     if let Some(shape) = named {
@@ -894,13 +1040,16 @@ pub(crate) fn seed_from_ask(
         ),
     ];
 
-    let parsed_len = LENGTH_RE
-        .captures(&cleaned)
-        .and_then(|c| c.get(1))
-        .and_then(|m| m.as_str().parse::<f64>().ok())
-        .filter(|s| *s > 0.0 && *s <= LENGTH_MAX)
-        .or_else(|| doc_duration.filter(|s| *s > 0.0 && *s <= LENGTH_MAX));
-    let length = parsed_len.map(|s| json!({ "seconds": s, "tolerance": Value::Null }));
+    let length = stated_length(&cleaned)
+        .map(|(seconds, tolerance, _)| (seconds, tolerance))
+        .or_else(|| {
+            doc_duration
+                .filter(|s| *s > 0.0 && *s <= LENGTH_MAX)
+                .map(|s| (s, None))
+        })
+        .map(|(seconds, tolerance)| {
+            json!({ "seconds": crate_number(seconds), "tolerance": tolerance.map(crate_number) })
+        });
 
     (lines, length)
 }
@@ -1085,35 +1234,40 @@ pub fn brief_changes(
         problems.push(("controls".into(), problem));
     }
     for (name, line) in &lines {
-        if let Some(problem) = line_problem(name, line, &current["fields"][name], &said) {
-            problems.push((name.clone(), problem));
-        }
+        let found = line_problems(name, line, &current["fields"][name], &said);
+        problems.extend(found.into_iter().map(|problem| (name.clone(), problem)));
     }
     let mut merged_style: Option<Value> = None;
     if sent("style") {
         let saved = current["style"].as_object().map(|_| &current["style"]);
         let checked = crate::style_spec::merge_style(&fields["style"], saved).and_then(|merged| {
             match crate::style_spec::style_problem(&merged, saved, subject) {
-                Some(problem) => Err(problem),
+                Some(mut problem) => {
+                    let shape = ["spine", "signatures", "fonts"];
+                    if shape.iter().any(|part| problem.message.contains(part)) {
+                        problem.message = format!(
+                            "{} For example: {}",
+                            problem.message,
+                            crate::style_spec::STYLE_EXAMPLE
+                        );
+                    }
+                    Err(problem)
+                }
                 None => Ok(merged),
             }
         });
+        let quote = (fields["style"]["by"] == "you")
+            .then(|| fields["style"]["quote"].as_str().map(str::trim))
+            .flatten()
+            .filter(|q| !q.is_empty());
+        let unsaid = quote
+            .filter(|quote| current["style"]["quote"].as_str() != Some(*quote))
+            .and_then(|quote| quote_problem("style.quote", quote, &said));
         match checked {
-            Ok(merged) => {
-                let quote = (merged["by"] == "you")
-                    .then(|| merged["quote"].as_str().map(str::trim))
-                    .flatten()
-                    .filter(|q| !q.is_empty());
-                if let Some(quote) = quote
-                    && current["style"]["quote"].as_str() != Some(quote)
-                    && let Some(problem) = quote_problem("style.quote", quote, &said)
-                {
-                    problems.push(("style".into(), problem));
-                }
-                merged_style = Some(merged);
-            }
+            Ok(merged) => merged_style = Some(merged),
             Err(problem) => problems.push(("style".into(), problem)),
         }
+        problems.extend(unsaid.map(|problem| ("style".into(), problem)));
     }
     if sent("treatments") && !fields["treatments"].is_null() {
         let sent_t = &fields["treatments"];
@@ -1138,10 +1292,11 @@ pub fn brief_changes(
                     && !sent("idea")
                     && let Some(idea) = crate::treatments::picked_idea(&cleaned)
                 {
-                    match line_problem("idea", &idea, &current["fields"]["idea"], &said) {
-                        Some(problem) => problems.push(("idea".into(), problem)),
-                        None => lines.push(("idea".into(), idea)),
+                    let found = line_problems("idea", &idea, &current["fields"]["idea"], &said);
+                    if found.is_empty() {
+                        lines.push(("idea".into(), idea));
                     }
+                    problems.extend(found.into_iter().map(|problem| ("idea".into(), problem)));
                 }
                 if Some(&cleaned) != saved {
                     changes.treatments = Some(cleaned);
@@ -1639,7 +1794,7 @@ pub(crate) fn reply_count(state: &AgentState) -> (usize, usize, usize, usize) {
     let stops = state
         .stops
         .iter()
-        .filter(|round| truthy(&round["answer"]))
+        .filter(|round| truthy(&round["answer"]) && !unseen(round))
         .count();
     (
         log.len() + stops,
@@ -1880,6 +2035,19 @@ pub(crate) fn next_move(
     // reference study -> 3-way sound audition (when music is picked/imported) -> A/B/C sketches
     // (wait for the person's pick) -> storyboard approval -> build and remaining Stops checkpoints.
     if crate::order::is_minimal_brief(state) {
+        // Only references saved before the first build count: they come before the sketches, the
+        // storyboard and the build, unless the person has something to answer.
+        let asked = crate::stops::waiting_stop(state).is_some()
+            || (state.extra.get("tries").and_then(Value::as_array))
+                .is_some_and(|rounds| rounds.iter().any(|round| round["status"] == "waiting"));
+        if !asked
+            && let Some(first) = video
+                .doc
+                .and_then(|doc| crate::order::references_first(state, doc))
+        {
+            let call = json!({ "tool": first.tool, "input": first.input });
+            return (first.step, Some(call));
+        }
         if video.layers() == 0 {
             let has_music = state
                 .extra
@@ -1948,6 +2116,16 @@ pub(crate) fn next_move(
                     {
                         let call = json!({ "tool": order.tool, "input": order.input });
                         return (order.step, Some(call));
+                    }
+                    // Its own ideas first: the sketches the person picks from are the best of them.
+                    if let Some((step, call)) = crate::idea_sheet::sketch_step(state, video.doc) {
+                        return (step, Some(call));
+                    }
+                    if let Some(call) = crate::idea_sheet::show_call(state) {
+                        return (
+                            "show the ideas worth building to the person as clips, for them to pick in kino".into(),
+                            Some(call),
+                        );
                     }
                     return (
                         "build 3 contrasting 6s sketches for the person to pick in kino".into(),
@@ -2059,8 +2237,17 @@ pub(crate) fn next_move(
             .into_iter()
             .next()
     {
+        // The stories are written from ideas already seen on real frames, not before them.
+        let written = order.tool == "notes" && !built;
+        let ideas = written.then(|| crate::idea_sheet::sketch_step(state, video.doc));
+        if let Some((step, call)) = ideas.flatten() {
+            return (step, Some(call));
+        }
         let call = json!({ "tool": order.tool, "input": order.input });
         return (order.step, Some(call));
+    }
+    if !built && let Some((step, call)) = crate::idea_sheet::sketch_step(state, video.doc) {
+        return (step, Some(call));
     }
     // The material against the story, before planning.
     if let Some((step, call)) = video.doc.and_then(|doc| {
@@ -2192,11 +2379,7 @@ fn length_line(brief: &Value) -> Option<String> {
     let tolerance = brief["length"]["tolerance"]
         .as_f64()
         .unwrap_or_else(|| ((seconds * 0.02).max(0.5) * 1000.0).round() / 1000.0);
-    Some(format!(
-        "length: {} s (within {} s)",
-        crate_number(seconds),
-        crate_number(tolerance)
-    ))
+    Some(format!("length: {}", length_words(seconds, tolerance)))
 }
 
 /// The answer to notes {action:"brief"} with nothing to save (the original's briefText, without
@@ -2537,10 +2720,7 @@ pub(crate) fn pre_action_cheat_sheet(
         ));
     } else {
         lines.push(format!(
-            "  direction: {} ({} open, {} close) | palette {} ({}) bg {} fg {} accent {} (contrast {contrast:.1}:1)",
-            novel.narrative_form,
-            novel.opening_device,
-            novel.ending_device,
+            "  direction: yours, from the ideas you sketch | if the material gives no colors: {} ({}) bg {} fg {} accent {} (contrast {contrast:.1}:1)",
             novel.palette.name,
             novel.palette.polarity,
             novel.palette.bg_hex,
@@ -2550,8 +2730,8 @@ pub(crate) fn pre_action_cheat_sheet(
     }
 
     lines.push(format!(
-        "  type: display '{}' {disp_min}-{disp_max}px, body '{}' {body_min}-{body_max}px (reveal: {})",
-        novel.display_font, novel.body_font, novel.dominant_reveal
+        "  type: display '{}' {disp_min}-{disp_max}px, body '{}' {body_min}-{body_max}px",
+        novel.display_font, novel.body_font
     ));
 
     if let Some(song) = song {
@@ -2582,7 +2762,7 @@ pub(crate) fn pre_action_cheat_sheet(
             .to_string(),
     );
     lines.push(
-        "  craft: drive from saved RefDna (compose {from:\"dna\"}) + real screens/footage; product trailers need 3-act clarity: Act 1 hook + name, Act 2 3 feature chapters (full-frame kinetic type + 1 clear screen each), Act 3 beat-locked climax + clean end card."
+        "  craft: what people remember is made for this video, from its own subject (effect:\"program\", make_sound), with plain cuts around it; the idea decides the shape, not a standard order of hook, features and end card; footage cuts from saved RefDna (compose {from:\"dna\"}) + real screens."
             .to_string(),
     );
 
@@ -2594,7 +2774,10 @@ pub(crate) fn pre_action_cheat_sheet(
             "notes {\"action\":\"tries\",\"kind\":\"sketch\",\"auto\":true}".to_string()
         }
     });
-    lines.push(format!("  ready next: {ready_next}"));
+    // A long call (the idea sheet's) is in the answer's own `next:`, whole.
+    if ready_next.len() <= 250 {
+        lines.push(format!("  ready next: {ready_next}"));
+    }
 
     let mut out = lines.join("\n");
     if out.len() > BRIEF_CHEAT_SHEET_MAX_CHARS {
@@ -2718,6 +2901,43 @@ mod tests {
     }
 
     #[test]
+    fn every_limit_a_brief_breaks_comes_in_one_refusal() {
+        let current = normalized(Some(
+            &json!({ "rev": 1, "fields": { "ask": [{ "text": "Cut a skate edit.", "at": "" }] } }),
+        ));
+        let long = "x".repeat(400);
+        let input = json!({ "fields": {
+            "idea": { "text": long, "by": "you", "quote": "make it loud", "why": "no" },
+            "style": { "by": "you", "quote": "make it quick", "idea": long,
+                "wants": ["whip"],
+                "spine": [{ "role": "hook", "from": 0, "to": 3, "purpose": "a question" }],
+                "signatures": [{ "beat": 7, "what": long, "source": "a clip", "why": long, "how": "x" }],
+                "moments": [{ "tag": "whip", "beat": 9, "what": long }] },
+        } });
+        let refused = brief_changes(&current, &input, &[], false, None).unwrap_err();
+        for part in [
+            "idea takes text, by and quote, not why",
+            "idea.text is 1",
+            "idea.quote is not in anything they said",
+            "style.wants: \"whip\"",
+            "style.idea is one sentence, 1 to 120 characters (it has 400)",
+            "style.signatures[0] is {",
+            "style.signatures[0].beat",
+            "style.signatures[0].what is 1 to 80 characters (it has 400)",
+            "style.signatures[0].why",
+            "style.moments[0]",
+            "style.moments[0].tag: \"whip\"",
+            "style.quote is not in anything they said",
+        ] {
+            assert!(
+                refused.message.contains(part),
+                "{part}: {}",
+                refused.message
+            );
+        }
+    }
+
+    #[test]
     fn the_next_step_plays_the_brief_back_then_boards_and_follows_the_latest_stop() {
         let mut fields = Map::new();
         fields.insert("ask".into(), json!([{ "text": "a bus edit", "at": "" }]));
@@ -2817,6 +3037,29 @@ mod tests {
     }
 
     #[test]
+    fn a_length_said_as_a_range_stays_a_range() {
+        let read = |text: &str| stated_length(text).map(|(s, t, _)| (s, t));
+        let range = Some((35.0, Some(5.0)));
+        assert_eq!(read("make it 30 to 40 seconds"), range);
+        assert_eq!(read("a 30-40 s trailer"), range);
+        assert_eq!(read("between 30 and 40 seconds"), range);
+        assert_eq!(read("about 35 s please"), Some((35.0, Some(3.5))));
+        assert_eq!(read("under a minute"), Some((30.0, Some(30.0))));
+        assert_eq!(read("a 30 s ad"), Some((30.0, None)));
+        assert_eq!(read("wait a second"), None);
+        let kept = json!({ "seconds": 35, "tolerance": 5 });
+        assert_eq!(clean_length(&json!("30-40 s")), Ok(kept.clone()));
+        assert_eq!(
+            clean_length(&json!({ "from": 30, "to": 40 })),
+            Ok(kept.clone())
+        );
+        assert_eq!(
+            length_line(&json!({ "length": kept })).as_deref(),
+            Some("length: 30 to 40 s")
+        );
+    }
+
+    #[test]
     fn minimal_intent_ask_seeds_fields_without_quote_refusal() {
         let mut state = AgentState::default();
         let input = json!({
@@ -2853,12 +3096,37 @@ mod tests {
         assert_eq!(brief2["fields"]["plays_on"]["named"], "landscape");
         assert!(missing_lines(Some(brief2)).is_empty());
 
+        // What the ask rules out is not what the film is made of, and "a video" is not footage.
+        let ask = "Make a 20 second video that stands on its own. No footage, no photos: you make \
+            every picture and every sound.";
+        let (lines, _) = seed_from_ask(ask, None, None);
+        let said = |key: &str| {
+            let found = lines.iter().find(|(k, _)| k == key).unwrap();
+            found.1["text"].as_str().unwrap().to_string()
+        };
+        assert_eq!(said("made_from"), "made in kino: no footage, no photos");
+        assert_eq!(said("never"), "avoid footage, photos");
+        let ask = "A 15 s film. No app recording. The name must be on screen by the end.";
+        let (lines, _) = seed_from_ask(ask, None, None);
+        let made = lines.iter().find(|(k, _)| k == "made_from").unwrap();
+        assert_eq!(made.1["text"], "made in kino: no app recording");
+
         // Conversational "no idea, ..." must not pollute `never`.
         let (conv_lines, _) = seed_from_ask("I have no idea, make a cool trailer", None, None);
         let conv_never = conv_lines.iter().find(|(k, _)| k == "never").unwrap().1["text"]
             .as_str()
             .unwrap();
         assert_eq!(conv_never, "none said (no clashing overlays or clutter)");
+
+        // The form of the film and how to work are no bans; what is seen or heard still is.
+        let ask = "A 40 s film in one take. No cut anywhere. No person is available. Don't ask \
+            questions. Without any cuts. No people, no drum loops. Don't start with a logo.";
+        let (lines, _) = seed_from_ask(ask, None, None);
+        let never = lines.iter().find(|(k, _)| k == "never").unwrap();
+        assert_eq!(
+            never.1["text"],
+            "avoid people, drum loops, start with a logo"
+        );
 
         // Unbriefed empty project emits the minimal-intent notes brief ask call (valid JSON).
         let (unbriefed_step, unbriefed_call) = next_move(
@@ -2915,8 +3183,27 @@ mod tests {
             },
             Some("board"),
         );
-        assert!(sketch_step.contains("sketches"), "{sketch_step}");
-        assert_eq!(sketch_call.unwrap()["input"]["auto"], true);
+        // Its own ideas come first: a sheet of them, then the ones worth showing as clips.
+        assert!(sketch_step.contains("sketch 4 ideas"), "{sketch_step}");
+        let ideas = sketch_call.unwrap();
+        assert!(ideas["input"]["ideas"].to_string().contains("12 in all"));
+        let mut with_ideas = with_refs.clone();
+        with_ideas.extra.insert(
+            "ideas".into(),
+            json!({ "sheet": 1, "variants": ["V1", "V2", "V3", "V4"] }),
+        );
+        let (_, show) = next_move(
+            &with_ideas,
+            &Video {
+                doc: Some(&empty_doc),
+                picture: &crate::order::NoFiles,
+            },
+            Some("board"),
+        );
+        assert_eq!(
+            show.unwrap()["input"],
+            json!({ "action": "tries", "kind": "sketch", "ideas": ["V1", "V2", "V3"] })
+        );
 
         // Waiting sketch round steers to waiting for the person's pick in kino.
         let mut with_waiting_sketch = with_refs.clone();
@@ -3035,7 +3322,7 @@ mod tests {
         assert_eq!(wait_call["input"]["action"], "wait");
         assert_eq!(wait_call["input"]["id"], "S1");
 
-        // Once sound direction is picked, moves on to A/B/C visual sketches.
+        // Once sound direction is picked, moves on to its own ideas.
         state.extra.insert(
             "tries".into(),
             json!([{ "id": "S1", "kind": "sound", "status": "picked", "pick": "A" }]),
@@ -3048,8 +3335,8 @@ mod tests {
             },
             Some("board"),
         );
-        assert!(sketch_step.contains("sketches"), "{sketch_step}");
-        assert_eq!(sketch_call.unwrap()["input"]["kind"], "sketch");
+        assert!(sketch_step.contains("sketch 4 ideas"), "{sketch_step}");
+        assert_eq!(sketch_call.unwrap()["tool"], "look");
     }
 
     #[test]
@@ -3278,8 +3565,11 @@ mod tests {
         assert!(text.contains("layer center (w/2,h/2)"), "{text}");
         assert!(text.contains("repetitive_motion"), "{text}");
         assert!(text.contains("monotone_caption_layout"), "{text}");
-        assert!(text.contains("3-act clarity"), "{text}");
-        assert!(text.contains("ready next:"), "{text}");
+        assert!(text.contains("the idea decides the shape"), "{text}");
+        assert!(
+            !text.contains("ready next:"),
+            "the long ideas call is only in next: {text}"
+        );
         // Must steer away from dark polarity and Sporting Grotesque from prev house entry.
         assert!(
             !text.contains("display 'Sporting Grotesque'"),

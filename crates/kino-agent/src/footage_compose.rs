@@ -3846,6 +3846,9 @@ pub(crate) const FINISH_ROUNDS: usize = 3;
 const MAX_GROUP_ATTEMPTS: usize = 3;
 /// Upper bound on conflict-resolution attempts for a large batch in one round.
 const MAX_GROUP_ATTEMPTS_CAP: usize = 6;
+/// How long the safe fixes of one call may take. What held up by then is kept, and the answer
+/// names the fixes left for the next call.
+pub(crate) const FIX_TIME: std::time::Duration = std::time::Duration::from_secs(40);
 
 /// One grouped auto-fix candidate for a single finding.
 #[derive(Debug, Clone)]
@@ -3866,6 +3869,8 @@ pub(crate) enum GroupedDropReason {
     NotCleared,
     WouldAdd(String, Option<String>),
     NoBlockerDrop,
+    /// `FIX_TIME` ran out before it was tried.
+    NoTime,
 }
 
 /// One grouped auto-fix that was rolled back or refused.
@@ -3898,6 +3903,19 @@ fn canonical_fix_op(op: &Value, scene_id: &str) -> Value {
         map.entry("sceneId").or_insert_with(|| json!(scene_id));
     }
     op
+}
+
+/// A `frame_shot` crops by the size of its layer's file, which the check already measured.
+fn give_file_size(op: &mut Value, doc: &Document, facts: &crate::check_facts::CheckFacts) {
+    if op["type"] != "frame_shot" || !op["size"].is_null() {
+        return;
+    }
+    let size = (doc.scenes.iter().flat_map(|s| &s.layers))
+        .find(|layer| op["layerId"] == layer.id.as_str())
+        .and_then(|layer| facts.media_sizes.get(&layer.src));
+    if let Some(size) = size {
+        op["size"] = json!({ "width": size.width, "height": size.height });
+    }
 }
 
 fn op_moves_position(op: &Value) -> bool {
@@ -4126,12 +4144,13 @@ fn check_scene_for_finish(
             let provider =
                 kino_render_gpu::GpuFrameProvider::with_compositor(doc.clone(), compositor)
                     .with_external(Arc::clone(media) as _);
+            let shelf = crate::kept_pictures::PictureFolder::new(&doc.id, media.library());
             let mut reports = crate::check::run_reports(
                 doc,
                 Some(scene_id),
                 &options,
                 fonts,
-                Some(&provider),
+                Some((&provider, &shelf)),
                 facts,
             )
             .map_err(|e| e.to_string())?;
@@ -4159,7 +4178,8 @@ fn check_scene_for_finish(
 /// enabled when a graphics adapter and media handle are available (graceful fallback to data
 /// rules alone otherwise). Commits a batch only when zero new blocking findings appear, every
 /// candidate clears its own finding, and net `blocks_final` count strictly drops whenever any
-/// candidate in the batch targets a blocking finding.
+/// candidate in the batch targets a blocking finding. The first batch always runs; after
+/// `until`, no other is started.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_grouped_auto_fixes(
     doc: Document,
@@ -4172,6 +4192,7 @@ pub(crate) fn run_grouped_auto_fixes(
     skip_ops: &[&str],
     real: bool,
     use_pixels: bool,
+    until: std::time::Instant,
 ) -> Result<GroupedAutoFixResult, String> {
     let op_ctx = kino_ops::OperationContext::default();
     let fps = sample_fps.or_else(|| doc.fps.map(|f| f.as_f64()));
@@ -4188,6 +4209,12 @@ pub(crate) fn run_grouped_auto_fixes(
     let mut kept_lines: Vec<String> = Vec::new();
     let mut kept_ops = 0usize;
     let mut dropped: Vec<GroupedDrop> = Vec::new();
+    let mut started = false;
+    let no_time = |group: AutoFixGroup| GroupedDrop {
+        rule: group.rule,
+        target_id: group.target_id,
+        reason: GroupedDropReason::NoTime,
+    };
 
     for _ in 0..FINISH_ROUNDS {
         let Ok(view) = kino_quality::check_view::create_check_view(&base, scene_id, &view_opts)
@@ -4212,6 +4239,9 @@ pub(crate) fn run_grouped_auto_fixes(
         // Each group must apply cleanly on its own before joining the combined batch.
         let mut candidates: Vec<AutoFixGroup> = Vec::new();
         for mut group in pending {
+            for op in &mut group.ops {
+                give_file_size(op, &base, facts);
+            }
             group.blocks = base_report.findings.iter().any(|f| {
                 !f.waived
                     && f.rule == group.rule
@@ -4233,6 +4263,11 @@ pub(crate) fn run_grouped_auto_fixes(
             .clamp(MAX_GROUP_ATTEMPTS, MAX_GROUP_ATTEMPTS_CAP);
         let mut attempt = 0usize;
         while !candidates.is_empty() && attempt < max_attempts {
+            if started && std::time::Instant::now() >= until {
+                dropped.extend(candidates.drain(..).map(no_time));
+                break;
+            }
+            started = true;
             attempt += 1;
             let combined_ops: Vec<Value> = candidates
                 .iter()
@@ -4295,7 +4330,7 @@ pub(crate) fn run_grouped_auto_fixes(
                 let after_blockers = count_blocking(&checked.findings, real);
                 let any_blocking_candidate = candidates.iter().any(|g| g.blocks);
                 if any_blocking_candidate && after_blockers >= before_blockers {
-                    if candidates.len() > 1 {
+                    if candidates.len() > 1 && std::time::Instant::now() < until {
                         // Drop blocking candidates that fail to reduce blockers on their own;
                         // if every candidate helps alone (pairwise swap), pop the last blocking
                         // candidate and keep searching the remaining batch.
@@ -4382,7 +4417,7 @@ pub(crate) fn run_grouped_auto_fixes(
                 })
                 .map(|(idx, _)| idx)
                 .collect();
-            if blamed.len() > 1 {
+            if blamed.len() > 1 && std::time::Instant::now() < until {
                 let mut guilty = Vec::new();
                 for &idx in &blamed {
                     let group = &candidates[idx];
@@ -4546,6 +4581,7 @@ pub(crate) async fn finish(
         skip,
         real,
         true,
+        std::time::Instant::now() + FIX_TIME,
     )?;
     let (mut document, report, fixed_lines) = (fixed.document, fixed.report, fixed.kept_lines);
     if !fixed_lines.is_empty()
@@ -4652,6 +4688,10 @@ fn finished_report(
 fn round2(value: f64) -> f64 {
     (value * 100.0).round() / 100.0
 }
+
+#[cfg(test)]
+#[path = "../tests/support/saas_board.rs"]
+mod saas_board;
 
 #[cfg(test)]
 mod tests {
@@ -4958,6 +4998,7 @@ mod tests {
             &["update_layer", "update_scene", "add_layer", "add_animation"],
             true,
             false,
+            std::time::Instant::now() + FIX_TIME,
         )
         .expect("run skipped");
         assert_eq!(
@@ -4965,6 +5006,20 @@ mod tests {
             "skip_ops must block matching auto-fix ops: {:?}",
             skipped.kept
         );
+        // A crop gets the size of its layer's file, a cut-out's too.
+        let mut crop = json!({ "type": "frame_shot", "layerId": "cut" });
+        let mut with_cut = doc.clone();
+        let mut cut = kino_schema::create_layer_with_id(kino_schema::LayerType::Video, "cut");
+        cut.src = "/api/media/cut.mov".into();
+        with_cut.scenes[0].layers.push(cut);
+        let size = kino_quality::MediaSize {
+            width: 1280.0,
+            height: 720.0,
+            is_screenshot: false,
+        };
+        (facts.media_sizes).insert("/api/media/cut.mov".into(), size);
+        give_file_size(&mut crop, &with_cut, &facts);
+        assert_eq!(crop["size"], json!({ "width": 1280.0, "height": 720.0 }));
 
         // Without skip_ops, solver runs on a scene with real blockers and reduces them strictly
         // (and any skipped candidate reports a valid GroupedDropReason).
@@ -4976,6 +5031,20 @@ mod tests {
             before_blockers > 0,
             "fixture must have at least one blocking finding"
         );
+        let hurried = run_grouped_auto_fixes(
+            doc.clone(),
+            &scene_id,
+            None,
+            &codes,
+            &fonts,
+            None,
+            &mut facts,
+            &[],
+            true,
+            false,
+            std::time::Instant::now(),
+        )
+        .expect("run hurried");
         let ran = run_grouped_auto_fixes(
             doc,
             &scene_id,
@@ -4987,8 +5056,13 @@ mod tests {
             &[],
             true,
             false,
+            std::time::Instant::now() + FIX_TIME,
         )
         .expect("run full");
+        // Out of time: the first batch is still tried, and what is left over says so.
+        assert_eq!(hurried.kept, ran.kept);
+        let untried = |drop: &GroupedDrop| matches!(drop.reason, GroupedDropReason::NoTime);
+        assert!(hurried.dropped.iter().any(untried), "{:?}", hurried.dropped);
         let after_blockers = count_blocking(&ran.report.findings, true);
         assert!(
             after_blockers < before_blockers,
@@ -5290,6 +5364,7 @@ mod tests {
 
     #[tokio::test]
     async fn hypothesis_b_end_to_end_dna_transfer_diverges_with_zero_hard_defects() {
+        let _perf = crate::tests::perf_gate().read().await;
         use kino_quality::{CheckContext, CheckOptions, Severity, check_scene};
         use kino_schema::{
             AccentDna, ActDna, ActRole, CameraCurveDna, CameraMoveKind, ColorSpace, GradeDna,
@@ -6106,6 +6181,7 @@ mod tests {
     #[tokio::test]
     async fn notes_try_auto_synthesizes_three_executable_contrasting_sketches_with_zero_hard_defects()
      {
+        let _perf = crate::tests::perf_gate().read().await;
         use kino_quality::{CheckContext, CheckOptions, Severity, check_scene};
         use kino_schema::{ColorSpace, LayerType};
 
@@ -6293,6 +6369,7 @@ mod tests {
 
     #[tokio::test]
     async fn notes_try_kind_sound_returns_three_contrasting_non_game_auditions() {
+        let _perf = crate::tests::perf_gate().read().await;
         let dir = TempDir::new("p4-sound-audition");
         let store = Arc::new(kino_store::Store::open(dir.path()).expect("store"));
         let mut cfg = crate::ServiceConfig::new(dir.path());
@@ -6399,6 +6476,7 @@ mod tests {
 
     #[tokio::test]
     async fn ten_consecutive_saas_briefs_diverge_across_house_memory_with_zero_hard_defects() {
+        let _perf = crate::tests::perf_gate().read().await;
         use kino_quality::{CheckContext, CheckOptions, Severity, check_scene};
         use kino_schema::{ColorSpace, LayerType};
 
@@ -6501,18 +6579,39 @@ mod tests {
                 .expect("save brief");
             assert!(b_resp.ok, "brief failed for {pid}: {}", b_resp.text);
 
+            // The storyboard comes before the cut, and only the person says yes to it.
+            let cut = json!([{
+                "op": "compose",
+                "footage": ["workspace.mp4", "dashboard.mp4", "founder.mp4", "detail.mp4"],
+                "music": "bed.wav",
+                "duration": 16.0,
+                "title": name
+            }]);
+            let early = json!({ "project": pid, "ops": cut });
+            let early = crate::edit::handle_edit(&svc, &early, &caller).await;
+            let early = early.map_or_else(|error| error.to_string(), |answer| answer.text);
+            assert!(early.contains("storyboard comes before the cut"), "{early}");
+            let boarded = json!({ "project": pid, "ops": saas_board::storyboard_ops(name) });
+            let boarded = crate::edit::handle_edit(&svc, &boarded, &caller).await;
+            let boarded = boarded.expect("board");
+            assert!(boarded.ok, "board failed for {pid}: {}", boarded.text);
+            let notes = |input: Value, caller: crate::types::CallerContext| {
+                svc.call(crate::types::ToolVerb::Notes, input, caller)
+            };
+            let ask = json!({ "action": "checkpoint", "project": pid, "id": "board" });
+            let asked = notes(ask, caller.clone()).await.expect("checkpoint");
+            assert!(asked.ok, "checkpoint failed for {pid}: {}", asked.text);
+            let person = crate::types::CallerContext::for_channel("desktop");
+            let yes = json!({ "action": "approve", "project": pid, "id": "C1" });
+            let yes = notes(yes, person).await.expect("the person's yes");
+            assert!(yes.ok, "approval failed for {pid}: {}", yes.text);
+
             // Compose with NO ref pinned -> must sample diverse editorial grammars via HouseMemory repulsion!
             let c_resp = crate::edit::handle_edit(
                 &svc,
                 &json!({
                     "project": pid,
-                    "ops": [{
-                        "op": "compose",
-                        "footage": ["workspace.mp4", "dashboard.mp4", "founder.mp4", "detail.mp4"],
-                        "music": "bed.wav",
-                        "duration": 16.0,
-                        "title": name
-                    }]
+                    "ops": cut
                 }),
                 &caller,
             )

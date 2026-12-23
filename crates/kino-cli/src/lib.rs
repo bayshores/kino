@@ -22,7 +22,7 @@ use thiserror::Error;
 use crate::client::{default_data_dir, default_runtime_file, dispatch_verb};
 use crate::doctor::{DoctorConfig, format_doctor_report, run_doctor};
 use crate::format::{FormatOptions, format_tool_response, outputs_differ, stdout_is_tty};
-use crate::verb_parser::{UsageError, closest_choices, parse_command, split_options};
+use crate::verb_parser::{UsageError, closest_choices, parse_command, split_options, verb_help};
 use crate::watch::{WatchOptions, run_watch};
 use kino_agent::setup::{SetupClient, SetupOptions, execute_setup};
 
@@ -32,13 +32,13 @@ pub const ALL_COMMANDS: &[&str] = &[
     "project", "doctor", "mcp", "serve", "setup", "watch", "version", "help",
 ];
 
-/// Top-level help text printed for `kino`, `kino help`, `kino --help`, and `kino <verb> --help`.
+/// Top-level help text printed for `kino`, `kino help` and `kino --help` (one verb: `verb_help`).
 pub const HELP_TEXT: &str = "\
 kino: make motion videos from the command line or an AI agent.
 
   kino status                          open project outline, Pre-Action Cheat Sheet, plan and inbox
   kino library inspire search=\"editorial launch film\"   search vetted references into RefDna
-  kino library inspire name=\"save yt:tgEWNHVbk3U\"       extract 7-signal Vision + Oklab + CLAP RefDna
+  kino library inspire name=\"save yt:tgEWNHVbk3U\" take=\"short cuts, one long hold\"   study one into RefDna
   kino notes try auto=true             render 3 contrasting 6s sketches (or kind=sound to audition audio)
   kino look try                        inspect rendered sketch frames before picking
   kino edit '[{\"op\":\"compose\",\"from\":\"dna\",\"ref\":\"yt:tgEWNHVbk3U\",\"footage\":[\"M1\",\"M2\"]}]'
@@ -51,6 +51,7 @@ kino: make motion videos from the command line or an AI agent.
   kino inspect title \"text[fontSize>40]\"   (or layers=title,body)
   kino render start quality=final out=~/Movies && kino render wait
   kino library op compose              one operation's fields
+  kino notes --help                    one verb's fields (kino <verb> [action] --help)
   kino history                         turns; kino history revert T3 undoes one
   kino notes brief ask=\"30s product launch from my clips\"
   kino project create id=launch name=\"Launch\" duration=30
@@ -214,6 +215,10 @@ const TOP_SUBCOMMANDS: &[&str] = &["mcp", "serve", "setup", "doctor", "watch", "
 /// Entry point invoked by the `kino` binary. Returns the process exit code.
 pub fn run_from_env() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // A long render outlives the command that started it: this program goes on with it.
+    if let Ok(program) = std::env::current_exe() {
+        kino_agent::background::set_worker(program);
+    }
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .thread_stack_size(kino_agent::WORKER_STACK)
         .enable_all()
@@ -249,16 +254,24 @@ pub async fn run_argv(argv: &[String]) -> i32 {
     let first_cmd = peek_command_word(argv);
 
     if let Some(cmd) = first_cmd {
-        if cmd == "help" {
-            println!("{HELP_TEXT}");
+        if matches!(cmd.as_str(), "help" | "--help" | "-h") {
+            // `kino help edit` is `kino edit --help`.
+            let verb = argv.iter().find_map(|word| ToolVerb::parse(word));
+            println!(
+                "{}",
+                verb.map_or(HELP_TEXT.to_string(), |verb| verb_help(verb, argv))
+            );
             return 0;
+        }
+        if cmd == RENDER_JOB {
+            return run_render_job(argv).await;
         }
         if TOP_SUBCOMMANDS.contains(&cmd.as_str()) {
             return run_top_subcommand(argv).await;
         }
-        if ToolVerb::parse(&cmd).is_some() {
+        if let Some(verb) = ToolVerb::parse(&cmd) {
             if argv.iter().any(|w| w == "--help" || w == "-h") {
-                println!("{HELP_TEXT}");
+                println!("{}", verb_help(verb, argv));
                 return 0;
             }
             return run_verb_argv(argv).await;
@@ -286,6 +299,36 @@ pub async fn run_argv(argv: &[String]) -> i32 {
         Err(UsageError(msg)) => {
             eprintln!("{msg}");
             2
+        }
+    }
+}
+
+/// The command kino gives itself to make a video a `kino render` handed over: not for people, so
+/// the help does not list it.
+const RENDER_JOB: &str = "render-job";
+
+async fn run_render_job(argv: &[String]) -> i32 {
+    let made = async {
+        let (options, words) = split_options(argv).map_err(|UsageError(words)| words)?;
+        let id = words.get(1).ok_or("render-job needs a job id.")?;
+        let data_dir = options.data_dir.unwrap_or_else(default_data_dir);
+        let service =
+            AgentService::open(ServiceConfig::new(data_dir)).map_err(|e| e.to_string())?;
+        kino_agent::render::run_handed_over(&service, id)
+            .await
+            .map_err(|e| e.to_string())
+    };
+    let made: Result<bool, String> = made.await;
+    if made == Ok(false) {
+        // Nothing waits for a canceled film: what is still being checked or drawn ends with it.
+        std::process::exit(0);
+    }
+    kino_agent::background::settled().await;
+    match made {
+        Ok(_) => 0,
+        Err(words) => {
+            eprintln!("{words}");
+            1
         }
     }
 }

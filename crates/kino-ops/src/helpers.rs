@@ -14,8 +14,8 @@ use kino_geom::shapes::{
     convert_to_shape_path,
 };
 use kino_geom::{
-    Contour, CubicSegment, cover_box as geom_cover_box, interpolate_path, parse_path, safe_area,
-    serialize_path,
+    Contour, CubicSegment, contrast_ratio, cover_box as geom_cover_box, interpolate_path,
+    parse_path, safe_area, serialize_path,
 };
 use kino_schema::{
     Animation, AnimationKey, BehaviorSpec, CheckWaiver, Document, EasingSpec, FrameRate,
@@ -878,6 +878,12 @@ pub fn apply_project_update(
             "shutterAngle" => {
                 document.shutter_angle = normalize_shutter_angle(Some(value))?;
             }
+            "duration" => {
+                return Err(OpsError::Operation(
+                    "The length belongs to a scene: update_scene {scene, properties:{duration}} (seconds)."
+                        .to_string(),
+                ));
+            }
             other => {
                 return Err(OpsError::Operation(format!(
                     "update_project can change name, videoType, rhythm, fps, shutterAngle; not {other}."
@@ -1019,7 +1025,7 @@ pub fn with_waiver(
         .count();
     if has_wildcard_target && wildcard_count > MAX_WILDCARD_WAIVERS {
         return Err(OpsError::Operation(format!(
-            "waive_check would make {wildcard_count} wildcard (\"*\") waivers; a project keeps at most {MAX_WILDCARD_WAIVERS}. Fix the underlying findings (try check {{fix:\"auto\"}}) or target specific layers instead of waiving rules across the whole video."
+            "waive_check would make {wildcard_count} wildcard (\"*\") waivers; a project keeps at most {MAX_WILDCARD_WAIVERS}. Fix the underlying findings (try check {{fix:\"auto\"}}) or name the places in one waiver: targets:[\"L3\", \"L9\"] or a pattern such as \"room-*\"."
         )));
     }
     if next.len() > MAX_WAIVERS {
@@ -1140,11 +1146,12 @@ pub fn normalize_letterbox_value(value: &Value) -> Result<Option<f64>, OpsError>
 
 pub const BOARD_FOLLOW_SECONDS: f64 = 1.0;
 
-fn changes_speed(anim: &Animation) -> bool {
+/// Speed and clip time belong to the file's own frames, so a longer scene never stretches them.
+pub fn changes_speed(anim: &Animation) -> bool {
     match anim {
-        Animation::In(t) | Animation::Out(t) | Animation::Custom(t) => {
-            t.from.contains_key("speed") || t.to.contains_key("speed")
-        }
+        Animation::In(t) | Animation::Out(t) | Animation::Custom(t) => ["speed", "clipTime"]
+            .iter()
+            .any(|key| t.from.contains_key(*key) || t.to.contains_key(*key)),
         _ => false,
     }
 }
@@ -1585,6 +1592,24 @@ fn layer_numeric_prop(layer: &Layer, prop: &str) -> Option<f64> {
         "volume" => Some(layer.volume),
         _ => None,
     }
+}
+
+/// The sound layers (ids or names) the document's `behavior.audio` links follow.
+pub fn layers_followed_by_ear(document: &Document) -> HashSet<String> {
+    let mut out = HashSet::new();
+    for layer in document.scenes.iter().flat_map(|scene| &scene.layers) {
+        for entry in animation_tree_entries(&layer.animations, false, true).unwrap_or_default() {
+            let behavior = match &entry.stored {
+                Animation::In(t) | Animation::Out(t) | Animation::Custom(t) => &t.behavior,
+                Animation::Effect(effect) => &effect.behavior,
+                _ => continue,
+            };
+            if let Some(audio) = behavior.as_ref().and_then(|b| b.audio.as_ref()) {
+                out.insert(audio.layer.clone());
+            }
+        }
+    }
+    out
 }
 
 /// Bake `behavior.follow` tracks and `behavior.audio` levels across `document`.
@@ -2125,9 +2150,8 @@ pub fn follow_clip_timing(scene: &mut Scene, before: &Layer, after: &Layer) {
     let scene_duration = scene.duration;
     let after_id = after.id.clone();
     for layer in &mut scene.layers {
-        if layer.extra.get("cutoutOf").and_then(Value::as_str) != Some(after_id.as_str())
-            || layer.id == after_id
-        {
+        let of = |key: &str| layer.extra.get(key).and_then(Value::as_str) == Some(&after_id);
+        if !(of("cutoutOf") || of("backgroundOf")) || layer.id == after_id {
             continue;
         }
         if layer.layer_type == LayerType::Path {
@@ -2491,6 +2515,13 @@ const DOODLE_KINDS: &[&str] = &[
     "burst",
 ];
 
+/// A point on a ring round the middle of a doodle's box: `turn` in half turns from the right,
+/// `reach` as a share of the box.
+fn on_ring(turn: f64, reach: f64) -> (f64, f64) {
+    let angle = turn * std::f64::consts::PI;
+    (0.5 + reach * angle.cos(), 0.5 + reach * angle.sin())
+}
+
 fn doodle_default_size(kind: &str) -> (f64, f64) {
     match kind {
         "underline" => (360.0, 40.0),
@@ -2504,17 +2535,42 @@ fn doodle_default_size(kind: &str) -> (f64, f64) {
     }
 }
 
-fn build_doodle_path(kind: &str, width: f64, height: f64) -> String {
+/// How far a doodle's `seed` moves its points, as a share of the box.
+const DOODLE_WOBBLE: f64 = 0.02;
+
+/// A doodle's path in a box. `seed` 0 is the even shape; any other number moves its points a
+/// little, the same way each time.
+fn build_doodle_path(kind: &str, seed: u32, width: f64, height: f64) -> String {
     let w = width.max(1.0);
     let h = height.max(1.0);
-    let line_contour = |pts: &[(f64, f64)]| -> Contour {
+    // `round`: one bent line through the points, where the others run straight between them.
+    let contour = |even: &[(f64, f64)], round: bool| -> Contour {
+        let off = |x: f64, y: f64, turn: f64| match seed {
+            0 => 0.0,
+            seed if round => {
+                (x * 5.0 + y * 4.0 + turn + f64::from(seed) * 2.4).sin() * DOODLE_WOBBLE
+            }
+            seed => (x * 12.9 + y * 78.2 + turn + f64::from(seed) * 2.4).sin() * DOODLE_WOBBLE,
+        };
+        let moved = |&(x, y): &(f64, f64)| (x + off(x, y, 0.0), y + off(x, y, 1.7));
+        let pts: Vec<(f64, f64)> = even.iter().map(moved).collect();
         let start = [pts[0].0 * w, pts[0].1 * h];
         let mut segs = Vec::new();
-        for pair in pts.windows(2) {
-            let p0 = kino_geom::Point::new(pair[0].0 * w, pair[0].1 * h);
-            let p1 = kino_geom::Point::new(pair[1].0 * w, pair[1].1 * h);
-            let c1 = p0.lerp(p1, 1.0 / 3.0);
-            let c2 = p0.lerp(p1, 2.0 / 3.0);
+        let at = |i: usize| kino_geom::Point::new(pts[i].0 * w, pts[i].1 * h);
+        // From `p`, a sixth of the way that leads from `behind` to `ahead`.
+        let toward = |p: kino_geom::Point, behind: kino_geom::Point, ahead: kino_geom::Point| {
+            let (x, y) = (ahead.x - behind.x, ahead.y - behind.y);
+            kino_geom::Point::new(p.x + x / 6.0, p.y + y / 6.0)
+        };
+        let last = pts.len() - 1;
+        for i in 0..last {
+            let (p0, p1) = (at(i), at(i + 1));
+            let (c1, c2) = if round {
+                let (before, after) = (at(i.saturating_sub(1)), at((i + 2).min(last)));
+                (toward(p0, before, p1), toward(p1, after, p0))
+            } else {
+                (p0.lerp(p1, 1.0 / 3.0), p0.lerp(p1, 2.0 / 3.0))
+            };
             segs.push(CubicSegment {
                 c1: [c1.x, c1.y],
                 c2: [c2.x, c2.y],
@@ -2528,11 +2584,14 @@ fn build_doodle_path(kind: &str, width: f64, height: f64) -> String {
         }
     };
 
+    let line_contour = |even: &[(f64, f64)]| contour(even, false);
+    let round_contour = |even: &[(f64, f64)]| contour(even, true);
+
     let contours = match kind {
-        "underline" => vec![line_contour(&[(0.02, 0.55), (0.5, 0.45), (0.98, 0.55)])],
+        "underline" => vec![round_contour(&[(0.02, 0.55), (0.5, 0.45), (0.98, 0.55)])],
         "double-underline" => vec![
-            line_contour(&[(0.02, 0.3), (0.5, 0.25), (0.98, 0.3)]),
-            line_contour(&[(0.05, 0.72), (0.5, 0.68), (0.95, 0.72)]),
+            round_contour(&[(0.02, 0.3), (0.5, 0.25), (0.98, 0.3)]),
+            round_contour(&[(0.05, 0.72), (0.5, 0.68), (0.95, 0.72)]),
         ],
         "cross" => vec![
             line_contour(&[(0.05, 0.05), (0.95, 0.95)]),
@@ -2554,17 +2613,58 @@ fn build_doodle_path(kind: &str, width: f64, height: f64) -> String {
             line_contour(&[(0.14, 0.04), (0.04, 0.04), (0.04, 0.96), (0.14, 0.96)]),
             line_contour(&[(0.86, 0.04), (0.96, 0.04), (0.96, 0.96), (0.86, 0.96)]),
         ],
+        "star" => {
+            let tip = |i: usize| on_ring(0.4 * i as f64 - 0.5, 0.48);
+            vec![line_contour(&[
+                tip(0),
+                tip(2),
+                tip(4),
+                tip(1),
+                tip(3),
+                tip(0),
+            ])]
+        }
+        "sparkle" => {
+            let point = |i: usize| on_ring(0.25 * i as f64 - 0.5, [0.48, 0.13][i % 2]);
+            vec![line_contour(&(0..=8).map(point).collect::<Vec<_>>())]
+        }
+        "burst" => (0..8)
+            .map(|i| f64::from(i) * 0.25)
+            .map(|turn| line_contour(&[on_ring(turn, 0.28), on_ring(turn, 0.48)]))
+            .collect(),
+        "scribble" => {
+            let side = |i: usize| (0.04 + 0.92 * i as f64 / 12.0, [0.9, 0.1][i % 2]);
+            vec![line_contour(&(0..=12).map(side).collect::<Vec<_>>())]
+        }
+        "spiral" => {
+            let turn = |i: usize| on_ring(i as f64 / 12.0, 0.48 * i as f64 / 36.0);
+            vec![round_contour(&(0..=36).map(turn).collect::<Vec<_>>())]
+        }
         _ => {
-            // Smooth closed-ish loop around the box (circle, burst, star, sparkle, scribble, spiral).
+            // A circle that runs a little past its start.
             let mut pts = Vec::with_capacity(17);
             for i in 0..=16 {
                 let theta = -2.1 + (std::f64::consts::TAU + 0.4) * (i as f64 / 16.0);
                 pts.push((0.5 + 0.46 * theta.cos(), 0.5 + 0.46 * theta.sin()));
             }
-            vec![line_contour(&pts)]
+            vec![round_contour(&pts)]
         }
     };
     serialize_path(&contours).unwrap_or_default()
+}
+
+/// A line color that shows on a scene's background: white, or near black on a light one.
+fn ink_on(background: &Paint) -> &'static str {
+    let ground = match background {
+        Paint::Solid(color) => color.as_str(),
+        Paint::Gradient(gradient) => gradient.stops.first().map_or("", |stop| &stop.color),
+    };
+    let against = |ink| contrast_ratio(ink, ground).unwrap_or(0.0);
+    if against("#111111") > against("#FFFFFF") {
+        "#111111"
+    } else {
+        "#FFFFFF"
+    }
 }
 
 /// Expand `doodle` shorthand in `add_layer` / `update_layer` properties.
@@ -2579,6 +2679,17 @@ pub fn with_doodle(
     };
     if doodle_val.is_null() || doodle_val == Value::Bool(false) {
         return Ok(rest);
+    }
+    const DOODLE_FIELDS: [&str; 4] = ["kind", "around", "pad", "seed"];
+    if let Some(other) = doodle_val.as_object().and_then(|given| {
+        given
+            .keys()
+            .find(|key| !DOODLE_FIELDS.contains(&key.as_str()))
+    }) {
+        return Err(OpsError::Operation(format!(
+            "doodle has no {other}; it takes {}. The line's width and color are strokeWidth and stroke beside it.",
+            DOODLE_FIELDS.join(", ")
+        )));
     }
     let (kind, seed, pad, around) = if let Some(s) = doodle_val.as_str() {
         (s.to_string(), 0u32, 16.0, None)
@@ -2642,7 +2753,7 @@ pub fn with_doodle(
         (None, None, w, h)
     };
 
-    let path = build_doodle_path(&kind, w, h);
+    let path = build_doodle_path(&kind, seed, w, h);
     if let Some(x) = x_opt {
         rest.insert("x".to_string(), Value::from(x));
     }
@@ -2655,8 +2766,15 @@ pub fn with_doodle(
     if layer.is_none() {
         rest.entry("fillEnabled".to_string())
             .or_insert(Value::Bool(false));
+        // A doodle is only its line, so a color means the line's.
+        let filled = rest.get("fillEnabled") == Some(&Value::Bool(true));
+        let color = if filled { None } else { rest.remove("fill") };
         rest.entry("stroke".to_string())
-            .or_insert_with(|| Value::String("#111111".to_string()));
+            .or_insert_with(|| color.unwrap_or_else(|| Value::from(ink_on(&scene.background))));
+    }
+    if layer.is_none_or(|drawn| drawn.stroke_width <= 0.0) {
+        rest.entry("strokeWidth".to_string())
+            .or_insert_with(|| Value::from((w.min(h) * 0.04).round().clamp(4.0, 12.0)));
     }
     rest.insert(
         "doodleFrom".to_string(),
@@ -2699,34 +2817,32 @@ pub fn extract_focus_anchor(layer: &Layer) -> Option<(f64, f64)> {
             return Some((x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)));
         }
     }
-    if let Some(boxes) = layer.extra.get("subjectBoxes").and_then(Value::as_array) {
-        for entry in boxes {
-            let Some(obj) = entry.as_object() else {
-                continue;
-            };
-            let x = obj.get("x").and_then(Value::as_f64);
-            let y = obj.get("y").and_then(Value::as_f64);
-            let w = obj
-                .get("w")
-                .or_else(|| obj.get("width"))
-                .and_then(Value::as_f64);
-            let h = obj
-                .get("h")
-                .or_else(|| obj.get("height"))
-                .and_then(Value::as_f64);
-            if let (Some(x), Some(y), Some(w), Some(h)) = (x, y, w, h)
-                && x.is_finite()
-                && y.is_finite()
-                && w.is_finite()
-                && h.is_finite()
-                && w > 0.0
-                && h > 0.0
-            {
-                return Some(((x + w * 0.5).clamp(0.0, 1.0), (y + h * 0.5).clamp(0.0, 1.0)));
-            }
-        }
+    // `mark_subject` keeps boxes in % of the picture at seconds of the file: the middle of what the
+    // boxes of the stretch this layer plays hold together.
+    let set = layer.extra.get("subjectBoxes")?;
+    if set["src"].as_str() != Some(&layer.src) {
+        return None;
     }
-    None
+    let [from, to] = [0.0, layer.media_duration]
+        .map(|into| media_frame_state(layer, layer.media_start + into).source_time);
+    let mut held: Option<[f64; 4]> = None;
+    for entry in set["boxes"].as_array()? {
+        let [x, y, w, h] = [0, 1, 2, 3].map(|side| entry["box"][side].as_f64());
+        let (Some(at), Some(x), Some(y), Some(w), Some(h)) = (entry["at"].as_f64(), x, y, w, h)
+        else {
+            continue;
+        };
+        if layer.layer_type == LayerType::Video && !(from - 0.25..=to + 0.25).contains(&at) {
+            continue;
+        }
+        let [x0, y0, x1, y1] = held.unwrap_or([x, y, x + w, y + h]);
+        held = Some([x0.min(x), y0.min(y), x1.max(x + w), y1.max(y + h)]);
+    }
+    let [x0, y0, x1, y1] = held?;
+    Some((
+        ((x0 + x1) / 200.0).clamp(0.0, 1.0),
+        ((y0 + y1) / 200.0).clamp(0.0, 1.0),
+    ))
 }
 
 /// Layout a video or image layer as a full-frame focal cover inside the scene frame.

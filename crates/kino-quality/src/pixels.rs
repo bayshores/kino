@@ -1,6 +1,6 @@
-//! Pluggable `FrameProvider` trait and all 13 pixel-based quality rule analyzers.
+//! Pluggable `FrameProvider` trait and all 16 pixel-based quality rule analyzers.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Mutex;
 
 use kino_anim::media_frame_state;
@@ -11,10 +11,12 @@ use crate::check_view::{
     CheckView, ViewItem, area, box_at, contrast_of, fill_colors_at, hex_rgba, intersection,
     luminance, overlap_area, paint_colors, round_box, runs, sec,
 };
+use crate::flashing::{Cells, flashes_in};
+use crate::programs::{ProgramFacts, ProgramTime, SLOW_FRAME_MS, letters_near, touching};
 use crate::techniques::{covered_at, techniques_used, transitions};
 use crate::types::{
-    CheckContext, Finding, FixSpec, QualityError, Rect, ReferenceFingerprint, ScriptIssue,
-    Severity, TextEntrances,
+    CheckContext, Finding, FixSpec, QualityError, Rect, ReferenceFingerprint, ReferenceSpec,
+    ScriptIssue, Severity, TextEntrances,
 };
 
 /// Rendered RGBA frame buffer passed to pixel quality analyzers.
@@ -73,9 +75,15 @@ pub struct RenderFrameRequest {
     pub solo: Option<Vec<String>>,
     pub background: Option<String>,
     pub no_grain: bool,
+    /// Animation ids of effects left out of the picture.
+    pub skip_effects: Vec<String>,
+    /// Text layers whose letters are left out while their effects still run.
+    pub blank_text: Vec<String>,
+    /// Animation ids of programs that paint the pixels whose loops ran out of turns magenta.
+    pub show_cut: Vec<String>,
 }
 
-/// Pluggable frame renderer trait for the 13 pixel quality rules.
+/// Pluggable frame renderer trait for the 15 pixel quality rules.
 ///
 /// Phase 4's `kino-render-gpu` implements this directly, and tests pass synthetic `RgbaFrame` providers.
 pub trait FrameProvider: Send + Sync {
@@ -94,6 +102,11 @@ pub trait FrameProvider: Send + Sync {
         req: &RenderFrameRequest,
     ) -> Result<RgbaFrame, QualityError> {
         self.render_rgba(scene_id, time, req.width, req.height)
+    }
+
+    /// What each GPU program cost in the frame drawn last, where the GPU can tell.
+    fn program_times(&self) -> Vec<ProgramTime> {
+        Vec::new()
     }
 }
 
@@ -129,7 +142,7 @@ impl<'a> CachedFrameProvider<'a> {
             })
             .unwrap_or_default();
         let key = format!(
-            "{}|{}x{}|{}|{}|{}|{}|{:.4}",
+            "{}|{}x{}|{}|{}|{}|{}|{}|{}|{}|{:.4}",
             scene_id,
             req.width,
             req.height,
@@ -137,6 +150,9 @@ impl<'a> CachedFrameProvider<'a> {
             solo_key,
             req.background.as_deref().unwrap_or(""),
             req.no_grain,
+            req.skip_effects.join(","),
+            req.blank_text.join(","),
+            req.show_cut.join(","),
             time
         );
         if let Ok(guard) = self.cache.lock()
@@ -162,7 +178,7 @@ impl<'a> CachedFrameProvider<'a> {
     }
 }
 
-fn scaled_dims(view: &CheckView, max_width: u32) -> (u32, u32) {
+pub(crate) fn scaled_dims(view: &CheckView, max_width: u32) -> (u32, u32) {
     let w = (view.width.round() as u32).min(max_width).max(2);
     let h = ((w as f64 * view.height / view.width.max(1.0)).round() as u32).max(2);
     (w, h)
@@ -757,10 +773,12 @@ pub fn check_contrast(
     }
 
     let mut runs_of: HashMap<&str, Vec<crate::types::SampleRun>> = HashMap::new();
-    let mut wanted: HashMap<&str, Vec<usize>> = HashMap::new();
+    // In a set order, so the same scene is always read at the same moments.
+    let mut wanted: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    let last_shown = view.last_shown(ctx.output_fps);
     for &item in &texts {
         let readable: Vec<bool> = (0..view.times.len())
-            .map(|i| view.readable_at(item, i))
+            .map(|i| i <= last_shown && view.readable_at(item, i))
             .collect();
         let alphas: Vec<f64> = (0..view.times.len())
             .map(|i| {
@@ -851,17 +869,28 @@ pub fn check_contrast(
             view.scale_of(),
         );
         let picks = &wanted[item.id.as_str()];
+        // Under a program the declared color says nothing: the drawn letters are measured.
+        let programmed = |idx: usize| view.programs.is_some() && touching(view, item, idx);
+        let (drawn, picks): (Vec<usize>, Vec<usize>) = picks
+            .iter()
+            .copied()
+            .filter(|idx| view.inside_share(box_at(item, *idx)) >= 0.5)
+            // Under a layer that fills the frame it is only judged if it still shows.
+            .filter(|&idx| {
+                programmed(idx)
+                    || !crate::seen::buried(view, item, idx)
+                    || drawn_contrast(view, provider, item, &req.hide, idx)
+                        .is_some_and(|seen| seen.is_some())
+            })
+            .partition(|&idx| programmed(idx));
         let halo = halo_of(item, view.drawn_size(item));
 
         let mut measured_list: Vec<(usize, f64, String, Vec<[u8; 3]>)> = Vec::new();
-        for &idx in picks {
+        for &idx in &picks {
             let Some(frame) = frame_map.get(&idx) else {
                 continue;
             };
             let b = box_at(item, idx);
-            if view.inside_share(b) < 0.5 {
-                continue;
-            }
             let mut behind = pixels_behind(frame, b, view.width);
             if let Some((rgb, a)) = halo {
                 for px in &mut behind {
@@ -887,6 +916,22 @@ pub fn check_contrast(
             .iter()
             .filter(|e| e.1 < required - 1e-9)
             .collect();
+        let shown = &runs_of[item.id.as_str()];
+        if !drawn.is_empty() {
+            let plain = !measured_list.is_empty() && failing.is_empty();
+            findings.extend(program_text_contrast(
+                view,
+                ctx,
+                provider,
+                &ProgramText {
+                    item,
+                    hide: &req.hide,
+                    runs: shown,
+                    required,
+                    reads_at: &|idx| (!programmed(idx)).then_some(plain),
+                },
+            ));
+        }
         if failing.is_empty() {
             continue;
         }
@@ -895,7 +940,6 @@ pub fn check_contrast(
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .copied()
             .unwrap();
-        let shown = &runs_of[item.id.as_str()];
         let longest_len = shown.iter().map(|r| r.length).max().unwrap_or(0);
         let fail_duration = if failing.len() == 1 && measured_list.len() > 1 {
             1.0 / view.fps
@@ -946,15 +990,358 @@ pub fn check_contrast(
     findings
 }
 
+/// Letters are drawn about this many pixels tall to measure them.
+const INK_SIZE: f64 = 40.0;
+const INK_MAX_WIDTH: f64 = 1920.0;
+/// A channel this many levels off the picture without the text is ink.
+const INK_LEVELS: u8 = 12;
+
+fn inks(a: [u8; 4], b: [u8; 4], levels: u8) -> bool {
+    (0..3).any(|c| a[c].abs_diff(b[c]) > levels)
+}
+
+/// Pixels of `mask` with ink on all four sides: the middle of the strokes, without their soft edge.
+fn stroke_middles(mask: &[bool], width: usize) -> Vec<usize> {
+    let ink = |at: Option<usize>| at.and_then(|at| mask.get(at)).copied().unwrap_or(false);
+    let inner: Vec<usize> = (0..mask.len())
+        .filter(|&at| {
+            ink(Some(at))
+                && ink(at.checked_sub(1))
+                && ink(Some(at + 1))
+                && ink(at.checked_sub(width))
+                && ink(Some(at + width))
+        })
+        .collect();
+    if inner.is_empty() {
+        (0..mask.len()).filter(|&at| mask[at]).collect()
+    } else {
+        inner
+    }
+}
+
+/// Under this share of the letters' own area, a program shows too little of them to read.
+const SEEN_SHARE: f64 = 0.1;
+/// Moments measured of one text under a program, at most.
+const PROGRAM_MOMENTS: usize = 16;
+
+/// The contrast of one text as a program draws it at one sample: `Some(None)` when its letters are
+/// not in the picture then, and `None` when a frame did not draw.
+///
+/// The letters are where the picture changes when they are left out and the program still runs, so
+/// it does not matter whether the program moves, bends, squashes, splits or recolors them, or
+/// paints a field of its own behind them.
+fn drawn_contrast(
+    view: &CheckView,
+    provider: &CachedFrameProvider<'_>,
+    item: &ViewItem,
+    hide: &[String],
+    idx: usize,
+) -> Option<Option<f64>> {
+    let grow = INK_SIZE / view.drawn_size(item).max(1.0);
+    let width = (view.width * grow).clamp(f64::from(CONTRAST_WIDTH), INK_MAX_WIDTH);
+    let (width, height) = scaled_dims(view, width as u32);
+    let time = view.times[idx];
+    let draw =
+        |request: RenderFrameRequest| provider.render_once(&view.scene_id, time, &request).ok();
+    let request = |hide: Vec<String>| RenderFrameRequest {
+        width,
+        height,
+        hide,
+        no_grain: true,
+        ..RenderFrameRequest::default()
+    };
+    let others: Vec<String> = hide.iter().filter(|id| **id != item.id).cloned().collect();
+    let with = draw(request(others.clone()))?;
+    let without = draw(RenderFrameRequest {
+        blank_text: vec![item.id.clone()],
+        ..request(others)
+    })?;
+    let pixel = |frame: &RgbaFrame, at: usize| {
+        frame.pixel(at as u32 % frame.width, at as u32 / frame.width)
+    };
+    let count = (width * height) as usize;
+    let ink: Vec<bool> = (0..count)
+        .map(|at| inks(pixel(&with, at), pixel(&without, at), INK_LEVELS))
+        .collect();
+    if !ink.contains(&true) {
+        return Some(None);
+    }
+
+    // How much ink the letters are: drawn without any program, on a ground they cannot blend into.
+    let colors: Vec<[u8; 4]> = fill_colors_at(item, idx)
+        .iter()
+        .filter_map(|color| hex_rgba(color))
+        .collect();
+    let light = colors
+        .iter()
+        .map(|c| luminance([c[0], c[1], c[2]]))
+        .fold(0.0, f64::max);
+    let ground = if light > 0.3 { "#000000" } else { "#ffffff" };
+    let plain = draw(RenderFrameRequest {
+        solo: Some(vec![item.id.clone()]),
+        background: Some(ground.to_string()),
+        skip_effects: crate::programs::ids(view),
+        ..request(Vec::new())
+    })?;
+    let letters: Vec<bool> = (0..count)
+        .map(|at| {
+            let p = pixel(&plain, at);
+            colors.iter().any(|color| !inks(p, *color, 48))
+        })
+        .collect();
+    let letters = stroke_middles(&letters, width as usize).len();
+
+    let light_at = |frame: &RgbaFrame, at: usize| {
+        let p = pixel(frame, at);
+        luminance([p[0], p[1], p[2]])
+    };
+    let middles = stroke_middles(&ink, width as usize);
+    if letters == 0 || (middles.len() as f64) < SEEN_SHARE * letters as f64 {
+        return Some(None);
+    }
+    // Echoes, trails and dust are ink beyond the letters' own area: the strongest ink is the
+    // letters, and three quarters of it has to stand out.
+    let most_stand_out = |mut ratios: Vec<f64>| {
+        ratios.sort_by(|a, b| b.total_cmp(a));
+        ratios.truncate(letters);
+        ratios.get(ratios.len() * 3 / 4).copied()
+    };
+    let lights: Vec<f64> = (0..count).map(|at| light_at(&with, at)).collect();
+    let behind = most_stand_out(
+        middles
+            .iter()
+            .map(|&at| contrast_of(lights[at], light_at(&without, at)))
+            .collect(),
+    );
+    // Letters that light the ground under them hide their own light: the eye sets them against
+    // the picture around them.
+    let around = light_around(&lights, &ink, width as usize, INK_SIZE as usize / 3);
+    let beside = most_stand_out(
+        middles
+            .iter()
+            .filter_map(|&at| Some(contrast_of(lights[at], around(at)?)))
+            .collect(),
+    );
+    Some(behind.map(|ratio| beside.map_or(ratio, |other| ratio.max(other))))
+}
+
+/// The mean light of the picture beside a pixel, within `reach` pixels and without the ink;
+/// `None` where everything near is ink.
+pub(crate) fn light_around(
+    lights: &[f64],
+    ink: &[bool],
+    width: usize,
+    reach: usize,
+) -> impl Fn(usize) -> Option<f64> {
+    // Sums over the rectangle from the corner, so every pixel costs the same whatever the reach.
+    let (stride, height) = (width + 1, lights.len() / width);
+    let mut sums = vec![(0.0f64, 0.0f64); stride * (height + 1)];
+    for y in 0..height {
+        let mut row = (0.0, 0.0);
+        for x in 0..width {
+            let at = y * width + x;
+            if !ink[at] {
+                row = (row.0 + lights[at], row.1 + 1.0);
+            }
+            let above = sums[y * stride + x + 1];
+            sums[(y + 1) * stride + x + 1] = (above.0 + row.0, above.1 + row.1);
+        }
+    }
+    move |at| {
+        let (x, y) = (at % width, at / width);
+        let (x0, x1) = (x.saturating_sub(reach), (x + reach + 1).min(width));
+        let (y0, y1) = (y.saturating_sub(reach), (y + reach + 1).min(height));
+        let corner = |x: usize, y: usize| sums[y * stride + x];
+        let (a, b, c, d) = (
+            corner(x1, y1),
+            corner(x0, y1),
+            corner(x1, y0),
+            corner(x0, y0),
+        );
+        let seen = a.1 - b.1 - c.1 + d.1;
+        (seen > 0.5).then(|| (a.0 - b.0 - c.0 + d.0) / seen)
+    }
+}
+
+/// A text a program can recolor, and when it is up.
+struct ProgramText<'a> {
+    item: &'a ViewItem,
+    hide: &'a [String],
+    runs: &'a [crate::types::SampleRun],
+    required: f64,
+    /// Whether the text reads at a sample no program touches, `None` at the others.
+    reads_at: &'a dyn Fn(usize) -> Option<bool>,
+}
+
+/// The contrast finding of a text under a program, judged on the stretches it reads best in: a
+/// program may bring letters in, burn them away or hit them for a moment, as long as they read long
+/// enough.
+fn program_text_contrast(
+    view: &CheckView,
+    ctx: &CheckContext<'_>,
+    provider: &CachedFrameProvider<'_>,
+    text: &ProgramText<'_>,
+) -> Option<Finding> {
+    let ProgramText {
+        item,
+        hide,
+        runs,
+        required,
+        reads_at,
+    } = *text;
+    let mut runs: Vec<_> = runs.to_vec();
+    runs.sort_by_key(|run| std::cmp::Reverse(run.length));
+    runs.truncate(2);
+    let longest = runs.first()?.length;
+    // As long as reading it takes; a text up for less (reading_time's finding) has to be clear
+    // for half of its time.
+    let words = item.text.as_deref().unwrap_or_default();
+    let reading = (crate::rules::typography::seconds_to_read(words) * view.fps).ceil() as usize;
+    let need = reading.min(longest.div_ceil(2)).max(1);
+    let step = (need / 2).max(longest.div_ceil(PROGRAM_MOMENTS)).max(1);
+
+    let mut seen: Vec<(usize, Option<f64>)> = Vec::new();
+    let mut clear_at = |idx: usize| {
+        if let Some(clear) = reads_at(idx) {
+            return clear;
+        }
+        let known = seen
+            .iter()
+            .find(|(at, _)| *at == idx)
+            .map(|(_, ratio)| *ratio);
+        let ratio = known.or_else(|| {
+            let ratio = drawn_contrast(view, provider, item, hide, idx)?;
+            seen.push((idx, ratio));
+            Some(ratio)
+        });
+        ratio
+            .flatten()
+            .is_some_and(|ratio| ratio >= required - 1e-9)
+    };
+    // A word that comes back is read on, so its clear stretches add up; a blink reads nothing.
+    let blink = 0.2 * view.fps;
+    let mut clear = 0usize;
+    for run in &runs {
+        let moments: Vec<usize> = (run.from..=run.to)
+            .step_by(step)
+            .filter(|&idx| view.inside_share(box_at(item, idx)) >= 0.5)
+            .collect();
+        // From the middle out, so a text that reads all along is settled in a few frames.
+        let middle = usize::midpoint(run.from, run.to);
+        let mut order = moments.clone();
+        order.sort_by_key(|idx| idx.abs_diff(middle));
+        let mut reads: Vec<usize> = Vec::new();
+        for idx in order {
+            if clear_at(idx) {
+                reads.push(idx);
+                let longest = clear_stretches(&moments, &reads).map(|(from, to)| to - from);
+                if longest.max().is_some_and(|longest| longest >= need) {
+                    return None;
+                }
+            }
+        }
+        // Then how far each clear stretch really goes on, between the moments around it.
+        let fine = (step / 4).max(1);
+        for (first, last) in clear_stretches(&moments, &reads) {
+            let (mut from, mut to) = (first, last);
+            while from >= run.from + fine && first - from < step && clear_at(from - fine) {
+                from -= fine;
+            }
+            while to + fine <= run.to && to - last < step && clear_at(to + fine) {
+                to += fine;
+            }
+            if (to - from + fine) as f64 >= blink {
+                clear += to - from + fine;
+            }
+        }
+        if clear + fine > need {
+            return None;
+        }
+    }
+    let ratios = seen
+        .iter()
+        .filter_map(|(idx, ratio)| Some((*idx, (*ratio)?)));
+    let name = ctx.format_item_name(Some(&item.name));
+    let two = |ratio: f64| (ratio * 100.0).round() / 100.0;
+    let mut hint = "Change the program's colors where the letters are, or the picture behind them, until the text stands out.";
+    let (idx, message, measured) = match ratios.max_by(|a, b| a.1.total_cmp(&b.1)) {
+        // Drawn only for a program to read, which shows nothing of it as text.
+        None if crate::seen::feeds_a_program(view, item) => return None,
+        None => (
+            seen.first()?.0,
+            format!(
+                "{name} is not seen under the program at any of {} readable moments",
+                seen.len()
+            ),
+            "not seen".to_string(),
+        ),
+        Some((idx, ratio)) if ratio < required => (
+            idx,
+            format!(
+                "{name} as its program draws it has {}:1 contrast at best with what is behind it, at {}s",
+                two(ratio),
+                sec(view.times[idx])
+            ),
+            format!("{}:1", two(ratio)),
+        ),
+        Some(_) => {
+            // Its worst moment is the one to look at.
+            let low = |ratio: Option<f64>| ratio.unwrap_or(1.0);
+            let (idx, ratio) = *seen.iter().min_by(|a, b| low(a.1).total_cmp(&low(b.1)))?;
+            let frames = |samples: usize| sec(samples as f64 / view.fps);
+            let at = sec(view.times[idx]);
+            let worst = ratio.map_or_else(
+                || format!("not seen at {at}s"),
+                |ratio| format!("{}:1 at {at}s", two(ratio)),
+            );
+            hint = "Keep the words readable in the program for longer, or shorten them.";
+            (
+                idx,
+                format!(
+                    "{name} as its program draws it can be read for {}s in all and takes {}s to read ({worst})",
+                    frames(clear),
+                    frames(need)
+                ),
+                worst,
+            )
+        }
+    };
+    Some(
+        Finding::new(
+            "contrast",
+            Severity::Error,
+            format!("{message}; it needs {required}:1."),
+        )
+        .with_item(&item.id)
+        .with_time(sec(view.times[idx]))
+        .with_bbox(round_box(box_at(item, idx)))
+        .with_measured(measured, format!("{required}:1"))
+        .with_fix(FixSpec::hint(hint)),
+    )
+}
+
+/// The first and last of each unbroken row of clear `reads` among the measured `moments`.
+fn clear_stretches(moments: &[usize], reads: &[usize]) -> impl Iterator<Item = (usize, usize)> {
+    moments
+        .split(|idx| !reads.contains(idx))
+        .filter_map(|row| Some((*row.first()?, *row.last()?)))
+}
+
 // ============================================================================
 // 2. flashing
 // ============================================================================
 
-const FLASH_WIDTH: u32 = 96;
-const FLASH_FRAMES: usize = 90;
+/// Tiny pictures say where to look; [`FLASH_FINE`] is wide enough for moving texture to average out.
+pub(crate) const FLASH_WIDTH: u32 = 96;
+pub(crate) const FLASH_FINE: u32 = 384;
+/// Frames read where the layers' own numbers point to flashing: 40 s at 30 fps.
+const FLASH_FRAMES: usize = 1200;
+/// Layers left out one by one to find the one that flashes.
+const FLASH_SUSPECTS: usize = 8;
 const FLASH_STEP: f64 = 0.1;
+/// Layers under this share of the frame are too small to flash dangerously.
 const FLASH_AREA: f64 = 0.028;
-const MAX_FLASHES: usize = 3;
+pub(crate) const MAX_FLASHES: usize = 3;
 
 /// Counts opposite luminance transitions of `>= 0.10` where the darker side is `< 0.80` (WCAG 2.3.1).
 pub fn luminance_transitions(values: &[f64]) -> Vec<usize> {
@@ -998,17 +1385,126 @@ pub fn luminance_transitions(values: &[f64]) -> Vec<usize> {
     found
 }
 
-fn most_in_one_second(indexes: &[usize], fps: f64) -> usize {
-    let mut best = 0usize;
-    let span = fps;
-    for first in 0..indexes.len() {
-        let mut last = first;
-        while last + 1 < indexes.len() && (indexes[last + 1] - indexes[first]) as f64 <= span {
-            last += 1;
-        }
-        best = best.max(last - first + 1);
+/// One stretch where the picture flashes, in seconds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlashSpan {
+    /// The layer that flashes, or the shots whose quick cuts do, in order.
+    pub item_ids: Vec<String>,
+    /// Several layers make it by cutting from one to the next.
+    pub cuts: bool,
+    pub from: f64,
+    pub to: f64,
+    /// Where its worst second starts.
+    pub second: f64,
+    /// The most flashes any part makes in that second.
+    pub worst: usize,
+    /// The share of the picture that flashes in it.
+    pub share: f64,
+    /// The box around that part, as shares of the picture: left, top, right, bottom.
+    pub place: [f64; 4],
+}
+
+impl FlashSpan {
+    /// The worst second and where, such as `12% of the frame (x 0-640, y 0-360) from 3.2s`.
+    fn told(&self, view: &CheckView) -> String {
+        let [left, top, right, bottom] = self.place;
+        let share = (self.share * 100.0).round();
+        let place = if share >= 95.0 {
+            String::new()
+        } else {
+            format!(
+                " (x {:.0}-{:.0}, y {:.0}-{:.0})",
+                left * view.width,
+                right * view.width,
+                top * view.height,
+                bottom * view.height
+            )
+        };
+        format!("{share}% of the frame{place} from {}s", sec(self.second))
     }
-    best
+}
+
+/// Spans named in one finding; the rest are counted.
+const FLASH_SPANS: usize = 12;
+/// Shots named for one span of quick cuts.
+const FLASH_NAMED: usize = 6;
+
+/// Every flashing span of the scene in one finding, so one round of fixes can end them all.
+fn flash_finding(view: &CheckView, spans: &[FlashSpan]) -> Option<Finding> {
+    let (first, rest) = spans.split_first()?;
+    let worst = spans.iter().max_by(|a, b| {
+        a.worst
+            .cmp(&b.worst)
+            .then_with(|| a.share.total_cmp(&b.share))
+    })?;
+    let made_by = |span: &FlashSpan| {
+        let name = |id: &String| {
+            (view.item_by_id(id)).map_or_else(|| id.clone(), |item| item.name.clone())
+        };
+        let named: Vec<String> = (span.item_ids.iter().take(FLASH_NAMED))
+            .map(|id| format!("\"{}\"", name(id)))
+            .collect();
+        let more = match span.item_ids.len().saturating_sub(FLASH_NAMED) {
+            0 => String::new(),
+            more => format!(" +{more}"),
+        };
+        match named.as_slice() {
+            [one] => one.clone(),
+            _ if span.cuts => format!("quick cuts between {}{more}", named.join(", ")),
+            _ => format!("{}{more} together", named.join(", ")),
+        }
+    };
+    let message = if rest.is_empty() {
+        format!(
+            "The picture flashes {} times a second over {}, made by {}; more than 3 a second can trigger seizures.",
+            first.worst,
+            first.told(view),
+            made_by(first)
+        )
+    } else {
+        let mut told: Vec<String> = spans
+            .iter()
+            .take(FLASH_SPANS)
+            .map(|s| {
+                let (from, to) = (sec(s.from), sec(s.to));
+                format!("{from}-{to} s {} {} times", made_by(s), s.worst)
+            })
+            .collect();
+        if spans.len() > FLASH_SPANS {
+            told.push(format!("+{} more", spans.len() - FLASH_SPANS));
+        }
+        format!(
+            "The picture flashes more than 3 times a second, which can trigger seizures, in {} spans (the most a second in each): {}. Worst: {}.",
+            spans.len(),
+            told.join(", "),
+            worst.told(view)
+        )
+    };
+    let mut items: Vec<String> = Vec::new();
+    for id in spans.iter().flat_map(|span| &span.item_ids) {
+        if !items.contains(id) {
+            items.push(id.clone());
+        }
+    }
+    let end = spans.iter().map(|s| s.to).fold(first.to, f64::max);
+    let mut finding = Finding::new("flashing", Severity::Error, message)
+        .with_span(sec(first.from), sec(end))
+        .with_measured(
+            format!("{} flashes a second", worst.worst),
+            format!(
+                "at most {MAX_FLASHES} a second over a quarter of any 341x256 px block (frame at 1024x768)"
+            ),
+        )
+        .with_fix(FixSpec::hint(
+            "Slow the flicker or the cuts to 3 or fewer flashes a second, make the flashing area smaller, or bring the shots' brightness closer.",
+        ));
+    // Several layers: the finding is the scene's, and a waiver on the scene or on each covers it.
+    finding = if items.len() == 1 {
+        finding.with_item(&items[0])
+    } else {
+        finding.with_items(items)
+    };
+    Some(finding)
 }
 
 pub fn check_flashing(
@@ -1016,10 +1512,33 @@ pub fn check_flashing(
     _ctx: &CheckContext<'_>,
     provider: &CachedFrameProvider<'_>,
 ) -> Vec<Finding> {
-    let frame_a = view.frame_area();
-    let mut windows: Vec<(usize, usize, String)> = Vec::new();
-    let mut merged: BTreeMap<usize, String> = BTreeMap::new();
+    let mut spans = data_flashing(view, provider);
+    // A program's flashing shows only in its pictures, which are measured already.
+    let drawn = view.programs.as_ref().map(|report| &report.flashes);
+    for flash in drawn.into_iter().flatten() {
+        if !spans.iter().any(|s| s.from < flash.to && s.to > flash.from) {
+            spans.push(flash.clone());
+        }
+    }
+    spans.sort_by(|a, b| a.from.total_cmp(&b.from));
+    flash_finding(view, &spans).into_iter().collect()
+}
 
+/// A layer whose own timing can make the picture flash.
+struct Flicker<'a> {
+    item: &'a ViewItem,
+    /// The samples it comes, goes or changes strength at.
+    changes: Vec<usize>,
+}
+
+/// Where layers change often enough to flash, in samples: every stretch with more than twice
+/// [`MAX_FLASHES`] changes in a second, whichever layers make them, and every flickering one.
+fn flash_windows<'a>(view: &'a CheckView) -> (Vec<(usize, usize)>, Vec<Flicker<'a>>) {
+    let frame_a = view.frame_area();
+    let end = view.times.len().saturating_sub(1);
+    let mut windows: Vec<(usize, usize)> = Vec::new();
+    let mut changes: BTreeSet<usize> = BTreeSet::new();
+    let mut flickers = Vec::new();
     for item in &view.items {
         if item.is_mask || item.kind == "group" {
             continue;
@@ -1029,152 +1548,151 @@ pub fn check_flashing(
                 && area(box_at(item, idx)) * view.inside_share(box_at(item, idx))
                     >= FLASH_AREA * frame_a
         };
-        if !(0..view.times.len()).any(big) {
-            continue;
-        }
-        if !matches!(item.kind.as_str(), "video" | "image") {
-            let masked_op: Vec<f64> = (0..view.times.len())
-                .map(|i| {
-                    if big(i) {
-                        item.samples.opacity[i] as f64
-                    } else {
-                        0.0
-                    }
-                })
-                .collect();
-            for idx in luminance_transitions(&masked_op) {
-                merged.entry(idx).or_insert_with(|| item.id.clone());
-            }
-        }
-        if let (Some(fhz), Some(fstr)) = (&item.samples.flicker_hz, &item.samples.flicker) {
-            let tw: Vec<usize> = (0..view.times.len())
-                .filter(|&i| fhz[i] as usize > MAX_FLASHES && big(i))
-                .collect();
-            if !tw.is_empty() {
-                let peak = *tw
-                    .iter()
-                    .max_by(|&&a, &&b| fstr[a].total_cmp(&fstr[b]))
-                    .unwrap();
-                let fps_i = view.fps.round() as usize;
-                let from = peak.saturating_sub(fps_i / 2).max(tw[0]);
-                let to = (from + fps_i).min(*tw.last().unwrap());
-                windows.push((from, to, item.id.clone()));
-            }
-        }
-        let op_series: Vec<f64> = item.samples.opacity.iter().map(|&v| v as f64).collect();
-        let changes = luminance_transitions(&op_series);
-        if most_in_one_second(&changes, view.fps) > 2 * MAX_FLASHES {
-            windows.push((
-                changes[0].saturating_sub(1),
-                (*changes.last().unwrap() + 1).min(view.times.len().saturating_sub(1)),
-                item.id.clone(),
-            ));
-        }
-    }
-
-    let change_keys: Vec<usize> = merged.keys().copied().collect();
-    let mut i = 0;
-    while i + 2 * MAX_FLASHES < change_keys.len() {
-        let last = i + 2 * MAX_FLASHES;
-        if (change_keys[last] - change_keys[i]) as f64 <= view.fps {
-            let mut end = last;
-            while end + 1 < change_keys.len()
-                && (change_keys[end + 1] - change_keys[i]) as f64 <= view.fps
-            {
-                end += 1;
-            }
-            let from = change_keys[i].saturating_sub(1);
-            let to = (change_keys[end] + 1).min(view.times.len().saturating_sub(1));
-            if !windows.iter().any(|w| w.0 <= from && w.1 >= to) {
-                windows.push((from, to, merged[&change_keys[i]].clone()));
-            }
-            i = end + 1;
-        } else {
-            i += 1;
-        }
-    }
-
-    if windows.is_empty() {
-        return Vec::new();
-    }
-
-    let mut indexes = Vec::new();
-    for &(from, to, _) in &windows {
-        for idx in from..=to {
-            if indexes.len() >= FLASH_FRAMES {
-                break;
-            }
-            if !indexes.contains(&idx) {
-                indexes.push(idx);
-            }
-        }
-    }
-    indexes.sort_unstable();
-    let (w, h) = scaled_dims(view, FLASH_WIDTH);
-    let req = RenderFrameRequest {
-        width: w,
-        height: h,
-        ..RenderFrameRequest::default()
-    };
-    let frames: Vec<RgbaFrame> = indexes
-        .iter()
-        .filter_map(|&idx| {
-            provider
-                .render_with_options(&view.scene_id, view.times[idx], &req)
-                .ok()
-        })
-        .collect();
-    if frames.len() < 2 {
-        return Vec::new();
-    }
-
-    let fw = frames[0].width;
-    let fh = frames[0].height;
-    let pixel_count = (fw * fh) as usize;
-    let mut flashing_pixels = 0usize;
-    let mut worst = 0usize;
-    let mut values = vec![0.0_f64; frames.len()];
-    for px in 0..pixel_count {
-        let x = px as u32 % fw;
-        let y = px as u32 / fw;
-        for (fi, frame) in frames.iter().enumerate() {
-            let p = frame.pixel(x, y);
-            values[fi] = luminance([p[0], p[1], p[2]]);
-        }
-        let ch: Vec<usize> = luminance_transitions(&values)
-            .into_iter()
-            .map(|pos| indexes[pos])
+        let shown: Vec<f64> = (0..view.times.len())
+            .map(|i| {
+                if big(i) {
+                    f64::from(item.samples.opacity[i])
+                } else {
+                    0.0
+                }
+            })
             .collect();
-        let flashes = most_in_one_second(&ch, view.fps) / 2;
-        worst = worst.max(flashes);
-        if flashes > MAX_FLASHES {
-            flashing_pixels += 1;
+        let mut own = luminance_transitions(&shown);
+        changes.extend(&own);
+        if let Some(hz) = &item.samples.flicker_hz {
+            let fast: Vec<usize> = (0..view.times.len())
+                .filter(|&i| hz[i] as usize > MAX_FLASHES && shown[i] > 0.0)
+                .collect();
+            for run in fast.chunk_by(|a, b| b - a == 1) {
+                windows.push((run[0].saturating_sub(1), run[run.len() - 1]));
+            }
+            own.extend(&fast);
+        }
+        if !own.is_empty() {
+            flickers.push(Flicker { item, changes: own });
         }
     }
-
-    let share = flashing_pixels as f64 / pixel_count.max(1) as f64;
-    if share < FLASH_AREA {
-        return Vec::new();
+    let changes: Vec<usize> = changes.into_iter().collect();
+    for run in changes.windows(2 * MAX_FLASHES + 1) {
+        let last = run[run.len() - 1];
+        if (last - run[0]) as f64 <= view.fps {
+            windows.push((run[0].saturating_sub(1), (last + 1).min(end)));
+        }
     }
-    let first = &windows[0];
-    let pct = (share * 1000.0).round() / 10.0;
-    vec![Finding::new(
-        "flashing",
-        Severity::Error,
-        format!(
-            "The picture flashes {worst} times a second over {pct}% of the frame from {}s; more than 3 a second can trigger seizures.",
-            sec(view.times[first.0])
-        ),
-    )
-    .with_item(&first.2)
-    .with_span(sec(view.times[first.0]), sec(view.times[first.1]))
-    .with_measured(
-        format!("{worst} flashes a second over {pct}% of the frame"),
-        format!("at most {MAX_FLASHES} a second over {}%", (FLASH_AREA * 1000.0).round() / 10.0),
-    )
-    .with_fix(FixSpec::hint(
-        "Slow the flicker to 3 or fewer changes a second, make the flashing area smaller, or lower the brightness change.",
-    ))]
+    windows.sort_unstable();
+    let mut joined: Vec<(usize, usize)> = Vec::new();
+    for (from, to) in windows {
+        match joined.last_mut().filter(|last| from <= last.1 + 1) {
+            Some(last) => last.1 = last.1.max(to),
+            None => joined.push((from, to)),
+        }
+    }
+    (joined, flickers)
+}
+
+/// Flashing the layers' own numbers point to: opacity, flicker and cuts that change too fast.
+/// Whether it flashes, and which layer makes it, is read from the pictures.
+fn data_flashing(view: &CheckView, provider: &CachedFrameProvider<'_>) -> Vec<FlashSpan> {
+    let (windows, flickers) = flash_windows(view);
+    let (width, height) = scaled_dims(view, FLASH_FINE);
+    let light = |indexes: std::ops::RangeInclusive<usize>, hide: &[String]| {
+        let req = RenderFrameRequest {
+            width,
+            height,
+            hide: hide.to_vec(),
+            ..RenderFrameRequest::default()
+        };
+        indexes
+            .filter_map(|idx| {
+                let frame = provider.render_once(&view.scene_id, view.times[idx], &req);
+                frame.ok().map(|frame| (idx, Cells::of(&frame)))
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut spans: Vec<FlashSpan> = Vec::new();
+    let mut room = FLASH_FRAMES;
+    for (from, to) in windows {
+        if room == 0 {
+            break;
+        }
+        let to = to.min(from + room - 1);
+        room -= to + 1 - from;
+        for found in flashes_in(&light(from..=to, &[]), view.fps) {
+            let near = found.second.saturating_sub(1)..=(found.second + view.fps as usize).min(to);
+            let left = |hide: &ViewItem| {
+                flashes_in(
+                    &light(near.clone(), std::slice::from_ref(&hide.id)),
+                    view.fps,
+                )
+                .iter()
+                .map(|flash| flash.share)
+                .fold(0.0, f64::max)
+            };
+            spans.push(FlashSpan {
+                cuts: true,
+                item_ids: flashing_layers(view, &flickers, near.clone(), found.share, &left),
+                from: view.times[found.from.saturating_sub(1)],
+                to: view.times[found.to],
+                second: view.times[found.second.saturating_sub(1)],
+                worst: found.worst,
+                share: found.share,
+                place: found.place,
+            });
+        }
+    }
+    spans
+}
+
+/// The layers that flash in the samples `near`: the one without which most of it is gone
+/// (`left` gives the share that still flashes), else the shots that cut in it.
+fn flashing_layers(
+    view: &CheckView,
+    flickers: &[Flicker<'_>],
+    near: std::ops::RangeInclusive<usize>,
+    share: f64,
+    left: &dyn Fn(&ViewItem) -> f64,
+) -> Vec<String> {
+    let changes = |item: &ViewItem| {
+        (flickers.iter().filter(|flicker| flicker.item.id == item.id))
+            .flat_map(|flicker| &flicker.changes)
+            .filter(|at| near.contains(at))
+            .count()
+    };
+    let seen = |item: &ViewItem| {
+        (near.clone())
+            .filter(|&at| {
+                item.samples.opacity[at] > 0.05
+                    && view.frame_share(view.visible_box_at(item, at)) > 0.0
+                    && !covered_at(view, item, at)
+            })
+            .count()
+    };
+    let mut here: Vec<(&ViewItem, usize, usize)> = (view.items.iter())
+        .filter(|item| !item.is_mask && item.kind != "group" && item.kind != "audio")
+        .map(|item| (item, changes(item), seen(item)))
+        .filter(|(_, _, seen)| *seen > 0)
+        .collect();
+    // Those that change the most themselves first: one of them is nearly always it. A shot that
+    // is up for a part of it only takes its own cuts with it, which says nothing.
+    here.sort_by_key(|(item, changes, _)| (std::cmp::Reverse(*changes), std::cmp::Reverse(item.z)));
+    let half = near.clone().count() / 2;
+    let alone = (here.iter())
+        .filter(|(_, changes, seen)| *changes > 2 * MAX_FLASHES || *seen > half)
+        .take(FLASH_SUSPECTS)
+        .find(|(item, _, _)| left(item) <= share / 2.0);
+    if let Some((item, _, _)) = alone {
+        return vec![item.id.clone()];
+    }
+    let mut cut: Vec<&ViewItem> = (here.iter())
+        .filter(|(_, changes, _)| *changes > 0)
+        .map(|(item, _, _)| *item)
+        .collect();
+    let first = |item: &ViewItem| near.clone().find(|&at| item.samples.opacity[at] > 0.05);
+    cut.sort_by_key(|item| first(item));
+    if cut.is_empty() {
+        cut.extend(here.first().map(|(item, _, _)| *item));
+    }
+    cut.into_iter().map(|item| item.id.clone()).collect()
 }
 
 // ============================================================================
@@ -1185,9 +1703,63 @@ const MOTION_WIDTH: u32 = 64;
 const STEP_LEVELS: f64 = 12.0;
 const STEP_SPAN: f64 = 0.2;
 const DIP_LEVELS: f64 = 8.0;
+/// A picture at most this bright (0-255) is black, with a small light left on at most.
+const BLACK_LEVELS: f64 = 12.0;
 const LARGE_SHARE: f64 = 0.08;
 const POP_CHANGE: f64 = 0.5;
 const POP_TIME: f64 = 0.1;
+
+/// True when one whole shot replaces another within a frame, whatever moves after it (a matching
+/// cut eases its framing back, so it is also read as a zoom).
+fn swaps_at_once(view: &CheckView, change: &crate::techniques::ShotTransition) -> bool {
+    let idx = view.frame_at(change.at);
+    let shown = |id: &str, idx: usize| {
+        view.item_by_id(id)
+            .map_or(0.0, |item| item.samples.opacity[idx])
+    };
+    let before = idx.saturating_sub(1);
+    let after = (idx + 1).min(view.times.len() - 1);
+    shown(&change.from, before) >= 0.95
+        && shown(&change.from, after) <= 0.05
+        && shown(&change.item_id, before) <= 0.05
+        && shown(&change.item_id, after) >= 0.95
+}
+
+/// When one drawn place gives way to the next: most of what stood in a place is gone in one frame
+/// and something else stands there. The next place has its own colors, as after any cut.
+fn place_changes(view: &CheckView) -> Vec<f64> {
+    let standing = |idx: usize| -> Vec<usize> {
+        let stands = |i: &usize| {
+            let item = &view.items[*i];
+            item.in_room && !item.is_mask && item.samples.opacity[idx] >= 0.5
+        };
+        (0..view.items.len()).filter(stands).collect()
+    };
+    let mut before = standing(0);
+    let mut found = Vec::new();
+    for (idx, time) in view.times.iter().enumerate().skip(1) {
+        let now = standing(idx);
+        if now != before {
+            let kept = before.iter().filter(|i| now.contains(i)).count();
+            if !before.is_empty() && kept < now.len() && 5 * kept <= 2 * before.len() {
+                found.push(*time);
+            }
+            before = now;
+        }
+    }
+    found
+}
+
+/// Where a brightness step is looked for: near a transition (with its name, if it has one), or
+/// only across the moments layers pop on or off, as the camera or another layer may change the
+/// light around them.
+struct JumpWindow {
+    from: f64,
+    to: f64,
+    tag: Option<&'static str>,
+    item: String,
+    pops: Vec<(f64, f64)>,
+}
 
 pub fn check_luma_jump(
     view: &CheckView,
@@ -1202,18 +1774,23 @@ pub fn check_luma_jump(
         ..RenderFrameRequest::default()
     };
     let trans = transitions(view);
-    let mut windows: Vec<(f64, f64, Option<&str>, Option<String>)> = Vec::new();
+    let mut windows: Vec<JumpWindow> = Vec::new();
+    let in_room = |id: &str| view.item_by_id(id).is_some_and(|item| item.in_room);
 
     for tr in &trans {
-        if matches!(tr.tag, Some("fade-black" | "flash" | "cut")) {
+        // Between two places the camera makes the transition: what pops there is looked at below.
+        if matches!(tr.tag, Some("fade-black" | "flash" | "cut"))
+            || (tr.tag.is_none() && in_room(&tr.from) && in_room(&tr.item_id))
+        {
             continue;
         }
-        windows.push((
-            (tr.at - 0.45).max(0.0),
-            (tr.at + 0.25).min(view.duration),
-            tr.tag,
-            Some(tr.item_id.clone()),
-        ));
+        windows.push(JumpWindow {
+            from: (tr.at - 0.45).max(0.0),
+            to: (tr.at + 0.25).min(view.duration),
+            tag: tr.tag,
+            item: tr.item_id.clone(),
+            pops: Vec::new(),
+        });
     }
 
     // Popping non-text layers off a cut
@@ -1221,7 +1798,13 @@ pub fn check_luma_jump(
     let cut_times: Vec<f64> = view
         .cuts()
         .into_iter()
-        .chain(trans.iter().filter(|t| t.tag == Some("cut")).map(|t| t.at))
+        .chain(
+            trans
+                .iter()
+                .filter(|t| t.tag == Some("cut") || swaps_at_once(view, t))
+                .map(|t| t.at),
+        )
+        .chain(place_changes(view))
         .collect();
     let flashes: Vec<f64> = techniques_used(view)
         .get("flash")
@@ -1259,25 +1842,69 @@ pub fn check_luma_jump(
             }
             let from = (t - 0.1).max(0.0);
             let to = (t + 0.1).min(view.duration);
-            if !windows
-                .iter()
-                .any(|w| (w.0 - from).abs() < 0.1 && (w.1 - to).abs() < 0.1)
+            // The frames it pops in: from the last at its old opacity to the first at its new one.
+            let same = |a: usize, b: usize| (op[a] - op[b]).abs() < 0.02;
+            let start = (before..idx)
+                .rev()
+                .find(|i| same(*i, before))
+                .unwrap_or(before);
+            let end = (start + 1..idx).find(|i| same(*i, idx)).unwrap_or(idx);
+            let pop = (view.times[start], view.times[end]);
+            match windows
+                .iter_mut()
+                .find(|w| (w.from - from).abs() < 0.1 && (w.to - to).abs() < 0.1)
             {
-                windows.push((from, to, None, Some(item.id.clone())));
+                // A transition's window is read whole.
+                Some(near) if near.pops.is_empty() => {}
+                Some(near) => {
+                    if !near.pops.contains(&pop) {
+                        near.pops.push(pop);
+                        near.to = near.to.max(to);
+                    }
+                }
+                None => windows.push(JumpWindow {
+                    from,
+                    to,
+                    tag: None,
+                    item: item.id.clone(),
+                    pops: vec![pop],
+                }),
             }
         }
     }
 
+    // A last cut to black: from `from` to the film's last frame the picture is dark.
+    let stays_dark = |from: f64| {
+        let last = (view.duration * fps).round() as i64 - 1;
+        let first = ((from * fps).round() as i64).min(last);
+        (first..=last)
+            .step_by((fps / 10.0).ceil() as usize)
+            .chain([last])
+            .all(|k| {
+                let frame = provider.render_with_options(&view.scene_id, k as f64 / fps, &req);
+                frame.is_ok_and(|frame| brightness(&frame, None) <= BLACK_LEVELS)
+            })
+    };
     let mut findings = Vec::new();
     let mut flagged: Vec<(f64, f64)> = Vec::new();
     let tolerance = 1.0 / view.fps + 1.0 / fps;
+    let programs = crate::programs::ids(view);
 
-    for (from, to, tag, item_id) in windows {
+    for window in windows {
+        let JumpWindow {
+            from,
+            to,
+            tag,
+            item,
+            pops,
+        } = window;
         let k_start = (from * fps - 1e-6).ceil().max(0.0) as i64;
-        let k_end = (to * fps + 1e-6).floor() as i64;
+        // The film's last frame shows one frame before its end.
+        let last = (view.duration * fps).round() as i64 - 1;
+        let k_end = ((to * fps + 1e-6).floor() as i64).min(last);
         let mut points: Vec<(f64, f64)> = Vec::new();
         for k in k_start..=k_end {
-            let t = (k as f64 / fps).min(view.duration);
+            let t = k as f64 / fps;
             if let Ok(frame) = provider.render_with_options(&view.scene_id, t, &req) {
                 points.push((t, brightness(&frame, None)));
             }
@@ -1320,9 +1947,7 @@ pub fn check_luma_jump(
                         format!("within {DIP_LEVELS} levels past either end"),
                     )
                     .with_fix(FixSpec::hint("Keep both shots lit through the transition or make it a planned fade_black or flash."));
-                    if let Some(id) = item_id {
-                        f = f.with_item(id);
-                    }
+                    f = f.with_item(item);
                     findings.push(f);
                 }
                 continue;
@@ -1339,9 +1964,38 @@ pub fn check_luma_jump(
                 if step.abs() <= STEP_LEVELS {
                     continue;
                 }
+                // Exactly a pop's frames: the last before it and the first after it.
+                let across = |(start, end): &(f64, f64)| {
+                    let next = 1.0 / fps - 1e-6;
+                    let (a, b) = (points[j].0, points[i].0);
+                    a <= start + 1e-6 && a + next > *start && b >= end - 1e-6 && b - next < *end
+                };
+                if !pops.is_empty() && !pops.iter().any(across) {
+                    continue;
+                }
+                // A camera that flies into the light goes on at its pace over the pop: what the
+                // picture changes by just before it and just after it is not the pop's.
+                if !pops.is_empty() && j > 0 && i + 1 < points.len() {
+                    let way = step.signum();
+                    let before = way * (points[j].1 - points[j - 1].1);
+                    let after = way * (points[i + 1].1 - points[i].1);
+                    let pace = before.min(after).max(0.0) * (i - j) as f64;
+                    if step.abs() - pace <= STEP_LEVELS {
+                        continue;
+                    }
+                }
                 if cut_times
                     .iter()
                     .any(|&c| c >= points[j].0 - tolerance && c <= points[i].0 + tolerance)
+                {
+                    continue;
+                }
+                if step < 0.0 && stays_dark(points[i].0) {
+                    continue;
+                }
+                let times: Vec<f64> = points.iter().map(|p| p.0).collect();
+                if !programs.is_empty()
+                    && (j..i).any(|k| program_cuts(view, provider, &req, &programs, &times, k))
                 {
                     continue;
                 }
@@ -1350,6 +2004,14 @@ pub fn check_luma_jump(
                     .any(|&(a, b)| points[j].0 <= b + 0.1 && points[i].0 >= a - 0.1)
                 {
                     flagged.push((points[j].0, points[i].0));
+                    let hole = view.item_by_id(&item).and_then(|next| {
+                        let span = (points[j].0, points[i].0);
+                        hole_before(view, ctx, provider, &req, next, span)
+                    });
+                    if let Some(finding) = hole {
+                        findings.push(finding);
+                        break 'outer;
+                    }
                     let mut f = Finding::new(
                         "luma_jump",
                         Severity::Error,
@@ -1369,9 +2031,7 @@ pub fn check_luma_jump(
                     .with_fix(FixSpec::hint(
                         "Fade the layer over 0.3 s or more instead of popping it, or change brightness on a cut.",
                     ));
-                    if let Some(id) = &item_id {
-                        f = f.with_item(id);
-                    }
+                    f = f.with_item(item);
                     findings.push(f);
                 }
                 break 'outer;
@@ -1379,6 +2039,151 @@ pub fn check_luma_jump(
         }
     }
     findings
+}
+
+/// A hole shows at least this much of the picture, for no longer than this (s).
+const HOLE_SHARE: f64 = 0.05;
+const HOLE_TIME: f64 = 1.5;
+
+/// The scene's empty background showing for a moment, from when the picture stops covering it
+/// until `next` starts inside `span`. A background that was bare all along is a plain backdrop.
+fn hole_before(
+    view: &CheckView,
+    ctx: &CheckContext<'_>,
+    provider: &CachedFrameProvider<'_>,
+    req: &RenderFrameRequest,
+    next: &ViewItem,
+    (before, after): (f64, f64),
+) -> Option<Finding> {
+    let shown = |index: f64| {
+        let last = next.samples.opacity.len() - 1;
+        next.samples.opacity[(index.max(0.0) as usize).min(last)]
+    };
+    if shown((after * view.fps - 1e-6).ceil()) <= shown((before * view.fps + 1e-6).floor()) {
+        return None;
+    }
+    let colors = paint_colors(view.background.as_ref());
+    let [color] = colors.as_slice() else {
+        return None;
+    };
+    let empty = hex_rgba(color)?;
+    let bare = |t: f64| -> Option<f64> {
+        let frame = provider.render_with_options(&view.scene_id, t, req).ok()?;
+        let count = (0..frame.width * frame.height)
+            .filter(|at| {
+                let pixel = frame.pixel(at % frame.width, at / frame.width);
+                !inks(pixel, empty, INK_LEVELS)
+            })
+            .count();
+        Some(count as f64 / f64::from(frame.width * frame.height))
+    };
+    let (open, closed) = (bare(before)?, bare(after)?);
+    if open - closed < HOLE_SHARE {
+        return None;
+    }
+    let fps = ctx.output_fps.max(1.0);
+    let last = (before * fps).round() as i64;
+    let first = (last - (HOLE_TIME * fps) as i64).max(0);
+    let mut from = None;
+    for k in (first..last).rev() {
+        if bare(k as f64 / fps)? <= closed + HOLE_SHARE / 5.0 {
+            from = Some((k + 1) as f64 / fps);
+            break;
+        }
+    }
+    let from = sec(from?);
+    let show = (view.tweens.iter()).find(|tween| {
+        tween.item_id == next.id
+            && tween.kind == "show"
+            && tween.start > before - 0.1
+            && tween.start <= after + 0.1
+    });
+    let starts = sec(show.map_or(after, |tween| tween.start));
+    let name = ctx.format_item_name(Some(&next.name));
+    let fix = match show {
+        Some(tween) => FixSpec::Tween {
+            tween_id: tween.id.clone(),
+            item_id: next.id.clone(),
+            properties: [("start".to_string(), json!(from))].into(),
+            auto: false,
+            why: Some(format!("starts {name} at {from} s, when the hole opens")),
+        },
+        None => FixSpec::hint(format!("Start {name} at {from} s, when the hole opens.")),
+    };
+    Some(
+        Finding::new(
+            "luma_jump",
+            Severity::Error,
+            format!(
+                "The scene's empty background ({color}) shows through from {from} s: {name} starts only at {starts} s."
+            ),
+        )
+        .with_span(from, starts)
+        .with_measured(
+            format!("{}% of the picture is bare", (open * 100.0).round() as i32),
+            "covered until the next layer starts",
+        )
+        .with_item(next.id.clone())
+        .with_fix(fix),
+    )
+}
+
+/// At least this share of the picture switches in the one frame of a cut.
+const CUT_SHARE: f64 = 0.5;
+/// And the programs switch at least this share of it themselves.
+const PROGRAM_CUT_SHARE: f64 = 0.1;
+
+/// Whether the picture cuts from output frame `k` of `times` to the next with a program taking
+/// part: most of it switches in that one frame, far more than a frame earlier or later, and some
+/// of it switches only with the programs on. A cut made that way is on no layer's timing.
+fn program_cuts(
+    view: &CheckView,
+    provider: &CachedFrameProvider<'_>,
+    req: &RenderFrameRequest,
+    programs: &[String],
+    times: &[f64],
+    k: usize,
+) -> bool {
+    let draw = |at: usize, req: &RenderFrameRequest| {
+        provider
+            .render_with_options(&view.scene_id, times[at], req)
+            .ok()
+    };
+    // The pixels that switch from one output frame to the next.
+    let switched = |from: usize, req: &RenderFrameRequest| -> Option<Vec<bool>> {
+        let (a, b) = (draw(from, req)?, draw(from + 1, req)?);
+        let pixels = (0..a.width * a.height).map(|at| (at % a.width, at / a.width));
+        Some(
+            pixels
+                .map(|(x, y)| inks(a.pixel(x, y), b.pixel(x, y), INK_LEVELS))
+                .collect(),
+        )
+    };
+    let share_of = |pixels: &[bool]| {
+        pixels.iter().filter(|on| **on).count() as f64 / pixels.len().max(1) as f64
+    };
+    let Some(cut) = switched(k, req).filter(|cut| share_of(cut) >= CUT_SHARE) else {
+        return false;
+    };
+    let steady = |from: usize| {
+        switched(from, req).is_none_or(|other| share_of(&other) < share_of(&cut) / 2.0)
+    };
+    if (k > 0 && !steady(k - 1)) || (k + 2 < times.len() && !steady(k + 1)) {
+        return false;
+    }
+    let off = RenderFrameRequest {
+        skip_effects: programs.to_vec(),
+        ..req.clone()
+    };
+    let Some(plain) = switched(k, &off) else {
+        return false;
+    };
+    let own: Vec<bool> = cut
+        .iter()
+        .zip(&plain)
+        .map(|(on, off)| *on && !off)
+        .collect();
+    share_of(&own) >= PROGRAM_CUT_SHARE
 }
 
 // ============================================================================
@@ -1405,7 +2210,8 @@ pub fn check_frozen_picture(
 
     let mut findings = Vec::new();
     for item in &view.items {
-        if item.kind != "video" || item.is_mask {
+        // A clip without its subject stands still when its camera does.
+        if item.kind != "video" || item.is_mask || item.background_of.is_some() {
             continue;
         }
         let watched_runs = runs(view.times.len(), |idx| {
@@ -1693,6 +2499,229 @@ pub fn check_script_layer_empty(
         );
     }
     findings
+}
+
+// ============================================================================
+// program_error & program_no_effect
+// ============================================================================
+
+pub fn check_program_error(
+    view: &CheckView,
+    ctx: &CheckContext<'_>,
+    _provider: &CachedFrameProvider<'_>,
+) -> Vec<Finding> {
+    let Some(report) = &view.programs else {
+        return Vec::new();
+    };
+    let mut findings: Vec<Finding> = report
+        .programs
+        .iter()
+        .filter_map(|facts| {
+            let (at, why) = facts.error.as_ref()?;
+            let layer = view.item_by_id(&facts.item_id).map(|item| item.name.as_str());
+            Some(
+                Finding::new(
+                    "program_error",
+                    Severity::Error,
+                    format!(
+                        "The program \"{}\" on {} does not run: {why}. A final render is refused until it does.",
+                        facts.name,
+                        ctx.format_item_name(layer)
+                    ),
+                )
+                .with_item(&facts.item_id)
+                .with_tween(&facts.animation_id)
+                .with_time(sec(*at))
+                .with_measured(why.clone(), "the program runs at every checked frame")
+                .with_fix(FixSpec::hint(
+                    "Fix it with update_animation {animation, properties:{code}} (or its inputs), or remove the animation.",
+                )),
+            )
+        })
+        .collect();
+    if let Some(why) = &report.unchecked {
+        findings.push(
+            Finding::new(
+                "program_error",
+                Severity::Error,
+                format!("This scene has a program, and its picture could not be checked: {why}."),
+            )
+            .with_measured(why.clone(), "every checked frame draws")
+            .with_fix(FixSpec::hint(
+                "Fix what stops the frame from drawing, then check again.",
+            )),
+        );
+    }
+    findings
+}
+
+/// The solid layer that covers a program's layer at every moment it was compared.
+fn lies_under<'a>(view: &'a CheckView, facts: &ProgramFacts) -> Option<&'a ViewItem> {
+    let item = view.item_by_id(&facts.item_id)?;
+    let covers = |top: &ViewItem| {
+        let solid = top.opaque || (top.src.is_some() && top.src == item.src);
+        solid
+            && top.z > item.z
+            && !top.is_mask
+            && facts.moments.iter().all(|&(time, ..)| {
+                let after = view.times.partition_point(|&t| t < time - 1e-6);
+                let index = after.min(view.times.len().saturating_sub(1));
+                let (above, below) = (
+                    view.visible_box_at(top, index),
+                    view.visible_box_at(item, index),
+                );
+                let below = intersection(below, view.frame_rect());
+                top.samples.opacity[index] > 0.99
+                    && !crate::programs::see_through(view, top, index)
+                    && overlap_area(above, below) >= below.area() * 0.99
+            })
+    };
+    view.items.iter().find(|top| covers(top))
+}
+
+pub fn check_program_no_effect(
+    view: &CheckView,
+    ctx: &CheckContext<'_>,
+    _provider: &CachedFrameProvider<'_>,
+) -> Vec<Finding> {
+    let Some(report) = &view.programs else {
+        return Vec::new();
+    };
+    report
+        .programs
+        .iter()
+        .filter(|facts| {
+            facts.error.is_none() && !facts.moments.is_empty() && !facts.changes_picture()
+        })
+        // A frame that did not draw could be the one it changes.
+        .filter(|_| report.unchecked.is_none())
+        .map(|facts| {
+            let layer = view.item_by_id(&facts.item_id).map(|item| item.name.as_str());
+            let count = facts.moments.len();
+            Finding::new(
+                "program_no_effect",
+                Severity::Warn,
+                format!(
+                    "The program \"{}\" on {} changes nothing: the picture is the same with it on and off at {count} moments.",
+                    facts.name,
+                    ctx.format_item_name(layer)
+                ),
+            )
+            .with_item(&facts.item_id)
+            .with_tween(&facts.animation_id)
+            .with_time(sec(facts.moments[0].0))
+            .with_measured(
+                format!("no difference at {count} moments"),
+                "a visible difference at one moment or more",
+            )
+            .with_fix(FixSpec::hint(match lies_under(view, facts) {
+                Some(top) => format!(
+                    "{} lies over it the whole time: put this layer above it, or remove this layer.",
+                    ctx.format_item_name(Some(&top.name))
+                ),
+                None => "Look at it (look {mode:\"frames\"}), then change its code or params until it shows, or remove it.".into(),
+            }))
+        })
+        .collect()
+}
+
+/// A drawn place whose rays run out of steps on less of the picture than this is left alone.
+const SHORT_RAYS: f64 = 0.01;
+
+pub fn check_program_slow(
+    view: &CheckView,
+    ctx: &CheckContext<'_>,
+    _provider: &CachedFrameProvider<'_>,
+) -> Vec<Finding> {
+    let Some(report) = &view.programs else {
+        return Vec::new();
+    };
+    let slow = |facts: &&ProgramFacts| facts.cost.is_some_and(|c| c.total() > SLOW_FRAME_MS);
+    let found = report.programs.iter().filter(slow).filter_map(|facts| {
+        let cost = facts.cost?;
+        let layer = view.item_by_id(&facts.item_id).map(|item| item.name.as_str());
+        let ms = cost.total().round();
+        let (part, lower) = if cost.step_ms > cost.draw_ms {
+            (
+                "its steps",
+                "Lower `//! rate`, `//! steps` or `//! scale` (the size of its state), or the loop turns and noise calls in `step`",
+            )
+        } else {
+            (
+                "drawing it",
+                "Lower `//! dots`, `//! copies` or `//! grid`, the size of its dots, or the loop turns and noise calls for each pixel",
+            )
+        };
+        Some(
+            Finding::new(
+                "program_slow",
+                Severity::Warn,
+                format!(
+                    "The program \"{}\" on {} takes about {ms} ms of GPU time a frame at {}x{}, most of it {part}.",
+                    facts.name,
+                    ctx.format_item_name(layer),
+                    view.width.round(),
+                    view.height.round(),
+                ),
+            )
+            .with_item(&facts.item_id)
+            .with_tween(&facts.animation_id)
+            .with_measured(format!("{ms} ms a frame"), format!("{SLOW_FRAME_MS} ms or less"))
+            .with_fix(FixSpec::hint(format!("{lower}. It does not block a render."))),
+        )
+    });
+    let mut found: Vec<Finding> = found.collect();
+    let worst_of = |moments: &[(f64, f64)], from: f64| {
+        let worst = moments.iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
+        (worst.1 > from).then_some(*worst)
+    };
+    found.extend(report.programs.iter().filter_map(|facts| {
+        let (time, share) = worst_of(&facts.cut, 0.0)?;
+        let share = format!("{:.1}%", (share * 100.0).max(0.1));
+        let layer = view.item_by_id(&facts.item_id).map(|item| item.name.as_str());
+        Some(
+            Finding::new(
+                "program_slow",
+                Severity::Warn,
+                format!(
+                    "The program \"{}\" on {} runs out of loop turns on {share} of the picture at {time:.2} s: kino stopped its loops there, so what they draw is cut short.",
+                    facts.name,
+                    ctx.format_item_name(layer),
+                ),
+            )
+            .with_item(&facts.item_id)
+            .with_tween(&facts.animation_id)
+            .with_time(sec(time))
+            .with_measured(format!("{share} cut short"), "every loop finishes")
+            .with_fix(FixSpec::hint(
+                "See where: put the line `//! show cut` in its code and look at that second (those pixels are magenta). Then use fewer loop turns or cheaper ones, or leave a loop early. It does not block a render.",
+            )),
+        )
+    }));
+    found.extend(report.programs.iter().filter_map(|facts| {
+        let (time, share) = worst_of(&facts.short, SHORT_RAYS)?;
+        let share = format!("{:.0}%", share * 100.0);
+        let layer = view.item_by_id(&facts.item_id).map(|item| item.name.as_str());
+        Some(
+            Finding::new(
+                "program_slow",
+                Severity::Warn,
+                format!(
+                    "The drawn place \"{}\" on {} runs out of steps on {share} of the picture at {time:.2} s: kino goes on in long steps there, so thin things may be missing.",
+                    facts.name,
+                    ctx.format_item_name(layer),
+                ),
+            )
+            .with_item(&facts.item_id)
+            .with_tween(&facts.animation_id)
+            .with_time(sec(time))
+            .with_measured(format!("{share} out of steps"), "every ray arrives")
+            .with_fix(FixSpec::hint(
+                "Make the steps longer: `//! stride 1`, multiply `solid` by less, or return the plain distance where nothing is near. A shorter `//! far` helps too. `//! show cut` in its code paints those pixels yellow. It does not block a render.",
+            )),
+        )
+    }));
+    found
 }
 
 // ============================================================================
@@ -2502,25 +3531,30 @@ const BIG_TEXT: f64 = 0.035;
 /// The render's own text measures, from the scene's samples (one per sample time): the share of
 /// samples with text on screen, with big type (a reading text at least BIG_TEXT of the height,
 /// its font size times its scale, with 2 or more letters or digits), and its text entrances (each
-/// reading text's way in; word by word when its words come in one after another).
+/// reading text's way in; word by word when its words come in one after another). Words a program
+/// prints count at the size the picture shows them; when that is not known the shares are left out.
 fn render_text_print(view: &CheckView) -> ReferenceFingerprint {
     let texts = view.reading_texts();
     let samples = view.times.len().max(1) as f64;
     let shown = |t: &ViewItem, i: usize| t.samples.opacity.get(i).is_some_and(|o| *o >= 0.5);
+    let printed = |i: usize| letters_near(view, view.times[i]);
+    let known = view.program_prints.is_empty() || printed(0).is_some();
     let text_frames = (0..view.times.len())
-        .filter(|&i| texts.iter().any(|t| shown(t, i)))
+        .filter(|&i| {
+            texts.iter().any(|t| shown(t, i))
+                || printed(i).is_some_and(|size| size >= READABLE_TEXT)
+        })
         .count();
     let big_min = BIG_TEXT * view.height;
-    let readable = |t: &ViewItem| {
-        let letters = t.text.as_deref().unwrap_or("");
-        letters.chars().filter(|c| c.is_alphanumeric()).count() >= 2
-    };
+    let readable = |words: &str| words.chars().filter(|c| c.is_alphanumeric()).count() >= 2;
     let big_frames = (0..view.times.len())
         .filter(|&i| {
             texts.iter().any(|t| {
                 let scale = t.samples.scale.get(i).copied().unwrap_or(1.0) as f64;
-                shown(t, i) && readable(t) && t.font_size.unwrap_or(0.0) * scale >= big_min
-            })
+                shown(t, i)
+                    && readable(t.text.as_deref().unwrap_or(""))
+                    && t.font_size.unwrap_or(0.0) * scale >= big_min
+            }) || printed(i).is_some_and(|size| size >= BIG_TEXT)
         })
         .count();
     let ids: HashSet<&str> = texts.iter().map(|t| t.id.as_str()).collect();
@@ -2539,10 +3573,10 @@ fn render_text_print(view: &CheckView) -> ReferenceFingerprint {
         }
     }
     ReferenceFingerprint {
-        text_share: Some(text_frames as f64 / samples),
-        big_share: Some(big_frames as f64 / samples),
+        text_share: known.then_some(text_frames as f64 / samples),
+        big_share: known.then_some(big_frames as f64 / samples),
         entrances: Some(TextEntrances {
-            total: entered.len(),
+            total: entered.len() + view.program_prints.len(),
             words: entered.iter().filter(|(_, words)| *words).count(),
         }),
         ..ReferenceFingerprint::default()
@@ -2608,7 +3642,7 @@ fn measure_render_motion(
             item.samples.opacity.get(index).is_some_and(|o| *o >= 0.5)
                 && letters.chars().filter(|c| c.is_alphanumeric()).count() >= 2
                 && item.font_size.unwrap_or(0.0) * scale >= readable_min
-        })
+        }) || letters_near(view, t).is_some_and(|size| size >= READABLE_TEXT)
     };
     let mut text_only = 0usize;
     for &(a, b) in &pairs {
@@ -2763,13 +3797,16 @@ pub fn check_reference_range(
         .iter()
         .filter_map(|r| r.fingerprint.as_ref()?.brightness)
         .collect();
-    if brights.len() < RANGE_REFS || view.duration <= 0.0 {
+    // A reference saved for one part of the film has only the measures of that part.
+    let measured = |r: &&ReferenceSpec| r.fingerprint.is_some();
+    if ctx.range_refs.iter().filter(measured).count() < RANGE_REFS || view.duration <= 0.0 {
         return Vec::new();
     }
+    let looks = brights.len() >= RANGE_REFS;
     let names = ctx
         .range_refs
         .iter()
-        .filter(|r| r.fingerprint.as_ref().and_then(|f| f.brightness).is_some())
+        .filter(measured)
         .map(|r| r.id.as_str())
         .collect::<Vec<_>>()
         .join(", ");
@@ -2783,6 +3820,9 @@ pub fn check_reference_range(
     }
     if times.is_empty() {
         times.push(view.duration * 0.5);
+    }
+    if !looks {
+        times.clear();
     }
 
     let (w, h) = scaled_dims(view, MOTION_WIDTH);
@@ -2817,7 +3857,8 @@ pub fn check_reference_range(
         .collect();
     if !ref_text_rates.is_empty() {
         let near = crate::rules::reference_voice::near;
-        let texts = view.reading_texts().len() as f64 / view.duration * 10.0;
+        let texts = view.reading_texts().len() + view.program_prints.len();
+        let texts = texts as f64 / view.duration * 10.0;
         let low = ref_text_rates.iter().copied().fold(f64::INFINITY, f64::min);
         let high = ref_text_rates
             .iter()

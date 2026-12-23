@@ -9,7 +9,7 @@
 //! changes in one frame. The camera rules' findings are its verdicts, passed in by the caller.
 
 use kino_quality::check_view::{CheckView, ViewItem, area, box_at, intersection};
-use kino_quality::{Finding, Rect, Severity};
+use kino_quality::{DrawnPace, Finding, Rect, Severity};
 use kino_render_gpu::look::LookCanvas;
 use kino_schema::{CueKind, Document};
 use kino_store::AgentCodes;
@@ -53,6 +53,8 @@ pub struct Trace {
     mover: Vec<Option<Moving>>,
     edge: Vec<Option<(String, f64)>>,
     cuts: Vec<(f64, String, String)>,
+    /// What the scene's programs draw, which no layer's box or timing tells.
+    drawn: DrawnPace,
 }
 
 impl Trace {
@@ -172,6 +174,7 @@ pub fn motion_trace(view: &CheckView, from: f64, to: f64, codes: &AgentCodes) ->
         mover: Vec::new(),
         edge: Vec::new(),
         cuts: Vec::new(),
+        drawn: DrawnPace::default(),
     };
     if count == 0 {
         return out;
@@ -338,6 +341,11 @@ pub fn trace_text(
                 notes.push(format!("cut {time:.2}s {from}>{to}"));
             }
         }
+        for time in &trace.drawn.cuts {
+            if inside(*time) {
+                notes.push(format!("cut {time:.2}s inside the drawn picture"));
+            }
+        }
         for f in findings {
             let first = f.at.max(start);
             if !inside(first) {
@@ -389,14 +397,20 @@ pub fn trace_text(
                 notes.push(words.clone());
             }
         }
+        let drawn = (trace.drawn.most_changed(at, at + step)).filter(|s| DrawnPace::moves(*s));
+        let still_box = |p: &Moving| p.scale.abs() < STILL_SCALE && p.speed < STILL_SPEED;
+        let changes = |share: f64| format!("drawn, {}% changes", (share * 100.0).round().max(1.0));
         let plate_words = match plate {
-            Some(p) if p.scale.abs() < STILL_SCALE && p.speed < STILL_SPEED => {
+            Some(p) if drawn.is_some() && still_box(p) => {
+                format!("{} {}", p.name, changes(drawn.unwrap_or_default()))
+            }
+            Some(p) if still_box(p) => {
                 format!("{} still", p.name)
             }
             Some(p) => format!("{} {} {:.2}w/s", p.name, pct(p.scale), p.speed),
-            None => "none".to_string(),
+            None => drawn.map_or_else(|| "none".to_string(), changes),
         };
-        let quiet = mover.is_none() && notes.is_empty();
+        let quiet = mover.is_none() && drawn.is_none() && notes.is_empty();
         let still = format!(
             "{}plate {plate_words}",
             if cover < 0.98 {
@@ -475,6 +489,7 @@ pub fn trace_text(
 
 /// The text `look {mode:"motion"}` gives in the original (`motionLook`): the head line, the trace
 /// and, when cut short, the call for the rest. `findings` are the scene's check findings.
+#[allow(clippy::too_many_arguments)]
 pub fn motion_look_text(
     view: &CheckView,
     doc: &Document,
@@ -483,8 +498,9 @@ pub fn motion_look_text(
     to: f64,
     findings: &[Finding],
     codes: &AgentCodes,
+    drawn: DrawnPace,
 ) -> String {
-    motion_look(view, doc, scene_ref, (from, to), findings, codes).0
+    motion_look(view, doc, scene_ref, (from, to), findings, codes, drawn).0
 }
 
 /// What `look {mode:"motion"}` gives (`motionLook`): its text and the graph (`motionGraphImage`)
@@ -496,8 +512,10 @@ pub fn motion_look(
     (from, to): (f64, f64),
     findings: &[Finding],
     codes: &AgentCodes,
+    drawn: DrawnPace,
 ) -> (String, Trace, Vec<GraphMark>, Vec<CameraFinding>) {
-    let trace = motion_trace(view, from, to, codes);
+    let mut trace = motion_trace(view, from, to, codes);
+    trace.drawn = drawn;
     let shown: Vec<&Finding> = findings
         .iter()
         .filter(|f| f.at.is_some() && !f.waived && f.severity != Severity::Info)
@@ -546,7 +564,7 @@ pub fn motion_look(
     }
     let (lines, more) = trace_text(&trace, &marks, &camera);
     let head = format!(
-        "motion {scene_ref} {}\u{2013}{}s from the model (no render). Each 0.5 s: cover (1 = full-frame pictures cover the frame), plate (the top full-frame picture: scale rate, speed in frame widths/s), the biggest other mover, an edge sliver (0.1 s or more), notes: camera findings in full (lone_zoom, edge_linger, transition_dip, cut_mid_move; check has their fixes). look {{mode:\"frames\", from}} shows every frame.",
+        "motion {scene_ref} {}\u{2013}{}s from the model (no render). Each 0.5 s: cover (1 = full-frame pictures cover the frame), plate (the top full-frame picture: scale rate, speed in frame widths/s; \"drawn, 34% changes\" = a program changes that share of the picture in about half a second), the biggest other mover, an edge sliver (0.1 s or more), notes: camera findings in full (lone_zoom, edge_linger, transition_dip, cut_mid_move; check has their fixes). look {{mode:\"frames\", from}} shows every frame.",
         sec(from),
         sec(to)
     );
@@ -821,6 +839,7 @@ mod tests {
             edge: vec![None; n],
             cuts: vec![(2.0, "L1".into(), "L2".into())],
             times,
+            drawn: DrawnPace::default(),
         };
         let findings = [CameraFinding {
             rule: "lone_zoom".into(),
@@ -838,6 +857,19 @@ mod tests {
             "0.5 cover 1.00 | plate L1 still | no mover | cue drop"
         );
         assert_eq!(lines[2], "1.0-2.0 quiet | plate L1 still");
+        // A program that fills a still box and draws a move and a cut in it.
+        let mut film = trace;
+        film.drawn = DrawnPace {
+            cuts: vec![1.2],
+            changed: vec![(0.0, 0.5, 0.0), (0.9, 1.4, 0.34)],
+        };
+        let (drawn, _) = trace_text(&film, &[], &findings);
+        let drawn: Vec<&str> = drawn.lines().collect();
+        assert_eq!(drawn[0], "0.0 cover 1.00 | plate L1 still | no mover");
+        assert_eq!(
+            drawn[2],
+            "1.0 cover 1.00 | plate L1 drawn, 34% changes | no mover | cut 1.20s inside the drawn picture"
+        );
         assert!(lines[3].starts_with("2.0 cover 1.00 | plate L2 still | mover L3 +20%/s 0.50w/s 40% | cut 2.00s L1>L2; E lone_zoom 2.1s: L3 zooms 20% over still footage L2 at 2.10s."), "{}", lines[3]);
     }
 }

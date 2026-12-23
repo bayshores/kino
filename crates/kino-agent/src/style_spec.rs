@@ -83,6 +83,14 @@ fn short_text(value: &Value, most: usize) -> bool {
     has_text(value) && length(value.as_str().unwrap_or("").trim()) <= most
 }
 
+/// How long a text that breaks its limit is now, for the refusal.
+fn it_has(value: &Value) -> String {
+    match value.as_str().map(|text| length(text.trim())) {
+        Some(count) if count > 0 => format!(" (it has {count})"),
+        _ => String::new(),
+    }
+}
+
 fn number(value: &Value, low: f64, high: f64) -> bool {
     value
         .as_f64()
@@ -137,13 +145,14 @@ fn tags_problems(place: &str, list: &Value) -> Vec<Refusal> {
             "style.{place} is a list of technique tags, such as [\"dissolve\", \"type-words\"] (library {{topic:\"techniques\"}})."
         ))];
     };
-    if list.len() > TAGS {
-        return vec![problem(format!(
+    let many = (list.len() > TAGS).then(|| {
+        problem(format!(
             "style.{place} has {} tags; at most {TAGS}.",
             list.len()
-        ))];
-    }
-    list.iter()
+        ))
+    });
+    let unknown = list
+        .iter()
         .filter(|tag| !is_tag(tag))
         .map(|tag| {
             let text = tag_text(tag);
@@ -153,8 +162,8 @@ fn tags_problems(place: &str, list: &Value) -> Vec<Refusal> {
                 "style.{place}: \"{text}\" is not a technique; the closest is {first}. library {{topic:\"techniques\"}} lists them."
             ))
             .with("didYouMean", json!(near))
-        })
-        .collect()
+        });
+    many.into_iter().chain(unknown).collect()
 }
 
 fn yours(current: &Value) -> Refusal {
@@ -175,6 +184,10 @@ fn list_len(value: &Value) -> usize {
 /// comes in one answer: the first one's code and details, and all the messages. A null spec
 /// removes it; the person's spec (by:"you") can only be replaced by another of theirs. `subject`:
 /// an edit of a subject in footage, so the idea and signature help name the subject.
+/// A style bible that saves as it is, shown when a call gets the shape wrong. `fonts` only for a
+/// film with words.
+pub(crate) const STYLE_EXAMPLE: &str = r#"fields:{style:{by:"guessed", idea:"the slowest car wins", signatures:[{beat:1, what:"the clock runs backward", source:"my idea", why:"viewers retell it"}], spine:[{role:"hook", from:0, to:3, purpose:"the question"}, {role:"signature", from:3, to:12, purpose:"the answer"}], fonts:{display:{family:"Syne", size:96}}}} (no words in the film: leave fonts out). Then their yes: style {by:"you", quote}; nobody to ask: style {waived:"why"}"#;
+
 pub(crate) fn style_problem(
     spec: &Value,
     current: Option<&Value>,
@@ -522,7 +535,8 @@ fn idea_problems(spec: &Value, subject: bool) -> Vec<Refusal> {
             "what only this product can show, such as \"your notes turn into a deck while you watch\"".to_string()
         };
         found.push(problem(format!(
-            "style.idea is one sentence, 1 to {IDEA} characters: {help}."
+            "style.idea is one sentence, 1 to {IDEA} characters{}: {help}.",
+            it_has(&spec["idea"])
         )));
     }
     if has("type") && !short_text(&spec["type"], 60) {
@@ -555,6 +569,8 @@ fn idea_problems(spec: &Value, subject: bool) -> Vec<Refusal> {
                         found.push(problem(format!(
                             "{place} is {{beat, what, source, why, at?}}{not}: {example}."
                         )));
+                    }
+                    if !entry.is_object() {
                         continue;
                     }
                     if !beat_ok(&entry["beat"]) {
@@ -576,7 +592,8 @@ fn idea_problems(spec: &Value, subject: bool) -> Vec<Refusal> {
                                 (_, true) => format!("why {SUBJECT_ONLY} can show it"),
                             };
                             found.push(problem(format!(
-                                "{place}.{key} is 1 to {SHORT} characters: {help}."
+                                "{place}.{key} is 1 to {SHORT} characters{}: {help}.",
+                                it_has(&entry[key])
                             )));
                         }
                     }
@@ -604,7 +621,9 @@ fn idea_problems(spec: &Value, subject: bool) -> Vec<Refusal> {
                         || !short_text(&entry["what"], SHORT)
                         || !beat_ok(&entry["beat"])
                     {
-                        found.push(problem(format!("style.moments[{index}] is {{tag:\"<technique>\", beat:<{beat_help}>, what:\"<the moment, up to {SHORT} characters>\"}}.")));
+                        found.push(problem(format!("style.moments[{index}] is {{tag:\"<technique>\", beat:<{beat_help}>, what:\"<the moment, up to {SHORT} characters>\"}}{}.", it_has(&entry["what"]))));
+                    }
+                    if !entry.is_object() {
                         continue;
                     }
                     found.extend(tags_problems(
@@ -937,6 +956,14 @@ mod tests {
             "yours"
         );
         assert!(style_problem(&guessed, None, false).is_none());
+        // The example a refusal shows is itself accepted.
+        let example = json!({ "by": "guessed", "idea": "the slowest car wins",
+            "signatures": [{ "beat": 1, "what": "the clock runs backward", "source": "my idea",
+                "why": "viewers retell it" }],
+            "spine": [{ "role": "hook", "from": 0, "to": 3, "purpose": "the question" },
+                { "role": "signature", "from": 3, "to": 12, "purpose": "the answer" }],
+            "fonts": { "display": { "family": "Syne", "size": 96 } } });
+        assert_eq!(style_problem(&example, None, false), None);
         // Saved: trimmed, tags once, quote only with by:"you", a source only when it is not by.
         let saved = clean_style(
             &json!({ "wants": ["cut", "cut"], "lines": [{ "text": " a ", "ref": "yt:x", "at": 1.234 }], "by": "guessed", "idea": " one ", "sources": { "wants": "dealt", "avoids": "copied" } }),

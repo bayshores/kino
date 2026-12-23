@@ -336,7 +336,7 @@ fn private(path: &Path) -> std::io::Result<()> {
 
 /// Deletes the oldest files of `folder` (by modified time) until it holds `limit` bytes or less;
 /// `keep` (the file just written) stays.
-fn keep_under_limit(folder: &Path, keep: &Path, limit: u64) {
+pub(crate) fn keep_under_limit(folder: &Path, keep: &Path, limit: u64) {
     let Ok(entries) = fs::read_dir(folder) else {
         return;
     };

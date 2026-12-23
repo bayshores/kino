@@ -72,6 +72,11 @@ fn media_line(record: &MediaRecord) -> String {
     if let Some(duration) = number(record, "duration") {
         line.push_str(&format!(" {}s", sec(duration)));
     }
+    if let Some(model) = record.extra.get("model") {
+        let facts = crate::mesh_files::facts_text(model);
+        let megabytes = record.size.unwrap_or(0) as f64 / (1024.0 * 1024.0);
+        line.push_str(&format!(" {megabytes:.1} MB {facts}"));
+    }
     if is_video(record)
         && let Some(shots) = record.extra.get("shots").and_then(Value::as_array)
     {
@@ -286,7 +291,7 @@ fn lower_thread_priority() {
 /// record, or, for a video imported before kino found shots (or by an older finder), the shots
 /// found now and kept in its record, so this runs once a file. A failure is kept too
 /// (`shotsError`), so later calls do not run FFmpeg on that file again. Err: why there are none.
-async fn file_shots(svc: &AgentService, record: &MediaRecord) -> Result<Value, String> {
+pub(crate) async fn file_shots(svc: &AgentService, record: &MediaRecord) -> Result<Value, String> {
     let known = record.extra.get("shots").filter(|s| s.is_array()).cloned();
     let failed = record
         .extra

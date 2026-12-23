@@ -21,7 +21,7 @@ use regex_lite::Regex;
 /// What each kind is called in a row (KIND_WORDS).
 pub(crate) fn kind_words(kind: &str) -> &'static str {
     match kind {
-        "app" => "app recording",
+        "app" => "app or flat graphics",
         "type" => "type on a plain frame",
         "device" => "phone in hand",
         "end" => "end card",
@@ -194,8 +194,12 @@ fn span_text(low: f64, high: f64, show: impl Fn(f64) -> String) -> String {
 
 /// The softness and accent lines of look versus (softAccentLines): the edit's frames against
 /// each reference's (one list per reference; its median counts). A measure, never a gate. Empty
-/// when either side has no frames.
-pub(crate) fn soft_accent_lines(mine: &[SoftAccent], refs: &[Vec<SoftAccent>]) -> Vec<String> {
+/// when either side has no frames. `glows`: whether the edit has a glow to lower.
+pub(crate) fn soft_accent_lines(
+    mine: &[SoftAccent],
+    refs: &[Vec<SoftAccent>],
+    glows: bool,
+) -> Vec<String> {
     let theirs: Vec<&Vec<SoftAccent>> = refs.iter().filter(|list| !list.is_empty()).collect();
     if mine.is_empty() || theirs.is_empty() {
         return Vec::new();
@@ -251,7 +255,11 @@ pub(crate) fn soft_accent_lines(mine: &[SoftAccent], refs: &[Vec<SoftAccent>]) -
     let tail = if brighter {
         format!(
             ": brighter than theirs. One call: {}",
-            if wider { DIM_GLOW_CALL } else { DIM_COLOR_CALL }
+            if wider && glows {
+                DIM_GLOW_CALL
+            } else {
+                DIM_COLOR_CALL
+            }
         )
     } else if dimmer {
         ": quieter than theirs.".to_string()
@@ -1341,9 +1349,17 @@ mod tests {
         let lines = soft_accent_lines(
             &[soft(0.5, 0.05, 250.0)],
             &[vec![soft(0.3, 0.01, 200.0)], vec![soft(0.35, 0.02, 210.0)]],
+            true,
         );
         assert!(lines[0].starts_with("softness: edge sharpness 0.50 (share of edge contrast within 1 px, 640x360 luma copy), your 2 saved references 0.30 to 0.35: sharper than theirs. One call: blur"), "{lines:?}");
         assert!(lines[1].starts_with("accent: 5% of the frame bright and saturated, brightest saturated region 250 of 255; your 2 saved references 1% to 2%, region 200 to 210: brighter than theirs. One call: lower the glow"), "{lines:?}");
+        // Nothing glows: only the color itself can be darker.
+        let flat = soft_accent_lines(
+            &[soft(0.3, 0.05, 250.0)],
+            &[vec![soft(0.3, 0.01, 200.0)]],
+            false,
+        );
+        assert!(!flat[1].contains("glow"), "{flat:?}");
         // A flat red frame is a plain type frame; a dark frame with a skin-colored half is footage.
         let red: Vec<u8> = [255, 0, 0, 255].repeat(320 * 180);
         let stats = frame_stats(&red, 320, 180);

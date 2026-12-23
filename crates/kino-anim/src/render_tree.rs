@@ -4,12 +4,14 @@
 //! and letterbox plates, evaluates animations and effects, resolves paint order, masks, clips,
 //! wipes, 2D + 4x4 tilt transforms, media frame states, text layout hooks, and world bounding boxes.
 
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 
 use kino_geom::bounds::{BoundingBox, RectEdges, box_around, sized_box, union_box};
 use kino_geom::camera::{CameraState, camera_with_handheld};
 use kino_geom::matrix::{Affine2D, LayerTransform, Point, layer_matrix};
 use kino_geom::modifiers::{RepeaterConfig, repeat_bounds};
+use kino_geom::room::{Card, camera_turn, turn_in_room};
 use kino_geom::tilt::{
     DEFAULT_PERSPECTIVE, Mat4, TiltState, has_tilt, tilt_matrix4_around_pivot, tilt_pivot,
     tilted_bounds,
@@ -17,8 +19,8 @@ use kino_geom::tilt::{
 use kino_schema::{
     Animation, BackgroundBlur, DepthCutSpec, Document, EasingSpec, FillRule, Glass, Layer,
     LayerMaterialSpec, LayerType, MaskMode, Paint, ProceduralBackdropSpec, Scene, SceneFinish,
-    Shadow, StackedShadow, StrokeAlign, StrokeSpec, TextEffect as SchemaTextEffect, TextPathSpec,
-    TextStyleRange, TextUnit, TextUnitOrder as SchemaTextUnitOrder,
+    Shadow, StackedShadow, StandSpec, StrokeAlign, StrokeSpec, TextEffect as SchemaTextEffect,
+    TextPathSpec, TextStyleRange, TextUnit, TextUnitOrder as SchemaTextUnitOrder,
 };
 use kino_text::{
     CounterOp, CounterSpec, Easing as TextEasing, FontRegistry, ShapedGlyph, ShapedText,
@@ -33,18 +35,23 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::AnimError;
+use crate::bend::Bent;
 use crate::components::{ExpandComponentsOptions, expand_components};
 use crate::effects::{EvaluatedEffect, effects_at};
+use crate::evaluate::STEPS_AT;
 use crate::evaluate::{
-    EvalContext, RevealState, UnitGroupPosition, WipeEdges, WipeField, background_paint_at,
-    evaluate_layer, flatten_animations, highpass_at, letterbox_bar, lowpass_at, mask_style,
-    mask_switched_off, normalize_reveal_value, resolve_initial_animations, speed_at,
-    text_loop_unit, volume_at, wipe_edges, wipe_field, with_scene_finish,
+    EvalContext, OrderedVisibilityOp, RevealState, UnitGroupPosition, WipeEdges, WipeField,
+    background_paint_at, enabled_animations, evaluate_layer, flatten_animations, highpass_at,
+    letterbox_bar, lowpass_at, mask_style, mask_switched_off, normalize_reveal_value,
+    ordered_visibility_operations, resolve_initial_animations, shown_by, speed_at, text_loop_unit,
+    volume_at, wipe_edges, wipe_field, with_scene_finish,
 };
 use crate::playback::{
     MediaFrameState, has_media_play, layer_to_text_style, media_design_time, media_frame_state,
-    media_sound_time, resolve_playback,
+    media_shown, media_sound_time, resolve_playback, resolve_sound,
 };
+use crate::still::hold_programs;
+use crate::unseen::{Read, take_marks};
 
 /// Options controlling `build_render_tree`.
 #[derive(Default)]
@@ -144,6 +151,17 @@ pub struct RenderTextUnit {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub clip_polygons: Vec<[[f64; 2]; 4]>,
     pub visible: bool,
+    /// Which string, line and word it is part of, for programs that move whole words or lines.
+    #[serde(skip)]
+    pub part_of: TextPartOf,
+}
+
+/// The string (a text change can show two at once), line and word one text unit belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TextPartOf {
+    pub string: usize,
+    pub line: usize,
+    pub word: usize,
 }
 
 /// Evaluated text payload and optional shaped `TextLayout` hook.
@@ -270,6 +288,57 @@ pub struct RenderNode {
     /// Optional monocular depth-map occlusion and depth-driven DOF settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub depth_cut: Option<DepthCutSpec>,
+    /// The sibling it stands on, for its shadow and reflection there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stand: Option<StandSpec>,
+    /// The scene's camera leaves it and everything in it alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flat: bool,
+    /// The camera of the nested scene this group stands for. What is in the group is then drawn
+    /// through it into a picture of its own, in the nested scene's coordinates, and that picture
+    /// lies on the group's box.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lens: Option<RenderCamera>,
+    /// Where the layer is in the scene's motion, when that is bent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bent: Option<Bent>,
+}
+
+impl RenderNode {
+    /// Which step the layer's stepped moves are on: from one to the next it jumps.
+    pub fn steps(&self) -> Option<&str> {
+        self.extra.get(STEPS_AT)?.as_str()
+    }
+
+    /// The layer's box as a card in the scene its camera looks at.
+    pub fn card(&self) -> Card {
+        let t = &self.transform;
+        let [a, b, c, d, e, f] = t.world_matrix.0;
+        let (width, height) = (t.width.max(1.0), t.height.max(1.0));
+        let mut model = Mat4::from_rows([
+            [a, c, 0.0, e],
+            [b, d, 0.0, f],
+            [0.0, 0.0, 1.0, t.world_z],
+            [0.0, 0.0, 0.0, 1.0],
+        ]);
+        if let Some(tilt) = t.tilt_state.as_ref().filter(|_| t.has_tilt) {
+            let middle = t.world_matrix.transform_point(width * 0.5, height * 0.5);
+            model = Mat4::translate(middle.x, middle.y, t.world_z)
+                .multiply(turn_in_room(tilt))
+                .multiply(Mat4::translate(-middle.x, -middle.y, -t.world_z))
+                .multiply(model);
+        }
+        Card {
+            model,
+            width,
+            height,
+        }
+    }
+
+    fn lay_flat(&mut self) {
+        self.flat = true;
+        self.children.iter_mut().for_each(Self::lay_flat);
+    }
 }
 
 /// Which drawing of a line art side file a path node shows: the one at `source_time` seconds
@@ -325,6 +394,9 @@ pub struct RenderAudioTrack {
 pub struct RenderCamera {
     pub id: String,
     pub state: CameraState,
+    /// Which step its stepped moves are on: from one to the next it jumps.
+    #[serde(skip)]
+    pub steps: Option<String>,
 }
 
 /// Top-level renderer-agnostic display-list IR for one scene at `time`.
@@ -520,7 +592,12 @@ fn evaluate_reveal_for(state: &Layer) -> Option<RenderReveal> {
     })
 }
 
-fn evaluate_media_for(layer: &Layer, time: f64, design: bool) -> Option<RenderMediaState> {
+fn evaluate_media_for(
+    layer: &Layer,
+    time: f64,
+    scene_end: f64,
+    design: bool,
+) -> Option<RenderMediaState> {
     if !matches!(
         layer.layer_type,
         LayerType::Video | LayerType::Image | LayerType::Audio
@@ -543,9 +620,17 @@ fn evaluate_media_for(layer: &Layer, time: f64, design: bool) -> Option<RenderMe
             },
         }
     } else {
-        media_frame_state(layer, clock)
+        MediaFrameState {
+            visible: media_shown(layer, clock, Some(scene_end)),
+            ..media_frame_state(layer, clock)
+        }
     };
     let sound_time = if matches!(layer.layer_type, LayerType::Video | LayerType::Audio) {
+        let clock = if design {
+            time
+        } else {
+            resolve_sound(layer, time)
+        };
         media_sound_time(layer, clock)
     } else {
         0.0
@@ -586,6 +671,10 @@ fn evaluate_media_for(layer: &Layer, time: f64, design: bool) -> Option<RenderMe
 }
 
 struct TreeBuildCtx<'a> {
+    /// Hidden layers that a program reads: in the tree, not on screen.
+    unseen: &'a HashSet<String>,
+    /// Layers left out because nothing shows or reads them now, by index.
+    asleep: &'a [bool],
     items: &'a [TreeItem<'a>],
     scene: &'a Scene,
     time: f64,
@@ -715,6 +804,22 @@ fn legacy_text_unit_mode(flat: &[Animation]) -> TextUnit {
         }
     }
     TextUnit::Layer
+}
+
+/// The smallest pieces any program on the layer moves (`//! dots letters`).
+fn program_units(flat: &[Animation]) -> Option<TextUnit> {
+    flat.iter()
+        .filter_map(|a| match a {
+            Animation::Effect(e) if e.effect == crate::PROGRAM_EFFECT => e.code.as_deref(),
+            _ => None,
+        })
+        .filter_map(|code| kino_program::check(code).ok()?.units)
+        .map(|units| match units {
+            kino_program::Units::Letters => TextUnit::Letters,
+            kino_program::Units::Words => TextUnit::Words,
+            kino_program::Units::Lines | kino_program::Units::Text => TextUnit::Lines,
+        })
+        .reduce(finer_text_unit)
 }
 
 fn text_animation_mode_for(layer: &Layer, flat: &[Animation]) -> TextUnit {
@@ -987,6 +1092,7 @@ struct EvaluatedParentTextUnit {
     strokes: Vec<StrokeSpec>,
     parent_clips: Vec<[[f64; 2]; 4]>,
     visible: bool,
+    part_of: TextPartOf,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1047,6 +1153,7 @@ fn evaluate_single_text_unit(
         unit_groups: Some(unit_groups),
         text_unit_bounds: Some(text_unit_bounds),
         fonts: Some(fonts),
+        scene_end: Some(scene.duration),
     };
 
     let mut unit_state = evaluate_layer(text_layer, time, &ctx)?;
@@ -1163,6 +1270,14 @@ fn evaluate_single_text_unit(
         strokes: unit_state.strokes.unwrap_or_default(),
         parent_clips,
         visible: unit_state.visible,
+        part_of: TextPartOf {
+            string: 0,
+            line: drawing_unit.line_index.unwrap_or(0),
+            word: containing_coarse_unit(
+                mode_cache.get(TextUnit::Words),
+                drawing_unit.source_utf16_start,
+            ),
+        },
     })
 }
 
@@ -1176,7 +1291,11 @@ fn build_per_unit_text(
     fonts: &FontRegistry,
 ) -> Result<Vec<EvaluatedParentTextUnit>, AnimError> {
     let legacy_mode = legacy_text_unit_mode(flat);
-    let base_mode = text_animation_mode_for(layer, flat);
+    let mut base_mode = text_animation_mode_for(layer, flat);
+    // A program that takes the text apart needs pieces at least as small as the ones it moves.
+    if let Some(units) = program_units(flat) {
+        base_mode = finer_text_unit(base_mode, units);
+    }
     let clip_units: Vec<TextUnit> = flat
         .iter()
         .filter_map(|a| match a {
@@ -1226,7 +1345,7 @@ fn build_per_unit_text(
 
     let root_style = layer_to_text_style(layer);
     let schedule = text_schedule_at(&root_style, &timeline_ops, clock, Some(fonts));
-    for entry in schedule {
+    for (string, entry) in schedule.into_iter().enumerate() {
         if !is_string_drawn(&entry, clock) {
             continue;
         }
@@ -1288,7 +1407,7 @@ fn build_per_unit_text(
                 (t, idx, cnt)
             });
 
-            let unit = evaluate_single_text_unit(
+            let mut unit = evaluate_single_text_unit(
                 &text_layer,
                 &str_style,
                 &str_layout,
@@ -1305,6 +1424,7 @@ fn build_per_unit_text(
                 out_fx,
                 clock,
             )?;
+            unit.part_of.string = string;
             out.push(unit);
         }
     }
@@ -1352,6 +1472,9 @@ fn build_node(
     let time = bctx.time;
     let opts = bctx.opts;
     let layer = items[idx].layer;
+    let bent =
+        (!opts.design && !layer.time_bends.is_empty()).then(|| resolve_playback(layer, time).scene);
+    let moment = bent.map_or(time, |bent| bent.time);
     let state = if opts.design {
         crate::evaluate::effective_box_style(layer)
     } else {
@@ -1362,9 +1485,10 @@ fn build_node(
             unit_groups: None,
             text_unit_bounds: None,
             fonts: opts.fonts,
+            scene_end: Some(scene.duration),
         };
         let mut evaluated = evaluate_layer(layer, time, &ctx)?;
-        crate::evaluate::apply_scene_drift(&mut evaluated, scene, idx, time, bctx.reduced_motion);
+        crate::evaluate::apply_scene_drift(&mut evaluated, scene, idx, moment, bctx.reduced_motion);
         evaluated
     };
 
@@ -1456,6 +1580,7 @@ fn build_node(
                         strokes: u.strokes,
                         clip_polygons,
                         visible: u.visible,
+                        part_of: u.part_of,
                     }
                 })
                 .collect();
@@ -1515,7 +1640,7 @@ fn build_node(
         effects_at(layer, time)?
     };
     let effect_preset = state.extra.get("effectPreset").cloned();
-    let media = evaluate_media_for(layer, time, opts.design);
+    let media = evaluate_media_for(layer, time, scene.duration, opts.design);
 
     if let Some(ref m) = media
         && matches!(layer.layer_type, LayerType::Audio | LayerType::Video)
@@ -1529,7 +1654,19 @@ fn build_node(
         });
     }
 
-    let children = if !items[idx].children.is_empty() {
+    let lens = if is_nested_scene(layer) {
+        let inside = items[idx].children.iter().map(|&i| items[i].layer);
+        let size = (node_tf.width, node_tf.height);
+        evaluate_camera(inside, size, time, opts, bctx.reduced_motion)?
+    } else {
+        None
+    };
+    let (inner_world, inner_z) = if lens.is_some() {
+        (Affine2D::IDENTITY, 0.0)
+    } else {
+        (world_matrix, world_z)
+    };
+    let mut children = if !items[idx].children.is_empty() {
         let mask_group = if state.is_mask_group {
             Some(layer)
         } else {
@@ -1538,14 +1675,21 @@ fn build_node(
         build_siblings(
             &items[idx].children,
             bctx,
-            world_matrix,
-            world_z,
+            inner_world,
+            inner_z,
             mask_group,
             audio_tracks,
         )?
     } else {
         Vec::new()
     };
+    // The nested scene's background lies behind its place, wherever the camera looks.
+    if lens.is_some()
+        && let Some(back) = (children.iter_mut())
+            .find(|c| c.extra.get("componentBackground") == Some(&Value::Bool(true)))
+    {
+        back.lay_flat();
+    }
 
     let kind = match state.layer_type {
         LayerType::Rectangle => RenderNodeKind::Rectangle {
@@ -1657,15 +1801,16 @@ fn build_node(
             transform.tilt_state.as_ref(),
             node_tf.x,
             node_tf.y,
-            &children,
+            if lens.is_some() { &[] } else { &children },
         )
     };
 
     let material = state.material_spec();
     let procedural = state.procedural.clone();
     let depth_cut = state.depth_cut.clone();
+    let stand = state.stand.clone();
 
-    Ok(RenderNode {
+    let mut node = RenderNode {
         id: state.id,
         name: state.name,
         layer_type: state.layer_type,
@@ -1694,7 +1839,7 @@ fn build_node(
         world_bounds,
         extra: with_boil_step(
             serde_json::to_value(&state.extra).unwrap_or(Value::Null),
-            time,
+            moment,
         ),
         line_art: if opts.design {
             None
@@ -1704,7 +1849,15 @@ fn build_node(
         material,
         procedural,
         depth_cut,
-    })
+        stand,
+        flat: false,
+        lens,
+        bent,
+    };
+    if layer.flat {
+        node.lay_flat();
+    }
+    Ok(node)
 }
 
 /// A boiling rough edge (`roughenBoil`, steps a second) draws a new seed each step; the step
@@ -1726,8 +1879,41 @@ fn with_boil_step(mut extra: Value, time: f64) -> Value {
     extra
 }
 
-/// Resolves sibling paint order, mask groups, and adjacent sibling masks.
+/// The nodes of some siblings: those on screen, then the hidden ones that a program reads.
 fn build_siblings(
+    indices: &[usize],
+    bctx: &TreeBuildCtx<'_>,
+    parent_world: Affine2D,
+    parent_world_z: f64,
+    mask_group: Option<&Layer>,
+    audio_tracks: &mut Vec<RenderAudioTrack>,
+) -> Result<Vec<RenderNode>, AnimError> {
+    let mut nodes = build_shown(
+        indices,
+        bctx,
+        parent_world,
+        parent_world_z,
+        mask_group,
+        audio_tracks,
+    )?;
+    if bctx.unseen.is_empty() {
+        return Ok(nodes);
+    }
+    for &idx in indices {
+        if bctx.unseen.contains(&bctx.items[idx].layer.id) {
+            // Nobody hears what is in it either.
+            let mut unheard = Vec::new();
+            let mut node = build_node(idx, bctx, parent_world, parent_world_z, &mut unheard)?;
+            node.visible = false;
+            node.world_bounds = None;
+            nodes.push(node);
+        }
+    }
+    Ok(nodes)
+}
+
+/// Resolves sibling paint order, mask groups, and adjacent sibling masks.
+fn build_shown(
     indices: &[usize],
     bctx: &TreeBuildCtx<'_>,
     parent_world: Affine2D,
@@ -1738,12 +1924,13 @@ fn build_siblings(
     let items = bctx.items;
     let time = bctx.time;
     let opts = bctx.opts;
+    let shown = |i: usize| items[i].layer.visible && !bctx.unseen.contains(&items[i].layer.id);
     if let Some(group_layer) = mask_group
         && let Some(pos) = indices.iter().position(|&i| items[i].layer.is_mask)
     {
         let mask_idx = indices[pos];
         let mask_layer = items[mask_idx].layer;
-        if mask_layer.visible {
+        if shown(mask_idx) {
             if mask_switched_off(mask_layer, time, opts.design) {
                 let rest: Vec<usize> = indices
                     .iter()
@@ -1751,7 +1938,7 @@ fn build_siblings(
                     .filter(|&(i, _)| i != pos)
                     .map(|(_, &idx)| idx)
                     .collect();
-                return build_siblings(
+                return build_shown(
                     &rest,
                     bctx,
                     parent_world,
@@ -1760,7 +1947,7 @@ fn build_siblings(
                     audio_tracks,
                 );
             }
-            let mut below = build_siblings(
+            let mut below = build_shown(
                 &indices[..pos],
                 bctx,
                 parent_world,
@@ -1769,12 +1956,12 @@ fn build_siblings(
                 audio_tracks,
             )?;
             let above_indices = &indices[pos + 1..];
-            if !above_indices.iter().any(|&i| items[i].layer.visible) {
+            if !above_indices.iter().any(|&i| shown(i)) {
                 return Ok(below);
             }
             let (invert, mode) = mask_style(mask_layer, Some(group_layer));
             let mask_node = build_node(mask_idx, bctx, parent_world, parent_world_z, audio_tracks)?;
-            let masked_children = build_siblings(
+            let masked_children = build_shown(
                 above_indices,
                 bctx,
                 parent_world,
@@ -1843,17 +2030,17 @@ fn build_siblings(
                 material: None,
                 procedural: None,
                 depth_cut: None,
+                stand: None,
+                flat: group_layer.flat,
+                lens: None,
+                bent: None,
             };
             below.push(wrapper);
             return Ok(below);
         }
     }
 
-    let visible_indices: Vec<usize> = indices
-        .iter()
-        .copied()
-        .filter(|&i| items[i].layer.visible)
-        .collect();
+    let visible_indices: Vec<usize> = indices.iter().copied().filter(|&i| shown(i)).collect();
     let mut output = Vec::with_capacity(visible_indices.len());
     let mut i = 0usize;
     while i < visible_indices.len() {
@@ -1882,6 +2069,10 @@ fn build_siblings(
             output.push(target_node);
             continue;
         }
+        if bctx.asleep.get(idx) == Some(&true) {
+            i += 1;
+            continue;
+        }
         output.push(build_node(
             idx,
             bctx,
@@ -1894,9 +2085,31 @@ fn build_siblings(
     Ok(output)
 }
 
-/// Evaluates the active `LayerType::Camera` rig in `scene` at `time`, if one is visible.
+/// Whether the layer came out of a nested scene.
+fn in_component(layer: &Layer) -> bool {
+    layer.extra.contains_key("componentOwnerId")
+}
+
+/// Whether the expanded layer is the group that a nested scene became.
+pub fn is_nested_scene(layer: &Layer) -> bool {
+    layer.extra.contains_key("componentSourceSceneId")
+}
+
+/// Evaluates the scene's own active `LayerType::Camera` rig at `time`, if one is visible.
 fn evaluate_scene_camera(
     scene: &Scene,
+    time: f64,
+    opts: &RenderTreeOptions<'_>,
+    reduced_motion: bool,
+) -> Result<Option<RenderCamera>, AnimError> {
+    let own = scene.layers.iter().filter(|l| !in_component(l));
+    evaluate_camera(own, (scene.width, scene.height), time, opts, reduced_motion)
+}
+
+/// The first camera of `layers` that shows at `time`, looking at a scene of `width` x `height`.
+fn evaluate_camera<'l>(
+    layers: impl Iterator<Item = &'l Layer>,
+    (width, height): (f64, f64),
     time: f64,
     opts: &RenderTreeOptions<'_>,
     reduced_motion: bool,
@@ -1908,9 +2121,14 @@ fn evaluate_scene_camera(
         unit_groups: None,
         text_unit_bounds: None,
         fonts: opts.fonts,
+        scene_end: None,
     };
-    for layer in &scene.layers {
+    for layer in layers {
         if layer.layer_type != LayerType::Camera || !layer.visible {
+            continue;
+        }
+        // A film of many shots has a camera each: only the one that shows is worked out.
+        if !opts.design && !crate::evaluate::layer_shows(layer, time, ctx.scene_end)? {
             continue;
         }
         let evaluated = if opts.design {
@@ -1922,6 +2140,11 @@ fn evaluate_scene_camera(
             continue;
         }
         let spec = evaluated.camera.unwrap_or_default();
+        let [pan, tilt, roll] = camera_turn(&TiltState {
+            rotate_x: evaluated.rotate_x.unwrap_or(0.0),
+            rotate_y: evaluated.rotate_y.unwrap_or(0.0),
+            ..TiltState::default()
+        });
         let mut cam_state = CameraState {
             x: if evaluated.x.is_finite() {
                 evaluated.x
@@ -1938,9 +2161,10 @@ fn evaluate_scene_camera(
             } else {
                 0.0
             },
-            pan_deg: spec.pan_deg,
-            tilt_deg: spec.tilt_deg,
+            pan_deg: spec.pan_deg + pan,
+            tilt_deg: spec.tilt_deg + tilt,
             roll_deg: spec.roll_deg
+                + roll
                 + if evaluated.rotation.is_finite() {
                     evaluated.rotation
                 } else {
@@ -1953,16 +2177,47 @@ fn evaluate_scene_camera(
             dof_strength: spec.dof_strength,
             handheld_shake: spec.handheld_shake,
             handheld_freq_hz: spec.handheld_freq_hz,
+            laid: None,
         };
         if !opts.design && !reduced_motion && cam_state.handheld_shake > 0.0 {
-            cam_state = camera_with_handheld(cam_state, time, scene.width, scene.height);
+            let at = resolve_playback(layer, time).scene.time;
+            cam_state = camera_with_handheld(cam_state, at, width, height);
         }
+        let steps = evaluated.extra.get(STEPS_AT).and_then(Value::as_str);
         return Ok(Some(RenderCamera {
+            steps: steps.map(str::to_string),
             id: evaluated.id,
             state: cam_state,
         }));
     }
     Ok(None)
+}
+
+/// Where the scene's camera is at `time` and how it looks, when a camera layer shows then.
+pub fn scene_camera(
+    scene: &Scene,
+    time: f64,
+    fonts: Option<&FontRegistry>,
+) -> Result<Option<CameraState>, AnimError> {
+    let opts = RenderTreeOptions {
+        fonts,
+        ..RenderTreeOptions::render_default()
+    };
+    Ok(evaluate_scene_camera(scene, time, &opts, false)?.map(|camera| camera.state))
+}
+
+/// The same for a nested scene of `size`, whose expanded `layers` have the camera among them.
+pub fn nested_camera<'l>(
+    layers: impl Iterator<Item = &'l Layer>,
+    size: (f64, f64),
+    time: f64,
+    fonts: Option<&FontRegistry>,
+) -> Result<Option<CameraState>, AnimError> {
+    let opts = RenderTreeOptions {
+        fonts,
+        ..RenderTreeOptions::render_default()
+    };
+    Ok(evaluate_camera(layers, size, time, &opts, false)?.map(|camera| camera.state))
 }
 
 /// Builds the complete renderer-agnostic `RenderTree` display list for `scene_id` at `time`.
@@ -1989,17 +2244,199 @@ pub fn build_render_tree_with_reduced_motion(
             "time must be a finite number".to_string(),
         ));
     }
-    let expanded = expand_components(
-        document,
-        scene_id,
-        &ExpandComponentsOptions {
-            selected_id: None,
-            fresh_ids: false,
-            camera: true,
-            fonts: opts.fonts,
-        },
-    )?;
-    build_render_tree_for_scene_with_reduced_motion(&expanded, time, opts, reduced_motion)
+    let ready = ReadyScene::of(document, scene_id, opts, reduced_motion)?;
+    ready.tree(time, opts)
+}
+
+/// A scene with everything done that is the same at every moment: components put in, the finish
+/// laid on. Make one to build the trees of many moments.
+pub struct ReadyScene {
+    drawn: Scene,
+    unseen: HashSet<String>,
+    reduced_motion: bool,
+    /// For each layer when it shows, or nothing for one that is in every picture.
+    naps: OnceCell<Vec<Option<Nap>>>,
+}
+
+/// What decides when a layer that can be left out of a picture shows.
+struct Nap {
+    ops: Vec<OrderedVisibilityOp>,
+    /// Letters with times of their own can stay after the layer hides.
+    letters: bool,
+}
+
+impl ReadyScene {
+    pub fn of(
+        document: &Document,
+        scene_id: &str,
+        opts: &RenderTreeOptions<'_>,
+        reduced_motion: bool,
+    ) -> Result<Self, AnimError> {
+        let expanded = expand_components(
+            document,
+            scene_id,
+            &ExpandComponentsOptions {
+                selected_id: None,
+                fresh_ids: false,
+                camera: true,
+                fonts: opts.fonts,
+            },
+        )?;
+        Ok(Self::of_expanded(expanded, opts, reduced_motion))
+    }
+
+    fn of_expanded(scene: Scene, opts: &RenderTreeOptions<'_>, reduced_motion: bool) -> Self {
+        let mut drawn = if !opts.design && opts.include_finish {
+            with_scene_finish(&scene)
+        } else {
+            scene
+        };
+        if reduced_motion {
+            for layer in &mut drawn.layers {
+                hold_programs(&mut layer.animations);
+            }
+        }
+        let unseen = take_marks(&mut drawn.layers);
+        Self {
+            drawn,
+            unseen,
+            reduced_motion,
+            naps: OnceCell::new(),
+        }
+    }
+
+    /// The same scene with its motion as written, for what a program remembers or looks back at:
+    /// `None` when nothing bends its time.
+    pub fn unbent(&self) -> Option<Self> {
+        let bends = |l: &Layer| !l.time_bends.is_empty();
+        if self.drawn.time_bend.is_none() && !self.drawn.layers.iter().any(bends) {
+            return None;
+        }
+        let mut drawn = self.drawn.clone();
+        drawn.time_bend = None;
+        for layer in &mut drawn.layers {
+            layer.time_bends.clear();
+        }
+        Some(Self {
+            drawn,
+            unseen: self.unseen.clone(),
+            reduced_motion: self.reduced_motion,
+            naps: OnceCell::new(),
+        })
+    }
+
+    /// The layers with nothing in them that no program and no mask needs: a picture can do without
+    /// them while they do not show.
+    fn naps(&self) -> &[Option<Nap>] {
+        self.naps.get_or_init(|| {
+            let layers = &self.drawn.layers;
+            let by_id: HashMap<&str, &Layer> = layers.iter().map(|l| (l.id.as_str(), l)).collect();
+            let read = Read::of(layers, &by_id);
+            let parents: HashSet<&str> = layers
+                .iter()
+                .filter_map(|l| l.parent_id.as_deref())
+                .collect();
+            let nap = |layer: &Layer| {
+                if layer.is_mask
+                    || parents.contains(layer.id.as_str())
+                    || read.needs(layer, &by_id)
+                    || self.unseen.contains(&layer.id)
+                {
+                    return None;
+                }
+                let own = enabled_animations(&layer.animations).ok()?;
+                // A program can read its own layer at any other time.
+                let programs = own
+                    .iter()
+                    .any(|a| matches!(a, Animation::Effect(fx) if fx.code.is_some()));
+                (!programs).then(|| Nap {
+                    ops: ordered_visibility_operations(&own),
+                    letters: layer.layer_type == LayerType::Text,
+                })
+            };
+            layers.iter().map(nap).collect()
+        })
+    }
+
+    /// The scene at `time` for drawing: without the layers that do not show within `near` seconds
+    /// of it. In a film of many shots that is nearly all of them.
+    pub fn picture(
+        &self,
+        time: f64,
+        near: f64,
+        opts: &RenderTreeOptions<'_>,
+    ) -> Result<RenderTree, AnimError> {
+        if opts.design {
+            return self.tree(time, opts);
+        }
+        let end = Some(self.drawn.duration);
+        let sleeps = |(layer, nap): (&Layer, &Option<Nap>)| {
+            nap.as_ref().is_some_and(|nap| {
+                ![time, time - near, time + near].into_iter().any(|at| {
+                    let playback = resolve_playback(layer, at);
+                    playback.visible
+                        && (nap.letters
+                            || media_shown(layer, playback.time, end)
+                                && shown_by(&nap.ops, playback.time))
+                })
+            })
+        };
+        let asleep: Vec<bool> = (self.drawn.layers.iter().zip(self.naps()))
+            .map(sleeps)
+            .collect();
+        self.build(time, opts, &asleep)
+    }
+
+    /// The scene at `time`. `opts` are the ones it was made ready with.
+    pub fn tree(&self, time: f64, opts: &RenderTreeOptions<'_>) -> Result<RenderTree, AnimError> {
+        self.build(time, opts, &[])
+    }
+
+    fn build(
+        &self,
+        time: f64,
+        opts: &RenderTreeOptions<'_>,
+        asleep: &[bool],
+    ) -> Result<RenderTree, AnimError> {
+        let (drawn, reduced_motion) = (&self.drawn, self.reduced_motion);
+        let background = background_paint_at(drawn, time, opts.design)?;
+        let (items, roots) = build_layer_hierarchy(&drawn.layers)?;
+        let mut audio_tracks = Vec::new();
+        let bctx = TreeBuildCtx {
+            unseen: &self.unseen,
+            asleep,
+            items: &items,
+            scene: drawn,
+            time,
+            opts,
+            reduced_motion,
+        };
+        let camera = evaluate_scene_camera(drawn, time, opts, reduced_motion)?;
+        let nodes = build_siblings(
+            &roots,
+            &bctx,
+            Affine2D::IDENTITY,
+            0.0,
+            None,
+            &mut audio_tracks,
+        )?;
+        Ok(RenderTree {
+            scene_id: drawn.id.clone(),
+            scene_name: drawn.name.clone(),
+            time,
+            width: drawn.width,
+            height: drawn.height,
+            duration: drawn.duration,
+            background,
+            finish: drawn.finish.clone(),
+            letterbox_ratio: drawn.letterbox,
+            letterbox_bar_px: letterbox_bar(drawn.width, drawn.height, drawn.letterbox),
+            shutter_angle: drawn.shutter_angle,
+            camera,
+            nodes,
+            audio_tracks,
+        })
+    }
 }
 
 /// Builds a `RenderTree` directly from an already-expanded `Scene`.
@@ -2019,46 +2456,5 @@ pub fn build_render_tree_for_scene_with_reduced_motion(
     opts: &RenderTreeOptions<'_>,
     reduced_motion: bool,
 ) -> Result<RenderTree, AnimError> {
-    let drawn = if !opts.design && opts.include_finish {
-        with_scene_finish(scene)
-    } else {
-        scene.clone()
-    };
-    let background = background_paint_at(&drawn, time, opts.design)?;
-    let (items, roots) = build_layer_hierarchy(&drawn.layers)?;
-    let mut audio_tracks = Vec::new();
-    let bctx = TreeBuildCtx {
-        items: &items,
-        scene: &drawn,
-        time,
-        opts,
-        reduced_motion,
-    };
-    let camera = evaluate_scene_camera(&drawn, time, opts, reduced_motion)?;
-    let nodes = build_siblings(
-        &roots,
-        &bctx,
-        Affine2D::IDENTITY,
-        0.0,
-        None,
-        &mut audio_tracks,
-    )?;
-    let bar_px = letterbox_bar(drawn.width, drawn.height, drawn.letterbox);
-
-    Ok(RenderTree {
-        scene_id: drawn.id,
-        scene_name: drawn.name,
-        time,
-        width: drawn.width,
-        height: drawn.height,
-        duration: drawn.duration,
-        background,
-        finish: drawn.finish,
-        letterbox_ratio: drawn.letterbox,
-        letterbox_bar_px: bar_px,
-        shutter_angle: drawn.shutter_angle,
-        camera,
-        nodes,
-        audio_tracks,
-    })
+    ReadyScene::of_expanded(scene.clone(), opts, reduced_motion).tree(time, opts)
 }

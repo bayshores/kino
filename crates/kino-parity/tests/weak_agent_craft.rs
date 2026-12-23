@@ -485,7 +485,7 @@ fn quality_auto_fixes_execute_cleanly_through_kino_ops_apply_operations() {
         bg.media_duration = 3.0;
         bg.extra.insert("cutoutOf".to_string(), json!("bg-source"));
         bg.extra
-            .insert("subjectBox".to_string(), json!([0.35, 0.25, 0.30, 0.50]));
+            .insert("subjectBox".to_string(), json!([0.35, 0.25, 0.65, 0.75]));
         let mut badge = create_layer(LayerType::Rectangle);
         badge.id = "badge".to_string();
         badge.name = "Badge".to_string();

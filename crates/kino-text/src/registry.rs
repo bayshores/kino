@@ -16,6 +16,7 @@ use skrifa::{FontRef, GlyphId, MetadataProvider, Tag};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::color_font::{ColorFontTables, ColorGlyphData, ColorGlyphMetrics};
+use crate::layout_cache::LayoutCache;
 use crate::outline::extract_glyph_outline_unscaled;
 use crate::utf16::nfc_normalize;
 use crate::{FontStyle, TextError};
@@ -226,6 +227,8 @@ pub struct FontRegistry {
     version: u64,
     file_cache_hits: u64,
     file_loads: u64,
+    /// Text laid out with exactly these faces; replaced whenever they change.
+    pub(crate) layouts: Arc<LayoutCache>,
 }
 
 impl Default for FontRegistry {
@@ -248,6 +251,7 @@ impl Clone for FontRegistry {
             version: self.version,
             file_cache_hits: self.file_cache_hits,
             file_loads: self.file_loads,
+            layouts: Arc::clone(&self.layouts),
         }
     }
 }
@@ -261,6 +265,7 @@ impl FontRegistry {
             version: 0,
             file_cache_hits: 0,
             file_loads: 0,
+            layouts: Arc::default(),
         }
     }
 
@@ -278,6 +283,7 @@ impl FontRegistry {
         let mut registry = self.clone();
         registry.faces = crate::bundled::bundled_faces().to_vec();
         registry.version = self.version + 1;
+        registry.layouts = Arc::default();
         registry
     }
 
@@ -314,6 +320,7 @@ impl FontRegistry {
         let removed = self.faces.len() != before;
         if removed {
             self.version += 1;
+            self.layouts = Arc::default();
         }
         removed
     }
@@ -373,6 +380,7 @@ impl FontRegistry {
         self.faces.retain(|f| f.entry.id != face.entry.id);
         self.faces.push(face);
         self.version += 1;
+        self.layouts = Arc::default();
     }
 
     /// Strictly resolves a face matching `spec`, returning `TextError::FontUnavailable` if absent.
@@ -827,7 +835,7 @@ fn compute_face_coverage(resolved: &ResolvedFace, text: &str) -> bool {
     };
 
     for ch in text.chars() {
-        if is_ignorable_char(ch) {
+        if ch == '\u{2800}' || is_ignorable_char(ch) {
             continue;
         }
         let Some(gid) = charmap.map(ch) else {
@@ -851,10 +859,22 @@ fn compute_face_coverage(resolved: &ResolvedFace, text: &str) -> bool {
     true
 }
 
-/// True if every character in `text` is whitespace, control, or a Unicode Default_Ignorable code point.
+/// True if every character in `text` is whitespace, blank (U+2800, a braille cell without dots),
+/// control, or a Unicode Default_Ignorable code point: nothing is drawn for it.
 pub fn is_whitespace_or_ignorable(text: &str) -> bool {
     text.chars()
-        .all(|c| c.is_whitespace() || is_ignorable_char(c))
+        .all(|c| c.is_whitespace() || c == '\u{2800}' || is_ignorable_char(c))
+}
+
+/// True for a space that ends a word. The non-breaking ones (U+00A0, U+2007, U+202F) keep the two
+/// sides together as one word on one line.
+pub fn is_word_space(ch: char) -> bool {
+    ch.is_whitespace() && !matches!(ch, '\u{a0}' | '\u{2007}' | '\u{202f}')
+}
+
+/// How many words `text` has.
+pub fn word_count(text: &str) -> usize {
+    text.split(is_word_space).filter(|w| !w.is_empty()).count()
 }
 
 /// True if `text` is non-empty and consists solely of control / Default_Ignorable formatting code points.

@@ -248,7 +248,7 @@ pub(crate) fn line_levels(map: &SoundMap) -> Vec<LineLevel> {
         .collect()
 }
 
-fn is_sound_layer(layer: &Layer) -> bool {
+pub(crate) fn is_sound_layer(layer: &Layer) -> bool {
     matches!(layer.layer_type, LayerType::Audio | LayerType::Video)
 }
 
@@ -748,7 +748,7 @@ fn gather(
         let song = crate::timeline_ops::music_beats(&file).is_some();
         let has_words = !song
             && crate::transcripts::saved(&file, doc, brief, &layer.src, false)
-                .is_some_and(|t| !t.words.is_empty());
+                .is_some_and(|t| t.has_speech());
         let music =
             kino_audio_plan::common::is_music_layer(layer, scene, song.then_some(true), has_words);
         if !music {
@@ -861,7 +861,7 @@ fn music_block(svc: &AgentService, scene: &Scene) -> String {
         if layer.layer_type != LayerType::Audio
             || layer.src.is_empty()
             || maps.contains_key(&layer.src)
-            || layer.id.starts_with("sfx-")
+            || kino_audio_plan::common::is_effect(layer)
             || seen >= MOST_SONGS
         {
             continue;
@@ -893,7 +893,102 @@ fn music_block(svc: &AgentService, scene: &Scene) -> String {
     if !joins.is_empty() {
         block.push(joins);
     }
+    if let Some(src) = maps
+        .keys()
+        .min()
+        .and_then(|src| kino_store::parse_media_source(src))
+    {
+        block.push(whole_song_call(&src.id));
+    }
     format!("\n{}", block.join("\n"))
+}
+
+/// The line that says how to map a whole song.
+pub(crate) fn whole_song_call(id: &str) -> String {
+    format!(
+        "Whole song (tempo, parts, hits, joins): look {{mode:\"motion\", ref:\"sound\", layer:\"{id}\"}}"
+    )
+}
+
+/// `look {mode:"motion", ref:"sound", layer:"<song>"}`: the map of a whole song (`song_map_text`),
+/// for an imported sound (its id, src or name) or the file a layer plays, all of it and not only
+/// the part the scene plays. Measured once and kept beside the file.
+pub(crate) async fn look_song(
+    svc: &AgentService,
+    rev: u64,
+    doc: &Document,
+    codes: &AgentCodes,
+    song: &str,
+) -> Result<ToolResponse, AgentError> {
+    let layer = crate::refs::RefResolver::new(doc, codes)
+        .resolve(song, crate::refs::RefKind::Layer)
+        .ok();
+    let src = (doc.scenes.iter().flat_map(|scene| &scene.layers))
+        .find(|l| Some(&l.id) == layer.as_ref())
+        .map_or(song, |l| l.src.as_str());
+    let id = kino_store::parse_media_source(src).map_or_else(|| src.to_string(), |s| s.id);
+    let known = kino_store::is_valid_media_id(&id)
+        .then(|| svc.media().read_record(&id).ok().flatten())
+        .flatten();
+    let record = match known {
+        Some(record) => record,
+        None => (svc
+            .media()
+            .read_all_records()
+            .unwrap_or_default()
+            .into_iter())
+        .find(|r| {
+            let name = r.name.as_deref().unwrap_or_default();
+            name.eq_ignore_ascii_case(src)
+                || (name.rsplit_once('.')).is_some_and(|(stem, _)| stem.eq_ignore_ascii_case(src))
+        })
+        .ok_or_else(|| {
+            AgentError::NotFound(format!(
+                "no imported sound or layer \"{song}\". Import it: project \
+                     {{action:\"import\", file:\"/path/to/song.mp3\"}}, then look \
+                     {{mode:\"motion\", ref:\"sound\", layer:\"<the id it answers>\"}}"
+            ))
+        })?,
+    };
+    let file = svc.media().media_path(&record.id);
+    let measured = {
+        let file = file.clone();
+        tokio::task::spawn_blocking(move || crate::audio_measure::measure(&file, true)).await
+    };
+    let (beats, shape) = measured
+        .map_err(|error| AgentError::Internal(format!("measuring the sound stopped: {error}")))?
+        .map_err(AgentError::Internal)?;
+    let shape: kino_audio_plan::music::SongShape =
+        serde_json::from_value(shape.unwrap_or_default())
+            .map_err(|error| AgentError::Internal(error.to_string()))?;
+    let map = crate::music_maps::saved_map(&file)
+        .or_else(|| kino_audio_plan::build_music_map(&shape, "the song").map(std::sync::Arc::new));
+    let name = record.name.as_deref().unwrap_or("the song");
+    let text = kino_audio_plan::song_map::song_map_text(name, map.as_deref(), &shape, &beats);
+    Ok(ToolResponse::ok(
+        json!({ "rev": rev, "media": record.id }),
+        text,
+    ))
+}
+
+/// When the picture changes shot, from the quality model (no render).
+pub(crate) fn shot_changes(svc: &AgentService, doc: &Document, scene: &Scene) -> Vec<f64> {
+    let media = StageMedia::new(svc.media());
+    let mut fonts = kino_text::FontRegistry::with_bundled();
+    media.register_fonts(&mut fonts, doc);
+    let options = kino_quality::check_view::CheckViewOptions {
+        fonts: Some(&fonts),
+        fps: None,
+        reuse: true,
+    };
+    kino_quality::check_view::create_check_view(doc, &scene.id, &options)
+        .map(|view| {
+            kino_quality::techniques::plate_changes(&view)
+                .into_iter()
+                .map(|change| change.at)
+                .collect::<Vec<f64>>()
+        })
+        .unwrap_or_default()
 }
 
 /// `look {mode:"sound"}` and `look {mode:"motion", ref:"sound"}` (`soundLook`): the map's text and
@@ -928,23 +1023,7 @@ pub(crate) async fn look_sound(
                 })
         })
         .collect();
-    // The shot changes, from the quality model (no render).
-    let media = StageMedia::new(svc.media());
-    let mut fonts = kino_text::FontRegistry::with_bundled();
-    media.register_fonts(&mut fonts, doc);
-    let options = kino_quality::check_view::CheckViewOptions {
-        fonts: Some(&fonts),
-        fps: None,
-        reuse: true,
-    };
-    let cuts = kino_quality::check_view::create_check_view(doc, &scene.id, &options)
-        .map(|view| {
-            kino_quality::techniques::plate_changes(&view)
-                .into_iter()
-                .map(|change| change.at)
-                .collect::<Vec<f64>>()
-        })
-        .unwrap_or_default();
+    let cuts = shot_changes(svc, doc, scene);
     let duration = scene.duration;
     let mut edges: Vec<f64> = Vec::new();
     for layer in &scene.layers {

@@ -90,7 +90,7 @@ rm -rf /tmp/kino-verify.app /tmp/kino-snap.png
 ## Isolated media and ML tests
 
 Tests never download models or play audio (`KINO_VOICE_DOWNLOAD=0`, `KINO_MUSIC_DOWNLOAD=0`,
-`KINO_LOOK_DOWNLOAD=0`, no `cpal` playback during automated tests). Voice denoising (`nnnoiseless`
+`KINO_LOOK_DOWNLOAD=0`, `KINO_PAINT_DOWNLOAD=0`, no `cpal` playback during automated tests). Voice denoising (`nnnoiseless`
 RNNoise), audio mixing (`kino-audio`), speech/song-band/burned-text/clip-damage checks
 (`kino-quality`, `kino-agent`), soundtrack search (`soundtrack_finder.rs` with local HTTP and
 `yt-dlp` stubs), and VP9 `.webm` cutout alpha decoding (`move_op.rs`) all run locally on generated

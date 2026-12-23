@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 
 use crate::limits::{
     BOARD_MAX_ALTS, BOARD_MAX_BOXES, BOARD_MAX_CALL, BOARD_MAX_CALLS, BOARD_MAX_FAMILY,
-    BOARD_MAX_ITEM, BOARD_MAX_MORE, BOARD_MAX_OPEN, BOARD_MAX_SHOTS, BOARD_MAX_TEXT,
+    BOARD_MAX_ITEM, BOARD_MAX_MORE, BOARD_MAX_OPEN, BOARD_MAX_OWN, BOARD_MAX_SHOTS, BOARD_MAX_TEXT,
     BOARD_MAX_WHAT, BOARD_MAX_WHY, MAX_MEDIA_SECONDS, MAX_TIME,
 };
 
@@ -158,6 +158,8 @@ pub enum BoardMoveKind {
     Transition,
     Camera,
     Ui,
+    /// An event drawn by a program: only a move of its own (`own`) can be one.
+    Drawn,
 }
 
 /// Designed move or explicit plain-cut reason (`{none: "<reason>"}`).
@@ -174,6 +176,11 @@ pub enum BoardMove {
         reference: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         planned: Option<bool>,
+    },
+    /// A move nobody has made before: what happens, in words. It is built as a GPU program.
+    Own {
+        kind: BoardMoveKind,
+        own: String,
     },
 }
 
@@ -258,8 +265,12 @@ fn require_trimmed_text(value: Option<&Value>, path: &str, limit: usize) -> Resu
         .and_then(Value::as_str)
         .ok_or_else(|| format!("{path} must be text of 1 to {limit} characters."))?;
     let trimmed = s.trim();
-    if trimmed.is_empty() || s.len() > limit {
+    if trimmed.is_empty() {
         return Err(format!("{path} must be text of 1 to {limit} characters."));
+    }
+    let length = trimmed.chars().count();
+    if length > limit {
+        return Err(format!("{path} is {length} characters, limit {limit}."));
     }
     Ok(trimmed.to_string())
 }
@@ -498,18 +509,33 @@ fn normalize_board_move(value: &Value, path: &str, move_ref_re: &Regex) -> Resul
         let reason = require_trimmed_text(Some(none_val), &format!("{path}.none"), BOARD_MAX_WHY)?;
         return Ok(serde_json::json!({ "none": reason }));
     }
-    for key in obj.keys() {
-        if !matches!(key.as_str(), "kind" | "name" | "ref" | "planned") {
+    let own = obj.contains_key("own");
+    let fields: &[&str] = if own {
+        &["kind", "own"]
+    } else {
+        &["kind", "name", "ref", "planned"]
+    };
+    if let Some(key) = obj.keys().find(|key| !fields.contains(&key.as_str())) {
+        return Err(format!(
+            "{path}.{key} is not a field of a move ({}).",
+            fields.join(", ")
+        ));
+    }
+    let kind = match obj.get("kind").map(|kind| kind.as_str().unwrap_or("")) {
+        None if own => "drawn",
+        Some("drawn") if own => "drawn",
+        Some(kind @ ("type" | "transition" | "camera" | "ui")) => kind,
+        _ if own => {
             return Err(format!(
-                "{path}.{key} is not a field of a move (kind, name, ref, planned)."
+                "{path}.kind is drawn, type, transition, camera or ui."
             ));
         }
+        _ => return Err(format!("{path}.kind is type, transition, camera or ui.")),
+    };
+    if own {
+        let words = require_trimmed_text(obj.get("own"), &format!("{path}.own"), BOARD_MAX_OWN)?;
+        return Ok(serde_json::json!({ "kind": kind, "own": words }));
     }
-    let kind = obj
-        .get("kind")
-        .and_then(Value::as_str)
-        .filter(|k| matches!(*k, "type" | "transition" | "camera" | "ui"))
-        .ok_or_else(|| format!("{path}.kind is type, transition, camera or ui."))?;
     let name = obj
         .get("name")
         .and_then(Value::as_str)

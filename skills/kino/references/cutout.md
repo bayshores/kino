@@ -3,10 +3,12 @@
 ## Subject cut-out
 
 - `cut_out` finds the subject of a video or image layer on this Mac (Apple Vision; nothing is uploaded) and adds a soundless copy right above it (or above `above`) that stays exactly over it, named `<layer>-<output>` or `name`. Every field, default and receipt field: `library {topic:"rules", name:"cutout"}`.
-- `output`: `"subject"` (default), `"silhouette"` (its shape in `color`), `"outline"` (a path on its edge) or `"matte"` (for `create_mask`). `grow` and `feather` widen and soften the shape. `points:[[x,y]]` (% of the clip's own picture, look `mode:"source"`) keeps only the objects under them, `exclude` drops one; the receipt's `picked` `lost`/`weak` spans say where it slipped.
+- `output`: `"subject"` (default), `"silhouette"` (its shape in `color`), `"outline"` (a path on its edge) `"matte"` (for `create_mask`) or `"background"` (the clip without its subject). `grow` and `feather` widen and soften the shape. `points:[[x,y]]` (% of the clip's own picture, look `mode:"source"`) keeps only the objects under them, `exclude` drops one; the receipt's `picked` `lost`/`weak` spans say where it slipped.
 - All outputs share one cleaned edge (`refine`, `fillHoles`, `openEdges`; a clip's edge drops still background near it); a frame where Vision lost the subject takes the nearest good shape.
+- Small holes are closed, real openings stay open and scraps of the background are dropped. The receipt says what was `mended` and what `may look wrong`, with seconds and [x, y] in %: look there, then mend it in place: `cut_out {layer:"clip", drop:[{point:[55,71], from:0.8, to:1.4}], keep:[[30,20,10,12]]}` (a point takes the piece or hole there, a box all in it; send every mark again each time).
 - Keep the `"subject"` engine for a silhouette or a dark figure: `"person"` can leave the body half see-through, and the receipt's `note` says so. `cut_out {layer, engine:"person"|"subject"}` on a layer with a cut-out of the other engine replaces it in the same call (same place, ID and name); the receipt's `cutout.replaced` says so.
-- `cut_out {layer, at?, dur?|until?}`: the copy shows only in that span (its own Show and Hide); the receipt's `cutout.shows` [from, to] always prints it. The copy uses its clip's marks in `crop_no_subject`.
+- `cut_out {layer, at?, dur?|until?}`: the copy shows only in that span (its own Show and Hide); the receipt's `cutout.shows` [from, to] always prints it. The copy uses its clip's marks in `crop_no_subject`. On a clip, only the part the copy plays (and 0.5 s each side) is cut out; the file keeps the clip's length and timing, empty outside it. An edit that makes the copy play more (a longer span, a slip, a speed) cuts that part out by itself.
+- A clip that cuts to another shot: only the shot the figure is in (where `time` points, else the first the copy plays) is cut out and the copy is empty in the others. The receipt gives the seconds and the `cut_out {at, until}` for the next shot. `engine:"person"` cuts out the people of every shot.
 - macOS 14+ (`"person"`, people only, on 13); elsewhere refused (`CUTOUT_ENGINE_UNAVAILABLE`): mask with a shape. An old helper: `xcrun swiftc -O -o .local/macos-tools/helpers/kino-cutout crates/kino-platform/swift/kino-cutout.swift`.
 - About 1.5 s per second of 1080p. Over 50 s it keeps going: the edit's other ops save and the receipt's `deferred` lists the ops left out, with the `next:` that resends them (`cached:true`); a cut_out sent alone answers `CUTOUT_RUNNING`. The receipt's `subject` gives its box and the `room` beside it (scene px) to place type without a look.
 - Cut-outs get `allowOverlap`; `type_covered` warns when one hides most of a title.
@@ -56,6 +58,19 @@ Blur the clip under its subject, or put a backdrop between them (the clip stays 
 {"op":"cut_out","layer":"guest","above":"backdrop"}
 ```
 
+### Free the subject from its shot
+
+`output:"background"` fills what the subject hid: from the other frames of the shot where they show it, and the rest is painted once by a local model and carried along (the first use fetches 208 MB). About 10 to 20 s for a 3 s clip at 1080p. With the subject cut out over it, the subject can grow, lean, leave late, repeat or fly through a word while its world stays whole:
+
+```json
+{"op":"add_layer","layerType":"video","name":"jump","properties":{"src":"/api/media/<jump>.mp4","x":0,"y":0,"width":1920,"height":1080}}
+{"op":"cut_out","layer":"jump","output":"background"}
+{"op":"cut_out","layer":"jump","name":"jumper"}
+{"op":"add_animation","layer":"jumper","animation":{"kind":"custom","start":0.4,"duration":0.5,"easing":"ease-in-out","from":{"scaleX":1,"scaleY":1},"to":{"scaleX":1.6,"scaleY":1.6}}}
+```
+
+The receipt says how much is real background and where the fill may show: look there. A shadow stays unless `keep` takes it: `keep:[{box:[x, y, w, h]}]`. Best on drawn or steady shots where the subject moves; a subject that fills the picture leaves only paint.
+
 ### A matte for masks
 
 A layer masked by the matte shows only inside the subject (a double exposure):
@@ -80,13 +95,22 @@ A piece of an app screenshot (a tile, a logo, a settings row) keeps the app's ba
 
 ## Follow an object
 
-`track` follows one object through a video layer on this Mac (Apple Vision, no download). Give `at` (a second of the file) and `point` [x, y] or `box` [x, y, w, h] in % of the source frame: `look {mode:"source", layer, t}` shows that frame with a % grid. It runs forward and back through the part of the file the layer plays and keeps the path as a scene track. `pin` makes any layer follow it: its center on the track's center plus `offset` (scene pixels), and `scale:true` grows it with the object. The receipt's `track.confidence` and `note` say where Vision was unsure (under 0.5); there the pinned layer holds its last good place and check `track_lost` names the seconds. A track made again under the same name moves its pins too; `pin {to:null}` lets go.
+`track` follows one object through a video layer on this Mac (Apple Vision, no download). Give `at` (a second of the file) and `point` [x, y] or `box` [x, y, w, h] in % of the source frame: `look {mode:"source", layer, t}` shows that frame with a % grid. It runs forward and back through the part of the file the layer plays and keeps the path as a scene track. `pin` makes any layer follow it: its center on the track's center plus `offset` (scene pixels), and `scale:true` grows it with the object. The receipt's `track.confidence` and `note` say where Vision was unsure (under 0.5); there the pinned layer holds its last good place and check `track_lost` names the seconds. A track made again under the same name moves its pins too; `pin {to:null}` lets go. A program or a sound reads the path by the track's name: [data-lists](data-lists.md).
 
 ```json
 {"op":"add_layer","layerType":"video","name":"walk","properties":{"src":"/api/media/<walk>.mp4","x":0,"y":0,"width":1920,"height":1080}}
 {"op":"track","layer":"walk","at":1,"point":[50,40],"name":"phone"}
 {"op":"add_layer","layerType":"text","name":"label","properties":{"text":"Acme","fontSize":48,"fill":"#ffffff"}}
 {"op":"pin","layer":"label","to":"phone","offset":[0,-120]}
+```
+
+### Lay a layer on the ground, a wall or a sign
+
+`track` with `surface` [x, y], one spot on flat ground, a road or a wall, or with `corners`, the four corners of a flat rectangle (sign, screen, door, page; top left first, clockwise), follows the surface itself in perspective: up to 30 s, a few seconds of work. What you `pin` to it lies on it as if painted there while the camera moves. Its size, `offset`, rotation and moves run along the surface, so a word can slide down the road or a drawn crack can grow across the wall; `fill:true` stretches a layer to the corners. A layer with a paint program works too. Put the `cut_out` of whoever walks there above it, and use `blendMode` `multiply` or `overlay` for paint that keeps the ground's own texture. Pick a frame where the surface is large and clear, and look at the first, middle and last second: a plain surface slides, and one that leaves the picture leaves its layer hanging (`track_lost`), so end the layer there.
+
+```json
+{"op":"track","layer":"walk","at":1,"surface":[48,80],"name":"road"}
+{"op":"pin","layer":"label","to":"road","offset":[0,40]}
 ```
 
 ## Steady shaky footage

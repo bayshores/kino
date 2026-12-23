@@ -24,7 +24,7 @@ cargo run --release -p kino-app -- --snapshot /tmp/kino-snap.png         # offsc
 - The Rust workspace (`crates/`) is strictly layered; lower layers never depend on higher layers
   (enforced in `.github/workflows/ci.yml`):
   - Layer 1 (Pure Core Engine, cross-platform): `kino-schema`, `kino-geom`, `kino-text`,
-    `kino-anim`, `kino-audio-plan`, `kino-ops`, `kino-blocks`, `kino-quality`.
+    `kino-program`, `kino-anim`, `kino-audio-plan`, `kino-ops`, `kino-blocks`, `kino-quality`.
   - Layer 2 (Storage and Core Parity): `kino-store`, `kino-parity`.
   - Layer 3 (Media, GPU, ML and macOS Platform): `kino-render-gpu`, `kino-audio`, `kino-ml`,
     `kino-platform`.

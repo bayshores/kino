@@ -61,6 +61,8 @@ pub enum StopStatus {
     Lapsed,
     /// Passed by the person's settings or the brief's controls ([`settle_waiting`]).
     Allowed,
+    /// Passed because the task says nobody can answer: no person saw it, so it is never approved.
+    NoPerson,
 }
 
 impl StopStatus {
@@ -73,6 +75,7 @@ impl StopStatus {
             Self::Cleared => "cleared",
             Self::Lapsed => "lapsed",
             Self::Allowed => "allowed",
+            Self::NoPerson => NO_PERSON_STATUS,
         }
     }
 
@@ -83,9 +86,31 @@ impl StopStatus {
     pub fn is_passing(self) -> bool {
         matches!(
             self,
-            Self::Approved | Self::ApprovedWithNotes | Self::Allowed
+            Self::Approved | Self::ApprovedWithNotes | Self::Allowed | Self::NoPerson
         )
     }
+}
+
+/// The stored status of a stop no person saw.
+pub(crate) const NO_PERSON_STATUS: &str = "no_person";
+/// How such a stop reads in every answer.
+pub(crate) const UNSEEN: &str = "not seen by a person";
+
+/// The stops of this video that went on without a person: the latest round of each kind, as
+/// "board (C1)".
+pub(crate) fn unseen_stops(state: &AgentState) -> Vec<String> {
+    crate::order::STOP_KINDS
+        .iter()
+        .filter_map(|kind| {
+            let round = state
+                .stops
+                .iter()
+                .rev()
+                .find(|round| round["kind"] == *kind)?;
+            (round["status"] == NO_PERSON_STATUS)
+                .then(|| format!("{kind} ({})", round["id"].as_str().unwrap_or("")))
+        })
+        .collect()
 }
 
 /// Decision passed when answering a waiting stop.
@@ -131,18 +156,19 @@ pub struct StopRecord {
     pub reason: Option<String>,
 }
 
-/// Compute a compact fingerprint of a document's structure so stale stops can detect work changes.
+/// A compact fingerprint of everything that shows or sounds, so a passed or waiting stop can tell
+/// that the work changed. A new name, the credits list and check waivers do not count.
 pub fn work_print(doc: &Document) -> String {
-    let summary = json!({
-        "scenes": doc.scenes.iter().map(|s| json!({
-            "id": s.id,
-            "duration": s.duration,
-            "layers": s.layers.len(),
-        })).collect::<Vec<_>>(),
-        "boardRev": doc.board.as_ref().map(|b| b.rev),
-    });
+    let work = (
+        (&doc.scenes, doc.version, &doc.fps, doc.shutter_angle),
+        (&doc.video_type, &doc.rhythm, &doc.cues, &doc.clip_links),
+        (&doc.brands, doc.board.as_ref().map(|b| b.rev)),
+        (&doc.data_lists, &doc.code_pieces),
+    );
     let mut hasher = Sha256::new();
-    hasher.update(summary.to_string().as_bytes());
+    // Streamed into the hash, so no second copy of the project is made. It cannot fail: a hasher
+    // takes every byte and the document saves as JSON.
+    let _ = serde_json::to_writer(&mut hasher, &work);
     let hex = format!("{:x}", hasher.finalize());
     hex[..16].to_string()
 }
@@ -430,7 +456,7 @@ pub(crate) fn settle_waiting(
 }
 
 /// A stop as the dashboard names it: "rough cut", "color pass".
-fn label_of(kind: &str) -> &str {
+pub(crate) fn label_of(kind: &str) -> &str {
     match kind {
         "board" => "storyboard",
         "rough" => "rough cut",
@@ -443,6 +469,9 @@ fn label_of(kind: &str) -> &str {
 
 /// How a round the person can no longer answer passed, in their words (answeredFor).
 fn answered_for(round: &Value) -> String {
+    if round["status"] == NO_PERSON_STATUS {
+        return UNSEEN.to_string();
+    }
     if round["status"] == "allowed" {
         return match round["allowedBy"].as_str() {
             Some("chat") => "allowed by \"stop asking\"".to_string(),
@@ -521,6 +550,7 @@ pub fn dashboard_answer(
     decision: StopDecision,
     words: Option<&str>,
 ) -> Result<StopRecord, String> {
+    crate::nobody::person_is_here(state);
     settle_waiting(state, settings, on.doc, on.rev, on.work);
     let Some(index) = state.stops.iter().position(|round| {
         round["id"]
@@ -635,14 +665,37 @@ pub fn stops_summary(state: &AgentState) -> Option<String> {
         ));
     }
     let stops = parse_stops(state);
-    let approved: Vec<&str> = stops
+    let approved: Vec<String> = stops
         .iter()
         .filter(|s| s.status.is_passing())
-        .map(|s| s.kind.as_str())
+        .map(|s| match s.status {
+            StopStatus::NoPerson => format!("{} ({UNSEEN})", s.kind.as_str()),
+            _ => s.kind.as_str().to_string(),
+        })
         .collect();
     if approved.is_empty() {
         None
     } else {
         Some(format!("stops passed: {}", approved.join(", ")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stop_sees_a_new_color_but_not_a_new_name() {
+        let doc = |name: &str, red: f64| {
+            let mut doc = kino_schema::create_document();
+            (doc.id, doc.scenes[0].id) = ("d".into(), "s".into());
+            doc.name = name.into();
+            doc.scenes[0].background =
+                kino_schema::Paint::Solid(if red > 0.0 { "#ff0000" } else { "#000000" }.into());
+            doc
+        };
+        let first = work_print(&doc("a", 0.0));
+        assert_eq!(first, work_print(&doc("b", 0.0)));
+        assert_ne!(first, work_print(&doc("a", 1.0)));
     }
 }

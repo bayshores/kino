@@ -28,6 +28,7 @@ use serde_json::{Map, Value, json};
 
 use crate::AgentService;
 use crate::brief::{BriefState, load_brief};
+use crate::ref_purpose::{Purpose, has_footage};
 use crate::stage_media::StageMedia;
 
 /// Brief fields the person's own words are checked against (`request_unmet`).
@@ -78,6 +79,7 @@ pub struct CheckFacts {
     pub plays_on_by_you: bool,
     pub media_sizes: BTreeMap<String, MediaSize>,
     pub media_names: BTreeMap<String, String>,
+    pub cutouts: BTreeMap<String, String>,
     pub media_holds: BTreeMap<String, MediaHolds>,
     pub media_damage: BTreeMap<String, ClipDamage>,
     pub burned_text: BTreeMap<String, BurnedTextData>,
@@ -95,6 +97,10 @@ pub struct CheckFacts {
     /// Other projects' house memory. Not serialized: only its stamps count in the fingerprint.
     #[serde(skip)]
     pub house: Vec<HouseMemoryRecord>,
+    /// The GPU programs recent videos used (program_prints.rs). Not serialized: it follows from the
+    /// document and `house`, which count already.
+    #[serde(skip)]
+    pub seen_programs: Vec<kino_quality::SeenProgram>,
     /// What each scene's heard layers say and how loud they are (heard_speech.rs): filled by the
     /// check call only. Not serialized: its stamp counts in the fingerprint.
     #[serde(skip)]
@@ -199,6 +205,7 @@ impl CheckFacts {
         ctx.plays_on_by_you = self.plays_on_by_you;
         ctx.media_sizes = self.media_sizes.clone().into_iter().collect();
         ctx.media_names = self.media_names.clone().into_iter().collect();
+        ctx.cutouts = self.cutouts.clone().into_iter().collect();
         ctx.media_holds = self.media_holds.clone().into_iter().collect();
         ctx.media_damage = self.media_damage.clone().into_iter().collect();
         ctx.burned_text = self.burned_text.clone().into_iter().collect();
@@ -207,6 +214,12 @@ impl CheckFacts {
             .into_iter()
             .take(crate::render::RECENT_HOUSE_RECALL_WINDOW)
             .filter_map(house_entry)
+            .collect();
+        ctx.seen_programs = self
+            .seen_programs
+            .iter()
+            .filter(|seen| seen.scene_id == scene_id)
+            .cloned()
             .collect();
         ctx.saved_ref_ids = self.saved_ref_ids.clone();
         ctx.saved_ref_count = self.saved_ref_ids.len();
@@ -331,13 +344,15 @@ fn gather_inner(
     let data_dir = &svc.config().data_dir;
     let saved = crate::references::saved_refs(state);
     facts.seen_refs = seen_refs(&saved);
+    let footage = has_footage(doc);
     for id in saved.saved {
         let Some(record) =
             crate::references::read_record(data_dir, &id).filter(|record| record.duration > 0.0)
         else {
             continue;
         };
-        facts.range_refs.push(range_ref(&id, record));
+        let purpose = Purpose::saved(state, &id, footage);
+        facts.range_refs.push(purpose.only(range_ref(&id, record)));
         facts.saved_ref_ids.push(id);
     }
     // Measures on the render run only when a saved reference has its motion measured.
@@ -367,6 +382,7 @@ fn gather_inner(
     }
     if include_house {
         facts.house = svc.house().others(project_id, Some(&doc.name));
+        facts.seen_programs = crate::program_prints::seen_programs(doc, &facts.house, None);
         if !facts.house.is_empty()
             && let Some(scene_id) = facts
                 .video_scene
@@ -701,6 +717,16 @@ fn add_media_facts(svc: &AgentService, doc: &Document, facts: &mut CheckFacts) {
             let src = layer.src.clone();
             if let Some(name) = &record.name {
                 facts.media_names.insert(src.clone(), name.clone());
+            }
+            // Of the files kino makes from another one, only a cut-out is see-through.
+            let see_through = matches!(record.mime.as_deref(), Some("video/webm" | "image/png"));
+            if let Some(from) = (record.extra.get(crate::media_import::MADE_FROM))
+                .and_then(Value::as_str)
+                .filter(|_| see_through)
+            {
+                facts
+                    .cutouts
+                    .insert(src.clone(), format!("/api/media/{from}"));
             }
             let is_video = layer.layer_type == LayerType::Video;
             let is_screenshot =
@@ -1459,7 +1485,6 @@ const MAX_PERCEPTION_CACHE: usize = 32;
 const PERCEPTION_DISK_MAX_FILES: usize = 32;
 const PERCEPTION_DISK_MAX_BYTES: u64 = 4 * 1024 * 1024;
 const PERCEPTION_MAX_LONG_EDGE: u32 = 640;
-const PERCEPTION_FLAT_SPREAD: f64 = 0.015;
 const PERCEPTION_VISUAL_VEC_MAX_CHARS: usize = 4096;
 
 /// Cached Tier-3 local perception result for one `(project_id, rev, scene_id)`.
@@ -1667,20 +1692,6 @@ pub(crate) fn latest_cached_perception(
     best
 }
 
-fn checkpoints_for_scene(duration: f64) -> Vec<f64> {
-    let dur = duration.max(0.0);
-    if dur <= 0.1 {
-        return vec![0.0];
-    }
-    if dur < 1.5 {
-        return vec![(dur * 0.5 * 100.0).round() / 100.0];
-    }
-    [0.15, 0.40, 0.65, 0.85]
-        .iter()
-        .map(|f| (dur * f * 100.0).round() / 100.0)
-        .collect()
-}
-
 fn expected_layers_at(
     view: &kino_quality::CheckView,
     scene: &Scene,
@@ -1868,7 +1879,7 @@ fn run_vision_on_frames_with_env(
     if let Some(mut stdin) = child.stdin.take() {
         for frame in frames {
             let bgra = rgba_to_bgra(&frame.pixels);
-            if stdin.write_all(&[jobs]).is_err() || stdin.write_all(&bgra).is_err() {
+            if stdin.write_all(&jobs.to_le_bytes()).is_err() || stdin.write_all(&bgra).is_err() {
                 break;
             }
         }
@@ -1935,7 +1946,7 @@ pub(crate) fn measure_and_cache_perception(
         },
     )
     .ok()?;
-    let times = checkpoints_for_scene(scene.duration);
+    let times = kino_quality::rules::perception::checkpoints(scene.duration);
     let (w, h, _) = kino_render_gpu::look::tile_size(
         scene.width.max(2.0),
         scene.height.max(2.0),
@@ -2016,7 +2027,7 @@ pub(crate) fn measure_and_cache_perception(
         };
         let (expected_content, expected_text, expected_overlays) =
             expected_layers_at(&view, scene, *t);
-        let blank_or_flat = corrupt || luma_spread < PERCEPTION_FLAT_SPREAD;
+        let blank_or_flat = corrupt || luma_spread < kino_quality::rules::perception::FLAT_SPREAD;
         let ans = vision_answers
             .as_ref()
             .and_then(|list| list.iter().find(|a| a.i == idx));

@@ -13,6 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use kino_anim::{media_frame_state, media_interpolation_of};
 use kino_audio::dsp::{AudioMixer, ExternalStemBuffers, MixerConfig, SceneMix};
+use kino_audio::music::SceneMusic;
 use kino_audio::{DecodedClipCache, StereoAudio};
 use kino_ml::depth::{DepthBackend, DepthEstimator};
 use kino_ml::stems::{SeparatedStems, StemBackend, StemSeparator, StereoStem, stem_cache_paths};
@@ -23,13 +24,15 @@ use kino_render_gpu::gif_codec::GifDecoder;
 use kino_render_gpu::raster_cache::decode_image_to_rgba;
 use kino_render_gpu::{
     ExternalDepthFrame, ExternalLayerSource, ExternalRgbaFrame, FfmpegPipeConfig, GpuCompositor,
-    LineArtDrawing, RenderError, ScriptFrameAsk,
+    LineArtDrawing, MusicFrame, RenderError, ScriptFrameAsk,
 };
 use kino_schema::{Document, Layer, LayerType, MediaInterpolation, Scene};
 use kino_store::{CachePruner, MediaLibrary, document_media_ids, parse_media_source};
 use kino_text::{FontRegistrationMetadata, FontRegistry};
 use lru::LruCache;
 use sha2::{Digest, Sha256};
+
+use crate::program_models::{KnownModel, baked_model, model_id};
 
 /// Decoded pictures kept in memory, oldest use dropped first. Keyed by file, its size and
 /// modified time, and the drawn size.
@@ -40,6 +43,14 @@ const MAX_OPEN_CLIPS: usize = 8;
 const IDLE_CLIP: Duration = Duration::from_secs(5);
 /// Decoded frames one clip keeps, so a held frame, a step back and reverse playback are cheap.
 const CLIP_RING_BYTES: usize = 64 * 1024 * 1024;
+/// Small decoded frames kept for every layer that shows the same file (oldest dropped first), so a
+/// check that jumps around the film reads each moment of a clip once.
+const SMALL_FRAMES_BYTES: usize = 192 * 1024 * 1024;
+/// The largest of them: a picture for a check or a sheet, not for a preview or an export.
+const SMALL_FRAME_BYTES: usize = 512 * 1024;
+/// Clips drawn no larger than this are read at this long edge, or at a half or quarter of it, so
+/// the small sizes a check and a sheet draw at share their frames.
+const SMALL_LONG_EDGE: u32 = 320;
 /// Reading this many seconds forward is faster than starting the decoder again.
 const READ_AHEAD_SECONDS: f64 = 2.0;
 /// Frame lookups accept 1 ms of drift, like the engine's playback clock.
@@ -48,6 +59,8 @@ const SAMPLE_TOLERANCE: f64 = 0.001;
 const FLOW_CACHE_BYTES: usize = 64 * 1024 * 1024;
 /// Monocular depth maps kept in memory per stage (oldest dropped first).
 const DEPTH_MEM_CACHE_ENTRIES: usize = 32;
+/// Marks a measured depth map among the guessed ones in the same cache.
+const MEASURED: u64 = 1 << 63;
 /// Maximum working dimension for local monocular depth estimation before GPU bilinear sampling.
 const MAX_DEPTH_WORK_DIM: u32 = 640;
 
@@ -149,12 +162,56 @@ struct DepthCacheKey {
 
 type DecodedClipFrame = ((u32, u32), Arc<Vec<u8>>);
 
+/// Frames of at most [`SMALL_FRAME_BYTES`], by file, size and number.
+#[derive(Default)]
+struct SmallFrames {
+    kept: HashMap<Arc<SmallClip>, HashMap<usize, Arc<Vec<u8>>>>,
+    order: VecDeque<(Arc<SmallClip>, usize)>,
+    bytes: usize,
+}
+
+type SmallClip = (FileStamp, (u32, u32));
+
+impl SmallFrames {
+    fn get(&self, clip: &SmallClip, frame: usize) -> Option<Arc<Vec<u8>>> {
+        self.kept.get(clip)?.get(&frame).cloned()
+    }
+
+    fn keep(&mut self, clip: SmallClip, frame: usize, rgba: &Arc<Vec<u8>>) {
+        if rgba.len() > SMALL_FRAME_BYTES || self.get(&clip, frame).is_some() {
+            return;
+        }
+        let known = self.kept.get_key_value(&clip).map(|(clip, _)| clip.clone());
+        let clip = known.unwrap_or_else(|| Arc::new(clip));
+        let frames = self.kept.entry(clip.clone()).or_default();
+        frames.insert(frame, rgba.clone());
+        self.order.push_back((clip, frame));
+        self.bytes += rgba.len();
+        while self.bytes > SMALL_FRAMES_BYTES {
+            let Some((clip, frame)) = self.order.pop_front() else {
+                break;
+            };
+            let Some(frames) = self.kept.get_mut(&clip) else {
+                continue;
+            };
+            self.bytes -= frames.remove(&frame).map_or(0, |rgba| rgba.len());
+            if frames.is_empty() {
+                self.kept.remove(&clip);
+            }
+        }
+    }
+}
+
 struct Opened {
     pictures: PictureCache,
+    small: SmallFrames,
     flow_frames: FlowCache,
     gifs: LruCache<FileStamp, GifDecoder>,
     facts: HashMap<FileStamp, ClipFacts>,
     clips: Vec<OpenClip>,
+    /// Decoders started and frames read from them.
+    #[cfg(test)]
+    decoded: (usize, usize),
     problems: BTreeSet<String>,
     /// Layer names by id, for what `problems` says.
     names: HashMap<String, String>,
@@ -164,17 +221,33 @@ struct Opened {
     depth_media: HashMap<String, DepthMediaTarget>,
     /// Default depth media layer id when `DepthCutSpec::media_layer_id` is `None`.
     default_depth_media: Option<String>,
+    /// The measured depth of each media file (`depth {layer}`), opened once; emptied when the
+    /// document changes (`prepare`).
+    depth_clips: HashMap<FileStamp, Vec<Arc<crate::depth_file::DepthClip>>>,
     /// In-memory LRU cache of estimated/loaded monocular depth maps.
     depth_frames: LruCache<DepthCacheKey, ExternalDepthFrame>,
     /// Line art side files by src, read once (or `None`, its problem noted); emptied when the
     /// document changes (`prepare`) and past LINE_FILES.
     lines: HashMap<String, Option<Arc<crate::line_art::LineArtFile>>>,
+    /// 3D models by src, with the number of the file they came from (program_models.rs).
+    models: LruCache<String, (u64, Result<KnownModel, String>)>,
     /// Script layers' inputs, files and hidden stretches by id, read in `prepare`.
     scripts: HashMap<String, Arc<crate::script_frames::ScriptLayer>>,
 }
 
+/// What programs hear: nothing is measured until one asks.
+#[derive(Default)]
+struct Listening {
+    /// The prepared document, kept only when one of its programs follows the music.
+    doc: Option<Arc<Document>>,
+    /// Scenes mixed so far, by id; emptied when the document changes (`prepare`).
+    scenes: HashMap<String, Arc<SceneMusic>>,
+}
+
 /// Line art side files one stage keeps open.
 const LINE_FILES: usize = 8;
+/// 3D models one stage keeps, about 12 MB each.
+const MODEL_FILES: usize = 8;
 
 /// Reads a project's media for the renderer. Keep one for as long as the same frames are drawn:
 /// it holds the decoded pictures and the open clips.
@@ -182,11 +255,16 @@ pub struct StageMedia {
     library: MediaLibrary,
     ffmpeg: FfmpegPipeConfig,
     opened: Mutex<Opened>,
+    music: Mutex<Listening>,
     /// Lazily initialized only when a layer requests `depth_cut`, preserving O(1) cost otherwise.
     depth_estimator: Mutex<Option<DepthEstimator>>,
 }
 
 impl StageMedia {
+    pub(crate) fn library(&self) -> &MediaLibrary {
+        &self.library
+    }
+
     pub fn new(library: &MediaLibrary) -> Self {
         let entries = |n| std::num::NonZeroUsize::new(n).expect("not zero");
         Self {
@@ -197,6 +275,7 @@ impl StageMedia {
                     entries: LruCache::new(entries(256)),
                     bytes: 0,
                 },
+                small: SmallFrames::default(),
                 flow_frames: FlowCache {
                     entries: LruCache::new(entries(32)),
                     bytes: 0,
@@ -204,15 +283,20 @@ impl StageMedia {
                 gifs: LruCache::new(entries(8)),
                 facts: HashMap::new(),
                 clips: Vec::new(),
+                #[cfg(test)]
+                decoded: (0, 0),
                 problems: BTreeSet::new(),
                 names: HashMap::new(),
                 interpolations: HashMap::new(),
                 depth_media: HashMap::new(),
                 default_depth_media: None,
+                depth_clips: HashMap::new(),
                 depth_frames: LruCache::new(entries(DEPTH_MEM_CACHE_ENTRIES)),
                 lines: HashMap::new(),
+                models: LruCache::new(entries(MODEL_FILES)),
                 scripts: HashMap::new(),
             }),
+            music: Mutex::default(),
             depth_estimator: Mutex::new(None),
         }
     }
@@ -230,6 +314,10 @@ impl StageMedia {
 
     fn opened(&self) -> MutexGuard<'_, Opened> {
         self.opened.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn listening(&self) -> MutexGuard<'_, Listening> {
+        self.music.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// What could not be drawn so far, one plain sentence each.
@@ -257,6 +345,11 @@ impl StageMedia {
     /// Adds the uploaded fonts and LUTs `doc` uses to a renderer that is kept between frames.
     pub fn prepare(&self, compositor: &mut GpuCompositor, doc: &Document) {
         self.register_fonts(compositor.fonts_mut(), doc);
+        let listens = |scene| !kino_ops::programs_that_listen(scene).is_empty();
+        *self.listening() = Listening {
+            doc: (doc.scenes.iter().any(listens)).then(|| Arc::new(doc.clone())),
+            scenes: HashMap::new(),
+        };
         let mut opened = self.opened();
         opened.lines.clear();
         opened.names = doc
@@ -275,6 +368,7 @@ impl StageMedia {
                 (mode != MediaInterpolation::Nearest).then(|| (layer.id.clone(), mode))
             })
             .collect();
+        opened.depth_clips.clear();
         opened.depth_media.clear();
         opened.default_depth_media = None;
         for scene in &doc.scenes {
@@ -516,12 +610,7 @@ impl StageMedia {
             last_frame: probe.duration_secs.map_or(usize::MAX, |d| {
                 ((d * fps).round() as usize).saturating_sub(1)
             }),
-            // FFmpeg's own VP8 and VP9 decoders drop the alpha channel.
-            decoder: match probe.video_codec.as_deref() {
-                Some("vp9") if probe.has_alpha => Some("libvpx-vp9"),
-                Some("vp8") if probe.has_alpha => Some("libvpx"),
-                _ => None,
-            },
+            decoder: probe.alpha_decoder(),
             see_through: probe.has_alpha,
         };
         if opened.facts.len() >= 512 {
@@ -545,31 +634,49 @@ impl StageMedia {
         src: &str,
     ) -> Result<DecodedClipFrame, String> {
         let unreadable = |e: RenderError| format!("{src} could not be read: {e}");
-        let at = opened.clips.iter().position(|clip| {
-            clip.layer_id == layer_id
-                && clip.file == *file
-                && big_enough(clip.size, need, facts.size)
-        });
-        let ready = at.filter(|&i| {
-            let clip = &opened.clips[i];
-            let ahead = (facts.fps * READ_AHEAD_SECONDS) as usize;
-            clip.ring.iter().any(|(n, _)| *n == wanted)
-                || (wanted >= clip.next_frame && wanted - clip.next_frame <= ahead)
-        });
-        let index = match ready {
+        if let Some(rgba) = opened.small.get(&(file.clone(), need), wanted) {
+            return Ok((need, rgba));
+        }
+        // Whichever layer it was started for: copies of a clip show the same frame, and a decoder
+        // each would be more than may stay open, so all of them would start again on every frame.
+        let fits = |clip: &OpenClip| clip.file == *file && big_enough(clip.size, need, facts.size);
+        let ahead = (facts.fps * READ_AHEAD_SECONDS) as usize;
+        // The decoder that has the frame, else the one with the fewest frames left to it.
+        let left = |clip: &OpenClip| {
+            if clip.ring.iter().any(|(n, _)| *n == wanted) {
+                return Some(0);
+            }
+            let left = wanted.checked_sub(clip.next_frame)?;
+            (left <= ahead).then_some(left + 1)
+        };
+        let ready = (0..opened.clips.len())
+            .filter(|&i| fits(&opened.clips[i]))
+            .filter_map(|i| Some((left(&opened.clips[i])?, i)))
+            .min();
+        let index = match ready.map(|(_, index)| index) {
             Some(index) => index,
             None => {
                 // A short step back is reverse playback or scrubbing: start a little earlier, so
                 // the frames before this one are already decoded.
                 let room = ring_frames(need);
-                let back = at
-                    .map(|i| opened.clips[i].asked)
-                    .filter(|&asked| wanted < asked && asked - wanted <= room)
-                    .map_or(0, |_| room - 1);
-                let start = wanted.saturating_sub(back);
-                opened
+                let stepped_back = opened
                     .clips
-                    .retain(|c| c.layer_id != layer_id && c.used.elapsed() < IDLE_CLIP);
+                    .iter()
+                    .filter(|c| c.layer_id == layer_id && fits(c))
+                    .any(|c| wanted < c.asked && c.asked - wanted <= room);
+                let start = wanted.saturating_sub(if stepped_back { room - 1 } else { 0 });
+                // A program may read a clip at two moments, now and later: the decoder last used
+                // stays beside the new one, or the two would start again on every frame.
+                let last = opened
+                    .clips
+                    .iter()
+                    .filter(|c| c.layer_id == layer_id && fits(c))
+                    .map(|c| c.used)
+                    .max();
+                opened.clips.retain(|c| {
+                    let stays = c.layer_id != layer_id || Some(c.used) == last;
+                    stays && c.used.elapsed() < IDLE_CLIP
+                });
                 while opened.clips.len() >= MAX_OPEN_CLIPS {
                     let oldest = (0..opened.clips.len()).min_by_key(|&i| opened.clips[i].used);
                     opened.clips.swap_remove(oldest.expect("not empty"));
@@ -585,6 +692,10 @@ impl StageMedia {
                 };
                 let decoder =
                     FfmpegPipeDecoder::open(&self.ffmpeg, path, &options).map_err(unreadable)?;
+                #[cfg(test)]
+                {
+                    opened.decoded.0 += 1;
+                }
                 opened.clips.push(OpenClip {
                     layer_id: layer_id.to_string(),
                     file: file.clone(),
@@ -609,8 +720,15 @@ impl StageMedia {
             if clip.ring.len() >= room {
                 clip.ring.pop_front();
             }
-            clip.ring.push_back((clip.next_frame, Arc::new(frame.data)));
+            let rgba = Arc::new(frame.data);
+            let known = (file.clone(), clip.size);
+            opened.small.keep(known, clip.next_frame, &rgba);
+            clip.ring.push_back((clip.next_frame, rgba));
             clip.next_frame += 1;
+            #[cfg(test)]
+            {
+                opened.decoded.1 += 1;
+            }
         }
         let rgba = clip.ring.iter().find(|(n, _)| *n == wanted);
         let Some((_, rgba)) = rgba else {
@@ -637,7 +755,7 @@ impl StageMedia {
         let facts = self
             .clip_facts(&mut opened, &file, &path)
             .map_err(unreadable)?;
-        let need = fit::contain_size(facts.size, size.0, size.1);
+        let need = read_size(facts.size, size);
 
         if matches!(mode, MediaInterpolation::Blend | MediaInterpolation::Flow) {
             let exact = (time.max(0.0) * facts.fps).clamp(0.0, facts.last_frame as f64);
@@ -759,6 +877,49 @@ impl StageMedia {
         Ok(frame)
     }
 
+    /// The measured depth of a media layer's picture at scene second `time`, laid out as the layer
+    /// shows it, or None when `depth` was not run on that part of the file.
+    fn measured_depth(&self, layer: &Layer, time: f64) -> Option<ExternalDepthFrame> {
+        let still = layer.layer_type == LayerType::Image;
+        let source_time = if still {
+            0.0
+        } else {
+            media_frame_state(layer, time).source_time.max(0.0)
+        };
+        let (file, path, _) = self.file(&layer.src).ok()?;
+        let mut opened = self.opened();
+        if !opened.depth_clips.contains_key(&file) {
+            let kept = self
+                .library
+                .media_root()
+                .parent()
+                .map_or(Vec::new(), |dir| {
+                    crate::depth_file::stretches(dir, &file.id, &path)
+                });
+            let clips = kept
+                .iter()
+                .filter_map(|(_, _, path)| crate::depth_file::DepthClip::open(path))
+                .map(Arc::new)
+                .collect();
+            opened.depth_clips.insert(file.clone(), clips);
+        }
+        let (clip, index) = opened.depth_clips[&file]
+            .iter()
+            .find_map(|clip| Some((clip.clone(), clip.index_at(source_time)?)))?;
+        let key = DepthCacheKey {
+            frame_bucket: MEASURED | (clip.note.first + index as u64 * clip.note.step),
+            size: (layer.width as u32, layer.height as u32),
+            file,
+        };
+        if let Some(frame) = opened.depth_frames.get(&key) {
+            return Some(frame.clone());
+        }
+        drop(opened);
+        let frame = clip.fitted(index, (layer.width, layer.height), still)?;
+        self.opened().depth_frames.put(key, frame.clone());
+        Some(frame)
+    }
+
     fn resolve_depth_frame(
         &self,
         media_layer_id: Option<&str>,
@@ -778,6 +939,9 @@ impl StageMedia {
         }
         .ok_or_else(|| "no media layer available for depthCut".to_string())?;
 
+        if let Some(frame) = self.measured_depth(&target.layer, time) {
+            return Ok(frame);
+        }
         let work_size = working_depth_size(target.layer.width, target.layer.height);
         let (file, _, fixed_frame) = self.file(&target.layer.src)?;
         let (frame_bucket, rgba_frame) = match target.layer.layer_type {
@@ -911,6 +1075,21 @@ impl ExternalLayerSource for StageMedia {
         })
     }
 
+    /// A program's 3D model: read and baked once, then kept until its file changes.
+    fn model(&self, src: &str) -> Result<KnownModel, String> {
+        let (now, _) = model_id(&self.library, src)?;
+        let known = self.opened().models.get(src).cloned();
+        if let Some((then, model)) = known
+            && then == now
+        {
+            return model;
+        }
+        let model = baked_model(&self.library, src);
+        let entry = (now, model.clone());
+        self.opened().models.put(src.to_string(), entry);
+        model
+    }
+
     fn video_frame(
         &self,
         layer_id: &str,
@@ -963,6 +1142,37 @@ impl ExternalLayerSource for StageMedia {
     /// `Layer::depth_cut`, backed by local `DepthEstimator` + bounded `cache/depth` LRU cache.
     fn depth_frame(&self, media_layer_id: Option<&str>, time: f64) -> Option<ExternalDepthFrame> {
         self.resolve_depth_frame(media_layer_id, time).ok()
+    }
+
+    fn depth_map(&self, layer_id: &str, time: f64) -> Option<ExternalDepthFrame> {
+        let layer = self.opened().depth_media.get(layer_id)?.layer.clone();
+        self.measured_depth(&layer, time)
+    }
+
+    /// The scene's own mix, measured and placed once for each document.
+    fn music(&self, scene_id: &str, time: f64) -> Option<MusicFrame> {
+        let mut listening = self.listening();
+        if !listening.scenes.contains_key(scene_id) {
+            let doc = listening.doc.clone()?;
+            let scene = doc.scenes.iter().find(|scene| scene.id == scene_id)?;
+            let (music, problems) = crate::program_music::scene_music(&self.library, &doc, scene);
+            for problem in problems {
+                self.note_problem(problem);
+            }
+            (listening.scenes).insert(scene_id.to_string(), Arc::new(music));
+        }
+        let heard = listening.scenes.get(scene_id)?.at(time);
+        Some(MusicFrame {
+            bass: heard.bass,
+            mids: heard.mids,
+            treble: heard.treble,
+            loud: heard.loud,
+            hit: heard.hit,
+            beat: heard.beat,
+            bar: heard.bar,
+            beats: heard.beats,
+            bands: heard.bands,
+        })
     }
 }
 
@@ -1167,6 +1377,16 @@ fn big_enough(have: (u32, u32), need: (u32, u32), source: (u32, u32)) -> bool {
             && f64::from(have.0) <= f64::from(need.0) * 1.6)
 }
 
+/// The size a clip's frame is read at, to be drawn at `size`.
+fn read_size(source: (u32, u32), size: (u32, u32)) -> (u32, u32) {
+    let need = fit::contain_size(source, size.0, size.1);
+    let step = (0..3)
+        .rev()
+        .map(|half| SMALL_LONG_EDGE >> half)
+        .find(|&edge| need.0.max(need.1) <= edge);
+    step.map_or(need, |edge| fit::contain_size(source, edge, edge))
+}
+
 fn ring_frames(size: (u32, u32)) -> usize {
     let bytes = (size.0 as usize * size.1 as usize * 4).max(1);
     (CLIP_RING_BYTES / bytes).clamp(2, 30)
@@ -1243,6 +1463,65 @@ pub(crate) mod tests {
             problems.len() == 1 && problems[0].contains("Photo"),
             "{problems:?}"
         );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_clip_read_now_earlier_and_later_does_not_start_its_decoder_again() {
+        let root = std::env::temp_dir().join(format!("kino-stage-{}", uuid::Uuid::new_v4()));
+        let library = MediaLibrary::open(root.join("media")).unwrap();
+        let file = root.join("clip.mp4");
+        // Every frame is a gray of its own.
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "lavfi", "-i"])
+            .arg("color=black:s=400x400:r=30:d=6,format=gray,geq=lum=16+N,format=yuv420p")
+            .arg(&file)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let made = crate::media_import::import_media_file(&library, &file, None, None)
+            .await
+            .unwrap();
+        let src = made.record.src.clone().unwrap();
+        // One decoder follows the frame shown now, the other the one that comes into reach. Small
+        // frames are all kept: none is read twice, and another layer needs no decoder.
+        for (side, decoders) in [(400, (2, 177)), (64, (2, 136))] {
+            let media = StageMedia::new(&library);
+            let level = |frame: usize| {
+                let time = frame as f64 / 30.0;
+                let shown = media.clip_frame("clip", &src, time, (side, side)).unwrap();
+                i32::from(shown.rgba[((shown.width * shown.height + shown.width) * 2) as usize])
+            };
+            // What a program with 48 earlier and 48 later frames asks for, more than one decoder
+            // keeps: all of them first, then the frame shown now and the one that comes into reach.
+            let mut seen = vec![(50, level(50))];
+            seen.extend((3..=98).map(|n| (n, level(n))));
+            for now in 51..=90 {
+                seen.extend([now, now + 48].map(|n| (n, level(n))));
+            }
+            for (frame, level) in seen {
+                let right = 16 + frame as i32;
+                assert!(
+                    (level - right).abs() <= 1,
+                    "frame {frame} is {level}, not {right}"
+                );
+            }
+            if side == 64 {
+                // Nor does a slightly larger one.
+                media.clip_frame("other", &src, 2.0, (76, 76)).unwrap();
+            }
+            // Copies of the clip show the frame that is there.
+            for copy in 0..12 {
+                let name = format!("copy {copy}");
+                media.clip_frame(&name, &src, 3.0, (side, side)).unwrap();
+            }
+            let (started, read) = media.opened().decoded;
+            assert_eq!(
+                (started, read),
+                decoders,
+                "decoders started and frames read"
+            );
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
 

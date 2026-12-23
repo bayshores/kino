@@ -7,6 +7,9 @@
 //! Set `KINO_HYPOTHESIS_OUT_DIR=/path/to/dir` to also write the three Metal-rendered
 //! contact sheets (`craft-showcase.png`, `dna-transfer-ab.png`, `five-saas-trailers.png`).
 
+#[path = "support/saas_board.rs"]
+mod saas_board;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::f64::consts::PI;
 use std::path::{Path, PathBuf};
@@ -2004,7 +2007,9 @@ async fn hypothesis_b_dna_transfer_on_identical_saas_b_roll() {
 // HYPOTHESIS C: 10 Consecutive SaaS Startup Trailers Diversity & First-Try-Right
 // =========================================================================
 
+/// A sweep over ten films, minutes long: `cargo test -p kino-agent --test hypothesis_proof -- --ignored`.
 #[tokio::test]
+#[ignore = "a sweep, run by hand"]
 async fn hypothesis_c_ten_consecutive_saas_trailers_diversity_and_first_try_right() {
     let tmp = TempDataDir::new("hyp-c");
     let (store, svc) = open_offline_service(tmp.path());
@@ -2157,7 +2162,24 @@ async fn hypothesis_c_ten_consecutive_saas_trailers_diversity_and_first_try_righ
             "{name}: 3 sketches must span >= 2 polarities"
         );
 
-        // 4. compose (using shared synthetic B-roll + shared HouseMemory repulsion).
+        // 4. The storyboard comes before the cut: save it, ask, and the person says yes in kino
+        // (their yes is not a tool call of the agent).
+        let boarded = json!({ "project": pid, "ops": saas_board::storyboard_ops(name) });
+        let boarded = svc.call(ToolVerb::Edit, boarded, caller.clone()).await;
+        let boarded = boarded.expect("board");
+        assert!(boarded.ok, "{name} board failed: {}", boarded.text);
+        let ask = json!({ "action": "checkpoint", "project": pid, "id": "board" });
+        let asked = svc.call(ToolVerb::Notes, ask, caller.clone()).await;
+        let asked = asked.expect("checkpoint");
+        assert!(asked.ok, "{name} checkpoint failed: {}", asked.text);
+        tool_calls += 2;
+        let person = CallerContext::for_channel("desktop");
+        let yes = json!({ "action": "approve", "project": pid, "id": "C1" });
+        let yes = svc.call(ToolVerb::Notes, yes, person).await;
+        let yes = yes.expect("the person's yes");
+        assert!(yes.ok, "{name} approval failed: {}", yes.text);
+
+        // 5. compose (using shared synthetic B-roll + shared HouseMemory repulsion).
         let composed = svc
             .call(
                 ToolVerb::Edit,
@@ -2178,7 +2200,7 @@ async fn hypothesis_c_ten_consecutive_saas_trailers_diversity_and_first_try_righ
         tool_calls += 1;
         assert!(composed.ok, "{name} compose failed: {}", composed.text);
 
-        // 5. check -> verify 0 hard Severity::Error defects on very first build (0 retry loops!).
+        // 6. check -> verify 0 hard Severity::Error defects on very first build (0 retry loops!).
         let checked = svc
             .call(
                 ToolVerb::Check,
@@ -2223,14 +2245,13 @@ async fn hypothesis_c_ten_consecutive_saas_trailers_diversity_and_first_try_righ
         if !hard_errs.is_empty() || !direct_errors.is_empty() {
             total_hard_errors += hard_errs.len().max(direct_errors.len());
             first_pass_error_details.push(format!(
-                "{name} (font={}): tool_errors={}, direct_errors={:?}",
+                "{name} (font={}): tool_errors={hard_errs:?}, direct_errors={:?}",
                 scene
                     .layers
                     .iter()
                     .find(|l| l.layer_type == LayerType::Text)
                     .map(|l| l.font_family.as_str())
                     .unwrap_or("?"),
-                hard_errs.len(),
                 direct_errors
                     .iter()
                     .map(|e| format!("{}: {}", e.rule, e.message))

@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::f64::consts::PI;
 
 use kino_schema::{
-    Cue, CueKind, Document, Layer, LayerType, Rhythm, create_document, create_layer,
-    create_scene_with_id,
+    Animation, Cue, CueKind, Document, Layer, LayerRole, LayerType, Rhythm, create_document,
+    create_layer, create_scene_with_id,
 };
 
 use crate::beats::{
@@ -20,7 +20,7 @@ use crate::captions::{
     parse_vtt, phrases_of, placeholder_text, placeholders_in, readable_phrases, repair_sung_words,
     split_into_pages, subtitle_format, sung_lines, wrap_caption,
 };
-use crate::common::{CueReplace, SetCueInput, SetCuesOp, apply_set_cues, cue_slug};
+use crate::common::{CueReplace, SetCueInput, SetCuesOp, apply_set_cues, cue_slug, is_music_layer};
 use crate::keep_line::{
     KeepLineOp, LINE_DOWN_NAME, LINE_MUTE_NAME, LINE_UP_NAME, apply_keep_line, find_line,
     kept_ranges, lower_kept_line, match_key,
@@ -553,7 +553,7 @@ fn end_on_hit_ops_rings_a_late_hit_and_holds_the_shot_at_its_seam() {
     // A hit 0.3 s after a 10 s end: the end moves to 10.6 s, the song plays on to it, the shot
     // plays on only to its file's next shot change and holds that frame (`endOnHitOps`).
     let (mut doc, _) = make_doc_with_scene(10.0);
-    let song = make_audio_layer("song", "Song", "media:song", 0.0, 10.0);
+    let mut song = make_audio_layer("song", "Song", "media:song", 0.0, 10.0);
     let mut shot = make_video_layer("shot", "Shot", "media:shot", 0.0, 10.0);
     shot.media_offset = 2.0;
     doc.scenes[0].layers = vec![song.clone(), shot];
@@ -580,6 +580,50 @@ fn end_on_hit_ops_rings_a_late_hit_and_holds_the_shot_at_its_seam() {
         crate::music::holds_text(&call.holds),
         " (Shot plays to its file's next shot change (its saved shots) at 10.17 s, then holds that frame)"
     );
+
+    // A song that stops and comes back for its last hit is an ending of its own, and an ending
+    // on another hit brings the song back for it: never a ring from 0 to 0.
+    song.animations = serde_json::from_value(serde_json::json!([
+        { "id": "stop", "kind": "custom", "name": "stop", "start": 5.9, "duration": 0.1,
+          "easing": "linear", "from": { "volume": 0.8 }, "to": { "volume": 0 } },
+        { "id": "back", "kind": "custom", "name": "back", "start": 9.0, "duration": 0.02,
+          "easing": "linear", "from": { "volume": 0 }, "to": { "volume": 0.8 } },
+        { "id": "last", "kind": "out", "name": "last", "start": 9.3, "duration": 0.7,
+          "easing": "linear", "from": { "volume": 0.8 }, "to": { "volume": 0 } }
+    ]))
+    .unwrap();
+    (song.volume, song.media_duration) = (0.8, 10.0);
+    let mut scene = doc.scenes[0].clone();
+    scene.duration = 10.0;
+    scene.layers = vec![song.clone()];
+    let (stop, back) = crate::music::hit_after_silence(&scene, &[&song]).unwrap();
+    assert!((stop - 6.0).abs() < 0.05 && (back - 9.0).abs() < 0.05);
+    let hit = crate::music::HitAround { at: 8.0, ..hit };
+    let ops = crate::music::end_on_hit_ops(&scene, &song, &hit, 0.8, &HashMap::new()).ops_text();
+    assert!(
+        ops.contains(r#""name":"Hit","start":7.98,"duration":0.02"#),
+        "{ops}"
+    );
+    assert!(
+        ops.contains(r#""from":{"volume":0.8},"to":{"volume":0}"#),
+        "{ops}"
+    );
+    // The fade kino gives every new song is no last hit, though it sounds after the stop.
+    let faded = |name: &str| {
+        let mut song = song.clone();
+        song.animations = serde_json::from_value(serde_json::json!([
+            { "id": "stop", "kind": "custom", "name": "stop", "start": 5.9, "duration": 0.1,
+              "easing": "linear", "from": { "volume": 0.8 }, "to": { "volume": 0 } },
+            { "id": "tail", "kind": "out", "name": name, "start": 9.75, "duration": 0.25,
+              "easing": "ease-out", "from": { "volume": 0.8 }, "to": { "volume": 0 } }
+        ]))
+        .unwrap();
+        crate::music::hit_after_silence(&scene, &[&song]).is_some()
+    };
+    assert!(faded("last") && !faded("Auto tail fade"));
+    // Without the silence it is a plain fade.
+    song.animations.drain(..2);
+    assert!(crate::music::hit_after_silence(&scene, &[&song]).is_none());
 }
 
 // ============================================================================
@@ -952,6 +996,34 @@ fn music_fit_music_map_keys_song_moves_and_peak_trim() {
     };
     assert!(peak_causes(&both_hot).is_none());
 
+    // With the layers known, the effect gives way and the song keeps its level.
+    let mut scene = create_scene_with_id("mix");
+    scene.duration = 5.0;
+    scene.layers = vec![
+        make_audio_layer("song", "Song", "song.mp3", 0.0, 5.0),
+        make_audio_layer("sfx", "SFX", "sfx.wav", 0.5, 1.0),
+    ];
+    let loud_effect = PeakPlace {
+        playing: vec![
+            PeakPlayingClip {
+                layer_id: "song".into(),
+                name: Some("Song".into()),
+                peak_dbfs: Some(-6.0),
+            },
+            PeakPlayingClip {
+                layer_id: "sfx".into(),
+                name: Some("SFX".into()),
+                peak_dbfs: Some(-3.0),
+            },
+        ],
+        ..both_hot
+    };
+    let trims = crate::music::peak_trims(&scene, &[loud_effect]);
+    let turned: Vec<&str> = (trims.trimmed[0].layers.iter())
+        .map(|layer| layer.name.as_str())
+        .collect();
+    assert_eq!(turned, ["SFX"], "{:?}", trims.trimmed);
+
     let layer_for_dip = make_audio_layer("d1", "D1", "d1.mp3", 0.0, 5.0);
     let dip_anims = dip_at(&layer_for_dip, 1.0, 1.5, 0.5, 5.0).unwrap();
     assert!(!dip_anims.is_empty());
@@ -961,7 +1033,7 @@ fn music_fit_music_map_keys_song_moves_and_peak_trim() {
 
     // The mix's limiter places (limiterPlaces): windows over the ceiling under 0.3 s apart are one
     // place, at its loudest window, with the factor that clears it; "auto"'s gain shifts them.
-    use crate::peaks::{self, PeakWindow, RoomDip, RoomEntry};
+    use crate::peaks::{self, PeakWindow, RoomEntry};
     let windows: Vec<PeakWindow> = [(0.0, -5.5), (0.1, 1.3), (0.2, 0.1), (0.3, -8.5), (1.0, 2.5)]
         .iter()
         .map(|&(t, peak)| PeakWindow { t, peak, m: -20.0 })
@@ -1034,18 +1106,11 @@ fn music_fit_music_map_keys_song_moves_and_peak_trim() {
         over_db: Some(25.0),
         factor: 0.91,
         volume: 0.91,
-        dip: Some(RoomDip {
-            db: 8.0,
-            seconds: 0.2,
-            from: 0.4,
-            to: 0.6,
-            layers: vec!["Bed".into()],
-        }),
-        why: Some("alone it passes the ceiling".into()),
+        why: "alone it passes the ceiling".into(),
     };
     assert_eq!(
         peaks::room_line(&entry),
-        "sfx-hit-1 -1 dBFS, +25 dB over the rest of the mix (-26 dBFS) at 0.5 s: Bed dips 8 dB for 0.2 s (0.4-0.6 s), x0.91 -> volume 0.91 (alone it passes the ceiling)"
+        "sfx-hit-1 -1 dBFS, +25 dB over the rest of the mix (-26 dBFS) at 0.5 s: x0.91 -> volume 0.91 (alone it passes the ceiling)"
     );
     // keep_line's peak cap (capLinePeak): the line's share of the peak over the ceiling, none
     // when the rest of the mix alone is over it; and its ways clause (linePeakText).
@@ -1214,8 +1279,11 @@ fn sfx_features_classification_families_and_place_sounds() {
         seconds_per_peak: 0.05,
     };
     assert_eq!(transient_of(Some(&peaks)), 0.1);
-    let room = effect_room(1.3, 0.8, 0.7, 0.95).unwrap();
-    assert!(room.gain <= 1.0 && room.factor <= 1.0);
+    // 0.3 of room for a share of 0.5; a rest that leaves none keeps the effect 12 dB under it.
+    let room = effect_room(1.2, 0.7, 1.0).unwrap();
+    assert!((0.599..=0.6).contains(&room.factor) && !room.tight);
+    let room = effect_room(1.5, 1.0, 0.9).unwrap();
+    assert!((0.5..0.503).contains(&room.factor) && room.tight);
     assert_eq!(catalog_level(None, Some(-2.0)), Some(-14.0));
 
     let (mut doc, sid) = make_doc_with_scene(10.0);
@@ -1493,6 +1561,76 @@ fn broll_footage_cues_set_cues_and_sequence_work_end_to_end() {
     assert_eq!(seq_doc.scenes.len(), 3);
     assert!(seq_doc.scenes[0].is_component);
     assert!(seq_doc.scenes[1].is_component);
+}
+
+#[test]
+fn a_sequence_joins_its_scenes_with_a_program() {
+    use serde_json::{Value, json};
+    let mut doc = create_document();
+    doc.scenes = vec![
+        kino_schema::create_scene_with_id("s1"),
+        kino_schema::create_scene_with_id("s2"),
+    ];
+    let plan = |transition: Value| {
+        let op = json!({ "scenes": ["s1", "s2"], "transition": transition });
+        plan_sequence(&doc, &serde_json::from_value(op).expect("an op"))
+    };
+    let code = "//! param heat 0..4 = 2\nfn paint(uv: vec2f) -> vec4f { return mix(from_shot(uv), to_shot(uv) * heat, progress); }";
+    let made =
+        plan(json!({ "type": "program", "code": code, "params": { "heat": 3 }, "duration": 0.6 }))
+            .expect("a sequence");
+    let [first, second] = &made.scene.layers[..] else {
+        panic!("two parts");
+    };
+    let effect = |layer: &Layer| {
+        layer.animations.iter().find_map(|a| match a {
+            Animation::Effect(effect) => Some(effect.clone()),
+            _ => None,
+        })
+    };
+    assert!(effect(first).is_none(), "the arriving part carries it");
+    let effect = effect(second).expect("a program");
+    let begins = doc.scenes[0].duration - 0.6;
+    assert_eq!((effect.start, effect.duration), (begins, 0.6));
+    assert_eq!(effect.inputs["from_shot"], first.id);
+    assert_eq!(effect.to["heat"], 3.0);
+
+    let with_model = |file: &str| {
+        plan(
+            json!({ "type": "program", "code": format!("//! model bust\n{code}"),
+            "models": { "bust": file } }),
+        )
+    };
+    let made = with_model("/api/media/a.glb").expect("a sequence");
+    let models = made.scene.layers[1]
+        .animations
+        .iter()
+        .find_map(|a| match a {
+            Animation::Effect(effect) => Some(effect.models.clone()),
+            _ => None,
+        });
+    assert_eq!(models.expect("a program")["bust"], "/api/media/a.glb");
+    let error = with_model("bust").expect_err("not a file").to_string();
+    assert!(error.contains("models.bust"), "{error}");
+
+    for (transition, words) in [
+        (json!("program"), "needs code"),
+        (
+            json!({ "type": "program", "code": code, "ease": "linear" }),
+            "leave out ease",
+        ),
+        (
+            json!({ "type": "program", "code": "fn paint(uv: vec2f) -> vec4f { return layer(uv); }" }),
+            "from_shot(uv)",
+        ),
+        (
+            json!({ "type": "program", "code": "fn paint(uv: vec2f) -> vec4f {\n  return from_shot(uv) * wrong;\n}" }),
+            "line 2",
+        ),
+    ] {
+        let error = plan(transition).expect_err("refused").to_string();
+        assert!(error.contains(words), "{error}");
+    }
 }
 
 // ============================================================================
@@ -2371,4 +2509,96 @@ fn layered_sfx_choreography_and_echo_out_dsp_delay() {
     assert_eq!(delay.beats, Some(0.5));
     assert_eq!(delay.bpm, Some(120.0));
     assert!(delay.tail_s.unwrap_or(0.0) >= 0.5);
+}
+
+#[test]
+fn words_whisper_writes_on_noise_are_not_speech() {
+    // What it wrote on trains, wind and traffic, with its own times and probabilities.
+    let line = |text: &str, each: f64, p: f64| -> Vec<TranscriptWord> {
+        let words = text.split(' ').enumerate();
+        words
+            .map(|(at, word)| {
+                let start = at as f64 * each;
+                make_word(word, start, start + each, p)
+            })
+            .collect()
+    };
+    let speech = |words: Vec<TranscriptWord>| {
+        let mut heard = Transcript {
+            words,
+            ..Transcript::default()
+        };
+        let count = heard.words.len();
+        heard.doubt_noise();
+        assert_eq!(heard.words.len(), count, "cut words are positions here");
+        heard.has_speech()
+    };
+    let good = "I think it's going to be a good one for you.";
+    for (text, each, p) in [
+        ("Mhm.", 14.96, 0.14),
+        ("Yeah.", 1.0, 0.41),
+        ("you.", 0.4, 0.25),
+        (good, 0.05, 0.37),
+        (good, 0.05, 0.94),
+        ("[wind howling]", 1.0, 0.9),
+        ("[BLANK_AUDIO]", 1.0, 0.9),
+    ] {
+        assert!(!speech(line(text, each, p)), "{text} {each} {p}");
+    }
+    for (text, each, p) in [
+        (good, 0.2, 0.9),
+        ("Stop.", 0.4, 0.5),
+        ("Yeah.", 0.4, 0.9),
+        ("Bear right a little!", 0.05, 0.7),
+    ] {
+        assert!(speech(line(text, each, p)), "{text} {each} {p}");
+    }
+}
+
+#[test]
+fn a_made_sound_is_music_only_when_something_says_so() {
+    let mut scene = create_scene_with_id("Scene");
+    scene.duration = 20.0;
+    let mut layer = make_audio_layer("a", "Paper", "/api/media/paper.wav", 0.0, 20.0);
+    let long = is_music_layer(&layer, &scene, None, false);
+    assert!(long, "a long found sound without words");
+    layer
+        .extra
+        .insert("soundCode".to_string(), serde_json::json!("fn sound() {}"));
+    assert!(!is_music_layer(&layer, &scene, Some(false), false));
+    assert!(
+        !is_music_layer(&layer, &scene, Some(true), false),
+        "bites keep a steady beat too"
+    );
+    layer.name = "Night theme".to_string();
+    assert!(is_music_layer(&layer, &scene, Some(false), false));
+    layer.role = Some(LayerRole::Sfx);
+    assert!(!is_music_layer(&layer, &scene, Some(true), false));
+
+    // Beside a song it is a second song only with the role music.
+    layer.name = "what he hits".to_string();
+    let song = make_audio_layer("b", "Song", "/api/media/song.mp3", 0.0, 20.0);
+    let map = crate::MusicMap {
+        name: "map".into(),
+        bpm: 120.0,
+        seconds: 20.0,
+        bar: 2.0,
+        phrase: crate::music::PhraseGrid { four: 0, eight: 0 },
+        lines: (0..10).map(|i| f64::from(i) * 2.0).collect(),
+        energy: vec![50; 20],
+        key: None,
+        sections: Vec::new(),
+        voice: Vec::new(),
+        vocals_measured: true,
+        chroma: None,
+    };
+    let maps = HashMap::from([layer.src.clone(), song.src.clone()].map(|src| (src, map.clone())));
+    let mut joins = |role: Option<LayerRole>| {
+        layer.role = role;
+        scene.layers = vec![layer.clone(), song.clone()];
+        crate::music::song_joins(&scene, &maps).len()
+    };
+    assert_eq!(joins(None), 0);
+    assert_eq!(joins(Some(LayerRole::Sfx)), 0);
+    assert_eq!(joins(Some(LayerRole::Music)), 1);
 }

@@ -16,7 +16,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use chrono::Utc;
 use kino_anim::{RenderNode, RenderNodeKind, evaluate_scene};
-use kino_audio::{decode_file, extract_waveform_peaks_default};
+use kino_audio::decode_file;
 use kino_blocks::safe_area;
 use kino_render_gpu::ffmpeg_pipe::{RgbaFrameBuffer, probe_media, write_still_image};
 use kino_render_gpu::look::{
@@ -151,6 +151,29 @@ pub(crate) fn render_times(
         .map(|&t| render_single_frame(&mut renderer, t, scene.width, scene.height, long_edge))
         .collect::<Result<Vec<_>, _>>()?;
     Ok((frames, w, h))
+}
+
+/// The scene at `times`, small, without the layers in `hide`.
+pub(crate) fn render_hidden(
+    media: &StageMedia,
+    doc: &Document,
+    scene: &Scene,
+    times: &[f64],
+    long_edge: u32,
+    hide: &[String],
+) -> Result<Vec<RgbaFrameBuffer>, RenderError> {
+    let opts = RenderFrameOptions {
+        fps: doc.fps.map(|r| r.as_f64()).unwrap_or(30.0),
+        hide: hide.to_vec(),
+        ..RenderFrameOptions::default()
+    };
+    let mut comp = media.compositor(doc)?;
+    let mut renderer =
+        CompositorFrameRenderer::new(&mut comp, doc, scene.id.clone(), opts, Some(media));
+    times
+        .iter()
+        .map(|&t| render_single_frame(&mut renderer, t, scene.width, scene.height, long_edge))
+        .collect()
 }
 
 /// Each `(time, long edge)` drawn in order with one renderer (look versus draws its rows at the
@@ -991,9 +1014,13 @@ pub async fn handle_look(
                 doc,
                 state: &state,
             };
-            let answer = Box::pin(crate::references::look_versus(look)).await?;
-            crate::references::record_versus(svc, &project_id, rev).await?;
-            answer
+            if !input["from"].is_null() || !input["to"].is_null() {
+                Box::pin(crate::picture_pace::look_running(look, input)).await?
+            } else {
+                let answer = Box::pin(crate::references::look_versus(look)).await?;
+                crate::references::record_versus(svc, &project_id, rev).await?;
+                answer
+            }
         };
         if mode == "reference" && watch {
             let ref_file = answer
@@ -1027,6 +1054,31 @@ pub async fn handle_look(
             input,
         ))
         .await?;
+        attach_pictures(&mut answer, input)?;
+        return Ok(answer);
+    }
+    if mode == "variants" && !input["ideas"].is_null() {
+        let look = crate::idea_sheet::look_ideas(
+            svc,
+            caller,
+            (&project_id, rev, doc),
+            &scene,
+            &state,
+            input,
+        );
+        let mut answer = Box::pin(look).await?;
+        attach_pictures(&mut answer, input)?;
+        return Ok(answer);
+    }
+    if mode == "variants" && !(input["cameras"].is_null() || input["cameras"] == false) {
+        let look = crate::scout::look_cameras(svc, &project_id, rev, doc, &scene, input);
+        let mut answer = Box::pin(look).await?;
+        attach_pictures(&mut answer, input)?;
+        return Ok(answer);
+    }
+    if mode == "variants" && !(input["programs"].is_null() && input["layer"].is_null()) {
+        let look = crate::explore::look_programs(svc, &project_id, rev, doc, &scene, &codes, input);
+        let mut answer = Box::pin(look).await?;
         attach_pictures(&mut answer, input)?;
         return Ok(answer);
     }
@@ -1096,7 +1148,24 @@ pub async fn handle_look(
         ))
         .await;
     }
+    if mode == "motion" && asked_ref == Some("lips") {
+        let mut answer = Box::pin(crate::lip_look::look_lips(
+            svc,
+            &project_id,
+            rev,
+            &doc,
+            &scene,
+            &codes,
+            input,
+        ))
+        .await?;
+        attach_pictures(&mut answer, input)?;
+        return Ok(answer);
+    }
     if mode == "sound" || (mode == "motion" && asked_ref == Some("sound")) {
+        if let Some(song) = input["layer"].as_str() {
+            return crate::sound_map::look_song(svc, rev, &doc, &codes, song).await;
+        }
         let mut answer = Box::pin(crate::sound_map::look_sound(
             svc,
             &project_id,
@@ -1112,18 +1181,51 @@ pub async fn handle_look(
         return Ok(answer);
     }
     if mode == "motion" {
-        let mut answer = mode_motion(svc, &project_id, rev, &doc, &scene, &codes, &state, input)?;
+        let pace = crate::check::drawn_pace_for(svc, &doc, &scene).await;
+        let mut answer = mode_motion(
+            svc,
+            &project_id,
+            rev,
+            &doc,
+            &scene,
+            &codes,
+            &state,
+            input,
+            pace,
+        )?;
         attach_pictures(&mut answer, input)?;
         return Ok(answer);
     }
     if mode == "audio" {
-        let mut answer = mode_audio(svc, &project_id, rev, &scene, &data_dir).await?;
+        let mut answer = Box::pin(crate::sound_sheet::look_audio(
+            svc,
+            &project_id,
+            rev,
+            &doc,
+            &scene,
+            &codes,
+            input,
+        ))
+        .await?;
         attach_pictures(&mut answer, input)?;
         return Ok(answer);
     }
 
     let asked = input["scene"].is_string() || input["sceneId"].is_string();
     let stretch = !input["from"].is_null() || !input["to"].is_null();
+    if mode == "source" && input["pairs"].as_bool() == Some(true) {
+        let mut answer = Box::pin(crate::match_cuts::look_pairs(
+            svc,
+            &project_id,
+            rev,
+            &doc,
+            &scene,
+            &codes,
+        ))
+        .await?;
+        attach_pictures(&mut answer, input)?;
+        return Ok(answer);
+    }
     if mode == "source"
         && let Some(mut answer) = Box::pin(try_source_inspire(
             svc,
@@ -1231,6 +1333,7 @@ pub async fn handle_look(
 
     // What a video's own sound says (clipSoundLine), read before drawing: its `sound:` line and
     // the lines heard, for one layer or one file.
+    let mut lips = None;
     let source_sound = match source_clip(
         &doc,
         &codes,
@@ -1241,7 +1344,9 @@ pub async fn handle_look(
         input,
     ) {
         Some((src, muted)) => {
-            let sound = Box::pin(clip_sound_line(svc, &doc, state.brief.as_ref(), &src)).await;
+            let asked = input["layer"].as_str().unwrap_or_default();
+            lips = Box::pin(crate::lip_look::lip_hint(svc, &doc, &codes, &src, asked)).await;
+            let sound = sound_in_time(svc, &doc, state.brief.as_ref(), src).await;
             Some((sound, muted))
         }
         None => None,
@@ -1306,6 +1411,11 @@ pub async fn handle_look(
     }
     if let Some(((said, text), muted)) = source_sound {
         with_clip_sound(&mut answer, &said, &text, muted);
+    }
+    if let Some((line, call)) = lips {
+        answer.text.push('\n');
+        answer.text.push_str(&line);
+        answer.next = call.or(answer.next);
     }
     if !heard_shown.is_empty()
         && !input["ref"].is_string()
@@ -1544,6 +1654,30 @@ fn source_clip(
         .as_deref()
         .is_some_and(|m| m.starts_with("video/"));
     record.src.clone().filter(|_| video).map(|src| (src, false))
+}
+
+/// The longest a look waits for whisper to hear a clip for the first time.
+const HEARD_WITHIN: std::time::Duration = std::time::Duration::from_secs(4);
+
+/// `clip_sound_line`, without holding the pictures back: a clip still being heard is read on in
+/// the background, and a later look has its words.
+async fn sound_in_time(
+    svc: &AgentService,
+    doc: &Arc<Document>,
+    brief: Option<&Value>,
+    src: String,
+) -> (Vec<kino_audio_plan::speech::ClipLine>, String) {
+    let (svc, doc, brief) = (svc.clone(), Arc::clone(doc), brief.cloned());
+    let work = crate::background::spawn(async move {
+        Box::pin(clip_sound_line(&svc, &doc, brief.as_ref(), &src)).await
+    });
+    match tokio::time::timeout(crate::background::patience(HEARD_WITHIN), work).await {
+        Ok(heard) => heard.unwrap_or_default(),
+        Err(_) => (
+            Vec::new(),
+            "still being listened to; look again for its words".to_string(),
+        ),
+    }
 }
 
 /// What a video file says and how loud it is, as look source writes it (clipSoundLine): the
@@ -1826,7 +1960,7 @@ fn with_clip_sound(
 }
 
 /// `look {mode:"motion", scene?, from?, to?}` (`motionLook`): how the scene moves, from the
-/// quality model at its sample rate (no rendering): a graph and a text trace, one line a 0.5 s
+/// quality model at its sample rate and what its programs draw: a graph and a text trace, one line a 0.5 s
 /// step, with cuts, beats, cues and check findings marked.
 #[allow(clippy::too_many_arguments)]
 fn mode_motion(
@@ -1838,6 +1972,7 @@ fn mode_motion(
     codes: &AgentCodes,
     state: &AgentState,
     input: &Value,
+    drawn: kino_quality::DrawnPace,
 ) -> Result<ToolResponse, AgentError> {
     let (from, to) = crate::review::stretch(input, scene)?.unwrap_or((0.0, scene.duration));
     let media = StageMedia::new(svc.media());
@@ -1862,6 +1997,7 @@ fn mode_motion(
         (from, to),
         &report.findings,
         codes,
+        drawn,
     );
     let img = crate::motion_trace::motion_graph_image(&trace, &marks, &camera)?;
     let path = cache_picture(&svc.config().data_dir, project_id, "motion", rev, &img)?;
@@ -2265,85 +2401,6 @@ fn extract_palette(frame: &RgbaFrameBuffer, count: usize) -> Vec<(String, [u8; 3
             )
         })
         .collect()
-}
-
-async fn mode_audio(
-    svc: &AgentService,
-    project_id: &str,
-    rev: u64,
-    scene: &Scene,
-    data_dir: &Path,
-) -> Result<ToolResponse, AgentError> {
-    let audio_layers: Vec<&kino_schema::Layer> = scene
-        .layers
-        .iter()
-        .filter(|l| {
-            matches!(l.layer_type, LayerType::Audio | LayerType::Video) && !l.src.is_empty()
-        })
-        .collect();
-
-    let mut peaks: Vec<f32> = Vec::new();
-    let mut source_label = "no audio tracks".to_string();
-    for layer in &audio_layers {
-        let candidate = resolve_media_file(svc, &layer.src);
-        if let Some(file_path) = candidate
-            && let Ok(stereo) = decode_file(&file_path, Some(48_000))
-        {
-            let sidecar = extract_waveform_peaks_default(&stereo);
-            peaks = sidecar.peaks;
-            source_label = layer.name.clone();
-            break;
-        }
-    }
-
-    let w = 640u32;
-    let h = 160u32;
-    let mut canvas = LookCanvas::dark(w, h)?;
-    let mid = h as f32 * 0.5;
-    canvas.stroke_line(0.0, mid, w as f32, mid, 1.0, [0x2a, 0x2d, 0x33, 0xff], None);
-    if !peaks.is_empty() {
-        let cols = (w as usize).saturating_sub(16).max(1);
-        for x in 0..cols {
-            let idx = (x * peaks.len()) / cols;
-            let amp = peaks[idx].clamp(0.0, 1.0);
-            let half = (amp * (mid - 16.0)).max(1.0);
-            let px = (x + 8) as f32;
-            canvas.stroke_line(
-                px,
-                mid - half,
-                px,
-                mid + half,
-                1.0,
-                [0x2e, 0xc4, 0xb6, 0xff],
-                None,
-            );
-        }
-    }
-    canvas.draw_text(
-        &format!("Audio waveform: {source_label} ({} peaks)", peaks.len()),
-        8,
-        8,
-        1,
-        [0xff, 0xff, 0xff, 0xff],
-    );
-    let img = canvas.into_rgba();
-    let path = cache_picture(data_dir, project_id, "waveform", rev, &img)?;
-
-    Ok(ToolResponse::ok(
-        json!({
-            "mode": "audio",
-            "audioLayers": audio_layers.len(),
-            "peakCount": peaks.len(),
-            "source": source_label,
-            "path": path,
-        }),
-        format!(
-            "Audio waveform ({} layer(s), {} peaks) saved to {}",
-            audio_layers.len(),
-            peaks.len(),
-            path.display()
-        ),
-    ))
 }
 
 async fn mode_proxy(

@@ -125,7 +125,8 @@ pub(crate) fn speech_names_for(
     }
 }
 
-/// A sound from the sound library (credit id `sfx:...` in its media record): no words to hear.
+/// A sound from the sound library or written by make_sound (credit id `sfx:...` or `made:...` in
+/// its media record): no words to hear.
 pub(crate) fn is_sound_effect(file: &Path) -> bool {
     std::fs::read(sidecar(file, ".json"))
         .ok()
@@ -133,7 +134,7 @@ pub(crate) fn is_sound_effect(file: &Path) -> bool {
         .and_then(|record| {
             record["credit"]["id"]
                 .as_str()
-                .map(|id| id.starts_with("sfx:"))
+                .map(|id| id.starts_with("sfx:") || id.starts_with("made:"))
         })
         .unwrap_or(false)
 }
@@ -180,7 +181,9 @@ fn read_kept(file: &Path, path: &Path) -> Option<Transcript> {
     if !(1..=u64::from(TRANSCRIPT_VERSION)).contains(&version) || !value["words"].is_array() {
         return None;
     }
-    serde_json::from_value(value).ok()
+    let mut kept: Transcript = serde_json::from_value(value).ok()?;
+    kept.doubt_noise();
+    Some(kept)
 }
 
 /// The kept transcript of `file` (`readFirstSaved`): the one heard with these names, else (unless
@@ -307,7 +310,7 @@ fn wrote_words(english: &Transcript) -> bool {
     english
         .words
         .iter()
-        .any(|w| !w.unclear && w.text.chars().any(char::is_alphanumeric))
+        .any(|w| w.text != "(unclear)" && w.text.chars().any(char::is_alphanumeric))
 }
 
 /// The language whisper hears in the first 30 s of `file` (`detectLanguage` with no spans): one
@@ -484,7 +487,7 @@ pub(crate) fn language_model_fetching() -> bool {
 }
 
 /// No web request from a test, offline (KINO_NO_OUTSIDE) or with KINO_LANG_DOWNLOAD=0.
-fn fetch_refused() -> Option<&'static str> {
+pub(crate) fn fetch_refused() -> Option<&'static str> {
     let off = |name: &str| std::env::var(name).ok();
     (cfg!(test)
         || off("KINO_LANG_DOWNLOAD").as_deref() == Some("0")
@@ -522,9 +525,9 @@ fn start_language_fetch() {
     });
 }
 
-/// The model hosts a fetch may end on (`MODEL_HOSTS`).
+/// The hosts a fetch may end on (`MODEL_HOSTS`); a release file of GitHub's ends on its file host.
 fn model_host(host: &str) -> bool {
-    ["huggingface.co", "hf.co"]
+    ["huggingface.co", "hf.co", "githubusercontent.com"]
         .iter()
         .any(|h| host == *h || host.ends_with(&format!(".{h}")))
 }
@@ -532,7 +535,10 @@ fn model_host(host: &str) -> bool {
 /// Fetches the multilingual model into `<home>/.kino/models` once (488 MB): written to a .part file
 /// beside it and renamed into place only when its size and SHA-256 match. Answers its path.
 pub(crate) async fn fetch_language_model(home: &Path, url: &str) -> Result<PathBuf, String> {
-    let spec = kino_ml::transcribe::MULTILINGUAL_MODEL;
+    let spec = kino_ml::transcribe::WhisperModelSpec {
+        url,
+        ..kino_ml::transcribe::MULTILINGUAL_MODEL
+    };
     let folder = home.join(".kino").join("models");
     let target = folder.join(spec.file);
     if target.exists() {
@@ -541,7 +547,17 @@ pub(crate) async fn fetch_language_model(home: &Path, url: &str) -> Result<PathB
     if let Some(why) = fetch_refused() {
         return Err(why.to_string());
     }
-    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    fetch_model(&folder, spec).await
+}
+
+/// Fetches one pinned model file into `folder`: written to a .part file beside it and renamed into
+/// place only when its size and SHA-256 match. Answers its path.
+pub(crate) async fn fetch_model(
+    folder: &Path,
+    spec: kino_ml::transcribe::WhisperModelSpec<'_>,
+) -> Result<PathBuf, String> {
+    let target = folder.join(spec.file);
+    std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
     let uuid = uuid::Uuid::new_v4().simple().to_string();
     let partial = folder.join(format!(
         "{}.{}.{}.part",
@@ -550,8 +566,13 @@ pub(crate) async fn fetch_language_model(home: &Path, url: &str) -> Result<PathB
         &uuid[..8]
     ));
     let result = async {
-        let mut response = reqwest::Client::new()
-            .get(url)
+        // A connection that says nothing for a minute has failed; a slow one goes on.
+        let mut response = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(15))
+            .read_timeout(Duration::from_secs(60))
+            .build()
+            .map_err(|e| e.to_string())?
+            .get(spec.url)
             .send()
             .await
             .map_err(|e| e.to_string())?;
@@ -692,6 +713,7 @@ async fn hear(
                 value["version"] = result.version.max(1).into();
                 keep(file, &suffix, &value);
             }
+            transcript.doubt_noise();
             Ok(transcript)
         }
         Err(MlError::ToolUnavailable(_)) => Err(format!(
@@ -784,6 +806,7 @@ fn voice_files<'a>(
         if !matches!(layer.layer_type, LayerType::Audio | LayerType::Video)
             || layer.src.is_empty()
             || !layer.visible
+            || kino_audio_plan::common::only_effects(layer)
             || done.contains(layer.id.as_str())
             || !audible
         {

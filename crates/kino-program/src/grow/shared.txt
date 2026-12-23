@@ -1,0 +1,428 @@
+Pieces every form shares. How to read this file is at the top of grow.rs.
+
+== the pattern: a number from 0 to 1 at every place ==
+
+//# pattern
+// pattern: $parts
+fn pattern(at: vec2f) -> f32 {
+  var p = at;
+  [[fold]]
+  return clamp([[field]], 0.0, 1.0);
+}
+//# pattern
+// pattern: $parts
+fn pattern(at: vec2f) -> f32 {
+  var p = at + [[dir]] * time * [[0.03..0.12]];
+  [[fold]]
+  [[fold]]
+  return clamp([[field]], 0.0, 1.0);
+}
+//# pattern
+// pattern: $parts, laid over each other
+fn pattern(at: vec2f) -> f32 {
+  var p = at;
+  [[fold]]
+  let under = [[field]];
+  [[fold]]
+  let top = [[field]];
+  return clamp([[max(under, top)|under * (0.35 + top)|abs(under - top)|min(under + 0.25, top)]], 0.0, 1.0);
+}
+//# pattern
+// pattern: $parts, each in its own patches
+fn pattern(at: vec2f) -> f32 {
+  var p = at;
+  let where_to = smoothstep(0.42, 0.58, fbm(p * [[1.5..3]] + time * [[0.05..0.2]]));
+  let one = [[field]];
+  [[fold]]
+  let other_one = [[field]];
+  return clamp(mix(one, other_one, where_to), 0.0, 1.0);
+}
+
+//# field | stripes
+0.5 + 0.5 * sin(dot(p, [[dir]]) * [[bands 14..40]])
+//# field | steep ledges
+fract(dot(p, [[dir]]) * [[ledges 2.5..8]])
+//# field | rings
+0.5 + 0.5 * cos(length(p - [[spot]]) * [[rings 20..50]])
+//# field | a spiral
+fract(atan2(p.y, p.x) / TAU * [[1..4 whole]] + length(p) * [[coils 2..6]])
+//# field | spokes
+0.5 + 0.5 * sin(atan2(p.y, p.x) * [[6..18 whole]])
+//# field | dried cracks
+smoothstep(0.0, 0.3, crack(p * [[cracks 3..8]]))
+//# field | pebbles
+1.0 - clamp(cells(p * [[pebbles 4..10]]).x, 0.0, 1.0)
+//# field | broken patches
+cells(p * [[patches 3..9]]).z
+//# field | clouds
+smoothstep(0.28, 0.72, fbm(p * [[clouds 2..6]] + time * 0.1))
+//# field | veins
+pow(1.0 - abs(2.0 * fbm(p * [[veins 2..5]]) - 1.0), 4.0)
+//# field | uneven blocks
+hash(floor(p * vec2f([[2..7]], [[3..12]])) + 3.0)
+//# field | fish scales
+scales(p * [[scales_across 4..10]])
+//# field | crossing arcs
+arcs(p * [[arcs_across 3..8]])
+//# field | three crossed waves
+0.5 + 0.17 * (sin(p.x * [[9..25]]) + sin(p.y * [[9..25]] + time) + sin((p.x + p.y) * [[8..20]]))
+//# field | echoes of the layer's outline
+fract(edge(back(p)) / [[echo_gap 25..70]])
+//# field | the layer's own brightness
+lum(layer_hold(back(p)).rgb)
+//# field deep | $parts cut into terraces
+fract([[field]] * [[terraces 2..5]])
+//# field deep | $parts bent by one another
+0.5 + 0.5 * sin([[6..14]] * (dot(p, [[dir]]) + [[0.2..0.6]] * [[field]]))
+//# field deep | $parts worn away in places
+([[field]]) * smoothstep(0.2, 0.6, fbm(p * [[2..5]] + 11.0))
+
+//# fold
+//# fold | twisted
+p = rot(length(p) * [[twist! 1.5..4.5]]) * p;
+//# fold | mirrored
+p = abs(p - [[spot]]);
+//# fold | folded like a paper snowflake
+p = snowflake(p, [[5..9 whole]]);
+//# fold | pushed around by noise
+p += (vec2f(fbm(p * [[1.5..4]]), fbm(p * [[1.5..4]] + 7.3)) - 0.5) * [[wander! 0.3..0.9]];
+//# fold | wrapped around the middle
+p = vec2f(atan2(p.y, p.x) * [[1|2]] / PI, log(length(p) + 0.05) * [[0.6..1.3]]);
+//# fold | sheared in rows
+p.x += floor(p.y * [[3..9 whole]]) * [[0.13..0.45]];
+//# fold | pinched in the middle
+p *= 1.0 + [[0.05..0.2]] / (0.12 + dot(p, p));
+//# fold | in square steps
+p = floor(p * [[steps_across 8..22]] + 0.5) / [[steps_across]];
+//# fold | stretched at an angle
+p = (rot([[0.3..2.8]]) * p) * vec2f(1.0, [[0.2..0.45]]);
+//# fold | bent around the outline
+p += uphill(back(p)) * smoothstep(90.0, 0.0, abs(edge(back(p)))) * [[0.1..0.3]];
+
+== timing: how far along each place is, 0 to 1 ==
+
+//# when
+// timing: $parts
+fn when(uv: vec2f) -> f32 {
+  let p = plane(uv);
+  let late = clamp([[late]], 0.0, 1.0);
+  let t = clamp(progress * [[pace! 1..1.7 of 0.4..3]] * 1.6 - late * 0.6, 0.0, 1.0);
+  return [[life]];
+}
+//# when music
+// timing: $parts, pushed by the music
+fn when(uv: vec2f) -> f32 {
+  let p = plane(uv);
+  let late = clamp([[late]], 0.0, 1.0);
+  let t = clamp(progress * [[pace! 1..1.7 of 0.4..3]] * 1.6 - late * 0.6, 0.0, 1.0);
+  return clamp(([[life]]) * (0.45 + [[drive 0.6..1 of 0..2]] * [[hit|bass|max(hit, loud * 0.6)|band(i32(late * 7.0))]]), 0.0, 1.0);
+}
+
+//# late | sweeping across
+dot(uv - 0.5, [[dir]]) + 0.5
+//# late | from the middle outward
+length(p) / (0.5 * aspect + 0.2)
+//# late | from the ends inward
+1.0 - abs(uv.x - 0.5) * 2.0
+//# late rough | piece by piece in no order
+hash(floor(p * [[4..11]]) + 5.0)
+//# late | spreading through like damp
+smoothstep(0.25, 0.75, fbm(p * [[2..4]] + 3.0))
+//# late | from the outline into the middle
+-edge(uv) / (size.y * [[0.08..0.2]])
+//# late rough | bright parts first
+1.0 - lum(layer_hold(uv).rgb)
+//# late rough | row by row
+hash1(floor(uv.y * [[6..18 whole]]))
+//# late rough | turning like a clock hand
+fract(atan2(p.y, p.x) / TAU + 0.25)
+//# late rough | where the pattern is high first
+1.0 - pattern(p)
+
+//# life | comes and goes
+sin(ease_both(t) * PI)
+//# life | arrives and stays
+ease_out(t)
+//# life | starts far gone and lands
+1.0 - ease_both(t)
+//# life | swings and comes to rest
+exp(-2.0 * t) * abs(cos(t * [[9..16]])) * smoothstep(0.0, 0.04, t)
+//# life | comes in waves
+pow(0.5 - 0.5 * cos((progress * [[2..4 whole]] - late) * TAU), 2.0)
+//# life | builds slowly, then lets go
+ease_in(t * 1.35) * (1.0 - smoothstep(0.8, 1.0, t))
+
+== what the drawing reads ==
+
+//# pixel
+// picture: the layer itself
+fn pixel(uv: vec2f) -> vec4f { return layer(uv); }
+//# pixel input
+// picture: the other layer seen through this one's shape
+//! input other
+fn pixel(uv: vec2f) -> vec4f { return vec4f(other_fit(uv).rgb, layer(uv).a); }
+//# pixel input
+// picture: this layer, with the other one showing where the pattern is high
+//! input other
+fn pixel(uv: vec2f) -> vec4f {
+  let own = layer(uv);
+  return vec4f(mix(own.rgb, other_fit(uv).rgb, smoothstep(0.4, 0.6, pattern(plane(uv)))), own.a);
+}
+//# pixel input
+// picture: the other layer slides in over this one's shape
+//! input other
+fn pixel(uv: vec2f) -> vec4f {
+  let own = layer(uv);
+  let next = other_fit(uv);
+  return vec4f(mix(own.rgb, next.rgb, next.a * smoothstep(-0.05, 0.05, progress * 1.4 - 0.2 - dot(uv - 0.5, [[dir]]) - 0.5 + 0.2)), own.a);
+}
+
+== colors: how far a part leaves the layer's own color ==
+
+//# tint
+// color: its own color, deeper
+fn tint(c: vec3f, much: f32) -> vec3f { return c * (1.0 - [[deep 0.55..0.8 of 0..1]] * clamp(much, 0.0, 1.0)); }
+//# tint
+// color: its own color, its hue turned as it darkens
+fn tint(c: vec3f, much: f32) -> vec3f {
+  let m = clamp(much, 0.0, 1.0);
+  return hue_turn(c, m * [[hue_shift 0.5..1.6 of -3..3]]) * (1.0 - 0.6 * m);
+}
+//# tint colors
+// color: its own color giving way to one ink
+fn tint(c: vec3f, much: f32) -> vec3f {
+  return mix(c, [[ink]].rgb, smoothstep(0.15, 0.85, much));
+}
+//# tint colors
+// color: its own color printed over a dark ink, with a second one between
+fn tint(c: vec3f, much: f32) -> vec3f {
+  let m = clamp(much, 0.0, 1.0);
+  return mix(mix(c, [[ink]].rgb, smoothstep(0.1, 0.45, m)), [[shade]].rgb, smoothstep(0.55, 0.95, m));
+}
+//# tint
+// color: its own color flipping to its opposite
+fn tint(c: vec3f, much: f32) -> vec3f { return mix(c, (1.0 - c) * vec3f(0.9, 0.86, 0.8), smoothstep(0.3, 0.7, much)); }
+//# tint
+// color: its own color split into its light and its dark
+fn tint(c: vec3f, much: f32) -> vec3f {
+  let m = clamp(much, 0.0, 1.0);
+  return mix(c, pow(c, vec3f(2.2)) * vec3f(0.62, 0.42, 0.34), m);
+}
+
+== materials: what it is made of; n is the way the surface faces ==
+
+//# finish
+// material: matte, fibrous paper
+fn finish(c: vec3f, n: vec3f, uv: vec2f) -> vec3f {
+  let at = uv * size;
+  let fibre = fbm(at * vec2f(0.02, 0.3)) * 0.6 + noise(at * 0.6) * 0.4;
+  let light = clamp(dot(n, normalize(vec3f(-0.6, -0.8, 0.8))), 0.0, 1.0);
+  return c * (0.4 + 0.85 * light) * (0.84 + 0.28 * fibre);
+}
+//# finish
+// material: wet ink, pooled at the rims
+fn finish(c: vec3f, n: vec3f, uv: vec2f) -> vec3f {
+  let pooled = smoothstep(16.0, 0.0, abs(edge(uv))) * 0.4 + fbm(uv * size * 0.012) * 0.3;
+  let glint = pow(clamp(dot(n, normalize(vec3f(-0.4, -0.6, 0.9))), 0.0, 1.0), 50.0);
+  return c * (1.05 - pooled) * (0.6 + 0.4 * n.z) + glint * 0.55;
+}
+//# finish
+// material: brushed metal
+fn finish(c: vec3f, n: vec3f, uv: vec2f) -> vec3f {
+  let sway = normalize(n + vec3f(0.35 * sin(uv.x * 4.0 + time * 0.7), (uv.y - 0.5) * 0.9, 0.0));
+  let up = reflect(vec3f(0.0, 0.0, -1.0), sway);
+  let room = 0.5 + 0.5 * sin(up.y * [[5..11]] + up.x * 4.0 + 1.6 * sin(up.x * 2.0 + time * 0.5));
+  let brush = noise(uv * size * vec2f(0.015, 0.9));
+  return c * (0.52 + 0.62 * room * room) * (0.86 + 0.24 * brush) + pow(room, 8.0) * 0.16;
+}
+//# finish
+// material: wax with light inside it
+fn finish(c: vec3f, n: vec3f, uv: vec2f) -> vec3f {
+  let thick = smoothstep(0.0, size.y * 0.09, -edge(uv));
+  let light = 0.5 + 0.5 * dot(n, normalize(vec3f(-0.5, -0.7, 0.6)));
+  let sheen = pow(clamp(dot(n, normalize(vec3f(-0.3, -0.5, 1.0))), 0.0, 1.0), 12.0);
+  return mix(sqrt(c) * vec3f(1.0, 0.86, 0.72), c, thick) * (0.35 + 0.7 * light) + sheen * 0.14;
+}
+//# finish
+// material: thick glass over what is behind
+fn finish(c: vec3f, n: vec3f, uv: vec2f) -> vec3f {
+  let bent = uv - n.xy * [[bend_light! 0.03..0.1]];
+  let seen = vec3f(behind(bent).r, behind(bent * 0.996 + 0.002).g, behind(bent * 0.992 + 0.004).b);
+  let rim = pow(clamp(1.0 - n.z, 0.0, 1.0), 0.8) + smoothstep(18.0, 0.0, abs(edge(uv))) * 0.5;
+  let glint = pow(clamp(dot(n, normalize(vec3f(-0.5, -0.7, 0.8))), 0.0, 1.0), 30.0);
+  return mix(seen, c, 0.8) * (1.05 + 0.4 * rim) + glint * 0.5;
+}
+//# finish
+// material: print, dots of ink on cream paper
+fn finish(c: vec3f, n: vec3f, uv: vec2f) -> vec3f {
+  let light = clamp(dot(n, normalize(vec3f(-0.6, -0.8, 0.9))), 0.0, 1.0);
+  let q = rot(0.4) * (uv * size) / [[dot_size 7..13 of 4..30]];
+  let screen = 0.5 + 0.25 * (sin(q.x * TAU) + sin(q.y * TAU));
+  let dark = clamp(1.15 - lum(c) * (0.35 + 0.85 * light), 0.0, 1.0);
+  let paper = mix(vec3f(0.95, 0.92, 0.86), c, 0.35);
+  return mix(paper, c * 0.45, smoothstep(-0.08, 0.08, dark - screen));
+}
+//# finish
+// material: crackled glaze
+fn finish(c: vec3f, n: vec3f, uv: vec2f) -> vec3f {
+  let chip = cells(uv * size / [[45..95]] + 0.5 * fbm(uv * size / 40.0));
+  let line_at = smoothstep(0.0, 0.07, chip.y - chip.x);
+  let shine = pow(clamp(dot(normalize(n + vec3f(chip.z - 0.5, chip.x - 0.4, 0.0) * 0.25), normalize(vec3f(-0.4, -0.6, 1.0))), 0.0, 1.0), 24.0);
+  return c * (0.86 + 0.2 * chip.z) * (0.6 + 0.4 * line_at) * (0.55 + 0.45 * n.z) + shine * 0.25 * line_at;
+}
+//# finish
+// material: woven cloth
+fn finish(c: vec3f, n: vec3f, uv: vec2f) -> vec3f {
+  let q = uv * size / [[thread 7..12 of 4..30]];
+  let over_under = (floor(q.x) + floor(q.y)) % 2.0;
+  let f = fract(q) - 0.5;
+  let thread_at = mix(abs(f.x), abs(f.y), abs(over_under));
+  let light = clamp(dot(n, normalize(vec3f(-0.5, -0.8, 0.8))), 0.0, 1.0);
+  return c * (0.45 + 0.8 * light) * (1.05 - 1.1 * thread_at);
+}
+//# finish
+// material: lit by one lamp that travels over it
+fn finish(c: vec3f, n: vec3f, uv: vec2f) -> vec3f {
+  let lamp = vec3f((mix(-0.4, 0.4, progress) - uv.x + 0.5) * aspect, 0.1 + 0.25 * sin(time) - (uv.y - 0.5), 0.45);
+  let near_it = 1.0 / (1.0 + dot(lamp, lamp) * [[2..5]]);
+  let facing = clamp(dot(n, normalize(lamp)), 0.0, 1.0);
+  return c * (0.45 + 1.15 * near_it * facing) + pow(facing, 30.0) * near_it * 0.3;
+}
+//# finish
+// material: chalk dragged over a rough board
+fn finish(c: vec3f, n: vec3f, uv: vec2f) -> vec3f {
+  let at = rot(-0.5) * (uv * size);
+  let grain = noise(at * vec2f(0.03, 0.22)) * 0.65 + noise(at * 0.35) * 0.35;
+  let press = 0.62 - 0.3 * clamp(dot(n, vec3f(-0.5, -0.6, 0.6)), 0.0, 1.0);
+  return c * mix(0.62, 1.06, smoothstep(press - 0.24, press + 0.14, grain));
+}
+
+== pieces: a way to break the plane apart. Gives a piece's middle, its random number, and how
+== far this place is from the piece's border
+
+//# piece
+// pieces: squares
+fn piece(p: vec2f) -> vec4f {
+  let n = [[pieces 3..8 of 1..24]];
+  let id = floor(p * n);
+  let f = abs(fract(p * n) - 0.5);
+  return vec4f((id + 0.5) / n, hash(id + 2.0), (0.5 - max(f.x, f.y)) / n);
+}
+//# piece
+// pieces: long bricks
+fn piece(p: vec2f) -> vec4f {
+  let n = vec2f([[1.2..2.5]], [[courses 5..12 of 2..30]]);
+  let row = floor(p.y * n.y);
+  let shift = hash1(row) * 5.0;
+  let id = vec2f(floor(p.x * n.x + shift), row);
+  let f = 0.5 - abs(fract(vec2f(p.x * n.x + shift, p.y * n.y)) - 0.5);
+  return vec4f((id + 0.5 - vec2f(shift, 0.0)) / n, hash(id + 2.0), min(f.x / n.x, f.y / n.y));
+}
+//# piece
+// pieces: broken shards
+fn piece(p: vec2f) -> vec4f {
+  let n = [[shards 2.5..6 of 1..20]];
+  let i = floor(p * n);
+  var best = vec4f(0.0, 0.0, 0.0, 9.0);
+  var second = 9.0;
+  for (var y = -1; y <= 1; y++) {
+    for (var x = -1; x <= 1; x++) {
+      let id = i + vec2f(f32(x), f32(y));
+      let middle = id + 0.1 + 0.8 * hash2(id);
+      let far = length(middle - p * n);
+      if (far < best.w) { second = best.w; best = vec4f(middle / n, hash(id + 2.0), far); } else if (far < second) { second = far; }
+    }
+  }
+  return vec4f(best.xyz, (second - best.w) * 0.5 / n);
+}
+//# piece
+// pieces: slanted strips
+fn piece(p: vec2f) -> vec4f {
+  let n = [[strips 4..11 of 1..40]];
+  let across = [[dir]];
+  let id = floor(dot(p, across) * n);
+  return vec4f(across * (id + 0.5) / n, hash1(id + 2.0), (0.5 - abs(fract(dot(p, across) * n) - 0.5)) / n);
+}
+//# piece
+// pieces: rings around the middle
+fn piece(p: vec2f) -> vec4f {
+  let n = [[hoops 5..12 of 1..30]];
+  let id = floor(length(p) * n);
+  return vec4f(0.0, 0.0, hash1(id + 2.0), (0.5 - abs(fract(length(p) * n) - 0.5)) / n);
+}
+//# piece
+// pieces: wedges like a cut cake
+fn piece(p: vec2f) -> vec4f {
+  let n = [[wedges 7..15 whole of 3..40]];
+  let turn_at = (atan2(p.y, p.x) / TAU + 0.5) * n;
+  let a = ((floor(turn_at) + 0.5) / n - 0.5) * TAU;
+  return vec4f(vec2f(cos(a), sin(a)) * 0.35, hash1(floor(turn_at) + 2.0), (0.5 - abs(fract(turn_at) - 0.5)) * length(p) * TAU / n);
+}
+//# piece
+// pieces: uneven upright planks
+fn piece(p: vec2f) -> vec4f {
+  let n = [[planks 4..10 of 1..40]];
+  let x = p.x * n + 0.35 * sin(p.x * n * 2.1);
+  let id = floor(x);
+  return vec4f((id + 0.5) / n, 0.0, hash1(id + 2.0), (0.5 - abs(fract(x) - 0.5)) / n);
+}
+
+== helpers ==
+
+//# help plane
+// The layer's box with its middle at 0 and a height of 1, so circles stay round.
+fn plane(uv: vec2f) -> vec2f { return (uv - 0.5) * vec2f(aspect, 1.0); }
+//# help back
+fn back(p: vec2f) -> vec2f { return p / vec2f(aspect, 1.0) + 0.5; }
+//# help slope
+// Which way the pattern rises, and how steeply.
+fn slope(p: vec2f) -> vec2f {
+  let e = 0.012;
+  let rise = vec2f(pattern(p + vec2f(e, 0.0)) - pattern(p - vec2f(e, 0.0)), pattern(p + vec2f(0.0, e)) - pattern(p - vec2f(0.0, e))) / (2.0 * e);
+  return rise * min(1.0, 6.0 / max(length(rise), 0.001));
+}
+//# help uphill
+// The way out of the shape, straight away from its outline.
+fn uphill(uv: vec2f) -> vec2f {
+  let e = 4.0 / size;
+  let g = vec2f(edge(uv + vec2f(e.x, 0.0)) - edge(uv - vec2f(e.x, 0.0)), edge(uv + vec2f(0.0, e.y)) - edge(uv - vec2f(0.0, e.y)));
+  return g / max(length(g), 0.001);
+}
+//# help near
+// The layer's color at the closest solid place.
+fn near(uv: vec2f) -> vec3f {
+  let c = pixel(uv - uphill(uv) * (max(edge(uv), 0.0) + 5.0) / size);
+  return select(pixel(uv - uphill(uv) * (max(edge(uv), 0.0) + 14.0) / size).rgb, c.rgb, c.a > 0.3);
+}
+//# help bevel
+// The surface's tilt near the outline, as if its rims were rounded.
+fn bevel(uv: vec2f, wide: f32) -> vec2f { return uphill(uv) * smoothstep(-wide, 0.0, edge(uv)); }
+//# help crack
+fn crack(p: vec2f) -> f32 { let c = cells(p); return c.y - c.x; }
+//# help scales
+fn scales(p: vec2f) -> f32 {
+  let row = floor(p.y);
+  let shifted = p.x + 0.5 * abs(row % 2.0);
+  let upper = length(vec2f(fract(shifted) - 0.5, fract(p.y)));
+  let lower = length(vec2f(fract(shifted + 0.5) - 0.5, fract(p.y) + 1.0));
+  return fract(select(lower * 0.62, upper, upper < 0.62));
+}
+//# help arcs
+fn arcs(p: vec2f) -> f32 {
+  var f = fract(p);
+  if (hash(floor(p)) > 0.5) { f.x = 1.0 - f.x; }
+  let d = min(abs(length(f) - 0.5), abs(length(f - 1.0) - 0.5));
+  return smoothstep(0.28, 0.08, d);
+}
+//# help snowflake
+fn snowflake(p: vec2f, blades: f32) -> vec2f {
+  let wide = TAU / blades;
+  let a = atan2(p.y, p.x) + wide * 0.5;
+  let folded = abs(a - wide * floor(a / wide) - wide * 0.5);
+  return vec2f(cos(folded), sin(folded)) * length(p);
+}
+//# help hue_turn
+fn hue_turn(c: vec3f, angle: f32) -> vec3f {
+  let axis = vec3f(0.57735);
+  return max(c * cos(angle) + cross(axis, c) * sin(angle) + axis * dot(axis, c) * (1.0 - cos(angle)), vec3f(0.0));
+}

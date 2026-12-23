@@ -538,7 +538,7 @@ pub(crate) fn compare_refusal(
         format!(" ({})", unread.join(", "))
     };
     let message = format!(
-        "{} first: nothing was compared yet ({done} of {need} results read, and no second search with results of its own). Search again with other words, or read {need} of the results{listed}, then save the 2 that fit this edit.",
+        "{} first: nothing was compared yet ({done} of {need} results read, and no second search with results of its own). Search again with other words, or read {need} of the results{listed}; or choose the 2 that fit this edit and save both in one call: name:\"save {id} yt:<id>\".",
         call_text(compare.tool, &compare.input)
     );
     Some((message, compare.next_call()))
@@ -550,6 +550,49 @@ pub(crate) fn is_minimal_brief(state: &AgentState) -> bool {
         .brief
         .as_ref()
         .is_some_and(|b| b.get("autoSeeded").and_then(Value::as_bool) == Some(true))
+}
+
+/// The references step of a briefed video that has built nothing yet: only references saved before
+/// the first build count for the final render, so it comes before sketches, the storyboard and the
+/// build. A search, then one call that saves the two it chose. None once 2 are saved, after the
+/// first build, under 5 s or with references waived.
+pub(crate) fn references_first(state: &AgentState, doc: &Document) -> Option<Step> {
+    let saved = crate::references::saved_refs(state).saved;
+    if !brief_saved(state)
+        || saved.len() >= REFERENCES_WANTED
+        || state.extra.contains_key("firstBuild")
+        || seconds_of(doc) < REFERENCE_SKIP_UNDER
+        || waived(doc, "reference")
+    {
+        return None;
+    }
+    let left = REFERENCES_WANTED - saved.len();
+    let plural = if left == 1 { "" } else { "s" };
+    let found: Vec<String> = distinct_searches(state)
+        .iter()
+        .rev()
+        .flat_map(ids_of)
+        .filter(|id| !saved.contains(id))
+        .take(left)
+        .collect();
+    if found.len() == left {
+        return Some(Step::new(
+            format!(
+                "save the {left} reference{plural} that fit this edit best, before the first build (later ones do not count)"
+            ),
+            "library",
+            crate::references::save_input(&found),
+        ));
+    }
+    let search = reference_searches(state, &song_title(state))
+        .map_or_else(|| "<an edit like yours>".to_string(), |found| found.search);
+    Some(Step::new(
+        format!(
+            "find {left} reference{plural} and save them before the first build (later ones do not count)"
+        ),
+        "library",
+        json!({ "topic": "inspire", "search": search }),
+    ))
 }
 
 /// The parts of the order still open, without the person's message: find 2 references, then
@@ -565,23 +608,7 @@ fn open_parts(state: &AgentState, doc: &Document, picture: Picture) -> Vec<Step>
         if waived(doc, "reference") {
             return Vec::new();
         }
-        let saved = crate::references::saved_refs(state);
-        if saved.saved.len() < crate::references::REFERENCES_WANTED {
-            let song = song_title(state);
-            let query = reference_searches(state, &song)
-                .map(|found| found.search)
-                .unwrap_or_else(|| "<an edit like yours>".to_string());
-            let left = crate::references::REFERENCES_WANTED - saved.saved.len();
-            return vec![Step::new(
-                format!(
-                    "study {left} reference{} to ground look, pacing and type (or go straight to sketches / compose)",
-                    if left == 1 { "" } else { "s" }
-                ),
-                "library",
-                json!({ "topic": "inspire", "search": query }),
-            )];
-        }
-        return Vec::new();
+        return references_first(state, doc).into_iter().collect();
     }
     let mut open = if waived(doc, "reference") {
         Vec::new()
@@ -1324,11 +1351,11 @@ pub(crate) fn board_stop_applies(
 
 /// The stops a video meets, in order, and the ones "stop asking"
 /// switches off.
-const STOP_KINDS: [&str; 4] = ["board", "rough", "color", "sound"];
-const SWITCHABLE: [&str; 3] = ["rough", "color", "sound"];
+pub(crate) const STOP_KINDS: [&str; 4] = ["board", "rough", "color", "sound"];
+pub(crate) const SWITCHABLE: [&str; 3] = ["rough", "color", "sound"];
 
 /// The person's "stop asking" is on: given and not undone (stopAskingOn).
-fn stop_asking_on(state: &AgentState) -> bool {
+pub(crate) fn stop_asking_on(state: &AgentState) -> bool {
     state
         .stop_asking
         .as_ref()
@@ -1340,7 +1367,7 @@ fn stop_asking_on(state: &AgentState) -> bool {
 /// brief's controls let through only while they still say "go"; one allowed in the chat only
 /// while "stop asking" is on; "stop asking" itself passes only rough, color and sound. This app
 /// stores an answer as approved or approved_with_notes with its readAs, the original as answered.
-fn round_passed(state: &AgentState, round: &Value) -> bool {
+pub(crate) fn round_passed(state: &AgentState, round: &Value) -> bool {
     let kind = round["kind"].as_str().unwrap_or("");
     if kind == "board" {
         let standing = state
@@ -1367,6 +1394,10 @@ fn round_passed(state: &AgentState, round: &Value) -> bool {
                 .is_some_and(|covered| round_passed(state, covered)),
             by => by != "chat" || stop_asking_on(state),
         };
+    }
+    // Nobody could answer: the work goes on, and every answer says no person saw it.
+    if status == crate::stops::NO_PERSON_STATUS {
+        return true;
     }
     let read = round["answer"]["read_as"]
         .as_str()
@@ -1667,6 +1698,139 @@ pub(crate) fn refuse_out_of_order(
     ))
 }
 
+/// A board op for what the refused edit was adding, ready to send: a shot from each time a new
+/// picture or text comes on, with its media and words, over the music it had. The agent corrects
+/// it instead of writing it from nothing.
+fn board_from(before: &Document, after: &Document) -> Value {
+    let none = json!({ "op": "board", "music": "none", "shots": [{ "cue": 0, "dur": 5 }] });
+    let Some(scene) = after.scenes.iter().find(|s| !s.is_component) else {
+        return none;
+    };
+    let placed: BTreeSet<&str> = before
+        .scenes
+        .iter()
+        .flat_map(|scene| scene.layers.iter().map(|layer| layer.id.as_str()))
+        .collect();
+    let music = scene
+        .layers
+        .iter()
+        .filter(|l| l.layer_type == LayerType::Audio && l.src.starts_with("/api/media/"))
+        .filter_map(|l| {
+            let range = kino_anim::playback::media_playback_range(l, scene.duration)?;
+            Some((l, range.start, range.end))
+        })
+        .max_by(|a, b| (a.2 - a.1).total_cmp(&(b.2 - b.1)));
+    // Sound the board itself adds plays from 0 s.
+    let (from, to) = music.map_or((0.0, scene.duration), |(layer, from, to)| {
+        let kept = placed.contains(layer.id.as_str());
+        (if kept { from } else { 0.0 }, to)
+    });
+    // A layer in a hidden group is hidden too, like the words a program reads and draws itself.
+    let by_id = scene.layers.iter().map(|l| (l.id.as_str(), l)).collect();
+    let shown = |l: &kino_schema::Layer| {
+        l.visible && (kino_ops::ancestors_of(l, &by_id).iter()).all(|group| group.visible)
+    };
+    let new: Vec<_> = scene
+        .layers
+        .iter()
+        .filter(|l| !placed.contains(l.id.as_str()) && shown(l))
+        .filter(|l| {
+            matches!(
+                l.layer_type,
+                LayerType::Video | LayerType::Image | LayerType::Text
+            )
+        })
+        .collect();
+    let tenth = |t: f64| (t * 10.0).round() / 10.0;
+    let mut cuts = vec![from];
+    for layer in &new {
+        let steps = ((to - from) * 10.0).ceil().max(0.0) as usize;
+        if let Some(on) = (0..steps)
+            .map(|i| from + i as f64 / 10.0)
+            .find(|t| crate::bare_gaps::visible_at(layer, *t + 0.01))
+        {
+            cuts.push(tenth(on));
+        }
+    }
+    let in_time = |t: &f64| *t > from && *t < to - 0.5;
+    cuts.extend(drawn_cuts(after, scene).into_iter().filter(in_time));
+    cuts.sort_by(f64::total_cmp);
+    cuts.dedup_by(|a, b| *a - *b < 0.5);
+    cuts.truncate(24);
+    let shots: Vec<Value> = (cuts.iter().enumerate())
+        .map(|(i, &cue)| {
+            let end = cuts.get(i + 1).copied().unwrap_or(to);
+            let mid = (cue + end) / 2.0;
+            let on = || new.iter().filter(|l| crate::bare_gaps::visible_at(l, mid));
+            let mut shot = json!({ "cue": cue, "dur": ((end - cue) * 1000.0).round() / 1000.0 });
+            let picture = on()
+                .filter(|l| l.src.starts_with("/api/media/"))
+                .max_by(|a, b| (a.width * a.height).total_cmp(&(b.width * b.height)));
+            if let Some(picture) = picture {
+                shot["media"] = json!(picture.src);
+                if picture.layer_type == LayerType::Video {
+                    shot["in"] = json!(tenth(picture.media_offset));
+                }
+            }
+            let words: Vec<&str> = on()
+                .filter(|l| l.layer_type == LayerType::Text)
+                .flat_map(|l| read_words(&l.text))
+                .collect();
+            if !words.is_empty() {
+                shot["text"] = json!(words[..words.len().min(BOARD_WORDS)].join(" "));
+            }
+            shot
+        })
+        .collect();
+    json!({ "op": "board", "music": music.map_or("none", |(l, ..)| l.src.as_str()), "shots": shots })
+}
+
+/// Words of a shot a suggested board repeats: enough to know the text by.
+const BOARD_WORDS: usize = 12;
+
+/// The words of a text layer that a person reads: none of a list of numbers a program reads.
+fn read_words(text: &str) -> Vec<&str> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let is_data = |word: &&&str| {
+        word.split([',', ';', ':', '|', '/'])
+            .filter(|part| !part.is_empty())
+            .all(|part| part.parse::<f64>().is_ok())
+    };
+    let data = words.iter().filter(is_data).count();
+    let longest = words.iter().map(|word| word.len()).max().unwrap_or(0);
+    // "2026" or "3 2 1" is something to read; a hundred values, or one endless word, is not.
+    if (data > 6 && data * 2 > words.len()) || longest > 60 {
+        return Vec::new();
+    }
+    words
+}
+
+/// Where a film drawn by programs changes shot: where each program starts, and the times of a list
+/// they read that divides the scene into shots (from 0, each row 0.5 s or more after the last).
+/// Empty for one drawn shot, however much happens in it.
+fn drawn_cuts(doc: &Document, scene: &kino_schema::Scene) -> Vec<f64> {
+    let mut cuts: Vec<f64> = (scene.layers.iter())
+        .flat_map(|layer| &layer.animations)
+        .filter_map(|animation| match animation {
+            kino_schema::Animation::Effect(effect) if effect.effect == "program" => {
+                Some(effect.start)
+            }
+            _ => None,
+        })
+        .collect();
+    for list in kino_ops::lists_read(scene) {
+        let rows = doc.data_rows(&scene.id, &list).unwrap_or_default();
+        let times: Vec<f64> = rows.iter().filter_map(|row| row.first().copied()).collect();
+        let shots = (2..=24).contains(&times.len())
+            && times[0].abs() < 0.05
+            && times.windows(2).all(|pair| pair[1] - pair[0] >= 0.5);
+        if shots {
+            cuts.extend(times);
+        }
+    }
+    cuts
+}
+
 /// The first build or the first cut before the storyboard: `board_needed`. The saved board is
 /// read from the document the edit started from, so an edit that saves the board and cuts in one
 /// call is refused whole.
@@ -1682,7 +1846,25 @@ pub(crate) fn refuse_before_board(
     {
         return None;
     }
-    let gate = board_gate(state, settings, caller, after, before.board.is_some())?;
+    let mut gate = board_gate(state, settings, caller, after, before.board.is_some())?;
+    if before.board.is_none() {
+        let mut ops = vec![board_from(before, after)];
+        // The refused edit also made the scene shorter: a board that short needs it to be.
+        let main = |doc: &Document| {
+            let scene = doc.scenes.iter().find(|s| !s.is_component)?;
+            Some((scene.id.clone(), scene.duration))
+        };
+        if let (Some((id, was)), Some((same, now))) = (main(before), main(after))
+            && id == same
+            && now < was
+        {
+            ops.insert(
+                0,
+                json!({ "op": "update_scene", "scene": id, "properties": { "duration": now } }),
+            );
+        }
+        gate.input = json!({ "ops": ops });
+    }
     let placed: BTreeSet<&str> = before
         .scenes
         .iter()
@@ -1693,7 +1875,10 @@ pub(crate) fn refuse_before_board(
             layer.layer_type == LayerType::Video && !placed.contains(layer.id.as_str())
         })
     });
-    let hear = if clips {
+    let drawn = (after.scenes.iter()).any(|scene| !drawn_cuts(after, scene).is_empty());
+    let hear = if drawn && before.board.is_none() && !clips {
+        " For a shot your program draws, add move {kind:\"drawn\", own:\"<what happens, made of what>\"}."
+    } else if clips {
         " To see a clip with its sound before the board, no layer needed: look {mode:\"source\", layer:\"<clip code>\"}."
     } else {
         ""
@@ -1704,7 +1889,14 @@ pub(crate) fn refuse_before_board(
             "Nothing was built: the storyboard comes before the cut, so the person can still change it. Next: {}.",
             gate.step
         ),
-        format!("Importing media, the board op, library, look, notes and inspect work now.{hear}"),
+        format!(
+            "{}Importing media, the board op, library, look, notes and inspect work now.{hear}",
+            references_first(state, after).map_or_else(String::new, |step| format!(
+                "Before it, {}: {}. ",
+                step.step,
+                call_text(step.tool, &step.input)
+            ))
+        ),
         &gate,
     ))
 }
@@ -1763,6 +1955,55 @@ mod tests {
     }
 
     #[test]
+    fn a_drawn_film_is_one_shot_until_its_programs_or_lists_divide_it() {
+        let (_, before) = briefed(20.0);
+        let mut after = before.clone();
+        let program = |start: f64, code: &str| {
+            serde_json::from_value(json!({ "id": format!("p{start}"), "name": "drawn", "kind": "effect", "easing": "linear", "effect": "program", "start": start, "duration": 20.0 - start, "code": code }))
+                .expect("an effect")
+        };
+        let mut film = kino_schema::create_layer_with_id(kino_schema::LayerType::Rectangle, "film");
+        film.animations = vec![program(
+            0.0,
+            "fn paint(uv: vec2f) -> vec4f { return layer(uv); }",
+        )];
+        // The words the program reads sit in a hidden group: nobody sees them as text.
+        let mut group = kino_schema::create_layer_with_id(kino_schema::LayerType::Group, "input");
+        group.visible = false;
+        let mut word = kino_schema::create_layer_with_id(kino_schema::LayerType::Text, "word");
+        word.parent_id = Some("input".to_string());
+        word.text = "R".to_string();
+        after.scenes[0].layers = vec![film, group, word];
+        let shots = |doc: &Document| {
+            board_from(&before, doc)["shots"]
+                .as_array()
+                .unwrap()
+                .clone()
+        };
+        let one = shots(&after);
+        assert_eq!(one.len(), 1, "{one:?}");
+        assert!(!json!(one).to_string().contains("\"R\""), "{one:?}");
+
+        after.scenes[0].layers[0].animations.push(program(
+            8.0,
+            "fn paint(uv: vec2f) -> vec4f { return layer(uv); }",
+        ));
+        assert_eq!(shots(&after).len(), 2);
+
+        // A visible layer that holds a program's numbers is not text; long words are cut short.
+        let mut numbers = kino_schema::create_layer_with_id(kino_schema::LayerType::Text, "values");
+        numbers.text = (0..170).map(|i| format!("0.{i} ")).collect();
+        let mut line = kino_schema::create_layer_with_id(kino_schema::LayerType::Text, "line");
+        line.text = format!("The 3 of us {}", "went on ".repeat(40));
+        after.scenes[0].layers.extend([numbers, line]);
+        let long = shots(&after);
+        assert_eq!(
+            long[0]["text"],
+            "The 3 of us went on went on went on went on"
+        );
+    }
+
+    #[test]
     fn quoted_names_fill_the_first_search_and_skip_apostrophes() {
         assert_eq!(
             quoted("it's \"Neon Rain\" (‘Kai’) and 'x' 'Sora'."),
@@ -1809,8 +2050,25 @@ mod tests {
             "compare: search again (1 of 3 read)"
         );
         let (message, call) = compare_refusal(&state, &doc, "yt:b").unwrap();
-        assert!(message.ends_with("first: nothing was compared yet (1 of 3 results read, and no second search with results of its own). Search again with other words, or read 3 of the results (library {topic:\"inspire\", name:\"yt:b\"}, library {topic:\"inspire\", name:\"yt:c\"}), then save the 2 that fit this edit."), "{message}");
+        assert!(message.ends_with("first: nothing was compared yet (1 of 3 results read, and no second search with results of its own). Search again with other words, or read 3 of the results (library {topic:\"inspire\", name:\"yt:b\"}, library {topic:\"inspire\", name:\"yt:c\"}); or choose the 2 that fit this edit and save both in one call: name:\"save yt:b yt:<id>\"."), "{message}");
         assert_eq!(call["tool"], "library");
+        // After the brief the next step is the references, before the first build: a search, then
+        // one call that saves two of what it found. Once something is built it is too late.
+        let first = references_first(&state, &doc).unwrap();
+        assert_eq!(first.input["name"], "save yt:a yt:b");
+        assert!(
+            first.step.contains("before the first build"),
+            "{}",
+            first.step
+        );
+        let (mut fresh, _) = briefed(10.0);
+        let search = references_first(&fresh, &doc).unwrap();
+        assert_eq!(search.input["topic"], "inspire");
+        assert!(search.input["search"].is_string());
+        fresh
+            .extra
+            .insert("firstBuild".into(), json!({ "saved": [] }));
+        assert!(references_first(&fresh, &doc).is_none());
         // A second search that found something new, or 3 reads, ends it.
         let mut later = state.clone();
         later

@@ -17,6 +17,14 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 - Big words play once on the picture, then leave.
 - What the agent does now sits above your note.
 - Buttons and words change smoothly, never in a jump.
+- kino fetches its own sound model: no Homebrew.
+- Agents find free 3D objects and import STL and OBJ.
+- Camera flights go straight unless asked to curve.
+- Counting numbers no longer shake sideways.
+- Motion can freeze while the camera keeps moving.
+- Agents pick camera spots in 3D places, then cut.
+- 3D scenes export about a third faster.
+- Doodles are drawn as lines, each in its own shape.
 
 ## 2026-12-21
 
@@ -36,6 +44,10 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 - Slower, softer moves for pages, panels and Settings.
 - New, narrower letters across the whole app.
 - Answer kino from a Mac notification, with a picture.
+- Final videos are about half the size.
+- New full-screen videos fade in from black.
+- Stops nobody saw say so, never "approved".
+- Exports replace their own older file without asking.
 
 ## 2026-12-20
 

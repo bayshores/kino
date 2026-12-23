@@ -21,12 +21,14 @@ use kino_geom::path::{
     MotionPath as GeomMotionPath, MotionPathNode, interpolate_path, motion_path_at,
 };
 use kino_geom::prng::{Mulberry32, behavior_hash_u32};
+use kino_geom::surface::lay_on_surface;
+use kino_geom::tilt::{DEFAULT_PERSPECTIVE, TiltState};
 use kino_schema::{
     Animation, AnimationFillMode, AnimationKey, BoxStyleKind, CameraSpec, EasingSpec,
     EffectAnimation, KeepStill, Layer, LayerType, MAX_TIME, MaskMode, Paint, ResizeAnchor,
-    ScatterSpec, Scene, SceneFinish, ShadowChannel, TextLoop, TextResize, TextStyleRange, TextUnit,
-    TextUnitOrder, TimedAnimation, VARIABLE_FONT_AXIS_CHANNELS, create_layer_with_id,
-    variable_font_axis_bounds, variable_font_axis_tag,
+    ScatterSpec, Scene, SceneFinish, ShadowChannel, StandSpec, TextLoop, TextResize,
+    TextStyleRange, TextUnit, TextUnitOrder, TimedAnimation, VARIABLE_FONT_AXIS_CHANNELS,
+    create_layer_with_id, variable_font_axis_bounds, variable_font_axis_tag,
 };
 use kino_text::{
     FontRegistry, RangeMode, RangeShape, SweepValue, TextRangeSelector, interpolate_axes,
@@ -41,7 +43,7 @@ use crate::behavior::{
 };
 use crate::easing::{easing_at_or_linear, solve_spring, spring_progress};
 use crate::playback::{
-    MAX_MEDIA_SPEED, MAX_VOLUME, layer_to_text_style, media_frame_state, resolve_playback,
+    MAX_MEDIA_SPEED, MAX_VOLUME, layer_to_text_style, media_shown, resolve_playback, resolve_sound,
 };
 use crate::presets::{discrete_progress, preset_values};
 
@@ -49,6 +51,8 @@ use crate::presets::{discrete_progress, preset_values};
 pub const MAX_ANIMATION_GROUP_DEPTH: usize = 8;
 /// Tolerance for Hide/Show visibility boundaries.
 pub const VISIBILITY_TIME_TOLERANCE: f64 = 1e-3;
+/// Where an evaluated layer says which step its stepped moves are on.
+pub(crate) const STEPS_AT: &str = "_stepsAt";
 /// Low-pass filter constants.
 pub const LOWPASS_MIN: f64 = 20.0;
 pub const LOWPASS_OPEN: f64 = 20_000.0;
@@ -197,15 +201,62 @@ pub fn animation_tree_entries(
     Ok(entries)
 }
 
+/// A leaf animation where it is stored, with its scene time and whether it and its groups are on.
+#[derive(Clone, Copy)]
+struct Leaf<'a> {
+    stored: &'a Animation,
+    offset: f64,
+    on: bool,
+}
+
+impl Leaf<'_> {
+    fn start(&self) -> f64 {
+        self.stored.start() + self.offset
+    }
+}
+
+/// The leaves of `list` in stored order, nothing copied: a film asks for them at every frame.
+fn leaves_of<'a>(
+    list: &'a [Animation],
+    enabled_only: bool,
+    (offset, enabled, depth): (f64, bool, usize),
+    leaves: &mut Vec<Leaf<'a>>,
+) -> Result<(), AnimError> {
+    if depth > MAX_ANIMATION_GROUP_DEPTH {
+        return Err(AnimError::InvalidParameter(
+            "Animation group nesting exceeds 8 levels.".to_string(),
+        ));
+    }
+    for stored in list {
+        let on = enabled && stored.is_enabled();
+        if enabled_only && !on {
+            continue;
+        }
+        if let Animation::Composed(group) = stored {
+            let inside = (offset + group.start, on, depth + 1);
+            leaves_of(&group.animations, enabled_only, inside, leaves)?;
+        } else {
+            leaves.push(Leaf { stored, offset, on });
+        }
+    }
+    Ok(())
+}
+
 /// Returns leaf animations at absolute scene times (flattening `composed` groups).
 pub fn flatten_animations(
     animations: &[Animation],
     enabled_only: bool,
 ) -> Result<Vec<Animation>, AnimError> {
-    Ok(animation_tree_entries(animations, enabled_only, false)?
-        .into_iter()
-        .map(|e| e.animation)
-        .collect())
+    let mut leaves = Vec::new();
+    leaves_of(animations, enabled_only, (0.0, true, 0), &mut leaves)?;
+    let copies = leaves.iter().map(|leaf| {
+        if leaf.offset == 0.0 && leaf.on == leaf.stored.is_enabled() {
+            leaf.stored.clone()
+        } else {
+            with_absolute_start_and_enabled(leaf.stored, leaf.offset, leaf.on)
+        }
+    });
+    Ok(copies.collect())
 }
 
 /// Returns `true` unless the operation has `enabled: false`.
@@ -228,8 +279,8 @@ pub struct OrderedVisibilityOp {
     pub index: usize,
 }
 
-fn kept_start(anim: &Animation, by_id: &HashMap<&str, &Animation>) -> Option<f64> {
-    let extra = match anim {
+fn kept_start(anim: &Leaf<'_>, by_id: &HashMap<&str, Leaf<'_>>) -> Option<f64> {
+    let extra = match anim.stored {
         Animation::Hide(v) | Animation::Show(v) => &v.extra,
         _ => return Some(anim.start()),
     };
@@ -243,11 +294,11 @@ fn kept_start(anim: &Animation, by_id: &HashMap<&str, &Animation>) -> Option<f64
         return Some(anim.start());
     }
     let hold = hold?;
-    if !matches!(hold, Animation::Hide(_)) || !hold.is_enabled() || !hold.start().is_finite() {
+    if !matches!(hold.stored, Animation::Hide(_)) || !hold.on || !hold.start().is_finite() {
         return None;
     }
     let end = match move_op {
-        Some(m) if m.is_enabled() && m.start().is_finite() => m.start(),
+        Some(m) if m.on && m.start().is_finite() => m.start(),
         _ => f64::INFINITY,
     };
     let lead = extra.get("lead").and_then(|v| v.as_f64());
@@ -267,34 +318,44 @@ fn kept_start(anim: &Animation, by_id: &HashMap<&str, &Animation>) -> Option<f64
 
 /// Enabled Hide/Show operations sorted by `(start, index)`.
 pub fn ordered_visibility_operations(animations: &[Animation]) -> Vec<OrderedVisibilityOp> {
-    let Ok(all) = flatten_animations(animations, false) else {
-        return Vec::new();
-    };
-    let by_id: HashMap<&str, &Animation> = all.iter().map(|a| (a.id(), a)).collect();
+    visibility_operations(animations, false).unwrap_or_default()
+}
+
+fn visibility_operations(
+    animations: &[Animation],
+    enabled_only: bool,
+) -> Result<Vec<OrderedVisibilityOp>, AnimError> {
+    let mut all = Vec::new();
+    leaves_of(animations, enabled_only, (0.0, true, 0), &mut all)?;
+    let shows = |leaf: &Leaf<'_>| matches!(leaf.stored, Animation::Hide(_) | Animation::Show(_));
+    if !all.iter().any(shows) {
+        return Ok(Vec::new());
+    }
+    let by_id: HashMap<&str, Leaf<'_>> = all.iter().map(|a| (a.stored.id(), *a)).collect();
     let mut ops: Vec<OrderedVisibilityOp> = all
         .iter()
         .enumerate()
-        .filter(|(_, a)| {
-            matches!(a, Animation::Hide(_) | Animation::Show(_))
-                && a.start().is_finite()
-                && a.is_enabled()
-        })
+        .filter(|(_, a)| shows(a) && a.start().is_finite() && a.on)
         .filter_map(|(index, a)| {
             let start = kept_start(a, &by_id)?;
             Some(OrderedVisibilityOp {
-                is_show: matches!(a, Animation::Show(_)),
+                is_show: matches!(a.stored, Animation::Show(_)),
                 start,
                 index,
             })
         })
         .collect();
     ops.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.index.cmp(&b.index)));
-    ops
+    Ok(ops)
 }
 
 /// Returns whether Hide/Show operations leave a layer visible at `time`.
 pub fn visible_by_operations(animations: &[Animation], time: f64) -> bool {
-    let ops = ordered_visibility_operations(animations);
+    shown_by(&ordered_visibility_operations(animations), time)
+}
+
+/// The same with the operations already in order.
+pub(crate) fn shown_by(ops: &[OrderedVisibilityOp], time: f64) -> bool {
     if ops.is_empty() {
         return true;
     }
@@ -916,6 +977,10 @@ pub fn apply_pin(evaluated: &mut Layer, saved_layer: &Layer, t: f64) {
         return;
     };
     let [dx, dy] = pin.offset;
+    if let Some(rows) = &pin.surface {
+        lay_on_pinned_surface(evaluated, saved_layer, rows, t);
+        return;
+    }
     evaluated.x += at[0] + dx - (saved_layer.x + saved_layer.width / 2.0);
     evaluated.y += at[1] + dy - (saved_layer.y + saved_layer.height / 2.0);
     if pin.scale
@@ -929,6 +994,69 @@ pub fn apply_pin(evaluated: &mut Layer, saved_layer: &Layer, t: f64) {
             evaluated.scale_y *= grow;
         }
     }
+}
+
+/// Lays the layer on the surface its pin follows: its middle on the surface's middle plus the
+/// pin's offset and however far its own moves took it. Out of sight behind the eye it is hidden.
+fn lay_on_pinned_surface(evaluated: &mut Layer, saved_layer: &Layer, rows: &[[f64; 8]], t: f64) {
+    let Some(pin) = &saved_layer.pin else {
+        return;
+    };
+    let Some(surface) = surface_at(&pin.path, rows, t) else {
+        return;
+    };
+    if let Some([w, h]) = pin.fill {
+        evaluated.scale_x *= w / saved_layer.width.max(1.0);
+        evaluated.scale_y *= h / saved_layer.height.max(1.0);
+    }
+    let own = TiltState {
+        rotate_x: evaluated.rotate_x.unwrap_or(0.0),
+        rotate_y: evaluated.rotate_y.unwrap_or(0.0),
+        perspective: evaluated.perspective.unwrap_or(DEFAULT_PERSPECTIVE),
+    };
+    let on_page = LayerTransform {
+        x: evaluated.x,
+        y: evaluated.y,
+        width: evaluated.width,
+        height: evaluated.height,
+        rotation: evaluated.rotation,
+        scale_x: evaluated.scale_x,
+        scale_y: evaluated.scale_y,
+        skew_x: evaluated.skew_x,
+        skew_y: evaluated.skew_y.unwrap_or(0.0),
+        anchor: evaluated.anchor,
+    };
+    let middle = layer_matrix(&on_page).transform_point(on_page.width / 2.0, on_page.height / 2.0);
+    let place = (
+        middle.x - (saved_layer.x + saved_layer.width / 2.0) + pin.offset[0],
+        middle.y - (saved_layer.y + saved_layer.height / 2.0) + pin.offset[1],
+    );
+    let Some((flat, tilt)) = lay_on_surface(&surface, &on_page, &own, place) else {
+        evaluated.visible = false;
+        return;
+    };
+    (evaluated.x, evaluated.y) = (flat.x, flat.y);
+    evaluated.rotation = flat.rotation;
+    (evaluated.scale_x, evaluated.scale_y) = (flat.scale_x, flat.scale_y);
+    (evaluated.skew_x, evaluated.skew_y) = (flat.skew_x, None);
+    evaluated.anchor = None;
+    evaluated.rotate_x = Some(tilt.rotate_x);
+    evaluated.rotate_y = Some(tilt.rotate_y);
+    evaluated.perspective = Some(tilt.perspective);
+}
+
+/// The surface at `t`, straight between the rows beside it.
+fn surface_at(path: &[[f64; 6]], rows: &[[f64; 8]], t: f64) -> Option<[f64; 8]> {
+    let after = path.partition_point(|p| p[0] <= t).min(rows.len());
+    let (a, b) = (after.saturating_sub(1), after.min(rows.len().max(1) - 1));
+    let (from, to) = (rows.get(a)?, rows.get(b)?);
+    let long = path.get(b)?[0] - path.get(a)?[0];
+    let share = if long > 0.0 {
+        ((t - path[a][0]) / long).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    Some(std::array::from_fn(|i| from[i] + (to[i] - from[i]) * share))
 }
 
 /// Runs of low-confidence samples lasting longer than `seconds`.
@@ -1463,6 +1591,11 @@ pub fn is_animation_compatible(layer: &Layer, animation: &Animation) -> bool {
                             return false;
                         }
                     }
+                    key if StandSpec::CHANNELS.contains(&key) => {
+                        if layer.stand.is_none() {
+                            return false;
+                        }
+                    }
                     "volume" | "lowpass" | "highpass" => {
                         if !matches!(layer.layer_type, LayerType::Video | LayerType::Audio) {
                             return false;
@@ -1476,6 +1609,7 @@ pub fn is_animation_compatible(layer: &Layer, animation: &Animation) -> bool {
                     {
                         return false;
                     }
+                    "clipTime" if layer.layer_type != LayerType::Video => return false,
                     _ => {}
                 }
             }
@@ -1690,6 +1824,8 @@ pub struct EvalContext<'a> {
     pub unit_groups: Option<HashMap<TextUnit, UnitGroupPosition>>,
     pub text_unit_bounds: Option<HashMap<TextUnit, kino_geom::BoundingBox>>,
     pub fonts: Option<&'a FontRegistry>,
+    /// Where the scene ends, when known: see `media_shown`.
+    pub scene_end: Option<f64>,
 }
 
 impl<'a> EvalContext<'a> {
@@ -1701,6 +1837,7 @@ impl<'a> EvalContext<'a> {
             unit_groups: None,
             text_unit_bounds: None,
             fonts: None,
+            scene_end: None,
         }
     }
 }
@@ -2510,25 +2647,19 @@ fn apply_operations(
         };
 
         if step_ease_is_steps {
-            let prev = target
-                .get("_stepsAt")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
+            let prev = target.get(STEPS_AT).and_then(|v| v.as_str()).unwrap_or("");
             let idx_prefix = step_idx.map(|i| format!("{i}/")).unwrap_or_default();
             target.insert(
-                "_stepsAt".to_string(),
+                STEPS_AT.to_string(),
                 Value::String(format!("{prev}{}:{idx_prefix}{eased};", anim.id)),
             );
         }
         if let Some(off) = offsets {
             let jumps = behavior_jumps(Some(off), local, duration);
             if !jumps.is_empty() {
-                let prev = target
-                    .get("_stepsAt")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
+                let prev = target.get(STEPS_AT).and_then(|v| v.as_str()).unwrap_or("");
                 target.insert(
-                    "_stepsAt".to_string(),
+                    STEPS_AT.to_string(),
                     Value::String(format!("{prev}{}:{jumps};", anim.id)),
                 );
             }
@@ -2991,6 +3122,17 @@ fn range_rest_fill(
         .collect()
 }
 
+/// Whether `layer` shows at scene `time`, without working out anything else about it.
+pub fn layer_shows(layer: &Layer, time: f64, scene_end: Option<f64>) -> Result<bool, AnimError> {
+    let playback = resolve_playback(layer, time);
+    Ok(playback.visible
+        && media_shown(layer, playback.time, scene_end)
+        && shown_by(
+            &visibility_operations(&layer.animations, true)?,
+            playback.time,
+        ))
+}
+
 /// Evaluates `layer` at scene `time` with context `ctx`.
 pub fn evaluate_layer(layer: &Layer, time: f64, ctx: &EvalContext<'_>) -> Result<Layer, AnimError> {
     if !time.is_finite() {
@@ -3004,24 +3146,41 @@ pub fn evaluate_layer(layer: &Layer, time: f64, ctx: &EvalContext<'_>) -> Result
             "unitIndex and unitCount must identify an available unit".to_string(),
         ));
     }
-    let styled = effective_box_style(layer);
-    let mut target = serde_json::to_value(&styled)?
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
-    let layer_map = target.clone();
-
+    let mut styled = effective_box_style(layer);
     let playback = resolve_playback(&styled, time);
-    let pin_time = time;
+    let pin_time = playback.scene.time;
     let clock = playback.time;
 
     let enabled = enabled_animations(&styled.animations)?;
     let visible = playback.visible
-        && media_frame_state(&styled, clock).visible
+        && media_shown(&styled, clock, ctx.scene_end)
         && visible_by_operations(&enabled, clock);
-    target.insert("visible".to_string(), Value::Bool(visible));
 
-    let ordered = ordered_animations(enabled.clone());
+    // Turning a layer into a map of values and back is most of a frame's work in a film of many
+    // layers: one that nothing moves keeps the values it has.
+    let moves = (enabled.iter()).any(|a| {
+        matches!(
+            a,
+            Animation::In(_) | Animation::Out(_) | Animation::Custom(_)
+        )
+    });
+    let mut target = Map::new();
+    if moves {
+        // The animations (with the code of their programs) go around the map, not through it.
+        let animations = std::mem::take(&mut styled.animations);
+        if let Value::Object(values) = serde_json::to_value(&styled)? {
+            target = values;
+        }
+        styled.animations = animations;
+        target.insert("visible".to_string(), Value::Bool(visible));
+    }
+    let layer_map = target.clone();
+
+    let ordered = if moves {
+        ordered_animations(enabled.clone())
+    } else {
+        Vec::new()
+    };
     let mut initial_states = HashMap::new();
     let mut resizes = Vec::new();
     let mut pivots = Vec::new();
@@ -3041,7 +3200,8 @@ pub fn evaluate_layer(layer: &Layer, time: f64, ctx: &EvalContext<'_>) -> Result
     );
 
     // Styled text runs evaluate `fill` and `letterSpacing` with `rangeRestFill`.
-    if styled.layer_type == LayerType::Text
+    if moves
+        && styled.layer_type == LayerType::Text
         && let Some(ranges) = &styled.text_style_ranges
         && !ranges.is_empty()
     {
@@ -3094,7 +3254,17 @@ pub fn evaluate_layer(layer: &Layer, time: f64, ctx: &EvalContext<'_>) -> Result
         );
     }
 
-    let mut evaluated: Layer = serde_json::from_value(Value::Object(target))?;
+    let mut evaluated: Layer = if moves {
+        serde_json::from_value(Value::Object(target))?
+    } else {
+        Layer {
+            visible,
+            ..styled.clone()
+        }
+    };
+    if moves {
+        evaluated.animations.clone_from(&styled.animations);
+    }
 
     // Sync animated variable-font axis channels (`fontWght`, `fontWdth`, `fontOpsz`, `fontSlnt`)
     // into `evaluated.axes` (and `font_weight` for `fontWght`) so `kino-text` applies real
@@ -3185,6 +3355,17 @@ pub fn evaluate_layer(layer: &Layer, time: f64, ctx: &EvalContext<'_>) -> Result
         }
         if let Some(v) = read_extra("handheldFreqHz") {
             cam.handheld_freq_hz = v.clamp(0.0, 20.0);
+        }
+    }
+
+    if let Some(stand) = evaluated.stand.as_mut() {
+        for name in StandSpec::CHANNELS {
+            if let Some(now) = evaluated.extra.get(name).and_then(Value::as_f64)
+                && now.is_finite()
+                && let Some((value, [least, most])) = stand.channel(name)
+            {
+                *value = now.clamp(least, most);
+            }
         }
     }
 
@@ -3616,6 +3797,7 @@ pub fn evaluate_scene_with_reduced_motion(
             unit_groups: None,
             text_unit_bounds: None,
             fonts: None,
+            scene_end: Some(scene.duration),
         };
         let mut state = evaluate_layer(layer, time, &ctx)?;
         apply_scene_drift(&mut state, scene, unit_index, time, reduced_motion);
@@ -3658,6 +3840,9 @@ pub fn background_paint_at(
         return Ok(Some(scene.background.clone()));
     }
     let bg = background_layer(scene);
+    let time = crate::bend::background_bend(scene).map_or(time, |bend| {
+        crate::bend::Bent::straight(time).by(&bend.knots).time
+    });
     let eval = evaluate_layer(&bg, time, &EvalContext::layer_default())?;
     Ok(Some(eval.fill))
 }
@@ -3689,6 +3874,10 @@ fn finish_fx(id: &str, effect: &str, to: BTreeMap<String, Value>, duration: f64)
         intensity: None,
         from: None,
         to,
+        code: None,
+        inputs: BTreeMap::new(),
+        data: BTreeMap::new(),
+        models: BTreeMap::new(),
         keep_still: Some(KeepStill::Both),
         behavior: None,
         peak: None,
@@ -3926,7 +4115,7 @@ pub fn volume_at(layer: &Layer, time: f64) -> f64 {
         layer,
         &layer_map,
         &ordered,
-        resolve_playback(layer, time).time,
+        resolve_sound(layer, time),
         &EvalContext::layer_default(),
         Some(&["volume"]),
         true,
@@ -4015,7 +4204,7 @@ fn filter_cutoff_at(
         layer,
         &layer_map,
         &ordered,
-        resolve_playback(layer, time).time,
+        resolve_sound(layer, time),
         &EvalContext::layer_default(),
         Some(&[key]),
         true,
@@ -4078,7 +4267,19 @@ pub fn speed_animations(layer: &Layer) -> Vec<Animation> {
 }
 
 pub fn animates_speed(layer: &Layer) -> bool {
-    !speed_animations(layer).is_empty()
+    names_key(&layer.animations, "speed") && !speed_animations(layer).is_empty()
+}
+
+/// Whether any animation here names `key`, read in place: most clips have none, and copying a
+/// layer's animations (with the code of its programs) to find that out is the slow part.
+fn names_key(animations: &[Animation], key: &str) -> bool {
+    animations.iter().any(|a| match a {
+        Animation::In(t) | Animation::Out(t) | Animation::Custom(t) => {
+            t.from.contains_key(key) || t.to.contains_key(key)
+        }
+        Animation::Composed(group) => names_key(&group.animations, key),
+        _ => false,
+    })
 }
 
 /// Evaluates clip speed in `0.0..=MAX_MEDIA_SPEED` at layer clock `time`.
@@ -4137,6 +4338,43 @@ impl SpeedCurve {
             .unwrap_or(rest)
             .clamp(0.0, MAX_MEDIA_SPEED)
     }
+}
+
+// ---- Clip time ----
+
+/// True when keys on a video layer say which second of its file shows (`"clipTime"`). They move
+/// the picture only: the clip's own sound keeps playing as it did.
+pub fn animates_clip_time(layer: &Layer) -> bool {
+    layer.layer_type == LayerType::Video
+        && names_key(&layer.animations, "clipTime")
+        && animates_sound_key(layer, "clipTime")
+}
+
+/// The file second a `clipTime` animation shows at layer clock `time`; `plain` is what the clip
+/// would show without one, and still shows before the first key.
+pub(crate) fn clip_time_at(layer: &Layer, time: f64, plain: f64) -> f64 {
+    let Ok(enabled) = enabled_animations(&layer.animations) else {
+        return plain;
+    };
+    let ordered = ordered_animations(enabled);
+    let mut state = Map::new();
+    state.insert("clipTime".to_string(), json!(plain));
+    let layer_map = state.clone();
+    apply_operations(
+        &mut state,
+        layer,
+        &layer_map,
+        &ordered,
+        time,
+        &EvalContext::layer_default(),
+        Some(&["clipTime"]),
+        true,
+        &mut HashMap::new(),
+        None,
+        None,
+    );
+    let shown = state.get("clipTime").and_then(Value::as_f64);
+    shown.filter(|v| v.is_finite()).unwrap_or(plain).max(0.0)
 }
 
 // ---- Stagger planning ----

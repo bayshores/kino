@@ -49,6 +49,8 @@ pub const SIGLIP_DIM: usize = 768;
 pub const SIGLIP_IMAGE_SIZE: u32 = 224;
 /// SigLIP maximum text token length.
 pub const SIGLIP_MAX_TOKENS: usize = 64;
+/// The token both text halves learned to see past the end of the words.
+const PAD_ID: u32 = 1;
 /// Maximum keyframes extracted per reference video.
 pub const LOOK_KEYFRAMES: usize = 12;
 /// Cosine threshold above which two looks are considered the same edit.
@@ -284,15 +286,29 @@ pub fn song_windows(samples: &[f32], sample_rate: u32) -> Vec<Vec<f32>> {
         .collect()
 }
 
-fn hz_to_mel_htk(hz: f64) -> f64 {
-    2595.0 * (1.0 + hz / 700.0).log10()
+// CLAP learned on Slaney's mel scale: even steps of 200/3 Hz up to 1 kHz (mel 15), then 27 steps
+// for each factor of 6.4.
+const MEL_HZ: f64 = 200.0 / 3.0;
+const MEL_BEND_HZ: f64 = 1_000.0;
+const MEL_BEND: f64 = MEL_BEND_HZ / MEL_HZ;
+
+fn hz_to_mel(hz: f64) -> f64 {
+    if hz < MEL_BEND_HZ {
+        hz / MEL_HZ
+    } else {
+        MEL_BEND + (hz / MEL_BEND_HZ).ln() * 27.0 / 6.4_f64.ln()
+    }
 }
 
-fn mel_to_hz_htk(mel: f64) -> f64 {
-    700.0 * (10.0_f64.powf(mel / 2595.0) - 1.0)
+fn mel_to_hz(mel: f64) -> f64 {
+    if mel < MEL_BEND {
+        mel * MEL_HZ
+    } else {
+        MEL_BEND_HZ * ((mel - MEL_BEND) * 6.4_f64.ln() / 27.0).exp()
+    }
 }
 
-/// Build an HTK mel filterbank matrix of shape `[n_mels][n_fft / 2 + 1]`.
+/// Build a Slaney mel filterbank matrix of shape `[n_mels][n_fft / 2 + 1]`.
 fn build_mel_filterbank(
     sample_rate: u32,
     n_fft: usize,
@@ -301,12 +317,12 @@ fn build_mel_filterbank(
     fmax: f64,
 ) -> Vec<Vec<f64>> {
     let n_freqs = n_fft / 2 + 1;
-    let mel_min = hz_to_mel_htk(fmin);
-    let mel_max = hz_to_mel_htk(fmax);
+    let mel_min = hz_to_mel(fmin);
+    let mel_max = hz_to_mel(fmax);
     let mut mel_points = Vec::with_capacity(n_mels + 2);
     for i in 0..(n_mels + 2) {
         let mel = mel_min + (mel_max - mel_min) * (i as f64) / ((n_mels + 1) as f64);
-        mel_points.push(mel_to_hz_htk(mel));
+        mel_points.push(mel_to_hz(mel));
     }
 
     let fft_freqs: Vec<f64> = (0..n_freqs)
@@ -356,12 +372,15 @@ pub fn clap_log_mel_spectrogram(samples_48khz: &[f32]) -> Vec<f32> {
         }
     }
 
-    // Center-pad by n_fft / 2 on both sides (matching librosa / transformers STFT center=True).
+    // Center-pad by n_fft / 2 on both sides, mirrored (librosa / transformers STFT center=True).
     let pad = CLAP_N_FFT / 2;
-    let mut signal = vec![0.0_f64; padded.len() + 2 * pad];
-    for (i, &s) in padded.iter().enumerate() {
-        signal[pad + i] = s as f64;
-    }
+    let last = padded.len() - 1;
+    let signal: Vec<f64> = (0..padded.len() + 2 * pad)
+        .map(|i| {
+            let at = i.abs_diff(pad);
+            f64::from(padded[if at > last { 2 * last - at } else { at }])
+        })
+        .collect();
 
     // Periodic Hann window.
     let window: Vec<f64> = (0..CLAP_N_FFT)
@@ -491,8 +510,10 @@ pub struct ClapEmbedder {
 }
 
 impl ClapEmbedder {
+    /// Runs on the CPU: CoreML is no faster for this model (1.4 to 1.6 s a sound
+    /// either way) and prints "Context leak detected" lines into the caller's stderr.
     pub fn new(onnx: OnnxRuntimeManager, paths: ClapModelPaths) -> Self {
-        let config = onnx.default_config().clone();
+        let config = onnx.default_config().clone().with_coreml(false);
         Self {
             onnx,
             config,
@@ -543,6 +564,8 @@ impl ClapEmbedder {
             tokenizer.with_padding(Some(PaddingParams {
                 strategy: PaddingStrategy::BatchLongest,
                 direction: PaddingDirection::Right,
+                pad_id: PAD_ID,
+                pad_token: "<pad>".into(),
                 ..Default::default()
             }));
             let _ = tokenizer.with_truncation(Some(TruncationParams {
@@ -645,6 +668,19 @@ impl ClapEmbedder {
     pub fn embed_texts(&mut self, prompts: &[&str]) -> Result<Vec<Vec<f32>>, MlError> {
         if prompts.is_empty() {
             return Ok(Vec::new());
+        }
+        let (session, _) = self.ensure_text()?;
+        let masked = session
+            .inputs()
+            .iter()
+            .any(|i| i.name() == "attention_mask");
+        // Without a mask the model hears the padding too, so words run alone, with none.
+        if !masked && prompts.len() > 1 {
+            let mut all = Vec::with_capacity(prompts.len());
+            for prompt in prompts {
+                all.extend(self.embed_texts(&[prompt])?);
+            }
+            return Ok(all);
         }
         let (session, tokenizer) = self.ensure_text()?;
         let encodings = tokenizer
@@ -869,10 +905,12 @@ impl SiglipEmbedder {
             }
             let mut tokenizer = Tokenizer::from_file(&self.paths.tokenizer)
                 .map_err(|err| MlError::Ml(format!("Failed to load SigLIP tokenizer: {err}")))?;
-            // SigLIP uses fixed max_length=64 padding.
+            // SigLIP uses fixed max_length=64 padding, with its end token.
             tokenizer.with_padding(Some(PaddingParams {
                 strategy: PaddingStrategy::Fixed(SIGLIP_MAX_TOKENS),
                 direction: PaddingDirection::Right,
+                pad_id: PAD_ID,
+                pad_token: "</s>".into(),
                 ..Default::default()
             }));
             let _ = tokenizer.with_truncation(Some(TruncationParams {
@@ -1099,6 +1137,10 @@ mod tests {
             max > min + 10.0,
             "expected tonal spectral contrast: min={min}, max={max}"
         );
+        // The loudest of the 64 bands for 440 Hz: 6 on Slaney's scale (it would be 8 on the HTK one).
+        let row = &mel[500 * CLAP_N_MELS..501 * CLAP_N_MELS];
+        let loudest = (0..CLAP_N_MELS).max_by(|&a, &b| row[a].total_cmp(&row[b]));
+        assert_eq!(loudest, Some(6));
     }
 
     #[test]
@@ -1137,6 +1179,7 @@ mod tests {
             onnx.clone(),
             ClapModelPaths::from_dir(Path::new("/nonexistent/clap")),
         );
+        assert!(!clap.config.use_coreml, "it prints into the answer");
         assert!(!clap.is_audio_ready());
         assert!(!clap.is_text_ready());
         let err = clap.embed_texts(&["upbeat synth"]).unwrap_err();

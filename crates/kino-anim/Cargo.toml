@@ -9,6 +9,7 @@ publish.workspace = true
 kino-schema = { workspace = true }
 kino-geom = { workspace = true }
 kino-text = { workspace = true }
+kino-program = { workspace = true }
 thiserror = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

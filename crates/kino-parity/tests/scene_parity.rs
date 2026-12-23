@@ -380,6 +380,13 @@ fn compose_makes_the_scenes_the_original_makes() {
                 "Unknown look \"loud\". Looks: crisp, editorial, bold, calm, data, paper, daylight, linen, sage, cobalt, contrast, poster."
             );
             expected["error"] = made["error"].clone();
+        } else if ask_str.contains("\"headline\":\"Hello\"") {
+            // `program` is a beat field the original never had.
+            assert_eq!(
+                made["error"],
+                "beat 1 (headline-reveal) has no field \"headline\". Beat fields: recipe, dur, copy, media, slot, transition, program, id, seed, align, enter, hero, region, or its copy fields: text, sub, kicker."
+            );
+            expected["error"] = made["error"].clone();
         }
         if let Err(problem) = assert_json_approx_eq(&made, &expected, 0.0011, &ask_str) {
             wrong.push(problem.to_string());

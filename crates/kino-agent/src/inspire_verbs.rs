@@ -155,7 +155,7 @@ async fn copy(
                 String::new()
             };
             format!(
-                " Say what this edit takes from {first}{more}: library {{topic:\"inspire\", name:\"save {first}\", take:\"<structure, pacing, type, transitions or sound: what this edit takes>\"}}."
+                " Say what this edit takes from {first}{more}: library {{topic:\"inspire\", name:\"save {first}\", take:\"<structure, pacing, type, color, transitions or sound: what this edit takes>\"}}."
             )
         }
         None => String::new(),
@@ -487,7 +487,7 @@ pub(crate) async fn label_seen(
 }
 
 /// Where status goes next for this project (the original's buildNext): its step's call, else status.
-async fn build_next(
+pub(crate) async fn build_next(
     svc: &AgentService,
     caller: &CallerContext,
     project_id: &str,

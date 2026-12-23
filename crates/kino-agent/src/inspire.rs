@@ -1,4 +1,4 @@
-//! Reference inspiration (`inspire`) and license-vetted footage search (`footage-finder`).
+//! Reference inspiration (`inspire`).
 //!
 //! Strictly respects `svc.config().no_outside` (`KINO_NO_OUTSIDE=1`): when offline mode is
 //! enabled, zero external network requests or remote `yt-dlp` probes are executed; instead,
@@ -35,9 +35,9 @@ const ATTRIBUTION_LICENSES: [&str; 4] = ["cc-by", "cc by", "cc-by 4.0", "cc-by-s
 const REJECTED_MARKERS: [&str; 6] = [
     "all rights reserved",
     "non-commercial",
-    "cc-by-nc",
+    "by-nc",
     "no-derivatives",
-    "cc-by-nd",
+    "by-nd",
     "editorial only",
 ];
 
@@ -211,6 +211,76 @@ pub(crate) fn check_frames_static_loop(frames: &[(f64, kino_quality::pixels::Rgb
     vet_static_loop_vectors(&refs)
 }
 
+/// Why a result reads as talk about a thing (a review, a how-to, a list of picks) rather than an
+/// edit of it, by the words of its title and channel and the title's shape. A title that names
+/// itself an ad or a trailer is left alone.
+fn talk_about(title: &str, maker: &str) -> Option<String> {
+    let words = |text: &str| -> String {
+        let plain: String = text
+            .to_lowercase()
+            .replace(['\'', '\u{2019}'], "")
+            .chars()
+            .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+            .collect();
+        format!(
+            " {} ",
+            plain.split_whitespace().collect::<Vec<_>>().join(" ")
+        )
+    };
+    let (title_said, maker_said) = (words(title), words(maker));
+    let found = |text: &str, list: &[&str]| {
+        list.iter()
+            .find(|w| text.contains(&format!(" {w} ")))
+            .map(|w| (*w).to_string())
+    };
+    if found(
+        &title_said,
+        &["official", "trailer", "teaser", "commercial", "ad"],
+    )
+    .is_some()
+    {
+        return None;
+    }
+    const TITLE: [&str; 17] = [
+        "review",
+        "reviewed",
+        "how to",
+        "how i",
+        "how a",
+        "how its made",
+        "must have",
+        "worth it",
+        "dont buy",
+        "before you buy",
+        "buy the",
+        "i tried",
+        "i tested",
+        "for beginners",
+        "beginner",
+        "buying guide",
+        "tips",
+    ];
+    if let Some(word) = found(&title_said, &TITLE) {
+        return Some(format!("review or how-to:\"{word}\""));
+    }
+    const MAKER: [&str; 5] = ["reviews", "review", "tutorials", "tech tips", "how to"];
+    if let Some(word) = found(&maker_said, &MAKER) {
+        return Some(format!("review or how-to channel:\"{word}\""));
+    }
+    // The shape of a list of picks or a face-off: "7 gadgets ...", "A vs B".
+    let mut first = title_said.split_whitespace();
+    let counted = first
+        .next()
+        .is_some_and(|w| w.parse::<u32>().is_ok_and(|n| (3..=100).contains(&n)))
+        && first
+            .next()
+            .is_some_and(|w| w.len() > 3 && w.ends_with('s'));
+    if counted || title_said.contains(" vs ") {
+        return Some("review or how-to: a list or face-off title".to_string());
+    }
+    None
+}
+
 /// Vet a reference search candidate for slop markers (template/tutorial/loop titles, aggregator
 /// channels, awkward durations, and static loops) and compute a `[0.0, 1.0]` richness score.
 pub fn vet_search_candidate(
@@ -231,6 +301,9 @@ pub fn vet_search_candidate(
                 break;
             }
         }
+    }
+    if doubt.is_empty() {
+        doubt.extend(talk_about(title, maker));
     }
     if t_lower.contains("#shorts") && duration.is_some_and(|d| d < 12.0) {
         doubt.push("short-form-tag".to_string());
@@ -480,25 +553,28 @@ pub(crate) fn vet_and_rank_search_results_with_house(
     }
 }
 
+/// `950`, `12K`, `3.7M`.
+fn short_count(n: f64) -> String {
+    match n {
+        n if n >= 9_950_000.0 => format!("{:.0}M", n / 1e6),
+        n if n >= 999_500.0 => format!("{:.1}M", n / 1e6),
+        n if n >= 1_000.0 => format!("{:.0}K", n / 1e3),
+        n => format!("{n:.0}"),
+    }
+}
+
 /// Format vetted search candidates into compact text lines (< 2,000 tokens for up to 10 results).
 pub(crate) fn format_vetted_search_lines(results: &[Value]) -> String {
     let mut lines = Vec::with_capacity(results.len());
     for item in results.iter().take(10) {
         let id = item.get("id").and_then(Value::as_str).unwrap_or("?");
-        let title: String = item
-            .get("title")
-            .and_then(Value::as_str)
-            .unwrap_or("Untitled")
-            .chars()
-            .take(64)
-            .collect();
-        let maker: String = item
-            .get("maker")
-            .and_then(Value::as_str)
-            .unwrap_or("Unknown")
-            .chars()
-            .take(28)
-            .collect();
+        let text = |key: &str| item.get(key).and_then(Value::as_str).unwrap_or_default();
+        let named = crate::ref_names::name_by(text("title"), text("maker"));
+        let views = item
+            .get("views")
+            .and_then(Value::as_f64)
+            .map(|n| format!(", {} views", short_count(n)))
+            .unwrap_or_default();
         let dur = item
             .get("duration")
             .and_then(Value::as_f64)
@@ -534,7 +610,7 @@ pub(crate) fn format_vetted_search_lines(results: &[Value]) -> String {
             .filter(|s| !s.is_empty());
         let flag = doubt.map(|d| format!(" | doubt: {d}")).unwrap_or_default();
         lines.push(format!(
-            "- {id} ({dur}, {maker}) \"{title}\" [richness {richness:.2}{novelty_part}]{flag}"
+            "- {id} {named} ({dur}{views}) [richness {richness:.2}{novelty_part}]{flag}"
         ));
     }
     lines.join("\n")
@@ -743,6 +819,7 @@ pub fn parse_ytdlp_search_lines(stdout: &str) -> Vec<Value> {
             .and_then(Value::as_str)
             .unwrap_or("Unknown");
         let duration = row.get("duration").and_then(Value::as_f64);
+        let views = row.get("view_count").and_then(Value::as_u64);
         let mut found = json!({
             "id": format!("yt:{raw_id}"),
             "title": title,
@@ -751,6 +828,9 @@ pub fn parse_ytdlp_search_lines(stdout: &str) -> Vec<Value> {
             "url": format!("https://www.youtube.com/watch?v={raw_id}"),
             "source": "youtube",
         });
+        if let Some(views) = views {
+            found["views"] = json!(views);
+        }
         // A page read carries the most replayed graph (`parseVideoInfo`); a search row has none.
         if let Some(replay) = crate::ref_replay::read_replay(row.get("heatmap")) {
             found["replay"] = serde_json::to_value(replay).unwrap_or(Value::Null);
@@ -1051,7 +1131,8 @@ pub async fn handle_inspire(
                 .take(15)
                 .map(|r| {
                     let id = r.get("id").and_then(Value::as_str).unwrap_or("?");
-                    let title = r.get("title").and_then(Value::as_str).unwrap_or("Untitled");
+                    let text = |key: &str| r.get(key).and_then(Value::as_str).unwrap_or_default();
+                    let title = crate::ref_names::name_by(text("title"), text("maker"));
                     let nov = match (
                         r.get("noveltyScore").and_then(Value::as_f64),
                         r.get("novelty").and_then(Value::as_str),
@@ -1062,13 +1143,28 @@ pub async fn handle_inspire(
                     format!("- {id}: {title}{nov}")
                 })
                 .collect();
-            format!("{} saved reference(s):\n{}", cached.len(), lines.join("\n"))
+            format!(
+                "{} found reference(s), any search:\n{}",
+                cached.len(),
+                lines.join("\n")
+            )
         };
         // The project's numbered searches first, for forget and sounds <n> (projectText).
         let mut searches = Vec::new();
         let mut text = text;
         if let Ok(project_id) = crate::look::resolve_project_id(svc, input, caller) {
             let state = svc.agent_state().read(&project_id).await?;
+            // What this video saved, apart from what searches found.
+            let saved = crate::references::saved_refs(&state).saved;
+            if !saved.is_empty() {
+                let names = saved.iter().map(|id| {
+                    let name = crate::references::read_record(data_dir, id)
+                        .map(|r| crate::ref_names::name_by(&r.title, &r.channel))
+                        .unwrap_or_else(|| "not studied yet".to_string());
+                    format!("\n- {id}: {name}")
+                });
+                text = format!("saved for this video:{}\n{text}", names.collect::<String>());
+            }
             let line = crate::inspire_verbs::searches_line(&state);
             if !line.is_empty() {
                 text = format!("{line}\n{text}");
@@ -1127,7 +1223,8 @@ pub async fn handle_inspire(
                 cached_dna.as_ref().map(|d| d.richness_score),
             );
             let mut text = format!(
-                "Cached reference {wanted_id}: {title} [richness {:.2}]",
+                "Cached reference {wanted_id}: {} [richness {:.2}]",
+                crate::ref_names::name_by(title, maker),
                 verdict.richness_score
             );
             if !verdict.doubt.is_empty() {
@@ -1172,7 +1269,10 @@ pub async fn handle_inspire(
             let cached_dna = crate::ref_dna::load_cached_ref_dna_for_record(data_dir, &record);
             let mut text = format!(
                 "Studied reference {}: {} ({:.1}s, {} shots)",
-                record.id, record.title, record.duration, record.shots
+                record.id,
+                crate::ref_names::name_by(&record.title, &record.channel),
+                record.duration,
+                record.shots
             );
             let mut resp_data = json!({
                 "topic": "inspire",
@@ -1214,6 +1314,9 @@ pub async fn handle_inspire(
             })
             .collect();
         vet_and_rank_search_results_with_house(data_dir, &house, &mut matches);
+        if !q_lower.is_empty() {
+            crate::ref_fit::rank(data_dir, search, &mut matches);
+        }
         let text = if matches.is_empty() {
             "Offline mode (no_outside=1): external reference lookup is disabled and no local cache entry matched."
                 .to_string()
@@ -1270,7 +1373,8 @@ pub async fn handle_inspire(
             "--dump-json".to_string(),
             "--flat-playlist".to_string(),
             "--skip-download".to_string(),
-            format!("ytsearch{limit}:{q}"),
+            // More than are listed, as the best of them is seldom the site's first.
+            format!("ytsearch{}:{q}", crate::ref_fit::ASKED),
         ]
     };
 
@@ -1294,10 +1398,27 @@ pub async fn handle_inspire(
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let mut results = parse_ytdlp_search_lines(&stdout);
+    let found = results.len();
+    vet_and_rank_search_results_with_house(data_dir, &house, &mut results);
+    if target.is_none() {
+        crate::ref_fit::rank(data_dir, search, &mut results);
+        results.truncate(limit as usize);
+    }
     let mut replay = Vec::new();
     for item in &mut results {
         let mut with_ts = item.clone();
         if let Some(map) = with_ts.as_object_mut() {
+            // What this search said of it is worked out again on each read.
+            for said in [
+                "richnessScore",
+                "noveltyScore",
+                "novelty",
+                "closestHouseProject",
+                "doubt",
+                "staticLoop",
+            ] {
+                map.remove(said);
+            }
             map.insert("cachedAt".to_string(), json!(Utc::now().to_rfc3339()));
             // A page read of one video asked for its graph too (`add` sets replayAt).
             if target.is_some() {
@@ -1310,18 +1431,46 @@ pub async fn handle_inspire(
             map.remove("replay");
         }
     }
-    vet_and_rank_search_results_with_house(data_dir, &house, &mut results);
 
+    let count = match found > results.len() {
+        true => format!("{} of {found}", results.len()),
+        false => results.len().to_string(),
+    };
     let mut text = format!(
-        "Found {} reference(s) via yt-dlp {ytdlp_ver}:\n{}",
-        results.len(),
+        "Found {count} reference(s) via yt-dlp {ytdlp_ver}:\n{}",
         format_vetted_search_lines(&results)
     );
+    let edits = (results.iter())
+        .filter(|row| crate::ref_fit::is_edit(row))
+        .filter(|row| row["doubt"].as_array().is_none_or(Vec::is_empty))
+        .count();
+    let few_edits = target.is_none() && edits < 2;
+    if few_edits {
+        let few = if edits == 0 { "None" } else { "Only 1" };
+        text.push_str(&format!("\n{few} is titled as an edit: also search the words people title edits with (\"<subject> edit\", \"AMV\", \"trailer\", \"launch film\")."));
+    }
     for line in replay {
         text.push('\n');
         text.push_str(&line);
     }
-    Ok(ToolResponse::ok(
+    // The call that saves two of them, while the project still needs references.
+    let next = match crate::look::resolve_project_id(svc, input, caller) {
+        Ok(project_id) if target.is_none() => {
+            let state = svc.agent_state().read(&project_id).await?;
+            let saved = crate::references::saved_refs(&state).saved;
+            let ids: Vec<String> = results
+                .iter()
+                .filter(|one| one["doubt"].as_array().is_none_or(Vec::is_empty))
+                .filter_map(|one| one["id"].as_str().map(String::from))
+                .filter(|id| !saved.contains(id))
+                .take(crate::references::REFERENCES_WANTED.saturating_sub(saved.len()))
+                .collect();
+            (!ids.is_empty() && !state.extra.contains_key("firstBuild"))
+                .then(|| format!("library {}", crate::references::save_input(&ids)))
+        }
+        _ => None,
+    };
+    let mut answer = ToolResponse::ok(
         json!({
             "topic": "inspire",
             "offline": false,
@@ -1329,151 +1478,19 @@ pub async fn handle_inspire(
             "refs": results,
         }),
         text,
-    ))
-}
-
-/// Handle `library { topic: "footage", ... }` license-vetted stock/archive search.
-pub async fn handle_footage_search(
-    svc: &AgentService,
-    input: &Value,
-    query: &str,
-) -> Result<ToolResponse, AgentError> {
-    let q = query.trim();
-    if q.is_empty() {
-        return Err(AgentError::InvalidInput(
-            "footage search requires a query string (for example: search=\"ocean waves\")."
-                .to_string(),
-        ));
-    }
-
-    let cache_path = inspire_dir(&svc.config().data_dir).join("footage-cache.json");
-    let cached: Vec<Value> = fs::read_to_string(&cache_path)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
-
-    if is_offline(svc) {
-        let q_lower = q.to_ascii_lowercase();
-        let hits: Vec<Value> = cached
-            .into_iter()
-            .filter(|item| {
-                let title = item.get("title").and_then(Value::as_str).unwrap_or("");
-                let license = item.get("license").and_then(Value::as_str).unwrap_or("");
-                title.to_ascii_lowercase().contains(&q_lower) && vet_license(license).allowed
-            })
-            .collect();
-        let text = if hits.is_empty() {
-            format!(
-                "Offline mode (no_outside=1): refusing external footage search for \"{q}\" (0 cached CC0/CC-BY hits)."
-            )
-        } else {
-            format!(
-                "Offline mode (no_outside=1): returning {} cached license-vetted clip(s) for \"{q}\".",
-                hits.len()
-            )
-        };
-        return Ok(ToolResponse::ok(
-            json!({
-                "topic": "footage",
-                "query": q,
-                "offline": true,
-                "results": hits,
-            }),
-            text,
-        ));
-    }
-
-    let limit = input
-        .get("limit")
-        .and_then(Value::as_u64)
-        .unwrap_or(6)
-        .clamp(1, 15);
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(12))
-        .user_agent("kino/0.1 (open-source motion design engine)")
-        .build()
-        .map_err(|e| AgentError::Internal(format!("HTTP client init failed: {e}")))?;
-
-    let mut url = url::Url::parse("https://commons.wikimedia.org/w/api.php")
-        .map_err(|e| AgentError::Internal(e.to_string()))?;
-    url.query_pairs_mut()
-        .append_pair("action", "query")
-        .append_pair("format", "json")
-        .append_pair("generator", "search")
-        .append_pair("gsrnamespace", "6")
-        .append_pair("gsrlimit", &limit.to_string())
-        .append_pair("gsrsearch", &format!("filetype:video {q}"))
-        .append_pair("prop", "imageinfo")
-        .append_pair("iiprop", "url|extmetadata|mime|size");
-
-    let resp = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| AgentError::Internal(format!("Wikimedia search failed: {e}")))?;
-    let payload: Value = resp
-        .json()
-        .await
-        .map_err(|e| AgentError::Internal(format!("Wikimedia response parse failed: {e}")))?;
-
-    let mut vetted = Vec::new();
-    if let Some(pages) = payload
-        .get("query")
-        .and_then(|q| q.get("pages"))
-        .and_then(Value::as_object)
-    {
-        for page in pages.values() {
-            let title = page.get("title").and_then(Value::as_str).unwrap_or("");
-            let Some(info) = page
-                .get("imageinfo")
-                .and_then(Value::as_array)
-                .and_then(|a| a.first())
-            else {
-                continue;
-            };
-            let license_raw = info
-                .get("extmetadata")
-                .and_then(|m| m.get("LicenseShortName"))
-                .and_then(|v| v.get("value"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let verdict = vet_license(license_raw);
-            if !verdict.allowed {
-                continue;
-            }
-            let author = info
-                .get("extmetadata")
-                .and_then(|m| m.get("Artist"))
-                .and_then(|v| v.get("value"))
-                .and_then(Value::as_str)
-                .unwrap_or("Wikimedia Commons contributor");
-            vetted.push(json!({
-                "source": "wikimedia-commons",
-                "title": title,
-                "url": info.get("url").cloned().unwrap_or(Value::Null),
-                "pageUrl": info.get("descriptionurl").cloned().unwrap_or(Value::Null),
-                "mime": info.get("mime").cloned().unwrap_or(Value::Null),
-                "size": info.get("size").cloned().unwrap_or(Value::Null),
-                "license": license_raw,
-                "licenseVerdict": verdict,
-                "credit": author,
-            }));
-        }
-    }
-
-    let text = format!(
-        "Found {} license-vetted Wikimedia Commons clip(s) for \"{q}\".",
-        vetted.len()
     );
-    Ok(ToolResponse::ok(
-        json!({
-            "topic": "footage",
-            "query": q,
-            "offline": false,
-            "results": vetted,
-        }),
-        text,
-    ))
+    let plainer = few_edits.then(|| crate::ref_fit::plainer(search)).flatten();
+    if let (Some(_), Some(plainer)) = (&next, plainer) {
+        // What is listed is likely no edit: search again before saving any.
+        let again = json!({ "topic": "inspire", "search": plainer });
+        answer = answer.with_next(format!("library {again}"));
+    } else if let Some(next) = next {
+        answer
+            .text
+            .push_str("\nSave the 2 that fit this edit in one call, before the first build.");
+        answer = answer.with_next(next);
+    }
+    Ok(answer)
 }
 
 #[cfg(test)]
@@ -1601,6 +1618,23 @@ mod tests {
                 .is_some_and(|a| !a.is_empty())
         );
         assert!(results[0].get("doubt").is_none());
+        // Reviews and how-to videos are doubted by their words or shape; an ad that says how is not.
+        for title in [
+            "Ocean Projector Light Honest Review",
+            "I'll Save You Time Buy the iPhone Air",
+            "Must have A1 beginner 3d print upgrades",
+            "How a Lightning McQueen Die-Cast Car is Made",
+        ] {
+            let doubt = vet_search_candidate(title, "Some Channel", Some(45.0), false, None).doubt;
+            assert!(!doubt.is_empty(), "{title}");
+        }
+        for title in [
+            "IKEA Lamp commercial",
+            "How to Train Your Dragon - Official Trailer",
+        ] {
+            let doubt = vet_search_candidate(title, "Studio", Some(45.0), false, None).doubt;
+            assert!(doubt.is_empty(), "{title}: {doubt:?}");
+        }
 
         let text = format_vetted_search_lines(&results);
         let approx_tokens = (text.len() + serde_json::to_string(&results).unwrap().len()) / 4;

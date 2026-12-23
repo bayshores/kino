@@ -1,0 +1,148 @@
+Bend bodies: the surface the layer becomes. `main` places and lights them.
+
+//# main
+fn bend(uv: vec2f) -> vec3f {
+  let a = when(uv);
+  return camera(shape(flat_at(uv), uv, a), a);
+}
+fn paint(uv: vec2f) -> vec4f {
+  let c = pixel(uv);
+  let back_side = select([[0.6..1]], 0.0, front);
+  let nth = copy / max(copies, 1.0);
+  let much = max(back_side, max(nth, pattern(plane(uv)) * [[inlay 0..0.9 of 0..1]] * when(uv)));
+  return vec4f(finish(tint(c.rgb, much), normal, uv), c.a);
+}
+
+//# camera
+// view: straight on
+fn camera(q: vec3f, a: f32) -> vec3f { return q; }
+//# camera
+// view: leaning back
+fn camera(q: vec3f, a: f32) -> vec3f { return turn(q, vec3f([[lean 0.3..0.7 of -1.5..1.5]], [[-0.3..0.3]], 0.0) * a); }
+//# camera
+// view: swinging past it
+fn camera(q: vec3f, a: f32) -> vec3f { return turn(q, vec3f(0.15, sin(progress * PI * 1.5 - 0.8) * [[swing 0.4..0.9 of 0..3]], 0.0) * a); }
+
+//# body
+// idea: it rolls up like a scroll
+//! grid 180
+fn shape(q: vec3f, uv: vec2f, a: f32) -> vec3f {
+  let r = size.y * [[roll_size 0.13..0.24 of 0.03..1]];
+  let from_middle = abs(q.x) - (1.0 - a) * size.x * 0.5;
+  if (from_middle <= 0.0) { return q; }
+  let turned = from_middle / r;
+  let wide = r * (1.0 - 0.02 * turned);
+  let x = (abs(q.x) - from_middle) + sin(turned) * wide;
+  return vec3f(x * sign(q.x), q.y, (1.0 - cos(turned)) * wide);
+}
+//# body
+// idea: it peels off from one corner and folds over
+//! grid 200
+fn shape(q: vec3f, uv: vec2f, a: f32) -> vec3f {
+  let way = normalize(vec2f([[1|-1]], [[-0.9..0.9]]));
+  let r = size.y * [[curl_size 0.1..0.24 of 0.02..0.8]];
+  let far = dot(abs(way), size * 0.5);
+  let over_by = dot(q.xy, way) - mix(far, -far * [[peel! 0.4..0.9 of -1..1]], a);
+  if (over_by <= 0.0) { return q; }
+  let turned = min(over_by / r, PI * 1.15);
+  let left = over_by - turned * r;
+  return vec3f(q.xy + way * (sin(turned) * r + cos(turned) * left - over_by), (1.0 - cos(turned)) * r + sin(turned) * left);
+}
+//# body calm
+// idea: it is pleated like a paper fan
+//! grid 240
+fn shape(q: vec3f, uv: vec2f, a: f32) -> vec3f {
+  let n = [[pleats 5..14 whole of 1..40]];
+  let zig = abs(fract(uv.x * n + uv.y * [[0|0|1|2]]) - 0.5) * 2.0;
+  return vec3f(q.x * (1.0 - [[closing! 0.15..0.4 of 0..0.9]] * a), q.y * (1.0 - 0.25 * a * [[0|0|1]] * uv.x), (zig - 0.5) * size.x / n * [[steep! 0.6..1.2 of 0..3]] * a);
+}
+//# body
+// idea: it is twisted into a ribbon
+//! grid 200
+fn shape(q: vec3f, uv: vec2f, a: f32) -> vec3f {
+  let turned = (uv.x - 0.5) * TAU * [[turns! 0.6..1.6 of 0..6]] * a + time * 0.5 * a;
+  let s = turn(vec3f(0.0, q.y, 0.0), vec3f(turned, 0.0, 0.0));
+  return vec3f(q.x, s.y + sin(uv.x * 7.0 + time) * size.y * 0.12 * a, s.z);
+}
+//# body calm
+// idea: it is a cloth pushed up from below by the pattern
+//! grid 220
+fn shape(q: vec3f, uv: vec2f, a: f32) -> vec3f {
+  let high = pattern(plane(uv)) * [[lift! 0.18..0.4 of 0..2]];
+  let breath = sin(uv.x * 9.0 - time * 3.0 + uv.y * 3.0) * 0.04;
+  return q + vec3f(0.0, 0.0, (high + breath) * size.y * a);
+}
+//# body
+// idea: it wraps around a turning ball
+//! grid 180
+fn shape(q: vec3f, uv: vec2f, a: f32) -> vec3f {
+  let around = (uv.x - 0.5) * [[wrap 4..6.2 of 1..6.28]] + sin(time * 0.6) * [[0.5..1.2]] * a;
+  let up = (uv.y - 0.5) * [[1.8..2.9]];
+  let r = min(size.x * 0.3, size.y * [[ball 0.5..0.75 of 0.1..1.5]]);
+  return mix(q, vec3f(sin(around) * cos(up), sin(up), cos(around) * cos(up)) * r, a);
+}
+//# body
+// idea: it is crumpled up like waste paper
+//! grid 260
+fn shape(q: vec3f, uv: vec2f, a: f32) -> vec3f {
+  let p = plane(uv) * [[creases 2..4.5 of 0.5..12]];
+  let ridge = abs(noise(p) - 0.5) + 0.5 * abs(noise(p * 2.1 + 5.0) - 0.5) + 0.25 * abs(noise(p * 4.3 + 9.0) - 0.5);
+  let drag = vec2f(noise(p * 0.8 + 21.0), noise(p * 0.8 + 47.0)) - 0.5;
+  return vec3f(q.xy * (1.0 - [[crush! 0.2..0.45 of 0..0.95]] * a) + drag * size.y * 0.5 * a, (ridge - 0.4) * size.y * [[0.9..1.6]] * a);
+}
+//# body
+// idea: it hangs like a wet sheet from a few pegs
+//! grid 200
+fn shape(q: vec3f, uv: vec2f, a: f32) -> vec3f {
+  let hang = abs(sin(uv.x * PI * [[pegs 2..5 whole of 1..12]]));
+  let drop = hang * [[sag! 0.25..0.6 of 0..2]] * (0.35 + 0.65 * uv.y) * size.y * a;
+  let folds = cos(uv.x * PI * 2.0 * [[pegs]]) * uv.y * size.y * 0.16 + sin(uv.x * 30.0 + time * 2.0) * uv.y * size.y * 0.02;
+  return vec3f(q.x * (1.0 - 0.12 * a), q.y + drop - size.y * 0.12 * a, folds * a);
+}
+//# body
+// idea: it is sucked down a hole in its middle
+//! grid 240
+fn shape(q: vec3f, uv: vec2f, a: f32) -> vec3f {
+  let p = plane(uv) - [[spot]];
+  let far = length(p);
+  let pull = a * [[deep_hole! 0.12..0.3 of 0..1.5]] / (0.08 + far * far);
+  let wound = rot(pull * 0.6) * p;
+  return vec3f(q.xy + (wound - p) * size.y, -pull * size.y * 0.5);
+}
+//# body
+// idea: its pieces are pushed out like drawers
+//! grid 300
+fn shape(q: vec3f, uv: vec2f, a: f32) -> vec3f {
+  let bit = piece(plane(uv));
+  let out_by = sin(bit.z * TAU + progress * [[2..6]]) * 0.5 + 0.5;
+  return q + vec3f(0.0, 0.0, (out_by - 0.3) * size.y * [[drawer! 0.25..0.6 of 0..2]] * smoothstep(0.0, 0.004, bit.w) * a);
+}
+//# body
+// idea: it closes into a tunnel the view looks down
+//! grid 200
+fn shape(q: vec3f, uv: vec2f, a: f32) -> vec3f {
+  let around = (uv.x - 0.5) * TAU * 0.98 + time * [[turning 0.2..0.6 of -2..2]] + PI;
+  let r = size.y * [[tunnel 0.45..0.7 of 0.1..2]] * (1.0 + 0.2 * sin(uv.y * 9.0 + time * 2.0));
+  let tube = vec3f(sin(around) * r, -cos(around) * r, (0.75 - uv.y) * size.y * [[1.4..2.6]]);
+  return mix(q, tube, a);
+}
+//# body
+// idea: copies of it open like a hand of cards
+//! grid 40
+//! copies 7
+fn shape(q: vec3f, uv: vec2f, a: f32) -> vec3f {
+  let nth = copy - (copies - 1.0) * 0.5;
+  let hinge = vec3f(0.0, size.y * [[0.8..2]], 0.0);
+  let fanned = turn(q - hinge, vec3f(0.0, 0.0, nth * [[fan! 0.09..0.2 of -0.6..0.6]] * a)) + hinge;
+  // At rest each copy lies one pixel behind the one before it, so the first is on top.
+  return fanned + vec3f(0.0, 0.0, -copy * (1.0 + size.y * 0.04 * a) + sin(uv.x * PI) * size.y * 0.1 * a);
+}
+//# body
+// idea: copies of it stand in a row that bends away
+//! grid 120
+//! copies 9
+fn shape(q: vec3f, uv: vec2f, a: f32) -> vec3f {
+  let k = copy * a;
+  let bent = q.xy * (1.0 - 0.055 * k) + vec2f(sin(k * [[0.3..0.7]] + time * 0.5) - sin(time * 0.5), -cos(k * 0.5) + 1.0) * size.y * [[row! 0.25..0.55 of 0..1.5]];
+  return vec3f(bent, -copy - k * size.y * [[gap 0.1..0.22 of 0.01..1]] + (pattern(plane(uv)) - 0.5) * size.y * 0.15 * a);
+}

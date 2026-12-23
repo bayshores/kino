@@ -960,7 +960,6 @@ const ALPHA_CELLS: u32 = 64;
 const ALPHA_SOLID_MIN: u8 = 160;
 const SHOT_COLOR_WIDTH: u32 = 48;
 const HUE_BINS: usize = 24;
-const MAX_VIDEO_DECODE_EDGE: f64 = 1920.0;
 const MEASUREMENT_CACHE_LIMIT: usize = 64;
 
 type AlphaCacheKey = (PathBuf, u64, u128, i64);
@@ -1145,23 +1144,14 @@ fn decode_small_video_frame(
         || !vid_h.is_finite()
         || vid_w <= 0.0
         || vid_h <= 0.0
-        || vid_w.max(vid_h) > MAX_VIDEO_DECODE_EDGE
+        || crate::footage_measure::over_1080p(vid_w, vid_h)
     {
         return None;
     }
-    let decoder = if need_alpha {
-        match probe
-            .as_ref()
-            .filter(|p| p.has_alpha)
-            .and_then(|p| p.video_codec.as_deref())
-        {
-            Some("vp9") => Some("libvpx-vp9"),
-            Some("vp8") => Some("libvpx"),
-            _ => None,
-        }
-    } else {
-        None
-    };
+    let decoder = probe
+        .as_ref()
+        .filter(|_| need_alpha)
+        .and_then(|p| p.alpha_decoder());
     let (out_w, out_h) = if fit_long_edge {
         let long = vid_w.max(vid_h).max(1.0);
         let w = ((f64::from(target_edge) * vid_w / long).round() as u32).max(1);
@@ -1216,7 +1206,7 @@ fn video_alpha_grid(
     records: &[MediaRecord],
 ) -> Option<AlphaGrid> {
     let known_dims = saved_video_dimensions(records, library, &layer.src);
-    if known_dims.is_some_and(|(w, h)| w.max(h) > MAX_VIDEO_DECODE_EDGE) {
+    if known_dims.is_some_and(|(w, h)| crate::footage_measure::over_1080p(w, h)) {
         return None;
     }
     let path = media_file_path(library, &layer.src)?;
@@ -1375,7 +1365,7 @@ fn measure_shot_color(
         return None;
     }
     let known_dims = saved_video_dimensions(records, library, &layer.src);
-    if known_dims.is_some_and(|(w, h)| w.max(h) > MAX_VIDEO_DECODE_EDGE) {
+    if known_dims.is_some_and(|(w, h)| crate::footage_measure::over_1080p(w, h)) {
         return None;
     }
     let source_time = media_frame_state(layer, time).source_time.max(0.0);

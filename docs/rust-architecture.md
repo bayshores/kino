@@ -19,10 +19,10 @@ Layer 2: Persistent Storage       kino-store
                                       |
 Layer 1: Pure Core Engine         kino-quality, kino-blocks, kino-ops
                                   kino-audio-plan, kino-anim, kino-text, kino-geom
-                                  kino-schema (shared document types at the bottom)
+                                  kino-program, kino-schema (shared document types at the bottom)
 ```
 
-### Layer 1: Pure Core Engine (8 crates)
+### Layer 1: Pure Core Engine (9 crates)
 
 These crates are pure Rust with no network, disk, or macOS windowing dependencies. Every change is
 checked against frozen canonical fixtures by the `kino-parity` test crate (the pre-deletion
@@ -36,13 +36,15 @@ JavaScript reference lives at git tag `archive/js-reference`).
   measures glyph ink boxes, and computes counter and text-change schedules.
 - **`kino-anim`**: Evaluates every layer at any frame time, including easing curves, presets,
   linked components, effects, and audio-reactive behaviors.
+- **`kino-program`**: Checks the WGSL programs agents write (settings, loops, line-numbered
+  mistakes) and turns them into full shaders with naga. It never touches the GPU.
 - **`kino-audio-plan`**: Plans beat grids, song section cuts, speech alignment, captions, and
   music ducking before any audio samples are rendered.
 - **`kino-ops`**: Applies document edits (adding layers, grouping, masking, bulk CSV creation,
   copy/paste) through strict validation rules.
 - **`kino-blocks`**: Expands high-level creative building blocks (recipes, looks, moves, card
   decks, and footage assembly) into standard edits.
-- **`kino-quality`**: Runs all 155 quality rules (25 errors, 84 warnings, 46 info), parallel
+- **`kino-quality`**: Runs all 162 quality rules (30 errors, 86 warnings, 46 info), parallel
   scene checks, waivers, and automatic fixes.
 
 ### Layer 2: Persistent Storage (1 crate)

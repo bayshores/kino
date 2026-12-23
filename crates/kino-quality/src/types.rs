@@ -29,6 +29,14 @@ pub enum QualityError {
     #[error("frame render error: {0}")]
     Render(String),
 
+    /// A GPU program (`effect`, an animation id) on `layer` did not run.
+    #[error("the program on layer {layer} did not run: {message}")]
+    Program {
+        layer: String,
+        effect: String,
+        message: String,
+    },
+
     #[error("quality check error: {0}")]
     Check(String),
 }
@@ -286,6 +294,12 @@ pub struct ViewEffect {
     pub hold_after: bool,
     pub from: BTreeMap<String, Value>,
     pub to: BTreeMap<String, Value>,
+    /// Whether its code has a loop that could run out of turns.
+    pub loops: bool,
+    /// Whether it is a program that shows what lies under its layer.
+    pub see_through: bool,
+    /// Whether it is a program that draws a whole place with depth.
+    pub place: bool,
 }
 
 /// Wiggle or oscillate behavior span recorded on the CheckView.
@@ -1299,6 +1313,38 @@ pub struct PersistentRefText {
     pub box_rect: [f64; 4],
 }
 
+/// How a program of this video repeats one of a recent video.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeenProgramHow {
+    /// The same code; comments and spacing aside.
+    SameCode,
+    /// The same code with other numbers in it.
+    OtherNumbers,
+    /// Other code that does nearly the same to kino's test card.
+    LooksClose,
+}
+
+impl SeenProgramHow {
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::SameCode => "the same code as",
+            Self::OtherNumbers => "the same code with other numbers as",
+            Self::LooksClose => "looks close to",
+        }
+    }
+}
+
+/// A GPU program of this video that a recent video used (`ctx.seen_programs`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeenProgram {
+    pub scene_id: String,
+    pub layer_id: String,
+    pub name: String,
+    pub how: SeenProgramHow,
+    pub past_name: String,
+    pub project: String,
+}
+
 /// House memory entry from another rendered project (`ctx.house`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1380,6 +1426,8 @@ pub struct CheckContext<'a> {
     pub deck: Option<DeckSpec>,
     pub board: Vec<BoardShot>,
     pub media_sizes: HashMap<String, MediaSize>,
+    /// The files kino cut out of another file: each one's `src` and the `src` of that file.
+    pub cutouts: HashMap<String, String>,
     pub media_names: HashMap<String, String>,
     pub media_holds: HashMap<String, MediaHolds>,
     pub speech: Vec<SpeechEntry>,
@@ -1394,6 +1442,8 @@ pub struct CheckContext<'a> {
     pub source_looks: HashMap<String, Vec<f64>>,
     pub song_bands: HashMap<String, SongBandHits>,
     pub house: Vec<HouseMemoryEntry>,
+    /// The GPU programs of the checked scene that recent videos used.
+    pub seen_programs: Vec<SeenProgram>,
     pub reference_signatures: Vec<crate::signatures::LayoutSignature>,
     pub references: Vec<ReferenceSpec>,
     pub range_refs: Vec<ReferenceSpec>,
@@ -1407,6 +1457,10 @@ pub struct CheckContext<'a> {
     pub notes_text: Vec<String>,
     pub waivers: Vec<CheckWaiver>,
     pub frame_provider: Option<&'a dyn crate::pixels::FrameProvider>,
+    /// Keeps what a scene's programs were measured to do, so an unchanged scene is not drawn again.
+    pub program_store: Option<&'a crate::programs::ProbeStore>,
+    /// Where the pictures drawn of programs stay for the next check.
+    pub picture_shelf: Option<&'a dyn crate::PictureShelf>,
     pub fonts: Option<&'a kino_text::FontRegistry>,
     /// Draws script layers where nothing else moves, so `held_static` sees their pictures change
     /// (`script_motion.rs`). Without it a script layer counts as still.
@@ -1519,6 +1573,8 @@ pub fn role_str(role: Option<LayerRole>) -> Option<&'static str> {
         LayerRole::Decor => "decor",
         LayerRole::Background => "background",
         LayerRole::Ui => "ui",
+        LayerRole::Music => "music",
+        LayerRole::Sfx => "sfx",
     })
 }
 

@@ -4,15 +4,17 @@ kino ships CC0 sound effects and CC BY music (Kevin MacLeod) as its built-in lib
 
 ## Sound effects
 
-- `library {topic:"sounds", search:"whoosh"}` lists up to 10 effects as `sfx:<id> 0.4s -18 LUFS: words`. Search the on-screen action, never a mood ("epic whoosh"): whoosh, swish, click, pop, impact, boom, glitch, shutter, riser, door, camera, typing. `full:true` allows up to 60 s. The header counts CC0 and made by kino sounds. A line ends `[whoosh: airy swish]` (family: words, pitch fall for a tone); search matches them.
+- `library {topic:"sounds"}` lists every effect, `search:"whoosh"` the ones that fit, as `sfx:<id> 0.4s: words`; the takes of one sound share a line (`sfx:swish-1 to swish-13 0.1-0.2s`), 40 lines a page (`page:2`). Search the on-screen action, never a mood ("epic whoosh"): whoosh, swish, click, pop, impact, boom, glitch, shutter, riser, door, camera, typing.
 - `project {action:"import", file:"sfx:<id>"}` adds it with its credit (CC0 needs none in the video, but the sound stop names it).
-- Openverse only with web search on in Settings: `library {topic:"sounds", name:"openverse", search:"phone vibrate on a table"}` lists `openverse:<id>` sounds of 10 s or less with their license; import one the same way. 20 searches a minute. With a Freesound key in Settings, `freesound:<id>` sounds join the list.
+- Openverse only with "Find music and clips online" on in Settings (the person's switch): `library {topic:"sounds", name:"openverse", search:"phone vibrate on a table"}` lists `openverse:<id>` sounds of 10 s or less with their license; import one the same way. 20 searches a minute. With a Freesound key in Settings, `freesound:<id>` sounds join the list.
+
+- Real recordings (waves, foghorn, wind) from Wikimedia Commons: `library {topic:"sounds", name:"commons", search:"foghorn"}` lists `commons:<id>` files with length, size, license and author; best match of title and description first; import one the same way (its credit is recorded). One or two plain English words work best.
 
 ## Music
 
 - Ask first: when `look_sound` says nothing about music (`library music` says so), ask for a mood or their own song before you pick; their file always wins.
-- `library {topic:"music", search:"uplifting high 110-130"}` filters by mood (uplifting, bright, playful, calm, warm, groovy, driving, tense, dark, mysterious, epic, sad, ambient), energy (low, medium, high) and a bpm or range. Lines read `music:<id> 'Title' moods energy bpm length genre, drop at 31.5s` (or `no drop`). A drop is measured: a jump of 9 LU in a second up to the track's loudest part; a soft swell is none.
-- The order is this project's own: take the first track that fits the story; never reuse the last video's track unless asked.
+- `library {topic:"music", search:"uplifting high 110-130"}` puts the best match first, by mood (uplifting, bright, playful, calm, warm, groovy, driving, tense, dark, mysterious, epic, sad, ambient), energy (low, medium, high) and a bpm or range. No search lists them all, 12 a page. Lines read `music:<id> 'Title' moods · energy · 128 BPM · 2:31 · genre · drop at 31.5s` (or `no drop`). A drop is measured: a jump of 9 LU in a second up to the track's loudest part; a soft swell is none.
+- Take the first track that fits the story; never reuse the last video's track unless asked.
 - `project {action:"import", file:"music:<id>"}` imports it and measures its beat. The tracks are Kevin MacLeod's (incompetech.com); the credit stays with the file.
 - A track with a drop: put the video's key moment on it (`fit_music`). Without one, build energy with cuts and type.
 - `look {mode:"board"}` page 1 prints the pace on each side of the song's turn beside your references', then the song's beat times; facts only. To put the cuts after the drop on those beats: edit {ops:[{op:"board", snap:"beats"}]} (cut times only; a move over 6 frames lapses an approval; a cut that would run a shot past its file's end is kept and named).
@@ -29,7 +31,7 @@ Measured facts after `check`'s mix line and the limiter line of `look {mode:"mot
 - A presence line gives the song's out time and its time under half volume, with the layers heard then.
 - `retime {snap:"song", from, to, reach?}` moves each picture cut in the span onto the nearest strong song onset (else beat) within `reach` (default half the median shot); every layer keeps its file time. A cut that would cut a kept line or run a clip past its file stays; the receipt names why.
 - When the song plays under half its own volume for over 40% of its heard time, the mix line says so with a `keep_line` dry-run call listing the ways to keep it up under a line.
-- `end_on_fade` does not fire on a hard stop (0.1 s or less) placed within 0.1 s after a song onset.
+- `end_on_fade` does not fire on a hard stop (0.1 s or less) placed within 0.1 s after a song onset, nor on an ending `check` or `fit_music` built (the Ring echo, or the fitted fade out).
 
 ## Placing sound
 

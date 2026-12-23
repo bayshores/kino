@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 
 use chrono::Utc;
 use kino_schema::{
-    MAX_UPLOAD_BYTES, PIECE_DESCRIPTION_MAX, PIECE_FORMAT, PIECE_MAX_MEDIA, PIECE_NAME_MAX,
-    PIECE_VERSION, Piece, PieceCanvas, PieceKind, PieceMedia, parse_piece_value,
+    PIECE_DESCRIPTION_MAX, PIECE_FORMAT, PIECE_MAX_MEDIA, PIECE_NAME_MAX, PIECE_VERSION, Piece,
+    PieceCanvas, PieceKind, PieceMedia, parse_piece_value,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -40,10 +40,10 @@ impl Default for PieceFileLimits {
     fn default() -> Self {
         Self {
             max_entries: 500,
-            max_media_files: PIECE_MAX_MEDIA,         // 400
-            max_media_bytes: MAX_UPLOAD_BYTES as u64, // 100 MiB
-            max_json_bytes: 8 * 1024 * 1024,          // 8 MiB
-            max_total_bytes: 400 * 1024 * 1024,       // 400 MiB
+            max_media_files: PIECE_MAX_MEDIA,   // 400
+            max_media_bytes: 400 * 1024 * 1024, // a clip may fill the archive
+            max_json_bytes: 8 * 1024 * 1024,    // 8 MiB
+            max_total_bytes: 400 * 1024 * 1024, // 400 MiB
         }
     }
 }

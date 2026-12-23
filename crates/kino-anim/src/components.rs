@@ -5,17 +5,21 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use kino_geom::prng::stable_hash_with_salt;
 use kino_schema::{
     Animation, ComponentVisibility, Document, Layer, LayerType, MAX_TIME, PlaybackWindow, Scene,
-    create_layer_with_id, is_valid_id,
+    TimeBend, create_layer_with_id, is_valid_id,
 };
 use kino_text::FontRegistry;
 use serde_json::{Map, Value};
 
 use crate::AnimError;
+use crate::bend;
+use crate::effects::relink_inputs;
 use crate::evaluate::{
     animation_tree_entries, box_style_patch, effective_box_style, is_legacy_style_override,
     legacy_box_styles,
 };
 use crate::playback::get_scene_playback_duration;
+use crate::still::{hold_programs, is_reduced};
+use crate::unseen::{Read, mark};
 
 /// Maximum nested component expansion depth.
 pub const MAX_COMPONENT_DEPTH: usize = 16;
@@ -841,6 +845,8 @@ struct InstanceFrame<'a> {
     reference_stack: Vec<String>,
     inherited_visible: bool,
     playback_windows: Vec<PlaybackWindow>,
+    /// The bends of the scenes around the instance that move it.
+    time_bends: Vec<TimeBend>,
     wrapper_id: Option<String>,
     wrapper_path: Option<String>,
     preserve_root_animations: bool,
@@ -848,6 +854,8 @@ struct InstanceFrame<'a> {
     own_overrides: Option<OverrideMap>,
     component_path_prefix: String,
     wrapper_overridden: bool,
+    /// A program reads this instance, or something around it, even when it is hidden.
+    needed: bool,
 }
 
 fn materialize_instance(
@@ -921,6 +929,7 @@ fn materialize_instance(
     wrapper.width = source_scene.width;
     wrapper.height = source_scene.height;
     wrapper.visible = frame.inherited_visible && instance.visible;
+    wrapper.time_bends = frame.time_bends.clone();
     wrapper.playback_windows = frame.playback_windows.clone();
     wrapper.playback_windows.push(window.clone());
     wrapper.component_overrides = None;
@@ -965,6 +974,10 @@ fn materialize_instance(
         frame.preserve_root_animations,
     )?;
     let wrapper_visible = wrapper.visible;
+    let unseen = !ctx.fresh_ids && !wrapper_visible && frame.needed;
+    if unseen {
+        mark(&mut wrapper, instance.visible);
+    }
     ctx.output_layers.push(wrapper);
     if ctx.output_layers.len() > MAX_EXPANDED_LAYERS {
         return Err(fail_component(format!(
@@ -999,11 +1012,19 @@ fn materialize_instance(
     )?;
     background.stroke_width = 0.0;
     background.visible = wrapper_visible;
+    if unseen {
+        mark(&mut background, true);
+    }
     let mut child_windows = frame.playback_windows.clone();
     let mut held_window = window;
     held_window.hold = true;
     child_windows.push(held_window);
     background.playback_windows = child_windows.clone();
+    background.time_bends = frame.time_bends.clone();
+    background.time_bends.extend(
+        bend::background_bend(source_scene)
+            .map(|bend| bend::placed(bend, child_offset, child_windows.len())),
+    );
     if !ctx.fresh_ids {
         background.extra.insert(
             "componentOwnerId".to_string(),
@@ -1024,6 +1045,7 @@ fn materialize_instance(
     let source_layers = apply_component_overrides(original_layers, frame.overrides.as_ref());
     let source_by_id: HashMap<&str, &Layer> =
         source_layers.iter().map(|l| (l.id.as_str(), l)).collect();
+    let read = Read::of(&source_layers, &source_by_id);
 
     let overridden_by_owner = |index: usize| -> bool {
         let Some(ref own) = frame.own_overrides else {
@@ -1055,9 +1077,11 @@ fn materialize_instance(
     let mut next_reference_stack = frame.reference_stack;
     next_reference_stack.push(source_scene.id.clone());
 
+    let bent = bend::bent_layers(source_scene);
     for (index, source_layer) in source_layers.iter().enumerate() {
-        // Nested component sub-scenes never inject a camera rig into their parent scene.
-        if source_layer.layer_type == LayerType::Camera {
+        // Its camera looks only at what is inside (`RenderNode::lens`); layers that are saved into
+        // the scene around it never bring one.
+        if source_layer.layer_type == LayerType::Camera && ctx.fresh_ids {
             continue;
         }
         let path = format!("{wrapper_path}/{}", source_layer.id);
@@ -1076,6 +1100,17 @@ fn materialize_instance(
         };
         let visible = effective_visibility(source_layer, &source_by_id, wrapper_visible)?;
         let windows = inherited_windows(source_layer, &source_by_id, &child_windows, child_offset)?;
+        let needed = unseen || read.needs(source_layer, &source_by_id);
+        let mut time_bends = frame.time_bends.clone();
+        let own = source_scene.time_bend.as_ref();
+        time_bends.extend(
+            own.filter(|_| bent.contains(source_layer.id.as_str()))
+                .map(|bend| bend::placed(bend, child_offset, child_windows.len())),
+        );
+        time_bends.extend(source_layer.time_bends.iter().map(|bend| TimeBend {
+            knots: bend::moved(&bend.knots, child_offset),
+            inside: bend.inside + child_windows.len(),
+        }));
 
         if source_layer.layer_type == LayerType::Component {
             let nested_wrapper_id = layer_ids[&source_layer.id].clone();
@@ -1101,6 +1136,7 @@ fn materialize_instance(
                     reference_stack: next_reference_stack.clone(),
                     inherited_visible: visible,
                     playback_windows: windows,
+                    time_bends,
                     wrapper_id: Some(nested_wrapper_id),
                     wrapper_path: Some(path),
                     preserve_root_animations: false,
@@ -1116,6 +1152,7 @@ fn materialize_instance(
                     },
                     component_path_prefix: component_path,
                     wrapper_overridden: overridden_by_owner(index),
+                    needed,
                 },
             )?;
             continue;
@@ -1124,8 +1161,17 @@ fn materialize_instance(
         let mut copied = source_layer.clone();
         copied.id = layer_ids[&source_layer.id].clone();
         copied.parent_id = next_parent;
+        if let Some(ground) = copied.stand.as_mut()
+            && let Some(id) = layer_ids.get(&ground.on)
+        {
+            ground.on = id.clone();
+        }
         copied.visible = visible;
+        if needed && !ctx.fresh_ids {
+            mark(&mut copied, source_layer.visible);
+        }
         copied.playback_windows = windows;
+        copied.time_bends = time_bends;
         copied.media_start = add_time(
             copied.media_start,
             child_offset,
@@ -1140,6 +1186,11 @@ fn materialize_instance(
             ctx.fresh_ids,
             false,
         )?;
+        relink_inputs(&mut copied.animations, &|id| layer_ids.get(id).cloned());
+        // Fresh ids mean the layers are saved, which must keep the program as written.
+        if !ctx.fresh_ids && is_reduced(source_scene) {
+            hold_programs(&mut copied.animations);
+        }
         if !ctx.fresh_ids {
             copied.extra.insert(
                 "componentOwnerId".to_string(),
@@ -1182,6 +1233,7 @@ pub fn expand_components(
     let (used_layer_ids, used_animation_ids) = collect_used_ids(document);
     let scene_layers_by_id: HashMap<&str, &Layer> =
         scene.layers.iter().map(|l| (l.id.as_str(), l)).collect();
+    let read = Read::of(&scene.layers, &scene_layers_by_id);
 
     let mut ctx = MaterializeCtx {
         document,
@@ -1194,14 +1246,29 @@ pub fn expand_components(
         fonts: options.fonts,
     };
 
+    // Layers that are saved stay in the scene, so its own bend goes on moving them.
+    let bent = match options.fresh_ids {
+        true => HashSet::new(),
+        false => bend::bent_layers(scene),
+    };
     for layer in &scene.layers {
+        let own = (scene.time_bend.as_ref()).filter(|_| bent.contains(layer.id.as_str()));
+        let mut time_bends: Vec<TimeBend> = own
+            .map(|bend| bend::placed(bend, 0.0, 0))
+            .into_iter()
+            .collect();
+        time_bends.extend(layer.time_bends.iter().cloned());
         let is_selected_component = layer.layer_type == LayerType::Component
             && options.selected_id.is_none_or(|sel| sel == layer.id);
         if !is_selected_component {
             let mut copied = layer.clone();
             copied.playback_windows = inherited_windows(layer, &scene_layers_by_id, &[], 0.0)?;
+            copied.time_bends = time_bends;
             if !options.fresh_ids {
                 copied.visible = effective_visibility(layer, &scene_layers_by_id, true)?;
+                if !copied.visible && read.needs(layer, &scene_layers_by_id) {
+                    mark(&mut copied, layer.visible);
+                }
             }
             ctx.output_layers.push(copied);
             continue;
@@ -1220,6 +1287,7 @@ pub fn expand_components(
                 reference_stack: Vec::new(),
                 inherited_visible,
                 playback_windows: windows,
+                time_bends,
                 wrapper_id: None,
                 wrapper_path: None,
                 preserve_root_animations: true,
@@ -1227,6 +1295,7 @@ pub fn expand_components(
                 own_overrides: layer.component_overrides.clone(),
                 component_path_prefix: String::new(),
                 wrapper_overridden: false,
+                needed: read.needs(layer, &scene_layers_by_id),
             },
         )?;
     }
@@ -1235,6 +1304,11 @@ pub fn expand_components(
     if !options.camera {
         ctx.output_layers
             .retain(|l| l.layer_type != LayerType::Camera);
+    }
+    if !ctx.fresh_ids && is_reduced(scene) {
+        for layer in &mut ctx.output_layers {
+            hold_programs(&mut layer.animations);
+        }
     }
     drawn.layers = ctx.output_layers;
     if let (Some(doc_shutter), None) = (document.shutter_angle, scene.shutter_angle) {

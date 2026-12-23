@@ -17,7 +17,7 @@ use crate::AgentService;
 use crate::edit::apply_agent_ops;
 use crate::look::{cache_picture, render_times};
 use crate::look_frames::tile;
-use crate::look_plan::{columns_for, every_nth, sec};
+use crate::look_plan::{Every, columns_for, sec};
 use crate::refs::{RefKind, RefResolver, assign_codes};
 use crate::render::{DRAFT_FPS, draft_size, level_stretch, render_stretch};
 use crate::stage_media::StageMedia;
@@ -66,8 +66,8 @@ pub(crate) fn is_canonical_engine_ops(ops: &[Value]) -> bool {
         })
 }
 
-/// The project with `ops` applied, as edit applies them, without saving. `Err`: the refusal's
-/// first line.
+/// The project with `ops` applied, as edit applies them, without saving, and the fonts they name
+/// loaded. `Err`: the refusal's first line.
 pub(crate) async fn document_with(
     svc: &AgentService,
     doc: &Document,
@@ -90,7 +90,7 @@ pub(crate) async fn document_with(
         let applied =
             kino_ops::apply_operations(&working, ops, &kino_ops::OperationContext::default())
                 .map_err(|e| first_line(&e.to_string()))?;
-        return Ok(applied.document);
+        return Ok(crate::face_at_call::with_faces(svc, doc, applied.document).await);
     }
     let codes = assign_codes(&state.codes, doc, &Default::default());
     let mut resolver = RefResolver::new(doc, &codes);
@@ -127,7 +127,7 @@ pub(crate) async fn document_with(
     ))
     .await
     .map_err(|refused| first_line(&refused.message))?;
-    Ok(applied.document)
+    Ok(crate::face_at_call::with_faces(svc, doc, applied.document).await)
 }
 
 fn first_line(text: &str) -> String {
@@ -149,6 +149,8 @@ pub(crate) struct PreparedRound {
     pub to: f64,
     pub sound: bool,
     pub documents: Vec<Arc<Document>>,
+    /// The fonts the options name that could not be loaded, as the end of the answer's text.
+    pub missing_fonts: String,
 }
 
 /// Reads the scene and stretch of a try or sketch round and applies each option's ops to a copy
@@ -247,7 +249,10 @@ pub(crate) async fn prepare_round(
         let to = effective_duration.min(from + TRY_AROUND * 2.0);
         (at, from, to)
     };
+    let missing_fonts = crate::face_at_call::missing_line(svc, doc, documents.iter().map(|d| &**d))
+        .map_or_else(String::new, |line| format!(" {line}"));
     Ok(Some(PreparedRound {
+        missing_fonts,
         rev: entry.revision,
         scene_id: scene.id.clone(),
         at: sec(at),
@@ -304,7 +309,7 @@ pub(crate) fn spawn_render(
     prepared: PreparedRound,
 ) -> tokio::task::JoinHandle<()> {
     let svc = svc.clone();
-    tokio::spawn(async move {
+    crate::background::spawn(async move {
         if !svc.config().data_dir.is_dir() {
             return;
         }
@@ -822,7 +827,10 @@ pub(crate) async fn look_try(
     let mut extra = json!({ "round": round_id, "option": letter });
 
     let times_given = input.get("times").and_then(Value::as_array);
-    let every = input.get("every").and_then(Value::as_f64);
+    let every = match input.get("every").filter(|v| !v.is_null()) {
+        Some(value) => Some(Every::of(value).ok_or_else(|| bad(Every::HELP))?),
+        None => None,
+    };
     let (times, edge, text_of_times): (Vec<f64>, u32, Words) = if times_given.is_some()
         || every.is_some()
     {
@@ -847,13 +855,7 @@ pub(crate) async fn look_try(
             };
             (times, rest, asked, None)
         } else {
-            let n = every.unwrap_or(1.0).round();
-            if n < 1.0 {
-                return Err(bad(
-                    "every is a whole number of frames, 1 or more: every:2 draws every 2nd frame.",
-                ));
-            }
-            let n = n as usize;
+            let every = every.unwrap_or(Every::Frames(1));
             let start = input
                 .get("from")
                 .or_else(|| input.get("t"))
@@ -865,17 +867,17 @@ pub(crate) async fn look_try(
                 .and_then(Value::as_f64)
                 .unwrap_or(last)
                 .clamp(start, last);
-            let (times, rest) = every_nth(start, end, n, TIMES_MOST, DRAFT_FPS);
-            let asked = if n == 1 {
-                "every frame".to_string()
-            } else {
-                format!("every {n}th frame")
+            let (times, rest) = every.times(start, end, TIMES_MOST, DRAFT_FPS);
+            let (asked, step) = match every {
+                Every::Frames(1) => ("every frame".to_string(), json!(1)),
+                Every::Frames(n) => (format!("every {n}th frame"), json!(n)),
+                Every::Seconds(s) => (format!("every {s}s"), json!(format!("{s}s"))),
             };
             (
                 times,
                 rest.into_iter().collect(),
                 asked,
-                Some((n, sec(end))),
+                Some((step, sec(end))),
             )
         };
         let mut next = None;
@@ -884,11 +886,11 @@ pub(crate) async fn look_try(
             if let Some(id) = &round_field {
                 call["round"] = json!(id);
             }
-            match every_n {
-                Some((n, end)) => {
+            match &every_n {
+                Some((step, end)) => {
                     call["from"] = json!(rest[0]);
                     call["to"] = json!(end);
-                    call["every"] = json!(n);
+                    call["every"] = step.clone();
                 }
                 None => call["times"] = json!(rest),
             }
@@ -897,7 +899,7 @@ pub(crate) async fn look_try(
             }
             next = Some(json!(format!("look {call}")));
         }
-        let not_drawn = match (&next, every_n) {
+        let not_drawn = match (&next, &every_n) {
             (None, _) => String::new(),
             (Some(_), Some(_)) => format!(
                 "\nnot drawn: the frames from {}s on; next draws the rest",
@@ -937,7 +939,7 @@ pub(crate) async fn look_try(
         extra["t"] = json!(time);
         (
             vec![time],
-            edge.min(1280),
+            edge.min(1920),
             Box::new(move |_: &[f64]| format!("try {title} @{time}s {edge}px")),
         )
     } else {

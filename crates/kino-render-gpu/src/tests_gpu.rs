@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use crate::compositor::{DitherMode, GpuCompositor, RenderFrameOptions};
 use crate::lut::CubeLut;
 use crate::quality_bridge::GpuFrameProvider;
+use crate::raster_cache::RasterCache;
 use crate::surface_bridge::supports_zero_copy_nv12;
 
 /// Test frames go to the system temp folder: three fixed file names, overwritten on every run.
@@ -109,6 +110,10 @@ fn make_effect(id: &str, effect: &str, params: &[(&str, Value)]) -> Animation {
         intensity: None,
         from: Some(to.clone()),
         to,
+        code: None,
+        inputs: BTreeMap::new(),
+        data: BTreeMap::new(),
+        models: BTreeMap::new(),
         keep_still: None,
         behavior: None,
         peak: None,
@@ -397,6 +402,111 @@ fn test_gpu_shapes_gradients_and_blending() {
 }
 
 #[test]
+fn a_wide_blur_is_as_wide_as_the_layer_asks() {
+    let mut comp = GpuCompositor::new().expect("init GPU compositor");
+    for sigma in [6.0, 24.0, 60.0] {
+        // One edge in the middle of the frame, the others far outside it.
+        let mut scene = create_scene_with_id("scene-soft");
+        (scene.width, scene.height, scene.duration) = (640.0, 16.0, 1.0);
+        scene.background = Paint::solid("#000000");
+        let mut wall = create_layer_with_id(LayerType::Rectangle, "wall");
+        (wall.x, wall.y, wall.width, wall.height) = (-1000.0, -1000.0, 1320.0, 2016.0);
+        wall.fill = Paint::solid("#ffffff");
+        wall.blur = sigma;
+        scene.layers = vec![wall];
+        let opts = RenderFrameOptions::default();
+        let frame = comp
+            .render_frame_rgba(&doc_with_scene(scene), "scene-soft", 0.0, &opts, None)
+            .expect("a frame");
+        // One sigma to either side of the edge a Gaussian is at 84% and at 16%.
+        let row = |x: usize| frame[(8 * 640 + x) * 4];
+        let between = (0..640).filter(|x| (41..=214).contains(&row(*x))).count() as f64;
+        assert!(
+            (between - 2.0 * sigma).abs() < 0.12 * sigma + 2.0,
+            "blur {sigma}: {between} px"
+        );
+    }
+}
+
+/// Every picture of a film whose shots meet at 0.5 s, while a bar crosses the lower part of both.
+fn pictures_around_a_cut(shots: Vec<kino_schema::Layer>) -> Vec<(f64, Vec<u8>)> {
+    let mut scene = create_scene_with_id("cut");
+    scene.width = 320.0;
+    scene.height = 40.0;
+    scene.duration = 1.0;
+    let mut bar = create_layer_with_id(LayerType::Rectangle, "bar");
+    [bar.x, bar.y, bar.width, bar.height] = [0.0, 20.0, 20.0, 20.0];
+    bar.fill = Paint::solid("#ffffff");
+    bar.animations = vec![
+        serde_json::from_value(json!({ "kind": "custom", "id": "mv", "name": "mv",
+            "start": 0.0, "duration": 1.0, "easing": "linear",
+            "from": { "x": -300.0 }, "to": { "x": 600.0 } }))
+        .expect("a move"),
+    ];
+    scene.layers = shots;
+    scene.layers.push(bar);
+    let doc = doc_with_scene(scene);
+    let mut comp = GpuCompositor::new().expect("init GPU compositor");
+    let mut out = Vec::new();
+    for samples in [0, 8] {
+        let blurred = RenderFrameOptions {
+            shutter_angle: Some(180.0),
+            shutter_samples: samples,
+            ..RenderFrameOptions::default()
+        };
+        for frame in 12..19 {
+            let t = f64::from(frame) / 30.0;
+            let picture = comp.render_frame_rgba(&doc, "cut", t, &blurred, None);
+            out.push((t, picture.expect("a picture")));
+        }
+    }
+    out
+}
+
+#[test]
+fn an_open_shutter_never_mixes_two_shots_at_a_cut() {
+    let shot = |id: &str, fill: &str, step: serde_json::Value| {
+        let mut layer = create_layer_with_id(LayerType::Rectangle, id);
+        [layer.x, layer.y, layer.width, layer.height] = [0.0, 0.0, 320.0, 40.0];
+        layer.fill = Paint::solid(fill);
+        layer.animations = vec![serde_json::from_value(step).expect("a step")];
+        layer
+    };
+    let turn = |kind: &str| json!({ "kind": kind, "id": kind, "name": kind, "start": 0.5 });
+    let jump = json!({ "kind": "custom", "id": "j", "name": "j", "start": 0.0, "duration": 1.0,
+        "easing": "steps", "intensity": 2, "from": { "x": 0.0 }, "to": { "x": 640.0 } });
+    let films = [
+        // One layer ends and the next begins; one layer jumps away from in front of the other.
+        vec![
+            shot("red", "#ff0000", turn("hide")),
+            shot("blue", "#0000ff", turn("show")),
+        ],
+        vec![
+            shot(
+                "blue",
+                "#0000ff",
+                json!({ "kind": "show", "id": "s", "name": "s", "start": 0.0 }),
+            ),
+            shot("red", "#ff0000", jump),
+        ],
+    ];
+    for film in films {
+        for (t, picture) in pictures_around_a_cut(film) {
+            let want = if t < 0.499 { [255, 0, 0] } else { [0, 0, 255] };
+            for x in 0..320 {
+                let px = pixel_at(&picture, 320, x, 10);
+                assert_eq!(px[..3], want, "at {t} s, x {x}");
+            }
+            // What moves in the same frame is still blurred.
+            let soft = (0..320)
+                .filter(|x| (30..225).contains(&pixel_at(&picture, 320, *x, 30)[1]))
+                .count();
+            assert!(soft >= 8, "at {t} s the bar has {soft} half-lit pixels");
+        }
+    }
+}
+
+#[test]
 fn test_gpu_motion_blur_smears_only_a_moving_frame() {
     // A white bar crosses 300 px in 0.25 s (40 px a frame at 30 fps), then stands still.
     let mut scene = create_scene_with_id("scene-blur");
@@ -448,6 +558,70 @@ fn test_gpu_motion_blur_smears_only_a_moving_frame() {
         frame(0.5, &blurred),
         frame(0.5, &RenderFrameOptions::default())
     );
+}
+
+#[test]
+fn what_one_frame_draws_stays_for_the_next_and_equal_layers_share_it() {
+    let mut comp = GpuCompositor::new().expect("init GPU compositor");
+    // Room for one panel of 1 MB; the frame needs three, one of them twice.
+    *comp.raster_cache_mut() = RasterCache::new(16, 1024 * 1024);
+    let panels = |fills: &[&str]| {
+        let mut scene = create_scene_with_id("panels");
+        (scene.width, scene.height, scene.duration) = (512.0, 512.0, 1.0);
+        scene.layers = fills
+            .iter()
+            .enumerate()
+            .map(|(i, fill)| {
+                let mut panel = create_layer_with_id(LayerType::Rectangle, format!("p{i}"));
+                (panel.width, panel.height) = (500.0, 500.0);
+                panel.fill = Paint::solid(*fill);
+                panel
+            })
+            .collect();
+        doc_with_scene(scene)
+    };
+    let mut drawn = |doc: &Document| {
+        let opts = RenderFrameOptions::default();
+        comp.render_frame_rgba(doc, "panels", 0.5, &opts, None)
+            .expect("draws");
+        (comp.raster_cache().misses, comp.raster_cache().len())
+    };
+    let place = panels(&["#ff0000", "#00ff00", "#0000ff", "#ff0000"]);
+    assert_eq!(drawn(&place), (3, 3));
+    assert_eq!(drawn(&place), (3, 3));
+    // The next place: what is no longer drawn goes, down to the limit.
+    let next = panels(&["#ffffff"]);
+    assert_eq!(drawn(&next), (4, 4));
+    drawn(&next);
+    assert_eq!(drawn(&panels(&["#000000"])), (5, 2));
+}
+
+#[test]
+fn a_layer_off_the_canvas_is_drawn_only_while_its_shadow_reaches_in() {
+    let mut comp = GpuCompositor::new().expect("init GPU compositor");
+    let mut at = |x: f64| {
+        let mut scene = create_scene_with_id("edge");
+        (scene.width, scene.height, scene.duration) = (200.0, 200.0, 1.0);
+        scene.background = Paint::solid("#ffffff");
+        let mut card = create_layer_with_id(LayerType::Rectangle, "card");
+        (card.x, card.y, card.width, card.height) = (x, 50.0, 100.0, 100.0);
+        card.fill = Paint::solid("#000000");
+        card.shadow = serde_json::from_value(json!({
+            "color": "#000000", "x": -20.0, "y": 0.0, "blur": 10.0 }))
+        .expect("a shadow");
+        scene.layers = vec![card];
+        let opts = RenderFrameOptions::default();
+        let before = comp.raster_cache().misses + comp.raster_cache().hits;
+        let picture = comp
+            .render_frame_rgba(&doc_with_scene(scene), "edge", 0.5, &opts, None)
+            .expect("draws");
+        let drawn = comp.raster_cache().misses + comp.raster_cache().hits - before;
+        (drawn, picture.iter().any(|v| *v < 250))
+    };
+    // Its box is past the right edge, its shadow is not.
+    assert_eq!(at(210.0), (1, true));
+    assert_eq!(at(260.0), (0, false));
+    assert_eq!(at(-400.0), (0, false));
 }
 
 #[test]

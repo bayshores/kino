@@ -8,12 +8,13 @@ use crate::check_view::{
     CheckView, ViewItem, area, box_at, fill_colors_at, hex_rgba, intersection, longest_run,
     luminance, paint_colors, runs,
 };
+use crate::programs::{fills_at, letters_near};
 use crate::signatures::{
     layout_distance, layout_moments, same_structure, same_type, structure_alike,
     structure_signature, type_alike, type_signature,
 };
 use crate::techniques::techniques_used;
-use crate::types::{CheckContext, Finding, FixSpec, Rect, SampleRun, Severity};
+use crate::types::{CheckContext, Finding, FixSpec, Rect, SampleRun, SeenProgramHow, Severity};
 
 fn normalize_plain(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -1064,7 +1065,7 @@ pub fn check_story_stall(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Findi
                 && it.samples.opacity[i] >= 0.4
                 && view.frame_share(box_at(it, i)) >= 0.15
         });
-        !has_pic
+        !has_pic && !fills_at(view, i, 0.15)
     });
     if let Some(r) = longest_run(&stall_runs) {
         let (start, end, dur) = run_times(view, r);
@@ -1111,7 +1112,8 @@ pub fn check_hook_readable(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Fin
                 && it.samples.blur[i] < 4.0
                 && view.frame_share(box_at(it, i)) >= 0.30
         });
-        has_big_type || has_clear_pic
+        let printed = letters_near(view, view.times[i]).unwrap_or(0.0) * view.height;
+        has_big_type || has_clear_pic || printed >= min_type || fills_at(view, i, 0.30)
     });
     let good_dur = longest_run(&good_runs)
         .map(|r| run_times(view, r).2)
@@ -1158,7 +1160,7 @@ pub fn check_text_only_open(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fin
                     || (matches!(it.kind.as_str(), "video" | "image")
                         && view.frame_share(box_at(it, i)) >= 0.25))
         });
-        has_text && !has_pic_or_logo
+        has_text && !has_pic_or_logo && !fills_at(view, i, 0.25)
     });
     let dur: f64 = text_only_runs
         .into_iter()
@@ -1210,6 +1212,9 @@ pub fn check_overlay_covers_subject(view: &CheckView, ctx: &CheckContext<'_>) ->
                 if view.covers_frame(ov) && ov.samples.opacity[i] < 0.85 {
                     return false;
                 }
+                if crate::programs::see_through(view, ov, i) {
+                    return false;
+                }
                 let sb = Rect::new(
                     subj.x0[i] as f64,
                     subj.y0[i] as f64,
@@ -1220,8 +1225,43 @@ pub fn check_overlay_covers_subject(view: &CheckView, ctx: &CheckContext<'_>) ->
                 if sa <= 0.0 {
                     return false;
                 }
+                // The same shot laid over itself (a treatment, a cutout, an echo) shows the subject
+                // where it was.
+                let shows_it = |own: Rect| area(intersection(sb, own)) / sa > 0.70;
+                if ov.src.is_some()
+                    && ov.src == bg.src
+                    && ov.samples.subject.as_ref().is_some_and(|own| {
+                        shows_it(Rect::new(
+                            own.x0[i] as f64,
+                            own.y0[i] as f64,
+                            own.x1[i] as f64,
+                            own.y1[i] as f64,
+                        ))
+                    })
+                {
+                    return false;
+                }
                 let ob = box_at(ov, i);
-                area(intersection(sb, ob)) / sa > 0.30
+                // Two cut-outs of one clip, each of its own shot, in the clip's place.
+                let under = box_at(bg, i);
+                if ov.cutout_of.is_some()
+                    && ov.cutout_of == bg.cutout_of
+                    && (ob.x0 - under.x0).abs().max((ob.x1 - under.x1).abs()) < 2.0
+                    && (ob.y0 - under.y0).abs().max((ob.y1 - under.y1).abs()) < 2.0
+                {
+                    return false;
+                }
+                // A cut-out hides only what its own figure is over.
+                let hides = match &ov.samples.subject {
+                    Some(own) if ov.cutout_of.is_some() => Rect::new(
+                        own.x0[i] as f64,
+                        own.y0[i] as f64,
+                        own.x1[i] as f64,
+                        own.y1[i] as f64,
+                    ),
+                    _ => ob,
+                };
+                area(intersection(sb, hides)) / sa > 0.30
             });
             if let Some(r) = longest_run(&cov_runs) {
                 let (start, end, dur) = run_times(view, r);
@@ -1330,8 +1370,45 @@ pub fn check_overlay_covers_subject(view: &CheckView, ctx: &CheckContext<'_>) ->
     out
 }
 
-/// `seen_before`: layout or edit structure repeats another project in house memory (distance <= 0.12).
+/// `seen_before`: layout, edit structure or a GPU program repeats another project in house memory.
 pub fn check_seen_before(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
+    let mut out = seen_programs(ctx);
+    out.extend(seen_layout(view, ctx));
+    out
+}
+
+/// One finding a program. Other code that only looks close is a remark, not a warning.
+fn seen_programs(ctx: &CheckContext<'_>) -> Vec<Finding> {
+    ctx.seen_programs
+        .iter()
+        .map(|seen| {
+            let severity = match seen.how {
+                SeenProgramHow::LooksClose => Severity::Info,
+                _ => Severity::Warn,
+            };
+            Finding::new(
+                "seen_before",
+                severity,
+                format!(
+                    "The program \"{}\" {} \"{}\" in \"{}\", one of the person's recent videos.",
+                    seen.name,
+                    match seen.how {
+                        SeenProgramHow::LooksClose => seen.how.words().to_string(),
+                        _ => format!("is {}", seen.how.words()),
+                    },
+                    seen.past_name,
+                    seen.project
+                ),
+            )
+            .with_item(seen.layer_id.clone())
+            .with_fix(FixSpec::hint(
+                "Write another one and compare: look {mode:\"variants\", layer, programs:[{code}, ...]}; keep it only when the videos are a series.",
+            ))
+        })
+        .collect()
+}
+
+fn seen_layout(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     if ctx.house.is_empty() {
         return Vec::new();
     }
@@ -1531,7 +1608,7 @@ pub fn check_reference_kinds(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fi
     if ctx.speech.iter().any(|s| {
         s.transcript
             .as_ref()
-            .map(|t| !t.words.is_empty())
+            .map(|t| t.has_speech())
             .unwrap_or(false)
     }) {
         present.insert("spoken");
