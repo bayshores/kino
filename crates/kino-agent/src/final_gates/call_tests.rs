@@ -37,9 +37,13 @@ async fn check_names_what_a_final_needs_its_waivers_techniques_returns_and_a_rep
     let (pid, scene) = (created.document.id, created.document.scenes[0].id.clone());
     svc.agent_state()
         .update(&pid, |state| {
-            state
-                .stops
-                .push(json!({ "id": "C1", "kind": "rough", "status": "waiting", "rev": 1 }));
+            crate::stops::ask_stop(
+                state,
+                crate::stops::StopKind::Rough,
+                "Is it right?",
+                1,
+                None,
+            );
         })
         .await
         .expect("stop");

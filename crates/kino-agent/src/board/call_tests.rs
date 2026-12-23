@@ -122,9 +122,11 @@ async fn brief_and_board_diff_roundtrip() {
             .contains("that approval has lapsed")
     );
     assert_eq!(state.boards[0]["lapsed"]["rev"], 7);
+    let round = state.stops.iter().find(|round| round["id"] == "C1");
+    assert!(!crate::order::round_passed(&state, round.expect("C1")));
     assert_eq!(
-        board::board_open_words(&state).as_deref(),
-        Some("board (C1 changed since approved)")
+        crate::order::open_words("board", round),
+        "board (C1 changed since approved)"
     );
     // The shots a reply names: places after "shot(s)", ranges, lists, ids and the ends; a
     // length or a count is not a shot.

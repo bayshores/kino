@@ -27,7 +27,7 @@ The title goes between the clip and its cut-out (`type-behind`: keep it for 1 to
 {"op":"cut_out","layer":"runner","above":"title"}
 ```
 
-`behind:"title"` does this in one call (the text moves right above the clip). The clip's people scan picks the engine: few people, subject; else person, then subject; `engine` overrides it. Type that must read whole goes beside the subject: `place {layers:["word"], around:"<cut-out>"}` (lettering reference). A title set between a clip and its cut-out is never covered by a later clip.
+`behind:"title"` does this in one call (the text moves right above the clip). The clip's people scan picks the engine: few people, subject; else person, then subject; `engine` overrides it. Type that must read whole goes beside the subject: set its `x`, `y` and `width` in the free room. A title set between a clip and its cut-out is never covered by a later clip.
 
 ### Outline or glow
 
@@ -82,7 +82,7 @@ A layer masked by the matte shows only inside the subject (a double exposure):
 {"op":"create_mask","layers":["portrait-matte","city"],"maskLayerId":"portrait-matte","name":"double exposure"}
 ```
 
-Any mask takes `maskInvert:true` (show only outside it) and `maskMode:"alpha"` (cut by a picture's transparency, so a `"subject"` cut-out or a logo PNG works as the mask); feather is the mask's `blur`, strength its `opacity`. `library {topic:"masks"}`.
+Any mask takes `maskInvert:true` (show only outside it) and `maskMode:"alpha"` (cut by a picture's transparency, so a `"subject"` cut-out or a logo PNG works as the mask); feather is the mask's `blur`, strength its `opacity`. Fields: `library {topic:"op", name:"create_mask"}`.
 
 ## Clear a flat background
 

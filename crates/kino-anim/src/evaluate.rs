@@ -1253,6 +1253,9 @@ fn parse_sweep(v: Option<&Value>, fallback: f64) -> SweepValue {
     }
 }
 
+/// The names a `range` may be, each a ready-made selector.
+pub const RANGE_PRESETS: [&str; 4] = ["typewriter", "center-out", "random", "wave"];
+
 /// Reads a `range`: a preset name, an object, or a list of them. The only reader, for
 /// animations and text effects alike. An item that is neither an object nor a preset is no
 /// range, and neither is an object that only misspells a preset: the text plays without one.
