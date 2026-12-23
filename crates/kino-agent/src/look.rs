@@ -2423,6 +2423,9 @@ fn resolve_media_file(svc: &AgentService, src: &str) -> Option<PathBuf> {
 }
 
 #[cfg(test)]
+mod call_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::ServiceConfig;

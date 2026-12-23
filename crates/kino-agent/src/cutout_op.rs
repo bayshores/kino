@@ -4719,6 +4719,9 @@ fn subject_report(
 }
 
 #[cfg(test)]
+pub(crate) mod call_tests;
+
+#[cfg(test)]
 mod tests {
     /// A span of a clip cuts out only what it plays, and frame n of the file is still frame n.
     #[test]

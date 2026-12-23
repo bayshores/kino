@@ -1675,6 +1675,9 @@ pub(crate) fn match_foundry_pair_for_type_dna(
 }
 
 #[cfg(test)]
+mod call_tests;
+
+#[cfg(test)]
 pub(crate) mod tests {
     use super::*;
 

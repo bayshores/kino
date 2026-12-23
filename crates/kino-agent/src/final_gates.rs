@@ -894,6 +894,9 @@ pub(crate) fn with_open_gates(
 }
 
 #[cfg(test)]
+mod call_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

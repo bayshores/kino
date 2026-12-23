@@ -4585,6 +4585,9 @@ fn round2(value: f64) -> f64 {
 }
 
 #[cfg(test)]
+mod call_tests;
+
+#[cfg(test)]
 #[path = "../tests/support/saas_board.rs"]
 mod saas_board;
 

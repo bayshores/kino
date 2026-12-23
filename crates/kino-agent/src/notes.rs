@@ -2727,6 +2727,9 @@ fn action_crew(
 }
 
 #[cfg(test)]
+mod call_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

@@ -1387,3 +1387,6 @@ fn import_svg(doc: &Document, op: &Value) -> Result<Reached, String> {
         notes: imported.warnings,
     })
 }
+
+#[cfg(test)]
+mod call_tests;

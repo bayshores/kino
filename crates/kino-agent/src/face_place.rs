@@ -281,6 +281,9 @@ fn in_group_of(layer: &Layer, layers: &[Layer], ids: &[&str]) -> bool {
 }
 
 #[cfg(test)]
+mod call_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

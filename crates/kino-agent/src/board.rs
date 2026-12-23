@@ -1219,3 +1219,6 @@ pub fn board_pace_summary(doc: &Document) -> Value {
         "coverageIssues": issues,
     })
 }
+
+#[cfg(test)]
+mod call_tests;

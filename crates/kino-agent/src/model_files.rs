@@ -434,3 +434,6 @@ pub(crate) fn cube_glb(extensions_required: Option<&str>, external_uri: Option<&
     ]
     .concat()
 }
+
+#[cfg(test)]
+mod call_tests;

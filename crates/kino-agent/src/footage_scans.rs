@@ -489,3 +489,6 @@ pub(crate) fn cue_media_for(svc: &AgentService, doc: &Document, state: &AgentSta
     }
     media
 }
+
+#[cfg(test)]
+mod call_tests;

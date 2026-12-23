@@ -318,3 +318,6 @@ pub fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Reached, 
         notes,
     })
 }
+
+#[cfg(test)]
+mod call_tests;

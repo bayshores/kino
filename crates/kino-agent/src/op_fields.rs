@@ -564,6 +564,9 @@ pub fn op_field_problem(op_type: &str, op: &Map<String, Value>) -> Option<(Strin
 }
 
 #[cfg(test)]
+mod call_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

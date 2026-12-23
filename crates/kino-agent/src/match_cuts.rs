@@ -722,6 +722,9 @@ fn draw_pairs(
 }
 
 #[cfg(test)]
+mod call_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

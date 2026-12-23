@@ -3165,6 +3165,9 @@ fn output_file(path: PathBuf, format: ExportOutputFormat, project: &str) -> Path
 }
 
 #[cfg(test)]
+mod call_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

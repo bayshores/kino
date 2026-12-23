@@ -2473,6 +2473,9 @@ fn checked_record(
 }
 
 #[cfg(test)]
+mod call_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::types::ServiceConfig;

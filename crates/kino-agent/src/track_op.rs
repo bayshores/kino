@@ -1156,6 +1156,9 @@ pub async fn track(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
 }
 
 #[cfg(test)]
+mod call_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
