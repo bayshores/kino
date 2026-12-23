@@ -44,8 +44,9 @@ B-roll on the spoken word
   low-score jump into a picture unlike the one before (dim drawn shots); videos measured before
   `shotsFound.version` 2 are measured once more by the next look that needs their shots.
 - `library {topic:"media", search?, page?}` lists imported files, 30 a page.
-- Play: `mediaStart` (scene seconds it starts), `mediaOffset` (file seconds it starts from),
-  `mediaDuration`. edit and inspect read trimStart or inPoint as mediaOffset, startTime as mediaStart.
+- Play: `start` (when it plays, in scene seconds), `duration`, `mediaOffset` (where in its file it
+  starts, in file seconds). To skip the start of a clip, change only `mediaOffset`. The document
+  calls the first two `mediaStart` and `mediaDuration`; trimStart and inPoint mean `mediaOffset`.
 - `replace_media {layer, mediaId}` (the imported file's name with its extension) swaps the file
   and keeps the layer's box, transform, effects and animations. Audio replaces only audio.
 - Before you choose a crop for a clip, `look {mode:"source", layer}` shows its whole frame with
