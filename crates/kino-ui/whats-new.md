@@ -1,26 +1,49 @@
 # What's new in kino
 
-Short lines for people who use the app, newest day first. Each `##` heading is the day the
-changes reached main (YYYY-MM-DD). The app shows the newest day once on Home after an update,
-and every day in Settings > Updates. One line per change, under 54 characters (one line on the card), about something
-people can see or do. Programmers' notes go in CHANGELOG.md.
+For people who use the app, newest day first. Each `##` heading is the day the changes reached main
+(YYYY-MM-DD). Programmers' notes go in CHANGELOG.md.
+
+A day has up to three big changes, then short lines for the rest. After an update, Home shows the
+newest day's big changes once, one at a time; Settings > Updates has every day.
+
+- A big change is a `###` title (28 characters or fewer), one sentence (84 or fewer) and a picture
+  of that part of the app. `python3 scripts/whats-new-pictures.py` takes the picture and says how to
+  write the words in its brackets. A test fails while a picture is missing.
+- A line is about one thing people can see or do, in 54 characters or fewer.
+- At most 12 pictures in all: turn the oldest day's big changes into lines when there are more.
 
 ## 2026-12-23
 
+### kino films your app
+
+Ask for a recording: your agent opens your site, clicks through it and films it.
+
+![filming 16 66 980](whats-new/2026-12-23-film.jpg)
+
+### Your projects in one row
+
+Click a floating project to line them all up, then find one by its folder name.
+
+![home-projects 40 440 560](whats-new/2026-12-23-projects.jpg)
+
+### Talk to a working team
+
+A note you send while the team works reaches every agent right away.
+
+![team 1072 394 350](whats-new/2026-12-23-team.jpg)
+
+- What's new is a small card with pictures.
 - Your agent can film a Mac app by itself.
 - Your agents take turns on stage in Settings.
 - The hint on Home moves, and leaves when you click it.
-- All your projects are in one row on Home.
-- Find a video by its folder name on Home.
 - Back to video opens it just as you left it.
 - Share links are for watching and commenting only.
 - An agent's draft no longer hides your export.
 - A song you pick replaces the old one and stays.
-- Notes reach a working team at once.
 - X stops the whole team.
 - The light and the words agree on what goes on.
 - Files you drop in wait for the agent's turn to end.
-- Ctrl-C stops `kino serve` while an app is connected.
+- Ctrl-C stops kino serve while an app is connected.
 - Redo brings back your last undo, newer work stays.
 - Moving a shot moves its clips with it.
 - Stop works while Antigravity is starting.
@@ -39,27 +62,40 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 - Markers you named stay when you change the song.
 - Short colors like #f80 work everywhere.
 - Your agent asks before it records your screen.
-- Your agent can film a web page by itself.
 - Watch, pause or stop it while it films your site.
 
 ## 2026-12-22
+
+### A black and silver look
+
+Every screen is darker, and buttons light up where you point.
+
+![home 290 70 860](whats-new/2026-12-22-look.jpg)
+
+### A new app icon
+
+Pick one of six in Settings.
+
+![settings 420 624 300](whats-new/2026-12-22-icon.jpg)
+
+### A wider timeline
+
+It now runs the full width of the window.
+
+![team 490 680 280](whats-new/2026-12-22-timeline.jpg)
 
 - Type / in your note to pick a command.
 - Auto mode: your agent asks less often.
 - Your agent can bring back a scene it deleted.
 - Permission questions: Allow, Always allow or Deny.
-- A new app icon, and five more in Settings.
 - Paste copied pictures and files with Cmd+V.
 - VoiceOver reads buttons, notes, questions and news.
 - Tab shows a line around the button it is on.
 - The whole video shows, also when paused.
-- A new black and silver look on every screen.
-- The timeline is now as wide as the window.
 - Play runs the video in place, not over the window.
 - Your video's name sits by the window buttons.
 - Steer reaches your agent without restarting it.
 - Your agent always edits the kino you asked it in.
-- Buttons light up where you point.
 - Start and Export use the same new button.
 - Big words play once on the picture, then leave.
 - What the agent does now sits above your note.

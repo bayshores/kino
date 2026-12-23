@@ -64,6 +64,7 @@ The native GPUI workspace (`crates/kino-ui/src/shell.rs`) organizes all workflow
 | **Confirm Dialog & Inline Voice Confirm** | Turn undo and quick actions confirm inline inside the under-stage Voice bar; destructive actions (archive project, revoke share link, stop agent) use one compact centered dialog (`y`/`n`/`Esc`). |
 | **Anchored Share Popover** | Anchored under the topbar Share icon (`Watch` / `Comment` role, label input, copy-on-create capability URL, revoke list). |
 | **Anchored Popovers, Tooltips & Drop Overlay** | Shared viewport-clamped popover primitive (`gap: 4px`, `edge: 8px`, auto-flip above/below) for `ProjectSwitcher`, `RenderMenu`, prompt pickers, tooltips, and full-window file drop target. |
+| **What's new card** | Bottom right corner of Home after an update: up to three big changes, one at a time, each with a picture of the app. It never covers a button, and is two buttons in a small window. |
 
 ### 1D. Keyboard & Command Map (`crates/kino-ui/src/input.rs`, `shell.rs`, `overlays.rs`)
 
