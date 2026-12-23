@@ -485,6 +485,15 @@ mod tests {
         });
     }
 
+    /// While the person signs in Change would do nothing, so only the address stands there.
+    #[gpui::test]
+    fn change_is_a_button_only_when_it_works(cx: &mut TestAppContext) {
+        for (name, shown) in [("filming", true), ("filming-sign-in", false)] {
+            let (_, cx) = open(name, cx);
+            assert_eq!(cx.debug_bounds("film-change").is_some(), shown, "{name}");
+        }
+    }
+
     /// Change holds the camera while the person types, and lets it go only when it held it.
     #[gpui::test]
     fn change_pauses_the_camera_and_cancel_goes_on(cx: &mut TestAppContext) {

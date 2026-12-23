@@ -16,8 +16,8 @@ const FIELD_LEAST_W: f32 = 276.0;
 /// What stands beside the title.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Address {
-    /// An app has no address to change.
-    App(String),
+    /// Only the name: an app has no address, and a page the person signs in to keeps its own.
+    Fixed(String),
     Site(String),
     Typing {
         typed: String,
@@ -94,13 +94,13 @@ fn pill(still: &Address, theme: &KinoTheme, on_event: StageEventHandler) -> Div 
             .child(crate::reach::says(place.to_string()))
     };
     match still {
-        Address::Site(site) => div().child(
+        Address::Site(site) => div().debug_selector(|| "film-change".into()).child(
             cinema::button("film-change", "Change", theme)
                 .mark(place(site).pr(px(6.0)))
                 .spoken(format!("{site}. Change the address"))
                 .on_click(move |_, _, _| on_event(StageEvent::Film(FilmEvent::Change))),
         ),
-        Address::App(name) => div()
+        Address::Fixed(name) => div()
             .h(px(PILL_H))
             .px(px(18.0))
             .flex()

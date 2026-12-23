@@ -580,9 +580,12 @@ impl KinoWorkspaceView {
                 ),
             ) => {
                 let place = crate::state::film_place(&screen.url, screen.app.as_deref());
-                Some(match &screen.app {
-                    Some(_) => Address::App(place),
-                    None => Address::Site(place),
+                // While the person signs in, the page is theirs, so its address stays.
+                let fixed = screen.app.is_some() || moment == Some(FilmMoment::SignsIn);
+                Some(if fixed {
+                    Address::Fixed(place)
+                } else {
+                    Address::Site(place)
                 })
             }
             _ => None,

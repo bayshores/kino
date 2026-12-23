@@ -18,7 +18,7 @@ newest day's big changes once, one at a time; Settings > Updates has every day.
 
 Ask for a recording: your agent opens your site, clicks through it and films it.
 
-![filming 16 66 980](whats-new/2026-12-23-film.jpg)
+![filming 4 145 990](whats-new/2026-12-23-film.jpg)
 
 ### Your projects in one row
 
