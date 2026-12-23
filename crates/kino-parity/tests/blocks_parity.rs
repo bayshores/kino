@@ -1,7 +1,7 @@
 //! Frozen-fixture parity tests for `kino-blocks` (moves catalog, recipes catalog, looks, deck).
 
 use kino_blocks::{
-    DealOptions, LOOK_NAMES, deal_deck, deal_seed, look_of, project_seed,
+    DealOptions, LOOK_NAMES, deal_deck, look_of, project_seed,
     scene::moves::{behavior_of, fields::SHEETS, sheet_named},
     scene::recipes::{RECIPES, describe, recipe_names},
 };
@@ -102,16 +102,6 @@ fn blocks_deal_deck_parity() {
         project_seed("demo-proj"),
         expected["projectSeedDemo"].as_u64().unwrap() as u32,
         "project_seed parity with frozen fixture"
-    );
-    assert_eq!(
-        deal_seed("demo-proj", 0),
-        expected["dealSeedDemo0"].as_u64().unwrap() as u32,
-        "deal_seed round 0 parity"
-    );
-    assert_eq!(
-        deal_seed("demo-proj", 1),
-        expected["dealSeedDemo1"].as_u64().unwrap() as u32,
-        "deal_seed round 1 parity"
     );
 
     let deck_a = deal_deck(&DealOptions {

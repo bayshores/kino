@@ -118,7 +118,7 @@ fn matte_zone(mask: Option<&[u8]>, width: usize, height: usize) -> Vec<u8> {
 }
 
 /// One-pixel edges (1) of a gray frame inside the matte: Canny with automatic thresholds.
-pub fn edge_map(
+pub(crate) fn edge_map(
     gray: &[u8],
     width: usize,
     height: usize,
@@ -223,7 +223,7 @@ pub fn edge_map(
 }
 
 /// Zhang-Suen thinning of a 1/0 map, in place: lines one pixel wide that keep their connections.
-pub fn thin_edges(map: &mut [u8], width: usize, height: usize) {
+pub(crate) fn thin_edges(map: &mut [u8], width: usize, height: usize) {
     if width < 3 || height < 3 {
         return;
     }
@@ -295,7 +295,7 @@ const ORDER: [(i64, i64); 8] = [
 ];
 
 /// The one-pixel lines of a 1/0 map as chains of (x, y) pixel centers, split at junctions.
-pub fn edge_chains(map: &[u8], width: usize, height: usize) -> Vec<Vec<(f64, f64)>> {
+pub(crate) fn edge_chains(map: &[u8], width: usize, height: usize) -> Vec<Vec<(f64, f64)>> {
     let neighbors = |p: usize| -> Vec<usize> {
         let (x, y) = ((p % width) as i64, (p / width) as i64);
         ORDER

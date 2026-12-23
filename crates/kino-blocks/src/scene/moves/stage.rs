@@ -8,7 +8,7 @@ use kino_schema::Layer;
 use serde_json::{Value, json};
 
 /// The clip fields a move may change; they go back to what they were when it is removed.
-pub const RESTORED: [&str; 7] = [
+pub(crate) const RESTORED: [&str; 7] = [
     "mediaStart",
     "mediaOffset",
     "mediaDuration",

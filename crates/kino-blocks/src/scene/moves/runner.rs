@@ -1000,7 +1000,7 @@ impl Ctx<'_> {
 }
 
 /// The box a layer in this state covers, its scale about its center applied.
-pub fn drawn_box(state: &Layer) -> RectBox {
+pub(crate) fn drawn_box(state: &Layer) -> RectBox {
     let width = state.width * state.scale_x.abs();
     let height = state.height * state.scale_y.abs();
     RectBox::new(

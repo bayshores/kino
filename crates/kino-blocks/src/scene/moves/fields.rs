@@ -109,7 +109,7 @@ pub static SHEETS: LazyLock<Vec<Sheet>> = LazyLock::new(|| {
 
 /// Phase 2 optical transition move sheets, resolved alongside `SHEETS` by `sheet_named` while
 /// keeping `SHEETS` unchanged for catalog parity.
-pub static OPTICAL_SHEETS: LazyLock<Vec<Sheet>> = LazyLock::new(|| {
+pub(crate) static OPTICAL_SHEETS: LazyLock<Vec<Sheet>> = LazyLock::new(|| {
     serde_json::from_str(
         r#"[
   {"name":"whip-zoom","needsAt":true,"about":"overlapping velocity-ramped zoom whip with radial zoom blur, edge-fill mirror padding, chromatic fringe, and camera inertia settle","fits":"high-energy punch cuts between full-frame shots","tags":["zoom-through","motion-blur"],"length":0.55,"shortest":0.2,"example":{"from":"shot-a","to":"shot-b","at":1},"setup":"shot-a and shot-b, two full-frame pictures or videos","lands":{"on":"the cut","share":0.5},
@@ -512,7 +512,7 @@ fn read_timed(label: &str, field: &Field, value: &Value) -> Result<Value, Blocks
 }
 
 /// What a field that takes a curve says it takes.
-pub fn curve_hint() -> String {
+pub(crate) fn curve_hint() -> String {
     format!(
         "{}, [x1, y1, x2, y2] or steps-n (such as steps-4)",
         EASE_NAMES.join(", ")

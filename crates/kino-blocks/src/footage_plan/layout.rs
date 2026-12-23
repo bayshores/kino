@@ -39,7 +39,7 @@ impl Rect {
 }
 
 /// `coverBox(source, frame, {focus, zoom, target})`.
-pub fn cover_box(
+pub(crate) fn cover_box(
     source: (f64, f64),
     frame: (f64, f64),
     focus: Option<[f64; 2]>,
@@ -61,19 +61,6 @@ pub fn cover_box(
     }
 }
 
-/// `fitBox(source, area, {align})`.
-pub fn fit_box(source: (f64, f64), area: Rect, align: f64) -> Rect {
-    let scale = jmin(area.width / source.0, area.height / source.1);
-    let width = source.0 * scale;
-    let height = source.1 * scale;
-    Rect {
-        x: whole(area.x + (area.width - width) * align),
-        y: whole(area.y + (area.height - height) / 2.0),
-        width: whole(width),
-        height: whole(height),
-    }
-}
-
 /// `SCREEN_NAME.test(name)`: /screen|recording|\brec\b|capture|screencast/i.
 fn screen_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
@@ -86,7 +73,7 @@ fn screen_name(name: &str) -> bool {
 }
 
 /// `isScreenRecording(clip)`.
-pub fn is_screen_recording(clip: &Clip) -> bool {
+pub(crate) fn is_screen_recording(clip: &Clip) -> bool {
     if screen_name(clip.name.as_deref().unwrap_or("")) {
         return true;
     }
@@ -128,7 +115,11 @@ pub struct Salient {
 }
 
 /// `subjectsIn(samples, from, to)`: the face center, else where the eye goes.
-pub fn subjects_in(samples: &Value, from: f64, to: f64) -> (Option<[f64; 2]>, Option<Salient>) {
+pub(crate) fn subjects_in(
+    samples: &Value,
+    from: f64,
+    to: f64,
+) -> (Option<[f64; 2]>, Option<Salient>) {
     let seen = subjects_seen(samples, from, to);
     (seen.face, seen.salient)
 }
@@ -235,10 +226,10 @@ pub fn subjects_seen(samples: &Value, from: f64, to: f64) -> Seen {
 }
 
 /// `SUBJECT_KEPT`: the least of a subject a crop keeps in the frame (crop_no_subject reads it too).
-pub const SUBJECT_KEPT: f64 = 0.85;
+pub(crate) const SUBJECT_KEPT: f64 = 0.85;
 
 /// `shareIn(a, b)`: the share of box `a` inside box `b`, both [x, y, w, h] in the same units.
-pub fn share_in(a: [f64; 4], b: [f64; 4]) -> f64 {
+pub(crate) fn share_in(a: [f64; 4], b: [f64; 4]) -> f64 {
     let width = jmax(0.0, jmin(a[0] + a[2], b[0] + b[2]) - jmax(a[0], b[0]));
     let height = jmax(0.0, jmin(a[1] + a[3], b[1] + b[3]) - jmax(a[1], b[1]));
     if a[2] > 0.0 && a[3] > 0.0 {
@@ -259,7 +250,7 @@ const GEOMETRY: [&str; 7] = ["x", "y", "width", "height", "scaleX", "scaleY", "r
 
 /// `backdropAnimation(animation, opacity)`: an animation of a layer for its blurred copy, fades
 /// scaled to the copy's opacity, its place and size left out; None when nothing is left.
-pub fn backdrop_animation(animation: &Value, opacity: f64) -> Option<Value> {
+pub(crate) fn backdrop_animation(animation: &Value, opacity: f64) -> Option<Value> {
     let keep = |values: &Value| -> Value {
         let entries: Vec<(String, Value)> = match values {
             Value::Object(map) => map.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
@@ -416,7 +407,7 @@ pub struct Layout {
 
 /// `shotLayout(clip, frame, {focus, subject, salient, partner, side, zoom, captions})`.
 #[allow(clippy::too_many_arguments)]
-pub fn shot_layout(
+pub(crate) fn shot_layout(
     clip: &Clip,
     frame: (f64, f64),
     focus: Option<[f64; 2]>,
