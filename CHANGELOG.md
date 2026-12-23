@@ -6,8 +6,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-23
+
+The native Mac app (Rust), signed and notarized for Apple silicon: `kino-0.2.3-mac-arm64.dmg`, with the zip and `kino-update.json` that in-app updates read.
+
+### Added
+- kino films a web page: the agent opens it, clicks through it and records it, and the clips land in the video. The person can watch, pause or stop it.
+- Notes sent while a team of agents works reach every agent right away. Pause all and Stop all act on the whole team.
+- `/` in the note box lists every command, and Auto mode lets the agent ask less often. Permission questions have Allow, Always allow and Deny.
+- Paste pictures and files from the clipboard with `Cmd+V`.
+- VoiceOver names for every control, a visible focus line, and Mac notifications.
+- Home shows the projects in one row, and moving tool cards while its prompt box is selected.
+- 3D objects (`.glb`, STL, OBJ), 3D scenes with camera flights, and motion that freezes while the camera moves on.
+- An agent can bring back a scene it deleted.
+
+### Changed
+- A near-black and silver look for the whole app, a timeline as wide as the window with a picture for each second, and the whole video in view also when paused.
+- Six app icons to pick from in Settings.
+- 3D scenes export about a third faster, and final videos are about half the size.
+- What's new is a small card with pictures of the app.
+- The README, the UI doc and the other docs describe kino as it is now (#268).
+
 ### Fixed
 - The app icon picked in Settings stays in the Dock when kino is closed, and Finder and Spotlight show it too (#261).
+- Messages sent while an agent works are never lost, Stop works while Antigravity starts, and Cancel stops only its own video's export.
+- Moving a shot moves its clips with it, and Redo keeps newer work.
 
 ### Removed
 - Share links that change a video. A share link is for watching or commenting; an edit link made earlier now opens as a comment link. The three routes only edit links used are gone: saving a project, applying ops and uploading media (#249).
@@ -320,6 +343,7 @@ First public early-alpha release, including the signed and notarized macOS Apple
 ### Security
 - Updated dependencies with security advisories (`vite` 6.4.6, Electron 44.12.2, `ws`, `cross-spawn`), hardened local owner-token/origin and Electron preload/navigation boundaries, and finalized AGPL-3.0-only licensing and third-party notices.
 
-[Unreleased]: https://github.com/bayshores/kino/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/bayshores/kino/compare/v0.2.3...HEAD
+[0.2.3]: https://github.com/bayshores/kino/compare/v0.2.2...v0.2.3
 [0.1.1]: https://github.com/bayshores/kino/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/bayshores/kino/releases/tag/v0.1.0
