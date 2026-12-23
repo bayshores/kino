@@ -46,15 +46,18 @@ pub(crate) fn card_place(id: &str) -> String {
 }
 
 /// What a tool's card shows, over its whole `relative` parent: the clip or its still, and the name.
+/// `fading` is a picture on its way out, under the name.
 pub(crate) fn tool_face(
     tool: &'static StudioTool,
     clip: Option<&ClipFrame>,
+    fading: Option<gpui::Div>,
     radius: f32,
 ) -> gpui::Div {
     div()
         .absolute()
         .inset_0()
         .child(tool_picture(tool, clip, radius))
+        .children(fading)
         .child(
             div()
                 .absolute()
@@ -207,7 +210,7 @@ where
                     .h(px(card_h))
                     .flex_shrink_0()
                     .opacity(own)
-                    .child(tool_face(tool, view.clip.as_ref(), RADIUS))
+                    .child(tool_face(tool, view.clip.as_ref(), None, RADIUS))
                     .child(crate::motion::remember_place(card_place(tool.id)))
                     // Outside the picture, so picking a card moves nothing.
                     .child(

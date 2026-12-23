@@ -2508,6 +2508,13 @@ impl KinoWorkspaceView {
             return;
         }
 
+        if self.active_field == ActiveTextField::NewVideoPrompt
+            && self.home_box_key(event, window, cx)
+        {
+            cx.notify();
+            return;
+        }
+
         let is_paste = (event.keystroke.modifiers.platform || event.keystroke.modifiers.control)
             && event.keystroke.key.eq_ignore_ascii_case("v");
         let clipboard = if is_paste {

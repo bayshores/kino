@@ -1,7 +1,7 @@
 //! The tools a person can add to a note: opening and closing them, picking one, and the one clip
 //! that plays. They are drawn in `tool_browser.rs`, `home_tools.rs` and `home_cards.rs`.
 
-use gpui::{Context, Window};
+use gpui::{Context, KeyDownEvent, Window};
 
 use super::KinoWorkspaceView;
 use crate::input::ActiveTextField;
@@ -76,6 +76,35 @@ impl KinoWorkspaceView {
                 self.fly_tool(id);
             }
         }
+    }
+
+    /// Tab and Shift+Tab move the keyboard between Home's buttons and tool cards while its prompt
+    /// box stays selected; Enter and Space then press that button. Any other key goes back to
+    /// typing. `true` when the key is not for the words.
+    pub(super) fn home_box_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let stroke = &event.keystroke;
+        let mods = &stroke.modifiers;
+        if mods.platform || mods.control || mods.alt {
+            return false;
+        }
+        let on_button = !self.focus_handle.is_focused(window);
+        match stroke.key.as_str() {
+            "tab" if mods.shift => window.focus_prev(cx),
+            "tab" => window.focus_next(cx),
+            "enter" | "space" if on_button => {}
+            _ => {
+                if on_button {
+                    window.focus(&self.focus_handle, cx);
+                }
+                return false;
+            }
+        }
+        true
     }
 
     /// Plays the clip of the one card the pointer or the arrow keys are on; Home's cards also play
@@ -198,5 +227,33 @@ mod tests {
             assert_eq!(v.state.chat_tools, ["screen"]);
             assert!(v.home_cards_open());
         });
+    }
+    #[gpui::test]
+    fn the_keyboard_picks_a_card_on_home(cx: &mut gpui::TestAppContext) {
+        let mut state = AppState::demo_populated();
+        state.stage_mode = StageMode::NewVideo;
+        state.settings.reduce_motion = true;
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let v = KinoWorkspaceView::with_exact_state(state, BundledFonts::default(), None, cx);
+            window.focus(&v.focus_handle, cx);
+            v
+        });
+        view.update(cx, |v, cx| {
+            v.active_field = ActiveTextField::NewVideoPrompt;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        // Backwards: the Shortcuts button, then the last card.
+        cx.simulate_keystrokes("shift-tab shift-tab");
+        let keystroke = gpui::Keystroke::parse("enter").expect("enter");
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.state.chat_tools, ["cutout"]);
+            assert_eq!(v.state.stage_mode, StageMode::NewVideo);
+        });
+        // Typing goes on in the box.
+        cx.simulate_keystrokes("h i");
+        view.read_with(cx, |v, _| assert!(v.state.new_video_prompt.ends_with("hi")));
     }
 }

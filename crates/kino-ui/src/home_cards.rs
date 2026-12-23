@@ -181,11 +181,11 @@ impl CardsView {
             let t = self.card_in(place);
             let free = !picked.iter().any(|id| id == tool.id);
             let dropped = self.dropped.as_ref().filter(|(old, _)| old.id == tool.id);
-            let face =
-                tool_face(tool, self.clip.as_ref(), RADIUS).children(dropped.map(|(old, a)| {
-                    let picture = frame_picture(old.picture.clone(), 0, RADIUS);
-                    div().absolute().inset_0().opacity(*a).child(picture)
-                }));
+            let fading = dropped.map(|(old, a)| {
+                let picture = frame_picture(old.picture.clone(), 0, RADIUS);
+                div().absolute().inset_0().opacity(*a).child(picture)
+            });
+            let face = tool_face(tool, self.clip.as_ref(), fading, RADIUS);
             let mut card = div()
                 .id(SharedString::from(format!("nv-offer-{}", tool.id)))
                 .relative()
