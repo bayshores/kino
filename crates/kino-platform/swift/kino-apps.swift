@@ -438,9 +438,10 @@ final class Filmed {
     return ["width": size.width, "height": size.height, "top": top]
   }
 
-  /// The largest window that is not in the Dock.
+  /// The largest window that is not in the Dock. The window of a hidden app does not call itself a
+  /// standard one, but it has a close button, and a start picture has none.
   func largest(standard: Bool) -> AXUIElement? {
-    list(tree, "AXWindows").filter { get($0, "AXMinimized") as? Bool != true && (!standard || text($0, "AXSubrole") == "AXStandardWindow") }
+    list(tree, "AXWindows").filter { get($0, "AXMinimized") as? Bool != true && (!standard || text($0, "AXSubrole") == "AXStandardWindow" || (app.isHidden && child($0, "AXCloseButton") != nil)) }
       .compactMap { one in frame(one).map { (one, $0.width * $0.height) } }.max { $0.1 < $1.1 }?.0
   }
 
@@ -459,11 +460,14 @@ final class Filmed {
   func titleBar() -> Double {
     guard let place = frame(window), let button = child(window, "AXCloseButton").flatMap(frame) else { return 0 }
     let bar = (2 * (button.midY - place.minY)).rounded(), title = child(window, "AXTitleUIElement")
-    let drawn = list(window, "AXChildren").contains { one in
+    // A group can reach behind the bar and still have nothing there, so its parts are asked.
+    func draws(_ one: AXUIElement, _ depth: Int) -> Bool {
       let role = text(one, "AXRole")
       if Survey.windowButtons.contains(text(one, "AXSubrole")) || ["AXStaticText", "AXImage"].contains(role) || title.map({ CFEqual($0, one) }) == true { return false }
-      return frame(one).map { $0.height > 0 && $0.minY < place.minY + bar - 4 } ?? false
+      guard let own = frame(one), own.height > 0, own.minY < place.minY + bar - 4 else { return false }
+      return role != "AXGroup" || (depth < 8 && list(one, "AXChildren").contains { draws($0, depth + 1) })
     }
+    let drawn = list(window, "AXChildren").contains { draws($0, 0) }
     return drawn || bar < 0 || bar > 100 ? 0 : bar
   }
 
