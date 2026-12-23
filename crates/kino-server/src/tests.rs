@@ -431,7 +431,21 @@ async fn projects_ops_history_and_agent_bridge() {
     let bad_json = read_json(bad_verb).await;
     assert!(bad_json["error"].as_str().unwrap().contains("status"));
 
-    // `kino watch` reads the snapshot
+    // `kino watch` reads the snapshot: the record, and a note as soon as it is left
+    let note = json!({ "project": project_id, "action": "add", "text": "slower at the end" });
+    let noted = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/agent/notes")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(note.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(read_json(noted).await["ok"], true);
     let snapshot = app
         .clone()
         .oneshot(
@@ -446,6 +460,7 @@ async fn projects_ops_history_and_agent_bridge() {
     let snapshot = read_json(snapshot).await;
     assert_eq!(snapshot["projectId"], project_id);
     assert_eq!(snapshot["record"]["revision"], 2);
+    assert_eq!(snapshot["agent"]["notes"][0]["text"], "slower at the end");
 }
 
 #[tokio::test]
