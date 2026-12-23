@@ -4101,26 +4101,6 @@ impl SoundtrackBrief {
     }
 }
 
-fn scene_for<'a>(doc: &'a Document, state: &AgentState, input: &Value) -> Option<&'a Scene> {
-    let wanted = input
-        .get("scene")
-        .or_else(|| input.get("sceneId"))
-        .and_then(Value::as_str)
-        .or_else(|| state.extra.get("focus").and_then(Value::as_str));
-    if let Some(w) = wanted
-        && let Some(found) = doc
-            .scenes
-            .iter()
-            .find(|s| s.id == w || s.name.eq_ignore_ascii_case(w))
-    {
-        return Some(found);
-    }
-    doc.scenes
-        .iter()
-        .find(|s| !s.is_component)
-        .or_else(|| doc.scenes.first())
-}
-
 fn story_for(scene: Option<&Scene>, state: &AgentState) -> StorySpec {
     let Some(scene) = scene else {
         return StorySpec {
@@ -4358,7 +4338,7 @@ pub(crate) async fn handle(
     name: Option<&str>,
     search: &str,
 ) -> Result<ToolResponse, AgentError> {
-    let project_id = crate::look::resolve_project_id(svc, input, caller)?;
+    let project_id = crate::call_target::need_project(svc, input, caller)?;
     let entry = svc
         .store()
         .get_project_readonly(&project_id)
@@ -4389,7 +4369,11 @@ pub(crate) async fn handle(
     }
 
     let state = svc.agent_state().read(&project_id).await?;
-    let scene = scene_for(&doc, &state, input);
+    let codes = crate::refs::assign_codes(&state.codes, &doc, &Default::default());
+    let worked_on = crate::call_target::worked_on_scene(&doc, &state);
+    let scene = Some(crate::call_target::call_scene(
+        &doc, &codes, input, worked_on,
+    )?);
     let story = story_for(scene, &state);
     let spoken = spoken_spans_for(svc, &doc, &state, scene);
     let by_you = caller.channel == "desktop" && caller.approved.is_none();

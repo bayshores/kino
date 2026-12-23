@@ -35,6 +35,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::AgentService;
+use crate::call_target::{call_scene, need_project, worked_on_scene};
 use crate::look_frames::{FRAME_MODES, LookAt, Looked, SEEN_KEY, earlier_look};
 use crate::refs::{RefKind, RefResolver, assign_codes};
 use crate::stage_media::StageMedia;
@@ -73,59 +74,6 @@ pub const LOOK_MODES: [&str; 30] = [
     "heroes",
     "video",
 ];
-
-pub(crate) fn resolve_project_id(
-    svc: &AgentService,
-    input: &Value,
-    caller: &CallerContext,
-) -> Result<String, AgentError> {
-    input
-        .get("project")
-        .or_else(|| input.get("projectId"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-        .or_else(|| caller.project_id.clone())
-        .or_else(|| svc.current_project().read())
-        .ok_or_else(|| {
-            AgentError::InvalidInput(
-                "No project specified and no current project is open.".to_string(),
-            )
-        })
-}
-
-/// The scene asked for by name or code, else the one the agent works on, else the first.
-pub(crate) fn select_scene<'a>(
-    doc: &'a Document,
-    codes: &AgentCodes,
-    state: &AgentState,
-    input: &Value,
-) -> Result<&'a Scene, AgentError> {
-    let asked = ["scene", "sceneId"].iter().find_map(|key| {
-        input[*key]
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-    });
-    let wanted = match asked {
-        Some(raw) => Some(
-            RefResolver::new(doc, codes)
-                .resolve(raw, RefKind::Scene)
-                .map_err(|e| AgentError::NotFound(e.message))?,
-        ),
-        None => state
-            .extra
-            .get("focus")
-            .and_then(Value::as_str)
-            .map(ToString::to_string),
-    };
-    doc.scenes
-        .iter()
-        .find(|scene| Some(&scene.id) == wanted.as_ref())
-        .or_else(|| doc.scenes.first())
-        .ok_or_else(|| AgentError::NotFound("Project has no scenes.".to_string()))
-}
 
 /// Render a list of `(time_secs)` samples using `GpuCompositor`.
 pub(crate) fn render_times(
@@ -947,7 +895,7 @@ pub async fn handle_look(
         )));
     }
 
-    let project_id = resolve_project_id(svc, input, caller)?;
+    let project_id = need_project(svc, input, caller)?;
     let entry = svc
         .store()
         .get_project_readonly(&project_id)
@@ -957,7 +905,7 @@ pub async fn handle_look(
     let rev = entry.revision;
     let state = svc.agent_state().read(&project_id).await?;
     let codes = assign_codes(&state.codes, &doc, &Default::default());
-    let scene = select_scene(&doc, &codes, &state, input)?.clone();
+    let scene = call_scene(&doc, &codes, input, worked_on_scene(&doc, &state))?.clone();
     let data_dir = svc.config().data_dir.clone();
 
     if mode == "proxy" {

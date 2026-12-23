@@ -5,8 +5,8 @@ use crate::BlocksError;
 use crate::formats::RectBox;
 use crate::scene::style::Frame;
 use crate::scene::values::{Fields, Object, object, round, round_to, whole};
-use kino_schema::color::hex_rgba;
 use kino_anim::{EffectParamType, effect_definition};
+use kino_schema::color::hex_rgba;
 use serde_json::{Value, json};
 
 /// How an animation moves through its time.

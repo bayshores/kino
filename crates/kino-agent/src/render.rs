@@ -29,6 +29,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::AgentService;
+use crate::call_target::{call_scene, need_project};
 use crate::check::final_render_blockers;
 use crate::publish::{
     Sources, credits_text, no_credit_line, plays_on_words, publish_line, sources_of,
@@ -64,51 +65,6 @@ pub fn running_progress(job_id: &str) -> Option<ExportProgressSnapshot> {
 
 fn finished_samples() -> &'static Mutex<Vec<FinishedJobSample>> {
     FINISHED_SAMPLES.get_or_init(|| Mutex::new(Vec::new()))
-}
-
-fn resolve_project_id(
-    svc: &AgentService,
-    input: &Value,
-    caller: &CallerContext,
-) -> Result<String, AgentError> {
-    input
-        .get("project")
-        .or_else(|| input.get("projectId"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-        .or_else(|| caller.project_id.clone())
-        .or_else(|| svc.current_project().read())
-        .ok_or_else(|| {
-            AgentError::InvalidInput(
-                "No project specified and no current project is open.".to_string(),
-            )
-        })
-}
-
-fn select_scene<'a>(doc: &'a Document, input: &Value) -> Result<&'a Scene, AgentError> {
-    if let Some(wanted) = input
-        .get("scene")
-        .or_else(|| input.get("sceneId"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        if let Some(s) = doc
-            .scenes
-            .iter()
-            .find(|s| s.id == wanted || s.name.eq_ignore_ascii_case(wanted))
-        {
-            return Ok(s);
-        }
-        return Err(AgentError::NotFound(format!(
-            "Scene \"{wanted}\" not found."
-        )));
-    }
-    doc.scenes
-        .first()
-        .ok_or_else(|| AgentError::NotFound("Project has no scenes.".to_string()))
 }
 
 fn parse_format(input: &Value) -> Result<(ExportOutputFormat, &'static str), AgentError> {
@@ -1964,7 +1920,7 @@ async fn plan_render(
     caller: &CallerContext,
     job_id: Option<&str>,
 ) -> Result<Result<Plan, ToolResponse>, AgentError> {
-    let project_id = resolve_project_id(svc, input, caller)?;
+    let project_id = need_project(svc, input, caller)?;
     let entry = svc
         .store()
         .get_project_readonly(&project_id)
@@ -1972,7 +1928,9 @@ async fn plan_render(
         .ok_or_else(|| AgentError::NotFound(format!("Project \"{project_id}\" not found.")))?;
     let doc = Arc::clone(&entry.document);
     let rev = entry.revision;
-    let scene = select_scene(&doc, input)?.clone();
+    let state = svc.agent_state().read(&project_id).await?;
+    let codes = crate::refs::assign_codes(&state.codes, &doc, &Default::default());
+    let scene = call_scene(&doc, &codes, input, doc.scenes.first())?.clone();
 
     let (format, format_label) = parse_format(input)?;
     let preview_fast = input
@@ -2009,7 +1967,6 @@ async fn plan_render(
 
     // A draft waits for the storyboard too (never asked), for the agent's calls only.
     if !is_film {
-        let state = svc.agent_state().read(&project_id).await?;
         let settings = svc.dashboard_state().settings();
         if let Some(refused) =
             crate::order::refuse_draft_before_board(&state, &settings, caller, &doc)
@@ -2020,7 +1977,6 @@ async fn plan_render(
     // A final render waits for the video's open stops (board, rough, color, sound): never asked,
     // waiting, a redo or a lapsed approval.
     if is_film {
-        let state = svc.agent_state().read(&project_id).await?;
         let settings = svc.dashboard_state().settings();
         // With nobody there, the stops this film was never asked about go on as not seen.
         let passed =

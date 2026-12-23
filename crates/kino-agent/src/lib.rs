@@ -22,6 +22,7 @@ mod board_pace;
 mod borrow_rhythm;
 pub mod brief;
 pub mod brief_save;
+mod call_target;
 mod camera_op;
 pub mod chat;
 pub mod check;

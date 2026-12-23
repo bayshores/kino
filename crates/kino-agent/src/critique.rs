@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::AgentService;
+use crate::call_target::{call_scene, worked_on_scene};
 use crate::check_facts;
 use crate::look::attach_pictures;
 use crate::look_plan::sec;
@@ -1383,7 +1384,7 @@ pub(crate) async fn notes_critique(
     let doc = Arc::clone(&entry.document);
     let state = svc.agent_state().read(project_id).await?;
     let codes = assign_codes(&state.codes, &doc, &Default::default());
-    let scene = crate::look::select_scene(&doc, &codes, &state, input)?.clone();
+    let scene = call_scene(&doc, &codes, input, worked_on_scene(&doc, &state))?.clone();
     let name = scene_name(&scene, &codes);
     let again = format!(
         "Next: look {{mode:\"critique\"{}}}",

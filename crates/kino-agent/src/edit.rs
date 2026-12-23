@@ -15,6 +15,7 @@ use crate::AgentService;
 use crate::blocks_bridge::expand_block_op;
 use crate::board::settle_board;
 use crate::brief::load_brief;
+use crate::call_target::{need_project, worked_on_scene};
 use crate::crew::{ClaimResult, LockMode, changed_parts_documents};
 use crate::doc_ops::expand_doc_op;
 use crate::op_list::{Runner, runner};
@@ -27,26 +28,6 @@ use crate::types::{AgentError, CallerContext, ToolResponse};
 /// How many refused edits are kept, and how large their file may grow: the oldest go first.
 const MAX_REFUSED_KEPT: usize = 32;
 const MAX_REFUSED_BYTES: usize = 2_000_000;
-
-fn resolve_project_id(
-    svc: &AgentService,
-    input: &Value,
-    caller: &CallerContext,
-) -> Result<String, AgentError> {
-    input
-        .get("project")
-        .or_else(|| input.get("projectId"))
-        .and_then(Value::as_str)
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .or_else(|| caller.project_id.clone())
-        .or_else(|| svc.current_project().read())
-        .ok_or_else(|| {
-            AgentError::NotFound(
-                "No open project. Pass project=\"<id>\" or open one first.".to_string(),
-            )
-        })
-}
 
 /// How long a refused edit can be sent again.
 const REFUSED_KEPT_MINUTES: i64 = 30;
@@ -257,7 +238,7 @@ fn check_retry_entry(
     caller: &CallerContext,
 ) -> Result<(), AgentError> {
     let saved_project = entry.get("projectId").and_then(Value::as_str).unwrap_or("");
-    if let Ok(now_project) = resolve_project_id(svc, input, caller)
+    if let Ok(now_project) = need_project(svc, input, caller)
         && !saved_project.is_empty()
         && now_project != saved_project
     {
@@ -1690,7 +1671,7 @@ pub async fn handle_edit(
         input.clone()
     };
 
-    let project_id = resolve_project_id(svc, &effective_input, caller)?;
+    let project_id = need_project(svc, &effective_input, caller)?;
     let effective_input =
         crate::idea_sheet::with_picked_ops(&svc.config().data_dir, &project_id, effective_input);
     let entry = svc
@@ -1757,15 +1738,7 @@ pub async fn handle_edit(
         .or_else(|| effective_input.get("sceneId"))
         .and_then(Value::as_str)
         .and_then(|s| resolver.resolve(s, RefKind::Scene).ok())
-        .or_else(|| {
-            state
-                .extra
-                .get("focus")
-                .and_then(Value::as_str)
-                .filter(|fid| entry.document.scenes.iter().any(|s| s.id == *fid))
-                .map(String::from)
-        })
-        .or_else(|| crate::scene_ops::default_scene(&entry.document).map(|s| s.id.clone()))
+        .or_else(|| worked_on_scene(&entry.document, &state).map(|s| s.id.clone()))
         .unwrap_or_default();
 
     crate::reach_ops::read_sources(svc, &entry.document, &mut normalized_raw_ops).await;
