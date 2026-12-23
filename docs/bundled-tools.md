@@ -63,7 +63,7 @@ The pinned source set is recorded in [macos-tools.json](../scripts/macos-tools.j
 
 ## Native macOS Swift helpers
 
-All six first-party Swift helpers live in `crates/kino-platform/swift/` and are compiled by both
+All seven first-party Swift helpers live in `crates/kino-platform/swift/` and are compiled by both
 `scripts/build-macos-tools.sh` and `scripts/package-macos-app.sh` (or on demand in a checkout when
 `swiftc` is installed):
 
@@ -78,6 +78,9 @@ All six first-party Swift helpers live in `crates/kino-platform/swift/` and are 
 - **`kino-recorder`** ([kino-recorder.swift](../crates/kino-platform/swift/kino-recorder.swift)):
   ScreenCaptureKit screen recording without the pointer, logging pointer/click/key metadata.
   `watch` also puts a small live copy of the picture in shared memory (960 px, up to 30 fps).
+- **`kino-browser`** ([kino-browser.swift](../crates/kino-platform/swift/kino-browser.swift)):
+  A web page in a window behind all others, which kino clicks, types and scrolls in while
+  `kino-recorder` films it (macOS 14+). It never uses the real pointer or keyboard.
 - **`kino-script-host`** ([kino-script-host.swift](../crates/kino-platform/swift/kino-script-host.swift)):
   Sandboxed `WKWebView` frame renderer for script, Three.js 3D, and Rive layers (macOS 14+).
 

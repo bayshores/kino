@@ -1,12 +1,13 @@
 //! `kino-platform`: cross-platform platform traits and production macOS native implementations
 //! for hardware video surface playback (`AVQueuePlayer` / `AVPlayer` / `CVPixelBuffer` -> GPUI
 //! `surface()`), accessibility and display monitoring, the isolated `WKWebView` script and `.riv`
-//! host client, the five bundled macOS Swift helpers, desktop shell integrations, Sparkle 2
+//! host client, the six bundled macOS Swift helpers, desktop shell integrations, Sparkle 2
 //! consent-first updater state management, and bundled dashboard font registration.
 
 use thiserror::Error;
 
 pub mod a11y;
+pub mod browser;
 pub mod fonts;
 pub mod haptics;
 pub mod helpers;
@@ -16,6 +17,7 @@ pub mod notify;
 pub mod optical_flow;
 pub mod permissions;
 pub mod script_host;
+mod serve_session;
 pub mod shell;
 pub mod update_package;
 pub mod updater;
@@ -56,6 +58,7 @@ pub use a11y::{
     DisplayAccessibilityMonitor, DisplayAccessibilityState, LiveRegionElement, PresenceAnnouncer,
     post_voiceover_announcement, read_display_accessibility, sync_gpui_reduce_motion,
 };
+pub use browser::BrowserHelper;
 pub use fonts::{DashboardFonts, LoadedFontsReport, register_bundled_fonts, register_font_bytes};
 pub use haptics::{Tap, disable_taps, set_taps_wanted, tap};
 pub use helpers::{
