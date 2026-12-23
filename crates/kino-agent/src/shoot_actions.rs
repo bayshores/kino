@@ -26,8 +26,6 @@ const MOST_ACTIONS: usize = 40;
 const MOST_TEXT: usize = 2000;
 /// The longest wait one action may ask for.
 const LONGEST_WAIT_MS: f64 = 10_000.0;
-/// A pause longer than this ends the actions, so that the agent's call does not hang.
-const LONGEST_PAUSE: Duration = Duration::from_secs(120);
 /// Characters of a page's names in one answer.
 const PAGE_CHARS: usize = 3000;
 /// Inbox lines kino writes itself. Every other line is the person's, and ends the actions.
@@ -81,12 +79,14 @@ impl Call {
                 }
                 return Ok(wants);
             }
-            if since.is_none()
-                && let Some(film) = film
-            {
-                recorder.hold_film(&self.svc, film, true).await?;
+            if since.is_none() {
+                self.svc.show_shoot(|screen| screen.nobody_waits = false);
+                if let Some(film) = film {
+                    recorder.hold_film(&self.svc, film, true).await?;
+                }
             }
-            if since.get_or_insert_with(Instant::now).elapsed() > LONGEST_PAUSE {
+            if since.get_or_insert_with(Instant::now).elapsed() > self.svc.longest_pause() {
+                self.svc.show_shoot(|screen| screen.nobody_waits = true);
                 return Ok(Some(Pause::Film));
             }
             tokio::time::sleep(Duration::from_millis(100)).await;

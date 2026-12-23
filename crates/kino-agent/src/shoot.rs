@@ -73,6 +73,8 @@ struct Setup {
     helper: Option<PathBuf>,
     /// How long a clip stays still before the first action and after the last.
     hold: Duration,
+    /// A pause longer than this ends the actions, so that the agent's call does not hang.
+    longest_pause: Duration,
 }
 
 impl Default for Setup {
@@ -80,6 +82,7 @@ impl Default for Setup {
         Self {
             helper: None,
             hold: Duration::from_secs(1),
+            longest_pause: Duration::from_secs(120),
         }
     }
 }
@@ -249,8 +252,31 @@ async fn notice_closed_window(svc: AgentService, browser: Arc<BrowserHelper>) {
                     }
                 });
             }
-            Err(_) => return,
+            Err(_) if browser.is_open().await => {}
+            Err(_) => return browser_quit(&svc, &browser).await,
         }
+    }
+}
+
+/// kino's browser quit while the person signed in. A step that waits for them ends the shoot
+/// itself; with none, this does, and the agent's next answer says so.
+async fn browser_quit(svc: &AgentService, browser: &Arc<BrowserHelper>) {
+    let mut open = svc.shoots().open.clone().lock_owned().await;
+    let Some(shoot) = open.take_if(|shoot| Arc::ptr_eq(&shoot.page.browser, browser)) else {
+        return;
+    };
+    let project = shoot.project.clone();
+    let told = shoot.wrap(svc).await.text;
+    let line = crate::notes::inbox_entry(
+        "stop",
+        format!(
+            "kino's browser quit while the person signed in, and the shoot ended with it. Start again with step shoot. {told}"
+        ),
+    );
+    let state = svc.agent_state();
+    let saved = state.update(&project, |state| state.inbox.push(line)).await;
+    if let Err(error) = saved {
+        eprintln!("kino: the agent was not told that kino's browser quit: {error}");
     }
 }
 
@@ -387,6 +413,7 @@ async fn begin(call: &Call, options: &Value, open: &mut Open) -> Result<ToolResp
         done: (0, 0),
         seconds: 0,
         held: false,
+        nobody_waits: false,
         clips: clips_shown(&shoot.clips),
         doing: format!("Opening {site}"),
         hand: ShootHand {
@@ -548,6 +575,13 @@ async fn end_when_silent(svc: AgentService, id: String) {
     }
 }
 
+impl AgentService {
+    pub(crate) fn longest_pause(&self) -> Duration {
+        let setup = self.shoots().setup.lock().expect("shoot setup");
+        setup.longest_pause
+    }
+}
+
 impl Shoots {
     /// Uses this helper, and no still moments at the ends of a clip.
     #[cfg(test)]
@@ -556,6 +590,7 @@ impl Shoots {
         *self.setup.lock().unwrap() = Setup {
             helper: Some(helper),
             hold,
+            ..Setup::default()
         };
     }
 

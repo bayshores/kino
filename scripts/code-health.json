@@ -547,7 +547,7 @@
   "crates/kino-ui/src/shell.rs::handle_settings_event": 400,
   "crates/kino-ui/src/shell.rs::handle_stage_event": 500,
   "crates/kino-ui/src/shell.rs::handle_timeline_event": 500,
-  "crates/kino-ui/src/shell.rs::on_key_down": 600,
+  "crates/kino-ui/src/shell.rs::on_key_down": 500,
   "crates/kino-ui/src/shell.rs::render": 800,
   "crates/kino-ui/src/shell_layout.rs::render_wide_stage": 300,
   "crates/kino-ui/src/shell_pages.rs::page_move_layer": 300,

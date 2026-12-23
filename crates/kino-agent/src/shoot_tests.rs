@@ -23,6 +23,7 @@ while IFS= read -r line; do
   rest='"hidden":{"hidden":0,"offscreen":0,"covered":0},"closedFrames":[],"scroll":{"y":0,"height":800,"view":800}'
   case "$line" in
     *'"method":"signIn"'*)
+      [ -e 'QUITS' ] && rm 'QUITS' && exit 0
       case "$line" in *'"on":true'*) touch 'SIGNS' ;; *'"on":false'*) rm -f 'SIGNS' ;; esac
       on=false; [ -e 'SIGNS' ] && on=true
       echo '{"id":'$id',"result":{"on":'$on'}}'; continue ;;
@@ -59,6 +60,7 @@ done
     let script = (script.replace("LOG", &log))
         .replace("PRESSES", &presses)
         .replace("SIGNS", &signs)
+        .replace("QUITS", &dir.join("quits").display().to_string())
         .replace("ELSEWHERE", &dir.join("elsewhere").display().to_string());
     std::fs::write(&helper, script).unwrap();
     std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -586,6 +588,24 @@ async fn the_buttons_steer_a_take() {
     assert_eq!(shown().wish, Some(ShootWish::Pause));
     press(ShootButton::GoOn).await.unwrap();
 
+    // A pause that outlasts the step: Go on has nobody waiting for it, and the app can tell.
+    let shoots = set.svc.shoots();
+    let longest = |time| shoots.setup.lock().unwrap().longest_pause = time;
+    longest(Duration::ZERO);
+    press(ShootButton::Pause).await.unwrap();
+    let paused = set
+        .send(json!({ "step": "do", "actions": [{ "wait": "slow" }] }))
+        .await;
+    assert!(
+        paused.text.contains("paused the recording"),
+        "{}",
+        paused.text
+    );
+    assert!(shown().nobody_waits);
+    press(ShootButton::GoOn).await.unwrap();
+    assert!(!shown().nobody_waits);
+    longest(Duration::from_secs(120));
+
     let films = set.films() + 1;
     let (stopped, ()) = tokio::join!(set.send(take), async {
         until(&|| set.films() == films && shown().now == ShootNow::Filming).await;
@@ -676,6 +696,17 @@ async fn a_sign_in_waits_for_the_person() {
         "{}",
         seen.text
     );
+
+    // kino's browser quits while they sign in and no step waits: the shoot ends, and the agent
+    // hears why.
+    set.svc
+        .show_shoot(|screen| screen.now = ShootNow::SigningIn);
+    let browser = shoots.browser.lock().unwrap().clone().unwrap();
+    std::fs::write(set.ws.dir.join("quits"), "").unwrap();
+    notice_closed_window(set.svc.clone(), browser).await;
+    assert!(set.svc.shoot_screen().is_none());
+    let next = set.send(json!({ "step": "status" })).await;
+    assert!(next.text.contains("browser quit"), "{}", next.text);
 }
 
 #[tokio::test]

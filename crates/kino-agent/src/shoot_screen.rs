@@ -70,6 +70,8 @@ pub struct ShootScreen {
     pub seconds: u64,
     /// The camera stands still: a pause began.
     pub held: bool,
+    /// The pause outlasted the agent's step, so no step waits for Go on.
+    pub nobody_waits: bool,
     pub clips: Vec<ShootClip>,
     /// "Clicking “Export”". The page can have written the name in it.
     pub doing: String,
@@ -95,13 +97,17 @@ pub(crate) fn clips_shown(clips: &[Clip]) -> Vec<ShootClip> {
 impl AgentService {
     /// The shoot that is open now, for the app.
     pub fn shoot_screen(&self) -> Option<ShootScreen> {
-        let mut screen = (self.shoots().screen.lock().expect("shoot screen")).clone()?;
-        if screen.now == ShootNow::Filming {
-            let recording = self.recorder().snapshot();
+        let mut shown = self.shoots().screen.lock().expect("shoot screen");
+        let screen = shown.as_mut()?;
+        // A busy recorder says nothing, and the clock keeps what it showed.
+        if screen.now == ShootNow::Filming
+            && let Some(recording) = self.recorder().try_snapshot()
+            && recording.active
+        {
             screen.seconds = recording.elapsed_secs;
             screen.held = recording.paused;
         }
-        Some(screen)
+        Some(screen.clone())
     }
 
     /// What the person asked for on the screen before still counts on the new one.
@@ -135,6 +141,16 @@ impl AgentService {
     /// Whether kino's browser is in front of the person now, to sign in.
     pub(crate) fn person_signs_in(&self) -> bool {
         (self.shoot_screen()).is_some_and(|screen| screen.now == ShootNow::SigningIn)
+    }
+
+    /// Refuses an agent's recording while the person signs in.
+    pub(crate) fn may_record(&self) -> Result<(), AgentError> {
+        if self.person_signs_in() {
+            return Err(AgentError::Locked(
+                "The person is signing in, in kino's browser, and a recording could film what they type. Wait until they are done, then send this again.".into(),
+            ));
+        }
+        Ok(())
     }
 
     pub(crate) fn shoot_wish(&self) -> Option<ShootWish> {
@@ -175,6 +191,7 @@ impl AgentService {
             // A stop stays a stop.
             if !too_late && screen.wish != Some(ShootWish::Stop) {
                 screen.wish = wish;
+                screen.nobody_waits &= wish.is_some();
             }
         });
         if too_late {

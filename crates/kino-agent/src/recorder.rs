@@ -243,10 +243,12 @@ impl Recorder {
     /// Non-blocking snapshot of the recorder state for the UI. Returns the idle default if a
     /// recorder step holds the lock briefly.
     pub fn snapshot(&self) -> RecordingSnapshot {
-        self.state
-            .try_lock()
-            .map(|state| state.snapshot())
-            .unwrap_or_default()
+        self.try_snapshot().unwrap_or_default()
+    }
+
+    /// The same, and `None` while a recorder step holds the lock.
+    pub(crate) fn try_snapshot(&self) -> Option<RecordingSnapshot> {
+        (self.state.try_lock().ok()).map(|state| state.snapshot())
     }
 
     /// Turns the live picture of what is being filmed on or off (off at first). It works during a
@@ -520,6 +522,10 @@ impl Recorder {
         }
         let mut guard = self.state.lock().await;
         let state = &mut *guard;
+        // A sign-in marks itself first and then looks for a recording, under this same lock.
+        if !by_person && matches!(name, "start" | "resume") {
+            svc.may_record()?;
+        }
         self.finish_if_stopped(state, svc).await;
         match name {
             "permissions" => {

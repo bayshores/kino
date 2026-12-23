@@ -12,7 +12,7 @@ use kino_agent::shoot_screen::{ShootButton, ShootHand, ShootNow, ShootScreen, Sh
 
 use super::light::film_shadow;
 use super::{ChatSendIntent, KinoWorkspaceView, bgra_to_render_image};
-use crate::live_bridge::LiveDesktopBridge;
+use crate::live_bridge::{LiveDesktopBridge, UiCommand};
 use crate::motion::{MotionSpec, SoftValue, now, since};
 use crate::stage_shoot::{PagePart, Pointer, Strip, UnderPart};
 use crate::theme::KinoTheme;
@@ -23,6 +23,22 @@ const WORDS_STEP: Duration = Duration::from_millis(120);
 const DISSOLVE: Duration = Duration::from_millis(300);
 /// Width of the picture in a clip's strip.
 const STRIP_W: u32 = 480;
+
+/// Keeps the live picture on, and turns it off when it goes, also with a closed window.
+struct Watch(LiveDesktopBridge);
+
+impl Watch {
+    fn new(bridge: LiveDesktopBridge) -> Self {
+        bridge.watch_filming(true);
+        Self(bridge)
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        self.0.watch_filming(false);
+    }
+}
 
 /// What the window keeps while kino films.
 pub(super) struct ShootView {
@@ -47,7 +63,8 @@ pub(super) struct ShootView {
     first: Option<Arc<RenderImage>>,
     strips: Vec<(String, Option<Arc<RenderImage>>)>,
     strip_job: Option<Task<()>>,
-    watching: bool,
+    /// The live picture is on.
+    watching: Option<Watch>,
     task: Option<Task<()>>,
     look_job: Option<Task<()>>,
     in_sight: Option<Subscription>,
@@ -69,7 +86,7 @@ impl ShootView {
             first: None,
             strips: Vec::new(),
             strip_job: None,
-            watching: false,
+            watching: None,
             task: None,
             look_job: None,
             in_sight: None,
@@ -116,7 +133,7 @@ fn glide(share: f64) -> f64 {
 impl KinoWorkspaceView {
     /// Whether the filmed page is what the person looks at.
     pub(super) fn films_here(&self) -> bool {
-        self.state.films_on_stage() && self.video_on_screen()
+        self.state.films_on_stage()
     }
 
     /// Starts and ends the live picture. Called on every draw of the window.
@@ -136,6 +153,8 @@ impl KinoWorkspaceView {
             self.comment_on_frame = false;
             self.state.pointed_range = None;
             self.state.pointed_spot = None;
+            // Its question is about the video that is out of sight now.
+            self.state.voice.inline_confirm_prompt = None;
         }
         self.shoot.shown.set(if films { 1.0 } else { 0.0 }, at);
         self.follow_shoot(cx);
@@ -162,7 +181,7 @@ impl KinoWorkspaceView {
             // The subscription stays with the window.
             self.shoot = ShootView {
                 in_sight: self.shoot.in_sight.take(),
-                watching: self.shoot.watching,
+                watching: self.shoot.watching.take(),
                 ..ShootView::new(false)
             };
         }
@@ -172,20 +191,29 @@ impl KinoWorkspaceView {
         };
         if films && self.shoot.in_sight.is_none() {
             let view = cx.weak_entity();
-            let seen = window.observe_window_visibility(move |_, _, cx| {
-                let _ = view.update(cx, |_, cx| cx.notify());
+            let seen = window.observe_window_visibility(move |_, window, cx| {
+                let _ = view.update(cx, |view, cx| {
+                    // A hidden window draws no more, so this cannot wait for its next draw.
+                    if !window.is_visible() {
+                        view.shoot.watching = None;
+                        view.shoot.task = None;
+                    }
+                    cx.notify();
+                });
             });
             self.shoot.in_sight = Some(seen);
         }
         // Nobody sees the picture of a hidden window, so the recorder makes none.
         let seen = films && window.is_visible();
-        if seen != self.shoot.watching {
-            self.shoot.watching = seen;
-            bridge.watch_filming(seen);
-        }
         if !seen {
+            self.shoot.watching = None;
             self.shoot.task = None;
-        } else if self.shoot.task.is_none() {
+            return;
+        }
+        if self.shoot.watching.is_none() {
+            self.shoot.watching = Some(Watch::new(bridge.clone()));
+        }
+        if self.shoot.task.is_none() {
             self.shoot.task = Some(ask_for_pictures(bridge, cx));
         }
     }
@@ -295,6 +323,8 @@ impl KinoWorkspaceView {
     ) {
         if self.state.filming != screen {
             self.state.filming = screen;
+            // A new clip forgets the pictures of the one before, and only then gets its own.
+            self.follow_shoot(cx);
             cx.notify();
         }
         let now = self.state.filming.as_ref().map(|screen| screen.now);
@@ -313,9 +343,8 @@ impl KinoWorkspaceView {
             return;
         };
         if button == ShootButton::Again && screen.now != ShootNow::Filming {
-            // The clip is saved already: its agent films it anew.
-            let filmed = |name: &String| screen.clips.iter().any(|clip| clip.name == *name);
-            if let Some(name) = self.shoot.last_clip.clone().filter(filmed) {
+            // The camera is off already: the agent films the clip anew.
+            if let Some(name) = self.shoot.last_clip.clone() {
                 let words = format!("Film the clip \u{201c}{name}\u{201d} again.");
                 self.send_note(super::Note::new(words, None), ChatSendIntent::Steer);
             }
@@ -328,8 +357,22 @@ impl KinoWorkspaceView {
             ShootButton::Stop => Some(ShootWish::Stop),
             ShootButton::GoOn | ShootButton::SignedIn => None,
         };
+        let nobody_waits = std::mem::take(&mut screen.nobody_waits);
         if let Some(bridge) = &self.live_bridge {
             bridge.steer_shoot(button);
+        }
+        if button != ShootButton::GoOn {
+            screen.nobody_waits = nobody_waits;
+            return;
+        }
+        if self.state.held {
+            // The person holds the whole video, and the camera with it.
+            self.state.held = false;
+            self.send_bridge_cmd(UiCommand::ToggleHold { held: false });
+        }
+        if nobody_waits {
+            let words = "Go on filming.".to_string();
+            self.send_note(super::Note::new(words, None), ChatSendIntent::Steer);
         }
     }
 
@@ -440,6 +483,7 @@ impl KinoWorkspaceView {
             screen: screen.clone(),
             strips,
             asks: self.state.asks_in_panel(),
+            held: self.state.held,
             again: self.shoot.last_clip.is_some(),
         };
         Some(crate::stage_shoot::under(
@@ -512,5 +556,53 @@ mod tests {
         let pause = cx.debug_bounds("shoot-pause").expect("the Pause button");
         cx.simulate_click(pause.center(), gpui::Modifiers::none());
         assert_eq!(wish(cx), (Some(ShootWish::Pause), false));
+
+        // No key and no media key reaches the video that is out of sight.
+        view.update_in(cx, |view, _, cx| {
+            view.handle_media_key(kino_platform::MediaKeyAction::Play, cx);
+        });
+        let before = view.read_with(cx, |view, _| view.state.layers.clone());
+        cx.simulate_keystrokes("cmd-a backspace e n s cmd-z");
+        view.read_with(cx, |view, _| {
+            assert!(!view.state.playing);
+            assert!(view.state.layers == before);
+            assert_eq!(view.state.overlay, crate::state::OverlayState::None);
+            assert_eq!(view.state.voice.inline_confirm_prompt, None);
+        });
+
+        // Held with H, Go on is the way out. So it is after a pause no step waits for.
+        cx.simulate_keystrokes("h");
+        view.update(cx, |view, cx| {
+            assert!(view.state.held);
+            let shoot = view.state.filming.as_mut().expect("a shoot");
+            shoot.nobody_waits = true;
+            view.steer_shoot(kino_agent::shoot_screen::ShootButton::GoOn);
+            let shoot = view.state.filming.as_ref().expect("a shoot");
+            assert!(!view.state.held && !shoot.nobody_waits && shoot.wish.is_none());
+            cx.notify();
+        });
+    }
+
+    /// The first live picture of a clip stays the clip's own on the next draw, and an older
+    /// clip's never does.
+    #[gpui::test]
+    fn a_new_clip_keeps_its_first_picture(cx: &mut gpui::TestAppContext) {
+        let state = crate::fixtures::fixture("filming").expect("the fixture");
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            KinoWorkspaceView::with_exact_state(state, BundledFonts::default(), None, cx)
+        });
+        view.update(cx, |view, cx| {
+            let picture = || crate::shell::bgra_to_render_image(1, 1, vec![0, 0, 0, 255]);
+            let mut screen = view.state.filming.clone().expect("a shoot");
+            view.take_shoot(Some(screen.clone()), picture(), cx);
+            let old = view.shoot.first.clone().expect("the first picture").id;
+            screen.clip = Some("Download button".into());
+            view.take_shoot(Some(screen), picture(), cx);
+            let first = view.shoot.first.clone().expect("the new clip's").id;
+            assert_ne!(first, old);
+            view.follow_shoot(cx);
+            let kept = view.shoot.first.as_ref().map(|image| image.id);
+            assert_eq!(kept, Some(first));
+        });
     }
 }

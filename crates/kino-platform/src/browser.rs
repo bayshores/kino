@@ -243,13 +243,20 @@ impl BrowserHelper {
     /// On: the page comes to the front for the person alone, and every other call is refused. Off:
     /// it goes back behind all windows.
     pub async fn sign_in(&self, on: bool) -> Result<(), PlatformError> {
-        let params = json!({ "on": on });
-        self.session.call("signIn", params, None).await.map(drop)
+        self.about_sign_in(json!({ "on": on })).await.map(drop)
+    }
+
+    /// Never starts the helper again: a new one has no page, and would say that the person is done.
+    async fn about_sign_in(&self, params: Value) -> Result<Value, PlatformError> {
+        if !self.is_open().await {
+            return Err(PlatformError::Platform("kino's browser quit".into()));
+        }
+        self.session.call("signIn", params, None).await
     }
 
     /// Whether the person still has the page. Closing its window ends that too.
     pub async fn signs_in(&self) -> Result<bool, PlatformError> {
-        let answer = self.session.call("signIn", json!({}), None).await?;
+        let answer = self.about_sign_in(json!({})).await?;
         Ok(answer["on"] == true)
     }
 

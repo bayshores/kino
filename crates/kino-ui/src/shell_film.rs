@@ -97,7 +97,8 @@ pub(super) fn film_grown(state: &AppState) -> bool {
 /// The running render that takes the timeline's place: a final one, or one the person started.
 fn saves_here(state: &AppState) -> Option<&ActiveRender> {
     let render = state.voice.active_render.as_ref()?;
-    (render.takes_stage && state.stage_shows_video()).then_some(render)
+    let shows = state.stage_shows_video() && !state.films_on_stage();
+    (render.takes_stage && shows).then_some(render)
 }
 
 impl KinoWorkspaceView {

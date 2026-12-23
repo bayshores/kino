@@ -176,6 +176,7 @@ impl Shoot {
             screen.now = ShootNow::Filming;
             screen.clip = Some(name.into());
             screen.done = (0, filmed.len());
+            (screen.seconds, screen.held) = (0, false);
             // What it did last was still with the camera off.
             screen.doing.clear();
             screen.aim = None;

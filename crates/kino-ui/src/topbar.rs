@@ -11,7 +11,7 @@ use gpui::{AnyElement, App, Div, Window, div, prelude::*, px, relative};
 
 use crate::cinema::{ButtonSize, button};
 use crate::motion::{presence_keep, presence_w, tween};
-use crate::state::{ActiveRender, AppScreen, AppState, OverlayState, StageMode};
+use crate::state::{ActiveRender, AppScreen, AppState, FilmedVideo, OverlayState, StageMode};
 use crate::theme::{Geometry, KinoTheme};
 use crate::ui_rules::{ControlRole, claim_control};
 
@@ -19,6 +19,8 @@ use crate::ui_rules::{ControlRole, claim_control};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TopbarEvent {
     GoYourVideo,
+    /// Opens the video kino films a web page for.
+    ShowFilming,
     /// Always the Home screen, with its row of projects shut.
     GoHome,
     /// Opens and closes the menu under the project's title.
@@ -82,6 +84,8 @@ where
         return row;
     }
 
+    row = row.child(filming_button(state, theme, on_event.clone()));
+
     let recording = state.recorder_snapshot.active || state.recording;
     if recording {
         let on_rec = on_event.clone();
@@ -112,6 +116,31 @@ where
 
     claim_control(ControlRole::ExportVideo, "topbar-render");
     row.child(export_button(state, theme, on_event))
+}
+
+/// While kino films for a video that is out of sight, the way there.
+fn filming_button<F>(state: &AppState, theme: &KinoTheme, on_event: F) -> AnyElement
+where
+    F: Fn(TopbarEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let words = |filmed: &FilmedVideo| match filmed.signs_in {
+        true => "Waiting for your sign-in",
+        false => "Filming",
+    };
+    let words = state.films_out_of_sight().map(words);
+    let theme = *theme;
+    presence_keep("topbar-filming-in", words, move |words, t| {
+        let on_event = on_event.clone();
+        let show = button("topbar-filming", words, &theme)
+            .lit(0.62)
+            .spoken(format!("{words}. Show it"))
+            .on_click(move |_, window, cx| on_event(TopbarEvent::ShowFilming, window, cx));
+        div()
+            .debug_selector(|| "topbar-filming".into())
+            .opacity(t)
+            .child(show)
+    })
+    .into_any_element()
 }
 
 /// How many things wait for the person.
@@ -308,7 +337,10 @@ where
             move |render, t| render_export_progress(&render, &strip_theme, on_render).opacity(t),
         ));
     }
-    if !on_home || from_video {
+    right = right.child(filming_button(state, theme, on_event.clone()));
+    let filmed = state.films_out_of_sight();
+    let leads_back = filmed.is_some_and(|filmed| filmed.project == state.project.id);
+    if (!on_home || from_video) && !leads_back {
         let on_back = on_event.clone();
         right = right.child(
             button("topbar-your-video", "Back to video", theme)

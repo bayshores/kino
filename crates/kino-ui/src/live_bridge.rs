@@ -54,13 +54,13 @@ use crate::notices::{NoticeChange, NoticeSource, NoticeStep, NoticeView, Notices
 use crate::state::{
     ActiveRender, ActivityTurn, AppState, CREW_RECENT_SHOWN, ChatMessage, CheckSeverity,
     CrewCallChip, CrewMember, DecisionKind, DecisionOption, DecisionPayload, DecisionTarget,
-    DockLayout, FoundRef, InspectedFrame, InstalledStagePack, LayerKind, MaterialNeed, MediaItem,
-    NeedOption, NeedsItem, NoteFile, NoteRow, NoteStatus, NotesView, OpenVideo, PinnedStageNote,
-    PlanProgress, PlanStepItem, ProjectMeta, QualityCheck, QueuedChatItem, REACTION_MARK_LAG_SECS,
-    ReactionKind, ReactionMark, RenderRecord, SavedRefView, SceneSummary, SettingsState,
-    ShareLinkItem, StageBackgroundMode, StageMode, StageMotionMode, StopCheckpoint, StoppedEdit,
-    StoryboardShot, StudyingView, TimelineLayer, ToolCallItem, ViewerComment, VoiceState, WorkStep,
-    approval_mode_name, format_moment, format_short_time,
+    DockLayout, FilmedVideo, FoundRef, InspectedFrame, InstalledStagePack, LayerKind, MaterialNeed,
+    MediaItem, NeedOption, NeedsItem, NoteFile, NoteRow, NoteStatus, NotesView, OpenVideo,
+    PinnedStageNote, PlanProgress, PlanStepItem, ProjectMeta, QualityCheck, QueuedChatItem,
+    REACTION_MARK_LAG_SECS, ReactionKind, ReactionMark, RenderRecord, SavedRefView, SceneSummary,
+    SettingsState, ShareLinkItem, StageBackgroundMode, StageMode, StageMotionMode, StopCheckpoint,
+    StoppedEdit, StoryboardShot, StudyingView, TimelineLayer, ToolCallItem, ViewerComment,
+    VoiceState, WorkStep, approval_mode_name, format_moment, format_short_time,
 };
 use crate::theme::{ThemeMode, ThemePreference};
 
@@ -517,6 +517,11 @@ impl WorkspaceSyncPayload {
         state.projects = self.projects.clone();
         state.held = self.held;
         state.approval_mode = self.approval_mode;
+        let filmed = |screen: &kino_agent::shoot_screen::ShootScreen| FilmedVideo {
+            project: screen.project.clone(),
+            signs_in: screen.now == kino_agent::shoot_screen::ShootNow::SigningIn,
+        };
+        state.filmed_video = self.filming.as_ref().map(filmed);
         state.agent_missing = self.agent_missing.clone();
         // A clip kino films of a page is the filming screen's, not the recorder's.
         let own = !self.recording_snapshot.take;
@@ -586,7 +591,8 @@ impl WorkspaceSyncPayload {
                 .collect();
 
             state.project = proj.clone();
-            state.filming = self.filming.clone();
+            let shoot = self.filming.clone();
+            state.filming = shoot.filter(|screen| screen.project == proj.id);
             state.layers = self.layers.clone();
             state.spoken = self.spoken.clone();
             state.held_parts = self.held_parts.clone();
@@ -3238,13 +3244,10 @@ async fn build_workspace_snapshot_inner(
         apply_update_state(&mut synced_settings, &updater.state());
     }
 
-    let filming = (service.shoot_screen()).filter(|screen| {
-        (active_project.as_ref()).is_some_and(|open: &ProjectMeta| open.id == screen.project)
-    });
     let payload = WorkspaceSyncPayload {
         projects,
         active_project,
-        filming,
+        filming: service.shoot_screen(),
         layers,
         spoken,
         held_parts,
@@ -6705,6 +6708,21 @@ mod tests {
         films.recording_snapshot.take = true;
         films.apply_to(&mut state);
         assert!(!state.recording && !state.recorder_snapshot.active);
+
+        // A shoot shows on its own video, and any other screen has a way to it.
+        let other = crate::fixtures::fixture("filming").expect("the fixture");
+        films.filming = other.filming.clone();
+        let shoot = films.filming.as_mut().expect("a shoot");
+        shoot.project = "another".into();
+        films.apply_to(&mut state);
+        assert!(state.filming.is_none() && state.films_out_of_sight().is_some());
+        let open = state.project.id.clone();
+        films.filming.as_mut().expect("a shoot").project = open;
+        films.apply_to(&mut state);
+        assert!(state.films_on_stage() && state.films_out_of_sight().is_none());
+        films.filming = None;
+        films.apply_to(&mut state);
+        assert!(state.films_out_of_sight().is_none());
         assert!(state.layers[2].selected);
         assert!(!state.layers[0].selected);
         assert!(state.storyboard[1].selected);

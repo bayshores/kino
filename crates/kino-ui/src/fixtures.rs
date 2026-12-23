@@ -19,9 +19,10 @@ use crate::lanes::LaneBlock;
 use crate::shell::KinoWorkspaceView;
 use crate::state::{
     ActiveRender, AppScreen, AppState, ChatMessage, CrewMember, DecisionKind, DecisionOption,
-    DecisionPayload, DockLayout, DrawerTab, FoundRef, LayerKind, OverlayState, PlanProgress,
-    ProjectMeta, RecorderTargetMode, RecorderTargetOption, RenderDoneCard, RenderFailedCard,
-    SceneSummary, SettingsSection, StageMode, StoryboardShot, TimelineLayer, VoiceState,
+    DecisionPayload, DockLayout, DrawerTab, FilmedVideo, FoundRef, LayerKind, OverlayState,
+    PlanProgress, ProjectMeta, RecorderTargetMode, RecorderTargetOption, RenderDoneCard,
+    RenderFailedCard, SceneSummary, SettingsSection, StageMode, StoryboardShot, TimelineLayer,
+    VoiceState,
 };
 
 /// The states that follow the design pictures, in the order a session reaches them.
@@ -49,6 +50,8 @@ pub const DESIGN_FIXTURES: &[&str] = &[
     "filming",
     "filming-ready",
     "filming-sign-in",
+    "filming-from-home",
+    "filming-elsewhere",
 ];
 
 /// The older general states.
@@ -204,7 +207,25 @@ pub fn fixture(name: &str) -> Result<AppState, String> {
         "filming" => filming(ShootNow::Filming),
         "filming-ready" => filming(ShootNow::GettingReady),
         "filming-sign-in" => filming(ShootNow::SigningIn),
+        "filming-from-home" => {
+            let mut s = base("new");
+            s.filmed_video = filmed_video(true);
+            s
+        }
+        "filming-elsewhere" => {
+            let mut s = godspeed();
+            s.filmed_video = filmed_video(false);
+            s
+        }
         _ => base(name),
+    })
+}
+
+/// A shoot for a video that is not the open one.
+fn filmed_video(signs_in: bool) -> Option<FilmedVideo> {
+    Some(FilmedVideo {
+        project: "another".into(),
+        signs_in,
     })
 }
 
@@ -233,6 +254,7 @@ fn filming(now: ShootNow) -> AppState {
         done: if runs { (2, 3) } else { (0, 0) },
         seconds: 16,
         held: false,
+        nobody_waits: false,
         clips: vec![
             clip("Home page", Some(6.2)),
             clip("Down to the questions", Some(5.8)),

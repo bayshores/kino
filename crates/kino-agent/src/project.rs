@@ -501,10 +501,8 @@ async fn action_record(
         return crate::shoot::step(svc, caller, input, step, project).await;
     }
     let films = options["step"] == "start" || options["step"] == "resume";
-    if films && crate::approvals::is_gated(caller) && svc.person_signs_in() {
-        return Err(AgentError::Locked(
-            "The person is signing in, in kino's browser, and a recording could film what they type. Wait until they are done, then send this again.".into(),
-        ));
+    if films {
+        svc.may_record()?;
     }
     if options["step"] == "start" {
         let asked =

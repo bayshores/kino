@@ -62,6 +62,8 @@ pub struct UnderPart {
     pub strips: Vec<Strip>,
     /// The panel asks the person something.
     pub asks: bool,
+    /// The person holds the whole video, and the camera with it.
+    pub held: bool,
     /// There is a clip that can be filmed again.
     pub again: bool,
 }
@@ -239,6 +241,7 @@ fn head(part: &UnderPart) -> &'static str {
     match (screen.now, screen.wish) {
         (ShootNow::Filming, Some(ShootWish::Pause)) if !screen.held => "Pausing",
         (_, Some(ShootWish::Pause)) => "Paused",
+        _ if part.held => "Paused",
         (ShootNow::Filming, _) => "Filming",
         _ => "Getting ready",
     }
@@ -318,7 +321,7 @@ fn row(part: &UnderPart, theme: &KinoTheme, w: f32, on_event: &StageEventHandler
     let screen = &part.screen;
     let stops = screen.wish == Some(ShootWish::Stop);
     let steers = screen.now != ShootNow::SigningIn && !part.asks && !stops;
-    let paused = screen.wish == Some(ShootWish::Pause);
+    let paused = screen.wish == Some(ShootWish::Pause) || part.held;
     let filming = screen.now == ShootNow::Filming;
     // Beside a narrow page there is no room for whole words.
     let short = w < 460.0;

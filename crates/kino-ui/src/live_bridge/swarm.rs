@@ -48,6 +48,17 @@ pub(super) async fn steer(ctx: &mut CommandCtx<'_>, worker_id: Option<String>, n
         ctx.fail(text);
         return;
     }
+    let shoot = ctx.service.shoot_screen();
+    if shoot.is_some_and(|screen| screen.project == pid) {
+        // kino stops filming for the person's own words only, and it looks for them here.
+        let line = json!({ "id": "swarm-steer", "from": "You", "text": clean, "steer": true });
+        let told = ctx.service.agent_state();
+        let told = told.update(&pid, |st| st.inbox.push(line)).await;
+        if let Err(why) = told {
+            ctx.fail(format!("Could not stop the filming for that: {why}"));
+            return;
+        }
+    }
     if let Some(wid) = worker_id {
         ctx.service.swarm().update_worker_status(
             &pid,
