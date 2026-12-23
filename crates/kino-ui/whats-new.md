@@ -7,6 +7,9 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 
 ## 2026-12-22
 
+- Type / in your note to pick a command.
+- Auto mode: your agent goes on without asking.
+- Permission questions: Allow, Always allow or Deny.
 - The whole video shows, also when paused.
 - A new black and silver look on every screen.
 - The timeline is now as wide as the window.

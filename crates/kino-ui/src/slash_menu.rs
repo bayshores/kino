@@ -24,8 +24,8 @@ const ROW_GAP: f32 = 2.0;
 const PAD: f32 = 6.0;
 /// Between the list and the note box.
 const OVER_BOX: f32 = 8.0;
-/// Six rows and a part of the seventh, which shows that the list scrolls.
-const MAX_H: f32 = 322.0;
+/// Six rows and the top half of the seventh's word, which shows that the list scrolls.
+const MAX_H: f32 = 328.0;
 /// Kept free over the list, for the window's own buttons.
 const TOP_ROOM: f32 = 48.0;
 
@@ -453,6 +453,9 @@ mod tests {
     fn the_list_keeps_clear_of_the_window_top() {
         assert_eq!(list_height(1, None), 60.0);
         assert_eq!(list_height(27, Some(700.0)), MAX_H);
+        // The row that is cut off shows part of its word (it starts 5 pt down, 20 pt high).
+        let cut = (MAX_H - 2.0 * PAD) % (ROW_H + ROW_GAP);
+        assert!((14.0..20.0).contains(&cut), "{cut}");
         assert_eq!(list_height(27, Some(300.0)), 300.0 - OVER_BOX - TOP_ROOM);
         assert!(list_height(27, Some(60.0)) >= 2.0 * ROW_H);
     }
