@@ -19,7 +19,9 @@ use crate::op_fields::{
     LAYER_PROPERTY_NAMES, expand_outline_glow, layer_property_problem, op_field_problem,
     unknown_layer_properties, unknown_op_fields,
 };
-use crate::op_list::{Runner, all_known_ops, op_alias, runner, to_snake_case};
+use crate::op_list::{
+    LayersNamed, Runner, all_known_ops, has_a_scene, layers_named, op_alias, runner, to_snake_case,
+};
 use crate::refs::{RefKind, RefResolver, WorksOn, closest, looks_like};
 use crate::scene_ops;
 
@@ -359,44 +361,6 @@ pub struct TranslationResult {
     pub sources: Vec<usize>,
     pub reserved_codes: BTreeMap<String, String>,
 }
-
-const NO_SCENE_OPS: &[&str] = &[
-    "rename_project",
-    "update_project",
-    "waive_check",
-    "unwaive_check",
-    "add_scene",
-    "set_cues",
-    "set_data",
-    "set_code",
-    "add_sequence",
-    "deal_deck",
-];
-
-const ONE_LAYER_OPS: &[&str] = &[
-    "delete_layer",
-    "add_animation",
-    "convert_to_shape",
-    "outline_text",
-    "ungroup_layer",
-    "remove_mask",
-    "detach_component",
-];
-
-const LIST_LAYER_OPS: &[&str] = &[
-    "place",
-    "align",
-    "distribute",
-    "stack",
-    "fit",
-    "align_layers",
-    "group_layers",
-    "create_mask",
-    "move_layers",
-    "duplicate_layers",
-    "update_layers",
-    "set_layer_flags",
-];
 
 /// Map friendly layer-type synonyms (`"circle"`, `"box"`, `"photo"`) to canonical `LayerType` strings.
 pub fn layer_type_from_word(word: &str) -> Option<&'static str> {
@@ -1136,6 +1100,72 @@ fn kind_as_effect(effect: &str, obj: &Map<String, Value>) -> Option<(&'static st
     Some((kind, whole))
 }
 
+/// The ops that carry animations or text effects, whose `range` times the letters.
+const ANIMATING_OPS: [&str; 6] = [
+    "add_animation",
+    "update_animation",
+    "apply_text_effect",
+    "add_layer",
+    "update_layer",
+    "update_layers",
+];
+
+/// The word of a `range` that names no preset and says nothing else: it would time no letter.
+fn unknown_range(range: &Value) -> Option<&str> {
+    let items = range
+        .as_array()
+        .map_or(std::slice::from_ref(range), Vec::as_slice);
+    let unknown = items
+        .iter()
+        .find(|item| !kino_anim::has_text_range(Some(item)))?;
+    unknown.as_str().or_else(|| unknown["preset"].as_str())
+}
+
+/// The same for a `range` further in: an entry of `animations`, or a text effect's `in`.
+fn unknown_range_inside(value: &Value) -> Option<&str> {
+    match value {
+        Value::Object(map) => map.iter().find_map(|(key, inner)| match key.as_str() {
+            "range" => unknown_range(inner),
+            // The project's own values.
+            "data" | "parameters" => None,
+            _ => unknown_range_inside(inner),
+        }),
+        Value::Array(items) => items.iter().find_map(unknown_range_inside),
+        _ => None,
+    }
+}
+
+/// The refusal of an op with a misspelled range preset; it names the closest real one.
+fn unknown_range_error(
+    index: usize,
+    op_type: &str,
+    obj: &Map<String, Value>,
+    trailing_animations: &[Value],
+) -> Option<TranslationError> {
+    if !ANIMATING_OPS.contains(&op_type) {
+        return None;
+    }
+    let own = obj.get("range").and_then(unknown_range);
+    let mut sent = obj.values().chain(trailing_animations);
+    let word = own.or_else(|| sent.find_map(unknown_range_inside))?;
+    let names = kino_anim::RANGE_PRESETS.map(String::from);
+    let near = closest(word, &names, 1);
+    Some(TranslationError {
+        index,
+        op_type: Some(op_type.to_string()),
+        message: format!(
+            "Unknown range \"{word}\", so the letters would not be timed. A range is {}, or your own {{shape, start, end, offset}}.",
+            names.join(", ")
+        ),
+        fix_hint: None,
+        suggested_fix: (near.first())
+            .filter(|_| own.is_some())
+            .map(|name| json!({ "range": name })),
+        suggestions: near,
+        example: None,
+    })
+}
+
 /// Shape the fields of one `add_animation` (or one entry of `add_layer {animations:[...]}`).
 ///
 /// A named preset or effect stays as named, so the engine builds it with its own movement,
@@ -1720,7 +1750,7 @@ fn reshape_raw(raw: &Value, fixes: &mut Vec<String>, known: &[String]) -> Vec<Va
         .to_string();
 
     // List ops given a single `layer` string -> `layers: [layer]`.
-    if LIST_LAYER_OPS.contains(&op_type.as_str())
+    if layers_named(&op_type) == Some(LayersNamed::List)
         && let Some(Value::String(single)) = obj.get("layer").cloned()
         && !obj.contains_key("layers")
         && !obj.contains_key("layerIds")
@@ -1731,7 +1761,7 @@ fn reshape_raw(raw: &Value, fixes: &mut Vec<String>, known: &[String]) -> Vec<Va
     }
 
     // Single-layer ops given `layers: [...]` -> fan out into N ops.
-    if ONE_LAYER_OPS.contains(&op_type.as_str())
+    if layers_named(&op_type) == Some(LayersNamed::One)
         && !obj.contains_key("layer")
         && !obj.contains_key("layerId")
         && let Some(list) = obj
@@ -2705,7 +2735,7 @@ fn translate_one_op(
             }
         })?;
         obj.insert("sceneId".to_string(), Value::String(resolved));
-    } else if !NO_SCENE_OPS.contains(&op_type.as_str()) {
+    } else if has_a_scene(&op_type) {
         let fallback = inferred_scene
             .or_else(|| {
                 if !default_scene_id.is_empty() {
@@ -2742,6 +2772,10 @@ fn translate_one_op(
             example: None,
             suggested_fix: None,
         })?;
+    }
+
+    if let Some(refused) = unknown_range_error(raw_idx, &op_type, &obj, &trailing_animations) {
+        return Err(refused);
     }
 
     // Fix animation payload on `add_animation` / `update_animation`.
@@ -3044,6 +3078,43 @@ mod tests {
         );
         let front = json!({ "type": "reorder_layer", "layers": ["a", "b"], "to": "front" });
         assert_eq!(placed(front.clone()), front);
+    }
+
+    #[test]
+    fn a_misspelled_range_preset_is_refused_with_the_closest_name() {
+        let mut doc = kino_schema::create_document();
+        let mut scene = kino_schema::create_scene_with_id("s1");
+        scene.layers.push(kino_schema::create_layer_with_id(
+            kino_schema::LayerType::Text,
+            "l1",
+        ));
+        doc.scenes.push(scene);
+        let codes = crate::refs::assign_codes(&Default::default(), &doc, &Default::default());
+        let sent = |op: Value| {
+            let mut resolver = RefResolver::new(&doc, &codes);
+            translate_operations_all(&doc, &mut resolver, "s1", &[op]).map(|_| ())
+        };
+        let with = |range: Value| json!({ "op": "add_animation", "layer": "l1", "preset": "preset-fade", "unit": "letters", "range": range });
+        let errors = sent(with(json!("typewritter"))).expect_err("no such preset");
+        assert!(errors[0].message.contains("typewritter"), "{errors:?}");
+        assert_eq!(errors[0].suggestions[0], "typewriter");
+        assert_eq!(
+            errors[0].suggested_fix,
+            Some(json!({ "range": "typewriter" }))
+        );
+        for op in [
+            with(json!([{ "preset": "centre-out" }, "wave"])),
+            json!({ "op": "add_layer", "layerType": "text", "text": "Hi",
+                "animations": [{ "preset": "preset-fade", "range": "center_out" }] }),
+        ] {
+            let errors = sent(op).expect_err("no such preset");
+            assert_eq!(errors[0].suggestions[0], "center-out", "{errors:?}");
+        }
+        for name in kino_anim::RANGE_PRESETS {
+            assert!(kino_anim::has_text_range(Some(&json!(name))), "{name}");
+            assert!(sent(with(json!(name))).is_ok(), "{name}");
+        }
+        assert!(sent(with(json!({ "preset": "mine", "end": [0, 1] }))).is_ok());
     }
 
     #[test]
