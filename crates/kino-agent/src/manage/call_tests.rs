@@ -225,7 +225,7 @@ async fn manage_keeps_folders_comments_trash_and_credits() {
         .split_once(". Somebody else's")
         .expect("the call's end");
     let call: Value = serde_json::from_str(call).expect("a call that parses");
-    assert_eq!(call["options"]["id"], json!(["abc-3.png", "abc-2.png"]));
+    assert_eq!(call["options"]["id"], json!(["abc-2.png", "abc-3.png"]));
     let marked = manage(call["options"].clone()).await;
     assert_eq!(marked.text, "Own work, no credit needed: eat.png, eat.png.");
     let credits = manage(json!({ "resource": "media", "action": "credits" })).await;
