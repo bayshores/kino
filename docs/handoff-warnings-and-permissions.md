@@ -23,7 +23,7 @@ One call: `GET /api/dashboard/attention?project=<id>` (in the app: `kino_agent::
   - `kind`: `hold` (they paused the agent), `approval`, `stop` (storyboard, rough cut, color, sound).
   - `question`: the words to show. `allow` and `refuse`: the exact calls behind the two buttons.
   - `stopsEverything: false`: the agent goes on meanwhile. Say so, or it reads as stuck.
-  - A permission stays in the side panel and never covers the video (built: `render_permission_card`).
+  - A permission stays in the side panel and never covers the video (`render_panel_question`).
   - `onlyYou: true`: an agent cannot answer it. `asks: ["export-anyway"]`: label the button "Export
     anyway".
 - `lastStop`: the last thing that stopped the agent (`words`, `signal`, `at`). Show it when the agent
@@ -64,11 +64,11 @@ moment with the spot framed in red (URL-encode the id). No frame when it is abou
 
 ## Known gaps
 
-- "Always allow" and "Never" are only in Settings now (Ask before), not on the card.
+- The panel does not say that the agent goes on meanwhile (`stopsEverything: false`), and shows the kind
+  as "Action: delete-project". "Export anyway" has no "Always allow" or "Never": it is for this film only.
 - The agent may excuse a broken finding with `waive_check` and a reason. It shows in `excused`, but the
   person is not asked.
 - Not tried with Codex or Antigravity: whether they show the question box.
-- "Needs you" is about the open video. A question on another video shows only when that one is opened;
-  the list of videos could mark it.
+- Home does not say that a question waits; the panel beside a video lists those of other videos too.
 - kino looks into the person's folders while its window opens. Until macOS's "allow access" prompt is
   answered, no window shows (older than this work: `permissions::probe_folder` on the main thread).

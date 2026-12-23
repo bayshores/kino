@@ -3,16 +3,23 @@
 //! Architecture: 1 Morphing Stage ("Your video") + 1 Slim 3-View Drawer + 2 Secondary Screens
 //! (`Projects`, `Settings`) + Lightweight Utility Overlays + `KinoWorkspaceView`.
 
+mod choice_clips;
+pub mod cinema;
 pub mod components;
 pub mod decision;
 pub mod desk;
 mod desk_cards;
 mod desk_view;
-mod desk_wordmark;
 pub mod drawer;
 pub mod drive;
+pub mod fixtures;
+mod home_shelf;
+mod home_tools;
 pub mod input;
 pub mod lanes;
+mod lens;
+pub mod lettering;
+pub mod light_field;
 pub mod live_bridge;
 pub mod markdown;
 pub mod model_switch;
@@ -20,27 +27,38 @@ pub mod motion;
 pub mod new_video;
 pub mod notices;
 pub mod overlays;
+mod panel_problem;
+mod panel_team;
 pub mod permissions;
 pub mod projects;
+pub mod reach;
 pub mod recorder_popover;
 pub mod reference;
 pub mod rewind_inline;
+#[cfg(test)]
+mod screen_reader;
 pub mod select_text;
 pub mod settings;
 mod settings_icons;
 mod settings_panels;
 mod settings_tiles;
 pub mod shell;
+pub mod shot_pictures;
 pub mod sound_waves;
 pub mod stage;
+mod stage_choices;
+mod stage_film;
 pub mod stage_frames;
 pub mod stage_sound;
+mod stage_word;
 pub mod state;
 pub mod statusbar;
 pub mod storyboard;
 pub mod swarm_sheet;
 pub mod theme;
 pub mod timeline;
+mod timeline_glide;
+mod timeline_paint;
 pub mod tool_browser;
 pub mod topbar;
 pub mod turn_review;
@@ -70,11 +88,11 @@ pub use components::{
     top_button, voice_banner, yellow_button,
 };
 pub use decision::{render_decision, render_decision_with_focus};
-pub use desk_wordmark::capture_wordmark_qa_pngs;
 pub use drawer::{
     DrawerEvent, DrawerInputState, render_drawer, render_drawer_rail, render_drawer_with,
 };
 pub use drive::{DriveStep, drive_workspace, drive_workspace_with, parse_drive_script};
+pub use fixtures::FixturePictures;
 pub use input::{
     ActiveTextField, TextKeyOutcome, apply_key_down, caret_at_end, caret_pos, cut_selected,
     drag_to, focus_changed, input_border_color, paste_into, render_editable_line,
@@ -86,15 +104,15 @@ pub use live_bridge::{
     read_whats_new_seen, save_panel_sizes, save_permissions_prefs, save_whats_new_seen,
 };
 pub use new_video::{
-    NEW_VIDEO_STARTERS, PromptFocusHandler, clear_stage_theme_asset_cache,
-    load_stage_theme_assets_by_id, locate_stage_theme_loop_path, render_new_video,
-    render_new_video_interactive, render_new_video_with_surface,
+    HOME_TOOLS, PromptFocusHandler, clear_stage_theme_asset_cache, load_stage_theme_assets_by_id,
+    locate_stage_theme_loop_path, render_new_video, render_new_video_interactive,
+    render_new_video_with_surface,
 };
 pub use overlays::{
     OverlayEvent, PaletteCommand, filter_palette_commands, palette_commands, render_overlay,
     render_overlay_interactive, render_overlay_with,
 };
-pub use projects::{ProjectsEvent, render_home_vault_sheet, render_projects, render_projects_with};
+pub use projects::{ProjectsEvent, render_projects, render_projects_with};
 pub use reference::render_reference;
 pub use settings::{SettingsEvent, render_settings, render_settings_with};
 pub use shell::{
@@ -102,8 +120,7 @@ pub use shell::{
 };
 pub use stage::{
     StageEvent, StageEventHandler, StageOptions, build_voice_trailing, compute_video_frame_size,
-    render_live_stage, render_stage, render_stage_transport, render_stage_transport_with_options,
-    render_stage_with_options,
+    render_live_stage, render_stage, render_stage_with_options,
 };
 pub use state::{
     AboutKino, ActiveRender, ActivityTurn, AppScreen, AppState, ChatMessage, CheckForUpdates,
@@ -128,11 +145,8 @@ pub use theme::{
     Breakpoint, BundledFonts, FONT_CODE_MONO, FONT_DISPLAY, FONT_MONO, FONT_UI_SANS, Geometry,
     KinoTheme, ThemeMode, ThemePreference, hex, hexa, register_bundled_fonts,
 };
-pub use timeline::{TimelineEvent, render_timeline, render_timeline_with, visible_time_window};
-pub use topbar::{
-    TopbarEvent, TopbarHoverState, render_topbar, render_topbar_interactive, render_topbar_with,
-    render_topbar_with_fullscreen,
-};
+pub use timeline::TimelineEvent;
+pub use topbar::{TopbarEvent, render_page_strip, render_panel_head, render_title_pill};
 
 /// Errors returned by `kino-ui` rendering and offscreen snapshot helpers.
 #[derive(Debug, Error)]
@@ -161,12 +175,25 @@ pub fn capture_workspace_png(
     height: u32,
     out_path: &Path,
 ) -> Result<(), UiError> {
+    capture_workspace_png_with(state, width, height, out_path, FixturePictures::default())
+}
+
+/// The same, with the `--picture` files as the stage frame, posters and shot pictures.
+pub fn capture_workspace_png_with(
+    state: AppState,
+    width: u32,
+    height: u32,
+    out_path: &Path,
+    pictures: FixturePictures,
+) -> Result<(), UiError> {
     if width == 0 || height == 0 {
         return Err(UiError::InvalidDimensions { width, height });
     }
     capture_headless_png(width as f32, height as f32, out_path, move |fonts, cx| {
         register_workspace_keybindings(cx);
-        KinoWorkspaceView::new(state, fonts, None, cx)
+        let mut view = KinoWorkspaceView::new(state, fonts, None, cx);
+        pictures.apply(&mut view, cx);
+        view
     })
     .map(|_| ())
     .map_err(UiError::HeadlessWindow)

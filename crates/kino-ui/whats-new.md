@@ -8,10 +8,23 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 ## 2026-12-22
 
 - Auto mode: the agent works without stopping to ask.
-- Questions wait beside your video, not over it.
 - Say yes to an agent right in Claude Code.
 - Agents can line things up with what is already there.
+- Paste copied pictures and files with Cmd+V.
+- VoiceOver reads buttons, notes, questions and news.
+- Tab shows a line around the button it is on.
+- The whole video shows, also when paused.
+- A new black and silver look on every screen.
+- The timeline is now as wide as the window.
+- Play runs the video in place, not over the window.
+- Your video's name sits by the window buttons.
 - Steer reaches your agent without restarting it.
+- Your agent always edits the kino you asked it in.
+- Buttons light up where you point.
+- Start and Export use the same new button.
+- Big words play once on the picture, then leave.
+- What the agent does now sits above your note.
+- Buttons and words change smoothly, never in a jump.
 - kino fetches its own sound model: no Homebrew.
 - Agents find free 3D objects and import STL and OBJ.
 - Camera flights go straight unless asked to curve.
@@ -23,6 +36,22 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 
 ## 2026-12-21
 
+- The timeline shows a picture for each second.
+- A video's picture flies from its card and back.
+- Settings tiles open in place; a new recorder page.
+- Home: your projects float; click them for a row.
+- Home's Tools button opens a page of moving examples.
+- Questions and fixes are big buttons in the panel.
+- Point at a choice and it plays on the big picture.
+- The song's beats are marked over its sound wave.
+- The film fills the window, with one panel beside it.
+- Play stays in place; Full screen is its own button.
+- Saving shows your shots filling up, then the film.
+- One soft light behind every page follows the work.
+- A pale green light theme, and calmer small windows.
+- Slower, softer moves for pages, panels and Settings.
+- New, narrower letters across the whole app.
+- Answer kino from a Mac notification, with a picture.
 - Final videos are about half the size.
 - New full-screen videos fade in from black.
 - Stops nobody saw say so, never "approved".

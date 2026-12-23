@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "kino": {
+      "command": "/usr/local/bin/kino",
+      "args": [
+        "mcp"
+      ],
+      "env": {
+        "KINO_SESSION": "sess123"
+      }
+    }
+  }
+}

@@ -1,30 +1,27 @@
-//! The `Settings` screen: one page of tiles that fills the window. Each tile shows a setting and
-//! changes it in place; a tile with more options grows into a panel over the page when clicked
-//! (`AppScreen::Settings(section)`), and folds back into its tile on Done, Escape or a click
-//! outside.
+//! The `Settings` screen: one page of tiles. Each tile draws its setting as it is now; a click
+//! opens it into a panel with every option (`AppScreen::Settings(section)`), and Done, Escape or
+//! a click outside folds the panel back into its tile.
 //!
-//! The tiles are drawn in `settings_tiles`, the panels in `settings_panels` and the marks in
-//! `settings_icons`.
+//! `settings_tiles` draws the tiles and `settings_panels` the options.
 
 use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Hsla, SharedString, Stateful, Window,
-    canvas, div, prelude::*, px,
+    AnyElement, App, Div, ElementId, FontWeight, SharedString, Window, div, linear_color_stop,
+    linear_gradient, prelude::*, px,
 };
 
-use crate::components::{OpticalMaterial, compact_button, optical_drop_shadows};
-use crate::motion::{AnimatedChannelMap, MotionSpec, mix};
-use crate::settings_icons::{Icon, icon};
+use crate::cinema::{self, ButtonSize, SlabTone, ink};
+use crate::motion::lerp;
 use crate::state::{AppScreen, AppState, SettingsSection, ToggleShortcuts, ToggleTheme};
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemePreference, hex};
 
 thread_local! {
-    static SETTINGS_SWITCH_ANIMS: RefCell<AnimatedChannelMap> =
-        RefCell::new(AnimatedChannelMap::new(MotionSpec::SWITCH_SLIDE));
     static LAST_PANEL_SECTION: Cell<Option<SettingsSection>> = const { Cell::new(None) };
     static PANEL_RENDERED_LAST_FRAME: Cell<bool> = const { Cell::new(false) };
+    /// Where the open panel's rows are scrolled to.
+    static PANEL_SCROLL: gpui::ScrollHandle = gpui::ScrollHandle::new();
 }
 
 /// Interactive events emitted by controls inside the `Settings` screen.
@@ -101,7 +98,10 @@ pub enum SettingsEvent {
     OpenPermissions,
     CopyBrewInstallCommand,
     // Notify
+    /// Questions, saved films and failed renders.
+    ToggleNotifyNeedsYou,
     ToggleNotifyQuiet,
+    ToggleTaps,
     RequestNotifyPermission,
     // Storage
     OpenStorageFolder,
@@ -167,23 +167,6 @@ impl PerfPreset {
             Self::Max => "Fastest renders, fans may spin",
         }
     }
-
-    pub fn icon(self) -> Icon {
-        match self {
-            Self::Quiet => Icon::Leaf,
-            Self::Balanced => Icon::Scales,
-            Self::Max => Icon::Bolt,
-        }
-    }
-
-    /// Where the Performance mark's needle points for it (0 to 1).
-    pub fn needle(self) -> f32 {
-        match self {
-            Self::Quiet => 0.15,
-            Self::Balanced => 0.5,
-            Self::Max => 0.9,
-        }
-    }
 }
 
 /// Renders the `Settings` screen with default GPUI action dispatch for navigation/theme.
@@ -213,8 +196,8 @@ pub fn render_settings(
     )
 }
 
-/// Renders the `Settings` screen in a `window_w` by `window_h` body and routes every control
-/// through `on_event`.
+/// Renders the `Settings` screen in the whole `window_w` by `window_h` window (the page's strip of
+/// buttons is drawn under it) and routes every control through `on_event`.
 pub fn render_settings_with<F>(
     state: &AppState,
     theme: &KinoTheme,
@@ -232,14 +215,38 @@ where
         AppScreen::Settings(section) => Some(section),
         _ => None,
     };
+    // The tile whose name is away in its panel, also while the panel folds back.
+    let panel_drawn = PANEL_RENDERED_LAST_FRAME.with(Cell::get);
+    let away = panel_drawn
+        .then(|| open.or_else(|| LAST_PANEL_SECTION.with(Cell::get)))
+        .flatten()
+        .and_then(Tile::of_section);
 
-    let (tiles, content_h) = layout_tiles(window_w, window_h);
-    let mut grid = div().relative().w_full().h(px(content_h));
+    let page_h = window_h - Geometry::TOPBAR_H;
+    let (tiles, content_h) = layout_tiles(window_w, page_h);
+    let left = tiles.first().map_or(24.0, |(_, rect)| rect.x);
+    let mut grid = div().relative().w_full().h(px(content_h)).child(
+        div()
+            .absolute()
+            .top(px(0.0))
+            .left(px(left))
+            .h(px(52.0))
+            .flex()
+            .items_center()
+            .font_family(fonts.display.clone())
+            .text_size(px(TITLE_SIZE))
+            .font_weight(FontWeight::BOLD)
+            .child("Settings"),
+    );
     for (order, (tile, rect)) in tiles.into_iter().enumerate() {
-        let body = crate::settings_tiles::tile_body(tile, rect, state, theme, fonts, &on_event);
-        grid = grid.child(tile_shell(tile, rect, order, body, theme, &on_event));
+        let face = crate::settings_tiles::tile_face(tile, rect, state, theme, fonts);
+        let named = away != Some(tile);
+        grid = grid.child(tile_shell(
+            tile, rect, order, face, named, theme, fonts, &on_event,
+        ));
     }
 
+    let reduce_motion = state.settings.reduce_motion;
     let panel = panel_overlay(
         open,
         window_w,
@@ -250,23 +257,48 @@ where
         fonts,
         on_event,
     );
+    let page = div()
+        .id("settings-scroll")
+        .size_full()
+        .overflow_y_scroll()
+        .child(grid);
 
     div()
         .size_full()
         .relative()
-        .bg(theme.bg0)
-        .text_color(theme.fg0)
+        .text_color(ink(theme))
         .font_family(fonts.ui_sans.clone())
         .overflow_hidden()
         .child(
             div()
-                .id("settings-scroll")
-                .size_full()
-                .overflow_y_scroll()
-                .child(grid),
+                .absolute()
+                .top(px(Geometry::TOPBAR_H))
+                .left_0()
+                .right_0()
+                .bottom_0()
+                // The page steps back while a panel stands over it.
+                .child(
+                    crate::motion::tween_on("settings-page-back", open.is_some(), move |t| {
+                        page.opacity(1.0 - PAGE_BACK * t)
+                    })
+                    .duration(if reduce_motion {
+                        crate::motion::REDUCED_FADE
+                    } else {
+                        PANEL_TIME
+                    }),
+                ),
         )
         .child(panel)
 }
+
+/// How long a tile takes to open into its panel, and the panel to fold back.
+const PANEL_TIME: Duration = Duration::from_millis(650);
+/// How much of itself the page loses behind an open panel.
+const PAGE_BACK: f32 = 0.72;
+/// Letters of the page's and the panels' titles.
+const TITLE_SIZE: f32 = 44.0;
+/// Letters of a tile's name.
+const NAME_SIZE: f32 = 24.0;
 
 // ============================================================================
 // Layout: where each tile goes for the window's size
@@ -277,7 +309,6 @@ where
 pub(crate) enum Tile {
     Theme,
     Home,
-    Dark,
     Agents,
     Video,
     Stops,
@@ -289,7 +320,7 @@ pub(crate) enum Tile {
 }
 
 impl Tile {
-    /// The panel a click on the tile opens; `None` for a tile that does all it can in place.
+    /// The panel a click on the tile opens; `None` for Shortcuts, which opens its own list.
     pub(crate) fn section(self) -> Option<SettingsSection> {
         match self {
             Self::Theme => Some(SettingsSection::Theme),
@@ -301,7 +332,7 @@ impl Tile {
             Self::Performance => Some(SettingsSection::Performance),
             Self::Storage => Some(SettingsSection::Storage),
             Self::Updates => Some(SettingsSection::Updates),
-            Self::Dark | Self::Shortcuts => None,
+            Self::Shortcuts => None,
         }
     }
 
@@ -309,7 +340,6 @@ impl Tile {
         match self {
             Self::Theme => "theme",
             Self::Home => "home",
-            Self::Dark => "dark-layer",
             Self::Agents => "agents",
             Self::Video => "video",
             Self::Stops => "stops",
@@ -318,6 +348,22 @@ impl Tile {
             Self::Storage => "storage",
             Self::Updates => "updates",
             Self::Shortcuts => "shortcuts",
+        }
+    }
+
+    /// Its name on the tile and at the top of its panel.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Theme => "Theme",
+            Self::Home => "Home background",
+            Self::Agents => "Agents",
+            Self::Video => "Video",
+            Self::Stops => "Stops",
+            Self::Alerts => "Alerts",
+            Self::Performance => "Performance",
+            Self::Storage => "Storage",
+            Self::Updates => "Updates",
+            Self::Shortcuts => "Shortcuts",
         }
     }
 
@@ -348,85 +394,78 @@ pub(crate) struct Rect {
 }
 
 /// Room between tiles.
-const TILE_GAP: f32 = 12.0;
+const TILE_GAP: f32 = 16.0;
 /// Widest the page of tiles gets; wider windows center it.
-const PAGE_MAX_W: f32 = 1600.0;
+const PAGE_MAX_W: f32 = 1200.0;
+/// Where the first row starts, under the page's title.
+const TILES_TOP: f32 = 72.0;
 
-/// Where every tile goes in a `w` by `h` body, and how tall the page is. Wide windows get three
-/// rows that fill the height; narrower ones get more, shorter rows and scroll.
+/// Where every tile goes in a `w` by `h` page, and how tall the page is. A wide window has three
+/// rows of four places (Home and Storage take two); narrower ones have more rows and scroll.
 pub(crate) fn layout_tiles(w: f32, h: f32) -> (Vec<(Tile, Rect)>, f32) {
     use Tile::*;
-    let wide = w >= 1100.0;
-    let pad = if w < 720.0 { 16.0 } else { 22.0 };
-    // Each row: its height at scale 1, then each tile and its share of the row's width.
-    let rows: Vec<(f32, Vec<(Tile, f32)>)> = if wide {
-        vec![
-            (
-                230.0,
-                vec![
-                    (Theme, 256.0),
-                    (Home, 360.0),
-                    (Dark, 180.0),
-                    (Agents, 404.0),
-                ],
-            ),
-            (256.0, vec![(Video, 580.0), (Stops, 460.0), (Alerts, 172.0)]),
-            (
-                200.0,
-                vec![
-                    (Performance, 360.0),
-                    (Storage, 420.0),
-                    (Updates, 256.0),
-                    (Shortcuts, 164.0),
-                ],
-            ),
-        ]
-    } else if w >= 720.0 {
-        vec![
-            (230.0, vec![(Theme, 1.0), (Home, 1.55)]),
-            (230.0, vec![(Dark, 0.7), (Agents, 1.6)]),
-            (256.0, vec![(Video, 1.0)]),
-            (256.0, vec![(Stops, 1.5), (Alerts, 0.6)]),
-            (200.0, vec![(Performance, 1.0), (Storage, 1.1)]),
-            (200.0, vec![(Updates, 1.0), (Shortcuts, 0.75)]),
-        ]
+    let (places, rows): (usize, &[&[Tile]]) = if w >= 1060.0 {
+        (
+            4,
+            &[
+                &[Theme, Home, Agents],
+                &[Video, Stops, Alerts, Performance],
+                &[Storage, Updates, Shortcuts],
+            ],
+        )
+    } else if w >= 640.0 {
+        (
+            2,
+            &[
+                &[Home],
+                &[Theme, Agents],
+                &[Video, Stops],
+                &[Alerts, Performance],
+                &[Storage],
+                &[Updates, Shortcuts],
+            ],
+        )
     } else {
-        vec![
-            (230.0, vec![(Theme, 1.0)]),
-            (240.0, vec![(Home, 1.0)]),
-            (220.0, vec![(Dark, 1.0), (Alerts, 1.0)]),
-            (230.0, vec![(Agents, 1.0)]),
-            (420.0, vec![(Video, 1.0)]),
-            (240.0, vec![(Stops, 1.0)]),
-            (220.0, vec![(Performance, 1.0)]),
-            (200.0, vec![(Storage, 1.0)]),
-            (210.0, vec![(Updates, 1.0)]),
-            (200.0, vec![(Shortcuts, 1.0)]),
-        ]
+        (
+            1,
+            &[
+                &[Theme],
+                &[Home],
+                &[Agents],
+                &[Video],
+                &[Stops],
+                &[Alerts],
+                &[Performance],
+                &[Storage],
+                &[Updates],
+                &[Shortcuts],
+            ],
+        )
     };
-
-    // Three wide rows stretch to fill the window's height, within limits.
-    let base: f32 = rows.iter().map(|(rh, _)| rh).sum();
-    let gaps = TILE_GAP * (rows.len() as f32 - 1.0);
-    let scale = if wide {
-        ((h - 2.0 * pad - gaps) / base).clamp(0.85, 1.25)
+    let count = rows.len() as f32;
+    let row_h = if places == 4 {
+        ((h - TILES_TOP - 36.0 - TILE_GAP * (count - 1.0)) / count).clamp(190.0, 224.0)
     } else {
-        1.0
-    };
-
+        224.0
+    }
+    .floor();
+    let pad = if w < 720.0 { 20.0 } else { 40.0 };
     let page_w = (w - 2.0 * pad).clamp(0.0, PAGE_MAX_W);
-    let left = ((w - page_w) / 2.0).max(pad.min(w / 2.0));
+    let left = ((w - page_w) / 2.0).floor();
+    let place_w = ((page_w - TILE_GAP * (places as f32 - 1.0)) / places as f32).floor();
     let mut placed = Vec::new();
-    let mut y = pad;
-    for (row_h, tiles) in rows {
-        let row_h = (row_h * scale).floor();
-        let total: f32 = tiles.iter().map(|(_, share)| share).sum();
-        let room = page_w - TILE_GAP * (tiles.len() as f32 - 1.0);
+    let mut y = TILES_TOP;
+    for row in rows {
         let mut x = left;
-        for (tile, share) in tiles {
-            let tw = (room * share / total).floor();
+        for tile in *row {
+            let wide = places > 1 && matches!(tile, Home | Storage);
+            let tw = if wide {
+                2.0 * place_w + TILE_GAP
+            } else {
+                place_w
+            };
             placed.push((
-                tile,
+                *tile,
                 Rect {
                     x,
                     y,
@@ -438,216 +477,115 @@ pub(crate) fn layout_tiles(w: f32, h: f32) -> (Vec<(Tile, Rect)>, f32) {
         }
         y += row_h + TILE_GAP;
     }
-    (placed, y - TILE_GAP + pad)
+    (placed, y - TILE_GAP + 36.0)
 }
 
 // ============================================================================
-// Tile frame: surface, hover lift, press and click to open
+// Tile frame: surface, light, name and click to open
 // ============================================================================
 
 /// Corner radius of a tile.
 pub(crate) const TILE_RADIUS: f32 = 14.0;
 /// Inner padding of a tile.
-pub(crate) const TILE_PAD: f32 = 18.0;
+pub(crate) const TILE_PAD: f32 = 20.0;
 
-/// What a tile is painted with.
-pub(crate) enum TileFill {
-    Plain,
-    /// The yellow Dark layer tile.
-    Yellow,
-    /// Blue while `true`, plain while `false`; the color eases between the two.
-    Signal(bool),
-    /// A picture under everything (Home's background).
-    Picture(AnyElement),
+fn name_id(tile: Tile, part: &str) -> ElementId {
+    ElementId::Name(SharedString::from(format!(
+        "settings-{part}-{}",
+        tile.key()
+    )))
 }
 
-/// A tile's content, drawn by `settings_tiles`.
-pub(crate) struct TileBody {
-    pub fill: TileFill,
-    /// The tile's mark, drawn in the given ink. `None` for tiles that place their own.
-    pub badge: Option<Box<dyn FnOnce(Hsla) -> AnyElement>>,
-    /// Shown at the right end of the badge row.
-    pub corner: Option<AnyElement>,
-    /// Everything below the badge row.
-    pub main: AnyElement,
+/// A tile's name as it stands at `size`; the panel's title is the same words, bigger.
+fn name_words(tile: Tile, size: f32, fonts: &BundledFonts) -> Div {
+    div()
+        .font_family(fonts.display.clone())
+        .text_size(px(size))
+        .line_height(gpui::relative(1.25))
+        .font_weight(FontWeight::SEMIBOLD)
+        .whitespace_nowrap()
+        .child(tile.name())
 }
 
-/// The blue of the Alerts tile while alerts are on.
-pub(crate) fn signal_blue(theme: &KinoTheme) -> Hsla {
-    if theme.mode.is_dark() {
-        hex(0x4c9bff)
-    } else {
-        hex(0x1665e0)
-    }
-}
-
+#[allow(clippy::too_many_arguments)]
 fn tile_shell<F>(
     tile: Tile,
     rect: Rect,
     order: usize,
-    body: TileBody,
+    face: crate::settings_tiles::TileFace,
+    named: bool,
     theme: &KinoTheme,
+    fonts: &BundledFonts,
     on_event: &F,
 ) -> AnyElement
 where
     F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    let theme = *theme;
-    let section = tile.section();
-    let key = tile.key();
-    let dark = theme.mode.is_dark();
-    let TileBody {
-        fill,
-        badge,
-        corner,
-        main,
-    } = body;
-
-    let (signal_on, picture, yellow) = match fill {
-        TileFill::Plain => (None, None, false),
-        TileFill::Yellow => (None, None, true),
-        TileFill::Signal(on) => (Some(on), None, false),
-        TileFill::Picture(el) => (None, Some(el), false),
-    };
-    let blue = signal_blue(&theme);
     let on_open = on_event.clone();
-
-    let frame = crate::motion::hover_tween(
-        ElementId::Name(SharedString::from(format!("settings-tile-hover-{key}"))),
-        move |hover| {
-            // Only a tile that opens lifts under the pointer.
-            let lift = if section.is_some() { hover } else { 0.0 };
-            let build = move |signal: f32| {
-                let base = if yellow {
-                    theme.yellow
-                } else {
-                    mix(theme.bg1, blue, signal)
-                };
-                let raised = if yellow || signal > 0.5 {
-                    base
-                } else {
-                    mix(base, theme.bg2, if dark { 0.55 } else { 0.35 })
-                };
-                let surface = mix(base, raised, lift);
-                let rim = if yellow || signal > 0.5 {
-                    hex(0x000000).opacity(0.0)
-                } else {
-                    mix(theme.line_soft, theme.line, lift)
-                };
-                let on_color = yellow || signal > 0.5 || picture.is_some();
-                let ink = if yellow {
-                    theme.on_yellow
-                } else if on_color {
-                    hex(0xffffff)
-                } else {
-                    mix(theme.fg1, theme.fg0, lift)
-                };
-                let badge_bg = if yellow {
-                    hex(0x000000).opacity(0.09)
-                } else if picture.is_some() {
-                    hex(0x000000).opacity(0.42)
-                } else if signal > 0.5 {
-                    hex(0xffffff).opacity(0.18)
-                } else {
-                    mix(theme.bg2, mix(theme.bg2, theme.fg0, 0.08), lift)
-                };
-
-                let mut shadows = Vec::new();
-                if lift > 0.001 {
-                    shadows.push(gpui::BoxShadow {
-                        color: hex(0x000000).opacity(if dark { 0.38 } else { 0.10 } * lift),
-                        offset: gpui::point(px(0.0), px(8.0)),
-                        blur_radius: px(24.0),
-                        spread_radius: px(-6.0),
-                        inset: false,
-                    });
-                }
-
-                let mut el = div()
-                    .id(ElementId::Name(SharedString::from(format!(
-                        "settings-tile-{key}"
-                    ))))
-                    .size_full()
-                    .relative()
-                    .rounded(px(TILE_RADIUS))
-                    .bg(surface)
-                    .border_1()
-                    .border_color(rim)
-                    .shadow(shadows)
-                    .child(crate::motion::remember_place(format!(
-                        "settings-tile-{key}"
-                    )));
-
-                if let Some(picture) = picture {
-                    el = el.child(picture);
-                }
-
-                let mut head = div()
-                    .w_full()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(10.0));
-                if let Some(badge) = badge {
-                    head = head.child(
-                        div()
-                            .size(px(36.0))
-                            .flex_shrink_0()
-                            .rounded(px(10.0))
-                            .bg(badge_bg)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(badge(ink)),
-                    );
-                } else {
-                    head = head.child(div());
-                }
-                if let Some(corner) = corner {
-                    head = head.child(corner);
-                }
-
-                el = el.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .p(px(TILE_PAD))
-                        .flex()
-                        .flex_col()
-                        .gap(px(14.0))
-                        .child(head)
-                        .child(div().flex_1().min_h(px(0.0)).flex().flex_col().child(main)),
-                );
-
-                if let Some(section) = section {
-                    let on_open = on_open.clone();
-                    el = el
-                        .cursor_pointer()
-                        .role(gpui::Role::Button)
-                        .aria_label(SharedString::from(section.label()))
-                        .child(crate::components::surface_wash(TILE_RADIUS, &theme))
-                        .on_click(move |_, window, cx| {
-                            on_open(SettingsEvent::SelectSection(section), window, cx);
-                        });
-                }
-                el
+    let words = div()
+        .absolute()
+        .left(px(TILE_PAD))
+        .right(px(TILE_PAD))
+        .bottom(px(16.0))
+        .flex()
+        .flex_col()
+        .items_start()
+        .when(face.on_picture, |el| el.text_color(hex(0xffffff)))
+        .child(
+            name_words(tile, NAME_SIZE, fonts)
+                .relative()
+                .opacity(if named { 1.0 } else { 0.0 })
+                .child(crate::motion::remember_place(format!(
+                    "settings-name-{}",
+                    tile.key()
+                ))),
+        )
+        .child(
+            div()
+                .w_full()
+                .text_size(px(16.0))
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .text_ellipsis()
+                .child(face.fact.clone()),
+        );
+    let face_fill = cinema::slab(SlabTone::Veil, theme);
+    let el = face_fill
+        .id(name_id(tile, "tile"))
+        .size_full()
+        .role(gpui::Role::Button)
+        .aria_label(SharedString::from(format!(
+            "{}: {}",
+            tile.name(),
+            face.fact
+        )))
+        .on_click(move |_, window, cx| {
+            let event = match tile.section() {
+                Some(section) => SettingsEvent::SelectSection(section),
+                None => SettingsEvent::OpenShortcuts,
             };
-            match signal_on {
-                Some(on) => crate::motion::tween_on(
-                    ElementId::Name(SharedString::from(format!("settings-signal-{key}"))),
-                    on,
-                    build,
-                )
-                .duration(Duration::from_millis(260))
-                .into_any_element(),
-                None => build(0.0).into_any_element(),
-            }
-        },
+            on_open(event, window, cx);
+        });
+    let inner = div()
+        .size_full()
+        .relative()
+        .child(crate::motion::remember_place(format!(
+            "settings-tile-{}",
+            tile.key()
+        )))
+        .child(face.picture)
+        .child(words);
+    let lit = cinema::lit_box(
+        name_id(tile, "light"),
+        el,
+        TILE_RADIUS,
+        cinema::rest_glow(theme),
+        0.0,
+        theme,
+        inner,
     );
 
-    // Tiles settle in one after another when Settings opens.
-    let wait = Duration::from_millis(28 * order as u64).min(MotionSpec::CARD_WAIT_MAX);
+    // The tiles arrive one after another; the last one stands 0.6 s after the page opens.
     div()
         .absolute()
         .left(px(rect.x))
@@ -655,13 +593,10 @@ where
         .w(px(rect.w))
         .h(px(rect.h))
         .child(
-            crate::motion::entrance(
-                ElementId::Name(SharedString::from(format!("settings-tile-in-{key}"))),
-                div().size_full().child(frame),
-            )
-            .duration(MotionSpec::CARD_ENTER)
-            .rise(MotionSpec::CARD_RISE_PX)
-            .delay(wait),
+            crate::motion::entrance(name_id(tile, "arrive"), div().size_full().child(lit))
+                .duration(Duration::from_millis(330))
+                .rise(24.0)
+                .delay(Duration::from_millis(30 * order as u64)),
         )
         .into_any_element()
 }
@@ -671,14 +606,60 @@ where
 // ============================================================================
 
 /// Widest a panel gets.
-const PANEL_MAX_W: f32 = 760.0;
+const PANEL_MAX_W: f32 = 960.0;
+const PANEL_RADIUS: f32 = 28.0;
 
-/// Opacity curve for a growing panel's solid shell (`solid_t`) and its inner text/rows
-/// (`content_t`) so text never double-exposes over a translucent backdrop or slices mid-letter.
+/// How much of a growing panel shows at `t`: its surface first, then its rows once the travelling
+/// name is past them.
 fn panel_opacity_curves(t: f32) -> (f32, f32) {
-    let solid_t = (t * 3.0).clamp(0.0, 1.0);
-    let content_t = ((t - 0.68) / 0.32).clamp(0.0, 1.0);
-    (solid_t, content_t)
+    let surface = (t * 8.0).clamp(0.0, 1.0);
+    let rows = ((t - 0.6) / 0.35).clamp(0.0, 1.0);
+    (surface, rows)
+}
+
+/// The panel's own surface once more over its last `depth` points, stronger toward the edge. Rows
+/// only run past the edge of a panel that has its full height, `size`.
+fn panel_fade(
+    size: (f32, f32),
+    depth: f32,
+    strength: f32,
+    base: gpui::Hsla,
+    light: gpui::Background,
+) -> Div {
+    const STEPS: usize = 12;
+    let strip = div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .h(px(depth))
+        .rounded_b(px(PANEL_RADIUS))
+        .overflow_hidden();
+    if strength < 0.01 {
+        return strip;
+    }
+    let step = depth / STEPS as f32;
+    strip.children((0..STEPS).map(|index| {
+        let near = 1.0 - (index as f32 + 0.5) / STEPS as f32;
+        let up = index as f32 * step;
+        let surface = div()
+            .absolute()
+            .left_0()
+            .bottom(px(-up))
+            .w(px(size.0))
+            .h(px(size.1))
+            .rounded(px(PANEL_RADIUS))
+            .bg(base)
+            .child(div().size_full().rounded(px(PANEL_RADIUS)).bg(light));
+        div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom(px(up))
+            .h(px(step + 0.5))
+            .overflow_hidden()
+            .opacity(near * near * (3.0 - 2.0 * near) * strength)
+            .child(surface)
+    }))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -699,12 +680,16 @@ where
     let fonts = fonts.clone();
     let reduce_motion = state.settings.reduce_motion;
     let panel_w = (window_w - 48.0).clamp(280.0, PANEL_MAX_W);
-    let max_h = (window_h - 48.0).max(200.0);
-    // Keep building the last panel's rows only while it is still open or fading out.
+    let pad = if panel_w < 640.0 { 24.0 } else { 44.0 };
+    let max_h = (window_h - 2.0 * Geometry::TOPBAR_H).clamp(200.0, 760.0);
+    // Keep building the last panel's rows only while it is still open or folding back.
     let body_section = match open {
         Some(section) => {
-            LAST_PANEL_SECTION.with(|cell| cell.set(Some(section)));
-            PANEL_RENDERED_LAST_FRAME.with(|cell| cell.set(true));
+            if LAST_PANEL_SECTION.with(|cell| cell.replace(Some(section))) != Some(section)
+                || !PANEL_RENDERED_LAST_FRAME.with(Cell::get)
+            {
+                PANEL_SCROLL.with(|scroll| scroll.set_offset(gpui::Point::default()));
+            }
             Some(section)
         }
         None => {
@@ -720,7 +705,7 @@ where
         crate::settings_panels::panel_body(
             section,
             state,
-            panel_w,
+            panel_w - 2.0 * pad,
             browse_packs_open,
             &theme,
             &fonts,
@@ -730,11 +715,11 @@ where
     let rows = std::rc::Rc::new(RefCell::new(rows));
     let on_close = on_event.clone();
     let on_done = on_event;
+    let is_open = open.is_some();
 
     crate::motion::presence_keep("settings-panel", open, move |section, t| {
         PANEL_RENDERED_LAST_FRAME.with(|cell| cell.set(true));
-        let dark = theme.mode.is_dark();
-        let (solid_t, content_t) = if reduce_motion {
+        let (surface_t, rows_t) = if reduce_motion {
             (t, t)
         } else {
             panel_opacity_curves(t)
@@ -743,89 +728,112 @@ where
             .borrow_mut()
             .take()
             .unwrap_or_else(|| div().into_any_element());
-        let tile = Tile::of_section(section);
-        let from = tile.and_then(|tile| {
-            crate::motion::remembered_place(&format!("settings-tile-{}", tile.key()))
+        let tile = Tile::of_section(section).unwrap_or(Tile::Theme);
+        let place = |part: &str| {
+            crate::motion::remembered_place(&format!("settings-{part}-{}", tile.key()))
+        };
+        let from = place("tile").filter(|_| !reduce_motion);
+        let growing = from.is_some() && t < 1.0;
+        // The name travels from the tile to the title. Until both places are known, and once it
+        // is there, the title itself shows.
+        let travel = place("name")
+            .map(|name| (name, place("title").unwrap_or(name)))
+            .filter(|_| growing);
+        // The rows ride along under the travelling name, so they never cross it.
+        let ride = travel.map_or((0.0, 0.0), |(from, to)| {
+            let left = |a: gpui::Pixels, b: gpui::Pixels| f32::from(a - b) * (1.0 - t);
+            (
+                left(from.origin.x, to.origin.x),
+                left(from.origin.y, to.origin.y),
+            )
         });
-        let growing = !reduce_motion && t < 1.0 && from.is_some();
 
         let header = div()
             .w_full()
             .flex_shrink_0()
-            .px(px(24.0))
-            .pt(px(20.0))
-            .pb(px(14.0))
+            .px(px(pad))
+            .pt(px(36.0))
+            .pb(px(22.0))
             .flex()
             .flex_row()
             .items_center()
             .justify_between()
-            .opacity(content_t)
             .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(12.0))
-                    .child(
-                        div()
-                            .size(px(34.0))
-                            .rounded(px(10.0))
-                            .bg(theme.bg2)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(icon(panel_icon(section), 18.0, theme.fg0)),
-                    )
-                    .child(
-                        div()
-                            .font_family(fonts.display.clone())
-                            .text_size(px(20.0))
-                            .font_weight(FontWeight::BOLD)
-                            .child(section.label()),
-                    ),
+                name_words(tile, TITLE_SIZE, &fonts)
+                    .relative()
+                    .opacity(if growing { 0.0 } else { 1.0 })
+                    .child(crate::motion::remember_place(format!(
+                        "settings-title-{}",
+                        tile.key()
+                    ))),
             )
             .child(
-                action_pill_button("settings-panel-done", "Done", false, &theme).on_click(
-                    move |_, window, cx| {
-                        on_done(
-                            SettingsEvent::SelectSection(SettingsSection::General),
-                            window,
-                            cx,
-                        );
-                    },
+                div().opacity(rows_t).child(
+                    cinema::button("settings-panel-done", "Done", &theme)
+                        .size(ButtonSize::Large)
+                        .on_click(move |_, window, cx| {
+                            on_done(
+                                SettingsEvent::SelectSection(SettingsSection::General),
+                                window,
+                                cx,
+                            );
+                        }),
                 ),
             );
 
-        let panel_edge_t = if growing {
-            ((t - 0.85) / 0.15).clamp(0.0, 1.0)
-        } else {
-            solid_t
+        // Solid: nothing on this system can blur the tiles behind it.
+        let base = gpui::Hsla {
+            a: 1.0,
+            ..crate::overlays::sheet_fill(&theme)
         };
-
+        let glow = if theme.mode.is_dark() {
+            hex(cinema::STEEL).opacity(0.05)
+        } else {
+            hex(cinema::STEEL).opacity(0.12)
+        };
+        // The page's own light, coming up from the lower left.
+        let light = move |t: f32| {
+            linear_gradient(
+                35.0,
+                linear_color_stop(glow.opacity(t), 0.0),
+                linear_color_stop(glow.opacity(0.0), 0.62),
+            )
+        };
+        // Rows that go on past the panel's edge fade into it.
+        let scroll = PANEL_SCROLL.with(Clone::clone);
+        let above = -f32::from(scroll.offset().y);
+        let below = f32::from(scroll.max_offset().y) - above;
+        let hidden = move |by: f32| (by / 24.0).clamp(0.0, 1.0) * rows_t;
+        let fade = |depth: f32, strength: f32| {
+            panel_fade((panel_w, max_h), depth, strength, base, light(1.0))
+        };
+        let foot = fade(72.0, hidden(below)).bottom_0();
         let panel = div()
             .id("settings-panel")
-            .occlude()
-            .on_click(|_, _, cx| cx.stop_propagation())
+            // A panel that folds back is only a picture: the tiles under it take the clicks.
+            .when(is_open, |el| {
+                el.occlude().on_click(|_, _, cx| cx.stop_propagation())
+            })
+            .relative()
             .w(px(panel_w))
             .max_h(px(max_h))
-            .rounded(px(18.0))
-            .bg(if growing {
-                theme.bg1.opacity(0.0)
-            } else {
-                theme.bg1.opacity(solid_t)
+            .rounded(px(PANEL_RADIUS))
+            .when(!growing, |el| {
+                el.bg(base.opacity(base.a * surface_t))
+                    .shadow(crate::overlays::sheet_shadow(&theme, surface_t))
             })
-            .border_1()
-            .border_color(theme.line.opacity(panel_edge_t))
-            .shadow(vec![gpui::BoxShadow {
-                color: hex(0x000000).opacity(if dark { 0.5 } else { 0.16 } * solid_t),
-                offset: gpui::point(px(0.0), px(18.0)),
-                blur_radius: px(48.0),
-                spread_radius: px(-8.0),
-                inset: false,
-            }])
             .flex()
             .flex_col()
             .overflow_hidden()
+            .when(!growing, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded(px(PANEL_RADIUS))
+                        .bg(light(surface_t)),
+                )
+            })
             .child(header)
             .child(
                 div()
@@ -833,183 +841,89 @@ where
                     .flex_1()
                     .min_h(px(0.0))
                     .overflow_y_scroll()
-                    .px(px(24.0))
-                    .pb(px(24.0))
-                    .opacity(content_t)
-                    .child(body),
-            );
+                    .track_scroll(&scroll)
+                    .px(px(pad))
+                    .pb(px(40.0))
+                    .opacity(rows_t)
+                    .child(
+                        div()
+                            .relative()
+                            .left(px(ride.0))
+                            .top(px(ride.1))
+                            .child(body),
+                    ),
+            )
+            .child(foot);
 
-        let shown: AnyElement = match from.filter(|_| !reduce_motion) {
+        let shown: AnyElement = match from {
             Some(from) => crate::motion::grow_clip(from, t, panel)
-                .fill(theme.bg1.opacity(solid_t))
-                .rim(theme.line.opacity(solid_t), 18.0)
+                .fill(base.opacity(base.a * surface_t))
+                .wash(light(surface_t))
+                .rim(
+                    hex(0x000000).opacity(0.0),
+                    lerp(TILE_RADIUS, PANEL_RADIUS, t),
+                )
                 .into_any_element(),
-            None => div()
-                .relative()
-                .top(px(if reduce_motion {
-                    0.0
-                } else {
-                    MotionSpec::DIALOG_RISE_PX * (1.0 - t)
-                }))
-                .child(panel)
-                .into_any_element(),
+            None => panel.into_any_element(),
         };
+        let name = travel.map(|(from, to)| {
+            let at = |a: gpui::Pixels, b: gpui::Pixels| px(lerp(f32::from(a), f32::from(b), t));
+            name_words(tile, lerp(NAME_SIZE, TITLE_SIZE, t), &fonts)
+                .absolute()
+                .left(at(from.origin.x, to.origin.x))
+                .top(at(from.origin.y, to.origin.y))
+        });
 
-        let scrim = hex(0x000000).opacity(if dark { 0.55 } else { 0.22 } * t);
+        let dark = theme.mode.is_dark();
+        let scrim =
+            hex(if dark { 0x03060c } else { 0xe4eaf0 }).opacity(if dark { 0.8 } else { 0.92 } * t);
         let on_close = on_close.clone();
         div()
             .id("settings-panel-scrim")
-            .occlude()
             .absolute()
             .inset_0()
             .bg(scrim)
             .flex()
             .items_center()
             .justify_center()
-            .on_click(move |_, window, cx| {
-                on_close(
-                    SettingsEvent::SelectSection(SettingsSection::General),
-                    window,
-                    cx,
-                );
+            .when(is_open, |el| {
+                el.occlude().on_click(move |_, window, cx| {
+                    on_close(
+                        SettingsEvent::SelectSection(SettingsSection::General),
+                        window,
+                        cx,
+                    );
+                })
             })
             .child(shown)
+            .children(name)
     })
-    .durations(Duration::from_millis(240), Duration::from_millis(160))
-}
-
-fn panel_icon(section: SettingsSection) -> Icon {
-    match section {
-        SettingsSection::General | SettingsSection::Theme => Icon::Moon,
-        SettingsSection::Home => Icon::Palette,
-        SettingsSection::Agents => Icon::Terminal,
-        SettingsSection::Video => Icon::Clapper,
-        SettingsSection::AskFirst => Icon::PauseCircle,
-        SettingsSection::Alerts => Icon::Bell,
-        SettingsSection::Performance => Icon::Gauge,
-        SettingsSection::Storage => Icon::Folder,
-        SettingsSection::Updates => Icon::Refresh,
-    }
+    .durations(PANEL_TIME, PANEL_TIME)
 }
 
 // ============================================================================
-// Shared controls
+// Shared words
 // ============================================================================
-
-/// A click handler that sends `event` and keeps the click from also opening the tile under it.
-pub(crate) fn send<F>(
-    on_event: &F,
-    event: SettingsEvent,
-) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static
-where
-    F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
-{
-    let on_event = on_event.clone();
-    move |_, window, cx| {
-        cx.stop_propagation();
-        on_event(event.clone(), window, cx);
-    }
-}
-
-/// Animated optical switch. Seeds unseen keys at their settled value so first frames never
-/// flash, then slides over `SWITCH_SLIDE` whenever toggled.
-pub(crate) fn sapphire_switch(
-    id: impl Into<String>,
-    checked: bool,
-    reduce_motion: bool,
-    theme: &KinoTheme,
-) -> Stateful<Div> {
-    let key = id.into();
-    let target = if checked { 1.0 } else { 0.0 };
-    let now = Instant::now();
-    let (slide_t, still_running) = SETTINGS_SWITCH_ANIMS.with(|cell| {
-        let mut map = cell.borrow_mut();
-        map.sync_target(&key, target, reduce_motion);
-        map.value_at(&key, target, now, reduce_motion)
-    });
-
-    let mut sw = crate::components::optical_glass_switch(
-        ElementId::Name(SharedString::from(key)),
-        checked,
-        slide_t,
-        theme,
-    );
-    if still_running {
-        sw = sw.child(
-            canvas(
-                |_bounds, _window, _cx| (),
-                |_bounds, (), window, _cx| {
-                    window.request_animation_frame();
-                },
-            )
-            .absolute()
-            .inset_0(),
-        );
-    }
-    sw
-}
-
-/// A compact pill button for actions and steppers.
-pub(crate) fn action_pill_button(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    active: bool,
-    theme: &KinoTheme,
-) -> Stateful<Div> {
-    compact_button(id, label, active, theme)
-}
 
 /// How long "Copy path" reads "Copied" after a click.
 const COPIED_HOLD: Duration = Duration::from_millis(1200);
 
 thread_local! {
     /// When "Copy path" was last clicked.
-    static PATH_COPIED_AT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+    static PATH_COPIED_AT: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
-/// The "Copy path" button: words that cross-fade to "Copied" for `COPIED_HOLD` after a click.
-pub(crate) fn copy_path_button(theme: &KinoTheme) -> Stateful<Div> {
+/// The words of the "Copy path" button: "Copied" for `COPIED_HOLD` after a click.
+pub(crate) fn copy_path_words() -> &'static str {
     let copied = PATH_COPIED_AT
         .with(|cell| cell.get())
-        .is_some_and(|at| at.elapsed() < COPIED_HOLD);
-    let glass = OpticalMaterial::LiquidGlass {
-        sheet: false,
-        over_stage: false,
-    };
-    div()
-        .id("storage-copy")
-        .h(px(Geometry::BTN_COMPACT_H))
-        .px(px(12.0))
-        .rounded(px(999.0))
-        .relative()
-        .shadow(optical_drop_shadows(glass, false, theme))
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_center()
-        .gap(px(Geometry::GAP))
-        .text_color(theme.fg0)
-        .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-        .font_weight(FontWeight::MEDIUM)
-        .whitespace_nowrap()
-        .cursor_pointer()
-        .child(crate::components::state_backdrop(
-            glass,
-            OpticalMaterial::AuroFlow(crate::components::CrystalTone::Sapphire),
-            false,
-            999.0,
-            theme,
-        ))
-        .child(crate::components::control_wash(999.0, false, theme))
-        .child(crate::motion::text_swap(
-            "copy-words",
-            if copied { "Copied" } else { "Copy path" },
-        ))
+        .is_some_and(|at| crate::motion::since(at) < COPIED_HOLD);
+    if copied { "Copied" } else { "Copy path" }
 }
 
 /// Marks the path as copied now and redraws once the "Copied" words are due to go back.
 pub(crate) fn note_path_copied(window: &mut Window, cx: &mut App) {
-    PATH_COPIED_AT.with(|cell| cell.set(Some(Instant::now())));
+    PATH_COPIED_AT.with(|cell| cell.set(Some(crate::motion::now())));
     window
         .spawn(cx, async move |cx| {
             cx.background_executor().timer(COPIED_HOLD).await;
@@ -1036,9 +950,9 @@ mod tests {
 
     #[test]
     fn wide_tiles_fill_the_window_without_overlapping() {
-        let (tiles, height) = layout_tiles(1280.0, 750.0);
-        assert_eq!(tiles.len(), 11);
-        assert!(height <= 750.0 + 0.5, "three rows fit: {height}");
+        let (tiles, height) = layout_tiles(1280.0, 736.0);
+        assert_eq!(tiles.len(), 10);
+        assert!(height <= 736.0 + 0.5, "three rows fit: {height}");
         for (i, (_, a)) in tiles.iter().enumerate() {
             assert!(a.x >= 0.0 && a.x + a.w <= 1280.0 - 21.0);
             for (_, b) in &tiles[i + 1..] {
@@ -1048,7 +962,7 @@ mod tests {
             }
         }
         let (narrow, narrow_h) = layout_tiles(480.0, 750.0);
-        assert_eq!(narrow.len(), 11);
+        assert_eq!(narrow.len(), 10);
         assert!(narrow_h > 750.0, "a narrow window scrolls");
     }
 
@@ -1072,7 +986,7 @@ mod tests {
     fn panel_opacity_curves_solidify_shell_before_text() {
         assert_eq!(panel_opacity_curves(0.0), (0.0, 0.0));
         assert_eq!(panel_opacity_curves(0.5), (1.0, 0.0));
-        let (shell_mid, content_mid) = panel_opacity_curves(0.84);
+        let (shell_mid, content_mid) = panel_opacity_curves(0.775);
         assert_eq!(shell_mid, 1.0);
         assert!((content_mid - 0.5).abs() < 0.01);
         assert_eq!(panel_opacity_curves(1.0), (1.0, 1.0));

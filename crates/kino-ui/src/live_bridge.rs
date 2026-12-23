@@ -7,6 +7,7 @@
 //! CLI / MCP agent calls (`claude`, `codex`, `agy`) update the open desktop window
 //! immediately with zero busy polling.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -45,16 +46,17 @@ use serde_json::{Value, json};
 use tokio::sync::{broadcast, mpsc};
 
 use crate::lanes::{HeldPart, SpokenLine, TimelineLanes};
+use crate::notices::{NoticeChange, NoticeSource, NoticeStep, NoticeView, Notices};
 use crate::state::{
     ActiveRender, ActivityTurn, AppScreen, AppState, CREW_RECENT_SHOWN, ChatMessage, CheckSeverity,
-    CrewCallChip, CrewMember, DecisionKind, DecisionOption, DecisionPayload, DockLayout, DrawerTab,
-    FoundRef, InspectedFrame, InstalledStagePack, LayerKind, MaterialNeed, MediaItem, NeedOption,
-    NeedsItem, NewVideoPopover, NoteRow, NoteStatus, NotesView, OverlayState, PinnedStageNote,
-    PlanProgress, PlanStepItem, ProjectMeta, ProjectsFilter, QualityCheck, QueuedChatItem,
-    REACTION_MARK_LAG_SECS, ReactionKind, ReactionMark, RenderRecord, SavedRefView, SceneSummary,
-    SettingsState, ShareLinkItem, StageBackgroundMode, StageMode, StageMotionMode, StopCheckpoint,
-    StoppedEdit, StoryboardShot, StudyingView, TimelineLayer, ToolCallItem, ViewerComment,
-    VoiceState, WorkStep, format_short_time,
+    CrewCallChip, CrewMember, DecisionKind, DecisionOption, DecisionPayload, DecisionTarget,
+    DockLayout, DrawerTab, FoundRef, InspectedFrame, InstalledStagePack, LayerKind, MaterialNeed,
+    MediaItem, NeedOption, NeedsItem, NewVideoPopover, NoteFile, NoteRow, NoteStatus, NotesView,
+    OverlayState, PinnedStageNote, PlanProgress, PlanStepItem, ProjectMeta, ProjectsFilter,
+    QualityCheck, QueuedChatItem, REACTION_MARK_LAG_SECS, ReactionKind, ReactionMark, RenderRecord,
+    SavedRefView, SceneSummary, SettingsState, ShareLinkItem, StageBackgroundMode, StageMode,
+    StageMotionMode, StopCheckpoint, StoppedEdit, StoryboardShot, StudyingView, TimelineLayer,
+    ToolCallItem, ViewerComment, VoiceState, WorkStep, format_moment, format_short_time,
 };
 use crate::theme::{ThemeMode, ThemePreference};
 
@@ -176,16 +178,23 @@ pub enum UiCommand {
     StartRender {
         format: String,
         quality: String,
+        /// The file to write, without a format's ending; `None` writes into kino's own folder.
+        out: Option<String>,
     },
     CancelRender,
+    /// Answers one waiting question. An answer whose `target` no longer waits is refused.
     AnswerDecision {
-        /// The approval the person saw; `None` answers the video's newest waiting question.
-        id: Option<String>,
+        target: DecisionTarget,
         kind: DecisionKind,
+        /// The option picked, counted from 0.
         choice_index: Option<usize>,
+        /// Yes, or no with `Some(false)`. `None` with no `choice_index` leaves a round of
+        /// options to the agent; for a stop or an approval it is refused.
         approved: Option<bool>,
         note: Option<String>,
     },
+    /// A share link was allowed outside the window: keep its address for the share list.
+    KeepShareLinks,
     SetApprovalPolicy {
         kind: String,
         policy: String,
@@ -384,7 +393,8 @@ pub struct WorkspaceSyncPayload {
     pub queued_messages: Vec<QueuedChatItem>,
     pub activity_turns: Vec<ActivityTurn>,
     pub crew: Vec<CrewMember>,
-    pub checks: Vec<QualityCheck>,
+    /// `None` until this revision has been checked.
+    pub checks: Option<Vec<QualityCheck>>,
     pub stops: Vec<StopCheckpoint>,
     pub needs_items: Vec<NeedsItem>,
     pub notes_view: NotesView,
@@ -397,6 +407,7 @@ pub struct WorkspaceSyncPayload {
     pub studying: StudyingView,
     pub renders: Vec<RenderRecord>,
     pub storyboard: Vec<StoryboardShot>,
+    pub cuts: Vec<f64>,
     pub decision: Option<DecisionPayload>,
     pub voice: VoiceState,
     /// The agent app (its name) that was not found for the open video's last note.
@@ -468,10 +479,12 @@ impl WorkspaceSyncPayload {
 
         let prev_reduce_motion = state.settings.reduce_motion;
         let prev_reduce_transparency = state.settings.reduce_transparency;
+        let prev_increase_contrast = state.settings.increase_contrast;
 
         state.settings = self.synced_settings.clone();
         state.settings.reduce_motion = prev_reduce_motion;
         state.settings.reduce_transparency = prev_reduce_transparency;
+        state.settings.increase_contrast = prev_increase_contrast;
 
         state.settings.share_links = self.share_links.clone();
         state.settings.stage_theme_id = self.stage_theme_id.clone();
@@ -564,6 +577,7 @@ impl WorkspaceSyncPayload {
             state.media = self.media.clone();
             state.renders = self.renders.clone();
             state.storyboard = self.storyboard.clone();
+            state.cuts = self.cuts.clone();
             if !switched_project && !state.storyboard.is_empty() {
                 if !prev_selected_shots.is_empty()
                     && state
@@ -592,7 +606,7 @@ impl WorkspaceSyncPayload {
 
             let max_t = proj.duration_secs.max(0.0);
             if switched_project {
-                state.playhead_secs = 0.0;
+                state.open_on_picture(&proj.id, max_t);
                 state.playing = false;
                 state.active_scene_index = 0;
                 // Opening a video shows nothing as new and does not jump to an old change.
@@ -608,17 +622,16 @@ impl WorkspaceSyncPayload {
                 state.playhead_secs = max_t;
             }
 
-            if self.decision.is_some() && !known_decision {
-                state.drawer_open = true;
-                state.drawer_idle_rail = false;
-            }
-            if let Some(dec) = self.decision.as_ref().filter(|dec| dec.kind.takes_stage()) {
+            if let Some(dec) = &self.decision {
                 if state.stage_mode != StageMode::NewVideo || !known_decision {
                     state.stage_mode = StageMode::Decision(dec.kind);
                 }
+                if !known_decision && state.asks_in_panel() {
+                    state.drawer_open = true;
+                    state.drawer_idle_rail = false;
+                }
             } else if matches!(state.stage_mode, StageMode::Decision(_))
-                || (state.stage_mode == StageMode::NewVideo
-                    && (switched_project || (self.decision.is_some() && !known_decision)))
+                || (state.stage_mode == StageMode::NewVideo && switched_project)
             {
                 state.stage_mode = StageMode::Live;
                 state.drawer_open = true;
@@ -650,7 +663,7 @@ impl WorkspaceSyncPayload {
             state.queued_messages.clear();
             state.activity_turns.clear();
             state.crew = self.crew.clone();
-            state.checks.clear();
+            state.checks = None;
             state.stops.clear();
             // Stops waiting in other projects still need the person.
             state.needs_items = self.needs_items.clone();
@@ -661,6 +674,7 @@ impl WorkspaceSyncPayload {
             state.media.clear();
             state.renders.clear();
             state.storyboard.clear();
+            state.cuts.clear();
             state.decision = None;
             state.voice = self.voice.clone();
             state.playhead_secs = 0.0;
@@ -684,13 +698,27 @@ pub enum LiveEvent {
     /// Restores a rewound note's text back into the chat composer and focuses it.
     RestoreDraft(String),
     RenderProgress(ActiveRender),
+    /// The engine's own count of the render that runs now.
+    RenderFrames {
+        project_id: String,
+        done: u64,
+        total: u64,
+        secs_left: Option<u64>,
+    },
     RenderFinished {
         path: Option<String>,
         message: String,
     },
     /// A render wrote its file: the card with open, show in Finder, size and length.
     RenderDone(crate::state::RenderDoneCard),
+    /// A render did not save, and why.
+    RenderFailed(crate::state::RenderFailedCard),
     ErrorFlash(String),
+    /// Files for the note reached the media of this video.
+    NoteFiles {
+        project_id: String,
+        files: Vec<NoteFile>,
+    },
     /// The updater moved on (a check ended, a download percent, an error).
     UpdateChanged(AppUpdaterState),
     /// The agents and the `kino` command were looked at, at launch or after a change.
@@ -704,6 +732,8 @@ pub enum LiveEvent {
     SoundPeaks {
         src: String,
         peaks: Option<Arc<kino_audio::AudioPeaksSidecar>>,
+        /// The song's measured beats, in seconds into the file.
+        beats: Vec<f64>,
     },
     /// The picture for a video in the videos list is ready (`path` is `None` when it has no
     /// picture: every sampled frame was blank, or it could not be made).
@@ -712,6 +742,8 @@ pub enum LiveEvent {
         rev: u64,
         path: Option<PathBuf>,
     },
+    /// Small pictures of the open video's shots were made: the next draw collects them.
+    ShotPictures,
     /// Results of probing macOS Screen Recording permissions and capture targets.
     RecorderProbe {
         screen_permission: Option<bool>,
@@ -814,7 +846,10 @@ struct CachedProjectDimensions {
 }
 
 struct BridgeRuntimeState {
-    check_cache: VecDeque<((String, u64), Vec<QualityCheck>)>,
+    /// Findings by project and revision; `None` for a revision that could not be checked.
+    check_cache: VecDeque<CheckedRevision>,
+    /// Checks the open video beside the bridge; `None` for a one-off snapshot.
+    check_worker: Option<CheckWorker>,
     /// Spoken sentences by project and revision (at most `MAX_CHECK_CACHE_ENTRIES`, oldest out).
     spoken_cache: VecDeque<((String, u64), Vec<SpokenLine>)>,
     project_meta_cache: HashMap<String, CachedProjectDimensions>,
@@ -829,10 +864,19 @@ struct BridgeRuntimeState {
     updater: Option<Arc<AppUpdater>>,
     /// The agents and the `kino` command; `None` for a one-off snapshot.
     links: Option<ConnectionWork>,
-    /// Each other project's waiting stop, keyed by its agent-state file's size and modified time.
-    elsewhere_stops: HashMap<String, CachedElsewhereStop>,
+    /// Each other project's waiting questions, keyed by its agent-state file's size and modified
+    /// time.
+    elsewhere_needs: HashMap<String, CachedElsewhereNeeds>,
+    /// What the system notifications have told so far.
+    notices: Notices,
+    /// Notifications to post or take away after the current command or event.
+    notice_outbox: NoticeChange,
+    /// When macOS was asked whether kino may notify, until it answers.
+    notice_asked_at: Option<Instant>,
+    /// Renders the person started in the window (at most `MAX_ASKED_RENDERS`, oldest dropped).
+    asked_renders: VecDeque<String>,
     /// Projects whose last note found no agent app to run it, with that app's name (at most
-    /// `MAX_ELSEWHERE_STOP_ENTRIES`, cleared when full; one leaves when a turn starts there).
+    /// `MAX_ELSEWHERE_ENTRIES`, cleared when full; one leaves when a turn starts there).
     agent_missing: HashMap<String, String>,
     /// True while a background task asks the agent apps for their models (one at a time).
     asking_models: Arc<std::sync::atomic::AtomicBool>,
@@ -846,6 +890,41 @@ struct BridgeRuntimeState {
     desk_peaks_worker: Option<DeskPeaksWorker>,
     /// Bounded cache of saved reference strips and sound marks under `inspire/` keyed by file mtime.
     studying_cache: StudyingCache,
+}
+
+/// Checks one revision at a time away from the bridge's own task: a long film takes many seconds,
+/// and the timeline, the chat and every click wait for that task.
+struct CheckWorker {
+    service: Arc<AgentService>,
+    rt: tokio::runtime::Handle,
+    done: mpsc::UnboundedSender<CheckedRevision>,
+    running: bool,
+}
+
+/// A project's id and revision with its findings (`None` when it could not be checked).
+type CheckedRevision = ((String, u64), Option<Vec<QualityCheck>>);
+
+impl CheckWorker {
+    /// Starts a check unless one runs. The sync after that one asks again for the newest revision.
+    fn schedule(&mut self, project_id: &str, rev: u64) {
+        if std::mem::replace(&mut self.running, true) {
+            return;
+        }
+        let key = (project_id.to_string(), rev);
+        let service = Arc::clone(&self.service);
+        let done = self.done.clone();
+        let rt = self.rt.clone();
+        self.rt.spawn(async move {
+            let project_id = key.0.clone();
+            let checks = tokio::task::spawn_blocking(move || {
+                rt.block_on(Box::pin(run_readonly_checks(&service, &project_id)))
+            })
+            .await
+            .ok()
+            .flatten();
+            let _ = done.send((key, checks));
+        });
+    }
 }
 
 /// Maximum number of desk sound waveform peak entries kept in memory.
@@ -894,13 +973,13 @@ impl DeskPeaksWorker {
         let notify = self.notify.clone();
         let in_flight = Arc::clone(&self.in_flight);
         self.rt.spawn(async move {
-            let peaks = kino_agent::audio_peaks::sound_peaks(&service, &src)
-                .await
-                .map(Arc::new);
+            let (peaks, beats) =
+                kino_agent::audio_peaks::sound_peaks_and_beats(&service, &src).await;
+            let peaks = peaks.map(Arc::new);
             if let Ok(mut set) = in_flight.lock() {
                 set.remove(&src);
             }
-            push_event(&queue, &notify, LiveEvent::SoundPeaks { src, peaks });
+            push_event(&queue, &notify, LiveEvent::SoundPeaks { src, peaks, beats });
         });
     }
 }
@@ -1302,64 +1381,78 @@ fn parse_ref_title_and_strip(
     (title, strip.map(|p| p.display().to_string()))
 }
 
-/// Maximum other projects whose waiting stop is remembered (cleared when full).
-const MAX_ELSEWHERE_STOP_ENTRIES: usize = 256;
+/// Maximum other projects whose waiting questions are remembered (cleared when full).
+const MAX_ELSEWHERE_ENTRIES: usize = 256;
 
-/// A project's waiting stop as read from its agent-state file of this size and modified time.
+/// The most renders remembered as started in the window.
+const MAX_ASKED_RENDERS: usize = 16;
+
+/// The longest a notification waits for its picture.
+const NOTICE_PICTURE_WAIT: Duration = Duration::from_secs(4);
+
+/// A project's waiting questions as read from its agent-state file of this size and modified time.
 #[derive(Clone, Debug)]
-struct CachedElsewhereStop {
+struct CachedElsewhereNeeds {
     len: u64,
     modified: Option<SystemTime>,
-    stop: Option<(String, String)>,
+    needs: Vec<NeedsItem>,
 }
 
-/// The waiting stop (id, question) in an agent-state file, reading only its `stops`.
-fn waiting_stop_in_file(path: &Path) -> Option<(String, String)> {
-    #[derive(Deserialize)]
-    struct StopsOnly {
+/// The waiting questions in an agent-state file, reading only its `stops` and `tries`.
+fn needs_in_file(path: &Path, project_id: &str) -> Vec<NeedsItem> {
+    #[derive(Default, Deserialize)]
+    struct QuestionsOnly {
         #[serde(default)]
         stops: Vec<Value>,
+        #[serde(default)]
+        tries: Value,
     }
-    let bytes = std::fs::read(path).ok()?;
-    let parsed: StopsOnly = serde_json::from_slice(&bytes).ok()?;
+    let parsed: QuestionsOnly = std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
     let state = AgentState {
         stops: parsed.stops,
+        extra: BTreeMap::from([("tries".to_string(), parsed.tries)]),
         ..AgentState::default()
     };
-    waiting_stop(&state).map(|s| (s.id, s.question))
+    waiting_questions(project_id, &state)
 }
 
 impl BridgeRuntimeState {
-    /// The waiting stop in another project, read again only when its agent-state file changed.
-    fn elsewhere_stop(&mut self, path: &Path, project_id: &str) -> Option<(String, String)> {
-        let meta = std::fs::metadata(path).ok()?;
+    /// The questions waiting in another project, read again only when its agent-state file
+    /// changed.
+    fn elsewhere_needs(&mut self, path: &Path, project_id: &str) -> Vec<NeedsItem> {
+        let Ok(meta) = std::fs::metadata(path) else {
+            return Vec::new();
+        };
         let (len, modified) = (meta.len(), meta.modified().ok());
-        if let Some(hit) = self.elsewhere_stops.get(project_id)
+        if let Some(hit) = self.elsewhere_needs.get(project_id)
             && hit.len == len
             && hit.modified == modified
         {
-            return hit.stop.clone();
+            return hit.needs.clone();
         }
-        let stop = waiting_stop_in_file(path);
-        if self.elsewhere_stops.len() >= MAX_ELSEWHERE_STOP_ENTRIES {
-            self.elsewhere_stops.clear();
+        let needs = needs_in_file(path, project_id);
+        if self.elsewhere_needs.len() >= MAX_ELSEWHERE_ENTRIES {
+            self.elsewhere_needs.clear();
         }
-        self.elsewhere_stops.insert(
+        self.elsewhere_needs.insert(
             project_id.to_string(),
-            CachedElsewhereStop {
+            CachedElsewhereNeeds {
                 len,
                 modified,
-                stop: stop.clone(),
+                needs: needs.clone(),
             },
         );
-        stop
+        needs
     }
 
     /// Remembers whether `project_id`'s note found its agent app, for the Notes panel's row.
     fn note_agent_start(&mut self, project_id: &str, start: &AgentStart) {
         match start {
             AgentStart::Missing(label) => {
-                if self.agent_missing.len() >= MAX_ELSEWHERE_STOP_ENTRIES {
+                if self.agent_missing.len() >= MAX_ELSEWHERE_ENTRIES {
                     self.agent_missing.clear();
                 }
                 self.agent_missing
@@ -1373,11 +1466,16 @@ impl BridgeRuntimeState {
 
     fn new() -> Self {
         Self {
-            elsewhere_stops: HashMap::new(),
+            elsewhere_needs: HashMap::new(),
+            notices: Notices::default(),
+            notice_outbox: NoticeChange::default(),
+            notice_asked_at: None,
+            asked_renders: VecDeque::new(),
             agent_missing: HashMap::new(),
             asking_models: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             settings_rev: 0,
             check_cache: VecDeque::new(),
+            check_worker: None,
             spoken_cache: VecDeque::new(),
             project_meta_cache: HashMap::new(),
             storage_cache: None,
@@ -1445,26 +1543,30 @@ impl BridgeRuntimeState {
         self.project_meta_cache.insert(project_id, dims);
     }
 
-    fn get_cached_checks(&self, project_id: &str, rev: u64) -> Option<Vec<QualityCheck>> {
-        self.check_cache
+    /// The findings of this revision, once known. Asks for the check when nobody has.
+    fn checks_of(&mut self, project_id: &str, rev: u64) -> Option<Vec<QualityCheck>> {
+        let kept = self
+            .check_cache
             .iter()
-            .find(|((pid, r), _)| pid == project_id && *r == rev)
-            .map(|(_, checks)| checks.clone())
+            .find(|((pid, r), _)| pid == project_id && *r == rev);
+        if let Some((_, checks)) = kept {
+            return checks.clone();
+        }
+        if let Some(worker) = &mut self.check_worker {
+            worker.schedule(project_id, rev);
+        }
+        None
     }
 
-    fn insert_cached_checks(&mut self, project_id: String, rev: u64, checks: Vec<QualityCheck>) {
-        if let Some(existing) = self
-            .check_cache
-            .iter_mut()
-            .find(|((pid, r), _)| pid == &project_id && *r == rev)
-        {
-            existing.1 = checks;
-            return;
+    /// Keeps a finished check, so the next one may start.
+    fn keep_checks(&mut self, checked: CheckedRevision) {
+        if let Some(worker) = &mut self.check_worker {
+            worker.running = false;
         }
         while self.check_cache.len() >= MAX_CHECK_CACHE_ENTRIES {
             self.check_cache.pop_front();
         }
-        self.check_cache.push_back(((project_id, rev), checks));
+        self.check_cache.push_back(checked);
     }
 
     fn get_cached_spoken(&self, project_id: &str, rev: u64) -> Option<Vec<SpokenLine>> {
@@ -1524,6 +1626,13 @@ impl LiveDesktopBridge {
             bridge_state.links = Some(links);
             bridge_state.desk_peaks_worker =
                 Some(DeskPeaksWorker::new(&svc_bg, &rt_bg, &queue_bg, &notify_bg));
+            let (checks_done, mut checked) = mpsc::unbounded_channel();
+            bridge_state.check_worker = Some(CheckWorker {
+                service: Arc::clone(&svc_bg),
+                rt: rt_bg.clone(),
+                done: checks_done,
+                running: false,
+            });
             // The kept model lists, so the agent button names a chosen model before the menu
             // opens (one small file read; no agent app is asked here).
             let kept = ModelCache::load(&ModelCache::path_in(&svc_bg.config().data_dir));
@@ -1532,9 +1641,32 @@ impl LiveDesktopBridge {
                 &notify_bg,
                 LiveEvent::AgentModels(model_lists(&kept)),
             );
+            // What already waits when kino opens is not told in a notification.
+            let waiting = waiting_at_launch(&svc_bg, &mut bridge_state).await;
+            bridge_state.notices.observe(
+                &NoticeView {
+                    projects: &[],
+                    needs: &waiting,
+                    crew: &[],
+                    held: false,
+                    open_project_id: "",
+                },
+                Instant::now(),
+            );
 
             loop {
+                let quiet_at = bridge_state.notices.quiet_at();
                 tokio::select! {
+                    // Only while an agent has just stopped: an idle app sets no timer.
+                    () = tokio::time::sleep_until(quiet_at.unwrap_or_else(Instant::now).into()),
+                        if quiet_at.is_some() =>
+                    {
+                        let due = bridge_state.notices.due_quiet(Instant::now());
+                        bridge_state.notice_outbox.post.extend(due);
+                    }
+                    // Only while macOS asks whether kino may tell what already waits here.
+                    () = tokio::time::sleep(NOTICE_PERMISSION_POLL),
+                        if !bridge_state.notice_outbox.post.is_empty() => {}
                     maybe_cmd = cmd_rx.recv() => {
                         let Some(cmd) = maybe_cmd else {
                             break;
@@ -1552,16 +1684,23 @@ impl LiveDesktopBridge {
                         // Drain self-emitted service events already accounted for by
                         // handle_ui_command's sync while forwarding any render updates.
                         while let Ok(ev) = agent_events.try_recv() {
-                            forward_render_event(&ev, &queue_bg, &notify_bg);
+                            forward_render_event(&ev, svc_bg.render_jobs(), &queue_bg, &notify_bg);
+                            tell_export(&svc_bg, &mut bridge_state, &ev).await;
                         }
+                    }
+                    Some(revision) = checked.recv() => {
+                        bridge_state.keep_checks(revision);
+                        emit_full_sync(&svc_bg, &mut bridge_state, &queue_bg, &notify_bg).await;
                     }
                     event_res = agent_events.recv() => {
                         match event_res {
                             Ok(event) => {
-                                forward_render_event(&event, &queue_bg, &notify_bg);
+                                forward_render_event(&event, svc_bg.render_jobs(), &queue_bg, &notify_bg);
+                                tell_export(&svc_bg, &mut bridge_state, &event).await;
                                 // Coalesce bursts of simultaneous service events into one sync.
                                 while let Ok(extra) = agent_events.try_recv() {
-                                    forward_render_event(&extra, &queue_bg, &notify_bg);
+                                    forward_render_event(&extra, svc_bg.render_jobs(), &queue_bg, &notify_bg);
+                                    tell_export(&svc_bg, &mut bridge_state, &extra).await;
                                 }
                                 emit_full_sync(&svc_bg, &mut bridge_state, &queue_bg, &notify_bg)
                                     .await;
@@ -1576,6 +1715,7 @@ impl LiveDesktopBridge {
                         }
                     }
                 }
+                send_notices(&svc_bg, &rt_bg, &mut bridge_state);
             }
 
             svc_bg.app_seen(-1);
@@ -1593,6 +1733,58 @@ impl LiveDesktopBridge {
     /// Sends a `UiCommand` to the background Tokio bridge (non-blocking, safe on GPUI main thread).
     pub fn send(&self, cmd: UiCommand) {
         let _ = self.cmd_tx.send(cmd);
+    }
+
+    /// Carries out a click on a notification, with or without a window. `open` is called with a
+    /// project id when kino should come forward on that project: a click on the notification
+    /// itself, an answer whose question no longer waits, and anything that did not work. The id
+    /// is empty when the notification names no project.
+    pub fn answer_notice(
+        &self,
+        answer: kino_platform::notify::NotifyAnswer,
+        open: impl FnOnce(String) + Send + 'static,
+    ) {
+        let service = Arc::clone(&self.service);
+        let cmd_tx = self.cmd_tx.clone();
+        self.rt.spawn(async move {
+            let Some(step) = crate::notices::read_answer(&answer) else {
+                open(String::new());
+                return;
+            };
+            let project_id = step.project_id().to_string();
+            let done = match step {
+                NoticeStep::Open { .. } => false,
+                NoticeStep::Play { path, .. } => kino_platform::open_file(&path).is_ok(),
+                NoticeStep::ShowInFinder { path, .. } => {
+                    kino_platform::reveal_in_finder(&path).is_ok()
+                }
+                NoticeStep::Answer {
+                    target,
+                    kind,
+                    choice_index,
+                    approved,
+                    note,
+                } => {
+                    let answered = Box::pin(answer_decision_live(
+                        &service,
+                        &target,
+                        kind,
+                        choice_index,
+                        approved,
+                        note,
+                    ))
+                    .await;
+                    if answered.is_ok() && kind == DecisionKind::Approval && approved == Some(true)
+                    {
+                        let _ = cmd_tx.send(UiCommand::KeepShareLinks);
+                    }
+                    answered.is_ok()
+                }
+            };
+            if !done {
+                open(project_id);
+            }
+        });
     }
 
     /// Asks for the picture of one video in the videos list. It runs beside the command
@@ -1627,16 +1819,51 @@ impl LiveDesktopBridge {
         let queue = Arc::clone(&self.event_rx);
         let notify = self.notify_tx.clone();
         self.rt.spawn(async move {
-            let peaks = kino_agent::audio_peaks::sound_peaks(&service, &src)
-                .await
-                .map(Arc::new);
-            push_event(&queue, &notify, LiveEvent::SoundPeaks { src, peaks });
+            let (peaks, beats) =
+                kino_agent::audio_peaks::sound_peaks_and_beats(&service, &src).await;
+            let peaks = peaks.map(Arc::new);
+            push_event(&queue, &notify, LiveEvent::SoundPeaks { src, peaks, beats });
         });
     }
 
+    /// Makes the small pictures `desk` asks for on one low-priority thread
+    /// (`shot_pictures::ShotPictures::plan` starts one job at a time). Each
+    /// `LiveEvent::ShotPictures` redraws the window, at most five times a second.
+    pub fn request_shot_pictures(
+        &self,
+        document: Arc<Document>,
+        desk: crate::shot_pictures::PictureDesk,
+    ) {
+        const REDRAW_EVERY: Duration = Duration::from_millis(200);
+        let queue = Arc::clone(&self.event_rx);
+        let notify = self.notify_tx.clone();
+        let (asks, asked) = (desk.clone(), Arc::clone(&document));
+        let answers = JobEnd {
+            desk: desk.clone(),
+            wake: Box::new(move || push_event(&queue, &notify, LiveEvent::ShotPictures)),
+        };
+        let shown = Arc::clone(&document);
+        let mut told = Instant::now();
+        let started = kino_agent::look::shot_pictures(
+            self.service.media(),
+            document,
+            move || asks.next(&asked),
+            move |ask, answer| {
+                answers.desk.answer(&shown, ask, answer);
+                if told.elapsed() >= REDRAW_EVERY {
+                    told = Instant::now();
+                    (answers.wake)();
+                }
+            },
+        );
+        if let Err(error) = started {
+            eprintln!("kino: the shot pictures cannot be made: {error}");
+        }
+    }
+
     /// Brings files into the open video's media, beside the command queue: a long clip that has
-    /// to be converted never holds up a click. `use_now` then asks the agent to use them.
-    pub fn import_files(&self, paths: Vec<PathBuf>, use_now: bool) {
+    /// to be converted never holds up a click.
+    pub fn import_files(&self, paths: Vec<PathBuf>, wanted: FilesFor) {
         let service = Arc::clone(&self.service);
         let queue = Arc::clone(&self.event_rx);
         let notify = self.notify_tx.clone();
@@ -1648,15 +1875,24 @@ impl LiveDesktopBridge {
                 return;
             };
             let added = add_files(&service, &project_id, &paths).await;
-            if use_now && !added.files.is_empty() {
-                let _ = commands.send(UiCommand::SendChat {
-                    text: format!("Use these files in this video: {}", added.files.join(", ")),
-                    frame_time: None,
-                });
+            let count = added.files.len();
+            match wanted {
+                _ if count == 0 => {}
+                FilesFor::Media => {}
+                FilesFor::AgentNow => {
+                    let _ = commands.send(UiCommand::SendChat {
+                        text: format!("Use these files in this video: {}", named(&added.files)),
+                        frame_time: None,
+                    });
+                }
+                FilesFor::Note => {
+                    let files = added.files;
+                    push_event(&queue, &notify, LiveEvent::NoteFiles { project_id, files });
+                }
             }
             let event = match added.refusal {
                 Some(refusal) => LiveEvent::ErrorFlash(refusal),
-                None => LiveEvent::StatusFlash(match added.files.len() {
+                None => LiveEvent::StatusFlash(match count {
                     1 => "Added 1 file.".to_string(),
                     n => format!("Added {n} files."),
                 }),
@@ -1713,6 +1949,7 @@ pub fn build_clean_empty_state(
         theme_preference,
         reduce_motion: a11y.reduce_motion,
         reduce_transparency: a11y.reduce_transparency,
+        increase_contrast: a11y.increase_contrast,
         storage_path,
         storage_used_label: "0 MB".to_string(),
         ..SettingsState::default()
@@ -1736,6 +1973,8 @@ pub fn build_clean_empty_state(
         agent_missing: None,
         recording: false,
         chat_notes_only: false,
+        shown_mood: None,
+        just_worked: false,
         activity_raw_calls: false,
         projects_trash_tab: false,
         overlay: OverlayState::None,
@@ -1775,19 +2014,20 @@ pub fn build_clean_empty_state(
         queued_messages: Vec::new(),
         activity_turns: Vec::new(),
         crew: Vec::new(),
-        checks: Vec::new(),
+        checks: None,
         stops: Vec::new(),
         media: Vec::new(),
         renders: Vec::new(),
         decision: None,
         reference: None,
         storyboard: Vec::new(),
+        cuts: Vec::new(),
+        opened_on_picture: false,
         new_video_prompt: String::new(),
         new_video_format: "16:9 1080p".to_string(),
         new_video_aspect: "16:9".to_string(),
         new_video_resolution: "1080p".to_string(),
         new_video_fps: 30,
-        new_video_selected_starter: None,
         new_video_popover: NewVideoPopover::None,
         agent_model_lists: BTreeMap::new(),
         new_video_model_app: None,
@@ -1815,10 +2055,11 @@ pub fn build_clean_empty_state(
         looked_times: Vec::new(),
         projects: Vec::new(),
         folders: Vec::new(),
-        render_open_when_done: false,
         render_done: None,
+        render_failed: None,
         pointed_range: None,
         pointed_items: Vec::new(),
+        note_files: Vec::new(),
         pointed_spot: None,
         projects_filter: ProjectsFilter::Mine,
         projects_query: String::new(),
@@ -1866,7 +2107,6 @@ pub fn build_clean_empty_state(
         recorder_selected_target_id: None,
         recorder_system_audio: true,
         recorder_mic: false,
-        recorder_mark_draft: String::new(),
         recorder_name_draft: String::new(),
         recorder_loading: false,
         recorder_error: None,
@@ -2347,6 +2587,19 @@ fn join_names(names: &[&str]) -> String {
     }
 }
 
+/// Tells the window when a shot pictures job is over, however it ended.
+struct JobEnd {
+    desk: crate::shot_pictures::PictureDesk,
+    wake: Box<dyn Fn() + Send>,
+}
+
+impl Drop for JobEnd {
+    fn drop(&mut self) {
+        self.desk.job_ended();
+        (self.wake)();
+    }
+}
+
 fn push_event(
     queue: &Arc<Mutex<VecDeque<LiveEvent>>>,
     notify: &broadcast::Sender<()>,
@@ -2361,11 +2614,59 @@ fn push_event(
     let _ = notify.send(());
 }
 
+/// What the files a person gives an open video are for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FilesFor {
+    /// Its media, and nothing else happens.
+    Media,
+    /// The agent is asked to use them right away.
+    AgentNow,
+    /// The note being written: they go to the agent with it.
+    Note,
+}
+
+/// Files as an agent needs them: each name with its address in the media library.
+pub(crate) fn named(files: &[NoteFile]) -> String {
+    let files: Vec<String> = files
+        .iter()
+        .map(|file| format!("{} ({})", file.name, file.src))
+        .collect();
+    files.join(", ")
+}
+
+/// The note as the agent gets it: its words, then the files that go with it.
+pub(crate) fn note_with_files(words: &str, files: &[NoteFile]) -> String {
+    match (words.is_empty(), files.is_empty()) {
+        (_, true) => words.to_string(),
+        (true, false) => format!("Use these files in this video: {}", named(files)),
+        (false, false) => format!("{words}\nAttached files: {}", named(files)),
+    }
+}
+
+/// A message as people read it: its files by name, without their addresses (`named`).
+pub(crate) fn without_addresses(text: &str) -> Cow<'_, str> {
+    if !text.contains(" (/api/media/") {
+        return Cow::Borrowed(text);
+    }
+    let mut shown = String::new();
+    let mut rest = text;
+    while let Some((before, address)) = rest.split_once(" (/api/media/") {
+        let Some((id, after)) = address.split_once(')') else {
+            break;
+        };
+        shown.push_str(before);
+        if id.contains(char::is_whitespace) {
+            shown.push_str(&format!(" (/api/media/{id})"));
+        }
+        rest = after;
+    }
+    Cow::Owned(shown + rest)
+}
+
 /// What became of files a person gave a video.
 #[derive(Default)]
 struct AddedFiles {
-    /// Each file as an agent needs it: its name and its address in the media library.
-    files: Vec<String>,
+    files: Vec<NoteFile>,
     /// The files that could not be added and why, in one sentence.
     refusal: Option<String>,
 }
@@ -2377,8 +2678,10 @@ async fn add_files(service: &AgentService, project_id: &str, paths: &[PathBuf]) 
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         match import_for_project(service, path, None, Some(project_id.to_string())).await {
             Ok(made) => {
-                let address = made.record.src.unwrap_or_default();
-                added.files.push(format!("{name} ({address})"));
+                added.files.push(NoteFile {
+                    name: name.to_string(),
+                    src: made.record.src.unwrap_or_default(),
+                });
             }
             Err(error) => refused.push(format!("{name} was not added: {error}")),
         }
@@ -2409,6 +2712,21 @@ async fn emit_full_sync(
 ) {
     let (state_patch, active_document) =
         Box::pin(build_workspace_snapshot_inner(service, bridge_state)).await;
+    let change = bridge_state.notices.observe(
+        &NoticeView {
+            projects: &state_patch.projects,
+            needs: &state_patch.needs_items,
+            crew: &state_patch.crew,
+            held: state_patch.held,
+            open_project_id: state_patch
+                .active_project
+                .as_ref()
+                .map_or("", |p| p.id.as_str()),
+        },
+        Instant::now(),
+    );
+    bridge_state.notice_outbox.post.extend(change.post);
+    bridge_state.notice_outbox.answered.extend(change.answered);
     push_event(
         queue,
         notify,
@@ -2419,8 +2737,185 @@ async fn emit_full_sync(
     );
 }
 
+/// Everything that waits for the person as kino opens, in every project.
+async fn waiting_at_launch(
+    service: &AgentService,
+    bridge_state: &mut BridgeRuntimeState,
+) -> Vec<NeedsItem> {
+    let projects = service.store().list_projects().await.unwrap_or_default();
+    let mut out = pending_approvals(service, None);
+    for project in &projects {
+        let path = service.agent_state().state_file_path(&project.id);
+        out.extend(bridge_state.elsewhere_needs(&path, &project.id));
+    }
+    // What the open video also lists: material an agent asked for and edits it may not make.
+    let open_id = service
+        .current_project()
+        .read()
+        .or_else(|| projects.first().map(|p| p.id.clone()));
+    if let Some(pid) = open_id
+        && let Ok(state) = service.agent_state().read(&pid).await
+    {
+        out.extend(notes_needs(&pid, &project_notes_view(&state, &[])));
+    }
+    out
+}
+
+/// Posts what the last command or event brought and takes answered questions away. Nothing is
+/// posted with its setting off, without macOS's permission, or while kino is the front app.
+const NOTICE_PERMISSION_POLL: Duration = Duration::from_secs(1);
+/// How long a notice waits for the person to answer macOS.
+const NOTICE_WAITS: Duration = Duration::from_secs(300);
+
+fn send_notices(
+    service: &Arc<AgentService>,
+    rt: &tokio::runtime::Handle,
+    bridge_state: &mut BridgeRuntimeState,
+) {
+    use kino_platform::notify;
+    let mut out = std::mem::take(&mut bridge_state.notice_outbox);
+    notify::withdraw_notifications(&out.answered);
+    if out.post.is_empty() {
+        return;
+    }
+    let wanted = service.dashboard_state().settings().notify;
+    out.post
+        .retain(|notice| notice_wanted(notice.kind, &wanted));
+    if out.post.is_empty() {
+        return;
+    }
+    // The first thing worth telling is when macOS asks the person whether kino may; what is to
+    // be told waits here for the answer.
+    let permission = notify::notification_permission();
+    if out.waits_for(permission) {
+        let asked = bridge_state.notice_asked_at;
+        if permission == notify::NotifyPermission::NotAsked && asked.is_none() {
+            notify::request_notifications();
+        }
+        let asked = *bridge_state
+            .notice_asked_at
+            .get_or_insert_with(Instant::now);
+        if asked.elapsed() < NOTICE_WAITS {
+            bridge_state.notice_outbox.post = out.post;
+        }
+        return;
+    }
+    bridge_state.notice_asked_at = None;
+    if !notify::can_notify() {
+        return;
+    }
+    let service = Arc::clone(service);
+    rt.spawn(async move {
+        for mut notice in out.post {
+            // The film as the videos list shows it: kept per revision, so mostly a file lookup.
+            if notice.kind != notify::NotifyKind::Quiet
+                && let Some(source) = NoticeSource::read(&notice.source)
+            {
+                let poster = kino_agent::look::list_poster(&service, source.project_id());
+                notice.picture = tokio::time::timeout(NOTICE_PICTURE_WAIT, poster)
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .flatten();
+            }
+            notify::post_notification(notice);
+        }
+    });
+}
+
+/// Questions, saved films and failed renders follow one switch, on unless the person turned it
+/// off. A finished agent that needs nothing has its own.
+fn notice_wanted(
+    kind: kino_platform::notify::NotifyKind,
+    wanted: &kino_schema::NotifySettings,
+) -> bool {
+    match kind {
+        kino_platform::notify::NotifyKind::Quiet => wanted.quiet,
+        _ => wanted.needs_you,
+    }
+}
+
+/// Queues the notification a finished or failed render brings, if it is one the person waits for.
+async fn tell_export(service: &AgentService, bridge_state: &mut BridgeRuntimeState, event: &Value) {
+    let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
+    if !matches!(kind, "render_completed" | "render_failed") {
+        return;
+    }
+    let text = |key: &str| event.get(key).and_then(Value::as_str).unwrap_or("");
+    let (job_id, project_id) = (text("jobId"), text("projectId"));
+    let asked_here = bridge_state.asked_renders.iter().any(|id| id == job_id);
+    let job = service.render_jobs().read().await.get(job_id).cloned();
+    let project = service
+        .store()
+        .get_project_readonly(project_id)
+        .await
+        .ok()
+        .flatten();
+    let name = project.as_ref().map_or("", |p| p.document.name.as_str());
+    let renders_dir = service.config().data_dir.join("renders");
+    let notice = export_notice(event, job.as_ref(), name, &renders_dir, asked_here);
+    bridge_state.notice_outbox.post.extend(notice);
+}
+
+/// The notification of a render that ended. An agent's own draft tells nothing: only a final
+/// render, one saved outside kino's renders folder, and one the person started count.
+fn export_notice(
+    event: &Value,
+    job: Option<&Value>,
+    project: &str,
+    renders_dir: &Path,
+    asked_here: bool,
+) -> Option<kino_platform::notify::Notification> {
+    let text = |from: &Value, key: &str| {
+        from.get(key)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
+    let project_id = text(event, "projectId");
+    let job = job.unwrap_or(&Value::Null);
+    if job.get("previewFast").and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
+    let mut path = PathBuf::from(text(event, "outputPath"));
+    if path.as_os_str().is_empty() {
+        path = PathBuf::from(text(job, "outputPath"));
+    }
+    let outside = !path.as_os_str().is_empty() && !path.starts_with(renders_dir);
+    if !(asked_here || outside || text(job, "quality") == "final") {
+        return None;
+    }
+    if text(event, "type") == "render_failed" {
+        let error = text(event, "error");
+        return Some(crate::notices::failed_notice(&project_id, project, &error));
+    }
+    if path.as_os_str().is_empty() {
+        return None;
+    }
+    let folder = path
+        .parent()
+        .filter(|_| outside)
+        .and_then(Path::file_name)
+        .map(|name| name.to_string_lossy().into_owned());
+    let secs = event
+        .get("durationSecs")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
+    Some(crate::notices::saved_notice(
+        &project_id,
+        project,
+        &path,
+        folder.as_deref(),
+        secs,
+    ))
+}
+
+/// The engine's record of each render, by job id.
+type RenderJobs = Arc<tokio::sync::RwLock<HashMap<String, Value>>>;
+
 fn forward_render_event(
     event: &Value,
+    jobs: &RenderJobs,
     queue: &Arc<Mutex<VecDeque<LiveEvent>>>,
     notify: &broadcast::Sender<()>,
 ) {
@@ -2447,11 +2942,15 @@ fn forward_render_event(
             if let Some(path) = path {
                 let bytes = event.get("bytes").and_then(Value::as_u64);
                 let secs = event.get("durationSecs").and_then(Value::as_f64);
-                push_event(
-                    queue,
-                    notify,
-                    LiveEvent::RenderDone(crate::state::RenderDoneCard::new(path, bytes, secs)),
-                );
+                let mut card = crate::state::RenderDoneCard::new(path, bytes, secs);
+                let side = |key: &str| event.get(key).and_then(Value::as_u64).unwrap_or(0);
+                let short_side = side("width").min(side("height"));
+                if short_side > 0 {
+                    card.picture_label = format!("{short_side}p");
+                }
+                card.project_id = event_words(event, "projectId");
+                card.is_final = event_words(event, "quality") == "final";
+                push_event(queue, notify, LiveEvent::RenderDone(card));
             }
         }
         "render_failed" => {
@@ -2471,6 +2970,15 @@ fn forward_render_event(
                 queue,
                 notify,
                 LiveEvent::ErrorFlash(format!("Render failed: {err}")),
+            );
+            let project = event.get("projectId").and_then(Value::as_str);
+            push_event(
+                queue,
+                notify,
+                LiveEvent::RenderFailed(crate::state::RenderFailedCard::new(
+                    project.unwrap_or(""),
+                    err,
+                )),
             );
         }
         "render_cancelled" => {
@@ -2494,13 +3002,67 @@ fn forward_render_event(
                 notify,
                 LiveEvent::RenderProgress(ActiveRender {
                     format_label: format,
-                    progress_pct: 5,
-                    eta_label: "Rendering...".to_string(),
+                    project_id: event_words(event, "projectId"),
+                    path: event_words(event, "outputPath"),
+                    takes_stage: event_words(event, "quality") == "final",
+                    ..ActiveRender::default()
                 }),
             );
+            follow_render(event, jobs, queue, notify);
         }
         _ => {}
     }
+}
+
+fn event_words(event: &Value, key: &str) -> String {
+    let words = event.get(key).and_then(Value::as_str);
+    words.unwrap_or_default().to_string()
+}
+
+/// How often the window hears how far a render is.
+const RENDER_FOLLOW_EVERY: Duration = Duration::from_millis(500);
+
+/// Tells the window the engine's frame count while the render of a `render_queued` event runs.
+/// Waits while the film is checked before it is drawn, ends with the render, and says nothing
+/// while the count stands still.
+fn follow_render(
+    event: &Value,
+    jobs: &RenderJobs,
+    queue: &Arc<Mutex<VecDeque<LiveEvent>>>,
+    notify: &broadcast::Sender<()>,
+) {
+    let job_id = event_words(event, "jobId");
+    let project_id = event_words(event, "projectId");
+    let (jobs, queue, notify) = (Arc::clone(jobs), Arc::clone(queue), notify.clone());
+    tokio::spawn(async move {
+        let mut told = None;
+        loop {
+            tokio::time::sleep(RENDER_FOLLOW_EVERY).await;
+            let Some(now) = kino_agent::render::running_progress(&job_id) else {
+                let jobs = jobs.read().await;
+                let status = jobs.get(&job_id).and_then(|job| job["status"].as_str());
+                if matches!(status, Some("queued" | "running")) {
+                    continue;
+                }
+                break;
+            };
+            let count = (now.completed as u64, now.total as u64, now.eta_seconds);
+            if now.total == 0 || told == Some(count) {
+                continue;
+            }
+            told = Some(count);
+            push_event(
+                &queue,
+                &notify,
+                LiveEvent::RenderFrames {
+                    project_id: project_id.clone(),
+                    done: count.0,
+                    total: count.1,
+                    secs_left: count.2,
+                },
+            );
+        }
+    });
 }
 
 async fn handle_timeline_edit(
@@ -2613,10 +3175,7 @@ async fn launch_swarm_on_project(
             .join("swarms")
             .join(format!("{}-{}", session.id, worker.spec.id));
         let _ = std::fs::create_dir_all(&worker_dir);
-        let mut env_overrides = std::collections::BTreeMap::new();
-        if let Some(p) = agent_env.get("PATH") {
-            env_overrides.insert("PATH".to_string(), p.clone());
-        }
+        let mut env_overrides = agent_process_env(&service.config().data_dir, &agent_env);
         env_overrides.insert("KINO_AGENT_NAME".to_string(), worker.agent_name.clone());
         env_overrides.insert(
             "KINO_AGENT_APP".to_string(),
@@ -2751,7 +3310,9 @@ async fn handle_ui_command(
         } => {
             let (width, height) = parse_aspect_dimensions(&aspect_label);
             let mut full_prompt = combine_prompt(&prompt, starter.as_deref());
-            let title = derive_project_title(&full_prompt, starter.as_deref());
+            // The line with the picked tools is not part of the name.
+            let words = full_prompt.split("\n\nUse: ").next().unwrap_or_default();
+            let title = derive_project_title(words, starter.as_deref());
             let res = service
                 .call(
                     ToolVerb::Project,
@@ -2785,7 +3346,7 @@ async fn handle_ui_command(
                             push_event(queue, notify, LiveEvent::ErrorFlash(refusal));
                         }
                         if !added.files.is_empty() {
-                            let list = added.files.join(", ");
+                            let list = named(&added.files);
                             if full_prompt.is_empty() {
                                 full_prompt = format!("Make a video with these files: {list}");
                             } else {
@@ -2866,19 +3427,7 @@ async fn handle_ui_command(
                 )
                 .await
             {
-                Ok(resp) => {
-                    let name = resp
-                        .data
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .unwrap_or(&project_id);
-                    emit_full_sync(service, bridge_state, queue, notify).await;
-                    push_event(
-                        queue,
-                        notify,
-                        LiveEvent::StatusFlash(format!("Opened \"{name}\".")),
-                    );
-                }
+                Ok(_) => emit_full_sync(service, bridge_state, queue, notify).await,
                 Err(err) => {
                     push_event(
                         queue,
@@ -3413,7 +3962,11 @@ async fn handle_ui_command(
             }
         }
 
-        UiCommand::StartRender { format, quality } => {
+        UiCommand::StartRender {
+            format,
+            quality,
+            out,
+        } => {
             let Some(pid) = service.current_project().read() else {
                 push_event(
                     queue,
@@ -3424,27 +3977,27 @@ async fn handle_ui_command(
             };
             let fmt = normalize_render_format(&format);
             let qual = normalize_render_quality(&quality);
+            let mut input = json!({
+                "action": "start",
+                "project": pid,
+                "format": fmt,
+                "quality": qual,
+            });
+            if let Some(out) = out {
+                input["out"] = Value::String(out);
+            }
             match service
-                .call(
-                    ToolVerb::Render,
-                    json!({
-                        "action": "start",
-                        "project": pid,
-                        "format": fmt,
-                        "quality": qual,
-                    }),
-                    desktop_caller(Some(pid.clone())),
-                )
+                .call(ToolVerb::Render, input, desktop_caller(Some(pid.clone())))
                 .await
             {
                 Ok(resp) => {
-                    let eta = resp
-                        .data
-                        .get("job")
-                        .and_then(|j| j.get("etaWords"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("Rendering...")
-                        .to_string();
+                    if let Some(id) = resp.data.pointer("/job/id").and_then(Value::as_str) {
+                        while bridge_state.asked_renders.len() >= MAX_ASKED_RENDERS {
+                            bridge_state.asked_renders.pop_front();
+                        }
+                        bridge_state.asked_renders.push_back(id.to_string());
+                    }
+                    let path = resp.data.pointer("/job/outputPath");
                     push_event(
                         queue,
                         notify,
@@ -3454,8 +4007,10 @@ async fn handle_ui_command(
                                 qual_label(&qual),
                                 fmt.to_ascii_uppercase()
                             ),
-                            progress_pct: 10,
-                            eta_label: eta,
+                            project_id: pid.clone(),
+                            path: path.and_then(Value::as_str).unwrap_or("").to_string(),
+                            takes_stage: true,
+                            ..ActiveRender::default()
                         }),
                     );
                     emit_full_sync(service, bridge_state, queue, notify).await;
@@ -3525,39 +4080,31 @@ async fn handle_ui_command(
         }
 
         UiCommand::AnswerDecision {
-            id,
+            target,
             kind,
             choice_index,
             approved,
             note,
         } => {
-            let res = answer_decision_live(service, id, kind, choice_index, approved, note).await;
-            match res {
-                Ok(flash) => {
-                    // An allowed share link from an agent: the app keeps its URL (once, in memory).
-                    for entry in service.dashboard_state().approvals(None) {
-                        if entry.kind == "share-link"
-                            && let Some(link) = service.dashboard_state().take_share_link(&entry.id)
-                            && let Some(grant) = link
-                                .url
-                                .rsplit("/s/")
-                                .next()
-                                .and_then(|token| token.split('.').next())
-                        {
-                            bridge_state
-                                .session_share_urls
-                                .insert(grant.to_string(), link.url.clone());
-                            bridge_state.last_created_share_url = Some(link.url.clone());
-                        }
-                    }
-                    bridge_state.mark_storage_dirty();
-                    emit_full_sync(service, bridge_state, queue, notify).await;
-                    push_event(queue, notify, LiveEvent::StatusFlash(flash));
-                }
-                Err(err) => {
-                    push_event(queue, notify, LiveEvent::ErrorFlash(err));
-                }
+            let res =
+                answer_decision_live(service, &target, kind, choice_index, approved, note).await;
+            if res.is_ok() {
+                keep_share_links(service, bridge_state);
+                bridge_state.mark_storage_dirty();
             }
+            // After a refusal too: the window already left the question, so it shows what waits.
+            emit_full_sync(service, bridge_state, queue, notify).await;
+            let flash = match res {
+                Ok(done) => LiveEvent::StatusFlash(done),
+                Err(why) => LiveEvent::ErrorFlash(why.to_string()),
+            };
+            push_event(queue, notify, flash);
+        }
+
+        UiCommand::KeepShareLinks => {
+            keep_share_links(service, bridge_state);
+            bridge_state.mark_storage_dirty();
+            emit_full_sync(service, bridge_state, queue, notify).await;
         }
 
         UiCommand::SetApprovalPolicy { kind, policy } => {
@@ -3637,7 +4184,7 @@ async fn handle_ui_command(
             let flash = match service.recorder().step(service, &stop, None, true).await {
                 Ok((data, _)) => match data.get("seconds").and_then(Value::as_f64) {
                     Some(secs) => LiveEvent::StatusFlash(format!(
-                        "Recording saved ({}s). Sent to Agent.",
+                        "Recording saved ({}s). It is in your prompt.",
                         secs.round()
                     )),
                     None => LiveEvent::StatusFlash("Nothing was recording.".to_string()),
@@ -4409,6 +4956,9 @@ async fn handle_ui_command(
                     .prune_look(Some(0), Some(0), now_ms)
                     .unwrap_or_default(),
                 pruner.prune_posters(Some(0), now_ms).unwrap_or_default(),
+                pruner
+                    .prune_shot_pictures(Some(0), now_ms)
+                    .unwrap_or_default(),
                 pruner.prune_renders(&DraftRenderPruneOptions {
                     limit_bytes: 0,
                     ..DraftRenderPruneOptions::default()
@@ -4636,7 +5186,7 @@ async fn send_chat_message_live(
 
     let display_text = match (range, frame_time) {
         (Some((start, end)), _) => format!("[from {start:.1} to {end:.1} s] {text}"),
-        (None, Some(t)) => format!("[{}] {}", format_short_time(t), text),
+        (None, Some(t)) => format!("[{}] {}", format_moment(t), text),
         (None, None) => text.to_string(),
     };
 
@@ -4708,7 +5258,7 @@ async fn send_chat_message_live(
         (AgentStart::Started(label), _, false) => format!("Sent to {label}."),
         (AgentStart::Missing(label), _, _) => format!("{label} is not set up on this Mac."),
         (AgentStart::Off, _, true) => "Steer note saved for Agent.".to_string(),
-        (AgentStart::Off, Some(t), false) => format!("Pinned note at {}.", format_short_time(t)),
+        (AgentStart::Off, Some(t), false) => format!("Pinned note at {}.", format_moment(t)),
         (AgentStart::Off, None, false) => "Message saved for Agent.".to_string(),
     };
     Ok((flash, start))
@@ -4839,11 +5389,7 @@ fn start_agent_run<'a>(
             },
             stream: true,
             watches_video,
-            // The agent gets the same wide PATH, so its own node, ffmpeg and tools resolve.
-            env_overrides: agent_env
-                .get("PATH")
-                .map(|p| std::collections::BTreeMap::from([("PATH".to_string(), p.clone())]))
-                .unwrap_or_default(),
+            env_overrides: agent_process_env(&service.config().data_dir, &agent_env),
         };
 
         let svc_bg = service.clone();
@@ -5096,49 +5642,101 @@ async fn rewind_chat_live(
     push_event(queue, notify, LiveEvent::StatusFlash(flash.to_string()));
 }
 
+/// Keeps the address of each share link the person allowed for an agent (told once, in memory).
+fn keep_share_links(service: &AgentService, bridge_state: &mut BridgeRuntimeState) {
+    for entry in service.dashboard_state().approvals(None) {
+        if entry.kind == "share-link"
+            && let Some(link) = service.dashboard_state().take_share_link(&entry.id)
+            && let Some(grant) = link
+                .url
+                .rsplit("/s/")
+                .next()
+                .and_then(|token| token.split('.').next())
+        {
+            bridge_state
+                .session_share_urls
+                .insert(grant.to_string(), link.url.clone());
+            bridge_state.last_created_share_url = Some(link.url.clone());
+        }
+    }
+}
+
+/// Why an answer was not taken.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum AnswerError {
+    /// The question was already answered, replaced, or belongs to another project.
+    Stale,
+    Failed(String),
+}
+
+impl std::fmt::Display for AnswerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Stale => f.write_str("That question no longer waits."),
+            Self::Failed(why) => f.write_str(why),
+        }
+    }
+}
+
+/// Answers exactly the question `target` names, in its own project whichever one is open. A
+/// question that no longer waits is `Stale` and nothing changes; an answer that says neither yes,
+/// no nor which option is refused.
 async fn answer_decision_live(
     service: &AgentService,
-    id: Option<String>,
+    target: &DecisionTarget,
     kind: DecisionKind,
     choice_index: Option<usize>,
     approved: Option<bool>,
     note: Option<String>,
-) -> Result<String, String> {
-    let note_str = note.unwrap_or_default();
-    // A request says which video it is about; the agent need not have that one open.
-    let asked = id.as_ref().filter(|_| kind == DecisionKind::Approval);
-    let asked = asked.and_then(|id| {
-        let all = service.dashboard_state().approvals(None);
-        all.into_iter().find(|a| a.id == *id)?.project_id
-    });
-    let pid = asked
-        .or_else(|| service.current_project().read())
-        .ok_or_else(|| "No open project for decision.".to_string())?;
+) -> Result<String, AnswerError> {
+    let failed = |what: &str, why: &dyn std::fmt::Display| {
+        AnswerError::Failed(format!("{what} failed: {why}"))
+    };
+    let unclear = || AnswerError::Failed("That answer did not say which one.".to_string());
+    let pid = target.project_id.as_str();
+    if pid.is_empty() || (target.item_id.is_empty() && kind != DecisionKind::Judge) {
+        return Err(AnswerError::Stale);
+    }
+    let note_str = note.unwrap_or_default().trim().to_string();
+    let decide = |id: &str, yes: bool| {
+        json!({
+            "action": if yes { "approve" } else { "reject" },
+            "project": pid,
+            "id": id,
+            "note": note_str,
+        })
+    };
+    let caller = || desktop_caller(Some(pid.to_string()));
 
     match kind {
         DecisionKind::Stop => {
+            let yes = approved.ok_or_else(unclear)?;
+            let done = if yes {
+                "Approved checkpoint."
+            } else {
+                "Sent revision request for checkpoint."
+            };
             let state = service
                 .agent_state()
-                .read(&pid)
+                .read(pid)
                 .await
-                .map_err(|e| format!("Read agent state failed: {e}"))?;
+                .map_err(|e| failed("Read agent state", &e))?;
 
             // Path 1: `stops::StopRecord` with `status == "waiting"`.
-            if let Some(stop) = waiting_stop(&state) {
-                let decision = match approved {
-                    Some(false) => StopDecision::Reject,
-                    _ if !note_str.trim().is_empty() => StopDecision::ApproveWithNotes,
-                    _ => StopDecision::Approve,
+            if waiting_stop(&state).is_some_and(|stop| stop.id == target.item_id) {
+                let decision = match (yes, note_str.is_empty()) {
+                    (false, _) => StopDecision::Reject,
+                    (true, false) => StopDecision::ApproveWithNotes,
+                    (true, true) => StopDecision::Approve,
                 };
-                let stop_id = stop.id.clone();
-                let note_opt = (!note_str.trim().is_empty()).then_some(note_str.as_str());
+                let note_opt = (!note_str.is_empty()).then_some(note_str.as_str());
                 // The project as it is now, as the agent's answer reads it: a waiting round that
                 // no longer stands settles first, and a board answer freezes the board it showed.
                 let entry = service
                     .store()
-                    .get_project_readonly(&pid)
+                    .get_project_readonly(pid)
                     .await
-                    .map_err(|e| format!("Read project failed: {e}"))?;
+                    .map_err(|e| failed("Read project", &e))?;
                 let doc = entry.as_ref().map(|entry| entry.document.as_ref());
                 let work = doc.map(kino_agent::stops::work_print);
                 let on = AnsweredOn {
@@ -5147,95 +5745,50 @@ async fn answer_decision_live(
                     work: work.as_deref(),
                 };
                 let settings = service.dashboard_state().settings();
-                let res = service
+                service
                     .agent_state()
-                    .update(&pid, |draft| {
-                        dashboard_answer(draft, &settings, &on, &stop_id, decision, note_opt)
+                    .update(pid, |draft| {
+                        dashboard_answer(draft, &settings, &on, &target.item_id, decision, note_opt)
                     })
                     .await
-                    .map_err(|e| format!("Save stop answer failed: {e}"))?;
-                res?;
+                    .map_err(|e| failed("Save stop answer", &e))?
+                    .map_err(AnswerError::Failed)?;
                 service.emit_event(json!({
                     "type": "stop_answered",
                     "projectId": pid,
-                    "id": stop_id,
-                    "approved": approved != Some(false),
+                    "id": target.item_id,
+                    "approved": yes,
                 }));
-                return Ok(if approved == Some(false) {
-                    "Sent revision request for checkpoint.".to_string()
-                } else {
-                    "Approved checkpoint.".to_string()
-                });
+                return Ok(done.to_string());
             }
 
             // Path 2: `notes` verb stop (`status == "open"`, id `"S1"`).
-            if let Some(open_id) = state.stops.iter().rev().find_map(|s| {
-                if s.get("status").and_then(Value::as_str) == Some("open") {
-                    s.get("id").and_then(Value::as_str).map(ToString::to_string)
-                } else {
-                    None
-                }
-            }) {
-                let action = if approved == Some(false) {
-                    "reject"
-                } else {
-                    "approve"
-                };
-                service
-                    .call(
-                        ToolVerb::Notes,
-                        json!({
-                            "action": action,
-                            "project": pid,
-                            "id": open_id,
-                            "note": note_str,
-                        }),
-                        desktop_caller(Some(pid.clone())),
-                    )
-                    .await
-                    .map_err(|e| format!("Could not answer stop: {e}"))?;
-                return Ok(if approved == Some(false) {
-                    "Sent revision request for checkpoint.".to_string()
-                } else {
-                    "Approved checkpoint.".to_string()
-                });
+            if open_notes_stop(&state)
+                .and_then(|stop| stop.get("id"))
+                .and_then(Value::as_str)
+                != Some(target.item_id.as_str())
+            {
+                return Err(AnswerError::Stale);
             }
-
-            Err("No waiting review checkpoint found.".to_string())
+            service
+                .call(ToolVerb::Notes, decide(&target.item_id, yes), caller())
+                .await
+                .map_err(|e| failed("Answer stop", &e))?;
+            Ok(done.to_string())
         }
 
         DecisionKind::Approval => {
-            // The one that was on screen: a newer request is never answered in its place.
-            let pending = service
-                .dashboard_state()
-                .approvals(Some(&pid))
-                .into_iter()
-                .filter(|a| a.status == "pending")
-                .find(|a| id.as_ref().is_none_or(|id| a.id == *id))
-                .ok_or_else(|| "This request no longer waits.".to_string())?;
-            let action = if approved == Some(false) {
-                "reject"
-            } else {
-                "approve"
-            };
+            let yes = approved.ok_or_else(unclear)?;
             service
-                .call(
-                    ToolVerb::Notes,
-                    json!({
-                        "action": action,
-                        "project": pid,
-                        "id": pending.id,
-                        "note": note_str,
-                    }),
-                    desktop_caller(Some(pid.clone())),
-                )
+                .dashboard_state()
+                .get_approval(&target.item_id)
+                .filter(|a| a.status == "pending" && a.project_id.as_deref() == Some(pid))
+                .ok_or(AnswerError::Stale)?;
+            service
+                .call(ToolVerb::Notes, decide(&target.item_id, yes), caller())
                 .await
-                .map_err(|e| format!("Could not answer approval: {e}"))?;
-            Ok(if approved == Some(false) {
-                "Denied.".to_string()
-            } else {
-                "Approved.".to_string()
-            })
+                .map_err(|e| failed("Answer approval", &e))?;
+            Ok(if yes { "Approved." } else { "Denied." }.to_string())
         }
 
         DecisionKind::TrySketch
@@ -5244,60 +5797,61 @@ async fn answer_decision_live(
         | DecisionKind::Pick => {
             let state = service
                 .agent_state()
-                .read(&pid)
+                .read(pid)
                 .await
-                .map_err(|e| format!("Read agent state failed: {e}"))?;
-            let waiting_round = list_tries(&state)
+                .map_err(|e| failed("Read agent state", &e))?;
+            let round = list_tries(&state)
                 .into_iter()
-                .rev()
-                .find(|r| r.get("status").and_then(Value::as_str) == Some("waiting"))
-                .ok_or_else(|| "No waiting comparison found.".to_string())?;
-            let round_id = waiting_round
-                .get("id")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            let pick_val = if approved == Some(false) {
-                "none".to_string()
-            } else {
-                let letters = ["A", "B", "C", "D"];
-                letters
-                    .get(choice_index.unwrap_or(0))
-                    .copied()
-                    .unwrap_or("A")
-                    .to_string()
+                .find(|r| {
+                    r.get("id").and_then(Value::as_str) == Some(target.item_id.as_str())
+                        && r.get("status").and_then(Value::as_str) == Some("waiting")
+                })
+                .ok_or(AnswerError::Stale)?;
+            let (pick, done) = match (choice_index, approved) {
+                (_, Some(false)) if kind == DecisionKind::TryQuestion && !note_str.is_empty() => {
+                    ("other".to_string(), "Sent your answer.".to_string())
+                }
+                (_, Some(false)) => (
+                    "none".to_string(),
+                    "Asked Agent to try another direction.".to_string(),
+                ),
+                (Some(index), _) => {
+                    let letter = round
+                        .get("options")
+                        .and_then(|options| options.get(index))
+                        .and_then(|option| option.get("letter"))
+                        .and_then(Value::as_str)
+                        .ok_or_else(unclear)?;
+                    (letter.to_string(), format!("Picked option {letter}."))
+                }
+                (None, None) => (
+                    "yours".to_string(),
+                    "Left this choice to the agent.".to_string(),
+                ),
+                (None, Some(true)) => return Err(unclear()),
             };
             let mut input = json!({
                 "action": "pick",
                 "project": pid,
-                "pick": pick_val,
+                "id": target.item_id,
+                "pick": pick,
             });
-            if !round_id.is_empty()
-                && let Some(map) = input.as_object_mut()
-            {
-                map.insert("id".to_string(), json!(round_id));
-            }
-            if !note_str.trim().is_empty()
-                && let Some(map) = input.as_object_mut()
-            {
-                map.insert("note".to_string(), json!(note_str.trim()));
+            if !note_str.is_empty() {
+                input["note"] = json!(note_str);
             }
             service
-                .call(ToolVerb::Notes, input, desktop_caller(Some(pid.clone())))
+                .call(ToolVerb::Notes, input, caller())
                 .await
-                .map_err(|e| format!("Could not submit pick: {e}"))?;
-            Ok(if pick_val == "none" {
-                "Asked Agent to try another direction.".to_string()
-            } else {
-                format!("Picked option {pick_val}.")
-            })
+                .map_err(|e| failed("Send pick", &e))?;
+            Ok(done)
         }
 
         DecisionKind::Judge => {
-            let winner = match choice_index {
-                Some(0) => "a",
-                Some(1) => "b",
-                _ => "same",
+            let (winner, done) = match (choice_index, approved) {
+                (Some(0), Some(true)) => ("a", "Picked take A."),
+                (Some(1), Some(true)) => ("b", "Picked take B."),
+                (None, None | Some(false)) => ("same", "Marked both takes equal."),
+                _ => return Err(unclear()),
             };
             service
                 .call(
@@ -5308,17 +5862,22 @@ async fn answer_decision_live(
                         "winner": winner,
                         "note": note_str,
                     }),
-                    desktop_caller(Some(pid.clone())),
+                    caller(),
                 )
                 .await
-                .map_err(|e| format!("Could not record comparison verdict: {e}"))?;
-            Ok(match winner {
-                "a" => "Picked take A.".to_string(),
-                "b" => "Picked take B.".to_string(),
-                _ => "Marked both takes equal.".to_string(),
-            })
+                .map_err(|e| failed("Record comparison verdict", &e))?;
+            Ok(done.to_string())
         }
     }
+}
+
+/// The newest stop an agent opened with `notes {action:"stop"}` that nobody answered yet.
+fn open_notes_stop(state: &AgentState) -> Option<&Value> {
+    state
+        .stops
+        .iter()
+        .rev()
+        .find(|s| s.get("status").and_then(Value::as_str) == Some("open"))
 }
 
 async fn build_workspace_snapshot_inner(
@@ -5430,7 +5989,7 @@ async fn build_workspace_snapshot_inner(
     let mut chat_messages = Vec::new();
     let mut queued_messages = Vec::new();
     let mut activity_turns = Vec::new();
-    let mut checks = Vec::new();
+    let mut checks = None;
     let mut stops = Vec::new();
     let mut needs_items = Vec::new();
     let mut notes_view = NotesView::default();
@@ -5441,6 +6000,7 @@ async fn build_workspace_snapshot_inner(
     let mut studying = StudyingView::default();
     let mut renders = Vec::new();
     let mut storyboard = Vec::new();
+    let mut cuts = Vec::new();
     let mut decision = None;
     let mut share_links = Vec::new();
     let mut active_render: Option<ActiveRender> = None;
@@ -5471,6 +6031,7 @@ async fn build_workspace_snapshot_inner(
         layers = timeline_layers_from_document(&doc);
         scenes = scenes_from_document(&doc);
         storyboard = storyboard_from_document(&doc);
+        cuts = kino_agent::look::film_cuts(&doc);
 
         let agent_state = service.agent_state().read(&pid).await.unwrap_or_default();
         // The voice lane's sentences: kept transcripts, read once per revision.
@@ -5583,36 +6144,10 @@ async fn build_workspace_snapshot_inner(
             })
             .unwrap_or_default();
         notes_view = project_notes_view(&agent_state, &chat_messages);
-        // What waits for the person here leads the needs list.
-        for need in notes_view.needs.iter().filter(|n| n.answered.is_none()) {
-            needs_items.push(NeedsItem {
-                id: need.id.clone(),
-                label: need.ask.clone(),
-                detail: "Material".to_string(),
-                kind: "material".to_string(),
-                project_id: pid.clone(),
-                elsewhere: false,
-            });
-        }
-        for item in &notes_view.stopped {
-            needs_items.push(NeedsItem {
-                id: item.id.clone(),
-                label: item.summary.clone(),
-                detail: "Stopped".to_string(),
-                kind: "stopped".to_string(),
-                project_id: pid.clone(),
-                elsewhere: false,
-            });
-        }
+        needs_items.extend(notes_needs(&pid, &notes_view));
 
-        // Cached read-only data quality checks (zero writes to store/agent_state).
-        if let Some(cached) = bridge_state.get_cached_checks(&pid, rev) {
-            checks = cached;
-        } else {
-            let fresh = run_readonly_checks(service, &pid).await;
-            bridge_state.insert_cached_checks(pid.clone(), rev, fresh.clone());
-            checks = fresh;
-        }
+        // Checked beside this task: the count joins the panel once it is known.
+        checks = bridge_state.checks_of(&pid, rev);
 
         // Open decision priority: pending approval -> waiting stop -> waiting try round.
         decision = project_open_decision(service, &pid, &agent_state);
@@ -5634,18 +6169,21 @@ async fn build_workspace_snapshot_inner(
         }
         media = project_media_items(media_records, &pid);
         // A check that points at a file says the file's name, not its internal address.
-        if checks.iter().any(|c| c.detail.contains("/api/media/")) {
+        if let Some(checks) = &mut checks
+            && checks.iter().any(|c| c.detail.contains("/api/media/"))
+        {
             let names: Vec<(String, String)> = media
                 .iter()
                 .map(|m| (m.id.clone(), m.name.clone()))
                 .collect();
-            for check in &mut checks {
+            for check in checks {
                 check.detail = plain_check_detail(&check.detail, &names);
             }
         }
 
         // Render jobs for this project.
-        let (job_records, running_render) = project_renders(service, &pid).await;
+        let (job_records, running_render) =
+            project_renders(service, &pid, &bridge_state.asked_renders).await;
         renders = job_records;
         active_render = running_render;
 
@@ -5656,23 +6194,24 @@ async fn build_workspace_snapshot_inner(
         active_doc = Some(doc);
     }
 
-    // Stops waiting in the other projects: one stat each, a read only when a file changed.
+    // Questions waiting in the other projects: one stat each, a read only when a file changed.
     let open_id = active_project.as_ref().map(|p| p.id.as_str());
+    let asked = pending_approvals(service, None);
     for summary in active_summaries
         .iter()
         .filter(|p| Some(p.id.as_str()) != open_id)
     {
         let path = service.agent_state().state_file_path(&summary.id);
-        if let Some((stop_id, question)) = bridge_state.elsewhere_stop(&path, &summary.id) {
-            needs_items.push(NeedsItem {
-                id: stop_id,
-                label: question,
-                detail: summary.name.clone(),
-                kind: "stop".to_string(),
-                project_id: summary.id.clone(),
-                elsewhere: true,
-            });
-        }
+        let waiting = asked
+            .iter()
+            .filter(|need| need.project_id == summary.id)
+            .cloned()
+            .chain(bridge_state.elsewhere_needs(&path, &summary.id));
+        needs_items.extend(waiting.map(|need| NeedsItem {
+            detail: summary.name.clone(),
+            elsewhere: true,
+            ..need
+        }));
     }
 
     // Active crew presence across the workspace.
@@ -5849,6 +6388,7 @@ async fn build_workspace_snapshot_inner(
         studying,
         renders,
         storyboard,
+        cuts,
         decision,
         agent_missing: missing_agent.filter(|_| !voice.working),
         voice,
@@ -5882,22 +6422,21 @@ async fn build_workspace_snapshot_inner(
     (payload, active_doc)
 }
 
-async fn run_readonly_checks(service: &AgentService, project_id: &str) -> Vec<QualityCheck> {
+async fn run_readonly_checks(
+    service: &AgentService,
+    project_id: &str,
+) -> Option<Vec<QualityCheck>> {
     let caller = desktop_caller(Some(project_id.to_string()));
-    let Ok(resp) = handle_check(
+    // Only the findings are read here, and none of them needs the whole mix measured.
+    let resp = handle_check(
         service,
-        &json!({ "project": project_id, "pixels": false, "limit": 20 }),
+        &json!({ "project": project_id, "pixels": false, "listen": false, "limit": 20 }),
         &caller,
     )
     .await
-    else {
-        return Vec::new();
-    };
-
-    let Some(findings) = resp.data.get("findings").and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    checks_from_findings(findings)
+    .ok()?;
+    let findings = resp.data.get("findings").and_then(Value::as_array)?;
+    Some(checks_from_findings(findings))
 }
 
 /// The drawer's rows for a check's findings. The engine names each scene's finding on its own (an
@@ -5936,9 +6475,9 @@ fn checks_from_findings(findings: &[Value]) -> Vec<QualityCheck> {
 /// The stage headline of a waiting stop: a few words, never the whole ask (the ask is written
 /// for the agent and can run past a thousand characters). A storyboard reads "Storyboard: 14
 /// shots, 0:30"; another stop keeps the first sentence of its ask.
-fn stop_headline(kind: &str, ask: &str) -> String {
+pub(crate) fn stop_headline(kind: &str, ask: &str) -> String {
     let first = ask.lines().next().unwrap_or("").trim();
-    if kind == "board" {
+    if kind == "board" || first.starts_with("The storyboard is ready") {
         // The ask opens "The storyboard is ready (C1): 14 shots, 30 s, 1920x1080, ...".
         let words: Vec<&str> = first
             .split([' ', ','])
@@ -5983,6 +6522,9 @@ fn stop_person_lines(ask: &str) -> Option<String> {
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
+/// The approval kind of a final the person may let out with what is left (`final_tries`).
+const EXPORT_ANYWAY: &str = "export-anyway";
+
 fn project_open_decision(
     service: &AgentService,
     project_id: &str,
@@ -5995,31 +6537,33 @@ fn project_open_decision(
         .into_iter()
         .find(|a| a.status == "pending")
     {
+        let anyway = approval.kind == EXPORT_ANYWAY;
         return Some(DecisionPayload {
-            id: Some(approval.id.clone()),
             kind: DecisionKind::Approval,
+            target: DecisionTarget::new(project_id, approval.id.clone()),
             question: if approval.summary.trim().is_empty() {
                 format!("Approve {}?", approval.verb)
             } else {
                 approval.summary
             },
-            context_detail: Some(format!("Action: {}", approval.kind)),
+            // "Export anyway" is for this film as it is now, so it has no standing yes or never.
+            context_detail: (!anyway).then(|| format!("Action: {}", approval.kind)),
             options: Vec::new(),
             watched_index: 0,
             span_start_secs: None,
             span_end_secs: None,
             note_text: String::new(),
-            primary_label: "Allow".to_string(),
+            primary_label: if anyway { "Export anyway" } else { "Allow" }.to_string(),
             secondary_label: None,
-            reject_label: Some("Deny".to_string()),
+            reject_label: Some(if anyway { "Don't export" } else { "Deny" }.to_string()),
         });
     }
 
     // 2. Waiting checkpoint stop (`stops::StopRecord` or `notes` open stop)
     if let Some(stop) = waiting_stop(agent_state) {
         return Some(DecisionPayload {
-            id: None,
             kind: DecisionKind::Stop,
+            target: DecisionTarget::new(project_id, stop.id.clone()),
             question: stop_headline(stop.kind.as_str(), &stop.question),
             context_detail: stop_person_lines(&stop.question),
             options: Vec::new(),
@@ -6032,24 +6576,15 @@ fn project_open_decision(
             reject_label: Some("Redo".to_string()),
         });
     }
-    if let Some(open_stop) = agent_state
-        .stops
-        .iter()
-        .rev()
-        .find(|s| s.get("status").and_then(Value::as_str) == Some("open"))
-    {
-        let reason = open_stop
-            .get("reason")
-            .or_else(|| open_stop.get("question"))
-            .and_then(Value::as_str)
-            .unwrap_or("Checkpoint review requested");
+    if let Some(open_stop) = open_notes_stop(agent_state) {
+        let reason = notes_stop_ask(open_stop);
         let kind_str = open_stop
             .get("kind")
             .and_then(Value::as_str)
             .unwrap_or("checkpoint");
         return Some(DecisionPayload {
-            id: None,
             kind: DecisionKind::Stop,
+            target: DecisionTarget::new(project_id, value_id(open_stop)),
             question: stop_headline(kind_str, reason),
             context_detail: stop_person_lines(reason),
             options: Vec::new(),
@@ -6120,8 +6655,8 @@ fn project_open_decision(
             .unwrap_or_else(|| "Pick A".to_string());
 
         return Some(DecisionPayload {
-            id: None,
             kind,
+            target: DecisionTarget::new(project_id, value_id(&round)),
             question,
             context_detail: None,
             options,
@@ -6851,7 +7386,7 @@ fn project_chat_messages(
             .unwrap_or("You")
             .to_string();
         let created = note.get("createdAt").and_then(Value::as_str).unwrap_or("");
-        let tagged = format!("[{}] {}", format_short_time(frame_time), text);
+        let tagged = format!("[{}] {}", format_moment(frame_time), text);
         if let Some(existing) = out.iter_mut().find(|m| m.text == tagged) {
             existing.frame_time_secs = Some(frame_time);
             existing.is_frame_note = true;
@@ -7326,6 +7861,7 @@ fn project_media_items(records: Vec<kino_store::MediaRecord>, project_id: &str) 
 async fn project_renders(
     service: &AgentService,
     project_id: &str,
+    asked: &VecDeque<String>,
 ) -> (Vec<RenderRecord>, Option<ActiveRender>) {
     let jobs = service.render_jobs().read().await;
     let mut records = Vec::new();
@@ -7352,28 +7888,17 @@ async fn project_renders(
         let format_label = format!("{} {}", qual_label(quality), format);
         let status = job.get("status").and_then(Value::as_str).unwrap_or("");
         if matches!(status, "queued" | "running") {
-            let eta = job
-                .get("etaWords")
-                .and_then(Value::as_str)
-                .unwrap_or("Rendering...")
-                .to_string();
-            let pct_raw = job
-                .get("pct")
-                .or_else(|| job.get("progress"))
-                .and_then(Value::as_f64)
-                .map(|v| {
-                    if v <= 1.0 && v > 0.0 {
-                        (v * 100.0).round() as u8
-                    } else {
-                        v.round().clamp(0.0, 100.0) as u8
-                    }
-                })
-                .unwrap_or(if status == "running" { 15 } else { 2 });
-            active = Some(ActiveRender {
+            let mut render = ActiveRender {
                 format_label: format_label.clone(),
-                progress_pct: pct_raw,
-                eta_label: eta,
-            });
+                project_id: project_id.to_string(),
+                path: event_words(job, "outputPath"),
+                takes_stage: quality == "final" || asked.contains(&id),
+                ..ActiveRender::default()
+            };
+            if let Some(now) = kino_agent::render::running_progress(&id) {
+                render.set_frames(now.completed as u64, now.total as u64, now.eta_seconds);
+            }
+            active = Some(render);
             continue;
         }
         let output_path = job
@@ -7591,14 +8116,20 @@ fn project_needs_items(
     project_id: &str,
     agent_state: &AgentState,
 ) -> Vec<NeedsItem> {
-    let mut out = Vec::new();
-    for a in service
+    let mut out = pending_approvals(service, Some(project_id));
+    out.extend(waiting_questions(project_id, agent_state));
+    out
+}
+
+/// The permissions agents wait for, in one project or in all (kept in memory by the engine).
+fn pending_approvals(service: &AgentService, project_id: Option<&str>) -> Vec<NeedsItem> {
+    service
         .dashboard_state()
-        .approvals(Some(project_id))
+        .approvals(project_id)
         .into_iter()
         .filter(|a| a.status == "pending")
-    {
-        out.push(NeedsItem {
+        .filter_map(|a| Some((a.project_id.clone()?, a)))
+        .map(|(project_id, a)| NeedsItem {
             id: a.id,
             label: if a.summary.trim().is_empty() {
                 format!("Approve {}", a.verb)
@@ -7607,46 +8138,102 @@ fn project_needs_items(
             },
             detail: format!("Action: {}", a.kind),
             kind: "approval".to_string(),
-            project_id: project_id.to_string(),
+            project_id,
             elsewhere: false,
-        });
-    }
+            options: Vec::new(),
+        })
+        .collect()
+}
+
+/// Material an agent asked for and edits it was stopped from making, in the open project.
+fn notes_needs(project_id: &str, notes_view: &NotesView) -> Vec<NeedsItem> {
+    let item = |id: &str, label: &str, kind: &str, detail: &str| NeedsItem {
+        id: id.to_string(),
+        label: label.to_string(),
+        detail: detail.to_string(),
+        kind: kind.to_string(),
+        project_id: project_id.to_string(),
+        elsewhere: false,
+        options: Vec::new(),
+    };
+    let asked = notes_view.needs.iter().filter(|n| n.answered.is_none());
+    asked
+        .map(|need| item(&need.id, &need.ask, "material", "Material"))
+        .chain(
+            notes_view
+                .stopped
+                .iter()
+                .map(|edit| item(&edit.id, &edit.summary, "stopped", "Stopped")),
+        )
+        .collect()
+}
+
+fn value_id(item: &Value) -> &str {
+    item.get("id").and_then(Value::as_str).unwrap_or("")
+}
+
+fn notes_stop_ask(stop: &Value) -> &str {
+    stop.get("reason")
+        .or_else(|| stop.get("question"))
+        .and_then(Value::as_str)
+        .unwrap_or("Checkpoint review requested")
+}
+
+/// The stop and the rounds of options one project waits on.
+fn waiting_questions(project_id: &str, agent_state: &AgentState) -> Vec<NeedsItem> {
+    let item = |id: String, label: String, detail: String, kind: &str| NeedsItem {
+        id,
+        label,
+        detail,
+        kind: kind.to_string(),
+        project_id: project_id.to_string(),
+        elsewhere: false,
+        options: Vec::new(),
+    };
+    let mut out = Vec::new();
     if let Some(stop) = waiting_stop(agent_state) {
-        out.push(NeedsItem {
-            id: stop.id,
-            label: stop.question,
-            detail: format!("Checkpoint: {}", stop.kind.as_str()),
-            kind: "stop".to_string(),
-            project_id: project_id.to_string(),
-            elsewhere: false,
-        });
+        let detail = format!("Checkpoint: {}", stop.kind.as_str());
+        out.push(item(stop.id, stop.question, detail, "stop"));
+    } else if let Some(stop) = open_notes_stop(agent_state) {
+        out.push(item(
+            value_id(stop).to_string(),
+            notes_stop_ask(stop).to_string(),
+            "Checkpoint".to_string(),
+            "stop",
+        ));
     }
     for round in list_tries(agent_state)
         .into_iter()
         .filter(|r| r.get("status").and_then(Value::as_str) == Some("waiting"))
     {
-        let id = round
-            .get("id")
-            .and_then(Value::as_str)
-            .unwrap_or("try")
-            .to_string();
-        let label = round
-            .get("question")
-            .and_then(Value::as_str)
-            .unwrap_or("Pick a direction")
-            .to_string();
-        let kind = round
-            .get("kind")
-            .and_then(Value::as_str)
-            .unwrap_or("try")
-            .to_string();
+        let text = |key: &str, or: &str| {
+            round
+                .get(key)
+                .and_then(Value::as_str)
+                .unwrap_or(or)
+                .to_string()
+        };
+        let options = round
+            .get("options")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(|option| {
+                option
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Option")
+                    .to_string()
+            })
+            .collect();
         out.push(NeedsItem {
-            id,
-            label,
-            detail: "Waiting for your pick".to_string(),
-            kind,
-            project_id: project_id.to_string(),
-            elsewhere: false,
+            options,
+            ..item(
+                value_id(&round).to_string(),
+                text("question", "Pick a direction"),
+                "Waiting for your pick".to_string(),
+                &text("kind", "try"),
+            )
         });
     }
     out
@@ -8055,6 +8642,9 @@ fn build_synced_settings(
     s.gifski_ok = storage.gifski_ok;
 
     s.notify_quiet = dash.notify.quiet;
+    s.notify_needs_you = dash.notify.needs_you;
+    s.trackpad_taps = dash.notify.taps;
+    kino_platform::set_taps_wanted(s.trackpad_taps);
 
     s.storage_path = data_dir.display().to_string();
     s.storage_used_label = format_bytes(storage.storage_bytes);
@@ -8197,6 +8787,8 @@ fn apply_ui_settings_to_schema(ui: &SettingsState, dst: &mut kino_schema::Dashbo
     dst.compute.preview_cache_megabytes = u64::from(ui.preview_cache_mb.clamp(64, 65536));
 
     dst.notify.quiet = ui.notify_quiet;
+    dst.notify.needs_you = ui.notify_needs_you;
+    dst.notify.taps = ui.trackpad_taps;
     dst.sounds.search = ui.web_media_search;
     if !ui.freesound_key.trim().is_empty() {
         dst.sounds.freesound_key = Some(ui.freesound_key.trim().to_string());
@@ -8329,6 +8921,9 @@ fn clear_cache_target(data_dir: &Path, target: &str) -> (usize, u64) {
                     .prune_look(Some(0), Some(0), now_ms)
                     .unwrap_or_default(),
                 pruner.prune_posters(Some(0), now_ms).unwrap_or_default(),
+                pruner
+                    .prune_shot_pictures(Some(0), now_ms)
+                    .unwrap_or_default(),
             ] {
                 files = files.saturating_add(report.count);
                 bytes = bytes.saturating_add(report.bytes);
@@ -8354,6 +8949,9 @@ fn clear_cache_target(data_dir: &Path, target: &str) -> (usize, u64) {
                     .prune_look(Some(0), Some(0), now_ms)
                     .unwrap_or_default(),
                 pruner.prune_posters(Some(0), now_ms).unwrap_or_default(),
+                pruner
+                    .prune_shot_pictures(Some(0), now_ms)
+                    .unwrap_or_default(),
                 pruner.prune_renders(&DraftRenderPruneOptions {
                     limit_bytes: 0,
                     ..DraftRenderPruneOptions::default()
@@ -8548,6 +9146,18 @@ fn agent_mcp_args(data_dir: &Path, home: Option<&String>) -> Vec<String> {
         data_dir.display().to_string(),
         "mcp".to_string(),
     ]
+}
+
+/// What an agent's process gets on top of the usual variables: the wide PATH, so its own node,
+/// ffmpeg and tools resolve, and this app's data folder. The person's agent often has kino in its
+/// own settings too, and those tools must reach this app's videos, not another kino's.
+fn agent_process_env(
+    data_dir: &Path,
+    env: &std::collections::HashMap<String, String>,
+) -> std::collections::BTreeMap<String, String> {
+    let folder = ("KINO_DATA_DIR".to_string(), data_dir.display().to_string());
+    let path = env.get("PATH").map(|p| ("PATH".to_string(), p.clone()));
+    std::iter::once(folder).chain(path).collect()
 }
 
 /// The agent app's program: its override variable first (`none` turns it off), then every folder
@@ -8756,6 +9366,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_failed_render_leaves_a_card_with_its_reason() {
+        use crate::state::RenderFailReason;
+        let queue = Arc::new(Mutex::new(VecDeque::new()));
+        let (notify, _keep) = broadcast::channel(4);
+        let reason = |error: &str| {
+            let event = json!({ "type": "render_failed", "projectId": "p1", "error": error });
+            forward_render_event(&event, &RenderJobs::default(), &queue, &notify);
+            match queue.lock().expect("queue").pop_back() {
+                Some(LiveEvent::RenderFailed(card)) if card.project_id == "p1" => card.reason,
+                other => panic!("no failed card: {other:?}"),
+            }
+        };
+        let full = "write /x.mp4: No space left on device (os error 28)";
+        assert_eq!(reason(full), RenderFailReason::DiskFull);
+        assert_eq!(reason("the encoder stopped early"), RenderFailReason::Other);
+    }
+
+    #[tokio::test]
+    async fn an_export_is_followed_while_its_film_is_still_being_checked() {
+        let (queue, (notify, _keep)) = (Arc::default(), broadcast::channel(4));
+        let jobs = RenderJobs::default();
+        let set = |status: &str| (String::from("R-check"), json!({ "status": status }));
+        jobs.write().await.extend([set("queued")]);
+        let event = json!({ "type": "render_queued", "jobId": "R-check", "projectId": "p1" });
+        forward_render_event(&event, &jobs, &queue, &notify);
+        // The follower holds the jobs for as long as it runs.
+        tokio::time::sleep(RENDER_FOLLOW_EVERY + RENDER_FOLLOW_EVERY / 2).await;
+        assert_eq!(Arc::strong_count(&jobs), 2, "nothing is drawn yet");
+        jobs.write().await.extend([set("completed")]);
+        tokio::time::sleep(RENDER_FOLLOW_EVERY).await;
+        assert_eq!(Arc::strong_count(&jobs), 1);
+    }
+
+    #[test]
     fn a_waiting_stop_shows_a_short_headline_not_the_agents_ask() {
         let ask = "The storyboard is ready (C1): 14 shots, 30 s, 1920\u{d7}1080, music: song.\nBrief: X users\nShape: 16:9 is my guess.\nBans I guessed (which are yours?): never: no glow\nShot 1, 0\u{2013}1.37 s: no footage.";
         assert_eq!(stop_headline("board", ask), "Storyboard: 14 shots, 0:30");
@@ -8856,6 +9500,11 @@ mod tests {
                 "mcp".to_string()
             ]
         );
+        // kino tools the agent has in its own settings follow the same folder.
+        let env = std::collections::HashMap::from([("PATH".to_string(), "/bin".to_string())]);
+        let given = agent_process_env(&other, &env);
+        assert_eq!(given["KINO_DATA_DIR"], other.display().to_string());
+        assert_eq!(given["PATH"], "/bin");
     }
 
     #[test]
@@ -9140,8 +9789,13 @@ mod tests {
         };
         fs::write(&path, stop("waiting")).expect("write state");
         let mut bridge = BridgeRuntimeState::new();
-        let first = bridge.elsewhere_stop(&path, "p2");
-        assert_eq!(first, Some(("S1".into(), "Approve the rough cut?".into())));
+        let first = bridge.elsewhere_needs(&path, "p2");
+        assert_eq!(first.len(), 1);
+        assert_eq!(
+            (first[0].id.as_str(), first[0].kind.as_str()),
+            ("S1", "stop")
+        );
+        assert_eq!(first[0].label, "Approve the rough cut?");
         // Same size and modified time: the remembered answer, no read.
         let when = fs::metadata(&path)
             .and_then(|m| m.modified())
@@ -9152,14 +9806,18 @@ mod tests {
             .open(&path)
             .and_then(|f| f.set_modified(when))
             .expect("keep mtime");
-        assert_eq!(bridge.elsewhere_stop(&path, "p2"), first);
+        assert_eq!(bridge.elsewhere_needs(&path, "p2"), first);
         // The answered stop is longer on disk, so the file reads as changed.
         fs::write(&path, stop("approved")).expect("answer it");
-        assert_eq!(bridge.elsewhere_stop(&path, "p2"), None);
-        assert_eq!(
-            bridge.elsewhere_stop(&temp.path.join("missing.json"), "p3"),
-            None
-        );
+        assert!(bridge.elsewhere_needs(&path, "p2").is_empty());
+        let missing = temp.path.join("missing.json");
+        assert!(bridge.elsewhere_needs(&missing, "p3").is_empty());
+        // A round of options waits there too, with its names for the notification's buttons.
+        let round = json!({ "tries": [{ "id": "T1", "kind": "question", "status": "waiting",
+            "question": "Which ending?", "options": [{ "letter": "A", "name": "Ring out" }] }] });
+        fs::write(&path, round.to_string()).expect("ask a round");
+        let asked = bridge.elsewhere_needs(&path, "p2");
+        assert_eq!((asked[0].id.as_str(), asked[0].options.len()), ("T1", 1));
     }
 
     async fn wait_for_sync_until<F>(
@@ -9331,9 +9989,31 @@ mod tests {
                     .await
                     .expect("external edit");
                 assert!(edit_resp.ok);
+                // The call is written down just after its edit is, so it may come one sync later.
+                // So do the findings: the check runs beside the syncs.
                 let (patch_after_edit, doc_after_edit) =
-                    wait_for_sync_until(&bridge, &mut wake, |p, _| p.layers.len() == 1).await;
+                    wait_for_sync_until(&bridge, &mut wake, |p, _| {
+                        p.layers.len() == 1
+                            && p.checks.is_some()
+                            && p.crew.first().is_some_and(|agent| !agent.recent.is_empty())
+                    })
+                    .await;
                 assert_eq!(patch_after_edit.layers[0].name, "Headline");
+                let (done, mut checked) = mpsc::unbounded_channel();
+                let mut own = BridgeRuntimeState::new();
+                own.check_worker = Some(CheckWorker {
+                    service: Arc::clone(&service),
+                    rt: tokio::runtime::Handle::current(),
+                    done,
+                    running: false,
+                });
+                assert!(own.checks_of(&pid, 2).is_none(), "nobody waits for it");
+                assert!(own.checks_of(&pid, 3).is_none(), "one check at a time");
+                let first = checked.recv().await.expect("the finished check");
+                assert_eq!(first.0, (pid.clone(), 2));
+                assert!(checked.try_recv().is_err());
+                own.keep_checks(first);
+                assert!(own.checks_of(&pid, 2).is_some());
                 assert_eq!(doc_after_edit.expect("doc").scenes[0].layers.len(), 1);
                 // The agent shows on the crew card with its latest call, also when it works alone.
                 let agent = patch_after_edit
@@ -9354,11 +10034,37 @@ mod tests {
                 let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="6"/>"#;
                 std::fs::write(&logo, svg).unwrap();
                 std::fs::write(&broken, b"no picture").unwrap();
-                bridge.import_files(vec![logo, broken], false);
-                wait_for_sync_until(&bridge, &mut wake, |p, _| {
-                    p.media.iter().any(|m| m.name == "logo.svg")
-                })
-                .await;
+                bridge.import_files(vec![logo, broken], FilesFor::Note);
+                // Pasted files then go with the note: by name for people, with the address for
+                // the agent.
+                let (mut files, mut in_media) = (Vec::new(), false);
+                for _ in 0..40 {
+                    for event in bridge.drain_events() {
+                        match event {
+                            LiveEvent::NoteFiles {
+                                project_id,
+                                files: added,
+                            } if project_id == pid => files = added,
+                            LiveEvent::WorkspaceSynced { state_patch, .. } => {
+                                in_media |= state_patch.media.iter().any(|m| m.name == "logo.svg");
+                            }
+                            _ => {}
+                        }
+                    }
+                    if in_media && !files.is_empty() {
+                        break;
+                    }
+                    let _ = tokio::time::timeout(Duration::from_millis(150), wake.recv()).await;
+                }
+                assert!(in_media, "the pasted file joins the video's media");
+                assert_eq!(files.len(), 1);
+                assert!(files[0].src.starts_with("/api/media/"));
+                let note = note_with_files("As the end card", &files);
+                assert!(note.ends_with(&format!("logo.svg ({})", files[0].src)));
+                assert_eq!(
+                    without_addresses(&note),
+                    "As the end card\nAttached files: logo.svg"
+                );
 
                 // 3. Send a frame-pinned chat note.
                 bridge.send(UiCommand::SendChat {
@@ -9504,8 +10210,17 @@ mod tests {
                 assert_eq!(dec.question, "Which title cut?");
                 assert_eq!(dec.options.len(), 2);
 
+                // Neither another project's round nor a yes that names no option is an answer.
+                for (project, choice) in [("other", Some(0)), (pid.as_str(), None), (&pid, Some(7))]
+                {
+                    let target = DecisionTarget::new(project, dec.target.item_id.clone());
+                    let refused =
+                        answer_decision_live(&service, &target, dec.kind, choice, Some(true), None);
+                    assert!(refused.await.is_err());
+                }
+
                 bridge.send(UiCommand::AnswerDecision {
-                    id: dec.id.clone(),
+                    target: dec.target.clone(),
                     kind: dec.kind,
                     choice_index: Some(1),
                     approved: Some(true),
@@ -9514,6 +10229,26 @@ mod tests {
                 let (patch_dec_done, _) =
                     wait_for_sync_until(&bridge, &mut wake, |p, _| p.decision.is_none()).await;
                 assert!(patch_dec_done.decision.is_none());
+                let answered = service.agent_state().read(&pid).await.expect("state");
+                assert_eq!(list_tries(&answered)[0]["pick"], "B");
+                // The same question again, from an old notification: nothing changes.
+                let (told, was_told) = tokio::sync::oneshot::channel();
+                bridge.answer_notice(
+                    kino_platform::notify::NotifyAnswer {
+                        source: serde_json::to_string(&NoticeSource::Question {
+                            kind: dec.kind,
+                            target: dec.target.clone(),
+                        })
+                        .expect("source"),
+                        action: kino_platform::notify::NotifyAction::Button("pick-0".into()),
+                    },
+                    move |project| {
+                        let _ = told.send(project);
+                    },
+                );
+                assert_eq!(was_told.await.as_deref(), Ok(pid.as_str()));
+                let after = service.agent_state().read(&pid).await.expect("state");
+                assert_eq!(list_tries(&after)[0]["pick"], "B");
 
                 // 9. Trash and restore project.
                 bridge.send(UiCommand::TrashProject {
@@ -9607,6 +10342,7 @@ mod tests {
             studying: state.studying.clone(),
             renders: state.renders.clone(),
             storyboard: fresh_shots,
+            cuts: Vec::new(),
             decision: None,
             voice: state.voice.clone(),
             agent_missing: None,
@@ -9664,14 +10400,6 @@ mod tests {
         state.stage_mode = StageMode::NewVideo;
         payload.apply_to(&mut state);
         assert_eq!(state.stage_mode, StageMode::NewVideo);
-        // A permission waits beside the video, never over it.
-        let asked = payload.decision.as_mut().expect("decision");
-        asked.kind = DecisionKind::Approval;
-        asked.question = "Export it anyway?".to_string();
-        state.drawer_open = false;
-        payload.apply_to(&mut state);
-        assert_eq!(state.stage_mode, StageMode::Live);
-        assert!(state.drawer_open);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -9738,20 +10466,26 @@ mod tests {
             })
             .await
             .expect("ask C1");
-        let redo = |note: &str| {
+        let (first, second) = (
+            DecisionTarget::new(pid.clone(), "C1"),
+            DecisionTarget::new(pid.clone(), "C2"),
+        );
+        let redo = |target, note: &str| {
             answer_decision_live(
                 &service,
-                None,
+                target,
                 DecisionKind::Stop,
                 None,
                 Some(false),
                 Some(note.to_string()),
             )
         };
+        assert_eq!(redo(&second, "early").await, Err(AnswerError::Stale));
         assert_eq!(
-            redo("warmer").await.as_deref(),
+            redo(&first, "warmer").await.as_deref(),
             Ok("Sent revision request for checkpoint.")
         );
+        assert_eq!(redo(&first, "again").await, Err(AnswerError::Stale));
         let state = service.agent_state().read(&pid).await.expect("state");
         assert_eq!(
             state.inbox.last().expect("told")["text"],
@@ -9764,14 +10498,115 @@ mod tests {
             .await
             .expect("ask C2");
         assert_eq!(
-            redo("cooler").await,
-            Err(format!(
+            redo(&second, "cooler").await,
+            Err(AnswerError::Failed(format!(
                 "C2 no longer waits: the work changed after it was asked (rev {}, now rev {rev}). The agent asks again.",
                 rev + 5
-            ))
+            )))
         );
         let state = service.agent_state().read(&pid).await.expect("state");
         assert_eq!(state.stops[1]["status"], "lapsed");
+    }
+
+    #[tokio::test]
+    async fn a_permission_is_answered_only_by_its_own_id_in_its_own_project() {
+        let temp = TempDir::new("allow-target");
+        let service = AgentService::open(ServiceConfig::new(&temp.path)).expect("open");
+        let answer = |project: &str, id: &str| {
+            let target = DecisionTarget::new(project, id);
+            let service = &service;
+            async move {
+                answer_decision_live(
+                    service,
+                    &target,
+                    DecisionKind::Approval,
+                    None,
+                    Some(true),
+                    None,
+                )
+                .await
+            }
+        };
+        service
+            .dashboard_state()
+            .request_approval(kino_store::ApprovalRequest {
+                kinds: vec![kino_store::ApprovalKindSpec {
+                    kind: EXPORT_ANYWAY.to_string(),
+                    summary: "Export it anyway?".to_string(),
+                    targets: None,
+                    spec: None,
+                }],
+                project_id: Some("p1".to_string()),
+                verb: "edit".to_string(),
+                input: json!({}),
+                client: None,
+                agent: None,
+                rev: None,
+                nobody: None,
+            })
+            .await
+            .expect("ask");
+        for (project, id) in [("p2", "Q1"), ("p1", "Q9"), ("p1", ""), ("", "Q1")] {
+            assert_eq!(answer(project, id).await, Err(AnswerError::Stale));
+        }
+        let waits = pending_approvals(&service, None);
+        assert_eq!((waits.len(), waits[0].id.as_str()), (1, "Q1"));
+        assert_eq!(waits[0].project_id, "p1");
+        // "Export anyway" is for this film only: with no action named, no "Always" or "Never".
+        let shown = project_open_decision(&service, "p1", &AgentState::default()).expect("shown");
+        assert_eq!(shown.primary_label, "Export anyway");
+        assert_eq!(shown.context_detail, None);
+    }
+
+    #[test]
+    fn questions_saves_and_failures_are_told_unless_turned_off() {
+        use kino_platform::notify::NotifyKind::{Error, Quiet, Request, Saved};
+        let wanted = |stored: Value| {
+            let (settings, dropped) = kino_schema::load_settings(&stored);
+            assert!(dropped.is_empty(), "{dropped:?}");
+            [Request, Saved, Error, Quiet].map(|kind| notice_wanted(kind, &settings.notify))
+        };
+        // Every file kino saved before the switch existed holds "quiet": false.
+        let old = json!({ "notify": { "quiet": false } });
+        assert_eq!(wanted(old), [true, true, true, false]);
+        let off = json!({ "notify": { "quiet": true, "needsYou": false } });
+        assert_eq!(wanted(off), [false, false, false, true]);
+
+        // Both switches survive the way to the file and back.
+        let ui = SettingsState {
+            notify_needs_you: false,
+            trackpad_taps: false,
+            ..SettingsState::default()
+        };
+        let mut dash = kino_schema::DashboardSettings::default();
+        apply_ui_settings_to_schema(&ui, &mut dash);
+        let file = serde_json::to_value(&dash).expect("settings as JSON");
+        let (back, _) = kino_schema::load_settings(&file);
+        assert!(!back.notify.needs_you && !back.notify.taps);
+    }
+
+    #[test]
+    fn only_exports_the_person_waits_for_bring_a_notification() {
+        let renders = Path::new("/data/renders");
+        let done = |path: &str| {
+            json!({ "type": "render_completed", "projectId": "p1", "outputPath": path,
+                "durationSecs": 46.0 })
+        };
+        let job = |quality: &str| json!({ "quality": quality, "previewFast": false });
+        let told = |event: &Value, quality: &str, asked: bool| {
+            export_notice(event, Some(&job(quality)), "Reel", renders, asked)
+        };
+        let inside = done("/data/renders/r1.mp4");
+        assert_eq!(told(&inside, "draft", false), None);
+        let mine = told(&inside, "draft", true).expect("asked in the window");
+        assert_eq!(mine.body, "46 seconds.");
+        assert!(told(&inside, "final", false).is_some());
+        let movies = told(&done("/me/Movies/r1.mp4"), "draft", false).expect("saved for them");
+        assert_eq!(movies.body, "46 seconds, in Movies.");
+        let failed = json!({ "type": "render_failed", "projectId": "p1", "error": "disk full" });
+        assert_eq!(told(&failed, "draft", false), None);
+        let failed = told(&failed, "final", false).expect("a final that failed");
+        assert_eq!(failed.title, "Reel didn't save");
     }
 
     #[test]
@@ -10218,7 +11053,6 @@ mod tests {
             drawer_width: Some(520.0),
             timeline_height: Some(380.0),
             stacked_drawer_height: Some(310.0),
-            timeline_label_width: Some(140.0),
         };
         save_panel_sizes(&dir, &saved).expect("save panel sizes");
         assert_eq!(read_panel_sizes(&dir), saved);

@@ -1,0 +1,3 @@
+#!/bin/sh
+echo 'Fetching available models...' >&2
+printf 'neon-high\tNeon (High)\nneon-low\tNeon (Low)\norch\tOrchestrator (Neon)\nsonnet-low\tSonnet (Low)\n'

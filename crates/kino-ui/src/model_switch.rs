@@ -4,10 +4,11 @@
 //! left edge. Clicking toggles an anchored switcher popover above the composer with a pure-Rust
 //! token and prompt-cache reset advisory (`analyze_model_switch`) covering all 5 edge cases.
 
-use gpui::{App, Div, FontWeight, SharedString, Stateful, Window, deferred, div, prelude::*, px};
+use gpui::{App, FontWeight, SharedString, Window, deferred, div, prelude::*, px};
 
 use crate::components::{agent_app_mark, control_wash};
 use crate::new_video::{chosen_effort, chosen_model, effort_label};
+use crate::reach::Reach;
 use crate::state::{AppState, PendingModelSwitch};
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hex, hexa};
 
@@ -307,17 +308,17 @@ pub fn switch_context_for(state: &AppState, target: &PendingModelSwitch) -> Mode
     }
 }
 
-/// Short display label for the active composer pill (`Claude Code · Opus 4.6 · High`).
+/// The agent that gets the note, in full (`Claude Code, Opus 4.6, High`).
 pub fn active_model_pill_label(state: &AppState) -> String {
     let key = active_provider_key(state);
     let provider = provider_label(key);
     let model = chosen_model(state, provider).map(|m| m.name);
     let effort = chosen_effort(state, provider).map(|e| effort_label(&e));
     match (model, effort) {
-        (Some(name), Some(level)) => format!("{provider} \u{00b7} {name} \u{00b7} {level}"),
-        (Some(name), None) => format!("{provider} \u{00b7} {name}"),
-        (None, Some(level)) => format!("{provider} \u{00b7} Default \u{00b7} {level}"),
-        (None, None) => format!("{provider} \u{00b7} Default"),
+        (Some(name), Some(level)) => format!("{provider}, {name}, {level}"),
+        (Some(name), None) => format!("{provider}, {name}"),
+        (None, Some(level)) => format!("{provider}, {level}"),
+        (None, None) => provider.to_string(),
     }
 }
 
@@ -340,13 +341,14 @@ fn effort_options_for_model(
     }
 }
 
-/// Quiet pill aligned with the composer's left edge showing the active model and effort.
-pub fn render_model_pill<F>(
+/// The agent that gets the note, on the composer. A click opens the agents and their models.
+/// `narrow` shows only its app's mark, when the row has two ways to send.
+pub fn render_agent_button<F>(
     state: &AppState,
     theme: &KinoTheme,
-    fonts: &BundledFonts,
+    narrow: bool,
     on_event: F,
-) -> Stateful<Div>
+) -> crate::cinema::Button
 where
     F: Fn(ModelSwitchEvent, &mut Window, &mut App) + Clone + 'static,
 {
@@ -354,70 +356,22 @@ where
         crate::ui_rules::ControlRole::ModelSwitcher,
         "chat-model-pill",
     );
-    let open = state.model_switch_open;
-    let dark = theme.mode == ThemeMode::Dark;
-    let active_swarm = crate::swarm_sheet::active_swarm_count(state);
-    let in_swarm = state.swarm_mode || active_swarm > 0;
-    let label = if in_swarm {
-        crate::swarm_sheet::swarm_pill_summary(state)
+    let in_swarm = state.swarm_mode || crate::swarm_sheet::active_swarm_count(state) > 0;
+    let provider = provider_label(active_provider_key(state));
+    let (words, spoken) = if in_swarm {
+        let summary = crate::swarm_sheet::swarm_pill_summary(state);
+        (summary.clone(), summary)
     } else {
-        active_model_pill_label(state)
+        let full = format!("Agent: {}", active_model_pill_label(state));
+        (provider.to_string(), full)
     };
-    let provider_key = active_provider_key(state);
-    let (bg, fg) = if open {
-        (theme.fg0.opacity(if dark { 0.14 } else { 0.10 }), theme.fg0)
-    } else if active_swarm > 0 {
-        (theme.ok.opacity(0.14), theme.ok)
-    } else {
-        (
-            theme.fg0.opacity(if dark { 0.05 } else { 0.045 }),
-            theme.fg_mid,
-        )
-    };
-    let r = if crate::theme::matte_look() {
-        8.0
-    } else {
-        999.0
-    };
-    let mut pill = div()
-        .id("chat-model-pill")
-        .role(gpui::Role::Button)
-        .aria_label(if in_swarm {
-            label.clone()
-        } else {
-            format!("Active model: {label}")
-        })
-        .aria_expanded(open)
-        .relative()
-        .h(px(Geometry::BTN_COMPACT_H))
-        .max_w(px(300.0))
-        .px(px(10.0))
-        .rounded(px(r))
-        .bg(bg)
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(6.0))
-        .font_family(fonts.ui_sans.clone())
-        .text_size(px(12.0))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(fg)
-        .whitespace_nowrap()
-        .overflow_hidden()
-        .cursor_pointer()
-        .child(control_wash(r, false, theme))
-        .on_click(move |_, window, cx| on_event(ModelSwitchEvent::TogglePopover, window, cx));
-    if !in_swarm {
-        pill = pill.child(agent_app_mark(provider_label(provider_key), fg));
-    }
-    pill.child(
-        div()
-            .min_w(px(0.0))
-            .overflow_hidden()
-            .text_ellipsis()
-            .whitespace_nowrap()
-            .child(label),
-    )
+    crate::cinema::button("chat-model-pill", words, theme)
+        .size(crate::cinema::ButtonSize::Small)
+        .spoken(spoken)
+        .mark(agent_app_mark(provider, crate::cinema::ink(theme)))
+        .folded(narrow)
+        .lit(if state.model_switch_open { 0.7 } else { 0.0 })
+        .on_click(move |_, window, cx| on_event(ModelSwitchEvent::TogglePopover, window, cx))
 }
 
 /// Anchored Model & Provider Switcher popover painted cleanly above the composer.
@@ -443,8 +397,8 @@ where
         .unwrap_or(cur_key);
     let installed = provider_installed(state, browse_key);
 
-    let pop_w = (width - 24.0).clamp(320.0, 420.0);
-    let surface_bg = if dark { hex(0x181a1f) } else { hex(0xfafbfc) };
+    let pop_w = (width - 24.0).clamp(280.0, 420.0);
+    let surface_bg = if dark { hex(0x0c1117) } else { hex(0xfafbfc) };
     let border_col = if dark {
         hexa(0xffffff1c)
     } else {
@@ -456,9 +410,9 @@ where
         hexa(0x12161f08)
     };
     let selected_bg = if dark {
-        hexa(0x3a82f62e)
+        hexa(0xd6e4f22e)
     } else {
-        hexa(0x2563eb1c)
+        hexa(0x22334522)
     };
 
     // Provider segmented selector row.
@@ -486,6 +440,8 @@ where
         provider_row = provider_row.child(
             div()
                 .id(SharedString::from(format!("ms-provider-{key}")))
+                .control(gpui::Role::Tab, label, theme)
+                .aria_selected(is_selected)
                 .flex_1()
                 .min_w(px(0.0))
                 .h(px(Geometry::BTN_COMPACT_H))
@@ -570,6 +526,11 @@ where
                 .child(
                     div()
                         .id("ms-setup-provider")
+                        .control(
+                            gpui::Role::Button,
+                            format!("Set up {}", provider_label(browse_key)),
+                            theme,
+                        )
                         .h(px(Geometry::BTN_COMPACT_H))
                         .px(px(12.0))
                         .rounded(px(8.0))
@@ -625,6 +586,8 @@ where
                     .id(SharedString::from(format!(
                         "ms-model-{browse_key}-{row_key}"
                     )))
+                    .control(gpui::Role::RadioButton, name.clone(), theme)
+                    .aria_selected(is_picked)
                     .w_full()
                     .h(px(MODEL_ROW_H))
                     .px(px(10.0))
@@ -706,6 +669,8 @@ where
                 effort_row = effort_row.child(
                     div()
                         .id(SharedString::from(format!("ms-effort-{level_key}")))
+                        .control(gpui::Role::RadioButton, format!("Effort: {label}"), theme)
+                        .aria_selected(is_picked)
                         .flex_1()
                         .min_w(px(46.0))
                         .h(px(28.0))
@@ -748,11 +713,11 @@ where
         let advisory = analyze_model_switch(&ctx);
         if advisory.requires_confirm {
             let warn_bg = if dark {
-                hexa(0x5c3d1a55)
+                hexa(0xff6b6126)
             } else {
-                hexa(0xbd641816)
+                hexa(0xb3261e16)
             };
-            let warn_fg = if dark { hex(0xffe0b8) } else { hex(0x7c3a06) };
+            let warn_fg = if dark { hex(0xffd9d5) } else { hex(0x7a1610) };
             let mut warn_box = div()
                 .w_full()
                 .p(px(10.0))
@@ -788,6 +753,7 @@ where
                 |id: &'static str, label: &'static str, bg: gpui::Hsla, fg: gpui::Hsla| {
                     div()
                         .id(id)
+                        .control(gpui::Role::Button, label, theme)
                         .h(px(Geometry::BTN_COMPACT_H))
                         .px(px(11.0))
                         .rounded(px(8.0))
@@ -803,10 +769,11 @@ where
                         .child(control_wash(8.0, true, theme))
                         .child(label)
                 };
-            let sapphire_bg = hex(0x2563eb);
-            let amber_bg = if dark { hex(0xc2610c) } else { hex(0xb45309) };
+            let main_bg = theme.accent;
+            let stop_bg = theme.err;
             let neutral_bg = theme.fg0.opacity(if dark { 0.12 } else { 0.08 });
-            let white_ink = hex(0xffffff);
+            let main_ink = theme.on_accent;
+            let stop_ink = if dark { theme.on_accent } else { hex(0xffffff) };
 
             match advisory.mode {
                 SwitchConfirmMode::RunningTurn => {
@@ -815,8 +782,8 @@ where
                             action_btn(
                                 "ms-confirm-next-turn",
                                 "Apply next turn",
-                                sapphire_bg,
-                                white_ink,
+                                main_bg,
+                                main_ink,
                             )
                             .on_click(move |_, window, cx| {
                                 on_primary(
@@ -833,8 +800,8 @@ where
                             action_btn(
                                 "ms-confirm-stop-now",
                                 "Stop & switch now",
-                                amber_bg,
-                                white_ink,
+                                stop_bg,
+                                stop_ink,
                             )
                             .on_click(move |_, window, cx| {
                                 on_secondary(
@@ -850,9 +817,9 @@ where
                 }
                 SwitchConfirmMode::SameProvider => {
                     let (keep_bg, keep_fg, fresh_bg, fresh_fg) = if advisory.strong_fresh_hint {
-                        (neutral_bg, theme.fg0, sapphire_bg, white_ink)
+                        (neutral_bg, theme.fg0, main_bg, main_ink)
                     } else {
-                        (sapphire_bg, white_ink, neutral_bg, theme.fg0)
+                        (main_bg, main_ink, neutral_bg, theme.fg0)
                     };
                     actions = actions
                         .child(
@@ -892,8 +859,8 @@ where
                         action_btn(
                             "ms-confirm-cross",
                             "Switch provider (fresh session)",
-                            sapphire_bg,
-                            white_ink,
+                            main_bg,
+                            main_ink,
                         )
                         .on_click(move |_, window, cx| {
                             on_primary(
@@ -913,6 +880,7 @@ where
             actions = actions.child(
                 div()
                     .id("ms-confirm-cancel")
+                    .control(gpui::Role::Button, "Cancel", theme)
                     .h(px(Geometry::BTN_COMPACT_H))
                     .px(px(10.0))
                     .rounded(px(8.0))
@@ -951,7 +919,8 @@ where
         .id("ms-popover")
         .absolute()
         .left(px(12.0))
-        .bottom(px(106.0))
+        // Over the composer, however many lines the note has.
+        .bottom(gpui::relative(1.0))
         .w(px(pop_w))
         .p(px(12.0))
         .rounded(px(16.0))
@@ -988,6 +957,7 @@ where
                 .child(
                     div()
                         .id("ms-close")
+                        .control(gpui::Role::Button, "Close", theme)
                         .relative()
                         .h(px(26.0))
                         .px(px(8.0))

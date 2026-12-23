@@ -17,7 +17,7 @@ How to read it:
 ## Open items at a glance
 
 - **Reachability**: 27 of the 93 historical audit rows remain open (16 PARTIAL, 11 UI/NATIVE);
-  VoiceOver has not been manually verified. See [Reachability audit](#reachability-audit).
+  VoiceOver has not been listened to by a person yet. See [Reachability audit](#reachability-audit).
 - **Live model and real-app runs**: multi-agent crew, provider sign-in, and long direction evals
   are tested with stub binaries and fixtures rather than live cloud model calls.
 - **Mac distribution**: no Intel build; notarized `.dmg` has not been verified on a fresh Mac.
@@ -136,7 +136,7 @@ How to read it:
 ## Direction, stops, storyboard and sharing
 
 - **Auto mode**: Verified. `settings.mode` "auto" passes the stops, long finals and large imports, and the order of work (references, material check) is a line on the receipt; deletes, overwrites, share links and a "deny" still hold, and an agent is refused (`yours`) when it changes the mode, approvals or limits. Evidence: `a_long_final_asks_first_and_its_answer_starts_one_job`, `crates/kino-agent/src/order.rs`, `crates/kino-ui/src/settings_panels.rs`.
-- **Only the person's click**: Verified. Deletes, overwrites, share links, extra agents, "export anyway" and ending a pause cannot be allowed by an agent's words; the person clicks on a card beside the video (`render_permission_card`), which Home points at with "Needs you", or in the question kino opens in the agent's app (MCP elicitation), and answering in one closes the other. Evidence: `a_question_is_answered_in_the_agents_app_or_closed_from_kinos`, `crates/kino-agent/src/approvals.rs`.
+- **Only the person's click**: Verified. Deletes, overwrites, share links, extra agents, "export anyway" and ending a pause cannot be allowed by an agent's words; the person answers in the side panel (`render_panel_question`) or in the question kino opens in the agent's app (MCP elicitation), and answering in one closes the other. Evidence: `a_question_is_answered_in_the_agents_app_or_closed_from_kinos`, `crates/kino-agent/src/approvals.rs`.
 - **Three levels and counted tries**: Verified. What is broken blocks a final, what is worth a look blocks it once, taste never does; after 2 changes that did not clear it the person is asked to export anyway. Evidence: `a_stuck_final_asks_the_person_and_every_warning_shows_its_spot`, `kino_counts_changes_not_calls_and_asks_only_when_nothing_else_is_left`.
 - **Warnings with a picture**: Verified. `attention::read` and `GET /api/dashboard/attention` list what waits for the person and every open warning in plain words; `/attention/picture` and `look {mode:"frame", ref}` draw its spot. Evidence: `attention_lists_warnings_with_a_picture_and_the_wire_cannot_be_the_person`.
 - **Stops with nobody to answer**: Verified. `notes answer` with `read_as:"no_person"` and the task's own line lets the work go on; later stops and the final approval are recorded the same way by themselves until a person writes or answers in the app; status and the final receipt say "not seen by a person", never approved. Evidence: `a_stop_nobody_can_answer_goes_on_and_is_never_called_approved`, `a_long_final_asks_first_and_its_answer_starts_one_job`.
@@ -167,6 +167,7 @@ How to read it:
 
 - **Unified `kino` binary and GPUI workspace**: Verified. Single binary (`crates/kino-app/src/dispatch.rs`) routes GUI, CLI, MCP, server, and `--snapshot` / `--drive` modes; GPUI renders 1 Morphing Stage, 1 Slim 3-View Drawer (`Chat`, `Activity`, `Project`), 2 Secondary Screens (`Projects`, `Settings`), 12 Stage Themes, 5 Tahoe glass docks, and Dark/Light themes. Evidence: `cargo test --locked -p kino-ui -p kino-app`, `crates/kino-ui/tests/headless_render.rs`.
 - **Real media playback, timeline lanes, and interactive polish**: Verified. Off-thread preview rendering (`stage_frames.rs`), synced `cpal` sound (`stage_sound.rs`), Film/Layers/Voice/Captions/Music/Sound/Agent timeline lanes, pinned frame notes, viewing-log reaction marks (`m` / `Shift+M`), `+` / `F4` tool browser, inline turn review and revert (`[`/`]`), render-done card, crash logs (`crash.rs`), media keys (`media_keys.rs`), and layout/optical guards (`ui_rules.rs`). Evidence: `crates/kino-ui/src/live_bridge.rs`, `crates/kino-ui/src/shell.rs`, `crates/kino-ui/src/ui_rules.rs`, `crates/kino-ui/tests/headless_render.rs`.
+- **Mac notifications with answers**: Partly verified. A waiting question posts with its film's picture, up to 4 answers and a reply field; the answer carries project id and item id to `answer_decision_live`, and one that no longer waits only opens the project. Saved and failed exports post too. Gap: real banners, buttons, the unlock step for Allow and cold launch are untried in a packaged app. Evidence: `crates/kino-ui/src/notices.rs`, `crates/kino-ui/src/live_bridge.rs`, `crates/kino-platform/src/notify.rs`.
 - **Packaging and consent-first macOS updater**: Partly verified. `./scripts/package-macos-app.sh` bundles FFmpeg, ffprobe, Gifski, and Swift helpers (`scripts/build-macos-tools.sh`) with strict codesigning; `./scripts/release-macos-app.sh` produces notarized `.dmg`/`.zip` and `kino-update.json`; `updater.rs` verifies SHA-512, bundle ID, codesign, and signing team with rollback. Gap: live update from a published release on another Mac and Intel builds are unverified. Evidence: `crates/kino-platform/src/updater.rs`, `crates/kino-platform/src/update_package.rs`.
 
 ## Performance budgets and frozen parity
@@ -184,5 +185,9 @@ The historical editor-era audit (93 rows: 66 PASS, 16 PARTIAL, 11 UI/NATIVE; ful
   backgrounds, pointer snapping).
 - **UI/NATIVE (11)**: desktop and OS interactions no agent op reproduces directly (app startup, shared
   shortcuts, command palette, help, macOS menus, accessibility, clipboard, selection, Escape).
-- **VoiceOver**: accessibility hooks exist in `crates/kino-platform/src/a11y.rs`, but a manual
-  VoiceOver pass has not been completed.
+- **VoiceOver**: PARTIAL. `kino-ui`'s `screen_reader` tests read the tree gpui gives VoiceOver on
+  29 screens: every control has a name, and questions, messages, dialogs and news are in it. Nobody
+  has listened to it with VoiceOver on, and Tab can still leave an open dialog.
+- **Paste and the app's look**: PARTIAL. Files and pictures from the clipboard join a new video or
+  go to the agent with the note, by name and address (`shell_paste`, `live_bridge` tests);
+  `headless_render` draws every screen in both themes. A paste from Finder is not tested.

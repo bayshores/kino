@@ -17,10 +17,11 @@ use gpui::{
 use image::codecs::webp::WebPDecoder;
 use image::{AnimationDecoder, Frame};
 
-use crate::components::{control_wash, liquid_glass_sheet};
+use crate::components::control_wash;
 use crate::drawer::DrawerEvent;
 use crate::input::render_editable_line;
 use crate::motion::{MotionSpec, entrance, lerp, presence};
+use crate::overlays::overlay_glass_sheet;
 use crate::state::AppState;
 use crate::theme::{BundledFonts, KinoTheme, hexa};
 
@@ -223,13 +224,13 @@ impl ToolClip {
             picture: Arc::new(RenderImage::new(frames)),
             still_frame: tool.still_frame.min(ends_ms.len() - 1),
             ends_ms,
-            started: Instant::now(),
+            started: crate::motion::now(),
         })
     }
 
     /// Starts the clip now, from the picture its card already shows.
     pub fn start(mut self) -> Self {
-        self.started = Instant::now();
+        self.started = crate::motion::now();
         self
     }
 
@@ -246,7 +247,7 @@ impl ToolClip {
     }
 
     pub fn now(&self) -> ClipFrame {
-        let (frame, progress) = self.at(self.started.elapsed());
+        let (frame, progress) = self.at(crate::motion::since(self.started));
         ClipFrame {
             id: self.id,
             picture: self.picture.clone(),
@@ -263,6 +264,34 @@ pub struct ClipFrame {
     picture: Arc<RenderImage>,
     frame: usize,
     progress: f32,
+}
+
+/// A tool's picture filling its `relative` parent and cut to it: the playing clip when `clip` is
+/// this tool's, else its still.
+pub(crate) fn tool_picture(
+    tool: &'static StudioTool,
+    clip: Option<&ClipFrame>,
+    radius: f32,
+) -> impl IntoElement + use<> {
+    let shown = match clip.filter(|clip| clip.id == tool.id) {
+        Some(clip) => Some((clip.picture.clone(), clip.frame)),
+        None => still_picture(tool).map(|still| (still, 0)),
+    };
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let Some((picture, frame)) = shown else {
+                return;
+            };
+            let size = picture.size(frame);
+            let whole =
+                crate::motion::cover_bounds(bounds, size.width.0 as f32, size.height.0 as f32);
+            let corners = Corners::all(px(radius));
+            let _ = window.paint_image(bounds, whole, corners, picture, frame, false);
+        },
+    )
+    .absolute()
+    .inset_0()
 }
 
 /// Draws one frame of a picture over the whole element.
@@ -458,7 +487,7 @@ where
         cards = cards.child(row);
     }
 
-    liquid_glass_sheet(theme, 12.0)
+    overlay_glass_sheet(theme, 18.0, 0.0)
         .id("tool-browser")
         .role(Role::Group)
         .aria_label("Tools")
@@ -493,7 +522,11 @@ where
 {
     let picture_w = card.width - 2.0 * (RING + RING_GAP);
     let (ink, paper) = (theme.fg0, theme.bg0);
-    let ring = if card.added { ink } else { theme.accent };
+    let ring = if card.added {
+        ink
+    } else {
+        crate::cinema::rest_glow(theme)
+    };
 
     let mut picture = div()
         .relative()

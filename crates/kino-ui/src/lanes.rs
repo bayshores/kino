@@ -58,6 +58,9 @@ pub struct TimelineLanes {
     /// waveform peaks (`crate::sound_waves`). A clip without peaks yet is drawn as before.
     #[serde(default)]
     pub waves: std::collections::BTreeMap<String, Vec<f32>>,
+    /// The songs' measured beats, in scene seconds.
+    #[serde(default)]
+    pub beats: Vec<f64>,
 }
 
 // The words in a sound layer's name that make it a voice or music; a layer has no such flag.

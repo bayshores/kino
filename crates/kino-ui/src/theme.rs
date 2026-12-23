@@ -9,25 +9,23 @@ use std::collections::HashSet;
 use gpui::{App, Hsla, SharedString, hsla, rgb, rgba};
 use serde::{Deserialize, Serialize};
 
-/// Canonical family names registered from bundled `.ttf` files.
-pub const FONT_DISPLAY: &str = "Plus Jakarta Sans";
-pub const FONT_MONO: &str = "DM Mono";
+/// The app's one interface family. Its digits all share one width, so times line up without a
+/// monospace face; `FONT_CODE_MONO` is for code only.
+pub const FONT_UI_SANS: &str = "IBM Plex Sans Condensed";
+pub const FONT_DISPLAY: &str = FONT_UI_SANS;
+/// Times, sizes and other figures.
+pub const FONT_MONO: &str = FONT_UI_SANS;
 pub const FONT_CODE_MONO: &str = "JetBrains Mono";
-pub const FONT_UI_SANS: &str = "Inter";
 
 // Fixed-weight faces: the text system does not pick a weight out of a variable font.
-const PLUS_JAKARTA_500_TTF: &[u8] = include_bytes!("../fonts/PlusJakartaSans-Medium.ttf");
-const PLUS_JAKARTA_600_TTF: &[u8] = include_bytes!("../fonts/PlusJakartaSans-SemiBold.ttf");
-const PLUS_JAKARTA_700_TTF: &[u8] = include_bytes!("../fonts/PlusJakartaSans-Bold.ttf");
-const PLUS_JAKARTA_800_TTF: &[u8] = include_bytes!("../fonts/PlusJakartaSans-ExtraBold.ttf");
-const INTER_400_TTF: &[u8] = include_bytes!("../../../assets/fonts/Inter-400.ttf");
-const INTER_400_ITALIC_TTF: &[u8] = include_bytes!("../../../assets/fonts/Inter-400-italic.ttf");
-const INTER_500_TTF: &[u8] = include_bytes!("../../../assets/fonts/Inter-500.ttf");
-const INTER_600_TTF: &[u8] = include_bytes!("../../../assets/fonts/Inter-600.ttf");
-const INTER_600_ITALIC_TTF: &[u8] = include_bytes!("../../../assets/fonts/Inter-600-italic.ttf");
-const INTER_700_TTF: &[u8] = include_bytes!("../../../assets/fonts/Inter-700.ttf");
-const DM_MONO_REGULAR_TTF: &[u8] = include_bytes!("../fonts/DMMono-Regular.ttf");
-const DM_MONO_MEDIUM_TTF: &[u8] = include_bytes!("../fonts/DMMono-Medium.ttf");
+const PLEX_CONDENSED_400_TTF: &[u8] = include_bytes!("../fonts/IBMPlexSansCondensed-Regular.ttf");
+const PLEX_CONDENSED_400_ITALIC_TTF: &[u8] =
+    include_bytes!("../fonts/IBMPlexSansCondensed-Italic.ttf");
+const PLEX_CONDENSED_500_TTF: &[u8] = include_bytes!("../fonts/IBMPlexSansCondensed-Medium.ttf");
+const PLEX_CONDENSED_600_TTF: &[u8] = include_bytes!("../fonts/IBMPlexSansCondensed-SemiBold.ttf");
+const PLEX_CONDENSED_600_ITALIC_TTF: &[u8] =
+    include_bytes!("../fonts/IBMPlexSansCondensed-SemiBoldItalic.ttf");
+const PLEX_CONDENSED_700_TTF: &[u8] = include_bytes!("../fonts/IBMPlexSansCondensed-Bold.ttf");
 const JETBRAINS_MONO_REGULAR_TTF: &[u8] = include_bytes!("../fonts/JetBrainsMono-Regular.ttf");
 const JETBRAINS_MONO_BOLD_TTF: &[u8] = include_bytes!("../fonts/JetBrainsMono-Bold.ttf");
 
@@ -53,26 +51,21 @@ impl Default for BundledFonts {
     }
 }
 
-/// Registers the bundled `.ttf` fonts (`Plus Jakarta Sans` for titles and labels, `Inter` for
-/// body text, `DM Mono` and `JetBrains Mono` for code) into GPUI's `TextSystem`.
+/// Registers the bundled `.ttf` fonts (`IBM Plex Sans Condensed` for all interface text,
+/// `JetBrains Mono` for code) into GPUI's `TextSystem`. A glyph neither has (such as the Command
+/// key sign) falls back to a system font.
 ///
 /// Safe to call once on app startup (and in headless snapshot tests).
 pub fn register_bundled_fonts(cx: &App) -> BundledFonts {
     let before: HashSet<String> = cx.text_system().all_font_names().into_iter().collect();
 
     let faces = vec![
-        Cow::Borrowed(PLUS_JAKARTA_500_TTF),
-        Cow::Borrowed(PLUS_JAKARTA_600_TTF),
-        Cow::Borrowed(PLUS_JAKARTA_700_TTF),
-        Cow::Borrowed(PLUS_JAKARTA_800_TTF),
-        Cow::Borrowed(INTER_400_TTF),
-        Cow::Borrowed(INTER_400_ITALIC_TTF),
-        Cow::Borrowed(INTER_500_TTF),
-        Cow::Borrowed(INTER_600_TTF),
-        Cow::Borrowed(INTER_600_ITALIC_TTF),
-        Cow::Borrowed(INTER_700_TTF),
-        Cow::Borrowed(DM_MONO_REGULAR_TTF),
-        Cow::Borrowed(DM_MONO_MEDIUM_TTF),
+        Cow::Borrowed(PLEX_CONDENSED_400_TTF),
+        Cow::Borrowed(PLEX_CONDENSED_400_ITALIC_TTF),
+        Cow::Borrowed(PLEX_CONDENSED_500_TTF),
+        Cow::Borrowed(PLEX_CONDENSED_600_TTF),
+        Cow::Borrowed(PLEX_CONDENSED_600_ITALIC_TTF),
+        Cow::Borrowed(PLEX_CONDENSED_700_TTF),
         Cow::Borrowed(JETBRAINS_MONO_REGULAR_TTF),
         Cow::Borrowed(JETBRAINS_MONO_BOLD_TTF),
     ];
@@ -89,11 +82,12 @@ pub fn register_bundled_fonts(cx: &App) -> BundledFonts {
         .collect();
     registered_families.sort();
 
+    let ui_sans = resolve_font_name(&after, FONT_UI_SANS, "IBM Plex Sans Cond");
     BundledFonts {
-        display: resolve_font_name(&after, FONT_DISPLAY, "Plus Jakarta"),
-        mono: resolve_font_name(&after, FONT_MONO, "DM Mono"),
+        display: ui_sans.clone(),
+        mono: ui_sans.clone(),
         code_mono: resolve_font_name(&after, FONT_CODE_MONO, "JetBrains Mono"),
-        ui_sans: resolve_font_name(&after, FONT_UI_SANS, "Inter"),
+        ui_sans,
         registered_families,
     }
 }
@@ -231,11 +225,11 @@ pub fn matte_radius(radius: f32, height: f32) -> f32 {
     }
 }
 
-/// Fill of the big panels (stage, timeline, notes): the window color in the matte look, so
-/// regions are told apart by space and one hairline instead of by boxes.
+/// Fill of the big panels (timeline, notes): nothing in the matte look, so the one light behind
+/// the window shows through and regions are told apart by space.
 pub fn panel_base(theme: &KinoTheme) -> Hsla {
     if matte_look() {
-        theme.bg0
+        gpui::transparent_black()
     } else if theme.mode == ThemeMode::Dark {
         hex(0x080a10)
     } else {
@@ -252,10 +246,70 @@ pub fn panel_radius() -> f32 {
     }
 }
 
+/// Fills of the boxes that stand on the window's light (`light_field`). They are translucent, so
+/// the light shows through; under macOS "Reduce transparency" they are solid.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BoxFills {
+    /// A resting button, and a page's main button.
+    pub soft: Hsla,
+    /// Composers, groups of buttons and choice rows.
+    pub shade: Hsla,
+    /// Tiles, cards and rows.
+    pub veil: Hsla,
+    /// The marker of the picked option, inside a `shade`.
+    pub marker: Hsla,
+    /// What the person said.
+    pub bubble: Hsla,
+    /// Menus and dialogs: nearly solid, because they cover other words.
+    pub sheet: Hsla,
+}
+
+impl BoxFills {
+    fn of(mode: ThemeMode, reduce_transparency: bool, increase_contrast: bool) -> Self {
+        let [soft, shade, veil, marker, bubble, sheet] =
+            match (mode.is_dark(), reduce_transparency, increase_contrast) {
+                (true, true, false) => [
+                    0x1c2229ff, 0x0c1117ff, 0x0c1117ff, 0x39424cff, 0x1c2229ff, 0x0c1117ff,
+                ],
+                (true, true, true) => [
+                    0x000000ff, 0x000000ff, 0x000000ff, 0x33393cff, 0x000000ff, 0x000000ff,
+                ],
+                (true, false, true) => [
+                    0x00000080, 0x000000a6, 0x00000080, 0xffffff33, 0x00000080, 0x050708fa,
+                ],
+                (true, false, false) => [
+                    0xc9d8e814, 0x0c1117f2, 0x0c1117f2, 0xd6e4f238, 0xc9d8e81c, 0x0c1117fa,
+                ],
+                (false, true, _) => [
+                    0xe2e8eeff, 0xe6ebf0ff, 0xffffffff, 0xffffffff, 0xe2e8eeff, 0xffffffff,
+                ],
+                (false, false, true) => [
+                    0xffffffd9, 0xffffffe6, 0xffffffcc, 0xd3dee8ff, 0xffffffe6, 0xfffffffc,
+                ],
+                (false, false, false) => [
+                    0x2233451a, 0xffffffb3, 0xffffffb3, 0x22334524, 0x22334518, 0xf8fafcfa,
+                ],
+            }
+            .map(hexa);
+        Self {
+            soft,
+            shade,
+            veil,
+            marker,
+            bubble,
+            sheet,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct KinoTheme {
     pub mode: ThemeMode,
     pub reduce_transparency: bool,
+    /// macOS "Increase contrast": full-strength inks and an outline round every box.
+    pub increase_contrast: bool,
+    /// Fills of the boxes that stand on the window's light.
+    pub boxes: BoxFills,
 
     // Surfaces
     pub bg0: Hsla,
@@ -263,7 +317,8 @@ pub struct KinoTheme {
     pub bg1: Hsla,
     pub bg2: Hsla,
 
-    // Hairline borders
+    // Outlines: clear in the matte look, where space and fills tell things apart, and drawn only
+    // under `increase_contrast`.
     pub line: Hsla,
     pub line_soft: Hsla,
 
@@ -273,7 +328,8 @@ pub struct KinoTheme {
     pub fg1: Hsla,
     pub fg2: Hsla,
 
-    // Brand and semantic accents (zero purple)
+    // Brand and semantic accents (zero purple). `yellow` keeps its old name but holds the warm
+    // orange that stands for "the agent works".
     pub yellow: Hsla,
     pub accent: Hsla,
     pub on_accent: Hsla,
@@ -404,12 +460,12 @@ pub struct KinoTheme {
 }
 
 impl KinoTheme {
-    /// Fixed hex constant for ink on `#f7d417` yellow fills (`#121212`).
+    /// Fixed hex constant for ink on warm orange fills (`#121212`).
     pub const ON_YELLOW_HEX: u32 = 0x121212;
     /// Fixed hex constant for ink on bright agent identity fills (`#121212`).
     pub const ON_WHO_HEX: u32 = 0x121212;
-    /// Brand yellow hex (`#f7d417`).
-    pub const YELLOW_HEX: u32 = 0xf7d417;
+    /// The warm orange that stands for "the agent works" (it was a yellow once).
+    pub const YELLOW_HEX: u32 = 0xff9a55;
 
     /// Dark Screening theme with frosted Tahoe glass enabled.
     pub fn dark() -> Self {
@@ -435,6 +491,47 @@ impl KinoTheme {
         theme
     }
 
+    /// The same theme under macOS "Increase contrast": full-strength inks, stronger boxes and an
+    /// outline round each of them.
+    pub fn with_contrast(mut self, increase: bool) -> Self {
+        if !increase {
+            return self;
+        }
+        self.increase_contrast = true;
+        self.boxes = BoxFills::of(self.mode, self.reduce_transparency, true);
+        self.fg0 = hex(if self.mode.is_dark() {
+            0xffffff
+        } else {
+            0x000000
+        });
+        (self.fg_mid, self.fg1, self.fg2) = (self.fg0, self.fg0, self.fg0);
+        (self.dock_ink, self.dock_ink_mid, self.dock_ink_muted) = (self.fg0, self.fg0, self.fg0);
+        (self.line, self.line_soft) = (self.fg0.opacity(0.7), self.fg0.opacity(0.45));
+        (self.glass_border, self.tahoe_glass_border) = (self.line, self.line);
+        if matte_look() {
+            self.apply_matte_inks();
+        }
+        self
+    }
+
+    /// The same theme for controls that stand on a film or a photo: their boxes hide enough
+    /// of it that words read on any picture.
+    pub fn over_picture(mut self) -> Self {
+        if !self.reduce_transparency {
+            let fill = hexa(if self.mode.is_dark() {
+                0x0b1015d1
+            } else {
+                0xf6f9fccc
+            });
+            let boxes = &mut self.boxes;
+            (boxes.soft, boxes.shade, boxes.veil, boxes.bubble) = (fill, fill, fill, fill);
+        }
+        if matte_look() {
+            self.apply_matte_inks();
+        }
+        self
+    }
+
     /// Inks for flat controls: tone lives in the text, not in a filled pill.
     fn apply_matte_inks(&mut self) {
         self.sapphire_ink = self.fg0;
@@ -442,76 +539,100 @@ impl KinoTheme {
         self.redo_ink = self.needs_orange;
         self.glass_specular = hsla(0.0, 0.0, 0.0, 0.0);
         self.stage_glass_specular = hsla(0.0, 0.0, 0.0, 0.0);
-        self.cta_sapphire_bg = self.fg0;
-        self.cta_sapphire_bottom = self.fg0;
+        self.cta_sapphire_bg = self.boxes.soft;
+        self.cta_sapphire_bottom = self.boxes.soft;
         self.cta_sapphire_border = hsla(0.0, 0.0, 0.0, 0.0);
-        self.cta_sapphire_fg = self.bg0;
+        self.cta_sapphire_fg = self.fg0;
+        self.tahoe_glass_bg = self.boxes.sheet;
+        self.tahoe_glass_hover = self.boxes.sheet;
+        self.glass_surface = self.boxes.veil;
+        self.glass_surface_strong = self.boxes.soft;
+        self.dock_pill_bg = self.boxes.soft;
+        self.dock_pill_hover = self.boxes.bubble;
+        self.dock_pill_active = self.boxes.bubble;
     }
 
-    /// Flat neutral surfaces for the matte look in the light theme: no blue cast.
+    /// The light theme: near-black ink on a cold pale ground, no outlines. The four `bg` surfaces
+    /// are for the few places that must be solid.
     fn apply_matte_light(&mut self) {
-        let black = |a: f32| hsla(0.0, 0.0, 0.0, a);
-        let clear = hsla(0.0, 0.0, 0.0, 0.0);
-        self.bg0 = hex(0xf6f6f7);
-        self.well = hex(0xededee);
-        self.bg1 = hex(0xfcfcfd);
+        self.bg0 = hex(0xf3f5f7);
+        self.well = hex(0xebeef0);
+        self.bg1 = hex(0xfbfcfd);
         self.bg2 = hex(0xffffff);
-        self.line = black(0.11);
-        self.line_soft = black(0.07);
-        self.fg0 = hex(0x111113);
-        self.fg_mid = hex(0x3a3a3f);
-        self.fg1 = hex(0x66666d);
-        self.fg2 = hex(0x8a8a91);
-        self.accent = hex(0x1264d8);
-        self.bar = hex(0x77777d);
-        self.bar_active = hex(0x3c3c42);
-        self.glass_surface = black(0.035);
-        self.glass_surface_strong = black(0.06);
-        self.glass_border = black(0.10);
-        self.glass_highlight = clear;
-        self.tahoe_glass_bg = hex(0xfcfcfd);
-        self.tahoe_glass_hover = hex(0xf0f0f1);
-        self.tahoe_glass_border = black(0.10);
-        self.dock_pill_bg = black(0.04);
-        self.dock_pill_hover = black(0.07);
-        self.dock_pill_active = black(0.10);
-        self.dock_ink = hex(0x111113);
-        self.dock_ink_mid = hex(0x3a3a3f);
-        self.dock_ink_muted = hex(0x66666d);
-        self.stage_plain_bg = hex(0xf6f6f7);
+        self.apply_field_inks(hex(0x0a0f14));
+        self.bar = hex(0x6d767f);
+        self.bar_active = hex(0x2c343c);
+        self.stage_plain_bg = self.bg0;
+        self.apply_silver(hex(0x22303e), hex(0xffffff));
+        self.err = hex(0xb3261e);
+        (self.sapphire_top, self.sapphire_bottom) = (hex(0xffffff), hex(0xe6ecf2));
+        self.agent_palette = [0xb9c9d8, 0xd3dee8, 0x9fb3c6, 0xe4ebf2].map(hex);
     }
 
-    /// Flat neutral surfaces for the matte look in the dark theme.
+    /// The dark theme: white ink and silver light on near-black, no outlines.
     fn apply_matte_dark(&mut self) {
-        let white = |a: f32| hsla(0.0, 0.0, 1.0, a);
+        self.bg0 = hex(0x06080b);
+        self.well = hex(0x080a0c);
+        self.bg1 = hex(0x0d0f12);
+        self.bg2 = hex(0x14171a);
+        self.apply_field_inks(hex(0xffffff));
+        self.bar = hex(0x3b444d);
+        self.bar_active = hex(0x9caab8);
+        self.stage_plain_bg = self.bg0;
+        self.apply_silver(hex(0xe8f1fa), hex(0x0b1015));
+        self.err = hex(0xff6b61);
+        (self.sapphire_top, self.sapphire_bottom) = (hex(0x1a222b), hex(0x0d1217));
+        self.agent_palette = [0xe6eef6, 0xb8c8d8, 0x93a7bb, 0xcfd6dd].map(hex);
+    }
+
+    /// One accent, `silver` with `on` for words over it, in place of the blue, green and orange of
+    /// the older look. What kino does is told by words and by light; only trouble keeps a color.
+    fn apply_silver(&mut self, silver: Hsla, on: Hsla) {
+        (self.accent, self.on_accent) = (silver, on);
+        (self.ok, self.yellow, self.on_yellow) = (silver, silver, on);
+        (self.needs_orange, self.on_needs_orange) = (silver, on);
+        (self.solid, self.on_solid) = (silver, on);
+        (self.sapphire_ink, self.lock_ink, self.redo_ink) = (self.fg0, self.fg0, self.fg0);
+        self.dock_pill_active = silver.opacity(0.2);
+        let (rim, glow) = (silver.opacity(0.4), silver.opacity(0.25));
+        let (top, bottom) = (self.bg2, self.bg1);
+        (self.sapphire_rim, self.sapphire_glow) = (rim, glow);
+        (self.lock_top, self.lock_bottom) = (top, bottom);
+        (self.lock_rim, self.lock_glow) = (rim, glow);
+        (self.redo_top, self.redo_bottom) = (top, bottom);
+        (self.redo_rim, self.redo_glow) = (rim, glow);
+        let sheen = silver.opacity(0.2);
+        (self.auro_sapphire_top, self.auro_sapphire_bottom) = (top, bottom);
+        (self.auro_sapphire_pool, self.auro_sapphire_sheen) = (glow, sheen);
+        self.auro_sapphire_rim = rim;
+        (self.auro_seaglass_top, self.auro_seaglass_bottom) = (top, bottom);
+        (self.auro_seaglass_pool, self.auro_seaglass_sheen) = (glow, sheen);
+        self.auro_seaglass_rim = rim;
+        (self.auro_tungsten_top, self.auro_tungsten_bottom) = (top, bottom);
+        (self.auro_tungsten_pool, self.auro_tungsten_sheen) = (glow, sheen);
+        self.auro_tungsten_rim = rim;
+        (self.lens_sapphire_top, self.lens_sapphire_bottom) = (top, bottom);
+        (self.lens_sapphire_caustic, self.lens_sapphire_rim) = (glow, rim);
+        (self.cta_cobalt_bg, self.cta_cobalt_bottom) = (top, bottom);
+        (self.cta_cobalt_border, self.cta_cobalt_fg) = (rim, self.fg0);
+        (self.cta_sapphire_bg, self.cta_sapphire_bottom) = (top, bottom);
+        (self.cta_sapphire_border, self.cta_sapphire_fg) = (rim, self.fg0);
+        (self.cta_slate_bg, self.cta_slate_bottom) = (top, bottom);
+        (self.cta_slate_border, self.cta_slate_fg) = (rim, self.fg0);
+    }
+
+    /// Words on the light: one ink, a little lighter where something matters less, never a dim
+    /// gray. The outlines go clear.
+    fn apply_field_inks(&mut self, ink: Hsla) {
         let clear = hsla(0.0, 0.0, 0.0, 0.0);
-        self.bg0 = hex(0x0c0c0d);
-        self.well = hex(0x101011);
-        self.bg1 = hex(0x151516);
-        self.bg2 = hex(0x1b1b1d);
-        self.line = white(0.10);
-        self.line_soft = white(0.06);
-        self.fg0 = hex(0xededee);
-        self.fg_mid = hex(0xc6c6c9);
-        self.fg1 = hex(0x8e8e93);
-        self.fg2 = hex(0x636368);
-        self.accent = hex(0x4c9dff);
-        self.bar = hex(0x4a4a4f);
-        self.bar_active = hex(0xa0a0a6);
-        self.glass_surface = white(0.04);
-        self.glass_surface_strong = white(0.07);
-        self.glass_border = white(0.10);
+        self.fg0 = ink;
+        self.fg_mid = ink.opacity(0.92);
+        self.fg1 = ink.opacity(0.84);
+        self.fg2 = ink.opacity(0.76);
+        (self.dock_ink, self.dock_ink_mid, self.dock_ink_muted) = (ink, self.fg_mid, self.fg1);
+        (self.line, self.line_soft) = (clear, clear);
+        (self.glass_border, self.tahoe_glass_border) = (clear, clear);
         self.glass_highlight = clear;
-        self.tahoe_glass_bg = hex(0x171718);
-        self.tahoe_glass_hover = hex(0x1f1f21);
-        self.tahoe_glass_border = white(0.10);
-        self.dock_pill_bg = white(0.05);
-        self.dock_pill_hover = white(0.09);
-        self.dock_pill_active = white(0.13);
-        self.dock_ink = hex(0xededee);
-        self.dock_ink_mid = hex(0xc6c6c9);
-        self.dock_ink_muted = hex(0x8e8e93);
-        self.stage_plain_bg = hex(0x0c0c0d);
     }
 
     fn for_mode_glass(mode: ThemeMode, reduce_transparency: bool) -> Self {
@@ -521,10 +642,10 @@ impl KinoTheme {
         let rec = hex(0xf0281c);
         let on_rec = hex(0xffffff);
         let agent_palette = [
-            hex(0xf7d417), // Agent 1: kino yellow
+            hex(0xff9a55), // Agent 1: warm orange
             hex(0x6fd3a0), // Agent 2: mint green
             hex(0x7ab8f5), // Agent 3: sky blue
-            hex(0xf5a16e), // Agent 4: warm apricot
+            hex(0xff8f92), // Agent 4: coral
         ];
 
         match mode {
@@ -567,6 +688,8 @@ impl KinoTheme {
                 Self {
                     mode,
                     reduce_transparency,
+                    increase_contrast: false,
+                    boxes: BoxFills::of(mode, reduce_transparency, false),
                     bg0: hex(0x06070b),
                     well,
                     bg1,
@@ -758,6 +881,8 @@ impl KinoTheme {
                 Self {
                     mode,
                     reduce_transparency,
+                    increase_contrast: false,
+                    boxes: BoxFills::of(mode, reduce_transparency, false),
                     bg0: hex(0xf1f2f6),
                     well,
                     bg1,
@@ -944,16 +1069,25 @@ impl KinoTheme {
 pub struct Geometry;
 
 impl Geometry {
-    // Topbar and macOS titlebar
+    // The editor has no top bar: the video starts at the window's top left corner. Every other
+    // page keeps a strip this high for its few buttons.
     pub const TOPBAR_H: f32 = 64.0;
     /// Space between the topbar and the first panel of a page.
     pub const BODY_TOP_PAD: f32 = 16.0;
-    pub const MAC_TRAFFIC_LIGHT_POS: (f32, f32) = (28.0, 26.0);
-    /// Left edge of the first topbar pod: page margin + traffic-light capsule + gap.
-    pub const MAC_LEFT_PAD: f32 = Self::PAGE_MARGIN + Self::TRAFFIC_POD_W + 10.0;
-    pub const MAC_LEFT_PAD_COMPACT: f32 = Self::PAGE_MARGIN_COMPACT + Self::TRAFFIC_POD_W + 8.0;
-    /// Three 14 pt window buttons from x 28 to 88, with the same 8 pt on each side.
-    pub const TRAFFIC_POD_W: f32 = 76.0;
+    /// Where macOS puts its first window button, so the three sit in the middle of
+    /// `cinema::traffic_pill` (three 14 pt buttons, 60 pt from the first to the last).
+    pub const MAC_TRAFFIC_LIGHT_POS: (f32, f32) = (
+        crate::cinema::TRAFFIC_PILL.0 + (crate::cinema::TRAFFIC_PILL.2 - 60.0) * 0.5,
+        crate::cinema::TRAFFIC_PILL.1 + (crate::cinema::TRAFFIC_PILL.3 - 14.0) * 0.5,
+    );
+    /// Left edge of the first thing beside the window buttons: past their pill and a gap.
+    pub const MAC_LEFT_PAD: f32 =
+        crate::cinema::TRAFFIC_PILL.0 + crate::cinema::TRAFFIC_PILL.2 + 8.0;
+    /// Space between a menu's top and the top of the window: under the row with the
+    /// title and Export.
+    pub const HEAD_MENU_TOP: f32 = 60.0;
+    /// Space between the side panel's edges and what is inside it.
+    pub const PANEL_PAD: f32 = 12.0;
 
     // Page frame: every screen keeps the same outer margin, and panels sit one gap apart.
     pub const PAGE_MARGIN: f32 = 20.0;
@@ -993,12 +1127,11 @@ impl Geometry {
     pub const STAGE_MIN_W_WIDE: f32 = 440.0;
     pub const STAGE_MIN_W_MED: f32 = 360.0;
     pub const TIMELINE_MIN_H: f32 = 140.0;
+    pub const EDITOR_TIMELINE_MIN_H: f32 = 190.0;
     pub const STAGE_MIN_H_WIDE: f32 = 220.0;
     pub const STAGE_MIN_H_MED: f32 = 200.0;
     pub const STACKED_DRAWER_MIN_H: f32 = 180.0;
     pub const STACKED_DRAWER_MAX_H_NARROW: f32 = 600.0;
-    pub const TIMELINE_LABEL_MIN_W: f32 = 68.0;
-    pub const TIMELINE_LABEL_MAX_W: f32 = 220.0;
     pub const SPLITTER_HIT_PX: f32 = 10.0;
 
     // Slim 2-view drawer
@@ -1052,7 +1185,7 @@ impl Geometry {
     pub const TEXT_CONTROL_COMPACT: f32 = 13.0;
     pub const TEXT_MONO_CLOCK: f32 = 14.0;
     pub const TEXT_MONO_META: f32 = 12.0;
-    pub const TEXT_MONO_CHIP: f32 = 11.0;
+    pub const TEXT_MONO_CHIP: f32 = 12.0;
 
     // Responsive breakpoints
     pub const BREAKPOINT_WIDE: f32 = 1160.0;
@@ -1098,8 +1231,6 @@ impl Geometry {
     pub fn mac_left_pad_for_width(w: f32, fullscreen: bool) -> f32 {
         if fullscreen {
             Self::page_margin_for_width(w)
-        } else if w < Self::BREAKPOINT_COMPACT_TOPBAR {
-            Self::MAC_LEFT_PAD_COMPACT
         } else {
             Self::MAC_LEFT_PAD
         }
@@ -1121,10 +1252,33 @@ impl Geometry {
         (w * 0.12).clamp(116.0, 192.0)
     }
 
-    /// Side-docked Director notes width on wide desktops: about 29% of the page's inner width
-    /// (`408px` at a `1440px` window), kept between `360px` and `460px`.
+    /// The side panel's width on wide desktops: two ninths of the window (`320px` at `1440px`),
+    /// kept between `320px` and `440px`.
     pub fn drawer_width_for_inner(inner_w: f32) -> f32 {
-        (inner_w * 0.2915).round().clamp(360.0, 460.0)
+        (inner_w * 2.0 / 9.0).round().clamp(320.0, 440.0)
+    }
+
+    /// The side panel's width in a window `w` by `h` until the person drags it: what a 16:9
+    /// picture leaves that is as tall as the window allows over the smallest timeline, so the
+    /// picture fills its column from side to side.
+    pub fn drawer_width_beside_film(w: f32, h: f32) -> f32 {
+        let around = crate::stage::FILM_TOP + crate::stage::TRANSPORT_BELOW_H;
+        let picture_h = h - around - Self::EDITOR_TIMELINE_MIN_H;
+        let column = picture_h * 16.0 / 9.0 + 2.0 * crate::stage::FILM_SIDE;
+        (w - column)
+            .ceil()
+            .clamp(Self::drawer_width_for_inner(w), 440.0)
+    }
+
+    /// The open timeline's height in the editor: what a 16:9 picture in a column `left_w` wide,
+    /// the room around it and the transport row under it leave of the window.
+    /// A low, wide window keeps `EDITOR_TIMELINE_MIN_H`; its picture is then narrower.
+    pub fn editor_timeline_height(body_h: f32, left_w: f32) -> f32 {
+        let picture_w = left_w - 2.0 * crate::stage::FILM_SIDE;
+        let around = crate::stage::FILM_TOP + crate::stage::TRANSPORT_BELOW_H;
+        (body_h - around - picture_w * 9.0 / 16.0)
+            .floor()
+            .max(Self::EDITOR_TIMELINE_MIN_H)
     }
 
     /// Expanded timeline height responsive to window height.
@@ -1228,21 +1382,6 @@ impl Geometry {
         }
     }
 
-    /// Effective timeline track-label column width (`68..=min(220, 35% of available_w)`).
-    pub fn clamp_timeline_label_width(
-        requested: Option<f32>,
-        available_w: f32,
-        default_w: f32,
-    ) -> f32 {
-        let max_w =
-            (available_w * 0.35).clamp(Self::TIMELINE_LABEL_MIN_W, Self::TIMELINE_LABEL_MAX_W);
-        match requested {
-            None => default_w,
-            Some(w) if !w.is_finite() => default_w,
-            Some(w) => w.clamp(Self::TIMELINE_LABEL_MIN_W, max_w),
-        }
-    }
-
     /// Headline size formula: `clamp(26px, 1.4vw + 14px, 36px)`.
     pub fn headline_size_for_width(w: f32) -> f32 {
         (w * 0.014 + 14.0).clamp(Self::TEXT_HEADLINE_MIN, Self::TEXT_HEADLINE_MAX)
@@ -1305,21 +1444,20 @@ mod tests {
     }
 
     #[test]
-    fn fixed_ink_tokens_never_flip_across_themes() {
-        let dark = KinoTheme::dark();
-        let light = KinoTheme::light();
-        let expected_ink = hex(0x121212);
-
-        assert_eq!(dark.on_yellow, expected_ink);
-        assert_eq!(light.on_yellow, expected_ink);
-        assert_eq!(dark.on_who, expected_ink);
-        assert_eq!(light.on_who, expected_ink);
-        assert_eq!(dark.yellow, hex(0xf7d417));
-        assert_eq!(light.yellow, hex(0xf7d417));
-        assert_eq!(light.voice, expected_ink);
-        assert_eq!(light.voice_bg, hex(0xf7d417));
-        assert_eq!(dark.voice, hex(0xf7d417));
-        assert_eq!(dark.voice_bg.a, 0.0);
+    fn words_on_a_filled_accent_or_agent_read_in_both_themes() {
+        for theme in [KinoTheme::dark(), KinoTheme::light()] {
+            let on_agents = theme.agent_palette.map(|fill| (theme.on_who, fill));
+            let on_accents = [
+                (theme.on_accent, theme.accent),
+                (theme.on_yellow, theme.yellow),
+                (theme.on_solid, theme.solid),
+                (theme.on_needs_orange, theme.needs_orange),
+            ];
+            for (words, fill) in on_agents.into_iter().chain(on_accents) {
+                let ratio = contrast_ratio(words, fill);
+                assert!(ratio >= 4.5, "{words:?} on {fill:?}: {ratio:.2}");
+            }
+        }
     }
 
     #[test]
@@ -1331,7 +1469,8 @@ mod tests {
                     assert_eq!(surface.a, 1.0);
                     let c = gpui::Rgba::from(surface);
                     let spread = c.r.max(c.g).max(c.b) - c.r.min(c.g).min(c.b);
-                    assert!(spread < 0.02, "surface has a color tint: {c:?}");
+                    // Cool steel at most, never a color.
+                    assert!(spread < 0.04, "surface has a color tint: {c:?}");
                 }
             }
         }
@@ -1370,9 +1509,12 @@ mod tests {
         assert!(!Geometry::timeline_starts_open(1159.0, 760.0));
         assert!(!Geometry::timeline_starts_open(1160.0, 759.0));
 
-        assert_eq!(Geometry::drawer_width_for_inner(1400.0), 408.0);
-        assert_eq!(Geometry::drawer_width_for_inner(1120.0), 360.0);
-        assert_eq!(Geometry::drawer_width_for_inner(1960.0), 460.0);
+        assert_eq!(Geometry::drawer_width_for_inner(1440.0), 320.0);
+        assert_eq!(Geometry::drawer_width_for_inner(1120.0), 320.0);
+        assert_eq!(Geometry::drawer_width_for_inner(2400.0), 440.0);
+        assert_eq!(Geometry::drawer_width_beside_film(1280.0, 800.0), 388.0);
+        assert_eq!(Geometry::drawer_width_beside_film(1440.0, 1000.0), 320.0);
+        assert_eq!(Geometry::drawer_width_beside_film(1600.0, 500.0), 440.0);
         assert_eq!(Geometry::page_margin_for_width(1440.0), 20.0);
         assert_eq!(Geometry::page_margin_for_width(800.0), 14.0);
 
@@ -1390,7 +1532,7 @@ mod tests {
     #[test]
     fn panel_clamp_helpers_preserve_defaults_clamp_bounds_and_survive_tiny_windows() {
         // Wide drawer: default matches existing formula.
-        assert_eq!(Geometry::clamp_drawer_width_wide(None, 1400.0, 16.0), 408.0);
+        assert_eq!(Geometry::clamp_drawer_width_wide(None, 1440.0, 0.0), 320.0);
         // Min and max clamps on wide drawer.
         assert_eq!(
             Geometry::clamp_drawer_width_wide(Some(100.0), 1400.0, 16.0),
@@ -1407,8 +1549,8 @@ mod tests {
         );
         // NaN falls back to default.
         assert_eq!(
-            Geometry::clamp_drawer_width_wide(Some(f32::NAN), 1400.0, 16.0),
-            408.0
+            Geometry::clamp_drawer_width_wide(Some(f32::NAN), 1440.0, 0.0),
+            320.0
         );
         // Shrink then grow with same requested preference restores preferred width.
         let pref = Some(600.0);
@@ -1467,24 +1609,6 @@ mod tests {
         assert_eq!(
             Geometry::clamp_stacked_drawer_height(Some(900.0), 700.0, 150.0, 20.0, 340.0, true),
             Geometry::STACKED_DRAWER_MAX_H_NARROW
-        );
-
-        // Timeline label width.
-        assert_eq!(
-            Geometry::clamp_timeline_label_width(None, 900.0, 84.0),
-            84.0
-        );
-        assert_eq!(
-            Geometry::clamp_timeline_label_width(Some(20.0), 900.0, 84.0),
-            Geometry::TIMELINE_LABEL_MIN_W
-        );
-        assert_eq!(
-            Geometry::clamp_timeline_label_width(Some(400.0), 900.0, 84.0),
-            Geometry::TIMELINE_LABEL_MAX_W
-        );
-        assert_eq!(
-            Geometry::clamp_timeline_label_width(Some(200.0), 400.0, 68.0),
-            140.0
         );
     }
 }

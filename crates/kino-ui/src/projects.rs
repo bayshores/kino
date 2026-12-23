@@ -11,8 +11,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use gpui::{
-    App, Bounds, Div, FontWeight, Hsla, ObjectFit, Pixels, RenderImage, ScrollHandle, SharedString,
-    Stateful, Window, div, img, linear_color_stop, linear_gradient, prelude::*, px,
+    App, Div, FontWeight, Hsla, ObjectFit, RenderImage, ScrollHandle, SharedString, Stateful,
+    Window, div, img, linear_color_stop, linear_gradient, prelude::*, px,
 };
 
 use crate::components::{
@@ -21,6 +21,7 @@ use crate::components::{
 };
 use crate::input::{FOCUS_RING, render_editable_line};
 use crate::motion::MotionSpec;
+use crate::reach::Reach;
 use crate::state::{AppState, GoYourVideo, ProjectMeta, ProjectsFilter, format_short_time};
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hex, hexa};
 
@@ -87,7 +88,6 @@ where
     let panel_w = (window_w - margin * 2.0).max(320.0);
     div()
         .size_full()
-        .bg(theme.bg0)
         .pt(px(4.0))
         .px(px(margin))
         .pb(px(24.0))
@@ -103,7 +103,6 @@ where
                     theme,
                     fonts,
                     panel_w,
-                    false,
                     search_focused,
                     on_event,
                 )),
@@ -119,6 +118,8 @@ const POSTER_MEMORY_LIMIT: usize = 96;
 #[derive(Default)]
 struct PosterMemory {
     entries: HashMap<String, (u64, Option<Arc<RenderImage>>)>,
+    /// How far into the video its picture was taken, 0 to 1.
+    taken_at: HashMap<String, f64>,
     order: VecDeque<String>,
     /// Videos drawn in the last pass whose current revision has no picture yet.
     wanted: Vec<(String, u64)>,
@@ -155,6 +156,22 @@ pub fn poster_on_screen(project: &ProjectMeta) -> Option<Arc<RenderImage>> {
     })
 }
 
+/// How far into the video (0 to 1) its picture was taken, for a video opened from that picture.
+pub(crate) fn picture_share(project_id: &str) -> Option<f64> {
+    POSTERS.with(|m| m.borrow().taken_at.get(project_id).copied())
+}
+
+/// Whether the engine answered that this revision of a video has nothing to show yet.
+pub(crate) fn has_nothing_to_show(project: &ProjectMeta) -> bool {
+    POSTERS.with(|m| {
+        let memory = m.borrow();
+        memory
+            .entries
+            .get(&project.id)
+            .is_some_and(|(rev, image)| *rev == project.rev && image.is_none())
+    })
+}
+
 /// The first video on screen that still needs a picture. Clears the list, which the next
 /// drawing pass fills again, so only videos the person can see are ever asked for.
 pub fn take_wanted_poster() -> Option<(String, u64)> {
@@ -173,6 +190,10 @@ pub fn store_poster(project_id: &str, rev: u64, path: Option<&Path>) -> Vec<Arc<
     POSTERS.with(|m| {
         let mut memory = m.borrow_mut();
         let mut released = Vec::new();
+        let share = path.and_then(kino_agent::look::list_poster_share);
+        if let Some(share) = share.filter(|_| decoded.is_some()) {
+            memory.taken_at.insert(project_id.to_string(), share);
+        }
         let previous = memory
             .entries
             .remove(project_id)
@@ -189,10 +210,9 @@ pub fn store_poster(project_id: &str, rev: u64, path: Option<&Path>) -> Vec<Arc<
         memory.order.retain(|id| id != project_id);
         memory.order.push_back(project_id.to_string());
         while memory.order.len() > POSTER_MEMORY_LIMIT {
-            if let Some(oldest) = memory.order.pop_front()
-                && let Some((_, Some(image))) = memory.entries.remove(&oldest)
-            {
-                released.push(image);
+            if let Some(oldest) = memory.order.pop_front() {
+                memory.taken_at.remove(&oldest);
+                released.extend(memory.entries.remove(&oldest).and_then(|(_, image)| image));
             }
         }
         released
@@ -214,6 +234,50 @@ pub fn newest_videos(state: &AppState, count: usize) -> Vec<&ProjectMeta> {
     sort_videos(&mut mine, &state.project.id);
     mine.truncate(count);
     mine
+}
+
+/// Which projects are asked for.
+fn listed_filter(state: &AppState) -> ProjectsFilter {
+    if state.projects_trash_tab {
+        ProjectsFilter::Trash
+    } else {
+        state.projects_filter
+    }
+}
+
+/// The projects the filter and the search ask for: the open one first, then the newest.
+pub(crate) fn listed_videos(state: &AppState) -> Vec<&ProjectMeta> {
+    let filter = listed_filter(state);
+    let query = state.projects_query.trim().to_ascii_lowercase();
+    let mut listed: Vec<&ProjectMeta> = state
+        .projects
+        .iter()
+        .filter(|p| match filter {
+            ProjectsFilter::Mine => !p.trashed && !is_test_project(p),
+            ProjectsFilter::Tests => !p.trashed && is_test_project(p),
+            ProjectsFilter::Trash => p.trashed,
+        })
+        .filter(|p| query.is_empty() || p.title.to_ascii_lowercase().contains(&query))
+        .collect();
+    sort_videos(&mut listed, &state.project.id);
+    listed
+}
+
+/// Whether there are projects of kino's own checks outside the trash.
+pub(crate) fn has_test_projects(state: &AppState) -> bool {
+    state
+        .projects
+        .iter()
+        .any(|p| !p.trashed && is_test_project(p))
+}
+
+/// The day behind an "updated" label: "Today", "Yesterday", "3 days ago".
+pub(crate) fn last_opened_day(label: &str) -> String {
+    if updated_recency_secs(label) < 86_400 {
+        "Today".to_string()
+    } else {
+        label.trim().to_string()
+    }
 }
 
 /// Projects made by kino's own checks, kept out of the Mine list.
@@ -253,7 +317,7 @@ fn vault_margin(window_w: f32) -> f32 {
 fn vault_panel(theme: &KinoTheme) -> Div {
     let (fill, rim) = match theme.mode {
         // Matte look: the videos sit on the page itself, with no box around the grid.
-        _ if crate::theme::matte_look() => (theme.bg0, theme.bg0),
+        _ if crate::theme::matte_look() => (gpui::transparent_black(), gpui::transparent_black()),
         ThemeMode::Dark => (hex(0x080b13), hexa(0xffffff30)),
         ThemeMode::Light => (hex(0xf7f9fc), hexa(0x12161f24)),
     };
@@ -269,132 +333,6 @@ fn vault_panel(theme: &KinoTheme) -> Div {
         .overflow_hidden()
         .flex()
         .flex_col()
-}
-
-/// Renders the spring-animated Pull-Up Tahoe Liquid Glass Videos Vault sheet (`02 Unified Home`)
-/// rising smoothly (`vault_t in [0.0, 1.0]`) over a high-opacity frosted backdrop scrim so the
-/// Home hero text and composer dock never ghost behind the card grid.
-pub fn render_home_vault_sheet<F>(
-    state: &AppState,
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
-    window_w: f32,
-    window_h: f32,
-    vault_t: f32,
-    on_event: F,
-) -> Stateful<Div>
-where
-    F: Fn(ProjectsEvent, &mut Window, &mut App) + Clone + 'static,
-{
-    render_home_vault_sheet_with_focus(
-        state, theme, fonts, window_w, window_h, vault_t, false, on_event,
-    )
-}
-
-/// Pull-Up Videos Vault sheet with explicit search-input focus caret state.
-#[allow(clippy::too_many_arguments)]
-pub fn render_home_vault_sheet_with_focus<F>(
-    state: &AppState,
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
-    window_w: f32,
-    window_h: f32,
-    vault_t: f32,
-    search_focused: bool,
-    on_event: F,
-) -> Stateful<Div>
-where
-    F: Fn(ProjectsEvent, &mut Window, &mut App) + Clone + 'static,
-{
-    let t = vault_t.clamp(0.0, 1.0);
-    let gutter = vault_margin(window_w);
-    let sheet_w = (window_w - gutter * 2.0).max(320.0);
-    let sheet_h = (window_h - Geometry::TOPBAR_H - 28.0 - 24.0).max(320.0);
-    let on_dismiss = on_event.clone();
-
-    // High-opacity frosted backdrop scrim tied to `vault_t` so hero SVG & bottom dock fade out
-    // completely as the Vault rises (zero ghosting in both Dark and Light modes).
-    // Matte look: the videos take the whole window as a page in the window color, so there
-    // is no boxed sheet, shadow or haze over the photo.
-    let matte = crate::theme::matte_look();
-    let scrim_color = match theme.mode {
-        _ if matte => theme.bg0.opacity(t),
-        ThemeMode::Dark => hexa(0x05070ce6).opacity(t),
-        ThemeMode::Light => hexa(0xe8ecf4eb).opacity(t),
-    };
-    let sheet_mat = OpticalMaterial::LiquidGlass {
-        sheet: true,
-        over_stage: false,
-    };
-
-    div()
-        .id("home-vault-backdrop")
-        .absolute()
-        .inset_0()
-        .bg(scrim_color)
-        .pt(px(Geometry::TOPBAR_H + 28.0))
-        .px(px(gutter))
-        .pb(px(24.0))
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_end()
-        .on_click(move |_, window, cx| {
-            on_dismiss(ProjectsEvent::CloseVault, window, cx);
-        })
-        .child(
-            // The page grows out of the Home pill: it shows through a window that widens
-            // from the pill to the whole page (and folds back into it on close), turning
-            // solid in the first third so the pill reads as becoming the page.
-            crate::motion::grow_clip(
-                home_pill_bounds(window_w, window_h),
-                t,
-                vault_panel(theme)
-                    .id("home-vault-sheet")
-                    .w(px(sheet_w))
-                    .h(px(sheet_h))
-                    .when(!matte, |el| {
-                        el.shadow(optical_drop_shadows(sheet_mat, true, theme))
-                    })
-                    .when(t < 1.0, |el| el.opacity((t * 3.0).min(1.0)))
-                    .on_click(|_, _, cx| {
-                        cx.stop_propagation();
-                    })
-                    .child(render_vault_contents(
-                        state,
-                        theme,
-                        fonts,
-                        sheet_w,
-                        true,
-                        search_focused,
-                        on_event,
-                    )),
-            )
-            .bleed(if matte { 0.0 } else { 40.0 })
-            .rim(
-                theme.fg0.opacity(0.22),
-                crate::motion::lerp(HOME_PILL_H * 0.5, if matte { 12.0 } else { 30.0 }, t),
-            ),
-        )
-}
-
-/// Height of the videos pill on Home (`new_video.rs` draws it 60 px tall, 34 px above the
-/// window's bottom edge; 48 and 16 px on a window under 620 px tall).
-const HOME_PILL_H: f32 = 60.0;
-
-/// Where the videos pill sits on Home, in window coordinates: the page grows out of it.
-pub fn home_pill_bounds(window_w: f32, window_h: f32) -> Bounds<Pixels> {
-    let small = window_h < 620.0;
-    let (h, bottom) = if small {
-        (48.0, 16.0)
-    } else {
-        (HOME_PILL_H, 34.0)
-    };
-    let w = (window_w - 48.0).clamp(300.0, 332.0);
-    Bounds {
-        origin: gpui::point(px((window_w - w) * 0.5), px(window_h - bottom - h)),
-        size: gpui::size(px(w), px(h)),
-    }
 }
 
 /// Converts human-readable relative recency labels (`"Just now"`, `"2 min ago"`, `"Yesterday"`)
@@ -458,7 +396,6 @@ fn render_vault_contents<F>(
     theme: &KinoTheme,
     fonts: &BundledFonts,
     container_w: f32,
-    is_sheet: bool,
     search_focused: bool,
     on_event: F,
 ) -> Div
@@ -466,44 +403,19 @@ where
     F: Fn(ProjectsEvent, &mut Window, &mut App) + Clone + 'static,
 {
     let gutter = if container_w >= 900.0 { 32.0 } else { 18.0 };
-    if !is_sheet || state.home_vault_open {
-        crate::ui_rules::claim_control(
-            crate::ui_rules::ControlRole::ProjectPicker,
-            "projects-vault",
-        );
-        crate::ui_rules::claim_control(
-            crate::ui_rules::ControlRole::NewVideoAction,
-            "projects-new-video",
-        );
-    }
+    crate::ui_rules::claim_control(
+        crate::ui_rules::ControlRole::ProjectPicker,
+        "projects-vault",
+    );
+    crate::ui_rules::claim_control(
+        crate::ui_rules::ControlRole::NewVideoAction,
+        "projects-new-video",
+    );
     let narrow = container_w < Geometry::BREAKPOINT_MEDIUM;
     let compact = container_w < 860.0;
-    let filter = if state.projects_trash_tab {
-        ProjectsFilter::Trash
-    } else {
-        state.projects_filter
-    };
+    let filter = listed_filter(state);
     let showing_trash = filter == ProjectsFilter::Trash;
-    let query = state.projects_query.trim().to_ascii_lowercase();
-
-    let test_count = state
-        .projects
-        .iter()
-        .filter(|p| !p.trashed && is_test_project(p))
-        .count();
-
-    let mut visible: Vec<&ProjectMeta> = state
-        .projects
-        .iter()
-        .filter(|p| match filter {
-            ProjectsFilter::Mine => !p.trashed && !is_test_project(p),
-            ProjectsFilter::Tests => !p.trashed && is_test_project(p),
-            ProjectsFilter::Trash => p.trashed,
-        })
-        .filter(|p| query.is_empty() || p.title.to_ascii_lowercase().contains(&query))
-        .collect();
-
-    sort_videos(&mut visible, &state.project.id);
+    let visible = listed_videos(state);
 
     let on_mine = on_event.clone();
     let on_tests = on_event.clone();
@@ -511,7 +423,6 @@ where
     let on_search = on_event.clone();
     let on_clear_search = on_event.clone();
     let on_new = on_event.clone();
-    let on_close = on_event.clone();
 
     let mut seg_items = vec![
         segment_item(
@@ -524,7 +435,7 @@ where
             on_mine(ProjectsEvent::SetFilter(ProjectsFilter::Mine), window, cx);
         }),
     ];
-    if test_count > 0 || filter == ProjectsFilter::Tests {
+    if has_test_projects(state) || filter == ProjectsFilter::Tests {
         seg_items.push(
             segment_item(
                 "projects-tab-tests",
@@ -601,7 +512,7 @@ where
             .duration(FOCUS_RING),
         );
 
-    let mut controls_group = div()
+    let controls_group = div()
         .flex()
         .flex_row()
         .flex_wrap()
@@ -621,46 +532,6 @@ where
                 on_new(ProjectsEvent::NewVideo, window, cx);
             }),
         );
-    // The sheet's close sits at the far end of the controls, a round button the height of
-    // the others, where a sheet's close is looked for.
-    if is_sheet {
-        let (chip_fill, chip_rim, chip_ink) = match theme.mode {
-            // A faint fill so the bare cross still reads as a button.
-            _ if crate::theme::matte_look() => (
-                theme.fg0.opacity(0.06),
-                gpui::transparent_black(),
-                theme.fg1,
-            ),
-            ThemeMode::Dark => (hexa(0xffffff0e), hexa(0xffffff22), hex(0xd0dcef)),
-            ThemeMode::Light => (theme.dock_pill_bg, theme.glass_border, theme.fg1),
-        };
-        controls_group = controls_group.child(
-            div()
-                .id("projects-close-vault")
-                .relative()
-                .size(px(38.0))
-                .flex_shrink_0()
-                .rounded(px(if crate::theme::matte_look() {
-                    8.0
-                } else {
-                    999.0
-                }))
-                .bg(chip_fill)
-                .border_1()
-                .border_color(chip_rim)
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .tab_index(0)
-                .child(crate::components::control_wash(999.0, false, theme))
-                .on_click(move |_, window, cx| {
-                    on_close(ProjectsEvent::CloseVault, window, cx);
-                })
-                .child(crate::components::close_cross_mark(chip_ink)),
-        );
-    }
-
     let heading_group = div().flex().flex_row().items_center().gap(px(16.0)).child(
         div()
             .font_family(fonts.display.clone())
@@ -897,11 +768,11 @@ where
                 .text_size(px(20.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.fg0)
-                .child(if showing_trash {
+                .child(crate::reach::says(if showing_trash {
                     "Trash is empty."
                 } else {
                     "No videos yet."
-                }),
+                })),
         )
         .child(
             div()
@@ -947,16 +818,16 @@ fn cinema_poster_palette(id: &str, is_current: bool) -> (Hsla, Hsla, Hsla) {
         };
     }
     if is_current {
-        return (hex(0x132642), hex(0x09101d), hexa(0x58b2ff38));
+        return (hex(0x1c242d), hex(0x0c1117), hexa(0xd6e4f238));
     }
     let hash: usize = id.bytes().fold(0usize, |acc, b| {
         acc.wrapping_mul(31).wrapping_add(b as usize)
     });
     match hash % 4 {
-        0 => (hex(0x132336), hex(0x0a1019), hexa(0x76b8f22e)),
-        1 => (hex(0x122926), hex(0x091313), hexa(0x48dca828)),
-        2 => (hex(0x1b212e), hex(0x0c0f17), hexa(0xb6c6dc26)),
-        _ => (hex(0x261d17), hex(0x110d0b), hexa(0xf2a14928)),
+        0 => (hex(0x161c23), hex(0x0a0d11), hexa(0xd6e4f22e)),
+        1 => (hex(0x12171d), hex(0x090c0f), hexa(0xd6e4f228)),
+        2 => (hex(0x1a2027), hex(0x0c0f13), hexa(0xd6e4f226)),
+        _ => (hex(0x14191e), hex(0x0b0e11), hexa(0xd6e4f228)),
     }
 }
 
@@ -1060,7 +931,7 @@ where
     };
     let card_border = match (is_current, theme.mode) {
         _ if matte => clear,
-        (true, ThemeMode::Dark) => hexa(0x84ccffaa),
+        (true, ThemeMode::Dark) => hexa(0xd6e4f2aa),
         (true, ThemeMode::Light) => theme.auro_sapphire_rim,
         (false, ThemeMode::Dark) => hexa(0xffffff24),
         (false, ThemeMode::Light) => hexa(0x12161f24),
@@ -1074,6 +945,7 @@ where
     let open_poster_id = project.id.clone();
     let on_poster_open = on_event.clone();
     let can_click_open = !project.trashed;
+    let open_name = format!("Open {}, {duration_text}", project.title);
 
     let poster = if matte {
         // Only cards on screen ask for a picture to be made.
@@ -1083,7 +955,8 @@ where
             cached_poster(&project.id)
         };
         matte_poster(project, picture, poster_h, poster_r, theme).when(can_click_open, |el| {
-            el.cursor_pointer()
+            el.control(gpui::Role::Button, open_name.clone(), theme)
+                .cursor_pointer()
                 .child(crate::components::surface_wash(poster_r, theme))
                 .on_click(move |_, window, cx| {
                     on_poster_open(
@@ -1111,7 +984,8 @@ where
             .items_center()
             .justify_center()
             .when(can_click_open, |el| {
-                el.cursor_pointer()
+                el.control(gpui::Role::Button, open_name.clone(), theme)
+                    .cursor_pointer()
                     .child(if matte {
                         crate::components::surface_wash(poster_r, theme)
                     } else {
@@ -1158,7 +1032,7 @@ where
                     .border_1()
                     .border_color(match (matte, is_current) {
                         (true, _) => clear,
-                        (false, true) => hexa(0x90ceff88),
+                        (false, true) => hexa(0xd6e4f288),
                         (false, false) => hexa(0xffffff28),
                     }),
             )
@@ -1209,7 +1083,10 @@ where
                     .child(duration_text),
             )
     };
-    let poster = poster.child(crate::motion::remember_place(card_picture_key(&project.id)));
+    let picture_key = card_picture_key(&project.id);
+    let poster = poster
+        .opacity(crate::motion::place_opacity(&picture_key))
+        .child(crate::motion::remember_place(picture_key));
 
     let id = project.id.clone();
     let hover_fg = theme.fg0;
@@ -1235,6 +1112,7 @@ where
                     Geometry::BTN_COMPACT_H,
                     theme,
                 )
+                .aria_label(format!("Restore {}", project.title))
                 .px(px(12.0))
                 .on_click(move |_, window, cx| {
                     on_restore(
@@ -1252,6 +1130,7 @@ where
                     Geometry::BTN_COMPACT_H,
                     theme,
                 )
+                .aria_label(format!("Delete {} for good", project.title))
                 .px(px(12.0))
                 .on_click(move |_, window, cx| {
                     on_delete(
@@ -1269,9 +1148,16 @@ where
         let on_open = on_event.clone();
         let on_dup = on_event.clone();
         let on_trash = on_event;
+        let behind = theme.bg0;
         let quiet_link = |link_id: String, label: &'static str| {
+            let edge = crate::reach::ring(theme);
             div()
                 .id(SharedString::from(link_id))
+                .control(
+                    gpui::Role::Button,
+                    format!("{label} {}", project.title),
+                    theme,
+                )
                 .h(px(Geometry::BTN_COMPACT_H))
                 .px(px(10.0))
                 .rounded(px(if matte { 6.0 } else { 999.0 }))
@@ -1282,6 +1168,8 @@ where
                 .text_color(theme.fg1)
                 .cursor_pointer()
                 .hover(move |s| s.text_color(hover_fg).bg(hover_bg))
+                // Faded out until the pointer is over the card, but in sight for the keyboard.
+                .focus_visible(move |s| s.opacity(1.0).bg(behind).shadow(edge.clone()))
                 .child(label)
         };
         if matte {
@@ -1294,18 +1182,21 @@ where
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(2.0))
-                .child(quiet_link(format!("proj-dup-{id}"), "Copy").on_click(
-                    move |_, window, cx| {
-                        on_dup(ProjectsEvent::DuplicateProject(dup_id.clone()), window, cx);
-                    },
-                ))
-                .child(quiet_link(format!("proj-trash-{id}"), "Trash").on_click(
-                    move |_, window, cx| {
-                        on_trash(ProjectsEvent::TrashProject(trash_id.clone()), window, cx);
-                    },
-                ));
-            Box::new(move |t| links.opacity(t).into_any_element())
+                .gap(px(2.0));
+            let copy =
+                quiet_link(format!("proj-dup-{id}"), "Copy").on_click(move |_, window, cx| {
+                    on_dup(ProjectsEvent::DuplicateProject(dup_id.clone()), window, cx);
+                });
+            let trash =
+                quiet_link(format!("proj-trash-{id}"), "Trash").on_click(move |_, window, cx| {
+                    on_trash(ProjectsEvent::TrashProject(trash_id.clone()), window, cx);
+                });
+            Box::new(move |t| {
+                links
+                    .child(copy.opacity(t))
+                    .child(trash.opacity(t))
+                    .into_any_element()
+            })
         } else {
             // The actions sit on the footer's own color, and the title fades out under their
             // left edge, so a long title is never cut mid-letter or drawn under a label.

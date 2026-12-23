@@ -5,13 +5,15 @@
 //! Script: one step per line, `#` starts a comment.
 //! `move x y` · `down x y` · `up x y` · `click x y` · `dblclick x y` · `drag x1 y1 x2 y2`
 //! · `scroll x y dx dy` · `keys cmd-k escape` · `type some text` · `wait ms` · `shot name`
-//! · `strip name frames every_ms`
+//! · `strip name frames every_ms` · `state fixture` (this window goes on in another fixture's
+//! state, moving there as it would live) · `motion on|off`, `contrast on|off`,
+//! `transparency on|off` (whatever the Mac's settings are) · `launch` (the light comes up as in a
+//! window that just opened)
 
 use std::path::Path;
 use std::sync::Arc;
 use std::thread::sleep;
 use std::time::Duration;
-use std::time::Instant;
 
 use gpui::{
     AnyWindowHandle, App, AppContext, HeadlessAppContext, KeyUpEvent, Keystroke, Modifiers,
@@ -19,6 +21,7 @@ use gpui::{
     ScrollEvent, point, px, size,
 };
 
+use crate::fixtures::{FixturePictures, check_fixture_name, fixture};
 use crate::shell::{KinoWorkspaceView, register_workspace_keybindings};
 use crate::state::AppState;
 use crate::theme::register_bundled_fonts;
@@ -43,6 +46,16 @@ pub enum DriveStep {
         frames: u32,
         every_ms: u64,
     },
+    /// Shows another fixture's state in the same window.
+    State(String),
+    /// Runs or stops the app's motion.
+    Motion(bool),
+    /// macOS "Increase contrast".
+    Contrast(bool),
+    /// The opposite of macOS "Reduce transparency".
+    Transparency(bool),
+    /// Brings the light up from the dark, as when the app's own window opens.
+    Launch,
 }
 
 /// Parses a script; returns the first bad line as the error.
@@ -73,6 +86,16 @@ pub fn parse_drive_script(source: &str) -> Result<Vec<DriveStep>, String> {
             ("keys", _) if !rest.is_empty() => DriveStep::Keys(rest.to_string()),
             ("type", _) if !rest.is_empty() => DriveStep::Type(rest.to_string()),
             ("shot", _) if !rest.is_empty() => DriveStep::Shot(rest.to_string()),
+            ("launch", []) if rest.is_empty() => DriveStep::Launch,
+            ("motion", _) if rest == "on" || rest == "off" => DriveStep::Motion(rest == "on"),
+            ("contrast", _) if rest == "on" || rest == "off" => DriveStep::Contrast(rest == "on"),
+            ("transparency", _) if rest == "on" || rest == "off" => {
+                DriveStep::Transparency(rest == "on")
+            }
+            ("state", _) if !rest.is_empty() => {
+                check_fixture_name(rest).map_err(|err| format!("line {}: {err}", index + 1))?;
+                DriveStep::State(rest.to_string())
+            }
             ("strip", _) => {
                 let mut parts = rest.split_whitespace();
                 let name = parts.next().ok_or_else(bad)?.to_string();
@@ -101,7 +124,15 @@ pub fn drive_workspace(
     steps: &[DriveStep],
     out_dir: &Path,
 ) -> Result<Vec<String>, String> {
-    drive_workspace_with(state, width, height, steps, out_dir, |_, _| {})
+    drive_workspace_with(
+        state,
+        width,
+        height,
+        steps,
+        out_dir,
+        FixturePictures::default(),
+        |_, _| {},
+    )
 }
 
 /// Draws the workspace offscreen once per state in one window (motion settled, no pictures
@@ -136,15 +167,10 @@ pub fn places_across_states(
     let mut next = None;
     loop {
         if let Some(state) = next.take() {
-            cx.update_window(window, |root, _, cx| {
-                if let Ok(view) = root.downcast::<KinoWorkspaceView>() {
-                    view.update(cx, |view, cx| {
-                        view.state = state;
-                        cx.notify();
-                    });
-                }
-            })
-            .map_err(|err| format!("set state: {err}"))?;
+            with_view(&mut cx, window, |view, cx| {
+                view.state = state;
+                cx.notify();
+            })?;
         }
         crate::motion::forget_place(key);
         draw(&mut cx, window)?;
@@ -156,14 +182,15 @@ pub fn places_across_states(
     }
 }
 
-/// The same, with a step that prepares the view before the first frame (for example attaching
-/// the engine link, so the script plays on a real workspace folder).
+/// The same, with the `--picture` files and a step that prepares the view before the first frame
+/// (for example attaching the engine link, so the script plays on a real workspace folder).
 pub fn drive_workspace_with(
     state: AppState,
     width: f32,
     height: f32,
     steps: &[DriveStep],
     out_dir: &Path,
+    pictures: FixturePictures,
     prepare: impl FnOnce(&mut KinoWorkspaceView, &mut gpui::Context<KinoWorkspaceView>) + 'static,
 ) -> Result<Vec<String>, String> {
     std::fs::create_dir_all(out_dir).map_err(|err| format!("create output folder: {err}"))?;
@@ -171,6 +198,7 @@ pub fn drive_workspace_with(
     let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(()), || {
         gpui_platform::current_headless_renderer()
     });
+    let first_pictures = pictures.clone();
     let window: AnyWindowHandle = cx
         .open_window(size(px(width), px(height)), move |window, cx: &mut App| {
             // A script plays a person at the app, so its window is the active one.
@@ -179,6 +207,7 @@ pub fn drive_workspace_with(
             cx.new(|cx| {
                 register_workspace_keybindings(cx);
                 let mut view = KinoWorkspaceView::new(state, fonts, None, cx);
+                first_pictures.apply(&mut view, cx);
                 prepare(&mut view, cx);
                 view
             })
@@ -186,6 +215,8 @@ pub fn drive_workspace_with(
         .map_err(|err| format!("open headless window: {err}"))?
         .into();
 
+    // Every animation follows this clock, so a strip's pictures are exact steps apart.
+    let clock = crate::motion::hold_clock();
     let mut written = Vec::new();
     draw(&mut cx, window)?;
     for step in steps {
@@ -277,8 +308,49 @@ pub fn drive_workspace_with(
                     press(&mut cx, window, keystroke)?;
                 }
             }
+            DriveStep::State(name) => {
+                let state = fixture(name)?;
+                let pictures = pictures.clone();
+                with_view(&mut cx, window, move |view, cx| {
+                    view.swap_state(state, cx);
+                    pictures.apply(view, cx);
+                })?;
+                draw(&mut cx, window)?;
+            }
+            DriveStep::Launch => {
+                with_view(&mut cx, window, |view, cx| {
+                    view.rise_from_dark();
+                    cx.notify();
+                })?;
+                draw(&mut cx, window)?;
+            }
+            DriveStep::Motion(on) => {
+                let reduce = !*on;
+                cx.update(|cx| cx.set_reduce_motion(reduce));
+                with_view(&mut cx, window, move |view, cx| {
+                    view.state.settings.reduce_motion = reduce;
+                    cx.notify();
+                })?;
+                draw(&mut cx, window)?;
+            }
+            DriveStep::Contrast(on) => {
+                let on = *on;
+                with_view(&mut cx, window, move |view, cx| {
+                    view.state.settings.increase_contrast = on;
+                    cx.notify();
+                })?;
+                draw(&mut cx, window)?;
+            }
+            DriveStep::Transparency(on) => {
+                let reduce = !*on;
+                with_view(&mut cx, window, move |view, cx| {
+                    view.state.settings.reduce_transparency = reduce;
+                    cx.notify();
+                })?;
+                draw(&mut cx, window)?;
+            }
             DriveStep::Wait(ms) => {
-                pass(&mut cx, window, *ms)?;
+                pass(&mut cx, window, &clock, *ms)?;
             }
             DriveStep::Shot(name) => {
                 written.push(save(&mut cx, window, out_dir, name)?);
@@ -291,14 +363,16 @@ pub fn drive_workspace_with(
                 // Writing a PNG takes longer than a frame, so the frames are held in memory and
                 // written after the last one. Each file name ends with the time since the strip
                 // began, so a transition's speed can be read from the names.
-                let began = Instant::now();
+                let began = crate::motion::now();
                 let mut held = Vec::new();
                 for frame in 0..*frames {
-                    if frame > 0 {
-                        pass(&mut cx, window, *every_ms)?;
+                    // `pass` ends with a drawn frame, so only a strip's first frame needs one.
+                    if frame == 0 || *every_ms == 0 {
+                        draw(&mut cx, window)?;
+                    } else {
+                        pass(&mut cx, window, &clock, *every_ms)?;
                     }
-                    draw(&mut cx, window)?;
-                    let at_ms = began.elapsed().as_millis();
+                    let at_ms = crate::motion::since(began).as_millis();
                     let image = cx
                         .capture_screenshot(window)
                         .map_err(|err| format!("capture: {err}"))?;
@@ -315,6 +389,22 @@ pub fn drive_workspace_with(
         }
     }
     Ok(written)
+}
+
+/// Changes the workspace view the window shows.
+fn with_view(
+    cx: &mut HeadlessAppContext,
+    window: AnyWindowHandle,
+    change: impl FnOnce(&mut KinoWorkspaceView, &mut gpui::Context<KinoWorkspaceView>),
+) -> Result<(), String> {
+    cx.update_window(window, |root, _, cx| {
+        let view = root
+            .downcast::<KinoWorkspaceView>()
+            .map_err(|_| "the window does not show the workspace".to_string())?;
+        view.update(cx, change);
+        Ok(())
+    })
+    .map_err(|err| format!("set state: {err}"))?
 }
 
 fn mouse_move(x: f32, y: f32, pressed_button: Option<MouseButton>) -> PlatformInput {
@@ -393,16 +483,22 @@ fn press_and_release(window: &mut gpui::Window, keystroke: Keystroke, cx: &mut A
 }
 
 /// Lets `ms` go by as it does in a real window: timers fire and the window is drawn 60 times a
-/// second, so a playing video moves on.
-fn pass(cx: &mut HeadlessAppContext, window: AnyWindowHandle, ms: u64) -> Result<(), String> {
-    let began = Instant::now();
+/// second, so a playing video moves on. The animations move by exactly `ms`; the real sleep only
+/// gives the picture and sound workers their time.
+fn pass(
+    cx: &mut HeadlessAppContext,
+    window: AnyWindowHandle,
+    clock: &crate::motion::HeldClock,
+    ms: u64,
+) -> Result<(), String> {
     let whole = Duration::from_millis(ms);
     let mut told = Duration::ZERO;
     while told < whole {
-        sleep(Duration::from_millis(16).min(whole.saturating_sub(began.elapsed())));
-        let gone = began.elapsed().min(whole);
-        cx.advance_clock(gone - told);
-        told = gone;
+        let step = Duration::from_millis(16).min(whole - told);
+        sleep(step);
+        clock.advance(step);
+        cx.advance_clock(step);
+        told += step;
         draw(cx, window)?;
     }
     Ok(())
@@ -459,6 +555,20 @@ mod tests {
                 .unwrap_err()
                 .contains("line 1")
         );
+        assert_eq!(
+            parse_drive_script("motion on\ncontrast on\ntransparency off\nstate waiting\nlaunch")
+                .expect("states"),
+            vec![
+                DriveStep::Motion(true),
+                DriveStep::Contrast(true),
+                DriveStep::Transparency(false),
+                DriveStep::State("waiting".to_string()),
+                DriveStep::Launch,
+            ]
+        );
+        let typo = parse_drive_script("motion off\nstate waitin").unwrap_err();
+        assert!(typo.contains("line 2") && typo.contains("\"waitin\""));
+        assert!(parse_drive_script("motion maybe").is_err());
         let gesture =
             parse_drive_script("drag 100 200 180 200\ndblclick 100 200\n").expect("gesture script");
         assert_eq!(

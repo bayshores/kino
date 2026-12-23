@@ -1,0 +1,7 @@
+#!/bin/sh
+read -r first; read -r second
+echo '{"type":"result","subtype":"success","is_error":false,"result":"One"}'
+id=$(printf '%s' "$second" | sed 's/.*"uuid":"\([^"]*\)".*/\1/')
+echo "{\"type\":\"user\",\"isReplay\":true,\"uuid\":\"$id\",\"message\":{\"content\":[]}}"
+echo '{"type":"result","subtype":"success","is_error":false,"result":"Two"}'
+cat > /dev/null

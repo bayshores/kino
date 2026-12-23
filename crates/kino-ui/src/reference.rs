@@ -12,6 +12,7 @@ use crate::components::{
     ChipTone, CrystalTone, OpticalMaterial, badge_chip, compact_button, crystal_button,
     hairline_divider, machined_well, page_card, paint_optical_surface, play_prism_mark,
 };
+use crate::reach::Reach;
 use crate::stage::{StageEvent, StageEventHandler};
 use crate::state::{AppState, GoYourVideo, ReferencePayload, format_short_time};
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hexa};
@@ -134,6 +135,7 @@ pub fn render_reference(
         Geometry::BTN_PRIMARY_H,
         theme,
     )
+    .control(gpui::Role::Button, play_label, theme)
     .px(px(16.0))
     .gap(px(0.0))
     // One width for both labels ("Pause preview" is the longer), so the reason line beside the
@@ -286,8 +288,8 @@ fn render_waveform_panel(
         ThemeMode::Light => hexa(0x69748866),
     };
     let beat_col = match theme.mode {
-        ThemeMode::Dark => hexa(0x58e4b5ee),
-        ThemeMode::Light => hexa(0x13885cee),
+        ThemeMode::Dark => hexa(0xffffffee),
+        ThemeMode::Light => hexa(0x0a0f14ee),
     };
     let baseline_col = match theme.mode {
         ThemeMode::Dark => hexa(0xffffff18),

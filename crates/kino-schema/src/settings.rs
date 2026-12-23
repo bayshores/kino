@@ -261,12 +261,39 @@ impl Default for ComputeSettings {
 }
 
 /// Background notification settings (`settings.notify`).
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NotifySettings {
+    /// Say when an agent stops working and nothing waits for the person.
     pub quiet: bool,
+    /// Questions, saved films and failed renders. On unless the person turned it off, so it is
+    /// only written down when it is off and a file saved before it existed reads as on.
+    #[serde(default = "on_by_default", skip_serializing_if = "is_on")]
+    pub needs_you: bool,
+    /// Trackpad taps. Kept the same way.
+    #[serde(default = "on_by_default", skip_serializing_if = "is_on")]
+    pub taps: bool,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
+}
+
+impl Default for NotifySettings {
+    fn default() -> Self {
+        Self {
+            quiet: false,
+            needs_you: true,
+            taps: true,
+            extra: BTreeMap::new(),
+        }
+    }
+}
+
+fn on_by_default() -> bool {
+    true
+}
+
+fn is_on(value: &bool) -> bool {
+    *value
 }
 
 /// Sound library and web search settings (`settings.sounds`).
@@ -762,15 +789,20 @@ pub fn load_settings(stored: &Value) -> (DashboardSettings, Vec<String>) {
                     continue;
                 };
                 for (field, field_val) in map {
-                    if field == "quiet" {
-                        match field_val.as_bool() {
-                            Some(b) => settings.notify.quiet = b,
-                            None => dropped.push("notify.quiet: must be true or false".to_string()),
+                    let target = match field.as_str() {
+                        "quiet" => &mut settings.notify.quiet,
+                        "needsYou" => &mut settings.notify.needs_you,
+                        "taps" => &mut settings.notify.taps,
+                        _ => {
+                            dropped.push(format!(
+                                "notify.{field}: not a setting this version of kino knows"
+                            ));
+                            continue;
                         }
-                    } else {
-                        dropped.push(format!(
-                            "notify.{field}: not a setting this version of kino knows"
-                        ));
+                    };
+                    match field_val.as_bool() {
+                        Some(b) => *target = b,
+                        None => dropped.push(format!("notify.{field}: must be true or false")),
                     }
                 }
             }

@@ -965,10 +965,10 @@ where
         match block {
             Block::Heading { level, text } => {
                 let (size, line_h, weight) = match level {
-                    1 => (16.0, 22.0, FontWeight::BOLD),
-                    2 => (14.5, 20.5, FontWeight::SEMIBOLD),
-                    3 => (13.5, 19.5, FontWeight::SEMIBOLD),
-                    _ => (13.0, 19.0, FontWeight::SEMIBOLD),
+                    1 => (18.0, 24.0, FontWeight::BOLD),
+                    2 => (16.5, 22.5, FontWeight::SEMIBOLD),
+                    3 => (15.0, 21.0, FontWeight::SEMIBOLD),
+                    _ => (15.0, 21.0, FontWeight::SEMIBOLD),
                 };
                 let key = next_key(message_id, seq);
                 let mut el = div()
@@ -996,8 +996,8 @@ where
                 container = container.child(
                     div()
                         .w_full()
-                        .text_size(px(13.5))
-                        .line_height(px(20.0))
+                        .text_size(px(15.0))
+                        .line_height(px(21.0))
                         .text_color(base_color)
                         .child(render_inline(
                             message_id,
@@ -1035,8 +1035,8 @@ where
                                 div()
                                     .flex_shrink_0()
                                     .w(px(14.0))
-                                    .text_size(px(13.5))
-                                    .line_height(px(20.0))
+                                    .text_size(px(15.0))
+                                    .line_height(px(21.0))
                                     .text_color(marker_color)
                                     .child(marker),
                             )
@@ -1044,8 +1044,8 @@ where
                                 div()
                                     .flex_1()
                                     .min_w(px(0.0))
-                                    .text_size(px(13.5))
-                                    .line_height(px(20.0))
+                                    .text_size(px(15.0))
+                                    .line_height(px(21.0))
                                     .text_color(base_color)
                                     .child(render_inline(
                                         message_id,
@@ -1077,8 +1077,8 @@ where
                                 div()
                                     .flex_shrink_0()
                                     .min_w(px(14.0))
-                                    .text_size(px(13.5))
-                                    .line_height(px(20.0))
+                                    .text_size(px(15.0))
+                                    .line_height(px(21.0))
                                     .text_color(theme.fg2)
                                     .child(item.marker.clone()),
                             )
@@ -1086,8 +1086,8 @@ where
                                 div()
                                     .flex_1()
                                     .min_w(px(0.0))
-                                    .text_size(px(13.5))
-                                    .line_height(px(20.0))
+                                    .text_size(px(15.0))
+                                    .line_height(px(21.0))
                                     .text_color(base_color)
                                     .child(render_inline(
                                         message_id,
