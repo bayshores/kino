@@ -4590,6 +4590,7 @@ impl KinoWorkspaceView {
                 self.send_bridge_cmd(UiCommand::CancelRender);
             }
             StageEvent::PlayFromStart => self.play_from_start(cx),
+            StageEvent::FullScreen => self.state.stage_maximized = true,
             StageEvent::LeaveFilm => self.leave_film(cx),
             StageEvent::RevealDoneRender => self.reveal_done_render(),
             StageEvent::OpenShare => {
@@ -8298,9 +8299,9 @@ mod tests {
                 keystroke: gpui::Keystroke::parse("enter").expect("enter"),
             });
         };
-        // Tab passes the four buttons under the film, then the title and Export, then reaches Use,
+        // Tab passes the five buttons under the film, then the title and Export, then reaches Use,
         // and Return presses it; the next Tab reaches No.
-        press("tab tab tab tab tab tab tab enter", cx);
+        press("tab tab tab tab tab tab tab tab enter", cx);
         view.read_with(cx, |v, _| assert_eq!(taste(v), Some(true)));
         press("tab enter", cx);
         view.read_with(cx, |v, _| assert_eq!(taste(v), Some(false)));

@@ -80,16 +80,16 @@ impl FilmView {
     }
 }
 
-/// Whether the film belongs over the whole window: it plays, was just saved, or the person made
-/// it large (`+`). A question, wherever it is asked, or a menu of the row under it brings the row
-/// and the panel back: a film that plays goes on in its corner.
+/// Whether the film belongs over the whole window: the person asked for it (Full screen, `+`), or
+/// it was just saved. Playing alone never does this: the film plays where it is. A question,
+/// wherever it is asked, or a menu of the row under it brings the row and the panel back.
 pub(super) fn film_grown(state: &AppState) -> bool {
     state.stage_shows_video()
         && !state.stage_awaiting_visuals()
         && !state.redo_popover_open
         && state.voice.inline_confirm_prompt.is_none()
         && state.decision.is_none()
-        && (state.playing || state.stage_maximized || state.render_done.is_some())
+        && (state.stage_maximized || state.render_done.is_some())
 }
 
 /// The running render that takes the timeline's place: a final one, or one the person started.
@@ -380,11 +380,12 @@ impl KinoWorkspaceView {
         self.sync_playback_loop(cx);
     }
 
-    /// Back to the editor from a saved or large film.
+    /// Back to the editor. A large film that plays goes on in its place; a saved one stops.
     pub(super) fn leave_film(&mut self, cx: &mut Context<Self>) {
-        self.state.render_done = None;
         self.state.stage_maximized = false;
-        self.state.playing = false;
+        if self.state.render_done.take().is_some() {
+            self.state.playing = false;
+        }
         self.sync_playback_loop(cx);
     }
 }
@@ -393,6 +394,15 @@ impl KinoWorkspaceView {
 mod tests {
     use super::film_grown;
     use crate::fixtures::fixture;
+
+    #[test]
+    fn play_leaves_the_film_where_it_is() {
+        let mut state = fixture("cutting").unwrap();
+        state.playing = true;
+        assert!(!film_grown(&state));
+        state.stage_maximized = true;
+        assert!(film_grown(&state));
+    }
 
     #[test]
     fn a_question_brings_the_film_back_from_the_whole_window() {

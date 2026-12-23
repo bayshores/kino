@@ -37,7 +37,7 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 - Point at a choice and it plays on the big picture.
 - The song's beats are marked over its sound wave.
 - The film fills the window, with one panel beside it.
-- Press Play and the film grows to the whole window.
+- Play stays in place; Full screen is its own button.
 - Saving shows your shots filling up, then the film.
 - One soft light behind every page follows the work.
 - A pale green light theme, and calmer small windows.

@@ -42,6 +42,8 @@ pub const FILM_SIDE: f32 = 14.0;
 #[derive(Clone, Debug, PartialEq)]
 pub enum StageEvent {
     TogglePlay,
+    /// Show the film over the whole window.
+    FullScreen,
     StepFrame(i32),
     SeekFraction(f64),
     ToggleLoop,
@@ -1223,7 +1225,7 @@ fn render_transport_row(
             }
         }
     };
-    let tight = width < 520.0;
+    let tight = width < 660.0;
     // Beside the open panel of the smallest window the lock goes without its drawing.
     let bare = width < 480.0;
     let quiet = |id: &'static str, label: &'static str| {
@@ -1267,7 +1269,7 @@ fn render_transport_row(
                     .on_click(send(StageEvent::CancelRender)),
             )
         } else {
-            (state.voice.can_undo && width >= 444.0)
+            (state.voice.can_undo && width >= 560.0)
                 .then(|| quiet("voice-undo", "Undo").on_click(send(StageEvent::Undo)))
         };
         let ink = crate::cinema::ink(theme);
@@ -1314,6 +1316,14 @@ fn render_transport_row(
         crate::stage_film::button_group(theme)
             .children(first)
             .when(!laying_out, |group| group.child(lock).child(redo))
+            .child(
+                quiet(
+                    "stage-full-screen",
+                    if tight { "Full" } else { "Full screen" },
+                )
+                .spoken("Show the film over the whole window")
+                .on_click(send(StageEvent::FullScreen)),
+            )
     };
     div()
         .w(px(width))
