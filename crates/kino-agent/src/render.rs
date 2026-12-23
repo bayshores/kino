@@ -2347,7 +2347,7 @@ async fn ask_the_person(
     if taken {
         let over = crate::approvals::ask(
             "overwrite-export",
-            format!("Replace the file {}?", output_path.display()),
+            crate::signal::replace_words(output_path, crate::references::dirs_home().as_deref()),
             None,
         );
         let file = output_path.file_name().unwrap_or_default();

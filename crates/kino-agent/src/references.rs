@@ -503,7 +503,7 @@ pub(crate) fn local_path(raw: &str) -> Option<PathBuf> {
     (expanded.is_absolute() && expanded.is_file()).then_some(expanded)
 }
 
-fn dirs_home() -> Option<PathBuf> {
+pub(crate) fn dirs_home() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from)
 }
 

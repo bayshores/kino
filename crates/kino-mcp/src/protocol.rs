@@ -674,7 +674,16 @@ impl ProtocolState {
                 Err(err) => tool_result_from_response(&err.into_response()),
             }
         } else {
-            open.unanswered.clone()
+            let mut waits = open.unanswered.clone();
+            if action == Some("cancel")
+                && let Some(text) = waits["content"][0]["text"].as_str()
+            {
+                let text = format!(
+                    "The person closed the question here without an answer, so it was not done. {text}"
+                );
+                waits["content"][0]["text"] = json!(text);
+            }
+            waits
         };
         self.end_question(open, &result)
     }

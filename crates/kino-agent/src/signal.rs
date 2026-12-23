@@ -2,6 +2,8 @@
 //! `signal` says how serious it is (`level`), whose turn it is (`waiting_for`) and whether the agent
 //! can go on meanwhile (`can_continue`, `meanwhile`). The app reads the same object.
 
+use std::path::Path;
+
 use serde_json::{Value, json};
 
 use crate::types::ToolResponse;
@@ -111,15 +113,51 @@ pub fn attach(answer: &mut ToolResponse) {
     }
 }
 
+/// The file's name first, as that is what a person looks for, then its folder.
+pub(crate) fn replace_words(file: &Path, home: Option<&Path>) -> String {
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let folder = file.parent().unwrap_or(file);
+    let folder = match home.and_then(|home| folder.strip_prefix(home).ok()) {
+        Some(inside) => Path::new("~").join(inside),
+        None => folder.to_path_buf(),
+    };
+    let folder = folder.display().to_string();
+    let folder = folder.trim_end_matches('/');
+    format!("Replace the file \"{name}\"? It is in {folder}")
+}
+
 /// The question a person can answer where the agent runs: the words, and the calls kino itself makes
 /// for each answer (never the agent).
 pub fn question(words: &str, allow: Value, refuse: Option<Value>, waits: Value) -> Value {
+    // What is asked stands on its own line, above its details.
+    let words = words.replacen("? ", "?\n", 1);
     json!({ "words": words, "allow": allow, "refuse": refuse, "waits": waits })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_question_names_the_file_before_its_folder() {
+        let home = Some(Path::new("/Users/sam"));
+        let words = |file: &str| {
+            let said = replace_words(Path::new(file), home);
+            question(&said, Value::Null, None, Value::Null)["words"].clone()
+        };
+        assert_eq!(
+            words("/Users/sam/Movies/keep.mp4"),
+            "Replace the file \"keep.mp4\"?\nIt is in ~/Movies"
+        );
+        assert_eq!(
+            words("/Volumes/Work/keep.mp4"),
+            "Replace the file \"keep.mp4\"?\nIt is in /Volumes/Work"
+        );
+        assert_eq!(
+            words("/Users/sam/keep.mp4"),
+            "Replace the file \"keep.mp4\"?\nIt is in ~"
+        );
+    }
 
     #[test]
     fn an_answer_that_stops_something_says_whose_turn_it_is_above_its_next_line() {

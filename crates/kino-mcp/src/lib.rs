@@ -1161,6 +1161,7 @@ mod tests {
         let answer = client.read_json().await;
         assert_eq!(answer["id"], call);
         assert!(answer.to_string().contains("awaiting_approval"), "{answer}");
+        assert!(answer.to_string().contains("without an answer"), "{answer}");
         assert!(there(&id).await);
 
         // Answered in the kino app: the question goes, the call ends.
