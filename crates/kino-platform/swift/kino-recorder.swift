@@ -66,6 +66,13 @@ func writeLine(_ object: [String: Any]) {
   outputLock.withLock { FileHandle.standardOutput.write(data) }
 }
 
+/// Whether the login window covers this Mac. Its windows then send no new pictures, and a recording
+/// would hold its last one to the end.
+func screenLocked() -> Bool {
+  let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+  return (session?["CGSSessionScreenIsLocked"] as? NSNumber)?.boolValue ?? false
+}
+
 struct RecorderError: Error {
   let code: String
   let message: String
@@ -688,6 +695,7 @@ final class Recording: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Se
 
   func start() async throws -> [String: Any] {
     let fm = FileManager.default
+    if screenLocked() { throw RecorderError(code: "locked", message: "The Mac is locked, and a locked Mac gives no picture of its windows. Unlock it, then start again.") }
     if fm.fileExists(atPath: options.folder.path) { throw RecorderError(code: "options", message: "\(options.folder.path) already exists; give a new folder.") }
     let content = try await shareableContent()
     let filter: SCContentFilter
@@ -890,14 +898,13 @@ final class Recording: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Se
     if options.kind == "window" {
       watcher = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in self?.followWindow() }
     }
-    if options.maxSeconds > 0 || options.idleSeconds > 0 {
-      Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] timer in
-        guard let self else { timer.invalidate(); return }
-        self.lock.lock(); let state = self.state; let quiet = CMTimeSubtract(hostNow(), self.lastActivity).seconds; self.lock.unlock()
-        if state == "stopping" || state == "stopped" { timer.invalidate(); return }
-        if let t = self.videoTime(), t >= self.options.maxSeconds { timer.invalidate(); Task { _ = await self.stop(reason: "maxSeconds") } }
-        else if self.options.idleSeconds > 0, state == "recording", quiet >= self.options.idleSeconds { timer.invalidate(); Task { _ = await self.stop(reason: "idle") } }
-      }
+    Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] timer in
+      guard let self else { timer.invalidate(); return }
+      self.lock.lock(); let state = self.state; let quiet = CMTimeSubtract(hostNow(), self.lastActivity).seconds; self.lock.unlock()
+      if state == "stopping" || state == "stopped" { timer.invalidate(); return }
+      if let t = self.videoTime(), t >= self.options.maxSeconds { timer.invalidate(); Task { _ = await self.stop(reason: "maxSeconds") } }
+      else if self.options.idleSeconds > 0, state == "recording", quiet >= self.options.idleSeconds { timer.invalidate(); Task { _ = await self.stop(reason: "idle") } }
+      else if state == "recording", screenLocked() { timer.invalidate(); Task { _ = await self.stop(reason: "locked") } }
     }
     guard options.pointer == .real, CGPreflightListenEventAccess() || AXIsProcessTrusted() else { return }
     var mask: CGEventMask = 0

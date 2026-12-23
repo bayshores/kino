@@ -9,6 +9,7 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, UdpSocket};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
@@ -83,6 +84,8 @@ pub(crate) struct Shoots {
     setup: StdMutex<Setup>,
     /// The recording a take runs now, for when that take ends in a panic.
     pub(crate) filming: StdMutex<Option<String>>,
+    /// Where kino's own server listens in this process, 0 for no server.
+    pub(crate) own_port: AtomicU16,
 }
 
 pub(crate) struct Shoot {
@@ -419,12 +422,14 @@ pub(crate) fn find_clip<'a>(clips: &'a mut Vec<Clip>, name: &str) -> &'a mut Cli
 
 /// Whether an address is the server of this kino, by any of this Mac's names and numbers.
 async fn is_kino(svc: &AgentService, url: &Url) -> bool {
-    let Some(kino) = read_runtime_file(&svc.config().data_dir.join("runtime.json")) else {
-        return false;
-    };
     let port = url.port_or_known_default();
-    let same = |own: Url| own.port_or_known_default() == port;
-    if !Url::parse(&kino.origin).is_ok_and(same) {
+    let here = svc.shoots().own_port.load(Ordering::Relaxed);
+    // The file tells of a server in another process.
+    let there = || {
+        let kino = read_runtime_file(&svc.config().data_dir.join("runtime.json"))?;
+        Url::parse(&kino.origin).ok()?.port_or_known_default()
+    };
+    if port != Some(here) && port != there() {
         return false;
     }
     let host = url.host_str().unwrap_or_default().trim_matches(['[', ']']);

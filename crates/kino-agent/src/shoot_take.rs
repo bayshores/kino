@@ -110,6 +110,8 @@ impl Shoot {
             }
         };
 
+        // It can also end by itself after the last action, in the still moment at the end.
+        let part = part || data["stopped"].as_str().is_some_and(|why| why != "agent");
         let media_id = data["mediaId"].as_str().unwrap_or_default().to_string();
         let seconds = data["seconds"].as_f64().unwrap_or_default();
         let clip = find_clip(&mut self.clips, &name);
@@ -168,6 +170,9 @@ fn why_over(data: &Value) -> String {
             format!("one clip is at most {MOST_SECONDS} seconds. Film less in it")
         }
         Some("windowClosed") => "the page's window closed".into(),
+        Some("locked") => {
+            "the Mac was locked, and a locked Mac gives no picture. Ask the person to unlock it, then film again".into()
+        }
         _ => "the recording ended".into(),
     }
 }

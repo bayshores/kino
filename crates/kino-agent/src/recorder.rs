@@ -1034,6 +1034,7 @@ fn describe_done(done: &Done) -> (Value, String) {
         Some("maxSeconds") => "reached its time limit",
         Some("idle") => "stopped after no input",
         Some("windowClosed") => "stopped when the window closed",
+        Some("locked") => "stopped when the Mac was locked",
         Some("error") => "stopped by an error",
         _ => "stopped",
     };

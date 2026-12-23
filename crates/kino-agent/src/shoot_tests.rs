@@ -33,6 +33,7 @@ while IFS= read -r line; do
       case "$name" in
         Missing) item= ;;
         Go) item='{"n":2,"kind":"button","name":"Pay now","box":[10,20,80,40]}' ;;
+        *menu) item='{"n":4,"kind":"select","name":"'$name'","box":[10,20,80,40]}' ;;
         Copy) item='{"n":3,"kind":"button","name":"Copy link","box":[10,20,80,40]}'
           rest=$(echo "$rest" | sed 's/"offscreen":0/"offscreen":2/') ;;
         *) item='{"n":1,"kind":"button","name":"'$name'","box":[10,20,80,40]}' ;;
@@ -129,12 +130,15 @@ async fn a_shoot_asks_for_each_address_and_each_risky_press() {
         pid: Some(std::process::id()),
     };
     kino_store::write_runtime_file(&set.ws.dir.join("runtime.json"), &own).unwrap();
+    // A server without a token writes no runtime.json. It only tells its port.
+    set.svc.served_at(4778);
     let shoot = |url: &str| json!({ "step": "shoot", "url": url, "clips": ["Export it"] });
     for url in [
         "http://localhost:4777/x",
         "127.0.0.1:4777",
         "http://[::1]:4777",
         "http://0.0.0.0:4777",
+        "http://localhost:4778",
     ] {
         assert!(
             set.refused(shoot(url)).await.contains("kino itself"),
@@ -340,6 +344,16 @@ async fn a_take_that_ends_early_says_why() {
     let status = set.send(json!({ "step": "status" })).await;
     assert!(!status.text.contains("/api/media/"), "{}", status.text);
 
+    // The Mac was locked while the last action ran: from there on the film is one still picture.
+    let locked = meta.to_string().replace("maxSeconds", "locked");
+    hook(&format!(
+        r#"case "$line" in *'"method":"stop"'*) echo '{locked}' > "$folder/recording.json" ;; esac"#
+    ));
+    let frozen = set.send(take(json!([{ "click": "Export" }]))).await;
+    assert!(frozen.text.contains("was locked"), "{}", frozen.text);
+    assert_eq!(frozen.data["complete"], false);
+    assert!(frozen.text.contains("Still to film: Export it"));
+
     // No picture from the window, for example with the screen locked.
     hook(
         r#"case "$line" in *'"method":"status"'*)
@@ -347,6 +361,18 @@ async fn a_take_that_ends_early_says_why() {
     );
     let dark = set.refused(take(json!([{ "click": "Export" }]))).await;
     assert!(dark.contains("no picture comes"), "{dark}");
+}
+
+/// A menu is set by the page, so the pointer goes there first: a viewer sees where it changes.
+#[tokio::test]
+async fn the_pointer_goes_to_a_menu_before_it_is_set() {
+    let set = Set::new("shoot-select").await;
+    set.open().await;
+    let size = json!([{ "select": { "name": "Size menu", "value": "Large" } }]);
+    set.send(json!({ "step": "do", "actions": size })).await;
+    let log = std::fs::read_to_string(set.ws.dir.join("browser.log")).unwrap();
+    let at = |method: &str| log.find(&format!(r#""method":"{method}""#));
+    assert!(at("move").is_some() && at("move") < at("select"), "{log}");
 }
 
 /// A take saves a clip with its clicks and marks. The person's words, a failed action and a

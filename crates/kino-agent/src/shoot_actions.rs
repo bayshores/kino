@@ -544,10 +544,17 @@ impl Page {
                 text: text.clone(),
                 limit: LONGEST_WAIT_MS,
             }),
-            Action::Select { name, value } => BrowserAction::Select {
-                name: name.clone(),
-                value: value.clone(),
-            },
+            Action::Select { name, value } => {
+                // The page sets it by itself. The pointer goes there, so a viewer sees where.
+                let (item, _) = self.find(name).await?;
+                if ["select", "picker", "slider"].contains(&item.kind.as_str()) {
+                    self.glide(call, &item, film).await?;
+                }
+                BrowserAction::Select {
+                    name: name.clone(),
+                    value: value.clone(),
+                }
+            }
         };
         self.act(call, &request, film).await?;
         // The page comes to rest before the next action, as it would for a person.

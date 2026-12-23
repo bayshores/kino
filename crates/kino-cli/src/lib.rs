@@ -506,12 +506,6 @@ async fn run_serve(data_dir: PathBuf, args: ServeArgs) -> i32 {
         }
     };
     let bind_addr = SocketAddr::new(args.host, args.port);
-    let server_cfg = ServerConfig {
-        bind_addr,
-        token: args.token.clone(),
-        cors_origin: args.cors_origin,
-    };
-    let router = kino_server::build_router(service, server_cfg);
     let listener = match tokio::net::TcpListener::bind(bind_addr).await {
         Ok(l) => l,
         Err(err) => {
@@ -520,6 +514,12 @@ async fn run_serve(data_dir: PathBuf, args: ServeArgs) -> i32 {
         }
     };
     let local_addr = listener.local_addr().unwrap_or(bind_addr);
+    let server_cfg = ServerConfig {
+        bind_addr: local_addr,
+        token: args.token.clone(),
+        cors_origin: args.cors_origin,
+    };
+    let router = kino_server::build_router(service, server_cfg);
     let origin = format!("http://{local_addr}");
 
     let runtime_written = if let (Some(path), Some(token)) = (&args.runtime_file, &args.token) {

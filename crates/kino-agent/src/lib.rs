@@ -424,6 +424,11 @@ impl AgentService {
         &self.shoots
     }
 
+    /// Tells which port of this Mac kino's own server listens on, so that no shoot opens it.
+    pub fn served_at(&self, port: u16) {
+        self.shoots.own_port.store(port, Ordering::Relaxed);
+    }
+
     /// Access the immutable service configuration.
     pub fn config(&self) -> &ServiceConfig {
         &self.config
