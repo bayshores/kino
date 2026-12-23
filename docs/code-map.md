@@ -23,7 +23,7 @@ Which crate and folder does what, for a first code change. For how the layers co
 | `crates/kino-ml/` | Local on-device ML: ONNX Runtime sessions, voice enhancement (`nnnoiseless`), speech transcription, and catalog embeddings |
 | `crates/kino-platform/` | macOS native bridge: CoreVideo/IOSurface zero-copy video surfaces, AppKit shell, bundled fonts, accessibility, the app updater (`updater.rs`, `update_package.rs`), and Swift helpers (`crates/kino-platform/swift/`) |
 | `crates/kino-agent/` | Core agent service powering all ten verbs (`status`, `edit`, `check`, `look`, `inspect`, `render`, `library`, `history`, `notes`, `project`), stops, briefs, storyboards, soundtrack finder, crew, and connecting agents to kino (`setup.rs`, `connections.rs`) |
-| `crates/kino-server/` | Axum HTTP API, Server-Sent Events (SSE), WebSocket collaboration, share-link viewer routes, and auth guards |
+| `crates/kino-server/` | Axum HTTP API (`src/routes/`, one file per topic): agent tools, media, share links and their viewer, the `kino watch` snapshot and event stream (SSE), WebSocket collaboration, and auth guards |
 | `crates/kino-mcp/` | Stdio JSON-RPC 2.0 MCP server holding the exact 10-tool catalog (`4,882 / 5,800` tokens, SHA-256 `1ec0c9ec433537b0`) and chat preview |
 | `crates/kino-cli/` | Command-line parser and HTTP client for all ten agent verbs plus `serve`, `mcp`, `setup`, `doctor`, and `watch` |
 | `crates/kino-ui/` | Native GPUI desktop interface: 1 Morphing Stage, 1 Slim 3-View Drawer, 2 Secondary Screens (`Projects`, `Settings`), Dark/Light themes, 5 Tahoe docks, and headless Metal snapshot tests |

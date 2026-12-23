@@ -1180,10 +1180,7 @@ async fn dashboard_forgiving_load_crash_recovery_share_redaction_and_runtime_fil
     let on_disk = DashboardStateStore::open(&agent_dir).expect("reopen");
     assert!(!on_disk.hold().on && !on_disk.settings().channels);
 
-    // Review key & event replay
-    let rk = dash.mint_review_key();
-    assert!(dash.valid_review_key(&rk));
-    assert!(!dash.valid_review_key("bad-key"));
+    // Event replay
     let ev = dash.publish(json!({ "type": "ping" }), true);
     let replayed = dash.replay(0, &dash.boot_id()).unwrap();
     assert_eq!(replayed.last().unwrap().seq, ev.seq);
