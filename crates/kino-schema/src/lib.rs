@@ -3,9 +3,11 @@
 
 pub mod animation;
 pub mod board;
+pub mod color;
 pub mod data_lists;
 pub mod dna;
 pub mod document;
+pub mod effects_catalog;
 pub mod fps;
 pub mod layer;
 pub mod limits;

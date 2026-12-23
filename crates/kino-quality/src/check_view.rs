@@ -890,11 +890,7 @@ fn text_effect_total_len(
         1
     };
     // Total unit delay: none under a range, the effect's own delays, else the stagger.
-    if ef
-        .range
-        .as_ref()
-        .is_some_and(|range| !matches!(range, Value::Null | Value::Bool(false)))
-    {
+    if kino_anim::has_text_range(ef.range.as_ref()) {
         return dur;
     }
     if let Some(delays) = ef.extra.get("delays").and_then(Value::as_array)
