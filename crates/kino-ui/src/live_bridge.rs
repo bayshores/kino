@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use kino_agent::approval_mode::{release_waiting, set_approval_mode};
-use kino_agent::chat::{ChatRole, ChatRunState};
+use kino_agent::chat::{ChatRole, ChatRunState, QueuedMessage};
 use kino_agent::check::handle_check;
 use kino_agent::connections::{ConnectOutcome, ConnectionManager, Connections};
 use kino_agent::media_import::import_for_project;
@@ -44,6 +44,7 @@ use kino_store::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::io::AsyncWriteExt;
 use tokio::sync::{broadcast, mpsc};
 
 use crate::approval_words::approval_question;
@@ -62,6 +63,13 @@ use crate::state::{
     format_short_time,
 };
 use crate::theme::{ThemeMode, ThemePreference};
+
+mod engine_call;
+mod renders;
+
+use engine_call::ask_engine;
+pub use renders::RenderOutcome;
+use renders::{cancel_render, forward_render_event, start_render};
 
 /// Maximum queued `LiveEvent` items buffered before dropping oldest unread events.
 const MAX_QUEUED_EVENTS: usize = 256;
@@ -184,7 +192,12 @@ pub enum UiCommand {
         /// The file to write, without a format's ending; `None` writes into kino's own folder.
         out: Option<String>,
     },
-    CancelRender,
+    /// Stops the render the window shows: `job_id`, or while that is not known yet (empty) the
+    /// one that runs for `project_id`.
+    CancelRender {
+        job_id: String,
+        project_id: String,
+    },
     /// Answers one waiting question. An answer whose `target` no longer waits is refused.
     AnswerDecision {
         target: DecisionTarget,
@@ -448,7 +461,6 @@ pub struct WorkspaceSyncPayload {
     pub stop_on_color: bool,
     pub stop_on_sound: bool,
     pub selected_agent_app: String,
-    pub export_encoder: String,
     pub export_preset: String,
     pub synced_settings: SettingsState,
     /// The saved mode: Ask, or Auto.
@@ -515,7 +527,6 @@ impl WorkspaceSyncPayload {
         state.settings.stop_on_color = self.stop_on_color;
         state.settings.stop_on_sound = self.stop_on_sound;
         state.settings.selected_agent_app = self.selected_agent_app.clone();
-        state.settings.export_encoder = self.export_encoder.clone();
         state.settings.export_preset = self.export_preset.clone();
         state.studying = self.studying.clone();
         if let Some(url) = &self.last_created_share_url {
@@ -717,14 +728,11 @@ pub enum LiveEvent {
         total: u64,
         secs_left: Option<u64>,
     },
-    RenderFinished {
-        path: Option<String>,
-        message: String,
+    /// A render ended, of the open video or of another one (`project_id`).
+    RenderEnded {
+        project_id: String,
+        outcome: RenderOutcome,
     },
-    /// A render wrote its file: the card with open, show in Finder, size and length.
-    RenderDone(crate::state::RenderDoneCard),
-    /// A render did not save, and why.
-    RenderFailed(crate::state::RenderFailedCard),
     ErrorFlash(String),
     /// Files for the note reached the media of this video.
     NoteFiles {
@@ -831,6 +839,12 @@ impl LiveDesktopBridge {
             },
             cmd_rx,
         )
+    }
+
+    /// As when the engine says `event`: the window reads what it brings with its next events.
+    pub(crate) async fn hear(&self, event: Value) {
+        let jobs = self.service.render_jobs();
+        forward_render_event(&event, jobs, &self.event_rx, &self.notify_tx).await;
     }
 }
 
@@ -1530,8 +1544,8 @@ impl BridgeRuntimeState {
             frame_cache_used_bytes: directory_size_bytes(&data_dir.join("cache").join("flow")),
             render_cache_used_bytes: directory_size_bytes(&data_dir.join("renders")),
             installed_stage_packs: scan_installed_stage_packs(data_dir),
-            ffmpeg_ok: command_exists_in_path("ffmpeg"),
-            ffprobe_ok: command_exists_in_path("ffprobe"),
+            ffmpeg_ok: media_tool_ready("ffmpeg"),
+            ffprobe_ok: media_tool_ready("ffprobe"),
             gifski_ok: command_exists_in_path("gifski"),
         };
         self.storage_cache = Some(snap.clone());
@@ -1702,7 +1716,7 @@ impl LiveDesktopBridge {
                         // Drain self-emitted service events already accounted for by
                         // handle_ui_command's sync while forwarding any render updates.
                         while let Ok(ev) = agent_events.try_recv() {
-                            forward_render_event(&ev, svc_bg.render_jobs(), &queue_bg, &notify_bg);
+                            forward_render_event(&ev, svc_bg.render_jobs(), &queue_bg, &notify_bg).await;
                             tell_export(&svc_bg, &mut bridge_state, &ev).await;
                         }
                     }
@@ -1713,11 +1727,11 @@ impl LiveDesktopBridge {
                     event_res = agent_events.recv() => {
                         match event_res {
                             Ok(event) => {
-                                forward_render_event(&event, svc_bg.render_jobs(), &queue_bg, &notify_bg);
+                                forward_render_event(&event, svc_bg.render_jobs(), &queue_bg, &notify_bg).await;
                                 tell_export(&svc_bg, &mut bridge_state, &event).await;
                                 // Coalesce bursts of simultaneous service events into one sync.
                                 while let Ok(extra) = agent_events.try_recv() {
-                                    forward_render_event(&extra, svc_bg.render_jobs(), &queue_bg, &notify_bg);
+                                    forward_render_event(&extra, svc_bg.render_jobs(), &queue_bg, &notify_bg).await;
                                     tell_export(&svc_bg, &mut bridge_state, &extra).await;
                                 }
                                 emit_full_sync(&svc_bg, &mut bridge_state, &queue_bg, &notify_bg)
@@ -2935,159 +2949,9 @@ fn export_notice(
     ))
 }
 
-/// The engine's record of each render, by job id.
-type RenderJobs = Arc<tokio::sync::RwLock<HashMap<String, Value>>>;
-
-fn forward_render_event(
-    event: &Value,
-    jobs: &RenderJobs,
-    queue: &Arc<Mutex<VecDeque<LiveEvent>>>,
-    notify: &broadcast::Sender<()>,
-) {
-    let ev_type = event.get("type").and_then(Value::as_str).unwrap_or("");
-
-    match ev_type {
-        "render_completed" => {
-            let path = event
-                .get("outputPath")
-                .and_then(Value::as_str)
-                .map(ToString::to_string);
-            let message = match &path {
-                Some(p) => format!("Render finished: {p}"),
-                None => "Render finished.".to_string(),
-            };
-            push_event(
-                queue,
-                notify,
-                LiveEvent::RenderFinished {
-                    path: path.clone(),
-                    message,
-                },
-            );
-            if let Some(path) = path {
-                let bytes = event.get("bytes").and_then(Value::as_u64);
-                let secs = event.get("durationSecs").and_then(Value::as_f64);
-                let mut card = crate::state::RenderDoneCard::new(path, bytes, secs);
-                let side = |key: &str| event.get(key).and_then(Value::as_u64).unwrap_or(0);
-                let short_side = side("width").min(side("height"));
-                if short_side > 0 {
-                    card.picture_label = format!("{short_side}p");
-                }
-                card.project_id = event_words(event, "projectId");
-                card.is_final = event_words(event, "quality") == "final";
-                push_event(queue, notify, LiveEvent::RenderDone(card));
-            }
-        }
-        "render_failed" => {
-            let err = event
-                .get("error")
-                .and_then(Value::as_str)
-                .unwrap_or("Render failed.");
-            push_event(
-                queue,
-                notify,
-                LiveEvent::RenderFinished {
-                    path: None,
-                    message: format!("Render failed: {err}"),
-                },
-            );
-            push_event(
-                queue,
-                notify,
-                LiveEvent::ErrorFlash(format!("Render failed: {err}")),
-            );
-            let project = event.get("projectId").and_then(Value::as_str);
-            push_event(
-                queue,
-                notify,
-                LiveEvent::RenderFailed(crate::state::RenderFailedCard::new(
-                    project.unwrap_or(""),
-                    err,
-                )),
-            );
-        }
-        "render_cancelled" => {
-            push_event(
-                queue,
-                notify,
-                LiveEvent::RenderFinished {
-                    path: None,
-                    message: "Render canceled.".to_string(),
-                },
-            );
-        }
-        "render_queued" => {
-            let format = event
-                .get("format")
-                .and_then(Value::as_str)
-                .unwrap_or("MP4")
-                .to_ascii_uppercase();
-            push_event(
-                queue,
-                notify,
-                LiveEvent::RenderProgress(ActiveRender {
-                    format_label: format,
-                    project_id: event_words(event, "projectId"),
-                    path: event_words(event, "outputPath"),
-                    takes_stage: event_words(event, "quality") == "final",
-                    ..ActiveRender::default()
-                }),
-            );
-            follow_render(event, jobs, queue, notify);
-        }
-        _ => {}
-    }
-}
-
 fn event_words(event: &Value, key: &str) -> String {
     let words = event.get(key).and_then(Value::as_str);
     words.unwrap_or_default().to_string()
-}
-
-/// How often the window hears how far a render is.
-const RENDER_FOLLOW_EVERY: Duration = Duration::from_millis(500);
-
-/// Tells the window the engine's frame count while the render of a `render_queued` event runs.
-/// Waits while the film is checked before it is drawn, ends with the render, and says nothing
-/// while the count stands still.
-fn follow_render(
-    event: &Value,
-    jobs: &RenderJobs,
-    queue: &Arc<Mutex<VecDeque<LiveEvent>>>,
-    notify: &broadcast::Sender<()>,
-) {
-    let job_id = event_words(event, "jobId");
-    let project_id = event_words(event, "projectId");
-    let (jobs, queue, notify) = (Arc::clone(jobs), Arc::clone(queue), notify.clone());
-    tokio::spawn(async move {
-        let mut told = None;
-        loop {
-            tokio::time::sleep(RENDER_FOLLOW_EVERY).await;
-            let Some(now) = kino_agent::render::running_progress(&job_id) else {
-                let jobs = jobs.read().await;
-                let status = jobs.get(&job_id).and_then(|job| job["status"].as_str());
-                if matches!(status, Some("queued" | "running")) {
-                    continue;
-                }
-                break;
-            };
-            let count = (now.completed as u64, now.total as u64, now.eta_seconds);
-            if now.total == 0 || told == Some(count) {
-                continue;
-            }
-            told = Some(count);
-            push_event(
-                &queue,
-                &notify,
-                LiveEvent::RenderFrames {
-                    project_id: project_id.clone(),
-                    done: count.0,
-                    total: count.1,
-                    secs_left: count.2,
-                },
-            );
-        }
-    });
 }
 
 async fn handle_timeline_edit(
@@ -3113,6 +2977,8 @@ async fn handle_timeline_edit(
             }
         }
         Err(err) => {
+            // The window already moved the clip: it shows the saved timeline again.
+            emit_full_sync(service, bridge_state, queue, notify).await;
             push_event(queue, notify, LiveEvent::ErrorFlash(err.to_string()));
         }
     }
@@ -3360,20 +3226,20 @@ async fn handle_ui_command(
             // The line with the picked tools is not part of the name.
             let words = full_prompt.split("\n\nUse: ").next().unwrap_or_default();
             let title = derive_project_title(words, starter.as_deref());
-            let res = service
-                .call(
-                    ToolVerb::Project,
-                    json!({
-                        "action": "new",
-                        "name": title,
-                        "width": width,
-                        "height": height,
-                        "fps": fps.max(12),
-                        "duration": 5.0,
-                    }),
-                    desktop_caller(None),
-                )
-                .await;
+            let res = ask_engine(
+                service,
+                ToolVerb::Project,
+                json!({
+                    "action": "new",
+                    "name": title,
+                    "width": width,
+                    "height": height,
+                    "fps": fps.max(12),
+                    "duration": 5.0,
+                }),
+                None,
+            )
+            .await;
 
             match res {
                 Ok(resp) => {
@@ -3384,14 +3250,14 @@ async fn handle_ui_command(
                         .map(ToString::to_string)
                         .or_else(|| service.current_project().read());
                     let mut flash = format!("Created \"{title}\".");
+                    // Told last: the window shows one line at a time.
+                    let mut problems = Vec::new();
                     if let Some(pid) = &pid
                         && !attachments.is_empty()
                     {
                         let paths: Vec<_> = attachments.iter().map(PathBuf::from).collect();
                         let added = add_files(service, pid, &paths).await;
-                        if let Some(refusal) = added.refusal {
-                            push_event(queue, notify, LiveEvent::ErrorFlash(refusal));
-                        }
+                        problems.extend(added.refusal);
                         if !added.files.is_empty() {
                             let list = named(&added.files);
                             if full_prompt.is_empty() {
@@ -3404,17 +3270,20 @@ async fn handle_ui_command(
                     if let Some(pid) = pid
                         && !full_prompt.is_empty()
                     {
-                        let _ = service
-                            .call(
-                                ToolVerb::Notes,
-                                json!({
-                                    "action": "brief",
-                                    "project": pid,
-                                    "fields": { "ask": full_prompt },
-                                }),
-                                desktop_caller(Some(pid.clone())),
-                            )
-                            .await;
+                        let brief = ask_engine(
+                            service,
+                            ToolVerb::Notes,
+                            json!({
+                                "action": "brief",
+                                "project": pid,
+                                "fields": { "ask": full_prompt },
+                            }),
+                            Some(pid.clone()),
+                        )
+                        .await;
+                        if let Err(why) = brief {
+                            problems.push(format!("Could not save the brief: {why}"));
+                        }
                         if let Some(slots) = swarm_slots.filter(|s| !s.is_empty()) {
                             match launch_swarm_on_project(service, rt, &pid, &full_prompt, slots)
                                 .await
@@ -3424,36 +3293,30 @@ async fn handle_ui_command(
                                         "Created \"{title}\". Launched swarm with {count} agents."
                                     );
                                 }
-                                Err(err) => {
-                                    push_event(queue, notify, LiveEvent::ErrorFlash(err));
-                                }
+                                Err(err) => problems.push(err),
                             }
                         } else {
-                            match send_chat_message_live(
-                                service,
-                                rt,
-                                &pid,
-                                &full_prompt,
-                                None,
-                                None,
-                                None,
-                                false,
-                            )
-                            .await
+                            let message = Outgoing {
+                                text: &full_prompt,
+                                ..Outgoing::default()
+                            };
+                            match send_chat_message_live(service, rt, &pid, message, queue, notify)
+                                .await
                             {
                                 Ok((note, start)) => {
                                     bridge_state.note_agent_start(&pid, &start);
                                     flash = format!("Created \"{title}\". {note}");
                                 }
-                                Err(err) => {
-                                    push_event(queue, notify, LiveEvent::ErrorFlash(err));
-                                }
+                                Err(err) => problems.push(err),
                             }
                         }
                     }
                     bridge_state.mark_storage_dirty();
                     emit_full_sync(service, bridge_state, queue, notify).await;
                     push_event(queue, notify, LiveEvent::StatusFlash(flash));
+                    if !problems.is_empty() {
+                        push_event(queue, notify, LiveEvent::ErrorFlash(problems.join(" ")));
+                    }
                 }
                 Err(err) => {
                     push_event(
@@ -3466,13 +3329,13 @@ async fn handle_ui_command(
         }
 
         UiCommand::OpenProject { project_id } => {
-            match service
-                .call(
-                    ToolVerb::Project,
-                    json!({ "action": "open", "id": project_id }),
-                    desktop_caller(Some(project_id.clone())),
-                )
-                .await
+            match ask_engine(
+                service,
+                ToolVerb::Project,
+                json!({ "action": "open", "id": project_id }),
+                Some(project_id.clone()),
+            )
+            .await
             {
                 Ok(_) => emit_full_sync(service, bridge_state, queue, notify).await,
                 Err(err) => {
@@ -3486,13 +3349,13 @@ async fn handle_ui_command(
         }
 
         UiCommand::DuplicateProject { project_id } => {
-            match service
-                .call(
-                    ToolVerb::Project,
-                    json!({ "action": "duplicate", "id": project_id, "open": true }),
-                    desktop_caller(Some(project_id.clone())),
-                )
-                .await
+            match ask_engine(
+                service,
+                ToolVerb::Project,
+                json!({ "action": "duplicate", "id": project_id, "open": true }),
+                Some(project_id.clone()),
+            )
+            .await
             {
                 Ok(resp) => {
                     let name = resp
@@ -3519,13 +3382,13 @@ async fn handle_ui_command(
         }
 
         UiCommand::TrashProject { project_id } => {
-            match service
-                .call(
-                    ToolVerb::Project,
-                    json!({ "action": "delete", "id": project_id, "permanent": false }),
-                    desktop_caller(Some(project_id.clone())),
-                )
-                .await
+            match ask_engine(
+                service,
+                ToolVerb::Project,
+                json!({ "action": "delete", "id": project_id, "permanent": false }),
+                Some(project_id.clone()),
+            )
+            .await
             {
                 Ok(_) => {
                     // If current project was trashed, fall back to the first remaining active project if any.
@@ -3553,13 +3416,13 @@ async fn handle_ui_command(
         }
 
         UiCommand::DeleteProjectForever { project_id } => {
-            match service
-                .call(
-                    ToolVerb::Project,
-                    json!({ "action": "delete", "id": project_id, "permanent": true }),
-                    desktop_caller(Some(project_id.clone())),
-                )
-                .await
+            match ask_engine(
+                service,
+                ToolVerb::Project,
+                json!({ "action": "delete", "id": project_id, "permanent": true }),
+                Some(project_id.clone()),
+            )
+            .await
             {
                 Ok(_) => {
                     bridge_state.project_meta_cache.remove(&project_id);
@@ -3642,9 +3505,15 @@ async fn handle_ui_command(
                 );
                 return;
             };
-            match send_chat_message_live(service, rt, &pid, trimmed, frame_time, range, spot, steer)
-                .await
-            {
+            let message = Outgoing {
+                text: trimmed,
+                frame_time,
+                range,
+                spot,
+                steer,
+                queued_id: None,
+            };
+            match send_chat_message_live(service, rt, &pid, message, queue, notify).await {
                 Ok((flash, start)) => {
                     bridge_state.note_agent_start(&pid, &start);
                     bridge_state.mark_storage_dirty();
@@ -3677,8 +3546,14 @@ async fn handle_ui_command(
                 );
                 return;
             };
-            match queue_chat_message_live(service, rt, &pid, trimmed, frame_time, range, spot).await
-            {
+            let message = Outgoing {
+                text: trimmed,
+                frame_time,
+                range,
+                spot,
+                ..Outgoing::default()
+            };
+            match queue_chat_message_live(service, rt, &pid, message, queue, notify).await {
                 Ok((flash, maybe_start)) => {
                     if let Some(start) = maybe_start {
                         bridge_state.note_agent_start(&pid, &start);
@@ -3699,49 +3574,33 @@ async fn handle_ui_command(
             };
             let thread = match service.chat().thread_for_project(service, &pid).await {
                 Ok(Some(t)) => t,
-                _ => return,
-            };
-            let was_running = thread.state.is_alive() || service.chat().is_running(&thread.id);
-            let removed = match service
-                .chat()
-                .remove_queued(service, &thread.id, &queued_id)
-            {
-                Ok(Some(item)) => item,
-                Ok(None) => {
-                    emit_full_sync(service, bridge_state, queue, notify).await;
-                    return;
-                }
+                Ok(None) => return,
                 Err(err) => {
-                    push_event(
-                        queue,
-                        notify,
-                        LiveEvent::ErrorFlash(format!("Could not send queued message: {err}")),
-                    );
+                    let text = format!("Could not send queued message: {err}");
+                    push_event(queue, notify, LiveEvent::ErrorFlash(text));
                     return;
                 }
             };
-            match send_chat_message_live(
-                service,
-                rt,
-                &pid,
-                &removed.text,
-                removed.frame_time_secs(),
-                removed.range_secs(),
-                removed.spot,
-                was_running,
-            )
-            .await
-            {
+            let Some(item) = thread.queued.iter().find(|item| item.id == queued_id) else {
+                // It was sent or taken out already.
+                emit_full_sync(service, bridge_state, queue, notify).await;
+                return;
+            };
+            let message = Outgoing {
+                steer: thread.state.is_alive() || service.chat().is_running(&thread.id),
+                ..Outgoing::queued(item)
+            };
+            let sent = send_chat_message_live(service, rt, &pid, message, queue, notify).await;
+            let flash = match sent {
                 Ok((flash, start)) => {
                     bridge_state.note_agent_start(&pid, &start);
                     bridge_state.mark_storage_dirty();
-                    emit_full_sync(service, bridge_state, queue, notify).await;
-                    push_event(queue, notify, LiveEvent::StatusFlash(flash));
+                    LiveEvent::StatusFlash(flash)
                 }
-                Err(err) => {
-                    push_event(queue, notify, LiveEvent::ErrorFlash(err));
-                }
-            }
+                Err(err) => LiveEvent::ErrorFlash(err),
+            };
+            emit_full_sync(service, bridge_state, queue, notify).await;
+            push_event(queue, notify, flash);
         }
 
         UiCommand::RemoveQueuedChat { queued_id } => {
@@ -3782,13 +3641,13 @@ async fn handle_ui_command(
                 );
                 return;
             };
-            let res = service
-                .call(
-                    ToolVerb::Notes,
-                    json!({ "project": pid, "action": "approve_plan" }),
-                    desktop_caller(Some(pid.clone())),
-                )
-                .await;
+            let res = ask_engine(
+                service,
+                ToolVerb::Notes,
+                json!({ "project": pid, "action": "approve_plan" }),
+                Some(pid.clone()),
+            )
+            .await;
             emit_full_sync(service, bridge_state, queue, notify).await;
             match res {
                 Ok(_) => push_event(
@@ -3796,7 +3655,7 @@ async fn handle_ui_command(
                     notify,
                     LiveEvent::StatusFlash("Plan approved. Agent can build now.".to_string()),
                 ),
-                Err(err) => push_event(queue, notify, LiveEvent::ErrorFlash(err.to_string())),
+                Err(err) => push_event(queue, notify, LiveEvent::ErrorFlash(err)),
             }
         }
 
@@ -3830,10 +3689,7 @@ async fn handle_ui_command(
             if let UiCommand::RevertTurn { turn_id } = &cmd {
                 input["turn"] = json!(turn_id);
             }
-            match service
-                .call(ToolVerb::History, input, desktop_caller(Some(pid.clone())))
-                .await
-            {
+            match ask_engine(service, ToolVerb::History, input, Some(pid.clone())).await {
                 Ok(resp) => {
                     emit_full_sync(service, bridge_state, queue, notify).await;
                     let msg = resp
@@ -3863,13 +3719,13 @@ async fn handle_ui_command(
                 );
                 return;
             };
-            match service
-                .call(
-                    ToolVerb::History,
-                    json!({ "action": "redo", "project": pid }),
-                    desktop_caller(Some(pid.clone())),
-                )
-                .await
+            match ask_engine(
+                service,
+                ToolVerb::History,
+                json!({ "action": "redo", "project": pid }),
+                Some(pid.clone()),
+            )
+            .await
             {
                 Ok(resp) => {
                     emit_full_sync(service, bridge_state, queue, notify).await;
@@ -3893,13 +3749,13 @@ async fn handle_ui_command(
 
         UiCommand::ToggleHold { held } => {
             let action = if held { "hold" } else { "unhold" };
-            match service
-                .call(
-                    ToolVerb::Notes,
-                    json!({ "action": action }),
-                    desktop_caller(service.current_project().read()),
-                )
-                .await
+            match ask_engine(
+                service,
+                ToolVerb::Notes,
+                json!({ "action": action }),
+                service.current_project().read(),
+            )
+            .await
             {
                 Ok(_) => {
                     emit_full_sync(service, bridge_state, queue, notify).await;
@@ -3925,13 +3781,13 @@ async fn handle_ui_command(
         }
 
         UiCommand::HoldWithNote { note } => {
-            match service
-                .call(
-                    ToolVerb::Notes,
-                    json!({ "action": "hold", "note": note }),
-                    desktop_caller(service.current_project().read()),
-                )
-                .await
+            match ask_engine(
+                service,
+                ToolVerb::Notes,
+                json!({ "action": "hold", "note": note }),
+                service.current_project().read(),
+            )
+            .await
             {
                 Ok(_) => {
                     emit_full_sync(service, bridge_state, queue, notify).await;
@@ -3958,13 +3814,13 @@ async fn handle_ui_command(
                 );
                 return;
             };
-            match service
-                .call(
-                    ToolVerb::Notes,
-                    action.input(&pid),
-                    desktop_caller(Some(pid.clone())),
-                )
-                .await
+            match ask_engine(
+                service,
+                ToolVerb::Notes,
+                action.input(&pid),
+                Some(pid.clone()),
+            )
+            .await
             {
                 Ok(_) => {
                     emit_full_sync(service, bridge_state, queue, notify).await;
@@ -3990,17 +3846,10 @@ async fn handle_ui_command(
             let word = if used { "use" } else { "no" };
             let input =
                 json!({ "topic": "inspire", "name": format!("{word} {id}"), "project": pid });
-            match service
-                .call(ToolVerb::Library, input, desktop_caller(Some(pid.clone())))
-                .await
-            {
-                Ok(reply) if reply.ok => {
-                    emit_full_sync(service, bridge_state, queue, notify).await;
-                    push_event(queue, notify, LiveEvent::StatusFlash(reply.text));
-                }
+            match ask_engine(service, ToolVerb::Library, input, Some(pid.clone())).await {
                 Ok(reply) => {
                     emit_full_sync(service, bridge_state, queue, notify).await;
-                    push_event(queue, notify, LiveEvent::ErrorFlash(reply.text));
+                    push_event(queue, notify, LiveEvent::StatusFlash(reply.text));
                 }
                 Err(err) => {
                     emit_full_sync(service, bridge_state, queue, notify).await;
@@ -4018,116 +3867,11 @@ async fn handle_ui_command(
             quality,
             out,
         } => {
-            let Some(pid) = service.current_project().read() else {
-                push_event(
-                    queue,
-                    notify,
-                    LiveEvent::ErrorFlash("Open a project before rendering.".to_string()),
-                );
-                return;
-            };
-            let fmt = normalize_render_format(&format);
-            let qual = normalize_render_quality(&quality);
-            let mut input = json!({
-                "action": "start",
-                "project": pid,
-                "format": fmt,
-                "quality": qual,
-            });
-            if let Some(out) = out {
-                input["out"] = Value::String(out);
-            }
-            match service
-                .call(ToolVerb::Render, input, desktop_caller(Some(pid.clone())))
-                .await
-            {
-                Ok(resp) => {
-                    if let Some(id) = resp.data.pointer("/job/id").and_then(Value::as_str) {
-                        while bridge_state.asked_renders.len() >= MAX_ASKED_RENDERS {
-                            bridge_state.asked_renders.pop_front();
-                        }
-                        bridge_state.asked_renders.push_back(id.to_string());
-                    }
-                    let path = resp.data.pointer("/job/outputPath");
-                    push_event(
-                        queue,
-                        notify,
-                        LiveEvent::RenderProgress(ActiveRender {
-                            format_label: format!(
-                                "{} {}",
-                                qual_label(&qual),
-                                fmt.to_ascii_uppercase()
-                            ),
-                            project_id: pid.clone(),
-                            path: path.and_then(Value::as_str).unwrap_or("").to_string(),
-                            takes_stage: true,
-                            ..ActiveRender::default()
-                        }),
-                    );
-                    emit_full_sync(service, bridge_state, queue, notify).await;
-                    push_event(
-                        queue,
-                        notify,
-                        LiveEvent::StatusFlash(format!("Started {qual} {fmt} render.")),
-                    );
-                }
-                Err(err) => {
-                    push_event(
-                        queue,
-                        notify,
-                        LiveEvent::ErrorFlash(format!("Could not start render: {err}")),
-                    );
-                }
-            }
+            start_render(service, bridge_state, queue, notify, &format, &quality, out).await;
         }
 
-        UiCommand::CancelRender => {
-            let active_job_id = {
-                let jobs = service.render_jobs().read().await;
-                jobs.values().find_map(|j| {
-                    let st = j.get("status").and_then(Value::as_str).unwrap_or("");
-                    if matches!(st, "queued" | "running") {
-                        j.get("id").and_then(Value::as_str).map(ToString::to_string)
-                    } else {
-                        None
-                    }
-                })
-            };
-            let Some(job_id) = active_job_id else {
-                push_event(
-                    queue,
-                    notify,
-                    LiveEvent::StatusFlash("No active render job to cancel.".to_string()),
-                );
-                return;
-            };
-            match service
-                .call(
-                    ToolVerb::Render,
-                    json!({ "action": "cancel", "id": job_id }),
-                    desktop_caller(service.current_project().read()),
-                )
-                .await
-            {
-                Ok(_) => {
-                    push_event(
-                        queue,
-                        notify,
-                        LiveEvent::RenderFinished {
-                            path: None,
-                            message: "Render canceled.".to_string(),
-                        },
-                    );
-                    emit_full_sync(service, bridge_state, queue, notify).await;
-                }
-                Err(err) => {
-                    push_event(
-                        queue,
-                        notify,
-                        LiveEvent::ErrorFlash(format!("Could not cancel render: {err}")),
-                    );
-                }
-            }
+        UiCommand::CancelRender { job_id, project_id } => {
+            cancel_render(service, bridge_state, queue, notify, job_id, project_id).await;
         }
 
         UiCommand::AnswerDecision {
@@ -4197,10 +3941,7 @@ async fn handle_ui_command(
         } => {
             if let Some(pid) = service.current_project().read() {
                 let input = reaction_input(&pid, time_secs, kind, playing, scene_id.as_deref());
-                if let Err(err) = service
-                    .call(ToolVerb::Notes, input, desktop_caller(Some(pid)))
-                    .await
-                {
+                if let Err(err) = ask_engine(service, ToolVerb::Notes, input, Some(pid)).await {
                     push_event(
                         queue,
                         notify,
@@ -4222,10 +3963,7 @@ async fn handle_ui_command(
                 "quiet": true,
                 "entries": entries,
             });
-            if let Err(err) = service
-                .call(ToolVerb::Notes, input, desktop_caller(Some(project_id)))
-                .await
-            {
+            if let Err(err) = ask_engine(service, ToolVerb::Notes, input, Some(project_id)).await {
                 push_event(
                     queue,
                     notify,
@@ -4560,17 +4298,22 @@ async fn handle_ui_command(
             if clean.is_empty() {
                 return;
             }
-            let _ = service
-                .call(
-                    ToolVerb::Notes,
-                    json!({
-                        "action": "add",
-                        "project": pid,
-                        "text": format!("Swarm steer: {clean}"),
-                    }),
-                    desktop_caller(Some(pid.clone())),
-                )
-                .await;
+            let sent = ask_engine(
+                service,
+                ToolVerb::Notes,
+                json!({
+                    "action": "add",
+                    "project": pid,
+                    "text": format!("Swarm steer: {clean}"),
+                }),
+                Some(pid.clone()),
+            )
+            .await;
+            if let Err(why) = sent {
+                let text = format!("Could not send that to the swarm: {why}");
+                push_event(queue, notify, LiveEvent::ErrorFlash(text));
+                return;
+            }
             if let Some(wid) = worker_id {
                 service.swarm().update_worker_status(
                     &pid,
@@ -5164,7 +4907,7 @@ async fn retry_agent(
         emit_full_sync(service, bridge_state, queue, notify).await;
         return;
     };
-    match Box::pin(start_agent_run(service, rt, &thread, &note)).await {
+    match Box::pin(start_agent_run(service, rt, &thread, &note, queue, notify)).await {
         Ok(start) => {
             bridge_state.note_agent_start(&pid, &start);
             emit_full_sync(service, bridge_state, queue, notify).await;
@@ -5179,17 +4922,49 @@ async fn retry_agent(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// A message of the person, and what it points at.
+#[derive(Clone, Copy, Default)]
+struct Outgoing<'a> {
+    text: &'a str,
+    frame_time: Option<f64>,
+    range: Option<(f64, f64)>,
+    spot: Option<(i64, i64)>,
+    /// For the turn that runs now, not after it.
+    steer: bool,
+    /// Its id when it waited in the chat's queue. It leaves the queue only once it is saved in
+    /// the chat, so a message that could not be sent still waits there.
+    queued_id: Option<&'a str>,
+}
+
+impl<'a> Outgoing<'a> {
+    fn queued(item: &'a QueuedMessage) -> Self {
+        Self {
+            text: &item.text,
+            frame_time: item.frame_time_secs(),
+            range: item.range_secs(),
+            spot: item.spot,
+            steer: false,
+            queued_id: Some(&item.id),
+        }
+    }
+}
+
 async fn send_chat_message_live(
     service: &AgentService,
     rt: &tokio::runtime::Handle,
     project_id: &str,
-    text: &str,
-    frame_time: Option<f64>,
-    range: Option<(f64, f64)>,
-    spot: Option<(i64, i64)>,
-    steer: bool,
+    message: Outgoing<'_>,
+    queue: &Arc<Mutex<VecDeque<LiveEvent>>>,
+    notify: &broadcast::Sender<()>,
 ) -> Result<(String, AgentStart), String> {
+    let Outgoing {
+        text,
+        frame_time,
+        range,
+        spot,
+        steer,
+        queued_id,
+    } = message;
     // A pointed range starts where the note's time is.
     let frame_time = range.map(|(start, _)| start).or(frame_time);
     // A spot clicked on the frame: the note points at that 1x1 area of the scene.
@@ -5212,12 +4987,7 @@ async fn send_chat_message_live(
             note["area"] = area.clone();
             note["point"] = json!({ "x": x, "y": y });
         }
-        let added = service
-            .call(
-                ToolVerb::Notes,
-                note,
-                desktop_caller(Some(project_id.to_string())),
-            )
+        let added = ask_engine(service, ToolVerb::Notes, note, Some(project_id.to_string()))
             .await
             .map_err(|e| format!("Could not save frame note: {e}"))?;
         note_id = added
@@ -5240,6 +5010,10 @@ async fn send_chat_message_live(
             .map_err(|e| format!("Could not create chat thread: {e}"))?,
         Err(err) => return Err(format!("Could not load chat thread: {err}")),
     };
+
+    if queued_id.is_some_and(|id| !thread.queued.iter().any(|item| item.id == id)) {
+        return Err("That message was already sent.".to_string());
+    }
 
     let display_text = match (range, frame_time) {
         (Some((start, end)), _) => format!("[from {start:.1} to {end:.1} s] {text}"),
@@ -5269,6 +5043,10 @@ async fn send_chat_message_live(
         .chat()
         .append_user_message_at_rev(service, &thread.id, &display_text, project_rev)
         .map_err(|e| format!("Could not save chat message: {e}"))?;
+    if let Some(queued_id) = queued_id {
+        let taken = service.chat().remove_queued(service, &thread.id, queued_id);
+        taken.map_err(|e| format!("Could not take the message out of the queue: {e}"))?;
+    }
 
     // 3. Enqueue an inbox message so any connected external MCP/CLI agent sees it immediately.
     let inbox_text = match spot {
@@ -5309,7 +5087,7 @@ async fn send_chat_message_live(
     } else {
         display_text
     };
-    let start = start_agent_run(service, rt, &thread, &prompt).await?;
+    let start = start_agent_run(service, rt, &thread, &prompt, queue, notify).await?;
     let flash = match (&start, frame_time, steer) {
         (AgentStart::Started(label), _, true) => format!("Steering {label} now."),
         (AgentStart::Started(label), _, false) => format!("Sent to {label}."),
@@ -5327,10 +5105,9 @@ async fn queue_chat_message_live(
     service: &AgentService,
     rt: &tokio::runtime::Handle,
     project_id: &str,
-    text: &str,
-    frame_time: Option<f64>,
-    range: Option<(f64, f64)>,
-    spot: Option<(i64, i64)>,
+    message: Outgoing<'_>,
+    queue: &Arc<Mutex<VecDeque<LiveEvent>>>,
+    notify: &broadcast::Sender<()>,
 ) -> Result<(String, Option<AgentStart>), String> {
     let settings = service.dashboard_state().settings();
     let provider = ProviderKind::parse(&settings.agents.app).unwrap_or(ProviderKind::ClaudeCode);
@@ -5351,15 +5128,20 @@ async fn queue_chat_message_live(
     let agent_busy =
         thread.state.is_alive() || service.chat().is_running(&thread.id) || crew_working;
     if !agent_busy {
-        let (flash, start) = send_chat_message_live(
-            service, rt, project_id, text, frame_time, range, spot, false,
-        )
-        .await?;
+        let (flash, start) =
+            send_chat_message_live(service, rt, project_id, message, queue, notify).await?;
         return Ok((flash, Some(start)));
     }
     service
         .chat()
-        .enqueue_message(service, &thread.id, text, frame_time, range, spot)
+        .enqueue_message(
+            service,
+            &thread.id,
+            message.text,
+            message.frame_time,
+            message.range,
+            message.spot,
+        )
         .map_err(|e| format!("Could not queue message: {e}"))?;
     Ok(("Queued for after this turn.".to_string(), None))
 }
@@ -5383,6 +5165,8 @@ fn start_agent_run<'a>(
     rt: &'a tokio::runtime::Handle,
     thread: &'a kino_agent::chat::ChatThread,
     prompt: &'a str,
+    queue: &'a Arc<Mutex<VecDeque<LiveEvent>>>,
+    notify: &'a broadcast::Sender<()>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<AgentStart, String>> + Send + 'a>> {
     Box::pin(async move {
         if service.config().no_outside || kino_platform::is_outside_blocked() {
@@ -5451,6 +5235,7 @@ fn start_agent_run<'a>(
 
         let svc_bg = service.clone();
         let rt_bg = rt.clone();
+        let (queue_bg, notify_bg) = (Arc::clone(queue), notify.clone());
         let thread_id = thread.id.clone();
         let project_id = thread.project_id.clone();
         let prompt_owned = prompt.to_string();
@@ -5519,30 +5304,29 @@ fn start_agent_run<'a>(
                 && !svc_bg.chat().is_running(&thread_id)
                 && let Ok(Some(thread)) = svc_bg.chat().load_thread(&thread_id)
             {
-                let _ = start_agent_run(&svc_bg, &rt_bg, &thread, &missed.join("\n\n")).await;
+                let missed = missed.join("\n\n");
+                let again =
+                    start_agent_run(&svc_bg, &rt_bg, &thread, &missed, &queue_bg, &notify_bg).await;
+                if let Err(why) = again {
+                    push_event(&queue_bg, &notify_bg, LiveEvent::ErrorFlash(why));
+                }
                 return;
             }
             // Auto-drain the next queued prompt only after a clean, uncancelled completion.
             if ended_cleanly
                 && let Some(pid) = project_id
                 && !svc_bg.chat().is_running(&thread_id)
-                && matches!(
-                    svc_bg.chat().load_thread(&thread_id),
-                    Ok(Some(ref t)) if t.state == ChatRunState::Ended
-                )
-                && let Ok(Some(next)) = svc_bg.chat().take_next_queued(&svc_bg, &thread_id)
+                && let Ok(Some(thread)) = svc_bg.chat().load_thread(&thread_id)
+                && thread.state == ChatRunState::Ended
+                && let Some(next) = thread.queued.first()
             {
-                let _ = send_chat_message_live(
-                    &svc_bg,
-                    &rt_bg,
-                    &pid,
-                    &next.text,
-                    next.frame_time_secs(),
-                    next.range_secs(),
-                    next.spot,
-                    false,
-                )
-                .await;
+                let next = Outgoing::queued(next);
+                let sent =
+                    send_chat_message_live(&svc_bg, &rt_bg, &pid, next, &queue_bg, &notify_bg)
+                        .await;
+                if let Err(why) = sent {
+                    push_event(&queue_bg, &notify_bg, LiveEvent::ErrorFlash(why));
+                }
             }
         });
         Ok(AgentStart::Started(target_provider.label().to_string()))
@@ -5646,13 +5430,13 @@ async fn rewind_chat_live(
             .flatten()
             .map(|e| e.revision);
         if current_rev != Some(target_rev)
-            && let Err(err) = service
-                .call(
-                    ToolVerb::History,
-                    json!({ "action": "restore", "project": pid, "rev": target_rev }),
-                    desktop_caller(Some(pid.clone())),
-                )
-                .await
+            && let Err(err) = ask_engine(
+                service,
+                ToolVerb::History,
+                json!({ "action": "restore", "project": pid, "rev": target_rev }),
+                Some(pid.clone()),
+            )
+            .await
         {
             push_event(
                 queue,
@@ -5806,7 +5590,6 @@ async fn answer_decision_live(
             "note": note_str,
         })
     };
-    let caller = || desktop_caller(Some(pid.to_string()));
 
     match kind {
         DecisionKind::Stop => {
@@ -5870,10 +5653,14 @@ async fn answer_decision_live(
             {
                 return Err(AnswerError::Stale);
             }
-            service
-                .call(ToolVerb::Notes, decide(&target.item_id, yes), caller())
-                .await
-                .map_err(|e| failed("Answer stop", &e))?;
+            ask_engine(
+                service,
+                ToolVerb::Notes,
+                decide(&target.item_id, yes),
+                Some(pid.to_string()),
+            )
+            .await
+            .map_err(|e| failed("Answer stop", &e))?;
             Ok(done.to_string())
         }
 
@@ -5887,8 +5674,7 @@ async fn answer_decision_live(
             let always = yes && always;
             let mut answer = decide(&target.item_id, yes);
             answer["always"] = json!(always);
-            service
-                .call(ToolVerb::Notes, answer, caller())
+            ask_engine(service, ToolVerb::Notes, answer, Some(pid.to_string()))
                 .await
                 .map_err(|e| failed("Answer approval", &e))?;
             let done = match (yes, always) {
@@ -5947,8 +5733,7 @@ async fn answer_decision_live(
             if !note_str.is_empty() {
                 input["note"] = json!(note_str);
             }
-            service
-                .call(ToolVerb::Notes, input, caller())
+            ask_engine(service, ToolVerb::Notes, input, Some(pid.to_string()))
                 .await
                 .map_err(|e| failed("Send pick", &e))?;
             Ok(done)
@@ -5961,19 +5746,19 @@ async fn answer_decision_live(
                 (None, None | Some(false)) => ("same", "Marked both takes equal."),
                 _ => return Err(unclear()),
             };
-            service
-                .call(
-                    ToolVerb::Notes,
-                    json!({
-                        "action": "judge",
-                        "project": pid,
-                        "winner": winner,
-                        "note": note_str,
-                    }),
-                    caller(),
-                )
-                .await
-                .map_err(|e| failed("Record comparison verdict", &e))?;
+            ask_engine(
+                service,
+                ToolVerb::Notes,
+                json!({
+                    "action": "judge",
+                    "project": pid,
+                    "winner": winner,
+                    "note": note_str,
+                }),
+                Some(pid.to_string()),
+            )
+            .await
+            .map_err(|e| failed("Record comparison verdict", &e))?;
             Ok(done.to_string())
         }
     }
@@ -6428,11 +6213,6 @@ async fn build_workspace_snapshot_inner(
     let selected_agent_app = ProviderKind::parse(&dash_settings.agents.app)
         .map(|p| p.label().to_string())
         .unwrap_or_else(|| "Claude Code".to_string());
-    let export_encoder = match dash_settings.exports.video_encoder {
-        VideoEncoder::Auto | VideoEncoder::Videotoolbox => "Apple hardware".to_string(),
-        VideoEncoder::Software => "Software (CPU)".to_string(),
-        other => format!("{other:?}"),
-    };
     let export_preset = format!(
         "{} {} ({})",
         match dash_settings.exports.video_quality {
@@ -6521,7 +6301,6 @@ async fn build_workspace_snapshot_inner(
         stop_on_color: stop_enabled("checkpoint-color"),
         stop_on_sound: stop_enabled("checkpoint-sound"),
         selected_agent_app,
-        export_encoder,
         export_preset,
         synced_settings,
         approval_mode: dash_settings.approval_mode,
@@ -7990,12 +7769,16 @@ async fn project_renders(
                 project_id: project_id.to_string(),
                 path: event_words(job, "outputPath"),
                 takes_stage: quality == "final" || asked.contains(&id),
+                job_id: id,
                 ..ActiveRender::default()
             };
-            if let Some(now) = kino_agent::render::running_progress(&id) {
+            if let Some(now) = kino_agent::render::running_progress(&render.job_id) {
                 render.set_frames(now.completed as u64, now.total as u64, now.eta_seconds);
             }
-            active = Some(render);
+            // The one that has the timeline's place is the one shown.
+            if active.as_ref().is_none_or(|shown| !shown.takes_stage) {
+                active = Some(render);
+            }
             continue;
         }
         let output_path = job
@@ -8884,6 +8667,12 @@ fn apply_ui_settings_to_schema(ui: &SettingsState, dst: &mut kino_schema::Dashbo
     }
 }
 
+/// Whether the tool the renderer would run is there: `media_tool` also knows the app's own copy
+/// and Homebrew's folders, which an app opened from Finder has not on its PATH.
+fn media_tool_ready(name: &str) -> bool {
+    command_exists_in_path(&kino_schema::tools::media_tool(name).to_string_lossy())
+}
+
 fn command_exists_in_path(bin: &str) -> bool {
     let Some(path_var) = std::env::var_os("PATH") else {
         return false;
@@ -8942,31 +8731,46 @@ async fn install_curated_stage_pack(
     if !kino_schema::is_valid_stage_id(id) {
         return Err("Invalid curated pack id.".to_string());
     }
-    let origin = runtime_origin(data_dir);
-    let url = format!("{origin}/api/stage-themes/install-pack");
-    let output = tokio::process::Command::new("curl")
+    let failed = |why: &str| {
+        format!(
+            "Could not download \"{id}\" right now ({why}). You can also install a local pack folder."
+        )
+    };
+    let Some(server) = read_runtime_file(&data_dir.join("runtime.json")) else {
+        return Err(failed("kino's local server is not running"));
+    };
+    let mut curl = tokio::process::Command::new("curl")
         .args([
-            "-fsSL",
-            "-X",
-            "POST",
-            "-H",
-            "Content-Type: application/json",
-            "-d",
-            &json!({ "repo": repo, "path": subpath }).to_string(),
-            &url,
+            "-sSL",
+            "--fail-with-body",
+            "--noproxy",
+            "*",
+            "--config",
+            "-",
         ])
-        .output()
-        .await
-        .map_err(|e| format!("Could not run installer: {e}"))?;
-    if output.status.success() {
-        Ok(id.to_string())
-    } else {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        Err(format!(
-            "Could not download \"{id}\" right now ({}). You can also install a local pack folder.",
-            stderr.trim()
-        ))
+        .args(["-H", "Content-Type: application/json", "-d"])
+        .arg(json!({ "id": id, "repo": repo, "path": subpath }).to_string())
+        .arg(format!("{}/api/stage-themes/install-pack", server.origin))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| failed(&e.to_string()))?;
+    // The owner's key goes in through curl's input: other programs can read a command line.
+    if let Some(mut input) = curl.stdin.take() {
+        let key = format!("header = \"x-kino-owner: {}\"\n", server.owner_token);
+        let sent = input.write_all(key.as_bytes()).await;
+        sent.map_err(|e| failed(&e.to_string()))?;
     }
+    let output = curl.wait_with_output().await;
+    let output = output.map_err(|e| failed(&e.to_string()))?;
+    if output.status.success() {
+        return Ok(id.to_string());
+    }
+    let answer: Option<Value> = serde_json::from_slice(&output.stdout).ok();
+    let said = answer.as_ref().and_then(|answer| answer["error"].as_str());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    Err(failed(said.unwrap_or(stderr.trim())))
 }
 
 fn clear_cache_target(data_dir: &Path, target: &str) -> (usize, u64) {
@@ -9451,40 +9255,49 @@ fn format_bytes(bytes: u64) -> String {
 }
 
 #[cfg(test)]
+mod command_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_failed_render_leaves_a_card_with_its_reason() {
+    #[tokio::test]
+    async fn a_failed_render_leaves_a_card_with_its_reason() {
         use crate::state::RenderFailReason;
         let queue = Arc::new(Mutex::new(VecDeque::new()));
         let (notify, _keep) = broadcast::channel(4);
-        let reason = |error: &str| {
+        let reason = async |error: &str| {
             let event = json!({ "type": "render_failed", "projectId": "p1", "error": error });
-            forward_render_event(&event, &RenderJobs::default(), &queue, &notify);
+            forward_render_event(&event, &renders::RenderJobs::default(), &queue, &notify).await;
             match queue.lock().expect("queue").pop_back() {
-                Some(LiveEvent::RenderFailed(card)) if card.project_id == "p1" => card.reason,
+                Some(LiveEvent::RenderEnded {
+                    project_id,
+                    outcome: RenderOutcome::Failed(card),
+                }) if project_id == "p1" && card.project_id == "p1" => card.reason,
                 other => panic!("no failed card: {other:?}"),
             }
         };
         let full = "write /x.mp4: No space left on device (os error 28)";
-        assert_eq!(reason(full), RenderFailReason::DiskFull);
-        assert_eq!(reason("the encoder stopped early"), RenderFailReason::Other);
+        assert_eq!(reason(full).await, RenderFailReason::DiskFull);
+        assert_eq!(
+            reason("the encoder stopped early").await,
+            RenderFailReason::Other
+        );
     }
 
     #[tokio::test]
     async fn an_export_is_followed_while_its_film_is_still_being_checked() {
         let (queue, (notify, _keep)) = (Arc::default(), broadcast::channel(4));
-        let jobs = RenderJobs::default();
+        let jobs = renders::RenderJobs::default();
         let set = |status: &str| (String::from("R-check"), json!({ "status": status }));
         jobs.write().await.extend([set("queued")]);
         let event = json!({ "type": "render_queued", "jobId": "R-check", "projectId": "p1" });
-        forward_render_event(&event, &jobs, &queue, &notify);
+        forward_render_event(&event, &jobs, &queue, &notify).await;
         // The follower holds the jobs for as long as it runs.
-        tokio::time::sleep(RENDER_FOLLOW_EVERY + RENDER_FOLLOW_EVERY / 2).await;
+        tokio::time::sleep(renders::RENDER_FOLLOW_EVERY * 3 / 2).await;
         assert_eq!(Arc::strong_count(&jobs), 2, "nothing is drawn yet");
         jobs.write().await.extend([set("completed")]);
-        tokio::time::sleep(RENDER_FOLLOW_EVERY).await;
+        tokio::time::sleep(renders::RENDER_FOLLOW_EVERY).await;
         assert_eq!(Arc::strong_count(&jobs), 1);
     }
 
@@ -9507,12 +9320,12 @@ mod tests {
 
     fn assert_send_sync_clone<T: Send + Sync + Clone>() {}
 
-    struct TempDir {
-        path: PathBuf,
+    pub(super) struct TempDir {
+        pub(super) path: PathBuf,
     }
 
     impl TempDir {
-        fn new(tag: &str) -> Self {
+        pub(super) fn new(tag: &str) -> Self {
             let nanos = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.as_nanos())
@@ -10473,7 +10286,6 @@ mod tests {
             stop_on_color: false,
             stop_on_sound: false,
             selected_agent_app: "Claude Code".to_string(),
-            export_encoder: "auto".to_string(),
             export_preset: "Standard MP4 (1080p)".to_string(),
             synced_settings: state.settings.clone(),
             approval_mode: ApprovalMode::Ask,

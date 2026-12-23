@@ -1518,14 +1518,10 @@ impl KinoWorkspaceView {
                     total,
                     secs_left,
                 } => self.take_render_frames(&project_id, done, total, secs_left),
-                LiveEvent::RenderFinished { path: _, message } => {
-                    self.film.watched = self.saving_render().is_some();
-                    self.state.voice.active_render = None;
-                    self.state.render_failed = None;
-                    self.state.status_flash = Some(message);
-                }
-                LiveEvent::RenderDone(card) => self.show_render_done(card, cx),
-                LiveEvent::RenderFailed(card) => self.state.render_failed = Some(card),
+                LiveEvent::RenderEnded {
+                    project_id,
+                    outcome,
+                } => self.take_render_end(&project_id, outcome, cx),
                 LiveEvent::ErrorFlash(msg) => {
                     self.state.status_flash = Some(msg);
                 }
@@ -4674,9 +4670,7 @@ impl KinoWorkspaceView {
                 self.state.voice.inline_confirm_prompt = None;
             }
             StageEvent::CancelRender => {
-                self.state.voice.active_render = None;
-                self.state.status_flash = Some("Stopped saving.".to_string());
-                self.send_bridge_cmd(UiCommand::CancelRender);
+                self.stop_saving();
             }
             StageEvent::PlayFromStart => self.play_from_start(cx),
             StageEvent::FullScreen => self.state.stage_maximized = true,
@@ -6040,10 +6034,7 @@ impl KinoWorkspaceView {
                 );
             }
             "cancel" => {
-                if self.state.voice.active_render.take().is_some() {
-                    self.state.status_flash = Some("Stopped saving.".to_string());
-                    self.send_bridge_cmd(UiCommand::CancelRender);
-                } else {
+                if !self.stop_saving() {
                     self.state.status_flash = Some("No export is running now.".to_string());
                 }
             }
@@ -6585,11 +6576,7 @@ impl KinoWorkspaceView {
         if !self.video_on_screen() {
             return;
         }
-        if self.state.voice.active_render.is_some() {
-            self.state.voice.active_render = None;
-            self.state.status_flash = Some("Render canceled.".to_string());
-            self.send_bridge_cmd(UiCommand::CancelRender);
-        } else {
+        if !self.stop_saving() {
             let label = self.state.settings.export_preset.clone();
             let (format, quality) = parse_export_choice(&label);
             self.begin_render(label, format, quality);

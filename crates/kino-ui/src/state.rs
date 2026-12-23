@@ -842,6 +842,9 @@ pub struct ActiveRender {
     /// the timeline's place. An agent's own draft leaves the timeline alone.
     #[serde(default)]
     pub takes_stage: bool,
+    /// The engine's id of it; empty until the engine took it.
+    #[serde(default)]
+    pub job_id: String,
 }
 
 impl ActiveRender {
