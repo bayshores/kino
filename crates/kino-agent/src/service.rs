@@ -554,7 +554,7 @@ pub async fn dispatch(
                     if crate::note::is_unread(note)
                         && read_notes.iter().any(|n| n.eq_ignore_ascii_case(id))
                     {
-                        note["status"] = json!("seen");
+                        note["status"] = json!(crate::note::NoteStatus::Seen);
                     }
                 }
                 std::mem::take(&mut draft.inbox)

@@ -26,8 +26,10 @@ use crate::check_facts;
 use crate::look::attach_pictures;
 use crate::look_plan::sec;
 use crate::motion_trace::motion_look_text;
+use crate::note::{Note, NoteStatus};
 use crate::refs::{assign_codes, code_of, ref_name};
 use crate::stage_media::StageMedia;
+use crate::stops::StopStatus;
 use crate::types::{AgentError, ToolResponse};
 use crate::viewer::{
     BAR_FORM, BAR_PROBLEM, FINAL_CALL, PacketLook, VIEWER_TILE, anchor_lines, bar_cut, bar_of,
@@ -491,7 +493,7 @@ fn person_call(state: &AgentState, scene_id: &str, rev: u64) -> Option<(u64, boo
     if stop["answer"]["read_as"] == crate::stop_answer::NO_PERSON {
         return None;
     }
-    (stop["status"] == "answered").then(|| {
+    (StopStatus::of(stop) == Some(StopStatus::Answered)).then(|| {
         (
             stop["rev"].as_u64().unwrap_or(0),
             stop["answer"]["read_as"] == "redo",
@@ -984,7 +986,7 @@ pub(crate) async fn look_critique(look: PacketLook<'_>) -> Result<ToolResponse, 
         let open: Vec<&Value> = state
             .notes
             .iter()
-            .filter(|n| n["status"] != "resolved")
+            .filter(|n| Note::read(n).is_none_or(|n| n.status != NoteStatus::Resolved))
             .collect();
         open[open.len().saturating_sub(12)..].to_vec()
     };

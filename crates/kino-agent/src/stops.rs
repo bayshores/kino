@@ -108,6 +108,18 @@ impl StopStatus {
     }
 }
 
+/// True for a saved round that waits for the person, a critique round too.
+pub fn is_waiting(round: &Value) -> bool {
+    StopStatus::of(round).is_some_and(StopStatus::is_open)
+}
+
+/// How a round's answer was read: an older kino's answer object, or this app's flat `readAs`.
+pub(crate) fn read_of(round: &Value) -> Option<&str> {
+    round["answer"]["read_as"]
+        .as_str()
+        .or_else(|| round["readAs"].as_str())
+}
+
 /// True for a saved round nobody answered yet: one that waits, or an older kino's open stop.
 pub fn is_unanswered(round: &Value) -> bool {
     matches!(
@@ -132,7 +144,7 @@ pub(crate) fn unseen_stops(state: &AgentState) -> Vec<String> {
                 .iter()
                 .rev()
                 .find(|round| round["kind"] == *kind)?;
-            (round["status"] == NO_PERSON_STATUS)
+            (StopStatus::of(round) == Some(StopStatus::NoPerson))
                 .then(|| format!("{kind} ({})", round["id"].as_str().unwrap_or("")))
         })
         .collect()
@@ -219,20 +231,13 @@ pub fn parse_stops(state: &AgentState) -> Vec<StopRecord> {
         .collect()
 }
 
-/// Return the currently waiting stop on `state`, if any.
+/// The stop that waits for the person and holds the agent: every edit and render waits with it
+/// (`check_write_gate`). A critique round is not one: its question is asked in the chat.
 pub fn waiting_stop(state: &AgentState) -> Option<StopRecord> {
     parse_stops(state)
         .into_iter()
         .rev()
         .find(|s| s.status.is_open())
-}
-
-/// Return all open (waiting) stops in chronological order.
-pub fn open_stops(state: &AgentState) -> Vec<StopRecord> {
-    parse_stops(state)
-        .into_iter()
-        .filter(|s| s.status.is_open())
-        .collect()
 }
 
 /// Open a new waiting checkpoint stop on `state` and return the created record.
@@ -397,10 +402,7 @@ pub(crate) fn settle_waiting(
     rev: u64,
     work: Option<&str>,
 ) -> Option<Value> {
-    let index = state
-        .stops
-        .iter()
-        .rposition(|round| round["status"] == "waiting")?;
+    let index = state.stops.iter().rposition(is_waiting)?;
     let round = state.stops[index].clone();
     let kind = round["kind"].as_str().unwrap_or("").to_string();
     let (skip_under, allowed, by) = stop_rule(state, settings, &kind);

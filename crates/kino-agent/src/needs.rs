@@ -595,26 +595,24 @@ pub(crate) fn needs_call(treatments: Option<&Value>, subject: bool) -> Value {
 }
 
 /// The check-material step of a briefed video (the original's "check material: notes needs"): the
-/// video has footage or speech in a shown scene, its material was never checked and no `needs`
-/// waiver skips it. The step that asks for a software video's real screen is not ported.
+/// video has footage or speech in a shown scene no `needs` waiver skips, and its material was
+/// never checked. The step that asks for a software video's real screen is not ported.
 pub(crate) fn material_step(
     state: &AgentState,
     doc: &kino_schema::Document,
     has_speech: impl Fn(&kino_schema::Scene) -> bool,
 ) -> Option<(String, Value)> {
-    let waived = doc
-        .check_waivers
-        .iter()
-        .flatten()
-        .any(|waiver| waiver.code == NEEDS_WAIVER);
     let checked = state
         .extra
         .get("needs")
         .is_some_and(|needs| crate::brief_save::truthy(&needs["checked"]));
-    if waived || checked {
+    if checked {
         return None;
     }
-    let storied = doc.scenes.iter().filter(|s| !s.is_component).any(|scene| {
+    let asked = |scene: &&kino_schema::Scene| {
+        !scene.is_component && !crate::final_gates::waived(doc, NEEDS_WAIVER, scene)
+    };
+    let storied = doc.scenes.iter().filter(asked).any(|scene| {
         scene
             .layers
             .iter()
@@ -638,6 +636,24 @@ mod call_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_waiver_on_one_scene_leaves_the_material_of_the_others_to_check() {
+        let mut doc = kino_schema::create_document();
+        let clip = kino_schema::create_layer(kino_schema::LayerType::Video);
+        doc.scenes[0].layers.push(clip);
+        let mut other = doc.scenes[0].clone();
+        other.id = "s-other".to_string();
+        doc.scenes.push(other);
+        let first = doc.scenes[0].id.clone();
+        let mut asked = |target: &str| {
+            let waiver = json!([{ "code": NEEDS_WAIVER, "target": target, "reason": "fine" }]);
+            doc.check_waivers = serde_json::from_value(waiver).expect("waiver");
+            material_step(&AgentState::default(), &doc, |_| false).is_some()
+        };
+        assert!(asked(&first), "the other scene's material is still open");
+        assert!(!asked("*"));
+    }
 
     #[test]
     fn the_material_call_asks_for_the_picks_who_or_which_clip_shows_its_turn() {

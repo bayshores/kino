@@ -3076,6 +3076,34 @@ fn versus_seen(state: &AgentState, rev: u64) -> bool {
         .is_some_and(|seen| rev >= seen && rev - seen <= VIEWER_RECENT)
 }
 
+/// What a final render of one scene still waits for about its references.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ReferenceWait {
+    /// A scene of 5 s or more, and none is saved.
+    NoneSaved,
+    /// The video was built before any was saved or studied, and one saved now does not count: the
+    /// waiver call.
+    BuiltBefore(Value),
+}
+
+/// The one answer to what `scene` waits for: the render refuses by it (`reference_refusal`), and
+/// `final_gates` lists it. A `reference` waiver on the scene or on everything lets it go.
+pub(crate) fn reference_wait(
+    state: &AgentState,
+    doc: &Document,
+    scene: &Scene,
+) -> Option<ReferenceWait> {
+    let none_saved = saved_refs(state).saved.is_empty();
+    if crate::final_gates::waived(doc, REFERENCE_WAIVER, scene)
+        || (none_saved && scene.duration < REFERENCE_SKIP_UNDER)
+    {
+        return None;
+    }
+    built_before_references(state)
+        .map(ReferenceWait::BuiltBefore)
+        .or(none_saved.then_some(ReferenceWait::NoneSaved))
+}
+
 /// The reference gate's rules the project's own state answers, without a look: no saved
 /// references, or references saved after the edit was built. None when they are met or skipped.
 pub(crate) fn reference_refusal(
@@ -3089,13 +3117,8 @@ pub(crate) fn reference_refusal(
     if references_skipped(caller, doc, scene, still, duration) {
         return None;
     }
-    let late = built_before_references(state);
-    if saved_refs(state).saved.is_empty() {
-        if scene.duration < REFERENCE_SKIP_UNDER {
-            return None;
-        }
-        if late.is_none() {
-            return Some(ToolResponse::error(
+    match reference_wait(state, doc, scene)? {
+        ReferenceWait::NoneSaved => Some(ToolResponse::error(
             "reference_needed",
             format!(
                 "No saved reference edits: a final render needs {REFERENCES_WANTED}+ reference edits like this one, saved and studied, so the video is held to something finished."
@@ -3103,28 +3126,26 @@ pub(crate) fn reference_refusal(
         )
         .with_next(format!(
             "library {{topic:\"inspire\", search:\"{DEFAULT_SEARCH}\"}}, then library {{topic:\"inspire\", name:\"save yt:<id>\", take:\"<what this edit takes from it>\"}}; save {REFERENCES_WANTED}, study their strips, then render final again. {SKIP_REFERENCES}"
-        )));
+        ))),
+        // A briefed video: only references saved before its first build, or studied before it,
+        // held the edit to something finished. Ones saved afterwards to pass do not count.
+        ReferenceWait::BuiltBefore(call) => {
+            let first = &state.extra["firstBuild"];
+            let mut refused = ToolResponse::error(
+                "reference_needed",
+                format!(
+                    "This edit was built without references: none was saved or studied before the first build (rev {}), and one saved now does not count.",
+                    first["rev"]
+                ),
+            )
+            .with_next(format!(
+                "{} (say it in your last message too). A draft render is allowed now.",
+                crate::brief_save::call_text(&call)
+            ));
+            refused.data["nextCall"] = call;
+            Some(refused)
         }
     }
-    // A briefed video: only references saved before its first build, or studied before it, held
-    // the edit to something finished. Ones saved afterwards to pass this gate do not count.
-    if let Some(call) = late {
-        let first = &state.extra["firstBuild"];
-        let mut refused = ToolResponse::error(
-            "reference_needed",
-            format!(
-                "This edit was built without references: none was saved or studied before the first build (rev {}), and one saved now does not count.",
-                first["rev"]
-            ),
-        )
-        .with_next(format!(
-            "{} (say it in your last message too). A draft render is allowed now.",
-            crate::brief_save::call_text(&call)
-        ));
-        refused.data["nextCall"] = call;
-        return Some(refused);
-    }
-    None
 }
 
 const SKIP_REFERENCES: &str = "A deliberate skip: edit waive_check {code:\"reference\", target:\"*\", reason}. A draft render is allowed now.";
@@ -3140,9 +3161,7 @@ fn references_skipped(
     caller.channel == "desktop"
         || still
         || duration.is_some_and(|d| d < scene.duration - 0.01)
-        || doc.check_waivers.iter().flatten().any(|waiver| {
-            waiver.code == REFERENCE_WAIVER && (waiver.target == "*" || waiver.target == scene.id)
-        })
+        || crate::final_gates::waived(doc, REFERENCE_WAIVER, scene)
 }
 
 /// The final render's reference gate, run last as the original does: no saved reference on a

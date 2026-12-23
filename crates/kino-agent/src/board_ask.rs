@@ -29,6 +29,7 @@ use crate::AgentService;
 use crate::board_look::{Measures, clip, is_unplanned_shot, num, plural, sec};
 use crate::drawn_film::{DrawnFilm, Program};
 use crate::refusal::Refusal;
+use crate::stops::{StopStatus, read_of};
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
 // Shots in one ask, unless the person asks for all of them.
@@ -235,12 +236,6 @@ pub(crate) struct Redone {
     pub music: bool,
 }
 
-fn read_of(round: &Value) -> Option<&str> {
-    round["answer"]["read_as"]
-        .as_str()
-        .or_else(|| round["readAs"].as_str())
-}
-
 /// The video's frame: the main scene's size.
 fn frame_of(doc: &Document) -> (f64, f64) {
     doc.scenes
@@ -254,14 +249,12 @@ fn frame_of(doc: &Document) -> (f64, f64) {
 /// answer.read_as and answer.named), what changed since the board it showed; else None.
 pub(crate) fn redone_since(state: &AgentState, doc: &Document) -> Option<Redone> {
     let board = doc.board.as_ref()?;
-    let previous = state
-        .stops
-        .iter()
-        .rev()
-        .find(|round| round["kind"] == "board" && round["status"] != "lapsed")?;
+    let previous = state.stops.iter().rev().find(|round| {
+        round["kind"] == "board" && StopStatus::of(round) != Some(StopStatus::Lapsed)
+    })?;
     let answered_status = matches!(
-        previous["status"].as_str(),
-        Some("answered" | "rejected" | "approved_with_notes")
+        StopStatus::of(previous),
+        Some(StopStatus::Answered | StopStatus::Rejected | StopStatus::ApprovedWithNotes)
     );
     let id = previous["id"].as_str()?;
     let answered = state.extra.get("boardAnswered")?;
@@ -1841,11 +1834,7 @@ pub(crate) fn checkpoint_step(
         ));
     }
     let facts = Facts::of(doc);
-    if let Some(index) = state
-        .stops
-        .iter()
-        .rposition(|round| round["status"] == "waiting")
-    {
+    if let Some(index) = state.stops.iter().rposition(crate::stops::is_waiting) {
         // A storyboard asked again while it waits carries this revision's style frame.
         if state.stops[index]["kind"] == "board"
             && let Some(frame) = given.style_frame
