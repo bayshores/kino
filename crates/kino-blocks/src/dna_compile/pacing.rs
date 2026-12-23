@@ -1,6 +1,7 @@
 //! Where the cuts fall: the acts laid over the music, the beat grid and the shot lengths.
 
 use super::*;
+use crate::footage_plan::plan::END_CARD;
 
 pub(super) fn default_acts() -> Vec<ActDna> {
     vec![
@@ -194,6 +195,8 @@ pub(super) struct RawSlot {
     pub(super) end_s: f64,
     pub(super) act_role: ActRole,
     pub(super) motion_energy: f32,
+    /// The spoken line this shot carries, by its place in the lines.
+    pub(super) line: Option<usize>,
 }
 
 pub(super) fn nearest_beat(target: f64, beats: &[f64], max_pull: f64) -> Option<f64> {
@@ -238,6 +241,7 @@ pub(super) fn build_pacing_slots(
                     end_s: act.end_s,
                     act_role: act.role,
                     motion_energy: act.motion_energy,
+                    line: None,
                 });
                 cursor = act.end_s;
                 break;
@@ -267,22 +271,18 @@ pub(super) fn build_pacing_slots(
                 end_s: next_cut,
                 act_role: act.role,
                 motion_energy: act.motion_energy,
+                line: None,
             });
             cursor = next_cut;
             step_idx += 1;
-            if slots.len() >= 28 {
-                if let Some(last) = slots.last_mut() {
-                    last.end_s = duration_s;
-                }
-                break;
-            }
         }
-        if cursor < act.end_s - 0.05 && slots.len() < 28 {
+        if cursor < act.end_s - 0.05 {
             slots.push(RawSlot {
                 start_s: cursor,
                 end_s: act.end_s,
                 act_role: act.role,
                 motion_energy: act.motion_energy,
+                line: None,
             });
         }
     }
@@ -293,6 +293,7 @@ pub(super) fn build_pacing_slots(
             end_s: duration_s,
             act_role: ActRole::Intro,
             motion_energy: 0.4,
+            line: None,
         });
     }
 
@@ -388,4 +389,101 @@ pub(super) fn build_pacing_slots(
         }
     }
     slots
+}
+
+/// The quiet kept between two spoken lines that do not run on into each other.
+const LINE_REST: f64 = 1.0;
+
+/// Gives every spoken line a shot of its own length, spread over the cut after the title, and cuts
+/// the other shots around them. A line with no room left is not placed.
+pub(super) fn place_lines(slots: Vec<RawSlot>, lines: &[SpokenLine], fps: f64) -> Vec<RawSlot> {
+    let Some(end_s) = slots.last().map(|s| s.end_s).filter(|_| !lines.is_empty()) else {
+        return slots;
+    };
+    let spoken: f64 = lines.iter().map(SpokenLine::length).sum();
+    let rest = (end_s - END_CARD - TITLE_ROOM - spoken).max(0.0) / lines.len() as f64;
+    let mut windows: Vec<(f64, f64, usize)> = Vec::new();
+    let mut free = TITLE_ROOM.min(end_s * 0.25);
+    for (index, line) in lines.iter().enumerate() {
+        let wanted = if index == 0 { free } else { free + rest };
+        let start = (slots.iter().map(|s| s.start_s))
+            .filter(|at| *at >= free && (at - wanted).abs() <= rest / 2.0)
+            .min_by(|a, b| (a - wanted).abs().total_cmp(&(b - wanted).abs()))
+            .unwrap_or(wanted);
+        let start = if start - free < LINE_REST && index > 0 {
+            free
+        } else {
+            quantize_frame(start, fps)
+        };
+        let stop = round3(((start + line.length()) * fps).ceil() / fps);
+        if stop > end_s - MIN_SHOT_SECONDS {
+            break;
+        }
+        windows.push((start, stop, index));
+        free = stop;
+    }
+    let act_at = |at: f64| {
+        (slots.iter().find(|s| at < s.end_s))
+            .or(slots.last())
+            .map_or((ActRole::Build, 0.4), |s| (s.act_role, s.motion_energy))
+    };
+    let mut out = Vec::new();
+    let mut push = |start_s: f64, end_s: f64, line: Option<usize>| {
+        let (act_role, motion_energy) = act_at((start_s + end_s) / 2.0);
+        out.push(RawSlot {
+            start_s,
+            end_s,
+            act_role,
+            motion_energy,
+            line,
+        });
+    };
+    let mut from = 0.0;
+    let closing = (end_s, end_s, usize::MAX);
+    for &(start, stop, index) in windows.iter().chain([&closing]) {
+        let mut cursor = from;
+        for cut in slots.iter().skip(1).map(|s| s.start_s) {
+            if cut >= cursor + MIN_SHOT_SECONDS && cut <= start - MIN_SHOT_SECONDS {
+                push(cursor, cut, None);
+                cursor = cut;
+            }
+        }
+        if start > cursor {
+            push(cursor, start, None);
+        }
+        if index != usize::MAX {
+            push(start, stop, Some(index));
+        }
+        from = stop;
+    }
+    out
+}
+
+/// Cuts every shot longer than `longest` (the longest part any clip has) into equal parts.
+pub(super) fn split_long(slots: Vec<RawSlot>, longest: f64, fps: f64) -> Vec<RawSlot> {
+    let most = (longest - 1.0 / fps).max(MIN_SHOT_SECONDS);
+    let mut out = Vec::with_capacity(slots.len());
+    for slot in slots {
+        let length = slot.end_s - slot.start_s;
+        if slot.line.is_some() || length <= longest {
+            out.push(slot);
+            continue;
+        }
+        let parts = (length / most).ceil();
+        let mut start_s = slot.start_s;
+        for part in 1..=parts as usize {
+            let end_s = if part as f64 == parts {
+                slot.end_s
+            } else {
+                quantize_frame(slot.start_s + length * part as f64 / parts, fps)
+            };
+            out.push(RawSlot {
+                start_s,
+                end_s,
+                ..slot.clone()
+            });
+            start_s = end_s;
+        }
+    }
+    out
 }

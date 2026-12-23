@@ -25,10 +25,23 @@ use crate::formats::safe_zone_for;
 use crate::scene::moves::kit::assert_effect_has;
 
 mod casting;
+mod framing;
+mod overlay;
 mod pacing;
+mod sound;
+#[cfg(test)]
+mod speech_tests;
+mod spoken;
 
 use casting::*;
+use framing::*;
+use overlay::*;
 use pacing::*;
+use sound::*;
+use spoken::*;
+
+pub use overlay::{lay_pace, lay_treatment};
+pub use spoken::{LinePick, SpokenLine, SpokenWord, VoiceTrack, pick_spoken_lines};
 
 /// Engine operation value consumed directly by `kino_ops::apply_operations`.
 pub type Operation = Value;
@@ -62,6 +75,14 @@ pub struct DnaClipMeta {
     pub has_audio: bool,
     pub in_s: Option<f64>,
     pub out_s: Option<f64>,
+    /// A still picture: it has no time of its own.
+    pub picture: bool,
+    /// How loud its sound is, in LUFS.
+    pub loud: Option<f64>,
+    /// The sound file that plays with it, when its sound is not in the clip itself.
+    pub sound_src: Option<String>,
+    /// Faces and marked subjects as `(file second, [x, y, w, h])`, in fractions of the picture.
+    pub looks: Vec<(f64, [f64; 4])>,
 }
 
 impl Default for DnaClipMeta {
@@ -81,6 +102,10 @@ impl Default for DnaClipMeta {
             has_audio: false,
             in_s: None,
             out_s: None,
+            picture: false,
+            loud: None,
+            sound_src: None,
+            looks: Vec::new(),
         }
     }
 }
@@ -118,6 +143,11 @@ pub struct MusicPlan {
     pub downbeats: Vec<f64>,
     pub sections: Vec<MusicSection>,
     pub dropouts: Vec<(f64, f64)>,
+    /// How loud the file is, in LUFS, and that twice a second.
+    pub loud: Option<f64>,
+    pub curve: Vec<f64>,
+    /// Where in the file the cut starts it.
+    pub offset_s: f64,
 }
 
 /// Resolved non-Inter open-foundry typography target.
@@ -182,6 +212,15 @@ pub struct DnaCompileInput {
     pub typography: ResolvedTypeTarget,
     pub sfx: Vec<ResolvedSfxTarget>,
     pub optics: bool,
+    /// A voice-over over the whole cut; the clips are silent under it.
+    pub voice: Option<VoiceTrack>,
+    /// The clips' own lines that stay heard, in order.
+    pub lines: Vec<SpokenLine>,
+    /// Swell shots on the song's downbeats.
+    pub accents: bool,
+    /// Made graphics to place by name, and the seconds between two.
+    pub cards: Vec<String>,
+    pub card_gap: Option<f64>,
 }
 
 impl Default for DnaCompileInput {
@@ -202,6 +241,11 @@ impl Default for DnaCompileInput {
             typography: ResolvedTypeTarget::default(),
             sfx: Vec::new(),
             optics: true,
+            voice: None,
+            lines: Vec::new(),
+            accents: false,
+            cards: Vec::new(),
+            card_gap: None,
         }
     }
 }
@@ -225,6 +269,9 @@ pub struct CompiledShotSlot {
     pub optical_transition: Option<String>,
     pub audio_lead_s: f64,
     pub audio_trail_s: f64,
+    /// The spoken line it carries, by its place in the lines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
 }
 
 /// Output of [`compile_direction_dna`].
@@ -232,6 +279,8 @@ pub struct CompiledShotSlot {
 #[serde(rename_all = "camelCase")]
 pub struct DnaCompiledPlan {
     pub operations: Vec<Operation>,
+    /// Agent ops to run once `operations` are in the scene: captions, ducking, made graphics.
+    pub after: Vec<Value>,
     pub slots: Vec<CompiledShotSlot>,
     pub pacing_cv: f64,
     pub cues: Vec<Value>,
@@ -2023,8 +2072,9 @@ pub fn compile_direction_dna(input: &DnaCompileInput) -> Result<DnaCompiledPlan,
     let duration_s = round3(input.duration_s);
     let mut rng = Rng::new(input.seed);
 
-    let (beats, _downbeats) = build_beat_grid(&input.music, &input.dna.sound, duration_s);
-    let acts = project_acts_to_music(&input.dna.arc, &input.music, duration_s);
+    let music = input.music.played(&input.dna.arc, duration_s);
+    let (beats, downbeats) = build_beat_grid(&music, &input.dna.sound, duration_s);
+    let acts = project_acts_to_music(&input.dna.arc, &music, duration_s);
     let raw_slots = build_pacing_slots(
         &acts,
         &beats,
@@ -2034,12 +2084,18 @@ pub fn compile_direction_dna(input: &DnaCompileInput) -> Result<DnaCompiledPlan,
         fps,
         &mut rng,
     );
+    let longest = (input.clips.iter().map(DnaClipMeta::usable))
+        .map(|(from, to)| to - from)
+        .fold(0.0, f64::max);
+    let raw_slots = split_long(place_lines(raw_slots, &input.lines, fps), longest, fps);
 
     let (world_bg, _plate_color, text_color, accent_color) =
         world_palette_from_grade(&input.dna.grade);
     let target_luma = input.dna.grade.midtones.l.clamp(0.15, 0.85);
 
     let mut allocator = ClipSpanAllocator::new(input.clips.len());
+    allocator.start_over(&input.lines);
+    let mut shown_again_from: Option<f64> = None;
     let mut last_clip_idx: Option<usize> = None;
     let mut compiled_slots: Vec<CompiledShotSlot> = Vec::with_capacity(raw_slots.len());
     let mut shot_anim_lists: Vec<Vec<Value>> = Vec::with_capacity(raw_slots.len());
@@ -2055,24 +2111,40 @@ pub fn compile_direction_dna(input: &DnaCompileInput) -> Result<DnaCompiledPlan,
     let is_macro_ui =
         input.dna.seed_id == "ui-as-cinema" || input.dna.narrative_form == "macro-ui-cinema";
 
+    let mut sounds_apart: Vec<Operation> = Vec::new();
+    let speaks = input.voice.is_some() || !input.lines.is_empty();
+
     for (idx, raw) in raw_slots.iter().enumerate() {
         let dur_s = (raw.end_s - raw.start_s).max(MIN_SHOT_SECONDS);
         let target_scale = target_scale_for_slot(raw.act_role, idx, &input.dna);
-        let Some((clip_idx, media_offset_s)) = cast_clip_for_slot(
-            &input.clips,
-            &mut allocator,
-            target_scale,
-            raw.motion_energy,
-            target_luma,
-            dur_s,
-            last_clip_idx,
-        ) else {
-            // Stop adding more slots if all non-overlapping spans are consumed; extend previous slot.
-            if let Some(prev) = compiled_slots.last_mut() {
-                prev.end_s = duration_s;
-                prev.dur_s = round3(prev.end_s - prev.start_s);
-            }
-            break;
+        let line = raw.line.map(|n| &input.lines[n]);
+        let cast = |allocator: &mut ClipSpanAllocator| {
+            cast_clip_for_slot(
+                &input.clips,
+                allocator,
+                target_scale,
+                raw.motion_energy,
+                target_luma,
+                dur_s,
+                last_clip_idx,
+            )
+        };
+        let cast = (line.map(|line| (line.clip, line.in_s)))
+            .or_else(|| cast(&mut allocator))
+            .or_else(|| {
+                // Every part of the footage was shown: go round again, first without the lines.
+                shown_again_from.get_or_insert(raw.start_s);
+                allocator.start_over(&input.lines);
+                cast(&mut allocator).or_else(|| {
+                    allocator.start_over(&[]);
+                    cast(&mut allocator)
+                })
+            });
+        let Some((clip_idx, media_offset_s)) = cast else {
+            return Err(BlocksError::InvalidInput(format!(
+                "the footage is too short for a shot of {} s; give a longer clip.",
+                round2(dur_s)
+            )));
         };
         last_clip_idx = Some(clip_idx);
         let clip = &input.clips[clip_idx];
@@ -2113,7 +2185,9 @@ pub fn compile_direction_dna(input: &DnaCompileInput) -> Result<DnaCompiledPlan,
         second_last_motion_style = last_motion_style;
         last_motion_style = Some(motion_style);
 
-        let mut transition_in = if idx == 0 {
+        // A line is cut hard on both sides, so its words stay on its picture.
+        let beside_line = line.is_some() || (idx > 0 && raw_slots[idx - 1].line.is_some());
+        let mut transition_in = if idx == 0 || beside_line {
             TransitionKind::HardCut
         } else {
             pick_weighted(
@@ -2138,8 +2212,19 @@ pub fn compile_direction_dna(input: &DnaCompileInput) -> Result<DnaCompiledPlan,
             .get(idx + 1)
             .map(|s| s.end_s - s.start_s)
             .unwrap_or(0.0);
-        let raw_lead = (f64::from(input.dna.sound.jl_lead_ms) / 1000.0).clamp(0.0, 0.6);
-        let raw_trail = (f64::from(input.dna.sound.jl_trail_ms) / 1000.0).clamp(0.0, 0.8);
+        let volume = shot_volume(input, clip, line, (media_offset_s, media_offset_s + dur_s));
+        let sound_apart = clip
+            .sound_src
+            .as_ref()
+            .filter(|_| volume > 0.0 && !clip.picture);
+        // A clip's sound runs over its cuts only where nobody speaks.
+        let (jl_lead, jl_trail) = if speaks || volume == 0.0 || sound_apart.is_some() {
+            (0.0, 0.0)
+        } else {
+            (input.dna.sound.jl_lead_ms, input.dna.sound.jl_trail_ms)
+        };
+        let raw_lead = (f64::from(jl_lead) / 1000.0).clamp(0.0, 0.6);
+        let raw_trail = (f64::from(jl_trail) / 1000.0).clamp(0.0, 0.8);
         let audio_lead_s = if idx > 0 && raw_lead > 0.005 {
             round3(raw_lead.min(prev_dur * 0.45).min(media_offset_s))
         } else {
@@ -2175,7 +2260,9 @@ pub fn compile_direction_dna(input: &DnaCompileInput) -> Result<DnaCompiledPlan,
         let cover = (scene_w / clip.width.max(1.0)).max(scene_h / clip.height.max(1.0));
         let room = MOST_UPSCALE / (cover * motion_peak(motion_style));
         let overscan = overscan.min(room.max(1.0));
-        let (x, y, w, h) = cover_geometry(scene_w, scene_h, clip.width, clip.height, overscan);
+        let (_, _, w, h) = cover_geometry(scene_w, scene_h, clip.width, clip.height, overscan);
+        let span = (media_offset_s, media_offset_s + dur_s);
+        let (x, y) = aim(clip, span, (scene_w, scene_h), (w, h), overscan);
 
         let mut anims = Vec::new();
         let show_at = if idx == 0 {
@@ -2249,7 +2336,9 @@ pub fn compile_direction_dna(input: &DnaCompileInput) -> Result<DnaCompiledPlan,
             build_shot_motion_anims(&layer_id, motion_style, raw.start_s, dur_s, x, y, scene_w);
         anims.extend(cam_anims);
 
-        let effective_speed = maybe_speed.filter(|&spd| media_offset_s + dur_s * spd <= clip.dur_s);
+        let effective_speed = maybe_speed.filter(|&spd| {
+            line.is_none() && !clip.picture && media_offset_s + dur_s * spd <= clip.dur_s
+        });
         let mut props = Map::new();
         props.insert("id".into(), json!(layer_id));
         props.insert("name".into(), json!(format!("Shot {}", idx + 1)));
@@ -2259,16 +2348,19 @@ pub fn compile_direction_dna(input: &DnaCompileInput) -> Result<DnaCompiledPlan,
         props.insert("width".into(), json!(w));
         props.insert("height".into(), json!(h));
         props.insert("objectFit".into(), json!("cover"));
-        props.insert("mediaStart".into(), json!(round3(show_at)));
-        let max_play = (clip.dur_s - media_offset_s).max(MIN_SHOT_SECONDS);
-        let play_dur = (raw.end_s - show_at + 0.18).min(max_play);
-        props.insert("mediaDuration".into(), json!(round3(play_dur)));
-        props.insert("mediaOffset".into(), json!(round3(media_offset_s)));
-        props.insert("mediaSourceDuration".into(), json!(round3(clip.dur_s)));
-        props.insert(
-            "volume".into(),
-            json!(if clip.has_audio { 0.85 } else { 0.0 }),
-        );
+        if !clip.picture {
+            let max_play = (clip.dur_s - media_offset_s).max(MIN_SHOT_SECONDS);
+            let tail = if line.is_some() { 0.0 } else { 0.18 };
+            let play_dur = (raw.end_s - show_at + tail).min(max_play);
+            props.insert("mediaStart".into(), json!(round3(show_at)));
+            props.insert("mediaDuration".into(), json!(round3(play_dur)));
+            props.insert("mediaOffset".into(), json!(round3(media_offset_s)));
+            props.insert("mediaSourceDuration".into(), json!(round3(clip.dur_s)));
+            props.insert(
+                "volume".into(),
+                json!(if sound_apart.is_some() { 0.0 } else { volume }),
+            );
+        }
         if audio_lead_s > 0.0 {
             props.insert("audioLead".into(), json!(audio_lead_s));
         }
@@ -2297,7 +2389,11 @@ pub fn compile_direction_dna(input: &DnaCompileInput) -> Result<DnaCompiledPlan,
             optical_transition: optical_transition_name(transition_in).map(str::to_string),
             audio_lead_s,
             audio_trail_s,
+            line: raw.line,
         });
+        if let (Some(src), Some(slot)) = (sound_apart, compiled_slots.last()) {
+            sounds_apart.push(sound_beside(&input.scene_id, src, slot, volume));
+        }
     }
 
     // Wire transitions + hides across adjacent compiled shot slots.
@@ -2388,12 +2484,13 @@ pub fn compile_direction_dna(input: &DnaCompileInput) -> Result<DnaCompiledPlan,
     }));
 
     // 2. Shot video layers.
-    for (mut props, anims) in shot_props.into_iter().zip(shot_anim_lists) {
-        props.insert("animations".into(), Value::Array(anims));
+    let shots_at = operations.len();
+    for props in shot_props {
+        let picture = !props.contains_key("mediaStart");
         operations.push(json!({
             "type": "add_layer",
             "sceneId": input.scene_id,
-            "layerType": "video",
+            "layerType": if picture { "image" } else { "video" },
             "properties": Value::Object(props),
         }));
     }
@@ -2515,6 +2612,36 @@ pub fn compile_direction_dna(input: &DnaCompileInput) -> Result<DnaCompiledPlan,
         .map(|(_, _, _, _, start, _, _)| *start)
         .unwrap_or(duration_s);
 
+    let captions = caption_runs(
+        input.voice.as_ref(),
+        &input.lines,
+        &compiled_slots,
+        duration_s,
+    );
+    let text_windows = TextWindows {
+        title_end_s: next_free_text_t,
+        closing_s: closing_or_room(end_start, duration_s),
+    };
+    if input.accents {
+        accent_shots(
+            &compiled_slots,
+            &mut shot_anim_lists,
+            &downbeats,
+            &text_windows,
+            &captions,
+        );
+    }
+    let (card_ops, card_lines) = deal_cards(
+        input,
+        &compiled_slots,
+        &shot_anim_lists,
+        &acts,
+        &text_windows,
+    );
+    for (op, anims) in operations[shots_at..].iter_mut().zip(shot_anim_lists) {
+        op["properties"]["animations"] = Value::Array(anims);
+    }
+
     // Chapter beat headlines spread across the middle acts on real shot cut boundaries.
     let beat_titles: Vec<&str> = input
         .typography
@@ -2525,11 +2652,13 @@ pub fn compile_direction_dna(input: &DnaCompileInput) -> Result<DnaCompiledPlan,
         .take(6)
         .collect();
     let beat_window_end = end_start - 0.5;
+    let mut not_placed: Vec<String> = Vec::new();
     if !beat_titles.is_empty() && beat_window_end > next_free_text_t + 1.35 {
         let cut_starts: Vec<f64> = compiled_slots
             .iter()
             .map(|s| s.start_s)
             .filter(|&t| t >= next_free_text_t && t <= beat_window_end - 1.35)
+            .filter(|&t| !line_spoken(&compiled_slots, t, t + 1.35))
             .collect();
         let cut_ends: Vec<f64> = compiled_slots.iter().map(|s| s.end_s).collect();
         let count = beat_titles.len();
@@ -2559,7 +2688,8 @@ pub fn compile_direction_dna(input: &DnaCompileInput) -> Result<DnaCompiledPlan,
             let budget = ((beat_window_end - start) / remaining).max(1.35);
             let max_end = (start + budget - if i + 1 < count { 0.25 } else { 0.0 })
                 .clamp(start + 1.35, beat_window_end)
-                .min(start + 2.25);
+                .min(start + 2.25)
+                .min(next_line(&compiled_slots, start));
             let ideal_hold = ((beat_text.chars().count() as f64) / 18.0)
                 .max(1.45)
                 .clamp(1.35, 2.25);
@@ -2567,8 +2697,11 @@ pub fn compile_direction_dna(input: &DnaCompileInput) -> Result<DnaCompiledPlan,
                 .iter()
                 .copied()
                 .find(|&t| t >= start + 1.35 && t <= max_end)
-                .unwrap_or_else(|| (start + ideal_hold).clamp(start + 1.35, max_end));
-            if end - start < 1.34 {
+                .unwrap_or_else(|| (start + ideal_hold).max(start + 1.35).min(max_end));
+            if end - start < 1.34 || line_spoken(&compiled_slots, start, end) {
+                not_placed.push(format!(
+                    "not placed: \"{beat_text}\" (someone speaks there)"
+                ));
                 continue;
             }
             let treatment = match i % 4 {
@@ -2639,120 +2772,37 @@ pub fn compile_direction_dna(input: &DnaCompileInput) -> Result<DnaCompiledPlan,
         ));
     }
 
-    // 4. Music bed with learned pre-drop dropout/swell + automatic smooth tail fade-out.
-    if let Some(music_src) = input.music.src.as_deref().filter(|s| !s.trim().is_empty()) {
-        let music_dur = if input.music.duration_s > 0.5 {
-            input.music.duration_s.min(duration_s)
-        } else {
-            duration_s
-        };
-        let mut music_anims: Vec<Value> = Vec::new();
-        let base_vol = 0.78;
-        if input.dna.sound.dropout_before_drop > 0.05
-            && let Some(drop_act) = acts
-                .iter()
-                .find(|a| matches!(a.role, ActRole::Drop | ActRole::Climax) && a.start_s > 1.2)
-        {
-            let dip_len = f64::from(input.dna.sound.dropout_before_drop).clamp(0.2, 0.75);
-            let dip_start = (drop_act.start_s - dip_len).max(0.2);
-            push_tween_anim(
-                &mut music_anims,
-                "dna-music.dropout",
-                "DNA pre-drop dropout",
-                "custom",
-                dip_start,
-                dip_len * 0.65,
-                OPT_SMOOTH,
-                json!({ "volume": base_vol }),
-                json!({ "volume": 0.14 }),
-            );
-            push_tween_anim(
-                &mut music_anims,
-                "dna-music.swell",
-                "DNA drop swell",
-                "custom",
-                dip_start + dip_len * 0.65,
-                dip_len * 0.35 + 0.12,
-                OPT_EASE_OUT,
-                json!({ "volume": 0.14 }),
-                json!({ "volume": 0.88 }),
-            );
-        }
-        // Automatic music tail fade-out over the final 1.2s (or 15% of duration).
-        let fade_len = (duration_s * 0.15).clamp(0.5, 1.35);
-        let fade_start = (duration_s - fade_len).max(0.0);
-        push_tween_anim(
-            &mut music_anims,
-            "dna-music.tail-fade",
-            "Music tail fade",
-            "out",
-            fade_start,
-            fade_len,
-            OPT_SMOOTH,
-            json!({ "volume": base_vol }),
-            json!({ "volume": 0.0 }),
-        );
-        operations.push(json!({
-            "type": "add_layer",
-            "sceneId": input.scene_id,
-            "layerType": "audio",
-            "properties": {
-                "id": "dna-music",
-                "name": input.music.name.clone().unwrap_or_else(|| "Music".to_string()),
-                "src": music_src,
-                "mediaStart": 0.0,
-                "mediaDuration": round3(music_dur),
-                "mediaOffset": 0.0,
-                "mediaSourceDuration": round3(input.music.duration_s.max(music_dur)),
-                "volume": base_vol,
-                "animations": music_anims,
+    // 4. The voice, the song under it and the hits on the cuts.
+    let mut speech_layers: Vec<String> = (compiled_slots.iter())
+        .filter(|s| s.line.is_some())
+        .map(|s| {
+            let clip = input.clips.iter().find(|c| c.id == s.clip_id);
+            match clip.and_then(|c| c.sound_src.as_ref()) {
+                Some(_) => sound_beside_id(s),
+                None => s.layer_id.clone(),
             }
-        }));
+        })
+        .collect();
+    operations.extend(sounds_apart);
+    if let Some(voice) = &input.voice {
+        operations.push(voice_layer(&input.scene_id, voice, duration_s));
+        speech_layers.push("voice".into());
     }
+    let mut duck_to = None;
+    if let Some((song, under)) = song_layer(input, &music, &acts, duration_s) {
+        operations.push(song);
+        duck_to = under;
+    }
+    operations.extend(cut_hits(input, &compiled_slots, duration_s, fps));
 
-    // 5. Multi-layer Align::Land SFX hits at cut/transition boundaries from resolved SoundDna targets.
-    if !input.sfx.is_empty() && compiled_slots.len() >= 2 {
-        for (sfx_idx, slot) in compiled_slots.iter().skip(1).enumerate() {
-            let target = &input.sfx[sfx_idx % input.sfx.len()];
-            let land_at =
-                (slot.start_s + f64::from(target.offset_from_cut_s)).clamp(0.05, duration_s - 0.15);
-            let base_vol = (0.85 * 10_f64.powf(f64::from(target.rel_db.clamp(-18.0, 3.0)) / 20.0))
-                .clamp(0.18, 0.95);
-            let spec = SfxChoreographySpec {
-                id_prefix: format!("sfx-dna-{}", slot.index),
-                land_at,
-                fps,
-                transient_src: target.src.clone(),
-                transient_peak_offset_s: target.peak_offset_s,
-                transient_duration_s: target.duration_s.clamp(0.18, 1.6),
-                riser_src: target.riser_src.clone(),
-                riser_duration_s: 0.42,
-                riser_reverse: false,
-                sub_body_src: target.sub_src.clone(),
-                sub_duration_s: 0.60,
-                reverb_tail: None,
-                room_tone_src: None,
-                room_tone_span: None,
-                room_tone_volume: 0.08,
-                base_volume: round3(base_vol),
-            };
-            if let Ok(built) = build_layered_sfx_hit(&spec, duration_s) {
-                for layer in built.layers {
-                    if let Ok(mut layer_val) = serde_json::to_value(&layer)
-                        && let Some(obj) = layer_val.as_object_mut()
-                    {
-                        obj.remove("type");
-                        operations.push(json!({
-                            "type": "add_layer",
-                            "sceneId": input.scene_id,
-                            "layerType": "audio",
-                            "properties": Value::Object(obj.clone()),
-                        }));
-                    }
-                }
-            }
-        }
-    }
+    // 5. The ops only the agent layer can run: captions, the song under speech, made graphics.
+    let after = after_ops(
+        &captions,
+        &input.typography.body_family,
+        &speech_layers,
+        duck_to,
+        card_ops,
+    );
 
     // 6. Cues for acts + cuts.
     let mut cues: Vec<Value> = Vec::new();
@@ -2768,7 +2818,7 @@ pub fn compile_direction_dna(input: &DnaCompileInput) -> Result<DnaCompiledPlan,
     let durs: Vec<f64> = compiled_slots.iter().map(|s| s.dur_s).collect();
     let pacing_cv = round3(shot_duration_cv(&durs));
 
-    let summary = vec![
+    let mut summary = vec![
         format!(
             "DNA compiled {} shots across {} unique clip(s) (CV {}, colorSpace linear-hdr, polarity {})",
             compiled_slots.len(),
@@ -2793,9 +2843,32 @@ pub fn compile_direction_dna(input: &DnaCompileInput) -> Result<DnaCompiledPlan,
             },
         ),
     ];
+    if let Some(at) = shown_again_from {
+        summary.push(format!(
+            "the footage ran out at {} s, so parts of it show again after that; give more clips or a shorter duration",
+            round2(at)
+        ));
+    }
+    let mut placed = 0;
+    for (slot, line) in (compiled_slots.iter()).filter_map(|s| Some((s, &input.lines[s.line?]))) {
+        placed += 1;
+        summary.push(format!(
+            "line heard: \"{}\" {} to {} s ({})",
+            line.text, slot.start_s, slot.end_s, slot.layer_id
+        ));
+    }
+    for line in input.lines.iter().skip(placed) {
+        not_placed.push(format!(
+            "not placed: the line \"{}\" (no room left)",
+            line.text
+        ));
+    }
+    summary.extend(not_placed);
+    summary.extend(card_lines);
 
     Ok(DnaCompiledPlan {
         operations,
+        after,
         slots: compiled_slots,
         pacing_cv,
         cues,
@@ -2828,6 +2901,7 @@ mod tests {
                 has_audio: true,
                 in_s: None,
                 out_s: None,
+                ..DnaClipMeta::default()
             },
             DnaClipMeta {
                 id: "clip-dashboard".into(),
@@ -2844,6 +2918,7 @@ mod tests {
                 has_audio: true,
                 in_s: None,
                 out_s: None,
+                ..DnaClipMeta::default()
             },
             DnaClipMeta {
                 id: "clip-founder".into(),
@@ -2860,6 +2935,7 @@ mod tests {
                 has_audio: true,
                 in_s: None,
                 out_s: None,
+                ..DnaClipMeta::default()
             },
             DnaClipMeta {
                 id: "clip-detail".into(),
@@ -2876,6 +2952,7 @@ mod tests {
                 has_audio: true,
                 in_s: None,
                 out_s: None,
+                ..DnaClipMeta::default()
             },
         ]
     }

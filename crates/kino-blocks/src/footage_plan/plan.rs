@@ -29,7 +29,7 @@ pub const END_CARD: f64 = 2.8;
 const END_LEAD: f64 = 0.3;
 const END_MARGIN: f64 = 0.02;
 const TITLE_ENTERS: [&str; 6] = ["fade", "lines", "letters", "fade-up", "scale", "rise"];
-const SPEECH_SHARE: f64 = 0.65;
+pub(crate) const SPEECH_SHARE: f64 = 0.65;
 const SPEECH_BAR: f64 = 60.0;
 const SEAM: f64 = 1.0 / 30.0 + 1e-6;
 const LOUD_TRANSITIONS: [&str; 2] = ["flash", "glitch-hit"];
@@ -137,7 +137,7 @@ pub fn drop_time(curve: &[f64], from: f64, to: f64) -> Option<(f64, f64)> {
         .map(|(at, rise)| (at, round(rise)))
 }
 
-fn loudest_start(curve: &[f64], length: f64) -> f64 {
+pub(crate) fn loudest_start(curve: &[f64], length: f64) -> f64 {
     let size = jmax(1.0, whole(length * 2.0));
     if size.is_nan() {
         return 0.0;
@@ -163,7 +163,7 @@ fn frames_per_drawing(clip: &Clip) -> Option<f64> {
     })
 }
 
-fn gain_to(loud: f64, target: f64) -> f64 {
+pub(crate) fn gain_to(loud: f64, target: f64) -> f64 {
     jmin(1.0, jmax(0.08, 10f64.powf((target - loud) / 20.0)))
 }
 

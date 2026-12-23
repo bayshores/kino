@@ -79,7 +79,18 @@ pub(super) fn scale_affinity(wanted: ShotScale, have: ShotScale, has_face: bool)
     (base + face_bonus).min(1.0)
 }
 
-/// Track consumed intervals per clip so no clip span is ever reused or overlapped.
+impl DnaClipMeta {
+    /// The part of the file the cut may use. A picture lasts as long as its shot.
+    pub(super) fn usable(&self) -> (f64, f64) {
+        if self.picture {
+            return (0.0, f64::INFINITY);
+        }
+        let start = self.in_s.unwrap_or(0.0).max(0.0);
+        (start, self.out_s.unwrap_or(self.dur_s).min(self.dur_s))
+    }
+}
+
+/// Track consumed intervals per clip so no clip span is reused while another is still unseen.
 pub(super) struct ClipSpanAllocator {
     pub(super) used: Vec<Vec<(f64, f64)>>,
     pub(super) clip_use_count: Vec<usize>,
@@ -100,8 +111,10 @@ impl ClipSpanAllocator {
         clip: &DnaClipMeta,
         need: f64,
     ) -> Option<f64> {
-        let clip_in = clip.in_s.unwrap_or(0.0).max(0.0);
-        let clip_out = clip.out_s.unwrap_or(clip.dur_s).min(clip.dur_s);
+        if clip.picture {
+            return self.used[clip_idx].is_empty().then_some(0.0);
+        }
+        let (clip_in, clip_out) = clip.usable();
         let usable = clip_out - clip_in;
         if usable + 1e-4 < need {
             return None;
@@ -135,6 +148,14 @@ impl ClipSpanAllocator {
             }
         }
         None
+    }
+
+    /// Every part was shown: each clip may be used again, but never a part in `keep`.
+    pub(super) fn start_over(&mut self, keep: &[SpokenLine]) {
+        *self = Self::new(self.used.len());
+        for line in keep {
+            self.used[line.clip].push((line.in_s, line.out_s));
+        }
     }
 
     pub(super) fn reserve(&mut self, clip_idx: usize, start: f64, dur: f64) {

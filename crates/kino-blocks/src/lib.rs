@@ -68,9 +68,10 @@ pub use deck::{
     DealOptions, DealtDeck, TECHNIQUES, TechniqueCard, deal_deck, deck_line, project_seed,
 };
 pub use dna_compile::{
-    CompiledShotSlot, DnaClipMeta, DnaCompileInput, DnaCompiledPlan, MusicPlan, MusicSection,
-    ResolvedSfxTarget, ResolvedTypeTarget, compile_direction_dna, grade_dna_wheel_params,
-    pacing_curve_from_slots, pearson_correlation, world_palette_from_grade,
+    CompiledShotSlot, DnaClipMeta, DnaCompileInput, DnaCompiledPlan, LinePick, MusicPlan,
+    MusicSection, ResolvedSfxTarget, ResolvedTypeTarget, SpokenLine, SpokenWord, VoiceTrack,
+    compile_direction_dna, grade_dna_wheel_params, lay_pace, lay_treatment,
+    pacing_curve_from_slots, pearson_correlation, pick_spoken_lines, world_palette_from_grade,
 };
 pub use draw::{
     DOODLE_KINDS, DoodleOptions, DrawPoint, HatchOptions, PenOptions, PenSample, SplatterOptions,

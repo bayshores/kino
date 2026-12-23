@@ -28,7 +28,13 @@ use serde_json::{Map, Value, json};
 use crate::reach_ops::Reached;
 use crate::refs::{RefKind, RefResolver, assign_codes, closest};
 
+mod clips;
+mod directed;
+mod facts;
 mod made;
+pub(crate) use clips::{build_project_music_plan, collect_project_dna_clips};
+use facts::footage_facts;
+pub(crate) use facts::saved_subjects;
 use made::{
     Before, asked_song, clear_cues, clear_made, from_dna, numbered_cue, record_made, with_cues,
 };
@@ -464,337 +470,6 @@ fn find<'a>(
         })
 }
 
-struct Facts {
-    clips: Vec<Value>,
-    music: Value,
-    voice: Value,
-    notes: Vec<String>,
-}
-
-/// The words of a sound file: a kept transcript first (one heard with other names counts), else
-/// heard now; a note and no words when it cannot be heard.
-async fn words(
-    file: &std::path::Path,
-    notes: &mut Vec<String>,
-    name: &str,
-    doc: &Document,
-    brief: Option<&Value>,
-    src: &str,
-) -> Value {
-    let heard = match crate::transcripts::saved(file, doc, brief, src, true) {
-        Some(kept) => Ok(kept),
-        None => Box::pin(crate::transcripts::get(file, doc, brief, src)).await,
-    };
-    match heard {
-        Ok(transcript) => serde_json::to_value(&transcript.words).unwrap_or(json!([])),
-        Err(error) => {
-            let first = error.split(". ").next().unwrap_or("").to_string();
-            notes.push(format!("no words for {name}: {first}"));
-            Value::Null
-        }
-    }
-}
-
-/// The beats (and with `shape` the song shape) of a sound file, measured off the async threads.
-async fn beats_of(file: PathBuf, shape: bool) -> Result<(Value, Option<Value>), String> {
-    tokio::task::spawn_blocking(move || crate::audio_measure::measure(&file, shape))
-        .await
-        .map_err(|e| format!("the beat measure stopped: {e}"))?
-        .map(|(beats, song)| (serde_json::to_value(&beats).unwrap_or(Value::Null), song))
-}
-
-async fn footage_facts(
-    svc: &crate::AgentService,
-    doc: &Document,
-    brief: Option<&Value>,
-    input: &Map<String, Value>,
-) -> Result<Facts, String> {
-    let mut notes = Vec::new();
-    let list: Vec<MediaRecord> = svc
-        .media()
-        .read_all_records()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|r| ["video", "audio", "image"].contains(&kind_of(r)))
-        .collect();
-    let file_of = |record: &MediaRecord| -> Result<PathBuf, String> {
-        let file = svc.media().media_path(&record.id);
-        if file.is_file() {
-            Ok(file)
-        } else {
-            Err(format!(
-                "{} is not in kino's media folder; import it again.",
-                record_name(record)
-            ))
-        }
-    };
-    let mut items = Vec::new();
-    for entry in input
-        .get("footage")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        let media = entry.get("media").and_then(Value::as_str).unwrap_or("");
-        items.push((entry, find(&list, media, "footage")?));
-    }
-    let sounds: Vec<&MediaRecord> = items
-        .iter()
-        .filter(|(_, r)| kind_of(r) == "audio")
-        .map(|(_, r)| *r)
-        .collect();
-    let mut used = vec![false; sounds.len()];
-    let pictures: Vec<_> = items
-        .iter()
-        .filter(|(_, r)| kind_of(r) != "audio")
-        .collect();
-    if pictures.is_empty() {
-        return Err(
-            "footage needs at least one video or picture; a sound alone goes in voice or music."
-                .into(),
-        );
-    }
-    let mut clips = Vec::new();
-    for (index, (entry, record)) in pictures.iter().enumerate() {
-        let file = file_of(record)?;
-        let picture = kind_of(record) == "image";
-        let duration = if picture {
-            4.0
-        } else {
-            record_number(record, "duration")
-        };
-        if !picture && duration <= 0.0 {
-            return Err(format!(
-                "{} has no known length; import it again.",
-                record_name(record)
-            ));
-        }
-        let or = |v: f64, d: f64| if v > 0.0 { v } else { d };
-        let width = or(record_number(record, "width"), 1920.0);
-        let height = or(record_number(record, "height"), 1080.0);
-        let start = entry.get("in").and_then(Value::as_f64).unwrap_or(0.0);
-        let end = entry.get("out").and_then(Value::as_f64).unwrap_or(duration);
-        let mut clip = json!({
-            "key": format!("c{}", index + 1), "name": record_name(record), "mediaId": record.id,
-            "src": record_src(record), "kind": if picture { "picture" } else { "camera" },
-            "width": width, "height": height, "duration": duration,
-            "in": start.min((duration - 1.0).max(0.0)), "out": end.min(duration),
-            "shots": record.extra.get("shots").filter(|s| s.is_array()).cloned().unwrap_or(Value::Null),
-            "words": null, "samples": null, "sound": null,
-        });
-        if !picture {
-            let measured = Box::pin(crate::footage_measure::clip_footage(
-                svc,
-                record,
-                &file,
-                (width, height, duration),
-            ))
-            .await;
-            match measured {
-                Ok(measured) => {
-                    clip["samples"] = measured.get("samples").cloned().unwrap_or(Value::Null);
-                    // The saved subjects (faces, people and where the eye goes) only when saliency
-                    // ran on the file; otherwise the clip stays unmeasured for subjects, never
-                    // "nothing stands out".
-                    clip["subjectSamples"] = saved_subjects(&file);
-                    for key in ["events", "drawing", "rate"] {
-                        clip[key] = measured.get(key).cloned().unwrap_or(Value::Null);
-                    }
-                }
-                Err(error) => notes.push(format!(
-                    "{} was not measured ({error}); framing and moments use the middle of the picture",
-                    record_name(record)
-                )),
-            }
-            // Its sound: its own track, or a sound file of the same length given in footage.
-            let paired = sounds.iter().enumerate().position(|(i, s)| {
-                !used[i] && (record_number(s, "duration") - duration).abs() <= 0.15
-            });
-            if let Some(i) = paired {
-                used[i] = true;
-            }
-            let own = record.extra.get("hasAudio").and_then(Value::as_bool) == Some(true);
-            let sound_record = if own {
-                Some(*record)
-            } else {
-                paired.map(|i| sounds[i])
-            };
-            if let Some(sound_record) = sound_record {
-                let sound_file = file_of(sound_record)?;
-                let loud = Box::pin(crate::footage_measure::loudness(&sound_file))
-                    .await
-                    .ok()
-                    .and_then(|l| l.get("loud").and_then(Value::as_f64));
-                if let Some(loud) = loud.filter(|l| *l > -55.0) {
-                    let src = record_src(sound_record);
-                    let length = or(record_number(sound_record, "duration"), duration);
-                    clip["sound"] = json!({ "src": src, "own": own, "duration": length,
-                        "loud": loud, "name": record_name(sound_record) });
-                    clip["words"] = Box::pin(words(
-                        &sound_file,
-                        &mut notes,
-                        &record_name(sound_record),
-                        doc,
-                        brief,
-                        &src,
-                    ))
-                    .await;
-                }
-                if let Some(i) = paired {
-                    notes.push(format!(
-                        "{} plays with {} (same length)",
-                        record_name(sounds[i]),
-                        record_name(record)
-                    ));
-                }
-            }
-        }
-        clips.push(clip);
-    }
-    // The subjects marked on a clip's layers anywhere in the video (mark_subject) frame its shots.
-    let marks = marked_subjects(doc);
-    for clip in &mut clips {
-        if let Some(list) = clip["src"].as_str().and_then(|src| marks.get(src)) {
-            clip["subjects"] = Value::Array(list.clone());
-        }
-    }
-    for (i, sound) in sounds.iter().enumerate() {
-        if !used[i] {
-            notes.push(format!("{} matched no clip's length, so it is not used; give it as voice (a voice-over) or music", record_name(sound)));
-        }
-    }
-    let mut music = Value::Null;
-    if let Some(reference) = input.get("music").and_then(Value::as_str) {
-        let record = find(&list, reference, "music")?;
-        let file = file_of(record)?;
-        let analysis = match beats_of(file.clone(), false).await {
-            Ok((beats, _)) => beats,
-            Err(error) => {
-                notes.push(format!(
-                    "the music's beat could not be found ({error}); cuts follow the shots"
-                ));
-                Value::Null
-            }
-        };
-        let loudness = Box::pin(crate::footage_measure::loudness(&file)).await?;
-        let duration = Some(record_number(record, "duration"))
-            .filter(|d| *d > 0.0)
-            .or_else(|| analysis.get("duration").and_then(Value::as_f64))
-            .unwrap_or(0.0);
-        music = json!({ "src": record_src(record), "name": record_name(record), "duration": duration,
-            "analysis": analysis, "loud": loudness.get("loud"), "curve": loudness.get("curve") });
-        let bpm = analysis.get("bpm").and_then(Value::as_f64);
-        if bpm.is_some() {
-            match beats_of(file, true).await {
-                Ok((_, Some(shape))) => {
-                    music["shape"] = json!({
-                        "sections": shape.get("sections").cloned().unwrap_or(json!([])),
-                        "seams": shape.get("seams").cloned().unwrap_or(json!([])),
-                    });
-                }
-                Ok((_, None)) => {}
-                Err(error) => notes.push(format!(
-                    "the music's sections could not be read ({error}); cuts follow the beat"
-                )),
-            }
-        }
-        if !analysis.is_null() && bpm.is_none() {
-            notes.push(format!(
-                "no steady beat in {}; cuts follow the shots",
-                record_name(record)
-            ));
-        }
-    }
-    let mut voice = Value::Null;
-    if let Some(reference) = input.get("voice").and_then(Value::as_str) {
-        let record = find(&list, reference, "voice")?;
-        let file = file_of(record)?;
-        let loudness = Box::pin(crate::footage_measure::loudness(&file)).await?;
-        let src = record_src(record);
-        voice = json!({ "src": src, "name": record_name(record),
-            "duration": record_number(record, "duration"), "loud": loudness.get("loud") });
-        voice["words"] = Box::pin(words(
-            &file,
-            &mut notes,
-            &record_name(record),
-            doc,
-            brief,
-            &src,
-        ))
-        .await;
-    }
-    Ok(Facts {
-        clips,
-        music,
-        voice,
-        notes,
-    })
-}
-
-/// `peopleCache.savedSubjects(file)` as compose reads it: the samples of the people scan saved
-/// beside the file (`<file>.subjects-v1`), only when saliency ran on it.
-pub(crate) fn saved_subjects(file: &std::path::Path) -> Value {
-    let mut path = file.as_os_str().to_owned();
-    path.push(".subjects-v1");
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return Value::Null;
-    };
-    let Ok(saved) = serde_json::from_str::<Value>(&text) else {
-        return Value::Null;
-    };
-    let valid = saved.get("version").and_then(Value::as_f64) == Some(1.0)
-        && saved.get("samples").is_some_and(Value::is_array);
-    if valid && saved.get("saliency") == Some(&Value::Bool(true)) {
-        saved["samples"].clone()
-    } else {
-        Value::Null
-    }
-}
-
-/// Moments closer than this are one marked moment (`SAME_MOMENT`).
-const SAME_MOMENT: f64 = 0.02;
-/// The most marked moments kept per file (`MAX_SUBJECT_BOXES`).
-const MAX_SUBJECT_BOXES: usize = 600;
-
-/// `markedSubjects(document)`: the subject boxes marked on each file's video layers, by src.
-fn marked_subjects(doc: &Document) -> HashMap<String, Vec<Value>> {
-    let mut marks: HashMap<String, Vec<Value>> = HashMap::new();
-    let at = |entry: &Value| entry.get("at").and_then(Value::as_f64).unwrap_or(f64::NAN);
-    for layer in doc.scenes.iter().flat_map(|scene| &scene.layers) {
-        let Some(set) = layer.extra.get("subjectBoxes") else {
-            continue;
-        };
-        if layer.layer_type != kino_schema::LayerType::Video
-            || set.get("src").and_then(Value::as_str) != Some(layer.src.as_str())
-        {
-            continue;
-        }
-        let list = marks.entry(layer.src.clone()).or_default();
-        for entry in set
-            .get("boxes")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            if !list
-                .iter()
-                .any(|kept| (at(kept) - at(entry)).abs() <= SAME_MOMENT)
-            {
-                list.push(entry.clone());
-            }
-        }
-    }
-    for list in marks.values_mut() {
-        list.sort_by(|a, b| {
-            at(a)
-                .partial_cmp(&at(b))
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-        list.truncate(MAX_SUBJECT_BOXES);
-    }
-    marks
-}
-
 // ---------------------------------------------------------------- the edit
 
 /// Seconds as the original prints a number (12, not 12.0).
@@ -949,6 +624,35 @@ fn clashing_card_move(ops: &[Value], message: &str) -> Option<usize> {
             && op["layer"] == layer
             && op["id"].as_str().is_some_and(|id| id.starts_with("card-"))
     })
+}
+
+/// Runs the ops compose made itself. A card's move that lands on a shot already moving there (a
+/// glitch out into its cut, a push) is left out with a note, so compose never refuses its own plan.
+async fn run_leaving_out_clashes(
+    svc: &crate::AgentService,
+    doc: &Document,
+    state: &kino_store::AgentState,
+    scene_id: &str,
+    ops: &mut Vec<Value>,
+    notes: &mut Vec<String>,
+) -> Result<Document, String> {
+    loop {
+        let error = match run_ops(svc, doc, state, scene_id, ops).await {
+            Ok(next) => return Ok(next),
+            Err(error) => error,
+        };
+        let Some(at) = clashing_card_move(ops, &error) else {
+            return Err(format!(
+                "compose {{footage}} could not build its plan: {error}"
+            ));
+        };
+        let left_out = ops.remove(at);
+        notes.push(format!(
+            "{} on {} left out: that shot already moves there",
+            left_out["name"].as_str().unwrap_or("a card"),
+            left_out["layer"].as_str().unwrap_or("a shot")
+        ));
+    }
 }
 
 fn staying_of(message: &str) -> Option<f64> {
@@ -1596,121 +1300,6 @@ pub(crate) fn prepare_dna(
     Ok(())
 }
 
-fn infer_clip_scale(record: &MediaRecord) -> kino_schema::ShotScale {
-    if let Some(s) = record.extra.get("scale").and_then(Value::as_str)
-        && let Ok(parsed) = serde_json::from_value::<kino_schema::ShotScale>(json!(s))
-    {
-        return parsed;
-    }
-    let lower = record_name(record).to_ascii_lowercase();
-    if lower.contains("ui") || lower.contains("dash") || lower.contains("screen") {
-        kino_schema::ShotScale::Ui
-    } else if lower.contains("macro") || lower.contains("ecu") || lower.contains("detail") {
-        kino_schema::ShotScale::Ecu
-    } else if lower.contains("close") || lower.contains("founder") || lower.contains("face") {
-        kino_schema::ShotScale::Cu
-    } else if lower.contains("wide") || lower.contains("workspace") || lower.contains("office") {
-        kino_schema::ShotScale::Ws
-    } else {
-        kino_schema::ShotScale::Ms
-    }
-}
-
-fn dna_clip_meta_from_record(
-    record: &MediaRecord,
-    in_s: Option<f64>,
-    out_s: Option<f64>,
-) -> kino_blocks::DnaClipMeta {
-    let dur_s = record
-        .extra
-        .get("duration")
-        .and_then(Value::as_f64)
-        .filter(|d| d.is_finite() && *d > 0.5)
-        .unwrap_or(10.0);
-    let width = record
-        .extra
-        .get("width")
-        .and_then(Value::as_f64)
-        .filter(|v| *v > 0.0)
-        .unwrap_or(1920.0);
-    let height = record
-        .extra
-        .get("height")
-        .and_then(Value::as_f64)
-        .filter(|v| *v > 0.0)
-        .unwrap_or(1080.0);
-    let motion = record
-        .extra
-        .get("motion")
-        .and_then(Value::as_f64)
-        .unwrap_or(0.42) as f32;
-    let luma = record
-        .extra
-        .get("luma")
-        .and_then(Value::as_f64)
-        .unwrap_or(0.48) as f32;
-    let faces: Vec<[f64; 4]> = record
-        .extra
-        .get("faces")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|box_val| {
-                    let b = box_val.as_array()?;
-                    if b.len() == 4 {
-                        Some([
-                            b[0].as_f64()?,
-                            b[1].as_f64()?,
-                            b[2].as_f64()?,
-                            b[3].as_f64()?,
-                        ])
-                    } else {
-                        None
-                    }
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let speech_spans: Vec<(f64, f64)> = record
-        .extra
-        .get("speechSpans")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|sp| {
-                    let s = sp.as_array()?;
-                    if s.len() >= 2 {
-                        Some((s[0].as_f64()?, s[1].as_f64()?))
-                    } else {
-                        None
-                    }
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let has_audio = record
-        .extra
-        .get("hasAudio")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
-    kino_blocks::DnaClipMeta {
-        id: record.id.clone(),
-        src: record_src(record),
-        name: record_name(record),
-        dur_s,
-        width,
-        height,
-        scale: infer_clip_scale(record),
-        motion: motion.clamp(0.0, 1.0),
-        faces,
-        luma: luma.clamp(0.0, 1.0),
-        speech_spans,
-        has_audio,
-        in_s,
-        out_s,
-    }
-}
-
 fn brief_ask_summary(state: &kino_store::AgentState, doc: Option<&Document>) -> String {
     if let Some(brief) = state.brief.as_ref() {
         if let Some(s) = brief["fields"]["ask"]
@@ -1917,141 +1506,6 @@ pub(crate) fn house_memory_record_for_dna(
         ..kino_store::agent_state::HouseFingerprint::default()
     });
     rec
-}
-
-/// Collect analyzed [`kino_blocks::DnaClipMeta`] records from the media library, optionally
-/// filtered/ordered by an explicit `footage` list.
-pub(crate) fn collect_project_dna_clips(
-    all_media: &[MediaRecord],
-    footage_list: Option<&[Value]>,
-) -> Result<Vec<kino_blocks::DnaClipMeta>, String> {
-    let find_media = |query: &str| -> Option<&MediaRecord> {
-        let q = query.trim();
-        all_media.iter().find(|r| {
-            r.id == q
-                || r.src.as_deref() == Some(q)
-                || r.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(q))
-                || bare(&record_name(r)) == bare(q)
-        })
-    };
-    let mut clips: Vec<kino_blocks::DnaClipMeta> = Vec::new();
-    if let Some(list) = footage_list {
-        for item in list {
-            let (media_key, in_s, out_s) = match item {
-                Value::String(s) => (s.as_str(), None, None),
-                Value::Object(obj) => (
-                    obj.get("media").and_then(Value::as_str).unwrap_or(""),
-                    obj.get("in").and_then(Value::as_f64),
-                    obj.get("out").and_then(Value::as_f64),
-                ),
-                _ => continue,
-            };
-            let rec = find_media(media_key).ok_or_else(|| {
-                format!(
-                    "compose {{from:\"dna\"}}: media \"{media_key}\" was not found in the library."
-                )
-            })?;
-            clips.push(dna_clip_meta_from_record(rec, in_s, out_s));
-        }
-    } else {
-        for rec in all_media {
-            if matches!(kind_of(rec), "video" | "image") {
-                clips.push(dna_clip_meta_from_record(rec, None, None));
-            }
-        }
-    }
-    Ok(clips)
-}
-
-/// The imported sound `music` names, or `None` when it is left out. A name nothing has is refused
-/// with the sounds there are, the longest first.
-fn named_music(
-    all_media: &[MediaRecord],
-    music: Option<&Value>,
-) -> Result<Option<MediaRecord>, String> {
-    let Some(value) = music.filter(|v| !v.is_null()) else {
-        return Ok(None);
-    };
-    let reference = value
-        .as_str()
-        .filter(|name| !name.trim().is_empty())
-        .ok_or("music is an imported sound's name or id.")?;
-    let of_kind = |kind: &str| -> Vec<MediaRecord> {
-        let mut list: Vec<MediaRecord> = all_media
-            .iter()
-            .filter(|r| kind_of(r) == kind)
-            .cloned()
-            .collect();
-        let length = |r: &MediaRecord| record_number(r, "duration");
-        list.sort_by(|a, b| length(b).total_cmp(&length(a)));
-        list
-    };
-    find(&of_kind("audio"), reference, "music")
-        .cloned()
-        .or_else(|refusal| {
-            find(&of_kind("video"), reference, "music")
-                .cloned()
-                .map_err(|_| refusal)
-        })
-        .map(Some)
-}
-
-/// Whether a media record is a sound effect kino imported: one of its library, or one it found
-/// online. Compose brings these in itself, and a long one must not become the song.
-fn is_imported_effect(record: &MediaRecord) -> bool {
-    record.extra.get("credit").is_some_and(|credit| {
-        (credit["id"].as_str()).is_some_and(|id| id.starts_with("sfx:"))
-            || crate::inspire_sounds::is_found_effect(credit)
-    })
-}
-
-/// Build a [`kino_blocks::MusicPlan`] from the sound `named_music` found, or from the first long
-/// imported audio track in `all_media`.
-pub(crate) fn build_project_music_plan(
-    svc: &crate::AgentService,
-    all_media: &[MediaRecord],
-    named: Option<&MediaRecord>,
-    fallback_bpm: f32,
-) -> kino_blocks::MusicPlan {
-    let music_rec = named.or_else(|| {
-        all_media.iter().find(|r| {
-            kind_of(r) == "audio"
-                && r.extra
-                    .get("duration")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.0)
-                    >= 5.0
-                && !kino_audio_plan::sfx::is_game_pack_sfx_id(&record_name(r))
-                && !kino_audio_plan::sfx::is_game_pack_sfx_source(&record_src(r))
-                && !is_imported_effect(r)
-        })
-    });
-    let mut music = kino_blocks::MusicPlan {
-        src: music_rec.map(record_src),
-        name: music_rec.map(record_name),
-        duration_s: music_rec
-            .and_then(|r| r.extra.get("duration").and_then(Value::as_f64))
-            .unwrap_or(30.0),
-        bpm: fallback_bpm,
-        ..kino_blocks::MusicPlan::default()
-    };
-    if let Some(mrec) = music_rec {
-        let path = svc.media().media_path(&mrec.id);
-        if let Some(beats) = crate::timeline_ops::music_beats(&path) {
-            if let Some(arr) = beats.get("beats").and_then(Value::as_array) {
-                music.beats = arr.iter().filter_map(Value::as_f64).collect();
-            }
-            if let Some(arr) = beats.get("downbeats").and_then(Value::as_array) {
-                music.downbeats = arr.iter().filter_map(Value::as_f64).collect();
-            }
-            if let Some(bpm) = beats.get("bpm").and_then(Value::as_f64)
-                && bpm > 40.0
-            {
-                music.bpm = bpm as f32;
-            }
-        }
-    }
-    music
 }
 
 /// Build First-Try Right 6-second kinetic editorial ops when a project has no imported video/image
@@ -2513,6 +1967,11 @@ pub(crate) async fn synthesize_executable_sketches(
                 },
                 sfx,
                 optics: true,
+                voice: None,
+                lines: Vec::new(),
+                accents: false,
+                cards: Vec::new(),
+                card_gap: None,
             };
             let compiled = kino_blocks::compile_direction_dna(&compile_input)
                 .map_err(|e| crate::types::AgentError::Internal(e.to_string()))?;
@@ -2885,317 +2344,12 @@ fn parse_beat_headlines(op: &Map<String, Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Why compose {from:"dna"} does not take a voice, and the two ways to have one.
-const NO_VOICE: &str = "compose with from:\"dna\", ref or grammar does not place a voice. Leave from, ref and grammar out (compose {footage, voice}) and the shots are cut to the voice, or leave voice out, add it after with add_layer {layerType:\"audio\"}, and lower the music under it with duck_audio {layer:\"dna-music\", under:[the voice layer]}.";
-
 /// Whether a compose op, or a scene's `footage` record, names a voice.
 fn names_voice(fields: &Map<String, Value>) -> bool {
     fields.get("voice").is_some_and(|voice| !voice.is_null())
 }
 
-/// Execute `compose {from:"dna", ref?, grammar?, footage:[...]}`: resolves clip/audio/font/grade/SFX
-/// facts in `kino-agent` and compiles via pure Layer-1 [`kino_blocks::compile_direction_dna`].
-/// When no `ref` or cached `RefDna` is pinned, samples one of the 8 cinema-grade editorial grammars
-/// using farthest-point novelty repulsion against recent `HouseMemory` (last 18 projects).
-async fn apply_dna(
-    svc: &crate::AgentService,
-    doc: &Document,
-    op: &Map<String, Value>,
-) -> Result<(Reached, FootageWork), String> {
-    if names_voice(op) {
-        return Err(NO_VOICE.to_string());
-    }
-    let state = svc
-        .agent_state()
-        .read(&doc.id)
-        .await
-        .map_err(|e| e.to_string())?;
-    let op_val = Value::Object(op.clone());
-    let house = svc.house().others(&doc.id, Some(&doc.name));
-    let house_profile = crate::treatments::HouseRepulsionProfile::from_house(
-        &house,
-        crate::treatments::RECENT_HOUSE_RECALL_WINDOW,
-    );
-
-    let mut chosen_grammar: Option<crate::treatments::EditorialGrammar> = None;
-    let (mut dna, source_label) = match resolve_direction_dna(svc, &state, &op_val, None) {
-        Ok((dna, label)) => {
-            if let Some(gid) = label.strip_prefix("grammar:") {
-                chosen_grammar = crate::treatments::grammar_by_id(gid);
-            } else if !dna.seed_id.is_empty() {
-                chosen_grammar = crate::treatments::grammar_by_id(&dna.seed_id);
-            }
-            (dna, label)
-        }
-        Err(err) => {
-            // If the caller explicitly asked for a missing `ref:` or invalid `grammar:`, keep that
-            // error explicit; otherwise sample from our 8 diverse editorial grammars via novelty repulsion.
-            if op.get("ref").is_some() || op.get("refId").is_some() || op.get("grammar").is_some() {
-                return Err(err);
-            }
-            let recent_decks = svc
-                .agent_state()
-                .recent_decks(&doc.id, crate::treatments::RECENT_HOUSE_RECALL_WINDOW)
-                .await
-                .unwrap_or_default();
-            let rejections = crate::tries::read_taste_rejections(svc, &state);
-            let lower_set = |v: &[String]| -> HashSet<String> {
-                v.iter().map(|s| s.trim().to_ascii_lowercase()).collect()
-            };
-            let ask = brief_ask_summary(&state, Some(doc));
-            let pref_pol = requested_polarity_from_brief(state.brief.as_ref());
-            let grammar = crate::treatments::select_editorial_grammar(
-                &doc.id,
-                &ask,
-                &house,
-                &recent_decks,
-                &lower_set(&rejections.fonts),
-                &lower_set(&rejections.moves),
-                &lower_set(&rejections.tags),
-                pref_pol,
-            );
-            let label = format!("grammar:{}", grammar.id);
-            let dna = grammar.dna.clone();
-            chosen_grammar = Some(grammar);
-            (dna, label)
-        }
-    };
-
-    // Gather reference cut timestamps when a cached RefDna backs pacing_ref so anti-copy jitter
-    // prevents cloning exact cut timestamps.
-    let reference_cuts_s: Vec<f64> = dna
-        .pacing_ref
-        .as_deref()
-        .filter(|id| !id.starts_with("grammar:"))
-        .and_then(|id| load_cached_ref_dna(svc, id))
-        .map(|r| {
-            r.shots
-                .iter()
-                .skip(1)
-                .map(|s| f64::from(s.start_s))
-                .collect()
-        })
-        .unwrap_or_default();
-    // Ensure 512-d CLAP vectors from sound_ref are available for SFX matching.
-    if dna.sound.accents.iter().all(|a| a.clap_vec.is_empty())
-        && let Some(sound_ref) = dna.sound_ref.as_deref()
-        && !sound_ref.starts_with("grammar:")
-        && let Some(full_ref) = load_cached_ref_dna(svc, sound_ref)
-    {
-        dna.sound = full_ref.sound;
-    }
-
-    let mut all_media = svc.media().read_all_records().unwrap_or_default();
-    let clips = collect_project_dna_clips(
-        &all_media,
-        op.get("footage")
-            .and_then(Value::as_array)
-            .map(Vec::as_slice),
-    )?;
-    if clips.is_empty() {
-        return Err(
-            "compose {from:\"dna\"} requires at least one imported video or image clip in footage:[...]."
-                .to_string(),
-        );
-    }
-
-    let existing = target_scene(doc, op);
-    let named = named_music(&all_media, asked_song(op, existing).as_ref())?;
-    let music = build_project_music_plan(svc, &all_media, named.as_ref(), dna.sound.bpm);
-    let has_song = music.src.is_some();
-
-    // Resolve typography against all open-foundry faces, excluding the last 18 HouseMemory projects.
-    let (display_font, body_font) = resolve_foundry_pair_excluding(
-        svc,
-        &dna.typography,
-        &house_profile.recent_fonts,
-        chosen_grammar
-            .as_ref()
-            .map(|g| (g.display_font, g.display_weight)),
-        chosen_grammar
-            .as_ref()
-            .map(|g| (g.caption_font, g.caption_weight)),
-    );
-
-    // CLAP-matched non-game editorial sounds; one not in the media library yet is imported.
-    let (sfx_targets, not_placed) =
-        crate::place_sounds::import_dna_sfx_targets(svc, &dna.sound, &mut all_media).await;
-
-    // Scene sizing & target scene allocation.
-    let (scene_id, create_scene) = match existing {
-        Some(scene) => (scene.id.clone(), false),
-        None => (
-            op.get("newSceneId")
-                .and_then(Value::as_str)
-                .unwrap_or("dna-edit")
-                .to_string(),
-            true,
-        ),
-    };
-    let scene_name = op
-        .get("name")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .or_else(|| existing.map(|s| s.name.clone()))
-        .unwrap_or_else(|| "DNA Edit".to_string());
-    let format_text = op.get("format").and_then(Value::as_str).unwrap_or("16:9");
-    let frame = parse_format(Some(format_text)).map_err(|e| e.to_string())?;
-    let fps = doc.fps.map(|f| f.as_f64()).unwrap_or(30.0);
-    let duration_s = op
-        .get("duration")
-        .and_then(Value::as_f64)
-        .unwrap_or_else(|| {
-            let total_clip: f64 = clips.iter().map(|c| c.dur_s).sum();
-            total_clip.clamp(8.0, 20.0).min(16.0)
-        });
-    let seed = op
-        .get("seed")
-        .and_then(Value::as_u64)
-        .unwrap_or_else(|| u64::from(project_seed(&doc.id)));
-    let optics = op.get("optics").and_then(Value::as_bool).unwrap_or(true);
-    let brief_ask = brief_ask_summary(&state, Some(doc));
-    let title_text = op
-        .get("title")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .or_else(|| project_title(&doc.name))
-        .or_else(|| Some("Ship faster".to_string()));
-    let end_text = op
-        .get("end")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .or_else(|| {
-            crate::treatments::derive_closing_copy(
-                chosen_grammar.as_ref(),
-                title_text.as_deref(),
-                &brief_ask,
-                seed,
-            )
-        });
-
-    let beat_headlines = parse_beat_headlines(op);
-
-    let compile_input = kino_blocks::DnaCompileInput {
-        scene_id: scene_id.clone(),
-        scene_name,
-        create_scene,
-        width: f64::from(frame.width),
-        height: f64::from(frame.height),
-        fps,
-        duration_s,
-        seed,
-        dna: dna.clone(),
-        reference_cuts_s,
-        clips,
-        music,
-        typography: kino_blocks::ResolvedTypeTarget {
-            display_family: display_font.family.clone(),
-            display_weight: display_font.weight,
-            body_family: body_font.family.clone(),
-            body_weight: body_font.weight,
-            title_text,
-            end_text,
-            beat_headlines,
-        },
-        sfx: sfx_targets,
-        optics,
-    };
-
-    let compiled = kino_blocks::compile_direction_dna(&compile_input).map_err(|e| e.to_string())?;
-
-    // Building again into a scene takes out what either composer made in it before.
-    let mut working = doc.clone();
-    clear_earlier_cut(&mut working, &scene_id, has_song)?;
-    let built_in = working.scenes.iter().find(|s| s.id == scene_id);
-    let before = built_in.map(Before::of).unwrap_or_default();
-    let lost_voice = !op.contains_key("voice")
-        && built_in
-            .and_then(|s| s.footage.as_ref()?.as_object())
-            .is_some_and(names_voice);
-
-    let applied = kino_ops::apply_operations(
-        &working,
-        &compiled.operations,
-        &kino_ops::OperationContext::default(),
-    )
-    .map_err(|e| format!("compose {{from:\"dna\"}} failed to apply compiled ops: {e}"))?;
-    let mut next = applied.document;
-
-    if !compiled.cues.is_empty() {
-        let mut cues: Vec<Cue> = next.cues.clone().unwrap_or_default();
-        cues.retain(|c| !(c.kind == CueKind::Marker && numbered_cue(&c.name, "dna-")));
-        for raw_cue in &compiled.cues {
-            if let Ok(cue) = serde_json::from_value::<Cue>(raw_cue.clone()) {
-                cues.push(cue);
-            }
-        }
-        next.cues = Some(cues);
-    }
-
-    let grammar_id = chosen_grammar
-        .as_ref()
-        .map(|g| g.id.to_string())
-        .or_else(|| (!dna.seed_id.is_empty()).then(|| dna.seed_id.clone()))
-        .unwrap_or_else(|| source_label.clone());
-    let opening_device = chosen_grammar
-        .as_ref()
-        .map(|g| g.opening_device.to_string())
-        .unwrap_or_else(|| format!("ref-open-{}", dna.world_polarity.as_str()));
-    let ending_device = chosen_grammar
-        .as_ref()
-        .map(|g| g.ending_device.to_string())
-        .unwrap_or_else(|| format!("ref-end-{}", dna.world_polarity.as_str()));
-
-    if let Some(scene) = next.scenes.iter_mut().find(|s| s.id == scene_id) {
-        scene.footage = Some(json!({
-            "from": "dna",
-            "source": source_label,
-            "grammarId": grammar_id,
-            "narrativeForm": dna.narrative_form,
-            "openingDevice": opening_device,
-            "endingDevice": ending_device,
-            "worldPolarity": dna.world_polarity.as_str(),
-            "worldBg": compiled.world_bg,
-            "displayFamily": display_font.family,
-            "bodyFamily": body_font.family,
-            "pacingCv": compiled.pacing_cv,
-            "slots": compiled.slots,
-        }));
-        record_made(scene, &before);
-    }
-
-    let mut notes = vec![format!(
-        "compose from {source_label}: {} shots, CV {}, colorSpace linear-hdr, font {} {}",
-        compiled.slots.len(),
-        compiled.pacing_cv,
-        display_font.family,
-        display_font.weight as i64
-    )];
-    notes.extend(compiled.summary.clone());
-    notes.extend((not_placed.iter()).map(|problem| format!("not placed: {problem}")));
-    if lost_voice {
-        notes.push(format!("the scene's voice is not in this cut: {NO_VOICE}"));
-    }
-
-    let work = FootageWork {
-        scene_id: scene_id.clone(),
-        created_scene_id: create_scene.then_some(scene_id),
-        matched: false,
-        plan: compiled.summary,
-        direction_dna: Some(dna.compact_for_state()),
-        skip_finish: true,
-    };
-    Ok((
-        Reached {
-            document: next,
-            notes,
-        },
-        work,
-    ))
-}
-
+/// Runs a prepared compose {footage}.
 pub(crate) async fn apply(
     svc: &crate::AgentService,
     doc: &Document,
@@ -3203,45 +2357,19 @@ pub(crate) async fn apply(
 ) -> Result<(Reached, FootageWork), String> {
     let empty = Map::new();
     let op = op.as_object().unwrap_or(&empty);
-    if op.get("_dna") == Some(&Value::Bool(true))
-        || op
-            .get("from")
-            .and_then(Value::as_str)
-            .is_some_and(|f| f.eq_ignore_ascii_case("dna"))
-        || op.get("grammar").is_some()
-        || op.get("ref").is_some()
-    {
-        return Box::pin(apply_dna(svc, doc, op)).await;
+    // Only for the side by side videos of #252: the older builder goes once they were compared.
+    if std::env::var_os("KINO_OLDER_COMPOSER").is_some() {
+        return Box::pin(apply_older(svc, doc, op)).await;
     }
-    // When no legacy-only treatment/cards flags are forced, route briefed projects, active
-    // DirectionDna projects, or shared-HouseMemory projects through the editorial grammar DNA
-    // compiler (instead of collapsing every SaaS trailer to "punchy" #0A0A0C).
-    let legacy_flags = ["treatment", "cards", "pace", "accents", "cardGap", "lines"]
-        .iter()
-        .any(|k| op.get(*k).is_some_and(|v| !v.is_null()));
-    // Only the composer below cuts to a voice: one named here, or kept from the scene's last cut
-    // (voice:null drops that one).
+    Box::pin(directed::apply(svc, doc, op)).await
+}
+
+async fn apply_older(
+    svc: &crate::AgentService,
+    doc: &Document,
+    op: &Map<String, Value>,
+) -> Result<(Reached, FootageWork), String> {
     let existing = target_scene(doc, op);
-    let voice = if op.contains_key("voice") {
-        names_voice(op)
-    } else {
-        existing
-            .and_then(|s| s.footage.as_ref()?.as_object())
-            .is_some_and(names_voice)
-    };
-    if !legacy_flags && !voice {
-        let state_check = svc
-            .agent_state()
-            .read(&doc.id)
-            .await
-            .map_err(|e| e.to_string())?;
-        let has_house = !svc.house().others(&doc.id, Some(&doc.name)).is_empty();
-        let has_direction = state_check.extra.contains_key("directionDna")
-            || state_check.extra.contains_key("direction_dna");
-        if state_check.brief.is_some() || has_direction || has_house {
-            return Box::pin(apply_dna(svc, doc, op)).await;
-        }
-    }
     if let Some(scene) = existing
         && !scene.layers.is_empty()
         && scene.footage.is_none()
@@ -3650,25 +2778,9 @@ pub(crate) async fn apply(
             )
         });
     }
-    // A card's move that lands on a shot already moving there (a glitch out into its cut, a
-    // push) is left out with a note, so compose never refuses a plan it made itself.
-    let mut next = loop {
-        let error = match run_ops(svc, &working, &state, &scene_id, &ops_list).await {
-            Ok(next) => break next,
-            Err(error) => error,
-        };
-        let Some(at) = clashing_card_move(&ops_list, &error) else {
-            return Err(format!(
-                "compose {{footage}} could not build its plan: {error}"
-            ));
-        };
-        let left_out = ops_list.remove(at);
-        notes.push(format!(
-            "{} on {} left out: that shot already moves there",
-            left_out["name"].as_str().unwrap_or("a card"),
-            left_out["layer"].as_str().unwrap_or("a shot")
-        ));
-    };
+    let mut next =
+        run_leaving_out_clashes(svc, &working, &state, &scene_id, &mut ops_list, &mut notes)
+            .await?;
     let built_index = next
         .scenes
         .iter()
@@ -6850,20 +5962,6 @@ mod tests {
     #[tokio::test]
     async fn compose_never_drops_a_voice_without_saying_so() {
         let (dir, svc, doc) = composed_before("compose-voice").await;
-        // Asked for by name, the reference composer refuses and names both ways to go on.
-        for (key, value) in [("from", "dna"), ("grammar", "daylight-editorial")] {
-            let mut op = json!({ "sceneId": "s1", "footage": [{ "media": "workspace.mp4" }],
-                "voice": "bed.wav", "duration": 8.0 });
-            op[key] = json!(value);
-            let said = apply(&svc, &doc, &op).await.err().expect("refused");
-            assert!(
-                said.contains("does not place a voice")
-                    && said.contains("compose {footage, voice}")
-                    && said.contains("duck_audio"),
-                "{said}"
-            );
-        }
-        // Left to kino, a project with a brief gets the composer that cuts to the voice.
         let clip = dir.path().join("moving.mp4");
         let voice = dir.path().join("say.wav");
         let picked = dir.path().join("picked.wav");
@@ -6916,6 +6014,27 @@ mod tests {
                 ..record
             };
             svc.media().write_record(id, &record).await.expect("record");
+        }
+        // Asked for by name, the reference composer places the voice, and the voice sets the length.
+        for (key, value) in [("from", "dna"), ("grammar", "daylight-editorial")] {
+            let mut op = json!({ "sceneId": "s1", "footage": [{ "media": "moving" }],
+                "voice": "say", "seed": 7 });
+            op[key] = json!(value);
+            let (reached, work) = Box::pin(apply(&svc, &doc, &op))
+                .await
+                .expect("the voice is placed");
+            let scene = &reached.document.scenes[0];
+            assert!(work.direction_dna.is_some());
+            assert!(
+                scene.layers.iter().any(|l| l.src.contains("777777777702")),
+                "{key}: the voice is in the cut: {:?}",
+                layer_ids(scene)
+            );
+            assert!(
+                scene.duration >= 0.4 + 7.0,
+                "{key}: the cut lasts as long as the voice, not {} s",
+                scene.duration
+            );
         }
         let op = json!({ "sceneId": "s1", "footage": [{ "media": "moving" }], "voice": "say",
             "duration": 8.0, "seed": 7 });
