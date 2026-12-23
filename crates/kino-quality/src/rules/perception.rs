@@ -7,7 +7,10 @@ use crate::check_view::{CheckView, ViewItem, is_text};
 use crate::pixels::{
     CachedFrameProvider, RenderFrameRequest, brightness, luma_spread, scaled_dims,
 };
-use crate::types::{Finding, FramePerception, OcrBox, PerceptionFacts, Severity, quote_text};
+use crate::types::{
+    CheckContext, Finding, FramePerception, OcrBox, PerceptionFacts, Severity, quote_text,
+};
+use kino_schema::LayerType;
 
 /// Minimum normalized intersection-over-focal-area before an overlay is flagged over a face.
 const FACE_OCCLUSION_SHARE: f64 = 0.25;
@@ -51,7 +54,11 @@ pub fn checkpoints(duration: f64) -> Vec<f64> {
 
 /// The first moment the drawn picture is one flat tone while layers should show. A blink or a
 /// dip that ends within half a second is planned, and so is a color laid over everything.
-pub fn check_blank_frames(view: &CheckView, provider: &CachedFrameProvider<'_>) -> Vec<Finding> {
+pub fn check_blank_frames(
+    view: &CheckView,
+    _ctx: &CheckContext<'_>,
+    provider: &CachedFrameProvider<'_>,
+) -> Vec<Finding> {
     let (width, height) = scaled_dims(view, BLANK_WIDTH);
     let request = RenderFrameRequest {
         width,
@@ -71,11 +78,14 @@ pub fn check_blank_frames(view: &CheckView, provider: &CachedFrameProvider<'_>) 
         item.samples.opacity[index] >= 0.5
             && item.painted
             && !item.is_mask
-            && !matches!(item.kind.as_str(), "group" | "audio" | "camera")
+            && !matches!(
+                item.kind,
+                LayerType::Group | LayerType::Audio | LayerType::Camera
+            )
     };
     let fills = |item: &ViewItem, index: usize| {
         !is_text(item)
-            && !matches!(item.kind.as_str(), "video" | "image")
+            && !matches!(item.kind, LayerType::Video | LayerType::Image)
             && view.frame_share(view.visible_box_at(item, index)) >= 0.95
     };
     let blank = checkpoints(view.duration).into_iter().find_map(|time| {
@@ -544,40 +554,5 @@ mod tests {
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].rule, "perception_focal_occlusion");
         assert!(findings[0].message.contains("focal subject"));
-    }
-
-    #[test]
-    fn check_scene_runs_perception_rules_when_context_provides_facts() {
-        let mut doc = kino_schema::create_document();
-        let mut scene = kino_schema::create_scene_with_id("s1");
-        scene.width = 1280.0;
-        scene.height = 720.0;
-        scene.duration = 3.0;
-        doc.scenes = vec![scene.clone()];
-        let mut flat = clean_frame();
-        flat.blank_or_flat = true;
-        flat.luma_spread = 0.001;
-        let mut ctx = crate::types::CheckContext::new();
-        ctx.perception = Some(PerceptionFacts {
-            frames: vec![flat],
-            vision_ran: false,
-            siglip_ran: false,
-            mean_vector_present: false,
-        });
-        let report = crate::catalog::check_scene(
-            &doc,
-            &scene,
-            &crate::types::CheckOptions::data_only(),
-            &ctx,
-        )
-        .expect("check_scene");
-        assert!(
-            report
-                .findings
-                .iter()
-                .any(|f| f.rule == "perception_blank_frame"),
-            "expected perception_blank_frame via check_scene wiring"
-        );
-        assert!(report.final_render_blocked);
     }
 }

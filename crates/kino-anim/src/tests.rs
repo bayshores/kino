@@ -940,11 +940,14 @@ fn render_tree_covers_components_masks_tilt_wipes_finish_and_bounds() {
     assert!(hero_node.world_bounds.is_some());
 
     // Ghost is hidden by Hide op at t = 0.5.
-    let ghost_node = tree.nodes.iter().find(|n| n.id == "ghost1").unwrap();
-    assert!(!ghost_node.visible);
+    let node = |id: &str| tree.nodes.iter().find(|n| n.id == id).unwrap();
+    assert!(!node("ghost1").visible);
 
-    // Badge was lifted above the finish & letterbox plates (last in root paint order).
-    assert_eq!(tree.nodes.last().unwrap().id, "badge1");
+    // Badge is lifted to the top and marked. The finish and the bars are not in the tree as layers.
+    let ids: Vec<_> = tree.nodes.iter().map(|n| n.id.as_str()).collect();
+    assert_eq!(ids, ["hero1", "ghost1", "badge1"]);
+    let marked = |id: &str| node(id).extra.get(OVER_FINISH).is_some();
+    assert!(marked("badge1") && !marked("hero1"));
 }
 
 #[test]
@@ -1174,6 +1177,64 @@ fn scene_drift_applies_only_to_large_media_and_respects_reduced_motion() {
     assert!(render_tree.nodes[0].transform.scale_x > 1.0);
     assert_eq!(reduced_tree.nodes[0].transform.scale_x, 1.0);
     assert_eq!(design_tree.nodes[0].transform.scale_x, 1.0);
+}
+
+/// A text change reads `range` the way `text_range_progress` (animations) does: by name, as an
+/// object, with the documented camelCase fields. An unreadable range is no range.
+#[test]
+fn text_effects_and_animations_read_the_same_range() {
+    let fonts = kino_text::FontRegistry::with_bundled();
+    let opts = RenderTreeOptions {
+        design: false,
+        include_finish: false,
+        fonts: Some(&fonts),
+        shape_text: true,
+    };
+    for range in [
+        json!("typewriter"),
+        json!("center-out"),
+        json!("random"),
+        json!("wave"),
+        json!({ "preset": "typewriter" }),
+        json!({ "preset": "random", "seed": 7 }),
+        json!([{ "shape": "ramp-up", "easeHigh": 0.8, "easeLow": 0.5 }]),
+        json!("no-such-preset"),
+    ] {
+        let mut layer = create_layer_with_id(LayerType::Text, "swap");
+        layer.text = "OLD".into();
+        layer.font_family = "Inter".into();
+        let change = json!({
+            "kind": "change-text", "id": "ct", "name": "Swap", "start": 0.0, "text": "ABCDEF",
+            "overlap": true,
+            "in": {
+                "preset": "fade-in", "duration": 1.0, "easing": "linear", "unit": "letters",
+                "stagger": 0.0, "order": "forward", "range": range
+            }
+        });
+        layer
+            .animations
+            .push(serde_json::from_value(change).unwrap());
+        let mut scene = create_scene_with_id("s-range");
+        scene.layers.push(layer);
+        let tree = build_render_tree_for_scene(&scene, 0.4, &opts).unwrap();
+        let RenderNodeKind::Text(text) = &tree.nodes[0].kind else {
+            panic!("expected Text node");
+        };
+        for (i, letter) in ["A", "B", "C", "D", "E", "F"].iter().enumerate() {
+            let shown = (text.units.iter())
+                .find(|u| u.text == *letter)
+                .map_or(0.0, |u| u.opacity);
+            let expected = crate::text_range_progress(&range, 0.4, i, 6);
+            assert!(
+                (shown - expected).abs() < 1e-6,
+                "{range}: letter {letter} drew at {shown}, not {expected}"
+            );
+        }
+    }
+    assert_eq!(
+        crate::text_range_progress(&json!("no-such-preset"), 0.4, 0, 6),
+        0.4
+    );
 }
 
 #[test]

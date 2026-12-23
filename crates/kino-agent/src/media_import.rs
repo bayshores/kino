@@ -955,7 +955,7 @@ mod tests {
 
     /// Makes a red clip, see-through on its left half, with FFmpeg; false when it cannot.
     fn half_clip(to: &Path, codec: &[&str]) -> bool {
-        Command::new("ffmpeg")
+        Command::new(kino_schema::tools::media_tool("ffmpeg"))
             .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
             .arg("color=red:s=160x90:d=0.2:r=10,format=rgba,geq=r=255:g=0:b=0:a=255*gt(X\\,80)")
             .args(codec)
@@ -968,7 +968,7 @@ mod tests {
     fn alpha_sides(clip: &Path) -> (u8, u8) {
         let probe = probe_media(&FfmpegPipeConfig::default(), clip).unwrap();
         assert!(probe.has_alpha, "{}", clip.display());
-        let out = Command::new("ffmpeg")
+        let out = Command::new(kino_schema::tools::media_tool("ffmpeg"))
             .args(["-v", "error"])
             .args(probe.alpha_decoder().iter().flat_map(|d| ["-c:v", *d]))
             .arg("-i")
@@ -1228,7 +1228,7 @@ mod tests {
         let library = MediaLibrary::open(root.join("media")).unwrap();
         // 1.5 s of picture and a tone (made by ffmpeg, nothing plays); skipped without ffmpeg.
         let clip = root.join("tone.mp4");
-        let made = Command::new("ffmpeg")
+        let made = Command::new(kino_schema::tools::media_tool("ffmpeg"))
             .args([
                 "-v",
                 "error",
@@ -1284,7 +1284,7 @@ mod tests {
         assert_eq!(fs::metadata(&sidecar).unwrap().modified().unwrap(), written);
         // An .ogv (Theora) comes in as an MP4.
         let ogv = root.join("tone.ogv");
-        let made = Command::new("ffmpeg")
+        let made = Command::new(kino_schema::tools::media_tool("ffmpeg"))
             .args(["-v", "error", "-i"])
             .arg(&clip)
             .args(["-c:v", "libtheora", "-c:a", "libvorbis"])

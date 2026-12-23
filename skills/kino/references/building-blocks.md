@@ -30,6 +30,7 @@ Contents: Building blocks · Timing and slots · Variants and templates · Compo
   on the music's beats, and adds captions, a title, an end card and ducked music. `treatment`
   (calm, story, punchy, loud) and the deck set transitions, camera, captions and made graphics
   (`cards`, one per `cardGap` 5 s); it ends with `check {fix:"auto"}`. `dry_run` gives the plan.
+  With `from:"dna"`, `ref` or `grammar` it takes no `voice` (refused, with what to do instead).
 - Change one beat with `recipe` and the beat's `id` (the scene is composed again); change the
   look, duration or beats with `compose {scene, …}` (only the fields you give).
 - Recipes come out clean: lines are balanced (no one-word last line; a short title fits one

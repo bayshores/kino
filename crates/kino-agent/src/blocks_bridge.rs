@@ -1,18 +1,19 @@
-//! Bridge from high-level agent editing ops (`compose_footage`, `deal_deck`, `place`,
+//! Bridge from high-level agent editing ops (`deal_deck`, `place`,
 //! procedural draw ops) to `kino_blocks` and canonical `kino_ops` JSON operations. The ops that
 //! build scenes from recipes are in `scene_ops`.
 
 use kino_blocks::{
-    DealOptions, DoodleOptions, DrawPoint, FootagePlanInput, HatchOptions, PenOptions, PenSample,
-    SplatterOptions, compose_footage, deal_deck, deck_line, doodle_path, hatch_path, pen_path,
-    project_seed, safe_area, slot_box, splatter_path,
+    DealOptions, DoodleOptions, DrawPoint, HatchOptions, PenOptions, PenSample, SplatterOptions,
+    deal_deck, deck_line, doodle_path, hatch_path, pen_path, project_seed, safe_area, slot_box,
+    splatter_path,
 };
 use kino_schema::{Document, Scene};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-/// All high-level block operation types: [`expand_block_op`] expands them, except the layout
-/// ops (`align`, `distribute`, `stack`, `fit`), which `crate::layout_ops` applies directly.
+/// All high-level block operation types: [`expand_block_op`] expands them, except
+/// `compose_footage`, which `crate::footage_compose` applies, and the layout ops (`align`,
+/// `distribute`, `stack`, `fit`), which `crate::layout_ops` applies.
 pub const BLOCK_OP_TYPES: &[&str] = &[
     "compose_footage",
     "deal_deck",
@@ -83,7 +84,6 @@ pub fn expand_block_op(
     let seed = resolve_seed(doc, obj, seed_hint);
 
     match op_type {
-        "compose_footage" => expand_compose_footage(scene, obj),
         "deal_deck" => expand_deal_deck(doc, obj, seed),
         "place" => expand_place(scene, obj),
         "doodle" => expand_doodle(scene, obj, seed),
@@ -92,33 +92,6 @@ pub fn expand_block_op(
         "pen" => expand_pen(scene, obj),
         other => Err(format!("Unsupported block operation \"{other}\".")),
     }
-}
-
-fn expand_compose_footage(
-    scene: &Scene,
-    obj: &Map<String, Value>,
-) -> Result<BlockExpansion, String> {
-    let mut input: FootagePlanInput =
-        serde_json::from_value(Value::Object(obj.clone())).map_err(|e| {
-            format!("compose_footage input is invalid: {e}. Pass clips: [{{id, src, width, height, duration}}].")
-        })?;
-    if input.scene_id.is_none() {
-        input.scene_id = Some(scene.id.clone());
-    }
-    let res = compose_footage(&input).map_err(|e| e.to_string())?;
-    Ok(BlockExpansion {
-        operations: res.operations,
-        notes: vec![format!(
-            "composed footage edit: {} shots ({:.2}s)",
-            res.shots.len(),
-            res.duration
-        )],
-        metadata: Some(json!({
-            "sceneId": res.scene_id,
-            "shots": res.shots.len(),
-            "duration": res.duration,
-        })),
-    })
 }
 
 fn expand_deal_deck(

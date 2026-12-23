@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use kino_schema::{Cue, Paint};
+use kino_schema::{Cue, LayerType, Paint};
 use serde::{Deserialize, Serialize};
 
 use crate::check_view::{
@@ -159,7 +159,7 @@ pub fn layout_signature(
     let mut found: Vec<(LayoutSigItem, f64)> = Vec::new();
 
     for item in &view.items {
-        if item.is_mask || item.kind == "group" || item.samples.opacity[idx] < 0.5 {
+        if item.is_mask || item.kind == LayerType::Group || item.samples.opacity[idx] < 0.5 {
             continue;
         }
         let rect = view.visible_box_at(item, idx);
@@ -168,7 +168,7 @@ pub fn layout_signature(
         if share <= 0.0 || inside < 0.5 {
             continue;
         }
-        let is_pic = matches!(item.kind.as_str(), "image" | "video");
+        let is_pic = matches!(item.kind, LayerType::Image | LayerType::Video);
         let is_logo = item.role.as_deref() == Some("logo");
         if is_pic && share * inside >= BACKDROP_SHARE {
             backdrop = backdrop.max((share * inside).min(1.0));
@@ -180,7 +180,7 @@ pub fn layout_signature(
         }
         let k = if is_txt {
             "t"
-        } else if item.kind == "video" {
+        } else if item.kind == LayerType::Video {
             "m"
         } else {
             "i"
@@ -683,7 +683,9 @@ fn shot_changes(view: &CheckView) -> Vec<f64> {
         .items
         .iter()
         .filter(|i| {
-            matches!(i.kind.as_str(), "video" | "image") && !i.is_mask && view.covers_frame(i)
+            matches!(i.kind, LayerType::Video | LayerType::Image)
+                && !i.is_mask
+                && view.covers_frame(i)
         })
         .collect();
     let mut found = Vec::new();
@@ -874,7 +876,7 @@ pub fn structure_signature(
     {
         "text"
     } else if view.items.iter().any(|i| {
-        matches!(i.kind.as_str(), "video" | "image")
+        matches!(i.kind, LayerType::Video | LayerType::Image)
             && !i.is_mask
             && i.samples.opacity[last_idx] >= 0.5
     }) {
@@ -889,7 +891,7 @@ pub fn structure_signature(
     let pic_at = |idx: usize| -> f32 {
         view.items
             .iter()
-            .filter(|i| matches!(i.kind.as_str(), "video" | "image") && !i.is_mask)
+            .filter(|i| matches!(i.kind, LayerType::Video | LayerType::Image) && !i.is_mask)
             .map(|i| i.samples.opacity[idx])
             .fold(0.0_f32, f32::max)
     };
@@ -924,7 +926,12 @@ pub fn structure_signature(
     let step = (view.fps * 0.5).round().max(1.0) as usize;
     let frame_a = view.frame_area();
     for item in &view.items {
-        if item.is_mask || matches!(item.kind.as_str(), "video" | "image" | "group") {
+        if item.is_mask
+            || matches!(
+                item.kind,
+                LayerType::Video | LayerType::Image | LayerType::Group
+            )
+        {
             continue;
         }
         let Some(fill) = &item.fill else { continue };

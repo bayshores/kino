@@ -10,13 +10,13 @@ use serde_json::{Map, Value, json};
 use super::round_to;
 
 /// A file stretch within this many file seconds of an earlier one continues it.
-pub const NEAR_SECONDS: f64 = 1.0;
+pub(crate) const NEAR_SECONDS: f64 = 1.0;
 /// A file that fills more than this share of the edit's runtime is named.
-pub const TAKE_SHARE: f64 = 0.5;
+pub(crate) const TAKE_SHARE: f64 = 0.5;
 /// Unused scanned shots listed on a cue whose shot was seen before.
-pub const FRESH_MOST: usize = 3;
+pub(crate) const FRESH_MOST: usize = 3;
 /// Cues listed (the drop first, then the earliest section starts).
-pub const CUES_MOST: usize = 4;
+pub(crate) const CUES_MOST: usize = 4;
 /// Earlier stretches named on one line (the latest ones; the rest are counted).
 pub const SEEN_MOST: usize = 3;
 /// A shot that started more than this before the cue was already on screen: no cut on the cue.

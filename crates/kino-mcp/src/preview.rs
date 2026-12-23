@@ -251,7 +251,7 @@ struct ProbedVideo {
 }
 
 fn probe_video_facts(file: &Path) -> Option<ProbedVideo> {
-    let output = Command::new("ffprobe")
+    let output = Command::new(kino_schema::tools::media_tool("ffprobe"))
         .args([
             "-v",
             "error",
@@ -323,7 +323,7 @@ fn encode_preview_bytes(
     let mut seconds = safe_duration.min(budget_bits / ((video_kbps + audio_kbps) * 1000.0));
 
     for _ in 0..3 {
-        let mut cmd = Command::new("ffmpeg");
+        let mut cmd = Command::new(kino_schema::tools::media_tool("ffmpeg"));
         cmd.args(["-v", "error", "-y", "-i"]).arg(file).args([
             "-t",
             &format!("{seconds:.2}"),

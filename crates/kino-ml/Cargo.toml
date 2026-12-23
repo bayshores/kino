@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 kino-schema = { workspace = true }
 kino-audio-plan = { workspace = true }
+kino-store = { workspace = true }
 ort = { workspace = true }
 nnnoiseless = { workspace = true }
 tokenizers = { workspace = true }

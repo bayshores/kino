@@ -43,7 +43,7 @@ How to read it:
 
 ## Quality checker and craft gates
 
-- **162 quality rules and objective-only gates**: Verified. `crates/kino-quality` runs 162 rules (30 blocking errors, 86 warnings, 46 info) via parallel `CheckView`; aesthetic/template rules stay advisory while physical, legibility, sync, contrast, flashing, and audio defects gate final renders. Evidence: `cargo test --locked -p kino-quality` (`crates/kino-quality/src/tests.rs`), `crates/kino-parity/tests/quality_parity.rs`.
+- **169 quality rules and objective-only gates**: Verified. `crates/kino-quality` runs 169 rules (31 blocking errors, 92 warnings, 46 info) via parallel `CheckView`; aesthetic/template rules stay advisory while physical, legibility, sync, contrast, flashing, and audio defects gate final renders. Evidence: `cargo test --locked -p kino-quality` (`crates/kino-quality/src/tests.rs`), `crates/kino-parity/tests/quality_parity.rs`.
 - **Weak-agent auto-fix loop and craft defaults**: Verified. `check {fix:"auto"}` runs up to 3 grouped, non-regressing rollback rounds; bare `add_scene`/`add_layer` default to 1080p30, focal cover, APCA contrast (`|Lc| >= 60`), and safe-area layout. Evidence: `crates/kino-agent/tests/weak_agent_golden.rs`, `crates/kino-parity/tests/weak_agent_craft.rs`, `crates/kino-quality/src/auto_fix.rs`.
 - **Pixel checks, speech sidecars, burned text, and clip damage**: Verified. `check` reads GPU rendered frames (`crates/kino-render-gpu/src/quality_bridge.rs`, `crates/kino-quality/src/pixels.rs`), saved transcripts, `.bands` curves (`music_follow`), burned-text `word_load` with ticking-number dedup, `damaged_clip`, `lopsided`, `bare_gaps`, `made_share`, and `variety`. Evidence: `crates/kino-quality/src/tests.rs`, `crates/kino-agent/src/check.rs`, `crates/kino-agent/src/bare_gaps.rs`, `crates/kino-agent/src/scene_cues.rs`.
 - **Waivers, assertions, and final-render gate**: Verified. `waive_check` (with stale-waiver reporting and pair waivers), scene `assertions`, `style_spec` / `direction_lock`, and `final_gates` block finals on open errors or unapproved stops while keeping review/viewer/critic open notes advisory. Evidence: `crates/kino-quality/src/waivers.rs`, `crates/kino-agent/src/final_gates.rs`, `crates/kino-agent/src/direction_lock.rs`, `crates/kino-agent/src/viewer.rs`, `crates/kino-agent/src/critique.rs`.
@@ -172,7 +172,7 @@ How to read it:
 
 ## Performance budgets and frozen parity
 
-- **O(1) store and call efficiency**: Verified. `crates/kino-store/tests/perf_budget.rs` enforces parse/write caps against `crates/kino-store/tests/fixtures/perf-budget.json` across 1 to 20 projects, with bounded LRU caches on disk and in memory.
+- **O(1) store and call efficiency**: Verified. `crates/kino-store/tests/perf_budget.rs` (store) and `crates/kino-parity/tests/call_budget.rs` (whole calls) enforce parse/write caps against `crates/kino-store/tests/fixtures/perf-budget.json` across 1 to 20 projects, with bounded LRU caches on disk and in memory.
 - **Frozen canonical parity and 80+ golden PNG frames**: Verified. Pure-Rust engine crates match frozen fixtures captured from `archive/js-reference` across schema, geometry, text, animation, audio plans, ops, blocks, 63 moves, quality rules, and GPU golden renders with zero Node dependency. Evidence: `cargo test --locked -p kino-parity`, `crates/kino-parity/tests/golden_gpu_parity.rs`.
 
 ## Reachability audit

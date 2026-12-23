@@ -3053,12 +3053,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "http-range-header"
-version = "0.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9171a2ea8a68358193d15dd5d70c1c10a2afc3e7e4c5bc92bc9f025cebd7359c"
-
-[[package]]
 name = "httparse"
 version = "1.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3678,7 +3672,6 @@ name = "kino-app"
 version = "0.2.2"
 dependencies = [
  "chrono",
- "clap 4.6.10",
  "gpui",
  "gpui_platform",
  "kino-agent",
@@ -3739,7 +3732,6 @@ name = "kino-cli"
 version = "0.2.2"
 dependencies = [
  "axum",
- "chrono",
  "clap 4.6.10",
  "futures-util",
  "kino-agent",
@@ -3768,7 +3760,6 @@ dependencies = [
  "roxmltree",
  "serde",
  "serde_json",
- "smallvec",
  "thiserror 2.0.21",
 ]
 
@@ -3779,9 +3770,7 @@ dependencies = [
  "base64 0.23.1",
  "chrono",
  "kino-agent",
- "kino-platform",
  "kino-schema",
- "kino-store",
  "libc",
  "serde",
  "serde_json",
@@ -3799,6 +3788,7 @@ dependencies = [
  "image",
  "kino-audio-plan",
  "kino-schema",
+ "kino-store",
  "nnnoiseless",
  "ort",
  "serde",
@@ -3862,7 +3852,6 @@ dependencies = [
  "objc2-core-video",
  "objc2-foundation 0.3.2",
  "objc2-io-surface",
- "objc2-metal 0.3.2",
  "objc2-user-notifications",
  "reqwest",
  "serde",
@@ -3905,7 +3894,6 @@ version = "0.2.2"
 dependencies = [
  "base64 0.23.1",
  "bytemuck",
- "flate2",
  "gif 0.14.2",
  "gifski",
  "half",
@@ -3918,12 +3906,6 @@ dependencies = [
  "kino-text",
  "libc",
  "lru",
- "objc2 0.6.5",
- "objc2-core-foundation",
- "objc2-core-video",
- "objc2-foundation 0.3.2",
- "objc2-io-surface",
- "objc2-metal 0.3.2",
  "png",
  "rayon",
  "resvg",
@@ -3953,13 +3935,11 @@ version = "0.2.2"
 dependencies = [
  "axum",
  "base64 0.23.1",
- "bytes",
  "chrono",
  "futures-util",
  "http-body-util",
  "kino-agent",
  "kino-ops",
- "kino-platform",
  "kino-render-gpu",
  "kino-schema",
  "kino-store",
@@ -3979,7 +3959,6 @@ dependencies = [
  "tokio-stream",
  "tokio-tungstenite",
  "tower",
- "tower-http",
  "url",
  "uuid",
  "zip",
@@ -4040,7 +4019,6 @@ dependencies = [
  "kino-store",
  "objc2 0.6.5",
  "png",
- "resvg",
  "serde",
  "serde_json",
  "smallvec",
@@ -5102,7 +5080,6 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-core-foundation",
  "objc2-foundation 0.3.2",
- "objc2-io-surface",
 ]
 
 [[package]]
@@ -7547,19 +7524,10 @@ checksum = "4cfcf7e2740e6fc6d4d688b4ef00650406bb94adf4731e43c096c3a19fe40840"
 dependencies = [
  "bitflags 2.13.2",
  "bytes",
- "futures-core",
  "futures-util",
  "http",
  "http-body",
- "http-body-util",
- "http-range-header",
- "httpdate",
- "mime",
- "mime_guess",
- "percent-encoding",
  "pin-project-lite",
- "tokio",
- "tokio-util",
  "tower",
  "tower-layer",
  "tower-service",

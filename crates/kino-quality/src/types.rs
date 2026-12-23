@@ -1410,6 +1410,15 @@ pub struct SongBandHits {
     pub high: Vec<f64>,
 }
 
+/// Where a sound file came from.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct SoundFile {
+    /// Its record names a source or a credit.
+    pub credited: bool,
+    /// The path it was imported from; empty when not kept.
+    pub path: String,
+}
+
 /// Optional rich context passed to quality checks.
 #[derive(Default)]
 pub struct CheckContext<'a> {
@@ -1441,6 +1450,10 @@ pub struct CheckContext<'a> {
     pub burned_text: HashMap<String, BurnedTextData>,
     pub source_looks: HashMap<String, Vec<f64>>,
     pub song_bands: HashMap<String, SongBandHits>,
+    /// The measured songs, by `src` (`song_join_defect`, `mid_vocal_chop`).
+    pub music_maps: HashMap<String, kino_audio_plan::MusicMap>,
+    /// The sound files with a media record, by `src` (`uncredited_synth_sfx`).
+    pub sound_files: HashMap<String, SoundFile>,
     pub house: Vec<HouseMemoryEntry>,
     /// The GPU programs of the checked scene that recent videos used.
     pub seen_programs: Vec<SeenProgram>,
@@ -1468,9 +1481,6 @@ pub struct CheckContext<'a> {
     /// Reads optical flow between rendered frames for reference_drift's motion rows (the
     /// measure helper). Given only when a saved reference has motion measures.
     pub flow_reader: Option<&'a dyn crate::flow::FlowReader>,
-    /// Pre-computed local Tier-3 perception measurements supplied by Layer 4 (`check_facts.rs`).
-    /// Never populated via Layer-3 imports inside `kino-quality`.
-    pub perception: Option<PerceptionFacts>,
 }
 
 impl<'a> CheckContext<'a> {

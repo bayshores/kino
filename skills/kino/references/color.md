@@ -6,7 +6,7 @@
 - `exposure` and `saturation` run 0..4, 1 = unchanged (0.5 is half as bright, not half a stop up); text `"+0.5 stop"` or `"-0.7"` is a relative change.
 - Also color: `duotone`, `tritone` (two or three colors by brightness), the finish `grain`, `vignette`; `focus-band` is depth of field (blur.md). `library {topic:"effects"}` lists all effects (add `name` for one's fields).
 - A ready-made grade: `color-look` with `look` matte, ember, frost, ink, dusk, meadow, harbor or punch and `amount` 0 to 1 (e.g. `{look:"harbor", amount:0.6}`).
-- A one-hue section grade (monochrome wash, tint, relight): `color-look` with `look:"section-grade"`, `hue` (HSL degrees, default 160), `keep:"skin"` (default; or `"color"` with `keepColor`), `keepAmount` 0.6, `bloom` 0.3, `blackLift` 0.04. It first stretches the shot's luma range (`normalize`, default on), so faces stay lit. `duotone` and `tritone` take the same `normalize`, `keep`, `keepColor`, `keepRange`, `keepAmount`; `tritone` maps each 8-bit luma level exactly (thresholds 0.02 apart render as set). Two-section grade: `{op:"add_animation",layer:"after",effect:"color-look",start:11.3,duration:3.7,parameters:{look:"section-grade",hue:330}}`; the shots before keep their hue.
+- A one-hue section grade (monochrome wash, tint, relight): `duotone` or `tritone` in shades of one hue with `keep:"skin"` (or `"color"` with `keepColor`), `keepRange` in degrees, `keepAmount` 0.6, so faces stay real. Two-section grade: `{op:"add_animation",layer:"after",effect:"duotone",start:11.3,duration:3.7,parameters:{shadowColor:"#1A0614",highlightColor:"#FFD9EC",keep:"skin"}}`; the shots before keep their color.
 - color-wheels gains share one scale: `gain` multiplies white; `gainRed`/`gainGreen`/`gainBlue` add to it for one channel (-4 to 4; gain 0.7 with gainBlue 0.8 is blue white at 1.5).
 - One color only: `color-ranges` takes `<range>Hue`, `<range>Saturation`, `<range>Lightness` for red, orange, yellow, green, aqua, blue, purple, magenta (e.g. `blueHue:-20`), plus `highlights`, `shadows`.
 - A LUT: import the .cube with `project {action:"import", file}`, then `effect:"lut"` with `parameters:{lut:"<src>"}`. `blendMode:"add"` on a layer is linear dodge.
@@ -30,7 +30,7 @@ Two scene fields (`update_scene properties`), drawn above every layer in preview
 
 - `finish {grain, blackLift, halation, vignette}`: each 0 to 1. Grain moves (the `grain` effect's amount: 0.15 is fine texture, 0.35 heavy film), blackLift raises the blacks to a soft gray, halation is a warm glow round bright spots, vignette darkens the corners. `soften` is diffusion (edges glow, fine lines soften, still in focus); `haze` a warm lifted veil. `finish:true` is a mild start (0.15, 0.04, 0.2, 0.3, soften 0.5, no haze). `false` removes it.
 - `letterbox`: a width : height ratio (2.35 is the wide cinema shape, 1.2 to 6), black bars top and bottom, each (height - width / ratio) / 2 tall. `false` removes it.
-- `aboveLetterbox:true` on a root layer draws it over the bars (type that crosses into them).
+- `aboveLetterbox:true` on a root layer draws it over the bars and the finish (type that crosses into the bars; no grain, haze or vignette on it).
 - Lottie leaves both out and warns (`lottie-finish-omitted`); video, GIF and PNG keep them.
 - The finish sits above the picture and its effects, ungraded. Saved references do not measure bars or grain yet: read `look {mode:"source"}` frames and match by eye.
 

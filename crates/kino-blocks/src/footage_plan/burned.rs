@@ -7,7 +7,7 @@ use super::whole;
 use serde_json::{Value, json};
 
 /// `CUT_MOST`: a mark needing more than this share of the file cut off is too far from every edge.
-pub const CUT_MOST: f64 = 0.45;
+pub(crate) const CUT_MOST: f64 = 0.45;
 /// `MARK_PAD`: how far a mark box is widened on each side across (one 1/24 grid cell).
 pub const MARK_PAD: f64 = 1.0 / 24.0;
 /// `MARK_ZOOM_MOST`: the most zoom kino gives to crop a mark out.
@@ -35,7 +35,7 @@ pub fn mark_span(bx: [f64; 4]) -> String {
 }
 
 /// `paddedMark(box, pad)`: widened by `pad` across, inside the file.
-pub fn padded_mark(bx: [f64; 4], pad: f64) -> [f64; 4] {
+pub(crate) fn padded_mark(bx: [f64; 4], pad: f64) -> [f64; 4] {
     let [x, y, w, h] = bx;
     let left = super::jmax(0.0, x - pad);
     let right = super::jmin(1.0, x + w + pad);

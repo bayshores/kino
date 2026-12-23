@@ -1013,7 +1013,9 @@ fn text_unit_count_for(
     kino_text::units_without_fonts(&layer.text, text_case, kino_unit).max(1)
 }
 
-pub(crate) fn layer_to_text_style(layer: &Layer) -> kino_text::TextLayoutInput {
+/// What the text engine needs to lay out a text layer. Drawing, measuring and outlining all use
+/// this one conversion, so a field added to text layers is read in one place.
+pub fn layer_to_text_style(layer: &Layer) -> kino_text::TextLayoutInput {
     let text_style_ranges = layer
         .text_style_ranges
         .as_deref()

@@ -1159,13 +1159,11 @@ impl KeptMattes {
         }
         let (first, end) = self.range;
         let name = format!("{}-{first}-{end}.mattes", self.key);
-        let temp = self.dir.join(format!(".{name}.tmp"));
-        let written = std::fs::create_dir_all(&self.dir)
-            .and_then(|()| std::fs::write(&temp, bytes))
-            .and_then(|()| std::fs::rename(&temp, self.dir.join(&name)));
-        if written.is_err() {
-            let _ = std::fs::remove_file(&temp);
-        }
+        let _ = kino_store::atomic::write_atomic_fast(
+            &self.dir.join(name),
+            &bytes,
+            kino_store::atomic::FILE_MODE,
+        );
         prune_bytes(&self.dir, MAX_KEPT_MATTES);
     }
 }
@@ -4059,7 +4057,7 @@ async fn make_kept(plan: Plan) -> Result<Outcome, String> {
         made_name,
         cache_dir,
         saved_path,
-        key,
+        key: _,
     } = plan;
     let (engine, output, step) = (job.engine, job.output, job.step);
     if check_drawn {
@@ -4142,11 +4140,12 @@ async fn make_kept(plan: Plan) -> Result<Outcome, String> {
             "frames": made.outline.iter().map(|(i, p)| json!([i, p.as_ref().map(rounded)])).collect::<Vec<_>>(),
         });
     }
-    std::fs::create_dir_all(&cache_dir).map_err(|e| e.to_string())?;
-    let temp = cache_dir.join(format!(".{key}.tmp"));
-    if std::fs::write(&temp, format!("{facts}\n")).is_ok() {
-        let _ = std::fs::rename(&temp, &saved_path);
-    }
+    // Made again next time when it cannot be kept.
+    let _ = kino_store::atomic::write_atomic_fast(
+        &saved_path,
+        format!("{facts}\n").as_bytes(),
+        kino_store::atomic::FILE_MODE,
+    );
     prune(&cache_dir, MAX_CACHED_CUTOUTS);
     Ok(Outcome::Ready(facts, imported.map(Box::new)))
 }

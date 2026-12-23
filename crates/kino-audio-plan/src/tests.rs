@@ -45,15 +45,15 @@ use crate::sfx::{
     ClipActionEvent, HeardRecord, HitCandidate, PlaceSoundItem, PlaceSoundsOp, PoolSound,
     SoundFacts, TechniqueUse, WaveformPeaks, apply_place_sounds, catalog_level, centroid_at,
     centroid_track, classify_effect, duck_offer, effect_room, family_of_sound, heard_text,
-    is_laser_sweep, is_voice_heard, louder_sound, name_and_use, octaves_apart, pick_for_hit,
-    plan_sound_pass, short_of, sound_family, sound_features, sound_placement, themes_called_for,
-    transient_of, visible_actions, voice_words,
+    is_laser_sweep, louder_sound, octaves_apart, pick_for_hit, plan_sound_pass, short_of,
+    sound_family, sound_features, sound_placement, themes_called_for, transient_of,
+    visible_actions, voice_words,
 };
 use crate::speech::{
     CaptionWord, CutSpeechOp, PausePace, PauseSetting, SoundWindow, TimeSpan, Transcript,
     TranscriptWord, apply_cut_speech, caption_words_from_speech, clip_lines, file_words,
-    names_other_language, plain_word, plan_cut_speech, read_clip_sound, shift_scene_ranges,
-    sound_events, sound_moments, speech_flags, speech_pieces,
+    names_other_language, plain_word, read_clip_sound, shift_scene, sound_events, sound_moments,
+    speech_flags, speech_pieces,
 };
 use crate::sync::{
     EnvelopeMatch, MatchOptions, PlaceBrollOp, SYNC_SAMPLE_RATE, ShotSpan, SyncClipsOp, SyncPoint,
@@ -222,11 +222,6 @@ fn speech_plan_and_apply_cut_speech_splits_non_destructively_and_ripples() {
         morph: None,
         transcript: tx,
     };
-    let (planned_doc, plan_receipt) = plan_cut_speech(&doc, &op).unwrap();
-    assert!(plan_receipt.removed.unwrap_or(0.0) > 0.5);
-    assert!(plan_receipt.pieces >= 2);
-    assert!(planned_doc.scenes[0].duration < 10.0);
-
     let receipt = apply_cut_speech(&mut doc, &op).unwrap();
     assert!(receipt.pieces >= 2);
     assert!(receipt.removed.unwrap_or(0.0) > 0.5);
@@ -236,7 +231,7 @@ fn speech_plan_and_apply_cut_speech_splits_non_destructively_and_ripples() {
 }
 
 #[test]
-fn speech_shift_scene_ranges_shifts_positively() {
+fn speech_shift_scene_shifts_positively() {
     let (mut doc, _) = make_doc_with_scene(10.0);
     let mut l1 = create_layer(LayerType::Text);
     l1.id = "t1".to_string();
@@ -246,7 +241,7 @@ fn speech_shift_scene_ranges_shifts_positively() {
     doc.scenes[0].layers.push(l1);
     doc.cues = Some(vec![crate::common::make_cue("mark", 6.0, CueKind::Marker)]);
 
-    let res = shift_scene_ranges(&mut doc, "s1", 2.0, 1.5).unwrap();
+    let res = shift_scene(&mut doc, "s1", 2.0, 1.5).unwrap();
     assert!(res.shift.contains("+1.5"));
     assert_eq!(doc.scenes[0].duration, 11.5);
     assert_eq!(doc.scenes[0].layers[0].animations[0].start(), 6.5);
@@ -1219,12 +1214,8 @@ fn sfx_features_classification_families_and_place_sounds() {
         family: "whoosh".into(),
         ..HeardRecord::default()
     };
-    assert!(is_voice_heard(&voice_rec));
     assert!(voice_words(&voice_rec).contains("laugh"));
     assert!(heard_text(&voice_rec).unwrap().starts_with("whoosh:"));
-    let (nm, us) = name_and_use("Sound: Laser blast. Use: Sci-fi weapon effects.");
-    assert_eq!(nm, "Laser blast");
-    assert_eq!(us, "Sci-fi weapon effects");
 
     let mut found = HashMap::new();
     found.insert(
@@ -2290,10 +2281,7 @@ fn auto_mix_plan_levels_voice_sets_music_bed_ducks_and_respects_locks() {
 
 #[test]
 fn editorial_sfx_excludes_kenney_game_packs_and_flash_never_picks_laser() {
-    use crate::sfx::{
-        EditorialHitCandidate, is_editorial_sfx_allowed, is_game_pack_sfx_id, kind_words,
-        pick_for_editorial_hit,
-    };
+    use crate::sfx::{is_editorial_sfx_allowed, is_game_pack_sfx_id, kind_words};
 
     // flash kind words must never map to zap/laser.
     let flash_words = kind_words("flash").expect("flash kind words");
@@ -2329,56 +2317,18 @@ fn editorial_sfx_excludes_kenney_game_packs_and_flash_never_picks_laser() {
     let picked = pick_for_hit(&raw_cands, 1000.0, &HashMap::new(), None, 2).unwrap();
     assert_eq!(picked.id, "cinematic-flash-boom");
 
-    // Rich editorial picker excludes all Kenney packs by default for flash,
-    // and only allows them when explicitly requested by exact ID or sci-fi/game tag.
-    let editorial_cands = vec![
-        EditorialHitCandidate {
-            id: "laser-small-1".to_string(),
-            centroid: Some(1000.0),
-            source: Some("kenney-scifi".to_string()),
-            family: Some("sci-fi".to_string()),
-        },
-        EditorialHitCandidate {
-            id: "error-5".to_string(),
-            centroid: Some(1000.0),
-            source: Some("kenney-interface".to_string()),
-            family: Some("game".to_string()),
-        },
-        EditorialHitCandidate {
-            id: "cinematic-impact-1".to_string(),
-            centroid: Some(350.0),
-            source: Some("editorial-kit".to_string()),
-            family: Some("impact".to_string()),
-        },
-    ];
-    let auto_flash = pick_for_editorial_hit(
-        &editorial_cands,
-        "flash",
-        1000.0,
-        &HashMap::new(),
-        None,
-        2,
-        None,
-        &["flash"],
-    )
-    .expect("editorial impact picked");
-    assert_eq!(auto_flash.id, "cinematic-impact-1");
-
-    // If only Kenney candidates exist, automatic flash selection returns None rather than laser.
-    let only_kenney = &editorial_cands[..2];
-    assert!(
-        pick_for_editorial_hit(
-            only_kenney,
-            "flash",
-            1000.0,
-            &HashMap::new(),
+    // Kenney packs are left out by default, and come back by exact ID or a sci-fi/game tag.
+    let allowed = |tags: &[&str]| {
+        is_editorial_sfx_allowed(
+            "laser-small-1",
+            Some("kenney-scifi"),
+            Some("sci-fi"),
             None,
-            2,
-            None,
-            &["flash"],
+            tags,
         )
-        .is_none()
-    );
+    };
+    assert!(!allowed(&["flash"]));
+    assert!(allowed(&["sci-fi"]));
 
     // Explicit exact ID or sci-fi tag opts back in.
     assert!(is_editorial_sfx_allowed(
@@ -2388,23 +2338,11 @@ fn editorial_sfx_excludes_kenney_game_packs_and_flash_never_picks_laser() {
         Some("sfx:laser-small-1"),
         &[],
     ));
-    let explicit_pick = pick_for_editorial_hit(
-        only_kenney,
-        "flash",
-        1000.0,
-        &HashMap::new(),
-        None,
-        2,
-        None,
-        &["sci-fi"],
-    )
-    .expect("sci-fi tag allows sci-fi pack");
-    assert_eq!(explicit_pick.id, "laser-small-1");
 }
 
 #[test]
 fn layered_sfx_choreography_and_echo_out_dsp_delay() {
-    use crate::sfx::{SfxChoreographySpec, apply_layered_sfx_hit};
+    use crate::sfx::{SfxChoreographySpec, build_layered_sfx_hit};
 
     let (mut doc, sid) = make_doc_with_scene(10.0);
     doc.rhythm = Some(Rhythm {
@@ -2415,9 +2353,7 @@ fn layered_sfx_choreography_and_echo_out_dsp_delay() {
     doc.scenes[0].layers.push(song);
 
     // 1. Multi-layer SFX choreography macro: riser -> Align::Land transient -> sub body + reverb -> room tone.
-    let choreo = apply_layered_sfx_hit(
-        &mut doc,
-        &sid,
+    let choreo = build_layered_sfx_hit(
         &SfxChoreographySpec {
             id_prefix: "sfx-drop-1".to_string(),
             land_at: 2.01, // snaps cleanly to 30 fps frame boundary (2.0s)
@@ -2443,8 +2379,9 @@ fn layered_sfx_choreography_and_echo_out_dsp_delay() {
             room_tone_volume: 0.07,
             base_volume: 0.85,
         },
+        10.0,
     )
-    .expect("apply_layered_sfx_hit");
+    .expect("build_layered_sfx_hit");
 
     assert_eq!(choreo.layers.len(), 4);
     assert!((choreo.land_at - 2.0).abs() < 0.02);

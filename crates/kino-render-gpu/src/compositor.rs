@@ -3,7 +3,7 @@
 //! Evaluates `kino_anim::build_render_tree`, rasterizes & caches vector/text/media layers via
 //! `RasterCache`, composites all blend modes, masks, 4x4 perspective tilts, reveals, clips,
 //! `backgroundBlur`, `glass`, all 68 effects + 7 presets, 3D LUTs, scene finish/dither/letterbox,
-//! multi-sample shutter blur, and zero-copy macOS NV12 IOSurface output.
+//! and multi-sample shutter blur.
 
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 
 use bytemuck::Pod;
 use kino_anim::{
-    EffectKind, EvaluatedEffect, ReadyScene, RenderCamera, RenderMediaState, RenderNode,
-    RenderNodeKind, RenderTree, RenderTreeOptions,
+    EffectKind, EvaluatedEffect, OVER_FINISH, ReadyScene, RenderCamera, RenderMediaState,
+    RenderNode, RenderNodeKind, RenderTree, RenderTreeOptions,
 };
 use kino_geom::camera::{
     CameraState, camera_blur_at, camera_focal_distance, camera_point_depth, camera_view_projection,
@@ -24,7 +24,7 @@ use kino_geom::modifiers::{RepeaterConfig, RepeaterResult, repeater_of};
 use kino_geom::tilt::{Mat4, tilt_matrix4_around_pivot};
 use kino_schema::{
     ColorSpace, DepthCutSpec, Document, GradientType, LayerMaterialKind, LayerMaterialSpec,
-    LayerType, MaskMode, Paint, ProceduralBackdropPreset, ProceduralBackdropSpec,
+    LayerType, MaskMode, Paint, ProceduralBackdropPreset, ProceduralBackdropSpec, SceneFinish,
 };
 use kino_text::FontRegistry;
 
@@ -42,7 +42,6 @@ use crate::raster_cache::{
     DEFAULT_CACHE_MAX_BYTES, DEFAULT_CACHE_MAX_ENTRIES, ExternalDepthFrame, ExternalLayerSource,
     PLAIN_PAD, RasterCache,
 };
-use crate::surface_bridge::{Nv12SurfaceEncoder, ZeroCopyNv12Surface};
 
 mod ground;
 mod programs;
@@ -237,9 +236,9 @@ pub struct RenderFrameOptions {
     pub width: Option<u32>,
     /// Target output height in pixels (`None` uses the scene's logical height).
     pub height: Option<u32>,
-    /// Design canvas mode (skips animations, finish plates, and playback visibility).
+    /// Design canvas mode (skips animations, the finish, and playback visibility).
     pub design: bool,
-    /// Include scene finish and letterbox plates when `!design`.
+    /// Draw the scene finish and the letterbox bars when `!design`.
     pub include_finish: bool,
     /// Suppress film grain for deterministic pixel quality analysis.
     pub no_grain: bool,
@@ -422,10 +421,8 @@ pub struct GpuCompositor {
     raster_cache: RasterCache,
     lut_cache: LutCache,
     fonts: FontRegistry,
-    nv12_encoder: Nv12SurfaceEncoder,
     targets: Option<TargetPool>,
     staging: Option<StagingReadback>,
-    depth_frames: HashMap<Option<String>, ExternalDepthFrame>,
     /// Compiled GPU programs and their kept states, made when a scene first runs one.
     programs: Option<ProgramStore>,
     /// The moment of the open shutter that is drawn, when a frame takes several.
@@ -433,34 +430,19 @@ pub struct GpuCompositor {
 }
 
 impl GpuCompositor {
-    /// Initializes the GPU device, compiled WGSL pipelines, LRU raster/LUT caches, and NV12 encoder.
+    /// Initializes the GPU device, compiled WGSL pipelines, and LRU raster/LUT caches.
     pub fn new() -> Result<Self, RenderError> {
         let ctx = GpuContext::new()?;
-        let nv12_encoder = Nv12SurfaceEncoder::new(&ctx.device);
         Ok(Self {
             ctx,
             raster_cache: RasterCache::new(DEFAULT_CACHE_MAX_ENTRIES, DEFAULT_CACHE_MAX_BYTES),
             lut_cache: LutCache::new(16),
             fonts: FontRegistry::with_bundled(),
-            nv12_encoder,
             targets: None,
             staging: None,
-            depth_frames: HashMap::new(),
             programs: None,
             shutter: None,
         })
-    }
-
-    /// Attaches a pure normalized depth sidecar frame (`0.0` = near, `1.0` = far) directly on
-    /// this compositor for a specific `media_layer_id` or as the scene-wide default (`None`).
-    pub fn set_depth_frame(&mut self, media_layer_id: Option<&str>, frame: ExternalDepthFrame) {
-        self.depth_frames
-            .insert(media_layer_id.map(str::to_string), frame);
-    }
-
-    /// Clears all depth sidecar frames attached directly on this compositor.
-    pub fn clear_depth_frames(&mut self) {
-        self.depth_frames.clear();
     }
 
     pub fn adapter_name(&self) -> &str {
@@ -475,7 +457,8 @@ impl GpuCompositor {
         &self.raster_cache
     }
 
-    pub fn raster_cache_mut(&mut self) -> &mut RasterCache {
+    #[cfg(test)]
+    pub(crate) fn raster_cache_mut(&mut self) -> &mut RasterCache {
         &mut self.raster_cache
     }
 
@@ -493,15 +476,6 @@ impl GpuCompositor {
 
     pub fn fonts_mut(&mut self) -> &mut FontRegistry {
         &mut self.fonts
-    }
-
-    /// Allocates a zero-copy macOS `IOSurface`-backed NV12 surface compatible with this device.
-    pub fn create_nv12_surface(
-        &self,
-        width: u32,
-        height: u32,
-    ) -> Result<ZeroCopyNv12Surface, RenderError> {
-        ZeroCopyNv12Surface::new(&self.ctx.device, width, height)
     }
 
     /// Renders a scene frame and reads back tightly-packed RGBA8 bytes (`width * height * 4`).
@@ -573,57 +547,6 @@ impl GpuCompositor {
         self.watched(|this| {
             let (w, h, _) = this.render_scene_gpu(doc, scene_id, time, opts, external)?;
             RgbaFrameBuffer::new(w, h, this.read_picture(w, h)?)
-        })
-    }
-
-    /// Renders a scene frame directly into a zero-copy macOS NV12 `IOSurface` (no CPU readback).
-    pub fn render_frame_nv12_surface(
-        &mut self,
-        doc: &Document,
-        scene_id: &str,
-        time: f64,
-        opts: &RenderFrameOptions,
-        external: Option<&dyn ExternalLayerSource>,
-        surface: &ZeroCopyNv12Surface,
-    ) -> Result<(), RenderError> {
-        let mut nv12_opts = opts.clone();
-        nv12_opts.width = Some(surface.width);
-        nv12_opts.height = Some(surface.height);
-        self.watched(|this| this.render_scene_gpu(doc, scene_id, time, &nv12_opts, external))?;
-        let pool = self.targets.as_ref().expect("target pool allocated");
-        let view = &pool.output_target().view;
-        let mut encoder = self
-            .ctx
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("kino-nv12-encode"),
-            });
-        self.nv12_encoder
-            .encode_into(&self.ctx.device, &mut encoder, view, surface);
-        self.ctx.queue.submit(Some(encoder.finish()));
-        Ok(())
-    }
-
-    /// Renders a pre-built `RenderTree` directly to RGBA bytes.
-    pub fn render_tree_rgba(
-        &mut self,
-        tree: &RenderTree,
-        opts: &RenderFrameOptions,
-        external: Option<&dyn ExternalLayerSource>,
-    ) -> Result<Vec<u8>, RenderError> {
-        let w = opts
-            .width
-            .unwrap_or_else(|| tree.width.round().max(1.0) as u32)
-            .max(1);
-        let h = opts
-            .height
-            .unwrap_or_else(|| tree.height.round().max(1.0) as u32)
-            .max(1);
-        self.ensure_targets(w, h, ColorSpace::Srgb);
-        self.shutter = None;
-        self.watched(|this| {
-            this.render_single_tree(tree, w, h, opts, external, None, None, true)?;
-            this.read_picture(w, h)
         })
     }
 
@@ -721,7 +644,16 @@ impl GpuCompositor {
             of: samples,
         });
         if samples <= 1 {
-            self.render_single_tree(&base_tree, w, h, opts, external, Some(&shot), None, true)?;
+            self.render_single_tree(
+                &base_tree,
+                w,
+                h,
+                opts,
+                external,
+                Some(&shot),
+                None,
+                Part::Frame,
+            )?;
             return Ok((w, h, false));
         }
 
@@ -735,159 +667,86 @@ impl GpuCompositor {
         // Footage keeps one picture per frame: each sample shows the frame's own media frame.
         let mut held = HashMap::new();
         collect_media(&base_tree.nodes, &mut held);
-        // For LinearHdr, integrate linear light across shutter samples BEFORE bloom & AgX tone-map.
-        let run_per_sample_finish = color_space == ColorSpace::Srgb;
-
-        for s in 0..samples {
-            if let Some(moment) = &mut self.shutter {
-                moment.nth = s;
-            }
-            let sample_t = from + (f64::from(s) + 0.5) / f64::from(samples) * open_s;
-            let mut tree = shot.tree(sample_t, opts, &self.fonts)?;
-            hold_media(&mut tree.nodes, &held);
-            self.render_single_tree(
-                &tree,
-                w,
-                h,
-                opts,
-                external,
-                Some(&shot),
-                Some(Held {
+        let average = |this: &mut Self, part: Part| -> Result<(), RenderError> {
+            for s in 0..samples {
+                if let Some(moment) = &mut this.shutter {
+                    moment.nth = s;
+                }
+                let sample_t = from + (f64::from(s) + 0.5) / f64::from(samples) * open_s;
+                let mut tree = shot.tree(sample_t, opts, &this.fonts)?;
+                hold_media(&mut tree.nodes, &held);
+                let held = Held {
                     at: sample_t,
                     frame: time,
                     media: &held,
-                }),
-                run_per_sample_finish,
-            )?;
-
-            let pool = self.targets.as_ref().expect("target pool allocated");
-            let accum = pool.accum.as_ref().expect("accum target allocated");
-            let mut enc = self
-                .ctx
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("kino-shutter-accum"),
-                });
-            let u = AccumUniforms {
-                params: [weight, if s == 0 { 1.0 } else { 0.0 }, 0.0, 0.0],
-            };
-            let ubuf = create_uniform_buf(&self.ctx.device, &self.ctx.queue, &u, "accum-u");
-            let bg = self
-                .ctx
-                .device
-                .create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("accum-bg"),
-                    layout: &self.ctx.accum_bgl,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: ubuf.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::TextureView(&pool.main.view),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: wgpu::BindingResource::Sampler(&self.ctx.linear_sampler),
-                        },
-                    ],
-                });
-            let load = if s == 0 {
-                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
-            } else {
-                wgpu::LoadOp::Load
-            };
-            {
-                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("accum-pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &accum.view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load,
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                pass.set_pipeline(&self.ctx.accum_pipeline);
-                pass.set_bind_group(0, &bg, &[]);
-                pass.draw(0..3, 0..1);
+                };
+                this.render_single_tree(
+                    &tree,
+                    w,
+                    h,
+                    opts,
+                    external,
+                    Some(&shot),
+                    Some(held),
+                    part,
+                )?;
+                this.accumulate(weight, s == 0);
             }
-            self.ctx.queue.submit(Some(enc.finish()));
-        }
+            Ok(())
+        };
 
         if color_space == ColorSpace::LinearHdr {
-            // Run pyramidal HDR bloom/halation + AgX tone-map once on the linear shutter buffer.
+            // The light of all samples is added up before the bloom and the tone-map, which run once.
+            average(self, Part::UnderFinish)?;
             self.run_finish_from_accum(&base_tree, w, h, opts);
+            if !split_at_finish(&base_tree, opts).1.is_empty() {
+                average(self, Part::OverFinish)?;
+                self.resolve_accum(true);
+            }
             return Ok((w, h, true));
         }
-
-        // Resolve Rgba16Float accumulator down to Rgba8Unorm in pool.main for readback/NV12.
-        {
-            let pool = self.targets.as_ref().expect("target pool allocated");
-            let accum = pool.accum.as_ref().expect("accum target allocated");
-            let mut enc = self
-                .ctx
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("kino-shutter-resolve"),
-                });
-            let u = AccumUniforms {
-                params: [1.0, 0.0, 0.0, 0.0],
-            };
-            let ubuf = create_uniform_buf(&self.ctx.device, &self.ctx.queue, &u, "accum-resolve-u");
-            let bg = self
-                .ctx
-                .device
-                .create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("accum-resolve-bg"),
-                    layout: &self.ctx.accum_bgl,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: ubuf.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::TextureView(&accum.view),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: wgpu::BindingResource::Sampler(&self.ctx.linear_sampler),
-                        },
-                    ],
-                });
-            {
-                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("accum-resolve-pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &pool.main.view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                pass.set_pipeline(&self.ctx.accum_resolve_pipeline);
-                pass.set_bind_group(0, &bg, &[]);
-                pass.draw(0..3, 0..1);
-            }
-            self.ctx.queue.submit(Some(enc.finish()));
-        }
-
+        average(self, Part::Frame)?;
+        self.resolve_accum(false);
         Ok((w, h, true))
+    }
+
+    /// Adds the drawn picture to the shutter's average.
+    fn accumulate(&self, weight: f32, first: bool) {
+        let pool = self.targets.as_ref().expect("target pool allocated");
+        let accum = pool.accum.as_ref().expect("accum target allocated");
+        let mut enc = self
+            .ctx
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("kino-shutter-accum"),
+            });
+        encode_copy_pass(
+            &self.ctx,
+            &mut enc,
+            &self.ctx.accum_pipeline,
+            &pool.main,
+            accum,
+            AccumUniforms {
+                params: [weight, 0.0, 0.0, 0.0],
+            },
+            first,
+        );
+        self.ctx.queue.submit(Some(enc.finish()));
+    }
+
+    /// Writes the shutter's average to the picture that is read back; `linear` light is encoded
+    /// for display.
+    fn resolve_accum(&self, linear: bool) {
+        let pool = self.targets.as_ref().expect("target pool allocated");
+        let accum = pool.accum.as_ref().expect("accum target allocated");
+        let mut enc = self
+            .ctx
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("kino-shutter-resolve"),
+            });
+        encode_display(&self.ctx, &mut enc, accum, pool.output_target(), linear);
+        self.ctx.queue.submit(Some(enc.finish()));
     }
 }
 
@@ -953,30 +812,19 @@ impl GpuCompositor {
         external: Option<&dyn ExternalLayerSource>,
         shot: Option<&Shot<'_>>,
         held: Option<Held<'_>>,
-        run_finish: bool,
+        part: Part,
     ) -> Result<(), RenderError> {
         let color_space = self
             .targets
             .as_ref()
             .expect("target pool allocated")
             .color_space;
-        let fin = tree.finish.as_ref();
-        let halation = if opts.include_finish && !opts.design {
-            fin.and_then(|f| f.halation).unwrap_or(0.0) as f32
-        } else {
-            0.0
-        };
-        let bloom_amt = if opts.include_finish && !opts.design {
-            fin.and_then(|f| f.extra.get("bloom"))
-                .and_then(serde_json::Value::as_f64)
-                .unwrap_or(0.0) as f32
-        } else {
-            0.0
-        };
-        // Lazily allocate the HDR bloom pyramid ONLY when bloom or halation is active in LinearHdr.
-        if run_finish
-            && color_space == ColorSpace::LinearHdr
-            && (halation > 0.001 || bloom_amt > 0.001)
+        let (under, over) = split_at_finish(tree, opts);
+        let look = (part == Part::Frame)
+            .then(|| FinishLook::of(tree, opts, color_space))
+            .flatten();
+        if let Some(look) = &look
+            && look.glows()
         {
             let pool = self.targets.as_mut().expect("target pool allocated");
             pool.ensure_bloom(&self.ctx.device);
@@ -1005,16 +853,18 @@ impl GpuCompositor {
             });
 
         // 1. Background pass -> pool.main
-        encode_background_pass(
-            &self.ctx,
-            &mut enc,
-            &pool.main.view,
-            tree,
-            width,
-            height,
-            opts,
-            color_space,
-        );
+        if part != Part::OverFinish {
+            encode_background_pass(
+                &self.ctx,
+                &mut enc,
+                &pool.main.view,
+                tree,
+                width,
+                height,
+                opts,
+                color_space,
+            );
+        }
 
         // 2. Layers in painter's order -> pool.main
         let scene_w = tree.width.max(1.0) as f32;
@@ -1029,7 +879,6 @@ impl GpuCompositor {
             lut_cache: &mut self.lut_cache,
             fonts: &self.fonts,
             external,
-            depth_frames: &self.depth_frames,
             pool,
             color_space,
             camera: tree.camera.as_ref().map(|c| c.state),
@@ -1064,28 +913,46 @@ impl GpuCompositor {
             held,
         };
 
-        render_node_list(
-            &mut pass_ctx,
-            &mut enc,
-            &tree.nodes,
-            &pool.main,
-            ClipRegion::default(),
-        )?;
+        let everywhere = ClipRegion::default();
+        if part != Part::OverFinish {
+            render_node_list(&mut pass_ctx, &mut enc, under, &pool.main, everywhere)?;
+        }
 
-        // 3. Scene finish + pyramidal HDR bloom/halation + AgX tone-map + letterbox + dither
-        if run_finish {
+        // 3. The finish, the tone-map and the bars -> the picture that is read back
+        if let Some(look) = &look {
             encode_finish_stage(
                 &self.ctx,
                 &mut enc,
                 pool,
                 &pool.main,
-                tree,
+                look,
                 width,
                 height,
-                scale_y,
                 raster_scale,
-                opts,
             );
+        }
+
+        // 4. What lies over the finish and the bars. In linear light the finished picture is
+        // turned back for it, so that blends and see-through edges work as they do below.
+        if part != Part::UnderFinish && !over.is_empty() {
+            let linear = color_space == ColorSpace::LinearHdr;
+            if linear {
+                encode_copy_pass(
+                    &self.ctx,
+                    &mut enc,
+                    &self.ctx.accum_pipeline,
+                    pool.output_target(),
+                    &pool.main,
+                    AccumUniforms {
+                        params: [1.0, 1.0, 0.0, 0.0],
+                    },
+                    true,
+                );
+            }
+            render_node_list(&mut pass_ctx, &mut enc, over, &pool.main, everywhere)?;
+            if linear && part == Part::Frame {
+                encode_display(&self.ctx, &mut enc, &pool.main, pool.output_target(), true);
+            }
         }
 
         self.ctx.queue.submit(Some(enc.finish()));
@@ -1099,20 +966,10 @@ impl GpuCompositor {
         height: u32,
         opts: &RenderFrameOptions,
     ) {
-        let fin = tree.finish.as_ref();
-        let halation = if opts.include_finish && !opts.design {
-            fin.and_then(|f| f.halation).unwrap_or(0.0) as f32
-        } else {
-            0.0
+        let Some(look) = FinishLook::of(tree, opts, ColorSpace::LinearHdr) else {
+            return;
         };
-        let bloom_amt = if opts.include_finish && !opts.design {
-            fin.and_then(|f| f.extra.get("bloom"))
-                .and_then(serde_json::Value::as_f64)
-                .unwrap_or(0.0) as f32
-        } else {
-            0.0
-        };
-        if halation > 0.001 || bloom_amt > 0.001 {
+        if look.glows() {
             let pool = self.targets.as_mut().expect("target pool allocated");
             pool.ensure_bloom(&self.ctx.device);
         }
@@ -1134,15 +991,192 @@ impl GpuCompositor {
             &mut enc,
             pool,
             accum,
-            tree,
+            &look,
             width,
             height,
-            scale_y,
             raster_scale,
-            opts,
         );
         self.ctx.queue.submit(Some(enc.finish()));
     }
+}
+
+/// Which part of a frame is drawn. A layer marked `OVER_FINISH` lies over the finish and the bars,
+/// so with an open shutter in linear light it is averaged after the finish has run.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Part {
+    /// The layers, the finish and what lies over it.
+    Frame,
+    /// Only the layers under the finish: all of them when the frame has none.
+    UnderFinish,
+    /// Only the layers over the finished picture.
+    OverFinish,
+}
+
+/// Whether this render shows the scene's finish and bars.
+fn shows_finish(opts: &RenderFrameOptions) -> bool {
+    opts.include_finish && !opts.design
+}
+
+/// The root layers under the finish and the bars, and those over them.
+fn split_at_finish<'t>(
+    tree: &'t RenderTree,
+    opts: &RenderFrameOptions,
+) -> (&'t [RenderNode], &'t [RenderNode]) {
+    let over = |node: &RenderNode| node.extra.get(OVER_FINISH).is_some();
+    let first = tree.nodes.iter().position(over);
+    let first = first.filter(|_| shows_finish(opts));
+    tree.nodes.split_at(first.unwrap_or(tree.nodes.len()))
+}
+
+/// The finish, the bars and the dither of one frame: the only place that reads them for drawing.
+struct FinishLook {
+    linear: bool,
+    soften: f32,
+    haze: f32,
+    halation: f32,
+    bloom: f32,
+    black_lift: f32,
+    vignette: f32,
+    grain: f32,
+    /// The height of a bar, as a part of the scene's height.
+    bar: f32,
+    dither: DitherMode,
+    time: f32,
+    frame_index: f32,
+}
+
+impl FinishLook {
+    /// Nothing when the drawn layers are the picture already.
+    fn of(tree: &RenderTree, opts: &RenderFrameOptions, color_space: ColorSpace) -> Option<Self> {
+        let linear = color_space == ColorSpace::LinearHdr;
+        let shown = shows_finish(opts);
+        let finish = tree.finish.as_ref().filter(|_| shown);
+        let bar_px = if shown { tree.letterbox_bar_px } else { 0.0 };
+        if !linear && finish.is_none() && bar_px <= 0.0 && opts.dither == DitherMode::None {
+            return None;
+        }
+        let amount =
+            |of: fn(&SceneFinish) -> Option<f64>| finish.and_then(of).unwrap_or(0.0) as f32;
+        Some(Self {
+            linear,
+            soften: amount(|f| f.soften),
+            haze: amount(|f| f.haze),
+            halation: amount(|f| f.halation),
+            bloom: amount(|f| f.extra.get("bloom")?.as_f64()),
+            black_lift: amount(|f| f.black_lift),
+            vignette: amount(|f| f.vignette),
+            grain: if opts.no_grain {
+                0.0
+            } else {
+                amount(|f| f.grain)
+            },
+            bar: bar_px as f32 / tree.height.max(1.0) as f32,
+            dither: opts.dither,
+            time: tree.time as f32,
+            frame_index: opts.frame_index as f32,
+        })
+    }
+
+    /// Whether light spreads through the bloom pyramid, which only linear light has.
+    fn glows(&self) -> bool {
+        self.linear && (self.halation > 0.001 || self.bloom > 0.001)
+    }
+
+    fn blurs(&self) -> bool {
+        self.soften > 0.001 || (!self.linear && self.halation > 0.001)
+    }
+
+    fn uniforms(&self, width: u32, height: u32) -> FinishUniforms {
+        let dither = match self.dither {
+            DitherMode::None => 0.0,
+            DitherMode::Ordered => 1.0,
+            DitherMode::BlueNoise => 2.0,
+        };
+        let (width, height) = (width as f32, height as f32);
+        FinishUniforms {
+            f0: [self.black_lift, self.halation, self.vignette, self.grain],
+            f1: [self.soften, self.haze, dither, self.time],
+            viewport: [width, height, self.bar * height, self.frame_index],
+            hdr: [f32::from(u8::from(self.linear)), self.bloom, 1.0, 0.0],
+        }
+    }
+}
+
+/// Draws `from` over the whole of `to` with one of the shutter's two pipelines.
+fn encode_copy_pass(
+    ctx: &GpuContext,
+    enc: &mut wgpu::CommandEncoder,
+    pipeline: &wgpu::RenderPipeline,
+    from: &RenderTarget,
+    to: &RenderTarget,
+    uniforms: AccumUniforms,
+    clear: bool,
+) {
+    let ubuf = create_uniform_buf(&ctx.device, &ctx.queue, &uniforms, "accum-u");
+    let bg = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("accum-bg"),
+        layout: &ctx.accum_bgl,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: ubuf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(&from.view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Sampler(&ctx.linear_sampler),
+            },
+        ],
+    });
+    let load = if clear {
+        wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+    } else {
+        wgpu::LoadOp::Load
+    };
+    let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("accum-pass"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: &to.view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load,
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0, &bg, &[]);
+    pass.draw(0..3, 0..1);
+}
+
+/// Writes a 16-bit picture to an 8-bit one, encoding `linear` light for display.
+fn encode_display(
+    ctx: &GpuContext,
+    enc: &mut wgpu::CommandEncoder,
+    from: &RenderTarget,
+    to: &RenderTarget,
+    linear: bool,
+) {
+    let uniforms = AccumUniforms {
+        params: [1.0, f32::from(u8::from(linear)), 0.0, 0.0],
+    };
+    encode_copy_pass(
+        ctx,
+        enc,
+        &ctx.accum_resolve_pipeline,
+        from,
+        to,
+        uniforms,
+        true,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1151,60 +1185,15 @@ fn encode_finish_stage(
     enc: &mut wgpu::CommandEncoder,
     pool: &TargetPool,
     src_rt: &RenderTarget,
-    tree: &RenderTree,
+    look: &FinishLook,
     width: u32,
     height: u32,
-    scale_y: f32,
     raster_scale: f32,
-    opts: &RenderFrameOptions,
 ) {
     let color_space = pool.color_space;
-    let is_hdr = color_space == ColorSpace::LinearHdr;
-    let finish_active = is_hdr
-        || (opts.include_finish && !opts.design && tree.finish.is_some())
-        || (opts.include_finish && !opts.design && tree.letterbox_bar_px > 0.0)
-        || opts.dither != DitherMode::None;
+    let is_hdr = look.linear;
 
-    if !finish_active {
-        return;
-    }
-
-    let fin = if opts.include_finish && !opts.design {
-        tree.finish.as_ref()
-    } else {
-        None
-    };
-    let soften = fin.and_then(|f| f.soften).unwrap_or(0.0) as f32;
-    let halation = fin.and_then(|f| f.halation).unwrap_or(0.0) as f32;
-    let bloom_amt = fin
-        .and_then(|f| f.extra.get("bloom"))
-        .and_then(serde_json::Value::as_f64)
-        .unwrap_or(0.0) as f32;
-    let black_lift = fin.and_then(|f| f.black_lift).unwrap_or(0.0) as f32;
-    let vignette = fin.and_then(|f| f.vignette).unwrap_or(0.0) as f32;
-    let grain = if opts.no_grain {
-        0.0
-    } else {
-        fin.and_then(|f| f.grain).unwrap_or(0.0) as f32
-    };
-    let haze = fin.and_then(|f| f.haze).unwrap_or(0.0) as f32;
-    let dither_mode = match opts.dither {
-        DitherMode::None => 0.0,
-        DitherMode::Ordered => 1.0,
-        DitherMode::BlueNoise => 2.0,
-    };
-    let bar_px = if opts.include_finish && !opts.design {
-        (tree.letterbox_bar_px as f32) * scale_y
-    } else {
-        0.0
-    };
-
-    let needs_blur = if is_hdr {
-        soften > 0.001
-    } else {
-        soften > 0.001 || halation > 0.001
-    };
-    let blur_view = if needs_blur {
+    let blur_view = if look.blurs() {
         let sigma = (4.0 * raster_scale).clamp(1.0, 24.0);
         encode_blur_2pass(
             ctx,
@@ -1222,7 +1211,7 @@ fn encode_finish_stage(
         &src_rt.view
     };
 
-    let bloom_view = if is_hdr && (halation > 0.001 || bloom_amt > 0.001) {
+    let bloom_view = if look.glows() {
         if let Some(ref pyramid) = pool.bloom {
             encode_bloom_pyramid(ctx, enc, &src_rt.view, width, height, pyramid);
             &pyramid.mips[0].view
@@ -1233,12 +1222,7 @@ fn encode_finish_stage(
         &ctx.dummy_2d.view
     };
 
-    let u = FinishUniforms {
-        f0: [black_lift, halation, vignette, grain],
-        f1: [soften, haze, dither_mode, tree.time as f32],
-        viewport: [width as f32, height as f32, bar_px, opts.frame_index as f32],
-        hdr: [if is_hdr { 1.0 } else { 0.0 }, bloom_amt, 1.0, 0.0],
-    };
+    let u = look.uniforms(width, height);
     let ubuf = create_uniform_buf(&ctx.device, &ctx.queue, &u, "finish-u");
     let bg = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("finish-bg"),
@@ -1440,7 +1424,6 @@ struct NodePassCtx<'a> {
     lut_cache: &'a mut LutCache,
     fonts: &'a FontRegistry,
     external: Option<&'a dyn ExternalLayerSource>,
-    depth_frames: &'a HashMap<Option<String>, ExternalDepthFrame>,
     pool: &'a TargetPool,
     color_space: ColorSpace,
     camera: Option<CameraState>,
@@ -1543,17 +1526,8 @@ fn runs_away(p: &NodePassCtx<'_>, node: &RenderNode) -> bool {
 
 fn resolve_depth_frame(p: &NodePassCtx<'_>, node: &RenderNode) -> Option<ExternalDepthFrame> {
     let dc = node.depth_cut.as_ref()?;
-    if let Some(ext) = p.external
-        && let Some(frame) = ext.depth_frame(dc.media_layer_id.as_deref(), p.clip_time_of(node))
-    {
-        return Some(frame);
-    }
-    if let Some(ref mid) = dc.media_layer_id
-        && let Some(frame) = p.depth_frames.get(&Some(mid.clone()))
-    {
-        return Some(frame.clone());
-    }
-    p.depth_frames.get(&None).cloned()
+    let media = dc.media_layer_id.as_deref();
+    p.external?.depth_frame(media, p.clip_time_of(node))
 }
 
 fn node_behind_camera(p: &NodePassCtx<'_>, node: &RenderNode) -> bool {
@@ -1672,20 +1646,6 @@ fn render_node_into(
         || (node.opacity <= 0.0 && change.is_none())
         || matches!(node.layer_type, LayerType::Audio | LayerType::Camera)
     {
-        return Ok(());
-    }
-    // Synthetic legacy 2D finish plates from `kino_anim::scene_finish_layers` are handled
-    // directly by the GPU finish pass (`fs_finish` + pyramidal HDR bloom/halation), avoiding
-    // double application and sRGB hard-light artifacts in LinearHdr mode.
-    if matches!(
-        node.id.as_str(),
-        "kino-finish-soften"
-            | "kino-finish-haze"
-            | "kino-finish-lift"
-            | "kino-finish-halation"
-            | "kino-finish-vignette"
-            | "kino-finish-grain"
-    ) {
         return Ok(());
     }
     if p.hidden.contains(node.id.as_str()) || p.taken.contains(&node.id) {

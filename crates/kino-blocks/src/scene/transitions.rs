@@ -9,7 +9,7 @@ use kino_schema::LayerType;
 use serde_json::{Value, json};
 
 /// The three original compose transitions, preserved for catalog parity.
-pub const LEGACY_TRANSITIONS: [(&str, &str); 3] = [
+pub(crate) const LEGACY_TRANSITIONS: [(&str, &str); 3] = [
     (
         "cut-on-motion",
         "the outgoing beat moves up and away; the incoming beat carries on upward into place, so the motion hides the cut",
@@ -77,7 +77,7 @@ pub fn transition_names() -> String {
 }
 
 /// True when `name` is one of the Phase 2 overlapping optical cinema transitions.
-pub fn is_optical_transition(name: &str) -> bool {
+pub(crate) fn is_optical_transition(name: &str) -> bool {
     matches!(
         name,
         "whip-pan"
@@ -94,7 +94,7 @@ pub fn is_optical_transition(name: &str) -> bool {
 }
 
 /// Seconds of overlap window across the cut boundary for `name` (0.0 for hard/non-overlapping).
-pub fn optical_overlap_seconds(name: &str) -> f64 {
+pub(crate) fn optical_overlap_seconds(name: &str) -> f64 {
     match name {
         "whip-pan" | "whip-zoom" | "whip-spin" => 0.10,
         "subject-matte-wipe" | "clock-wipe" | "diamond-wipe" | "barn-wipe" => 0.14,

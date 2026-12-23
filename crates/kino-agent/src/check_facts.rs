@@ -17,7 +17,7 @@ use kino_quality::{
     AskItem, BurnedTextData, BurnedWordFrame, BurnedWordLine, CheckContext, ClipDamage,
     ClipLineSpec, DeckSpec, HouseMemoryEntry, HouseMoment, LengthSpec, MediaHolds, MediaSize,
     ReferenceFingerprint, ReferenceHeard, ReferenceSpec, SavedLineSpec, SeenRefMoment,
-    SongBandHits, SourceShotSpan, StyleContext, TECHNIQUES,
+    SongBandHits, SoundFile, SourceShotSpan, StyleContext, TECHNIQUES,
 };
 use kino_render_gpu::shot_detect::{DetectedShot, HoldPattern};
 use kino_schema::{BoardShot, Document, LayerType, Scene};
@@ -118,9 +118,10 @@ pub struct CheckFacts {
     /// reference has its motion measured.
     #[serde(skip)]
     pub(crate) flow_reader: Option<std::sync::Arc<crate::ref_text::HelperFlow>>,
-    /// Pre-computed local Tier-3 perception facts (only populated on `deep: true` or pre-final checks).
-    #[serde(skip)]
-    pub perception: Option<kino_quality::types::PerceptionFacts>,
+    /// The measured songs the scenes play, by `src` (`song_join_defect`, `mid_vocal_chop`).
+    pub music_maps: BTreeMap<String, kino_audio_plan::MusicMap>,
+    /// Where each sound file came from, by `src` (`uncredited_synth_sfx`).
+    pub sound_files: BTreeMap<String, SoundFile>,
     /// Live scalar visual-sameness (SigLIP cosine) and 6-axis DNA distance against recent house projects.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub house_similarity: Option<HouseSimilarityFacts>,
@@ -241,7 +242,8 @@ impl CheckFacts {
             .unwrap_or_default()
             .into_iter()
             .collect();
-        ctx.perception = self.perception.clone();
+        ctx.music_maps = self.music_maps.clone().into_iter().collect();
+        ctx.sound_files = self.sound_files.clone().into_iter().collect();
         ctx.saved_lines = self.saved_lines.get(scene_id).cloned().unwrap_or_default();
     }
 
@@ -337,6 +339,7 @@ fn gather_inner(
     let scenes: Vec<&Scene> = doc.scenes.iter().collect();
     facts.speech = crate::heard_speech::scene_speech(svc, doc, state.brief.as_ref(), &scenes);
     facts.song_bands = crate::heard_speech::scene_song_bands(svc, &scenes, &facts.speech);
+    facts.music_maps = music_maps(svc, &scenes);
     let codes = crate::refs::assign_codes(&state.codes, doc, &BTreeMap::new());
     facts.saved_lines = all_saved_lines(svc, doc, state.brief.as_ref(), &scenes, &codes);
     // One small record file per saved reference; an unmeasured one (a link this app did not
@@ -692,6 +695,17 @@ pub fn video_scene(doc: &Document) -> Option<&Scene> {
         })
 }
 
+/// The songs `scenes` play that are measured already, by `src`; never decodes.
+pub(crate) fn music_maps(
+    svc: &AgentService,
+    scenes: &[&Scene],
+) -> BTreeMap<String, kino_audio_plan::MusicMap> {
+    (scenes.iter())
+        .flat_map(|scene| crate::music_maps::music_maps_for(svc, scene))
+        .map(|(src, map)| (src, (*map).clone()))
+        .collect()
+}
+
 /// Sizes, names, shots and holds of the media the document draws. Each record is read once.
 fn add_media_facts(svc: &AgentService, doc: &Document, facts: &mut CheckFacts) {
     let mut records: HashMap<String, Option<kino_store::MediaRecord>> = HashMap::new();
@@ -717,6 +731,15 @@ fn add_media_facts(svc: &AgentService, doc: &Document, facts: &mut CheckFacts) {
             let src = layer.src.clone();
             if let Some(name) = &record.name {
                 facts.media_names.insert(src.clone(), name.clone());
+            }
+            if layer.layer_type == LayerType::Audio {
+                let extra = &record.extra;
+                let path = extra.get("originalPath").or_else(|| extra.get("path"));
+                let file = SoundFile {
+                    credited: extra.contains_key("credit") || extra.contains_key("source"),
+                    path: path.and_then(Value::as_str).unwrap_or_default().to_string(),
+                };
+                facts.sound_files.insert(src.clone(), file);
             }
             // Of the files kino makes from another one, only a cut-out is see-through.
             let see_through = matches!(record.mime.as_deref(), Some("video/webm" | "image/png"));
@@ -1729,7 +1752,6 @@ fn expected_layers_at(
         }
         let bx = [x0, y0, w, h];
         let is_bg = item.scene_background
-            || item.kind == "background"
             || item.role.as_deref() == Some("background")
             || scene
                 .layers
@@ -1740,7 +1762,7 @@ fn expected_layers_at(
             continue;
         }
         any_visible = true;
-        if item.kind == "text" {
+        if item.kind == LayerType::Text {
             let text = item
                 .text
                 .clone()

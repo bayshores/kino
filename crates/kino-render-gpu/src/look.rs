@@ -4,7 +4,6 @@
 //! and `image` (zero `@napi-rs/canvas`, zero intermediate PNG encode/decode hops), plus
 //! 480px `check-proxy` and 320px `posters` generators.
 
-use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
@@ -18,9 +17,7 @@ use tiny_skia::{
     Rect, Stroke, StrokeDash, Transform,
 };
 
-use crate::ffmpeg_pipe::{
-    FfmpegPipeDecoder, FrameRenderer, PipeDecodeOptions, RgbaFrameBuffer, probe_media,
-};
+use crate::ffmpeg_pipe::{FrameRenderer, RgbaFrameBuffer, probe_media};
 use crate::{FfmpegPipeConfig, RenderError};
 
 // ============================================================================
@@ -31,7 +28,6 @@ pub const SHEET_FRAMES: usize = 12;
 pub const TILE_LONG_EDGE: u32 = 240;
 pub const ZOOM_EDGE: u32 = 1024;
 pub const STRIP_TILES: usize = 6;
-pub const FRAME_RATE: f64 = 30.0;
 pub const FRAMES_MOST: usize = 36;
 pub const TIMES_MOST: usize = 60;
 pub const PAGE_WIDTH: u32 = 1568;
@@ -41,8 +37,6 @@ pub const TILE_GAP: u32 = 4;
 pub const SEAM_OFFSETS: [f64; 5] = [-0.2, -0.1, 0.0, 0.1, 0.2];
 pub const SEAM_EDGE: u32 = 200;
 pub const VERSUS_EDGE: u32 = 320;
-pub const REVIEW_EDGE: u32 = 1280;
-pub const REVIEW_ROWS: usize = 2;
 pub const REVIEW_PAGE_WIDTH: u32 = 2576;
 pub const REVIEW_GAP: u32 = 8;
 pub const REVIEW_MARGIN: u32 = 2;
@@ -571,65 +565,6 @@ pub fn compose_zoom(
     Ok(canvas.into_rgba())
 }
 
-/// One before/after pair for side-by-side comparison (`look versus`).
-#[derive(Debug, Clone)]
-pub struct ComparisonPair {
-    pub left: RgbaFrameBuffer,
-    pub right: RgbaFrameBuffer,
-    pub left_label: String,
-    pub right_label: String,
-}
-
-/// Result of `compose_side_by_side`.
-#[derive(Debug, Clone)]
-pub struct SideBySideResult {
-    pub image: RgbaFrameBuffer,
-    pub changed_pixel_counts: Vec<usize>,
-}
-
-/// Composite one or more side-by-side comparison rows (`left` vs `right`) directly in memory.
-pub fn compose_side_by_side(
-    pairs: &[ComparisonPair],
-    tile_width: u32,
-    tile_height: u32,
-) -> Result<SideBySideResult, RenderError> {
-    if pairs.is_empty() {
-        return Err(RenderError::Render(
-            "side-by-side comparison requires at least one pair".to_string(),
-        ));
-    }
-    let total_w = tile_width * 2 + TILE_GAP;
-    let total_h =
-        pairs.len() as u32 * tile_height + (pairs.len().saturating_sub(1) as u32) * TILE_GAP;
-    let mut canvas = LookCanvas::dark(total_w, total_h)?;
-    let mut counts = Vec::with_capacity(pairs.len());
-
-    for (idx, pair) in pairs.iter().enumerate() {
-        let y = idx as u32 * (tile_height + TILE_GAP);
-        counts.push(changed_pixels(&pair.left, &pair.right));
-        canvas.draw_rgba(&pair.left, None, 0, y as i32, tile_width, tile_height)?;
-        canvas.draw_rgba(
-            &pair.right,
-            None,
-            (tile_width + TILE_GAP) as i32,
-            y as i32,
-            tile_width,
-            tile_height,
-        )?;
-        if !pair.left_label.is_empty() {
-            canvas.draw_tile_badge(&pair.left_label, 0, y + tile_height, 1);
-        }
-        if !pair.right_label.is_empty() {
-            canvas.draw_tile_badge(&pair.right_label, tile_width + TILE_GAP, y + tile_height, 1);
-        }
-    }
-
-    Ok(SideBySideResult {
-        image: canvas.into_rgba(),
-        changed_pixel_counts: counts,
-    })
-}
-
 /// Subject bounding box in 0..100% source coordinates (`drawMarks`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SubjectBox {
@@ -1085,7 +1020,6 @@ fn wrap_plain_text(text: &str, max_chars: usize) -> Vec<String> {
 
 pub const PROXY_WIDTH: u32 = 480;
 pub const PROXY_KEY_INTERVAL: u32 = 6;
-pub const PROXY_CACHE_BYTES: u64 = 1024 * 1024 * 1024; // 1 GiB
 const PROXY_VERSION: u32 = 1;
 
 /// Manages 480px intra-friendly H.264 proxies for fast check/look seeking.
@@ -1093,7 +1027,6 @@ const PROXY_VERSION: u32 = 1;
 pub struct CheckProxyManager {
     cache_dir: PathBuf,
     max_bytes: u64,
-    failed: HashSet<String>,
 }
 
 impl CheckProxyManager {
@@ -1101,7 +1034,6 @@ impl CheckProxyManager {
         Self {
             cache_dir: cache_dir.into(),
             max_bytes: max_bytes.max(1024 * 1024),
-            failed: HashSet::new(),
         }
     }
 
@@ -1120,33 +1052,6 @@ impl CheckProxyManager {
         Ok(format!("{h:016x}-{size}-{mtime_ms}-v{PROXY_VERSION}.mp4"))
     }
 
-    /// Return the ready proxy path if it exists and `target_w x target_h` fits inside it.
-    pub fn get_ready(
-        &self,
-        video_path: impl AsRef<Path>,
-        source_width: u32,
-        source_height: u32,
-        target_width: u32,
-        target_height: u32,
-    ) -> Option<PathBuf> {
-        if source_width <= PROXY_WIDTH || source_height == 0 {
-            return None;
-        }
-        let proxy_h = 2
-            * (((PROXY_WIDTH as f64 * source_height as f64) / source_width as f64 / 2.0).round()
-                as u32);
-        if target_width > PROXY_WIDTH || target_height > proxy_h {
-            return None;
-        }
-        let name = Self::proxy_name(video_path).ok()?;
-        if self.failed.contains(&name) {
-            return None;
-        }
-        let path = self.cache_dir.join(name);
-        let meta = fs::metadata(&path).ok()?;
-        (meta.is_file() && meta.len() > 0).then_some(path)
-    }
-
     /// Generate a 480px fast-seek H.264 proxy (GOP 6, 0 B-frames, 1 thread) into the cache.
     pub fn make_proxy(
         &mut self,
@@ -1155,7 +1060,7 @@ impl CheckProxyManager {
     ) -> Result<Option<PathBuf>, RenderError> {
         let video_path = video_path.as_ref();
         let name = Self::proxy_name(video_path)?;
-        let target = self.cache_dir.join(&name);
+        let target = self.cache_dir.join(name);
         if fs::metadata(&target).is_ok_and(|m| m.is_file() && m.len() > 0) {
             return Ok(Some(target));
         }
@@ -1179,7 +1084,6 @@ impl CheckProxyManager {
             || !sdr(probe.color_transfer.as_deref())
             || !sdr(probe.color_primaries.as_deref())
         {
-            self.failed.insert(name);
             return Ok(None);
         }
 
@@ -1260,7 +1164,6 @@ impl CheckProxyManager {
             }
             _ => {
                 let _ = fs::remove_file(&part);
-                self.failed.insert(name);
                 Ok(None)
             }
         }
@@ -1449,37 +1352,6 @@ impl PosterGenerator {
         let (_, ref frame) = candidates[chosen.index];
         self.write_poster_jpeg(&target, frame)?;
         Ok(Some(target))
-    }
-
-    /// Generate a 320px JPEG poster from a rendered video file by sampling its middle third.
-    pub fn make_from_video(
-        &self,
-        config: &FfmpegPipeConfig,
-        key: &str,
-        video_path: impl AsRef<Path>,
-        duration_secs: f64,
-    ) -> Result<Option<PathBuf>, RenderError> {
-        let target = self.poster_path(key);
-        if fs::metadata(&target).is_ok_and(|m| m.is_file() && m.len() > 0) {
-            return Ok(Some(target));
-        }
-        let times = middle_times(duration_secs, POSTER_SAMPLES);
-        let mut frames = Vec::new();
-        for t in times {
-            let opts = PipeDecodeOptions {
-                width: Some(POSTER_WIDTH),
-                height: None,
-                start_secs: Some(t),
-                max_frames: Some(1),
-                ..PipeDecodeOptions::default()
-            };
-            if let Ok(mut dec) = FfmpegPipeDecoder::open(config, &video_path, &opts)
-                && let Ok(Some(frame)) = dec.read_next_frame()
-            {
-                frames.push((t, frame));
-            }
-        }
-        self.make_from_frames(key, &frames)
     }
 
     fn write_poster_jpeg(&self, target: &Path, frame: &RgbaFrameBuffer) -> Result<(), RenderError> {
@@ -1775,7 +1647,7 @@ mod tests {
     }
 
     #[test]
-    fn composes_sheet_zoom_strip_side_by_side_board_and_review_directly_on_rgba() {
+    fn composes_sheet_zoom_strip_board_and_review_directly_on_rgba() {
         let f1 = checker_frame(160, 90, 210);
         let f2 = RgbaFrameBuffer::solid(160, 90, [40, 180, 220, 255]).unwrap();
 
@@ -1815,20 +1687,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!((zoom.width, zoom.height), (160, 90));
-
-        let vs = compose_side_by_side(
-            &[ComparisonPair {
-                left: f1.clone(),
-                right: f2.clone(),
-                left_label: "before".into(),
-                right_label: "after".into(),
-            }],
-            160,
-            90,
-        )
-        .unwrap();
-        assert_eq!((vs.image.width, vs.image.height), (324, 90));
-        assert!(vs.changed_pixel_counts[0] > 0);
 
         let board = compose_board_image(&[BoardRowInput {
             header: "Shot 1 (0.0s - 2.0s)".into(),
@@ -1889,7 +1747,7 @@ mod tests {
             640.0,
             360.0,
             480,
-            REVIEW_ROWS,
+            2,
         )
         .unwrap();
         assert_eq!(pages.len(), 1);

@@ -185,6 +185,23 @@ pub fn parse_hex_color(color: &str) -> Option<Rgba> {
     }
 }
 
+/// A hex color written with 6 or 8 digits: `#rgb` and `#rgba` are spelled out, longer ones stay
+/// as they were written. `None` when it is not a hex color.
+pub fn long_hex(color: &str) -> Option<String> {
+    let parsed = parse_hex_color(color)?;
+    Some(if color.len() < 7 {
+        parsed.to_hex()
+    } else {
+        color.to_string()
+    })
+}
+
+/// WCAG relative luminance of a hex color, 0 (black) to 1 (white). Alpha is not counted.
+pub fn hex_luminance(color: &str) -> Option<f64> {
+    let c = parse_hex_color(color)?;
+    Some(relative_luminance([c.r as f64, c.g as f64, c.b as f64]))
+}
+
 /// Formats `[r, g, b, a]` (0..=255 floats, clamped and rounded) into lowercase hex.
 pub fn format_hex_color(rgba: [f64; 4], has_alpha: bool) -> String {
     let ch = |v: f64| js_round(v).clamp(0.0, 255.0) as u8;
@@ -1034,6 +1051,15 @@ mod tests {
         let h = parse_hex_color("#f0a").unwrap();
         assert_eq!(h, Rgba::new(255, 0, 170, 255, false));
         assert_eq!(h.to_hex(), "#ff00aa");
+        assert_eq!(long_hex("#F0a8").as_deref(), Some("#ff00aa88"));
+        assert_eq!(long_hex("#18181C").as_deref(), Some("#18181C"));
+        assert_eq!(long_hex("#ff"), None);
+        assert_eq!(hex_luminance("#fff"), hex_luminance("#ffffffff"));
+        assert!((hex_luminance("#fff").unwrap() - 1.0).abs() < 1e-9);
+        assert_eq!(
+            (hex_luminance("#0000"), hex_luminance("white")),
+            (Some(0.0), None)
+        );
 
         let r = parse_css_color("rgba(255, 128, 0, 0.5)").unwrap();
         assert_eq!((r.r, r.g, r.b, r.a), (255, 128, 0, 128));

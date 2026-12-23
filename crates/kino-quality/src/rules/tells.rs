@@ -1,9 +1,10 @@
 //! AI tells, template clichés, and hand-drawn quality rules (17 rules).
 
+use kino_schema::LayerType;
 use std::collections::{HashMap, HashSet};
 
 use crate::check_view::{CheckView, ViewItem, area, box_at, intersection, longest_run, runs};
-use crate::types::{CheckContext, Finding, FixSpec, Rect, SampleRun, Severity, quote_text};
+use crate::types::{CheckContext, Finding, FixSpec, Rect, Severity, quote_text};
 
 const STOCK_PHRASES: &[&str] = &[
     "the future of",
@@ -43,30 +44,6 @@ fn has_emoji(s: &str) -> bool {
     })
 }
 
-fn run_times(view: &CheckView, r: SampleRun) -> (f64, f64, f64) {
-    let start = view.times.get(r.from).copied().unwrap_or(0.0);
-    let end = view.times.get(r.to).copied().unwrap_or(start);
-    let dur = (r.length as f64) / view.fps.max(1.0);
-    (start, end, dur)
-}
-
-fn item_span(view: &CheckView, item: &ViewItem) -> (f64, f64) {
-    let mut first = None;
-    let mut last = None;
-    for (i, &op) in item.samples.opacity.iter().enumerate() {
-        if op >= 0.05 {
-            if first.is_none() {
-                first = Some(i);
-            }
-            last = Some(i);
-        }
-    }
-    match (first, last) {
-        (Some(f), Some(l)) => (view.times[f], view.times[l]),
-        _ => (0.0, 0.0),
-    }
-}
-
 /// `own_words`: on-screen words should come from the saved sources (when any exist).
 pub fn check_own_words(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let Some(sources) = view.sources.as_ref() else {
@@ -98,7 +75,7 @@ pub fn check_own_words(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding>
         }
         let hits = words.iter().filter(|w| source_words.contains(*w)).count();
         if hits == 0 {
-            let (start, _) = item_span(view, item);
+            let (start, _) = view.item_span(item);
             out.push(
                 Finding::new(
                     "own_words",
@@ -146,7 +123,7 @@ pub fn check_stock_copy(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding
             } else {
                 "uses a three-beat cliche slogan".to_string()
             };
-            let (start, _) = item_span(view, item);
+            let (start, _) = view.item_span(item);
             out.push(
                 Finding::new(
                     "stock_copy",
@@ -306,7 +283,7 @@ pub fn check_blurred_backdrop(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<
     let mut beats = 0usize;
     let mut first_t = None;
     for txt in view.reading_texts() {
-        let (s, e) = item_span(view, txt);
+        let (s, e) = view.item_span(txt);
         if e <= s {
             continue;
         }
@@ -321,7 +298,7 @@ pub fn check_blurred_backdrop(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<
         }
         let over_blurred = view.items.iter().any(|bg| {
             bg.z < txt.z
-                && matches!(bg.kind.as_str(), "video" | "image")
+                && matches!(bg.kind, LayerType::Video | LayerType::Image)
                 && bg.samples.opacity[mid_i] >= 0.4
                 && view.covers_frame(bg)
                 && (bg.blur >= 4.0
@@ -368,7 +345,7 @@ pub fn check_text_glow(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding>
             continue;
         };
         if sh.blur >= 12.0 * s && sh.x.abs() <= 3.0 * s && sh.y.abs() <= 3.0 * s {
-            let (start, _) = item_span(view, item);
+            let (start, _) = view.item_span(item);
             out.push(
                 Finding::new(
                     "text_glow",
@@ -402,7 +379,7 @@ pub fn check_stacked_label(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Find
 
     for head in &heads {
         let head_size = head.font_size.unwrap_or(48.0);
-        let (hs, he) = item_span(view, head);
+        let (hs, he) = view.item_span(head);
         for label in &texts {
             if label.id == head.id || reported.contains(&label.id) {
                 continue;
@@ -411,7 +388,7 @@ pub fn check_stacked_label(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Find
             if lbl_size >= head_size * 0.65 {
                 continue;
             }
-            let (ls, le) = item_span(view, label);
+            let (ls, le) = view.item_span(label);
             let overlap_t = ls.max(hs);
             let overlap_end = le.min(he);
             if overlap_end - overlap_t < 0.25 {
@@ -481,17 +458,15 @@ pub fn check_fade_only_entrances(view: &CheckView, _ctx: &CheckContext<'_>) -> V
         "x", "y", "scaleX", "scaleY", "rotation", "width", "height", "reveal", "skewX", "skewY",
     ];
     const FADE_ONLY: &[&str] = &["opacity", "blur"];
-    const DRAWN: &[&str] = &[
-        "text",
-        "rectangle",
-        "ellipse",
-        "path",
-        "polygon",
-        "star",
-        "line",
-        "image",
-        "video",
-        "group",
+    const DRAWN: &[LayerType] = &[
+        LayerType::Text,
+        LayerType::Rectangle,
+        LayerType::Ellipse,
+        LayerType::Path,
+        LayerType::Star,
+        LayerType::Image,
+        LayerType::Video,
+        LayerType::Group,
     ];
 
     let step = 1.0 / view.fps + 1e-6;
@@ -503,7 +478,7 @@ pub fn check_fade_only_entrances(view: &CheckView, _ctx: &CheckContext<'_>) -> V
         if item.is_mask
             || item.perpetual
             || item.scene_background
-            || !DRAWN.contains(&item.kind.as_str())
+            || !DRAWN.contains(&item.kind)
             || crate::check_view::never_shown(item)
             || crate::check_view::max_opacity(item) < 0.3
         {
@@ -601,7 +576,7 @@ pub fn check_drift_on_every_shot(view: &CheckView, _ctx: &CheckContext<'_>) -> V
         .items
         .iter()
         .filter(|i| {
-            matches!(i.kind.as_str(), "image" | "video")
+            matches!(i.kind, LayerType::Image | LayerType::Video)
                 && !view.is_helper_layer(i)
                 && view.covers_frame(i)
         })
@@ -729,8 +704,10 @@ pub fn check_split_card_layout(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<
         .items
         .iter()
         .filter(|i| {
-            matches!(i.kind.as_str(), "rect" | "ellipse" | "group" | "image")
-                && !view.is_helper_layer(i)
+            matches!(
+                i.kind,
+                LayerType::Rectangle | LayerType::Ellipse | LayerType::Group | LayerType::Image
+            ) && !view.is_helper_layer(i)
         })
         .collect();
     let mut out = Vec::new();
@@ -747,14 +724,13 @@ pub fn check_split_card_layout(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<
                     (0.05..=0.35).contains(&fs) && area(intersection(tb, cb)) <= 0.0
                 }
             });
-            let has_footage = view
-                .items
-                .iter()
-                .any(|m| m.kind == "video" && m.samples.opacity[i] >= 0.5 && view.covers_frame(m));
+            let has_footage = view.items.iter().any(|m| {
+                m.kind == LayerType::Video && m.samples.opacity[i] >= 0.5 && view.covers_frame(m)
+            });
             has_side_card && !has_footage
         });
         if let Some(r) = longest_run(&run_list) {
-            let (start, end, dur) = run_times(view, r);
+            let (start, end, dur) = view.run_times(r);
             if dur >= 4.0 {
                 out.push(
                     Finding::new(
@@ -784,7 +760,7 @@ pub fn check_page_chrome(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findin
     for item in view.reading_texts() {
         let fs = item.font_size.unwrap_or(24.0);
         if fs < 40.0 && item.letter_spacing.unwrap_or(0.0) >= 2.0 {
-            let (start, end) = item_span(view, item);
+            let (start, end) = view.item_span(item);
             let dur = end - start;
             if dur > 8.0 {
                 out.push(
@@ -1015,12 +991,14 @@ pub fn check_fake_ui_mockup(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fin
     let rects: Vec<&ViewItem> = view
         .items
         .iter()
-        .filter(|i| i.kind == "rectangle" && !i.scene_background && !view.is_helper_layer(i))
+        .filter(|i| {
+            i.kind == LayerType::Rectangle && !i.scene_background && !view.is_helper_layer(i)
+        })
         .collect();
     let ellipses: Vec<&ViewItem> = view
         .items
         .iter()
-        .filter(|i| i.kind == "ellipse" && !view.is_helper_layer(i))
+        .filter(|i| i.kind == LayerType::Ellipse && !view.is_helper_layer(i))
         .collect();
 
     for card in &rects {
@@ -1039,7 +1017,7 @@ pub fn check_fake_ui_mockup(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fin
 
             // Skip if real footage or an imported image sits inside this frame (a real framing bezel).
             let frames_real_media = view.items.iter().any(|m| {
-                matches!(m.kind.as_str(), "video" | "image")
+                matches!(m.kind, LayerType::Video | LayerType::Image)
                     && m.samples.opacity[i] >= 0.4
                     && rect_contains_center(cb, box_at(m, i))
             });
@@ -1185,7 +1163,7 @@ pub fn check_void_text_monologue(view: &CheckView, _ctx: &CheckContext<'_>) -> V
         }
         // Any real video or image layer covering >= 20% of the frame breaks the void-slide trope.
         let has_real_media = view.items.iter().any(|it| {
-            matches!(it.kind.as_str(), "video" | "image")
+            matches!(it.kind, LayerType::Video | LayerType::Image)
                 && it.samples.opacity[i] >= 0.45
                 && view.frame_share(box_at(it, i)) >= 0.20
         });
@@ -1219,7 +1197,7 @@ pub fn check_void_text_monologue(view: &CheckView, _ctx: &CheckContext<'_>) -> V
         }
     });
 
-    let total_void_secs: f64 = void_runs.iter().map(|&r| run_times(view, r).2).sum();
+    let total_void_secs: f64 = void_runs.iter().map(|&r| view.run_times(r).2).sum();
     if distinct_monologue_ids.len() >= 3 && total_void_secs >= 4.5 {
         let mut f = Finding::new(
             "void_text_monologue",
@@ -1242,7 +1220,7 @@ pub fn check_void_text_monologue(view: &CheckView, _ctx: &CheckContext<'_>) -> V
             "Break the dark-void text-slide monologue: cut to real footage or app captures, vary full-bleed worlds and typography scale instead of fading centered sentences on a blank/dotted canvas.",
         ));
         if let Some(r) = longest_run(&void_runs) {
-            let (s, e, _) = run_times(view, r);
+            let (s, e, _) = view.run_times(r);
             f = f.with_span(s, e);
         }
         return vec![f];

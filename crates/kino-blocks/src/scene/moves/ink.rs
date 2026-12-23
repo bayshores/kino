@@ -119,7 +119,7 @@ fn inside_ink(polygons: &[Polygon], x: f64, y: f64) -> bool {
 
 /// The least scale at which a frame-shaped box centered on (x, y) lies wholly inside the ink,
 /// checked at points around its edge; None when no scale does. `unit` is pixels per ink unit.
-pub fn cover_scale(
+pub(crate) fn cover_scale(
     inside: &dyn Fn(f64, f64) -> bool,
     x: f64,
     y: f64,
@@ -193,7 +193,7 @@ fn scan(polygons: &[Polygon], frame: Frame, unit: f64) -> Option<InkPoint> {
 
 /// The point inside a laid-out glyph (in its text layer's own pixels) where pushing in fills the
 /// frame soonest; None when the glyph has no outline.
-pub fn ink_point(glyph: &ShapedGlyph, frame: Frame) -> Option<InkPoint> {
+pub(crate) fn ink_point(glyph: &ShapedGlyph, frame: Frame) -> Option<InkPoint> {
     let best = scan(&glyph_polygons(&glyph.outline.svg_path), frame, glyph.scale)?;
     Some(InkPoint {
         x: glyph.x + best.x * glyph.scale,
@@ -205,7 +205,7 @@ pub fn ink_point(glyph: &ShapedGlyph, frame: Frame) -> Option<InkPoint> {
 }
 
 /// A test for whether a point (in the text layer's own pixels) is inside a glyph's ink.
-pub fn glyph_inside(glyph: &ShapedGlyph) -> impl Fn(f64, f64) -> bool + use<> {
+pub(crate) fn glyph_inside(glyph: &ShapedGlyph) -> impl Fn(f64, f64) -> bool + use<> {
     let polygons = glyph_polygons(&glyph.outline.svg_path);
     let (left, baseline, scale) = (glyph.x, glyph.y, glyph.scale);
     move |x, y| inside_ink(&polygons, (x - left) / scale, (baseline - y) / scale)

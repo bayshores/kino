@@ -53,10 +53,6 @@ impl TextEffectPreset {
         matches!(self, Self::FadeOut | Self::ShrinkOut | Self::BlurOut)
     }
 
-    pub fn is_in(self) -> bool {
-        !self.is_out()
-    }
-
     pub fn is_slide(self) -> bool {
         matches!(
             self,

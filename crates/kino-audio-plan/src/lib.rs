@@ -68,7 +68,7 @@ pub use mix::{
     leveled_voice, lift_cap, line_evening, line_over_music, line_ways, loud_spans, loudest_heard,
     loudness_over, momentary_over, noise_under, presence_text, quiet_share, quiet_text,
     section_cues, song_dips, song_ending_readout, song_presence, voice_leveling, voice_lines,
-    volume_fall, ways_text, with_own_level, without_dips,
+    volume_fall, ways_text, without_dips,
 };
 pub use music::{
     FitMusicOp, FitMusicPlan, FitMusicReceipt, MusicMap, SongMoveOp, SongMovesReceipt,
@@ -84,24 +84,22 @@ pub use sequence::{
     plan_sequence,
 };
 pub use sfx::{
-    EditorialHitCandidate, GAME_PACK_SOURCES, HeardRecord, PlaceSoundItem, PlaceSoundsOp,
-    PlaceSoundsReceipt, SfxChoreographyResult, SfxChoreographySpec, SoundFeatures, SoundPlacement,
-    VisibleAction, WaveformPeaks, action_kind_for_tag, apply_layered_sfx_hit, apply_place_sounds,
-    build_layered_sfx_hit, catalog_level, centroid_at, centroid_track, classify_effect, duck_offer,
-    edit_kinds_for, effect_room, facts_of, family_of_sound, filter_editorial_candidates,
-    heard_text, is_editorial_sfx_allowed, is_game_pack_sfx_id, is_game_pack_sfx_source,
-    is_laser_sweep, is_pump, is_voice_heard, kind_words, label_prompt, louder_sound, name_and_use,
-    octaves_apart, pick_for_editorial_hit, pick_for_hit, plan_sound_pass, short_of, sound_family,
-    sound_features, sound_placement, themes_called_for, transient_of, under_for, undipped,
-    visible_actions, voice_words,
+    GAME_PACK_SOURCES, HeardRecord, PlaceSoundItem, PlaceSoundsOp, PlaceSoundsReceipt,
+    SfxChoreographyResult, SfxChoreographySpec, SoundFeatures, SoundPlacement, VisibleAction,
+    WaveformPeaks, action_kind_for_tag, apply_place_sounds, build_layered_sfx_hit, catalog_level,
+    centroid_at, centroid_track, classify_effect, duck_offer, edit_kinds_for, effect_room,
+    facts_of, family_of_sound, heard_text, is_editorial_sfx_allowed, is_game_pack_sfx_id,
+    is_game_pack_sfx_source, is_laser_sweep, kind_words, label_prompt, louder_sound, octaves_apart,
+    pick_for_hit, plan_sound_pass, short_of, sound_family, sound_features, sound_placement,
+    themes_called_for, transient_of, under_for, undipped, visible_actions, voice_words,
 };
 pub use speech::{
     CaptionWord, CutSpeechOp, CutSpeechReceipt, PausePace, SoundEvent, SoundWindow, SpeechFlags,
     SpeechWord, TimeSpan, Transcript, TranscriptWord, apply_cut_speech, caption_words_from_speech,
     check_speech_layer, check_transcript, clip_lines, clip_lines_text, clip_sound_text,
     clip_sounds_text, cut_speech_indices, cut_words_of, file_words, names_other_language,
-    plain_word, plan_cut_speech, read_clip_sound, shift_scene, shift_scene_ranges, sound_events,
-    sound_moments, speech_flags, speech_pieces, speech_text, speech_words,
+    plain_word, read_clip_sound, shift_scene, sound_events, sound_moments, speech_flags,
+    speech_pieces, speech_text, speech_words,
 };
 pub use stems::{
     DEFAULT_DRUM_DROPOUT_BEATS, DEFAULT_STEM_PLAN_BPM, DEFAULT_VOCAL_DUCK_UNDER_VOICE_DB,

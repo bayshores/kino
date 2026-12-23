@@ -109,9 +109,12 @@ fn read_file(path: &Path) -> Option<Value> {
 }
 
 fn write_file(path: &Path, saved: &Value) -> std::io::Result<()> {
-    let fresh = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-    fs::write(&fresh, serde_json::to_vec(saved)?)?;
-    fs::rename(fresh, path)
+    kino_store::atomic::write_atomic_fast(
+        path,
+        &serde_json::to_vec(saved)?,
+        kino_store::atomic::FILE_MODE,
+    )
+    .map(drop)
 }
 
 fn age(saved: &Value) -> Duration {

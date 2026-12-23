@@ -424,22 +424,16 @@ fn visible_stretch(hidden: &[(f64, f64)], time: f64, total: f64) -> (f64, f64) {
         .unwrap_or(stretches[0])
 }
 
-/// A #RRGGBB or #RRGGBBAA color as {r, g, b, a, css}, channels 0 to 1.
+/// A hex color (3, 4, 6 or 8 digits, `#` optional) as {r, g, b, a, css}, channels 0 to 1. Text
+/// that is not a color is black.
 fn color_value(hex: &str) -> Value {
-    let digits = hex.trim_start_matches('#');
-    let channel = |at: usize| {
-        digits
-            .get(at..at + 2)
-            .and_then(|pair| u8::from_str_radix(pair, 16).ok())
-            .map_or(0.0, |byte| f64::from(byte) / 255.0)
-    };
-    let (r, g, b) = (channel(0), channel(2), channel(4));
-    let a = if digits.len() == 8 { channel(6) } else { 1.0 };
-    let byte = |value: f64| (value * 255.0).round() as u8;
+    let color = kino_geom::paint::parse_hex_color(&format!("#{}", hex.trim_start_matches('#')))
+        .unwrap_or(kino_geom::paint::Rgba::new(0, 0, 0, 255, false));
+    let [r, g, b, a] = color.to_f64_array().map(|byte| byte / 255.0);
     let alpha = (a * 1000.0).round() / 1000.0;
     json!({
         "r": r, "g": g, "b": b, "a": a,
-        "css": format!("rgb({} {} {} / {alpha})", byte(r), byte(g), byte(b)),
+        "css": format!("rgb({} {} {} / {alpha})", color.r, color.g, color.b),
     })
 }
 
@@ -693,6 +687,12 @@ mod tests {
             frame["values"]["tint"]["css"],
             json!("rgb(255 0 0 / 0.502)")
         );
+        // Short colors are whole colors: #fff is white, not red.
+        assert_eq!(
+            color_value("#fff"),
+            json!({"r": 1.0, "g": 1.0, "b": 1.0, "a": 1.0, "css": "rgb(255 255 255 / 1)"})
+        );
+        assert_eq!(color_value("#0f08")["css"], json!("rgb(0 255 0 / 0.533)"));
     }
 
     #[test]

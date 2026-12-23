@@ -11,6 +11,7 @@
 //! footage and found clips never count, whatever they show, nor does a program on one of them that
 //! prints no words (a look); a caption and its pill count under caption.
 
+use kino_schema::LayerType;
 use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
@@ -114,7 +115,7 @@ fn opacity_at(item: &ViewItem, index: usize) -> f32 {
 fn caption_ids(view: &CheckView) -> HashSet<String> {
     let mut ids = view.speech_timed();
     for item in &view.items {
-        if item.kind != "text"
+        if item.kind != LayerType::Text
             || !item
                 .role
                 .as_deref()
@@ -193,8 +194,11 @@ fn drawn_by_program(
     index: usize,
     prints: bool,
 ) -> Option<(f64, bool)> {
-    let look = matches!(item.kind.as_str(), "video" | "image" | "group");
-    if item.kind == "text" || (look && !prints) {
+    let look = matches!(
+        item.kind,
+        LayerType::Video | LayerType::Image | LayerType::Group
+    );
+    if item.kind == LayerType::Text || (look && !prints) {
         return None;
     }
     let boxed = view.frame_share(view.visible_box_at(item, index));
@@ -214,7 +218,7 @@ fn drawn_by_program(
     let reads_footage = (view.program_inputs.iter())
         .filter(|(reader, _)| *reader == item.id)
         .filter_map(|(_, read)| view.item_by_id(read))
-        .any(|read| read.kind == "video" || read.kind == "image");
+        .any(|read| read.kind == LayerType::Video || read.kind == LayerType::Image);
     if weight <= 0.0 {
         None
     } else if look || borrows || reads_footage {
@@ -323,7 +327,7 @@ pub fn made_time(view: &CheckView) -> MadeShare {
                 continue;
             }
             if captions.contains(&item.id) {
-                if item.kind == "text" || item.painted {
+                if item.kind == LayerType::Text || item.painted {
                     captioned = true;
                     paint(&mut said, view, shown, 1.0, 0.0);
                 }
@@ -345,9 +349,9 @@ pub fn made_time(view: &CheckView) -> MadeShare {
                 && item.role.as_deref() == Some("decor");
             let turn = item.samples.turn.get(index).copied().unwrap_or(0.0) as f64;
             let (mut kind, mut own, mut weight) = (None, shown, 1.0);
-            if item.kind == "text" {
+            if item.kind == LayerType::Text {
                 kind = Some(0);
-            } else if item.kind == "video" || item.kind == "image" {
+            } else if item.kind == LayerType::Video || item.kind == LayerType::Image {
                 if let Some(of) = item.cutout_of.as_deref() {
                     let source = view.item_by_id(of);
                     let new_plate = source.is_none_or(|source| opacity_at(source, index) <= 0.05);
@@ -365,7 +369,7 @@ pub fn made_time(view: &CheckView) -> MadeShare {
                     .mask_id
                     .as_deref()
                     .and_then(|id| view.item_by_id(id))
-                    .is_some_and(|mask| mask.kind == "text")
+                    .is_some_and(|mask| mask.kind == LayerType::Text)
                 {
                     kind = Some(4);
                 }

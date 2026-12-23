@@ -302,7 +302,7 @@ async fn twelve_programs_on_one_sheet() {
     let title = ws.project("Title").await;
     let footage = ws.project("Footage").await;
     let clip = ws.0.join("clip.mp4");
-    let made = std::process::Command::new("ffmpeg")
+    let made = std::process::Command::new(kino_schema::tools::media_tool("ffmpeg"))
         .args(["-v", "error", "-f", "lavfi", "-i"])
         .args([
             "mandelbrot=s=1920x1080:r=30",

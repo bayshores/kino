@@ -998,68 +998,6 @@ pub fn leveled_loudness(curve: &LoudnessCurve, spans: &[TimeSpan]) -> Option<f64
     energy_mean(&vals)
 }
 
-/// Override `own` stretches (kept non-speech sounds) to 0 dB in a leveling plan (`withOwnLevel`).
-pub fn with_own_level(leveling: &VoiceLevelingResult, own: &[TimeSpan]) -> VoiceLevelingResult {
-    if own.is_empty() {
-        return leveling.clone();
-    }
-    let mut cuts: Vec<f64> = Vec::new();
-    if let Some(lines) = &leveling.lines {
-        for l in lines {
-            if l.from.is_finite() {
-                cuts.push(l.from);
-            }
-            if l.to.is_finite() {
-                cuts.push(l.to);
-            }
-        }
-    }
-    for s in own {
-        if s.start.is_finite() {
-            cuts.push(s.start);
-        }
-        if s.end.is_finite() {
-            cuts.push(s.end);
-        }
-    }
-    cuts.sort_by(|a, b| a.total_cmp(b));
-    cuts.dedup();
-    let mut edges = Vec::with_capacity(cuts.len() + 2);
-    edges.push(f64::NEG_INFINITY);
-    edges.extend(cuts);
-    edges.push(f64::INFINITY);
-
-    let mut lines: Vec<VoiceLevelingSegment> = Vec::new();
-    for pair in edges.windows(2) {
-        let (from, to) = (pair[0], pair[1]);
-        let probe = if from.is_finite() {
-            if to.is_finite() {
-                (from + to) / 2.0
-            } else {
-                from
-            }
-        } else {
-            to - 1.0
-        };
-        let gain = if own.iter().any(|s| probe >= s.start && probe < s.end) {
-            0.0
-        } else {
-            level_at(Some(leveling), probe)
-        };
-        if let Some(last) = lines.last_mut()
-            && (last.gain - gain).abs() < 1e-12
-        {
-            last.to = to;
-            continue;
-        }
-        lines.push(VoiceLevelingSegment { from, to, gain });
-    }
-    VoiceLevelingResult {
-        gain: leveling.gain,
-        lines: Some(lines),
-    }
-}
-
 /// Music dip volume putting music `VOICE_OVER_MUSIC` LU under voice (`duckDepth`).
 pub fn duck_depth(voice: f64, music: f64, current: f64) -> Option<f64> {
     if !voice.is_finite() || !music.is_finite() {

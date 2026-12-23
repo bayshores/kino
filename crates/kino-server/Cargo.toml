@@ -11,15 +11,12 @@ kino-ops = { workspace = true }
 kino-store = { workspace = true }
 kino-agent = { workspace = true }
 kino-render-gpu = { workspace = true }
-kino-platform = { workspace = true }
 axum = { workspace = true }
-tower-http = { workspace = true }
 tokio = { workspace = true }
 tokio-stream = { workspace = true }
 futures-util = { workspace = true }
 rust-embed = { workspace = true }
 mime_guess = { workspace = true }
-bytes = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

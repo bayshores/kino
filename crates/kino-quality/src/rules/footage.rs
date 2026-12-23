@@ -18,31 +18,7 @@ fn round2(v: f64) -> f64 {
 }
 
 fn is_media(item: &ViewItem) -> bool {
-    matches!(item.kind.as_str(), "image" | "video")
-}
-
-fn run_times(view: &CheckView, r: SampleRun) -> (f64, f64, f64) {
-    let start = view.times.get(r.from).copied().unwrap_or(0.0);
-    let end = view.times.get(r.to).copied().unwrap_or(start);
-    let dur = (r.length as f64) / view.fps.max(1.0);
-    (start, end, dur)
-}
-
-fn item_time_span(view: &CheckView, item: &ViewItem) -> (f64, f64) {
-    let mut first = None;
-    let mut last = None;
-    for (i, &op) in item.samples.opacity.iter().enumerate() {
-        if op >= 0.05 {
-            if first.is_none() {
-                first = Some(i);
-            }
-            last = Some(i);
-        }
-    }
-    match (first, last) {
-        (Some(f), Some(l)) => (view.times[f], view.times[l]),
-        _ => (0.0, 0.0),
-    }
+    matches!(item.kind, LayerType::Image | LayerType::Video)
 }
 
 fn layer_span(layer: &Layer, duration: f64) -> (f64, f64) {
@@ -270,7 +246,7 @@ pub fn check_frozen_footage(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fin
         .collect();
 
     for item in &view.items {
-        if item.kind != "video" || view.is_helper_layer(item) {
+        if item.kind != LayerType::Video || view.is_helper_layer(item) {
             continue;
         }
         let Some(layer) = view.layer_of(&item.id) else {
@@ -535,7 +511,7 @@ pub fn check_crop_no_subject(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fi
             let clipped_runs = clipped_runs
                 .unwrap_or_else(|| marks_cut_off(view, item, &marks, size.width / size.height));
             if let Some(r) = longest_run(&clipped_runs) {
-                let (start, end, dur) = run_times(view, r);
+                let (start, end, dur) = view.run_times(r);
                 if dur >= 0.2 {
                     out.push(
                         Finding::new(
@@ -634,7 +610,7 @@ pub fn check_source_cut(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding
     }
     let mut out = Vec::new();
     for item in &view.items {
-        if item.kind != "video" {
+        if item.kind != LayerType::Video {
             continue;
         }
         let Some(src) = item.src.as_deref() else {
@@ -655,7 +631,7 @@ pub fn check_source_cut(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding
         };
         let r_start = range.offset;
         let r_end = range.offset + range.duration;
-        let (item_start, _) = item_time_span(view, item);
+        let (item_start, _) = view.item_span(item);
         for shot in shots {
             if shot.start > r_start + 0.08 && shot.start < r_end - 0.08 {
                 let scene_t = item_start + (shot.start - r_start);
@@ -692,7 +668,7 @@ pub fn check_damaged_clip(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findi
     }
     let mut out = Vec::new();
     for item in &view.items {
-        if item.kind != "video" {
+        if item.kind != LayerType::Video {
             continue;
         }
         let Some(damage) = item
@@ -781,7 +757,7 @@ pub fn check_burned_in_mark(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fin
                 view.inside_share(mr) > 0.3
             });
             if let Some(r) = longest_run(&run_list) {
-                let (start, end, dur) = run_times(view, r);
+                let (start, end, dur) = view.run_times(r);
                 if dur >= 0.3 {
                     out.push(
                         Finding::new(
@@ -835,7 +811,7 @@ pub fn check_burned_subtitles(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<F
                 mt >= span[0] && mt <= span[1]
             });
             if let Some(r) = longest_run(&run_list) {
-                let (start, end, dur) = run_times(view, r);
+                let (start, end, dur) = view.run_times(r);
                 if dur >= 0.2 {
                     out.push(
                         Finding::new(
@@ -868,7 +844,11 @@ pub fn check_burned_text(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findin
         return Vec::new();
     }
     let mut out = Vec::new();
-    let texts: Vec<&ViewItem> = view.items.iter().filter(|i| i.kind == "text").collect();
+    let texts: Vec<&ViewItem> = view
+        .items
+        .iter()
+        .filter(|i| i.kind == LayerType::Text)
+        .collect();
     for item in &view.items {
         if !is_media(item) {
             continue;
@@ -909,7 +889,7 @@ pub fn check_burned_text(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findin
             mark_shown || sub_shown
         });
         if let Some(r) = longest_run(&run_list) {
-            let (start, end, dur) = run_times(view, r);
+            let (start, end, dur) = view.run_times(r);
             if dur >= 0.3 {
                 out.push(
                     Finding::new(
@@ -973,7 +953,7 @@ pub fn check_narrow_window(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Find
             file_drawn_w > 0.0 && (visible_w / file_drawn_w) < 0.40
         });
         if let Some(r) = longest_run(&run_list) {
-            let (start, end, dur) = run_times(view, r);
+            let (start, end, dur) = view.run_times(r);
             if dur >= 0.2 {
                 out.push(
                     Finding::new(
@@ -1005,7 +985,7 @@ pub fn check_clip_reuse(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding
     let videos: Vec<&ViewItem> = view
         .items
         .iter()
-        .filter(|i| i.kind == "video" && i.src.is_some() && !i.is_mask)
+        .filter(|i| i.kind == LayerType::Video && i.src.is_some() && !i.is_mask)
         .collect();
     if videos.is_empty() {
         return Vec::new();
@@ -1166,7 +1146,7 @@ pub fn check_clip_reuse(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding
 pub fn check_jump_cut(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut shots: Vec<(&ViewItem, usize, usize)> = Vec::new();
     for item in &view.items {
-        if item.kind != "video"
+        if item.kind != LayerType::Video
             || item.src.is_none()
             || view.is_helper_layer(item)
             || !view.covers_frame(item)
@@ -1348,7 +1328,7 @@ pub fn check_head_cut_off(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findi
         let Some(people) = ctx.people.get(src) else {
             continue;
         };
-        let (item_start, _) = item_time_span(view, item);
+        let (item_start, _) = view.item_span(item);
         let mut bad_start: Option<f64> = None;
         let mut bad_end = 0.0_f64;
         for s in &people.samples {
@@ -1414,7 +1394,7 @@ pub fn check_head_cut_off(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findi
 pub fn check_low_fps_motion(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut out = Vec::new();
     for item in &view.items {
-        if item.kind != "video" || view.is_helper_layer(item) {
+        if item.kind != LayerType::Video || view.is_helper_layer(item) {
             continue;
         }
         let Some(layer) = view.layer_of(&item.id) else {
@@ -1464,7 +1444,7 @@ pub fn check_lone_zoom(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding>
         if !is_media(item) || view.is_helper_layer(item) {
             continue;
         }
-        let (item_start, item_end) = item_time_span(view, item);
+        let (item_start, item_end) = view.item_span(item);
         for i in 0..view.times.len() {
             let j = i + step_half;
             if j >= view.times.len() {
@@ -1544,7 +1524,7 @@ pub fn check_lone_zoom(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding>
 pub fn check_edge_linger(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut out = Vec::new();
     for item in &view.items {
-        if item.kind == "group" || view.is_helper_layer(item) || view.is_perpetual(item) {
+        if item.kind == LayerType::Group || view.is_helper_layer(item) || view.is_perpetual(item) {
             continue;
         }
         let ever_half_in = (0..view.times.len())
@@ -1571,7 +1551,7 @@ pub fn check_edge_linger(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findin
             view.speed_at(item, i) < 0.25
         });
         if let Some(r) = longest_run(&run_list) {
-            let (start, end, dur) = run_times(view, r);
+            let (start, end, dur) = view.run_times(r);
             if dur >= 0.3 {
                 out.push(
                     Finding::new(
@@ -1760,7 +1740,7 @@ pub fn check_frozen_screen(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Find
     let mut out = Vec::new();
     let diag = view.width.hypot(view.height);
     for item in &view.items {
-        if item.kind != "image" {
+        if item.kind != LayerType::Image {
             continue;
         }
         let is_screen = item
@@ -1789,7 +1769,7 @@ pub fn check_frozen_screen(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Find
             !moves && !overlay_moves
         });
         if let Some(r) = longest_run(&run_list) {
-            let (start, end, dur) = run_times(view, r);
+            let (start, end, dur) = view.run_times(r);
             if dur >= 2.5 {
                 out.push(
                     Finding::new(
@@ -1846,7 +1826,7 @@ pub fn check_screen_unreadable(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<
             item.samples.opacity[i] >= 0.5 && (box_at(item, i).width() / size.width) < 0.55
         });
         if let Some(r) = longest_run(&run_list) {
-            let (start, end, dur) = run_times(view, r);
+            let (start, end, dur) = view.run_times(r);
             if dur > 1.5 {
                 out.push(
                     Finding::new(
@@ -1888,7 +1868,7 @@ pub fn check_out_of_sync(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findin
     let video_items: Vec<&ViewItem> = view
         .items
         .iter()
-        .filter(|i| i.kind == "video" && i.src.is_some())
+        .filter(|i| i.kind == LayerType::Video && i.src.is_some())
         .collect();
 
     for v in &video_items {
@@ -1903,7 +1883,7 @@ pub fn check_out_of_sync(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findin
         {
             continue;
         }
-        let (v_start, v_end) = item_time_span(view, v);
+        let (v_start, v_end) = view.item_span(v);
         for a in &audio_layers {
             if a.id == v.id {
                 continue;

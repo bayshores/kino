@@ -20,7 +20,6 @@ use crate::compositor::{DitherMode, GpuCompositor, RenderFrameOptions};
 use crate::lut::CubeLut;
 use crate::quality_bridge::GpuFrameProvider;
 use crate::raster_cache::RasterCache;
-use crate::surface_bridge::supports_zero_copy_nv12;
 
 /// Test frames go to the system temp folder: three fixed file names, overwritten on every run.
 fn capture_dir() -> PathBuf {
@@ -774,27 +773,6 @@ fn test_gpu_frame_provider_quality_integration() {
 }
 
 #[test]
-fn test_nv12_zero_copy_surface_on_macos() {
-    if !supports_zero_copy_nv12() {
-        return;
-    }
-    let mut comp = GpuCompositor::new().expect("init GPU compositor");
-    let doc = build_shapes_gradients_doc(640.0, 360.0);
-    let surface = comp
-        .create_nv12_surface(640, 360)
-        .expect("create IOSurface NV12");
-    comp.render_frame_nv12_surface(
-        &doc,
-        "scene-shapes",
-        0.5,
-        &RenderFrameOptions::default(),
-        None,
-        &surface,
-    )
-    .expect("render into zero-copy NV12 surface");
-}
-
-#[test]
 fn test_gpu_phase1_craft_unblocks_pixels() {
     use kino_schema::{
         CounterAnimation, TextAlign, TextCase, TextRangeStyle, TextStyleRange, TextUnit,
@@ -1203,6 +1181,69 @@ fn test_gpu_phase1_craft_unblocks_pixels() {
             mean_rgb_diff(&f1, &f16) < 0.5,
             "shutter samples must preserve full TextLayoutInput (align/case/weight)"
         );
+    }
+}
+
+/// The bars and the finish go over the scene, and a layer marked `aboveLetterbox` goes over both.
+#[test]
+fn a_layer_above_the_letterbox_is_drawn_over_the_bars() {
+    use kino_schema::{ColorSpace, MaskMode, SceneFinish};
+
+    let mut comp = GpuCompositor::new().expect("init GPU compositor");
+    let slab = |id: &str, x: f64, fill: &str| {
+        let mut slab = create_layer_with_id(LayerType::Rectangle, id);
+        (slab.x, slab.y, slab.width, slab.height) = (x, 0.0, 40.0, 90.0);
+        slab.fill = Paint::solid(fill);
+        slab
+    };
+    for color_space in [ColorSpace::Srgb, ColorSpace::LinearHdr] {
+        for shutter_samples in [1, 4] {
+            let mut scene = create_scene_with_id("bars");
+            (scene.width, scene.height, scene.duration) = (160.0, 90.0, 2.0);
+            scene.color_space = color_space;
+            scene.background = Paint::solid("#404040");
+            // Bars of 25 px.
+            scene.letterbox = Some(4.0);
+            scene.finish = Some(SceneFinish {
+                black_lift: Some(0.2),
+                ..SceneFinish::default()
+            });
+            let mut title = slab("title", 0.0, "#ff0000");
+            title.above_letterbox = Some(true);
+            // A mask goes up with the layer it cuts, here the upper half of a second one.
+            let mut mask = slab("mask", 40.0, "#ffffff");
+            mask.height = 45.0;
+            mask.is_mask = true;
+            mask.mask_mode = Some(MaskMode::Alpha);
+            let mut cut = slab("cut", 40.0, "#00ff00");
+            cut.above_letterbox = Some(true);
+            scene.layers = vec![title, mask, cut, slab("below", 80.0, "#0000ff")];
+            let opts = RenderFrameOptions {
+                shutter_samples,
+                ..RenderFrameOptions::default()
+            };
+            let frame = comp
+                .render_frame_rgba(&doc_with_scene(scene), "bars", 0.5, &opts, None)
+                .expect("render the bars");
+            let at = |x, y| {
+                let [r, g, b, _] = pixel_at(&frame, 160, x, y);
+                [r, g, b]
+            };
+            let case = format!("{color_space:?}, {shutter_samples} samples");
+            for y in [5, 45, 85] {
+                assert_eq!(at(20, y), [255, 0, 0], "the title at {y}, {case}");
+            }
+            assert_eq!(at(60, 5), [0, 255, 0], "the masked layer, {case}");
+            assert_eq!(at(60, 85), [0, 0, 0], "the bar where it is cut, {case}");
+            for (x, y) in [(100, 5), (100, 85), (150, 5), (150, 85)] {
+                assert_eq!(at(x, y), [0, 0, 0], "the bar at {x} {y}, {case}");
+            }
+            let below = at(100, 45);
+            assert!(
+                below[2] > 150 && below[0] > 25,
+                "the finish lies on the layer below: {below:?}, {case}"
+            );
+        }
     }
 }
 

@@ -77,17 +77,13 @@ fn keep(data_dir: &Path, key: String, value: Value) {
             kept.pop_front();
         }
         kept.push_back((key, value));
-        let file = kept_file(data_dir);
-        let temp = file.with_extension(format!("{}.tmp", std::process::id()));
         // A disk that takes no file only means the sound is heard again.
-        let written = (serde_json::to_vec(&(KEPT_BY, &*kept)).map_err(std::io::Error::from))
-            .and_then(|bytes| {
-                std::fs::create_dir_all(data_dir.join("cache"))?;
-                std::fs::write(&temp, bytes)?;
-                std::fs::rename(&temp, &file)
-            });
-        if written.is_err() {
-            let _ = std::fs::remove_file(&temp);
+        if let Ok(bytes) = serde_json::to_vec(&(KEPT_BY, &*kept)) {
+            let _ = kino_store::atomic::write_atomic_fast(
+                &kept_file(data_dir),
+                &bytes,
+                kino_store::atomic::FILE_MODE,
+            );
         }
     });
 }
