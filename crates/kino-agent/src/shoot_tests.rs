@@ -606,6 +606,23 @@ async fn the_buttons_steer_a_take() {
     assert!(!shown().nobody_waits);
     longest(Duration::from_secs(120));
 
+    // Words end a paused step too, also when another agent took them from the inbox first. With
+    // no step at work they are not kept for the next one.
+    set.svc.person_spoke(&shown().project);
+    press(ShootButton::Pause).await.unwrap();
+    let (spoken, ()) = tokio::join!(
+        set.send(json!({ "step": "do", "actions": [{ "wait": "slow" }] })),
+        async {
+            until(&|| shoots.open.try_lock().is_err()).await;
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            assert!(shoots.open.try_lock().is_err(), "the step waits");
+            set.svc.person_spoke(&shown().project);
+        }
+    );
+    assert!(spoken.text.contains("wrote to you"), "{}", spoken.text);
+    assert!(shown().nobody_waits);
+    press(ShootButton::GoOn).await.unwrap();
+
     let films = set.films() + 1;
     let (stopped, ()) = tokio::join!(set.send(take), async {
         until(&|| set.films() == films && shown().now == ShootNow::Filming).await;

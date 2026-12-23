@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use kino_platform::browser::{
@@ -58,7 +59,9 @@ impl Call {
         let state = self.svc.agent_state().read(&self.project).await?;
         let from_kino =
             |line: &Value| (line["kind"].as_str()).is_some_and(|kind| KINO_SAYS.contains(&kind));
-        let wrote = state.inbox.iter().any(|line| !from_kino(line));
+        // With a team at work, another agent's call may have taken the line already.
+        let spoke = self.svc.shoots().spoke.load(Ordering::Relaxed);
+        let wrote = spoke || state.inbox.iter().any(|line| !from_kino(line));
         Ok(wrote.then_some(Pause::Words))
     }
 
@@ -77,6 +80,10 @@ impl Call {
                 if let (Some(_), None, Some(film)) = (since, wants, film) {
                     recorder.hold_film(&self.svc, film, false).await?;
                 }
+                self.svc.show_shoot(|screen| {
+                    let paused = screen.wish == Some(ShootWish::Pause);
+                    screen.nobody_waits = wants == Some(Pause::Hold) || wants.is_some() && paused;
+                });
                 return Ok(wants);
             }
             if since.is_none() {

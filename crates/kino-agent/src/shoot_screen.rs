@@ -2,6 +2,7 @@
 //! writes here what it does; the app reads a copy at any time and never waits for a step.
 
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -116,6 +117,7 @@ impl AgentService {
             let mut shown = self.shoots().screen.lock().expect("shoot screen");
             if let (Some(before), Some(next)) = (shown.as_ref(), screen.as_mut()) {
                 next.wish = before.wish;
+                next.nobody_waits = before.nobody_waits;
             }
             *shown = screen;
         }
@@ -151,6 +153,16 @@ impl AgentService {
             ));
         }
         Ok(())
+    }
+
+    /// The person wrote to the agents of this video. A step that films it ends for that.
+    pub fn person_spoke(&self, project: &str) {
+        let shoots = self.shoots();
+        let films = (self.shoot_screen()).is_some_and(|screen| screen.project == project);
+        // With no step at work the next one finds the words in the inbox, if they are still new.
+        if films && shoots.open.try_lock().is_err() {
+            shoots.spoke.store(true, Ordering::Relaxed);
+        }
     }
 
     pub(crate) fn shoot_wish(&self) -> Option<ShootWish> {

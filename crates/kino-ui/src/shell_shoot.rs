@@ -338,17 +338,18 @@ impl KinoWorkspaceView {
         }
     }
 
-    pub(super) fn steer_shoot(&mut self, button: ShootButton) {
+    pub(super) fn steer_shoot(&mut self, mut button: ShootButton) {
         let Some(screen) = &mut self.state.filming else {
             return;
         };
+        let mut words = None;
         if button == ShootButton::Again && screen.now != ShootNow::Filming {
-            // The camera is off already: the agent films the clip anew.
-            if let Some(name) = self.shoot.last_clip.clone() {
-                let words = format!("Film the clip \u{201c}{name}\u{201d} again.");
-                self.send_note(super::Note::new(words, None), ChatSendIntent::Steer);
-            }
-            return;
+            // The camera is off already: the agent films the clip anew, and no pause stops it.
+            let Some(name) = &self.shoot.last_clip else {
+                return;
+            };
+            words = Some(format!("Film the clip \u{201c}{name}\u{201d} again."));
+            button = ShootButton::GoOn;
         }
         // The engine says the same a moment later.
         screen.wish = match button {
@@ -357,21 +358,21 @@ impl KinoWorkspaceView {
             ShootButton::Stop => Some(ShootWish::Stop),
             ShootButton::GoOn | ShootButton::SignedIn => None,
         };
-        let nobody_waits = std::mem::take(&mut screen.nobody_waits);
         if let Some(bridge) = &self.live_bridge {
             bridge.steer_shoot(button);
         }
         if button != ShootButton::GoOn {
-            screen.nobody_waits = nobody_waits;
             return;
+        }
+        if std::mem::take(&mut screen.nobody_waits) && words.is_none() {
+            words = Some("Go on filming.".to_string());
         }
         if self.state.held {
             // The person holds the whole video, and the camera with it.
             self.state.held = false;
             self.send_bridge_cmd(UiCommand::ToggleHold { held: false });
         }
-        if nobody_waits {
-            let words = "Go on filming.".to_string();
+        if let Some(words) = words {
             self.send_note(super::Note::new(words, None), ChatSendIntent::Steer);
         }
     }
@@ -579,6 +580,18 @@ mod tests {
             view.steer_shoot(kino_agent::shoot_screen::ShootButton::GoOn);
             let shoot = view.state.filming.as_ref().expect("a shoot");
             assert!(!view.state.held && !shoot.nobody_waits && shoot.wish.is_none());
+
+            // So is Film it again, with the camera off.
+            view.state.held = true;
+            view.shoot.last_clip = Some("Home page".into());
+            let shoot = view.state.filming.as_mut().expect("a shoot");
+            (shoot.now, shoot.wish) = (
+                kino_agent::shoot_screen::ShootNow::GettingReady,
+                Some(ShootWish::Pause),
+            );
+            view.steer_shoot(kino_agent::shoot_screen::ShootButton::Again);
+            let shoot = view.state.filming.as_ref().expect("a shoot");
+            assert!(!view.state.held && shoot.wish.is_none());
             cx.notify();
         });
     }

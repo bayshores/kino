@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, UdpSocket};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
@@ -96,6 +96,8 @@ pub(crate) struct Shoots {
     /// Its browser, for the Done button of a sign-in, which waits for no step.
     pub(crate) browser: StdMutex<Option<Arc<BrowserHelper>>>,
     setup: StdMutex<Setup>,
+    /// The person wrote something while the step that runs now was at work.
+    pub(crate) spoke: AtomicBool,
     /// The recording a take runs now, for when that take ends in a panic.
     pub(crate) filming: StdMutex<Option<String>>,
     /// Where kino's own server listens in this process, 0 for no server.
@@ -168,6 +170,7 @@ pub(crate) async fn step(
                 .into(),
         ));
     };
+    shoots.spoke.store(false, Ordering::Relaxed);
     match open.as_ref() {
         Some(shoot) if shoot.project != project => {
             return Err(AgentError::Locked(

@@ -25,6 +25,7 @@ use gpui::{
 };
 use image::{Frame, RgbaImage};
 use kino_agent::AgentService;
+use kino_agent::shoot_screen::ShootButton;
 use kino_platform::{AmbientLoopPlayer, VideoSurfaceProvider};
 use kino_schema::{ApprovalMode, Document};
 use kino_store::MediaLibrary;
@@ -5774,10 +5775,11 @@ impl KinoWorkspaceView {
     /// X stops an export or the agent, H holds it, and / looks through what it did.
     fn agent_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
         match key {
-            "x" if self.state.voice.active_render.is_some() => {
+            "x" if self.state.voice.active_render.is_some() && !self.films_here() => {
                 self.handle_stage_event(StageEvent::CancelRender, cx);
             }
             "x" => self.stop_active_agent(),
+            "h" if self.state.held && self.films_here() => self.steer_shoot(ShootButton::GoOn),
             "h" => {
                 self.state.held = !self.state.held;
                 self.send_bridge_cmd(UiCommand::ToggleHold {
@@ -6417,7 +6419,8 @@ impl KinoWorkspaceView {
         if !self.video_on_screen() {
             return;
         }
-        if !self.stop_saving() {
+        // A film being saved is out of sight while kino films, so this key does not end it.
+        if self.films_here() || !self.stop_saving() {
             let label = self.state.settings.export_preset.clone();
             let (format, quality) = parse_export_choice(&label);
             self.begin_render(label, format, quality);
