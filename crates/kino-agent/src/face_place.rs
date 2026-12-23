@@ -287,9 +287,8 @@ mod tests {
     #[test]
     fn a_layer_in_a_placed_group_is_carried_by_it() {
         let layer = |id: &str, parent: Option<&str>| Layer {
-            id: id.into(),
             parent_id: parent.map(Into::into),
-            ..Default::default()
+            ..kino_schema::create_layer_with_id(kino_schema::LayerType::Group, id)
         };
         let layers = [
             layer("group", None),

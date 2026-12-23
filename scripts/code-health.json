@@ -306,7 +306,7 @@
   "crates/kino-quality/src/types.rs": 1700,
   "crates/kino-quality/src/variety.rs": 1200,
   "crates/kino-render-gpu/src/compositor.rs": 4800,
-  "crates/kino-render-gpu/src/compositor/programs.rs": 1700,
+  "crates/kino-render-gpu/src/compositor/programs.rs": 1600,
   "crates/kino-render-gpu/src/effects_gpu.rs": 1400,
   "crates/kino-render-gpu/src/export.rs": 1200,
   "crates/kino-render-gpu/src/ffmpeg_pipe.rs": 3300,
