@@ -1123,6 +1123,7 @@ fn main() {
                 let mut s = AppState::demo_populated();
                 s.stage_mode = StageMode::Decision(DecisionKind::Stop);
                 s.decision = Some(DecisionPayload {
+                    id: None,
                     kind: DecisionKind::Stop,
                     question: "Storyboard: 14 shots, 0:30".to_string(),
                     context_detail: Some(
@@ -1149,6 +1150,7 @@ fn main() {
                 let mut s = AppState::demo_populated();
                 s.stage_mode = StageMode::Decision(DecisionKind::Approval);
                 s.decision = Some(DecisionPayload {
+                    id: None,
                     kind: DecisionKind::Approval,
                     question: "Allow final 4K render (900 frames)?".to_string(),
                     context_detail: Some("Exceeds 600 frame approval limit.".to_string()),
@@ -1173,6 +1175,7 @@ fn main() {
                 let mut s = AppState::demo_populated();
                 s.stage_mode = StageMode::Decision(DecisionKind::Judge);
                 s.decision = Some(DecisionPayload {
+                    id: None,
                     kind: DecisionKind::Judge,
                     question: "Which timing cut hits the beat better?".to_string(),
                     context_detail: Some("Blind A/B comparison across 0:00 to 0:04.".to_string()),

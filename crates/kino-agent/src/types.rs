@@ -360,9 +360,11 @@ impl AgentError {
             | AgentError::Io(_)
             | AgentError::Internal(_) => "status {}",
         };
-        ToolResponse::error(code, message)
+        let mut answer = ToolResponse::error(code, message)
             .with_exit_code(exit_code)
-            .with_next(next)
+            .with_next(next);
+        crate::signal::attach(&mut answer);
+        answer
     }
 }
 

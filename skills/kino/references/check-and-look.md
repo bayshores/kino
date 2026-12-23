@@ -77,6 +77,8 @@ Contents: Check · Looking · Review before final · Building in order
 - `heroes`: candidate moments; pick 3 by eye with `pick:[n,n,n]`.
 - `try {option?, round?, t?, from?, to?, times?, every?}`: frames of a `notes try` or sketch clip (no `option`: all ready options in rows; `option:"A"`: 12-frame sheet, single `t`, stretch, or `times`/`every`; CLI: `kino look try A`).
 - look {mode:"frames", times:[0.5,1,1.2], layer:"title"}: up to 60 chosen times as labeled pages, cropped to a layer; few times get bigger tiles, `width` asks for a tile size. With from/to, `every:4` is each 4th frame; `every:1.5` or `"2s"` is seconds.
+- look {mode:"frame", ref:"contrast@title@1.2"}: one finding of `check` (`<rule>@<layer>@<seconds>`)
+  in plain words with its spot framed in red, and another way out when the first fix did not hold.
 - look {mode:"frame", times:[1,1.45,1.9]}: 2 to 4 times side by side; an edit that adds a move ends its receipt with this call.
 
 ## Review before final

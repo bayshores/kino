@@ -3433,10 +3433,16 @@ impl KinoWorkspaceView {
                 self.state.screen = AppScreen::YourVideo;
                 self.state.drawer_open = true;
                 self.state.drawer_idle_rail = false;
-                if let Some(dec) = &self.state.decision {
-                    self.state.stage_mode = StageMode::Decision(dec.kind);
-                } else {
-                    self.state.drawer_tab = DrawerTab::Chat;
+                match self.state.decision.as_ref().map(|dec| dec.kind) {
+                    Some(kind) if kind.takes_stage() => {
+                        self.state.stage_mode = StageMode::Decision(kind);
+                    }
+                    // From Home, the video it is about comes into view.
+                    Some(_) if self.state.stage_mode == StageMode::NewVideo => {
+                        self.state.stage_mode = StageMode::Live;
+                    }
+                    Some(_) => {}
+                    None => self.state.drawer_tab = DrawerTab::Chat,
                 }
                 self.sync_ambient_player(cx);
             }
@@ -3588,6 +3594,20 @@ impl KinoWorkspaceView {
                         self.state.status_flash = Some(item.label);
                     }
                 }
+            }
+            DrawerEvent::AnswerNeed { id, allow } => {
+                self.state.needs_items.retain(|need| need.id != id);
+                let shown = self.state.decision.as_ref();
+                if shown.is_some_and(|dec| dec.id.as_ref() == Some(&id)) {
+                    self.state.decision = None;
+                }
+                self.send_bridge_cmd(UiCommand::AnswerDecision {
+                    id: Some(id),
+                    kind: DecisionKind::Approval,
+                    choice_index: None,
+                    approved: Some(allow),
+                    note: None,
+                });
             }
             DrawerEvent::NoteAnswer(action) => {
                 self.send_bridge_cmd(UiCommand::NoteAction { action });
@@ -5079,6 +5099,7 @@ impl KinoWorkspaceView {
                 self.state.stage_mode = StageMode::Live;
                 self.state.status_flash = Some("Marked neither as a fit.".to_string());
                 self.send_bridge_cmd(UiCommand::AnswerDecision {
+                    id: None,
                     kind,
                     choice_index: None,
                     approved: Some(false),
@@ -5101,6 +5122,7 @@ impl KinoWorkspaceView {
                 self.state.stage_mode = StageMode::Live;
                 self.state.status_flash = Some("Left this choice to the agent.".to_string());
                 self.send_bridge_cmd(UiCommand::AnswerDecision {
+                    id: None,
                     kind,
                     choice_index: Some(0),
                     approved: Some(true),
@@ -5139,6 +5161,7 @@ impl KinoWorkspaceView {
                 self.state.stage_mode = StageMode::Live;
                 self.state.status_flash = picked;
                 self.send_bridge_cmd(UiCommand::AnswerDecision {
+                    id: None,
                     kind: decision_kind,
                     choice_index: Some(idx),
                     approved: Some(true),
@@ -5161,10 +5184,12 @@ impl KinoWorkspaceView {
                 } else {
                     None
                 };
+                let id = self.state.decision.as_ref().and_then(|d| d.id.clone());
                 self.state.decision = None;
                 self.state.stage_mode = StageMode::Live;
                 self.state.status_flash = Some("Approved.".to_string());
                 self.send_bridge_cmd(UiCommand::AnswerDecision {
+                    id,
                     kind: decision_kind,
                     choice_index: None,
                     approved: Some(true),
@@ -5178,10 +5203,16 @@ impl KinoWorkspaceView {
                     .as_ref()
                     .map(|d| d.kind)
                     .unwrap_or(DecisionKind::Approval);
+                let id = self.state.decision.as_ref().and_then(|d| d.id.clone());
                 self.state.decision = None;
                 self.state.stage_mode = StageMode::Live;
-                self.state.status_flash = Some("Sent feedback to Agent.".to_string());
+                let said = match decision_kind {
+                    DecisionKind::Approval => "Not allowed.",
+                    _ => "Sent feedback to Agent.",
+                };
+                self.state.status_flash = Some(said.to_string());
                 self.send_bridge_cmd(UiCommand::AnswerDecision {
+                    id,
                     kind: decision_kind,
                     choice_index: None,
                     approved: Some(false),
@@ -5199,6 +5230,7 @@ impl KinoWorkspaceView {
                 self.state.stage_mode = StageMode::Live;
                 self.state.status_flash = Some(format!("Picked take {which}."));
                 self.send_bridge_cmd(UiCommand::AnswerDecision {
+                    id: None,
                     kind: decision_kind,
                     choice_index: Some(which.saturating_sub(1) as usize),
                     approved: Some(true),
@@ -5216,6 +5248,7 @@ impl KinoWorkspaceView {
                 self.state.stage_mode = StageMode::Live;
                 self.state.status_flash = Some("Marked both takes equal.".to_string());
                 self.send_bridge_cmd(UiCommand::AnswerDecision {
+                    id: None,
                     kind: decision_kind,
                     choice_index: None,
                     approved: None,
@@ -5613,19 +5646,27 @@ impl KinoWorkspaceView {
                 self.state.settings.max_helper_agents = max_helpers.clamp(1, 6);
                 self.send_settings_sync();
             }
+            SettingsEvent::ToggleAutoMode => {
+                self.state.settings.auto_mode = !self.state.settings.auto_mode;
+                self.send_settings_sync();
+            }
             SettingsEvent::ToggleStopStoryboard => {
+                self.state.settings.leave_auto_mode();
                 self.state.settings.stop_on_storyboard = !self.state.settings.stop_on_storyboard;
                 self.send_settings_sync();
             }
             SettingsEvent::ToggleStopRoughCut => {
+                self.state.settings.leave_auto_mode();
                 self.state.settings.stop_on_rough_cut = !self.state.settings.stop_on_rough_cut;
                 self.send_settings_sync();
             }
             SettingsEvent::ToggleStopColor => {
+                self.state.settings.leave_auto_mode();
                 self.state.settings.stop_on_color = !self.state.settings.stop_on_color;
                 self.send_settings_sync();
             }
             SettingsEvent::ToggleStopSound => {
+                self.state.settings.leave_auto_mode();
                 self.state.settings.stop_on_sound = !self.state.settings.stop_on_sound;
                 self.send_settings_sync();
             }

@@ -1117,6 +1117,12 @@ pub async fn handle_status(
         warn_count
     ));
 
+    if svc.dashboard_state().settings().is_auto() {
+        lines.push(
+            "mode: auto (the person's setting): decide yourself and go on to the final render; deletes, overwrites and share links still ask."
+                .to_string(),
+        );
+    }
     if hold.on {
         lines.push(
             "HOLD: agent writes are paused by the person; read-only verbs still work.".to_string(),

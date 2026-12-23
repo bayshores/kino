@@ -273,7 +273,12 @@ fn waivers_clear_matching_findings_and_report_stale_ones() {
 
     let rep1 = check_scene(&doc, &scene, &opts, &ctx).unwrap();
     assert_eq!(rep1.counts.error, 1);
-    assert!(rep1.final_render_blocked);
+    // Style never blocks; what is broken does, until it is waived.
+    assert!(!rep1.final_render_blocked);
+    let mut broken = Finding::new("contrast", Severity::Error, "msg");
+    assert!(blocks_final(&broken, true));
+    broken.waived = true;
+    assert!(!blocks_final(&broken, true));
 
     doc.check_waivers = Some(vec![
         CheckWaiver {
@@ -422,10 +427,6 @@ fn taste_notes_and_blocks_final_behave_like_js() {
         "safe_zone",
         "soft_upscale",
         "frozen_footage",
-        "fake_ui_mockup",
-        "void_text_monologue",
-        "repetitive_motion",
-        "monotone_caption_layout",
         "edge_linger",
         "out_of_sync",
         "speech_cut",
@@ -466,6 +467,13 @@ fn taste_notes_and_blocks_final_behave_like_js() {
         &Finding::new("perception_blank_frame", Severity::Error, "msg"),
         true
     ));
+    // Style never stops a final, what is worth a look stops it once, what is broken stays.
+    let level = |code: &str| crate::level_of(&Finding::new(code, Severity::Error, "msg"), true);
+    for code in crate::STYLE_ERRORS {
+        assert_eq!(level(code), crate::Level::Taste, "{code}");
+    }
+    assert_eq!(level("type_min"), crate::Level::Look);
+    assert_eq!(level("contrast"), crate::Level::Broken);
 }
 
 // ---------------------------------------------------------------- 3. Synthetic pixel rules
@@ -4757,8 +4765,8 @@ fn repetitive_motion_blocks_ken_burns_zoom_drift_and_center_pivot_x_drift() {
         "fix hint must explain center scaling: {fix_text}"
     );
     assert!(
-        rep.final_render_blocked,
-        "repetitive_motion Error must block final render"
+        !rep.final_render_blocked,
+        "repetitive_motion is style: said, never in the way"
     );
 
     // Pattern B alone: 3 shots zooming upward while shifting x in the same sign direction.
@@ -4985,8 +4993,8 @@ fn monotone_caption_layout_blocks_static_corner_treadmill_and_allows_varied_titl
         "fix text must report consecutive count: {fix_text}"
     );
     assert!(
-        rep.final_render_blocked,
-        "monotone_caption_layout Error must block final render"
+        !rep.final_render_blocked,
+        "monotone_caption_layout is style: said, never in the way"
     );
 
     // 2. Varied titles (full-frame chapter cards, contextual callouts, varied positions) stay silent.

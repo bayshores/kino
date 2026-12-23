@@ -1268,33 +1268,48 @@ where
     F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
 {
     let s = &state.settings;
-    let mut body = rows();
+    let mut body = rows().child(setting_row(
+        "Auto mode",
+        Some(
+            "No stops until the video is done. Still asks before deleting, overwriting or sharing."
+                .into(),
+        ),
+        switch(
+            "settings-auto-mode",
+            s.auto_mode,
+            SettingsEvent::ToggleAutoMode,
+            state,
+            theme,
+            on_event,
+        ),
+        theme,
+    ));
     for (key, title, enabled, event, secs) in [
         (
             "board",
             "Storyboard",
-            s.stop_on_storyboard,
+            s.stops_at(s.stop_on_storyboard),
             SettingsEvent::ToggleStopStoryboard,
             s.skip_board_under,
         ),
         (
             "rough",
             "Rough cut",
-            s.stop_on_rough_cut,
+            s.stops_at(s.stop_on_rough_cut),
             SettingsEvent::ToggleStopRoughCut,
             s.skip_rough_under,
         ),
         (
             "color",
             "Color and type",
-            s.stop_on_color,
+            s.stops_at(s.stop_on_color),
             SettingsEvent::ToggleStopColor,
             s.skip_color_under,
         ),
         (
             "sound",
             "Sound mix",
-            s.stop_on_sound,
+            s.stops_at(s.stop_on_sound),
             SettingsEvent::ToggleStopSound,
             s.skip_sound_under,
         ),

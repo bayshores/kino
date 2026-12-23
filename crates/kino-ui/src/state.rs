@@ -362,6 +362,12 @@ pub enum DecisionKind {
 }
 
 impl DecisionKind {
+    /// A permission waits in the side panel and the video stays in view; what needs looking at
+    /// (a storyboard, two versions) takes the stage.
+    pub fn takes_stage(self) -> bool {
+        self != Self::Approval
+    }
+
     pub fn uses_media_width(self) -> bool {
         matches!(
             self,
@@ -1104,6 +1110,9 @@ pub struct DecisionOption {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DecisionPayload {
     pub kind: DecisionKind,
+    /// The approval on screen (Q1): its buttons answer this one and no other.
+    #[serde(default)]
+    pub id: Option<String>,
     pub question: String,
     pub context_detail: Option<String>,
     pub options: Vec<DecisionOption>,
@@ -1191,6 +1200,8 @@ pub struct SettingsState {
     pub external_agent_label: Option<String>,
     pub max_helper_agents: u8,
     // Stops
+    /// The agent goes on without stopping (`settings.mode` "auto").
+    pub auto_mode: bool,
     pub stop_on_storyboard: bool,
     pub stop_on_rough_cut: bool,
     pub stop_on_color: bool,
@@ -1251,6 +1262,25 @@ pub struct SettingsState {
     pub share_links: Vec<ShareLinkItem>,
 }
 
+impl SettingsState {
+    /// Whether the agent really stops here: auto mode passes every stop.
+    pub fn stops_at(&self, stop_on: bool) -> bool {
+        stop_on && !self.auto_mode
+    }
+
+    /// Before one stop is switched in auto mode: auto mode ends and every stop is off, as shown,
+    /// so the switch turns on only the stop that was pressed.
+    pub fn leave_auto_mode(&mut self) {
+        if !std::mem::take(&mut self.auto_mode) {
+            return;
+        }
+        self.stop_on_storyboard = false;
+        self.stop_on_rough_cut = false;
+        self.stop_on_color = false;
+        self.stop_on_sound = false;
+    }
+}
+
 impl Default for SettingsState {
     fn default() -> Self {
         Self {
@@ -1277,6 +1307,7 @@ impl Default for SettingsState {
             freesound_key: String::new(),
             external_agent_label: None,
             max_helper_agents: 2,
+            auto_mode: false,
             stop_on_storyboard: true,
             stop_on_rough_cut: true,
             stop_on_color: false,
@@ -2478,6 +2509,7 @@ impl AppState {
             work_phase: String::new(),
         };
         state.decision = Some(DecisionPayload {
+            id: None,
             kind: DecisionKind::TrySketch,
             question: "Which opening title entrance fits the cut best?".to_string(),
             context_detail: Some("Covers 0:00 to 0:04 before the 3D reveal.".to_string()),

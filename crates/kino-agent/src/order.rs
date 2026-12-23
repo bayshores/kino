@@ -11,7 +11,7 @@
 //! only when that step is next.
 //! Plain functions over the document and the agent state; only ProjectFiles reads files.
 
-use kino_schema::{Animation, ApprovalPolicy, DashboardSettings, Document, LayerType};
+use kino_schema::{Animation, DashboardSettings, Document, LayerType};
 use kino_store::AgentState;
 use regex_lite::Regex;
 use serde_json::{Value, json};
@@ -1345,7 +1345,7 @@ pub(crate) fn board_stop_applies(
     }
     !match controls.and_then(|c| c["stops"]["board"].as_str()) {
         Some(value) => value == "go",
-        None => settings.approvals.get("checkpoint-board") == Some(&ApprovalPolicy::Allow),
+        None => settings.stop_allowed("board"),
     }
 }
 
@@ -1910,12 +1910,33 @@ pub(crate) fn refuse_unbuilt(
     after: &Document,
     picture: Picture,
 ) -> Option<ToolResponse> {
-    if builds_something(before, after) == Some("first")
+    // In auto mode the order is advice: the edit's receipt says it (`order_reminder`).
+    if !settings.is_auto()
+        && builds_something(before, after) == Some("first")
         && let Some(refused) = refuse_out_of_order(state, caller, after, picture)
     {
         return Some(refused);
     }
     refuse_before_board(state, settings, caller, before, after)
+}
+
+/// What auto mode says, once, on the first build instead of refusing it: the step left out.
+pub(crate) fn order_reminder(
+    state: &AgentState,
+    settings: &DashboardSettings,
+    caller: &CallerContext,
+    before: &Document,
+    after: &Document,
+    picture: Picture,
+) -> Option<String> {
+    if !settings.is_auto() || builds_something(before, after) != Some("first") {
+        return None;
+    }
+    let refused = refuse_out_of_order(state, caller, after, picture)?;
+    let next = refused.next.unwrap_or_default();
+    Some(format!(
+        "auto mode: built before its idea was found; the video is better with it: {next}"
+    ))
 }
 
 /// A draft render waits for the storyboard too, for the agent's calls only.
@@ -2447,9 +2468,10 @@ mod tests {
 
         // Setting checkpoint-board to Allow releases all storyboard gates for minimal briefs.
         let mut allowed_settings = settings.clone();
-        allowed_settings
-            .approvals
-            .insert("checkpoint-board".into(), ApprovalPolicy::Allow);
+        allowed_settings.approvals.insert(
+            "checkpoint-board".into(),
+            kino_schema::ApprovalPolicy::Allow,
+        );
         assert!(!board_stop_applies(&state, &allowed_settings, &doc));
         assert!(board_gate(&state, &allowed_settings, &caller, &doc, false).is_none());
         assert!(plan_gate(&state, &allowed_settings, &caller, &doc).is_none());
@@ -2464,6 +2486,22 @@ mod tests {
             .is_none()
         );
         assert!(refuse_draft_before_board(&state, &allowed_settings, &caller, &doc).is_none());
+
+        // Auto mode releases every stop, also one whose ask holds a treatment pick; a video whose
+        // brief says "wait" still stops.
+        let auto = DashboardSettings {
+            mode: kino_schema::WorkMode::Auto,
+            ..settings.clone()
+        };
+        assert!(plan_gate(&state, &auto, &caller, &doc).is_none());
+        assert!(open_stops(&state, &auto, &doc).is_empty());
+        let mut unpicked = state.clone();
+        let brief = unpicked.brief.as_mut().unwrap();
+        brief["treatments"] = json!({ "list": [{ "idea": "one" }] });
+        assert!(crate::stops::for_the_person(&unpicked, &settings, "board"));
+        assert!(!crate::stops::for_the_person(&unpicked, &auto, "board"));
+        unpicked.brief.as_mut().unwrap()["controls"] = json!({ "stops": { "board": "wait" } });
+        assert!(board_stop_applies(&unpicked, &auto, &doc));
 
         // Approving a board stop also releases the storyboard gates under Ask.
         let mut approved_state = state.clone();

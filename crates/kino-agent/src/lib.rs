@@ -6,6 +6,7 @@
 
 mod ahead;
 pub mod approvals;
+pub mod attention;
 mod audio_measure;
 pub mod audio_peaks;
 pub mod background;
@@ -53,6 +54,7 @@ mod explore_grow;
 mod face_at_call;
 mod film_words;
 mod final_gates;
+mod final_tries;
 mod font_catalog;
 mod font_help;
 mod font_like;
@@ -130,6 +132,7 @@ mod origin;
 mod picture_pace;
 pub mod pieces;
 mod place_sounds;
+pub mod plain_rules;
 mod pose_op;
 mod pose_rig;
 mod pose_shape;
@@ -169,7 +172,9 @@ pub mod service;
 pub mod setup;
 mod shoot_op;
 mod shot_fix_ops;
+pub mod signal;
 mod skeleton;
+mod snap;
 mod sound_code;
 mod sound_heard;
 mod sound_library;
@@ -1844,6 +1849,21 @@ mod tests {
             )
             .await;
         assert!(alone.is_err());
+
+        // The whole edit sent again beside its code replaces it: no layer is made twice.
+        let whole = |x: Value| {
+            json!([{ "op": "add_layer", "layerType": "rectangle", "name": "Once",
+                "properties": { "x": x, "y": 10, "width": 20, "height": 20 } }])
+        };
+        let bad = edit_call(&svc, json!({ "project": pid, "ops": whole(json!("left")) })).await;
+        assert!(!bad.ok, "{}", bad.text);
+        let sent = json!({ "project": pid, "retry": bad.data["retryId"],
+            "fix": { "0": { "properties": { "x": 10 } } }, "ops": whole(json!(10)) });
+        let again = edit_call(&svc, sent).await;
+        assert!(again.ok, "{}", again.text);
+        let entry = svc.store().get_project(&pid).await.unwrap().unwrap();
+        let layers = &entry.document.scenes[0].layers;
+        assert_eq!(layers.iter().filter(|l| l.name == "Once").count(), 1);
     }
 
     #[tokio::test]
@@ -2559,6 +2579,162 @@ mod tests {
             .await
             .expect("library");
         assert!(help.text.contains("readable minimum"), "{}", help.text);
+    }
+
+    #[tokio::test]
+    async fn place_puts_a_layer_next_to_another_one_or_says_where_there_is_room() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("place");
+        let svc = ws.service();
+        let pid = create_sample_project(&svc, "Place").await;
+        let edit = async |ops: Value| edit_call(&svc, json!({ "project": pid, "ops": ops })).await;
+        let at = async |name: &str| {
+            let entry = svc.store().get_project(&pid).await.unwrap().unwrap();
+            let layers = &entry.document.scenes[0].layers;
+            let layer = layers.iter().find(|l| l.name == name).expect("layer");
+            (layer.x, layer.y)
+        };
+        let size = json!({ "width": 200, "height": 100 });
+        // Named, not measured: under the title by a gap, lined up with its start.
+        let made = edit(json!([
+            { "op": "add_layer", "layerType": "rectangle", "name": "title",
+              "properties": { "x": 160, "y": 200, "width": 400, "height": 120 } },
+            { "op": "add_layer", "layerType": "rectangle", "name": "line", "properties": size,
+              "place": { "below": "title", "gap": 24 } },
+            { "op": "add_layer", "layerType": "rectangle", "name": "tag", "properties": size,
+              "place": { "right_of": "title", "gap": 40, "offset": [0, -6] } }
+        ]))
+        .await;
+        assert!(made.ok, "{}", made.text);
+        assert_eq!(at("line").await, (160.0, 344.0));
+        assert_eq!(at("tag").await, (600.0, 204.0));
+        // New words get a box of their own size, so the line under them clears them.
+        let words = edit(json!([
+            { "op": "add_layer", "layerType": "text", "name": "head",
+              "properties": { "text": "Night drive", "x": 160, "y": 420, "fontSize": 104 } },
+            { "op": "add_layer", "layerType": "text", "name": "sub", "properties":
+              { "text": "the road is empty", "fontSize": 34 },
+              "place": { "below": "head", "gap": 12, "align": "left" } }
+        ]))
+        .await;
+        assert!(words.ok && !words.text.contains("wraps"), "{}", words.text);
+        assert!(!words.text.contains("overlap"), "{}", words.text);
+        let deleted = edit(json!([{ "op": "delete_layer", "layer": "head" },
+            { "op": "delete_layer", "layer": "sub" }]))
+        .await;
+        assert!(deleted.ok, "{}", deleted.text);
+        // No room on that side: refused with the sides that have it, and nothing moves.
+        let off = edit(json!([{ "op": "place", "layers": ["tag"], "left_of": "title" }])).await;
+        assert!(
+            !off.ok && off.text.contains("There is room"),
+            "{}",
+            off.text
+        );
+        assert_eq!(at("tag").await, (600.0, 204.0));
+        // A slot takes the middle of its box unless told otherwise.
+        let slot = edit(json!([{ "op": "place", "layers": ["tag"], "slot": "center" }])).await;
+        assert!(slot.ok, "{}", slot.text);
+        let area = kino_blocks::slot_box(1280.0, 720.0, "center", 0.0).unwrap();
+        let (x, y) = at("tag").await;
+        assert!((x + 100.0 - area.x - area.width / 2.0).abs() < 0.01);
+        assert!((y + 50.0 - area.y - area.height / 2.0).abs() < 0.01);
+        // Landing across another layer is said.
+        let cut = edit(json!([{ "op": "place", "layers": ["tag"], "right_of": "line", "gap": 0,
+            "offset": [-30, 0] }, { "op": "place", "layers": ["tag"], "below": "title", "gap": 60 }]))
+        .await;
+        assert!(cut.text.contains("cuts into line"), "{}", cut.text);
+        // What this version cannot do, or a place with no place, is refused, never guessed.
+        for (op, said) in [
+            (
+                json!({ "op": "place", "layers": ["tag"], "around": "title" }),
+                "not built",
+            ),
+            (
+                json!({ "op": "place", "layers": ["tag"] }),
+                "needs one of below",
+            ),
+            (
+                json!({ "op": "place", "layers": ["tag"], "slot": "Z9" }),
+                "Unknown slot",
+            ),
+        ] {
+            let refused = edit(json!([op])).await;
+            assert!(
+                !refused.ok && refused.text.contains(said),
+                "{}",
+                refused.text
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn snap_lines_up_with_what_is_near_only_when_asked() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("snap");
+        let svc = ws.service();
+        let pid = create_sample_project(&svc, "Snap").await;
+        let rect = |name: &str, x: f64, y: f64, width: f64| {
+            json!({ "op": "add_layer", "layerType": "rectangle", "name": name,
+                "properties": { "x": x, "y": y, "width": width, "height": 60 } })
+        };
+        let place = async |name: &str| {
+            let entry = svc.store().get_project(&pid).await.unwrap().unwrap();
+            let layers = &entry.document.scenes[0].layers;
+            let layer = layers.iter().find(|l| l.name == name).expect("layer");
+            (layer.x, layer.y)
+        };
+        let made = edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [rect("logo", 200.0, 100.0, 300.0)] }),
+        )
+        .await;
+        assert!(made.ok, "{}", made.text);
+        // 5 px off the logo's left edge: the receipt says so and moves nothing.
+        let near = edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [rect("card", 205.0, 400.0, 180.0)] }),
+        )
+        .await;
+        assert!(
+            near.text.contains("card sits 5 px off logo's left edge"),
+            "{}",
+            near.text
+        );
+        assert_eq!(place("card").await, (205.0, 400.0));
+        // Left alone, it is not named again.
+        let other = edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [
+                { "op": "update_layer", "layer": "card", "properties": { "opacity": 0.9 } }] }),
+        )
+        .await;
+        assert!(other.ok && !other.text.contains("px off"), "{}", other.text);
+        // snap: across onto the logo; nothing is near downward, so y stays.
+        let snapped = edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [{ "op": "snap", "layers": ["card"], "to": "logo" }] }),
+        )
+        .await;
+        assert!(
+            snapped.text.contains("snap: card on logo's left edge"),
+            "{}",
+            snapped.text
+        );
+        assert_eq!(place("card").await, (200.0, 400.0));
+        // Far from everything, it stays and the receipt says so; no near miss is named.
+        let far = edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [
+                rect("tag", 900.0, 560.0, 90.0), { "op": "snap", "layers": ["tag"] }] }),
+        )
+        .await;
+        assert!(
+            far.text.contains("tag stays, nothing to line up with"),
+            "{}",
+            far.text
+        );
+        assert!(!far.text.contains("px off"), "{}", far.text);
+        assert_eq!(place("tag").await, (900.0, 560.0));
     }
 
     #[tokio::test]
@@ -7075,7 +7251,35 @@ done
                 .expect("get")
                 .is_some_and(|p| p.trashed_at.is_none())
         );
-        approve(asked.data["id"].as_str().expect("id").to_string()).await;
+        assert_eq!(asked.data["signal"]["level"], "ask");
+        assert_eq!(asked.data["signal"]["can_continue"], true);
+        // The agent cannot allow it with words, nor end the person's pause; only their click does.
+        let told = json!({ "project": pid, "action": "answer", "id": asked.data["id"],
+            "words": "yes delete it", "read_as": "approve" });
+        let refused = svc.call(ToolVerb::Notes, told, agent.clone()).await;
+        let refused = refused.expect("told");
+        assert_eq!(refused.error_code.as_deref(), Some("yours"));
+        let still = svc.store().get_project(&pid).await.expect("get");
+        assert!(still.is_some_and(|p| p.trashed_at.is_none()));
+        svc.dashboard_state()
+            .set_hold(true, "")
+            .await
+            .expect("hold");
+        let unhold = json!({ "action": "unhold" });
+        let refused = svc
+            .call(ToolVerb::Notes, unhold.clone(), agent.clone())
+            .await;
+        assert_eq!(
+            refused.expect("unhold").error_code.as_deref(),
+            Some("yours")
+        );
+        assert!(svc.dashboard_state().hold().on);
+        let click = CallerContext::for_channel("asked");
+        let done = svc.call(ToolVerb::Notes, unhold, click.clone()).await;
+        assert!(done.expect("click").ok && !svc.dashboard_state().hold().on);
+        let allow = asked.data["question"]["allow"].clone();
+        let done = svc.call(ToolVerb::Notes, allow, click).await;
+        assert!(done.expect("click").ok);
         assert!(
             svc.store()
                 .get_project(&pid)
@@ -7139,7 +7343,7 @@ done
             .expect("held render");
         assert!(!held.ok && held.text.contains("type_min"), "{}", held.text);
         let fix =
-            r#"edit {"ops":[{"op":"update_layer","layerId":"L2","properties":{"fontSize":6.0,"#;
+            r#"edit {"ops":[{"op":"update_layer","layerId":"L2","properties":{"fontSize":6.0"#;
         assert!(
             held.text.contains(&format!("(type_min): {fix}")),
             "{}",
@@ -7214,7 +7418,7 @@ done
         .await
         .expect("contrast gate");
         assert!(
-            bad_gate.as_deref().is_some_and(|m| m.contains("contrast")),
+            bad_gate.as_ref().is_some_and(|b| b.names("contrast")),
             "expected contrast to block final render, got {bad_gate:?}"
         );
         // Another process, as each call of the command line is, reads what this check found.
@@ -7232,7 +7436,7 @@ done
         .await
         .expect("the kept check");
         assert!(
-            known.as_deref().is_some_and(|m| m.contains("contrast")),
+            known.as_ref().is_some_and(|b| b.names("contrast")),
             "{known:?}"
         );
 
@@ -7272,9 +7476,7 @@ done
             )
             .await
             .expect("program gate");
-            let named = gate
-                .as_deref()
-                .is_some_and(|words| words.contains("program"));
+            let named = gate.as_ref().is_some_and(|b| b.names("program"));
             let drawn = kino_render_gpu::GpuCompositor::new().is_ok();
             assert_eq!(named, holds || !drawn, "{code}: {gate:?}");
         }
@@ -8409,6 +8611,117 @@ done
         }
     }
 
+    /// kino counts the changes that did not clear a problem: what is worth a look goes out after
+    /// one, what is broken asks the person after two, and their yes lets this revision out. The
+    /// app and the agent read the same warning, with its spot marked.
+    #[tokio::test]
+    async fn a_stuck_final_asks_the_person_and_every_warning_shows_its_spot() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("stuck-final");
+        let svc = ws.service();
+        let agent = CallerContext::for_channel("mcp");
+        let pid = create_sample_project(&svc, "Stuck").await;
+        let edit = async |ops: Value| {
+            let input = json!({ "project": pid, "ops": ops });
+            let done = svc.call(ToolVerb::Edit, input, agent.clone()).await;
+            let done = done.expect("edit");
+            assert!(done.ok, "{}", done.text);
+        };
+        edit(json!([
+            { "op": "update_scene", "properties": { "duration": 1.0, "width": 640, "height": 360, "background": "#203040" } },
+            { "op": "add_layer", "layerType": "text", "name": "Line", "properties": {
+                "text": "Lorem ipsum", "fontFamily": "Inter", "fontSize": 40, "color": "#ffffff", "x": 200, "y": 120 } },
+            { "op": "add_layer", "layerType": "text", "name": "Fine", "properties": {
+                "text": "Small", "fontFamily": "Inter", "fontSize": 7, "color": "#ffffff", "x": 280, "y": 240 } },
+            { "op": "waive_check", "code": "reference", "target": "*", "reason": "a quick test" },
+        ]))
+        .await;
+        let render = json!({ "project": pid, "quality": "final", "format": "png", "out": ws.dir.join("stuck.png") });
+        let start = || svc.call(ToolVerb::Render, render.clone(), agent.clone());
+        let first = start().await.expect("first");
+        assert_eq!(
+            first.error_code.as_deref(),
+            Some("check_failed"),
+            "{}",
+            first.text
+        );
+        assert!(
+            first.text.contains("one try, then it goes out"),
+            "{}",
+            first.text
+        );
+        let now = attention::read(&svc, &pid, None).await.expect("attention");
+        assert_eq!(now["lastStop"]["signal"]["level"], "fix");
+        // The person sees what the agent excused, and why.
+        assert_eq!(now["excused"][0]["reason"], "a quick test");
+        let find = |now: &Value, rule: &str| {
+            let all = now["warnings"].as_array().expect("warnings");
+            let found = all.iter().find(|w| w["rule"] == rule);
+            found
+                .cloned()
+                .unwrap_or_else(|| panic!("no {rule} in {now}"))
+        };
+        let small = find(&now, "type_min");
+        assert_eq!(small["level"], "look");
+        assert_eq!(small["layerName"], "Fine");
+        assert!(small["box"].is_array() && small["why"].as_str().is_some_and(|w| !w.is_empty()));
+        // The agent sees the spot with the id the list gives.
+        let look = json!({ "project": pid, "mode": "frame", "ref": small["id"] });
+        let shown = svc.call(ToolVerb::Look, look, agent.clone()).await;
+        let shown = shown.expect("look");
+        assert_eq!(shown.data["marked"], true, "{}", shown.text);
+        assert!(shown.data["images"][0]["data"].is_string());
+        // One change that did not help: small text goes out, the stand-in text does not.
+        let nudge = async |x: i32| {
+            edit(json!([{ "op": "update_layer", "layer": "Line", "properties": { "x": x } }]))
+                .await;
+        };
+        nudge(190).await;
+        let second = start().await.expect("second");
+        assert!(second.text.contains("do not repeat it"), "{}", second.text);
+        assert!(!second.text.contains("type_min"), "{}", second.text);
+        nudge(180).await;
+        let third = start().await.expect("third");
+        assert_eq!(third.data["status"], "awaiting_approval", "{}", third.text);
+        assert_eq!(
+            third.next.as_deref(),
+            Some("render {\"quality\":\"draft\"}")
+        );
+        let now = attention::read(&svc, &pid, None).await.expect("attention");
+        assert_eq!(now["waiting"][0]["onlyYou"], true);
+        assert_eq!(find(&now, "placeholder_text")["waitingFor"], "person");
+        assert_eq!(find(&now, "type_min")["waitingFor"], "nobody");
+        let question = now["waiting"][0]["question"].as_str().expect("question");
+        assert!(question.contains("(Line"), "{question}");
+        // Asked again after an edit, for another reason: one question, not two. "remove" on the
+        // waiver op takes the waiver back.
+        edit(json!([{ "op": "waive_check", "code": "reference", "target": "*", "remove": true }]))
+            .await;
+        let bare = attention::read(&svc, &pid, None).await.expect("attention");
+        assert_eq!(bare["excused"], json!([]));
+        edit(json!([{ "op": "waive_check", "code": "reference", "target": "*", "reason": "a quick test" }])).await;
+        let mut again = render.clone();
+        again["why"] = json!("one more time");
+        let asked = svc.call(ToolVerb::Render, again, agent.clone()).await;
+        let asked = asked.expect("asked");
+        assert_eq!(asked.data["status"], "awaiting_approval", "{}", asked.text);
+        let now = attention::read(&svc, &pid, None).await.expect("attention");
+        assert_eq!(now["waiting"].as_array().map(Vec::len), Some(1));
+        let allow = now["waiting"][0]["allow"].clone();
+        let click = CallerContext::for_channel("desktop");
+        let done = svc
+            .call(ToolVerb::Notes, allow, click)
+            .await
+            .expect("allow");
+        assert!(done.ok, "{}", done.text);
+        let id = now["waiting"][0]["id"].clone();
+        let wait = json!({ "project": pid, "action": "wait", "job": id });
+        let made = svc.call(ToolVerb::Render, wait, agent.clone()).await;
+        let made = made.expect("wait");
+        assert!(made.ok, "{}", made.text);
+        assert!(ws.dir.join("stuck.png").exists(), "{}", made.text);
+    }
+
     /// A long final asks before any check, its answer starts the job and returns, a second start
     /// joins it, and with nobody there the next one goes on by itself.
     #[tokio::test]
@@ -8436,9 +8749,52 @@ done
         let out = ws.dir.join("long.mp4");
         let render = json!({ "project": pid, "quality": "final", "out": out });
         let start = || svc.call(ToolVerb::Render, render.clone(), agent.clone());
+        // Auto mode does not ask for the render, unless the person's rule denies it; an agent
+        // cannot turn it on itself.
+        let grab = json!({ "action": "settings", "settings": { "mode": "auto" } });
+        let refused = svc.call(ToolVerb::Project, grab, agent.clone()).await;
+        assert_eq!(
+            refused.expect("refused").error_code.as_deref(),
+            Some("yours")
+        );
+        assert!(!svc.dashboard_state().settings().is_auto());
+        let ask_mode = svc.dashboard_state().settings();
+        let mut auto = ask_mode.clone();
+        auto.mode = kino_schema::WorkMode::Auto;
+        let mut deny = auto.clone();
+        deny.approvals
+            .insert("final-render".into(), kino_schema::ApprovalPolicy::Deny);
+        let render_in = async |settings| {
+            let saved = svc.dashboard_state().replace_settings(settings).await;
+            saved.expect("settings");
+            start().await.expect("render")
+        };
+        let denied = render_in(deny).await;
+        assert_eq!(
+            denied.error_code.as_deref(),
+            Some("denied"),
+            "{}",
+            denied.text
+        );
         // A finding the check would refuse is open: the approval is still asked first.
-        let asked = start().await.expect("ask");
+        let asked = render_in(ask_mode.clone()).await;
         assert_eq!(asked.data["status"], "awaiting_approval", "{}", asked.text);
+        // Over a file, auto mode asks about the file alone.
+        std::fs::write(&out, "old").expect("old file");
+        let over = render_in(auto.clone()).await;
+        assert!(over.text.contains("Replace the file"), "{}", over.text);
+        assert!(!over.text.contains("frames"), "{}", over.text);
+        std::fs::remove_file(&out).expect("old file away");
+        // Auto mode goes past the approval to the check itself.
+        let went_on = render_in(auto).await;
+        assert_eq!(
+            went_on.error_code.as_deref(),
+            Some("check_failed"),
+            "{}",
+            went_on.text
+        );
+        let saved = svc.dashboard_state().replace_settings(ask_mode).await;
+        saved.expect("settings");
         let next = asked.next.as_deref().unwrap_or_default();
         assert!(next.contains("no_person"), "{next}");
         let fix = json!({ "project": pid, "ops": [
@@ -11396,7 +11752,7 @@ done
         let expected = format!("W default_font L1: {own} fix: {fix}");
         assert_eq!(line, Some(expected.as_str()), "{text}");
         // An auto fix prints as the ops it sends, ids by their codes.
-        let auto = "E font_fallback L1: \"Title\" asks for Syne 400, which is not loaded, so it draws in Inter 400. fix(auto): {\"op\":\"update_layer\",\"layerId\":\"L1\",\"properties\":{\"fontFamily\":\"Inter\",\"fontWeight\":400,\"fontStyle\":\"normal\"}}";
+        let auto = "E font_fallback L1 (one try, then it goes out): \"Title\" asks for Syne 400, which is not loaded, so it draws in Inter 400. fix(auto): {\"op\":\"update_layer\",\"layerId\":\"L1\",\"properties\":{\"fontFamily\":\"Inter\",\"fontWeight\":400,\"fontStyle\":\"normal\"}}";
         assert!(text.lines().any(|line| line == auto), "{text}");
         // Check reads the label as the type rules' seenRefs (the fonts search words, the like moment).
         let entry = svc.store().get_project_readonly(&pid).await;
@@ -13633,6 +13989,17 @@ done
         })
         .expect("speech-only video should hit needs_unchecked");
         assert_eq!(gate.error_code.as_deref(), Some("needs_unchecked"));
+        // It is a step left in ask mode; in auto mode the order of work is advice.
+        let mut settings = svc.dashboard_state().settings();
+        let steps = |settings: &kino_schema::DashboardSettings| {
+            let gates =
+                crate::final_gates::final_gates(&svc, &pid, 1, &doc, &state, settings, None);
+            let gates = gates.expect("gates").into_iter();
+            gates.map(|gate| gate.code).collect::<Vec<_>>()
+        };
+        assert!(steps(&settings).contains(&"needs_unchecked"));
+        settings.mode = kino_schema::WorkMode::Auto;
+        assert!(!steps(&settings).contains(&"needs_unchecked"));
 
         // material_step offers check material: notes needs.
         let step = crate::needs::material_step(&state, &doc, |s| {

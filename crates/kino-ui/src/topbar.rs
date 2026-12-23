@@ -804,6 +804,32 @@ where
         .child(settings_btn)
 }
 
+/// "Needs you", wherever the person is: on a video, or on Home while one of theirs waits.
+fn render_needs_pill<F>(state: &AppState, theme: &KinoTheme, on_event: F) -> impl IntoElement
+where
+    F: Fn(TopbarEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let needs_count = if !state.needs_items.is_empty() {
+        state.needs_items.len()
+    } else if state.decision.is_some() {
+        1
+    } else {
+        0
+    };
+    // The Needs you and REC pills fade in when they appear and out when they go. A leaving
+    // Needs you pill shows its plain label.
+    let label = if needs_count > 1 {
+        format!("Needs you ({needs_count})")
+    } else {
+        "Needs you".to_string()
+    };
+    let needs = crystal_button("topbar-needs-bar", label, CrystalTone::Amber, POD_H, theme)
+        .on_click(move |_, window, cx| on_event(TopbarEvent::OpenNeeds, window, cx));
+    presence_w("topbar-needs-in", needs_count > 0, move |t| {
+        needs.when(t < 1.0, |pill| pill.opacity(t))
+    })
+}
+
 /// Right pods on Unified Home: `[Stage Edition] [Settings]`.
 fn render_home_right_pods<F>(
     state: &AppState,
@@ -823,6 +849,7 @@ where
         .items_center()
         .gap(px(gap))
         .flex_shrink_0();
+    right = right.child(render_needs_pill(state, theme, on_event.clone()));
 
     if state.settings.stage_mode != StageBackgroundMode::Plain {
         crate::ui_rules::claim_control(
@@ -959,26 +986,7 @@ where
         .gap(px(gap))
         .flex_shrink_0();
 
-    let needs_count = if !state.needs_items.is_empty() {
-        state.needs_items.len()
-    } else if state.decision.is_some() {
-        1
-    } else {
-        0
-    };
-    // The Needs you and REC pills fade in when they appear and out when they go. A leaving
-    // Needs you pill shows its plain label.
-    let on_needs = on_event.clone();
-    let label = if needs_count > 1 {
-        format!("Needs you ({needs_count})")
-    } else {
-        "Needs you".to_string()
-    };
-    let needs = crystal_button("topbar-needs-bar", label, CrystalTone::Amber, POD_H, theme)
-        .on_click(move |_, window, cx| on_needs(TopbarEvent::OpenNeeds, window, cx));
-    right = right.child(presence_w("topbar-needs-in", needs_count > 0, move |t| {
-        needs.when(t < 1.0, |pill| pill.opacity(t))
-    }));
+    right = right.child(render_needs_pill(state, theme, on_event.clone()));
 
     let on_rec = on_event.clone();
     let rec_pod = crate::recorder_popover::render_topbar_record_pod(

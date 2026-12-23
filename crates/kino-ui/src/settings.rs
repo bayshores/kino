@@ -66,6 +66,7 @@ pub enum SettingsEvent {
     InstallCommand,
     SetMaxHelperAgents(u8),
     // Stops
+    ToggleAutoMode,
     ToggleStopStoryboard,
     ToggleStopRoughCut,
     ToggleStopColor,

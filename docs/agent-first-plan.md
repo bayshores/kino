@@ -84,7 +84,8 @@ focus to counts; mark unchanged parts as unchanged.
 - **Relative timing:** `at` takes seconds, `after:<animation>`, `with:<animation>+0.1`,
   `cue:<name>`, or `auto`. The server converts to seconds and returns the result.
 - **Placement:** a 6×6 slot grid over the safe area (`C2:E3`), plus `place`, `align`,
-  `distribute`, `stack` and `fit`. Slots are relative, so one scene adapts to 16:9, 9:16 and 1:1.
+  `distribute`, `stack` and `fit`. `snap` lines a layer up with what is near; a receipt names a near
+  miss and the agent decides. Slots are relative, so one scene adapts to 16:9, 9:16 and 1:1.
   Raw pixels are allowed but never the default.
 - **Named values:** durations (`micro`, `standard`, `emphasis`, `hero`), easings (`enter`,
   `exit`, `move`, `hero`), type sizes, color roles (`bg`, `surface`, `text`, `accent`, `accent2`).
@@ -146,6 +147,8 @@ crowded scenes; motion that ignores the music.
 4. Images are for composition only; an image model's opinion never decides pass or fail.
 
 ### 4.3 Gates: errors that block the final render
+
+Which of these block until fixed, once, or never: D12 and `Level` in `kino-quality/src/catalog.rs`.
 
 | Check | Rule | Source |
 |---|---|---|
@@ -395,3 +398,15 @@ daily (yes); the old default easing only for old files (yes); no pacing gate wit
   sound stops for one video; the storyboard stop and approvals of renders over 600 frames stay
   on. Deletes, overwrites, large imports, share links and settings stay dashboard-only. Built in
   B2a, B2b, B4a and B4b. **Not verified:** answering from the phone.
+- **D11** (2026-12-22): Settings, Stop to check, Auto mode (off by default) passes all four stops,
+  final renders over 600 frames and large imports that leave 5 GB free. It changes D10 for people
+  who turn it on: the storyboard passes too. Deletes, overwrites, share links and extra agents
+  follow their own rules, a "deny" holds, and one video's brief can still say "wait". Only the app
+  changes the mode, approvals and limits.
+- **D12** (2026-12-22): a finding that blocks a final has a level (§4.3). Broken blocks until it is
+  fixed; worth a look blocks once and then goes out on the receipt; taste never blocks. kino counts
+  the changes that did not clear it: after 2 the person is asked to export anyway, for that revision
+  and those findings. Flashing and what the person turned down always block. Deletes, overwrites,
+  share links, extra agents, "export anyway" and ending a pause take the person's own click, in the
+  app or in the question kino opens in the agent's app. It narrows D10: a chat yes counts for stops,
+  long finals and large imports only.

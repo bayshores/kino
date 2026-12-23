@@ -176,6 +176,11 @@ pub fn build_api_router(state: ServerState) -> Router {
             "/api/dashboard/frame",
             get(dashboard_frame_handler).head(dashboard_frame_handler),
         )
+        .route("/api/dashboard/attention", get(attention_handler))
+        .route(
+            "/api/dashboard/attention/picture",
+            get(attention_picture_handler),
+        )
         .route(
             "/api/dashboard/renders/{job_id}/file",
             get(dashboard_render_file_handler).head(dashboard_render_file_handler),
@@ -314,6 +319,13 @@ async fn patch_settings_handler(
 ) -> Result<Json<Value>, ApiError> {
     let access = authorize_request(&headers, None, &state).await?;
     require_owner(&access)?;
+    // What an agent may do without asking is the person's to say: only the app has the key.
+    if ["mode", "approvals", "limits"]
+        .iter()
+        .any(|k| patch.get(k).is_some())
+    {
+        require_review_key(&headers, &state)?;
+    }
     apply_settings_update(&state, patch).await
 }
 
@@ -1038,6 +1050,11 @@ async fn agent_verb_handler(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("http");
+    // The app's own channel never comes over the wire; `asked` is a click kino's MCP server carries.
+    let channel = match channel {
+        "mcp" | "cli" | "asked" => channel,
+        _ => "http",
+    };
     let mut caller = CallerContext::for_channel(channel);
     caller.session_id = headers
         .get(HEADER_SESSION)
@@ -2171,6 +2188,47 @@ async fn dashboard_frame_handler(
         method == Method::HEAD,
     )
     .await
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct AttentionQuery {
+    project: Option<String>,
+    scene: Option<String>,
+    id: Option<String>,
+}
+
+/// What waits for the person and every open warning (`attention.rs`).
+async fn attention_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Query(q): Query<AttentionQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let access = authorize_request(&headers, None, &state).await?;
+    require_owner(&access)?;
+    let project_id = resolve_dashboard_project(&state, q.project.as_deref()).await?;
+    let now = kino_agent::attention::read(&state.service, &project_id, q.scene.as_deref()).await?;
+    Ok(Json(sanitize_json_secrets(now)))
+}
+
+/// The frame of one warning with its spot marked.
+async fn attention_picture_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Query(q): Query<AttentionQuery>,
+) -> Result<Response, ApiError> {
+    let access = authorize_request(&headers, None, &state).await?;
+    require_owner(&access)?;
+    let project_id = resolve_dashboard_project(&state, q.project.as_deref()).await?;
+    let id = q.id.unwrap_or_default();
+    let shown = kino_agent::attention::picture(&state.service, &project_id, &id).await?;
+    let bytes = tokio::fs::read(&shown.path)
+        .await
+        .map_err(|e| ApiError::internal(format!("The picture could not be read: {e}")))?;
+    let kind = [
+        (header::CONTENT_TYPE, "image/jpeg"),
+        (header::CACHE_CONTROL, "no-store"),
+    ];
+    Ok((kind, bytes).into_response())
 }
 
 async fn render_frame_response(

@@ -263,6 +263,11 @@ fn gates_of(
             )),
         );
     }
+    // In auto mode the order of work is advice; the render's receipt says what was left out.
+    if settings.is_auto() {
+        let advice = ["needs_open", "needs_unchecked", "reference_needed"];
+        gates.retain(|gate| !advice.contains(&gate.code));
+    }
     Ok(gates)
 }
 
@@ -299,14 +304,24 @@ fn check_gate(
             Some(report) => report,
             None => svc.cached_data_check(project_id, revision, doc, scene, None, facts)?,
         };
-        for finding in report.findings.iter().filter(|f| blocks_final(f, real)) {
-            blocking += 1;
+        let found = report.findings.iter().filter(|f| blocks_final(f, real));
+        // What had its try goes out with the final, so it is no step left.
+        let nobody = crate::final_tries::Anyway {
+            approved: None,
+            own: false,
+        };
+        let at = (scene.id.as_str(), revision);
+        let judged = crate::final_tries::judge(state, &nobody, at, found.cloned().collect(), real);
+        blocking += judged.stops.len();
+        for finding in &judged.stops {
             if !rules.contains(&finding.rule) {
                 rules.push(finding.rule.clone());
             }
         }
         if fixable.is_none() {
-            fixable = crate::check::first_fixable_error(&report, &codes, real);
+            let mut open = report;
+            open.findings = judged.stops;
+            fixable = crate::check::first_fixable_error(&open, &codes, real);
         }
     }
     if blocking > 0 {

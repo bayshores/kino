@@ -93,7 +93,7 @@ const BRIEF_RULES: [&str; 9] = [
     "busy_edit",
 ];
 /// The rules line, word for word.
-pub(crate) const CHECK_RULES: &str = "Rules: render checks (missing_media, empty_text, off_canvas, past_scene_end, missing_font, missing_glyphs, program_error), gates that block a final render (linear_motion, reading_time, type_min, overlap, safe_zone, contrast, flashing, luma_jump, frozen_picture, assertions, spring_on_fade, same_motion, promo_basics, program_no_effect; av_offset after it), and warnings (in a real edit, a brief and 30+ layers, each also blocks a final render until fixed or waived, but a taste one: restraint, off_beat, jump_cut, end_on_fade and the like ride on its receipt as open notes); advice (info) never blocks. library {topic:\"rules\", name:\"quality\"} explains each.";
+pub(crate) const CHECK_RULES: &str = "Rules: render checks (missing_media, empty_text, off_canvas, past_scene_end, missing_font, missing_glyphs, program_error), gates that block a final render until fixed (overlap, contrast, flashing, frozen_picture, speech_cut, out_of_sync, assertions, placeholder_text; av_offset after it), ones that stop it once, then go out on its receipt (type_min, reading_time, safe_zone, soft_upscale, font_fallback, luma_jump, program_no_effect), and taste, which never blocks (linear_motion, repetitive_motion, lone_zoom, spring_on_fade, restraint, off_beat, jump_cut). kino counts the tries: after 2 changes that did not clear it, the person is asked to export anyway while you go on with a draft. look {mode:\"frame\", ref:\"<rule>@<layer>@<seconds>\"} shows the spot marked. library {topic:\"rules\", name:\"quality\"} explains each.";
 /// Projects whose check has shown its rules line since kino started (most 256, oldest dropped).
 static RULES_SHOWN: std::sync::Mutex<std::collections::VecDeque<String>> =
     std::sync::Mutex::new(std::collections::VecDeque::new());
@@ -107,6 +107,18 @@ pub(crate) struct Entry<'a> {
     fix: Option<String>,
     fix_value: Option<Value>,
     auto: bool,
+}
+
+impl<'a> Entry<'a> {
+    pub(crate) fn finding(&self) -> &'a Finding {
+        self.finding
+    }
+    pub(crate) fn fix_words(&self) -> Option<&str> {
+        self.fix.as_deref()
+    }
+    pub(crate) fn is_auto(&self) -> bool {
+        self.auto
+    }
 }
 
 /// Formats seconds to the hundredth without trailing zeroes ("1.5", "2").
@@ -270,8 +282,15 @@ fn finding_line(entry: &Entry<'_>) -> String {
         .as_ref()
         .map(|text| format!(" fix{}: {text}", if entry.auto { "(auto)" } else { "" }))
         .unwrap_or_default();
+    // An error that does not hold a final back until it is fixed says so.
+    let level = match (f.severity, kino_quality::level_of(f, true)) {
+        (Severity::Error, _) if f.waived => "",
+        (Severity::Error, kino_quality::Level::Taste) => " (taste: never blocks)",
+        (Severity::Error, kino_quality::Level::Look) => " (one try, then it goes out)",
+        _ => "",
+    };
     format!(
-        "{severity} {} {}{at}: {}{fix}",
+        "{severity} {} {}{at}{level}: {}{fix}",
         f.rule, entry.reference, f.message
     )
 }
@@ -1103,7 +1122,7 @@ pub(crate) async fn final_render_blockers(
     doc: &Document,
     scene: &Scene,
     gate: &FinalGate,
-) -> Result<Option<String>, AgentError> {
+) -> Result<Option<Blocked>, AgentError> {
     let FinalGate {
         still,
         fps,
@@ -1140,7 +1159,9 @@ pub(crate) async fn final_render_blockers(
                         Err(why) => why,
                         Ok(_) => "no picture was drawn".to_string(),
                     };
-                    return Ok(Some(program_unchecked(scene, &codes, &why)));
+                    return Ok(Some(Blocked::Unchecked(program_unchecked(
+                        scene, &codes, &why,
+                    ))));
                 }
                 _ => svc.cached_data_check(project_id, rev, doc, scene, fps, &facts)?,
             }
@@ -1150,16 +1171,46 @@ pub(crate) async fn final_render_blockers(
     let mut report = report;
     let real = !still && crate::critique::real_edit(&state, doc);
     append_audio_craft_findings(svc, doc, scene, &mut report, real);
-    let mut blocking: Vec<&Finding> = report
+    let mut blocking: Vec<Finding> = report
         .findings
-        .iter()
+        .into_iter()
         .filter(|f| blocks_final(f, real))
         .collect();
     if blocking.is_empty() {
         return Ok(None);
     }
     blocking.sort_by_key(|f| severity_rank(f.severity));
-    let scene_name = code_of(&scene.id, &codes).unwrap_or(&scene.id).to_string();
+    Ok(Some(Blocked::Found(blocking, real)))
+}
+
+/// Why a final render does not go out yet.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Blocked {
+    /// Nothing could be checked: the words of the refusal.
+    Unchecked(String),
+    /// The findings that block it, and whether this is a real edit.
+    Found(Vec<Finding>, bool),
+}
+
+#[cfg(test)]
+impl Blocked {
+    /// Whether a rule or a refusal with `word` in it is what blocks it.
+    pub(crate) fn names(&self, word: &str) -> bool {
+        match self {
+            Self::Unchecked(words) => words.contains(word),
+            Self::Found(found, _) => found.iter().any(|f| f.rule.contains(word)),
+        }
+    }
+}
+
+/// The refusal's words: each finding with what this try can still change about it.
+pub(crate) fn blocked_words(
+    blocking: &[Finding],
+    scene: &Scene,
+    codes: &kino_store::AgentCodes,
+    tried: impl Fn(&Finding) -> usize,
+) -> String {
+    let scene_name = code_of(&scene.id, codes).unwrap_or(&scene.id).to_string();
     let count = blocking.len();
     let mut lines = vec![format!(
         "{count} open finding{} in {scene_name} block a final render (fix each):",
@@ -1170,10 +1221,21 @@ pub(crate) async fn final_render_blockers(
             .item_id
             .as_deref()
             .or(f.layer_id.as_deref())
-            .map(|id| format!(" [{}]", code_of(id, &codes).unwrap_or(id)))
+            .map(|id| format!(" [{}]", code_of(id, codes).unwrap_or(id)))
             .unwrap_or_default();
+        let level = kino_quality::level_of(f, true);
+        let more = if tried(f) > 0 {
+            format!(
+                " (still there after a change: do not repeat it. {})",
+                crate::plain_rules::plain(&f.rule).other
+            )
+        } else if level == kino_quality::Level::Look {
+            " (one try, then it goes out)".to_string()
+        } else {
+            String::new()
+        };
         lines.push(format!(
-            "  {} {}{target}: {}",
+            "  {} {}{target}: {}{more}",
             f.severity.as_str(),
             f.rule,
             f.message
@@ -1182,7 +1244,7 @@ pub(crate) async fn final_render_blockers(
     if count > 12 {
         lines.push(format!("  +{} more", count - 12));
     }
-    Ok(Some(lines.join("\n")))
+    lines.join("\n")
 }
 
 /// The refusal of a scene whose program could not be drawn to check it.

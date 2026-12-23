@@ -7,6 +7,10 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 
 ## 2026-12-22
 
+- Auto mode: the agent works without stopping to ask.
+- Questions wait beside your video, not over it.
+- Say yes to an agent right in Claude Code.
+- Agents can line things up with what is already there.
 - Steer reaches your agent without restarting it.
 - kino fetches its own sound model: no Homebrew.
 - Agents find free 3D objects and import STL and OBJ.

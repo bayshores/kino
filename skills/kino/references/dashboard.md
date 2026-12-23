@@ -65,7 +65,10 @@ In a shell: `kino check why="see what blocks a final render" next="fix the title
   1920 px) and sound over 100 MB import as kino's smaller copy, other files are refused. The
   import limit is 200 MB. The person can change these limits.
 - They answer at once with `{status:"awaiting_approval", id:"Q1"}`. Ask the person in the chat in
-  one line; do not resend it. Their yes or no there counts: `notes {action:"answer", id:"Q1", words, read_as}`.
+  one line; do not resend it. For a long final or a large import their yes or no there counts:
+  `notes {action:"answer", id:"Q1", words, read_as}`. A delete, an overwrite, a share link, extra
+  agents and "export anyway" need their own click (`onlyPerson`): in the kino app, or in the question
+  kino opens in your app when it can. Recording a yes for these is refused (`yours`).
   An allowed render starts and the answer returns at once with the job: `render {action:"wait", job:"R1"}`. Starting the same film again while it runs joins that job.
   The answer arrives in your inbox (`Q1 allowed: …` or `Q1 denied …`), and `render
   {action:"wait", job:"Q1"}` shows it (for a render, it follows the approved job). `render
@@ -79,7 +82,9 @@ In a shell: `kino check why="see what blocks a final render" next="fix the title
   `project {action:"manage", id, options:{resource:"shares", action:"list"}}`, revoke it,
   and ask again.
 - `{held:true}` means the person paused your writes; nothing changed. Keep reading (`status`,
-  `look`, `check`) and retry after the inbox says "hold released".
+  `look`, `check`) and retry after the inbox says "hold released". Only they end the pause.
+- Every answer that stops you says whose turn it is: `ask · waiting for: person · can you go on: yes (...)`.
+  Go on with whatever it names; stop only on `no`. In JSON it is `signal`.
 - `{waiting:"C1"}` means a stop you asked waits for the person: nothing changed; wait with
   `notes {action:"wait", id:"C1"}` (up to 240 s a call, default 50; answers as soon as they click). Only `Q…` ids are approvals. The person's answer in kino, or a reopen
   of yours, comes in your inbox.

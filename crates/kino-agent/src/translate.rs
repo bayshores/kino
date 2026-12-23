@@ -388,6 +388,7 @@ const ONE_LAYER_OPS: &[&str] = &[
 const LIST_LAYER_OPS: &[&str] = &[
     "place",
     "align",
+    "snap",
     "distribute",
     "stack",
     "fit",
@@ -2146,6 +2147,27 @@ fn said_once(lines: Vec<String>) -> Vec<String> {
         .collect()
 }
 
+/// `add_layer {place: {below: "title", gap: 24}}`: the op without it, and what it says.
+fn split_place(mut op: Value, kind: &str) -> (Value, Option<Value>) {
+    if kind != "add_layer" {
+        return (op, None);
+    }
+    let own = op.as_object_mut().and_then(|o| o.remove("place"));
+    let inner = (op.get_mut("properties").and_then(Value::as_object_mut))
+        .and_then(|properties| properties.remove("place"));
+    (op, own.or(inner))
+}
+
+/// The `place` op for the layer `made`.
+fn place_op(place: Value, made: Option<Value>) -> Result<Value, String> {
+    let Value::Object(mut place) = place else {
+        return Err("it is an object.".to_string());
+    };
+    place.insert("type".to_string(), json!("place"));
+    place.insert("layers".to_string(), json!([made.unwrap_or_default()]));
+    Ok(Value::Object(place))
+}
+
 /// Translate a list of ergonomic agent operations and collect ALL validation errors across the
 /// batch instead of failing fast on the first invalid op.
 pub fn translate_operations_all(
@@ -2187,6 +2209,7 @@ pub fn translate_operations_all(
             };
             let op = word("type").or_else(|| word("op")).unwrap_or_default();
             let (id, name) = (word("id"), word("name"));
+            let (shaped, beside) = split_place(shaped, &op);
             resolver.works_on(WorksOn::of(&op));
             match translate_one_op(
                 doc,
@@ -2198,7 +2221,37 @@ pub fn translate_operations_all(
                 raw_idx,
                 shaped,
             ) {
-                Ok(emitted) => {
+                Ok(mut emitted) => {
+                    if let Some(place) = beside {
+                        let made = emitted[0].pointer("/properties/id").cloned();
+                        match place_op(place, made).and_then(|place| {
+                            translate_one_op(
+                                doc,
+                                resolver,
+                                default_scene_id,
+                                &known,
+                                &mut cutouts,
+                                &mut fixes,
+                                raw_idx,
+                                place,
+                            )
+                            .map_err(|err| err.message)
+                        }) {
+                            Ok(placed) => emitted.extend(placed),
+                            Err(message) => errors.push(TranslationError {
+                                index: raw_idx,
+                                op_type: Some(op.clone()),
+                                message: format!("place: {message}"),
+                                fix_hint: Some(
+                                    "place: {below: \"title\", gap: 24}, or {slot: \"top-right\"}."
+                                        .to_string(),
+                                ),
+                                suggestions: Vec::new(),
+                                example: None,
+                                suggested_fix: None,
+                            }),
+                        }
+                    }
                     let count = emitted.len();
                     out_ops.extend(emitted);
                     sources.resize(sources.len() + count, raw_idx);
@@ -2414,6 +2467,14 @@ fn translate_one_op(
     }
 
     if op_type == "waive_check" || op_type == "unwaive_check" {
+        // "remove" on the op that adds one reads as the op that takes it back.
+        let remove = obj.remove("remove") == Some(json!(true));
+        let op_type = if remove {
+            obj.insert("type".to_string(), json!("unwaive_check"));
+            "unwaive_check".to_string()
+        } else {
+            op_type
+        };
         let before = crate::waiver_ops::name_targets(doc, resolver, &op_type, &mut obj).map_err(
             |(message, suggestions)| TranslationError {
                 index: raw_idx,
@@ -2909,7 +2970,7 @@ fn translate_one_op(
         obj.insert("sceneId".to_string(), Value::String(fallback));
     }
 
-    // align, distribute, stack and fit: their fields, and within/into as a slot or a layer.
+    // place, align, snap, distribute, stack and fit: their fields, and within/into as a slot or a layer.
     if crate::layout_ops::is_layout_op(&op_type) {
         crate::layout_ops::prepare(&mut obj, resolver).map_err(|message| TranslationError {
             index: raw_idx,

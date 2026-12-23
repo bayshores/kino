@@ -2213,7 +2213,9 @@ pub fn setting_row(
     control: impl IntoElement,
     theme: &KinoTheme,
 ) -> Div {
-    let mut left = div().flex().flex_col().justify_center().gap(px(2.0)).child(
+    // It takes the room that is left and wraps: a long line never pushes the control off the card.
+    let left = div().flex_1().min_w_0().flex().flex_col();
+    let mut left = left.justify_center().gap(px(2.0)).child(
         div()
             .text_size(px(Geometry::TEXT_ROW_TITLE))
             .font_weight(FontWeight::MEDIUM)

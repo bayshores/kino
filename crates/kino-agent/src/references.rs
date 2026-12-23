@@ -3139,7 +3139,7 @@ pub(crate) fn reference_refusal(
     None
 }
 
-const SKIP_REFERENCES: &str = "A deliberate skip: edit waive_check {code:\"reference\", target:\"*\", reason}. A draft render is allowed now.";
+const SKIP_REFERENCES: &str = "Nothing fits, or a small job: skip it yourself, no need to ask the person: edit waive_check {code:\"reference\", target:\"*\", reason}. A draft render is allowed now.";
 
 /// The person's own renders, stills, cut-short renders and a waiver skip the reference gate.
 fn references_skipped(

@@ -557,7 +557,12 @@ impl DashboardStateStore {
     // ---- Approvals -------------------------------------------------------------------------
 
     pub async fn request_approval(&self, req: ApprovalRequest) -> StoreResult<ApprovalDecision> {
-        let match_key = serde_json::to_string(&serde_json::json!([req.verb, req.input]))?;
+        // The same request again, whatever reason the agent gives this time.
+        let mut same = req.input.clone();
+        if let Some(fields) = same.as_object_mut() {
+            fields.retain(|key, _| !matches!(key.as_str(), "why" | "next"));
+        }
+        let match_key = serde_json::to_string(&serde_json::json!([req.verb, same]))?;
         let resend = req.verb == "project"
             && req.input.get("action").and_then(Value::as_str) == Some("import");
 
@@ -916,6 +921,19 @@ impl DashboardStateStore {
             .iter()
             .filter(|a| project_id.is_none_or(|pid| a.project_id.as_deref() == Some(pid)))
             .map(ApprovalRecord::public_copy)
+            .collect()
+    }
+
+    /// What the waiting requests of one kind are about, which the public copies leave out.
+    pub fn pending_targets(&self, project_id: &str, kind: &str) -> Vec<String> {
+        self.refresh();
+        let inner = self.inner.lock().expect("dashboard lock poisoned");
+        let waiting = inner.saved.approvals.iter();
+        waiting
+            .filter(|a| a.status == "pending" && a.project_id.as_deref() == Some(project_id))
+            .filter_map(|a| a.targets.as_ref()?.get(kind))
+            .flatten()
+            .cloned()
             .collect()
     }
 

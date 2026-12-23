@@ -60,6 +60,16 @@ the cut under it: {op:"move",name:"flash",from:"shot-a",to:"shot-b",at:2,frames:
 - Slots: a 6×6 grid over the safe area, columns A–F and rows 1–6 (`"B2:E5"`), or `full`,
   `center`, `top`, `bottom`, `left`, `right`, `top-left`, …. `place`, `align`, `distribute`,
   `stack` and `fit` move layers (`library {topic:"op", name:"place"}`).
+- Say what a layer goes next to, not where it is: `add_layer {..., place:{below:"title", gap:24}}`
+  in place of `x` and `y`, or `place {layers, below|above|left_of|right_of: <layer>, gap?, align?,
+  offset?:[x, y]}` later. kino measures both boxes (text by its font), refuses a place that runs
+  off the safe area and names the sides with room. `offset` is the nudge you mean, in px. Moved
+  the anchor? Send `place` again for what hangs on it. `x` and `y` are for full-frame pictures and
+  places off the grid on purpose.
+- `snap {layers, to?, reach?}` moves a layer onto the nearest edge or center of another one, or the
+  middle of the frame. A receipt that says a layer sits a few px off another's edge moved nothing:
+  you choose. Snap what should read as one block (a title over its line, cards in a row); leave an
+  offset you mean (overlaps, scattered or hand-made layouts, type hung by eye).
 - 2D camera: `frame {layer, rect:[x, y, w, h], at, cut?, to?, dur?}` reframes on a part of the
   same layer (rect in % of it): it fills the frame by default, `to:[x, y, w]` (% of the frame)
   puts its center there at that width. `cut:true` is a stepped punch-in or axial cut (exempt
@@ -85,6 +95,7 @@ the cut under it: {op:"move",name:"flash",from:"shot-a",to:"shot-b",at:2,frames:
 {"op":"set_cue","name":"drop","at":"after:headline-reveal.in+0.5"}
 {"op":"add_layer","layerType":"text","name":"badge","properties":{"text":"New","width":240,"height":80,"fontSize":56,"fontFamily":"Noto Serif","fill":"#f4f6fb","role":"caption"}}
 {"op":"place","layers":["badge"],"slot":"top-right"}
+{"op":"add_layer","layerType":"text","name":"badge-line","place":{"below":"badge","gap":12},"properties":{"text":"This week","width":240,"height":40,"fontSize":32,"fontFamily":"Noto Serif","fill":"#f4f6fb","role":"caption"}}
 {"op":"recipe","name":"callout","id":"keys","box":[1180,560,360,300],"text":"Keys found","color":"#ff4f9a","at":"cue:drop"}
 {"op":"add_animation","layer":"badge","preset":"preset-fade","start":"cue:drop","duration":"standard","easing":"enter"}
 ```

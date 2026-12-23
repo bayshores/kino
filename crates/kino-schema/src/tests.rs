@@ -1066,6 +1066,13 @@ fn piece_settings_and_store_schemas() {
     assert_eq!(settings.exports.resolution, "4k");
     assert_eq!(settings.compute.frames_at_once, FramesAtOnce::Count(4));
     assert_eq!(settings.compute.max_helper_agents, 4);
+    // Auto mode passes every stop; a missing or unknown mode asks.
+    assert!(!settings.is_auto() && !settings.stop_allowed("board"));
+    let (auto, _) = load_settings(&json!({ "mode": "auto" }));
+    assert!(auto.is_auto() && auto.stop_allowed("board"));
+    let (unknown, mode_dropped) = load_settings(&json!({ "mode": "yolo" }));
+    assert!(!unknown.is_auto());
+    assert_eq!(mode_dropped, ["mode: mode is ask or auto"]);
     let (_, bad_helpers_dropped) = load_settings(&json!({
         "compute": { "maxHelperAgents": 99 }
     }));

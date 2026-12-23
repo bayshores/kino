@@ -77,7 +77,7 @@ pub use settings::{
     AgentTools, AgentsSettings, AppearanceSettings, ApprovalPolicy, ComputeSettings,
     DashboardSettings, ExportFormat, ExportSettings, FramesAtOnce, FramesAtOnceAuto,
     LimitsSettings, MAX_STAGE_LIST, NotifySettings, NumericBound, SettingsBounds, SoundsSettings,
-    VideoEncoder, VideoQuality, is_absolute_path, is_valid_stage_id, load_settings,
+    VideoEncoder, VideoQuality, WorkMode, is_absolute_path, is_valid_stage_id, load_settings,
 };
 pub use stage_themes::{
     CORE_STAGE_THEME_IDS, CURATED_PACK_REGISTRY, CURATED_STAGE_PACKS, CuratedPackPalette,

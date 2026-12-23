@@ -175,7 +175,7 @@ pub(crate) fn checkpoint_step(
     }
     let switchable = crate::order::SWITCHABLE.contains(&kind);
     let asking_off = switchable && crate::order::stop_asking_on(state);
-    let passes = asking_off || (allowed && !crate::stops::for_the_person(state, kind));
+    let passes = asking_off || (allowed && !crate::stops::for_the_person(state, settings, kind));
     if passes {
         round["status"] = json!("allowed");
         round["allowedBy"] = json!(if asking_off { "chat" } else { by });

@@ -447,6 +447,15 @@ pub async fn dispatch(
     }
 
     let mut resp = result?;
+    crate::signal::attach(&mut resp);
+    // Kept for the app: the last answer that stopped the agent, gone once a change is saved.
+    let stopped = (caller.channel != "desktop").then(|| {
+        let signal = resp.data.get("signal")?;
+        let words = resp.text.lines().next().unwrap_or_default();
+        let words = truncate_chars_utf8(words, 300);
+        Some(json!({ "signal": signal, "verb": verb.as_str(), "words": words, "at": Utc::now().to_rfc3339() }))
+    });
+    let goes_on = resp.ok && is_mutating_call(verb, &input);
 
     // 4. Determine effective project ID (e.g. project create/open may return a project ID in data).
     let effective_pid = resp
@@ -469,7 +478,7 @@ pub async fn dispatch(
             .and_then(Value::as_str)
             .map(String::from);
         let ok_flag = resp.ok;
-        let drains_inbox = caller.channel != "desktop";
+        let drains_inbox = !crate::notes::by_person(&caller);
         // References an inspire search found, kept on the turn for the app's live view.
         let inspire_found = if matches!(verb, ToolVerb::Library) {
             crate::inspire::found_entry(&input, &resp.data)
@@ -526,6 +535,16 @@ pub async fn dispatch(
                     obj.insert("updatedAt".to_string(), json!(Utc::now().to_rfc3339()));
                 }
 
+                match &stopped {
+                    Some(Some(stop)) => {
+                        let key = crate::attention::LAST_STOP.to_string();
+                        draft.extra.insert(key, stop.clone());
+                    }
+                    Some(None) if goes_on => {
+                        draft.extra.remove(crate::attention::LAST_STOP);
+                    }
+                    _ => {}
+                }
                 if let Some(fid) = &focus_update {
                     draft.extra.insert("focus".to_string(), json!(fid));
                 }

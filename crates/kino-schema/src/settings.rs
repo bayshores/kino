@@ -87,6 +87,18 @@ pub enum ApprovalPolicy {
     Deny,
 }
 
+/// How much the agent may do before it asks the person (`settings.mode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkMode {
+    /// Each stop and approval follows its own rule in `approvals`.
+    #[default]
+    Ask,
+    /// Stops, long final renders and large imports go on without the person. Deleting,
+    /// overwriting, sharing and extra agents still follow `approvals`, and a "deny" always holds.
+    Auto,
+}
+
 /// Supported export container formats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -354,6 +366,8 @@ impl Default for AppearanceSettings {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DashboardSettings {
+    #[serde(default)]
+    pub mode: WorkMode,
     pub approvals: BTreeMap<String, ApprovalPolicy>,
     pub limits: LimitsSettings,
     pub exports: ExportSettings,
@@ -378,6 +392,7 @@ impl Default for DashboardSettings {
             approvals.insert(kind.to_string(), ApprovalPolicy::Ask);
         }
         Self {
+            mode: WorkMode::default(),
             approvals,
             limits: LimitsSettings::default(),
             exports: ExportSettings::default(),
@@ -389,6 +404,18 @@ impl Default for DashboardSettings {
             appearance: AppearanceSettings::default(),
             extra: BTreeMap::new(),
         }
+    }
+}
+
+impl DashboardSettings {
+    pub fn is_auto(&self) -> bool {
+        self.mode == WorkMode::Auto
+    }
+
+    /// Whether the stop `kind` ("board", "rough", ...) goes on without asking the person.
+    pub fn stop_allowed(&self, kind: &str) -> bool {
+        self.is_auto()
+            || self.approvals.get(&format!("checkpoint-{kind}")) == Some(&ApprovalPolicy::Allow)
     }
 }
 
@@ -446,6 +473,11 @@ pub fn load_settings(stored: &Value) -> (DashboardSettings, Vec<String>) {
 
     for (section, val) in obj {
         match section.as_str() {
+            "mode" => match val.as_str() {
+                Some("ask") => settings.mode = WorkMode::Ask,
+                Some("auto") => settings.mode = WorkMode::Auto,
+                _ => dropped.push("mode: mode is ask or auto".to_string()),
+            },
             "channels" => match val.as_bool() {
                 Some(b) => settings.channels = b,
                 None => dropped.push("channels: channels is true or false".to_string()),

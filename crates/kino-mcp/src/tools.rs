@@ -1829,6 +1829,7 @@ fn closest_choice(value: &str, choices: &[String]) -> Option<String> {
         "recipes" | "recipe" => Some("blocks"),
         "docs" | "help" => Some("guide"),
         "fields" => Some("op"),
+        "delete" | "remove" | "trash" => Some("archive"),
         _ => None,
     };
     if let Some(mapped) = alias

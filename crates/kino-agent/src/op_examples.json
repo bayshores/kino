@@ -96,6 +96,7 @@
 ,{"op":"set_layer_flags","layers":["card"],"visible":false}
 ,{"op":"shift","scene":"Scene 1","at":4,"by":1.5}
 ,{"op":"shoot","shots":[{"at":0,"eye":[960,300,-900],"look":[960,540,600],"lens":35,"to":{"push":0.2}},{"at":1.5,"eye":[200,800,-200],"look":[960,540,600],"lens":70}]}
+,{"op":"snap","layers":["title"],"to":"card"}
 ,{"op":"song_move","move":"auto"}
 ,{"op":"source","name":"brief","text":"The words the person sent, as they wrote them"}
 ,{"op":"splatter","name":"splat","x":600,"y":300,"width":500,"height":400,"drops":14,"color":"#ff5a36"}

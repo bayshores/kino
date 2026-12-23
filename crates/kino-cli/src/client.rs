@@ -520,4 +520,9 @@ impl ToolBackend for LiveOrLocalToolBackend {
     fn subscribe_events(&self) -> broadcast::Receiver<Value> {
         self.local.subscribe_events()
     }
+
+    // The same saved state the running app writes.
+    fn answered(&self, waits: &Value) -> Option<String> {
+        ToolBackend::answered(self.local.as_ref(), waits)
+    }
 }

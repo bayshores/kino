@@ -14,7 +14,7 @@ done: `notes {action:"checkpoint", id:"rough"}` (`kind` or `stop` mean the same 
 - `skipped`, `allowed` (their settings let it pass: say in one line what you checked) or
   `passed` (unchanged since it passed): go on.
 - `waiting_for_you` with `id` (C1) and `ask`: the person decides (even if their settings
-  allow it, while the ask holds a treatment pick or guessed bans).
+  allow it, while the ask holds a treatment pick or guessed bans; not in auto mode).
 - refused: `brief_first`, or `bad_input` for a name that is no stop (nothing is made); for the
   storyboard `board_first`, `board_gap` or `open_items` (storyboard reference).
 
@@ -64,7 +64,8 @@ revision with 0 errors, and your own `look`. "It looks right" is not a check.
   Deleting, sharing and overwriting files still wait for a person.
 - "stop asking" counts only on the stop whose ask offers it (the first of rough, color and
   sound): those three then pass for this video, never the storyboard or an approval.
-- `Q…` ids are approvals: record a chat yes/no with `notes answer`. Each answer counts toward
+- `Q…` ids are approvals: record a chat yes/no with `notes answer`, except those only the person's
+  click allows (dashboard reference). Each answer counts toward
   the 10 replies (direction reference). Refused: an answer under 5 s after the ask
   (`too_fast`), one for an unseen revision (`stale_rev`: ask again).
 

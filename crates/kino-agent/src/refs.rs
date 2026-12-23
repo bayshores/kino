@@ -88,7 +88,7 @@ pub enum WorksOn {
 impl WorksOn {
     pub fn of(op: &str) -> Self {
         match op {
-            "fly_to" | "focus_on" | "stand" | "add_side" | "align" | "align_layers"
+            "fly_to" | "focus_on" | "stand" | "add_side" | "align" | "align_layers" | "snap"
             | "distribute" | "stack" | "fit" | "place" | "create_mask" | "apply_text_effect"
             | "track" | "pin" | "stabilize" | "cut_out" | "depth" | "pose" | "frame_shot"
             | "match_color" | "match_cut" | "lift_dark" | "splatter" | "hatch" | "doodle" => {

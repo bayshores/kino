@@ -83,7 +83,7 @@ Contents: Taste · Basics and style · Shape · Keep it small · Polish (what a 
   (`screen-detail`, `cut_out`), and gives each thing it shows time to be understood.
 - One moment is made for this video (`ideas.md`); the shots around it are plain cuts and holds.
 - `repetitive_motion` (the same slow zoom shot after shot) and `monotone_caption_layout` (4+ plain
-  titles in one spot) block a final render: change the framing and how long shots hold, put words
+  titles in one spot) are taste errors (said, never in the way of a final): change the framing and how long shots hold, put words
   where their subject is, and leave shots without words.
 - Never wildcard-waive (`waive_check {target:"*"}`) `off_beat` or craft gates; fix the edit.
 

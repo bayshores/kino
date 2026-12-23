@@ -160,6 +160,11 @@ pub enum DrawerEvent {
     /// The pointer came over a tool's card (true) or left it.
     HoverTool(&'static str, bool),
     OpenNeedsItem(String),
+    /// The person's yes or no to a permission, given on its card.
+    AnswerNeed {
+        id: String,
+        allow: bool,
+    },
     /// The person's answer on a note, a stopped edit or a material need.
     NoteAnswer(crate::live_bridge::NoteActionKind),
     StopAgent,
@@ -348,6 +353,9 @@ where
     } else {
         "Needs you".to_string()
     };
+    if item.kind == "approval" && !item.elsewhere {
+        return render_permission_card(item, &count_badge, theme, fonts, on_event);
+    }
     let card_mat = OpticalMaterial::LiquidGlass {
         sheet: false,
         over_stage: false,
@@ -429,6 +437,81 @@ where
                             on_event(DrawerEvent::OpenNeedsItem(id.clone()), window, cx);
                         },
                     ),
+                ),
+        )
+}
+
+/// A permission in full, answered where it stands: the whole question, what the agent does
+/// meanwhile, and yes or no.
+fn render_permission_card<F>(
+    item: &NeedsItem,
+    badge: &str,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    on_event: F,
+) -> Div
+where
+    F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let card_mat = OpticalMaterial::LiquidGlass {
+        sheet: false,
+        over_stage: false,
+    };
+    let answer = |allow: bool| {
+        let (id, on_event) = (item.id.clone(), on_event.clone());
+        move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+            let id = id.clone();
+            on_event(DrawerEvent::AnswerNeed { id, allow }, window, cx);
+        }
+    };
+    let yes = if item.detail.ends_with("export-anyway") {
+        "Export anyway"
+    } else {
+        "Allow"
+    };
+    let line = |words: SharedString| div().w_full().text_size(px(13.0)).child(words);
+    div()
+        .w_full()
+        .flex_shrink_0()
+        .px(px(12.0))
+        .pt(px(6.0))
+        .child(
+            div()
+                .w_full()
+                .p(px(14.0))
+                .rounded(px(14.0))
+                .relative()
+                .border_1()
+                .border_color(theme.auro_tungsten_rim.opacity(0.65))
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(optical_surface_backdrop(card_mat, 14.0, theme))
+                .child(
+                    line(badge.to_string().into())
+                        .font_family(fonts.display.clone())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.redo_ink),
+                )
+                .child(
+                    line(item.label.clone().into())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.fg0),
+                )
+                .child(line("The agent goes on with the rest.".into()).text_color(theme.fg1))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .pt(px(4.0))
+                        .child(
+                            compact_button("need-allow", yes, true, theme).on_click(answer(true)),
+                        )
+                        .child(
+                            compact_button("need-refuse", "Don't allow", false, theme)
+                                .on_click(answer(false)),
+                        ),
                 ),
         )
 }

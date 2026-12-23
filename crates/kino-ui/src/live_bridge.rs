@@ -34,7 +34,7 @@ use kino_platform::{
 use kino_schema::{
     AgentTools, ApprovalPolicy, DockLayoutId, Document, ExportFormat, FrameRate, FramesAtOnce,
     FramesAtOnceAuto, LayerType, StageMode as SchemaStageMode, StageMotion as SchemaStageMotion,
-    VideoEncoder, VideoQuality,
+    VideoEncoder, VideoQuality, WorkMode,
 };
 use kino_store::{
     AccessRole, AgentState, CachePruner, DraftRenderPruneOptions, FILE_MODE, read_runtime_file,
@@ -179,6 +179,8 @@ pub enum UiCommand {
     },
     CancelRender,
     AnswerDecision {
+        /// The approval the person saw; `None` answers the video's newest waiting question.
+        id: Option<String>,
         kind: DecisionKind,
         choice_index: Option<usize>,
         approved: Option<bool>,
@@ -606,12 +608,17 @@ impl WorkspaceSyncPayload {
                 state.playhead_secs = max_t;
             }
 
-            if let Some(dec) = &self.decision {
+            if self.decision.is_some() && !known_decision {
+                state.drawer_open = true;
+                state.drawer_idle_rail = false;
+            }
+            if let Some(dec) = self.decision.as_ref().filter(|dec| dec.kind.takes_stage()) {
                 if state.stage_mode != StageMode::NewVideo || !known_decision {
                     state.stage_mode = StageMode::Decision(dec.kind);
                 }
             } else if matches!(state.stage_mode, StageMode::Decision(_))
-                || (state.stage_mode == StageMode::NewVideo && switched_project)
+                || (state.stage_mode == StageMode::NewVideo
+                    && (switched_project || (self.decision.is_some() && !known_decision)))
             {
                 state.stage_mode = StageMode::Live;
                 state.drawer_open = true;
@@ -3518,12 +3525,13 @@ async fn handle_ui_command(
         }
 
         UiCommand::AnswerDecision {
+            id,
             kind,
             choice_index,
             approved,
             note,
         } => {
-            let res = answer_decision_live(service, kind, choice_index, approved, note).await;
+            let res = answer_decision_live(service, id, kind, choice_index, approved, note).await;
             match res {
                 Ok(flash) => {
                     // An allowed share link from an agent: the app keeps its URL (once, in memory).
@@ -5090,16 +5098,22 @@ async fn rewind_chat_live(
 
 async fn answer_decision_live(
     service: &AgentService,
+    id: Option<String>,
     kind: DecisionKind,
     choice_index: Option<usize>,
     approved: Option<bool>,
     note: Option<String>,
 ) -> Result<String, String> {
-    let pid = service
-        .current_project()
-        .read()
-        .ok_or_else(|| "No open project for decision.".to_string())?;
     let note_str = note.unwrap_or_default();
+    // A request says which video it is about; the agent need not have that one open.
+    let asked = id.as_ref().filter(|_| kind == DecisionKind::Approval);
+    let asked = asked.and_then(|id| {
+        let all = service.dashboard_state().approvals(None);
+        all.into_iter().find(|a| a.id == *id)?.project_id
+    });
+    let pid = asked
+        .or_else(|| service.current_project().read())
+        .ok_or_else(|| "No open project for decision.".to_string())?;
 
     match kind {
         DecisionKind::Stop => {
@@ -5191,19 +5205,14 @@ async fn answer_decision_live(
         }
 
         DecisionKind::Approval => {
+            // The one that was on screen: a newer request is never answered in its place.
             let pending = service
                 .dashboard_state()
                 .approvals(Some(&pid))
                 .into_iter()
-                .find(|a| a.status == "pending")
-                .or_else(|| {
-                    service
-                        .dashboard_state()
-                        .approvals(None)
-                        .into_iter()
-                        .find(|a| a.status == "pending")
-                })
-                .ok_or_else(|| "No pending approval found.".to_string())?;
+                .filter(|a| a.status == "pending")
+                .find(|a| id.as_ref().is_none_or(|id| a.id == *id))
+                .ok_or_else(|| "This request no longer waits.".to_string())?;
             let action = if approved == Some(false) {
                 "reject"
             } else {
@@ -5477,7 +5486,7 @@ async fn build_workspace_snapshot_inner(
         plan_steps = extract_plan_steps(&agent_state);
         plan_progress = extract_plan_progress(&agent_state);
         activity_turns = project_activity_turns(&agent_state, &doc);
-        stops = project_stops(&agent_state, &dash_settings.approvals);
+        stops = project_stops(&agent_state, &dash_settings);
         needs_items = project_needs_items(service, &pid, &agent_state);
         viewer_comments = project_viewer_comments(&agent_state);
         stage_notes = project_stage_notes(&agent_state, meta.width, meta.height);
@@ -5987,6 +5996,7 @@ fn project_open_decision(
         .find(|a| a.status == "pending")
     {
         return Some(DecisionPayload {
+            id: Some(approval.id.clone()),
             kind: DecisionKind::Approval,
             question: if approval.summary.trim().is_empty() {
                 format!("Approve {}?", approval.verb)
@@ -6008,6 +6018,7 @@ fn project_open_decision(
     // 2. Waiting checkpoint stop (`stops::StopRecord` or `notes` open stop)
     if let Some(stop) = waiting_stop(agent_state) {
         return Some(DecisionPayload {
+            id: None,
             kind: DecisionKind::Stop,
             question: stop_headline(stop.kind.as_str(), &stop.question),
             context_detail: stop_person_lines(&stop.question),
@@ -6037,6 +6048,7 @@ fn project_open_decision(
             .and_then(Value::as_str)
             .unwrap_or("checkpoint");
         return Some(DecisionPayload {
+            id: None,
             kind: DecisionKind::Stop,
             question: stop_headline(kind_str, reason),
             context_detail: stop_person_lines(reason),
@@ -6108,6 +6120,7 @@ fn project_open_decision(
             .unwrap_or_else(|| "Pick A".to_string());
 
         return Some(DecisionPayload {
+            id: None,
             kind,
             question,
             context_detail: None,
@@ -7241,22 +7254,18 @@ fn project_activity_turns(agent_state: &AgentState, doc: &Document) -> Vec<Activ
 
 fn project_stops(
     agent_state: &AgentState,
-    approvals: &std::collections::BTreeMap<String, ApprovalPolicy>,
+    settings: &kino_schema::DashboardSettings,
 ) -> Vec<StopCheckpoint> {
     let parsed = parse_stops(agent_state);
     let defs = [
-        ("checkpoint-board", "board", "Storyboard"),
-        ("checkpoint-rough", "rough", "Rough cut"),
-        ("checkpoint-color", "color", "Color"),
-        ("checkpoint-sound", "sound", "Sound"),
+        ("board", "Storyboard"),
+        ("rough", "Rough cut"),
+        ("color", "Color"),
+        ("sound", "Sound"),
     ];
     defs.iter()
-        .map(|(policy_key, kind_str, label)| {
-            let enabled = approvals
-                .get(*policy_key)
-                .copied()
-                .unwrap_or(ApprovalPolicy::Ask)
-                == ApprovalPolicy::Ask;
+        .map(|(kind_str, label)| {
+            let enabled = !settings.stop_allowed(kind_str);
             let reached = parsed.iter().any(|s| s.kind.as_str() == *kind_str)
                 || agent_state.stops.iter().any(|s| {
                     s.get("kind")
@@ -7962,6 +7971,7 @@ fn build_synced_settings(
             .unwrap_or(ApprovalPolicy::Ask)
             == ApprovalPolicy::Ask
     };
+    s.auto_mode = dash.is_auto();
     s.stop_on_storyboard = stop_enabled("checkpoint-board");
     s.stop_on_rough_cut = stop_enabled("checkpoint-rough");
     s.stop_on_color = stop_enabled("checkpoint-color");
@@ -8085,6 +8095,11 @@ fn apply_ui_settings_to_schema(ui: &SettingsState, dst: &mut kino_schema::Dashbo
     dst.agents.models = ui.agent_models.clone();
     dst.agents.efforts = ui.agent_efforts.clone();
     dst.channels = ui.channels_enabled;
+    dst.mode = if ui.auto_mode {
+        WorkMode::Auto
+    } else {
+        WorkMode::Ask
+    };
 
     let set_stop =
         |map: &mut std::collections::BTreeMap<String, ApprovalPolicy>, key: &str, on: bool| {
@@ -9490,6 +9505,7 @@ mod tests {
                 assert_eq!(dec.options.len(), 2);
 
                 bridge.send(UiCommand::AnswerDecision {
+                    id: dec.id.clone(),
                     kind: dec.kind,
                     choice_index: Some(1),
                     approved: Some(true),
@@ -9648,6 +9664,14 @@ mod tests {
         state.stage_mode = StageMode::NewVideo;
         payload.apply_to(&mut state);
         assert_eq!(state.stage_mode, StageMode::NewVideo);
+        // A permission waits beside the video, never over it.
+        let asked = payload.decision.as_mut().expect("decision");
+        asked.kind = DecisionKind::Approval;
+        asked.question = "Export it anyway?".to_string();
+        state.drawer_open = false;
+        payload.apply_to(&mut state);
+        assert_eq!(state.stage_mode, StageMode::Live);
+        assert!(state.drawer_open);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -9717,6 +9741,7 @@ mod tests {
         let redo = |note: &str| {
             answer_decision_live(
                 &service,
+                None,
                 DecisionKind::Stop,
                 None,
                 Some(false),

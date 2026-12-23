@@ -341,17 +341,21 @@ pub(crate) fn stop_rule(
         .or(set_under);
     match controls.and_then(|c| c["stops"][kind].as_str()) {
         Some(value) if !value.is_empty() => (skip_under, value == "go", "controls"),
-        _ => {
-            let key = format!("checkpoint-{kind}");
-            let allowed = settings.approvals.get(&key) == Some(&kino_schema::ApprovalPolicy::Allow);
-            (skip_under, allowed, "settings")
-        }
+        _ => (skip_under, settings.stop_allowed(kind), "settings"),
     }
 }
 
 /// Returns true when a stop's ask contains items only the user can answer: the
 /// treatments to pick (until one is picked) and, on the storyboard, the bans the agent guessed.
-pub(crate) fn for_the_person(state: &AgentState, kind: &str) -> bool {
+/// In auto mode the person left those to the agent too.
+pub(crate) fn for_the_person(
+    state: &AgentState,
+    settings: &kino_schema::DashboardSettings,
+    kind: &str,
+) -> bool {
+    if settings.is_auto() {
+        return false;
+    }
     let Some(brief) = state.brief.as_ref() else {
         return false;
     };
@@ -429,7 +433,7 @@ pub(crate) fn settle_waiting(
         }
     } else {
         // Allowed only with the project read (a board freezes it) and nothing theirs to answer.
-        let doc = doc.filter(|_| allowed && !for_the_person(state, &kind))?;
+        let doc = doc.filter(|_| allowed && !for_the_person(state, settings, &kind))?;
         let stored = &mut state.stops[index];
         stored["status"] = json!("allowed");
         stored["allowedBy"] = json!(by);

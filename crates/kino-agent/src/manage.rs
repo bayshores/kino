@@ -151,13 +151,13 @@ pub async fn manage(
                 let mut names: Vec<String> = inside
                     .iter()
                     .take(5)
-                    .map(|p| format!("{} ('{}')", p.id, p.name))
+                    .map(|p| format!("\"{}\"", p.name))
                     .collect();
                 if inside.len() > 5 {
                     names.push(format!("and {} more", inside.len() - 5));
                 }
                 let summary = format!(
-                    "archiving {} project(s) by deleting folder '{}': {}",
+                    "Move {} project(s) to the trash with the folder \"{}\"? {}",
                     inside.len(),
                     folder.name,
                     names.join(", ")

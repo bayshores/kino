@@ -507,6 +507,25 @@ async fn projects_ops_history_settings_pieces_and_agent_bridge() {
         .unwrap();
     assert_eq!(bad_patch.status(), StatusCode::BAD_REQUEST);
 
+    // Auto mode, approvals and limits need the app's key: a program on this Mac cannot loosen them.
+    for patch in [
+        json!({ "mode": "auto" }),
+        json!({ "approvals": { "delete": "allow" } }),
+        json!({ "limits": { "finalRenderFrames": 100_000 } }),
+    ] {
+        let request = Request::builder()
+            .method(Method::PATCH)
+            .uri("/api/settings")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(patch.to_string()))
+            .unwrap();
+        let refused = app.clone().oneshot(request).await.unwrap();
+        assert!(refused.status().is_client_error(), "{patch}");
+    }
+    let request = Request::builder().uri("/api/settings").body(Body::empty());
+    let kept = read_json(app.clone().oneshot(request.unwrap()).await.unwrap()).await;
+    assert_eq!(kept["settings"]["mode"], "ask");
+
     // Create project
     let created = app
         .clone()
@@ -1811,4 +1830,60 @@ async fn an_op_that_follows_a_sound_is_baked_from_its_measured_level() {
     let rate = levels["rate"].as_f64().expect("baked levels");
     let level = |t: f64| levels["values"][(t * rate) as usize].as_f64().unwrap();
     assert!(level(0.5) < 0.1 && level(1.5) > 0.9, "{levels}");
+}
+
+/// The app reads what waits and what is wrong, with a picture of the spot; an agent cannot say it
+/// is the app.
+#[tokio::test]
+async fn attention_lists_warnings_with_a_picture_and_the_wire_cannot_be_the_person() {
+    let (_dir, service) = temp_service();
+    let doc = kino_schema::create_document();
+    let created = service.store().create_project(doc, None).await.unwrap();
+    let pid = created.document.id.clone();
+    let text = json!({ "op": "add_layer", "layerType": "text", "name": "Words",
+        "properties": { "text": "Lorem ipsum", "x": 200, "y": 200 } });
+    let ops = json!({ "project": pid, "ops": [text] });
+    let direct = kino_agent::CallerContext::for_channel("test");
+    let added = service.call(kino_agent::ToolVerb::Edit, ops, direct).await;
+    assert!(added.unwrap().ok);
+    let held = service.dashboard_state().set_hold(true, "lunch").await;
+    held.unwrap();
+    let app = build_router(service.clone(), loopback_config(None));
+    let get = async |uri: String| {
+        let asked = Request::builder().uri(uri).body(Body::empty()).unwrap();
+        app.clone().oneshot(asked).await.unwrap()
+    };
+    let now = read_json(get(format!("/api/dashboard/attention?project={pid}")).await).await;
+    assert_eq!(now["waiting"][0]["kind"], "hold");
+    let warnings = now["warnings"].as_array().unwrap();
+    let found = warnings.iter().find(|w| w["rule"] == "placeholder_text");
+    let found = found.unwrap_or_else(|| panic!("{now}"));
+    assert_eq!(
+        (&found["level"], &found["waitingFor"]),
+        (&json!("broken"), &json!("agent"))
+    );
+    let id = found["id"].as_str().unwrap().replace(' ', "%20");
+    let picture = get(format!(
+        "/api/dashboard/attention/picture?project={pid}&id={id}"
+    ))
+    .await;
+    assert_eq!(picture.status(), StatusCode::OK);
+    assert_eq!(picture.headers()[header::CONTENT_TYPE], "image/jpeg");
+    assert!(read_bytes(picture).await.starts_with(&[0xff, 0xd8]));
+    let gone = get(format!(
+        "/api/dashboard/attention/picture?project={pid}&id=x@y@0"
+    ))
+    .await;
+    assert_eq!(gone.status(), StatusCode::NOT_FOUND);
+
+    let sent = Request::builder()
+        .method(Method::POST)
+        .uri("/api/agent/notes")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("x-kino-channel", "desktop")
+        .body(Body::from(json!({ "action": "unhold" }).to_string()))
+        .unwrap();
+    let refused = read_json(app.clone().oneshot(sent).await.unwrap()).await;
+    assert!(refused.to_string().contains("yours"), "{refused}");
+    assert!(service.dashboard_state().hold().on);
 }

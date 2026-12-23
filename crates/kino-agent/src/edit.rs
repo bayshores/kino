@@ -267,6 +267,25 @@ fn check_retry_entry(
     Ok(())
 }
 
+/// A new text layer sent without a width: `fit_new_text` measures it, which takes the fonts.
+fn needs_text_size(op: &Value) -> bool {
+    let sent = |key: &str| !op["properties"][key].is_null();
+    op["type"] == "add_layer" && op["layerType"] == "text" && !sent("width") && !sent("textResize")
+}
+
+/// The whole edit sent again beside its retry code: `ops` adds a layer the refused edit adds too.
+/// Taken as extra ops, every layer would be made twice.
+fn sent_whole_again(saved: &[Value], extra: &[Value]) -> bool {
+    let added = |ops: &[Value]| -> Vec<String> {
+        ops.iter()
+            .filter(|op| op["op"] == "add_layer" || op["type"] == "add_layer")
+            .filter_map(|op| op["name"].as_str().map(str::to_string))
+            .collect()
+    };
+    let before = added(saved);
+    added(extra).iter().any(|name| before.contains(name))
+}
+
 /// Apply `retry`'s `fix` to the saved ops. Op numbers count from 0, as in "Operation N".
 /// A whole op (it has `op` or `type`) replaces the op, a list replaces it with those ops, other
 /// fields change the op's own fields (null removes one), null drops the op, and a number past
@@ -1424,6 +1443,18 @@ pub(crate) async fn apply_agent_ops_all(
                     continue;
                 }
                 applied
+            } else if needs_text_size(op) {
+                // New text gets a box of its words' size, so what is placed by it clears it.
+                let fonts = font_registry.get_or_insert_with(|| {
+                    let mut fonts = svc.base_fonts();
+                    StageMedia::new(svc.media()).register_fonts(&mut fonts, &working_doc);
+                    fonts
+                });
+                let context = OperationContext {
+                    fonts: Some(fonts),
+                    ..Default::default()
+                };
+                apply_operations(&working_doc, std::slice::from_ref(op), &context)
             } else {
                 apply_operations(&working_doc, std::slice::from_ref(op), &op_ctx)
             };
@@ -1665,7 +1696,12 @@ pub async fn handle_edit(
                     .into_iter()
                     .collect(),
             };
-            let (fixed, summary) = apply_fix(&saved, input.get("fix"), extra, &key)?;
+            let (fixed, summary) = if sent_whole_again(&saved, &extra) {
+                let said = format!("{key}: took ops as the whole edit sent again, without fix");
+                (extra, said)
+            } else {
+                apply_fix(&saved, input.get("fix"), extra, &key)?
+            };
             if let Some(base) = merged.as_object_mut() {
                 for stale in ["operations", "op", "type"] {
                     base.remove(stale);
@@ -1959,6 +1995,32 @@ pub async fn handle_edit(
         },
     ));
 
+    // Only layers the edit placed itself: a recipe's are tuned already.
+    let placed: Vec<String> = translated
+        .operations
+        .iter()
+        .filter(|op| {
+            matches!(
+                op["type"].as_str(),
+                Some("add_layer" | "update_layer" | "update_layers" | "place")
+            )
+        })
+        .flat_map(|op| {
+            let named = referenced_ids(op).into_iter().map(str::to_string);
+            named.chain(created_ids(op)).collect::<Vec<_>>()
+        })
+        .collect();
+    block_notes.extend(crate::snap::near_misses(
+        &entry.document,
+        &working_doc,
+        &placed,
+        || {
+            let mut fonts = svc.base_fonts();
+            StageMedia::new(svc.media()).register_fonts(&mut fonts, &working_doc);
+            fonts
+        },
+    ));
+
     if let Some(note) = retry_note {
         block_notes.insert(0, note);
     }
@@ -1980,6 +2042,14 @@ pub async fn handle_edit(
     let unbuilt = |after: &kino_schema::Document| {
         crate::order::refuse_unbuilt(&state, &settings, caller, &entry.document, after, &picture)
     };
+    block_notes.extend(crate::order::order_reminder(
+        &state,
+        &settings,
+        caller,
+        &entry.document,
+        &working_doc,
+        &picture,
+    ));
     if let Some(work) = footage.as_ref().filter(|w| !dry_run && !w.skip_finish) {
         if let Some(refused) = unbuilt(&working_doc) {
             return Ok(refused);
@@ -2053,7 +2123,7 @@ pub async fn handle_edit(
             .collect();
         let more = names.len().saturating_sub(8);
         let summary = format!(
-            "deleting {} scene{} in {project_id}: {}{}",
+            "Delete {} scene{}? {}{}",
             removed.len(),
             if removed.len() == 1 { "" } else { "s" },
             names.iter().take(8).cloned().collect::<Vec<_>>().join(", "),
@@ -2556,6 +2626,11 @@ fn compute_check_delta(
         })
         .collect();
 
+    let name_of = |id: &str| {
+        let all = after_doc.scenes.iter().flat_map(|s| &s.layers);
+        let layer = all.into_iter().find(|l| l.id == id);
+        layer.map_or_else(|| id.to_string(), |l| l.name.clone())
+    };
     let new_count = new_blocking.len();
     let top: Vec<Value> = new_blocking.into_iter().take(3).collect();
     let summary = if new_count > 0 {
@@ -2565,7 +2640,7 @@ fn compute_check_delta(
                 format!(
                     "{} ({})",
                     f["code"].as_str().unwrap_or("finding"),
-                    f["target"].as_str().unwrap_or("")
+                    name_of(f["target"].as_str().unwrap_or(""))
                 )
             })
             .collect();

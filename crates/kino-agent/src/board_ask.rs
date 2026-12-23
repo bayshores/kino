@@ -1879,7 +1879,15 @@ pub(crate) fn checkpoint_step(
         }
         return Ok(other_waits(round));
     }
-    board_checkpoint(state, doc, rev, work, given, &facts, (allowed, by))
+    board_checkpoint(
+        state,
+        doc,
+        rev,
+        work,
+        given,
+        &facts,
+        (settings, allowed, by),
+    )
 }
 
 fn board_checkpoint(
@@ -1889,7 +1897,7 @@ fn board_checkpoint(
     work: &str,
     given: &Given,
     facts: &Facts,
-    (allowed, by): (bool, &str),
+    (settings, allowed, by): (&DashboardSettings, bool, &str),
 ) -> Result<Stepped, Refusal> {
     let Some(board) = doc.board.as_ref() else {
         return Err(Refusal::new(
@@ -2021,7 +2029,7 @@ fn board_checkpoint(
     let id = format!("C{}", state.next_stop.max(1));
     let at = now_iso();
     let client = given.client.map_or(Value::Null, |client| json!(client));
-    if allowed && !crate::stops::for_the_person(state, "board") {
+    if allowed && !crate::stops::for_the_person(state, settings, "board") {
         state.next_stop = state.next_stop.max(1) + 1;
         state.stops.push(json!({
             "id": id, "kind": "board", "status": "allowed", "question": "", "askedAt": at,
