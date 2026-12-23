@@ -30,20 +30,42 @@ RECORD = "scripts/code-health.json"
 SECTIONS = ("files", "functions", "copies", "unused", "banned")
 
 RENAME, OWN_FINDER, DEAD_CODE = "fs_rename", "own_project_or_scene_finder", "allow_dead_code"
+HEX_COLOR = "own_hex_color_reader"
+SHARED_COUNT = "shared_counter_in_tests"
+TEST_MARK = re.compile(r"#\[(?:\w+::)?test\b")
 BANNED = {
     RENAME: (
-        re.compile(r"\bfs::rename\b"),
+        # Called by its path, or imported in a group: use std::fs::{self, rename}.
+        re.compile(r"\bfs::rename\b|\bfs::\{[^;]*\brename\b[^;]*;"),
         "writes files with its own fs::rename. To save a file, call kino_store's write_atomic or "
         "write_atomic_fast (crates/kino-store/src/atomic.rs): it is safe when two saves run at once.",
     ),
     OWN_FINDER: (
-        re.compile(r"^ *(?:async )?fn (?:resolve_project_id|select_scene)\b", re.M),
-        "has its own private resolve_project_id or select_scene. Delete it and call the shared "
-        "one in kino-agent, so that every tool finds the same project and scene.",
+        re.compile(
+            r"^ *(?:pub(?:\([^)]*\))? )?(?:async )?fn "
+            r"(?:resolve_project_id|resolve_call_project|resolve_target_project|select_scene)\b",
+            re.M,
+        ),
+        "has its own function that finds the project or the scene of a call. Delete it and use "
+        "crates/kino-agent/src/call_target.rs, so that every tool finds the same project and scene.",
     ),
     DEAD_CODE: (
         re.compile(r"\b(?:allow|expect)\([^)]*\bdead_code\b"),
         "hides unused code with allow(dead_code). Delete the unused code and the allow line.",
+    ),
+    HEX_COLOR: (
+        re.compile(
+            r"\bu8::from_str_radix\b"
+            r"|\b[iu]\d+::from_str_radix\(\s*&?\s*(?:hex|color|digits|rgba?)\b"
+        ),
+        "reads a hex color by itself. Call kino_schema::color::hex_rgba (or hex_byte for one byte): "
+        "it reads #rgb, #rgba, #rrggbb and #rrggbbaa the same way everywhere.",
+    ),
+    SHARED_COUNT: (
+        re.compile(r"\bglobal_perf_counters\(\)"),
+        "reads the counter of the whole program in a file with several tests. Tests run at the same "
+        "moment, so another one changes the number and this one fails now and then. Read "
+        "store.counters() or agent_state.counters(), or give the test a file of its own.",
     ),
 }
 
@@ -191,11 +213,12 @@ def measure(root):
         for rule, (pattern, _) in BANNED.items():
             if rule == RENAME and path == "crates/kino-store/src/atomic.rs":
                 continue
-            # A test may move a file on purpose.
-            hits = sum(
-                not (rule == RENAME and source.in_test(hit.start()))
-                for hit in pattern.finditer(source.code)
-            )
+            # A test may move a file on purpose, or read the color it checks by itself.
+            places = [source.in_test(hit.start()) for hit in pattern.finditer(source.code)]
+            if rule == SHARED_COUNT:
+                hits = places.count(True) if len(TEST_MARK.findall(source.code)) > 1 else 0
+            else:
+                hits = len(places) - (places.count(True) if rule in (RENAME, HEX_COLOR) else 0)
             if hits:
                 now["banned"][f"{rule} {path}"] = hits
         if source.is_test:
@@ -511,10 +534,27 @@ def self_test():
 
     rename = "fn save() {\n    std::fs::rename(a, b);\n}\n"
     expect("a hand-written file save is caught", caught({"a.rs": rename}, "banned"))
+    grouped = "use std::{\n    fs::{self, File, rename},\n    io,\n};\nfn save() {\n    rename(a, b);\n}\n"
+    expect("a rename from a grouped import is caught", caught({"a.rs": grouped}, "banned"))
+    alone = "use std::fs::{self, File};\nfn save() {\n    names.rename(a);\n}\n"
+    expect("another function called rename passes", not problems_of({"a.rs": alone})[1])
     finder = "fn select_scene() {}\n"
     expect("a private select_scene is caught", caught({"a.rs": finder}, "banned"))
-    expect("the shared select_scene passes", not problems_of({"a.rs": "pub(crate) " + finder})[1])
+    expect("a pub(crate) select_scene is caught", caught({"a.rs": "pub(crate) " + finder}, "banned"))
+    shared = "pub(crate) fn call_project() {}\npub(crate) fn call_scene() {}\n"
+    expect("the shared finders pass", not problems_of({"a.rs": shared})[1])
     expect("allow(dead_code) is caught", caught({"a.rs": "#[allow(dead_code)]\nfn a() {}\n"}, "banned"))
+
+    red = "fn red(text: &str) {\n    u8::from_str_radix(&text[1..3], 16);\n}\n"
+    expect("a private hex color reader is caught", caught({"a.rs": red}, "banned"))
+    whole = "fn rgb(hex: &str) {\n    u32::from_str_radix(hex, 16);\n}\n"
+    expect("a hex color read as one number is caught", caught({"a.rs": whole}, "banned"))
+    shared = "fn red(text: &str) {\n    hex_rgba(text);\n    u64::from_str_radix(&key[..16], 16);\n}\n"
+    expect("the shared color reader and other hex numbers pass", not problems_of({"a.rs": shared})[1])
+    counting = "#[test]\nfn a() {\n    global_perf_counters().snapshot();\n}\n"
+    two = test_module % (counting + "#[tokio::test]\nasync fn b() {}\n")
+    expect("a shared counter beside other tests is caught", caught({"a.rs": two}, "banned"))
+    expect("a shared counter in a test alone passes", not problems_of({"a.rs": test_module % counting})[1])
 
     path = "crates/demo/src/a.rs"
     now, _ = problems_of({"a.rs": long_file})

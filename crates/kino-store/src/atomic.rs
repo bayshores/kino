@@ -490,15 +490,13 @@ mod tests {
         "kino-agent/src/local_models.rs",
         "kino-agent/src/look.rs",
         "kino-agent/src/ref_fetch.rs",
+        // The strips folder of a reference, renamed into place whole.
+        "kino-agent/src/references.rs",
         "kino-agent/src/render.rs",
         "kino-agent/src/setup.rs",
         "kino-agent/src/soundtrack_finder.rs",
         "kino-agent/src/transcripts.rs",
         "kino-agent/src/voice_cache.rs",
-        // Saves by hand still to be replaced (#238).
-        "kino-agent/src/check_facts.rs",
-        "kino-agent/src/references.rs",
-        "kino-agent/src/sound_library.rs",
     ];
 
     #[test]

@@ -5,6 +5,7 @@ use kino_ml::catalogs::{MusicTrackEntry, SoundEffectEntry};
 use serde_json::{Value, json};
 
 use crate::AgentService;
+use crate::call_target::{call_scene, need_project, worked_on_scene};
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
 const MUSIC_PER_PAGE: usize = 12;
@@ -306,22 +307,17 @@ pub(crate) async fn topic_actions(
     input: &Value,
     caller: &CallerContext,
 ) -> Result<ToolResponse, AgentError> {
-    let id = crate::service::resolve_call_project(svc, input, caller).ok_or_else(|| {
-        AgentError::InvalidInput("Open a project first: status lists them.".into())
-    })?;
+    let id = need_project(svc, input, caller)?;
     let entry = svc
         .store()
         .get_project_readonly(&id)
         .await?
         .ok_or_else(|| AgentError::NotFound(format!("Project \"{id}\" not found.")))?;
-    let wanted = input.get("scene").and_then(Value::as_str);
-    let scene = entry
-        .document
-        .scenes
-        .iter()
-        .filter(|s| !s.is_component)
-        .find(|s| wanted.is_none_or(|w| s.id == w || s.name == w))
-        .ok_or_else(|| AgentError::NotFound("That scene was not found.".into()))?;
+    let doc = &entry.document;
+    let state = svc.agent_state().read(&id).await?;
+    let codes = crate::refs::assign_codes(&state.codes, doc, &Default::default());
+    // place_sounds without a scene goes to the scene the agent works on: these are its actions.
+    let scene = call_scene(doc, &codes, input, worked_on_scene(doc, &state))?;
     let actions = crate::place_sounds::scene_sound_actions(svc, &entry.document, scene);
     let items: Vec<Value> = actions
         .iter()

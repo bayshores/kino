@@ -200,7 +200,6 @@ mod tests {
         use crate::types::{CallerContext, ServiceConfig, ToolVerb};
         use base64::Engine;
 
-        let _perf = crate::tests::perf_gate().read().await;
         let dir = std::env::temp_dir().join(format!("kino-model-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         let svc =

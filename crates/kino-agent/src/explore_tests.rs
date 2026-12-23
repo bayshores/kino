@@ -132,7 +132,6 @@ fn no_gpu() -> bool {
 /// a later video told when it uses that program again.
 #[tokio::test]
 async fn programs_are_tried_off_the_document_picked_and_remembered() {
-    let _perf = crate::tests::perf_gate().read().await;
     if no_gpu() {
         return;
     }
@@ -354,7 +353,6 @@ async fn twelve_programs_on_one_sheet() {
 /// kino writes the programs itself: new ones on every call, then more from the ones picked out.
 #[tokio::test]
 async fn programs_grow_new_each_time_and_from_tries_that_were_kept() {
-    let _perf = crate::tests::perf_gate().read().await;
     if no_gpu() {
         return;
     }
@@ -409,7 +407,6 @@ async fn programs_grow_new_each_time_and_from_tries_that_were_kept() {
 /// solids, the same look again finds others, and `shoot` cuts between spots of both sheets.
 #[tokio::test]
 async fn a_sheet_of_camera_spots_is_filmed_by_shoot() {
-    let _perf = crate::tests::perf_gate().read().await;
     if no_gpu() {
         return;
     }

@@ -139,7 +139,7 @@ pub(super) fn page_key_of(state: &AppState) -> (AppScreen, bool) {
 /// as a new message, fades in by itself.
 #[derive(Clone, PartialEq)]
 pub(super) struct Look {
-    flags: [bool; 11],
+    flags: [bool; 10],
     screen: AppScreen,
     mode: StageMode,
     tab: DrawerTab,
@@ -152,7 +152,6 @@ impl Look {
         Self {
             flags: [
                 state.drawer_open,
-                state.drawer_idle_rail && !state.drawer_pinned,
                 state.timeline_open,
                 state.timeline_ready(),
                 super::film::film_grown(state),
@@ -399,8 +398,7 @@ impl KinoWorkspaceView {
 
         // The panels take their places at once, so the picture flies to where the stage stays.
         if is_editor(page) {
-            let rail = self.state.drawer_idle_rail && !self.state.drawer_pinned;
-            self.last_drawer_state = (self.state.drawer_open, rail);
+            self.last_drawer_open = self.state.drawer_open;
             self.drawer_width_anim.snap(0.0);
             self.last_timeline_open = self.state.timeline_open;
             self.timeline_height_anim.snap(0.0);

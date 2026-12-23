@@ -11,28 +11,6 @@ use kino_schema::{Document, Scene};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-/// All high-level block operation types: [`expand_block_op`] expands them, except
-/// `compose_footage`, which `crate::footage_compose` applies, and the layout ops (`align`,
-/// `distribute`, `stack`, `fit`), which `crate::layout_ops` applies.
-pub const BLOCK_OP_TYPES: &[&str] = &[
-    "compose_footage",
-    "deal_deck",
-    "place",
-    "align",
-    "distribute",
-    "stack",
-    "fit",
-    "doodle",
-    "splatter",
-    "hatch",
-    "pen",
-];
-
-/// Return true if `op_type` is a high-level block operation expanded by `blocks_bridge`.
-pub fn is_block_op(op_type: &str) -> bool {
-    BLOCK_OP_TYPES.contains(&op_type)
-}
-
 /// Output produced by expanding one high-level block op into canonical `kino_ops` operations.
 #[derive(Debug, Clone)]
 pub struct BlockExpansion {

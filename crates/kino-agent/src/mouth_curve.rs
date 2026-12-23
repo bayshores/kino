@@ -23,6 +23,7 @@ use std::process::Stdio;
 
 use kino_audio_plan::lip_sync::{ClipFrames, open_shares};
 use kino_platform::helpers::{CutoutEnginesInfo, MeasureHelper, MeasureJobs};
+use kino_schema::color::hex_byte;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -170,12 +171,7 @@ impl MouthCurve {
             .map(|text| {
                 text.as_bytes()
                     .chunks(2)
-                    .map(|cell| {
-                        std::str::from_utf8(cell)
-                            .ok()
-                            .and_then(|hex| u8::from_str_radix(hex, 16).ok())
-                            .map_or(-1.0, |v| f32::from(v) / 255.0)
-                    })
+                    .map(|cell| hex_byte(cell).map_or(-1.0, |v| f32::from(v) / 255.0))
                     .collect()
             })
             .collect();

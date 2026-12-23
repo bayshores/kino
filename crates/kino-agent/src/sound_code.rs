@@ -1329,7 +1329,6 @@ mod tests {
             eprintln!("skipped: this build has no kino-script-host");
             return;
         }
-        let _perf = crate::tests::perf_gate().read().await;
         let dir = std::env::temp_dir().join(format!("kino-made-{}", uuid::Uuid::new_v4()));
         let mut config = ServiceConfig::new(&dir);
         config.no_outside = true;

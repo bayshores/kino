@@ -1,16 +1,16 @@
-//! `kino-server`: Axum 0.8 HTTP, WebSocket, and SSE server exposing the agent verbs,
-//! dashboard API, Stage Themes, media/render/look streaming, `runtime.json` discovery,
-//! and the embedded slim Share-Link Web Viewer.
+//! `kino-server`: Axum 0.8 HTTP, WebSocket, and SSE server exposing the agent verbs, media,
+//! share links (projects, comments, live room, embedded web viewer), the snapshot and stream
+//! `kino watch` reads, and `runtime.json` discovery.
 
 pub mod auth;
 pub mod routes;
 pub mod runtime;
+mod serve_file;
 pub mod sse;
 pub mod stage_themes;
 pub mod viewer;
 pub mod ws;
 
-use std::future::Future;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -22,7 +22,6 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::net::TcpListener;
 
-use crate::auth::OwnerSessions;
 use crate::routes::build_api_router;
 use crate::runtime::{RuntimeFileGuard, RuntimeRecord, runtime_file_path};
 use crate::sse::{DEFAULT_KEEPALIVE_INTERVAL, SseHub};
@@ -73,7 +72,6 @@ impl Default for ServerOptions {
 pub struct ServerState {
     pub service: Arc<AgentService>,
     pub config: ServerConfig,
-    pub owner_sessions: OwnerSessions,
     pub sse: Arc<SseHub>,
     pub ws: Arc<CollaborationHub>,
     pub stage_themes: Arc<StageThemeManager>,
@@ -101,12 +99,12 @@ impl ServerState {
 
         if tokio::runtime::Handle::try_current().is_ok() {
             sse.bridge_agent_events(&service);
+            ws.spawn_sweeper(&service);
         }
 
         Self {
             service,
             config,
-            owner_sessions: OwnerSessions::new(),
             sse,
             ws,
             stage_themes,
@@ -185,64 +183,6 @@ impl Drop for RunningServer {
     }
 }
 
-/// Bind `config.bind_addr`, write `runtime.json` (when enabled and loopback), and run
-/// the Axum server until `shutdown` resolves.
-pub async fn serve_with_shutdown<F>(
-    service: Arc<AgentService>,
-    config: ServerConfig,
-    options: ServerOptions,
-    shutdown: F,
-) -> Result<(), ServerError>
-where
-    F: Future<Output = ()> + Send + 'static,
-{
-    if !auth::is_local_mode(config.bind_addr, config.cors_origin.as_deref())
-        && config.token.as_deref().unwrap_or("").is_empty()
-    {
-        return Err(ServerError::Other(
-            "Set an owner token before serving kino beyond localhost.".to_string(),
-        ));
-    }
-
-    let listener = TcpListener::bind(config.bind_addr).await?;
-    let actual_addr = listener.local_addr()?;
-
-    let mut effective_config = config.clone();
-    effective_config.bind_addr = actual_addr;
-
-    let mut runtime_guard = if options.write_runtime_json && actual_addr.ip().is_loopback() {
-        let token = effective_config
-            .token
-            .clone()
-            .filter(|t| !t.is_empty())
-            .unwrap_or_else(runtime::generate_owner_token);
-        effective_config.token = Some(token.clone());
-        let record = RuntimeRecord::for_current_process(actual_addr.port(), token);
-        let path = runtime_file_path(&service.config().data_dir);
-        Some(RuntimeFileGuard::write(path, &record)?)
-    } else {
-        None
-    };
-
-    let (router, state) = build_router_with_state(service, effective_config, options);
-    let sweeper = state.ws.spawn_expiry_sweeper();
-    let sse_for_shutdown = Arc::clone(&state.sse);
-
-    let result = axum::serve(listener, router)
-        .with_graceful_shutdown(async move {
-            shutdown.await;
-            sse_for_shutdown.shutdown();
-        })
-        .await
-        .map_err(ServerError::Io);
-
-    sweeper.abort();
-    if let Some(ref mut guard) = runtime_guard {
-        guard.cleanup();
-    }
-    result
-}
-
 /// Spawn a live server on `config.bind_addr` (commonly `127.0.0.1:0` in tests) and return a
 /// [`RunningServer`] handle immediately once bound and ready.
 pub async fn spawn_server(
@@ -280,7 +220,6 @@ pub async fn spawn_server(
 
     let runtime_path = runtime_guard.as_ref().map(|g| g.path().to_path_buf());
     let (router, state) = build_router_with_state(service, effective_config, options);
-    let sweeper = state.ws.spawn_expiry_sweeper();
     let sse_for_shutdown = Arc::clone(&state.sse);
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
 
@@ -292,7 +231,6 @@ pub async fn spawn_server(
             })
             .await
             .map_err(ServerError::Io);
-        sweeper.abort();
         if let Some(ref mut guard) = runtime_guard {
             guard.cleanup();
         }

@@ -6,8 +6,8 @@ use super::values::{
 };
 use crate::BlocksError;
 use crate::formats::RectBox;
-use kino_schema::LayerType;
-use kino_text::{FontRegistry, FontSpec, TextCase, TextLayoutInput, TextResize, layout_text};
+use kino_schema::{Layer, LayerType};
+use kino_text::{FontRegistry, TextLayoutInput, TextResize, layout_text};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -261,34 +261,15 @@ impl<'a> TextSpec<'a> {
     }
 }
 
-fn layout_input(layer: &Object) -> TextLayoutInput {
-    let source = layer.string("fontSource");
-    TextLayoutInput {
-        text: layer.string("text").to_string(),
-        font: FontSpec {
-            family: layer.string("fontFamily").to_string(),
-            source: (!source.is_empty()).then(|| source.to_string()),
-            weight: layer.number("fontWeight") as _,
-            style: if layer.string("fontStyle") == "italic" {
-                kino_text::FontStyle::Italic
-            } else {
-                kino_text::FontStyle::Normal
-            },
-            ..Default::default()
-        },
-        font_size: layer.number("fontSize"),
-        width: layer.number("width"),
-        height: layer.number("height"),
-        letter_spacing: layer.number("letterSpacing"),
-        line_height: Some(layer.number("lineHeight")),
+/// What measuring a text layer needs: the same reading of its fields as drawing it, as tall as
+/// its lines.
+pub(crate) fn layout_input(layer: &Object) -> Result<TextLayoutInput, BlocksError> {
+    let layer: Layer = serde_json::from_value(Value::Object(layer.clone()))
+        .map_err(|error| BlocksError::InvalidInput(error.to_string()))?;
+    Ok(TextLayoutInput {
         text_resize: TextResize::Height,
-        text_case: if layer.string("textCase") == "upper" {
-            TextCase::Upper
-        } else {
-            TextCase::None
-        },
-        ..Default::default()
-    }
+        ..kino_anim::layer_to_text_style(&layer)
+    })
 }
 
 /// How a text came out at one size and width.
@@ -413,7 +394,7 @@ pub(crate) fn text_layer(ctx: &Context, spec: TextSpec) -> Result<Object, Blocks
     );
     let area = spec.area;
     let mut fitter = Fitter {
-        input: layout_input(&layer),
+        input: layout_input(&layer)?,
         fonts: ctx.fonts,
         area,
         max_lines: spec.max_lines,
@@ -600,7 +581,7 @@ fn balanced(
 
 /// The widest line of a text layer, in pixels.
 pub(crate) fn text_width(ctx: &Context, layer: &Object) -> Result<f64, BlocksError> {
-    Ok(measure(&layout_input(layer), ctx.fonts)?.2.ceil())
+    Ok(measure(&layout_input(layer)?, ctx.fonts)?.2.ceil())
 }
 
 /// One layer of a `column`, with the space above it (the column's gap when left out).

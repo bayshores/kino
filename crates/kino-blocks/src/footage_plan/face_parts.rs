@@ -8,6 +8,8 @@ use serde_json::{Value, json};
 use super::layout::box_entry;
 use super::order;
 
+/// `FACE_PARTS`: what `on` may name.
+pub const FACE_PARTS: [&str; 5] = ["mouth", "eyes", "between-eyes", "face", "above-head"];
 /// `FACE_REACH`: a mark or a measured face counts this many file seconds away.
 pub const FACE_REACH: f64 = 0.5;
 /// `FACE_AREA`: a face counts when it is at least this share of the frame.

@@ -1185,4 +1185,54 @@ mod tests {
         );
         assert!((flash.start - 1.88).abs() < 1e-3);
     }
+
+    /// `kit::effect` panics on a setting the look's effect does not have.
+    #[test]
+    fn a_hit_gives_each_particle_look_only_the_settings_it_has() {
+        let scene = two_shot_scene();
+        let frame = Frame {
+            width: scene.width,
+            height: scene.height,
+        };
+        let style = style_with("crisp", None, frame, None, None).unwrap();
+        let fonts = FontRegistry::new();
+        let no_media = |name: &str| Err(BlocksError::Recipe(format!("no picture named {name}")));
+        let face = json!({ "t": 1.0, "faces": [[0.5, 0.2, 0.2, 0.3]] });
+        let facts = Facts {
+            subjects: [("shot-a".to_string(), vec![face])].into_iter().collect(),
+            cue: Some(json!({ "at": 1, "cues": [], "events": [] })),
+            ..Default::default()
+        };
+        for look in ["sparks", "dust", "embers", "snow", "bokeh"] {
+            let fields = json!({ "layer": "shot-a", "kind": "hit", "parts": ["particles"], "particles": look });
+            let sheet = sheet_named("impact-accent").unwrap();
+            let made = run_named(
+                "impact-accent",
+                &MoveOptions {
+                    id: "hit",
+                    input: &read_input(sheet, &object(fields)).unwrap(),
+                    scene: &scene,
+                    style: &style,
+                    fonts: &fonts,
+                    start: 1.0,
+                    align: Align::Start,
+                    dur: None,
+                    media: &no_media,
+                    logo: None,
+                    reduced: false,
+                    seed: 1.0,
+                    brand_fonts: false,
+                    fps: 30.0,
+                    facts: &facts,
+                },
+            )
+            .unwrap();
+            let layers = made
+                .added
+                .iter()
+                .map(|(layer, _)| json!(layer["animations"]));
+            let drawn = layers.filter(|list| list.to_string().contains(&format!("\"{look}\"")));
+            assert_eq!(drawn.count(), 1, "{look}");
+        }
+    }
 }

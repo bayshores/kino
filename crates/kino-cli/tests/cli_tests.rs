@@ -1052,6 +1052,18 @@ async fn watch_sse_parser_batcher_tailing_and_pending() {
     );
     assert_eq!(act, "[10:15:30] launch edit rev 5 : updated title");
 
+    // A note the person adds in the app reads as a new note; an agent's own note does not.
+    let added = |from: &str| {
+        let note = json!({ "id": "N3", "text": "Slower", "status": "open", "from": from });
+        let event = json!({ "type": "note_added", "projectId": "demo", "note": note });
+        format_activity_line(&event, false)
+    };
+    assert_eq!(
+        added("you"),
+        batch_line("demo", &[json!({ "id": "N3", "text": "Slower" })])
+    );
+    assert_eq!(added("agent"), "demo note_added");
+
     // Tail `.events.jsonl` in a temporary data_dir until shutdown.
     let tmp = TempDir::new("watch-tail");
     let projects_dir = tmp.path().join("agent").join("projects");
@@ -1086,10 +1098,17 @@ async fn watch_sse_parser_batcher_tailing_and_pending() {
     let store = AgentStateStore::new(tmp.path());
     store
         .update("demo", |state| {
+            // An old file's word for unread, what the app writes, and an agent's own note.
             state.notes.push(json!({
                 "id": "N7",
                 "text": "Fix contrast",
                 "status": "new"
+            }));
+            state.notes.push(json!({
+                "id": "N8", "text": "Slower", "status": "open", "author": "You"
+            }));
+            state.notes.push(json!({
+                "id": "N9", "text": "I will try a zoom", "status": "open", "author": "You", "from": "agent"
             }));
         })
         .await
@@ -1106,8 +1125,8 @@ async fn watch_sse_parser_batcher_tailing_and_pending() {
     .unwrap()
     .expect("expected pending notes");
     assert_eq!(pending.0, "demo");
-    assert_eq!(pending.1.len(), 1);
-    assert_eq!(pending.1[0]["id"], "N7");
+    let ids: Vec<_> = pending.1.iter().map(|note| &note["id"]).collect();
+    assert_eq!(ids, ["N7", "N8"]);
 }
 
 #[test]

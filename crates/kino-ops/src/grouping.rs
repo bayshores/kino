@@ -475,13 +475,7 @@ fn paint_is_visible(paint: &Paint) -> bool {
             if value == "none" || value == "transparent" {
                 return false;
             }
-            if value.starts_with('#') && value.len() == 5 {
-                return value.as_bytes()[4] != b'0';
-            }
-            if value.starts_with('#') && value.len() == 9 {
-                return u8::from_str_radix(&value[7..9], 16).unwrap_or(255) > 0;
-            }
-            true
+            kino_schema::color::hex_rgba(&value).is_none_or(|[.., alpha]| alpha > 0)
         }
         Paint::Gradient(g) => g
             .stops

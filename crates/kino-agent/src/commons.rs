@@ -796,8 +796,7 @@ pub(crate) fn percent_decoded(text: &str) -> String {
         let hex = bytes
             .get(i + 1..i + 3)
             .filter(|_| bytes[i] == b'%')
-            .and_then(|h| std::str::from_utf8(h).ok())
-            .and_then(|h| u8::from_str_radix(h, 16).ok());
+            .and_then(kino_schema::color::hex_byte);
         match hex {
             Some(byte) => {
                 out.push(byte);

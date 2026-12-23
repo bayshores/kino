@@ -107,7 +107,6 @@ fn a_sketch_is_seen_while_it_plays_and_a_favorite_stands_beside_the_obvious() {
 /// project and saves nothing, they are shown to the person as sketches, and one is built.
 #[tokio::test]
 async fn ideas_are_compared_before_the_plan_then_shown_and_built() {
-    let _perf = crate::tests::perf_gate().read().await;
     if GpuCompositor::new().is_err() {
         eprintln!("skipped: no GPU adapter here");
         return;

@@ -3866,6 +3866,7 @@ dependencies = [
 name = "kino-program"
 version = "0.2.2"
 dependencies = [
+ "kino-schema",
  "naga",
  "thiserror 2.0.21",
 ]
@@ -3934,7 +3935,6 @@ name = "kino-server"
 version = "0.2.2"
 dependencies = [
  "axum",
- "base64 0.23.1",
  "chrono",
  "futures-util",
  "http-body-util",
@@ -3943,7 +3943,6 @@ dependencies = [
  "kino-render-gpu",
  "kino-schema",
  "kino-store",
- "lru",
  "mime_guess",
  "png",
  "regex-lite",

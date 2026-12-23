@@ -71,7 +71,12 @@ pub fn render_particles_rgba(
     let turbulence = num(params, "turbulence", 20.0);
     let lifetime = num(params, "lifetime", 5.0).max(0.1);
     let opacity = num(params, "opacity", 0.85).clamp(0.0, 1.0);
-    let softness = num(params, "softness", 0.5).clamp(0.0, 1.0);
+    let soft = match effect_key {
+        "rain" => 0.0,
+        "streaks" => 0.3,
+        _ => 0.5,
+    };
+    let softness = num(params, "softness", soft).clamp(0.0, 1.0);
     let flicker = num(params, "flicker", 0.2).clamp(0.0, 1.0);
     let trail = num(params, "trail", 0.0).max(0.0);
     let emitter = string(params, "emitter", "area");

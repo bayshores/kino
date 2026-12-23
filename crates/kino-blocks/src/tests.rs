@@ -601,7 +601,7 @@ fn footage_ops_uses_song_fitted_fades_and_opt_out_sound_design() {
 fn optical_transitions_overlap_and_apply_edge_fill_protection() {
     use crate::scene::build::Media;
     use crate::scene::compose::{ComposeOptions, compose_scene};
-    use crate::scene::style::{contrast_ratio, parse_hex_rgb};
+    use crate::scene::style::contrast_ratio;
     use crate::scene::transitions::TRANSITIONS;
     use kino_text::FontRegistry;
 
@@ -837,11 +837,51 @@ fn optical_transitions_overlap_and_apply_edge_fill_protection() {
     .unwrap();
     assert_eq!(light_scene.background, "#F6F1E7");
     let text_fill = light_scene.style.paint("text");
-    assert!(parse_hex_rgb(text_fill).is_some());
+    assert!(kino_schema::color::hex_rgba(text_fill).is_some());
     assert!(
         contrast_ratio("#F6F1E7", text_fill).unwrap() >= 4.5,
         "text fill {text_fill} must have WCAG >= 4.5 contrast against light bg #F6F1E7"
     );
+}
+
+/// A recipe measures a text with the same reading of its fields as the picture.
+#[test]
+fn a_scene_measures_text_as_it_is_drawn() {
+    use crate::scene::build::layout_input;
+    use crate::scene::values::create_layer;
+
+    let layer = create_layer(
+        kino_schema::LayerType::Text,
+        json!({ "text": "WIDE", "textCase": "lower", "tabularNumbers": true, "letterSpacing": 2 }),
+    );
+    let drawn: kino_schema::Layer =
+        serde_json::from_value(serde_json::Value::Object(layer.clone())).unwrap();
+    let mut drawn = kino_anim::layer_to_text_style(&drawn);
+    drawn.text_resize = kino_text::TextResize::Height;
+    assert_eq!(layout_input(&layer).unwrap(), drawn);
+}
+
+/// `#fff` is white and `#f80` is orange wherever a scene takes a color apart.
+#[test]
+fn a_three_digit_color_reads_like_its_long_form() {
+    use crate::scene::moves::{backdrop, kit, split};
+    use crate::scene::style::contrast_ratio;
+
+    assert_eq!(contrast_ratio("#fff", "#000"), Some(21.0));
+    assert_eq!(kit::contrast("#fff", "#000"), 21.0);
+    assert_eq!(
+        kit::mix("#f80", "#fff", 0.5),
+        kit::mix("#ff8800", "#ffffff", 0.5)
+    );
+    assert_eq!(
+        backdrop::hex_to_hsl("#f80"),
+        backdrop::hex_to_hsl("#ff8800")
+    );
+    let (short, long) = (
+        split::field_tone("#f80", true),
+        split::field_tone("#ff8800", true),
+    );
+    assert_eq!(short["shadowColor"], long["shadowColor"]);
 }
 
 #[test]

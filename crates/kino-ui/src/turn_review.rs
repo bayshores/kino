@@ -115,7 +115,6 @@ pub fn step_review(state: &mut AppState, older: bool) -> Option<f64> {
     state.reviewed_turn = next.clone();
     if state.reviewed_turn.is_some() {
         state.drawer_open = true;
-        state.drawer_idle_rail = false;
         state.drawer_tab = DrawerTab::Activity;
     }
     refresh_marks(state);

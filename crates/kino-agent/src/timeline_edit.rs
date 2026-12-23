@@ -1431,7 +1431,6 @@ mod tests {
 
     #[tokio::test]
     async fn commit_timeline_edit_supports_history_undo_and_redo() {
-        let _perf = crate::tests::perf_gate().read().await;
         let dir = std::env::temp_dir().join(format!(
             "kino-timeline-edit-test-{}-{}",
             std::process::id(),

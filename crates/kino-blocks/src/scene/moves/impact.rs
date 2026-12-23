@@ -15,7 +15,7 @@ use super::motives::{Accent, Found, Measured, Motive, Reason};
 use super::runner::{Behavior, Ctx, Finish, Place, refuse};
 use crate::BlocksError;
 use crate::scene::values::{Fields, Object, create_layer, object, round, round_to, whole};
-use kino_anim::easing_at_or_linear;
+use kino_anim::{easing_at_or_linear, effect_definition};
 use kino_schema::{EasingSpec, LayerType};
 use serde_json::{Value, json};
 
@@ -699,7 +699,7 @@ impl Hit<'_> {
             "shadowColor": tone(30.0, 0.44, 0.07), "midtoneColor": midtone,
             "highlightColor": tone(-44.0, 0.99, 0.86),
             "threshold1": split.low, "threshold2": split.high,
-            "softness": split.softness, "contrast": split.contrast, "normalize": false,
+            "softness": split.softness, "contrast": split.contrast,
         });
         let recolored = colored(
             "Hit recolor",
@@ -772,6 +772,10 @@ impl Hit<'_> {
             "lifetime": round(window / 2.0), "emitter": "point", "originX": x, "originY": y,
             "prewarm": false, "seed": ctx.rng.pick(&[3, 7, 11, 19]), "loop": 0,
         }));
+        // Embers and bokeh fill the whole box: they have no point to leave from.
+        if let Ok(known) = effect_definition(look) {
+            settings.retain(|name, _| known.param(name).is_some());
+        }
         if let Some((tint, _)) = shot_tint_of(ctx, shot, 0.6, 0.75) {
             settings.put("color", tint);
             settings.put("color2", "#FFFFFF");

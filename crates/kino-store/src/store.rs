@@ -38,7 +38,7 @@ use crate::error::{StoreError, StoreResult};
 use crate::history::{ProjectHistory, validate_history_id};
 use crate::lock::run_root_serialized;
 use crate::media::{MediaProjectRef, document_media_ids};
-use crate::perf::global_perf_counters;
+use crate::perf::{OwnCounters, PerfCounters, global_perf_counters};
 
 mod requests;
 pub use requests::*;
@@ -479,6 +479,7 @@ pub struct ProjectStore {
     store_path: PathBuf,
     history: ProjectHistory,
     loaded: Arc<StdMutex<Option<LoadedCache>>>,
+    counters: OwnCounters,
 }
 
 impl ProjectStore {
@@ -501,11 +502,17 @@ impl ProjectStore {
             store_path,
             history,
             loaded: Arc::new(StdMutex::new(None)),
+            counters: OwnCounters::default(),
         })
     }
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// What this store alone has read and written.
+    pub fn counters(&self) -> &OwnCounters {
+        &self.counters
     }
 
     pub fn store_path(&self) -> &Path {
@@ -602,7 +609,8 @@ impl ProjectStore {
 
     fn write_state_to_disk(&self, state: &mut CachedStoreState) -> StoreResult<FileStamp> {
         let text = serialize_store_state(state)?;
-        global_perf_counters().inc_store_writes(text.len() as u64);
+        self.counters
+            .count(|c| c.inc_store_writes(text.len() as u64));
         write_atomic(&self.store_path, text.as_bytes())
             .map_err(|err| StoreError::store_io(format!("Could not save the project store: {err}")))
     }
@@ -618,7 +626,7 @@ impl ProjectStore {
             }
         }
 
-        global_perf_counters().inc_store_parses();
+        self.counters.count(PerfCounters::inc_store_parses);
         let (state, migrated) = self.read_state_from_disk()?;
         let arc = Arc::new(state);
         {

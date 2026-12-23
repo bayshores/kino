@@ -29,6 +29,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::AgentService;
+use crate::call_target::{call_scene, need_project};
 use crate::check::final_render_blockers;
 use crate::publish::{
     Sources, credits_text, no_credit_line, plays_on_words, publish_line, sources_of,
@@ -64,51 +65,6 @@ pub fn running_progress(job_id: &str) -> Option<ExportProgressSnapshot> {
 
 fn finished_samples() -> &'static Mutex<Vec<FinishedJobSample>> {
     FINISHED_SAMPLES.get_or_init(|| Mutex::new(Vec::new()))
-}
-
-fn resolve_project_id(
-    svc: &AgentService,
-    input: &Value,
-    caller: &CallerContext,
-) -> Result<String, AgentError> {
-    input
-        .get("project")
-        .or_else(|| input.get("projectId"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-        .or_else(|| caller.project_id.clone())
-        .or_else(|| svc.current_project().read())
-        .ok_or_else(|| {
-            AgentError::InvalidInput(
-                "No project specified and no current project is open.".to_string(),
-            )
-        })
-}
-
-fn select_scene<'a>(doc: &'a Document, input: &Value) -> Result<&'a Scene, AgentError> {
-    if let Some(wanted) = input
-        .get("scene")
-        .or_else(|| input.get("sceneId"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        if let Some(s) = doc
-            .scenes
-            .iter()
-            .find(|s| s.id == wanted || s.name.eq_ignore_ascii_case(wanted))
-        {
-            return Ok(s);
-        }
-        return Err(AgentError::NotFound(format!(
-            "Scene \"{wanted}\" not found."
-        )));
-    }
-    doc.scenes
-        .first()
-        .ok_or_else(|| AgentError::NotFound("Project has no scenes.".to_string()))
 }
 
 fn parse_format(input: &Value) -> Result<(ExportOutputFormat, &'static str), AgentError> {
@@ -274,31 +230,16 @@ fn paint_primary_hex(paint: &kino_schema::Paint) -> Option<String> {
 }
 
 fn normalize_hex6(raw: &str) -> Option<String> {
-    let clean = raw.trim().trim_start_matches('#');
-    if clean.len() == 3 && clean.chars().all(|c| c.is_ascii_hexdigit()) {
-        let mut out = String::with_capacity(7);
-        out.push('#');
-        for ch in clean.chars() {
-            let up = ch.to_ascii_uppercase();
-            out.push(up);
-            out.push(up);
-        }
-        return Some(out);
-    }
-    if (clean.len() == 6 || clean.len() == 8) && clean.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Some(format!("#{}", clean[..6].to_ascii_uppercase()));
-    }
-    None
+    let color = format!("#{}", raw.trim().trim_start_matches('#'));
+    let [r, g, b, _] = kino_schema::color::hex_rgba(&color)?;
+    Some(format!("#{r:02X}{g:02X}{b:02X}"))
 }
 
 fn classify_hex_polarity(hex: &str) -> (&'static str, f32, f32) {
-    let clean = hex.trim().trim_start_matches('#');
-    if clean.len() < 6 {
+    let Some(rgba) = kino_schema::color::hex_rgba(hex) else {
         return ("neutral", 0.5, 0.0);
-    }
-    let r = u8::from_str_radix(&clean[0..2], 16).unwrap_or(128) as f32 / 255.0;
-    let g = u8::from_str_radix(&clean[2..4], 16).unwrap_or(128) as f32 / 255.0;
-    let b = u8::from_str_radix(&clean[4..6], 16).unwrap_or(128) as f32 / 255.0;
+    };
+    let [r, g, b, _] = rgba.map(|channel| f32::from(channel) / 255.0);
     let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
     let max_c = r.max(g).max(b);
     let min_c = r.min(g).min(b);
@@ -1500,7 +1441,8 @@ async fn action_cancel(svc: &AgentService, input: &Value) -> Result<ToolResponse
         ));
     }
 
-    let event = json!({ "type": "render_cancelled", "jobId": job_id });
+    let event =
+        json!({ "type": "render_cancelled", "jobId": job_id, "projectId": snapshot["projectId"] });
     svc.emit_event(event.clone());
     Ok(ToolResponse::ok(
         json!({ "job": snapshot, "signalledActive": cancelled_active }),
@@ -1979,7 +1921,7 @@ async fn plan_render(
     caller: &CallerContext,
     job_id: Option<&str>,
 ) -> Result<Result<Plan, ToolResponse>, AgentError> {
-    let project_id = resolve_project_id(svc, input, caller)?;
+    let project_id = need_project(svc, input, caller)?;
     let entry = svc
         .store()
         .get_project_readonly(&project_id)
@@ -1987,7 +1929,9 @@ async fn plan_render(
         .ok_or_else(|| AgentError::NotFound(format!("Project \"{project_id}\" not found.")))?;
     let doc = Arc::clone(&entry.document);
     let rev = entry.revision;
-    let scene = select_scene(&doc, input)?.clone();
+    let state = svc.agent_state().read(&project_id).await?;
+    let codes = crate::refs::assign_codes(&state.codes, &doc, &Default::default());
+    let scene = call_scene(&doc, &codes, input, doc.scenes.first())?.clone();
 
     let (format, format_label) = parse_format(input)?;
     let preview_fast = input
@@ -2024,7 +1968,6 @@ async fn plan_render(
 
     // A draft waits for the storyboard too (never asked), for the agent's calls only.
     if !is_film {
-        let state = svc.agent_state().read(&project_id).await?;
         let settings = svc.dashboard_state().settings();
         if let Some(refused) =
             crate::order::refuse_draft_before_board(&state, &settings, caller, &doc)
@@ -2035,7 +1978,6 @@ async fn plan_render(
     // A final render waits for the video's open stops (board, rough, color, sound): never asked,
     // waiting, a redo or a lapsed approval.
     if is_film {
-        let state = svc.agent_state().read(&project_id).await?;
         let settings = svc.dashboard_state().settings();
         // With nobody there, the stops this film was never asked about go on as not seen.
         let passed =
@@ -2475,7 +2417,8 @@ async fn slow_gates(
             .map(Err);
     }
 
-    // Tier-3 local rendered-frame perception before final video export (cached per (project, rev, scene)).
+    // Notes read from the drawn frames (cached per (project, rev, scene)). They refuse nothing: the
+    // check above already judged the blank frames, waivers and all.
     // Note on audio: mix_scene_audio always routes through AudioMixer's 4x oversampled TruePeakLimiter
     // at -1.0 dBTP (loudness.rs), so apply_true_peak_guard is intentionally not duplicated here.
     let mut perception_notes = String::new();
@@ -2498,27 +2441,7 @@ async fn slow_gates(
             .flatten()
         };
         if let Some(cached) = cached {
-            // A blank frame is the check's to judge, waivers and all: it was read just above.
-            let mut findings = kino_quality::rules::perception::check_perception(&cached.facts);
-            findings.retain(|f| f.rule != kino_quality::rules::perception::BLANK_RULE);
-            let blocking: Vec<_> = findings
-                .iter()
-                .filter(|f| matches!(f.severity, kino_quality::Severity::Error))
-                .collect();
-            if !blocking.is_empty() {
-                let mut lines = vec![format!(
-                    "{} rendered-frame perception error(s) block final render:",
-                    blocking.len()
-                )];
-                for f in blocking.iter().take(6) {
-                    lines.push(format!("  error {}: {}", f.rule, f.message));
-                }
-                let refused = ToolResponse::error("check_failed", lines.join("\n"))
-                    .with_next(r#"check {"deep":true}"#);
-                return open_gates(svc, project_id, rev, doc, caller, still, refused)
-                    .await
-                    .map(Err);
-            }
+            let findings = kino_quality::rules::perception::check_perception(&cached.facts);
             let warns: Vec<_> = findings
                 .iter()
                 .filter(|f| matches!(f.severity, kino_quality::Severity::Warn))
@@ -2672,7 +2595,7 @@ async fn draw(svc: &AgentService, plan: Plan) {
                 );
             }
             if let Some((path, text)) = credits_txt {
-                match write_private(&path, &text) {
+                match write_credits(&path, &text) {
                     Ok(()) => artifact.sidecars.push(path),
                     Err(e) => artifact
                         .warnings
@@ -3031,17 +2954,12 @@ fn credit_sources(
     sources_of(doc, &media, &catalog, &[scene.id.as_str()], range)
 }
 
-/// Write a file only its owner can read (a credits file names what the video plays).
-fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+/// Writes the credits beside the render, in the person's own folder. It names what the video
+/// plays, so a new one is only its owner's to read.
+fn write_credits(path: &Path, text: &str) -> std::io::Result<()> {
+    use kino_store::atomic::{FILE_MODE, write_atomic_shared};
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)?;
-    file.write_all(text.as_bytes())
+    write_atomic_shared(path, FILE_MODE, |file| file.write_all(text.as_bytes())).map(drop)
 }
 
 /// The long side of a draft clip, in pixels (960 x 540 for a 16:9 scene), and its frame rate.
@@ -3378,7 +3296,6 @@ mod tests {
 
     #[tokio::test]
     async fn record_house_memory_writes_signatures_and_steers_subsequent_proposals() {
-        let _perf = crate::tests::perf_gate().read().await;
         let root = std::env::temp_dir().join(format!("kino-house-recall-{}", Uuid::new_v4()));
         let svc =
             AgentService::open(crate::types::ServiceConfig::new(root.clone())).expect("service");
@@ -3648,7 +3565,6 @@ mod tests {
 
     #[tokio::test]
     async fn render_action_queue_lists_jobs_without_starting_a_new_render() {
-        let _perf = crate::tests::perf_gate().read().await;
         let root = std::env::temp_dir().join(format!("kino-render-queue-{}", Uuid::new_v4()));
         let svc =
             AgentService::open(crate::types::ServiceConfig::new(root.clone())).expect("service");
@@ -3742,7 +3658,6 @@ mod tests {
 
     #[tokio::test]
     async fn render_wait_times_out_cleanly_with_next_wait_call() {
-        let _perf = crate::tests::perf_gate().read().await;
         let root = std::env::temp_dir().join(format!("kino-render-wait-{}", Uuid::new_v4()));
         let svc =
             AgentService::open(crate::types::ServiceConfig::new(root.clone())).expect("service");

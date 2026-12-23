@@ -1116,7 +1116,7 @@ pub(crate) async fn handle(
     input: &Value,
     caller: &CallerContext,
 ) -> Result<ToolResponse, AgentError> {
-    let project_id = crate::look::resolve_project_id(svc, input, caller)?;
+    let project_id = crate::call_target::need_project(svc, input, caller)?;
     let has = |key: &str| input.get(key).is_some_and(|v| !v.is_null());
     if has("note") {
         return note(svc, &project_id, input).await;

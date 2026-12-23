@@ -514,7 +514,7 @@ fn speed_lines_phone(ctx: &mut Ctx, input: &Object) -> Result<Finish, BlocksErro
             "count": depth.count, "size": depth.size, "speed": depth.speed, "direction": 0,
             "spread": 360, "gravity": 0, "wind": 0, "turbulence": 0, "lifetime": 0.7,
             "color": "#FFFFFF", "color2": depth.color2, "opacity": depth.opacity,
-            "softness": 0.5, "glow": 0.1, "flicker": 0, "trail": depth.trail,
+            "softness": 0.5, "flicker": 0, "trail": depth.trail,
             "emitter": "point", "originX": origin_x, "originY": origin_y, "prewarm": true,
             "seed": seed, "loop": 0,
         });

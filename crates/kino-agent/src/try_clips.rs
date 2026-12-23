@@ -14,11 +14,12 @@ use kino_store::AgentState;
 use serde_json::{Value, json};
 
 use crate::AgentService;
+use crate::call_target::call_scene;
 use crate::edit::apply_agent_ops;
 use crate::look::{cache_picture, render_times};
 use crate::look_frames::tile;
 use crate::look_plan::{Every, columns_for, sec};
-use crate::refs::{RefKind, RefResolver, assign_codes};
+use crate::refs::{RefResolver, assign_codes};
 use crate::render::{DRAFT_FPS, draft_size, level_stretch, render_stretch};
 use crate::stage_media::StageMedia;
 use crate::translate::translate_operations;
@@ -80,11 +81,25 @@ pub(crate) async fn document_with(
     }
     if is_canonical_engine_ops(ops) {
         let mut working = doc.clone();
-        if let Some(scene) = working.scenes.iter_mut().find(|s| s.id == scene_id) {
+        let adds = |prefix: &str| {
+            ops.iter().any(|op| {
+                op["type"] == "add_layer"
+                    && (op["properties"]["id"].as_str()).is_some_and(|id| id.starts_with(prefix))
+            })
+        };
+        // A sketch is a whole new cut. An audition brings only sound, so only the sound it
+        // replaces goes. Other ops change what is there.
+        let (cut, audition) = (adds("dna-"), adds("sound-audition-"));
+        if cut {
+            crate::footage_compose::clear_earlier_cut(&mut working, scene_id)?;
+        }
+        if let Some(scene) = working.scenes.iter_mut().find(|s| s.id == scene_id)
+            && (cut || audition)
+        {
             scene.layers.retain(|l| {
-                !l.id.starts_with("dna-")
-                    && !l.id.starts_with("sfx-dna-")
-                    && !l.id.starts_with("sound-audition-")
+                let cut_sound = l.layer_type == kino_schema::LayerType::Audio
+                    && (l.id.starts_with("dna-") || l.id.starts_with("sfx-dna-"));
+                !(cut_sound || l.id.starts_with("sound-audition-"))
             });
         }
         let applied =
@@ -188,7 +203,8 @@ pub(crate) async fn prepare_round(
     };
     let doc = &entry.document;
     let state = svc.agent_state().read(project_id).await?;
-    let scene = round_scene(doc, &state, input)?;
+    let codes = assign_codes(&state.codes, doc, &Default::default());
+    let scene = call_scene(doc, &codes, input, doc.scenes.first())?;
     let mut documents = Vec::with_capacity(options.len());
     for (index, option) in options.iter().enumerate() {
         let ops = match option.get("ops") {
@@ -261,26 +277,6 @@ pub(crate) async fn prepare_round(
         sound: sketch || kind == Some("sound"),
         documents,
     }))
-}
-
-fn round_scene<'a>(
-    doc: &'a Document,
-    state: &AgentState,
-    input: &Value,
-) -> Result<&'a Scene, AgentError> {
-    let codes = assign_codes(&state.codes, doc, &Default::default());
-    match input.get("scene").and_then(Value::as_str) {
-        Some(raw) => {
-            let id = RefResolver::new(doc, &codes)
-                .resolve(raw, RefKind::Scene)
-                .map_err(|_| {
-                    AgentError::InvalidInput(format!("scene \"{raw}\" is not in this project."))
-                })?;
-            doc.scenes.iter().find(|scene| scene.id == id)
-        }
-        None => doc.scenes.first(),
-    }
-    .ok_or_else(|| AgentError::NotFound("Project has no scenes.".to_string()))
 }
 
 /// Puts what the clips need on a new round: its revision, scene, stretch, status `rendering` and
@@ -1043,4 +1039,77 @@ fn answer(
         response = response.with_next(next.as_str().unwrap_or_default());
     }
     Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kino_schema::LayerType;
+
+    async fn left_after(
+        svc: &AgentService,
+        doc: &Document,
+        op: Value,
+    ) -> (Vec<String>, Vec<String>) {
+        let state = AgentState::default();
+        let made = document_with(svc, doc, &state, "s1", &[op]).await;
+        let made = made.expect("applied");
+        let layers = made.scenes[0].layers.iter().map(|l| l.id.clone());
+        let cues = made.cues.iter().flatten().map(|c| c.name.clone());
+        (layers.collect(), cues.collect())
+    }
+
+    #[tokio::test]
+    async fn an_option_clears_only_what_it_brings_again() {
+        let dir = std::env::temp_dir().join(format!("kino-try-clear-{}", uuid::Uuid::new_v4()));
+        let svc = AgentService::open(crate::ServiceConfig::new(&dir)).expect("service");
+        let add = |id: &str, kind: &str| {
+            json!({ "type": "add_layer", "sceneId": "s1", "layerType": kind,
+                "properties": { "id": id } })
+        };
+        let doc = |made: Value, layers: &[(&str, LayerType)]| {
+            let mut doc = kino_schema::create_document();
+            doc.scenes[0].id = "s1".into();
+            doc.scenes[0].layers = (layers.iter())
+                .map(|(id, kind)| kino_schema::create_layer_with_id(*kind, *id))
+                .collect();
+            doc.scenes[0].footage = Some(made);
+            doc.cues = serde_json::from_value(json!([
+                { "name": "song-drop-1", "time": 1.0, "kind": "marker" },
+                { "name": "music", "time": 2.0, "kind": "marker" }
+            ]))
+            .expect("cues");
+            doc
+        };
+        // A sketch is a whole cut: it replaces the one before it, whichever composer made that.
+        let older = doc(
+            json!({ "made": ["shot-1", "music"], "moves": [] }),
+            &[
+                ("shot-1", LayerType::Rectangle),
+                ("music", LayerType::Audio),
+                ("logo", LayerType::Rectangle),
+            ],
+        );
+        let (layers, cues) = left_after(&svc, &older, add("dna-shot-1", "rectangle")).await;
+        assert_eq!(layers, ["logo", "dna-shot-1"]);
+        assert_eq!(cues, ["music"]);
+        // An audition is sound only: the picture under it stays, the sound it replaces goes.
+        let dna = doc(
+            json!({ "from": "dna", "made": ["dna-shot-1", "dna-music"], "moves": [] }),
+            &[
+                ("dna-shot-1", LayerType::Rectangle),
+                ("dna-music", LayerType::Audio),
+                ("sfx-dna-1", LayerType::Audio),
+                ("sound-audition-music", LayerType::Audio),
+            ],
+        );
+        let (layers, _) = left_after(&svc, &dna, add("sound-audition-music", "audio")).await;
+        assert_eq!(layers, ["dna-shot-1", "sound-audition-music"]);
+        // Any other engine op changes the cut and takes nothing out of it.
+        let rename = json!({ "type": "update_layer", "sceneId": "s1", "layerId": "dna-shot-1",
+            "properties": { "name": "Opening" } });
+        let (layers, _) = left_after(&svc, &dna, rename).await;
+        assert_eq!(layers.len(), 4);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

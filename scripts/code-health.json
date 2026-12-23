@@ -10,17 +10,15 @@
    "crates/kino-quality/src/check_view.rs": 2
   },
   "fs_rename": {
-   "crates/kino-agent/src/check_facts.rs": 1,
    "crates/kino-agent/src/connections.rs": 1,
    "crates/kino-agent/src/depth_file.rs": 1,
    "crates/kino-agent/src/inspire_sounds.rs": 1,
    "crates/kino-agent/src/local_models.rs": 1,
    "crates/kino-agent/src/look.rs": 1,
    "crates/kino-agent/src/ref_fetch.rs": 1,
-   "crates/kino-agent/src/references.rs": 2,
+   "crates/kino-agent/src/references.rs": 1,
    "crates/kino-agent/src/render.rs": 1,
    "crates/kino-agent/src/setup.rs": 1,
-   "crates/kino-agent/src/sound_library.rs": 1,
    "crates/kino-agent/src/soundtrack_finder.rs": 1,
    "crates/kino-agent/src/transcripts.rs": 1,
    "crates/kino-agent/src/voice_cache.rs": 1,
@@ -32,16 +30,8 @@
    "crates/kino-server/src/stage_themes.rs": 3,
    "crates/kino-store/src/history.rs": 1
   },
-  "own_project_or_scene_finder": {
-   "crates/kino-agent/src/check.rs": 1,
-   "crates/kino-agent/src/edit.rs": 1,
-   "crates/kino-agent/src/history.rs": 1,
-   "crates/kino-agent/src/inspect.rs": 2,
-   "crates/kino-agent/src/notes.rs": 1,
-   "crates/kino-agent/src/project.rs": 1,
-   "crates/kino-agent/src/render.rs": 2,
-   "crates/kino-agent/src/status.rs": 1
-  }
+  "own_hex_color_reader": {},
+  "own_project_or_scene_finder": {}
  },
  "copies": [
   [
@@ -73,12 +63,6 @@
    "crates/kino-agent/src/footage_compose.rs::canonical_fix_op"
   ],
   [
-   "crates/kino-agent/src/check.rs::resolve_project_id",
-   "crates/kino-agent/src/edit.rs::resolve_project_id",
-   "crates/kino-agent/src/history.rs::resolve_project_id",
-   "crates/kino-agent/src/inspect.rs::resolve_project_id"
-  ],
-  [
    "crates/kino-agent/src/color_match.rs::oklab",
    "crates/kino-agent/src/ref_dna.rs::linear_rgb_to_oklab"
   ],
@@ -99,15 +83,6 @@
    "crates/kino-agent/src/reach_ops.rs::strings"
   ],
   [
-   "crates/kino-agent/src/look.rs::resolve_project_id",
-   "crates/kino-agent/src/notes.rs::resolve_project_id",
-   "crates/kino-agent/src/render.rs::resolve_project_id"
-  ],
-  [
-   "crates/kino-agent/src/media_import.rs::private",
-   "crates/kino-agent/src/sound_library.rs::private"
-  ],
-  [
    "crates/kino-agent/src/recording_data.rs::off_line",
    "crates/kino-blocks/src/scene/moves/recording.rs::off_line"
   ],
@@ -122,10 +97,6 @@
   [
    "crates/kino-agent/src/service.rs::estimate_text_tokens",
    "crates/kino-mcp/src/session.rs::estimate_text_tokens"
-  ],
-  [
-   "crates/kino-agent/src/service.rs::resolve_call_project",
-   "crates/kino-agent/src/status.rs::resolve_target_project"
   ],
   [
    "crates/kino-agent/tests/hypothesis_proof.rs::dominant_frequency_hz",
@@ -209,8 +180,8 @@
   "crates/kino-agent/src/board_look.rs": 1400,
   "crates/kino-agent/src/board_op.rs": 4500,
   "crates/kino-agent/src/brief_save.rs": 2700,
-  "crates/kino-agent/src/chat.rs": 1600,
-  "crates/kino-agent/src/check.rs": 2600,
+  "crates/kino-agent/src/chat.rs": 1500,
+  "crates/kino-agent/src/check.rs": 2500,
   "crates/kino-agent/src/check_facts.rs": 2100,
   "crates/kino-agent/src/clean_background.rs": 1400,
   "crates/kino-agent/src/commons.rs": 1100,
@@ -224,7 +195,7 @@
   "crates/kino-agent/src/explore.rs": 1200,
   "crates/kino-agent/src/font_catalog.rs": 1400,
   "crates/kino-agent/src/font_like.rs": 1700,
-  "crates/kino-agent/src/footage_compose.rs": 4700,
+  "crates/kino-agent/src/footage_compose.rs": 4600,
   "crates/kino-agent/src/footage_finder.rs": 4000,
   "crates/kino-agent/src/footage_take.rs": 1800,
   "crates/kino-agent/src/heroes.rs": 1400,
@@ -240,14 +211,14 @@
   "crates/kino-agent/src/project.rs": 1200,
   "crates/kino-agent/src/providers.rs": 2000,
   "crates/kino-agent/src/publish.rs": 1400,
-  "crates/kino-agent/src/reach_ops.rs": 1500,
+  "crates/kino-agent/src/reach_ops.rs": 1400,
   "crates/kino-agent/src/recorder.rs": 1200,
   "crates/kino-agent/src/ref_dna.rs": 2800,
   "crates/kino-agent/src/ref_heard.rs": 1100,
   "crates/kino-agent/src/ref_text.rs": 1500,
   "crates/kino-agent/src/references.rs": 3300,
   "crates/kino-agent/src/refs.rs": 1300,
-  "crates/kino-agent/src/render.rs": 3300,
+  "crates/kino-agent/src/render.rs": 3200,
   "crates/kino-agent/src/review.rs": 1700,
   "crates/kino-agent/src/scene_ops.rs": 2100,
   "crates/kino-agent/src/scene_ops/move_op.rs": 1500,
@@ -258,10 +229,10 @@
   "crates/kino-agent/src/soundtrack_finder.rs": 5700,
   "crates/kino-agent/src/stage_media.rs": 1500,
   "crates/kino-agent/src/status.rs": 1500,
-  "crates/kino-agent/src/stop_answer.rs": 1300,
+  "crates/kino-agent/src/stop_answer.rs": 1200,
   "crates/kino-agent/src/timeline_ops.rs": 1400,
   "crates/kino-agent/src/track_op.rs": 1200,
-  "crates/kino-agent/src/translate.rs": 3200,
+  "crates/kino-agent/src/translate.rs": 3000,
   "crates/kino-agent/src/treatments.rs": 3500,
   "crates/kino-agent/src/try_clips.rs": 1100,
   "crates/kino-agent/src/versus_pairs.rs": 1200,
@@ -300,7 +271,6 @@
   "crates/kino-blocks/src/scene/transitions.rs": 1100,
   "crates/kino-cli/src/verb_parser.rs": 2000,
   "crates/kino-geom/src/modifiers.rs": 1600,
-  "crates/kino-geom/src/paint.rs": 1100,
   "crates/kino-geom/src/path.rs": 2200,
   "crates/kino-geom/src/svg_import.rs": 2500,
   "crates/kino-mcp/src/tools.rs": 2100,
@@ -320,7 +290,7 @@
   "crates/kino-program/src/assemble.rs": 1700,
   "crates/kino-quality/src/auto_fix.rs": 1400,
   "crates/kino-quality/src/catalog.rs": 2100,
-  "crates/kino-quality/src/check_view.rs": 4100,
+  "crates/kino-quality/src/check_view.rs": 4000,
   "crates/kino-quality/src/pixels.rs": 4100,
   "crates/kino-quality/src/programs.rs": 1500,
   "crates/kino-quality/src/rules/audio.rs": 1600,
@@ -336,7 +306,7 @@
   "crates/kino-quality/src/types.rs": 1700,
   "crates/kino-quality/src/variety.rs": 1200,
   "crates/kino-render-gpu/src/compositor.rs": 4800,
-  "crates/kino-render-gpu/src/compositor/programs.rs": 1700,
+  "crates/kino-render-gpu/src/compositor/programs.rs": 1600,
   "crates/kino-render-gpu/src/effects_gpu.rs": 1400,
   "crates/kino-render-gpu/src/export.rs": 1200,
   "crates/kino-render-gpu/src/ffmpeg_pipe.rs": 3300,
@@ -350,8 +320,6 @@
   "crates/kino-schema/src/normalize.rs": 3500,
   "crates/kino-schema/src/settings.rs": 1100,
   "crates/kino-schema/src/stage_themes.rs": 1400,
-  "crates/kino-server/src/routes.rs": 2500,
-  "crates/kino-server/src/stage_themes.rs": 1600,
   "crates/kino-store/src/agent_state.rs": 1700,
   "crates/kino-store/src/dashboard_state.rs": 1200,
   "crates/kino-store/src/store.rs": 1800,
@@ -359,24 +327,22 @@
   "crates/kino-text/src/layout.rs": 1200,
   "crates/kino-text/src/registry.rs": 1100,
   "crates/kino-ui/src/cinema.rs": 1300,
-  "crates/kino-ui/src/components.rs": 3700,
-  "crates/kino-ui/src/decision.rs": 1300,
+  "crates/kino-ui/src/components.rs": 1100,
   "crates/kino-ui/src/desk_view.rs": 1500,
-  "crates/kino-ui/src/drawer.rs": 4400,
+  "crates/kino-ui/src/drawer.rs": 4300,
   "crates/kino-ui/src/home_shelf.rs": 1300,
   "crates/kino-ui/src/input.rs": 1800,
   "crates/kino-ui/src/light_field.rs": 1100,
-  "crates/kino-ui/src/live_bridge.rs": 9500,
+  "crates/kino-ui/src/live_bridge.rs": 9300,
   "crates/kino-ui/src/markdown.rs": 1400,
-  "crates/kino-ui/src/motion.rs": 4200,
-  "crates/kino-ui/src/new_video.rs": 2500,
+  "crates/kino-ui/src/motion.rs": 3500,
+  "crates/kino-ui/src/new_video.rs": 2400,
   "crates/kino-ui/src/overlays.rs": 1800,
-  "crates/kino-ui/src/projects.rs": 1400,
+  "crates/kino-ui/src/projects.rs": 1100,
   "crates/kino-ui/src/settings_panels.rs": 2000,
   "crates/kino-ui/src/shell.rs": 8200,
-  "crates/kino-ui/src/stage.rs": 1600,
+  "crates/kino-ui/src/stage.rs": 1400,
   "crates/kino-ui/src/state.rs": 3000,
-  "crates/kino-ui/src/theme.rs": 1500,
   "crates/kino-ui/src/timeline.rs": 2400
  },
  "functions": {
@@ -408,7 +374,7 @@
   "crates/kino-agent/src/font_help.rs::fonts_with_characters": 300,
   "crates/kino-agent/src/font_like.rs::fonts_like": 300,
   "crates/kino-agent/src/footage_compose.rs::apply": 600,
-  "crates/kino-agent/src/footage_compose.rs::apply_dna": 400,
+  "crates/kino-agent/src/footage_compose.rs::apply_dna": 300,
   "crates/kino-agent/src/footage_compose.rs::compile_clip_free_editorial_sketch": 300,
   "crates/kino-agent/src/footage_compose.rs::footage_facts": 300,
   "crates/kino-agent/src/footage_compose.rs::prepare": 300,
@@ -584,7 +550,6 @@
   "crates/kino-text/src/color_font.rs::parse_cbdt": 300,
   "crates/kino-text/src/color_font.rs::sanitize_color_glyph_svg": 500,
   "crates/kino-text/src/layout.rs::shape_face_run": 400,
-  "crates/kino-ui/src/components.rs::paint_optical_surface": 700,
   "crates/kino-ui/src/decision.rs::render_blind_compare": 300,
   "crates/kino-ui/src/drawer.rs::render_chat_composer": 400,
   "crates/kino-ui/src/drawer.rs::render_chat_message": 300,
@@ -599,7 +564,7 @@
   "crates/kino-ui/src/live_bridge.rs::apply_to": 300,
   "crates/kino-ui/src/live_bridge.rs::build_workspace_snapshot_inner": 600,
   "crates/kino-ui/src/live_bridge.rs::desk_entries": 300,
-  "crates/kino-ui/src/live_bridge.rs::handle_ui_command": 1800,
+  "crates/kino-ui/src/live_bridge.rs::handle_ui_command": 1700,
   "crates/kino-ui/src/markdown.rs::render_block_list": 300,
   "crates/kino-ui/src/model_switch.rs::render_model_popover": 700,
   "crates/kino-ui/src/new_video.rs::render_active_popover": 400,
@@ -607,7 +572,6 @@
   "crates/kino-ui/src/overlays.rs::render_project_switcher": 300,
   "crates/kino-ui/src/overlays.rs::render_share_popover": 300,
   "crates/kino-ui/src/permissions.rs::render_permissions_overlay": 300,
-  "crates/kino-ui/src/projects.rs::render_project_card": 500,
   "crates/kino-ui/src/projects.rs::render_vault_contents": 300,
   "crates/kino-ui/src/reference.rs::render_reference": 300,
   "crates/kino-ui/src/settings.rs::panel_overlay": 300,
@@ -623,7 +587,6 @@
   "crates/kino-ui/src/shell_pages.rs::page_move_layer": 300,
   "crates/kino-ui/src/state.rs::demo_populated": 400,
   "crates/kino-ui/src/swarm_sheet.rs::render_swarm_team_editor": 600,
-  "crates/kino-ui/src/theme.rs::for_mode_glass": 500,
   "crates/kino-ui/src/timeline.rs::render_open_timeline": 400
  },
  "unused": {
@@ -766,13 +729,7 @@
   ],
   "crates/kino-blocks/src/footage_plan/burned_text.rs": [
    "SHIFT_MOST",
-   "burned_text_facts",
    "clean_shift"
-  ],
-  "crates/kino-blocks/src/footage_plan/face_parts.rs": [
-   "FACE_REACH",
-   "face_part_point",
-   "pick_face"
   ],
   "crates/kino-blocks/src/footage_plan/plan.rs": [
    "plan_edit"
@@ -1042,12 +999,6 @@
   "crates/kino-schema/src/store.rs": [
    "parse_store_file"
   ],
-  "crates/kino-server/src/lib.rs": [
-   "serve_with_shutdown"
-  ],
-  "crates/kino-server/src/routes.rs": [
-   "ROUTE_COUNT"
-  ],
   "crates/kino-server/src/sse.rs": [
    "active_app_streams_counter"
   ],
@@ -1118,43 +1069,6 @@
    "snap_to_grapheme_boundary_utf16",
    "utf16_to_utf8_range"
   ],
-  "crates/kino-ui/src/components.rs": [
-   "card_panel",
-   "close_cross_mark",
-   "director_notes_mark",
-   "edits_history_mark",
-   "export_gate_mark",
-   "follow_reticle_mark",
-   "glass_shadows",
-   "icon_button",
-   "liquid_glass_stage_pod",
-   "lock_clamp_mark",
-   "morphing_glass_control",
-   "optical_cta_button",
-   "optical_glass_slider",
-   "optical_glass_switch",
-   "paint_luminous_bezel_surface",
-   "redo_prism_mark",
-   "settings_sliders_mark",
-   "solid_button",
-   "stage_edition_mark",
-   "starter_icon_mark",
-   "tahoe_glass_capsule",
-   "theme_half_mark",
-   "timeline_bar",
-   "timeline_row_shell",
-   "timeline_tracks_mark",
-   "top_button",
-   "undo_prism_mark",
-   "yellow_button"
-  ],
-  "crates/kino-ui/src/decision.rs": [
-   "render_decision"
-  ],
-  "crates/kino-ui/src/drawer.rs": [
-   "render_drawer",
-   "render_drawer_rail"
-  ],
   "crates/kino-ui/src/drive.rs": [
    "drive_workspace",
    "places_across_states"
@@ -1171,33 +1085,11 @@
   "crates/kino-ui/src/live_bridge.rs": [
    "runtime_handle"
   ],
-  "crates/kino-ui/src/motion.rs": [
-   "AnimatedChannelMap",
-   "EASE_IN_OUT",
-   "EASE_LIGHT",
-   "HOVER_MORPH",
-   "SWITCH_SLIDE",
-   "TEXT_SWAP_PX",
-   "animate_vault",
-   "arrow_cursor",
-   "pointer_canvas",
-   "screen_fade",
-   "set_target",
-   "set_target_with_duration",
-   "set_toggle",
-   "settled_entrances",
-   "spark_canvas",
-   "sync_target",
-   "with_default_start"
-  ],
   "crates/kino-ui/src/new_video.rs": [
    "render_new_video"
   ],
   "crates/kino-ui/src/overlays.rs": [
    "render_overlay"
-  ],
-  "crates/kino-ui/src/projects.rs": [
-   "render_projects"
   ],
   "crates/kino-ui/src/settings.rs": [
    "render_settings"
@@ -1208,10 +1100,6 @@
   "crates/kino-ui/src/sound_waves.rs": [
    "visible_part"
   ],
-  "crates/kino-ui/src/stage.rs": [
-   "compute_video_frame_size",
-   "render_stage"
-  ],
   "crates/kino-ui/src/state.rs": [
    "active_stage_theme",
    "cta_label",
@@ -1221,55 +1109,17 @@
   "crates/kino-ui/src/statusbar.rs": [
    "render_status_toast"
   ],
-  "crates/kino-ui/src/storyboard.rs": [
-   "render_storyboard"
-  ],
   "crates/kino-ui/src/swarm_sheet.rs": [
    "default_provider_kind"
   ],
   "crates/kino-ui/src/theme.rs": [
-   "BODY_TOP_PAD",
-   "DRAWER_TAB_BAR_H",
-   "DRAWER_TAB_CHIP_H",
-   "POPOVER_EDGE",
-   "POPOVER_GAP",
-   "RADIUS_CAPSULE",
-   "SETTINGS_CONTENT_MAX_W",
-   "SETTINGS_NAV_ITEM_H",
-   "SETTINGS_NAV_ITEM_H_COMPACT",
-   "SETTINGS_NAV_W",
-   "SETTINGS_TOP_PAD",
-   "SHOT_STRIP_AGENT_LINE_H",
-   "SHOT_STRIP_AUDIO_H",
-   "SHOT_STRIP_AUDIO_TOP",
-   "SIDE_GAP",
-   "STATUSBAR_H",
-   "STATUSBAR_H_QUIET",
-   "TEXT_BRAND",
-   "TEXT_MONO_CLOCK",
-   "TIMELINE_HEADER_H",
-   "TIMELINE_RULER_H",
-   "TRANSPORT_H",
-   "TRANSPORT_H_COMPACT",
-   "T_FAST_MS",
-   "T_PANEL_MS",
-   "T_UI_MS",
    "gutter_for_width",
-   "is_light",
    "motion_ms",
-   "panel_base",
-   "panel_gap_for_width",
-   "panel_radius",
-   "timeline_label_w_for_width",
    "timeline_starts_open"
   ],
   "crates/kino-ui/src/turn_review.rs": [
    "revertable_review"
   ]
  },
- "why": {
-  "unused crates/kino-blocks/src/footage_plan/burned_text.rs::burned_text_facts": "Three quality rules read the burnedText facts it makes, but nothing saves them yet: connect it to the media record (#238), then delete this line.",
-  "unused crates/kino-blocks/src/footage_plan/face_parts.rs::face_part_point": "The skill page promises place on:\"mouth\" or \"eyes\", but the op never calls these: connect them (#238), then delete this line.",
-  "unused crates/kino-blocks/src/footage_plan/face_parts.rs::pick_face": "The skill page promises place on:\"mouth\" or \"eyes\", but the op never calls these: connect them (#238), then delete this line."
- }
+ "why": {}
 }

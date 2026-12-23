@@ -699,15 +699,10 @@ fn read_inputs(
 }
 
 fn color(value: Option<&serde_json::Value>, default: [f32; 4]) -> [f32; 4] {
-    let Some(hex) = value.and_then(serde_json::Value::as_str) else {
-        return default;
-    };
-    let hex = hex.trim_start_matches('#');
-    match u32::from_str_radix(hex, 16) {
-        Ok(v) if hex.len() == 6 => {
-            [(v >> 16) & 255, (v >> 8) & 255, v & 255, 255].map(|c| c as f32 / 255.0)
-        }
-        _ => default,
+    let hex = value.and_then(serde_json::Value::as_str);
+    match hex.and_then(kino_schema::color::hex_rgba) {
+        Some([red, green, blue, _]) => [red, green, blue, 255].map(|c| f32::from(c) / 255.0),
+        None => default,
     }
 }
 

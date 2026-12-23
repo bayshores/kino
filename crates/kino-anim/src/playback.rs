@@ -19,7 +19,7 @@ use crate::components::{
 };
 use crate::evaluate::{
     SpeedCurve, animates_clip_time, animates_speed, clip_time_at, enabled_animations,
-    flatten_animations, speed_animations, total_unit_delay,
+    flatten_animations, has_text_range, speed_animations, total_unit_delay,
 };
 
 /// Two times this close are the same time.
@@ -1144,7 +1144,7 @@ fn effect_playback_length(
         }
         _ => units.saturating_sub(1),
     };
-    let delay = if fx.range.is_some() || units <= 1 || fx.stagger <= 0.0 {
+    let delay = if has_text_range(fx.range.as_ref()) || units <= 1 || fx.stagger <= 0.0 {
         0.0
     } else {
         fx.stagger * span as f64

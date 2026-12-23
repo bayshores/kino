@@ -4,12 +4,11 @@
 
 use gpui::{AnyElement, App, ClickEvent, FontWeight, Role, Window, div, prelude::*, px};
 
-use crate::components::{OpticalMaterial, optical_drop_shadows, optical_surface_backdrop};
+use crate::components::{OpticalMaterial, optical_drop_shadows};
 use crate::theme::KinoTheme;
 
-/// Renders `text` centered near the bottom edge at the given opacity: a flat block in the
-/// inverse of the window color in the matte look (no pill, shadow or halo), a glass pill in
-/// the glass look. It rises a few pixels as it fades in.
+/// Renders `text` centered near the bottom edge at the given opacity. It rises a few
+/// pixels as it fades in.
 /// `bottom` is the gap under the toast: more on Home, where the "Your video" button sits there.
 pub fn render_status_toast(text: &str, alpha: f32, bottom: f32, theme: &KinoTheme) -> AnyElement {
     render_status_toast_in(text, alpha, 0.0, 0.0, bottom, theme)
@@ -33,40 +32,6 @@ pub fn render_status_toast_in(
     let alpha = toast_ease(alpha);
     // It rises a few points into place, and sinks the same way as it fades out.
     let rise = (1.0 - alpha) * TOAST_TRAVEL_PX;
-    if crate::theme::matte_look() {
-        return div()
-            .absolute()
-            .left(px(left))
-            .right(px(right))
-            .bottom(px(bottom - rise))
-            .flex()
-            .flex_row()
-            .justify_center()
-            .opacity(alpha)
-            .child(
-                div()
-                    .max_w(px(520.0))
-                    .h(px(38.0))
-                    .px(px(18.0))
-                    .rounded(px(19.0))
-                    .bg(crate::overlays::sheet_fill(theme))
-                    .shadow(optical_drop_shadows(mat, true, theme))
-                    .flex()
-                    .items_center()
-                    .child(
-                        div()
-                            .min_w(px(0.0))
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .text_size(px(15.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.fg0)
-                            .child(crate::motion::text_swap("toast-words", text.to_string())),
-                    ),
-            )
-            .into_any_element();
-    }
     div()
         .absolute()
         .left(px(left))
@@ -78,22 +43,21 @@ pub fn render_status_toast_in(
         .opacity(alpha)
         .child(
             div()
-                .relative()
                 .max_w(px(520.0))
                 .h(px(38.0))
-                .px(px(16.0))
-                .rounded(px(999.0))
-                .shadow(optical_drop_shadows(mat, true, theme))
+                .px(px(18.0))
+                .rounded(px(19.0))
+                .bg(crate::overlays::sheet_fill(theme))
+                .shadow(optical_drop_shadows(mat, theme))
                 .flex()
                 .items_center()
-                .child(optical_surface_backdrop(mat, 999.0, theme))
                 .child(
                     div()
                         .min_w(px(0.0))
                         .overflow_hidden()
                         .text_ellipsis()
                         .whitespace_nowrap()
-                        .text_size(px(12.5))
+                        .text_size(px(15.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.fg0)
                         .child(crate::motion::text_swap("toast-words", text.to_string())),
@@ -114,12 +78,7 @@ pub fn render_crash_notice(
     on_show: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_dismiss: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    let matte = crate::theme::matte_look();
-    let (paper, ink) = if matte {
-        (theme.fg0, theme.bg0)
-    } else {
-        (theme.bg0, theme.fg0)
-    };
+    let (paper, ink) = (theme.fg0, theme.bg0);
     let action = |id: &'static str, label: &'static str, name: &'static str, strong: bool| {
         div()
             .id(id)
@@ -149,29 +108,12 @@ pub fn render_crash_notice(
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(8.0));
-    // The glass backdrop goes in first so the words and buttons draw over it.
-    let block = if matte {
-        block
-            .h(px(32.0))
-            .pl(px(12.0))
-            .pr(px(4.0))
-            .rounded(px(7.0))
-            .bg(paper)
-    } else {
-        let mat = OpticalMaterial::LiquidGlass {
-            sheet: true,
-            over_stage: false,
-        };
-        block
-            .h(px(38.0))
-            .pl(px(16.0))
-            .pr(px(8.0))
-            .rounded(px(999.0))
-            .shadow(optical_drop_shadows(mat, true, theme))
-            .child(optical_surface_backdrop(mat, 999.0, theme))
-    };
-    let block = block
+        .gap(px(8.0))
+        .h(px(32.0))
+        .pl(px(12.0))
+        .pr(px(4.0))
+        .rounded(px(7.0))
+        .bg(paper)
         .child(
             div()
                 .min_w(px(0.0))

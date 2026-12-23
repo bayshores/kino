@@ -484,7 +484,7 @@ fn impact_silhouette<'a>(ctx: &mut Ctx<'a>, input: &Object) -> Result<Finish, Bl
             span(t, end - t),
             LINEAR,
             Value::Null,
-            json!({ "shadowColor": plate, "highlightColor": ink, "midpoint": 0.5, "contrast": 4, "normalize": true }),
+            json!({ "shadowColor": plate, "highlightColor": ink, "midpoint": 0.5, "contrast": 4 }),
         );
         ctx.animate_layer(footage, "layer", "ink", with(duotone, "keepStill", "off"));
         return Ok(Finish {
@@ -689,9 +689,9 @@ fn impact_silhouette<'a>(ctx: &mut Ctx<'a>, input: &Object) -> Result<Finish, Bl
     let tone = input.text("tone").unwrap_or("flat");
     let dark = mix(&ink, &plate, 0.6);
     let settings = if tone == "flat" {
-        json!({ "shadowColor": ink, "highlightColor": ink, "midpoint": 0.5, "contrast": 1, "normalize": false })
+        json!({ "shadowColor": ink, "highlightColor": ink, "midpoint": 0.5, "contrast": 1 })
     } else {
-        json!({ "shadowColor": dark, "highlightColor": ink, "midpoint": 0.5, "contrast": 4, "normalize": true })
+        json!({ "shadowColor": dark, "highlightColor": ink, "midpoint": 0.5, "contrast": 4 })
     };
     let duotone = effect(
         &format!("Impact {tone}"),

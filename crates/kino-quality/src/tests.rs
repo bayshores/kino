@@ -171,9 +171,32 @@ fn make_timed_anim(
 
 // ---------------------------------------------------------------- 1. Catalog parity & counts
 
+/// The check measures styled words at the size they are drawn.
 #[test]
-fn catalog_matches_exact_169_rule_counts_and_flags() {
-    assert_eq!(RULES.len(), 169, "must register all 169 quality rules");
+fn a_styled_range_counts_in_the_ink_box() {
+    let fonts = kino_text::FontRegistry::with_bundled();
+    let mut layer = create_layer(LayerType::Text);
+    layer.text = "BIG word".into();
+    layer.font_family = "Inter".into();
+    layer.font_size = 40.0;
+    layer.text_resize = kino_schema::TextResize::WidthHeight;
+    let plain = crate::check_view::ink_box(&layer, Some(&fonts)).unwrap();
+    layer.text_style_ranges = Some(vec![
+        serde_json::from_value(json!({ "start": 0, "end": 3, "style": { "fontSize": 160 } }))
+            .unwrap(),
+    ]);
+    let styled = crate::check_view::ink_box(&layer, Some(&fonts)).unwrap();
+    assert!(
+        styled.height() > plain.height() * 3.0,
+        "{} against {}",
+        styled.height(),
+        plain.height()
+    );
+}
+
+#[test]
+fn catalog_matches_exact_170_rule_counts_and_flags() {
+    assert_eq!(RULES.len(), 170, "must register all 170 quality rules");
 
     let mut seen = HashSet::new();
     let mut errors = 0usize;
@@ -215,7 +238,7 @@ fn catalog_matches_exact_169_rule_counts_and_flags() {
     }
 
     assert_eq!(errors, 31, "exact error gate count");
-    assert_eq!(warns, 92, "exact warn rule count");
+    assert_eq!(warns, 93, "exact warn rule count");
     assert_eq!(infos, 46, "exact info rule count");
     assert_eq!(pixels, 20, "exact pixel and deep rule count");
     assert_eq!(finals, 1, "exact final_only gate count");
@@ -469,7 +492,7 @@ fn taste_notes_and_blocks_final_behave_like_js() {
 }
 
 /// The sources of this crate without their tests and comments, by path from `src`.
-fn rule_sources() -> Vec<String> {
+fn rule_sources(krate: &str) -> Vec<String> {
     fn read(dir: &std::path::Path, out: &mut Vec<String>) {
         for entry in std::fs::read_dir(dir).unwrap().flatten() {
             let path = entry.path();
@@ -485,15 +508,16 @@ fn rule_sources() -> Vec<String> {
         }
     }
     let mut out = Vec::new();
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    read(&root, &mut out);
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    read(&root.with_file_name(krate).join("src"), &mut out);
     out
 }
 
-/// A rule this crate reports without a catalog row has no filter, no waiver check, no listing.
+/// A rule kino reports without a catalog row has no filter, no waiver check, no listing.
 #[test]
 fn every_rule_a_finding_can_name_has_a_catalog_row() {
-    let sources = rule_sources();
+    let mut sources = rule_sources("kino-quality");
+    sources.extend(rule_sources("kino-agent"));
     let made = regex::Regex::new(r#"\bFinding::new\(\s*(?:"(\w+)"|([\w:]+))"#).unwrap();
     let consts = regex::Regex::new(r#"\bconst (\w+): &str = "(\w+)""#).unwrap();
     let named: std::collections::HashMap<&str, &str> = (sources.iter())
@@ -525,7 +549,7 @@ fn every_rule_a_finding_can_name_has_a_catalog_row() {
 /// it alone draws them.
 #[test]
 fn a_rule_that_reads_programs_says_so_on_its_row() {
-    let sources = rule_sources();
+    let sources = rule_sources("kino-quality");
     // Every function's body by name, and the functions whose bodies read the drawn programs.
     let head = regex::Regex::new(r"(?m)^( *)(?:pub(?:\([^)]*\))? )?fn (\w+)").unwrap();
     let call = regex::Regex::new(r"\b(\w+)\(").unwrap();

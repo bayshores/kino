@@ -68,10 +68,6 @@ pub const EASE_IN: CubicBezier = CubicBezier::new(0.4, 0.0, 1.0, 1.0);
 /// anything that crosses the window (`MotionSpec::TRAVEL`).
 pub const EASE_TRAVEL: CubicBezier = CubicBezier::new(0.45, 0.0, 0.1, 1.0);
 
-/// Light curve (`cubic-bezier(0.4, 0.0, 0.3, 1.0)`): even and slow, for the color of the window
-/// changing (`MotionSpec::LIGHT`).
-pub const EASE_LIGHT: CubicBezier = CubicBezier::new(0.4, 0.0, 0.3, 1.0);
-
 /// Maximum opacity fade duration when Reduce Motion is enabled.
 pub const REDUCED_FADE: Duration = Duration::from_millis(100);
 
@@ -81,7 +77,7 @@ pub struct MotionSpec;
 impl MotionSpec {
     /// A picture or a page crossing the window (`EASE_TRAVEL`).
     pub const TRAVEL: Duration = Duration::from_millis(900);
-    /// The window's light changing color (`EASE_LIGHT`).
+    /// The window's light changing color.
     pub const LIGHT: Duration = Duration::from_millis(1400);
     /// Words, panels and overlays arriving.
     pub const REVEAL: Duration = Duration::from_millis(550);
@@ -91,11 +87,6 @@ impl MotionSpec {
     pub const LEAVE: Duration = Duration::from_millis(400);
     /// The wait between one item of a group and the next.
     pub const STAGGER: Duration = Duration::from_millis(35);
-
-    /// Page / screen swap arrival (`260ms` ease-out, `10px` rise).
-    pub const PAGE_ENTER: Duration = Duration::from_millis(260);
-    pub const SCREEN_FADE: Duration = Self::PAGE_ENTER;
-    pub const PAGE_RISE_PX: f32 = 10.0;
 
     /// Sub-view / tab / section switch arrival (`220ms` ease-out, `7px` rise).
     pub const TAB_ENTER: Duration = Duration::from_millis(220);
@@ -113,21 +104,12 @@ impl MotionSpec {
 
     /// Centered modal dialog (`Palette`, `Shortcuts`, `Confirm`, `DropTarget`) enter/leave.
     pub const DIALOG_ENTER: Duration = Duration::from_millis(220);
-    pub const DIALOG_DIM: Duration = Duration::from_millis(160);
     pub const DIALOG_LEAVE: Duration = Duration::from_millis(110);
     pub const DIALOG_RISE_PX: f32 = 10.0;
-
-    /// The videos page growing out of the Home pill and folding back into it (`EASE_TRAVEL`).
-    pub const VAULT_ENTER: Duration = Self::TRAVEL;
-    pub const VAULT_EXIT: Duration = Duration::from_millis(650);
 
     /// A settings panel opening over the page and closing again.
     pub const OVERLAY_ENTER: Duration = Self::REVEAL;
     pub const OVERLAY_LEAVE: Duration = Self::LEAVE;
-
-    /// Morphing hover button expansion (`170ms` ease-out) and optical switch thumb slide (`150ms`).
-    pub const HOVER_MORPH: Duration = Duration::from_millis(170);
-    pub const SWITCH_SLIDE: Duration = Duration::from_millis(150);
 }
 
 /// Whether a motion moves a position/size or fades an opacity/tone.
@@ -273,11 +255,6 @@ impl AnimatedFloat {
         self.to
     }
 
-    /// Returns `true` when an animation is currently in flight.
-    pub fn is_running(&self) -> bool {
-        self.started_at.is_some()
-    }
-
     /// How long the animation in flight has run, if one is.
     pub fn elapsed(&self, now: Instant) -> Option<Duration> {
         self.started_at
@@ -339,17 +316,6 @@ impl AnimatedFloat {
         } else {
             self.animate_to_with_curve(0.0, exit_duration, EASE_IN, now, reduce_motion);
         }
-    }
-
-    /// Animates the videos page growing out of the Home pill (`VAULT_ENTER`) and folding back
-    /// into it (`VAULT_EXIT`), both on the travel curve.
-    pub fn animate_vault(&mut self, open: bool, now: Instant, reduce_motion: bool) {
-        let (target, duration) = if open {
-            (1.0, MotionSpec::VAULT_ENTER)
-        } else {
-            (0.0, MotionSpec::VAULT_EXIT)
-        };
-        self.animate_to_with_curve(target, duration, EASE_TRAVEL, now, reduce_motion);
     }
 
     /// Animates an anchored popover using `POPOVER_ENTER` (`160ms`) and `POPOVER_EXIT` (`110ms`).
@@ -418,11 +384,6 @@ impl SurfaceReveal {
         }
     }
 
-    /// Convenience constructor for screen-level cross-fade + subtle rise (`SCREEN_FADE`).
-    pub const fn screen_fade() -> Self {
-        Self::settled(MotionSpec::SCREEN_FADE, MotionSpec::PAGE_RISE_PX)
-    }
-
     /// Convenience constructor for drawer/settings tab switch reveals (`TAB_ENTER`).
     pub const fn tab_switch() -> Self {
         Self::settled(MotionSpec::TAB_ENTER, MotionSpec::TAB_RISE_PX)
@@ -484,7 +445,6 @@ impl SurfaceReveal {
 /// Overlay / popover open + close motion state (supports smooth `110ms` exit fade before unmounting).
 #[derive(Clone, Copy, Debug)]
 pub struct OverlayMotion {
-    pub backdrop_alpha: f32,
     pub surface_alpha: f32,
     pub offset_y: f32,
 }
@@ -492,7 +452,6 @@ pub struct OverlayMotion {
 impl Default for OverlayMotion {
     fn default() -> Self {
         Self {
-            backdrop_alpha: 1.0,
             surface_alpha: 1.0,
             offset_y: 0.0,
         }
@@ -534,7 +493,6 @@ pub fn sample_overlay_motion(
         let inv = (1.0 - t_tone).clamp(0.0, 1.0);
         return (
             OverlayMotion {
-                backdrop_alpha: inv,
                 surface_alpha: inv,
                 offset_y: if is_dialog {
                     travel_px * t_place
@@ -546,26 +504,11 @@ pub fn sample_overlay_motion(
         );
     }
 
-    let (enter_dur, dim_dur, travel_px) = if is_dialog {
-        (
-            MotionSpec::DIALOG_ENTER,
-            MotionSpec::DIALOG_DIM,
-            MotionSpec::DIALOG_RISE_PX,
-        )
+    let (enter_dur, travel_px) = if is_dialog {
+        (MotionSpec::DIALOG_ENTER, MotionSpec::DIALOG_RISE_PX)
     } else {
-        (
-            MotionSpec::POP_ENTER,
-            MotionSpec::POP_ENTER,
-            MotionSpec::POP_TRAVEL_PX,
-        )
+        (MotionSpec::POP_ENTER, MotionSpec::POP_TRAVEL_PX)
     };
-    let (dim_t, dim_run) = sample_progress(
-        elapsed,
-        dim_dur,
-        EASE_OUT,
-        MotionTravel::Tone,
-        reduce_motion,
-    );
     let (surf_t, surf_run) = sample_progress(
         elapsed,
         enter_dur,
@@ -580,7 +523,7 @@ pub fn sample_overlay_motion(
         MotionTravel::Place,
         reduce_motion,
     );
-    if dim_run || surf_run || place_run {
+    if surf_run || place_run {
         window.request_animation_frame();
     }
     let offset_y = if is_dialog {
@@ -590,7 +533,6 @@ pub fn sample_overlay_motion(
     };
     (
         OverlayMotion {
-            backdrop_alpha: dim_t,
             surface_alpha: surf_t,
             offset_y,
         },
@@ -598,144 +540,11 @@ pub fn sample_overlay_motion(
     )
 }
 
-/// Collection of named interruptible `AnimatedFloat` channels (used for morphing hover
-/// controls, optical switch thumbs, and vault/popover progress with zero idle CPU).
-#[derive(Clone, Debug)]
-pub struct AnimatedChannelMap {
-    channels: HashMap<String, AnimatedFloat>,
-    default_duration: Duration,
-    default_start: f32,
-}
-
-impl AnimatedChannelMap {
-    pub fn new(default_duration: Duration) -> Self {
-        Self {
-            channels: HashMap::new(),
-            default_duration,
-            default_start: 0.0,
-        }
-    }
-
-    /// Creates a channel map whose unseen keys start at `default_start` before animating.
-    pub fn with_default_start(default_duration: Duration, default_start: f32) -> Self {
-        Self {
-            channels: HashMap::new(),
-            default_duration,
-            default_start,
-        }
-    }
-
-    /// Retargets a named channel smoothly toward `target` (e.g., `0.0` or `1.0`).
-    /// Unseen keys start from `self.default_start` (`0.0` by default) so the very first hover
-    /// or open animates smoothly instead of snapping straight to `target`.
-    pub fn set_target(&mut self, key: impl Into<String>, target: f32, reduce_motion: bool) {
-        self.set_target_from(key, self.default_start, target, reduce_motion);
-    }
-
-    /// Retargets a named channel, seeding unseen keys at `default_start` before animating to `target`.
-    pub fn set_target_from(
-        &mut self,
-        key: impl Into<String>,
-        default_start: f32,
-        target: f32,
-        reduce_motion: bool,
-    ) {
-        let key = key.into();
-        let dur = self.default_duration;
-        let now = now();
-        let entry = self
-            .channels
-            .entry(key)
-            .or_insert_with(|| AnimatedFloat::settled(default_start, dur));
-        entry.animate_to(target, now, reduce_motion);
-    }
-
-    /// Retargets a named channel with an explicit duration (seeding unseen keys at `default_start`).
-    pub fn set_target_with_duration(
-        &mut self,
-        key: impl Into<String>,
-        target: f32,
-        duration: Duration,
-        reduce_motion: bool,
-    ) {
-        let key = key.into();
-        let start = self.default_start;
-        let now = now();
-        let entry = self
-            .channels
-            .entry(key)
-            .or_insert_with(|| AnimatedFloat::settled(start, duration));
-        entry.animate_to_with_duration(target, duration, now, reduce_motion);
-    }
-
-    /// Animates a named open/close channel with asymmetric enter/exit durations.
-    pub fn set_toggle(
-        &mut self,
-        key: impl Into<String>,
-        open: bool,
-        enter_duration: Duration,
-        exit_duration: Duration,
-        reduce_motion: bool,
-    ) {
-        let key = key.into();
-        let start = self.default_start;
-        let now = now();
-        let entry = self
-            .channels
-            .entry(key)
-            .or_insert_with(|| AnimatedFloat::settled(start, enter_duration));
-        entry.animate_toggle(open, enter_duration, exit_duration, now, reduce_motion);
-    }
-
-    /// Ensures a channel exists with an initial settled value, then smoothly retargets to `target`.
-    pub fn sync_target(&mut self, key: impl Into<String>, target: f32, reduce_motion: bool) {
-        let key = key.into();
-        let dur = self.default_duration;
-        if let Some(entry) = self.channels.get_mut(&key) {
-            entry.animate_to(target, now(), reduce_motion);
-        } else {
-            self.channels
-                .insert(key, AnimatedFloat::settled(target, dur));
-        }
-    }
-
-    /// Samples the channel for `key` at the current frame, scheduling `request_animation_frame`
-    /// only while this channel is still in flight.
-    pub fn sample(
-        &mut self,
-        key: &str,
-        fallback: f32,
-        window: &mut Window,
-        reduce_motion: bool,
-    ) -> f32 {
-        let Some(entry) = self.channels.get_mut(key) else {
-            return fallback;
-        };
-        entry.sample(window, reduce_motion)
-    }
-
-    /// Deterministic time-based read for unit tests (no `Window` required).
-    pub fn value_at(
-        &self,
-        key: &str,
-        fallback: f32,
-        now: Instant,
-        reduce_motion: bool,
-    ) -> (f32, bool) {
-        let Some(entry) = self.channels.get(key) else {
-            return (fallback, false);
-        };
-        entry.value_at(now, reduce_motion)
-    }
-}
-
 /// How a control answers the pointer: the fill that fades in under it, and the dip on press.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WashTone {
-    /// Fill at full hover (top of the control; the bottom gets 40% of it).
+    /// Fill at full hover.
     pub hover: Hsla,
-    /// Hairline rim at full hover.
-    pub rim: Hsla,
     /// Fill added while the mouse button is held.
     pub press: Hsla,
 }
@@ -746,32 +555,21 @@ impl WashTone {
         if dark {
             Self {
                 hover: gpui::hsla(0.0, 0.0, 1.0, 0.13),
-                rim: gpui::hsla(0.0, 0.0, 1.0, 0.26),
                 press: gpui::hsla(0.0, 0.0, 0.0, 0.34),
             }
         } else {
             Self {
                 hover: gpui::hsla(0.61, 0.25, 0.10, 0.08),
-                rim: gpui::hsla(0.61, 0.25, 0.10, 0.20),
                 press: gpui::hsla(0.61, 0.25, 0.10, 0.16),
             }
         }
     }
 
-    /// Brighter wash for filled (sapphire, sea glass, amber) controls in either theme.
+    /// Wash for filled controls: they are light, so they darken under the pointer.
     pub fn tinted() -> Self {
-        if crate::theme::matte_look() {
-            // Filled controls are light in the matte look, so they darken under the pointer.
-            return Self {
-                hover: gpui::hsla(0.0, 0.0, 0.0, 0.14),
-                rim: gpui::transparent_black(),
-                press: gpui::hsla(0.0, 0.0, 0.0, 0.24),
-            };
-        }
         Self {
-            hover: gpui::hsla(0.0, 0.0, 1.0, 0.22),
-            rim: gpui::hsla(0.0, 0.0, 1.0, 0.44),
-            press: gpui::hsla(0.0, 0.0, 0.0, 0.26),
+            hover: gpui::hsla(0.0, 0.0, 0.0, 0.14),
+            press: gpui::hsla(0.0, 0.0, 0.0, 0.24),
         }
     }
 
@@ -780,7 +578,6 @@ impl WashTone {
         let base = Self::neutral(dark);
         Self {
             hover: base.hover.opacity(0.55),
-            rim: base.rim.opacity(0.9),
             press: base.press.opacity(0.5),
         }
     }
@@ -794,8 +591,6 @@ pub struct HoverWash {
     id: ElementId,
     radius: f32,
     tone: WashTone,
-    pointer: bool,
-    square_bottom: bool,
 }
 
 /// Builds the pointer feedback layer for a control with the given corner radius.
@@ -804,22 +599,6 @@ pub fn hover_wash(id: impl Into<ElementId>, radius: f32, tone: WashTone) -> Hove
         id: id.into(),
         radius,
         tone,
-        pointer: true,
-        square_bottom: false,
-    }
-}
-
-impl HoverWash {
-    /// Keeps the arrow cursor (for rows and cards where a hand would be noise).
-    pub fn arrow_cursor(mut self) -> Self {
-        self.pointer = false;
-        self
-    }
-
-    /// Rounds only the top corners (for a poster that sits on top of a card body).
-    pub fn square_bottom(mut self) -> Self {
-        self.square_bottom = true;
-        self
     }
 }
 
@@ -894,47 +673,18 @@ impl Element for HoverWash {
         let (hover_t, press_t) = track_pointer(id, bounds, hitbox, window, cx);
 
         let wash_h = f32::from(bounds.size.height);
-        let wash_r = self.radius.min(wash_h * 0.5);
-        // Matte look: every control, icon buttons included, hovers as a soft-cornered block.
-        let wash_r = if crate::theme::matte_look() {
-            crate::theme::matte_radius(wash_r, wash_h)
-        } else {
-            wash_r
-        };
-        let radius = gpui::px(wash_r);
-        let radius = if self.square_bottom {
-            gpui::Corners {
-                top_left: radius,
-                top_right: radius,
-                bottom_right: gpui::px(0.0),
-                bottom_left: gpui::px(0.0),
-            }
-        } else {
-            gpui::Corners::all(radius)
-        };
-        if hover_t > 0.004 && crate::theme::matte_look() {
-            // Matte look: a flat fill shows the control's shape, with no rim or gradient.
+        // Every control, icon buttons included, hovers as a soft-cornered block.
+        let radius = crate::theme::matte_radius(self.radius.min(wash_h * 0.5), wash_h);
+        let radius = gpui::px(radius);
+        let radius = gpui::Corners::all(radius);
+        if hover_t > 0.004 {
+            // A flat fill shows the control's shape, with no rim or gradient.
             window.paint_quad(gpui::quad(
                 bounds,
                 radius,
                 self.tone.hover.opacity(hover_t * 0.8),
                 gpui::px(0.0),
                 gpui::transparent_black(),
-                BorderStyle::default(),
-            ));
-        } else if hover_t > 0.004 {
-            let top = self.tone.hover.opacity(hover_t);
-            let bottom = self.tone.hover.opacity(hover_t * 0.4);
-            window.paint_quad(gpui::quad(
-                bounds,
-                radius,
-                gpui::linear_gradient(
-                    180.0,
-                    gpui::linear_color_stop(top, 0.0),
-                    gpui::linear_color_stop(bottom, 1.0),
-                ),
-                gpui::px(1.0),
-                self.tone.rim.opacity(hover_t),
                 BorderStyle::default(),
             ));
         }
@@ -948,9 +698,7 @@ impl Element for HoverWash {
                 BorderStyle::default(),
             ));
         }
-        if self.pointer {
-            window.set_cursor_style(CursorStyle::PointingHand, hitbox);
-        }
+        window.set_cursor_style(CursorStyle::PointingHand, hitbox);
     }
 }
 
@@ -1052,106 +800,6 @@ fn track_pointer(
     (hover_t, press_t)
 }
 
-/// A drawing that follows the pointer: `draw` gets the eased hover and press progress
-/// (0 to 1) of the area it fills, for a mark that leans in on hover and on press. It fills its
-/// parent, so add it as a child of the clickable element. It keeps the cursor as it is, asks
-/// for frames only while it moves, and snaps under Reduce Motion.
-pub struct PointerCanvas {
-    id: ElementId,
-    draw: PointerDraw,
-}
-
-/// Draws a `PointerCanvas`: the area to draw in, hover and press progress, and the window.
-type PointerDraw = Box<dyn Fn(Bounds<Pixels>, f32, f32, &mut Window)>;
-
-/// Builds a drawing that eases with the pointer over its parent.
-pub fn pointer_canvas(
-    id: impl Into<ElementId>,
-    draw: impl Fn(Bounds<Pixels>, f32, f32, &mut Window) + 'static,
-) -> PointerCanvas {
-    PointerCanvas {
-        id: id.into(),
-        draw: Box::new(draw),
-    }
-}
-
-impl Element for PointerCanvas {
-    type RequestLayoutState = ();
-    type PrepaintState = Hitbox;
-
-    fn id(&self) -> Option<ElementId> {
-        Some(self.id.clone())
-    }
-
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        _id: Option<&GlobalElementId>,
-        _inspector_id: Option<&InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, Self::RequestLayoutState) {
-        (window.request_layout(fill_parent_style(), [], cx), ())
-    }
-
-    fn prepaint(
-        &mut self,
-        _id: Option<&GlobalElementId>,
-        _inspector_id: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        _request_layout: &mut Self::RequestLayoutState,
-        window: &mut Window,
-        _cx: &mut App,
-    ) -> Self::PrepaintState {
-        window.insert_hitbox(bounds, HitboxBehavior::Normal)
-    }
-
-    fn paint(
-        &mut self,
-        id: Option<&GlobalElementId>,
-        _inspector_id: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        _request_layout: &mut Self::RequestLayoutState,
-        hitbox: &mut Self::PrepaintState,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        let Some(id) = id else { return };
-        let (hover_t, press_t) = track_pointer(id, bounds, hitbox, window, cx);
-        (self.draw)(bounds, hover_t, press_t, window);
-    }
-}
-
-/// A drawing for a control that comes alive when `armed` (for example Start once there is a
-/// prompt). `draw` gets its area, a `Spark` and the window. It asks for frames for `burst` seconds
-/// after arming and while the pointer is over it, and none otherwise, so a waiting control
-/// costs nothing. Under Reduce Motion the clock stays at `burst`: the settled look, no motion.
-pub struct SparkCanvas {
-    id: ElementId,
-    armed: bool,
-    burst: f32,
-    draw: SparkDraw,
-}
-
-/// Where a `SparkCanvas` is in its life, for its drawing.
-#[derive(Clone, Copy, Debug)]
-pub struct Spark {
-    /// Seconds since it was armed; `None` while it is not.
-    pub age: Option<f32>,
-    /// Eased hover progress, 0 to 1.
-    pub hover: f32,
-    /// Eased press progress, 0 to 1.
-    pub press: f32,
-    /// Reduce Motion is on: draw the settled look, nothing that travels.
-    pub still: bool,
-}
-
-/// Draws a `SparkCanvas`: its area, where it is, and the window.
-type SparkDraw = Box<dyn Fn(Bounds<Pixels>, Spark, &mut Window)>;
-
 /// A drawing that loops continuously while `active` is true (and stops asking for frames the
 /// instant `active` turns false or Reduce Motion is on). It fills its parent, so add it as a
 /// child of the control.
@@ -1178,6 +826,10 @@ pub fn loop_canvas(
         draw: Box::new(draw),
     }
 }
+
+/// When a `LoopCanvas` became active, kept between frames.
+#[derive(Clone, Copy, Default)]
+struct ArmedAt(Option<Instant>);
 
 impl Element for LoopCanvas {
     type RequestLayoutState = ();
@@ -1238,102 +890,6 @@ impl Element for LoopCanvas {
             window.request_animation_frame();
         }
         (self.draw)(bounds, age, reduce, window);
-    }
-}
-
-/// Builds a drawing that plays for `burst` seconds when `armed` turns on and keeps playing
-/// while hovered. It fills its parent, so add it as a child of the control.
-pub fn spark_canvas(
-    id: impl Into<ElementId>,
-    armed: bool,
-    burst: f32,
-    draw: impl Fn(Bounds<Pixels>, Spark, &mut Window) + 'static,
-) -> SparkCanvas {
-    SparkCanvas {
-        id: id.into(),
-        armed,
-        burst,
-        draw: Box::new(draw),
-    }
-}
-
-/// When a `SparkCanvas` was armed, kept between frames.
-#[derive(Clone, Copy, Default)]
-struct ArmedAt(Option<Instant>);
-
-impl Element for SparkCanvas {
-    type RequestLayoutState = ();
-    type PrepaintState = Hitbox;
-
-    fn id(&self) -> Option<ElementId> {
-        Some(self.id.clone())
-    }
-
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        _id: Option<&GlobalElementId>,
-        _inspector_id: Option<&InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, Self::RequestLayoutState) {
-        (window.request_layout(fill_parent_style(), [], cx), ())
-    }
-
-    fn prepaint(
-        &mut self,
-        _id: Option<&GlobalElementId>,
-        _inspector_id: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        _request_layout: &mut Self::RequestLayoutState,
-        window: &mut Window,
-        _cx: &mut App,
-    ) -> Self::PrepaintState {
-        window.insert_hitbox(bounds, HitboxBehavior::Normal)
-    }
-
-    fn paint(
-        &mut self,
-        id: Option<&GlobalElementId>,
-        _inspector_id: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        _request_layout: &mut Self::RequestLayoutState,
-        hitbox: &mut Self::PrepaintState,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        let Some(id) = id else { return };
-        let (hover_t, press_t) = track_pointer(id, bounds, hitbox, window, cx);
-        let armed = self.armed;
-        let armed_at = window.with_element_state(id, |state: Option<ArmedAt>, _| {
-            let at = match (armed, state.unwrap_or_default().0) {
-                (true, Some(at)) => Some(at),
-                (true, None) => Some(now()),
-                (false, _) => None,
-            };
-            (at, ArmedAt(at))
-        });
-        let reduce = motion_reduced(cx);
-        let age = armed_at.map(|at| {
-            if reduce {
-                self.burst
-            } else {
-                since(at).as_secs_f32()
-            }
-        });
-        if !reduce && age.is_some_and(|age| age < self.burst || hover_t > 0.0) {
-            window.request_animation_frame();
-        }
-        let spark = Spark {
-            age,
-            hover: hover_t,
-            press: press_t,
-            still: reduce,
-        };
-        (self.draw)(bounds, spark, window);
     }
 }
 
@@ -1465,8 +1021,6 @@ pub struct Entrance<E> {
     duration: Duration,
     rise_px: f32,
     delay: Duration,
-    /// Built inside `settled_entrances`: drawn at rest.
-    settled: bool,
 }
 
 /// Fade and rise for a pane of content (`TAB_ENTER`).
@@ -1480,7 +1034,6 @@ pub fn entrance<E: gpui::Styled + IntoElement + 'static>(
         duration: MotionSpec::TAB_ENTER,
         rise_px: MotionSpec::TAB_RISE_PX,
         delay: Duration::ZERO,
-        settled: entrances_settled(),
     }
 }
 
@@ -1525,7 +1078,7 @@ impl<E: gpui::Styled + IntoElement + 'static> Element for Entrance<E> {
         let reduce = motion_reduced(cx);
         let total = self.delay + self.duration;
         let progress = match global_id {
-            Some(global_id) if !reduce && !self.settled => {
+            Some(global_id) if !reduce => {
                 window.with_element_state(global_id, |phase: Option<EntrancePhase>, window| {
                     let now = now();
                     let (progress, next) = match phase {
@@ -1695,44 +1248,6 @@ mod tests {
     }
 
     #[test]
-    fn animated_channel_map_morphs_and_respects_reduce_motion() {
-        let mut map = AnimatedChannelMap::new(MotionSpec::HOVER_MORPH);
-        // Unseen key must start from 0.0 and smoothly animate on its very first hover.
-        map.set_target("pause", 1.0, false);
-        let (mid, running) = map.value_at("pause", 0.0, now() + Duration::from_millis(60), false);
-        assert!(running);
-        assert!(mid > 0.2 && mid < 1.0);
-
-        let (reduced, reduced_running) =
-            map.value_at("pause", 0.0, now() + Duration::from_millis(5), true);
-        assert_eq!(reduced, 1.0);
-        assert!(!reduced_running);
-    }
-
-    #[test]
-    fn animated_vault_uses_asymmetric_enter_and_exit_durations() {
-        let t0 = now();
-        let mut vault = AnimatedFloat::settled(0.0, MotionSpec::VAULT_ENTER);
-        vault.animate_vault(true, t0, false);
-        let (mid_open, open_run) = vault.value_at(t0 + MotionSpec::VAULT_ENTER / 2, false);
-        assert!(open_run);
-        assert!(mid_open > 0.5 && mid_open < 1.0);
-
-        // Settle open, then fold back into the pill with the shorter VAULT_EXIT.
-        let t1 = t0 + MotionSpec::VAULT_ENTER + Duration::from_millis(20);
-        vault.animate_vault(false, t1, false);
-        let (mid_close, close_run) = vault.value_at(t1 + MotionSpec::VAULT_EXIT / 3, false);
-        assert!(close_run);
-        assert!(mid_close > 0.1 && mid_close < 0.95);
-        let (done_close, done_run) = vault.value_at(
-            t1 + MotionSpec::VAULT_EXIT + Duration::from_millis(10),
-            false,
-        );
-        assert!(!done_run);
-        assert!(done_close.abs() < 1e-4);
-    }
-
-    #[test]
     fn grid_cards_arrive_row_by_row_from_the_top_left_within_a_cap() {
         assert_eq!(card_wait(0, 0), Duration::ZERO);
         assert!(card_wait(0, 1) < card_wait(1, 0));
@@ -1825,14 +1340,6 @@ mod tests {
         let mid = Duration::from_millis(120);
         assert!(panel_settle_left(mid, first) < panel_settle_left(mid, second));
         assert_eq!(panel_settle_left(MotionSpec::PAGE_GROW, second), 0.0);
-    }
-
-    #[test]
-    fn entrances_built_for_a_page_being_left_draw_at_rest() {
-        assert!(!entrance("a", gpui::div()).settled);
-        let still = settled_entrances(|| entrance("b", gpui::div()));
-        assert!(still.settled);
-        assert!(!entrance("c", gpui::div()).settled);
     }
 }
 
@@ -2189,7 +1696,7 @@ impl Element for SlideThumb {
 }
 
 // ---------------------------------------------------------------------------
-// State changes: tween and wipe
+// State changes: tween
 // ---------------------------------------------------------------------------
 //
 // A control that looks different in two states (ready or not, picked or not, open or closed)
@@ -2199,9 +1706,6 @@ impl Element for SlideThumb {
 impl MotionSpec {
     /// A control changing tone between two states (picked, open, focused).
     pub const STATE_TONE: Duration = Duration::from_millis(180);
-    /// The Start button filling up when it becomes ready, and emptying when it no longer is.
-    pub const ARM_FILL: Duration = Duration::from_millis(420);
-    pub const ARM_EMPTY: Duration = Duration::from_millis(240);
     /// A small item (a chip, a row, a line of words) arriving in a list.
     pub const ITEM_ENTER: Duration = Duration::from_millis(200);
     pub const ITEM_RISE_PX: f32 = 4.0;
@@ -2387,130 +1891,6 @@ impl Element for Tween {
         cx: &mut App,
     ) {
         element.paint(window, cx);
-    }
-}
-
-/// Both looks of a control, built for one frame of a wipe: the look underneath and the look
-/// that is uncovered over it.
-type WipeLayers = (AnyElement, AnyElement);
-
-/// Uncovers one look of a control over another, left edge to right edge, like a film wipe: the
-/// words and marks change color exactly where the edge passes. It fills its parent, so add it as
-/// a child of the control and make both layers fill it too.
-pub struct Wipe {
-    id: ElementId,
-    shown: bool,
-    enter: Duration,
-    exit: Duration,
-    build: Option<Box<dyn FnOnce(f32) -> WipeLayers>>,
-}
-
-/// A wipe that covers the control when `shown`. `build` gets the eased amount (0 = only the
-/// first layer, 1 = only the second) and returns `(under, over)`.
-pub fn wipe<A: IntoElement, B: IntoElement>(
-    id: impl Into<ElementId>,
-    shown: bool,
-    build: impl FnOnce(f32) -> (A, B) + 'static,
-) -> Wipe {
-    Wipe {
-        id: id.into(),
-        shown,
-        enter: MotionSpec::ARM_FILL,
-        exit: MotionSpec::ARM_EMPTY,
-        build: Some(Box::new(move |t| {
-            let (under, over) = build(t);
-            (under.into_any_element(), over.into_any_element())
-        })),
-    }
-}
-
-/// The part of `bounds` a wipe has uncovered at `amount` (0 = nothing, 1 = all of it).
-pub fn wipe_bounds(bounds: Bounds<Pixels>, amount: f32) -> Bounds<Pixels> {
-    Bounds {
-        origin: bounds.origin,
-        size: Size {
-            width: bounds.size.width * amount.clamp(0.0, 1.0),
-            height: bounds.size.height,
-        },
-    }
-}
-
-impl Element for Wipe {
-    /// The eased amount, and the layers that are on screen at that amount.
-    type RequestLayoutState = (f32, Option<AnyElement>, Option<AnyElement>);
-    type PrepaintState = ();
-
-    fn id(&self) -> Option<ElementId> {
-        Some(self.id.clone())
-    }
-
-    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        global_id: Option<&GlobalElementId>,
-        _inspector_id: Option<&InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, Self::RequestLayoutState) {
-        let amount = glide_state(
-            global_id,
-            if self.shown { 1.0 } else { 0.0 },
-            None,
-            (self.enter, EASE_OUT),
-            (self.exit, EASE_IN),
-            window,
-            cx,
-        );
-        let build = self.build.take().expect("laid out once");
-        let (under, over) = build(amount);
-        // A layer that is fully covered, or not uncovered yet, is left out of the frame.
-        let mut under = (amount < 0.999).then_some(under);
-        let mut over = (amount > 0.001).then_some(over);
-        let children: Vec<LayoutId> = [under.as_mut(), over.as_mut()]
-            .into_iter()
-            .flatten()
-            .map(|layer| layer.request_layout(window, cx))
-            .collect();
-        let layout_id = window.request_layout(fill_parent_style(), children, cx);
-        (layout_id, (amount, under, over))
-    }
-
-    fn prepaint(
-        &mut self,
-        _id: Option<&GlobalElementId>,
-        _inspector_id: Option<&InspectorElementId>,
-        _bounds: Bounds<Pixels>,
-        (_, under, over): &mut Self::RequestLayoutState,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Self::PrepaintState {
-        for layer in [under, over].into_iter().flatten() {
-            layer.prepaint(window, cx);
-        }
-    }
-
-    fn paint(
-        &mut self,
-        _id: Option<&GlobalElementId>,
-        _inspector_id: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        (amount, under, over): &mut Self::RequestLayoutState,
-        _prepaint: &mut Self::PrepaintState,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        if let Some(under) = under {
-            under.paint(window, cx);
-        }
-        if let Some(over) = over {
-            let mask = gpui::ContentMask {
-                bounds: wipe_bounds(bounds, *amount),
-            };
-            window.with_content_mask(Some(mask), |window| over.paint(window, cx));
-        }
     }
 }
 
@@ -2766,7 +2146,6 @@ struct TextSwapState {
 impl MotionSpec {
     /// Words replacing other words in a label.
     pub const TEXT_SWAP: Duration = Duration::from_millis(420);
-    pub const TEXT_SWAP_PX: f32 = 5.0;
 }
 
 /// How wide `text` is in the text style it is laid out in (the parent's).
@@ -3074,19 +2453,6 @@ mod state_change_tests {
     }
 
     #[test]
-    fn wipe_uncovers_from_the_left_edge() {
-        let bounds = Bounds {
-            origin: gpui::point(gpui::px(20.0), gpui::px(8.0)),
-            size: gpui::size(gpui::px(100.0), gpui::px(60.0)),
-        };
-        let half = wipe_bounds(bounds, 0.5);
-        assert_eq!(half.origin, bounds.origin);
-        assert_eq!(half.size.width, gpui::px(50.0));
-        assert_eq!(half.size.height, bounds.size.height);
-        assert_eq!(wipe_bounds(bounds, 2.0), bounds);
-    }
-
-    #[test]
     fn text_swap_runs_once_and_ends() {
         let start = now();
         assert_eq!(text_swap_progress(start, start), (0.0, true));
@@ -3106,69 +2472,6 @@ mod state_change_tests {
             );
         }
     }
-
-    #[test]
-    fn mix_shadows_blends_matching_lists_and_ends_on_each_list() {
-        let shadow = |alpha: f32, blur: f32| gpui::BoxShadow {
-            color: gpui::hsla(0.0, 0.0, 0.0, alpha),
-            offset: gpui::point(gpui::px(0.0), gpui::px(blur)),
-            blur_radius: gpui::px(blur),
-            spread_radius: gpui::px(0.0),
-            inset: false,
-        };
-        let (a, b) = (vec![shadow(0.2, 4.0)], vec![shadow(0.6, 12.0)]);
-        let half = mix_shadows(&a, &b, 0.5);
-        assert_eq!(half[0].blur_radius, gpui::px(8.0));
-        assert!((half[0].color.a - 0.4).abs() < 0.01);
-        assert_eq!(mix_shadows(&a, &b, 0.0), a);
-        assert_eq!(mix_shadows(&a, &b, 1.0), b);
-        // Lists of different lengths fade one out while the other fades in.
-        assert_eq!(mix_shadows(&a, &[], 0.5).len(), 1);
-        assert!(mix_shadows(&a, &[], 1.0).is_empty());
-    }
-}
-
-/// Shadows between two lists (0 = `a`, 1 = `b`). Matching lists blend each shadow; otherwise
-/// the first list fades out and the second fades in.
-pub fn mix_shadows(a: &[gpui::BoxShadow], b: &[gpui::BoxShadow], t: f32) -> Vec<gpui::BoxShadow> {
-    let t = t.clamp(0.0, 1.0);
-    if t <= 0.0 {
-        return a.to_vec();
-    }
-    if t >= 1.0 {
-        return b.to_vec();
-    }
-    if a.len() == b.len() {
-        return a
-            .iter()
-            .zip(b)
-            .map(|(x, y)| gpui::BoxShadow {
-                color: mix(x.color, y.color, t),
-                offset: gpui::point(
-                    gpui::px(lerp(f32::from(x.offset.x), f32::from(y.offset.x), t)),
-                    gpui::px(lerp(f32::from(x.offset.y), f32::from(y.offset.y), t)),
-                ),
-                blur_radius: gpui::px(lerp(f32::from(x.blur_radius), f32::from(y.blur_radius), t)),
-                spread_radius: gpui::px(lerp(
-                    f32::from(x.spread_radius),
-                    f32::from(y.spread_radius),
-                    t,
-                )),
-                inset: y.inset,
-            })
-            .collect();
-    }
-    let fade = |list: &[gpui::BoxShadow], k: f32| {
-        list.iter()
-            .map(|s| gpui::BoxShadow {
-                color: s.color.opacity(k),
-                ..s.clone()
-            })
-            .collect::<Vec<_>>()
-    };
-    let mut out = fade(a, 1.0 - t);
-    out.extend(fade(b, t));
-    out
 }
 
 /// Content that cross-fades when its `key` changes (a tone, a theme, a status). `build` gets the
@@ -3458,10 +2761,6 @@ impl MotionSpec {
     pub const CARD_RISE_PX: f32 = 12.0;
 }
 
-/// Standard ease-in-out curve (`cubic-bezier(0.4, 0.0, 0.2, 1.0)`): for a page folding back
-/// into where it came from, so it neither lurches away nor slams into place.
-pub const EASE_IN_OUT: CubicBezier = CubicBezier::new(0.4, 0.0, 0.2, 1.0);
-
 /// How long a grid card waits before it arrives: rows first, then columns, top left first.
 pub fn card_wait(row: usize, col: usize) -> Duration {
     (MotionSpec::CARD_ROW_STEP * row as u32 + MotionSpec::CARD_COL_STEP * col as u32)
@@ -3683,32 +2982,12 @@ pub fn remembered_place(key: &str) -> Option<Bounds<Pixels>> {
     PLACES.with(|places| places.borrow().get(key).map(|(bounds, _)| *bounds))
 }
 
-thread_local! {
-    /// Set while a page is built only to be seen leaving (`settled_entrances`): its entrances
-    /// draw at rest instead of playing again.
-    static ENTRANCES_SETTLED: Cell<bool> = const { Cell::new(false) };
-}
-
-/// Builds content whose `entrance`s are already over: for a copy of the page that was just
-/// left, drawn under the next page while that one grows.
-pub fn settled_entrances<R>(build: impl FnOnce() -> R) -> R {
-    let before = ENTRANCES_SETTLED.with(|flag| flag.replace(true));
-    let built = build();
-    ENTRANCES_SETTLED.with(|flag| flag.set(before));
-    built
-}
-
-fn entrances_settled() -> bool {
-    ENTRANCES_SETTLED.with(Cell::get)
-}
-
 /// Shows its content through a window that grows from `from` (window coordinates) to the
 /// content's own bounds as `progress` goes from 0 to 1. The caller drives `progress` (an
 /// `AnimatedFloat` that asks for frames only while it moves). At 1 the content draws as usual.
 pub struct GrowClip {
     from: Bounds<Pixels>,
     progress: f32,
-    bleed: f32,
     fill: Option<Hsla>,
     wash: Option<gpui::Background>,
     rim: Option<Hsla>,
@@ -3721,7 +3000,6 @@ pub fn grow_clip(from: Bounds<Pixels>, progress: f32, element: impl IntoElement)
     GrowClip {
         from,
         progress,
-        bleed: 0.0,
         fill: None,
         wash: None,
         rim: None,
@@ -3731,12 +3009,6 @@ pub fn grow_clip(from: Bounds<Pixels>, progress: f32, element: impl IntoElement)
 }
 
 impl GrowClip {
-    /// How far past its bounds the content paints (a shadow); the window grows to cover it.
-    pub fn bleed(mut self, px: f32) -> Self {
-        self.bleed = px;
-        self
-    }
-
     /// Paints this color inside the window first, so whatever is under the page stays hidden.
     pub fn fill(mut self, color: Hsla) -> Self {
         self.fill = Some(color);
@@ -3793,7 +3065,7 @@ impl Element for GrowClip {
             element.prepaint(window, cx);
             return None;
         }
-        let mask = grow_window(self.from, dilate(bounds, self.bleed), self.progress);
+        let mask = grow_window(self.from, bounds, self.progress);
         let frame = grow_window(self.from, bounds, self.progress);
         // Hitboxes outside the mask are clipped too, so the page takes no clicks there yet.
         window.with_content_mask(Some(gpui::ContentMask { bounds: mask }), |window| {
@@ -3884,8 +3156,6 @@ impl Unfold {
 pub enum MenuCorner {
     TopLeft,
     TopRight,
-    BottomLeft,
-    BottomRight,
 }
 
 /// How far past a menu's edge its shadow reaches; the unfolding window includes it.
@@ -3900,20 +3170,11 @@ pub fn unfold_window(bounds: Bounds<Pixels>, corner: MenuCorner, t: f32) -> Boun
         height: bounds.size.height * share,
     };
     let right = bounds.origin.x + bounds.size.width - size.width;
-    let bottom = bounds.origin.y + bounds.size.height - size.height;
     let origin = match corner {
         MenuCorner::TopLeft => bounds.origin,
         MenuCorner::TopRight => Point {
             x: right,
             y: bounds.origin.y,
-        },
-        MenuCorner::BottomLeft => Point {
-            x: bounds.origin.x,
-            y: bottom,
-        },
-        MenuCorner::BottomRight => Point {
-            x: right,
-            y: bottom,
         },
     };
     Bounds { origin, size }
@@ -4230,14 +3491,6 @@ impl SoftColor {
         [c.r * c.a, c.g * c.a, c.b * c.a, c.a]
     }
 
-    pub fn target(&self) -> Hsla {
-        self.target
-    }
-
-    pub fn is_moving(&self) -> bool {
-        self.parts.iter().any(SoftValue::is_moving)
-    }
-
     pub fn snap(&mut self, color: Hsla) {
         self.target = color;
         for (part, value) in self.parts.iter_mut().zip(Self::split(color)) {
@@ -4267,15 +3520,6 @@ impl SoftColor {
         };
         (color.into(), true)
     }
-
-    /// The color to draw in this frame. Asks for the next frame only while it changes.
-    pub fn sample(&mut self, window: &mut Window, reduce_motion: bool) -> Hsla {
-        let (color, moving) = self.step(now(), reduce_motion);
-        if moving {
-            window.request_animation_frame();
-        }
-        color
-    }
 }
 
 /// A rectangle that flies between bounds, for a picture or a panel. It may be sent to new bounds
@@ -4304,18 +3548,8 @@ impl SoftRect {
         }
     }
 
-    pub fn target(&self) -> Bounds<Pixels> {
-        Self::join(self.parts.map(|part| part.target()))
-    }
-
     pub fn is_moving(&self) -> bool {
         self.parts.iter().any(SoftValue::is_moving)
-    }
-
-    pub fn snap(&mut self, bounds: Bounds<Pixels>) {
-        for (part, value) in self.parts.iter_mut().zip(Self::split(bounds)) {
-            part.snap(value);
-        }
     }
 
     pub fn set(&mut self, bounds: Bounds<Pixels>, now: Instant) {
@@ -4358,7 +3592,6 @@ pub struct FlyPicture {
     to: Bounds<Pixels>,
     t: f32,
     radius: (f32, f32),
-    opacity: (f32, f32),
 }
 
 /// Draws `image` between `from` and `to`, both in window coordinates, at `t` (0 to 1, from a
@@ -4379,7 +3612,6 @@ pub fn fly_picture(
         to,
         t,
         radius: (10.0, 0.0),
-        opacity: (1.0, 1.0),
     }
 }
 
@@ -4387,12 +3619,6 @@ impl FlyPicture {
     /// Corner radius at the start and at the end.
     pub fn radii(mut self, from: f32, to: f32) -> Self {
         self.radius = (from, to);
-        self
-    }
-
-    /// Opacity at the start and at the end.
-    pub fn opacities(mut self, from: f32, to: f32) -> Self {
-        self.opacity = (from, to);
         self
     }
 }
@@ -4421,9 +3647,8 @@ impl gpui::RenderOnce for FlyPicture {
         let t = self.t.clamp(0.0, 1.0);
         let frame = lerp_bounds(self.from, self.to, t);
         let radius = lerp(self.radius.0, self.radius.1, t);
-        let opacity = lerp(self.opacity.0, self.opacity.1, t).clamp(0.0, 1.0);
         let image = self.image;
-        gpui::div().absolute().inset_0().opacity(opacity).child(
+        gpui::div().absolute().inset_0().child(
             gpui::canvas(
                 |_, _, _| (),
                 move |_, (), window, _| {

@@ -76,38 +76,20 @@ pub fn slide_distance(scene_width: f64, scene_height: f64, preset: TextEffectPre
 }
 
 /// In or Out effect applied to a string in Change Text or Counter.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TextEffect {
     pub preset: TextEffectPreset,
     pub duration: f64,
-    #[serde(default)]
     pub easing: Easing,
-    #[serde(default = "default_intensity")]
     pub intensity: u8,
-    #[serde(default)]
     pub unit: TextUnitMode,
-    #[serde(default)]
     pub stagger: f64,
-    #[serde(default)]
     pub order: TextUnitOrder,
-    #[serde(default = "default_seed")]
     pub order_seed: u64,
-    #[serde(default)]
     pub distance: Option<f64>,
-    #[serde(default)]
     pub smoothing: Option<Easing>,
-    #[serde(default = "default_intensity")]
     pub smoothing_intensity: u8,
-    #[serde(default)]
     pub range: Vec<TextRangeSelector>,
-}
-
-fn default_intensity() -> u8 {
-    50
-}
-
-fn default_seed() -> u64 {
-    1
 }
 
 impl TextEffect {
@@ -133,33 +115,27 @@ impl TextEffect {
 }
 
 /// A Change Text operation swapping a layer's string at `start` seconds.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TextChangeOp {
     pub id: String,
     pub start: f64,
     pub text: String,
-    #[serde(default)]
     pub overlap: bool,
-    #[serde(default)]
     pub out: Option<TextEffect>,
-    #[serde(default, rename = "in")]
     pub into: Option<TextEffect>,
-    #[serde(default = "default_enabled")]
     pub enabled: bool,
 }
 
 /// A Counter operation with optional per-step `out` and `in` text effects.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CounterOp {
     pub spec: CounterSpec,
-    #[serde(default)]
     pub out: Option<TextEffect>,
-    #[serde(default, rename = "in")]
     pub into: Option<TextEffect>,
 }
 
 /// Either a Change Text operation or a Counter operation on a text layer.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum TextTimelineOp {
     ChangeText(TextChangeOp),
     Counter(CounterOp),
@@ -179,10 +155,6 @@ impl TextTimelineOp {
             Self::Counter(op) => op.spec.enabled,
         }
     }
-}
-
-fn default_enabled() -> bool {
-    true
 }
 
 /// Scheduled timing for an In or Out effect on a string.

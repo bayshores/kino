@@ -20,14 +20,10 @@ use crate::atomic::{
 };
 use crate::error::{StoreError, StoreResult};
 use crate::lock::KeyedSerialQueue;
-use crate::shares::{
-    SHARE_LINK_RESULT, ShareLinkPayload, SingleUseShareLinks, hide_share_secrets,
-    random_token_secret_43, same_secret,
-};
+use crate::shares::{SHARE_LINK_RESULT, ShareLinkPayload, SingleUseShareLinks, hide_share_secrets};
 
 pub const EVENTS_KEPT: usize = 1_000;
 pub const APPROVALS_KEPT: usize = 200;
-pub const REVIEW_KEYS_KEPT: usize = 16;
 pub const RUNTIME_FILE_MAX_BYTES: u64 = 4_096;
 pub const RUNTIME_VERSION: u32 = 1;
 
@@ -248,11 +244,10 @@ struct DashboardInner {
     seq: u64,
     dropped_through: u64,
     events: VecDeque<DashboardEvent>,
-    review_keys: VecDeque<String>,
     held_projects: Vec<String>,
 }
 
-/// Persisted dashboard settings, approval queue, hold state, review keys, and single-use share
+/// Persisted dashboard settings, approval queue, hold state, and single-use share
 /// link handoff (`<dataRoot>/agent/dashboard.json`).
 #[derive(Clone)]
 pub struct DashboardStateStore {
@@ -368,7 +363,6 @@ impl DashboardStateStore {
                 seq: 0,
                 dropped_through: 0,
                 events: VecDeque::new(),
-                review_keys: VecDeque::new(),
                 held_projects: Vec::new(),
             })),
             write_queue: Arc::new(KeyedSerialQueue::new()),
@@ -490,23 +484,6 @@ impl DashboardStateStore {
                 .cloned()
                 .collect(),
         )
-    }
-
-    // ---- Review Keys -----------------------------------------------------------------------
-
-    pub fn mint_review_key(&self) -> String {
-        let key = random_token_secret_43();
-        let mut inner = self.inner.lock().expect("dashboard lock poisoned");
-        inner.review_keys.push_back(key.clone());
-        while inner.review_keys.len() > REVIEW_KEYS_KEPT {
-            inner.review_keys.pop_front();
-        }
-        key
-    }
-
-    pub fn valid_review_key(&self, candidate: &str) -> bool {
-        let inner = self.inner.lock().expect("dashboard lock poisoned");
-        inner.review_keys.iter().any(|k| same_secret(k, candidate))
     }
 
     // ---- Settings --------------------------------------------------------------------------

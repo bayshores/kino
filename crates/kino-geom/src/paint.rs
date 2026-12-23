@@ -136,53 +136,8 @@ pub fn is_solid_paint(s: &str) -> bool {
 
 /// Parses a hex color string (`#rgb`, `#rgba`, `#rrggbb`, or `#rrggbbaa`).
 pub fn parse_hex_color(color: &str) -> Option<Rgba> {
-    if !is_solid_paint(color) {
-        return None;
-    }
-    let digits = &color[1..];
-    let hex_byte = |hi: u8, lo: u8| -> u8 {
-        let nibble = |b: u8| -> u8 {
-            match b {
-                b'0'..=b'9' => b - b'0',
-                b'a'..=b'f' => b - b'a' + 10,
-                b'A'..=b'F' => b - b'A' + 10,
-                _ => 0,
-            }
-        };
-        (nibble(hi) << 4) | nibble(lo)
-    };
-    let bytes = digits.as_bytes();
-    match bytes.len() {
-        3 => Some(Rgba::new(
-            hex_byte(bytes[0], bytes[0]),
-            hex_byte(bytes[1], bytes[1]),
-            hex_byte(bytes[2], bytes[2]),
-            255,
-            false,
-        )),
-        4 => Some(Rgba::new(
-            hex_byte(bytes[0], bytes[0]),
-            hex_byte(bytes[1], bytes[1]),
-            hex_byte(bytes[2], bytes[2]),
-            hex_byte(bytes[3], bytes[3]),
-            true,
-        )),
-        6 => Some(Rgba::new(
-            hex_byte(bytes[0], bytes[1]),
-            hex_byte(bytes[2], bytes[3]),
-            hex_byte(bytes[4], bytes[5]),
-            255,
-            false,
-        )),
-        8 => Some(Rgba::new(
-            hex_byte(bytes[0], bytes[1]),
-            hex_byte(bytes[2], bytes[3]),
-            hex_byte(bytes[4], bytes[5]),
-            hex_byte(bytes[6], bytes[7]),
-            true,
-        )),
-        _ => None,
-    }
+    let [r, g, b, a] = kino_schema::color::hex_rgba(color)?;
+    Some(Rgba::new(r, g, b, a, matches!(color.len(), 5 | 9)))
 }
 
 /// A hex color written with 6 or 8 digits: `#rgb` and `#rgba` are spelled out, longer ones stay
