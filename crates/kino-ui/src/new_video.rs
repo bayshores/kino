@@ -409,105 +409,7 @@ pub fn load_stage_theme_assets_by_id(theme_id: &str) -> CachedStageThemeAssets {
     loaded
 }
 
-/// Renders the `New Video` First-Open stage using the active Stage Theme and Tahoe Glass Dock.
-pub fn render_new_video(
-    state: &AppState,
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
-    width: f32,
-    height: f32,
-    on_event: Option<&StageEventHandler>,
-) -> AnyElement {
-    render_new_video_with_surface(state, theme, fonts, width, height, None, on_event)
-}
-
-/// Renders the `New Video` stage with an optional live GPU `surface()` slot for `AmbientLoopPlayer`.
-pub fn render_new_video_with_surface(
-    state: &AppState,
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
-    width: f32,
-    height: f32,
-    ambient_surface: Option<AnyElement>,
-    on_event: Option<&StageEventHandler>,
-) -> AnyElement {
-    render_new_video_interactive(
-        state,
-        theme,
-        fonts,
-        width,
-        height,
-        ambient_surface,
-        false,
-        None,
-        on_event,
-    )
-}
-
-/// Full interactive `New Video` renderer with prompt focus state, live ambient GPU `surface()`,
-/// full-bleed backdrop, Tahoe glass docks, floating Format/FPS/Agent popovers, and optical CTAs.
-#[allow(clippy::too_many_arguments)]
-pub fn render_new_video_interactive(
-    state: &AppState,
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
-    width: f32,
-    height: f32,
-    ambient_surface: Option<AnyElement>,
-    prompt_focused: bool,
-    on_focus_prompt: Option<&PromptFocusHandler>,
-    on_event: Option<&StageEventHandler>,
-) -> AnyElement {
-    render_new_video_with_motion(
-        state,
-        theme,
-        fonts,
-        width,
-        height,
-        ambient_surface,
-        prompt_focused,
-        1.0,
-        on_focus_prompt,
-        on_event,
-    )
-}
-
-/// Full interactive `New Video` renderer with animated `popover_t` (`0.0..=1.0`) for smooth
-/// floating popover reveal/dismissal without shifting the hero or dock.
-#[allow(clippy::too_many_arguments)]
-pub fn render_new_video_with_motion(
-    state: &AppState,
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
-    width: f32,
-    height: f32,
-    ambient_surface: Option<AnyElement>,
-    prompt_focused: bool,
-    popover_t: f32,
-    on_focus_prompt: Option<&PromptFocusHandler>,
-    on_event: Option<&StageEventHandler>,
-) -> AnyElement {
-    let parts = HomeParts {
-        ambient: ambient_surface,
-        line: if state.home_vault_open { 1.0 } else { 0.0 },
-        tools: if state.tools_open { 1.0 } else { 0.0 },
-        ..HomeParts::default()
-    };
-    render_home_page(
-        state,
-        theme,
-        fonts,
-        (width, height),
-        parts,
-        prompt_focused,
-        popover_t,
-        on_focus_prompt,
-        on_event,
-    )
-}
-
 /// What the workspace adds to Home, and how far Home is on its way to its two other layouts.
-#[derive(Default)]
 pub(crate) struct HomeParts {
     /// The moving backdrop, and the light drawn again over its lower part.
     pub(crate) ambient: Option<AnyElement>,
@@ -1395,8 +1297,7 @@ fn agent_effort_row(
                 .id(ElementId::Name(SharedString::from(format!(
                     "nv-age-{index}"
                 ))))
-                .role(gpui::Role::RadioButton)
-                .aria_label(format!("Effort: {label}"))
+                .control(gpui::Role::RadioButton, format!("Effort: {label}"), theme)
                 .aria_selected(active)
                 .flex_1()
                 .h_full()
@@ -1407,7 +1308,6 @@ fn agent_effort_row(
                 .justify_end()
                 .pb(px(3.0))
                 .cursor_pointer()
-                .tab_index(0)
                 .focus_visible(move |s| s.bg(ring))
                 .on_click(move |_, _, _| select())
                 .on_mouse_move(move |event, _, _| {
@@ -1558,8 +1458,7 @@ fn agent_model_column(
             .id(ElementId::Name(SharedString::from(format!(
                 "nv-agm-{index}"
             ))))
-            .role(gpui::Role::RadioButton)
-            .aria_label(name.clone())
+            .control(gpui::Role::RadioButton, name.clone(), theme)
             .aria_selected(active)
             .relative()
             .flex_shrink_0()
@@ -1579,7 +1478,6 @@ fn agent_model_column(
             .justify_between()
             .gap(px(8.0))
             .cursor_pointer()
-            .tab_index(0)
             .focus_visible(move |s| s.bg(ring))
             .child(crate::components::control_wash(10.0, false, theme))
             .on_click(move |_, _, _| {
@@ -2128,8 +2026,7 @@ fn render_active_popover(
 
                 let mut row = div()
                     .id(ElementId::Name(SharedString::from(format!("nv-ag-{app}"))))
-                    .role(gpui::Role::RadioButton)
-                    .aria_label(app)
+                    .control(gpui::Role::RadioButton, app, theme)
                     .aria_selected(active)
                     .relative()
                     .h(px(34.0))
@@ -2154,7 +2051,6 @@ fn render_active_popover(
                 let (cb_hover, cb_key) = (on_event.cloned(), on_event.cloned());
                 let (hover_for, key_for) = (app.to_string(), app.to_string());
                 row = row
-                    .tab_index(0)
                     .focus_visible(move |s| s.bg(ring))
                     .on_hover(move |hovered, _, _| {
                         if let (true, Some(h)) = (*hovered, &cb_hover) {

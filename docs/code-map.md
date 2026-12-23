@@ -26,7 +26,7 @@ Which crate and folder does what, for a first code change. For how the layers co
 | `crates/kino-server/` | Axum HTTP API (`src/routes/`, one file per topic): agent tools, media, share links and their viewer, the `kino watch` snapshot and event stream (SSE), WebSocket collaboration, and auth guards |
 | `crates/kino-mcp/` | Stdio JSON-RPC 2.0 MCP server holding the exact 10-tool catalog (`4,882 / 5,800` tokens, SHA-256 `1ec0c9ec433537b0`) and chat preview |
 | `crates/kino-cli/` | Command-line parser and HTTP client for all ten agent verbs plus `serve`, `mcp`, `setup`, `doctor`, and `watch` |
-| `crates/kino-ui/` | Native GPUI desktop interface: 1 Morphing Stage, 1 Slim 3-View Drawer, 2 Secondary Screens (`Projects`, `Settings`), Dark/Light themes, 5 Tahoe docks, and headless Metal snapshot tests |
+| `crates/kino-ui/` | Native GPUI desktop interface: 1 Morphing Stage, 1 Slim 3-View Drawer, Settings, Dark/Light themes, 5 Tahoe docks, and headless Metal snapshot tests |
 | `crates/kino-app/` | Single unified `kino` binary entrypoint routing between Desktop GUI, CLI/MCP/Server subcommands, and headless `--snapshot` capture |
 | `assets/` | Bundled fonts (`assets/fonts/`), Stage Theme packs (`assets/stage-themes/`), voice/audio/music vectors, licenses (`assets/licenses/`), and test fixtures (`assets/test-fixtures/`) |
 | `packaging/` | macOS app metadata (`Info.plist`, `entitlements.plist`) and MCPB v0.3 desktop extension bundle manifest (`mcpb-manifest.json`) |

@@ -1,7 +1,7 @@
 //! Consolidated native GPUI desktop UI for kino (`crates/kino-ui`).
 //!
-//! Architecture: 1 Morphing Stage ("Your video") + 1 Slim 3-View Drawer + 2 Secondary Screens
-//! (`Projects`, `Settings`) + Lightweight Utility Overlays + `KinoWorkspaceView`.
+//! Architecture: 1 Morphing Stage ("Your video", whose Home holds the projects) + 1 Slim 3-View
+//! Drawer + the Settings screen + Lightweight Utility Overlays + `KinoWorkspaceView`.
 
 mod app_icons;
 mod approval_words;
@@ -93,8 +93,7 @@ pub use live_bridge::{
 };
 pub use new_video::{
     HOME_TOOLS, PromptFocusHandler, clear_stage_theme_asset_cache, load_stage_theme_assets_by_id,
-    locate_stage_theme_loop_path, render_new_video, render_new_video_interactive,
-    render_new_video_with_surface,
+    locate_stage_theme_loop_path,
 };
 pub use overlays::{
     OverlayEvent, PaletteCommand, filter_palette_commands, palette_commands, render_overlay,

@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, Bounds, FontWeight, Hsla, Pixels, Role, ScrollHandle, Toggled, Window, div,
+    AnyElement, App, Bounds, FontWeight, Hsla, Pixels, Role, ScrollHandle, Window, div,
     linear_color_stop, linear_gradient, prelude::*, px,
 };
 
@@ -14,7 +14,7 @@ use crate::home_shelf::home_scale;
 use crate::input::render_editable_line;
 use crate::motion::{EASE_TRAVEL, lerp};
 use crate::theme::{KinoTheme, hex, hexa};
-use crate::tool_browser::{BrowserView, matching_tools, tool_picture};
+use crate::tool_browser::{BrowserView, matching_tools, tool_button, tool_picture};
 
 /// The whole grid on the base window (1440 wide), and what is between two cards.
 const GRID_W: f32 = 1200.0;
@@ -160,34 +160,14 @@ where
                 } else {
                     ink.opacity(0.0)
                 };
-                let (hover, click) = (on_event.clone(), on_event.clone());
-                div()
-                    .id(gpui::ElementId::Name(
-                        format!("home-tool-{}", tool.id).into(),
-                    ))
-                    .role(Role::Button)
-                    .aria_label(tool.title)
-                    .aria_description(tool.about)
-                    .aria_toggled(if picked {
-                        Toggled::True
-                    } else {
-                        Toggled::False
-                    })
-                    .when(view.cursor == Some(at), |el| el.aria_active_descendant())
+                let id = gpui::ElementId::Name(format!("home-tool-{}", tool.id).into());
+                tool_button(id, tool, picked, view.cursor == Some(at), on_event.clone())
                     .relative()
                     .top(px((1.0 - own) * 36.0))
                     .w(px(card_w))
                     .h(px(card_h))
                     .flex_shrink_0()
                     .opacity(own)
-                    .cursor_pointer()
-                    .on_hover(move |over, window, cx| {
-                        hover(DrawerEvent::HoverTool(tool.id, *over), window, cx);
-                    })
-                    .on_click(move |_, window, cx| {
-                        cx.stop_propagation();
-                        click(DrawerEvent::ToggleTool(tool.id), window, cx);
-                    })
                     .child(tool_picture(tool, view.clip.as_ref(), RADIUS))
                     .child(
                         div()

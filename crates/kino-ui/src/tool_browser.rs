@@ -10,9 +10,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Anchor, App, Bounds, Corners, Div, FontWeight, Hsla, PathBuilder, Pixels, RenderImage, Role,
-    ScrollHandle, SharedString, Toggled, Window, anchored, canvas, deferred, div, point,
-    prelude::*, px,
+    Anchor, App, Bounds, Corners, Div, ElementId, FontWeight, Hsla, PathBuilder, Pixels,
+    RenderImage, Role, ScrollHandle, SharedString, Toggled, Window, anchored, canvas, deferred,
+    div, point, prelude::*, px,
 };
 use image::codecs::webp::WebPDecoder;
 use image::{AnimationDecoder, Frame};
@@ -502,6 +502,39 @@ where
         .child(cards)
 }
 
+/// A tool as a button: a click adds it or takes it off, the pointer over it plays its clip.
+pub(crate) fn tool_button<F>(
+    id: impl Into<ElementId>,
+    tool: &'static StudioTool,
+    picked: bool,
+    under_cursor: bool,
+    on_event: F,
+) -> gpui::Stateful<Div>
+where
+    F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let on_hover = on_event.clone();
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(tool.title)
+        .aria_description(tool.about)
+        .aria_toggled(if picked {
+            Toggled::True
+        } else {
+            Toggled::False
+        })
+        .when(under_cursor, |el| el.aria_active_descendant())
+        .cursor_pointer()
+        .on_hover(move |over, window, cx| {
+            on_hover(DrawerEvent::HoverTool(tool.id, *over), window, cx);
+        })
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            on_event(DrawerEvent::ToggleTool(tool.id), window, cx);
+        })
+}
+
 struct CardState {
     width: f32,
     added: bool,
@@ -587,25 +620,11 @@ where
         },
     ));
 
-    let on_hover = on_event.clone();
-    div()
-        .id(tool.id)
-        .role(Role::Button)
-        .aria_label(tool.title)
-        .aria_description(tool.about)
-        .aria_toggled(if added { Toggled::True } else { Toggled::False })
-        .when(card.under_cursor, |el| el.aria_active_descendant())
+    tool_button(tool.id, tool, added, card.under_cursor, on_event)
         .w(px(card.width))
         .flex()
         .flex_col()
         .gap(px(5.0))
-        .cursor_pointer()
-        .on_hover(move |over, window, cx| {
-            on_hover(DrawerEvent::HoverTool(tool.id, *over), window, cx);
-        })
-        .on_click(move |_, window, cx| {
-            on_event(DrawerEvent::ToggleTool(tool.id), window, cx);
-        })
         // The ring is always drawn (so the picture never moves); its color fades in and out.
         .child(crate::motion::tween_on(
             SharedString::from(format!("tool-ring-{}", tool.id)),

@@ -57,9 +57,7 @@ pub enum AppScreen {
     /// Primary Morphing Stage ("Your video").
     #[default]
     YourVideo,
-    /// Secondary Screen 1: Projects grid (Active / Trash).
-    Projects,
-    /// Secondary Screen 2: Settings (5 left-nav sections).
+    /// Settings (5 left-nav sections).
     Settings(SettingsSection),
 }
 
@@ -127,7 +125,7 @@ pub enum NewVideoPopover {
     Agent,
 }
 
-/// Filter tab on the Projects screen (`Mine`, `Tests`, `Trash`).
+/// Which projects the row on Home shows (`Mine`, `Tests`, `Trash`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ProjectsFilter {
     #[default]
@@ -726,7 +724,7 @@ pub struct ProjectMeta {
     pub updated_label: String,
     pub aspect_label: String,
     pub trashed: bool,
-    /// The folder the video sits in on the Projects screen (its name), set by agents.
+    /// The name of the folder the video is kept in, set by agents.
     #[serde(default)]
     pub folder: Option<String>,
 }
@@ -1722,7 +1720,6 @@ pub struct AppState {
     #[serde(skip)]
     pub just_worked: bool,
     pub activity_raw_calls: bool,
-    pub projects_trash_tab: bool,
     pub overlay: OverlayState,
     pub crew: Vec<CrewMember>,
 
@@ -1753,9 +1750,6 @@ pub struct AppState {
 
     // Secondary screens & overlays parity state
     pub projects: Vec<ProjectMeta>,
-    /// Folder names in the order agents made them; videos in one folder sit together.
-    #[serde(default)]
-    pub folders: Vec<String>,
     /// The card of the render that just finished (hides itself after a while).
     #[serde(default)]
     pub render_done: Option<RenderDoneCard>,
@@ -2048,7 +2042,6 @@ impl AppState {
         crate::turn_review::mark_seen(self);
     }
 
-    /// The locked moment inside the shot at the playhead: that shot counts as locked.
     /// The cut or locked beat nearest `secs`, when it is at most `reach` seconds away.
     pub fn cut_near(&self, secs: f64, reach: f64) -> Option<f64> {
         let mut end = 0.0;
@@ -2065,6 +2058,7 @@ impl AppState {
             .map(|(cut, _)| cut)
     }
 
+    /// The locked moment inside the shot at the playhead: that shot counts as locked.
     pub fn locked_beat_here(&self) -> Option<f64> {
         let (start, end) = self.shot_span_at(self.playhead_secs);
         self.locked_beats
@@ -2110,7 +2104,6 @@ impl AppState {
             shown_mood: None,
             just_worked: false,
             activity_raw_calls: false,
-            projects_trash_tab: false,
             overlay: OverlayState::None,
             crew: Vec::new(),
             new_video_prompt: String::new(),
@@ -2132,7 +2125,6 @@ impl AppState {
             home_vault_open: false,
             needs_items: Vec::new(),
             projects: Vec::new(),
-            folders: Vec::new(),
             render_done: None,
             render_failed: None,
             projects_filter: ProjectsFilter::Mine,

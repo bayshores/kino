@@ -1,21 +1,25 @@
 //! The project pictures of Home. They float at the bottom of the window, or stand in one row that
 //! scrolls sideways (`AppState::home_vault_open`). Every picture is one item that moves between
 //! the two, so a new click always starts from where the pictures are.
+//!
+//! This file says where every picture is; `home_shelf_view` draws them, `home_tilt` turns them.
 
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui::{
-    AnyElement, App, Bounds, Context, Corners, FontWeight, Pixels, Point, RenderImage, Role, Task,
-    Window, canvas, div, point, prelude::*, px, size,
-};
+use gpui::{App, Bounds, Context, Pixels, Point, RenderImage, Window, point, px, size};
 
-use crate::cinema::{self, ButtonSize, SlabTone};
 use crate::motion::{MotionSpec, SoftValue, lerp};
 use crate::projects::ProjectsEvent;
-use crate::state::{AppState, ProjectMeta, ProjectsFilter};
-use crate::theme::KinoTheme;
+use crate::state::{AppState, ProjectMeta, format_short_time};
+
+#[path = "home_tilt.rs"]
+mod tilt;
+#[path = "home_shelf_view.rs"]
+mod view;
+
+use tilt::Tilts;
 
 /// The window size the numbers below are measured on.
 const BASE_W: f32 = 1440.0;
@@ -227,13 +231,6 @@ fn empty_picture() -> Option<Arc<RenderImage>> {
     .clone()
 }
 
-/// A tilted copy of a poster, under the poster's picture id and the place it was made for.
-type TiltKey = (usize, usize);
-type Tilt = (TiltKey, Option<Arc<RenderImage>>);
-
-/// Most tilted copies kept: one for every place, and as many again for posters that change.
-const TILTS_KEPT: usize = SLOTS.len() * 2;
-
 pub(crate) struct HomeShelf {
     items: Vec<Item>,
     open: bool,
@@ -249,9 +246,7 @@ pub(crate) struct HomeShelf {
     drift_at: Option<Instant>,
     /// Seconds until the pictures lie still.
     drift_left: f32,
-    tilts: Vec<Tilt>,
-    tilt_job: Option<Task<()>>,
-    tilt_done: Arc<Mutex<Option<Tilt>>>,
+    tilts: Tilts,
 }
 
 impl HomeShelf {
@@ -267,9 +262,7 @@ impl HomeShelf {
             drift: 0.0,
             drift_at: None,
             drift_left: DRIFT_SECS,
-            tilts: Vec::new(),
-            tilt_job: None,
-            tilt_done: Arc::default(),
+            tilts: Tilts::default(),
         }
     }
 
@@ -517,11 +510,11 @@ impl HomeShelf {
             });
             let tilted = item.slot.zip(straight.as_ref()).and_then(|(slot, image)| {
                 let key = (image.id.0, slot);
-                let kept = self.tilts.iter().find(|(k, _)| *k == key);
+                let kept = self.tilts.get(key);
                 if kept.is_none() && wanted_tilt.is_none() {
                     wanted_tilt = Some((key, image.clone()));
                 }
-                kept.and_then(|(_, image)| image.clone())
+                kept.cloned().flatten()
             });
             if tilted.is_some() || (line > 0.5 && straight.is_some()) {
                 item.ready.set(1.0, now);
@@ -548,7 +541,7 @@ impl HomeShelf {
         self.items
             .retain(|item| item.shown.target() > 0.0 || item.shown.is_moving());
 
-        self.keep_tilts(wanted_tilt, window, cx);
+        self.tilts.keep(wanted_tilt, window, cx);
         if moving {
             window.request_animation_frame();
         }
@@ -653,16 +646,8 @@ impl HomeShelf {
     /// Sends the pictures to the row, or back to floating, one a little after the other.
     fn line_up(&mut self, state: &AppState, now: Instant, reduce: bool) {
         if self.open {
-            let known = |id: &str| self.row().any(|item| item.id == id);
-            if self.focus.as_deref().is_none_or(|id| !known(id)) {
-                self.focus = Some(state.project.id.clone())
-                    .filter(|id| known(id))
-                    .or_else(|| self.row().next().map(|item| item.id.clone()));
-            }
-            self.grow_focused(now);
             // The row is built where it will stand; the pictures fly to it.
-            self.rest_focused(now);
-            self.anchor_x.snap(self.anchor_x.target());
+            self.build_row(state, now);
         } else {
             self.float_again();
         }
@@ -679,578 +664,64 @@ impl HomeShelf {
         }
     }
 
+    /// Puts the row at its resting place around the large picture: the one it had, else the open
+    /// video, else the first.
+    fn build_row(&mut self, state: &AppState, now: Instant) {
+        let known = |id: &str| self.row().any(|item| item.id == id);
+        if self.focus.as_deref().is_none_or(|id| !known(id)) {
+            self.focus = Some(state.project.id.clone())
+                .filter(|id| known(id))
+                .or_else(|| self.row().next().map(|item| item.id.clone()));
+        }
+        self.grow_focused(now);
+        self.rest_focused(now);
+        self.anchor_x.snap(self.anchor_x.target());
+    }
+
     /// The row stands (or the pictures float) from the first frame of a page that comes in, so a
-    /// video's picture flies to a place that keeps still.
-    pub(crate) fn settle(&mut self, open: bool) {
+    /// video's picture flies to a place that keeps still. Nothing on another page keeps the shelf
+    /// up to date, so the videos and the `window` are read again here.
+    pub(crate) fn settle(&mut self, state: &AppState, window: (f32, f32), now: Instant) {
+        self.window = window;
+        let open = state.home_vault_open;
+        // Shut while the videos are read: one that is new does not fade in, and none takes over
+        // as the large one.
+        self.open = false;
+        self.sync_items(state, open, now, true);
         self.open = open;
+        if open {
+            self.build_row(state, now);
+        }
         for item in &mut self.items {
             item.line.snap(if open { 1.0 } else { 0.0 });
             item.due = None;
+            item.big.snap(item.big.target());
+            item.shown.snap(item.shown.target());
         }
     }
 
     pub(crate) fn focus_on(&mut self, id: &str) {
         self.focus = Some(id.to_string());
     }
-
-    /// Takes in a finished tilted copy, starts the next one, and lets the oldest go.
-    fn keep_tilts<V: 'static>(
-        &mut self,
-        wanted: Option<(TiltKey, Arc<RenderImage>)>,
-        window: &mut Window,
-        cx: &mut Context<V>,
-    ) {
-        let done = self
-            .tilt_done
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        if let Some(tilt) = done {
-            self.tilt_job = None;
-            self.tilts.push(tilt);
-            while self.tilts.len() > TILTS_KEPT {
-                if let (_, Some(old)) = self.tilts.remove(0) {
-                    cx.drop_image(old, Some(window));
-                }
-            }
-            window.request_animation_frame();
-        }
-        if self.tilt_job.is_some() {
-            return;
-        }
-        let Some((key, image)) = wanted else {
-            return;
-        };
-        let work = cx.background_executor().spawn(async move {
-            let slot = &SLOTS[key.1];
-            let size = image.size(0);
-            let (w, h) = (size.width.0.max(0) as usize, size.height.0.max(0) as usize);
-            image
-                .as_bytes(0)
-                .and_then(|bytes| tilted_copy(bytes, w, h, slot))
-                .and_then(|(bgra, w, h)| crate::shell::bgra_to_render_image(w, h, bgra))
-        });
-        let done = self.tilt_done.clone();
-        self.tilt_job = Some(cx.spawn(async move |view, cx| {
-            let image = work.await;
-            *done.lock().unwrap_or_else(PoisonError::into_inner) = Some((key, image));
-            view.update(cx, |_, cx| cx.notify()).ok();
-        }));
-    }
-
-    /// The pictures as `update` left them. Without `on_event` they take no clicks.
-    pub(crate) fn draw(
-        &self,
-        state: &AppState,
-        theme: &KinoTheme,
-        search_focused: bool,
-        on_event: Option<&ShelfHandler>,
-    ) -> AnyElement {
-        let s = home_scale(self.window.0, self.window.1);
-        let line = self
-            .placed
-            .iter()
-            .map(|p| p.line)
-            .fold(if self.open { 0.02 } else { 0.0 }, f32::max);
-        let mut layer = div().absolute().inset_0().size_full();
-        if let Some(on_event) = on_event.filter(|_| self.open) {
-            let on_event = on_event.clone();
-            layer = layer.child(
-                div()
-                    .id("home-row")
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .top(px(ROW_MIDDLE_Y / BASE_H * self.window.1 - 134.0 * s))
-                    .h(px(330.0 * s))
-                    .on_scroll(move |event, window, cx| {
-                        let by = event.delta.pixel_delta(px(40.0));
-                        let (x, y) = (f32::from(by.x), f32::from(by.y));
-                        let by = if x.abs() >= y.abs() { x } else { y };
-                        on_event(ShelfEvent::Scroll(by), window, cx);
-                        cx.stop_propagation();
-                    }),
-            );
-        }
-        for placed in &self.placed {
-            layer = layer.child(self.picture(placed, theme, s, on_event));
-        }
-        // With every project in the trash no picture floats: the way to them stands alone.
-        let nothing = self.row().next().is_none() && !state.projects.is_empty();
-        let line = if nothing { 1.0 } else { line };
-        if line > 0.01 {
-            layer = layer.child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .top(px(FIND_Y / BASE_H * self.window.1))
-                    .flex()
-                    .justify_center()
-                    .opacity(line.clamp(0.0, 1.0))
-                    .child(find_line(state, theme, search_focused, on_event)),
-            );
-            if self.open && self.row().next().is_none() {
-                layer = layer.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .top(px(ROW_MIDDLE_Y / BASE_H * self.window.1 - 14.0))
-                        .flex()
-                        .justify_center()
-                        .text_size(px(20.0))
-                        .text_color(cinema::ink(theme))
-                        .child(crate::reach::says(
-                            if state.projects_query.trim().is_empty() {
-                                "Nothing here"
-                            } else {
-                                "No project with that name"
-                            },
-                        )),
-                );
-            }
-        }
-        layer.into_any_element()
-    }
-
-    fn picture(
-        &self,
-        placed: &Placed,
-        theme: &KinoTheme,
-        s: f32,
-        on_event: Option<&ShelfHandler>,
-    ) -> AnyElement {
-        let r = placed.rect;
-        let (w, h) = (r.size.width, r.size.height);
-        // The straight picture comes in over the tilted one, which then goes: both are never
-        // half clear at once, so the picture does not blink on its way.
-        let (straight_a, tilted_a) = if placed.tilted.is_some() {
-            (
-                (placed.line / 0.4).clamp(0.0, 1.0),
-                1.0 - ((placed.line - 0.3) / 0.3).clamp(0.0, 1.0),
-            )
-        } else {
-            (if placed.line > 0.0 { 1.0 } else { 0.0 }, 0.0)
-        };
-        let radius = lerp(10.0, CARD_RADIUS, placed.line);
-        // A video opens out of its picture and comes back into it (`shell_pages`).
-        let place = crate::projects::card_picture_key(&placed.id);
-        let mut frame = div()
-            .id(gpui::ElementId::Name(
-                format!("home-poster-{}", placed.id).into(),
-            ))
-            .absolute()
-            .left(r.origin.x)
-            .top(r.origin.y)
-            .w(w)
-            .h(h)
-            .opacity(placed.alpha.clamp(0.0, 1.0) * crate::motion::place_opacity(&place));
-        if placed.straight.is_none() && placed.line > 0.0 {
-            frame = frame.child(
-                cinema::slab(SlabTone::Shade, theme)
-                    .size_full()
-                    .opacity(placed.line),
-            );
-        }
-        if let Some(image) = placed.tilted.clone().filter(|_| tilted_a > 0.0) {
-            let margin = w * TILT_MARGIN;
-            frame = frame.child(
-                div()
-                    .absolute()
-                    .left(-margin)
-                    .top(-margin)
-                    .w(w + margin * 2.0)
-                    .h(h + margin * 2.0)
-                    .opacity(tilted_a)
-                    .child(paint_picture(image, 0.0)),
-            );
-        }
-        if let Some(image) = placed.straight.clone().filter(|_| straight_a > 0.0) {
-            frame = frame.child(
-                div()
-                    .size_full()
-                    .opacity(straight_a)
-                    .child(paint_picture(image, radius)),
-            );
-        }
-        if on_event.is_some() {
-            frame = frame.child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .child(crate::motion::remember_place(place)),
-            );
-        }
-        if let Some(on_event) = on_event.filter(|_| !placed.trashed) {
-            let (open, id) = (self.open, placed.id.clone());
-            let click = on_event.clone();
-            let ink = cinema::ink(theme);
-            frame = frame
-                .role(Role::Button)
-                .aria_label(if open {
-                    format!("Open {}", placed.title)
-                } else {
-                    format!("Show all projects, {} first", placed.title)
-                })
-                .tab_index(0)
-                .rounded(px(radius))
-                .focus_visible(move |f| f.border_2().border_color(ink))
-                .cursor_pointer()
-                .on_click(move |_, window, cx| {
-                    cx.stop_propagation();
-                    let event = if open {
-                        ShelfEvent::Projects(ProjectsEvent::OpenProject(id.clone()))
-                    } else {
-                        ShelfEvent::LineUp(id.clone())
-                    };
-                    click(event, window, cx);
-                });
-        }
-        if let Some(on_event) = on_event.filter(|_| self.open) {
-            let (point, id) = (on_event.clone(), placed.id.clone());
-            frame = frame.on_mouse_move(move |_, window, cx| {
-                point(ShelfEvent::Point(id.clone()), window, cx);
-            });
-        }
-        // Names wait until the row almost stands, so none passes over another.
-        let named = ((placed.line - 0.92) / 0.08).clamp(0.0, 1.0) * placed.alpha;
-        if named < 0.01 {
-            return frame.into_any_element();
-        }
-        div()
-            .child(frame)
-            .child(self.name(placed, theme, s, named, on_event))
-            .into_any_element()
-    }
-
-    /// The name and the last opened day under a picture of the row, and what can be done with the
-    /// project beside the large one.
-    fn name(
-        &self,
-        placed: &Placed,
-        theme: &KinoTheme,
-        s: f32,
-        alpha: f32,
-        on_event: Option<&ShelfHandler>,
-    ) -> AnyElement {
-        let r = placed.rect;
-        let left = f32::from(r.left()).max(NAME_MARGIN);
-        let width = (f32::from(r.right()) - left).max(0.0);
-        let ink = cinema::ink(theme);
-        let (name, day) = (lerp(18.0, 26.0, placed.big), lerp(16.0, 17.0, placed.big));
-        let mut line = div()
-            .absolute()
-            .left(px(left))
-            .top(r.bottom() + px(lerp(14.0, 16.0, placed.big) * s.min(1.0)))
-            .w(px(width))
-            .opacity(alpha)
-            .flex()
-            .items_start()
-            .justify_between()
-            .gap(px(12.0))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .text_color(ink)
-                    .child(
-                        div()
-                            .text_size(px(name))
-                            .line_height(gpui::relative(1.3))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .truncate()
-                            .child(placed.title.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(day))
-                            .line_height(gpui::relative(1.4))
-                            .truncate()
-                            .child(placed.day.clone()),
-                    ),
-            );
-        if let Some(on_event) = on_event.filter(|_| placed.focused && self.open) {
-            let stands = ((placed.line - 0.97) / 0.03).clamp(0.0, 1.0);
-            let shown = ((placed.big - 0.5) / 0.5).clamp(0.0, 1.0) * stands;
-            if shown > 0.01 {
-                line = line.child(
-                    div()
-                        .flex()
-                        .flex_shrink_0()
-                        .gap(px(6.0))
-                        .opacity(shown)
-                        .children(actions(placed, theme, on_event)),
-                );
-            }
-        }
-        line.into_any_element()
-    }
 }
 
-/// What can be done with a project besides opening it.
-fn actions(placed: &Placed, theme: &KinoTheme, on_event: &ShelfHandler) -> Vec<AnyElement> {
-    let id = placed.id.clone();
-    let list: [(&str, String, ProjectsEvent); 2] = if placed.trashed {
-        [
-            (
-                "Restore",
-                format!("Restore {}", placed.title),
-                ProjectsEvent::RestoreProject(id.clone()),
-            ),
-            (
-                "Delete forever",
-                format!("Delete {} forever", placed.title),
-                ProjectsEvent::DeleteProjectForever(id),
-            ),
-        ]
-    } else {
-        [
-            (
-                "Copy",
-                format!("Make a copy of {}", placed.title),
-                ProjectsEvent::DuplicateProject(id.clone()),
-            ),
-            (
-                "Trash",
-                format!("Move {} to the trash", placed.title),
-                ProjectsEvent::TrashProject(id),
-            ),
-        ]
-    };
-    list.into_iter()
-        .map(|(label, spoken, event)| {
-            let on_event = on_event.clone();
-            cinema::button(
-                gpui::ElementId::Name(format!("home-{label}-{}", placed.id).into()),
-                label,
-                theme,
-            )
-            .size(ButtonSize::Small)
-            .spoken(spoken)
-            .on_click(move |_, window, cx| {
-                cx.stop_propagation();
-                on_event(ShelfEvent::Projects(event.clone()), window, cx);
-            })
-            .into_any_element()
-        })
-        .collect()
-}
-
-/// Whether the search is in use: then it stands where its button was.
-fn finding(state: &AppState, search_focused: bool) -> bool {
-    search_focused
-        || !state.projects_query.trim().is_empty()
-        || state.projects_trash_tab
-        || state.projects_filter != ProjectsFilter::Mine
-}
-
-/// "Find a project", or the search field with the choice of which projects the row shows.
-fn find_line(
-    state: &AppState,
-    theme: &KinoTheme,
-    search_focused: bool,
-    on_event: Option<&ShelfHandler>,
-) -> AnyElement {
-    let send: ShelfHandler = match on_event {
-        Some(on_event) => on_event.clone(),
-        None => Rc::new(|_, _, _| {}),
-    };
-    if !finding(state, search_focused) {
-        return cinema::button("home-find", "Find a project", theme)
-            .on_click(move |_, window, cx| {
-                cx.stop_propagation();
-                send(ShelfEvent::Projects(ProjectsEvent::FocusSearch), window, cx);
-            })
-            .into_any_element();
-    }
-    let ink = cinema::ink(theme);
-    let focus = send.clone();
-    let field = cinema::slab(SlabTone::Shade, theme)
-        .id("home-find-field")
-        .role(Role::TextInput)
-        .aria_label("Find a project")
-        .w(px(280.0))
-        .h(px(40.0))
-        .px(px(16.0))
-        .rounded(px(12.0))
-        .flex()
-        .items_center()
-        .text_size(px(16.0))
-        .cursor_text()
-        .on_click(move |_, window, cx| {
-            cx.stop_propagation();
-            focus(ShelfEvent::Projects(ProjectsEvent::FocusSearch), window, cx);
-        })
-        .child(crate::input::render_editable_line(
-            &state.projects_query,
-            "Find a project",
-            search_focused,
-            ink,
-            theme,
-        ));
-    let picked = if state.projects_trash_tab {
-        ProjectsFilter::Trash
-    } else {
-        state.projects_filter
-    };
-    // The projects of kino's own checks get a choice only when there are any.
-    let tests = crate::projects::has_test_projects(state) || picked == ProjectsFilter::Tests;
-    let choices: Vec<(ProjectsFilter, &str)> = [
-        (ProjectsFilter::Mine, "Yours"),
-        (ProjectsFilter::Tests, "Tests"),
-        (ProjectsFilter::Trash, "Trash"),
-    ]
-    .into_iter()
-    .filter(|(filter, _)| tests || *filter != ProjectsFilter::Tests)
-    .collect();
-    let labels = choices.iter().map(|(_, label)| *label);
-    let at = choices.iter().position(|(filter, _)| *filter == picked);
-    let filters: Vec<ProjectsFilter> = choices.iter().map(|(filter, _)| *filter).collect();
-    div()
-        .flex()
-        .items_center()
-        .gap(px(10.0))
-        .child(field)
-        .child(
-            div().w(px(222.0)).child(
-                cinema::choice_row(
-                    "home-find-filter",
-                    "Which projects",
-                    labels,
-                    at.unwrap_or(0),
-                    theme,
-                )
-                .compact()
-                .on_pick(move |picked, window, cx| {
-                    if let Some(filter) = filters.get(picked) {
-                        send(
-                            ShelfEvent::Projects(ProjectsEvent::SetFilter(*filter)),
-                            window,
-                            cx,
-                        );
-                    }
-                }),
-            ),
-        )
-        .into_any_element()
-}
-
-/// The day a project was last opened, in words, and the folder it is kept in.
+/// The line under a project's name: the day it was last opened, its length and its folder.
 fn day_words(project: &ProjectMeta) -> String {
     let day = crate::projects::last_opened_day(&project.updated_label);
-    match project.folder.as_deref().map(str::trim) {
-        Some(folder) if !folder.is_empty() => format!("{day}, in {folder}"),
-        _ => day,
-    }
-}
-
-/// `image` filling its box, cut to it and rounded.
-fn paint_picture(image: Arc<RenderImage>, radius: f32) -> impl IntoElement {
-    canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            let real = image.size(0);
-            let whole =
-                crate::motion::cover_bounds(bounds, real.width.0 as f32, real.height.0 as f32);
-            window
-                .paint_image(
-                    bounds,
-                    whole,
-                    Corners::all(px(radius)),
-                    image.clone(),
-                    0,
-                    false,
-                )
-                .ok();
-        },
-    )
-    .size_full()
-}
-
-/// Room around a tilted copy for its corners and its shadow, as a share of the picture's width.
-const TILT_MARGIN: f32 = 0.15;
-
-/// The picture of `slot` turned by its tilt, with round smooth corners and a soft shadow on a
-/// clear ground. GPUI cannot turn a picture, so this is drawn once. Bytes in and out are BGRA.
-fn tilted_copy(bgra: &[u8], w: usize, h: usize, slot: &Slot) -> Option<(Vec<u8>, u32, u32)> {
-    if w == 0 || h == 0 || bgra.len() < w * h * 4 {
-        return None;
-    }
-    // One and a half pixels per point: the posters themselves are 320 pixels wide.
-    let scale = 1.5;
-    let (pw, ph) = (slot.w * scale, slot.w * scale * 9.0 / 16.0);
-    let margin = pw * TILT_MARGIN;
-    let (ow, oh) = (
-        (pw + margin * 2.0).round() as usize,
-        (ph + margin * 2.0).round() as usize,
-    );
-    let (sin, cos) = slot.tilt.to_radians().sin_cos();
-    let radius = 10.0 * scale;
-    let (blur, light) = if slot.far { (3.0, 0.5) } else { (0.0, 1.0) };
-    let cover = (pw / w as f32).max(ph / h as f32);
-
-    let take = |x: f32, y: f32| -> [f32; 3] {
-        let (x, y) = (x.clamp(0.0, (w - 1) as f32), y.clamp(0.0, (h - 1) as f32));
-        let (x0, y0) = (x as usize, y as usize);
-        let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
-        let (fx, fy) = (x.fract(), y.fract());
-        let at = |x: usize, y: usize, c: usize| f32::from(bgra[(y * w + x) * 4 + c]);
-        [0, 1, 2].map(|c| {
-            lerp(
-                lerp(at(x0, y0, c), at(x1, y0, c), fx),
-                lerp(at(x0, y1, c), at(x1, y1, c), fx),
-                fy,
-            )
-        })
-    };
-    // Distance to the edge of the round-cornered picture, inside is below 0.
-    let edge = |x: f32, y: f32| -> f32 {
-        let (qx, qy) = (x.abs() - (pw * 0.5 - radius), y.abs() - (ph * 0.5 - radius));
-        qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - radius
-    };
-
-    let mut out = vec![0; ow * oh * 4];
-    for (at, pixel) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        let x = (at % ow) as f32 + 0.5 - ow as f32 * 0.5;
-        let y = (at / ow) as f32 + 0.5 - oh as f32 * 0.5;
-        let turn = |x: f32, y: f32| (x * cos + y * sin, y * cos - x * sin);
-        let (px_, py) = turn(x, y);
-        let inside = (0.5 - edge(px_, py)).clamp(0.0, 1.0);
-        let (sx, sy) = turn(x, y - 8.0 * scale);
-        let reach = 20.0 * scale;
-        let far = ((edge(sx, sy) + reach * 0.4) / reach).clamp(0.0, 1.0);
-        let shadow = 0.5 * (1.0 - far) * (1.0 - far);
-        let alpha = inside + shadow * (1.0 - inside);
-        if alpha <= 0.0 {
-            continue;
-        }
-        if inside > 0.0 {
-            let (ix, iy) = (
-                px_ / cover + w as f32 * 0.5 - 0.5,
-                py / cover + h as f32 * 0.5 - 0.5,
-            );
-            let color = if blur > 0.0 {
-                let mut sum = [0.0; 3];
-                for by in -2..=2 {
-                    for bx in -2..=2 {
-                        let c = take(ix + bx as f32 * blur, iy + by as f32 * blur);
-                        for (sum, c) in sum.iter_mut().zip(c) {
-                            *sum += c / 25.0;
-                        }
-                    }
-                }
-                sum
-            } else {
-                take(ix, iy)
-            };
-            for (p, c) in pixel.iter_mut().zip(color) {
-                *p = (c * light * inside / alpha).round().min(255.0) as u8;
-            }
-        }
-        pixel[3] = (alpha * 255.0).round() as u8;
-    }
-    Some((out, ow as u32, oh as u32))
+    // A video that was not read yet stands at one second: its length is not known.
+    let length = Some(project.duration_secs).filter(|secs| *secs > 1.0);
+    let folder = project.folder.as_deref().map(str::trim);
+    [
+        Some(day.to_string()),
+        length.map(format_short_time),
+        folder
+            .filter(|name| !name.is_empty())
+            .map(|name| format!("in {name}")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(", ")
 }
 
 #[cfg(test)]
@@ -1330,11 +801,16 @@ mod tests {
     }
 
     #[test]
-    fn a_tilted_copy_has_clear_corners_and_a_whole_middle() {
-        let red = [0, 0, 255, 255].repeat(32 * 18);
-        let (out, w, h) = tilted_copy(&red, 32, 18, &SLOTS[0]).unwrap();
-        assert_eq!(out[3], 0);
-        let middle = ((h / 2 * w + w / 2) * 4) as usize;
-        assert_eq!(&out[middle..middle + 4], &[0, 0, 255, 255]);
+    fn the_line_under_a_name_tells_the_day_the_length_and_the_folder() {
+        let mut video = ProjectMeta {
+            updated_label: "3 hours ago".to_string(),
+            duration_secs: 46.0,
+            folder: Some("Ads".to_string()),
+            ..ProjectMeta::default()
+        };
+        assert_eq!(day_words(&video), "Today, 0:46, in Ads");
+        // The length of a video that was not read yet is not known.
+        video.duration_secs = 1.0;
+        assert_eq!(day_words(&video), "Today, in Ads");
     }
 }

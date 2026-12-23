@@ -417,8 +417,6 @@ impl NoteActionKind {
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorkspaceSyncPayload {
     pub projects: Vec<ProjectMeta>,
-    /// Folder names in the order agents made them.
-    pub folders: Vec<String>,
     pub active_project: Option<ProjectMeta>,
     pub layers: Vec<TimelineLayer>,
     /// The open video's spoken sentences, read once per revision.
@@ -514,7 +512,6 @@ impl WorkspaceSyncPayload {
                 project.map_or_else(OpenVideo::empty, |open| OpenVideo::opened(open.clone()));
         }
         state.projects = self.projects.clone();
-        state.folders = self.folders.clone();
         state.held = self.held;
         state.approval_mode = self.approval_mode;
         state.agent_missing = self.agent_missing.clone();
@@ -2772,7 +2769,7 @@ async fn build_workspace_snapshot_inner(
         .list_trashed_projects()
         .await
         .unwrap_or_default();
-    // Folder names, so the Projects screen groups videos the way agents filed them.
+    // Folder names: Home says which folder a video is kept in, and finds videos by it.
     let folders = service.store().list_folders().await.unwrap_or_default();
     let folder_name = |id: &Option<String>| -> Option<String> {
         let id = id.as_deref()?;
@@ -3232,7 +3229,6 @@ async fn build_workspace_snapshot_inner(
 
     let payload = WorkspaceSyncPayload {
         projects,
-        folders: folders.into_iter().map(|f| f.name).collect(),
         active_project,
         layers,
         spoken,
@@ -5545,7 +5541,7 @@ fn iso_epoch_secs(iso: &str) -> Option<u64> {
 }
 
 /// When a video last changed, in words ("Just now", "3 hours ago", "Yesterday", "2 weeks
-/// ago"). The videos list sorts by these, so every label is one `updated_recency_secs` reads.
+/// ago"). `projects::last_opened_day` reads these.
 fn friendly_updated_label(iso: &str, now_secs: u64) -> String {
     let Some(then) = iso_epoch_secs(iso) else {
         return "Just now".to_string();
@@ -6619,7 +6615,6 @@ mod tests {
 
         let mut payload = WorkspaceSyncPayload {
             projects: state.projects.clone(),
-            folders: Vec::new(),
             active_project: Some(state.project.clone()),
             layers: fresh_layers,
             spoken: Vec::new(),

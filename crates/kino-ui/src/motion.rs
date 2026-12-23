@@ -1248,14 +1248,6 @@ mod tests {
     }
 
     #[test]
-    fn grid_cards_arrive_row_by_row_from_the_top_left_within_a_cap() {
-        assert_eq!(card_wait(0, 0), Duration::ZERO);
-        assert!(card_wait(0, 1) < card_wait(1, 0));
-        assert!(card_wait(1, 0) < card_wait(1, 1));
-        assert_eq!(card_wait(9, 9), MotionSpec::CARD_WAIT_MAX);
-    }
-
-    #[test]
     fn a_page_grows_out_of_its_opener_and_a_menu_unfolds_from_its_corner() {
         let rect = |x: f32, y: f32, w: f32, h: f32| Bounds {
             origin: gpui::point(gpui::px(x), gpui::px(y)),
@@ -2753,18 +2745,6 @@ impl MotionSpec {
     pub const PANEL_STAGGER: Duration = Self::STAGGER;
     /// How much of a menu shows on its first frame (it unfolds from there).
     pub const MENU_UNFOLD_FROM: f32 = 0.82;
-    /// Cards of a grid arriving one after another: per row, per column, longest wait.
-    pub const CARD_ROW_STEP: Duration = Duration::from_millis(45);
-    pub const CARD_COL_STEP: Duration = Duration::from_millis(30);
-    pub const CARD_WAIT_MAX: Duration = Duration::from_millis(240);
-    pub const CARD_ENTER: Duration = Duration::from_millis(300);
-    pub const CARD_RISE_PX: f32 = 12.0;
-}
-
-/// How long a grid card waits before it arrives: rows first, then columns, top left first.
-pub fn card_wait(row: usize, col: usize) -> Duration {
-    (MotionSpec::CARD_ROW_STEP * row as u32 + MotionSpec::CARD_COL_STEP * col as u32)
-        .min(MotionSpec::CARD_WAIT_MAX)
 }
 
 /// How far a panel still has to travel into place (1 = all the way, 0 = in place) when it

@@ -190,7 +190,6 @@ impl Mood {
 pub fn mood_of(state: &AppState) -> Mood {
     match state.screen {
         AppScreen::Settings(_) => return Mood::Set,
-        AppScreen::Projects => return Mood::Line,
         AppScreen::YourVideo => {}
     }
     if state.stage_mode == StageMode::NewVideo {
