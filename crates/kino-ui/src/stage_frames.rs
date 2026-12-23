@@ -12,7 +12,6 @@ use kino_schema::Document;
 use kino_store::MediaLibrary;
 use tokio::sync::mpsc;
 
-use crate::light_field::{StageFade, spill_color};
 use crate::shell::{bgra_to_render_image, rgba_to_bgra};
 use crate::shot_pictures::FreePicture;
 
@@ -33,8 +32,6 @@ pub struct FrameAsk {
     pub scene_index: usize,
     /// Drawn at the project's own size instead of the nearest sharp step (`o`).
     pub full_quality: bool,
-    /// How far the saved film's lower part has faded.
-    pub fade: StageFade,
     /// The shot card this frame is also a picture for.
     pub shot_picture: Option<FreePicture>,
 }
@@ -51,8 +48,7 @@ pub fn ask_size(width: u32, height: u32, shown_height: f32, full_quality: bool) 
 /// What the drawing thread sends back.
 pub enum StageFrame {
     Drawn {
-        lit: LitPicture,
-        fade: StageFade,
+        image: Arc<RenderImage>,
         project_id: String,
     },
     /// The frame just drawn was also kept as a shot card's small picture.
@@ -195,11 +191,10 @@ fn paint(shared: &Shared, library: &MediaLibrary, tx: &mpsc::UnboundedSender<Sta
         }
         let mut problems = match draw(compositor, &media, &ask) {
             Ok(Some((width, height, rgba))) => {
-                let lit = lit_picture(width, height, rgba_to_bgra(&rgba), ask.fade);
-                let sent = lit.map(|lit| {
+                let image = bgra_to_render_image(width, height, rgba_to_bgra(&rgba));
+                let sent = image.map(|image| {
                     tx.send(StageFrame::Drawn {
-                        lit,
-                        fade: ask.fade,
+                        image,
                         project_id: ask.document.id.clone(),
                     })
                 });
@@ -246,30 +241,6 @@ fn tell(tx: &mpsc::UnboundedSender<StageFrame>, told: &mut Vec<String>, now: Vec
         let _ = tx.send(StageFrame::Problem(problem.clone()));
     }
     *told = now;
-}
-
-/// A frame ready for the stage, and its color for the light behind the window.
-pub struct LitPicture {
-    pub image: Arc<RenderImage>,
-    /// The color of its right and bottom edge, red first, for the light behind the window.
-    pub spill: [u8; 3],
-}
-
-/// Makes the stage's picture from a frame's own bytes.
-pub(crate) fn lit_picture(
-    width: u32,
-    height: u32,
-    mut bgra: Vec<u8>,
-    fade: StageFade,
-) -> Option<LitPicture> {
-    let (w, h) = (width as usize, height as usize);
-    // The colors are worked out per channel, so their order is the bytes' order.
-    let [blue, green, red] = spill_color(&bgra, w, h);
-    fade.apply(&mut bgra, w, h);
-    Some(LitPicture {
-        image: bgra_to_render_image(width, height, bgra)?,
-        spill: [red, green, blue],
-    })
 }
 
 /// One frame's width, height and RGBA pixels, or `None` when its scene is gone.
@@ -325,13 +296,5 @@ mod tests {
         assert_eq!(ask_size(1920, 1080, 300.0, true), (1920, 1080));
         assert_eq!(ask_size(3840, 2160, 300.0, true), (3840, 2160));
         assert_eq!(ask_size(1920, 1080, 300.0, false), (640, 360));
-    }
-
-    #[test]
-    fn a_lit_picture_is_whole_and_gives_its_edge_color_as_red_green_blue() {
-        let bgra = [0, 32, 64, 255].repeat(320 * 180);
-        let lit = lit_picture(320, 180, bgra.clone(), StageFade::default()).expect("a picture");
-        assert_eq!(lit.spill, [64, 32, 0]);
-        assert_eq!(lit.image.as_bytes(0).expect("bytes"), bgra);
     }
 }

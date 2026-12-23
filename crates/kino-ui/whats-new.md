@@ -10,11 +10,13 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 - VoiceOver reads buttons, notes, questions and news.
 - Tab shows a line around the button it is on.
 - The whole video shows, also when paused.
-- One background runs behind the video and the panel.
+- A new black and silver look on every screen.
+- The timeline is now as wide as the window.
+- Play runs the video in place, not over the window.
 - Your video's name sits by the window buttons.
 - Steer reaches your agent without restarting it.
 - Your agent always edits the kino you asked it in.
-- Buttons are dark glass that lights where you point.
+- Buttons light up where you point.
 - Start and Export use the same new button.
 - Big words play once on the picture, then leave.
 - What the agent does now sits above your note.

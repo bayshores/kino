@@ -10,7 +10,7 @@ use crate::cinema::{self, ButtonSize, SlabTone, ink, slab};
 use crate::overlays::{OverlayEvent, overlay_glass_sheet};
 use crate::settings_icons::{Icon, icon};
 use crate::state::AppState;
-use crate::theme::{BundledFonts, KinoTheme, hex};
+use crate::theme::{BundledFonts, KinoTheme};
 
 fn sid(text: String) -> ElementId {
     ElementId::Name(SharedString::from(text))
@@ -339,7 +339,7 @@ where
 {
     const RADIUS: f32 = 14.0;
     let color = ink(theme);
-    let light = hex(0x5688ee).opacity(if theme.mode.is_dark() { 0.5 } else { 0.32 });
+    let light = cinema::rest_glow(theme).opacity(if theme.mode.is_dark() { 0.2 } else { 0.28 });
     let marks = div()
         .flex()
         .items_center()
@@ -397,7 +397,7 @@ where
         sid(format!("{}-light", tile.key)),
         el,
         RADIUS,
-        hex(0x5688ee),
+        cinema::rest_glow(theme),
         0.0,
         theme,
         inner,

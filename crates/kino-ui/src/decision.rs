@@ -167,7 +167,6 @@ pub fn render_panel_question(
         let on_event = on_event.clone();
         crate::cinema::button(id, label, theme)
             .answer()
-            .glow(crate::lettering::Ink::wait().accent)
             .on_click(move |_, _, _| on_event(event.clone()))
     };
     let worded = |label: &Option<String>, or: &str| {
@@ -233,12 +232,28 @@ pub fn render_panel_question(
             .reject_label
             .clone()
             .filter(|label| by_eye && !label.trim().is_empty());
-        return column.children(none.map(|label| {
-            let on_event = on_event.clone();
-            crate::cinema::button("decision-reject", label, theme)
-                .wide()
-                .on_click(move |_, _, _| on_event(StageEvent::RejectDecision))
-        }));
+        // Long words scroll; the way out under them always shows.
+        return div()
+            .w_full()
+            .flex_shrink(1.0)
+            .min_h(px(0.0))
+            .flex()
+            .flex_col()
+            .child(
+                column
+                    .id("question-words")
+                    .flex_shrink(1.0)
+                    .min_h(px(0.0))
+                    .overflow_y_scroll(),
+            )
+            .children(none.map(|label| {
+                let on_event = on_event.clone();
+                div().w_full().flex_none().pt(px(8.0)).child(
+                    crate::cinema::button("decision-reject", label, theme)
+                        .wide()
+                        .on_click(move |_, _, _| on_event(StageEvent::RejectDecision)),
+                )
+            }));
     }
 
     if decision.kind == DecisionKind::TryQuestion {
@@ -510,8 +525,8 @@ fn render_span_indicator(
                                 corner_radii: Corners::all(px(rail_h * 0.5)),
                                 background: linear_gradient(
                                     90.0,
-                                    linear_color_stop(hex(0x286ce0), 0.0),
-                                    linear_color_stop(hex(0x76c8ff), 1.0),
+                                    linear_color_stop(hex(crate::cinema::STEEL), 0.0),
+                                    linear_color_stop(hex(crate::cinema::SILVER), 1.0),
                                 ),
                                 border_widths: Edges::all(px(0.0)),
                                 border_color: transparent_black(),
@@ -1046,7 +1061,7 @@ fn render_blind_compare(
             if num == 2 {
                 // Subtle cool studio grade veil distinguishes Option 2 live preview when sharing
                 // the stage render buffer.
-                frame = frame.child(div().absolute().inset_0().bg(hexa(0x1644881a)));
+                frame = frame.child(div().absolute().inset_0().bg(hexa(0x0c11171a)));
             }
         } else {
             frame = frame.child(
@@ -1061,7 +1076,7 @@ fn render_blind_compare(
                             .w(gpui::relative(0.74))
                             .h(px(10.0))
                             .rounded(px(3.0))
-                            .bg(hex(0x58b2ff)),
+                            .bg(hex(crate::cinema::SILVER)),
                     )
                     .child(
                         div()

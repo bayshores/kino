@@ -347,8 +347,8 @@ fn menu_dim() -> f32 {
 /// little of the window's light coming through.
 pub(crate) fn sheet_fill(theme: &KinoTheme) -> Hsla {
     let fill = match theme.mode {
-        ThemeMode::Dark => hexa(0x0a101bf8),
-        ThemeMode::Light => hexa(0xf1f7f5f8),
+        ThemeMode::Dark => hexa(0x10161df8),
+        ThemeMode::Light => hexa(0xf6f8faf8),
     };
     if theme.reduce_transparency {
         fill.opacity(1.0)
@@ -375,8 +375,8 @@ fn key_cap(keys: impl Into<SharedString>, theme: &KinoTheme) -> Div {
 
 /// The light on the picked row of a menu, `t` of it (0 to 1).
 fn picked_fill(theme: &KinoTheme, t: f32) -> Hsla {
-    let strength = if theme.mode.is_dark() { 0.42 } else { 0.32 };
-    hex(0x5688ee).opacity(strength * t)
+    let strength = if theme.mode.is_dark() { 0.2 } else { 0.28 };
+    cinema::rest_glow(theme).opacity(strength * t)
 }
 
 /// A box to type in.

@@ -484,9 +484,9 @@ pub(crate) fn layout_tiles(w: f32, h: f32) -> (Vec<(Tile, Rect)>, f32) {
 // ============================================================================
 
 /// Corner radius of a tile.
-pub(crate) const TILE_RADIUS: f32 = 20.0;
+pub(crate) const TILE_RADIUS: f32 = 14.0;
 /// Inner padding of a tile.
-pub(crate) const TILE_PAD: f32 = 22.0;
+pub(crate) const TILE_PAD: f32 = 20.0;
 
 fn name_id(tile: Tile, part: &str) -> ElementId {
     ElementId::Name(SharedString::from(format!(
@@ -548,11 +548,7 @@ where
                 .text_ellipsis()
                 .child(face.fact.clone()),
         );
-    let mut face_fill = cinema::slab(SlabTone::Veil, theme);
-    if theme.mode.is_dark() {
-        // Deep blue over the page's light: a white veil would turn the tiles gray.
-        face_fill = face_fill.bg(hex(0x142a50).opacity(0.62));
-    }
+    let face_fill = cinema::slab(SlabTone::Veil, theme);
     let el = face_fill
         .id(name_id(tile, "tile"))
         .size_full()
@@ -582,7 +578,7 @@ where
         name_id(tile, "light"),
         el,
         TILE_RADIUS,
-        hex(0x3f74d8),
+        cinema::rest_glow(theme),
         0.0,
         theme,
         inner,
@@ -790,9 +786,9 @@ where
             ..crate::overlays::sheet_fill(&theme)
         };
         let glow = if theme.mode.is_dark() {
-            hex(0x2b559e).opacity(0.62)
+            hex(cinema::STEEL).opacity(0.05)
         } else {
-            hex(0xa9c4f0).opacity(0.5)
+            hex(cinema::STEEL).opacity(0.12)
         };
         // The page's own light, coming up from the lower left.
         let light = move |t: f32| {
@@ -879,7 +875,7 @@ where
 
         let dark = theme.mode.is_dark();
         let scrim =
-            hex(if dark { 0x03060c } else { 0xdfeae7 }).opacity(if dark { 0.8 } else { 0.92 } * t);
+            hex(if dark { 0x03060c } else { 0xe4eaf0 }).opacity(if dark { 0.8 } else { 0.92 } * t);
         let on_close = on_close.clone();
         div()
             .id("settings-panel-scrim")

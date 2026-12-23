@@ -68,23 +68,23 @@ impl TablePalette {
         if theme.mode == ThemeMode::Dark {
             Self {
                 dark: true,
-                surface: hex(0x08090c),
-                slip_bg: hex(0x13151a).opacity(0.86),
+                surface: hex(0x06080b),
+                slip_bg: hex(0x0c1117).opacity(0.86),
                 ink: hex(0xf3f4f6),
                 dim: hex(0x98a4b8),
                 amber: theme.needs_orange,
-                wave_accent: hex(0xff7a4d),
+                wave_accent: theme.accent,
                 ambient_breath: hex(0xffffff),
             }
         } else {
             Self {
                 dark: false,
-                surface: hex(0xeceae4),
-                slip_bg: hex(0xf8f6f1).opacity(0.88),
+                surface: hex(0xebeef0),
+                slip_bg: hex(0xf8fafc).opacity(0.88),
                 ink: hex(0x12161f),
                 dim: hex(0x525b68),
                 amber: theme.needs_orange,
-                wave_accent: hex(0xd9582e),
+                wave_accent: theme.accent,
                 ambient_breath: hex(0x12161f),
             }
         }

@@ -818,16 +818,16 @@ fn cinema_poster_palette(id: &str, is_current: bool) -> (Hsla, Hsla, Hsla) {
         };
     }
     if is_current {
-        return (hex(0x132642), hex(0x09101d), hexa(0x58b2ff38));
+        return (hex(0x1c242d), hex(0x0c1117), hexa(0xd6e4f238));
     }
     let hash: usize = id.bytes().fold(0usize, |acc, b| {
         acc.wrapping_mul(31).wrapping_add(b as usize)
     });
     match hash % 4 {
-        0 => (hex(0x132336), hex(0x0a1019), hexa(0x76b8f22e)),
-        1 => (hex(0x122926), hex(0x091313), hexa(0x48dca828)),
-        2 => (hex(0x1b212e), hex(0x0c0f17), hexa(0xb6c6dc26)),
-        _ => (hex(0x261d17), hex(0x110d0b), hexa(0xf2a14928)),
+        0 => (hex(0x161c23), hex(0x0a0d11), hexa(0xd6e4f22e)),
+        1 => (hex(0x12171d), hex(0x090c0f), hexa(0xd6e4f228)),
+        2 => (hex(0x1a2027), hex(0x0c0f13), hexa(0xd6e4f226)),
+        _ => (hex(0x14191e), hex(0x0b0e11), hexa(0xd6e4f228)),
     }
 }
 
@@ -931,7 +931,7 @@ where
     };
     let card_border = match (is_current, theme.mode) {
         _ if matte => clear,
-        (true, ThemeMode::Dark) => hexa(0x84ccffaa),
+        (true, ThemeMode::Dark) => hexa(0xd6e4f2aa),
         (true, ThemeMode::Light) => theme.auro_sapphire_rim,
         (false, ThemeMode::Dark) => hexa(0xffffff24),
         (false, ThemeMode::Light) => hexa(0x12161f24),
@@ -1032,7 +1032,7 @@ where
                     .border_1()
                     .border_color(match (matte, is_current) {
                         (true, _) => clear,
-                        (false, true) => hexa(0x90ceff88),
+                        (false, true) => hexa(0xd6e4f288),
                         (false, false) => hexa(0xffffff28),
                     }),
             )

@@ -362,23 +362,23 @@ pub fn paint_luminous_bezel_surface(
     let dx = p.theta.cos();
     let dy = p.theta.sin();
 
-    // Warm studio metal palette (no purple).
-    let champagne = hex(0xf6d279);
-    let amber = hex(0xe37b2c);
-    let ember = hex(0xb84323);
-    let smoked_bronze = hex(0x3d2418);
+    // Cold studio metal: silver going to dark steel.
+    let bright = hex(0xf4f9ff);
+    let silver = hex(crate::cinema::SILVER);
+    let steel = hex(crate::cinema::STEEL);
+    let shade = hex(0x1c242d);
 
-    // 1. Restrained outer ambient aura (tight warm spill, never neon fog).
+    // 1. Restrained outer ambient aura (a tight spill, never neon fog).
     let outer_shadows = [
         BoxShadow {
-            color: amber.opacity(p.outer_alpha),
+            color: silver.opacity(p.outer_alpha),
             offset: point(px(dx * 2.0), px(dy * 2.0)),
             blur_radius: px(10.0),
             spread_radius: px(0.0),
             inset: false,
         },
         BoxShadow {
-            color: ember.opacity(p.outer_alpha * 0.72),
+            color: steel.opacity(p.outer_alpha * 0.72),
             offset: point(px(-dx * 1.5), px(-dy * 1.5)),
             blur_radius: px(12.0),
             spread_radius: px(0.0),
@@ -389,16 +389,16 @@ pub fn paint_luminous_bezel_surface(
 
     // 2. Precision 1.5px 4-tone illuminated bezel (three layered directional passes).
     let bezel_passes = [
-        (p.angle_deg, champagne.opacity(s), smoked_bronze.opacity(s)),
+        (p.angle_deg, bright.opacity(s), shade.opacity(s)),
         (
             (p.angle_deg + 75.0).rem_euclid(360.0),
-            amber.opacity(0.72 * s),
-            amber.opacity(0.0),
+            silver.opacity(0.72 * s),
+            silver.opacity(0.0),
         ),
         (
             (p.angle_deg + 195.0).rem_euclid(360.0),
-            ember.opacity(0.42 * s),
-            ember.opacity(0.0),
+            steel.opacity(0.42 * s),
+            steel.opacity(0.0),
         ),
     ];
     for (angle, c0, c1) in bezel_passes {
@@ -427,9 +427,9 @@ pub fn paint_luminous_bezel_surface(
     );
     let inner_corners = Corners::all(px((r - bezel).max(0.0)));
     let (cap_top, cap_bottom) = if dark_mode {
-        (hex(0x1b1816).opacity(s), hex(0x110f0e).opacity(s))
+        (hex(0x12171d).opacity(s), hex(0x0a0d11).opacity(s))
     } else {
-        (hex(0x1f1b19).opacity(s), hex(0x131110).opacity(s))
+        (hex(0x161c23).opacity(s), hex(0x0c1015).opacity(s))
     };
     window.paint_quad(PaintQuad {
         bounds: inner,
@@ -447,21 +447,21 @@ pub fn paint_luminous_bezel_surface(
     // 4. Subsurface GPU-blurred internal glow + crisp 1px top inner bevel catchlight.
     let insets = [
         BoxShadow {
-            color: hex(0xf5a623).opacity(0.26 * s),
+            color: silver.opacity(0.26 * s),
             offset: point(px(dx * 4.5), px(dy * 3.5)),
             blur_radius: px(14.0),
             spread_radius: px(0.0),
             inset: true,
         },
         BoxShadow {
-            color: hex(0xc84b24).opacity(0.18 * s),
+            color: steel.opacity(0.18 * s),
             offset: point(px(-dx * 3.5), px(-dy * 3.0)),
             blur_radius: px(16.0),
             spread_radius: px(0.0),
             inset: true,
         },
         BoxShadow {
-            color: hex(0xfff8eb).opacity(0.11 * s),
+            color: hex(0xffffff).opacity(0.11 * s),
             offset: point(px(0.0), px(1.0)),
             blur_radius: px(1.5),
             spread_radius: px(0.0),
@@ -1772,8 +1772,8 @@ fn paint_optical_slider_track(
         } else {
             linear_gradient(
                 90.0,
-                linear_color_stop(hex(0x286ce0), 0.0),
-                linear_color_stop(hex(0x76c8ff), 1.0),
+                linear_color_stop(hex(crate::cinema::STEEL), 0.0),
+                linear_color_stop(hex(crate::cinema::SILVER), 1.0),
             )
         };
         window.paint_quad(PaintQuad {
@@ -1969,6 +1969,9 @@ pub fn compact_button(
         .h(px(Geometry::BTN_COMPACT_H))
         .px(px(12.0))
         .rounded(px(999.0))
+        .when(!active && crate::theme::matte_look(), |el| {
+            el.bg(crate::cinema::soft_fill(theme))
+        })
         .relative()
         .shadow(optical_drop_shadows(mat, false, theme))
         .flex()
@@ -2295,7 +2298,7 @@ pub fn badge_chip(
                     None,
                 )
             } else {
-                (hexa(0xbd64181f), hex(0x9a4b0b), hexa(0xbd641866), None)
+                (hexa(0x2233451f), hex(0x223345), hexa(0x22334566), None)
             }
         }
         ChipTone::Ok => (
@@ -3527,7 +3530,7 @@ pub fn optical_cta_button(
                 theme.cta_cobalt_bg,
                 theme.cta_cobalt_bottom,
                 theme.cta_cobalt_border,
-                hexa(0x6ea8f078),
+                hexa(0xd6e4f278),
                 theme.cta_cobalt_fg,
                 12.0,
                 false,
@@ -3549,7 +3552,7 @@ pub fn optical_cta_button(
                 theme.cta_slate_bg,
                 theme.cta_slate_bottom,
                 theme.cta_slate_border,
-                hexa(0x9ab4d45c),
+                hexa(0xd6e4f25c),
                 theme.cta_slate_fg,
                 999.0,
                 false,

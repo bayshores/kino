@@ -154,7 +154,7 @@ where
                 let own = (t * 1.5 - at as f32 * 0.04).clamp(0.0, 1.0);
                 let picked = view.added.iter().any(|id| id == tool.id);
                 let ring = if picked {
-                    hex(0xa9c5ff)
+                    hex(cinema::SILVER)
                 } else if view.cursor == Some(at) {
                     ink
                 } else {
@@ -314,7 +314,7 @@ impl ChipFlight {
                 .w(at.size.width)
                 .h(at.size.height)
                 .rounded(px(12.0))
-                .bg(hexa(0x2b3a5ce6))
+                .bg(hexa(0x1a222be6))
                 .flex()
                 .items_center()
                 .justify_center()

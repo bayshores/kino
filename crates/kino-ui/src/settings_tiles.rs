@@ -1,9 +1,10 @@
 //! What each Settings tile shows: a drawing of the setting as it is now, and one line of words.
-//! The drawings are flat shapes in three inks (pale, blue and clear) and change with the setting.
+//! The drawings are plain shapes, silver for what is on and clear for what is off, and change
+//! with the setting.
 
 use gpui::{
-    AnyElement, FontWeight, Hsla, ObjectFit, PathBuilder, SharedString, canvas, div, img,
-    linear_color_stop, linear_gradient, point, prelude::*, px,
+    AnyElement, Background, FontWeight, Hsla, ObjectFit, PathBuilder, SharedString, canvas, div,
+    img, linear_color_stop, linear_gradient, point, prelude::*, px,
 };
 use kino_agent::connections::AgentLink;
 
@@ -31,29 +32,53 @@ pub(crate) const WORDS_H: f32 = 84.0;
 /// The three inks of the drawings.
 #[derive(Clone, Copy)]
 pub(crate) struct Inks {
-    /// What is on or picked.
+    /// What is on or picked, as one color.
     pub(crate) pale: Hsla,
+    /// The same for a shape: silver, lighter at its top.
+    shine: Background,
     /// A second thing beside it.
-    blue: Hsla,
+    steel: Hsla,
+    /// Between on and off.
+    mid: Hsla,
     /// What is off.
     pub(crate) clear: Hsla,
     /// Words on `pale`.
     on_pale: Hsla,
 }
 
+impl Inks {
+    /// The fill of a shape that is on or off.
+    fn of(self, on: bool) -> Background {
+        if on { self.shine } else { self.clear.into() }
+    }
+}
+
+/// Two tones of silver, from the top of a shape to its foot.
+fn silver(top: u32, foot: u32) -> Background {
+    linear_gradient(
+        180.0,
+        linear_color_stop(hex(top), 0.0),
+        linear_color_stop(hex(foot), 1.0),
+    )
+}
+
 pub(crate) fn inks(theme: &KinoTheme) -> Inks {
     if theme.mode.is_dark() {
         Inks {
-            pale: hex(0xcfe0ff),
-            blue: hex(0x5f9bff),
-            clear: hexa(0xffffff33),
-            on_pale: hex(0x0a1730),
+            pale: hex(0xe6eff8),
+            shine: silver(0xf4f9ff, 0x8fa3b8),
+            steel: hex(0x7f93a9),
+            mid: hexa(0xc9d8e84d),
+            clear: hexa(0xc9d8e821),
+            on_pale: hex(0x0b1015),
         }
     } else {
         Inks {
-            pale: hex(0x1d4a8f),
-            blue: hex(0x5f9bff),
-            clear: hexa(0x0b16141f),
+            pale: hex(0x2c3a49),
+            shine: silver(0x4a5b6d, 0x26323f),
+            steel: hex(0x8fa3b8),
+            mid: hexa(0x0b10163d),
+            clear: hexa(0x0b10161f),
             on_pale: hex(0xffffff),
         }
     }
@@ -103,13 +128,13 @@ fn room(rect: Rect) -> (f32, f32) {
     )
 }
 
-fn block(w: f32, h: f32, color: Hsla) -> gpui::Div {
+fn block(w: f32, h: f32, fill: impl Into<Background>) -> gpui::Div {
     div()
         .w(px(w))
         .h(px(h))
         .flex_shrink_0()
         .rounded(px(6.0))
-        .bg(color)
+        .bg(fill.into())
 }
 
 /// Dark on the left, light on the right; the leaning cut moves toward the one not in use.
@@ -119,48 +144,42 @@ fn theme_face(rect: Rect, state: &AppState) -> TileFace {
         ThemePreference::Light => (0.3, "Light"),
         ThemePreference::System => (0.4, "Same as the Mac"),
     };
+    let high = room(rect).1.min(88.0);
     let picture = tween("settings-theme-cut", cut, move |cut| {
         canvas(
             |_, _, _| (),
             move |bounds, (), window, _| {
                 let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
                 let at = |x: f32, y: f32| point(bounds.origin.x + px(x), bounds.origin.y + px(y));
-                let (top, low, r) = (w * (cut + 0.095), w * (cut - 0.095), TILE_RADIUS);
+                let (top, low, r) = (w * (cut + 0.08), w * (cut - 0.08), 8.0);
                 let mut dark = PathBuilder::fill();
-                dark.move_to(at(0.0, h));
+                dark.move_to(at(r, h));
+                dark.curve_to(at(0.0, h - r), at(0.0, h));
                 dark.line_to(at(0.0, r));
                 dark.curve_to(at(r, 0.0), at(0.0, 0.0));
-                dark.line_to(at(top - 2.0, 0.0));
-                dark.line_to(at(low - 2.0, h));
+                dark.line_to(at(top, 0.0));
+                dark.line_to(at(low, h));
                 dark.close();
                 let mut light = PathBuilder::fill();
-                light.move_to(at(low + 2.0, h));
-                light.line_to(at(top + 2.0, 0.0));
+                light.move_to(at(low, h));
+                light.line_to(at(top, 0.0));
                 light.line_to(at(w - r, 0.0));
                 light.curve_to(at(w, r), at(w, 0.0));
-                light.line_to(at(w, h));
+                light.line_to(at(w, h - r));
+                light.curve_to(at(w - r, h), at(w, h));
                 light.close();
-                for (path, color) in [(dark, 0x0c2350), (light, 0xdbe8ff)] {
+                let fills = [hex(0x030406).into(), silver(0xf4f9ff, 0xa9bacb)];
+                for (path, fill) in [dark, light].into_iter().zip(fills) {
                     if let Ok(path) = path.build() {
-                        window.paint_path(path, hex(color));
+                        window.paint_path(path, fill);
                     }
                 }
             },
         )
-        .size_full()
+        .w_full()
+        .h(px(high))
     });
-    TileFace {
-        picture: div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .right_0()
-            .h(px(rect.h - WORDS_H))
-            .child(div().size_full().child(picture))
-            .into_any_element(),
-        fact: fact.into(),
-        on_picture: false,
-    }
+    plain(picture, fact)
 }
 
 /// The background Home shows now.
@@ -271,9 +290,9 @@ fn agents_face(rect: Rect, state: &AppState, theme: &KinoTheme) -> TileFace {
     let fit = ((room(rect).1 + 6.0) / 40.0).floor().clamp(1.0, 3.0) as usize;
     let bars = agents.iter().take(fit).enumerate().map(|(i, &(name, on))| {
         let (fill, words) = match (on, i) {
-            (true, 0) => (c.pale, c.on_pale),
-            (true, _) => (c.blue, hex(0x0a1730)),
-            _ => (c.clear, ink(theme)),
+            (true, 0) => (c.shine, c.on_pale),
+            (true, _) => (c.mid.into(), ink(theme)),
+            _ => (c.clear.into(), ink(theme)),
         };
         div()
             .w(gpui::relative(0.78 - 0.16 * i as f32))
@@ -312,7 +331,7 @@ fn video_face(rect: Rect, state: &AppState, theme: &KinoTheme) -> TileFace {
     };
     let blocks = shapes.iter().map(|shape| {
         let on = shape.value == s.export_aspect;
-        block(shape.ratio * side, side, if on { c.pale } else { c.clear })
+        block(shape.ratio * side, side, c.of(on))
     });
     plain(
         div().flex().gap(px(8.0)).children(blocks),
@@ -334,7 +353,7 @@ fn stops_face(rect: Rect, state: &AppState, theme: &KinoTheme) -> TileFace {
     let (w, h) = (((w - 24.0) / 4.0).min(96.0), h.min(84.0));
     let blocks = stops.map(|on| {
         if on {
-            block(w, h, c.pale)
+            block(w, h, c.shine)
         } else {
             block(w, h * 0.55, c.clear)
         }
@@ -360,19 +379,19 @@ fn alerts_face(state: &AppState, theme: &KinoTheme) -> TileFace {
         (_, _, true) => "Only when an agent stops",
         _ => "Off",
     };
-    let words = if on { c.on_pale } else { ink(theme) };
+    let words = ink(theme);
     let mark = div()
         .size(px(36.0))
         .flex_shrink_0()
         .rounded(px(9.0))
-        .bg(if on { c.on_pale } else { c.clear })
+        .bg(if on { hex(0x06080b) } else { c.clear })
         .flex()
         .items_center()
         .justify_center()
         .child(crate::cinema::path_mark(
             "M7 4 L20 12 L7 20 Z",
             18.0,
-            if on { c.pale } else { words },
+            if on { hex(0xffffff) } else { words },
         ));
     let card = div()
         .w_full()
@@ -380,7 +399,7 @@ fn alerts_face(state: &AppState, theme: &KinoTheme) -> TileFace {
         .h(px(72.0))
         .px(px(16.0))
         .rounded(px(14.0))
-        .bg(if on { c.pale } else { c.clear })
+        .bg(if on { c.mid } else { c.clear })
         .text_color(words)
         .flex()
         .items_center()
@@ -420,7 +439,7 @@ fn performance_face(rect: Rect, state: &AppState, theme: &KinoTheme) -> TileFace
     let bars = HEIGHTS
         .iter()
         .enumerate()
-        .map(|(i, share)| block(w, h * share, if i < on { c.pale } else { c.clear }));
+        .map(|(i, share)| block(w, h * share, c.of(i < on)));
     let fact = match s.max_helper_agents {
         0 | 1 => "One agent at a time".to_string(),
         n => format!("Up to {n} agents at once"),
@@ -455,23 +474,18 @@ fn storage_face(rect: Rect, state: &AppState, theme: &KinoTheme) -> TileFace {
         .sum::<u64>();
     let whole = limit.max(renders + previews).max(1) as f32;
     let (w, _) = room(rect);
-    let part = |bytes: u64, color: Hsla| {
+    let part = |bytes: u64, fill: Background| {
         let wide = w * bytes as f32 / whole;
-        div()
-            .h_full()
-            .w(px(wide.max(if bytes > 0 { 6.0 } else { 0.0 })))
-            .rounded(px(12.0))
-            .bg(color)
+        (bytes > 0).then(|| block(wide.max(6.0), 52.0, fill).rounded(px(8.0)))
     };
     let bar = div()
         .w_full()
-        .h(px(56.0))
-        .rounded(px(12.0))
-        .bg(c.clear)
+        .h(px(52.0))
         .flex()
-        .gap(px(2.0))
-        .child(part(renders, c.pale))
-        .child(part(previews, c.blue));
+        .gap(px(4.0))
+        .children(part(renders, c.shine))
+        .children(part(previews, c.steel.into()))
+        .child(div().flex_1().h_full().rounded(px(8.0)).bg(c.clear));
     plain(
         bar,
         format!(
@@ -511,17 +525,17 @@ fn updates_face(state: &AppState, theme: &KinoTheme, fonts: &BundledFonts) -> Ti
     plain(number, fact)
 }
 
-/// Six keys that work in kino; the two the words name are solid.
+/// Six keys that work in kino; the two the words name are brighter.
 fn shortcuts_face(rect: Rect, theme: &KinoTheme) -> TileFace {
     claim_control(ControlRole::ShortcutsAccess, "shortcuts-tile");
     let c = inks(theme);
     // The upper row is 238 wide; the keys get narrower with the tile.
     let fit = (room(rect).0 / 238.0).min(1.0);
     let key = |label: &'static str, w: f32, on: bool| {
-        block(w * fit, 42.0, if on { c.pale } else { c.clear })
-            .rounded(px(10.0))
-            .text_color(if on { c.on_pale } else { ink(theme) })
-            .text_size(px(16.0))
+        block(w * fit, 38.0, if on { c.mid } else { c.clear })
+            .rounded(px(8.0))
+            .text_color(ink(theme))
+            .text_size(px(15.0))
             .font_weight(FontWeight::SEMIBOLD)
             .flex()
             .items_center()

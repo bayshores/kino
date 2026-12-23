@@ -7,7 +7,8 @@
 //!    painted inside the control and clipped by the control's rounded corners.
 //! 3. The pointer only moves the light. No box ever changes its place or size.
 //!
-//! Boxes are translucent on purpose: the window's one color field shows through them.
+//! What kino does is told by how strong a light is, never by its color. Only trouble and
+//! recording have a color of their own.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -29,8 +30,10 @@ use crate::theme::{KinoTheme, hex, hexa};
 
 pub use kino_platform::Tap;
 
-/// The light of a button nobody gave a color.
-pub(crate) const REST_GLOW: u32 = 0x5688ee;
+/// kino's one light on the dark theme: silver.
+pub(crate) const SILVER: u32 = 0xd6e4f2;
+/// The same light on the light theme, deep enough to be seen on white.
+pub(crate) const STEEL: u32 = 0x7d93aa;
 /// Where a light waits before the pointer comes: below the lower left corner (fractions).
 const LIGHT_HOME: (f32, f32) = (0.12, 1.1);
 /// How long the wave of a press runs.
@@ -47,6 +50,11 @@ pub fn ink(theme: &KinoTheme) -> Hsla {
     theme.fg0
 }
 
+/// The light of a button nobody gave a color.
+pub(crate) fn rest_glow(theme: &KinoTheme) -> Hsla {
+    hex(if theme.mode.is_dark() { SILVER } else { STEEL })
+}
+
 /// The fill of a resting button.
 pub fn soft_fill(theme: &KinoTheme) -> Hsla {
     theme.boxes.soft
@@ -54,10 +62,10 @@ pub fn soft_fill(theme: &KinoTheme) -> Hsla {
 
 /// The marker of the picked option: the row's own glow, or the solid fill of the macOS settings.
 pub(crate) fn marker_fill(glow: Hsla, theme: &KinoTheme) -> Hsla {
-    if theme.increase_contrast || theme.reduce_transparency {
+    if theme.increase_contrast || theme.reduce_transparency || !theme.mode.is_dark() {
         return theme.boxes.marker;
     }
-    glow.opacity(if theme.mode.is_dark() { 0.46 } else { 0.38 })
+    glow.opacity(0.22)
 }
 
 /// The outline of a box: drawn only under macOS "Increase contrast".
@@ -71,7 +79,7 @@ fn outline(theme: &KinoTheme) -> Hsla {
 
 /// How strongly a fully lit control shows its color.
 fn light_strength(theme: &KinoTheme) -> f32 {
-    if theme.mode.is_dark() { 0.85 } else { 0.6 }
+    if theme.mode.is_dark() { 0.3 } else { 0.5 }
 }
 
 // ---------------------------------------------------------------------------
@@ -324,7 +332,7 @@ fn step_light(
     (state, frame)
 }
 
-/// Gives `el` a body of dark glass whose rim holds the light (`lens.rs`). The light runs to the
+/// Gives `el` the material of a button (`lens.rs`). The light runs to the
 /// pointer and a press sends a wave out from where it hit. `body` is how much of the glass shows
 /// at rest. Add the words after this, so they are drawn on top.
 #[allow(clippy::too_many_arguments)]
@@ -349,23 +357,25 @@ fn glass(
     };
     let look = crate::lens::Look {
         color: frame.color,
+        rest: theme.boxes.soft,
         light: (frame.strength + frame.press * 0.12).min(1.0),
         middle: frame.middle.0,
         press: frame.wave,
         dark: theme.mode.is_dark(),
-        body: body + (1.0 - body) * frame.strength,
+        body,
     };
     let moving = frame.moving;
-    // Lit, it throws some of its light on what lies around it.
+    // Under the pointer it throws some light on what lies around it, closer in while pressed.
+    let full = ((frame.strength - 0.65) / 0.35).clamp(0.0, 1.0);
     let spill = gpui::BoxShadow {
-        color: frame.color.opacity(0.34 * frame.strength.powi(2)),
-        offset: point(px(0.0), px(3.0)),
-        blur_radius: px(20.0),
-        spread_radius: px(-3.0),
+        color: frame.color.opacity(full * (0.24 + 0.14 * frame.press)),
+        offset: point(px(0.0), px(0.0)),
+        blur_radius: px(24.0 - 12.0 * frame.press),
+        spread_radius: px(-2.0),
         inset: false,
     };
     let el = el
-        .when(frame.strength > 0.05 && theme.mode.is_dark(), |el| {
+        .when(full > 0.0 && theme.mode.is_dark(), |el| {
             el.shadow(vec![spill])
         })
         .child(
@@ -565,7 +575,7 @@ pub fn button(
         size: ButtonSize::Medium,
         mark: None,
         icon: None,
-        glow: hex(REST_GLOW),
+        glow: rest_glow(theme),
         lit: 0.0,
         wide: false,
         width: None,
@@ -604,7 +614,8 @@ impl Button {
         self
     }
 
-    /// The color of its light: the color of what the window is doing now. A new color fades in.
+    /// The color of its light, for the two buttons that need one: red for a problem and for
+    /// recording. A new color fades in.
     pub fn glow(mut self, color: Hsla) -> Self {
         self.glow = color;
         self
@@ -691,7 +702,7 @@ fn same_but_numbers(a: &str, b: &str) -> bool {
 /// How wide `label` is in a button's type.
 fn label_width(label: &SharedString, size: f32, window: &Window) -> f32 {
     let mut font = window.text_style().font();
-    font.weight = FontWeight::SEMIBOLD;
+    font.weight = FontWeight::MEDIUM;
     let run = gpui::TextRun {
         len: label.len(),
         font,
@@ -807,7 +818,7 @@ impl RenderOnce for Button {
             .text_color(ink)
             .text_size(px(words))
             .line_height(gpui::relative(1.3))
-            .font_weight(FontWeight::SEMIBOLD)
+            .font_weight(FontWeight::MEDIUM)
             .role(Role::Button)
             .aria_label(self.spoken.unwrap_or_else(|| self.label.clone()));
         let el = if answer {
@@ -820,6 +831,8 @@ impl RenderOnce for Button {
         let el = match self.width {
             Some(width) => el.w(px(width)).flex_shrink_0(),
             None if self.wide => el.w_full(),
+            // A long title is cut inside its box.
+            None if titled => el.max_w_full(),
             None => el.flex_shrink_0(),
         };
         let live = !self.disabled;
@@ -1092,7 +1105,7 @@ pub fn choice_row<L: Into<SharedString>>(
         theme: Rc::new(*theme),
         height: 52.0,
         words: 16.0,
-        glow: hex(REST_GLOW),
+        glow: rest_glow(theme),
         on_pick: None,
     }
 }
@@ -1194,34 +1207,33 @@ impl RenderOnce for ChoiceRow {
 /// What a slab is made of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SlabTone {
-    /// Darkens the field: composers, groups of buttons, choice rows.
+    /// Composers, groups of buttons, choice rows.
     Shade,
-    /// Lifts off the field: tiles and rows (white 11%).
+    /// Tiles and rows.
     Veil,
 }
 
-/// A translucent box with 16 px corners. Set your own radius, size and padding after it.
+/// A box with 13 px corners. Set your own radius, size and padding after it.
 pub fn slab(tone: SlabTone, theme: &KinoTheme) -> Div {
     let fill = match tone {
         SlabTone::Shade => theme.boxes.shade,
         SlabTone::Veil => theme.boxes.veil,
     };
     div()
-        .rounded(px(16.0))
+        .rounded(px(13.0))
         .bg(fill)
         .border_1()
         .border_color(outline(theme))
 }
 
-/// What the person said, in a bubble with its tail corner at the lower right. Put it in a row that
+/// What the person said, in a bubble. Put it in a row that
 /// ends on the right; it is at most 248 px wide.
 pub fn bubble(words: impl IntoElement, theme: &KinoTheme) -> Div {
     div()
         .max_w(px(248.0))
         .px(px(14.0))
         .py(px(11.0))
-        .rounded(px(16.0))
-        .rounded_br(px(5.0))
+        .rounded(px(9.0))
         .bg(theme.boxes.bubble)
         .border_1()
         .border_color(outline(theme))
@@ -1254,7 +1266,7 @@ pub fn traffic_pill(theme: &KinoTheme, over_picture: bool) -> Div {
     let (fill, edge) = if pale {
         (theme.boxes.soft, outline(theme))
     } else {
-        (hexa(0x0b0d0ec4), hexa(0xffffff24))
+        (hex(0x0e1319), outline(theme))
     };
     div()
         .absolute()
@@ -1285,8 +1297,8 @@ mod tests {
 
     #[test]
     fn a_light_is_solid_in_the_middle_clear_at_the_rim_and_shared_by_near_colors() {
-        assert_eq!(light_key(hex(0x5488ee)), light_key(hex(0x5589ed)));
-        let pixels = light_pixels(light_key(hex(0x5688ee)));
+        assert_eq!(light_key(hex(0xd4e4f2)), light_key(hex(0xd5e5f1)));
+        let pixels = light_pixels(light_key(hex(SILVER)));
         let alpha = |x: u32, y: u32| pixels[((y * LIGHT_SIDE + x) * 4 + 3) as usize];
         assert!(alpha(128, 128) > 250);
         assert_eq!(alpha(0, 128), 0);
@@ -1295,7 +1307,7 @@ mod tests {
 
     #[test]
     fn a_light_comes_from_the_lower_left_to_the_pointer_and_goes_home() {
-        let mut lit = Lit::new(0.0, hex(REST_GLOW), LIGHT_HOME);
+        let mut lit = Lit::new(0.0, hex(SILVER), LIGHT_HOME);
         lit.bounds.set(Bounds {
             origin: point(px(100.0), px(100.0)),
             size: size(px(200.0), px(40.0)),
@@ -1304,10 +1316,10 @@ mod tests {
         let mut now = crate::motion::now();
         let mut run = |lit: &mut Lit, over: bool, frames: u32| {
             lit.hovered = over;
-            let mut last = lit.step(0.0, hex(REST_GLOW), now, false);
+            let mut last = lit.step(0.0, hex(SILVER), now, false);
             for _ in 0..frames {
                 now += std::time::Duration::from_millis(16);
-                last = lit.step(0.0, hex(REST_GLOW), now, false);
+                last = lit.step(0.0, hex(SILVER), now, false);
             }
             last
         };

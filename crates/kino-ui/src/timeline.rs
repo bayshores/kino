@@ -410,7 +410,7 @@ impl Track {
     }
 }
 
-/// The colors of the timeline's boxes: light ones rest, a dark one is at the playhead or picked.
+/// The colors of the timeline's boxes: faint ones rest, a lit one is at the playhead or picked.
 #[derive(Clone, Copy)]
 struct Shades {
     ink: Hsla,
@@ -424,14 +424,14 @@ impl Shades {
         Self {
             ink: cinema::ink(theme),
             rest: if dark {
-                hexa(0xffffff21)
+                hexa(0xc9d8e817)
             } else {
-                hexa(0xffffff73)
+                hexa(0x22334517)
             },
             here: if dark {
-                hexa(0x0000007a)
+                hexa(0xc9d8e83d)
             } else {
-                hexa(0xffffffd9)
+                hexa(0x2233453d)
             },
         }
     }
@@ -917,7 +917,7 @@ where
             div()
                 .absolute()
                 .left(px(SIDE))
-                .right(px(SIDE + 4.0))
+                .right(px(SIDE))
                 .bottom(px(OVERVIEW_GAP))
                 .child(overview(
                     "timeline-overview",
@@ -1017,7 +1017,7 @@ fn wave_marks(
             Mark::Box {
                 place: Place::new(x, middle - h * 0.5, 2.0, h),
                 radius: 1.0,
-                fill: ink.opacity(if played { 1.0 } else { 0.55 }),
+                fill: ink.opacity(if played { 1.0 } else { 0.3 }),
                 line: None,
             },
         );
@@ -1053,7 +1053,7 @@ fn beat_marks(sheet: &mut Sheet, state: &AppState, track: Track, y: f32, theme: 
     }
 }
 
-/// The shots, each with its name and its own pictures.
+/// The shots, each filled with its own pictures, its name at the foot.
 fn film_row<F>(
     rows: &mut Rows,
     y: f32,
@@ -1099,6 +1099,7 @@ fn film_row<F>(
             rows,
             shot,
             place,
+            (start, end),
             (shown, picked),
             |slot| (moving.pictures.get(slot)).map_or(0.0, |shown| shown.value_at(now)),
             locked,
@@ -1132,13 +1133,30 @@ fn film_row<F>(
     }
 }
 
-const CARD_HEAD: f32 = 20.0;
+/// How round a shot's card is.
+const CARD_ROUND: f32 = 6.0;
+/// The height of the line with a shot's name, at the foot of its card.
+const CARD_FOOT: f32 = 22.0;
+
+/// How much of a stretch is lit at the moment `at`: whole while the playhead is in it. At a cut the
+/// light goes over from one shot to the next.
+fn lit_at(at: f64, start: f64, end: f64, last: bool) -> f32 {
+    const OVER: f64 = 0.15;
+    let rise = ((at - start) / OVER + 1.0).clamp(0.0, 1.0);
+    let fall = if last {
+        1.0
+    } else {
+        ((end - at) / OVER).clamp(0.0, 1.0)
+    };
+    rise.min(fall) as f32
+}
 
 #[allow(clippy::too_many_arguments)]
 fn film_card(
     rows: &mut Rows,
     shot: &StoryboardShot,
     place: Place,
+    (start, end): (f64, f64),
     (shown, picked): (f32, f32),
     picture_shown: impl Fn(usize) -> f32,
     locked: bool,
@@ -1146,97 +1164,153 @@ fn film_card(
     shades: Shades,
 ) {
     let sheet = &mut rows.sheet;
-    let fill = mix(shades.rest, shades.here, picked);
-    sheet.add(shown, plain(place, 8.0, fill));
+    let at = frame.state.playhead_secs;
+    let project = &frame.state.project;
+    let aspect = project.width.max(1) as f32 / project.height.max(1) as f32;
+    let tile_w = place.h * aspect;
+    // A film built as one scene is parted at its cuts, so its pictures start where they do.
+    let mut parts = vec![(0.0, 1.0)];
+    if frame.state.storyboard.len() == 1 {
+        let length = shot.duration_secs.max(0.1);
+        parts = (frame.state.shot_spans().iter())
+            .map(|(from, to)| ((from / length) as f32, (to / length) as f32))
+            .collect();
+    }
+    let mut pictured = 0.0_f32;
+    let mut lit = 0.0_f32;
+    let count = parts.len();
+    for (index, (from, to)) in parts.into_iter().enumerate() {
+        let left = place.x + from * place.w;
+        // Two pixels between shots, none after the last.
+        let gap = if index + 1 < count { 2.0 } else { 0.0 };
+        let right = place.x + to * place.w - gap;
+        if right <= 0.0 || left >= frame.width || right - left < 1.0 {
+            continue;
+        }
+        let round = (
+            if index == 0 { CARD_ROUND } else { 1.0 },
+            if index + 1 == count { CARD_ROUND } else { 1.0 },
+        );
+        let whole = Place::new(left, place.y, right - left, place.h);
+        let length = end - start;
+        let here = lit_at(
+            at,
+            start + f64::from(from) * length,
+            start + f64::from(to) * length,
+            index + 1 == count && end >= project.duration_secs - 0.01,
+        )
+        .max(picked);
+        lit = lit.max(here);
+        sheet.add(
+            shown,
+            Mark::Shade {
+                place: whole,
+                round,
+                angle: 180.0,
+                colors: (mix(shades.rest, shades.here, here), shades.rest),
+            },
+        );
+        let mut part_pictured = 0.0_f32;
+        let first = (-left / tile_w).floor().max(0.0) as usize;
+        for tile in first..first + 64 {
+            let x = left + tile as f32 * tile_w;
+            if x >= right || x >= frame.width || place.h < 12.0 {
+                break;
+            }
+            let middle = (x + tile_w * 0.5).min((x + right) * 0.5);
+            let slot = crate::shot_pictures::place_at(&shot.id, (middle - place.x) / place.w);
+            if let Some(image) = crate::shot_pictures::get(&shot.id, slot) {
+                let seen_w = (right - x).min(tile_w);
+                let strength = picture_shown(slot);
+                part_pictured = part_pictured.max(strength);
+                sheet.add(
+                    shown * strength,
+                    Mark::Picture {
+                        place: Place::new(x, place.y, tile_w, place.h),
+                        within: Place::new(x, place.y, seen_w, place.h),
+                        round: (
+                            if tile == 0 { round.0 } else { 0.0 },
+                            if x + tile_w >= right { round.1 } else { 0.0 },
+                        ),
+                        image,
+                    },
+                );
+            }
+        }
+        // The shots the playhead is not in step back.
+        let dim = if frame.theme.mode.is_dark() {
+            0.52
+        } else {
+            0.34
+        };
+        let dim = gpui::black().opacity(dim * (1.0 - here) * part_pictured);
+        sheet.add(
+            shown,
+            Mark::Shade {
+                place: whole,
+                round,
+                angle: 180.0,
+                colors: (dim, dim),
+            },
+        );
+        pictured = pictured.max(part_pictured);
+    }
+
     // The name stays in view while its card slides out on the left.
     let mut left = place.x.max(0.0) + 8.0;
-    let right = place.x + place.w - 4.0;
+    let right = place.x + place.w - 6.0;
+    let foot = place.y + place.h - CARD_FOOT;
+    // Over a picture the name is white in both themes, on a shade that comes up from the foot.
+    let words = mix(shades.ink, gpui::white(), pictured);
+    if right - left >= 18.0 && pictured > 0.0 {
+        let high = (CARD_FOOT * 1.9).min(place.h);
+        sheet.add(
+            shown * pictured,
+            Mark::Shade {
+                place: Place::new(place.x, place.y + place.h - high, place.w, high),
+                round: (CARD_ROUND, CARD_ROUND),
+                angle: 180.0,
+                colors: (gpui::black().opacity(0.0), gpui::black().opacity(0.78)),
+            },
+        );
+    }
     if locked && right - left >= 14.0 {
-        lock_marks(sheet, shown, left, place.y + 4.0, frame.theme.ok);
+        lock_marks(sheet, shown, left, foot + 4.0, words);
         left += 16.0;
     }
     if right - left >= 18.0 {
         sheet.add(
             shown,
             Mark::Words {
-                place: Place::new(left, place.y + 1.0, right - left, CARD_HEAD),
+                place: Place::new(left, foot, right - left, CARD_FOOT - 2.0),
                 text: one_line(&shot.title),
                 size: 13.0,
                 weight: FontWeight::SEMIBOLD,
-                color: shades.ink,
+                color: words.opacity(0.86 + 0.14 * lit),
             },
         );
-    }
-    let strip = Place::new(
-        place.x + 4.0,
-        place.y + CARD_HEAD,
-        place.w - 8.0,
-        place.h - CARD_HEAD - 4.0,
-    );
-    let project = &frame.state.project;
-    let aspect = project.width.max(1) as f32 / project.height.max(1) as f32;
-    let tile_w = strip.h * aspect;
-    if strip.w >= 2.0 && strip.h >= 12.0 {
-        // A film built as one scene is parted at its cuts, so its pictures start where they do.
-        let mut parts = vec![(0.0, 1.0)];
-        if frame.state.storyboard.len() == 1 {
-            let length = shot.duration_secs.max(0.1);
-            parts = (frame.state.shot_spans().iter())
-                .map(|(from, to)| ((from / length) as f32, (to / length) as f32))
-                .collect();
-        }
-        for (from, to) in parts {
-            let left = strip.x + from * strip.w;
-            // Two pixels between shots, none after the last.
-            let gap = if to < 1.0 { 2.0 } else { 0.0 };
-            let right = strip.x + to * strip.w - gap;
-            if right <= 0.0 || left >= frame.width {
-                continue;
-            }
-            let first = (-left / tile_w).floor().max(0.0) as usize;
-            for tile in first..first + 64 {
-                let x = left + tile as f32 * tile_w;
-                if x >= right || x >= frame.width {
-                    break;
-                }
-                let middle = (x + tile_w * 0.5).min((x + right) * 0.5);
-                let slot = crate::shot_pictures::place_at(&shot.id, (middle - strip.x) / strip.w);
-                if let Some(image) = crate::shot_pictures::get(&shot.id, slot) {
-                    // One pixel between pictures, none after the last.
-                    let tile_place = Place::new(x, strip.y, tile_w - 1.0, strip.h);
-                    let seen_w = (right - x).min(tile_w - 1.0);
-                    sheet.add(
-                        shown * picture_shown(slot),
-                        Mark::Picture {
-                            place: tile_place,
-                            within: Place::new(x, strip.y, seen_w, strip.h),
-                            radius: 3.0,
-                            image,
-                        },
-                    );
-                }
-            }
-        }
     }
     if picked > 0.01 {
-        sheet.add(
-            shown,
-            Mark::Box {
-                place,
-                radius: 8.0,
-                fill: gpui::transparent_black(),
-                line: Some((2.0, shades.ink.opacity(picked))),
-            },
-        );
-        if place.w >= 40.0 {
+        // Its pictures are lit; without room for the grips at its ends, a line rounds it.
+        if place.w < 40.0 {
+            sheet.add(
+                shown,
+                Mark::Box {
+                    place,
+                    radius: CARD_ROUND,
+                    fill: gpui::transparent_black(),
+                    line: Some((1.5, words.opacity(picked))),
+                },
+            );
+        } else {
             let grip_h = (place.h * 0.32).max(12.0);
-            let grip_y = strip.y + (strip.h - grip_h) * 0.5;
+            let grip_y = place.y + (place.h - grip_h) * 0.5;
             // The first shot begins with the film, so only its end moves.
             let starts = (frame.state.storyboard.first().map(|s| &s.id) != Some(&shot.id))
                 .then_some(place.x + 5.0);
             for x in starts.into_iter().chain([place.x + place.w - 8.0]) {
                 let grip = Place::new(x, grip_y, 3.0, grip_h);
-                sheet.add(shown, plain(grip, 1.5, shades.ink.opacity(picked)));
+                sheet.add(shown, plain(grip, 1.5, words.opacity(picked)));
             }
         }
     }
@@ -1541,6 +1615,9 @@ where
 /// How near a cut a dragged playhead comes to rest on it (px).
 const SNAP_PX: f32 = 7.0;
 
+/// How far the playhead's light reaches to each side.
+const PLAYHEAD_LIGHT: f32 = 26.0;
+
 /// The ruler's times and ticks, the line a drag snaps to, and the playhead over every row.
 fn over_rows(
     frame: TimelineFrame<'_>,
@@ -1609,12 +1686,26 @@ fn over_rows(
         ));
     }
     let foot = RULER_H + rows_h;
+    let glow = cinema::rest_glow(theme);
     if let Some(secs) = edit.preview.and_then(|p| p.snap_time) {
         marks.push(plain(
             Place::new(track.x(secs) - 0.75, RULER_H, 1.5, rows_h),
             0.0,
             theme.accent,
         ));
+    }
+    // A soft light falls to both sides of the playhead.
+    let (none, some) = (glow.opacity(0.0), glow.opacity(0.19));
+    for (x, colors) in [
+        (playhead_x - PLAYHEAD_LIGHT, (none, some)),
+        (playhead_x, (some, none)),
+    ] {
+        marks.push(Mark::Shade {
+            place: Place::new(x, RULER_H, PLAYHEAD_LIGHT, rows_h),
+            round: (0.0, 0.0),
+            angle: 90.0,
+            colors,
+        });
     }
     marks.push(plain(
         Place::new(playhead_x - 1.0, 14.0, 2.0, foot - 14.0),

@@ -401,7 +401,7 @@ where
     let pal = SwarmPalette::new(dark_surface, theme);
     let clear = gpui::hsla(0.0, 0.0, 0.0, 0.0);
     let video_badge_col = if pal.dark_surface {
-        crate::theme::hex(0x58e4b5)
+        crate::theme::hex(0xd6e4f2)
     } else {
         theme.ok
     };

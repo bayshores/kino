@@ -135,35 +135,20 @@ impl Ink {
         }
     }
 
-    /// Cutting, and other editing work.
-    pub fn cut() -> Self {
-        Self::of(0xfff6ec, 0xe8732c)
-    }
-
-    /// Mixing sound.
-    pub fn mix() -> Self {
-        Self::of(0xf2fdff, 0x38b9d6)
-    }
-
-    /// Waiting for the person.
-    pub fn wait() -> Self {
-        Self::of(0xf5f8ff, 0x5688ee)
-    }
-
-    /// Finished.
-    pub fn done() -> Self {
-        Self::of(0xf7fff2, 0x58c766)
+    /// kino works, waits or is done: silver.
+    pub fn silver() -> Self {
+        Self::of(0xffffff, crate::cinema::SILVER)
     }
 
     /// Stopped by a problem.
     pub fn stop() -> Self {
-        Self::of(0xfff4f3, 0xee5a5f)
+        Self::of(0xffffff, 0xe0453c)
     }
 
     /// The same accent with near-black letters, for the light theme.
     pub fn on_light(self) -> Self {
         Self {
-            light: hex(0x101c1a),
+            light: hex(0x0a0f14),
             ..self
         }
     }
@@ -835,17 +820,11 @@ pub fn capture_lettering_qa_pngs(out_dir: &std::path::Path) {
     ] {
         let draw = move |window: &mut Window, cx: &App| {
             for (index, word) in Word::ALL.into_iter().enumerate() {
-                let inks = [
-                    Ink::cut(),
-                    Ink::mix(),
-                    Ink::wait(),
-                    Ink::done(),
-                    Ink::stop(),
-                ];
+                let inks = [Ink::silver(), Ink::silver(), Ink::stop()];
                 let (column, row) = ((index % 4) as f32, (index / 4) as f32);
                 let at = place(20.0 + column * 320.0, 20.0 + row * 220.0, 296.0, 200.0);
                 let filled = if index % 2 == 0 { 14.0 / 26.0 } else { 1.0 };
-                let mut pose = settled(word, inks[index % 5], filled);
+                let mut pose = settled(word, inks[index % inks.len()], filled);
                 pose.entered = entered;
                 paint_pose(&pose, at, window, cx);
             }
@@ -856,16 +835,16 @@ pub fn capture_lettering_qa_pngs(out_dir: &std::path::Path) {
     let draw = move |window: &mut Window, cx: &App| {
         for (index, t) in [0.1, 0.3, 0.6, 0.9].into_iter().enumerate() {
             let at = place(20.0 + index as f32 * 320.0, 20.0, 296.0, 200.0);
-            let mut pose = settled(Word::CuttingItUp, Ink::cut(), 14.0 / 26.0);
+            let mut pose = settled(Word::CuttingItUp, Ink::silver(), 14.0 / 26.0);
             pose.entered = t;
             paint_pose(&pose, at, window, cx);
         }
         for (index, t) in [0.08_f32, 0.16, 0.26, 0.5].into_iter().enumerate() {
             let at = place(20.0 + index as f32 * 320.0, 220.0, 296.0, 200.0);
-            let mut pose = settled(Word::YourCall, Ink::wait(), 1.0);
+            let mut pose = settled(Word::YourCall, Ink::silver(), 1.0);
             pose.entered = (t - ARRIVE_DELAY_SECS).max(0.0);
             pose.leaving = (t < LEAVE_SECS).then_some(Leaving {
-                look: settled(Word::CuttingItUp, Ink::cut(), 14.0 / 26.0).look,
+                look: settled(Word::CuttingItUp, Ink::silver(), 14.0 / 26.0).look,
                 entered: ENTER_SECS,
                 age: t,
             });

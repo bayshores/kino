@@ -23,7 +23,7 @@ use crate::input::render_editable_line;
 use crate::motion::{MotionSpec, entrance, lerp, presence};
 use crate::overlays::overlay_glass_sheet;
 use crate::state::AppState;
-use crate::theme::{BundledFonts, KinoTheme, hex, hexa};
+use crate::theme::{BundledFonts, KinoTheme, hexa};
 
 /// One studio tool. This list is the only one: the browser, the chips, the message the agent
 /// gets and the Home screen's starters all take their names from it.
@@ -522,7 +522,11 @@ where
 {
     let picture_w = card.width - 2.0 * (RING + RING_GAP);
     let (ink, paper) = (theme.fg0, theme.bg0);
-    let ring = if card.added { ink } else { hex(0x5688ee) };
+    let ring = if card.added {
+        ink
+    } else {
+        crate::cinema::rest_glow(theme)
+    };
 
     let mut picture = div()
         .relative()

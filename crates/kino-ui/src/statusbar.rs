@@ -46,10 +46,11 @@ pub fn render_status_toast_in(
             .child(
                 div()
                     .max_w(px(520.0))
-                    .h(px(32.0))
-                    .px(px(12.0))
-                    .rounded(px(7.0))
-                    .bg(theme.fg0)
+                    .h(px(38.0))
+                    .px(px(18.0))
+                    .rounded(px(19.0))
+                    .bg(crate::overlays::sheet_fill(theme))
+                    .shadow(optical_drop_shadows(mat, true, theme))
                     .flex()
                     .items_center()
                     .child(
@@ -58,9 +59,9 @@ pub fn render_status_toast_in(
                             .overflow_hidden()
                             .text_ellipsis()
                             .whitespace_nowrap()
-                            .text_size(px(12.5))
+                            .text_size(px(15.0))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.bg0)
+                            .text_color(theme.fg0)
                             .child(crate::motion::text_swap("toast-words", text.to_string())),
                     ),
             )
