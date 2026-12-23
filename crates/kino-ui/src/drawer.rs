@@ -16,7 +16,7 @@ use crate::lettering::{Ink, Word};
 use crate::live_bridge::{NoteActionKind, without_addresses};
 use crate::motion::presence_keep_h;
 use crate::reach::Reach;
-use crate::situation::{Mood, Situation, Work, shown_mood, situation_of};
+use crate::situation::{Mood, Situation, Work, just_saved, shown_mood, situation_of};
 use crate::slash_menu::{NOTE_BOX_PLACE, SlashView, render_slash_menu};
 use crate::state::{
     ActivityTurn, AppState, ChatMessage, DrawerTab, FoundRef, InspectedFrame, MaterialNeed,
@@ -428,9 +428,7 @@ pub(crate) fn status_word(state: &AppState) -> (Word, Ink) {
         Mood::Pick | Mood::Wait => (Word::YourCall, Ink::silver()),
         Mood::Stop => (Word::HoldOn, Ink::stop()),
         Mood::Save => (Word::WaitForIt, Ink::silver()),
-        Mood::Done | Mood::Play if situation_of(state) == Situation::Saved => {
-            (Word::WaitForIt, Ink::silver())
-        }
+        Mood::Done | Mood::Play if just_saved(state) => (Word::WaitForIt, Ink::silver()),
         Mood::Done | Mood::Play => (Word::WatchThis, Ink::silver()),
         _ => (Word::CuttingItUp, Ink::silver()),
     }
@@ -496,7 +494,7 @@ fn saves_on_stage(state: &AppState) -> bool {
 
 /// The film that is being saved, or was just saved, has the stage and its words.
 pub(crate) fn film_has_stage(state: &AppState) -> bool {
-    saves_on_stage(state) || situation_of(state) == Situation::Saved
+    saves_on_stage(state) || just_saved(state)
 }
 
 /// The state in words, or `None` at rest and while a question or a problem says it.
@@ -4245,7 +4243,17 @@ mod status_and_edits_tests {
             };
             s.crew = vec![agent("a"), agent("b")];
         }
-        let cases: [Case; 5] = [
+        let cases: [Case; 6] = [
+            (
+                "one of two resting agents is paused",
+                Mood::Done,
+                None,
+                |s| {
+                    two_agents(s);
+                    s.crew.iter_mut().for_each(|agent| agent.working = false);
+                    s.crew[0].held = true;
+                },
+            ),
             (
                 "two agents that joined the video",
                 Mood::Team,

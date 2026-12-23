@@ -9,7 +9,7 @@
 use std::time::{Duration, Instant};
 
 use crate::panel_problem::{failed_agents, problem_of};
-use crate::panel_team::team_size;
+use crate::panel_team::agents_at_work;
 use crate::state::{AppScreen, AppState, DecisionKind, StageMode};
 
 /// What goes on in the open video.
@@ -63,7 +63,7 @@ pub fn situation_of(state: &AppState) -> Situation {
     if state.voice.active_render.is_some() {
         return Situation::Saving;
     }
-    if state.render_done.is_some() && state.stage_shows_video() {
+    if just_saved(state) {
         return Situation::Saved;
     }
     // Before "working": an agent that waits for an answer still counts as at work.
@@ -86,9 +86,15 @@ pub fn situation_of(state: &AppState) -> Situation {
     }
 }
 
+/// Whether the film that was just saved is on the stage. It stays there until it is closed, also
+/// when a problem or a pause is what goes on.
+pub(crate) fn just_saved(state: &AppState) -> bool {
+    state.render_done.is_some() && state.voice.active_render.is_none() && state.stage_shows_video()
+}
+
 fn work_of(state: &AppState) -> Option<Work> {
-    let team = team_size(state);
-    if team == 0 && !state.voice.working && !state.crew.iter().any(|agent| agent.working) {
+    let team = agents_at_work(state);
+    if team == 0 && !state.voice.working {
         return None;
     }
     Some(if team > 1 {

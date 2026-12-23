@@ -56,7 +56,15 @@ fn shown_swarm(state: &AppState) -> Option<&[SwarmWorkerState]> {
         .map(|s| s.workers.as_slice())
 }
 
-/// How many agents work together now; 0 or 1 is no team.
+/// How many agents work on the open video now. A pause of one agent that rests is no work.
+pub(crate) fn agents_at_work(state: &AppState) -> usize {
+    match active_swarm_count(state) {
+        0 => state.crew.iter().filter(|c| c.working).count(),
+        swarm => swarm,
+    }
+}
+
+/// How many agents Pause and Stop act on, the paused ones too; 0 or 1 is no team.
 pub fn team_size(state: &AppState) -> usize {
     let swarm = active_swarm_count(state);
     if swarm > 0 {
