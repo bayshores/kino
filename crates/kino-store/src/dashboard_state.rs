@@ -146,7 +146,16 @@ pub struct ApprovalKindSpec {
     pub kind: String,
     pub summary: String,
     pub targets: Option<Vec<String>>,
+    /// The facts the question to the person names (`{ "file": "reel.mp4" }`), one object.
     pub spec: Option<Value>,
+}
+
+impl ApprovalKindSpec {
+    /// The same ask with the facts the question to the person names.
+    pub fn with_facts(mut self, facts: Value) -> Self {
+        self.spec = Some(facts);
+        self
+    }
 }
 
 /// Request payload for [`DashboardStateStore::request_approval`].
@@ -695,7 +704,12 @@ impl DashboardStateStore {
                         targets_map.insert(k.kind.clone(), t.clone());
                     }
                 }
-                let spec = asking.iter().find_map(|k| k.spec.clone());
+                // The facts of every kind it asks for, side by side.
+                let mut facts = serde_json::Map::new();
+                for spec in asking.iter().filter_map(|k| k.spec.as_ref()) {
+                    facts.extend(spec.as_object().cloned().unwrap_or_default());
+                }
+                let spec = (!facts.is_empty()).then_some(Value::Object(facts));
 
                 let record = ApprovalRecord {
                     id: id.clone(),
@@ -796,7 +810,7 @@ impl DashboardStateStore {
         let clean_note: String = ans.note.trim().chars().take(500).collect();
 
         let held = self.begin_change()?;
-        let (snapshot, is_denied, is_resend) = {
+        let (snapshot, is_denied, is_resend, before) = {
             let mut inner = self.inner.lock().expect("dashboard lock poisoned");
             let idx = inner
                 .saved
@@ -832,7 +846,9 @@ impl DashboardStateStore {
                 }
             }
 
+            let rules = inner.saved.settings.approvals.clone();
             let approval = &mut inner.saved.approvals[idx];
+            let before = (approval.clone(), rules);
             if nobody && (approval.kinds.iter()).any(|kind| !UNSEEN_KINDS.contains(&kind.as_str()))
             {
                 let why = format!(
@@ -882,10 +898,19 @@ impl DashboardStateStore {
                 }
             }
 
-            (snap, denied, resend)
+            (snap, denied, resend, before)
         };
 
-        self.persist().await?;
+        if let Err(error) = self.persist().await {
+            // Not saved: it waits as before, and no "always" rule is in force.
+            let (waiting, rules) = before;
+            let mut inner = self.inner.lock().expect("dashboard lock poisoned");
+            if let Some(entry) = inner.saved.approvals.iter_mut().find(|a| a.id == id) {
+                *entry = waiting;
+            }
+            inner.saved.settings.approvals = rules;
+            return Err(error);
+        }
         // Not held while the approved action runs: it may take long.
         drop(held);
         if is_denied || is_resend {

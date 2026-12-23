@@ -8589,6 +8589,13 @@ done
         let export = |pid: &str| json!({ "project": pid, "quality": "final" });
         let theirs = ask(ToolVerb::Render, export(&other)).await;
         let film = ask(ToolVerb::Render, export(&pid)).await;
+        // It keeps the facts the question to the person names.
+        let facts = svc.dashboard_state().get_approval(&film).expect("film");
+        let facts = facts.spec.expect("facts");
+        assert_eq!(
+            (&facts["seconds"], &facts["part"]),
+            (&json!(1.0), &json!(false))
+        );
         let delete = json!({ "action": "delete", "project": pid });
         let delete = ask(ToolVerb::Project, delete).await;
         let stop = json!({ "id": "C1", "kind": "rough", "status": "waiting", "rev": 2,
@@ -9276,6 +9283,27 @@ done
         state.stops.push(waiting("C7", "board"));
         settle(&mut state).expect("auto board");
         assert_eq!(state.boards.last().unwrap()["by"], "auto");
+        // Changed after that, it asks again with every shot: the person approved none of them.
+        let lapsed = board::settle_board(&mut state, &doc1, &doc_lapse, 9).expect("lapsed");
+        assert_eq!(
+            lapsed["next"],
+            "C7 (allowed by Auto mode) no longer covers the board: ask again (notes checkpoint {id:\"board\"})."
+        );
+        assert!(state.boards.last().unwrap()["lapsed"].is_object());
+        assert_eq!(board_ask::lapsed_changes(&state, &doc_lapse), None);
+        // The person's own answer wins over Auto mode: their redo is recorded.
+        let mut asked = waiting("C8", "rough");
+        asked["question"] = json!("Approve the rough cut?");
+        asked["askedAt"] = json!("2026-12-22T00:00:00Z");
+        state.stops.push(asked);
+        let on = stops::AnsweredOn {
+            doc: Some(&doc1),
+            rev: 3,
+            work: Some("w1"),
+        };
+        let no = stops::StopDecision::Reject;
+        stops::dashboard_answer(&mut state, &auto, &on, "C8", no, Some("warmer")).expect("redo");
+        assert_eq!(state.stops.last().unwrap()["status"], "rejected");
 
         // The storyboard checkpoint (boardCheckpoint) asks the person with the board's shots; a
         // re-ask after a redo says which named shots changed, changed unasked or were missed.

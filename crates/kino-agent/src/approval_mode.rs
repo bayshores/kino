@@ -3,7 +3,7 @@
 //! approvals Auto mode covers. Other projects keep waiting until their agent asks again.
 
 use kino_schema::{ApprovalMode, ApprovalPolicy};
-use kino_store::{ApprovalAnswer, ApprovalRecord, VIA_AUTO};
+use kino_store::{ApprovalAnswer, ApprovalRecord, StoreError, VIA_AUTO};
 use serde_json::json;
 
 use crate::AgentService;
@@ -51,7 +51,7 @@ pub async fn release_waiting(svc: &AgentService, project_id: &str) -> Result<Rel
     if dashboard.hold().on || crate::stops::waiting_stop(&state).is_some() {
         return Ok(released);
     }
-    released.approvals = release_approvals(svc, project_id).await;
+    released.approvals = release_approvals(svc, project_id).await?;
     Ok(released)
 }
 
@@ -83,8 +83,12 @@ async fn release_stop(svc: &AgentService, project_id: &str) -> Result<Option<Str
     Ok(Some(id))
 }
 
-/// Allows and runs each waiting approval of the project whose every kind may go on now.
-async fn release_approvals(svc: &AgentService, project_id: &str) -> Vec<ApprovalRecord> {
+/// Allows and runs each waiting approval of the project whose every kind may go on now. An error
+/// means the answer could not be saved: that approval still waits.
+async fn release_approvals(
+    svc: &AgentService,
+    project_id: &str,
+) -> Result<Vec<ApprovalRecord>, AgentError> {
     let dashboard = svc.dashboard_state();
     let settings = dashboard.settings();
     let covered = |entry: &ApprovalRecord| {
@@ -106,9 +110,12 @@ async fn release_approvals(svc: &AgentService, project_id: &str) -> Vec<Approval
             words: String::new(),
         };
         let run = |entry| crate::approvals::run_approved(svc, entry);
-        // Refused when it was answered, or the mode changed back, a moment ago: it is left as is.
-        let Ok(allowed) = dashboard.answer_approval(&waiting.id, answer, run).await else {
-            continue;
+        let allowed = match dashboard.answer_approval(&waiting.id, answer, run).await {
+            Ok(allowed) => allowed,
+            // Refused when it was answered, or the mode changed back, a moment ago: it is left as
+            // is.
+            Err(StoreError::Coded { status, .. }) if status < 500 => continue,
+            Err(error) => return Err(error.into()),
         };
         let event = json!({
             "type": "approval_allowed", "projectId": project_id, "approval": allowed,
@@ -116,5 +123,5 @@ async fn release_approvals(svc: &AgentService, project_id: &str) -> Vec<Approval
         crate::notes::emit_project_event(svc, project_id, event).await;
         released.push(allowed);
     }
-    released
+    Ok(released)
 }

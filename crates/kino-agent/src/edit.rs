@@ -2051,6 +2051,7 @@ pub async fn handle_edit(
                 )
             })
             .collect();
+        let scene_names: Vec<&str> = removed.iter().map(|scene| scene.name.as_str()).collect();
         let more = names.len().saturating_sub(8);
         let summary = format!(
             "deleting {} scene{} in {project_id}: {}{}",
@@ -2067,11 +2068,10 @@ pub async fn handle_edit(
         if let Some(waiting) = crate::approvals::approval_for(
             svc,
             caller,
-            vec![crate::approvals::ask(
-                "delete-scene",
-                summary,
-                Some(targets),
-            )],
+            vec![
+                crate::approvals::ask("delete-scene", summary, Some(targets))
+                    .with_facts(json!({ "sceneNames": scene_names })),
+            ],
             Some(&project_id),
             crate::types::ToolVerb::Edit,
             &effective_input,

@@ -168,7 +168,10 @@ pub async fn manage(
                     .clone()
                     .filter(|open| all.iter().any(|p| &p.id == open))
                     .or_else(|| inside.first().map(|p| p.id.clone()));
-                let asks = vec![ask("delete-project", summary, Some(targets))];
+                let video_names: Vec<&str> = inside.iter().map(|p| p.name.as_str()).collect();
+                let asks = vec![ask("delete-project", summary, Some(targets)).with_facts(
+                    json!({ "videoNames": video_names, "forever": false, "folder": folder.name }),
+                )];
                 if let Some(waiting) = approval_for(
                     svc,
                     caller,
@@ -226,11 +229,15 @@ pub async fn manage(
                     "Deleting forever cannot be undone: send confirm:true with the id.",
                 ));
             }
-            let asks = vec![ask(
-                "delete-project",
-                format!("deleting {id} forever"),
-                None,
-            )];
+            let trashed = store.list_trashed_projects().await?;
+            let video_names: Vec<&str> = (trashed.iter())
+                .filter(|video| video.id == id)
+                .map(|video| video.name.as_str())
+                .collect();
+            let asks = vec![
+                ask("delete-project", format!("deleting {id} forever"), None)
+                    .with_facts(json!({ "videoNames": video_names, "forever": true })),
+            ];
             if let Some(waiting) =
                 approval_for(svc, caller, asks, Some(&id), ToolVerb::Project, input, None).await?
             {

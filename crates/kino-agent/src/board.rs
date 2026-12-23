@@ -83,6 +83,8 @@ static HANDED_OVER: std::sync::LazyLock<regex_lite::Regex> = std::sync::LazyLock
 });
 // A lapsed approval whose board is back as approved still needs asking again (a lapse sticks).
 pub(crate) const BACK: &str = "changed, then changed back to what you approved";
+/// The same for a board Auto mode let go on: nobody approved it.
+const BACK_UNSEEN: &str = "changed, then changed back";
 
 /// Diff comparing an approved storyboard copy against the current document board.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -920,9 +922,10 @@ fn settle_entry(state: &AgentState, frozen: &mut FrozenBoard, doc: &Document, re
         changes.gaps.clear();
     }
     let earlier = frozen.lapsed.is_some();
+    let by_auto = frozen.by == crate::stops::BY_AUTO;
     if let Some(lapse) = frozen.lapsed.as_mut().filter(|lapse| !lapse.gap) {
         lapse.why = if changes.lapse.is_empty() {
-            vec![BACK.to_string()]
+            vec![(if by_auto { BACK_UNSEEN } else { BACK }).to_string()]
         } else {
             changes.lapse
         };
@@ -997,9 +1000,17 @@ pub fn settle_board(
         } else {
             "this change lapses that approval"
         };
+        let next = if frozen.by == crate::stops::BY_AUTO {
+            format!(
+                "{approval} (allowed by Auto mode) no longer covers the board: ask again (notes checkpoint {{id:\"board\"}})."
+            )
+        } else {
+            format!(
+                "{approval} approved the board as it was; {how}: ask again (notes checkpoint {{id:\"board\"}}); kino lists only the changed shots."
+            )
+        };
         return Some(json!({
-            "rev": rev, "approval": approval, "lapsed": few(lapsed),
-            "next": format!("{approval} approved the board as it was; {how}: ask again (notes checkpoint {{id:\"board\"}}); kino lists only the changed shots."),
+            "rev": rev, "approval": approval, "lapsed": few(lapsed), "next": next,
         }));
     }
     if settled.stands {

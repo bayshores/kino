@@ -21,7 +21,8 @@ notes {action:"brief", fields:{controls:{rough:"go", skip_under:{board:30}, quot
 - A stop under its `skip_under` length is skipped for this video.
 - Asking the person less (`"go"`, a longer `skip_under`) needs `quote`: their words, copied from
   the chat. Asking more needs none. Never set a stop to `"go"` on your own.
-- `null` removes one value (`{rough:null}`); `controls:null` removes them all.
+- `null` removes one value (`{rough:null}`); `controls:null` removes them all. Removing one that
+  makes kino ask less (a `"wait"`, a shorter length) needs the person's `quote` too.
 - Saving controls keeps the brief's revision, so a confirmed brief stays confirmed.
 - The save's answer names the controls and every step they skip; `status` shows one
   `controls (you): ...` line while any is set.

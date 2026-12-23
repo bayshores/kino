@@ -324,13 +324,16 @@ pub(crate) fn redone_since(state: &AgentState, doc: &Document) -> Option<Redone>
     })
 }
 
-/// After an approval lapsed: why, the changed shots and the stop that approved the board;
-/// else None.
+/// After an approval lapsed: why, the changed shots and the stop that approved the board; else
+/// None. Also None when Auto mode let that board go on: the person never saw it, so the ask shows
+/// them every shot.
 pub(crate) fn lapsed_changes(state: &AgentState, doc: &Document) -> Option<Value> {
     let index = crate::board::active_approval(state)?;
     let frozen: crate::board::FrozenBoard =
         serde_json::from_value(state.boards[index].clone()).ok()?;
-    frozen.lapsed.as_ref()?;
+    if frozen.lapsed.is_none() || frozen.by == crate::stops::BY_AUTO {
+        return None;
+    }
     let changes = crate::board::lapse_now(&frozen, doc);
     let why = if changes.lapse.is_empty() {
         vec![crate::board::BACK.to_string()]

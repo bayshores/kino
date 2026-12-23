@@ -1426,6 +1426,21 @@ async fn auto_mode_allows_covered_kinds_on_record_and_asks_for_the_rest() {
     }
     assert_eq!(dash.approvals(None).len(), APPROVALS_KEPT);
     assert_eq!(dash.get_approval(&mixed).unwrap().status, "pending");
+
+    // An answer that cannot be saved (a folder in the place of the file) changes nothing: the
+    // question still waits, and "always" made no rule.
+    let file = temp.0.join("agent").join("dashboard.json");
+    fs::remove_file(&file).unwrap();
+    fs::create_dir_all(file.join("full")).unwrap();
+    let always = ApprovalAnswer {
+        via: "dashboard".to_string(),
+        ..by_auto("allow")
+    };
+    let failed = dash.answer_approval(&mixed, always, not_run).await;
+    assert_eq!(failed.unwrap_err().status(), 500);
+    assert_eq!(dash.get_approval(&mixed).unwrap().status, "pending");
+    let rule = dash.settings().policy_for("overwrite-export");
+    assert_eq!(rule, ApprovalPolicy::Ask);
 }
 
 #[tokio::test]

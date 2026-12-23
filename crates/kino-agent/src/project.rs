@@ -457,7 +457,10 @@ async fn action_delete(
     } else {
         format!("archiving {project_id} ('{name}')")
     };
-    let asks = vec![crate::approvals::ask("delete-project", summary, None)];
+    let asks = vec![
+        crate::approvals::ask("delete-project", summary, None)
+            .with_facts(json!({ "videoNames": [name], "forever": permanent })),
+    ];
     if let Some(waiting) = crate::approvals::approval_for(
         svc,
         caller,
@@ -548,11 +551,14 @@ pub(crate) async fn action_share(
             "Share links need the kino app open (its local server makes the link work).".into(),
         ));
     };
-    let asks = vec![crate::approvals::ask(
-        "share-link",
-        format!("a {role_name} link to {project_id}"),
-        None,
-    )];
+    let asks = vec![
+        crate::approvals::ask(
+            "share-link",
+            format!("a {role_name} link to {project_id}"),
+            None,
+        )
+        .with_facts(json!({ "role": role_name })),
+    ];
     if let Some(waiting) = crate::approvals::approval_for(
         svc,
         caller,
@@ -683,7 +689,10 @@ async fn large_import(
     if let Some(waiting) = crate::approvals::approval_for(
         svc,
         caller,
-        vec![crate::approvals::ask("large-import", summary, None)],
+        vec![
+            crate::approvals::ask("large-import", summary, None)
+                .with_facts(json!({ "importedFile": shown, "megabytes": said })),
+        ],
         Some(id),
         crate::types::ToolVerb::Project,
         input,

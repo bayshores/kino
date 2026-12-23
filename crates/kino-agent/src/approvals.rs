@@ -172,6 +172,11 @@ pub fn run_approved(
             job: None,
             share_link: None,
         };
+        // The answer and any "Always allow" rule are saved now. The call may take minutes: the app
+        // shows both while it runs.
+        svc.emit_event(json!({
+            "type": "approval_running", "projectId": entry.project_id, "id": entry.id,
+        }));
         let verb = match ToolVerb::from_str(&entry.verb) {
             Ok(verb) => verb,
             Err(err) => return failed(err.to_string()),

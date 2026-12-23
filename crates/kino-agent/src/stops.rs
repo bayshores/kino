@@ -570,6 +570,23 @@ fn no_longer_waits(round: &Value, rev: u64) -> Option<String> {
     })
 }
 
+/// `settle_waiting` before the person's own answer is recorded: in Auto mode too their answer
+/// decides, so Auto does not pass the stop first. A stop that lapsed, or that a saved rule or the
+/// brief's controls allow, still closes.
+pub(crate) fn settle_before_answer(
+    state: &mut AgentState,
+    settings: &kino_schema::DashboardSettings,
+    doc: Option<&Document>,
+    rev: u64,
+    work: Option<&str>,
+) {
+    let settings = kino_schema::DashboardSettings {
+        approval_mode: kino_schema::ApprovalMode::Ask,
+        ..settings.clone()
+    };
+    settle_waiting(state, &settings, doc, rev, work);
+}
+
 /// The project as a dashboard answer reads it: the document, its revision and its workPrint.
 pub struct AnsweredOn<'a> {
     pub doc: Option<&'a Document>,
@@ -578,7 +595,7 @@ pub struct AnsweredOn<'a> {
 }
 
 /// Records the user's dashboard answer to waiting stop `id`: settles the waiting round first
-/// (`settle_waiting`), refusing if it is no longer waiting. Otherwise records the answer, a board
+/// (`settle_before_answer`), refusing if it is no longer waiting. Otherwise records the answer, a board
 /// answer freezes or keeps the board (by "dashboard") and names the shots the note names, and the
 /// agent hears it in its inbox.
 pub fn dashboard_answer(
@@ -590,7 +607,7 @@ pub fn dashboard_answer(
     words: Option<&str>,
 ) -> Result<StopRecord, String> {
     crate::nobody::person_is_here(state);
-    settle_waiting(state, settings, on.doc, on.rev, on.work);
+    settle_before_answer(state, settings, on.doc, on.rev, on.work);
     let Some(index) = state.stops.iter().position(|round| {
         round["id"]
             .as_str()
