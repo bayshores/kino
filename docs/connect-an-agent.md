@@ -9,8 +9,8 @@ Nothing to install or set up: no plugin, no `kino setup`, no terminal.
 
 1. Open kino. Home has a prompt box. Its agent menu lists the agent apps found on this computer:
    Claude Code (`claude`), Codex (`codex`), Antigravity (`agy`), with their models.
-2. Pick one, type what you want, press Enter. You can drop or paste (`Cmd+V`) files and pictures in. kino starts that program from your own install, one
-   turn at a time (`claude -p`, `codex exec`, `agy acp`), with kino's MCP server for that chat
+2. Pick one, type what you want, press Enter. You can drop or paste (`Cmd+V`) files and
+   pictures in. kino starts that program from your own install, one turn at a time (`claude -p`, `codex exec`, `agy acp`), with kino's MCP server for that chat
    only. Your agent app's own settings files are not changed.
 3. The dashboard follows the project the agent makes. Later messages, notes and Continue go on in
    the same chat; Stop ends a turn. A project with a video and no agent shows "Start agent".
@@ -33,8 +33,8 @@ Nothing to install or set up: no plugin, no `kino setup`, no terminal.
   with a `kino` entry of your own.
 - **How often it asks.** Ask mode stops for you at the storyboard, the rough cut, color and sound,
   and before big steps. Auto mode goes on by itself where Settings, "Stop to check" says so; share
-  links, deleting a video, overwriting an export and recording your screen still ask. Switch beside the note box, or type
-  `/auto` or `/ask`. An agent cannot switch it.
+  links, deleting a video, overwriting an export and recording your screen still ask. Switch beside
+  the note box, or type `/auto` or `/ask`. An agent cannot switch it.
 - **Commands.** `/` in the note box lists every command, the same list as `Cmd+K`.
 
 The code: `crates/kino-ui/src/stage.rs`, `crates/kino-agent/src/chat.rs` (the chats),
@@ -80,8 +80,8 @@ files.
   instance can use `KINO_SHARE_TOKEN` for a scoped file link or `KINO_OWNER_TOKEN` for operator
   access.
 
-**The skill.** [skills/kino/SKILL.md](../skills/kino/SKILL.md) is short (under 7,000 characters):
-the loop, compose first, the ten tools and the rules that matter most. The details are in
+**The skill.** [skills/kino/SKILL.md](../skills/kino/SKILL.md) holds the workflow,
+the ten tools and the rules that matter most. The details are in
 `skills/kino/references/*.md`, read only when a task needs one; `fields.md` lists every op's
 fields. `.github/workflows/ci.yml` checks skill links and `cargo test --locked -p kino-cli
 skill_fields_reference_lists_all_agent_operations` checks that `fields.md` matches the ops.

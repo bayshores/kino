@@ -15,28 +15,14 @@ Claude Code, Codex, Antigravity or any MCP client makes the video. You watch, ap
 
 </div>
 
+<img width="100%" src="docs/demos/app.webp" alt="The kino Mac app: Home with its prompt box, the videos lining up in a row, then one opening in the editor and playing above a timeline with a picture per second">
+
 ## Made with kino
 
-<table>
-<tr>
-<td colspan="2"><img width="100%" src="docs/demos/launch.gif" alt="Native macOS GPUI kino dashboard playing a motion graphics cut live on Metal, with the real-time timeline, layer tracks, transport controls, and agent activity drawer"></td>
-</tr>
-<tr>
-<td colspan="2"><b>Native macOS GPUI dashboard.</b> Live Metal playback of a kino cut alongside the real-time timeline, layer tracks, and agent turn history.</td>
-</tr>
-<tr>
-<td width="50%"><img width="100%" src="docs/demos/ride.gif" alt="A kinetic typography and motion graphics spot rendered in kino: giant MOTION type pushing through into architectural light streaks, FRAME BY FRAME, a whip-pan into a chromatic ribbon shader behind CUT CLEAN., and a zoom-blur into MOVE FAST."></td>
-<td width="50%"><img width="100%" src="docs/demos/reel.gif" alt="A studio montage open rendered in kino: moonlit seascape breaks into a turning 3D ring of tiles from nine procedural Stage Theme loops while STUDIO '26 assembles inside it, then transitions into MADE WITH KINO"></td>
-</tr>
-<tr>
-<td><b>Kinetic spot.</b> Rendered natively in kino with <code>push-through-type</code>, <code>whip-pan</code>, a GPU <code>chromatic-ribbon</code> shader, <code>rgb-split-hit</code>, <code>zoom-blur</code>, and <code>light-sweep</code>.</td>
-<td><b>Montage open.</b> One shot breaks into a turning 3D ring of nine original Stage Theme loops (<code>tile-ring</code>) while the title flies together (<code>assemble</code>).</td>
-</tr>
-</table>
+<img width="100%" src="docs/demos/film.webp" alt="An 11 second film made with kino: a ring of pleated black cloth twists, a cursor crosses a tilted window hung with the same cloth, a disc is cut out of it, and the word kino appears in white pleats">
 
-Each clip is rendered natively with kino on macOS Metal from the `kino` command line (the same
-verbs an agent calls), using bundled SIL OFL fonts and kino's original procedural Stage Theme
-loops. No external stock footage.
+An agent wrote each shot as a GPU program, and kino drew every frame of it. No stock footage, and no
+picture from an image generator.
 
 ## What you get
 

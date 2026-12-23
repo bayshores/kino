@@ -40,7 +40,7 @@ The section numbers below are kept because code comments cite them (for example 
 ### 3.1 Principles
 
 1. Few tools, shaped around intent (one per job, not one per action).
-2. Short tool descriptions (at most 1,000 characters each); details on demand through `library`.
+2. Short tool descriptions; details on demand through `library`.
 3. Read in layers: a short outline first, full details only for what the agent asks about.
 4. Answer edits with what changed, never the whole document.
 5. Say what you want; the server works out the numbers (recipes, relative timing, slots).
@@ -120,7 +120,7 @@ the renderer's own frames: length, unexpected black, frozen or flickering frames
 
 ### 3.8 Skill, plugin and setup
 
-- `skills/kino/SKILL.md` is short (under 7,000 characters), with op coverage checked by
+- `skills/kino/SKILL.md` holds the workflow and the rules, with op coverage checked by
   `cargo test --locked -p kino-cli skill_fields_reference_lists_all_agent_operations`;
   details are in `skills/kino/references/`, read only when needed.
 - Claude Code installs kino as a plugin (`.claude-plugin/`); Codex finds the skill at
