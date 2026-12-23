@@ -44,7 +44,7 @@ JavaScript reference lives at git tag `archive/js-reference`).
   copy/paste) through strict validation rules.
 - **`kino-blocks`**: Expands high-level creative building blocks (recipes, looks, moves, card
   decks, and footage assembly) into standard edits.
-- **`kino-quality`**: Runs all 162 quality rules (30 errors, 86 warnings, 46 info), parallel
+- **`kino-quality`**: Runs all 170 quality rules (31 errors, 93 warnings, 46 info), parallel
   scene checks, waivers, and automatic fixes.
 
 ### Layer 2: Persistent Storage (1 crate)
@@ -69,8 +69,9 @@ JavaScript reference lives at git tag `archive/js-reference`).
 - **`kino-agent`**: Implements the ten agent tools (`status`, `edit`, `check`, `look`, `inspect`,
   `render`, `library`, `history`, `notes`, `project`), plus stops, briefs, storyboards, and crew. It also
   connects agents to kino and keeps their skill copies current (`setup.rs`, `connections.rs`).
-- **`kino-server`**: Exposes the agent service and dashboard endpoints over Axum HTTP, Server-Sent
-  Events (SSE), and WebSockets, including anonymous capability share links.
+- **`kino-server`**: Serves the agent tools, media, anonymous capability share links and the
+  `kino watch` snapshot and stream over Axum HTTP, Server-Sent Events (SSE), and WebSockets. The
+  native app does not use it for settings, approvals, notes or renders: it calls the service.
 - **`kino-mcp`**: Speaks stdio JSON-RPC 2.0 to coding agents, serving the exact 10-tool catalog
   (`4,882 / 5,800` tokens, SHA-256 hash `1ec0c9ec433537b0`) and MCP preview payloads.
 - **`kino-cli`**: Parses terminal commands and forwards verbs or runs local workflows (`serve`,
@@ -79,7 +80,7 @@ JavaScript reference lives at git tag `archive/js-reference`).
 ### Layer 5: Native Desktop App (2 crates)
 
 - **`kino-ui`**: Builds the macOS interface in GPUI with shared sizing tokens, bundled typefaces
-  (`Plus Jakarta Sans`, `DM Mono`, `JetBrains Mono`), Dark and Light themes, and an offscreen
+  (`IBM Plex Sans Condensed`, `JetBrains Mono` for code), Dark and Light themes, and an offscreen
   Metal PNG snapshot test harness.
 - **`kino-app`**: Combines the GUI, embedded local server, CLI, and MCP server into one binary.
 
@@ -106,7 +107,7 @@ Inside `kino.app/Contents/MacOS/kino` (built by `kino-app`), a single dispatcher
    Add `--data-dir <folder>` to play the script on that folder's real videos through the engine
    link (no local server is started, so an open kino is not disturbed); without it a fixture is used.
 
-## Consolidated 1 + 1 + 3 desktop UX
+## Consolidated desktop UX
 
 The GPUI app collapses 27 older screens, tabs, and popovers into a calm, predictable layout:
 
@@ -115,8 +116,8 @@ The GPUI app collapses 27 older screens, tabs, and popovers into a calm, predict
   approvals, tries, and blind picks), `Reference`, and `Storyboard`.
 - **1 Slim 3-View Drawer**: `Chat` (conversation and frame notes), `Activity` (live tool calls,
   turn diffs, inspected frames, and automatic multi-agent controls), and `Project` (brief, plan,
-  checks, media, and renders). Folds to a `36px` edge rail after 2 minutes of inactivity.
-- **3 Secondary Screens**: `Projects`, `Studio` (saved references), and `Settings` (6
+  checks, media, and renders).
+- **2 Secondary Screens**: `Studio` (saved references) and `Settings` (6
   sections), plus lightweight overlays (`Cmd+K` / `:` Command Palette, `?` Shortcuts, Share
   Popover).
 

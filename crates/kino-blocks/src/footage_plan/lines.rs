@@ -49,12 +49,11 @@ pub fn names_line(moment_text: &str, text: &str) -> bool {
     wanted_len >= 2 && (said.contains(&wanted) || (wanted.contains(&said) && said_len >= 4))
 }
 
-/// One ranked line: its moment, line score and why.
+/// One ranked line: its moment and line score.
 #[derive(Debug, Clone)]
 pub struct Ranked {
     pub moment: M,
     pub score: f64,
-    pub why: Vec<String>,
 }
 
 fn text_of(moment: &M) -> &str {
@@ -76,7 +75,6 @@ pub fn rank_lines(moments: &[M], all: &[M], message: &str) -> Vec<Ranked> {
         .map(|moment| {
             let words = moment.words.as_deref().unwrap_or(&[]);
             let own = tokens(text_of(moment));
-            let mut why = Vec::new();
             let mut score = moment.score;
             if words.len() >= 2
                 && words.len() <= 3
@@ -85,7 +83,6 @@ pub fn rank_lines(moments: &[M], all: &[M], message: &str) -> Vec<Ranked> {
                     .all(|w| !w.unclear && w.p.unwrap_or(1.0) >= 0.6)
             {
                 score += SHORT;
-                why.push("short and clear".to_string());
             }
             let unique: Vec<&String> = {
                 let mut seen = HashSet::new();
@@ -95,21 +92,17 @@ pub fn rank_lines(moments: &[M], all: &[M], message: &str) -> Vec<Ranked> {
                 || unique.len() < own.len()
             {
                 score += REPEAT;
-                why.push("repeated".to_string());
             }
             if text_of(moment).contains('!') {
                 score += LOUD;
-                why.push("exclaimed".to_string());
             }
             let shared = unique.iter().filter(|t| asked.contains(t.as_str())).count();
             if shared > 0 {
                 score += MESSAGE_MOST.min(shared as f64 * MESSAGE);
-                why.push(format!("{shared} of your words"));
             }
             Ranked {
                 moment: M::clone(moment),
                 score,
-                why,
             }
         })
         .collect();

@@ -1261,7 +1261,7 @@ pub(crate) async fn import(
     file: &str,
     caller: &CallerContext,
 ) -> Result<ToolResponse, AgentError> {
-    let project_id = crate::look::resolve_project_id(svc, input, caller)?;
+    let project_id = crate::call_target::need_project(svc, input, caller)?;
     let file = file.trim().to_string();
     let mut footage = footage_of(&svc.agent_state().read(&project_id).await?);
     let mut asked = parse_ref(&file).filter(|r| !matches!(r, Ref::Top));

@@ -425,22 +425,17 @@ fn kept_as<T: DeserializeOwned>(file: &Path, suffix: &str) -> Option<T> {
     serde_json::from_slice(&std::fs::read(&path).ok()?).ok()
 }
 
-/// Keep a measurement beside the file: written whole to a temporary file, then renamed, readable
-/// only by this user. A file that cannot be written is measured again next time.
+/// Keep a measurement beside the file, readable only by this user, in whatever folder that is. A
+/// file that cannot be written is measured again next time.
 pub(crate) fn keep(file: &Path, suffix: &str, value: &impl Serialize) {
-    let path = sidecar(file, suffix);
-    let temp = sidecar(file, &format!("{suffix}.{}.tmp", uuid::Uuid::new_v4()));
-    let written = (|| -> std::io::Result<()> {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let mut out = options.open(&temp)?;
-        out.write_all(&serde_json::to_vec(value).map_err(std::io::Error::other)?)?;
-        out.sync_all()?;
-        std::fs::rename(&temp, &path)
-    })();
-    if written.is_err() {
-        let _ = std::fs::remove_file(&temp);
+    if let Ok(bytes) = serde_json::to_vec(value) {
+        let path = sidecar(file, suffix);
+        let _ =
+            kino_store::atomic::write_atomic_shared(&path, kino_store::atomic::FILE_MODE, |out| {
+                out.write_all(&bytes)
+            });
     }
 }
+
+#[cfg(test)]
+mod call_tests;

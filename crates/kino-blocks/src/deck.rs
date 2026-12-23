@@ -1,8 +1,7 @@
-//! Deterministic creative deck dealing, material grouping, technique cards, and swap validation.
+//! Deterministic creative deck dealing and its technique cards.
 
 use serde::{Deserialize, Serialize};
 
-use crate::BlocksError;
 use crate::looks::seeded_rng;
 
 /// One creative technique card in the kino deck catalog.
@@ -20,9 +19,6 @@ pub struct TechniqueCard {
 
 /// Tags indicating loud / high-impact visual energy.
 pub const LOUD_TAGS: [&str; 5] = ["impact", "flash", "glitch", "kinetic", "punch"];
-
-/// Tags indicating restrained / editorial visual energy.
-pub const PLAIN_TAGS: [&str; 5] = ["calm", "editorial", "clean", "minimal", "steady"];
 
 /// All built-in creative technique cards across camera, cut, type, light, and finish materials.
 pub const TECHNIQUES: [TechniqueCard; 16] = [
@@ -177,22 +173,6 @@ pub const TECHNIQUES: [TechniqueCard; 16] = [
     },
 ];
 
-/// Cards that represent newly constructed graphic elements rather than footage-only effects.
-pub const MADE_CARDS: [&str; 6] = [
-    "kinetic-type",
-    "editorial-serif",
-    "live-typewriter",
-    "product-plane",
-    "hand-doodle",
-    "mosaic-grid",
-];
-
-/// Look up a technique card by ID.
-pub fn technique_by_id(id: &str) -> Option<&'static TechniqueCard> {
-    let key = id.trim().to_ascii_lowercase();
-    TECHNIQUES.iter().find(|t| t.id == key)
-}
-
 /// Deterministic project seed in `1..=9999` from a project ID string (FNV-1a over Unicode
 /// codepoints).
 pub fn project_seed(project_key: &str) -> u32 {
@@ -202,23 +182,6 @@ pub fn project_seed(project_key: &str) -> u32 {
         hash = hash.wrapping_mul(0x0100_0193);
     }
     (hash % 9999) + 1
-}
-
-/// Derive the seed of a project's deal: `project_seed(project_key) + reroll`.
-pub fn deal_seed(project_key: &str, reroll: u32) -> u32 {
-    project_seed(project_key).wrapping_add(reroll)
-}
-
-/// Material family of a technique card ID (used to prevent colliding materials in one hand).
-pub fn material_of(card_id: &str) -> &'static str {
-    technique_by_id(card_id)
-        .map(|c| c.material)
-        .unwrap_or("other")
-}
-
-/// True when two cards belong to the same material family.
-pub fn shares_material(a: &str, b: &str) -> bool {
-    material_of(a) == material_of(b)
 }
 
 /// Options for dealing a creative deck hand.
@@ -329,82 +292,4 @@ pub fn deal_deck(opts: &DealOptions) -> DealtDeck {
 pub fn deck_line(deck: &DealtDeck) -> String {
     let names: Vec<&str> = deck.cards.iter().map(|c| c.label).collect();
     format!("Deck #{}: {}", deck.seed, names.join(" + "))
-}
-
-/// Measure which deck cards are actually represented by the moves used in a scene.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DeckUsage {
-    pub used: Vec<String>,
-    pub unused: Vec<String>,
-    pub share: f64,
-}
-
-pub fn deck_use(deck: &DealtDeck, used_moves: &[String]) -> DeckUsage {
-    let mut used = Vec::new();
-    let mut unused = Vec::new();
-    for card in &deck.cards {
-        let hit = used_moves
-            .iter()
-            .any(|m| card.moves.iter().any(|cm| cm.eq_ignore_ascii_case(m)));
-        if hit {
-            used.push(card.id.to_string());
-        } else {
-            unused.push(card.id.to_string());
-        }
-    }
-    let share = if deck.cards.is_empty() {
-        1.0
-    } else {
-        (used.len() as f64) / (deck.cards.len() as f64)
-    };
-    DeckUsage {
-        used,
-        unused,
-        share,
-    }
-}
-
-/// Check whether swapping `drop_id` for `take_id` violates deck rules (unknown card, duplicate, or material collision).
-pub fn swap_problem(deck: &DealtDeck, drop_id: &str, take_id: &str) -> Option<String> {
-    if !deck.cards.iter().any(|c| c.id == drop_id) {
-        return Some(format!("card \"{drop_id}\" is not in the current deck"));
-    }
-    let Some(take) = technique_by_id(take_id) else {
-        return Some(format!("unknown technique card \"{take_id}\""));
-    };
-    if deck.cards.iter().any(|c| c.id == take.id) {
-        return Some(format!("card \"{}\" is already in the deck", take.id));
-    }
-    if deck
-        .cards
-        .iter()
-        .any(|c| c.id != drop_id && c.material == take.material)
-    {
-        return Some(format!(
-            "card \"{}\" shares material \"{}\" with another kept card",
-            take.id, take.material
-        ));
-    }
-    None
-}
-
-/// Swap one card out of a dealt deck and return the updated hand.
-pub fn apply_swap(
-    deck: &DealtDeck,
-    drop_id: &str,
-    take_id: &str,
-) -> Result<DealtDeck, BlocksError> {
-    if let Some(err) = swap_problem(deck, drop_id, take_id) {
-        return Err(BlocksError::InvalidInput(err));
-    }
-    let take = *technique_by_id(take_id).expect("validated by swap_problem");
-    let mut next = deck.clone();
-    for card in &mut next.cards {
-        if card.id == drop_id {
-            *card = take;
-            break;
-        }
-    }
-    Ok(next)
 }

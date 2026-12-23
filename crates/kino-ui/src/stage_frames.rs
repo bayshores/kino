@@ -12,7 +12,8 @@ use kino_schema::Document;
 use kino_store::MediaLibrary;
 use tokio::sync::mpsc;
 
-use crate::shell::rgba_to_render_image;
+use crate::shell::{bgra_to_render_image, rgba_to_bgra};
+use crate::shot_pictures::FreePicture;
 
 /// Heights the stage is drawn at. A few fixed steps, so a panel that glides open does not ask
 /// for a new size on every frame.
@@ -31,6 +32,8 @@ pub struct FrameAsk {
     pub scene_index: usize,
     /// Drawn at the project's own size instead of the nearest sharp step (`o`).
     pub full_quality: bool,
+    /// The shot card this frame is also a picture for.
+    pub shot_picture: Option<FreePicture>,
 }
 
 /// The size to draw a scene at: its own size at full quality, else the smallest sharp step.
@@ -48,6 +51,8 @@ pub enum StageFrame {
         image: Arc<RenderImage>,
         project_id: String,
     },
+    /// The frame just drawn was also kept as a shot card's small picture.
+    ShotPictureKept,
     /// Something on this frame could not be drawn, in one plain sentence.
     Problem(String),
 }
@@ -127,7 +132,7 @@ fn paint(shared: &Shared, library: &MediaLibrary, tx: &mpsc::UnboundedSender<Sta
     loop {
         let mut board = shared.board();
         let mut open = prepared.is_some();
-        let ask = loop {
+        let mut ask = loop {
             if board.closed {
                 return;
             }
@@ -185,10 +190,21 @@ fn paint(shared: &Shared, library: &MediaLibrary, tx: &mpsc::UnboundedSender<Sta
             prepared = Some(Arc::clone(&ask.document));
         }
         let mut problems = match draw(compositor, &media, &ask) {
-            Ok(Some(image)) => {
-                let project_id = ask.document.id.clone();
-                if tx.send(StageFrame::Drawn { image, project_id }).is_err() {
+            Ok(Some((width, height, rgba))) => {
+                let image = bgra_to_render_image(width, height, rgba_to_bgra(&rgba));
+                let sent = image.map(|image| {
+                    tx.send(StageFrame::Drawn {
+                        image,
+                        project_id: ask.document.id.clone(),
+                    })
+                });
+                if matches!(sent, Some(Err(_))) {
                     return;
+                }
+                if let Some(free) = ask.shot_picture.take()
+                    && keep_shot_picture(library, &ask.document, free, (width, height, &rgba))
+                {
+                    let _ = tx.send(StageFrame::ShotPictureKept);
                 }
                 Vec::new()
             }
@@ -200,6 +216,25 @@ fn paint(shared: &Shared, library: &MediaLibrary, tx: &mpsc::UnboundedSender<Sta
     }
 }
 
+/// Shrinks the stage's frame for a shot card. `false`: it could not be used.
+fn keep_shot_picture(
+    library: &MediaLibrary,
+    document: &Arc<Document>,
+    free: FreePicture,
+    (width, height, rgba): (u32, u32, &[u8]),
+) -> bool {
+    let Some(small) = crate::shot_pictures::shrink(width, height, rgba) else {
+        return false;
+    };
+    let key = if free.exact {
+        kino_agent::look::keep_shot_picture(library, document, &free.ask, &small)
+    } else {
+        None
+    };
+    free.desk.put(document, free.ask, &small, key);
+    true
+}
+
 /// Sends each problem once, until it is gone.
 fn tell(tx: &mpsc::UnboundedSender<StageFrame>, told: &mut Vec<String>, now: Vec<String>) {
     for problem in now.iter().filter(|p| !told.contains(p)) {
@@ -208,11 +243,14 @@ fn tell(tx: &mpsc::UnboundedSender<StageFrame>, told: &mut Vec<String>, now: Vec
     *told = now;
 }
 
+/// One frame's width, height and RGBA pixels, or `None` when its scene is gone.
+type Pixels = (u32, u32, Vec<u8>);
+
 fn draw(
     compositor: &mut GpuCompositor,
     media: &StageMedia,
     ask: &FrameAsk,
-) -> Result<Option<Arc<RenderImage>>, kino_render_gpu::RenderError> {
+) -> Result<Option<Pixels>, kino_render_gpu::RenderError> {
     let Some(scene) = ask.document.scenes.get(ask.scene_index) else {
         return Ok(None);
     };
@@ -237,7 +275,7 @@ fn draw(
         &options,
         Some(media),
     )?;
-    Ok(rgba_to_render_image(width, height, &rgba))
+    Ok(Some((width, height, rgba)))
 }
 
 #[cfg(test)]

@@ -116,10 +116,8 @@ fn overexpose(ctx: &mut Ctx, input: &Object) -> Result<Finish, BlocksError> {
     let strength = if ctx.reduced { 0.5 } else { 1.0 };
     let amount = input.amount("amount").unwrap_or(1.0);
     let saturation = input.amount("saturation").unwrap_or(SATURATION);
-    // mode spill: the bloom only lightens what is darker than it, so a brow or an eye line inside
-    // the washed face keeps its tone.
     let mut glow = json!({ "radius": whole(ctx.frame.height * 0.02).max(4.0), "passes": 2,
-        "threshold": 0.75, "softness": 0.4, "mode": "spill" });
+        "threshold": 0.75, "softness": 0.4 });
     if let Some(color) = input.text("color") {
         glow["color"] = json!(color);
         glow["colorMix"] = json!(0.6);

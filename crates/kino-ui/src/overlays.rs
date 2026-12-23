@@ -1,27 +1,25 @@
-//! Lightweight Tahoe Liquid Glass overlays rendered above the active workspace without navigating away.
+//! Menus and dialogs rendered above the active workspace without navigating away.
 //!
-//! Covers all 7 `OverlayState` variants: `Palette` (all 26 kino commands), `Shortcuts`,
+//! Covers all 7 `OverlayState` variants: `Palette` (every kino command), `Shortcuts`,
 //! `Share`, `ProjectSwitcher`, `RenderMenu`, `Confirm`, and `DropTarget`.
-//! Every overlay renders as an optical `LiquidGlass` sheet with cast drop shadows, specular
-//! top shoulder, click-outside backdrop dismissal, and clean alignment in Dark and Light modes.
+//! Every one stands on the same surface, `overlay_glass_sheet`, and a click outside closes it.
 
 use gpui::{
-    App, Div, FontWeight, MouseButton, SharedString, Stateful, Window, div, hsla, prelude::*, px,
+    App, Div, FontWeight, Hsla, MouseButton, SharedString, Stateful, Window, div, prelude::*, px,
 };
 
-use crate::components::{
-    ChipTone, CrystalTone, OpticalMaterial, badge_chip, compact_button, crystal_button,
-    liquid_glass_sheet, machined_well, optical_surface_backdrop, segment_item, segmented_control,
-    solid_button, top_button,
-};
+use crate::cinema::{self, ButtonSize, SlabTone, choice_row, ink, slab};
 use crate::input::{FOCUS_RING, input_border_color, render_editable_line};
-use crate::motion::{MotionSpec, mix, tween_on};
+use crate::motion::{MotionSpec, tween_on};
+use crate::reach::Reach;
 use crate::state::{
     AppState, ChatMessage, CloseOverlay, GoProjects, GoSettings, GoYourVideo, OpenTools,
     OverlayState, ProjectMeta, RewindScope, ShareLinkItem, StartRender, ToggleFollowAgent,
     ToggleShortcuts, ToggleTheme, format_short_time,
 };
-use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hexa};
+use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hex, hexa};
+use crate::topbar::TopbarEvent;
+use crate::ui_rules::{ControlRole, claim_control};
 
 /// Single searchable command in the `Cmd+K` / `:` Command Palette.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,6 +32,7 @@ pub struct PaletteCommand {
 
 /// Returns all kino catalog commands reflecting live `held` and `follow_agent` state.
 pub fn palette_commands(state: &AppState) -> Vec<PaletteCommand> {
+    let comparing = (state.decision.as_ref()).is_some_and(|open| open.kind.compares_options());
     vec![
         PaletteCommand {
             id: "chat",
@@ -74,7 +73,7 @@ pub fn palette_commands(state: &AppState) -> Vec<PaletteCommand> {
         PaletteCommand {
             id: "agents",
             words: "agents",
-            hint: "Multi-agent controls or agent settings",
+            hint: "Your agents and their settings",
             keys: Some("F2"),
         },
         PaletteCommand {
@@ -110,13 +109,21 @@ pub fn palette_commands(state: &AppState) -> Vec<PaletteCommand> {
         PaletteCommand {
             id: "try",
             words: "try options",
-            hint: "Compare options for one moment",
+            hint: if comparing {
+                "Compare options for one moment"
+            } else {
+                "No options to compare now"
+            },
             keys: None,
         },
         PaletteCommand {
             id: "variants",
             words: "variants",
-            hint: "Compare and pick a visual variant",
+            hint: if comparing {
+                "Compare and pick a visual variant"
+            } else {
+                "No options to compare now"
+            },
             keys: None,
         },
         PaletteCommand {
@@ -134,7 +141,11 @@ pub fn palette_commands(state: &AppState) -> Vec<PaletteCommand> {
         PaletteCommand {
             id: "cancel",
             words: "cancel render",
-            hint: "Stop the active export",
+            hint: if state.voice.active_render.is_some() {
+                "Stop the active export"
+            } else {
+                "No export is running now"
+            },
             keys: Some("x"),
         },
         PaletteCommand {
@@ -152,6 +163,18 @@ pub fn palette_commands(state: &AppState) -> Vec<PaletteCommand> {
                 "Pause agent edits"
             },
             keys: Some("h"),
+        },
+        PaletteCommand {
+            id: "auto",
+            words: "auto",
+            hint: "Ask less often",
+            keys: None,
+        },
+        PaletteCommand {
+            id: "ask",
+            words: "ask",
+            hint: "Ask before big steps",
+            keys: None,
         },
         PaletteCommand {
             id: "follow",
@@ -237,7 +260,9 @@ pub enum OverlayEvent {
     RunCommand(String),
     SelectShareRole(String),
     FocusShareLabel,
-    CreateShareLink { role: String },
+    CreateShareLink {
+        role: String,
+    },
     CopyShareLink(String),
     RevokeShareLink(String),
     SwitchProject(String),
@@ -256,6 +281,8 @@ pub enum OverlayEvent {
     StartPermissionsAutopilot,
     AdvancePermissionsAutopilot,
     RevealAppBundle,
+    /// A row of the title's menu that does what a button of the old top bar did.
+    Topbar(TopbarEvent),
 }
 
 /// One action offered in step 2 of Rewind.
@@ -306,9 +333,6 @@ pub fn rewind_options_for(msg: &ChatMessage, current_rev: u64) -> Vec<RewindOpti
     }
 }
 
-/// Shared optical Tahoe `LiquidGlass` sheet backing for every overlay surface.
-/// Pairs `liquid_glass_sheet` (cast drop shadows + specular shoulder + refraction bounce + rim)
-/// with a high-opacity ground so overlay text stays crisp over busy video or drawer layers.
 /// A menu row that fades and settles into place a moment after the row above it, so an
 /// opening menu unfolds from the button instead of appearing whole.
 fn menu_row_entrance<E: gpui::Styled + IntoElement + 'static>(
@@ -334,30 +358,69 @@ fn item_entrance<E: gpui::Styled + IntoElement + 'static>(
         .rise(MotionSpec::ITEM_RISE_PX)
 }
 
-/// How much a small menu dims the app behind it. None in the matte look: the menu's own
-/// surface and shadow separate it, and a dim flash on every menu click reads as heavy.
-fn menu_dim() -> f32 {
-    if crate::theme::matte_look() {
-        0.0
+/// The fill of everything that stands over the page: nearly solid, so words stay crisp, with a
+/// little of the window's light coming through.
+pub(crate) fn sheet_fill(theme: &KinoTheme) -> Hsla {
+    let fill = match theme.mode {
+        ThemeMode::Dark => hexa(0x10161df8),
+        ThemeMode::Light => hexa(0xf6f8faf8),
+    };
+    if theme.reduce_transparency {
+        fill.opacity(1.0)
     } else {
-        0.28
+        fill
     }
 }
 
-/// The surface of a menu or dialog. `travel_y` is the open and close motion: the sheet sits
-/// that many pixels off its resting place (0 at rest).
+/// The keys of a shortcut, beside what it does.
+fn key_cap(keys: impl Into<SharedString>, theme: &KinoTheme) -> Div {
+    div()
+        .flex_shrink_0()
+        .h(px(24.0))
+        .px(px(8.0))
+        .rounded(px(7.0))
+        .bg(cinema::soft_fill(theme))
+        .flex()
+        .items_center()
+        .text_size(px(13.0))
+        .font_weight(FontWeight::MEDIUM)
+        .whitespace_nowrap()
+        .child(keys.into())
+}
+
+/// The light on the picked row of a menu, `t` of it (0 to 1).
+pub(crate) fn picked_fill(theme: &KinoTheme, t: f32) -> Hsla {
+    let strength = if theme.mode.is_dark() { 0.2 } else { 0.28 };
+    cinema::rest_glow(theme).opacity(strength * t)
+}
+
+/// A box to type in.
+fn field(theme: &KinoTheme) -> Div {
+    slab(SlabTone::Shade, theme).rounded(px(12.0))
+}
+
+/// The soft shadow under a sheet, `t` of it (0 to 1).
+pub(crate) fn sheet_shadow(theme: &KinoTheme, t: f32) -> Vec<gpui::BoxShadow> {
+    let dark = theme.mode.is_dark();
+    vec![gpui::BoxShadow {
+        color: hex(0x000000).opacity(if dark { 0.55 } else { 0.18 } * t),
+        offset: gpui::point(px(0.0), px(18.0)),
+        blur_radius: px(48.0),
+        spread_radius: px(-6.0),
+        inset: false,
+    }]
+}
+
+/// The surface of every menu, popover and dialog. `travel_y` is the open and close motion: the
+/// sheet sits that many pixels off its resting place (0 at rest).
 pub(crate) fn overlay_glass_sheet(theme: &KinoTheme, radius: f32, travel_y: f32) -> Div {
-    let backing = if crate::theme::matte_look() {
-        theme.bg2
-    } else {
-        match theme.mode {
-            ThemeMode::Dark => hexa(0x080c15fb),
-            ThemeMode::Light => hexa(0xf8fafefc),
-        }
-    };
-    liquid_glass_sheet(theme, radius)
+    div()
+        .relative()
+        .rounded(px(radius))
         .mt(px(travel_y))
-        .bg(backing)
+        .bg(sheet_fill(theme))
+        .shadow(sheet_shadow(theme, 1.0))
+        .text_color(ink(theme))
         .overflow_hidden()
         .flex()
         .flex_col()
@@ -440,13 +503,12 @@ pub fn render_overlay_interactive<F>(
 where
     F: Fn(OverlayEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    render_overlay_with_fullscreen(
+    render_overlay_moving(
         state,
         theme,
         fonts,
         window_w,
         window_h,
-        false,
         share_label,
         share_label_focused,
         palette_selected,
@@ -455,16 +517,14 @@ where
     )
 }
 
-/// Renders the active overlay with explicit fullscreen awareness (for pixel-accurate anchoring
-/// of `ProjectSwitcher` beneath the macOS topbar pod).
+/// Renders the active overlay, `travel_y` pixels on its way in or out.
 #[allow(clippy::too_many_arguments)]
-pub fn render_overlay_with_fullscreen<F>(
+pub fn render_overlay_moving<F>(
     state: &AppState,
     theme: &KinoTheme,
     fonts: &BundledFonts,
     window_w: f32,
     window_h: f32,
-    fullscreen: bool,
     share_label: &str,
     share_label_focused: bool,
     palette_selected: usize,
@@ -483,7 +543,6 @@ where
             window_w,
             window_h,
             theme,
-            fonts,
             travel_y,
             on_event,
         )),
@@ -505,11 +564,9 @@ where
             on_event,
         )),
         OverlayState::ProjectSwitcher => Some(render_project_switcher(
-            state, window_w, fullscreen, theme, fonts, travel_y, on_event,
+            state, window_w, theme, travel_y, on_event,
         )),
-        OverlayState::RenderMenu => Some(render_render_menu(
-            window_w, theme, fonts, travel_y, on_event,
-        )),
+        OverlayState::RenderMenu => Some(render_render_menu(window_w, theme, travel_y, on_event)),
         OverlayState::Confirm {
             title,
             detail,
@@ -533,7 +590,7 @@ where
 }
 
 /// How long the palette's highlight takes to move to another row (quick, for held arrow keys).
-const PALETTE_PICK: std::time::Duration = std::time::Duration::from_millis(140);
+pub(crate) const PALETTE_PICK: std::time::Duration = std::time::Duration::from_millis(140);
 
 #[allow(clippy::too_many_arguments)]
 fn render_palette<F>(
@@ -543,7 +600,6 @@ fn render_palette<F>(
     window_w: f32,
     window_h: f32,
     theme: &KinoTheme,
-    fonts: &BundledFonts,
     travel_y: f32,
     on_event: F,
 ) -> Div
@@ -557,12 +613,12 @@ where
     } else {
         palette_selected.min(total_matches - 1)
     };
-    let panel_w = (window_w - 32.0).clamp(300.0, 580.0);
-    let row_h = 36.0_f32;
+    let panel_w = (window_w - 32.0).clamp(300.0, 640.0);
+    let row_h = 40.0_f32;
     let visible_rows = ((window_h - 240.0) / (row_h + 2.0))
         .floor()
         .clamp(6.0, 11.0);
-    let max_list_h = visible_rows * (row_h + 2.0) + 12.0;
+    let max_list_h = visible_rows * (row_h + 2.0) + 10.0;
 
     let mut list = div()
         .id("palette-commands-scroll")
@@ -582,8 +638,7 @@ where
                 .w_full()
                 .px(px(12.0))
                 .py(px(20.0))
-                .text_size(px(Geometry::TEXT_BODY))
-                .text_color(theme.fg1)
+                .text_size(px(16.0))
                 .child(format!("No commands match \"{query}\".")),
         );
     } else {
@@ -591,29 +646,19 @@ where
             let cmd_id = cmd.id.to_string();
             let on_run = on_event.clone();
             let selected = idx == active_idx;
-            // Pieces of both looks, so the row can ease between them.
-            let lit_fill = optical_surface_backdrop(
-                OpticalMaterial::AuroFlow(CrystalTone::Sapphire),
-                10.0,
-                theme,
-            );
             let hover_wash =
                 (!selected).then(|| crate::components::control_wash(10.0, false, theme));
-            let surface = crate::components::surface_wash(10.0, theme);
-            let quiet_keys = cmd
-                .keys
-                .map(|keys| badge_chip(keys, ChipTone::Neutral, theme, fonts));
-            let (ink, lit_ink, hint, keys_font) = (
-                theme.fg0,
-                theme.sapphire_ink,
-                theme.fg1,
-                fonts.display.clone(),
-            );
+            let keys = cmd.keys.map(|keys| key_cap(keys, theme));
+            let row_theme = *theme;
             let row_id = SharedString::from(format!("palette-cmd-{}", cmd.id));
+            let name = format!("{}, {}", cmd.words, cmd.hint);
             // The highlight fades from the old row to the new one (arrow keys or pointer).
             let eased_row = tween_on("palette-pick", selected, move |t| {
-                let mut row = div()
+                let row = div()
                     .id(row_id)
+                    .role(gpui::Role::ListBoxOption)
+                    .aria_label(name)
+                    .aria_selected(selected)
                     .relative()
                     .w_full()
                     .h(px(row_h))
@@ -626,82 +671,38 @@ where
                     .justify_between()
                     .gap(px(12.0))
                     .cursor_pointer()
-                    .child(surface)
+                    .bg(picked_fill(&row_theme, t))
                     .on_click(move |_, window, cx| {
                         on_run(OverlayEvent::RunCommand(cmd_id.clone()), window, cx);
                     })
-                    .when(t > 0.001, |row| {
-                        row.child(div().absolute().inset_0().opacity(t).child(lit_fill))
-                    })
                     .children(hover_wash);
-                row = row.child(
+                row.child(
                     div()
                         .flex_1()
                         .min_w(px(0.0))
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap(px(10.0))
+                        .gap(px(12.0))
                         .child(
-                            // The words go bold without changing width.
-                            crate::components::steady_words(
-                                cmd.words,
-                                crate::components::picked_weight(
-                                    t,
-                                    (FontWeight::MEDIUM, FontWeight::SEMIBOLD),
-                                ),
-                                FontWeight::SEMIBOLD,
-                            )
-                            .text_size(px(Geometry::TEXT_BODY))
-                            .text_color(mix(ink, lit_ink, t)),
+                            div()
+                                .flex_shrink_0()
+                                .text_size(px(16.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(cmd.words),
                         )
                         .child(
                             div()
                                 .flex_1()
                                 .min_w(px(0.0))
-                                .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-                                .text_color(mix(hint, lit_ink.opacity(0.84), t))
+                                .text_size(px(14.0))
                                 .overflow_hidden()
                                 .text_ellipsis()
                                 .whitespace_nowrap()
                                 .child(cmd.hint),
                         ),
-                );
-                // The quiet chip always holds the room; the lit one fades in over it, so the
-                // shortcut never changes size when the row lights up.
-                match (cmd.keys, quiet_keys) {
-                    (Some(keys), Some(chip)) => {
-                        let spread = if crate::theme::matte_look() { 8.0 } else { 0.0 };
-                        row.child(
-                            div()
-                                .relative()
-                                .flex_shrink_0()
-                                .child(chip.opacity(1.0 - t))
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .top_0()
-                                        .bottom_0()
-                                        .left(px(-spread))
-                                        .right(px(-spread))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .rounded(px(999.0))
-                                        .bg(hsla(0.0, 0.0, 1.0, 0.16 * t))
-                                        .border_1()
-                                        .border_color(hsla(0.0, 0.0, 1.0, 0.28 * t))
-                                        .font_family(keys_font)
-                                        .text_size(px(Geometry::TEXT_MONO_CHIP))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(lit_ink.opacity(lit_ink.a * t))
-                                        .whitespace_nowrap()
-                                        .child(keys),
-                                ),
-                        )
-                    }
-                    _ => row,
-                }
+                )
+                .children(keys)
             })
             .duration(PALETTE_PICK);
             // A row that newly matches the typed words fades in; rows that stay keep still.
@@ -731,77 +732,40 @@ where
             on_backdrop(OverlayEvent::Close, window, cx);
         })
         .child(
-            overlay_glass_sheet(theme, 20.0, travel_y)
+            crate::reach::dialog(overlay_glass_sheet(theme, 20.0, travel_y), "Search")
                 .w(px(panel_w))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
                     div().w_full().p(px(10.0)).child(
-                        machined_well(theme, 12.0)
+                        field(theme)
                             .w_full()
-                            .h(px(42.0))
-                            .px(px(12.0))
+                            .h(px(52.0))
+                            .pl(px(16.0))
+                            .pr(px(9.0))
+                            .text_size(px(18.0))
                             .flex()
                             .flex_row()
                             .items_center()
                             .justify_between()
                             .gap(px(10.0))
+                            .child(div().flex_1().min_w(px(0.0)).child(render_editable_line(
+                                query,
+                                "What do you want to do?",
+                                true,
+                                ink(theme),
+                                theme,
+                            )))
                             .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .child(
-                                        div()
-                                            .font_family(fonts.display.clone())
-                                            .text_size(px(Geometry::TEXT_MONO_CLOCK))
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(theme.accent)
-                                            .child(":"),
-                                    )
-                                    .child(render_editable_line(
-                                        query,
-                                        "Type a command or filter...",
-                                        true,
-                                        theme.fg2,
-                                        theme,
-                                    )),
-                            )
-                            .child(
-                                compact_button("palette-close", "Esc", false, theme).on_click(
-                                    move |_, window, cx| {
+                                cinema::button("palette-close", "Esc", theme)
+                                    .size(ButtonSize::Small)
+                                    .spoken("Close")
+                                    .on_click(move |_, window, cx| {
                                         on_close(OverlayEvent::Close, window, cx);
-                                    },
-                                ),
+                                    }),
                             ),
                     ),
                 )
                 .child(list)
-                .child(
-                    div()
-                        .w_full()
-                        .h(px(34.0))
-                        .px(px(16.0))
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_size(px(Geometry::TEXT_MONO_META))
-                                .text_color(theme.fg1)
-                                .child("Enter to run, Esc to close"),
-                        )
-                        .child(
-                            div()
-                                .font_family(fonts.display.clone())
-                                .text_size(px(Geometry::TEXT_MONO_CHIP))
-                                .text_color(theme.fg2)
-                                .child(format!("{total_matches} commands")),
-                        ),
-                )
                 // Where the open palette sits, for the steady check in `tests/headless_render.rs`.
                 .child(crate::motion::remember_place("steady:Palette")),
         )
@@ -818,7 +782,7 @@ fn render_shortcuts<F>(
 where
     F: Fn(OverlayEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    let panel_w = (window_w - 32.0).clamp(320.0, 720.0);
+    let panel_w = (window_w - 32.0).clamp(320.0, 860.0);
     let max_body_h = (window_h - 140.0).clamp(220.0, 660.0);
     let two_cols = panel_w >= 580.0;
 
@@ -904,13 +868,13 @@ where
             .min_w(px(0.0))
             .flex()
             .flex_col()
-            .gap(px(14.0));
+            .gap(px(22.0));
         let mut right = div()
             .flex_1()
             .min_w(px(0.0))
             .flex()
             .flex_col()
-            .gap(px(14.0));
+            .gap(px(22.0));
         for (i, card) in group_cards.into_iter().enumerate() {
             if i % 2 == 0 {
                 left = left.child(card);
@@ -923,7 +887,7 @@ where
             .flex()
             .flex_row()
             .items_start()
-            .gap(px(24.0))
+            .gap(px(40.0))
             .child(left)
             .child(right)
     } else {
@@ -948,15 +912,15 @@ where
             on_backdrop(OverlayEvent::Close, window, cx);
         })
         .child(
-            overlay_glass_sheet(theme, 20.0, travel_y)
+            crate::reach::dialog(overlay_glass_sheet(theme, 20.0, travel_y), "Shortcuts")
                 .w(px(panel_w))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
                     div()
                         .w_full()
-                        .px(px(20.0))
-                        .pt(px(18.0))
-                        .pb(px(12.0))
+                        .px(px(32.0))
+                        .pt(px(26.0))
+                        .pb(px(18.0))
                         .flex()
                         .flex_row()
                         .items_center()
@@ -964,17 +928,16 @@ where
                         .child(
                             div()
                                 .font_family(fonts.display.clone())
-                                .text_size(px(Geometry::TEXT_SECTION))
+                                .text_size(px(30.0))
                                 .font_weight(FontWeight::BOLD)
-                                .text_color(theme.fg0)
-                                .child("Keyboard shortcuts"),
+                                .child(crate::reach::says("Shortcuts")),
                         )
                         .child(
-                            compact_button("shortcuts-close", "Close", false, theme).on_click(
-                                move |_, window, cx| {
+                            cinema::button("shortcuts-close", "Done", theme)
+                                .size(ButtonSize::Medium)
+                                .on_click(move |_, window, cx| {
                                     on_event(OverlayEvent::Close, window, cx);
-                                },
-                            ),
+                                }),
                         ),
                 )
                 .child(
@@ -983,8 +946,8 @@ where
                         .w_full()
                         .max_h(px(max_body_h))
                         .overflow_y_scroll()
-                        .px(px(20.0))
-                        .pb(px(16.0))
+                        .px(px(32.0))
+                        .pb(px(28.0))
                         .child(body),
                 ),
         )
@@ -996,52 +959,45 @@ fn render_shortcut_group(
     theme: &KinoTheme,
     fonts: &BundledFonts,
 ) -> Div {
-    let mut group = div().w_full().flex().flex_col().gap(px(2.0)).child(
+    let rows = rows.iter().map(|&(what, keys)| {
         div()
-            .pb(px(2.0))
-            .font_family(fonts.display.clone())
-            .text_size(px(Geometry::TEXT_ROW_TITLE))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(theme.fg0)
-            .child(title),
-    );
-
-    for &(desc, key) in rows {
-        group = group.child(
+            .id(what)
+            .role(gpui::Role::Label)
+            .aria_value(format!("{what}: {keys}"))
+            .w_full()
+            .min_h(px(32.0))
+            .flex_shrink_0()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .text_size(px(15.0))
+                    .child(what),
+            )
+            .child(key_cap(keys, theme))
+    });
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .child(
             div()
-                .w_full()
-                .h(px(28.0))
-                .flex_shrink_0()
-                .px(px(8.0))
-                .rounded(px(8.0))
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(12.0))
-                .child(crate::components::control_wash(8.0, false, theme))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-                        .text_color(theme.fg_mid)
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .whitespace_nowrap()
-                        .child(desc),
-                )
-                .child(badge_chip(key, ChipTone::Neutral, theme, fonts)),
-        );
-    }
-
-    group
+                .pb(px(4.0))
+                .font_family(fonts.display.clone())
+                .text_size(px(20.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(crate::reach::says(title)),
+        )
+        .children(rows)
 }
 
-/// Share video sheet: centered Tahoe `LiquidGlass` sheet with backdrop dim scrim so it never
-/// collides over the right drawer controls (`Chat | Activity | Project` / `Stop`), single
-/// recessed `BrushedMetal` link label trough, `AuroFlow(Sapphire)` `Create link` CTA, and
-/// bounded scrollable links list.
+/// The Share dialog: who may do what with a link, a label, and the links made so far.
 #[allow(clippy::too_many_arguments)]
 fn render_share_popover<F>(
     state: &AppState,
@@ -1057,52 +1013,34 @@ fn render_share_popover<F>(
 where
     F: Fn(OverlayEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    let pop_w = (window_w - 32.0).clamp(300.0, 440.0);
+    let pop_w = (window_w - 32.0).clamp(300.0, 520.0);
     let max_links_h = (window_h - 340.0).clamp(120.0, 260.0);
-    let active_role = if state.share_role.eq_ignore_ascii_case("comment") {
-        "Comment"
-    } else {
-        "Watch"
-    };
+    let can_comment = state.share_role.eq_ignore_ascii_case("comment");
+    let role_name = |comment: bool| if comment { "Comment" } else { "Watch" };
     let on_backdrop = on_event.clone();
     let on_close = on_event.clone();
-    let on_watch = on_event.clone();
-    let on_comment = on_event.clone();
+    let on_role = on_event.clone();
     let on_focus_label = on_event.clone();
     let on_create = on_event.clone();
-    let create_role = active_role.to_string();
+    let create_role = role_name(can_comment).to_string();
 
-    let role_switcher = segmented_control(
-        vec![
-            segment_item("share-role-watch", "Watch", active_role == "Watch", theme).on_click(
-                move |_, window, cx| {
-                    on_watch(
-                        OverlayEvent::SelectShareRole("Watch".to_string()),
-                        window,
-                        cx,
-                    );
-                },
-            ),
-            segment_item(
-                "share-role-comment",
-                "Comment",
-                active_role == "Comment",
-                theme,
-            )
-            .on_click(move |_, window, cx| {
-                on_comment(
-                    OverlayEvent::SelectShareRole("Comment".to_string()),
-                    window,
-                    cx,
-                );
-            }),
-        ],
-        theme,
+    let role_switcher = div().w_full().mt(px(18.0)).child(
+        choice_row(
+            "share-role",
+            "What a link lets people do",
+            ["Watch", "Watch and comment"],
+            usize::from(can_comment),
+            theme,
+        )
+        .on_pick(move |i, window, cx| {
+            let role = role_name(i == 1).to_string();
+            on_role(OverlayEvent::SelectShareRole(role), window, cx);
+        }),
     );
 
-    let mut panel = overlay_glass_sheet(theme, 20.0, travel_y)
+    let mut panel = crate::reach::dialog(overlay_glass_sheet(theme, 20.0, travel_y), "Share")
         .w(px(pop_w))
-        .p(px(18.0))
+        .p(px(28.0))
         // No flex gap: rows that ease in carry their own top space (`.mt` / `.pt` of 14).
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(
@@ -1115,38 +1053,19 @@ where
                 .child(
                     div()
                         .font_family(fonts.display.clone())
-                        .text_size(px(Geometry::TEXT_CHOICE_TITLE))
+                        .text_size(px(30.0))
                         .font_weight(FontWeight::BOLD)
-                        .text_color(theme.fg0)
-                        .child("Share video"),
+                        .child(crate::reach::says("Share")),
                 )
                 .child(
-                    compact_button("share-close", "Close", false, theme).on_click(
-                        move |_, window, cx| {
+                    cinema::button("share-close", "Done", theme)
+                        .size(ButtonSize::Medium)
+                        .on_click(move |_, window, cx| {
                             on_close(OverlayEvent::Close, window, cx);
-                        },
-                    ),
+                        }),
                 ),
         )
-        .child(
-            div()
-                .w_full()
-                .mt(px(14.0))
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.fg_mid)
-                        .child("Link access"),
-                )
-                .child(role_switcher),
-        )
-        // Single recessed BrushedMetal trough + AuroFlow(Sapphire) Create link CTA
+        .child(role_switcher)
         .child(
             div()
                 .w_full()
@@ -1158,12 +1077,13 @@ where
                     let label = share_label.to_string();
                     // The focus rim eases in and out over the field and takes no room.
                     let rim = input_border_color(true, theme);
-                    machined_well(theme, 12.0)
+                    field(theme)
                         .id("share-label-input")
                         .relative()
                         .w_full()
-                        .h(px(38.0))
-                        .px(px(12.0))
+                        .h(px(52.0))
+                        .px(px(16.0))
+                        .text_size(px(16.0))
                         .flex()
                         .items_center()
                         .cursor_text()
@@ -1172,9 +1092,9 @@ where
                         })
                         .child(render_editable_line(
                             &label,
-                            "Label (optional, e.g. Client review)",
+                            "Name this link, if you like",
                             share_label_focused,
-                            theme.fg2,
+                            ink(theme),
                             theme,
                         ))
                         .child(
@@ -1188,30 +1108,26 @@ where
                         )
                 })
                 .child(
-                    crystal_button(
-                        "share-create-link",
-                        "Create link",
-                        CrystalTone::Sapphire,
-                        Geometry::BTN_PRIMARY_H,
-                        theme,
-                    )
-                    .w_full()
-                    .on_click(move |_, window, cx| {
-                        on_create(
-                            OverlayEvent::CreateShareLink {
-                                role: create_role.clone(),
-                            },
-                            window,
-                            cx,
-                        );
-                    }),
+                    cinema::button("share-create-link", "Create link", theme)
+                        .size(ButtonSize::Large)
+                        .lit(0.75)
+                        .wide()
+                        .on_click(move |_, window, cx| {
+                            on_create(
+                                OverlayEvent::CreateShareLink {
+                                    role: create_role.clone(),
+                                },
+                                window,
+                                cx,
+                            );
+                        }),
                 ),
         );
 
     // The new link's box grows in (and the panel with it) instead of popping in. It keeps its
     // words while it eases away.
     {
-        let (theme, fonts, on_event) = (*theme, fonts.clone(), on_event.clone());
+        let (theme, on_event) = (*theme, on_event.clone());
         panel = panel.child(crate::motion::presence_keep_h(
             "share-created",
             state.share_last_created_url.clone(),
@@ -1220,47 +1136,38 @@ where
                 let on_copy_new = on_event.clone();
                 div().w_full().pt(px(14.0)).opacity(t).child(item_entrance(
                     SharedString::from(format!("share-created-{created_url}")),
-                    machined_well(&theme, 12.0)
+                    field(&theme)
                         .w_full()
-                        .p(px(12.0))
-                        .border_1()
-                        .border_color(theme.auro_sapphire_rim)
+                        .p(px(16.0))
                         .flex()
                         .flex_col()
-                        .gap(px(8.0))
+                        .items_start()
+                        .gap(px(10.0))
                         .child(
                             div()
-                                .text_size(px(Geometry::TEXT_MONO_META))
+                                .text_size(px(16.0))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.fg0)
-                                .child("New share link (shown once)"),
+                                .child("Your new link. It is shown only once."),
                         )
                         .child(
                             div()
                                 .w_full()
-                                .font_family(fonts.display.clone())
-                                .text_size(px(Geometry::TEXT_MONO_CHIP))
-                                .text_color(theme.fg1)
+                                .text_size(px(14.0))
                                 .overflow_hidden()
                                 .text_ellipsis()
                                 .whitespace_nowrap()
                                 .child(created_url),
                         )
                         .child(
-                            crystal_button(
-                                "share-copy-created",
-                                "Copy link",
-                                CrystalTone::Sapphire,
-                                Geometry::BTN_COMPACT_H,
-                                &theme,
-                            )
-                            .on_click(move |_, window, cx| {
-                                on_copy_new(
-                                    OverlayEvent::CopyShareLink(copy_url.clone()),
-                                    window,
-                                    cx,
-                                );
-                            }),
+                            cinema::button("share-copy-created", "Copy link", &theme)
+                                .size(ButtonSize::Medium)
+                                .on_click(move |_, window, cx| {
+                                    on_copy_new(
+                                        OverlayEvent::CopyShareLink(copy_url.clone()),
+                                        window,
+                                        cx,
+                                    );
+                                }),
                         ),
                 ))
             },
@@ -1270,7 +1177,7 @@ where
     // The saved links list grows in the same way.
     {
         let links = state.settings.share_links.clone();
-        let (theme, fonts, on_event) = (*theme, fonts.clone(), on_event.clone());
+        let (theme, on_event) = (*theme, on_event.clone());
         panel = panel.child(crate::motion::presence_keep_h(
             "share-links",
             (!links.is_empty()).then_some(links),
@@ -1287,7 +1194,7 @@ where
                     // A link added to the list settles in; the others keep still.
                     links_col = links_col.child(item_entrance(
                         SharedString::from(format!("share-link-{}", link.id)),
-                        render_share_link_row(link, &theme, &fonts, on_event.clone()),
+                        render_share_link_row(link, &theme, on_event.clone()),
                     ));
                 }
                 div().w_full().pt(px(14.0)).opacity(t).child(links_col)
@@ -1310,12 +1217,7 @@ where
         .child(panel)
 }
 
-fn render_share_link_row<F>(
-    link: &ShareLinkItem,
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
-    on_event: F,
-) -> Div
+fn render_share_link_row<F>(link: &ShareLinkItem, theme: &KinoTheme, on_event: F) -> Div
 where
     F: Fn(OverlayEvent, &mut Window, &mut App) + Clone + 'static,
 {
@@ -1323,100 +1225,75 @@ where
     let revoke_id = link.id.clone();
     let on_copy = on_event.clone();
     let on_revoke = on_event;
+    let line = |size: f32, words: String| {
+        div()
+            .w_full()
+            .text_size(px(size))
+            .overflow_hidden()
+            .text_ellipsis()
+            .whitespace_nowrap()
+            .child(crate::reach::says(words))
+    };
 
     div()
         .w_full()
-        .p(px(10.0))
+        .px(px(16.0))
+        .py(px(12.0))
         .rounded(px(12.0))
-        .bg(theme.dock_pill_bg)
+        .bg(cinema::soft_fill(theme))
         .flex()
-        .flex_col()
-        .gap(px(6.0))
+        .items_center()
+        .gap(px(10.0))
         .child(
             div()
-                .w_full()
+                .flex_1()
+                .min_w(px(0.0))
                 .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
+                .flex_col()
                 .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.fg0)
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .whitespace_nowrap()
-                        .child(link.label.clone()),
+                    line(16.0, format!("{}, {}", link.label, link.role_label))
+                        .font_weight(FontWeight::SEMIBOLD),
                 )
-                .child(badge_chip(
-                    link.role_label.clone(),
-                    ChipTone::Neutral,
-                    theme,
-                    fonts,
-                )),
+                .child(line(14.0, link.url.clone())),
         )
         .child(
-            div()
-                .w_full()
-                .font_family(fonts.display.clone())
-                .text_size(px(Geometry::TEXT_MONO_CHIP))
-                .text_color(theme.fg1)
-                .overflow_hidden()
-                .text_ellipsis()
-                .whitespace_nowrap()
-                .child(link.url.clone()),
+            cinema::button(
+                SharedString::from(format!("share-copy-{}", link.id)),
+                "Copy",
+                theme,
+            )
+            .on_click(move |_, window, cx| {
+                on_copy(OverlayEvent::CopyShareLink(copy_url.clone()), window, cx);
+            }),
         )
         .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(Geometry::GAP))
-                .child(
-                    compact_button(
-                        SharedString::from(format!("share-copy-{}", link.id)),
-                        "Copy",
-                        false,
-                        theme,
-                    )
-                    .on_click(move |_, window, cx| {
-                        on_copy(OverlayEvent::CopyShareLink(copy_url.clone()), window, cx);
-                    }),
-                )
-                .child(
-                    compact_button(
-                        SharedString::from(format!("share-revoke-{}", link.id)),
-                        "Revoke",
-                        false,
-                        theme,
-                    )
-                    .on_click(move |_, window, cx| {
-                        on_revoke(OverlayEvent::RevokeShareLink(revoke_id.clone()), window, cx);
-                    }),
-                ),
+            cinema::button(
+                SharedString::from(format!("share-revoke-{}", link.id)),
+                "Turn off",
+                theme,
+            )
+            .quiet()
+            .on_click(move |_, window, cx| {
+                on_revoke(OverlayEvent::RevokeShareLink(revoke_id.clone()), window, cx);
+            }),
         )
 }
 
 fn render_project_switcher<F>(
     state: &AppState,
     window_w: f32,
-    fullscreen: bool,
     theme: &KinoTheme,
-    fonts: &BundledFonts,
     travel_y: f32,
     on_event: F,
 ) -> Div
 where
     F: Fn(OverlayEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    let pop_w = (window_w - 16.0).clamp(248.0, 304.0);
-    // Align flush with the left edge of the `[kino Context v]` topbar pod.
-    let left_edge = Geometry::mac_left_pad_for_width(window_w, fullscreen)
-        .min((window_w - pop_w - Geometry::POPOVER_EDGE).max(Geometry::POPOVER_EDGE));
+    let pop_w = (window_w - 2.0 * Geometry::PANEL_PAD).clamp(248.0, 320.0);
+    let left = crate::motion::place_on_screen(crate::topbar::TITLE_PLACE)
+        .map_or(Geometry::MAC_LEFT_PAD, |place| f32::from(place.left()))
+        .min(window_w - pop_w - Geometry::PANEL_PAD)
+        .max(Geometry::PANEL_PAD);
 
     let mut recent: Vec<&ProjectMeta> = state
         .projects
@@ -1444,19 +1321,14 @@ where
         let is_current = project.id == state.project.id;
         let proj_id = project.id.clone();
         let on_pick = on_event.clone();
-        let title_fg = if is_current {
-            theme.sapphire_ink
-        } else {
-            theme.fg0
-        };
-        let dur_fg = if is_current {
-            theme.sapphire_ink.opacity(0.84)
-        } else {
-            theme.fg1
-        };
-
         let mut row = div()
             .id(SharedString::from(format!("switcher-proj-{}", project.id)))
+            .control(
+                gpui::Role::MenuItem,
+                format!("Open {}", project.title),
+                theme,
+            )
+            .aria_selected(is_current)
             .relative()
             .w_full()
             .h(px(38.0))
@@ -1469,17 +1341,12 @@ where
             .justify_between()
             .gap(px(10.0))
             .cursor_pointer()
-            .child(crate::components::surface_wash(10.0, theme))
             .on_click(move |_, window, cx| {
                 on_pick(OverlayEvent::SwitchProject(proj_id.clone()), window, cx);
             });
 
         if is_current {
-            row = row.child(optical_surface_backdrop(
-                OpticalMaterial::AuroFlow(CrystalTone::Sapphire),
-                10.0,
-                theme,
-            ));
+            row = row.bg(picked_fill(theme, 1.0));
         } else {
             row = row.child(crate::components::control_wash(10.0, false, theme));
         }
@@ -1491,14 +1358,8 @@ where
                 div()
                     .flex_1()
                     .min_w(px(0.0))
-                    .text_size(px(Geometry::TEXT_BODY))
-                    // steady-layout: allow the current project is fixed while the list is open and this cell is flex_1 (its width never depends on the words)
-                    .font_weight(if is_current {
-                        FontWeight::SEMIBOLD
-                    } else {
-                        FontWeight::NORMAL
-                    })
-                    .text_color(title_fg)
+                    .text_size(px(15.0))
+                    .font_weight(FontWeight::SEMIBOLD)
                     .overflow_hidden()
                     .text_ellipsis()
                     .whitespace_nowrap()
@@ -1506,9 +1367,7 @@ where
             )
             .child(
                 div()
-                    .font_family(fonts.display.clone())
-                    .text_size(px(Geometry::TEXT_MONO_CHIP))
-                    .text_color(dur_fg)
+                    .text_size(px(15.0))
                     .child(format_short_time(project.duration_secs)),
             ),
         ));
@@ -1517,21 +1376,74 @@ where
     let on_backdrop = on_event.clone();
     let on_new = on_event.clone();
     let on_all = on_event.clone();
-    let on_brief = on_event;
+    let on_brief = on_event.clone();
+    let topbar_row = |id, label, key, event: TopbarEvent| {
+        let on_event = on_event.clone();
+        switcher_action_row(id, label, key, theme, move |w, cx| {
+            on_event(OverlayEvent::Topbar(event.clone()), w, cx);
+        })
+    };
+    // What the top bar's buttons over the video did.
+    claim_control(ControlRole::FollowAgent, "topbar-follow");
+    claim_control(ControlRole::ToggleTimeline, "topbar-timeline");
+    claim_control(ControlRole::ToggleNotes, "topbar-notes");
+    claim_control(ControlRole::SettingsAccess, "topbar-settings");
+    let mut stage_views = vec![topbar_row(
+        "topbar-follow",
+        if state.follow_agent {
+            "Stop following edits"
+        } else {
+            "Follow edits"
+        },
+        Some("F"),
+        TopbarEvent::ToggleFollowAgent,
+    )];
+    if state.timeline_ready() {
+        stage_views.push(topbar_row(
+            "topbar-timeline",
+            if state.timeline_open {
+                "Hide timeline"
+            } else {
+                "Show timeline"
+            },
+            Some("3"),
+            TopbarEvent::ToggleTimeline,
+        ));
+    }
+    let panel_shown = state.drawer_open;
+    stage_views.push(topbar_row(
+        "topbar-notes",
+        if panel_shown {
+            "Hide the side panel"
+        } else {
+            "Show the side panel"
+        },
+        Some("2"),
+        TopbarEvent::ToggleDrawer,
+    ));
+    if !(state.recorder_snapshot.active || state.recording) {
+        claim_control(ControlRole::ScreenRecorder, "topbar-record");
+        stage_views.push(topbar_row(
+            "topbar-record",
+            "Record your screen",
+            None,
+            TopbarEvent::ToggleRecorderPopover,
+        ));
+    }
     let footer = div()
         .w_full()
         .px(px(6.0))
         .pb(px(6.0))
-        .pt(px(2.0))
+        .pt(px(8.0))
         .flex()
         .flex_col()
         .gap(px(2.0))
+        .children(stage_views)
         .child(switcher_action_row(
             "switcher-new-video",
             "New video",
             None,
             theme,
-            fonts,
             move |w, cx| on_new(OverlayEvent::NewVideo, w, cx),
         ))
         .child(switcher_action_row(
@@ -1539,7 +1451,6 @@ where
             "Add files",
             None,
             theme,
-            fonts,
             move |w, cx| on_brief(OverlayEvent::AddFiles, w, cx),
         ))
         .child(switcher_action_row(
@@ -1547,28 +1458,32 @@ where
             "All videos",
             None,
             theme,
-            fonts,
             move |w, cx| on_all(OverlayEvent::AllProjects, w, cx),
+        ))
+        .child(topbar_row("topbar-home", "Home", None, TopbarEvent::GoHome))
+        .child(topbar_row(
+            "topbar-settings",
+            "Settings",
+            None,
+            TopbarEvent::OpenSettings,
         ));
 
     div()
         .absolute()
         .inset_0()
-        .bg(theme.modal_backdrop().opacity(menu_dim()))
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             on_backdrop(OverlayEvent::Close, window, cx);
         })
-        // The menu unfolds from its top left corner, under the control that opened it.
+        // The menu unfolds under the title.
         .child(crate::motion::unfold(
             "switcher-unfold",
-            overlay_glass_sheet(theme, 18.0, travel_y)
+            crate::reach::dialog(overlay_glass_sheet(theme, 18.0, travel_y), "Projects")
                 .absolute()
-                .top(px(Geometry::TOPBAR_H + Geometry::POPOVER_GAP))
-                .left(px(left_edge))
+                .top(px(Geometry::HEAD_MENU_TOP))
+                .left(px(left))
                 .w(px(pop_w))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(list)
-                .child(div().mx(px(12.0)).h(px(1.0)).bg(theme.line_soft))
                 .child(footer),
         ))
 }
@@ -1578,7 +1493,6 @@ fn switcher_action_row<F>(
     label: &'static str,
     key_hint: Option<&'static str>,
     theme: &KinoTheme,
-    fonts: &BundledFonts,
     on_click: F,
 ) -> Stateful<Div>
 where
@@ -1586,24 +1500,24 @@ where
 {
     let mut row = div()
         .id(id)
+        .control(gpui::Role::MenuItem, label, theme)
         .w_full()
-        .h(px(Geometry::BTN_H))
+        .h(px(38.0))
         .px(px(12.0))
         .rounded(px(10.0))
         .flex()
         .flex_row()
         .items_center()
         .justify_between()
-        .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
+        .text_size(px(15.0))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(theme.fg0)
         .cursor_pointer()
         .child(crate::components::control_wash(10.0, false, theme))
         .on_click(move |_, window, cx| on_click(window, cx))
         .child(label);
 
     if let Some(key) = key_hint {
-        row = row.child(badge_chip(key, ChipTone::Neutral, theme, fonts));
+        row = row.child(key_cap(key, theme));
     }
 
     row
@@ -1631,20 +1545,11 @@ pub fn export_choice_label(id: &str) -> &str {
         .map_or(id, |(_, label, _)| *label)
 }
 
-fn render_render_menu<F>(
-    window_w: f32,
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
-    travel_y: f32,
-    on_event: F,
-) -> Div
+fn render_render_menu<F>(window_w: f32, theme: &KinoTheme, travel_y: f32, on_event: F) -> Div
 where
     F: Fn(OverlayEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    let pop_w = (window_w - 16.0).clamp(248.0, 296.0);
-    // Align cleanly under the `[Export]` pod (left of the 70px `[Theme | Settings]` capsule + 8px gap).
-    let right_edge = (Geometry::gutter_for_width(window_w).max(Geometry::POPOVER_EDGE) + 78.0)
-        .min((window_w - pop_w - Geometry::POPOVER_EDGE).max(Geometry::POPOVER_EDGE));
+    let pop_w = (window_w - 16.0).clamp(248.0, 320.0);
 
     let options = EXPORT_CHOICES;
 
@@ -1656,6 +1561,7 @@ where
             row_index,
             div()
                 .id(SharedString::from(format!("render-opt-{id}")))
+                .control(gpui::Role::MenuItem, format!("{label}, {detail}"), theme)
                 .w_full()
                 .min_h(px(46.0))
                 .px(px(12.0))
@@ -1672,18 +1578,11 @@ where
                 })
                 .child(
                     div()
-                        .font_family(fonts.ui_sans.clone())
-                        .text_size(px(Geometry::TEXT_BODY))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.fg0)
+                        .text_size(px(16.0))
+                        .font_weight(FontWeight::SEMIBOLD)
                         .child(label),
                 )
-                .child(
-                    div()
-                        .text_size(px(Geometry::TEXT_MONO_META))
-                        .text_color(theme.fg1)
-                        .child(detail),
-                ),
+                .child(div().text_size(px(14.0)).child(detail)),
         ));
     }
 
@@ -1691,7 +1590,6 @@ where
     div()
         .absolute()
         .inset_0()
-        .bg(theme.modal_backdrop().opacity(menu_dim()))
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             on_backdrop(OverlayEvent::Close, window, cx);
         })
@@ -1699,10 +1597,10 @@ where
         .child(
             crate::motion::unfold(
                 "render-menu-unfold",
-                overlay_glass_sheet(theme, 18.0, travel_y)
+                crate::reach::dialog(overlay_glass_sheet(theme, 18.0, travel_y), "Export")
                     .absolute()
-                    .top(px(Geometry::TOPBAR_H + Geometry::POPOVER_GAP))
-                    .right(px(right_edge))
+                    .top(px(Geometry::HEAD_MENU_TOP))
+                    .right(px(Geometry::PANEL_PAD))
                     .w(px(pop_w))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(list),
@@ -1726,7 +1624,7 @@ fn render_confirm_dialog<F>(
 where
     F: Fn(OverlayEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    let dialog_w = (window_w - 32.0).clamp(288.0, 424.0);
+    let dialog_w = (window_w - 32.0).clamp(288.0, 480.0);
     let on_backdrop = on_event.clone();
     let on_cancel = on_event.clone();
     let on_confirm = on_event;
@@ -1744,52 +1642,56 @@ where
             on_backdrop(OverlayEvent::Close, window, cx);
         })
         .child(
-            overlay_glass_sheet(theme, 20.0, travel_y)
-                .w(px(dialog_w))
-                .p(px(22.0))
-                .gap(px(12.0))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(
-                    div()
-                        .font_family(fonts.display.clone())
-                        .text_size(px(Geometry::TEXT_CHOICE_TITLE))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(theme.fg0)
-                        .child(title.to_string()),
-                )
-                .child(
-                    div()
-                        .text_size(px(Geometry::TEXT_BODY))
-                        .text_color(theme.fg_mid)
-                        .child(detail.to_string()),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .pt(px(8.0))
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_end()
-                        .gap(px(8.0))
-                        .child(
-                            top_button("confirm-cancel", "Cancel", false, theme).on_click(
-                                move |_, window, cx| {
-                                    on_cancel(OverlayEvent::Close, window, cx);
-                                },
-                            ),
-                        )
-                        .child(
-                            solid_button("confirm-accept", confirm_label.to_string(), false, theme)
-                                .on_click(move |_, window, cx| {
-                                    on_confirm(
-                                        OverlayEvent::ConfirmAction(action_owned.clone()),
-                                        window,
-                                        cx,
-                                    );
-                                }),
-                        ),
-                ),
+            crate::reach::dialog(
+                overlay_glass_sheet(theme, 20.0, travel_y),
+                title.to_string(),
+            )
+            .w(px(dialog_w))
+            .p(px(28.0))
+            .gap(px(12.0))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .font_family(fonts.display.clone())
+                    .text_size(px(28.0))
+                    .line_height(gpui::relative(1.2))
+                    .font_weight(FontWeight::BOLD)
+                    .child(crate::reach::says(title.to_string())),
+            )
+            .child(
+                div()
+                    .text_size(px(17.0))
+                    .child(crate::reach::says(detail.to_string())),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .pt(px(8.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .child(
+                        cinema::button("confirm-cancel", "Cancel", theme)
+                            .size(ButtonSize::Large)
+                            .on_click(move |_, window, cx| {
+                                on_cancel(OverlayEvent::Close, window, cx);
+                            }),
+                    )
+                    .child(
+                        cinema::button("confirm-accept", confirm_label.to_string(), theme)
+                            .size(ButtonSize::Large)
+                            .lit(0.75)
+                            .on_click(move |_, window, cx| {
+                                on_confirm(
+                                    OverlayEvent::ConfirmAction(action_owned.clone()),
+                                    window,
+                                    cx,
+                                );
+                            }),
+                    ),
+            ),
         )
 }
 
@@ -1813,8 +1715,6 @@ where
         .child(
             overlay_glass_sheet(theme, 24.0, travel_y)
                 .size_full()
-                .border_2()
-                .border_color(theme.auro_sapphire_rim)
                 .items_center()
                 .justify_center()
                 .gap(px(10.0))
@@ -1822,16 +1722,14 @@ where
                 .child(
                     div()
                         .font_family(fonts.display.clone())
-                        .text_size(px(Geometry::TEXT_SECTION))
+                        .text_size(px(44.0))
                         .font_weight(FontWeight::BOLD)
-                        .text_color(theme.fg0)
-                        .child("Drop video, audio, image, or animated vector (.riv)"),
+                        .child(crate::reach::says("Drop it here")),
                 )
                 .child(
                     div()
-                        .text_size(px(Geometry::TEXT_BODY))
-                        .text_color(theme.fg_mid)
-                        .child("Release to attach files to your project."),
+                        .text_size(px(18.0))
+                        .child("Film, sound, pictures and .riv drawings go into your video."),
                 ),
         )
 }

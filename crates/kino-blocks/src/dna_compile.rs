@@ -22,6 +22,7 @@ use serde_json::{Map, Value, json};
 
 use crate::BlocksError;
 use crate::formats::safe_zone_for;
+use crate::scene::moves::kit::assert_effect_has;
 
 /// Engine operation value consumed directly by `kino_ops::apply_operations`.
 pub type Operation = Value;
@@ -1148,6 +1149,7 @@ fn push_effect_anim(
     to: Value,
     keep_still_off: bool,
 ) {
+    assert_effect_has(effect, [&from, &to]);
     let mut obj = Map::new();
     obj.insert("id".into(), json!(id));
     obj.insert("name".into(), json!(name));

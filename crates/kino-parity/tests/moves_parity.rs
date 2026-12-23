@@ -2,6 +2,7 @@
 //! each move must make the same layers, animations, notes and scene, or refuse the same way.
 //! Removing the move must give back the scene it started from.
 #![recursion_limit = "512"]
+use kino_anim::normalize_effect_parameters;
 use kino_blocks::scene::build::{Logo, Media};
 use kino_blocks::scene::moves::fields::{SHEETS, read_input};
 use kino_blocks::scene::moves::ink::{AlphaGrid, InkPoint};
@@ -16,7 +17,7 @@ use kino_parity::{assert_json_approx_eq, read_fixture_json_gz};
 use kino_schema::LayerType;
 use kino_text::FontRegistry;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The variations in `tests/moves/*.json`: [move, fields, how it is run]. How: {align, dur, at}, the
 /// measured `facts`, layers to `add` on top of the scene, and `refuses` when the original does
@@ -191,6 +192,37 @@ fn filled(mut answer: Value) -> Value {
     answer
 }
 
+/// Takes out of every effect under `value` the settings its catalog entry refuses (a name it does
+/// not have, a value it does not take), and says what they were.
+fn take_dead_settings(value: &mut Value, dead: &mut BTreeSet<String>) {
+    match value {
+        Value::Object(map) => {
+            if map.get("kind").is_some_and(|kind| kind == "effect")
+                && let Some(effect) = map["effect"].as_str().map(str::to_string)
+                && effect != "program"
+            {
+                for side in ["from", "to"] {
+                    let settings = map.get_mut(side).and_then(Value::as_object_mut);
+                    if let Some(settings) = settings {
+                        settings.retain(|name, setting| {
+                            let one = BTreeMap::from([(name.clone(), setting.clone())]);
+                            let refused = normalize_effect_parameters(&effect, &one, true).err();
+                            dead.extend(refused.iter().map(ToString::to_string));
+                            refused.is_none()
+                        });
+                    }
+                }
+            }
+            map.values_mut()
+                .for_each(|value| take_dead_settings(value, dead));
+        }
+        Value::Array(list) => list
+            .iter_mut()
+            .for_each(|value| take_dead_settings(value, dead)),
+        _ => {}
+    }
+}
+
 fn facts_of(how: &Value) -> Facts {
     let facts = &how["facts"];
     let entries = |key: &str| object(facts[key].clone()).into_iter();
@@ -331,6 +363,8 @@ fn asks() -> Vec<Value> {
             for layer in added.into_iter().flatten() {
                 let kind = serde_json::from_value(layer["type"].clone()).unwrap();
                 *layer = Value::Object(create_layer(kind, layer.take()));
+                // Only what the move itself writes is judged, not the scene it runs on.
+                take_dead_settings(layer, &mut BTreeSet::new());
             }
             ask
         })
@@ -632,6 +666,7 @@ fn every_move_makes_what_the_original_makes() {
     let fonts = FontRegistry::with_bundled();
     let mut expected = expected_all.iter();
     let mut wrong = Vec::new();
+    let mut dead = BTreeSet::new();
     for (place, scene) in places.as_array().unwrap().iter().zip(&scenes) {
         for ask in &asks {
             let expected_entry = expected.next().unwrap();
@@ -641,11 +676,35 @@ fn every_move_makes_what_the_original_makes() {
             }
             let made = run_ours(ask, place, scene, &files, &fonts)
                 .unwrap_or_else(|error| json!({ "error": error.to_string() }));
-            let original = plain(filled(expected_entry.clone()));
+            let mut original = plain(filled(expected_entry.clone()));
+            // The original still wrote settings kino's effects do not have, and named a cell order
+            // the mosaic effect never drew.
+            take_dead_settings(&mut original, &mut BTreeSet::new());
+            for note in original
+                .get_mut("notes")
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
+                if let Some(said) = note
+                    .as_str()
+                    .filter(|said| said.starts_with("mosaic-reveal"))
+                {
+                    let orders = [", clusters", ", random", ", sweep", ", center"];
+                    *note = json!(
+                        orders
+                            .iter()
+                            .fold(said.to_string(), |said, order| said.replace(order, ""))
+                    );
+                }
+            }
             let mut how = object(ask[2].clone());
             how.remove("add");
             let path = format!("{} {} {} {}", place[1], ask[0], ask[1], json!(how));
-            let made = plain(made);
+            let mut made = plain(made);
+            let mut offered = BTreeSet::new();
+            take_dead_settings(&mut made, &mut offered);
+            dead.extend(offered.iter().map(|setting| format!("{name}: {setting}")));
             let refuses = match ask[2]["refuses"].as_str() {
                 Some("tall") => place[2].as_f64() > place[1].as_f64(),
                 Some(_) => place[4] == false,
@@ -670,6 +729,12 @@ fn every_move_makes_what_the_original_makes() {
             wrong.extend(assert_json_approx_eq(&original, &made, 0.0011, &path).err());
         }
     }
+    assert!(
+        dead.is_empty(),
+        "{} settings no effect has:\n{}",
+        dead.len(),
+        Vec::from_iter(dead).join("\n")
+    );
     assert!(
         wrong.is_empty(),
         "{} differ:\n{}",

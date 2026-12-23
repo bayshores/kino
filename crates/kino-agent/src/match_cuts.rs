@@ -122,8 +122,8 @@ impl Footage {
 /// The moments of a clip, kept from an earlier measure or measured now.
 pub(crate) async fn measured(svc: &AgentService, clip: &Footage) -> Result<Measured, String> {
     let dir = svc.config().data_dir.join("match-cuts");
-    let stamp = crate::track_op::file_stamp(&clip.file);
-    let key = crate::track_op::cache_key(&json!([
+    let stamp = crate::file_cache::file_stamp(&clip.file);
+    let key = crate::file_cache::cache_key(&json!([
         MEASURE_VERSION,
         clip.file.to_string_lossy(),
         stamp.0,
@@ -720,6 +720,9 @@ fn draw_pairs(
     }
     Ok(canvas.into_rgba())
 }
+
+#[cfg(test)]
+mod call_tests;
 
 #[cfg(test)]
 mod tests {

@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
-use base64::Engine as _;
 use futures_util::{SinkExt, StreamExt};
 use http_body_util::BodyExt;
 use kino_agent::{AgentService, ServiceConfig};
@@ -22,12 +21,11 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tower::ServiceExt;
 use zip::write::SimpleFileOptions;
 
-use crate::auth::{
-    HEADER_OWNER, HEADER_REVIEW, HEADER_SHARE, constant_time_eq, sanitize_json_secrets,
-};
+use crate::auth::{HEADER_OWNER, HEADER_SHARE, constant_time_eq, sanitize_json_secrets};
 use crate::runtime::{generate_owner_token, read_runtime_record, runtime_file_path};
+use crate::stage_themes::StageThemeManager;
 use crate::ws::PRESENCE_COLORS;
-use crate::{ServerConfig, ServerOptions, build_router, build_router_with_state, spawn_server};
+use crate::{ServerConfig, ServerOptions, build_router_with_state, spawn_server};
 
 fn temp_service() -> (TempDir, Arc<AgentService>) {
     let dir = TempDir::new().expect("tempdir");
@@ -42,6 +40,10 @@ fn loopback_config(token: Option<&str>) -> ServerConfig {
         token: token.map(str::to_string),
         cors_origin: None,
     }
+}
+
+fn build_router(service: Arc<AgentService>, config: ServerConfig) -> axum::Router {
+    build_router_with_state(service, config, ServerOptions::default()).0
 }
 
 async fn read_json(resp: axum::response::Response) -> Value {
@@ -90,11 +92,11 @@ fn sample_stage_manifest(id: &str, name: &str) -> Value {
 }
 
 // ============================================================================
-// 1. Auth, Session Cookies, Review Key, Origin Guard, Secret Redaction
+// 1. Auth, Origin Guard, Secret Redaction
 // ============================================================================
 
 #[tokio::test]
-async fn auth_rejects_missing_or_wrong_owner_token_and_accepts_valid_token_and_cookie() {
+async fn auth_rejects_missing_or_wrong_owner_token_and_accepts_valid_token() {
     let (_dir, service) = temp_service();
     let owner_token = generate_owner_token();
     let app = build_router(service, loopback_config(Some(&owner_token)));
@@ -104,7 +106,7 @@ async fn auth_rejects_missing_or_wrong_owner_token_and_accepts_valid_token_and_c
         .clone()
         .oneshot(
             Request::builder()
-                .uri("/api/projects")
+                .uri("/api/dashboard/snapshot")
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -117,7 +119,7 @@ async fn auth_rejects_missing_or_wrong_owner_token_and_accepts_valid_token_and_c
         .clone()
         .oneshot(
             Request::builder()
-                .uri("/api/projects")
+                .uri("/api/dashboard/snapshot")
                 .header(HEADER_OWNER, "wrong-token")
                 .body(Body::empty())
                 .unwrap(),
@@ -131,7 +133,7 @@ async fn auth_rejects_missing_or_wrong_owner_token_and_accepts_valid_token_and_c
         .clone()
         .oneshot(
             Request::builder()
-                .uri("/api/projects")
+                .uri("/api/dashboard/snapshot")
                 .header(HEADER_OWNER, &owner_token)
                 .body(Body::empty())
                 .unwrap(),
@@ -139,48 +141,6 @@ async fn auth_rejects_missing_or_wrong_owner_token_and_accepts_valid_token_and_c
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-
-    // Mint session cookie via POST /api/session
-    let session_resp = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/session")
-                .header(HEADER_OWNER, &owner_token)
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(session_resp.status(), StatusCode::OK);
-    let set_cookie = session_resp
-        .headers()
-        .get(header::SET_COOKIE)
-        .expect("Set-Cookie header")
-        .to_str()
-        .unwrap()
-        .to_string();
-    assert!(set_cookie.contains("kino_owner="));
-    assert!(set_cookie.contains("HttpOnly"));
-    assert!(set_cookie.contains("SameSite=Strict"));
-    let cookie_pair = set_cookie.split(';').next().unwrap();
-
-    // Authenticate with cookie alone
-    let resp = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/api/access")
-                .header(header::COOKIE, cookie_pair)
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    let body = read_json(resp).await;
-    assert_eq!(body["access"]["role"], "owner");
 }
 
 #[tokio::test]
@@ -245,7 +205,7 @@ async fn local_mode_rejects_forwarded_or_non_loopback_host() {
         .clone()
         .oneshot(
             Request::builder()
-                .uri("/api/projects")
+                .uri("/api/access")
                 .header("x-forwarded-for", "203.0.113.10")
                 .body(Body::empty())
                 .unwrap(),
@@ -258,7 +218,7 @@ async fn local_mode_rejects_forwarded_or_non_loopback_host() {
         .clone()
         .oneshot(
             Request::builder()
-                .uri("/api/projects")
+                .uri("/api/access")
                 .header(header::HOST, "example.com:4317")
                 .body(Body::empty())
                 .unwrap(),
@@ -266,82 +226,6 @@ async fn local_mode_rejects_forwarded_or_non_loopback_host() {
         .await
         .unwrap();
     assert_eq!(bad_host.status(), StatusCode::FORBIDDEN);
-}
-
-#[tokio::test]
-async fn review_key_requires_same_origin_and_gates_dashboard_writes() {
-    let (_dir, service) = temp_service();
-    let app = build_router(service, loopback_config(None));
-
-    // Mint without Sec-Fetch-Site: same-origin -> 403
-    let denied = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/dashboard/review-key")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
-
-    // Mint with same-origin + loopback Origin -> 200
-    let minted = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/dashboard/review-key")
-                .header("sec-fetch-site", "same-origin")
-                .header(header::ORIGIN, "http://127.0.0.1:4317")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(minted.status(), StatusCode::OK);
-    let key = read_json(minted).await["key"].as_str().unwrap().to_string();
-    assert!(key.len() >= 32);
-
-    // Hold without review key -> 403
-    let blocked = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/dashboard/action")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(
-                    json!({ "action": "hold", "on": true, "note": "pause" }).to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(blocked.status(), StatusCode::FORBIDDEN);
-
-    // Hold with valid review key -> 200
-    let ok = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/dashboard/action")
-                .header(header::CONTENT_TYPE, "application/json")
-                .header(HEADER_REVIEW, &key)
-                .body(Body::from(
-                    json!({ "action": "hold", "on": true, "note": "pause" }).to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(ok.status(), StatusCode::OK);
-    let body = read_json(ok).await;
-    assert_eq!(body["hold"]["on"], true);
-    assert_eq!(body["hold"]["note"], "pause");
 }
 
 #[test]
@@ -427,15 +311,15 @@ fn runtime_reader_rejects_world_readable_and_symlink_files() {
 }
 
 // ============================================================================
-// 3. Full REST API: Projects, History, Ops, Settings, Media Range, Pieces, Agent Bridge
+// 3. REST API: Projects, History, Ops, Agent Bridge, Media Range
 // ============================================================================
 
 #[tokio::test]
-async fn projects_ops_history_settings_pieces_and_agent_bridge() {
+async fn project_history_and_agent_bridge() {
     let (_dir, service) = temp_service();
-    let app = build_router(service, loopback_config(None));
+    let app = build_router(service.clone(), loopback_config(None));
 
-    // Health & ready
+    // Health
     let h = app
         .clone()
         .oneshot(
@@ -449,105 +333,51 @@ async fn projects_ops_history_settings_pieces_and_agent_bridge() {
     assert_eq!(h.status(), StatusCode::OK);
     assert_eq!(read_json(h).await["ok"], true);
 
-    let r = app
+    // No header makes an agent's call the person's: the approval rules are changed in the app.
+    let rules = app
         .clone()
         .oneshot(
             Request::builder()
-                .uri("/api/ready")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(r.status(), StatusCode::OK);
-    assert_eq!(read_json(r).await["ready"], true);
-
-    // Settings GET & PATCH (valid update succeeds, unknown field rejected with 400)
-    let patch_res = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::PATCH)
-                .uri("/api/settings")
+                .method(Method::POST)
+                .uri("/api/agent/project")
                 .header(header::CONTENT_TYPE, "application/json")
+                .header("x-kino-channel", "desktop")
                 .body(Body::from(
-                    json!({
-                        "appearance": {
-                            "stageMode": "pinned",
-                            "dockLayout": "split-islands"
-                        }
-                    })
-                    .to_string(),
+                    json!({ "action": "settings", "settings": { "approvalMode": "auto" } })
+                        .to_string(),
                 ))
                 .unwrap(),
         )
         .await
         .unwrap();
-    assert_eq!(patch_res.status(), StatusCode::OK);
-    let patched = read_json(patch_res).await;
-    assert_eq!(patched["settings"]["appearance"]["stageMode"], "pinned");
+    assert_eq!(rules.status(), StatusCode::OK);
+    assert_eq!(read_json(rules).await["errorCode"], "person_only");
     assert_eq!(
-        patched["settings"]["appearance"]["dockLayout"],
-        "split-islands"
+        service.dashboard_state().settings().approval_mode,
+        kino_schema::ApprovalMode::Ask
     );
 
-    let bad_patch = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::PATCH)
-                .uri("/api/settings")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(
-                    json!({ "appearance": { "unknownField": true } }).to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(bad_patch.status(), StatusCode::BAD_REQUEST);
+    let doc = make_doc("Launch Cut");
+    let project_id = doc.id.clone();
+    service.store().create_project(doc, None).await.unwrap();
 
-    // Create project
-    let created = app
+    // An edit goes through the agent door
+    let edit = json!({ "project": project_id,
+        "ops": [{ "op": "rename_project", "name": "Launch Cut v2" }] });
+    let edited = app
         .clone()
         .oneshot(
             Request::builder()
                 .method(Method::POST)
-                .uri("/api/projects")
+                .uri("/api/agent/edit")
                 .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(json!({ "name": "Launch Cut" }).to_string()))
+                .body(Body::from(edit.to_string()))
                 .unwrap(),
         )
         .await
         .unwrap();
-    assert_eq!(created.status(), StatusCode::CREATED);
-    let created_json = read_json(created).await;
-    let project_id = created_json["document"]["id"].as_str().unwrap().to_string();
-    assert_eq!(created_json["revision"], 1);
-
-    // Apply op via POST /api/projects/{id}/ops
-    let ops_resp = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri(format!("/api/projects/{project_id}/ops"))
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(
-                    json!({
-                        "revision": 1,
-                        "operations": [{ "type": "rename_project", "name": "Launch Cut v2" }]
-                    })
-                    .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(ops_resp.status(), StatusCode::OK);
-    let ops_json = read_json(ops_resp).await;
-    assert_eq!(ops_json["revision"], 2);
-    assert_eq!(ops_json["document"]["name"], "Launch Cut v2");
+    let edited = read_json(edited).await;
+    assert_eq!(edited["ok"], true, "{edited}");
 
     // History snapshot at rev 1
     let hist = app
@@ -599,49 +429,50 @@ async fn projects_ops_history_settings_pieces_and_agent_bridge() {
     let bad_json = read_json(bad_verb).await;
     assert!(bad_json["error"].as_str().unwrap().contains("status"));
 
-    // Pieces CRUD
-    let pieces_list = app
+    // `kino watch` reads the snapshot: the record, and a note as soon as it is left
+    let note = json!({ "project": project_id, "action": "add", "text": "slower at the end" });
+    let noted = app
         .clone()
         .oneshot(
             Request::builder()
-                .uri("/api/pieces")
+                .method(Method::POST)
+                .uri("/api/agent/notes")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(note.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(read_json(noted).await["ok"], true);
+    let snapshot = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/dashboard/snapshot?project={project_id}"))
                 .body(Body::empty())
                 .unwrap(),
         )
         .await
         .unwrap();
-    assert_eq!(pieces_list.status(), StatusCode::OK);
-    assert_eq!(
-        read_json(pieces_list).await["pieces"]
-            .as_array()
-            .unwrap()
-            .len(),
-        0
-    );
+    assert_eq!(snapshot.status(), StatusCode::OK);
+    let snapshot = read_json(snapshot).await;
+    assert_eq!(snapshot["projectId"], project_id);
+    assert_eq!(snapshot["record"]["revision"], 2);
+    assert_eq!(snapshot["agent"]["notes"][0]["text"], "slower at the end");
 }
 
 #[tokio::test]
-async fn media_upload_and_range_serving() {
-    let (_dir, service) = temp_service();
-    let app = build_router(service, loopback_config(None));
-
+async fn media_range_serving() {
+    let (dir, service) = temp_service();
     let payload = encode_rgba_png(2, 1, &[255, 0, 0, 255, 0, 0, 255, 255], true).unwrap();
-    let up = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/media")
-                .header(header::CONTENT_TYPE, "image/png")
-                .header("x-file-name", "sample.png")
-                .body(Body::from(payload.clone()))
-                .unwrap(),
-        )
+    let picture = dir.path().join("sample.png");
+    fs::write(&picture, &payload).unwrap();
+    let library = service.media();
+    let imported = kino_agent::media_import::import_media_file(library, &picture, None, None)
         .await
         .unwrap();
-    assert_eq!(up.status(), StatusCode::CREATED);
-    let meta = read_json(up).await;
-    let id = meta["id"].as_str().unwrap().to_string();
+    let id = imported.record.id;
+    let app = build_router(service, loopback_config(None));
 
     // Full GET via /api/media/{id}/file
     let full = app
@@ -689,161 +520,6 @@ async fn media_upload_and_range_serving() {
         .await
         .unwrap();
     assert_eq!(oob.status(), StatusCode::RANGE_NOT_SATISFIABLE);
-
-    // A .glb or .riv sent with no type is told by its name's ending and checked as an import is;
-    // a refusal answers the check's own sentence, and an unknown type lists what kino takes.
-    let upload = |bytes: Vec<u8>, kind: &str, name: &str| {
-        let app = app.clone();
-        let request = Request::builder()
-            .method(Method::POST)
-            .uri("/api/media")
-            .header(header::CONTENT_TYPE, kind)
-            .header("x-file-name", name)
-            .body(Body::from(bytes))
-            .unwrap();
-        async move {
-            let answer = app.oneshot(request).await.unwrap();
-            (answer.status(), read_json(answer).await)
-        }
-    };
-    let mut gltf =
-        br#"{"asset":{"version":"2.0"},"meshes":[{"primitives":[]}],"nodes":[{"mesh":0}]}"#
-            .to_vec();
-    gltf.resize(gltf.len().div_ceil(4) * 4, b' ');
-    let mut glb = b"glTF".to_vec();
-    glb.extend(2u32.to_le_bytes());
-    glb.extend((20 + gltf.len() as u32).to_le_bytes());
-    glb.extend((gltf.len() as u32).to_le_bytes());
-    glb.extend(b"JSON");
-    glb.extend(&gltf);
-    let (status, model) = upload(glb, "application/octet-stream", "my%20cube.glb").await;
-    assert_eq!(status, StatusCode::CREATED, "{model}");
-    assert_eq!(
-        (&model["mime"], &model["name"], &model["model"]),
-        (
-            &json!("model/gltf-binary"),
-            &json!("my cube.glb"),
-            &json!({ "triangles": 0, "meshes": 1, "nodes": 1, "materials": 0, "images": 0, "animations": 0 })
-        )
-    );
-    let truck = fs::read(
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../assets/test-fixtures/rive/truck.riv"),
-    )
-    .unwrap();
-    let (status, rive) = upload(truck, "", "truck.riv").await;
-    assert_eq!(
-        (status, &rive["mime"]),
-        (StatusCode::CREATED, &json!("application/x-rive"))
-    );
-    let (status, refused) = upload(b"not a rive file".to_vec(), "", "fake.riv").await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(
-        refused["error"],
-        "This file is not a Rive file (.riv): it does not start with RIVE. Export it from the Rive editor as a .riv file."
-    );
-    let (status, refused) = upload(b"text".to_vec(), "text/plain", "notes.txt").await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(
-        refused["error"],
-        "This media type is not supported. Use an image, video, audio file, font, .cube LUT, .glb, .stl or .obj model or .riv file."
-    );
-}
-
-#[tokio::test]
-async fn render_and_seen_file_serving_enforces_workspace_containment() {
-    let (dir, service) = temp_service();
-    let project_doc = make_doc("RenderCheck");
-    let project_id = project_doc.id.clone();
-    service
-        .store()
-        .create_project(project_doc, None)
-        .await
-        .unwrap();
-
-    // Put a valid look image in <data_dir>/agent/out/<project_id>/frame-000000000001.png
-    let out_dir = dir.path().join("agent").join("out").join(&project_id);
-    fs::create_dir_all(&out_dir).unwrap();
-    fs::write(
-        out_dir.join("frame-000000000001.png"),
-        b"\x89PNG\r\n\x1a\nfake",
-    )
-    .unwrap();
-
-    // Put one render file inside workspace and one outside workspace
-    let inside_render = dir.path().join("renders");
-    fs::create_dir_all(&inside_render).unwrap();
-    let inside_file = inside_render.join("out.mp4");
-    fs::write(&inside_file, b"mp4-bytes").unwrap();
-
-    let outside_dir = TempDir::new().unwrap();
-    let outside_file = outside_dir.path().join("escape.mp4");
-    fs::write(&outside_file, b"secret-outside").unwrap();
-
-    {
-        let mut jobs = service.render_jobs().write().await;
-        jobs.insert(
-            "job-ok".to_string(),
-            json!({ "id": "job-ok", "format": "mp4", "path": inside_file }),
-        );
-        jobs.insert(
-            "job-escape".to_string(),
-            json!({ "id": "job-escape", "format": "mp4", "path": outside_file }),
-        );
-    }
-
-    let app = build_router(service, loopback_config(None));
-
-    let seen_ok = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri(format!(
-                    "/api/dashboard/seen/{project_id}/frame-000000000001.png"
-                ))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(seen_ok.status(), StatusCode::OK);
-
-    let seen_bad = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri(format!("/api/dashboard/seen/{project_id}/.hidden.png"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(seen_bad.status(), StatusCode::BAD_REQUEST);
-
-    let render_ok = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/api/dashboard/renders/job-ok/file")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(render_ok.status(), StatusCode::OK);
-    assert_eq!(read_bytes(render_ok).await, b"mp4-bytes");
-
-    let render_escape = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/api/dashboard/renders/job-escape/file")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(render_escape.status(), StatusCode::FORBIDDEN);
 }
 
 // ============================================================================
@@ -870,24 +546,7 @@ async fn shares_comments_frame_png_and_embedded_share_viewer() {
         .unwrap();
 
     let owner_token = generate_owner_token();
-    let app = build_router(service, loopback_config(Some(&owner_token)));
-
-    // Owner lists shares: raw token and tokenHash must never appear
-    let list_res = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri(format!("/api/projects/{project_id}/shares"))
-                .header(HEADER_OWNER, &owner_token)
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(list_res.status(), StatusCode::OK);
-    let list_text = read_json(list_res).await.to_string();
-    assert!(!list_text.contains(&comment_share.token));
-    assert!(!list_text.contains("tokenHash"));
+    let app = build_router(service.clone(), loopback_config(Some(&owner_token)));
 
     // Share metadata endpoint does not leak token
     let share_meta = app
@@ -1031,22 +690,11 @@ async fn shares_comments_frame_png_and_embedded_share_viewer() {
     assert!(!js.contains("https://"));
 
     // Revoking share immediately invalidates token
-    let revoke = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::DELETE)
-                .uri(format!(
-                    "/api/projects/{project_id}/shares/{}",
-                    comment_share.grant.id
-                ))
-                .header(HEADER_OWNER, &owner_token)
-                .body(Body::empty())
-                .unwrap(),
-        )
+    service
+        .shares()
+        .revoke(&project_id, &comment_share.grant.id)
         .await
         .unwrap();
-    assert_eq!(revoke.status(), StatusCode::OK);
 
     let after_revoke = app
         .clone()
@@ -1062,229 +710,121 @@ async fn shares_comments_frame_png_and_embedded_share_viewer() {
     assert_eq!(after_revoke.status(), StatusCode::FORBIDDEN);
 }
 
+#[tokio::test]
+async fn a_share_link_opens_only_its_own_project_and_saves_nothing() {
+    let (_dir, service) = temp_service();
+    let (doc, other) = (make_doc("Shared Cut"), make_doc("Private Cut"));
+    let (shared, private) = (doc.id.clone(), other.id.clone());
+    for doc in [doc, other] {
+        service.store().create_project(doc, None).await.unwrap();
+    }
+    let link = service.shares().create(&shared, AccessRole::Comment, "");
+    let token = link.await.unwrap().token;
+    let app = build_router(service, loopback_config(Some(&generate_owner_token())));
+    let (own, body) = (format!("/api/projects/{shared}"), json!({ "ops": [] }));
+    for (method, uri, status) in [
+        (Method::GET, own.clone(), StatusCode::OK),
+        (
+            Method::GET,
+            format!("/api/projects/{private}"),
+            StatusCode::FORBIDDEN,
+        ),
+        (Method::PUT, own, StatusCode::METHOD_NOT_ALLOWED),
+        (
+            Method::POST,
+            "/api/media".into(),
+            StatusCode::METHOD_NOT_ALLOWED,
+        ),
+        (
+            Method::POST,
+            "/api/agent/edit".into(),
+            StatusCode::FORBIDDEN,
+        ),
+    ] {
+        let request = Request::builder()
+            .method(method.clone())
+            .uri(&uri)
+            .header(HEADER_SHARE, &token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let answer = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(answer.status(), status, "{method} {uri}");
+    }
+}
+
 // ============================================================================
-// 5. Stage Themes: Discovery, Install (Folder & Zip), Range Asset, Traversal Block
+// 5. Background Packs: Zip Install Guards
 // ============================================================================
 
 #[tokio::test]
-async fn stage_themes_list_install_serve_security_guards_and_delete() {
-    let (data_dir, service) = temp_service();
-    let app = build_router(service, loopback_config(None));
-
-    // Read-only list returns 12 built-in packs and does NOT create <data_dir>/stage-themes
-    let list_res = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/api/stage-themes")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(list_res.status(), StatusCode::OK);
-    let themes = read_json(list_res).await["themes"]
-        .as_array()
-        .unwrap()
-        .clone();
-    assert_eq!(themes.len(), 12);
-    assert!(!data_dir.path().join("stage-themes").exists());
-
-    // Prepare a valid folder pack
-    let src_dir = TempDir::new().unwrap();
-    fs::write(
-        src_dir.path().join("manifest.json"),
-        serde_json::to_vec(&sample_stage_manifest("studio-mist", "Studio Mist")).unwrap(),
-    )
-    .unwrap();
-    fs::write(src_dir.path().join("poster.webp"), b"RIFF0000WEBPdata1234").unwrap();
-    fs::write(
-        src_dir.path().join("hero.svg"),
-        b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\"></svg>",
-    )
-    .unwrap();
-
-    // Install folder pack
-    let install_res = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/stage-themes/install")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(
-                    json!({ "path": src_dir.path().to_str().unwrap() }).to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(install_res.status(), StatusCode::CREATED);
-    let installed = read_json(install_res).await;
-    assert_eq!(installed["theme"]["id"], "studio-mist");
-    assert_eq!(
-        installed["theme"]["posterUrl"],
-        "/api/stage-themes/studio-mist/poster.webp"
-    );
-
-    // Serve hero.svg with sandboxed CSP + nosniff
-    let svg_res = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/api/stage-themes/studio-mist/hero.svg")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(svg_res.status(), StatusCode::OK);
-    assert_eq!(
-        svg_res.headers().get(header::CONTENT_TYPE).unwrap(),
-        "image/svg+xml"
-    );
-    assert_eq!(
-        svg_res
-            .headers()
-            .get(header::X_CONTENT_TYPE_OPTIONS)
-            .unwrap(),
-        "nosniff"
-    );
-    assert!(
-        svg_res
-            .headers()
-            .get(header::CONTENT_SECURITY_POLICY)
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .contains("sandbox")
-    );
-
-    // Range request on poster.webp
-    let range_res = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/api/stage-themes/studio-mist/poster.webp")
-                .header(header::RANGE, "bytes=0-3")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(range_res.status(), StatusCode::PARTIAL_CONTENT);
-    assert_eq!(read_bytes(range_res).await, b"RIFF");
-
-    // Security: block path traversal, non-allowlisted manifest.json, and .source.json
-    for bad_uri in [
-        "/api/stage-themes/studio-mist/manifest.json",
-        "/api/stage-themes/studio-mist/.source.json",
-        "/api/stage-themes/studio-mist/..%2F..%2Fetc%2Fpasswd",
-        "/api/stage-themes/..%2Fevil/hero.svg",
-    ] {
-        let resp = app
-            .clone()
-            .oneshot(Request::builder().uri(bad_uri).body(Body::empty()).unwrap())
+async fn a_background_pack_installs_and_an_unsafe_one_is_refused() {
+    let dir = TempDir::new().unwrap();
+    let manager = StageThemeManager::default();
+    let safe_svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\"></svg>";
+    let scripted_svg = "<svg><script>alert(1)</script></svg>";
+    let pack = |id: &str, svg: &str, extra: Option<&str>, link: bool| {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let opts = SimpleFileOptions::default();
+        let manifest = sample_stage_manifest(id, "Studio Mist").to_string();
+        let mut files = vec![
+            ("manifest.json", manifest.as_str()),
+            ("poster.webp", "RIFF0000WEBPdata1234"),
+            ("hero.svg", svg),
+        ];
+        files.extend(extra.map(|name| (name, "x")));
+        for (name, body) in files {
+            zip.start_file(format!("{id}/{name}"), opts).unwrap();
+            zip.write_all(body.as_bytes()).unwrap();
+        }
+        if link {
+            let name = format!("{id}/link.webp");
+            zip.add_symlink(name, "/etc/passwd", opts).unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    };
+    let install = async |zip: Vec<u8>, id: &str| {
+        manager
+            .install_from_zip_bytes(dir.path(), None, &zip, id, json!({ "kind": "test" }), None)
             .await
-            .unwrap();
+    };
+
+    let made = install(pack("studio-mist", safe_svg, None, false), "studio-mist")
+        .await
+        .unwrap();
+    assert_eq!(made.id, "studio-mist");
+    let installed = dir.path().join("stage-themes/studio-mist");
+    assert!(installed.join("poster.webp").exists() && installed.join(".source.json").exists());
+
+    for (zip, id, reason) in [
+        (pack("bad", scripted_svg, None, false), "bad", "scripts"),
+        (pack("bad", safe_svg, None, true), "bad", "symlinks"),
+        (
+            pack("bad", safe_svg, Some("../../x"), false),
+            "bad",
+            "traversal",
+        ),
+        (pack("bad", safe_svg, None, false), "other", "requested id"),
+        (
+            pack("rain-glass", safe_svg, None, false),
+            "rain-glass",
+            "built-in",
+        ),
+    ] {
+        let refused = install(zip, id).await.unwrap_err();
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST);
         assert!(
-            matches!(
-                resp.status(),
-                StatusCode::BAD_REQUEST | StatusCode::NOT_FOUND
-            ),
-            "expected 400 or 404 for {bad_uri}, got {}",
-            resp.status()
+            refused.message.contains(reason),
+            "{reason}: {}",
+            refused.message
         );
     }
-
-    // Security: refuse scripted SVG in zip install
-    let mut zip_buf = Vec::new();
-    {
-        let mut zw = zip::ZipWriter::new(std::io::Cursor::new(&mut zip_buf));
-        let opts = SimpleFileOptions::default();
-        zw.start_file("manifest.json", opts).unwrap();
-        zw.write_all(&serde_json::to_vec(&sample_stage_manifest("bad-svg", "Bad SVG")).unwrap())
-            .unwrap();
-        zw.start_file("hero.svg", opts).unwrap();
-        zw.write_all(b"<svg><script>alert(1)</script></svg>")
-            .unwrap();
-        zw.finish().unwrap();
-    }
-    let bad_zip_res = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/stage-themes/install")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(
-                    json!({
-                        "zipBase64": base64::engine::general_purpose::STANDARD.encode(&zip_buf)
-                    })
-                    .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(bad_zip_res.status(), StatusCode::BAD_REQUEST);
-
-    // Security: refuse symlink inside folder install
-    let sym_dir = TempDir::new().unwrap();
-    fs::write(
-        sym_dir.path().join("manifest.json"),
-        serde_json::to_vec(&sample_stage_manifest("sym-pack", "Sym Pack")).unwrap(),
-    )
-    .unwrap();
-    std::os::unix::fs::symlink(
-        src_dir.path().join("poster.webp"),
-        sym_dir.path().join("poster.webp"),
-    )
-    .unwrap();
-    let sym_res = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/stage-themes/install")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(
-                    json!({ "path": sym_dir.path().to_str().unwrap() }).to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(sym_res.status(), StatusCode::BAD_REQUEST);
-
-    // Cannot delete built-in pack
-    let del_builtin = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::DELETE)
-                .uri("/api/stage-themes/rain-glass")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(del_builtin.status(), StatusCode::BAD_REQUEST);
-
-    // Delete user-installed pack
-    let del_ok = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::DELETE)
-                .uri("/api/stage-themes/studio-mist")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(del_ok.status(), StatusCode::OK);
-    assert_eq!(read_json(del_ok).await["removed"], true);
+    assert_eq!(
+        fs::read_dir(dir.path().join("stage-themes"))
+            .unwrap()
+            .count(),
+        1
+    );
 }
 
 // ============================================================================
@@ -1678,137 +1218,44 @@ async fn websocket_rejects_bad_origin_and_expires_stale_peers() {
     running.shutdown().await.unwrap();
 }
 
+/// The app and the agent revoke and trash through the store, not through this server.
 #[tokio::test]
-async fn dashboard_state_notes_and_chat_round_trip() {
+async fn revoking_a_link_or_trashing_its_project_closes_the_open_viewer() {
     let (_dir, service) = temp_service();
-    let doc = make_doc("Dash Film");
-    let project_id = doc.id.clone();
-    service.store().create_project(doc, None).await.unwrap();
-
-    let (app, _state) =
-        build_router_with_state(service, loopback_config(None), ServerOptions::default());
-
-    let key_res = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/dashboard/review-key")
-                .header("sec-fetch-site", "same-origin")
-                .header(header::ORIGIN, "http://127.0.0.1:4317")
-                .body(Body::empty())
-                .unwrap(),
-        )
+    let options = ServerOptions {
+        write_runtime_json: false,
+        ..ServerOptions::default()
+    };
+    let running = spawn_server(Arc::clone(&service), loopback_config(None), options)
         .await
         .unwrap();
-    let review_key = read_json(key_res).await["key"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    for revoke in [true, false] {
+        let doc = make_doc("Shared Film");
+        let project_id = doc.id.clone();
+        service.store().create_project(doc, None).await.unwrap();
+        let share = service
+            .shares()
+            .create(&project_id, AccessRole::View, "")
+            .await
+            .unwrap();
+        let url = format!("ws://{}/collaboration?share={}", running.addr, share.token);
+        let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+        let join = json!({ "type": "join", "projectId": project_id }).to_string();
+        ws.send(TungMessage::Text(join.into())).await.unwrap();
+        assert_eq!(ws_next_json(&mut ws).await["type"], "presence");
+        assert_eq!(ws_next_json(&mut ws).await["type"], "comments");
 
-    // Post note
-    let note_res = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/dashboard/notes")
-                .header(header::CONTENT_TYPE, "application/json")
-                .header(HEADER_REVIEW, &review_key)
-                .body(Body::from(
-                    json!({ "project": project_id, "text": "Hold frame 2 longer" }).to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(note_res.status(), StatusCode::CREATED);
-
-    // Post chat
-    let chat_res = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/dashboard/chat")
-                .header(header::CONTENT_TYPE, "application/json")
-                .header(HEADER_REVIEW, &review_key)
-                .body(Body::from(
-                    json!({ "project": project_id, "text": "Make the title pop" }).to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(chat_res.status(), StatusCode::CREATED);
-
-    // Read dashboard state
-    let state_res = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri(format!("/api/dashboard/state?project={project_id}"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(state_res.status(), StatusCode::OK);
-    let snap = read_json(state_res).await;
-    assert_eq!(snap["projectId"], project_id);
-    assert_eq!(snap["agent"]["notes"].as_array().unwrap().len(), 1);
-}
-
-#[tokio::test]
-async fn an_op_that_follows_a_sound_is_baked_from_its_measured_level() {
-    let (_dir, service) = temp_service();
-    // Two seconds of 8 kHz mono, 16 bits: a 60 Hz tone in the second one.
-    let sound = (0..16_000).flat_map(|i| {
-        let tone = (f64::from(i) * 60.0 * std::f64::consts::TAU / 8_000.0).sin();
-        let sample = if i < 8_000 { 0.0 } else { tone * 9_000.0 };
-        (sample as i16).to_le_bytes()
-    });
-    let mut wav = b"RIFF".to_vec();
-    wav.extend(32_036_u32.to_le_bytes());
-    wav.extend(b"WAVEfmt ");
-    for word in [16_u32, 0x0001_0001, 8_000, 16_000, 0x0010_0002] {
-        wav.extend(word.to_le_bytes());
+        if revoke {
+            let id = &share.grant.id;
+            service.shares().revoke(&project_id, id).await.unwrap();
+        } else {
+            service.store().trash_project(&project_id).await.unwrap();
+        }
+        let closed = tokio::time::timeout(Duration::from_secs(3), ws.next()).await;
+        assert!(
+            matches!(closed, Ok(Some(Ok(TungMessage::Close(_))))),
+            "revoke {revoke}: {closed:?}"
+        );
     }
-    wav.extend(b"data");
-    wav.extend(32_000_u32.to_le_bytes());
-    wav.extend(sound);
-    let id = "0123abcd-0000-4000-8000-00000000501f.wav";
-    let file = service.media().media_path(id);
-    fs::create_dir_all(file.parent().unwrap()).unwrap();
-    fs::write(&file, wav).unwrap();
-
-    let mut doc = make_doc("Song");
-    let mut card = kino_schema::create_layer(kino_schema::LayerType::Rectangle);
-    card.id = "card".into();
-    let mut song = kino_schema::create_layer(kino_schema::LayerType::Audio);
-    (song.id, song.src) = ("song".into(), format!("/api/media/{id}"));
-    (song.media_duration, song.media_source_duration) = (2.0, 2.0);
-    doc.scenes[0].layers = vec![card, song];
-    let scene = doc.scenes[0].id.clone();
-    let project = service.store().create_project(doc, None).await.unwrap();
-    let app = build_router(service, loopback_config(None));
-    let ops = json!({ "operations": [{ "type": "add_animation", "sceneId": scene,
-        "layerId": "card", "animation": { "id": "follow", "kind": "custom", "start": 0,
-        "duration": 2, "from": {}, "to": {}, "behavior": { "audio": { "layer": "song",
-        "band": "low", "amount": { "scaleX": 0.1 } } } } }] });
-    let sent = Request::builder()
-        .method(Method::POST)
-        .uri(format!("/api/projects/{}/ops", project.document.id))
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(ops.to_string()))
-        .unwrap();
-    let answer = app.oneshot(sent).await.unwrap();
-    let status = answer.status();
-    let made = read_json(answer).await;
-    assert_eq!(status, StatusCode::OK, "{made}");
-    let animations = &made["document"]["scenes"][0]["layers"][0]["animations"];
-    let levels = &animations[0]["behavior"]["audio"]["levels"];
-    let rate = levels["rate"].as_f64().expect("baked levels");
-    let level = |t: f64| levels["values"][(t * rate) as usize].as_f64().unwrap();
-    assert!(level(0.5) < 0.1 && level(1.5) > 0.9, "{levels}");
+    running.shutdown().await.unwrap();
 }

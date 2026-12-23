@@ -11,9 +11,6 @@ use crate::beats::{BarLinesResult, BeatAnalysis, SongSection, bar_index_at, bar_
 
 /// Bump when the sections change.
 pub const SONG_SHAPE_VERSION: u32 = 7;
-/// Kept results from this version on have the same sections (`SAME_SECTIONS_SINCE`).
-pub const SAME_SECTIONS_SINCE: u32 = 5;
-
 const BANDS: usize = 24;
 const REST_DB: f64 = 15.0;
 const REST_SECONDS: [f64; 2] = [0.1, 4.0];

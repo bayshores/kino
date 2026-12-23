@@ -57,6 +57,9 @@ pub struct SnapshotOptions {
     pub width: f32,
     pub height: f32,
     pub fixture: Option<String>,
+    /// Pictures for the fixture (`--picture <file>`, repeatable): the shots in order, or the
+    /// projects in list order where the fixture shows Home.
+    pub pictures: Vec<PathBuf>,
     /// Interaction script to play before saving frames (`--drive <file>`).
     pub drive: Option<PathBuf>,
     /// With `--drive`: play the script on this workspace folder's real videos, not a fixture.
@@ -202,6 +205,7 @@ fn parse_snapshot_args(args: &[String]) -> Result<SnapshotOptions, String> {
     let mut width = 1280.0_f32;
     let mut height = 800.0_f32;
     let mut fixture: Option<String> = None;
+    let mut pictures: Vec<PathBuf> = Vec::new();
     let mut drive: Option<PathBuf> = None;
     let mut data_dir: Option<PathBuf> = None;
 
@@ -262,6 +266,15 @@ fn parse_snapshot_args(args: &[String]) -> Result<SnapshotOptions, String> {
                 .ok_or_else(|| "Missing value after --fixture".to_string())?;
             fixture = Some(val.clone());
             i += 2;
+        } else if let Some(val) = arg.strip_prefix("--picture=") {
+            pictures.push(PathBuf::from(val));
+            i += 1;
+        } else if arg == "--picture" {
+            let val = args
+                .get(i + 1)
+                .ok_or_else(|| "Missing file after --picture".to_string())?;
+            pictures.push(PathBuf::from(val));
+            i += 2;
         } else if arg == "--drive" {
             let val = args
                 .get(i + 1)
@@ -287,6 +300,7 @@ fn parse_snapshot_args(args: &[String]) -> Result<SnapshotOptions, String> {
         width,
         height,
         fixture,
+        pictures,
         drive,
         data_dir,
     })
@@ -353,7 +367,16 @@ mod tests {
 
     #[test]
     fn snapshot_mode_parses_dir_file_theme_and_matrix() {
-        let args = vec_s(&["--snapshot", "/tmp/snaps", "--theme", "light", "--matrix"]);
+        let args = vec_s(&[
+            "--snapshot",
+            "/tmp/snaps",
+            "--theme",
+            "light",
+            "--matrix",
+            "--picture",
+            "a.jpg",
+            "--picture=b.jpg",
+        ]);
         assert_eq!(
             parse_launch_mode(&args).expect("snapshot"),
             LaunchMode::Snapshot(SnapshotOptions {
@@ -363,6 +386,7 @@ mod tests {
                 width: 1280.0,
                 height: 800.0,
                 fixture: None,
+                pictures: vec![PathBuf::from("a.jpg"), PathBuf::from("b.jpg")],
                 drive: None,
                 data_dir: None,
             })

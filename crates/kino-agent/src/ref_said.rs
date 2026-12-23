@@ -195,7 +195,7 @@ pub(crate) async fn add_to_scan(
     if !response.text.lines().any(|line| line == hint) {
         return;
     }
-    let Ok(project_id) = crate::look::resolve_project_id(svc, input, caller) else {
+    let Ok(project_id) = crate::call_target::need_project(svc, input, caller) else {
         return;
     };
     let lines = project_lines(svc, &project_id).await;

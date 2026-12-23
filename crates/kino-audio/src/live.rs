@@ -19,13 +19,9 @@ use crate::dsp::AudioMixer;
 pub struct TransportState {
     playing: AtomicBool,
     muted: AtomicBool,
-    loop_enabled: AtomicBool,
     sample_rate: AtomicU32,
-    volume_bits: AtomicU32,
     sample_position: AtomicU64,
     duration_samples: AtomicU64,
-    loop_start_sample: AtomicU64,
-    loop_end_sample: AtomicU64,
     seek_generation: AtomicU64,
     callbacks_completed: AtomicU64,
     underruns: AtomicU64,
@@ -38,13 +34,9 @@ impl TransportState {
         Self {
             playing: AtomicBool::new(false),
             muted: AtomicBool::new(false),
-            loop_enabled: AtomicBool::new(false),
             sample_rate: AtomicU32::new(sr),
-            volume_bits: AtomicU32::new(1.0_f32.to_bits()),
             sample_position: AtomicU64::new(0),
             duration_samples: AtomicU64::new(dur_samples),
-            loop_start_sample: AtomicU64::new(0),
-            loop_end_sample: AtomicU64::new(dur_samples),
             seek_generation: AtomicU64::new(0),
             callbacks_completed: AtomicU64::new(0),
             underruns: AtomicU64::new(0),
@@ -64,11 +56,6 @@ impl TransportState {
     #[inline]
     pub fn is_muted(&self) -> bool {
         self.muted.load(Ordering::Acquire)
-    }
-
-    #[inline]
-    pub fn master_volume(&self) -> f32 {
-        f32::from_bits(self.volume_bits.load(Ordering::Relaxed))
     }
 
     #[inline]
@@ -103,7 +90,6 @@ impl TransportState {
 pub struct TransportSnapshot {
     pub playing: bool,
     pub muted: bool,
-    pub master_volume: f32,
     pub current_time_seconds: f64,
     pub duration_seconds: f64,
     pub sample_rate: u32,
@@ -162,11 +148,11 @@ impl ScrubSmoother {
     }
 
     #[inline]
-    fn apply(&mut self, slice: &mut [f32], volume: f32) {
+    fn apply(&mut self, slice: &mut [f32]) {
         let frames = slice.len() / 2;
         for i in 0..frames {
-            let mut l = slice[i * 2] * volume;
-            let mut r = slice[i * 2 + 1] * volume;
+            let mut l = slice[i * 2];
+            let mut r = slice[i * 2 + 1];
 
             if self.scrub_hold_remaining > 0 {
                 self.scrub_hold_remaining -= 1;
@@ -239,11 +225,7 @@ impl AudioCallbackState {
         }
 
         let muted = self.transport.is_muted();
-        let volume = self.transport.master_volume().clamp(0.0, 2.0);
-        let loop_enabled = self.transport.loop_enabled.load(Ordering::Acquire);
         let duration = self.transport.duration_samples.load(Ordering::Acquire);
-        let loop_start = self.transport.loop_start_sample.load(Ordering::Acquire);
-        let loop_end = self.transport.loop_end_sample.load(Ordering::Acquire);
         let seek_gen = self.transport.seek_generation.load(Ordering::Acquire);
 
         let mut pos = self.transport.sample_position.load(Ordering::Acquire);
@@ -261,7 +243,7 @@ impl AudioCallbackState {
         if seek_gen != self.last_seek_gen {
             mixer_guard.reset();
             self.last_seek_gen = seek_gen;
-            if !muted && volume > 0.0 {
+            if !muted {
                 self.smoother.arm_declick();
             } else {
                 self.smoother.declick_remaining = 0;
@@ -275,60 +257,30 @@ impl AudioCallbackState {
         while cursor < frames {
             let remaining = frames - cursor;
 
-            if loop_enabled && loop_end > loop_start {
-                if pos >= loop_end || pos < loop_start {
-                    pos = loop_start;
-                    mixer_guard.reset();
-                    if !muted && volume > 0.0 {
-                        self.smoother.arm_declick();
-                    }
-                }
-                let until_wrap = (loop_end - pos) as usize;
-                let chunk = remaining.min(until_wrap).max(1);
-                if !muted && volume > 0.0 {
-                    let slice = &mut out_lr[cursor * 2..(cursor + chunk) * 2];
-                    mixer_guard.render_block(pos, chunk, slice);
-                    self.smoother.apply(slice, volume);
-                } else {
-                    self.smoother.clear_output();
-                }
-                self.smoother.frames_since_seek =
-                    self.smoother.frames_since_seek.saturating_add(chunk as u64);
-                pos += chunk as u64;
-                if pos >= loop_end {
-                    pos = loop_start;
-                    mixer_guard.reset();
-                    if !muted && volume > 0.0 {
-                        self.smoother.arm_declick();
-                    }
-                }
-                cursor += chunk;
-            } else {
-                let chunk = if duration > 0 {
-                    if pos >= duration {
-                        self.transport.playing.store(false, Ordering::Release);
-                        break;
-                    }
-                    remaining.min((duration - pos) as usize)
-                } else {
-                    remaining
-                };
-
-                if !muted && volume > 0.0 {
-                    let slice = &mut out_lr[cursor * 2..(cursor + chunk) * 2];
-                    mixer_guard.render_block(pos, chunk, slice);
-                    self.smoother.apply(slice, volume);
-                } else {
-                    self.smoother.clear_output();
-                }
-                self.smoother.frames_since_seek =
-                    self.smoother.frames_since_seek.saturating_add(chunk as u64);
-                pos += chunk as u64;
-                cursor += chunk;
-                if duration > 0 && pos >= duration {
+            let chunk = if duration > 0 {
+                if pos >= duration {
                     self.transport.playing.store(false, Ordering::Release);
                     break;
                 }
+                remaining.min((duration - pos) as usize)
+            } else {
+                remaining
+            };
+
+            if !muted {
+                let slice = &mut out_lr[cursor * 2..(cursor + chunk) * 2];
+                mixer_guard.render_block(pos, chunk, slice);
+                self.smoother.apply(slice);
+            } else {
+                self.smoother.clear_output();
+            }
+            self.smoother.frames_since_seek =
+                self.smoother.frames_since_seek.saturating_add(chunk as u64);
+            pos += chunk as u64;
+            cursor += chunk;
+            if duration > 0 && pos >= duration {
+                self.transport.playing.store(false, Ordering::Release);
+                break;
             }
         }
 
@@ -453,18 +405,6 @@ impl LiveAudioEngine {
         self.transport.is_playing()
     }
 
-    /// Sets live monitoring master volume (`0.0..=2.0`).
-    pub fn set_master_volume(&self, volume: f32) {
-        let clamped = if volume.is_finite() {
-            volume.clamp(0.0, 2.0)
-        } else {
-            1.0
-        };
-        self.transport
-            .volume_bits
-            .store(clamped.to_bits(), Ordering::Release);
-    }
-
     /// Configures total scene duration in seconds (`0.0` = unbounded).
     pub fn set_duration_seconds(&self, duration_seconds: f64) {
         let sr = self.transport.sample_rate() as f64;
@@ -472,23 +412,6 @@ impl LiveAudioEngine {
         self.transport
             .duration_samples
             .store(samples, Ordering::Release);
-    }
-
-    /// Enables or disables seamless looping over `[start_s, end_s)`.
-    pub fn set_loop_range(&self, range: Option<(f64, f64)>) {
-        let sr = self.transport.sample_rate() as f64;
-        match range {
-            Some((start, end)) if end > start && start.is_finite() && end.is_finite() => {
-                let s = (start.max(0.0) * sr).round() as u64;
-                let e = (end.max(0.0) * sr).round() as u64;
-                self.transport.loop_start_sample.store(s, Ordering::Release);
-                self.transport.loop_end_sample.store(e, Ordering::Release);
-                self.transport.loop_enabled.store(true, Ordering::Release);
-            }
-            _ => {
-                self.transport.loop_enabled.store(false, Ordering::Release);
-            }
-        }
     }
 
     /// Current master audio clock position in seconds.
@@ -511,7 +434,6 @@ impl LiveAudioEngine {
         TransportSnapshot {
             playing: self.is_playing(),
             muted: self.is_muted(),
-            master_volume: self.transport.master_volume(),
             current_time_seconds: self.current_time_seconds(),
             duration_seconds: self.transport.duration_seconds(),
             sample_rate: self.transport.sample_rate(),
@@ -540,11 +462,6 @@ impl LiveAudioEngine {
     /// hardware audio devices.
     pub fn pull_block(&mut self, out_lr: &mut [f32]) {
         self.headless_state.pull_stereo_f32(out_lr);
-    }
-
-    /// True if a `cpal` hardware output stream is currently open.
-    pub fn is_hardware_active(&self) -> bool {
-        self.stream.is_some()
     }
 
     /// Explicitly opens the system default `cpal` audio output device and starts streaming.

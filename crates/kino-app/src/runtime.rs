@@ -82,6 +82,11 @@ impl DesktopRuntime {
             }
         };
 
+        if serve {
+            let service = Arc::clone(&service);
+            tokio_rt.spawn(async move { service.forget_filmed_pages().await });
+        }
+
         let live_bridge = LiveDesktopBridge::start(Arc::clone(&service), tokio_rt.handle().clone());
 
         Ok(Self {

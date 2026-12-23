@@ -237,7 +237,6 @@ mod tests {
         events: broadcast::Sender<Value>,
         remote_hash: Mutex<Option<String>>,
         remote_tools: Mutex<Option<Result<ToolListSnapshot, String>>>,
-        channel_acks: Mutex<Vec<(String, String)>>,
     }
 
     impl FakeBackend {
@@ -249,7 +248,6 @@ mod tests {
                 events,
                 remote_hash: Mutex::new(None),
                 remote_tools: Mutex::new(None),
-                channel_acks: Mutex::new(Vec::new()),
             }
         }
 
@@ -275,10 +273,6 @@ mod tests {
 
         fn calls(&self) -> Vec<RecordedCall> {
             self.calls.lock().unwrap().clone()
-        }
-
-        fn channel_acks(&self) -> Vec<(String, String)> {
-            self.channel_acks.lock().unwrap().clone()
         }
     }
 
@@ -323,18 +317,6 @@ mod tests {
                     None => Err(McpError::Protocol("no remote list".to_string())),
                 }
             })
-        }
-
-        fn mark_channel_sent(
-            &self,
-            project_id: &str,
-            note_id: &str,
-        ) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
-            self.channel_acks
-                .lock()
-                .unwrap()
-                .push((project_id.to_string(), note_id.to_string()));
-            Box::pin(async {})
         }
     }
 
@@ -941,7 +923,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn claude_channel_acknowledges_notes_via_backend_and_skips_already_sent() {
+    async fn claude_channel_tells_the_persons_notes_and_skips_already_sent() {
         let backend = Arc::new(FakeBackend::new());
         let mut opts = default_options();
         opts.channels = true;
@@ -956,18 +938,17 @@ mod tests {
             "projectId": "p1",
             "note": { "id": "N0", "status": "new", "text": "Already sent", "channelAt": "2026-01-01T00:00:00Z" }
         }));
-        let _ = backend.events.send(json!({
-            "type": "note",
-            "projectId": "p1",
-            "note": { "id": "N2", "status": "new", "text": "Adjust contrast" }
-        }));
+        // An agent's own note is not told back to it; the person's, as the app saves it, is.
+        for (id, from) in [("N1", "agent"), ("N2", "you")] {
+            let _ = backend.events.send(json!({
+                "type": "note_added",
+                "projectId": "p1",
+                "note": { "id": id, "status": "open", "from": from, "text": "Adjust contrast" }
+            }));
+        }
 
         let notif = client.read_json().await;
         assert_eq!(notif["params"]["meta"]["note_id"], "N2");
-        assert_eq!(
-            backend.channel_acks(),
-            vec![("p1".to_string(), "N2".to_string())]
-        );
 
         client.shutdown(handle).await;
     }

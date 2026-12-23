@@ -10,6 +10,55 @@ use serde_json::Value;
 use crate::fps::FrameRate;
 use crate::stage_themes::{DockLayoutId, StageMode, StageMotion};
 
+/// The picture kino wears in the Dock (`assets/app-icons/<id>.webp`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AppIcon {
+    /// Also the app bundle's own icon.
+    #[default]
+    Countdown,
+    Splice,
+    FilmFrame,
+    JumpCut,
+    Keyframe,
+    Slate,
+}
+
+impl AppIcon {
+    pub const ALL: [Self; 6] = [
+        Self::Countdown,
+        Self::Splice,
+        Self::FilmFrame,
+        Self::JumpCut,
+        Self::Keyframe,
+        Self::Slate,
+    ];
+
+    /// The id it is saved under, also the name of its picture file.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Countdown => "countdown",
+            Self::Splice => "splice",
+            Self::FilmFrame => "film-frame",
+            Self::JumpCut => "jump-cut",
+            Self::Keyframe => "keyframe",
+            Self::Slate => "slate",
+        }
+    }
+
+    /// Its name on screen.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Countdown => "Countdown",
+            Self::Splice => "Splice",
+            Self::FilmFrame => "Film frame",
+            Self::JumpCut => "Jump cut",
+            Self::Keyframe => "Keyframe",
+            Self::Slate => "Slate",
+        }
+    }
+}
+
 /// Inclusive integer/string bounds shared across settings validation and UI (`SETTING_BOUNDS`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NumericBound {
@@ -42,25 +91,12 @@ impl SettingsBounds {
     pub const SCRIM_OPACITY: NumericBound = NumericBound { min: 0, max: 70 };
 }
 
+pub use crate::approval_rules::{
+    ALWAYS_ASK_KINDS, APPROVAL_KINDS, AUTO_KINDS, ApprovalMode, ApprovalPolicy,
+    STOP_APPROVAL_KINDS, STOP_KINDS,
+};
+
 pub const MAX_STAGE_LIST: usize = 100;
-
-pub const APPROVAL_KINDS: [&str; 7] = [
-    "final-render",
-    "delete-scene",
-    "delete-project",
-    "overwrite-export",
-    "large-import",
-    "share-link",
-    "crew-budget",
-];
-
-pub const STOP_KINDS: [&str; 4] = ["board", "rough", "color", "sound"];
-pub const STOP_APPROVAL_KINDS: [&str; 4] = [
-    "checkpoint-board",
-    "checkpoint-rough",
-    "checkpoint-color",
-    "checkpoint-sound",
-];
 
 pub const EXPORT_ASPECTS: [&str; 4] = ["16:9", "9:16", "1:1", "4:5"];
 pub const EXPORT_RESOLUTIONS: [&str; 3] = ["720p", "1080p", "4k"];
@@ -75,16 +111,6 @@ fn stage_id_regex() -> &'static Regex {
 /// True when `id` matches `STAGE_ID_PATTERN` (`/^[a-z0-9][a-z0-9-]{0,63}$/`).
 pub fn is_valid_stage_id(id: &str) -> bool {
     stage_id_regex().is_match(id)
-}
-
-/// Approval policy for guarded actions and checkpoints.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ApprovalPolicy {
-    #[default]
-    Ask,
-    Allow,
-    Deny,
 }
 
 /// Supported export container formats.
@@ -249,12 +275,39 @@ impl Default for ComputeSettings {
 }
 
 /// Background notification settings (`settings.notify`).
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NotifySettings {
+    /// Say when an agent stops working and nothing waits for the person.
     pub quiet: bool,
+    /// Questions, saved films and failed renders. On unless the person turned it off, so it is
+    /// only written down when it is off and a file saved before it existed reads as on.
+    #[serde(default = "on_by_default", skip_serializing_if = "is_on")]
+    pub needs_you: bool,
+    /// Trackpad taps. Kept the same way.
+    #[serde(default = "on_by_default", skip_serializing_if = "is_on")]
+    pub taps: bool,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
+}
+
+impl Default for NotifySettings {
+    fn default() -> Self {
+        Self {
+            quiet: false,
+            needs_you: true,
+            taps: true,
+            extra: BTreeMap::new(),
+        }
+    }
+}
+
+fn on_by_default() -> bool {
+    true
+}
+
+fn is_on(value: &bool) -> bool {
+    *value
 }
 
 /// Sound library and web search settings (`settings.sounds`).
@@ -303,6 +356,8 @@ impl Default for AgentsSettings {
 #[serde(rename_all = "camelCase")]
 pub struct AppearanceSettings {
     #[serde(default)]
+    pub app_icon: AppIcon,
+    #[serde(default)]
     pub dock_layout: DockLayoutId,
     #[serde(default)]
     pub stage_mode: StageMode,
@@ -337,6 +392,7 @@ fn default_true() -> bool {
 impl Default for AppearanceSettings {
     fn default() -> Self {
         Self {
+            app_icon: AppIcon::default(),
             dock_layout: DockLayoutId::TahoeGlass,
             stage_mode: StageMode::Rotate,
             pinned_stage_id: default_pinned_stage_id(),
@@ -355,6 +411,8 @@ impl Default for AppearanceSettings {
 #[serde(rename_all = "camelCase")]
 pub struct DashboardSettings {
     pub approvals: BTreeMap<String, ApprovalPolicy>,
+    #[serde(default)]
+    pub approval_mode: ApprovalMode,
     pub limits: LimitsSettings,
     pub exports: ExportSettings,
     pub compute: ComputeSettings,
@@ -379,6 +437,7 @@ impl Default for DashboardSettings {
         }
         Self {
             approvals,
+            approval_mode: ApprovalMode::Ask,
             limits: LimitsSettings::default(),
             exports: ExportSettings::default(),
             compute: ComputeSettings::default(),
@@ -389,6 +448,48 @@ impl Default for DashboardSettings {
             appearance: AppearanceSettings::default(),
             extra: BTreeMap::new(),
         }
+    }
+}
+
+impl DashboardSettings {
+    /// The rule for one kind of approval or stop: a saved Allow or Deny wins, and Ask becomes
+    /// Allow when Auto mode covers the kind.
+    pub fn policy_for(&self, kind: &str) -> ApprovalPolicy {
+        if self.allowed_by_auto(kind) {
+            ApprovalPolicy::Allow
+        } else {
+            self.saved_policy(kind)
+        }
+    }
+
+    /// True when only Auto mode lets this kind go on: the person saved no Allow or Deny for it.
+    pub fn allowed_by_auto(&self, kind: &str) -> bool {
+        self.approval_mode == ApprovalMode::Auto
+            && AUTO_KINDS.contains(&kind)
+            && self.saved_policy(kind) == ApprovalPolicy::Ask
+    }
+
+    fn saved_policy(&self, kind: &str) -> ApprovalPolicy {
+        match self.approvals.get(kind).copied().unwrap_or_default() {
+            ApprovalPolicy::Allow if ALWAYS_ASK_KINDS.contains(&kind) => ApprovalPolicy::Ask,
+            saved => saved,
+        }
+    }
+
+    /// True when `other` has the same rules on what an agent may do alone: the approvals and
+    /// stops, the mode, and the limits that decide when kino asks. Only the person changes these.
+    pub fn same_rules(&self, other: &Self) -> bool {
+        self.approval_mode == other.approval_mode
+            && self.limits == other.limits
+            && (APPROVAL_KINDS.iter().chain(&STOP_APPROVAL_KINDS))
+                .all(|kind| self.saved_policy(kind) == other.saved_policy(kind))
+    }
+
+    /// Takes the rules of `other` (see [`Self::same_rules`]) and keeps the rest.
+    pub fn take_rules_of(&mut self, other: &Self) {
+        self.approvals = other.approvals.clone();
+        self.approval_mode = other.approval_mode;
+        self.limits = other.limits.clone();
     }
 }
 
@@ -450,6 +551,11 @@ pub fn load_settings(stored: &Value) -> (DashboardSettings, Vec<String>) {
                 Some(b) => settings.channels = b,
                 None => dropped.push("channels: channels is true or false".to_string()),
             },
+            "approvalMode" => match val.as_str() {
+                Some("ask") => settings.approval_mode = ApprovalMode::Ask,
+                Some("auto") => settings.approval_mode = ApprovalMode::Auto,
+                _ => dropped.push("approvalMode: approvalMode is ask or auto".to_string()),
+            },
             "approvals" => {
                 let Some(map) = val.as_object() else {
                     dropped.push("approvals: not an object of settings".to_string());
@@ -477,6 +583,9 @@ pub fn load_settings(stored: &Value) -> (DashboardSettings, Vec<String>) {
                             "ask" => {
                                 settings.approvals.insert(kind.clone(), ApprovalPolicy::Ask);
                             }
+                            "allow" if ALWAYS_ASK_KINDS.contains(&kind.as_str()) => dropped.push(
+                                format!("approvals.{kind}: kino always asks for this, so it is ask or deny"),
+                            ),
                             "allow" => {
                                 settings
                                     .approvals
@@ -730,15 +839,20 @@ pub fn load_settings(stored: &Value) -> (DashboardSettings, Vec<String>) {
                     continue;
                 };
                 for (field, field_val) in map {
-                    if field == "quiet" {
-                        match field_val.as_bool() {
-                            Some(b) => settings.notify.quiet = b,
-                            None => dropped.push("notify.quiet: must be true or false".to_string()),
+                    let target = match field.as_str() {
+                        "quiet" => &mut settings.notify.quiet,
+                        "needsYou" => &mut settings.notify.needs_you,
+                        "taps" => &mut settings.notify.taps,
+                        _ => {
+                            dropped.push(format!(
+                                "notify.{field}: not a setting this version of kino knows"
+                            ));
+                            continue;
                         }
-                    } else {
-                        dropped.push(format!(
-                            "notify.{field}: not a setting this version of kino knows"
-                        ));
+                    };
+                    match field_val.as_bool() {
+                        Some(b) => *target = b,
+                        None => dropped.push(format!("notify.{field}: must be true or false")),
                     }
                 }
             }
@@ -862,6 +976,13 @@ pub fn load_settings(stored: &Value) -> (DashboardSettings, Vec<String>) {
                                     .push("appearance.dockLayout: invalid dock layout".to_string()),
                             }
                         }
+                        "appIcon" => match serde_json::from_value::<AppIcon>(field_val.clone()) {
+                            Ok(icon) => settings.appearance.app_icon = icon,
+                            Err(_) => dropped.push(format!(
+                                "appearance.appIcon: must be one of {}",
+                                AppIcon::ALL.map(AppIcon::id).join(", ")
+                            )),
+                        },
                         "stageMode" => {
                             match serde_json::from_value::<StageMode>(field_val.clone()) {
                                 Ok(mode) => settings.appearance.stage_mode = mode,

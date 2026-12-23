@@ -96,7 +96,7 @@ pub fn mark_seen(state: &mut AppState) {
 /// review, either key starts at the newest; `]` past the newest ends the review. Opens the
 /// Activity view on it and returns where its first changed layer starts in the shown scene.
 pub fn step_review(state: &mut AppState, older: bool) -> Option<f64> {
-    let turns = &state.activity_turns;
+    let turns: Vec<&ActivityTurn> = state.activity_turns.iter().filter(|t| t.edited()).collect();
     if turns.is_empty() {
         return None;
     }
@@ -111,14 +111,17 @@ pub fn step_review(state: &mut AppState, older: bool) -> Option<f64> {
         (Some(0), false) => None,
         (Some(i), false) => Some(i - 1),
     };
-    state.reviewed_turn = next.map(|i| turns[i].id.clone());
+    let next = next.map(|i| turns[i].id.clone());
+    state.reviewed_turn = next.clone();
     if state.reviewed_turn.is_some() {
         state.drawer_open = true;
-        state.drawer_idle_rail = false;
         state.drawer_tab = DrawerTab::Activity;
     }
     refresh_marks(state);
-    let turn = next.map(|i| &state.activity_turns[i])?;
+    let turn = state
+        .activity_turns
+        .iter()
+        .find(|t| Some(&t.id) == next.as_ref())?;
     turn.changed_layer_ids.iter().find_map(|id| {
         state
             .layers
@@ -149,15 +152,16 @@ pub struct FollowMove {
 /// The move for a save newer than the last one followed. Off, or while the video plays, it only
 /// notes the save as followed, so turning follow on (or stopping) never jumps to an old change.
 pub fn follow_move(state: &mut AppState, doc: &Document) -> Option<FollowMove> {
-    let newest = state
+    let video = &mut state.video;
+    let newest = video
         .activity_turns
         .iter()
         .find(|t| t.can_revert && !t.changed_layer_ids.is_empty())?;
-    if newest.after_rev <= state.followed_rev {
+    if newest.after_rev <= video.followed_rev {
         return None;
     }
-    state.followed_rev = newest.after_rev;
-    if !state.follow_agent || state.playing {
+    video.followed_rev = newest.after_rev;
+    if !state.follow_agent || video.playing {
         return None;
     }
     newest.changed_layer_ids.iter().rev().find_map(|id| {

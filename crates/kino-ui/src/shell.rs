@@ -1,4 +1,4 @@
-//! GPUI Workspace Shell (`KinoWorkspaceView`) orchestrating the consolidated 1 + 1 + 3
+//! GPUI Workspace Shell (`KinoWorkspaceView`) orchestrating the consolidated
 //! desktop architecture across Wide, Medium, and Narrow responsive breakpoints.
 //!
 //! Layout invariants enforced here:
@@ -20,34 +20,29 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, ClipboardItem, Context, ExternalPaths, FocusHandle, Focusable, KeyBinding,
-    KeyDownEvent, ObjectFit, PathPromptOptions, Render, RenderImage, ScrollHandle, Task, Window,
-    actions, div, prelude::*, px,
+    KeyDownEvent, PathPromptOptions, Render, RenderImage, ScrollHandle, Task, Window, actions, div,
+    prelude::*, px,
 };
 use image::{Frame, RgbaImage};
 use kino_agent::AgentService;
+use kino_agent::shoot_screen::ShootButton;
 use kino_platform::{AmbientLoopPlayer, VideoSurfaceProvider};
-use kino_schema::Document;
+use kino_schema::{ApprovalMode, Document};
 use kino_store::MediaLibrary;
 use smallvec::smallvec;
 use tokio::sync::mpsc;
 
-use crate::drawer::{DrawerEvent, DrawerInputState, render_drawer_with};
+use crate::drawer::DrawerEvent;
 use crate::input::{ActiveTextField, TextKeyOutcome, apply_key_down};
-use crate::live_bridge::{LiveDesktopBridge, LiveEvent, UiCommand};
-use crate::motion::{
-    AnimatedChannelMap, AnimatedFloat, MotionSpec, SurfaceReveal, sample_overlay_motion,
+use crate::live_bridge::{
+    FilesFor, LiveDesktopBridge, LiveEvent, UiCommand, note_with_files, with_frame_tag,
 };
-use crate::new_video::{
-    PromptFocusHandler, locate_stage_theme_loop_path, render_new_video_with_motion,
-};
-use crate::overlays::{OverlayEvent, filter_palette_commands, render_overlay_with_fullscreen};
-use crate::projects::{
-    ProjectsEvent, render_home_vault_sheet_with_focus, render_projects_with_focus,
-};
+use crate::motion::{AnimatedFloat, MotionSpec, SoftValue, SurfaceReveal, sample_overlay_motion};
+use crate::new_video::{PromptFocusHandler, locate_stage_theme_loop_path};
+use crate::overlays::{OverlayEvent, filter_palette_commands, render_overlay_moving};
+use crate::projects::ProjectsEvent;
 use crate::settings::{SettingsEvent, render_settings_with};
-use crate::stage::{
-    StageEvent, StageEventHandler, StageOptions, TRANSPORT_BELOW_H, render_stage_with_options,
-};
+use crate::stage::{StageEvent, StageEventHandler};
 use crate::stage_frames::{FrameAsk, StageFrame, StagePainter, ask_size};
 use crate::stage_sound::{SoundClock, StageSound};
 use crate::state::{
@@ -56,24 +51,54 @@ use crate::state::{
 };
 use crate::state::{
     ActiveRender, AppScreen, AppState, ChatMessage, CheckForUpdates, CloseOverlay, CopyText,
-    CutText, DecisionKind, DrawerTab, GoProjects, GoSettings, GoYourVideo, NewVideoPopover,
-    OpenLicenses, OpenPalette, OpenPermissions, OpenTools, OverlayState, PasteText, ReactionKind,
-    ReactionMark, SelectAll, SettingsSection, StageBackgroundMode, StageMode, StageMotionMode,
-    StartRender, StepBack, StepForward, ToggleDrawer, ToggleFollowAgent, TogglePlay,
-    ToggleShortcuts, ToggleTheme, ToggleTimeline, UndoTurn, VoiceState, format_short_time,
+    CutText, DecisionKind, DrawerTab, FilmedVideo, GoProjects, GoSettings, GoYourVideo,
+    NewVideoPopover, OpenLicenses, OpenPalette, OpenPermissions, OpenTools, OpenVideo,
+    OverlayState, PasteText, ReactionKind, ReactionMark, SelectAll, SettingsSection,
+    StageBackgroundMode, StageMode, StageMotionMode, StartRender, StepBack, StepForward,
+    ToggleDrawer, ToggleFollowAgent, TogglePlay, ToggleShortcuts, ToggleTheme, ToggleTimeline,
+    UndoTurn, format_moment,
 };
 use crate::statusbar::{render_crash_notice, render_status_toast_in};
 use crate::theme::{Breakpoint, BundledFonts, Geometry, KinoTheme, ThemeMode, ThemePreference};
 use crate::timeline::{
-    ClipDragKind, TimelineClipDrag, TimelineContextMenu, TimelineDragPreview, TimelineEditUi,
-    TimelineEvent, TimelineMarqueeDrag, TimelineMarqueeRect, render_timeline_interactive_edit,
-    timeline_items_in_marquee,
+    ClipDragKind, TimelineClipDrag, TimelineContextMenu, TimelineEvent, TimelineMarqueeDrag,
+    TimelineMarqueeRect, timeline_items_in_marquee,
 };
 use crate::tool_browser::{
-    BrowserView, CLIP_REST, CLIP_STEP, ToolClip, browser_columns, find_tool, matching_tools,
-    message_with_tools, move_cursor,
+    ToolClip, browser_columns, matching_tools, message_with_tools, move_cursor,
 };
-use crate::topbar::{TopbarEvent, TopbarHoverState, render_topbar_interactive};
+use crate::topbar::{TopbarEvent, render_page_strip};
+
+// Parts of this view, in flat files beside this one: `ui_rules` reads only the files right in
+// `src/`, so a `shell/` folder would skip its rules.
+#[path = "shell_choices.rs"]
+mod choices;
+#[path = "shell_film.rs"]
+mod film;
+#[path = "shell_home.rs"]
+mod home;
+#[path = "shell_layout.rs"]
+mod layout;
+#[path = "shell_light.rs"]
+mod light;
+#[path = "shell_pages.rs"]
+mod pages;
+#[path = "shell_paste.rs"]
+mod paste;
+#[path = "shell_shoot.rs"]
+mod shoot;
+#[path = "shell_side.rs"]
+mod side;
+#[path = "shell_slash.rs"]
+mod slash;
+#[path = "shell_timeline.rs"]
+mod timeline;
+#[path = "shell_tools.rs"]
+mod tools;
+
+pub use pages::HOME_PROMPT_PLACE;
+use pages::{Opening, PageMove, page_key_of};
+use timeline::SHOT_STRIP_TOTAL_H;
 
 actions!(kino_shell, [GoCrewOrAgents]);
 
@@ -102,7 +127,6 @@ pub enum PanelResizeKind {
     DrawerWidth,
     TimelineHeight,
     StackedDrawerHeight,
-    TimelineLabelWidth,
 }
 
 /// Drag payload carried by GPUI's `on_drag` / `on_drag_move` while resizing a panel edge.
@@ -197,11 +221,116 @@ fn keep_launch_theme(state: &mut AppState, launch: Option<ThemeMode>, settings_r
 /// How long the picture waits for the sound to start before it plays on without it.
 const SOUND_START_SECS: f64 = 1.0;
 
+/// What the window keeps about the video it shows. Another video starts with a new value
+/// (`KinoWorkspaceView::start_over_for`), so nothing of the last one stays.
+#[derive(Default)]
+struct ShownVideo {
+    document: Option<Arc<Document>>,
+    /// The frame on the stage.
+    picture: Option<Arc<RenderImage>>,
+    /// The frame asked for last: document count, frame number, drawn size and fade.
+    last_ask: Option<(u64, u64, (u32, u32))>,
+    timeline: TimelineInteraction,
+    /// The timeline opened by itself once there was something in it.
+    auto_timeline_applied: bool,
+    timeline_user_toggled: bool,
+}
+
+/// What the person's hand does on the timeline.
+#[derive(Default)]
+struct TimelineInteraction {
+    /// True once the person picks a clip or shot themselves.
+    selection_active: bool,
+    /// A clip or shot being moved, trimmed or put in another place.
+    drag: Option<ActiveTimelineDrag>,
+    /// The box being drawn over empty track space.
+    marquee: Option<ActiveMarquee>,
+    context_menu: Option<TimelineContextMenu>,
+    /// Where a Shift+click selection starts.
+    anchor_layer: Option<String>,
+    anchor_shot: Option<usize>,
+}
+
+impl TimelineInteraction {
+    /// Escape lets go of what is open or held; false when nothing was.
+    fn let_go(&mut self) -> bool {
+        self.context_menu.take().is_some()
+            || self.drag.take().is_some()
+            || self.marquee.take().is_some()
+    }
+}
+
+/// The size of a panel that glides when it opens and closes.
+struct PanelGlide {
+    was_open: bool,
+    size: AnimatedFloat,
+}
+
+impl PanelGlide {
+    fn new(open: bool, size: f32) -> Self {
+        let size = AnimatedFloat::settled(size, MotionSpec::PANEL_GLIDE);
+        Self {
+            was_open: open,
+            size,
+        }
+    }
+
+    /// The panel is `open` from here on without a glide of its own.
+    fn arrive(&mut self, open: bool) {
+        self.was_open = open;
+        self.size.snap(0.0);
+    }
+
+    /// Its size this frame: on its way to `target` after it opened or closed, else right there,
+    /// as while its edge is `held`.
+    fn step(
+        &mut self,
+        (open, target): (bool, f32),
+        held: bool,
+        reduce_motion: bool,
+        window: &mut Window,
+    ) -> f32 {
+        let now = crate::motion::now();
+        let turned = std::mem::replace(&mut self.was_open, open) != open;
+        if turned && !held {
+            self.size.animate_to(target, now, reduce_motion);
+        } else if held || !self.size.value_at(now, reduce_motion).1 {
+            self.size.snap(target);
+        }
+        self.size.sample(window, reduce_motion)
+    }
+}
+
+/// A note for the agent.
+struct Note {
+    /// The words as the person reads them in the chat.
+    text: String,
+    /// The words as the agent gets them.
+    for_agent: String,
+    frame_time: Option<f64>,
+    range: Option<(f64, f64)>,
+    /// The spot on the frame it is about, in the video's pixels.
+    spot: Option<(i64, i64)>,
+}
+
+impl Note {
+    fn new(text: String, frame_time: Option<f64>) -> Self {
+        Self {
+            for_agent: text.clone(),
+            text,
+            frame_time,
+            range: None,
+            spot: None,
+        }
+    }
+}
+
 /// Top-level GPUI workspace view hosting Topbar, Morphing Stage, 3-View Drawer,
 /// TimelineDock, StatusBar, Secondary Screens, and Overlays.
 pub struct KinoWorkspaceView {
     pub state: AppState,
-    pub video_image: Option<Arc<RenderImage>>,
+    /// What the window keeps about the video on screen, beside `state.video`.
+    shown: ShownVideo,
     pub agent_service: Option<Arc<AgentService>>,
     pub fonts: BundledFonts,
     pub focus_handle: FocusHandle,
@@ -224,19 +353,35 @@ pub struct KinoWorkspaceView {
     pub loop_playback: bool,
     pub compare_solo_audio: Option<u8>,
     pending_focus_window: bool,
-    selected_starter: Option<String>,
+    /// Gives the keyboard back to the window when the control that had it goes away.
+    focus_lost: Option<gpui::Subscription>,
+    /// The video whose agent was at work in the last frame, and what it said when it was done: a screen
+    /// reader says that once.
+    was_working: Option<String>,
+    last_reply: Option<gpui::SharedString>,
     edition_click_streak: Vec<Instant>,
     konami_keys: Vec<String>,
-    active_document: Option<Arc<Document>>,
     /// Counts the documents set so far, so a changed one is drawn and mixed again.
     document_count: u64,
     /// Draws the stage's frames (see `stage_frames`); `None` without an engine behind the window.
     painter: Option<StagePainter>,
     frame_task: Option<Task<()>>,
-    /// The frame asked for last: document count, frame number and drawn size.
-    last_ask: Option<(u64, u64, (u32, u32))>,
-    /// Pictures no longer shown, given back to the graphics chip with the next frame.
-    retired_images: Vec<Arc<RenderImage>>,
+    /// The soft light behind everything (see `shell_light.rs`).
+    light: crate::light_field::LightField,
+    /// Keeps the mood and the agent's controls steady between two steps of an agent.
+    mood_hold: crate::situation::MoodHold,
+    mood_task: Option<Task<()>>,
+    last_worked: Option<std::time::Instant>,
+    /// The word playing over the stage, and the ones that played.
+    stage_word: Option<(crate::lettering::Word, crate::lettering::Ink)>,
+    words_said: crate::stage_word::WordsSaid,
+    word_task: Option<Task<()>>,
+    /// How far the page of a narrow window is scrolled.
+    narrow_scroll: ScrollHandle,
+    /// Where the layout puts the stage's top left corner in the window, and where the picture
+    /// sits inside the stage.
+    stage_origin: (f32, f32),
+    stage_frame_place: Rc<Cell<(f32, f32)>>,
     /// The size the stage last laid the picture out at, and the screen's pixels per point.
     stage_frame_size: Rc<Cell<(f32, f32)>>,
     stage_scale: f32,
@@ -246,10 +391,6 @@ pub struct KinoWorkspaceView {
     /// Seconds the picture has waited for the sound to start.
     sound_wait: f64,
     live_bridge: Option<LiveDesktopBridge>,
-    /// What the system notifications have told so far.
-    notices: crate::notices::Notices,
-    /// A one-shot timer for the next quiet notice.
-    quiet_task: Option<Task<()>>,
     /// Played, skipped and replayed stretches for the agent (see `crate::viewing_log`).
     viewing: crate::viewing_log::ViewingLog,
     /// The delayed send of the viewing log, when one waits its turn.
@@ -286,76 +427,79 @@ pub struct KinoWorkspaceView {
     settings_save_task: Option<Task<()>>,
     /// Active panel-edge drag, if any (cleared on mouse-up, overlay open, or window blur).
     active_resize: Option<ActiveResize>,
-    /// True once the user explicitly selects a clip or shot on the timeline.
-    timeline_selection_active: bool,
-    /// Active timeline clip/shot move, trim, or reorder drag.
-    timeline_drag: Option<ActiveTimelineDrag>,
-    /// Active marquee highlight box drag over empty timeline track space.
-    timeline_marquee: Option<ActiveMarquee>,
-    /// Open right-click context menu on the timeline.
-    timeline_context_menu: Option<TimelineContextMenu>,
-    /// Anchor layer ID for Shift+click range selection.
-    selection_anchor_layer: Option<String>,
-    /// Anchor shot index for Shift+click range selection.
-    selection_anchor_shot: Option<usize>,
     /// Debounced save timer for `state.panel_sizes`.
     panel_save_task: Option<Task<()>>,
     /// Last rendered open-timeline width for exact label-column drag clamping.
-    last_timeline_w: f32,
+    /// Where everything in the timeline is while it moves.
+    timeline_glide: crate::timeline_glide::TimelineGlide,
     _signal_task: Task<()>,
     signal_tx: mpsc::UnboundedSender<ShellSignal>,
     preserve_explicit_layout: bool,
-    auto_timeline_applied: bool,
-    timeline_user_toggled: bool,
     last_play_action_at: Option<Instant>,
-    last_step_action_at: Option<Instant>,
     last_undo_action_at: Option<Instant>,
-    last_page_key: (AppScreen, StageMode),
-    last_subview_key: (DrawerTab, crate::state::ProjectsFilter, bool, String),
-    last_drawer_state: (bool, bool),
+    /// The page on screen, and whether it is Home: a question or a chosen view on the stage
+    /// is not another page.
+    last_page_key: (AppScreen, bool),
+    last_drawer_tab: DrawerTab,
+    /// What the window showed last, compared while motion is reduced (see `shell_pages.rs`).
+    last_look: Option<pages::Look>,
     /// Text and first-shown time of the status toast on screen, if any.
     toast_shown: Option<(String, Instant)>,
     /// Stage bounds `(left, right, bottom)` for the status toast so it floats above the timeline
     /// and centers over the stage column instead of covering timeline tracks.
     toast_stage_box: Option<(f32, f32, f32)>,
-    last_timeline_open: bool,
     /// How much of the timeline shows (0 to 1): none while the open video has nothing built yet.
     timeline_shown_anim: AnimatedFloat,
     /// The video `timeline_shown_anim` was last set for: a different video snaps, no glide.
     timeline_shown_for: String,
     last_overlay: OverlayState,
-    page_reveal: SurfaceReveal,
     /// The old theme's last frame while the new theme opens or closes as a circle.
     theme_wipe: Option<ThemeWipe>,
     /// True when the last rendered frame still had a theme wipe overlay painted into it.
     last_frame_had_theme_wipe: bool,
     drawer_reveal: SurfaceReveal,
-    drawer_width_anim: AnimatedFloat,
-    timeline_height_anim: AnimatedFloat,
+    drawer_glide: PanelGlide,
+    timeline_box_glide: PanelGlide,
     /// The zoom the timeline is drawn at. It glides to `timeline_zoom`, so a zoom is not a jump.
     timeline_zoom_anim: AnimatedFloat,
-    /// How far the stage has grown over the timeline and drawer (`+`): 0 = panes, 1 = stage only.
-    stage_max_anim: AnimatedFloat,
-    /// How open the side panel under the stage is in a narrow window (0 to 1); set on first use.
-    stacked_drawer_anim: Option<AnimatedFloat>,
-    vault_anim: AnimatedFloat,
-    /// A video opened from Home or the videos page: where its editor grows out of, set by
-    /// the click and used on the next frame.
-    page_grow_pending: Option<PageGrowFrom>,
-    /// The rectangle the editor is growing out of (window coordinates) while it grows.
-    page_grow_from: Option<gpui::Bounds<gpui::Pixels>>,
-    /// The page that was left, drawn still under the growing editor while it fades.
-    page_grow_left: Option<Box<AppState>>,
-    /// How far the editor has grown out of `page_grow_from` (0 to 1).
-    page_grow_anim: AnimatedFloat,
-    /// A new video's prompt, rising from the prompt box into the Notes panel while it grows.
-    page_grow_note: Option<String>,
-    /// Where that note lands (the top of the side panel), set by the layout while it grows.
-    page_grow_note_to: Option<gpui::Bounds<gpui::Pixels>>,
+    /// How far the film has grown over the timeline and the side panel: 0 = in its place, 1 = over
+    /// the whole window.
+    stage_max_anim: SoftValue,
+    film: film::FilmView,
+    /// The versions the agent asks the person to pick from (see `shell_choices.rs`).
+    choices: choices::ChoiceView,
+    /// kino films a web page for this video (see `shell_shoot.rs`).
+    shoot: shoot::ShootView,
+    /// How much of the page is there: it leaves while the recorder's page stands in its place.
+    recorder_behind: AnimatedFloat,
+    /// "Stop and use it" was clicked: the recording goes into the prompt once it is saved.
+    use_recording: bool,
+    /// What the Mac said about "Reduce transparency" when the window came to the front last.
+    mac_reduce_transparency: Option<bool>,
+    /// How far Home is on its way to the row of projects and to the tools page (0 to 1).
+    home_line: SoftValue,
+    home_tools: SoftValue,
+    /// The project pictures of Home.
+    home_shelf: crate::home_shelf::HomeShelf,
+    home_cards: crate::home_cards::HomeCards,
+    /// A picked tool's chip on its way into the prompt box.
+    chip_flight: Option<crate::home_tools::ChipFlight>,
+    /// Redraws Home for the drift of its pictures while nothing else does.
+    drift_live: bool,
+    drift_task: Option<Task<()>>,
+    /// The move from one page to another, while it runs (see `shell_pages.rs`).
+    page_move: Option<PageMove>,
+    /// What opened a video, set by the click and used on the next frame.
+    page_opening: Option<Opening>,
+    /// The place in the video to go back to from the row of all projects.
+    editor_left: Option<home::EditorPlace>,
+    /// Where the last frame drew the stage's picture, if it did.
+    stage_film: Option<pages::StageFilm>,
+    /// The last export asked for (label, format, quality), to try the same again.
+    last_export: Option<(String, String, String)>,
     redo_popover_anim: AnimatedFloat,
     new_video_popover_anim: AnimatedFloat,
     last_new_video_popover: NewVideoPopover,
-    hover_morphs: AnimatedChannelMap,
     overlay_enter_at: Option<Instant>,
     /// True for the frame that first shows a menu or dialog. Its animation clock restarts on
     /// the next frame, so a slow first frame cannot swallow the opening motion.
@@ -372,11 +516,14 @@ pub struct KinoWorkspaceView {
     closing_overlay: Option<(OverlayState, Instant)>,
     /// The tool browser was open when the mouse button went down (see `overlay_at_press`).
     tools_open_at_press: Option<bool>,
+    /// The lit row in the list of commands behind "/", and how far that list is scrolled.
+    slash_cursor: crate::slash_menu::SlashCursor,
+    slash_scroll: ScrollHandle,
     /// The card in the tool browser the arrow keys are on.
     tool_cursor: Option<usize>,
     tool_hovered: Option<&'static str>,
     tool_scroll: ScrollHandle,
-    /// The clip playing in the tool browser; at most one is in memory.
+    /// The clip playing in the tool browser or on Home; at most one is in memory.
     tool_clip: Option<ToolClip>,
     tool_clip_wanted: Option<&'static str>,
     /// Reads the wanted clip and redraws while it plays. Dropping it stops both.
@@ -403,17 +550,6 @@ fn reply_draft(words: &str, draft: &str) -> String {
     let quote: Vec<String> = cut.lines().map(|line| format!("> {line}")).collect();
     let rest = draft.trim_start();
     format!("{}\n\n{rest}", quote.join("\n"))
-}
-
-/// How the side panel is drawn while its box is `shown_w` wide: the width to lay it out at
-/// and its opacity. The rail keeps the box's own width; the full panel keeps `full_w` and
-/// fades with how much of it shows.
-fn gliding_drawer_layout(shown_w: f32, full_w: f32, rail: bool) -> (f32, f32) {
-    if rail || full_w <= shown_w {
-        (shown_w, 1.0)
-    } else {
-        (full_w, (shown_w / full_w).clamp(0.0, 1.0))
-    }
 }
 
 impl KinoWorkspaceView {
@@ -448,30 +584,26 @@ impl KinoWorkspaceView {
             }
         });
 
-        let initial_page_key = (page_of(state.screen), state.stage_mode);
-        let initial_subview_key = (
-            state.drawer_tab,
-            state.projects_filter,
-            state.projects_trash_tab,
-            state.settings.stage_theme_id.clone(),
-        );
-        let initial_drawer_state = (
-            state.drawer_open,
-            state.drawer_idle_rail && !state.drawer_pinned,
-        );
+        let initial_page_key = page_key_of(&state);
+        let initial_drawer_tab = state.drawer_tab;
+        let initial_drawer_open = state.drawer_open;
         let initial_timeline_open = state.timeline_open;
         let initial_timeline_shown = if state.timeline_ready() { 1.0 } else { 0.0 };
         let initial_timeline_shown_for = state.project.id.clone();
         let initial_overlay = state.overlay.clone();
 
         let initial_home_vault = state.home_vault_open;
+        let initial_tools = state.tools_open;
         let initial_redo_open = state.redo_popover_open;
-        let initial_stage_max = if state.stage_maximized { 1.0 } else { 0.0 };
+        let film = film::FilmView::new(&state);
+        let choices = choices::ChoiceView::new(state.picks_on_film());
+        let shoot = shoot::ShootView::new(state.films_on_stage());
+        let initial_stage_max = if film::film_grown(&state) { 1.0 } else { 0.0 };
         let initial_new_video_popover = state.new_video_popover;
 
         Self {
             state,
-            video_image: None,
+            shown: ShownVideo::default(),
             agent_service,
             fonts,
             focus_handle: cx.focus_handle(),
@@ -494,26 +626,35 @@ impl KinoWorkspaceView {
             compare_solo_audio: None,
             // Shortcuts work from the first frame, before any click.
             pending_focus_window: true,
-            selected_starter: None,
+            focus_lost: None,
+            was_working: None,
+            last_reply: None,
             edition_click_streak: Vec::new(),
             konami_keys: Vec::new(),
-            active_document: None,
             document_count: 0,
             painter: None,
             frame_task: None,
-            last_ask: None,
-            retired_images: Vec::new(),
+            light: crate::light_field::LightField::new(),
+            mood_hold: Default::default(),
+            mood_task: None,
+            last_worked: None,
+            stage_word: None,
+            words_said: Default::default(),
+            word_task: None,
+            narrow_scroll: ScrollHandle::new(),
+            stage_origin: (0.0, 0.0),
+            stage_frame_place: Rc::default(),
             stage_frame_size: Rc::default(),
             stage_scale: 1.0,
             sound: None,
             sound_document: 0,
             sound_wait: 0.0,
             live_bridge: None,
-            notices: crate::notices::Notices::default(),
-            quiet_task: None,
             viewing: crate::viewing_log::ViewingLog::default(),
             viewing_task: None,
             window_active: true,
+            choices,
+            shoot,
             live_ambient_enabled: false,
             ambient_player: None,
             ambient_theme_id: None,
@@ -529,56 +670,50 @@ impl KinoWorkspaceView {
             launch_theme: None,
             settings_save_task: None,
             active_resize: None,
-            timeline_selection_active: false,
-            timeline_drag: None,
-            timeline_marquee: None,
-            timeline_context_menu: None,
-            selection_anchor_layer: None,
-            selection_anchor_shot: None,
             panel_save_task: None,
-            last_timeline_w: 800.0,
+            timeline_glide: Default::default(),
             _signal_task: signal_task,
             signal_tx,
             preserve_explicit_layout: false,
-            auto_timeline_applied: false,
-            timeline_user_toggled: false,
             last_play_action_at: None,
-            last_step_action_at: None,
             last_undo_action_at: None,
             last_page_key: initial_page_key,
-            last_subview_key: initial_subview_key,
-            last_drawer_state: initial_drawer_state,
+            last_drawer_tab: initial_drawer_tab,
+            last_look: None,
             toast_shown: None,
             toast_stage_box: None,
-            last_timeline_open: initial_timeline_open,
             timeline_shown_anim: AnimatedFloat::settled(
                 initial_timeline_shown,
                 MotionSpec::PANEL_GLIDE,
             ),
             timeline_shown_for: initial_timeline_shown_for,
             last_overlay: initial_overlay,
-            page_reveal: SurfaceReveal::screen_fade(),
             theme_wipe: None,
             last_frame_had_theme_wipe: false,
             drawer_reveal: SurfaceReveal::tab_switch(),
-            drawer_width_anim: AnimatedFloat::settled(0.0, MotionSpec::PANEL_GLIDE),
-            timeline_height_anim: AnimatedFloat::settled(
-                SHOT_STRIP_TOTAL_H,
-                MotionSpec::PANEL_GLIDE,
-            ),
+            drawer_glide: PanelGlide::new(initial_drawer_open, 0.0),
+            timeline_box_glide: PanelGlide::new(initial_timeline_open, SHOT_STRIP_TOTAL_H),
             timeline_zoom_anim: AnimatedFloat::settled(1.0, MotionSpec::PANEL_GLIDE),
-            stage_max_anim: AnimatedFloat::settled(initial_stage_max, MotionSpec::PANEL_GLIDE),
-            stacked_drawer_anim: None,
-            vault_anim: AnimatedFloat::settled(
+            stage_max_anim: SoftValue::new(initial_stage_max, film::GROW),
+            film,
+            mac_reduce_transparency: None,
+            recorder_behind: AnimatedFloat::settled(1.0, MotionSpec::OVERLAY_ENTER),
+            use_recording: false,
+            home_line: SoftValue::new(
                 if initial_home_vault { 1.0 } else { 0.0 },
-                MotionSpec::VAULT_ENTER,
+                MotionSpec::TRAVEL,
             ),
-            page_grow_pending: None,
-            page_grow_from: None,
-            page_grow_left: None,
-            page_grow_anim: AnimatedFloat::settled(1.0, MotionSpec::PAGE_GROW),
-            page_grow_note: None,
-            page_grow_note_to: None,
+            home_tools: SoftValue::new(if initial_tools { 1.0 } else { 0.0 }, MotionSpec::TRAVEL),
+            home_shelf: crate::home_shelf::HomeShelf::new(),
+            home_cards: crate::home_cards::HomeCards::new(),
+            chip_flight: None,
+            drift_live: false,
+            drift_task: None,
+            page_move: None,
+            page_opening: None,
+            editor_left: None,
+            stage_film: None,
+            last_export: None,
             redo_popover_anim: AnimatedFloat::settled(
                 if initial_redo_open { 1.0 } else { 0.0 },
                 MotionSpec::POPOVER_ENTER,
@@ -592,7 +727,6 @@ impl KinoWorkspaceView {
                 MotionSpec::POPOVER_ENTER,
             ),
             last_new_video_popover: initial_new_video_popover,
-            hover_morphs: AnimatedChannelMap::new(MotionSpec::HOVER_MORPH),
             overlay_enter_at: None,
             overlay_enter_fresh: false,
             meter_task: None,
@@ -603,6 +737,8 @@ impl KinoWorkspaceView {
             agent_hover_task: None,
             closing_overlay: None,
             tools_open_at_press: None,
+            slash_cursor: Default::default(),
+            slash_scroll: ScrollHandle::new(),
             tool_cursor: None,
             tool_hovered: None,
             tool_scroll: ScrollHandle::new(),
@@ -636,6 +772,29 @@ impl KinoWorkspaceView {
     pub fn keep_theme(&mut self, mode: ThemeMode) {
         self.launch_theme = Some(mode);
         keep_launch_theme(&mut self.state, self.launch_theme, 0);
+    }
+
+    /// Snapshot runs only: shows another whole state in this window, as if the session had got
+    /// there, so the change moves the way it does live. The theme and Reduce Motion stay.
+    pub(crate) fn swap_state(&mut self, mut state: AppState, cx: &mut Context<Self>) {
+        let now = &self.state.settings;
+        state.settings.theme_mode = now.theme_mode;
+        state.settings.theme_preference = now.theme_preference;
+        state.settings.reduce_motion = now.reduce_motion;
+        let on_home = |state: &AppState| state.stage_mode == StageMode::NewVideo;
+        let prompt = self.state.new_video_prompt.trim();
+        if on_home(&self.state) && !on_home(&state) && !prompt.is_empty() {
+            // A prompt typed on Home goes the way START sends it.
+            self.page_opening = Some(Opening::New(prompt.to_string()));
+        }
+        self.state = state;
+        self.sync_playback_loop(cx);
+        cx.notify();
+    }
+
+    /// Snapshot runs only: the stage's picture (`None` takes it away).
+    pub(crate) fn show_stage_image(&mut self, image: Option<Arc<RenderImage>>) {
+        self.shown.picture = image;
     }
 
     /// Attaches the live Tokio `LiveDesktopBridge` and spawns a zero-poll event-driven GPUI
@@ -687,21 +846,51 @@ impl KinoWorkspaceView {
     /// Starts an export and shows its progress pill. Without the engine nothing would ever
     /// finish, so it says so instead of showing a pill that stays at 5%.
     fn begin_render(&mut self, label: String, format: String, quality: String) {
+        self.begin_render_to(label, format, quality, None);
+    }
+
+    /// As `begin_render`, into the file `out` (without a format's ending) when one is given.
+    fn begin_render_to(
+        &mut self,
+        label: String,
+        format: String,
+        quality: String,
+        out: Option<String>,
+    ) {
         if self.engine_off() {
+            return;
+        }
+        if self.films_here() {
+            self.state.status_flash = Some("Export when the filming is done.".to_string());
             return;
         }
         self.state.voice.active_render = Some(ActiveRender {
             format_label: label,
-            progress_pct: 5,
-            eta_label: "Starting".to_string(),
+            project_id: self.state.project.id.clone(),
+            takes_stage: true,
+            ..ActiveRender::default()
         });
-        self.send_bridge_cmd(UiCommand::StartRender { format, quality });
+        self.last_export = Some((
+            self.state
+                .voice
+                .active_render
+                .as_ref()
+                .map(|render| render.format_label.clone())
+                .unwrap_or_default(),
+            format.clone(),
+            quality.clone(),
+        ));
+        self.send_bridge_cmd(UiCommand::StartRender {
+            format,
+            quality,
+            out,
+        });
     }
 
     /// True when the video and its controls are showing. Keys that play, step, undo, export
     /// or mark the video only work then.
     fn video_on_screen(&self) -> bool {
-        self.state.screen == AppScreen::YourVideo && self.state.stage_mode != StageMode::NewVideo
+        self.state.video_on_screen()
     }
 
     fn send_bridge_cmd(&self, cmd: UiCommand) {
@@ -758,203 +947,9 @@ impl KinoWorkspaceView {
             PanelResizeKind::StackedDrawerHeight => {
                 self.state.panel_sizes.stacked_drawer_height = None;
             }
-            PanelResizeKind::TimelineLabelWidth => {
-                self.state.panel_sizes.timeline_label_width = None;
-            }
         }
         self.active_resize = None;
         self.save_panel_sizes_soon(cx);
-    }
-
-    fn apply_panel_resize(
-        &mut self,
-        kind: PanelResizeKind,
-        next: f32,
-        viewport_w: f32,
-        viewport_h: f32,
-    ) {
-        let body_h = (viewport_h - Geometry::TOPBAR_H).max(200.0);
-        let margin = Geometry::page_margin_for_width(viewport_w);
-        let gap = Geometry::panel_gap_for_width(viewport_w);
-        let pad_top = if viewport_w >= Geometry::BREAKPOINT_WIDE {
-            Geometry::BODY_TOP_PAD
-        } else {
-            Geometry::BODY_TOP_PAD.min(margin)
-        };
-        let inner_w = (viewport_w - 2.0 * margin).max(360.0);
-        let inner_h = (body_h - pad_top - margin).max(260.0);
-        match kind {
-            PanelResizeKind::DrawerWidth => {
-                let clamped = match Geometry::breakpoint_for_width(viewport_w) {
-                    Breakpoint::Wide => Geometry::clamp_drawer_width_wide(Some(next), inner_w, gap),
-                    Breakpoint::Medium => {
-                        Geometry::clamp_drawer_width_medium(Some(next), inner_w, gap)
-                    }
-                    Breakpoint::Narrow => {
-                        next.clamp(Geometry::DRAWER_MIN_W_MED, Geometry::DRAWER_MAX_W)
-                    }
-                };
-                self.state.panel_sizes.drawer_width = Some(clamped);
-            }
-            PanelResizeKind::TimelineHeight => {
-                let clamped = match Geometry::breakpoint_for_width(viewport_w) {
-                    Breakpoint::Wide => {
-                        let default_h = Geometry::timeline_height_for_window(viewport_h);
-                        Geometry::clamp_timeline_height(
-                            Some(next),
-                            viewport_h,
-                            inner_h,
-                            gap,
-                            Geometry::STAGE_MIN_H_WIDE,
-                            default_h,
-                        )
-                    }
-                    Breakpoint::Medium => {
-                        let default_h =
-                            Geometry::timeline_height_for_window(viewport_h).min(inner_h * 0.34);
-                        let min_stage = if viewport_w < 820.0
-                            && self.state.drawer_open
-                            && (!self.state.drawer_idle_rail || self.state.drawer_pinned)
-                        {
-                            180.0 + Geometry::STACKED_DRAWER_MIN_H + gap
-                        } else {
-                            Geometry::STAGE_MIN_H_MED
-                        };
-                        Geometry::clamp_timeline_height(
-                            Some(next),
-                            viewport_h,
-                            inner_h,
-                            gap,
-                            min_stage,
-                            default_h,
-                        )
-                    }
-                    Breakpoint::Narrow => {
-                        let default_h = Geometry::timeline_height_for_window(viewport_h).min(240.0);
-                        Geometry::clamp_timeline_height(
-                            Some(next),
-                            viewport_h,
-                            body_h,
-                            10.0,
-                            160.0,
-                            default_h,
-                        )
-                    }
-                };
-                self.state.panel_sizes.timeline_height = Some(clamped);
-            }
-            PanelResizeKind::StackedDrawerHeight => {
-                let default_h = if viewport_w < Geometry::BREAKPOINT_MEDIUM {
-                    340.0
-                } else {
-                    (inner_h * 0.42).clamp(240.0, 290.0)
-                };
-                let scrollable = viewport_w < Geometry::BREAKPOINT_MEDIUM;
-                let timeline_h = if self.state.timeline_open {
-                    Geometry::clamp_timeline_height(
-                        self.state.panel_sizes.timeline_height,
-                        viewport_h,
-                        if scrollable { body_h } else { inner_h },
-                        if scrollable { 10.0 } else { gap },
-                        if scrollable {
-                            160.0
-                        } else {
-                            Geometry::STAGE_MIN_H_MED
-                        },
-                        Geometry::timeline_height_for_window(viewport_h).min(if scrollable {
-                            240.0
-                        } else {
-                            inner_h * 0.34
-                        }),
-                    )
-                } else {
-                    SHOT_STRIP_TOTAL_H
-                };
-                let clamped = Geometry::clamp_stacked_drawer_height(
-                    Some(next),
-                    if scrollable { body_h } else { inner_h },
-                    timeline_h,
-                    if scrollable { 20.0 } else { gap * 2.0 },
-                    default_h,
-                    scrollable,
-                );
-                self.state.panel_sizes.stacked_drawer_height = Some(clamped);
-            }
-            PanelResizeKind::TimelineLabelWidth => {
-                let available_w = self.last_timeline_w.max(200.0);
-                let default_w = if available_w < 620.0 { 68.0 } else { 84.0 };
-                let clamped =
-                    Geometry::clamp_timeline_label_width(Some(next), available_w, default_w);
-                self.state.panel_sizes.timeline_label_width = Some(clamped);
-            }
-        }
-    }
-
-    fn render_panel_splitter(
-        &self,
-        id: &'static str,
-        kind: PanelResizeKind,
-        start_size: f32,
-        vertical: bool,
-        theme: &KinoTheme,
-        cx: &Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
-        let active = self.active_resize.is_some_and(|r| r.kind == kind);
-        let cursor = if vertical {
-            gpui::CursorStyle::ResizeLeftRight
-        } else {
-            gpui::CursorStyle::ResizeUpDown
-        };
-        let line = if vertical {
-            div().w(px(2.0)).h_full()
-        } else {
-            div().h(px(2.0)).w_full()
-        }
-        .bg(if active {
-            theme.accent.opacity(0.8)
-        } else {
-            theme.fg1.opacity(0.35)
-        })
-        .opacity(if active { 1.0 } else { 0.0 })
-        .group_hover(id, |s| s.opacity(1.0));
-
-        div()
-            .id(id)
-            .group(id)
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor(cursor)
-            .on_mouse_down(
-                gpui::MouseButton::Left,
-                cx.listener(move |view, event: &gpui::MouseDownEvent, _window, cx| {
-                    if event.click_count == 2 {
-                        view.reset_panel_size(kind, cx);
-                    } else {
-                        let start_pointer = if vertical {
-                            f32::from(event.position.x)
-                        } else {
-                            f32::from(event.position.y)
-                        };
-                        view.active_resize = Some(ActiveResize {
-                            kind,
-                            start_pointer,
-                            start_size,
-                        });
-                    }
-                    cx.stop_propagation();
-                    cx.notify();
-                }),
-            )
-            .on_drag(
-                PanelResizeDrag {
-                    kind,
-                    start_pointer: 0.0,
-                    start_size: 0.0,
-                },
-                |_, _, _, cx| cx.new(|_| gpui::Empty),
-            )
-            .child(line)
     }
 
     fn set_new_video_popover(&mut self, pop: NewVideoPopover) {
@@ -969,43 +964,9 @@ impl KinoWorkspaceView {
         self.state.new_video_popover = pop;
         self.new_video_popover_anim.animate_popover(
             pop != NewVideoPopover::None,
-            Instant::now(),
+            crate::motion::now(),
             self.state.settings.reduce_motion,
         );
-    }
-
-    fn enter_new_video(&mut self, cx: &mut Context<Self>) {
-        if self.state.settings.stage_mode == StageBackgroundMode::Rotate {
-            let themes = kino_schema::builtin_stage_themes();
-            if let Some(next_theme) = kino_schema::next_stage_edition(
-                &themes,
-                &self.state.settings.stage_theme_id,
-                &self.state.settings.disabled_stages,
-                &self.state.settings.unlocked_stages,
-                self.state.settings.easter_eggs,
-            ) {
-                self.state.settings.stage_theme_id = next_theme.id;
-            }
-        }
-        self.state.screen = AppScreen::YourVideo;
-        self.state.stage_mode = StageMode::NewVideo;
-        self.state.home_vault_open = false;
-        self.state.redo_popover_open = false;
-        self.vault_anim
-            .animate_vault(false, Instant::now(), self.state.settings.reduce_motion);
-        self.redo_popover_anim.animate_popover(
-            false,
-            Instant::now(),
-            self.state.settings.reduce_motion,
-        );
-        self.set_new_video_popover(NewVideoPopover::None);
-        self.state.drawer_open = false;
-        self.state.timeline_open = false;
-        self.auto_timeline_applied = false;
-        self.timeline_user_toggled = false;
-        self.state.playing = false;
-        self.sync_playback_loop(cx);
-        self.sync_ambient_player(cx);
     }
 
     /// Puts this background on Home. While kino keeps one background, this becomes the kept one:
@@ -1054,9 +1015,9 @@ impl KinoWorkspaceView {
         .detach();
     }
 
-    fn add_files(&mut self, paths: Vec<PathBuf>, use_now: bool) {
+    fn add_files(&mut self, paths: Vec<PathBuf>, wanted: FilesFor) {
         if let Some(bridge) = &self.live_bridge {
-            bridge.import_files(paths, use_now);
+            bridge.import_files(paths, wanted);
             self.state.status_flash = Some("Adding files.".to_string());
         }
     }
@@ -1093,7 +1054,7 @@ impl KinoWorkspaceView {
                 && !paths.is_empty()
             {
                 let _ = weak.update(cx, |this, cx| {
-                    this.add_files(paths, false);
+                    this.add_files(paths, FilesFor::Media);
                     cx.notify();
                 });
             }
@@ -1124,44 +1085,53 @@ impl KinoWorkspaceView {
         .detach();
     }
 
-    /// Posts the system notifications a sync brings and starts the quiet timer when an agent
-    /// stopped (`crate::notices`). The permission is read from macOS here, a cheap cached value.
-    fn tell_notices(&mut self, cx: &mut Context<Self>) {
-        self.state.settings.notify_permission = crate::state::NotifyState::from_platform(
-            kino_platform::notify::notification_permission(),
-        );
-        for notice in self.notices.observe(&self.state, std::time::Instant::now()) {
-            kino_platform::notify::post_notification(notice.kind, &notice.title, &notice.body);
+    /// Answers the question on the stage and leaves it. The answer names that question, so one
+    /// that was answered or replaced meanwhile is refused instead of landing on another. The
+    /// fields mean what they mean in `UiCommand::AnswerDecision`; `flash` shows only when there
+    /// was a question to answer.
+    fn answer_open_decision(
+        &mut self,
+        choice_index: Option<usize>,
+        approved: Option<bool>,
+        note: Option<String>,
+        flash: String,
+    ) {
+        self.send_answer(choice_index, approved, false, note, flash);
+    }
+
+    /// `answer_open_decision`, where `always` also allows every later approval of this kind.
+    fn send_answer(
+        &mut self,
+        choice_index: Option<usize>,
+        approved: Option<bool>,
+        always: bool,
+        note: Option<String>,
+        flash: String,
+    ) {
+        self.state.stage_mode = StageMode::Live;
+        if let Some(decision) = self.state.decision.take() {
+            self.state.status_flash = Some(flash);
+            self.send_bridge_cmd(UiCommand::AnswerDecision {
+                target: decision.target,
+                kind: decision.kind,
+                choice_index,
+                approved,
+                always,
+                note,
+            });
         }
-        if !self.state.settings.notify_quiet
-            || !self.notices.quiet_pending()
-            || self.quiet_task.is_some()
+    }
+
+    /// Opens a project the person asked for outside the window (a notification).
+    pub fn open_project_by_id(&mut self, project_id: String, cx: &mut Context<Self>) {
+        if self.state.project.id == project_id
+            && self.state.screen == AppScreen::YourVideo
+            && self.state.stage_mode != StageMode::NewVideo
         {
             return;
         }
-        self.quiet_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(crate::notices::QUIET_AFTER)
-                .await;
-            let _ = this.update(cx, |view, cx| {
-                view.quiet_task = None;
-                let due = view
-                    .notices
-                    .due_quiet(&view.state, std::time::Instant::now());
-                if view.state.settings.notify_quiet && !view.window_active {
-                    for notice in due {
-                        kino_platform::notify::post_notification(
-                            notice.kind,
-                            &notice.title,
-                            &notice.body,
-                        );
-                    }
-                }
-                if view.notices.quiet_pending() {
-                    view.tell_notices(cx);
-                }
-            });
-        }));
+        self.handle_projects_event(ProjectsEvent::OpenProject(project_id), cx);
+        cx.notify();
     }
 
     /// Opens the macOS permissions flow on launch when core permissions are missing and the user
@@ -1535,6 +1505,15 @@ impl KinoWorkspaceView {
         .detach();
     }
 
+    /// Opens the chat with `text` in its box, ready to edit.
+    fn show_draft(&mut self, text: String) {
+        self.chat_draft = text;
+        self.state.drawer_open = true;
+        self.state.drawer_tab = DrawerTab::Chat;
+        self.active_field = ActiveTextField::ChatComposer;
+        self.pending_focus_window = true;
+    }
+
     fn drain_live_events(&mut self, cx: &mut Context<Self>) {
         let events = match &self.live_bridge {
             Some(bridge) => bridge.drain_events(),
@@ -1552,8 +1531,7 @@ impl KinoWorkspaceView {
                     state_patch
                         .apply_keeping_newer_settings(&mut self.state, self.settings_rev.get());
                     if self.state.project.id != prev_project_id {
-                        self.auto_timeline_applied = false;
-                        self.timeline_user_toggled = false;
+                        self.start_over_for(&self.state.project.id.clone());
                     }
                     keep_launch_theme(&mut self.state, self.launch_theme, self.settings_rev.get());
                     if self.state.settings.theme_mode != prev_theme {
@@ -1561,7 +1539,13 @@ impl KinoWorkspaceView {
                     }
                     let needs_count = u32::try_from(self.state.needs_items.len()).unwrap_or(999);
                     kino_platform::set_dock_badge((needs_count > 0).then_some(needs_count));
-                    self.tell_notices(cx);
+                    kino_platform::set_dock_icon(self.state.settings.app_icon);
+                    // The permission as macOS last said, a cheap kept value. The notifications
+                    // themselves come from the bridge, which also runs with no window open.
+                    self.state.settings.notify_permission =
+                        crate::state::NotifyState::from_platform(
+                            kino_platform::notify::notification_permission(),
+                        );
                     if let Some(doc) = active_document {
                         self.set_active_document(doc);
                     }
@@ -1570,6 +1554,12 @@ impl KinoWorkspaceView {
                         self.project_active_scene();
                     }
                     self.follow_agent_save();
+                    let recorded = &self.state.recorder_snapshot;
+                    if self.use_recording && !recorded.active && recorded.last_saved_name.is_some()
+                    {
+                        self.use_recording = false;
+                        self.use_last_recording();
+                    }
                     crate::turn_review::refresh_marks(&mut self.state);
                     self.sync_ambient_player(cx);
                     self.sync_playback_loop(cx);
@@ -1578,17 +1568,22 @@ impl KinoWorkspaceView {
                 LiveEvent::StatusFlash(msg) => {
                     self.state.status_flash = Some(msg);
                 }
-                LiveEvent::RestoreDraft(text) => {
-                    self.chat_draft = text;
-                    self.state.drawer_open = true;
-                    self.state.drawer_idle_rail = false;
-                    self.state.drawer_tab = DrawerTab::Chat;
-                    self.active_field = ActiveTextField::ChatComposer;
-                    self.pending_focus_window = true;
+                LiveEvent::NoteFiles { project_id, files } => {
+                    self.show_note_files(&project_id, files);
                 }
-                LiveEvent::SoundPeaks { src, peaks } => {
+                LiveEvent::RestoreDraft(text) => self.show_draft(text),
+                LiveEvent::MessageBack(text) => {
+                    // What was typed since stays, below it.
+                    let typed = self.chat_draft.trim();
+                    self.show_draft(if typed.is_empty() {
+                        text
+                    } else {
+                        format!("{text}\n{typed}")
+                    });
+                }
+                LiveEvent::SoundPeaks { src, peaks, beats } => {
                     self.sound_peaks_job = false;
-                    self.sound_peaks.put(src, peaks);
+                    self.sound_peaks.put(src, peaks, beats, self.document_count);
                     self.sound_peaks_answers += 1;
                 }
                 LiveEvent::ListPoster {
@@ -1601,14 +1596,21 @@ impl KinoWorkspaceView {
                         cx.drop_image(image, None);
                     }
                 }
-                LiveEvent::RenderProgress(render) => {
-                    self.state.voice.active_render = Some(render);
-                }
-                LiveEvent::RenderFinished { path: _, message } => {
-                    self.state.voice.active_render = None;
-                    self.state.status_flash = Some(message);
-                }
-                LiveEvent::RenderDone(card) => self.show_render_done(card, cx),
+                // The next draw collects the pictures (`request_shot_pictures`).
+                LiveEvent::ShotPictures => {}
+                LiveEvent::RenderProgress(render) => self.take_render(render),
+                LiveEvent::RenderFrames {
+                    project_id,
+                    job_id,
+                    done,
+                    total,
+                    secs_left,
+                } => self.take_render_frames(&project_id, &job_id, done, total, secs_left),
+                LiveEvent::RenderEnded {
+                    project_id,
+                    job_id,
+                    outcome,
+                } => self.take_render_end(&project_id, &job_id, outcome, cx),
                 LiveEvent::ErrorFlash(msg) => {
                     self.state.status_flash = Some(msg);
                 }
@@ -1669,11 +1671,11 @@ impl KinoWorkspaceView {
     fn start_stage(&mut self, library: MediaLibrary, cx: &mut Context<Self>) {
         let (painter, mut frames) = StagePainter::start(library);
         self.painter = Some(painter);
-        self.last_ask = None;
+        self.shown.last_ask = None;
         self.frame_task = Some(cx.spawn(async move |weak, cx| {
             while let Some(frame) = frames.recv().await {
                 let alive = weak.update(cx, |this, cx| {
-                    this.take_stage_frame(frame, cx);
+                    this.take_stage_frame(frame);
                     cx.notify();
                 });
                 if alive.is_err() {
@@ -1683,18 +1685,16 @@ impl KinoWorkspaceView {
         }));
     }
 
-    fn take_stage_frame(&mut self, frame: StageFrame, cx: &mut Context<Self>) {
+    fn take_stage_frame(&mut self, frame: StageFrame) {
         match frame {
             StageFrame::Drawn { image, project_id } => {
-                let shown = self.active_document.as_ref().map(|doc| doc.id.as_str());
-                if shown == Some(project_id.as_str()) {
-                    self.retired_images.extend(self.video_image.replace(image));
-                }
-                // Each picture takes graphics memory until it is given back.
-                for old in self.retired_images.drain(..) {
-                    cx.drop_image(old, None);
+                let shown = self.shown.document.as_ref().map(|doc| doc.id.as_str());
+                if shown == Some(project_id.as_str()) && !self.choice_on_stage() {
+                    self.film_is_back();
+                    self.shown.picture = Some(image);
                 }
             }
+            StageFrame::ShotPictureKept => {}
             StageFrame::Problem(problem) => self.state.status_flash = Some(problem),
         }
     }
@@ -1708,29 +1708,45 @@ impl KinoWorkspaceView {
         }
     }
 
+    /// Forgets everything about the video on screen, for the video `id` ("" for one still to be
+    /// made). Its document and frame stay when they are already that video's: the stage never
+    /// shows the last video's frame for this one.
+    fn start_over_for(&mut self, id: &str) {
+        let old = std::mem::take(&mut self.shown);
+        if old.document.as_ref().is_none_or(|doc| doc.id == id) {
+            self.shown = ShownVideo {
+                document: old.document,
+                picture: old.picture,
+                last_ask: old.last_ask,
+                ..ShownVideo::default()
+            };
+        }
+    }
+
     /// The document the stage shows. The same document again changes nothing.
     pub fn set_active_document(&mut self, doc: Document) {
-        if self.active_document.as_deref() == Some(&doc) {
+        if self.shown.document.as_deref() == Some(&doc) {
             return;
         }
         if self
-            .active_document
+            .shown
+            .document
             .as_ref()
             .is_none_or(|old| old.id != doc.id)
         {
-            self.retired_images.extend(self.video_image.take());
+            self.shown.picture = None;
         }
-        self.active_document = Some(Arc::new(doc));
+        self.shown.document = Some(Arc::new(doc));
         self.document_count += 1;
     }
 
     /// Asks for the frame at the playhead, at the size the stage shows it, unless it is the one
     /// asked for last. Called on every draw of the window, so nothing else has to remember to.
     fn refresh_preview_frame(&mut self) {
-        if self.active_resize.is_some() {
+        if self.active_resize.is_some() || self.choice_on_stage() || self.films_here() {
             return;
         }
-        let Some(document) = self.active_document.clone() else {
+        let Some(document) = self.shown.document.clone() else {
             return;
         };
         let shown_height = self.stage_frame_size.get().1 * self.stage_scale;
@@ -1765,16 +1781,21 @@ impl KinoWorkspaceView {
             full_quality,
         );
         let ask = (self.document_count, frame as u64, size);
-        if self.last_ask == Some(ask) {
+        if self.shown.last_ask == Some(ask) {
             return;
         }
-        self.last_ask = Some(ask);
+        self.shown.last_ask = Some(ask);
+        let time_secs = frame / fps;
+        let shot_picture = crate::shot_pictures::with_pictures(|pictures| {
+            pictures.free_picture(&document, scene_index, time_secs)
+        });
         painter.ask(FrameAsk {
-            time_secs: frame / fps,
+            time_secs,
             document,
             shown_height,
             scene_index,
             full_quality,
+            shot_picture,
         });
     }
 
@@ -1811,7 +1832,7 @@ impl KinoWorkspaceView {
     /// active scene of the shown document.
     fn project_active_scene(&mut self) {
         let index = self.state.active_scene_index;
-        if let Some(doc) = self.active_document.clone()
+        if let Some(doc) = self.shown.document.clone()
             && index < doc.scenes.len()
         {
             self.state.layers = crate::live_bridge::timeline_layers_for_scene(&doc, index);
@@ -1841,7 +1862,7 @@ impl KinoWorkspaceView {
 
     /// Follow mode: takes the stage to the scene, time and layer of the agent's newest save.
     fn follow_agent_save(&mut self) {
-        let Some(doc) = self.active_document.clone() else {
+        let Some(doc) = self.shown.document.clone() else {
             return;
         };
         let Some(target) = crate::turn_review::follow_move(&mut self.state, &doc) else {
@@ -1929,7 +1950,7 @@ impl KinoWorkspaceView {
             self.state.playhead_secs,
             self.state.project.duration_secs,
             self.state.project.rev,
-            Instant::now(),
+            crate::motion::now(),
         ) {
             self.send_bridge_cmd(UiCommand::LogViewing {
                 project_id,
@@ -1967,45 +1988,13 @@ impl KinoWorkspaceView {
         }
     }
 
-    /// Open or Show in Finder on the done card; the card goes away.
-    fn use_done_render(
-        &mut self,
-        open: fn(&std::path::Path) -> Result<(), kino_platform::PlatformError>,
-    ) {
-        if let Some(card) = self.state.render_done.take()
-            && let Err(e) = open(std::path::Path::new(&card.path))
+    /// Shows the saved film's file in Finder.
+    fn reveal_done_render(&mut self) {
+        if let Some(card) = &self.state.render_done
+            && let Err(e) = kino_platform::reveal_in_finder(std::path::Path::new(&card.path))
         {
-            self.state.status_flash = Some(format!("Could not open the render: {e}"));
+            self.state.status_flash = Some(format!("Could not find the film: {e}"));
         }
-    }
-
-    /// The card of a finished render: opens the file when "Open when done" was ticked, and puts
-    /// itself away after 12 s.
-    fn show_render_done(&mut self, card: crate::state::RenderDoneCard, cx: &mut Context<Self>) {
-        if std::mem::take(&mut self.state.render_open_when_done)
-            && let Err(e) = kino_platform::open_file(std::path::Path::new(&card.path))
-        {
-            self.state.status_flash = Some(format!("Could not open the render: {e}"));
-        }
-        let path = card.path.clone();
-        self.state.render_done = Some(card);
-        cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_secs(12))
-                .await;
-            let _ = this.update(cx, |view, cx| {
-                if view
-                    .state
-                    .render_done
-                    .as_ref()
-                    .is_some_and(|c| c.path == path)
-                {
-                    view.state.render_done = None;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
     }
 
     /// The playhead's next place while the video plays. The sound's clock leads when there is
@@ -2057,6 +2046,9 @@ impl KinoWorkspaceView {
             self.end_playback();
             return;
         }
+        if self.state.playing && self.state.opened_on_picture {
+            self.move_playhead(0.0);
+        }
         self.tell_now_playing();
         if self.state.playing && !self.viewing.running() {
             self.viewing_play();
@@ -2066,20 +2058,20 @@ impl KinoWorkspaceView {
         }
 
         let task = cx.spawn(async move |weak, cx| {
-            let mut last = Instant::now();
+            let mut last = crate::motion::now();
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(16))
                     .await;
-                let dt = last.elapsed().as_secs_f64().clamp(0.001, 0.1);
-                last = Instant::now();
+                let dt = crate::motion::since(last).as_secs_f64().clamp(0.001, 0.1);
+                last = crate::motion::now();
 
                 let keep_running = weak
                     .update(cx, |this, cx| {
                         let ref_active = this.state.stage_mode == StageMode::Reference
                             && this.state.reference.as_ref().is_some_and(|r| r.playing);
                         // Another screen covers the video: it must not sound on behind it.
-                        this.state.playing &= this.video_on_screen();
+                        this.state.playing &= this.video_on_screen() && !this.films_here();
                         if !this.state.playing && !ref_active {
                             this.end_playback();
                             return false;
@@ -2094,7 +2086,7 @@ impl KinoWorkspaceView {
                             let next = this.next_playhead(dt);
                             if next < dur - 1e-3 {
                                 this.state.playhead_secs = next;
-                            } else if this.loop_playback {
+                            } else if this.loop_playback && this.state.render_done.is_none() {
                                 // The loop wrapping is not a seek: the viewing log sees it as a wrap.
                                 this.move_playhead(0.0);
                             } else {
@@ -2122,16 +2114,19 @@ impl KinoWorkspaceView {
     }
 
     /// Starts or drops the zero-copy macOS `AmbientLoopPlayer` (`AVPlayerLooper` -> GPUI
-    /// `surface()`) so it runs ONLY on `NewVideo` when Reduce Motion is off.
-    fn sync_ambient_player(&mut self, cx: &mut Context<Self>) {
-        let should_play = self.live_ambient_enabled
+    /// `surface()`) so it runs ONLY on `NewVideo`, in the front window, when Reduce Motion is off.
+    fn ambient_plays(&self) -> bool {
+        self.live_ambient_enabled
+            && self.window_active
             && self.state.screen == AppScreen::YourVideo
             && self.state.stage_mode == StageMode::NewVideo
             && !self.state.settings.reduce_motion
             && self.state.settings.stage_motion == StageMotionMode::Ambient
-            && self.state.settings.stage_mode != StageBackgroundMode::Plain;
+            && self.state.settings.stage_mode != StageBackgroundMode::Plain
+    }
 
-        if !should_play {
+    fn sync_ambient_player(&mut self, cx: &mut Context<Self>) {
+        if !self.ambient_plays() {
             self.ambient_player = None;
             self.ambient_theme_id = None;
             self.ambient_task = None;
@@ -2165,13 +2160,7 @@ impl KinoWorkspaceView {
                             .await;
                         let keep_running = weak
                             .update(cx, |this, cx| {
-                                let active = this.live_ambient_enabled
-                                    && this.state.screen == AppScreen::YourVideo
-                                    && this.state.stage_mode == StageMode::NewVideo
-                                    && !this.state.settings.reduce_motion
-                                    && this.state.settings.stage_motion == StageMotionMode::Ambient
-                                    && this.state.settings.stage_mode != StageBackgroundMode::Plain;
-                                if !active {
+                                if !this.ambient_plays() {
                                     this.ambient_player = None;
                                     this.ambient_theme_id = None;
                                     this.ambient_task = None;
@@ -2203,32 +2192,13 @@ impl KinoWorkspaceView {
         }
     }
 
-    fn current_ambient_surface(&self) -> Option<AnyElement> {
-        #[cfg(target_os = "macos")]
-        {
-            if self.state.settings.reduce_motion
-                || self.state.settings.stage_motion == StageMotionMode::Still
-                || self.state.settings.stage_mode == StageBackgroundMode::Plain
-            {
-                return None;
-            }
-            self.ambient_player
-                .as_ref()
-                .and_then(|p| p.surface_element(ObjectFit::Cover))
-                .map(|surface| surface.size_full().into_any_element())
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            None
-        }
-    }
-
     /// Returns the resolved `KinoTheme` for the current state.
     pub fn theme(&self) -> KinoTheme {
         KinoTheme::for_mode(
             self.state.settings.theme_mode,
             self.state.settings.reduce_transparency,
         )
+        .with_contrast(self.state.settings.increase_contrast)
     }
 
     fn focus_text_field(
@@ -2284,15 +2254,16 @@ impl KinoWorkspaceView {
 
             // Global single-key workspace shortcuts (when no text field is focused).
             let mods = &event.keystroke.modifiers;
-            let video = self.video_on_screen();
+            let films = self.films_here();
+            let video = self.video_on_screen() && !films;
             if video && (mods.platform || mods.control) && !mods.alt {
                 let k = event.keystroke.key.as_str();
                 let handled = match (k, mods.shift) {
-                    ("d", false) if self.timeline_selection_active => {
+                    ("d", false) if self.shown.timeline.selection_active => {
                         self.handle_timeline_event(TimelineEvent::DuplicateSelected, cx);
                         true
                     }
-                    ("b", false) if self.timeline_selection_active => {
+                    ("b", false) if self.shown.timeline.selection_active => {
                         self.handle_timeline_event(TimelineEvent::SplitSelected, cx);
                         true
                     }
@@ -2313,15 +2284,38 @@ impl KinoWorkspaceView {
                     } else {
                         window.focus_next(cx);
                     }
+                    self.wake_film_bar(cx);
                     cx.stop_propagation();
                     cx.notify();
                     return;
                 }
+                if k == "enter"
+                    && self.focus_handle.is_focused(window)
+                    && self.key_on_project_row(k, cx)
+                {
+                    cx.stop_propagation();
+                    return;
+                }
                 let handled = match (k, mods.shift) {
                     // Every key but "1" (back to the video) acts on the video, so it does
-                    // nothing on Home, Settings or the videos screen.
+                    // nothing on Home or Settings.
+                    // While kino films, the ones about the agent and its question still work.
+                    ("x" | "h" | "/", false) if films => self.agent_key(k, cx),
+                    ("a" | "d", _) | ("y", false) if films && self.state.decision.is_some() => {
+                        self.handle_stage_event(
+                            match k {
+                                "d" => StageEvent::RejectDecision,
+                                _ => StageEvent::ApproveDecision { with_note: false },
+                            },
+                            cx,
+                        );
+                        true
+                    }
                     (key, _) if !video && key != "1" => false,
-                    ("backspace", false) | ("delete", false) if self.timeline_selection_active => {
+                    ("x" | "h" | "/", false) => self.agent_key(k, cx),
+                    ("backspace", false) | ("delete", false)
+                        if self.shown.timeline.selection_active =>
+                    {
                         self.handle_timeline_event(TimelineEvent::DeleteSelected, cx);
                         true
                     }
@@ -2331,26 +2325,9 @@ impl KinoWorkspaceView {
                         self.seek_to(0.0);
                         true
                     }
-                    ("x", false) => {
-                        if self.state.voice.active_render.is_some() {
-                            self.handle_stage_event(StageEvent::CancelRender, cx);
-                        } else {
-                            self.state.voice.working = false;
-                            self.state.voice.headline = "Stopped.".to_string();
-                            self.send_bridge_cmd(UiCommand::StopAgent);
-                        }
-                        true
-                    }
-                    ("h", false) => {
-                        self.state.held = !self.state.held;
-                        self.send_bridge_cmd(UiCommand::ToggleHold {
-                            held: self.state.held,
-                        });
-                        true
-                    }
                     ("s", false) => {
                         let t = self.state.playhead_secs;
-                        let can_split = self.timeline_selection_active
+                        let can_split = self.shown.timeline.selection_active
                             && self.state.layers.iter().any(|l| {
                                 l.selected && t > l.start_secs + 0.05 && t < l.end_secs - 0.05
                             });
@@ -2370,9 +2347,7 @@ impl KinoWorkspaceView {
                         true
                     }
                     ("1", false) => {
-                        self.state.overlay = OverlayState::None;
-                        self.state.screen = AppScreen::YourVideo;
-                        self.sync_ambient_player(cx);
+                        self.go_your_video(cx);
                         true
                     }
                     ("t", false) => {
@@ -2474,11 +2449,11 @@ impl KinoWorkspaceView {
                         true
                     }
                     ("<", _) => {
-                        self.timeline_zoom = (self.timeline_zoom / 1.5).clamp(1.0, 32.0);
+                        self.zoom_timeline(1.0 / 1.5);
                         true
                     }
                     (">", _) => {
-                        self.timeline_zoom = (self.timeline_zoom * 1.5).clamp(1.0, 32.0);
+                        self.zoom_timeline(1.5);
                         true
                     }
                     ("+", _) | ("=", false) => {
@@ -2489,15 +2464,8 @@ impl KinoWorkspaceView {
                         self.state.stage_maximized = false;
                         true
                     }
-                    ("/", false) => {
-                        self.state.drawer_tab = DrawerTab::Activity;
-                        self.state.drawer_open = true;
-                        self.state.stage_maximized = false;
-                        self.active_field = ActiveTextField::ActivityFilter;
-                        true
-                    }
                     ("m", false)
-                        if self.timeline_selection_active
+                        if self.shown.timeline.selection_active
                             && self.state.layers.iter().any(|l| l.selected) =>
                     {
                         self.handle_timeline_event(TimelineEvent::ToggleMuteSelected, cx);
@@ -2540,6 +2508,13 @@ impl KinoWorkspaceView {
             return;
         }
 
+        if self.active_field == ActiveTextField::NewVideoPrompt
+            && self.home_box_key(event, window, cx)
+        {
+            cx.notify();
+            return;
+        }
+
         let is_paste = (event.keystroke.modifiers.platform || event.keystroke.modifiers.control)
             && event.keystroke.key.eq_ignore_ascii_case("v");
         let clipboard = if is_paste {
@@ -2558,7 +2533,18 @@ impl KinoWorkspaceView {
                 clipboard.as_deref(),
             ),
             ActiveTextField::ChatComposer => {
-                apply_key_down(field, &mut self.chat_draft, event, clipboard.as_deref())
+                if !event.keystroke.modifiers.modified()
+                    && self.slash_key(event.keystroke.key.as_str(), cx)
+                {
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
+                let res = apply_key_down(field, &mut self.chat_draft, event, clipboard.as_deref());
+                if matches!(res, TextKeyOutcome::Changed) {
+                    self.note_words_changed();
+                }
+                res
             }
             ActiveTextField::PaletteQuery => {
                 if let OverlayState::Palette { query } = &mut self.state.overlay {
@@ -2575,7 +2561,12 @@ impl KinoWorkspaceView {
                 let mods = &event.keystroke.modifiers;
                 if !mods.modified() {
                     let viewport = window.viewport_size();
-                    let columns = browser_columns((viewport.width.into(), viewport.height.into()));
+                    let viewport = (viewport.width.into(), viewport.height.into());
+                    let columns = if self.state.stage_mode == StageMode::NewVideo {
+                        crate::home_tools::columns(viewport)
+                    } else {
+                        browser_columns(viewport)
+                    };
                     let count = matching_tools(&self.state.tool_query).len();
                     let key = event.keystroke.key.as_str();
                     if let Some(at) = move_cursor(self.tool_cursor, key, count, columns) {
@@ -2644,12 +2635,6 @@ impl KinoWorkspaceView {
             ActiveTextField::ActivityFilter => apply_key_down(
                 field,
                 &mut self.state.activity_filter,
-                event,
-                clipboard.as_deref(),
-            ),
-            ActiveTextField::RecorderMark => apply_key_down(
-                field,
-                &mut self.state.recorder_mark_draft,
                 event,
                 clipboard.as_deref(),
             ),
@@ -2790,24 +2775,17 @@ impl KinoWorkspaceView {
                 self.create_share_link(role, label);
             }
             ActiveTextField::ShotNote => {
-                let note = std::mem::take(&mut self.shot_note_draft);
-                self.active_field = ActiveTextField::None;
-                let trimmed = note.trim();
-                if !trimmed.is_empty() {
-                    if let Some(shot) = self.state.storyboard.iter_mut().find(|s| s.selected) {
-                        shot.note = Some(trimmed.to_string());
-                        self.state.status_flash =
-                            Some(format!("Saved note on shot {}.", shot.index));
-                    }
-                    self.send_bridge_cmd(UiCommand::SendChat {
-                        text: trimmed.to_string(),
-                        frame_time: Some(self.state.playhead_secs),
-                    });
-                }
+                let shot = self.state.storyboard.iter().position(|s| s.selected);
+                self.send_shot_note(shot);
             }
             ActiveTextField::DecisionNote => {
                 self.active_field = ActiveTextField::None;
-                self.handle_stage_event(StageEvent::ApproveDecision { with_note: true }, cx);
+                // Only a checkpoint has this note box. An approval that took the checkpoint's place
+                // while the person typed is never answered by Enter.
+                let decision = self.state.decision.as_ref();
+                if decision.is_some_and(|d| d.kind == DecisionKind::Stop) {
+                    self.handle_stage_event(StageEvent::ApproveDecision { with_note: true }, cx);
+                }
             }
             ActiveTextField::SettingsPackPath => {
                 let path = self.pack_path_draft.trim().to_string();
@@ -2820,18 +2798,11 @@ impl KinoWorkspaceView {
                 self.active_field = ActiveTextField::None;
                 self.send_settings_sync();
             }
-            ActiveTextField::RecorderMark => {
-                let label = std::mem::take(&mut self.state.recorder_mark_draft);
-                self.active_field = ActiveTextField::None;
-                if !label.trim().is_empty() {
-                    self.send_bridge_cmd(UiCommand::MarkRecording { label });
-                }
-            }
         }
     }
 
     fn submit_new_video(&mut self, cx: &mut Context<Self>) {
-        let prompt = self.state.new_video_prompt.trim().to_string();
+        let mut prompt = self.state.new_video_prompt.trim().to_string();
         if prompt.is_empty() && self.state.new_video_attachments.is_empty() {
             self.active_field = ActiveTextField::NewVideoPrompt;
             self.pending_focus_window = true;
@@ -2841,56 +2812,38 @@ impl KinoWorkspaceView {
         if self.engine_off() {
             return;
         }
-        // The new video grows out of the prompt box over a still copy of Home, and the prompt
-        // rises into the Notes panel as its first note.
-        if !self.state.settings.reduce_motion {
-            let mut home = self.state.clone();
-            home.new_video_prompt.clear();
-            self.page_grow_left = Some(Box::new(home));
-            self.page_grow_pending = Some(PageGrowFrom::Place(HOME_PROMPT_PLACE.to_string()));
-            self.page_grow_note = (!prompt.is_empty()).then(|| prompt.clone());
-        }
+        // The prompt flies from its box into the side panel, where it is the first thing said.
+        self.page_opening = Some(Opening::New(prompt.clone()));
         let aspect_label = format!(
             "{} {}",
             self.state.new_video_aspect, self.state.new_video_resolution
         );
         self.state.new_video_format = aspect_label.clone();
         let fps = self.state.new_video_fps;
-        let starter = self.selected_starter.take();
-        self.state.new_video_selected_starter = None;
+        self.close_tools(false);
+        // The picked tools go under the words, so the project is named after the words.
+        let tools = message_with_tools(&std::mem::take(&mut self.state.chat_tools), "");
+        if !tools.is_empty() {
+            prompt = format!("{prompt}\n\n{tools}").trim().to_string();
+        }
         let attachments = std::mem::take(&mut self.state.new_video_attachments);
         self.set_new_video_popover(NewVideoPopover::None);
 
         self.state.screen = AppScreen::YourVideo;
         self.state.stage_mode = StageMode::Live;
         self.state.drawer_open = true;
-        self.state.drawer_idle_rail = false;
         self.state.drawer_tab = DrawerTab::Chat;
-        // Clear any leftover state from the previously open video immediately so the new project
-        // opens clean and responsive before the bridge sync arrives.
-        self.state.chat_messages.clear();
-        self.state.queued_messages.clear();
-        self.state.live_steps.clear();
-        self.state.plan_progress = None;
-        self.state.plan_steps.clear();
-        self.state.layers.clear();
-        self.state.media.clear();
-        self.state.storyboard.clear();
-        self.state.lanes = Default::default();
-        self.state.studying = crate::state::StudyingView::default();
+        // The last video leaves at once: the new one's first sync takes a moment.
+        self.start_over_for("");
+        self.state.video = OpenVideo::empty();
+        self.state.project.duration_secs = 1.0;
         self.state.scenes = vec![crate::state::SceneSummary {
             id: "scene-1".to_string(),
             name: "Scene 1".to_string(),
             duration_secs: 1.0,
             empty: true,
         }];
-        self.auto_timeline_applied = false;
-        self.timeline_user_toggled = false;
         self.timeline_shown_anim.snap(0.0);
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()
-            .and_then(|d| i64::try_from(d.as_millis()).ok());
         let swarm_slots = if self.state.swarm_mode {
             crate::swarm_sheet::ensure_default_slots(&mut self.state);
             Some(self.state.swarm_slots.clone())
@@ -2905,52 +2858,43 @@ impl KinoWorkspaceView {
         } else {
             format!("Starting {agent_label}")
         };
-        self.state.voice = VoiceState {
-            working: true,
-            headline: format!("{start_phase}..."),
-            can_undo: false,
-            inline_confirm_prompt: None,
-            active_render: None,
-            work_started_at_ms: now_ms,
-            work_phase: start_phase,
-        };
+        self.state.voice.start(start_phase);
         if !prompt.is_empty() {
-            let next_id = self.state.chat_messages.len() + 1;
-            self.state.chat_messages.push(ChatMessage {
-                id: format!("msg-local-{next_id}"),
-                sender: "You".to_string(),
-                is_user: true,
-                text: prompt.clone(),
-                timestamp_label: "Just now".to_string(),
-                frame_time_secs: None,
-                is_frame_note: false,
-                work_steps: Vec::new(),
-                project_rev: None,
-            });
+            self.show_as_said(prompt.clone(), None);
         }
-        self.state.swarm_strip_dismissed_id = None;
-        self.state.swarm_steer_target = None;
         self.sync_ambient_player(cx);
 
         self.send_bridge_cmd(UiCommand::CreateProject {
             prompt,
             aspect_label,
             fps,
-            starter,
+            starter: None,
             attachments,
             swarm_slots,
         });
     }
 
-    fn submit_chat(&mut self, intent: ChatSendIntent, _cx: &mut Context<Self>) {
+    /// A click on Send. With the list of commands open it runs the lit one, as Enter does.
+    fn send_from_button(&mut self, intent: ChatSendIntent, cx: &mut Context<Self>) {
+        if !self.run_slash_draft(cx) {
+            self.submit_chat(intent, cx);
+        }
+    }
+
+    fn submit_chat(&mut self, intent: ChatSendIntent, cx: &mut Context<Self>) {
+        // Checked on the words as typed: the names of the added tools go in front of them below.
+        if self.run_whole_slash_draft(cx) {
+            return;
+        }
         let text = message_with_tools(&self.state.chat_tools, self.chat_draft.trim());
-        if text.is_empty() {
+        if text.is_empty() && self.state.note_files.is_empty() {
             return;
         }
         // The note stays in the field: it would reach nobody without the engine.
         if self.engine_off() {
             return;
         }
+        let text = note_with_files(&text, &std::mem::take(&mut self.state.note_files));
         self.chat_draft.clear();
         self.state.chat_tools.clear();
         self.close_tools(true);
@@ -2988,62 +2932,21 @@ impl KinoWorkspaceView {
         let spot_px =
             spot.map(|(x, y)| ((x * w as f32).round() as i64, (y * h as f32).round() as i64));
 
-        // Unified Swarm submit: when a swarm is active, typing in the bottom composer steers
-        // all active agents (or the single selected agent); when Swarm mode is selected and idle,
-        // typing launches a fresh swarm with the configured roster.
-        let active_swarm = crate::swarm_sheet::active_swarm_count(&self.state);
-        if active_swarm > 0 {
-            let worker_id = self.state.swarm_steer_target.clone();
-            let target_note = crate::swarm_sheet::active_steer_target_label(&self.state);
-            let next_id = self.state.chat_messages.len() + 1;
-            self.state.chat_messages.push(ChatMessage {
-                id: format!("msg-local-{next_id}"),
-                sender: "You".to_string(),
-                is_user: true,
-                text,
-                timestamp_label: "Just now".to_string(),
-                frame_time_secs: frame_time,
-                is_frame_note: frame_time.is_some(),
-                work_steps: Vec::new(),
-                project_rev: Some(self.state.project.rev),
-            });
-            self.state.status_flash = Some(match target_note {
-                Some(role) => format!("Steered {role}."),
-                None => "Steered all active swarm agents.".to_string(),
-            });
-            self.send_bridge_cmd(UiCommand::SteerSwarm {
-                worker_id,
-                note: agent_text,
-            });
-            return;
-        }
-        if self.state.swarm_mode {
+        // With Swarm mode on and no team at work, the words launch a fresh one. While kino films,
+        // they are about the filming.
+        if self.state.swarm_mode
+            && self.state.filming.is_none()
+            && crate::swarm_sheet::active_swarm_count(&self.state) == 0
+        {
             crate::swarm_sheet::ensure_default_slots(&mut self.state);
             let slots = self.state.swarm_slots.clone();
-            let next_id = self.state.chat_messages.len() + 1;
-            self.state.chat_messages.push(ChatMessage {
-                id: format!("msg-local-{next_id}"),
-                sender: "You".to_string(),
-                is_user: true,
-                text,
-                timestamp_label: "Just now".to_string(),
-                frame_time_secs: frame_time,
-                is_frame_note: frame_time.is_some(),
-                work_steps: Vec::new(),
-                project_rev: Some(self.state.project.rev),
-            });
+            self.show_as_said(text, frame_time);
             self.state.model_switch_open = false;
             self.state.swarm_picker = None;
             self.state.swarm_strip_dismissed_id = None;
             self.state.swarm_steer_target = None;
-            let now_ms = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .ok()
-                .and_then(|d| i64::try_from(d.as_millis()).ok());
-            self.state.voice.working = true;
-            self.state.voice.work_started_at_ms = now_ms;
-            self.state.voice.work_phase = format!("Launching {} swarm agents", slots.len());
-            self.state.voice.headline = format!("Launching {} swarm agents...", slots.len());
+            let phase = format!("Launching {} swarm agents", slots.len());
+            self.state.voice.start(phase);
             self.send_bridge_cmd(UiCommand::LaunchSwarm {
                 goal: agent_text,
                 slots,
@@ -3051,32 +2954,83 @@ impl KinoWorkspaceView {
             return;
         }
 
-        let working = self.any_agent_working();
-        let effective = match (intent, working) {
-            (ChatSendIntent::Queue, true) | (ChatSendIntent::Normal, true) => ChatSendIntent::Queue,
-            (ChatSendIntent::Steer, _) => ChatSendIntent::Steer,
-            _ => ChatSendIntent::Normal,
+        let note = Note {
+            text,
+            for_agent: agent_text,
+            frame_time,
+            range,
+            spot: spot_px,
         };
+        self.send_note(note, intent);
+    }
 
-        if effective == ChatSendIntent::Queue {
+    /// Sends `note` to the agent: the one way a note goes, from any button or field. A team at
+    /// work gets it at once (or the one member picked). While an agent works the note waits for
+    /// its turn, unless it steers. Without an engine to take it, kino says so instead.
+    fn send_note(&mut self, note: Note, intent: ChatSendIntent) {
+        if self.engine_off() {
+            return;
+        }
+        let Note {
+            text: shown,
+            for_agent: text,
+            frame_time,
+            range,
+            spot,
+        } = note;
+        if crate::swarm_sheet::active_swarm_count(&self.state) > 0 {
+            let worker_id = self.state.swarm_steer_target.clone();
+            let target_note = crate::swarm_sheet::active_steer_target_label(&self.state);
+            self.show_as_said(shown, frame_time);
+            self.state.status_flash = Some(match target_note {
+                Some(role) => format!("Steered {role}."),
+                None => "Steered all active swarm agents.".to_string(),
+            });
+            self.send_bridge_cmd(UiCommand::SteerSwarm {
+                worker_id,
+                note: with_frame_tag(&text, frame_time, range),
+            });
+            return;
+        }
+        // What the person says while kino films ("wrong version") counts now, not after the turn.
+        let steer = intent == ChatSendIntent::Steer
+            || (intent == ChatSendIntent::Normal && self.state.filming.is_some());
+        if !steer && self.any_agent_working() {
             let next_id = self.state.queued_messages.len() + 1;
             self.state
                 .queued_messages
                 .push(crate::state::QueuedChatItem {
                     id: format!("q-local-{next_id}"),
-                    text,
+                    text: shown,
                     frame_time_secs: frame_time,
                 });
             self.state.status_flash = Some("Queued for after this turn.".to_string());
             self.send_bridge_cmd(UiCommand::QueueChat {
-                text: agent_text,
+                text,
                 frame_time,
                 range,
-                spot: spot_px,
+                spot,
             });
             return;
         }
+        self.show_as_said(shown, frame_time);
+        self.show_note_at_work(steer);
+        self.send_bridge_cmd(match (range, spot, frame_time) {
+            _ if steer => UiCommand::SteerChat {
+                text,
+                frame_time,
+                range,
+                spot,
+            },
+            (Some((start, end)), _, _) => UiCommand::SendRangeNote { text, start, end },
+            (None, Some((x, y)), Some(time)) => UiCommand::SendSpotNote { text, time, x, y },
+            _ => UiCommand::SendChat { text, frame_time },
+        });
+    }
 
+    /// Puts the person's words in the chat before the engine has saved them.
+    fn show_as_said(&mut self, text: String, frame_time: Option<f64>) {
+        let rev = self.state.project.rev;
         let next_id = self.state.chat_messages.len() + 1;
         self.state.chat_messages.push(ChatMessage {
             id: format!("msg-local-{next_id}"),
@@ -3087,92 +3041,39 @@ impl KinoWorkspaceView {
             frame_time_secs: frame_time,
             is_frame_note: frame_time.is_some(),
             work_steps: Vec::new(),
-            project_rev: Some(self.state.project.rev),
+            // A video still to be made has no version yet.
+            project_rev: (rev > 0).then_some(rev),
         });
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()
-            .and_then(|d| i64::try_from(d.as_millis()).ok());
-        self.state.voice.working = true;
-        self.state.voice.work_started_at_ms = now_ms;
-        if effective == ChatSendIntent::Steer {
-            self.state.voice.work_phase = "Steering agent".to_string();
-            self.state.voice.headline = "Steering agent...".to_string();
+    }
+
+    /// The agent starts on a note, or takes it in the middle of its turn (`steer`).
+    fn show_note_at_work(&mut self, steer: bool) {
+        let phase = if steer {
             self.state.status_flash = Some("Steering agent now.".to_string());
-            self.send_bridge_cmd(UiCommand::SteerChat {
-                text: agent_text,
-                frame_time,
-                range,
-                spot: spot_px,
-            });
-            return;
-        }
-        self.state.voice.work_phase = "Working on your note".to_string();
-        self.state.voice.headline = "Working on your note...".to_string();
-        match (range, spot_px, frame_time) {
-            (Some((start, end)), _, _) => self.send_bridge_cmd(UiCommand::SendRangeNote {
-                text: agent_text,
-                start,
-                end,
-            }),
-            (None, Some((x, y)), Some(time)) => self.send_bridge_cmd(UiCommand::SendSpotNote {
-                text: agent_text,
-                time,
-                x,
-                y,
-            }),
-            _ => self.send_bridge_cmd(UiCommand::SendChat {
-                text: agent_text,
-                frame_time,
-            }),
-        }
+            "Steering agent"
+        } else {
+            "Working on your note"
+        };
+        self.state.voice.start(phase.to_string());
     }
 
-    /// Opens the tool browser over the chat box. Tools go on a note about a video, so on Home
-    /// it says what to do first.
-    fn open_tools(&mut self) {
-        self.state.overlay = OverlayState::None;
-        if self.state.stage_mode == StageMode::NewVideo {
-            self.state.status_flash = Some("Open a video first, then add tools.".to_string());
-            return;
-        }
-        self.state.screen = AppScreen::YourVideo;
-        self.state.drawer_open = true;
-        self.state.drawer_idle_rail = false;
-        self.state.drawer_tab = DrawerTab::Chat;
-        self.state.tools_open = true;
-        self.state.tool_query.clear();
-        self.tool_cursor = None;
-        self.tool_scroll.scroll_to_item(0);
-        self.active_field = ActiveTextField::ToolSearch;
-        self.pending_focus_window = true;
-    }
-
-    /// Closes the tool browser. `to_note` puts the caret back in the note.
-    fn close_tools(&mut self, to_note: bool) {
-        if !self.state.tools_open {
-            return;
-        }
-        self.state.tools_open = false;
-        self.tool_cursor = None;
-        self.tool_hovered = None;
-        if to_note {
-            self.active_field = ActiveTextField::ChatComposer;
-            self.pending_focus_window = true;
-        } else if self.active_field == ActiveTextField::ToolSearch {
-            self.active_field = ActiveTextField::None;
-        }
-    }
-
-    /// Adds a tool to the note, or takes it off.
-    fn toggle_tool(&mut self, id: &str) {
-        let tools = &mut self.state.chat_tools;
-        match tools.iter().position(|added| added == id) {
-            Some(at) => {
-                tools.remove(at);
+    /// Saves the drafted note on `shot` and sends it. The draft stays when nothing can take it.
+    fn send_shot_note(&mut self, shot: Option<usize>) {
+        let text = self.shot_note_draft.trim().to_string();
+        if !text.is_empty() {
+            if self.engine_off() {
+                return;
             }
-            None => tools.push(id.to_string()),
+            if let Some(shot) = shot.and_then(|idx| self.state.storyboard.get_mut(idx)) {
+                shot.note = Some(text.clone());
+                let saved = format!("Saved note on shot {}.", shot.index);
+                self.state.status_flash = Some(saved);
+            }
+            let time = self.state.playhead_secs;
+            self.send_note(Note::new(text, Some(time)), ChatSendIntent::Normal);
         }
+        self.shot_note_draft.clear();
+        self.active_field = ActiveTextField::None;
     }
 
     fn create_share_link(&mut self, role: String, label: String) {
@@ -3241,6 +3142,7 @@ impl KinoWorkspaceView {
     fn move_playhead(&mut self, secs: f64) {
         let max_t = self.state.project.duration_secs.max(0.0);
         self.state.playhead_secs = secs.clamp(0.0, max_t);
+        self.state.opened_on_picture = false;
         if self.state.playing
             && let Some(sound) = &self.sound
         {
@@ -3255,10 +3157,16 @@ impl KinoWorkspaceView {
         cx: &mut Context<Self>,
     ) {
         match event {
-            TopbarEvent::GoYourVideo => {
-                self.state.overlay = OverlayState::None;
-                self.state.screen = AppScreen::YourVideo;
-                self.sync_ambient_player(cx);
+            TopbarEvent::GoYourVideo => self.go_your_video(cx),
+            TopbarEvent::ShowFilming => {
+                let filmed = self.state.filmed_video.clone();
+                let Some(FilmedVideo { project, .. }) = filmed else {
+                    return;
+                };
+                if self.state.project.id == project {
+                    self.go_your_video(cx);
+                }
+                self.open_project_by_id(project, cx);
             }
             // The kino name always leads to one place: Home, with the videos panel closed.
             // The videos panel has its own way in (the bar at the bottom of Home).
@@ -3267,34 +3175,21 @@ impl KinoWorkspaceView {
                 let on_home = self.state.screen == AppScreen::YourVideo
                     && self.state.stage_mode == StageMode::NewVideo;
                 if on_home {
-                    self.state.home_vault_open = false;
-                    self.vault_anim.animate_vault(
-                        false,
-                        Instant::now(),
-                        self.state.settings.reduce_motion,
-                    );
+                    self.close_project_row();
+                    self.close_tools(false);
                 } else {
                     self.enter_new_video(cx);
                 }
                 self.sync_ambient_player(cx);
             }
-            TopbarEvent::HoverControl(key, hovered) => {
-                self.hover_morphs.set_target(
-                    key,
-                    if hovered { 1.0 } else { 0.0 },
-                    self.state.settings.reduce_motion,
-                );
-            }
             TopbarEvent::ToggleProjectSwitcher => {
-                let on_home = self.state.screen == AppScreen::YourVideo
-                    && self.state.stage_mode == StageMode::NewVideo;
-                let switcher_disallowed = on_home || self.state.screen == AppScreen::Projects;
+                let on_home = self.on_home();
                 let was_open = matches!(self.state.overlay, OverlayState::ProjectSwitcher)
                     || matches!(
                         self.overlay_at_press.take(),
                         Some(OverlayState::ProjectSwitcher)
                     );
-                self.state.overlay = if was_open || switcher_disallowed {
+                self.state.overlay = if was_open || on_home {
                     OverlayState::None
                 } else {
                     OverlayState::ProjectSwitcher
@@ -3304,20 +3199,13 @@ impl KinoWorkspaceView {
                 if !self.state.timeline_ready() {
                     return;
                 }
-                self.timeline_user_toggled = true;
+                self.shown.timeline_user_toggled = true;
                 self.state.stage_maximized = false;
                 self.state.timeline_open = !self.state.timeline_open;
             }
             TopbarEvent::ToggleDrawer => {
                 self.state.stage_maximized = false;
-                if self.state.drawer_idle_rail {
-                    self.state.drawer_idle_rail = false;
-                    self.state.drawer_open = true;
-                    self.state.drawer_pinned = true;
-                } else {
-                    self.state.drawer_open = !self.state.drawer_open;
-                    self.state.drawer_pinned = self.state.drawer_open;
-                }
+                self.state.drawer_open = !self.state.drawer_open;
             }
             TopbarEvent::ToggleFollowAgent => {
                 self.set_follow(!self.state.follow_agent);
@@ -3328,6 +3216,7 @@ impl KinoWorkspaceView {
                     held: self.state.held,
                 });
             }
+            TopbarEvent::StopAgent => self.stop_active_agent(),
             TopbarEvent::ToggleShare => {
                 let was_open = matches!(self.state.overlay, OverlayState::Share)
                     || matches!(self.overlay_at_press.take(), Some(OverlayState::Share));
@@ -3350,42 +3239,6 @@ impl KinoWorkspaceView {
                 }
                 self.sync_ambient_player(cx);
             }
-            TopbarEvent::OpenAppearanceSettings => {
-                self.state.overlay = OverlayState::None;
-                self.state.screen = AppScreen::Settings(SettingsSection::General);
-                self.sync_ambient_player(cx);
-            }
-            TopbarEvent::CycleStageEdition => {
-                // 7 clicks within 3 seconds unlocks a secret stage edition when Easter eggs are on.
-                let now = Instant::now();
-                self.edition_click_streak
-                    .retain(|t| now.duration_since(*t) < Duration::from_secs(3));
-                self.edition_click_streak.push(now);
-                if self.edition_click_streak.len() >= 7 && self.state.settings.easter_eggs {
-                    self.edition_click_streak.clear();
-                    self.unlock_stage_edition(
-                        "glass-refraction",
-                        "Unlocked secret edition: Glass Refraction.",
-                        cx,
-                    );
-                } else {
-                    let themes = kino_schema::builtin_stage_themes();
-                    if let Some(next_theme) = kino_schema::next_stage_edition(
-                        &themes,
-                        &self.state.settings.stage_theme_id,
-                        &self.state.settings.disabled_stages,
-                        &self.state.settings.unlocked_stages,
-                        self.state.settings.easter_eggs,
-                    ) {
-                        self.show_background(next_theme.id);
-                    }
-                    if self.state.settings.stage_mode == StageBackgroundMode::Plain {
-                        self.state.settings.stage_mode = StageBackgroundMode::Rotate;
-                    }
-                    self.sync_ambient_player(cx);
-                    self.send_settings_sync();
-                }
-            }
             TopbarEvent::OpenUpdates => {
                 self.state.overlay = OverlayState::None;
                 self.state.screen = AppScreen::Settings(SettingsSection::Updates);
@@ -3395,9 +3248,13 @@ impl KinoWorkspaceView {
                 self.state.overlay = OverlayState::None;
                 self.state.screen = AppScreen::YourVideo;
                 self.state.drawer_open = true;
-                self.state.drawer_idle_rail = false;
                 self.state.drawer_tab = DrawerTab::Activity;
                 self.sync_ambient_player(cx);
+            }
+            TopbarEvent::ToggleEdits => {
+                crate::drawer::toggle_edits_history(&mut self.state);
+                // A narrow window shows the panel at the foot of its page.
+                self.narrow_scroll.scroll_to_bottom();
             }
             TopbarEvent::ToggleRenderMenu => {
                 let was_open = matches!(self.state.overlay, OverlayState::RenderMenu)
@@ -3421,18 +3278,16 @@ impl KinoWorkspaceView {
                         self.state.recorder_loading = true;
                         self.send_bridge_cmd(UiCommand::ProbeRecorder);
                     }
-                } else if self.active_field == ActiveTextField::RecorderMark {
-                    self.active_field = ActiveTextField::None;
                 }
             }
             TopbarEvent::StopRecording => {
+                self.use_recording = self.state.recorder_snapshot.active;
                 self.send_bridge_cmd(UiCommand::StopRecording);
             }
             TopbarEvent::OpenNeeds => {
                 self.state.overlay = OverlayState::None;
                 self.state.screen = AppScreen::YourVideo;
                 self.state.drawer_open = true;
-                self.state.drawer_idle_rail = false;
                 if let Some(dec) = &self.state.decision {
                     self.state.stage_mode = StageMode::Decision(dec.kind);
                 } else {
@@ -3450,11 +3305,6 @@ impl KinoWorkspaceView {
         cx: &mut Context<Self>,
     ) {
         match event {
-            DrawerEvent::ExpandRail => {
-                self.state.drawer_idle_rail = false;
-                self.state.drawer_open = true;
-                self.state.drawer_pinned = true;
-            }
             DrawerEvent::SelectTab(tab) => {
                 self.state.drawer_tab = tab;
                 if tab != DrawerTab::Chat && self.active_field == ActiveTextField::ChatComposer {
@@ -3474,15 +3324,9 @@ impl KinoWorkspaceView {
             DrawerEvent::FocusComposer => {
                 self.focus_text_field(ActiveTextField::ChatComposer, window, cx);
             }
-            DrawerEvent::SendChat => {
-                self.submit_chat(ChatSendIntent::Normal, cx);
-            }
-            DrawerEvent::QueueChat => {
-                self.submit_chat(ChatSendIntent::Queue, cx);
-            }
-            DrawerEvent::SteerChat => {
-                self.submit_chat(ChatSendIntent::Steer, cx);
-            }
+            DrawerEvent::SendChat => self.send_from_button(ChatSendIntent::Normal, cx),
+            DrawerEvent::QueueChat => self.send_from_button(ChatSendIntent::Queue, cx),
+            DrawerEvent::SteerChat => self.send_from_button(ChatSendIntent::Steer, cx),
             DrawerEvent::SendQueuedNow(queued_id) => {
                 if self.engine_off() {
                     return;
@@ -3495,32 +3339,8 @@ impl KinoWorkspaceView {
                     .position(|q| q.id == queued_id)
                 {
                     let item = self.state.queued_messages.remove(pos);
-                    let next_id = self.state.chat_messages.len() + 1;
-                    self.state.chat_messages.push(ChatMessage {
-                        id: format!("msg-local-{next_id}"),
-                        sender: "You".to_string(),
-                        is_user: true,
-                        text: item.text,
-                        timestamp_label: "Just now".to_string(),
-                        frame_time_secs: item.frame_time_secs,
-                        is_frame_note: item.frame_time_secs.is_some(),
-                        work_steps: Vec::new(),
-                        project_rev: Some(self.state.project.rev),
-                    });
-                    let now_ms = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .ok()
-                        .and_then(|d| i64::try_from(d.as_millis()).ok());
-                    self.state.voice.working = true;
-                    self.state.voice.work_started_at_ms = now_ms;
-                    if was_working {
-                        self.state.voice.work_phase = "Steering agent".to_string();
-                        self.state.voice.headline = "Steering agent...".to_string();
-                        self.state.status_flash = Some("Steering agent now.".to_string());
-                    } else {
-                        self.state.voice.work_phase = "Working on your note".to_string();
-                        self.state.voice.headline = "Working on your note...".to_string();
-                    }
+                    self.show_as_said(item.text, item.frame_time_secs);
+                    self.show_note_at_work(was_working);
                 }
                 self.send_bridge_cmd(UiCommand::SendQueuedChatNow { queued_id });
             }
@@ -3538,28 +3358,38 @@ impl KinoWorkspaceView {
             DrawerEvent::ClearPointedItems => {
                 self.state.pointed_items.clear();
             }
+            DrawerEvent::RemoveNoteFile(index) => {
+                if index < self.state.note_files.len() {
+                    self.state.note_files.remove(index);
+                }
+            }
             DrawerEvent::ToggleTools => {
                 // The press that led to this click already closed an open browser.
                 if self.tools_open_at_press.take().unwrap_or(false) || self.state.tools_open {
                     self.close_tools(true);
-                    self.active_field = ActiveTextField::ChatComposer;
+                    self.active_field = self.note_field();
                     self.pending_focus_window = true;
                 } else {
                     self.open_tools();
                 }
             }
             DrawerEvent::CloseTools => self.close_tools(false),
+            DrawerEvent::RunSlashCommand(command) => self.run_slash_command(&command, cx),
+            DrawerEvent::CloseSlashMenu => {
+                self.close_slash_menu();
+            }
+            DrawerEvent::SwitchApprovalMode(mode) => self.run_palette_command(
+                match mode {
+                    ApprovalMode::Ask => "ask",
+                    ApprovalMode::Auto => "auto",
+                },
+                cx,
+            ),
             DrawerEvent::FocusToolSearch => {
                 self.focus_text_field(ActiveTextField::ToolSearch, window, cx);
             }
             DrawerEvent::ToggleTool(id) => self.toggle_tool(id),
-            DrawerEvent::HoverTool(id, over) => {
-                if over {
-                    self.tool_hovered = Some(id);
-                } else if self.tool_hovered == Some(id) {
-                    self.tool_hovered = None;
-                }
-            }
+            DrawerEvent::HoverTool(id, over) => self.hover_tool(id, over),
             DrawerEvent::OpenNeedsItem(item_id) => {
                 if let Some(item) = self
                     .state
@@ -3598,6 +3428,17 @@ impl KinoWorkspaceView {
                     found.taste = Some(used);
                 }
                 self.send_bridge_cmd(UiCommand::MarkSound { id, used });
+            }
+            DrawerEvent::FixChecks => {
+                let left = self.state.open_check_count().unwrap_or(0);
+                if left == 0 {
+                    return;
+                }
+                let text = match left {
+                    1 => "Fix the 1 thing the check found.".to_string(),
+                    n => format!("Fix the {n} things the check found."),
+                };
+                self.send_note(Note::new(text, None), ChatSendIntent::Normal);
             }
             DrawerEvent::RetryAgent => {
                 self.state.agent_missing = None;
@@ -3670,9 +3511,6 @@ impl KinoWorkspaceView {
                 self.state.status_flash = Some("Approving plan.".to_string());
                 self.send_bridge_cmd(UiCommand::ApprovePlan);
             }
-            DrawerEvent::StopAgent => {
-                self.stop_active_agent();
-            }
             DrawerEvent::ToggleRawCalls => {
                 self.state.activity_raw_calls = !self.state.activity_raw_calls;
             }
@@ -3712,7 +3550,7 @@ impl KinoWorkspaceView {
                     self.seek_to(secs);
                     self.state.status_flash = Some(format!(
                         "Jumped to inspected frame at {}.",
-                        format_short_time(secs)
+                        format_moment(secs)
                     ));
                 } else {
                     self.state.status_flash = Some("Opened inspected frame.".to_string());
@@ -3723,48 +3561,6 @@ impl KinoWorkspaceView {
                     member.watched = member.id == id;
                 }
                 self.set_follow(true);
-            }
-            DrawerEvent::CrewHold(id) => {
-                let mut label_out = None;
-                let mut member_held = self.state.held;
-                let total = self.state.crew.len();
-                if let Some(member) = self.state.crew.iter_mut().find(|m| m.id == id) {
-                    member.held = !member.held;
-                    member_held = member.held;
-                    label_out = Some(crate::state::format_agent_label(member.index, total));
-                }
-                let all_held =
-                    !self.state.crew.is_empty() && self.state.crew.iter().all(|m| m.held);
-                if all_held || self.state.crew.len() <= 1 {
-                    self.state.held = member_held;
-                    self.send_bridge_cmd(UiCommand::ToggleHold { held: member_held });
-                } else {
-                    self.state.held = false;
-                }
-                if let Some(lbl) = label_out {
-                    self.state.status_flash = Some(if member_held {
-                        format!("Paused {lbl}.")
-                    } else {
-                        format!("Resumed {lbl}.")
-                    });
-                }
-            }
-            DrawerEvent::CrewStop(id) => {
-                let total = self.state.crew.len();
-                let mut label_out = None;
-                if let Some(member) = self.state.crew.iter_mut().find(|m| m.id == id) {
-                    member.working = false;
-                    member.status = "Stopped".to_string();
-                    label_out = Some(crate::state::format_agent_label(member.index, total));
-                }
-                let any_working = self.state.crew.iter().any(|m| m.working);
-                if !any_working {
-                    self.state.voice.working = false;
-                    self.send_bridge_cmd(UiCommand::StopAgent);
-                }
-                if let Some(lbl) = label_out {
-                    self.state.status_flash = Some(format!("Stopped {lbl}."));
-                }
             }
             DrawerEvent::SeekToTime(secs) => {
                 self.seek_to(secs);
@@ -4016,9 +3812,6 @@ impl KinoWorkspaceView {
             }
             RecorderEvent::ClosePopover => {
                 self.state.recorder_popover_open = false;
-                if self.active_field == ActiveTextField::RecorderMark {
-                    self.active_field = ActiveTextField::None;
-                }
             }
             RecorderEvent::RecheckPermissions => {
                 self.state.recorder_loading = true;
@@ -4055,6 +3848,7 @@ impl KinoWorkspaceView {
                 self.state.recorder_mic = !self.state.recorder_mic;
             }
             RecorderEvent::StartRecording => {
+                self.use_recording = false;
                 let mode = self.state.recorder_target_mode;
                 let selected_id = self
                     .state
@@ -4089,34 +3883,20 @@ impl KinoWorkspaceView {
                     name,
                 });
             }
-            RecorderEvent::FocusMarkInput => {
-                self.focus_text_field(ActiveTextField::RecorderMark, window, cx);
-            }
             RecorderEvent::SendMark => {
-                let label = std::mem::take(&mut self.state.recorder_mark_draft);
-                if !label.trim().is_empty() {
-                    self.send_bridge_cmd(UiCommand::MarkRecording { label });
-                }
+                let label = format!("Mark {}", self.state.recorder_snapshot.marks + 1);
+                self.send_bridge_cmd(UiCommand::MarkRecording { label });
             }
             RecorderEvent::PauseResume { pause } => {
                 self.send_bridge_cmd(UiCommand::PauseResumeRecording { pause });
             }
             RecorderEvent::StopRecording => {
+                self.use_recording = self.state.recorder_snapshot.active;
                 self.send_bridge_cmd(UiCommand::StopRecording);
             }
             RecorderEvent::UseLastInChat => {
-                if let Some(name) = self.state.recorder_snapshot.last_saved_name.clone() {
-                    let mention = format!("Use the screen recording \"{name}\".");
-                    if self.chat_draft.trim().is_empty() {
-                        self.chat_draft = mention;
-                    } else {
-                        self.chat_draft.push_str(&format!(" {mention}"));
-                    }
-                    self.state.recorder_popover_open = false;
-                    self.state.drawer_open = true;
-                    self.state.drawer_idle_rail = false;
-                    self.focus_text_field(ActiveTextField::ChatComposer, window, cx);
-                }
+                self.use_last_recording();
+                self.focus_text_field(self.active_field, window, cx);
             }
             RecorderEvent::DismissLastSaved => {
                 self.state.recorder_snapshot.last_saved_name = None;
@@ -4127,29 +3907,51 @@ impl KinoWorkspaceView {
         }
     }
 
+    /// Names the newest recording in the prompt: Home's for a new video, else the chat's.
+    fn use_last_recording(&mut self) {
+        let Some(name) = self.state.recorder_snapshot.last_saved_name.clone() else {
+            return;
+        };
+        let on_home = self.state.screen == AppScreen::YourVideo
+            && self.state.stage_mode == StageMode::NewVideo;
+        let (draft, field) = if on_home {
+            let prompt = &mut self.state.new_video_prompt;
+            (prompt, ActiveTextField::NewVideoPrompt)
+        } else {
+            self.state.drawer_open = true;
+            (&mut self.chat_draft, ActiveTextField::ChatComposer)
+        };
+        if !draft.trim().is_empty() {
+            draft.push(' ');
+        }
+        draft.push_str(&format!("Use the screen recording \"{name}\"."));
+        self.active_field = field;
+        self.pending_focus_window = true;
+        self.state.recorder_popover_open = false;
+    }
+
     fn handle_timeline_event(&mut self, event: TimelineEvent, cx: &mut Context<Self>) {
         match event {
             TimelineEvent::SeekTo(secs) => {
                 self.seek_to(secs);
             }
-            TimelineEvent::ZoomIn => {
-                self.timeline_zoom = (self.timeline_zoom * 1.5).clamp(1.0, 32.0);
+            TimelineEvent::DragPlayhead { secs, reach, free } => {
+                let rest = (!free).then(|| self.state.cut_near(secs, reach)).flatten();
+                if rest.is_some() && rest != self.timeline_glide.rests_on {
+                    crate::cinema::tap(crate::cinema::Tap::Align, cx);
+                }
+                self.timeline_glide.rests_on = rest;
+                self.seek_to(rest.unwrap_or(secs));
             }
-            TimelineEvent::ZoomOut => {
-                self.timeline_zoom = (self.timeline_zoom / 1.5).clamp(1.0, 32.0);
-            }
-            TimelineEvent::ZoomFit => {
-                self.timeline_zoom = 1.0;
-            }
+            TimelineEvent::ZoomBy(by) => self.zoom_timeline(by),
             TimelineEvent::PanBy(delta) => {
                 let next = self.state.playhead_secs + delta;
                 self.seek_to(next);
             }
             TimelineEvent::SelectLayer { id, toggle, range } => {
-                self.timeline_context_menu = None;
-                self.timeline_selection_active = true;
+                self.shown.timeline.context_menu = None;
                 if range
-                    && let Some(anchor) = self.selection_anchor_layer.as_deref()
+                    && let Some(anchor) = self.shown.timeline.anchor_layer.as_deref()
                     && let (Some(a), Some(b)) = (
                         self.state.layers.iter().position(|l| l.id == anchor),
                         self.state.layers.iter().position(|l| l.id == id),
@@ -4167,7 +3969,7 @@ impl KinoWorkspaceView {
                     if let Some(layer) = self.state.layers.iter_mut().find(|l| l.id == id) {
                         layer.selected = !layer.selected;
                     }
-                    self.selection_anchor_layer = Some(id);
+                    self.shown.timeline.anchor_layer = Some(id);
                 } else {
                     for layer in &mut self.state.layers {
                         layer.selected = layer.id == id;
@@ -4175,16 +3977,14 @@ impl KinoWorkspaceView {
                     for shot in &mut self.state.storyboard {
                         shot.selected = false;
                     }
-                    self.selection_anchor_layer = Some(id);
+                    self.shown.timeline.anchor_layer = Some(id);
                 }
-                self.timeline_selection_active = self.state.layers.iter().any(|l| l.selected)
-                    || self.state.storyboard.iter().any(|s| s.selected);
+                self.shown.timeline.selection_active = self.state.anything_selected();
             }
             TimelineEvent::SelectShot { idx, toggle, range } => {
-                self.timeline_context_menu = None;
-                self.timeline_selection_active = true;
+                self.shown.timeline.context_menu = None;
                 if range
-                    && let Some(a) = self.selection_anchor_shot
+                    && let Some(a) = self.shown.timeline.anchor_shot
                     && a < self.state.storyboard.len()
                     && idx < self.state.storyboard.len()
                 {
@@ -4200,7 +4000,7 @@ impl KinoWorkspaceView {
                     if let Some(shot) = self.state.storyboard.get_mut(idx) {
                         shot.selected = !shot.selected;
                     }
-                    self.selection_anchor_shot = Some(idx);
+                    self.shown.timeline.anchor_shot = Some(idx);
                 } else {
                     for (i, shot) in self.state.storyboard.iter_mut().enumerate() {
                         shot.selected = i == idx;
@@ -4208,17 +4008,16 @@ impl KinoWorkspaceView {
                     for layer in &mut self.state.layers {
                         layer.selected = false;
                     }
-                    self.selection_anchor_shot = Some(idx);
+                    self.shown.timeline.anchor_shot = Some(idx);
                 }
-                self.timeline_selection_active = self.state.layers.iter().any(|l| l.selected)
-                    || self.state.storyboard.iter().any(|s| s.selected);
+                self.shown.timeline.selection_active = self.state.anything_selected();
             }
             TimelineEvent::SelectMarquee {
                 layer_ids,
                 shot_indices,
                 additive,
             } => {
-                self.timeline_context_menu = None;
+                self.shown.timeline.context_menu = None;
                 for layer in &mut self.state.layers {
                     let hit = layer_ids.iter().any(|id| id == &layer.id);
                     layer.selected = if additive { layer.selected || hit } else { hit };
@@ -4227,18 +4026,12 @@ impl KinoWorkspaceView {
                     let hit = shot_indices.contains(&i);
                     shot.selected = if additive { shot.selected || hit } else { hit };
                 }
-                self.timeline_selection_active = self.state.layers.iter().any(|l| l.selected)
-                    || self.state.storyboard.iter().any(|s| s.selected);
+                self.shown.timeline.selection_active = self.state.anything_selected();
             }
             TimelineEvent::ClearSelection => {
-                self.timeline_context_menu = None;
-                self.timeline_selection_active = false;
-                for layer in &mut self.state.layers {
-                    layer.selected = false;
-                }
-                for shot in &mut self.state.storyboard {
-                    shot.selected = false;
-                }
+                self.shown.timeline.context_menu = None;
+                self.shown.timeline.selection_active = false;
+                self.state.select_nothing();
             }
             TimelineEvent::StartClipDrag {
                 kind,
@@ -4247,8 +4040,8 @@ impl KinoWorkspaceView {
                 view_dur,
                 ..
             } => {
-                self.timeline_context_menu = None;
-                self.timeline_drag = Some(ActiveTimelineDrag {
+                self.shown.timeline.context_menu = None;
+                self.shown.timeline.drag = Some(ActiveTimelineDrag {
                     kind,
                     start_pointer_x,
                     track_w,
@@ -4264,7 +4057,7 @@ impl KinoWorkspaceView {
                 additive,
                 ..
             } => {
-                self.timeline_context_menu = None;
+                self.shown.timeline.context_menu = None;
                 let base_layers = if additive {
                     self.state
                         .layers
@@ -4285,7 +4078,7 @@ impl KinoWorkspaceView {
                 } else {
                     Vec::new()
                 };
-                self.timeline_marquee = Some(ActiveMarquee {
+                self.shown.timeline.marquee = Some(ActiveMarquee {
                     start_x,
                     start_y,
                     cur_x: start_x,
@@ -4303,7 +4096,7 @@ impl KinoWorkspaceView {
             } => {
                 if let Some(ref lid) = target_layer {
                     let already = self.state.layers.iter().any(|l| l.id == *lid && l.selected);
-                    if !self.timeline_selection_active || !already {
+                    if !self.shown.timeline.selection_active || !already {
                         for layer in &mut self.state.layers {
                             layer.selected = layer.id == *lid;
                         }
@@ -4311,10 +4104,10 @@ impl KinoWorkspaceView {
                             shot.selected = false;
                         }
                     }
-                    self.timeline_selection_active = true;
+                    self.shown.timeline.selection_active = true;
                 } else if let Some(idx) = target_shot {
                     let already = self.state.storyboard.get(idx).is_some_and(|s| s.selected);
-                    if !self.timeline_selection_active || !already {
+                    if !self.shown.timeline.selection_active || !already {
                         for (i, shot) in self.state.storyboard.iter_mut().enumerate() {
                             shot.selected = i == idx;
                         }
@@ -4322,9 +4115,9 @@ impl KinoWorkspaceView {
                             layer.selected = false;
                         }
                     }
-                    self.timeline_selection_active = true;
+                    self.shown.timeline.selection_active = true;
                 }
-                self.timeline_context_menu = Some(TimelineContextMenu {
+                self.shown.timeline.context_menu = Some(TimelineContextMenu {
                     pos_x,
                     pos_y,
                     target_layer,
@@ -4332,10 +4125,10 @@ impl KinoWorkspaceView {
                 });
             }
             TimelineEvent::CloseContextMenu => {
-                self.timeline_context_menu = None;
+                self.shown.timeline.context_menu = None;
             }
             TimelineEvent::DeleteSelected => {
-                self.timeline_context_menu = None;
+                self.shown.timeline.context_menu = None;
                 let layer_ids: Vec<String> = self
                     .state
                     .layers
@@ -4364,7 +4157,7 @@ impl KinoWorkspaceView {
                             layer_ids,
                         },
                     ));
-                    self.timeline_selection_active =
+                    self.shown.timeline.selection_active =
                         self.state.storyboard.iter().any(|s| s.selected);
                 } else if !shot_ids.is_empty() {
                     if self.state.storyboard.len() <= shot_ids.len() {
@@ -4380,12 +4173,12 @@ impl KinoWorkspaceView {
                         self.send_bridge_cmd(UiCommand::TimelineEdit(
                             kino_agent::timeline_edit::TimelineEditOp::DeleteShots { shot_ids },
                         ));
-                        self.timeline_selection_active = false;
+                        self.shown.timeline.selection_active = false;
                     }
                 }
             }
             TimelineEvent::SplitSelected => {
-                self.timeline_context_menu = None;
+                self.shown.timeline.context_menu = None;
                 let t = self.state.playhead_secs;
                 let layer_ids: Vec<String> = self
                     .state
@@ -4429,7 +4222,7 @@ impl KinoWorkspaceView {
                 ));
             }
             TimelineEvent::DuplicateSelected => {
-                self.timeline_context_menu = None;
+                self.shown.timeline.context_menu = None;
                 let layer_ids: Vec<String> = self
                     .state
                     .layers
@@ -4487,7 +4280,7 @@ impl KinoWorkspaceView {
                 }
             }
             TimelineEvent::ToggleMuteSelected => {
-                self.timeline_context_menu = None;
+                self.shown.timeline.context_menu = None;
                 let layer_ids: Vec<String> = self
                     .state
                     .layers
@@ -4525,7 +4318,7 @@ impl KinoWorkspaceView {
                 ));
             }
             TimelineEvent::AskAgentAboutSelected => {
-                self.timeline_context_menu = None;
+                self.shown.timeline.context_menu = None;
                 let mut items = Vec::new();
                 for layer in &self.state.layers {
                     if layer.selected {
@@ -4547,7 +4340,6 @@ impl KinoWorkspaceView {
                 }
                 self.state.pointed_items = items;
                 self.state.drawer_open = true;
-                self.state.drawer_idle_rail = false;
                 self.state.drawer_tab = DrawerTab::Chat;
                 self.active_field = ActiveTextField::ChatComposer;
                 self.pending_focus_window = true;
@@ -4562,25 +4354,11 @@ impl KinoWorkspaceView {
             TimelineEvent::NoteRange => {
                 // The note box opens on the pointed range, as a note on a frame does.
                 self.state.drawer_open = true;
-                self.state.drawer_idle_rail = false;
                 self.state.drawer_tab = DrawerTab::Chat;
                 self.state.chat_notes_only = true;
                 self.comment_on_frame = true;
                 self.active_field = ActiveTextField::ChatComposer;
                 self.pending_focus_window = true;
-            }
-            TimelineEvent::StartLabelResize {
-                start_pointer,
-                start_size,
-            } => {
-                self.active_resize = Some(ActiveResize {
-                    kind: PanelResizeKind::TimelineLabelWidth,
-                    start_pointer,
-                    start_size,
-                });
-            }
-            TimelineEvent::ResetLabelCol => {
-                self.reset_panel_size(PanelResizeKind::TimelineLabelWidth, cx);
             }
         }
     }
@@ -4713,6 +4491,10 @@ impl KinoWorkspaceView {
     fn handle_stage_event(&mut self, event: StageEvent, cx: &mut Context<Self>) {
         match event {
             StageEvent::TogglePlay => {
+                // A media key too: the page that is filmed covers the video.
+                if self.films_here() {
+                    return;
+                }
                 if self
                     .last_play_action_at
                     .is_some_and(|t| t.elapsed() < Duration::from_millis(80))
@@ -4722,38 +4504,9 @@ impl KinoWorkspaceView {
                 self.state.playing = !self.state.playing;
                 self.sync_playback_loop(cx);
             }
-            StageEvent::StepFrame(delta) => {
-                if self
-                    .last_step_action_at
-                    .is_some_and(|t| t.elapsed() < Duration::from_millis(80))
-                {
-                    return;
-                }
-                self.state.playing = false;
-                self.sync_playback_loop(cx);
-                let step = (delta as f64) / (self.state.project.fps.max(1) as f64);
-                self.seek_to(self.state.playhead_secs + step);
-            }
             StageEvent::SeekFraction(frac) => {
                 let dur = self.state.project.duration_secs.max(0.1);
                 self.seek_to((frac.clamp(0.0, 1.0)) * dur);
-            }
-            StageEvent::ToggleLoop => {
-                self.loop_playback = !self.loop_playback;
-                self.state.status_flash = Some(if self.loop_playback {
-                    "Loop playback on.".to_string()
-                } else {
-                    "Loop playback off.".to_string()
-                });
-            }
-            StageEvent::ToggleSafeArea => {
-                self.show_safe_area = !self.show_safe_area;
-            }
-            StageEvent::ToggleGrid => {
-                self.show_grid = !self.show_grid;
-            }
-            StageEvent::ToggleBounds => {
-                self.show_bounds = !self.show_bounds;
             }
             StageEvent::Undo => {
                 if self
@@ -4775,27 +4528,19 @@ impl KinoWorkspaceView {
                 self.state.voice.inline_confirm_prompt = None;
             }
             StageEvent::CancelRender => {
-                self.state.voice.active_render = None;
-                self.state.status_flash = Some("Render canceled.".to_string());
-                self.send_bridge_cmd(UiCommand::CancelRender);
-                self.state.render_open_when_done = false;
+                self.stop_saving();
             }
-            StageEvent::ToggleOpenWhenDone => {
-                self.state.render_open_when_done = !self.state.render_open_when_done;
-            }
-            StageEvent::OpenDoneRender => self.use_done_render(kino_platform::open_file),
-            StageEvent::RevealDoneRender => self.use_done_render(kino_platform::reveal_in_finder),
-            StageEvent::DismissRenderDone => self.state.render_done = None,
-            StageEvent::ReleaseHold => {
-                self.state.held = false;
-                self.send_bridge_cmd(UiCommand::ToggleHold { held: false });
-            }
-            StageEvent::OpenRenders => {
-                self.reveal_newest_render();
+            StageEvent::PlayFromStart => self.play_from_start(cx),
+            StageEvent::FullScreen => self.state.stage_maximized = true,
+            StageEvent::LeaveFilm => self.leave_film(cx),
+            StageEvent::RevealDoneRender => self.reveal_done_render(),
+            StageEvent::OpenShare => {
+                self.state.overlay = OverlayState::Share;
+                self.active_field = ActiveTextField::ShareLabel;
+                self.pending_focus_window = true;
             }
             StageEvent::AddFrameNote => {
                 self.state.drawer_open = true;
-                self.state.drawer_idle_rail = false;
                 self.state.drawer_tab = DrawerTab::Chat;
                 self.state.chat_notes_only = true;
                 self.comment_on_frame = true;
@@ -4815,62 +4560,52 @@ impl KinoWorkspaceView {
             StageEvent::MarkGoodFrame => self.mark_reaction(ReactionKind::Good),
             StageEvent::MarkBadFrame => self.mark_reaction(ReactionKind::Bad),
             StageEvent::ToggleLockBeat => {
-                let t = self.state.playhead_secs;
-                let ts = format_short_time(t);
+                let t = self
+                    .state
+                    .locked_beat_here()
+                    .unwrap_or(self.state.playhead_secs);
+                let ts = format_moment(t);
                 let locked = self.state.toggle_lock_beat(t);
                 if locked {
-                    self.state.status_flash = Some(format!("Locked beat at {ts}."));
+                    self.state.status_flash = Some(format!("Locked the shot at {ts}."));
                     self.send_bridge_cmd(self.reaction_cmd(ReactionKind::Good));
                 } else {
-                    self.state.status_flash = Some(format!("Unlocked beat at {ts}."));
+                    self.state.status_flash = Some(format!("Unlocked the shot at {ts}."));
                 }
             }
             StageEvent::ToggleRedoPopover => {
                 self.state.redo_popover_open = !self.state.redo_popover_open;
                 self.redo_popover_anim.animate_popover(
                     self.state.redo_popover_open,
-                    Instant::now(),
+                    crate::motion::now(),
                     self.state.settings.reduce_motion,
                 );
             }
             StageEvent::RedoWithReason(reason) => {
                 let t = self.state.playhead_secs;
-                let ts = format_short_time(t);
+                let ts = format_moment(t);
                 self.state.redo_popover_open = false;
                 self.redo_popover_anim.animate_popover(
                     false,
-                    Instant::now(),
+                    crate::motion::now(),
                     self.state.settings.reduce_motion,
                 );
                 let msg = format!("Redo around {ts}: {reason}.");
                 self.state.status_flash = Some(format!("Asked agent to redo {ts} ({reason})."));
-                self.state.chat_messages.push(ChatMessage {
-                    id: format!("msg-redo-{}", self.state.chat_messages.len() + 1),
-                    sender: "You".to_string(),
-                    is_user: true,
-                    text: msg.clone(),
-                    timestamp_label: "Now".to_string(),
-                    frame_time_secs: Some(t),
-                    is_frame_note: true,
-                    work_steps: Vec::new(),
-                    project_rev: Some(self.state.project.rev),
-                });
-                self.send_bridge_cmd(self.reaction_cmd(ReactionKind::Bad));
-                self.send_bridge_cmd(UiCommand::SendChat {
-                    text: msg,
-                    frame_time: Some(t),
-                });
+                if !self.engine_off() {
+                    self.send_bridge_cmd(self.reaction_cmd(ReactionKind::Bad));
+                }
+                self.send_note(Note::new(msg, Some(t)), ChatSendIntent::Normal);
             }
             StageEvent::RedoSayWhy => {
-                let ts = format_short_time(self.state.playhead_secs);
+                let ts = format_moment(self.state.playhead_secs);
                 self.state.redo_popover_open = false;
                 self.redo_popover_anim.animate_popover(
                     false,
-                    Instant::now(),
+                    crate::motion::now(),
                     self.state.settings.reduce_motion,
                 );
                 self.state.drawer_open = true;
-                self.state.drawer_idle_rail = false;
                 self.state.drawer_tab = DrawerTab::Chat;
                 self.comment_on_frame = true;
                 if self.chat_draft.trim().is_empty() {
@@ -4878,14 +4613,6 @@ impl KinoWorkspaceView {
                 }
                 self.active_field = ActiveTextField::ChatComposer;
                 self.pending_focus_window = true;
-            }
-            StageEvent::ToggleHomeVault => {
-                self.state.home_vault_open = !self.state.home_vault_open;
-                self.vault_anim.animate_vault(
-                    self.state.home_vault_open,
-                    Instant::now(),
-                    self.state.settings.reduce_motion,
-                );
             }
             StageEvent::ReturnToYourVideo => {
                 self.state.screen = AppScreen::YourVideo;
@@ -4896,29 +4623,19 @@ impl KinoWorkspaceView {
                 self.active_field = ActiveTextField::None;
                 self.submit_new_video(cx);
             }
-            StageEvent::SelectStarter(starter) => {
-                let idx = crate::new_video::NEW_VIDEO_STARTERS
-                    .iter()
-                    .position(|s| *s == starter.as_str());
-                self.selected_starter = Some(starter.clone());
-                self.state.new_video_selected_starter = idx;
-                self.state.new_video_prompt =
-                    crate::new_video::prompt_with_starter(&self.state.new_video_prompt, &starter);
+            StageEvent::ToggleHomeTool(id) => {
                 self.set_new_video_popover(NewVideoPopover::None);
+                self.toggle_tool(&id);
                 self.active_field = ActiveTextField::NewVideoPrompt;
                 self.pending_focus_window = true;
             }
-            StageEvent::CycleFormat => {
-                self.state.new_video_aspect = match self.state.new_video_aspect.as_str() {
-                    "16:9" => "9:16".to_string(),
-                    "9:16" => "1:1".to_string(),
-                    "1:1" => "4:5".to_string(),
-                    _ => "16:9".to_string(),
-                };
-                self.state.new_video_format = format!(
-                    "{} {}",
-                    self.state.new_video_aspect, self.state.new_video_resolution
-                );
+            StageEvent::HoverHomeTool(id, over) => self.hover_tool(id, over),
+            StageEvent::OpenHomeTools => {
+                if self.state.tools_open {
+                    self.close_tools(true);
+                } else {
+                    self.open_tools();
+                }
             }
             StageEvent::AttachFile => {
                 self.set_new_video_popover(NewVideoPopover::None);
@@ -5043,47 +4760,16 @@ impl KinoWorkspaceView {
                 self.state.stage_unlock_banner = None;
             }
             StageEvent::AlwaysAllowDecision => {
-                if let Some(dec) = self.state.decision.clone() {
-                    if let Some(detail) = &dec.context_detail
-                        && let Some(kind_key) = detail.strip_prefix("Action: ")
-                    {
-                        self.send_bridge_cmd(UiCommand::SetApprovalPolicy {
-                            kind: kind_key.trim().to_string(),
-                            policy: "allow".to_string(),
-                        });
-                    }
-                    self.handle_stage_event(StageEvent::ApproveDecision { with_note: false }, cx);
-                }
-            }
-            StageEvent::NeverAllowDecision => {
-                if let Some(dec) = self.state.decision.clone() {
-                    if let Some(detail) = &dec.context_detail
-                        && let Some(kind_key) = detail.strip_prefix("Action: ")
-                    {
-                        self.send_bridge_cmd(UiCommand::SetApprovalPolicy {
-                            kind: kind_key.trim().to_string(),
-                            policy: "deny".to_string(),
-                        });
-                    }
-                    self.handle_stage_event(StageEvent::RejectDecision, cx);
-                }
+                let flash = "Always allowed.".to_string();
+                self.send_answer(None, Some(true), true, None, flash);
             }
             StageEvent::JudgeBothBad => {
-                let kind = self
-                    .state
-                    .decision
-                    .as_ref()
-                    .map(|d| d.kind)
-                    .unwrap_or(DecisionKind::Judge);
-                self.state.decision = None;
-                self.state.stage_mode = StageMode::Live;
-                self.state.status_flash = Some("Marked neither as a fit.".to_string());
-                self.send_bridge_cmd(UiCommand::AnswerDecision {
-                    kind,
-                    choice_index: None,
-                    approved: Some(false),
-                    note: Some("both-bad".to_string()),
-                });
+                self.answer_open_decision(
+                    None,
+                    Some(false),
+                    Some("both-bad".to_string()),
+                    "Marked neither as a fit.".to_string(),
+                );
             }
             StageEvent::SkipDecision => {
                 self.state.decision = None;
@@ -5091,21 +4777,12 @@ impl KinoWorkspaceView {
                 self.state.status_flash = Some("Skipped comparison for now.".to_string());
             }
             StageEvent::DecisionYourCall => {
-                let kind = self
-                    .state
-                    .decision
-                    .as_ref()
-                    .map(|d| d.kind)
-                    .unwrap_or(DecisionKind::TryQuestion);
-                self.state.decision = None;
-                self.state.stage_mode = StageMode::Live;
-                self.state.status_flash = Some("Left this choice to the agent.".to_string());
-                self.send_bridge_cmd(UiCommand::AnswerDecision {
-                    kind,
-                    choice_index: Some(0),
-                    approved: Some(true),
-                    note: Some("Your call".to_string()),
-                });
+                self.answer_open_decision(
+                    None,
+                    None,
+                    Some("Your call".to_string()),
+                    "Left this choice to the agent.".to_string(),
+                );
             }
             StageEvent::FocusDecisionNote => {
                 self.active_field = ActiveTextField::DecisionNote;
@@ -5116,111 +4793,54 @@ impl KinoWorkspaceView {
                 self.pending_focus_window = true;
             }
             StageEvent::WatchDecisionOption(idx) => {
-                if let Some(decision) = &mut self.state.decision
-                    && idx < decision.options.len()
-                {
-                    decision.watched_index = idx;
-                }
+                self.watch_choice(idx);
             }
+            StageEvent::SteerShoot(button) => self.steer_shoot(button),
             StageEvent::PickDecisionOption(idx) => {
-                let decision_kind = self
-                    .state
-                    .decision
-                    .as_ref()
-                    .map(|d| d.kind)
-                    .unwrap_or(DecisionKind::TrySketch);
                 let picked = self
                     .state
                     .decision
                     .as_ref()
                     .and_then(|d| d.options.get(idx))
-                    .map(|o| format!("Picked option {}: {}", o.letter, o.title));
-                self.state.decision = None;
-                self.state.stage_mode = StageMode::Live;
-                self.state.status_flash = picked;
-                self.send_bridge_cmd(UiCommand::AnswerDecision {
-                    kind: decision_kind,
-                    choice_index: Some(idx),
-                    approved: Some(true),
-                    note: None,
-                });
+                    .map(|o| format!("Picked option {}: {}", o.letter, o.title))
+                    .unwrap_or_else(|| "That option is gone.".to_string());
+                self.answer_open_decision(Some(idx), Some(true), None, picked);
             }
             StageEvent::ApproveDecision { with_note } => {
-                let decision_kind = self
-                    .state
-                    .decision
-                    .as_ref()
-                    .map(|d| d.kind)
-                    .unwrap_or(DecisionKind::Approval);
-                let note = if with_note {
-                    self.state
-                        .decision
-                        .as_ref()
-                        .map(|d| d.note_text.clone())
-                        .filter(|s| !s.trim().is_empty())
-                } else {
-                    None
-                };
-                self.state.decision = None;
-                self.state.stage_mode = StageMode::Live;
-                self.state.status_flash = Some("Approved.".to_string());
-                self.send_bridge_cmd(UiCommand::AnswerDecision {
-                    kind: decision_kind,
-                    choice_index: None,
-                    approved: Some(true),
-                    note,
-                });
+                let decision = self.state.decision.as_ref();
+                let note = decision
+                    .filter(|_| with_note)
+                    .map(|d| d.note_text.clone())
+                    .filter(|s| !s.trim().is_empty());
+                // A yes to a round of options is a yes to the one being watched.
+                let choice = decision
+                    .filter(|d| !d.options.is_empty())
+                    .map(|d| d.watched_index);
+                self.answer_open_decision(choice, Some(true), note, "Approved.".to_string());
             }
             StageEvent::RejectDecision => {
-                let decision_kind = self
-                    .state
-                    .decision
-                    .as_ref()
-                    .map(|d| d.kind)
-                    .unwrap_or(DecisionKind::Approval);
-                self.state.decision = None;
-                self.state.stage_mode = StageMode::Live;
-                self.state.status_flash = Some("Sent feedback to Agent.".to_string());
-                self.send_bridge_cmd(UiCommand::AnswerDecision {
-                    kind: decision_kind,
-                    choice_index: None,
-                    approved: Some(false),
-                    note: None,
-                });
+                self.answer_open_decision(
+                    None,
+                    Some(false),
+                    None,
+                    "Sent feedback to Agent.".to_string(),
+                );
             }
             StageEvent::ComparePick(which) => {
-                let decision_kind = self
-                    .state
-                    .decision
-                    .as_ref()
-                    .map(|d| d.kind)
-                    .unwrap_or(DecisionKind::Pick);
-                self.state.decision = None;
-                self.state.stage_mode = StageMode::Live;
-                self.state.status_flash = Some(format!("Picked take {which}."));
-                self.send_bridge_cmd(UiCommand::AnswerDecision {
-                    kind: decision_kind,
-                    choice_index: Some(which.saturating_sub(1) as usize),
-                    approved: Some(true),
-                    note: None,
-                });
+                self.answer_open_decision(
+                    which.checked_sub(1).map(usize::from),
+                    Some(true),
+                    None,
+                    format!("Picked take {which}."),
+                );
             }
             StageEvent::CompareSame => {
-                let decision_kind = self
-                    .state
-                    .decision
-                    .as_ref()
-                    .map(|d| d.kind)
-                    .unwrap_or(DecisionKind::Judge);
-                self.state.decision = None;
-                self.state.stage_mode = StageMode::Live;
-                self.state.status_flash = Some("Marked both takes equal.".to_string());
-                self.send_bridge_cmd(UiCommand::AnswerDecision {
-                    kind: decision_kind,
-                    choice_index: None,
-                    approved: None,
-                    note: Some("equal".to_string()),
-                });
+                self.answer_open_decision(
+                    None,
+                    None,
+                    Some("equal".to_string()),
+                    "Marked both takes equal.".to_string(),
+                );
             }
             StageEvent::CompareSoloAudio(which) => {
                 if self.compare_solo_audio == Some(which) {
@@ -5271,19 +4891,8 @@ impl KinoWorkspaceView {
                 for (i, shot) in self.state.storyboard.iter_mut().enumerate() {
                     shot.selected = i == idx;
                 }
-                let trimmed = self.shot_note_draft.trim().to_string();
-                if !trimmed.is_empty() {
-                    if let Some(shot) = self.state.storyboard.get_mut(idx) {
-                        shot.note = Some(trimmed.clone());
-                        self.state.status_flash =
-                            Some(format!("Saved note on shot {}.", shot.index));
-                    }
-                    self.shot_note_draft.clear();
-                    self.active_field = ActiveTextField::None;
-                    self.send_bridge_cmd(UiCommand::SendChat {
-                        text: trimmed,
-                        frame_time: Some(self.state.playhead_secs),
-                    });
+                if !self.shot_note_draft.trim().is_empty() {
+                    self.send_shot_note(Some(idx));
                 } else if let Some(shot) = self.state.storyboard.get(idx) {
                     self.shot_note_draft = shot.note.clone().unwrap_or_default();
                     self.active_field = ActiveTextField::ShotNote;
@@ -5297,17 +4906,8 @@ impl KinoWorkspaceView {
 
     fn handle_projects_event(&mut self, event: ProjectsEvent, cx: &mut Context<Self>) {
         match event {
-            ProjectsEvent::SetTrashTab(trashed) => {
-                self.state.projects_trash_tab = trashed;
-                self.state.projects_filter = if trashed {
-                    crate::state::ProjectsFilter::Trash
-                } else {
-                    crate::state::ProjectsFilter::Mine
-                };
-            }
             ProjectsEvent::SetFilter(filter) => {
                 self.state.projects_filter = filter;
-                self.state.projects_trash_tab = filter == crate::state::ProjectsFilter::Trash;
             }
             ProjectsEvent::FocusSearch => {
                 self.active_field = ActiveTextField::ProjectsSearch;
@@ -5316,66 +4916,25 @@ impl KinoWorkspaceView {
             ProjectsEvent::ClearSearch => {
                 self.state.projects_query.clear();
             }
-            ProjectsEvent::NewVideo => {
-                self.enter_new_video(cx);
-                self.vault_anim.animate_vault(
-                    false,
-                    Instant::now(),
-                    self.state.settings.reduce_motion,
-                );
-            }
-            ProjectsEvent::CloseVault => {
-                self.state.home_vault_open = false;
-                self.vault_anim.animate_vault(
-                    false,
-                    Instant::now(),
-                    self.state.settings.reduce_motion,
-                );
-                if self.state.screen == AppScreen::Projects {
-                    self.state.screen = AppScreen::YourVideo;
-                }
-            }
             ProjectsEvent::OpenProject(id) => {
-                self.timeline_selection_active = false;
-                self.timeline_context_menu = None;
-                self.timeline_drag = None;
-                self.timeline_marquee = None;
+                // The video's picture flies from its card (or the menu row, `SwitchProject`).
+                self.page_opening.get_or_insert(Opening::Card);
+                self.start_over_for(&id);
+                self.state.playing = false;
                 self.state.pointed_items.clear();
-                // Opened from Home or the videos page: the editor grows out of the card that
-                // was clicked (or the menu row, `SwitchProject`) over a still copy of this page.
-                let leaving_home_or_grid = self.state.screen == AppScreen::Projects
-                    || (self.state.screen == AppScreen::YourVideo
-                        && self.state.stage_mode == StageMode::NewVideo);
-                if leaving_home_or_grid && !self.state.settings.reduce_motion {
-                    let from = self.page_grow_pending.take().unwrap_or_else(|| {
-                        PageGrowFrom::Place(crate::projects::card_picture_key(&id))
-                    });
-                    self.page_grow_pending = Some(from);
-                    self.page_grow_left = Some(Box::new(self.state.clone()));
-                    self.page_grow_note = None;
-                } else {
-                    self.page_grow_pending = None;
-                }
                 if let Some(found) = self.state.projects.iter().find(|p| p.id == id).cloned() {
-                    self.state.project = found;
+                    self.state.show_project(found);
                 }
+                // Space plays the video now; it no longer types in Home's prompt.
+                self.active_field = ActiveTextField::None;
+                self.pending_focus_window = true;
                 self.state.home_vault_open = false;
-                self.vault_anim.animate_vault(
-                    false,
-                    Instant::now(),
-                    self.state.settings.reduce_motion,
-                );
                 // Home closes the side panel; a video opened from there shows its chat again.
                 if self.state.stage_mode == StageMode::NewVideo {
                     self.state.drawer_open = true;
-                    self.state.drawer_idle_rail = false;
                 }
                 self.state.screen = AppScreen::YourVideo;
                 self.state.stage_mode = StageMode::Live;
-                self.auto_timeline_applied = false;
-                self.timeline_user_toggled = false;
-                self.state.playhead_secs = 0.0;
-                self.state.playing = false;
                 self.sync_playback_loop(cx);
                 self.sync_ambient_player(cx);
                 self.send_bridge_cmd(UiCommand::OpenProject { project_id: id });
@@ -5466,9 +5025,28 @@ impl KinoWorkspaceView {
                 self.send_settings_sync();
             }
             SettingsEvent::PickBackground(id) => {
+                // Seven picks within 3 seconds unlock a secret background, if Easter eggs are on.
+                let now = crate::motion::now();
+                self.edition_click_streak
+                    .retain(|t| now.duration_since(*t) < Duration::from_secs(3));
+                self.edition_click_streak.push(now);
+                if self.edition_click_streak.len() >= 7 && self.state.settings.easter_eggs {
+                    self.edition_click_streak.clear();
+                    self.unlock_stage_edition(
+                        "glass-refraction",
+                        "Unlocked secret edition: Glass Refraction.",
+                        cx,
+                    );
+                    return;
+                }
                 self.state.settings.stage_mode = StageBackgroundMode::Pinned;
                 self.show_background(id);
                 self.sync_ambient_player(cx);
+                self.send_settings_sync();
+            }
+            SettingsEvent::PickAppIcon(icon) => {
+                self.state.settings.app_icon = icon;
+                kino_platform::set_dock_icon(icon);
                 self.send_settings_sync();
             }
             SettingsEvent::ToggleEasterEggs => {
@@ -5519,10 +5097,6 @@ impl KinoWorkspaceView {
                     self.send_settings_sync();
                 }
                 self.send_bridge_cmd(UiCommand::UninstallStageTheme { id: pack_id });
-            }
-            SettingsEvent::SelectAgentApp(app) => {
-                self.state.settings.selected_agent_app = app;
-                self.send_settings_sync();
             }
             SettingsEvent::ToggleAgentToolsRead => {
                 self.state.settings.agent_tools_read = !self.state.settings.agent_tools_read;
@@ -5640,16 +5214,7 @@ impl KinoWorkspaceView {
                 self.send_settings_sync();
             }
             SettingsEvent::SetApprovalPolicy { key, policy } => {
-                match key.as_str() {
-                    "final-render" => self.state.settings.approval_final_render = policy,
-                    "large-import" => self.state.settings.approval_large_import = policy,
-                    "delete-scene" => self.state.settings.approval_delete_scene = policy,
-                    "delete-project" => self.state.settings.approval_delete_project = policy,
-                    "overwrite-export" => self.state.settings.approval_overwrite_export = policy,
-                    "share-link" => self.state.settings.approval_share_link = policy,
-                    "crew-budget" => self.state.settings.approval_crew_budget = policy,
-                    _ => {}
-                }
+                self.state.settings.set_approval_rule(&key, policy);
                 self.send_settings_sync();
             }
             SettingsEvent::StepFinalRenderFrames(delta) => {
@@ -5724,6 +5289,15 @@ impl KinoWorkspaceView {
                 ));
                 self.state.status_flash = Some("Copied brew install ffmpeg gifski.".to_string());
             }
+            SettingsEvent::ToggleNotifyNeedsYou => {
+                self.state.settings.notify_needs_you = !self.state.settings.notify_needs_you;
+                self.send_settings_sync();
+            }
+            SettingsEvent::ToggleTaps => {
+                self.state.settings.trackpad_taps = !self.state.settings.trackpad_taps;
+                kino_platform::set_taps_wanted(self.state.settings.trackpad_taps);
+                self.send_settings_sync();
+            }
             SettingsEvent::ToggleNotifyQuiet => {
                 self.state.settings.notify_quiet = !self.state.settings.notify_quiet;
                 self.send_settings_sync();
@@ -5791,6 +5365,8 @@ impl KinoWorkspaceView {
 
     fn handle_overlay_event(&mut self, event: OverlayEvent, cx: &mut Context<Self>) {
         match event {
+            // Rows of the title menu: `render` hands them to `handle_topbar_event`.
+            OverlayEvent::Topbar(_) => {}
             OverlayEvent::Close => {
                 self.state.overlay = OverlayState::None;
                 self.permissions_watch_task = None;
@@ -5830,19 +5406,14 @@ impl KinoWorkspaceView {
             }
             OverlayEvent::SwitchProject(id) => {
                 self.state.overlay = OverlayState::None;
-                // The editor grows out of the menu row that was clicked (under the pointer).
-                self.page_grow_pending = Some(PageGrowFrom::Pointer);
+                self.page_opening = Some(Opening::Menu);
                 self.handle_projects_event(ProjectsEvent::OpenProject(id), cx);
             }
             OverlayEvent::NewVideo => {
                 self.state.overlay = OverlayState::None;
-                self.handle_projects_event(ProjectsEvent::NewVideo, cx);
+                self.enter_new_video(cx);
             }
-            OverlayEvent::AllProjects => {
-                self.state.overlay = OverlayState::None;
-                self.state.screen = AppScreen::Projects;
-                self.sync_ambient_player(cx);
-            }
+            OverlayEvent::AllProjects => self.go_projects(cx),
             OverlayEvent::AddFiles => {
                 self.state.overlay = OverlayState::None;
                 self.open_native_project_files_dialog(cx);
@@ -5958,14 +5529,25 @@ impl KinoWorkspaceView {
         self.state.voice.working || self.state.crew.iter().any(|c| c.working)
     }
 
-    fn stop_active_agent(&mut self) {
+    /// Stops the agent of the conversation.
+    fn stop_agent_turn(&mut self) {
         self.state.voice.working = false;
         self.state.voice.headline = "Stopped.".to_string();
+        self.send_bridge_cmd(UiCommand::StopAgent);
+    }
+
+    /// Stops everyone at work on the video: what every Stop button and key does.
+    fn stop_active_agent(&mut self) {
+        self.stop_agent_turn();
         for member in &mut self.state.crew {
             member.working = false;
         }
         self.state.status_flash = Some("Stopped agent.".to_string());
-        self.send_bridge_cmd(UiCommand::StopAgent);
+        // A team works beside the agent of the conversation.
+        if crate::swarm_sheet::active_swarm_count(&self.state) > 0 {
+            self.state.swarm_steer_target = None;
+            self.send_bridge_cmd(UiCommand::StopAllSwarm);
+        }
     }
 
     fn open_rewind_picker(&mut self, direct_message_id: Option<String>) {
@@ -5980,7 +5562,6 @@ impl KinoWorkspaceView {
         self.set_new_video_popover(NewVideoPopover::None);
         self.active_field = ActiveTextField::None;
         // The rewind steps sit in the chat, in place of the note box.
-        self.state.drawer_idle_rail = false;
         self.state.drawer_open = true;
         self.state.drawer_tab = DrawerTab::Chat;
         let direct = direct_message_id.is_some();
@@ -6133,6 +5714,30 @@ impl KinoWorkspaceView {
         }
     }
 
+    /// X stops an export or the agent, H holds it, and / looks through what it did.
+    fn agent_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        match key {
+            "x" if self.state.voice.active_render.is_some() && !self.films_here() => {
+                self.handle_stage_event(StageEvent::CancelRender, cx);
+            }
+            "x" => self.stop_active_agent(),
+            "h" if self.state.held && self.films_here() => self.steer_shoot(ShootButton::GoOn),
+            "h" => {
+                self.state.held = !self.state.held;
+                self.send_bridge_cmd(UiCommand::ToggleHold {
+                    held: self.state.held,
+                });
+            }
+            _ => {
+                self.state.drawer_tab = DrawerTab::Activity;
+                self.state.drawer_open = true;
+                self.state.stage_maximized = false;
+                self.active_field = ActiveTextField::ActivityFilter;
+            }
+        }
+        true
+    }
+
     fn run_palette_command(&mut self, cmd_id: &str, cx: &mut Context<Self>) {
         match cmd_id {
             "theme" => {
@@ -6162,49 +5767,26 @@ impl KinoWorkspaceView {
             }
             "timeline" => {
                 if self.state.timeline_ready() {
-                    self.timeline_user_toggled = true;
+                    self.shown.timeline_user_toggled = true;
                     self.state.timeline_open = !self.state.timeline_open;
                 }
             }
-            "chat" => {
-                self.state.screen = AppScreen::YourVideo;
-                self.state.stage_mode = StageMode::Live;
-                self.state.drawer_open = true;
-                self.state.drawer_idle_rail = false;
-                self.state.drawer_tab = DrawerTab::Chat;
-                self.state.chat_notes_only = false;
-                self.active_field = ActiveTextField::ChatComposer;
-                self.pending_focus_window = true;
-                self.sync_ambient_player(cx);
-            }
+            "chat" => self.show_chat(cx),
             "notes" => {
                 self.state.screen = AppScreen::YourVideo;
                 self.state.drawer_open = true;
-                self.state.drawer_idle_rail = false;
                 self.state.drawer_tab = DrawerTab::Chat;
-                self.state.chat_notes_only = true;
+                crate::drawer::set_chat_notes_only(&mut self.state, true);
                 self.sync_ambient_player(cx);
             }
-            // A video's saved references show in its Activity panel.
-            "activity" | "agent" | "log" | "seen" | "inspire" | "references" => {
-                self.state.screen = AppScreen::YourVideo;
-                self.state.drawer_open = true;
-                self.state.drawer_idle_rail = false;
-                self.state.drawer_tab = DrawerTab::Activity;
-                self.sync_ambient_player(cx);
-            }
-            "transcript" => {
-                self.state.screen = AppScreen::YourVideo;
-                self.state.drawer_open = true;
-                self.state.drawer_idle_rail = false;
-                self.state.drawer_tab = DrawerTab::Activity;
-                self.state.activity_raw_calls = !self.state.activity_raw_calls;
-                self.sync_ambient_player(cx);
-            }
-            "projects" => {
-                self.state.screen = AppScreen::Projects;
-                self.sync_ambient_player(cx);
-            }
+            "activity" | "agent" | "log" => self.show_edits(cx),
+            "seen" => self.show_looked_frames(cx),
+            "inspire" | "references" => self.show_references(cx),
+            "transcript" => self.show_transcript(cx),
+            "checks" => self.say_checks(),
+            "auto" => self.switch_approval_mode(ApprovalMode::Auto),
+            "ask" => self.switch_approval_mode(ApprovalMode::Ask),
+            "projects" => self.go_projects(cx),
             "settings" => {
                 self.state.screen = AppScreen::Settings(SettingsSection::General);
                 self.sync_ambient_player(cx);
@@ -6223,12 +5805,13 @@ impl KinoWorkspaceView {
                 self.sync_ambient_player(cx);
             }
             "try" | "variants" | "picks" => {
-                if let Some(dec) = &self.state.decision {
+                let open = self.state.decision.as_ref().map(|open| open.kind);
+                if let Some(kind) = open.filter(|kind| kind.compares_options()) {
                     self.state.screen = AppScreen::YourVideo;
-                    self.state.stage_mode = StageMode::Decision(dec.kind);
+                    self.state.stage_mode = StageMode::Decision(kind);
                     self.sync_ambient_player(cx);
                 } else {
-                    self.state.status_flash = Some("No open decision right now.".to_string());
+                    self.state.status_flash = Some("No options to compare now.".to_string());
                 }
             }
             "render" | "export" => {
@@ -6244,8 +5827,9 @@ impl KinoWorkspaceView {
                 );
             }
             "cancel" => {
-                self.state.voice.active_render = None;
-                self.send_bridge_cmd(UiCommand::CancelRender);
+                if !self.stop_saving() {
+                    self.state.status_flash = Some("No export is running now.".to_string());
+                }
             }
             "hold" => {
                 self.state.held = !self.state.held;
@@ -6287,14 +5871,15 @@ impl KinoWorkspaceView {
         } else {
             0.0
         };
-        self.state.reactions.push(ReactionMark {
+        let mark = ReactionMark {
             id: format!("rx-{}", self.state.reactions.len() + 1),
             time_secs: (t - lag).max(0.0),
             end_secs: (lag > 0.0).then_some(t),
             kind,
             scene_id: self.shown_scene_id().unwrap_or_default(),
-        });
-        let ts = format_short_time(t);
+        };
+        self.state.reactions.push(mark);
+        let ts = format_moment(t);
         self.state.status_flash = Some(match kind {
             ReactionKind::Good => format!("Marked {ts} good."),
             ReactionKind::Bad => format!("Marked {ts} to fix."),
@@ -6319,14 +5904,7 @@ impl KinoWorkspaceView {
     }
 
     fn go_crew_or_agents(&mut self) {
-        if self.state.show_crew_bar() {
-            self.state.screen = AppScreen::YourVideo;
-            self.state.drawer_open = true;
-            self.state.drawer_idle_rail = false;
-            self.state.drawer_tab = DrawerTab::Activity;
-        } else {
-            self.state.screen = AppScreen::Settings(SettingsSection::Agents);
-        }
+        self.state.screen = AppScreen::Settings(SettingsSection::Agents);
     }
 
     // --- GPUI action handlers ---
@@ -6366,7 +5944,7 @@ impl KinoWorkspaceView {
                 dir: ThemeWipeDir::Expand,
                 start_radius: 0.0,
                 last_painted_radius: 0.0,
-                started: Instant::now(),
+                started: crate::motion::now(),
                 duration: Duration::from_millis(Geometry::THEME_REVEAL_MS),
             });
         }
@@ -6407,7 +5985,7 @@ impl KinoWorkspaceView {
                             wipe.dir = ThemeWipeDir::Retract;
                             wipe.start_radius = start_radius;
                             wipe.last_painted_radius = start_radius;
-                            wipe.started = Instant::now();
+                            wipe.started = crate::motion::now();
                             wipe.duration = crate::motion::theme_wipe_duration(
                                 Geometry::THEME_REVEAL_MS,
                                 start_radius,
@@ -6425,7 +6003,7 @@ impl KinoWorkspaceView {
                         wipe.dir = ThemeWipeDir::Expand;
                         wipe.start_radius = start_radius;
                         wipe.last_painted_radius = start_radius;
-                        wipe.started = Instant::now();
+                        wipe.started = crate::motion::now();
                         wipe.duration = crate::motion::theme_wipe_duration(
                             Geometry::THEME_REVEAL_MS,
                             (reach - start_radius).max(0.0),
@@ -6467,7 +6045,7 @@ impl KinoWorkspaceView {
                 (true, wipe.origin, 0.0, wipe.dir, None)
             } else {
                 let dur = wipe.duration.as_secs_f32().max(0.001);
-                let t = wipe.started.elapsed().as_secs_f32() / dur;
+                let t = crate::motion::since(wipe.started).as_secs_f32() / dur;
                 if t >= 1.0 {
                     (true, wipe.origin, 0.0, wipe.dir, None)
                 } else {
@@ -6543,7 +6121,7 @@ impl KinoWorkspaceView {
         if !self.video_on_screen() || !self.state.timeline_ready() {
             return;
         }
-        self.timeline_user_toggled = true;
+        self.shown.timeline_user_toggled = true;
         self.state.stage_maximized = false;
         self.state.timeline_open = !self.state.timeline_open;
         cx.notify();
@@ -6554,14 +6132,7 @@ impl KinoWorkspaceView {
             return;
         }
         self.state.stage_maximized = false;
-        if self.state.drawer_idle_rail {
-            self.state.drawer_idle_rail = false;
-            self.state.drawer_open = true;
-            self.state.drawer_pinned = true;
-        } else {
-            self.state.drawer_open = !self.state.drawer_open;
-            self.state.drawer_pinned = self.state.drawer_open;
-        }
+        self.state.drawer_open = !self.state.drawer_open;
         cx.notify();
     }
 
@@ -6592,7 +6163,7 @@ impl KinoWorkspaceView {
     }
 
     fn on_toggle_play(&mut self, _: &TogglePlay, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.video_on_screen() {
+        if !self.video_on_screen() || self.films_here() {
             return;
         }
         self.last_play_action_at = Some(Instant::now());
@@ -6602,10 +6173,12 @@ impl KinoWorkspaceView {
     }
 
     fn on_step_back(&mut self, _: &StepBack, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.video_on_screen() {
+        if self.key_on_project_row("left", cx) {
             return;
         }
-        self.last_step_action_at = Some(Instant::now());
+        if !self.video_on_screen() || self.films_here() {
+            return;
+        }
         self.state.playing = false;
         self.sync_playback_loop(cx);
         let step = -1.0 / (self.state.project.fps.max(1) as f64);
@@ -6614,10 +6187,12 @@ impl KinoWorkspaceView {
     }
 
     fn on_step_forward(&mut self, _: &StepForward, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.video_on_screen() {
+        if self.key_on_project_row("right", cx) {
             return;
         }
-        self.last_step_action_at = Some(Instant::now());
+        if !self.video_on_screen() || self.films_here() {
+            return;
+        }
         self.state.playing = false;
         self.sync_playback_loop(cx);
         let step = 1.0 / (self.state.project.fps.max(1) as f64);
@@ -6644,7 +6219,6 @@ impl KinoWorkspaceView {
             ActiveTextField::SettingsExportFolder => &mut self.state.settings.export_folder,
             ActiveTextField::SettingsFreesoundKey => &mut self.state.settings.freesound_key,
             ActiveTextField::ActivityFilter => &mut self.state.activity_filter,
-            ActiveTextField::RecorderMark => &mut self.state.recorder_mark_draft,
         })
     }
 
@@ -6668,6 +6242,7 @@ impl KinoWorkspaceView {
                 self.tool_cursor = (!self.state.tool_query.trim().is_empty()).then_some(0);
                 self.tool_scroll.scroll_to_item(0);
             }
+            ActiveTextField::ChatComposer => self.note_words_changed(),
             _ => {}
         }
     }
@@ -6684,14 +6259,14 @@ impl KinoWorkspaceView {
             }
             return;
         }
-        if self.video_on_screen() && self.state.timeline_open && self.state.timeline_ready() {
+        if self.video_on_screen() && self.timeline_resizes() {
             for layer in &mut self.state.layers {
                 layer.selected = true;
             }
             for shot in &mut self.state.storyboard {
                 shot.selected = false;
             }
-            self.timeline_selection_active = !self.state.layers.is_empty();
+            self.shown.timeline.selection_active = !self.state.layers.is_empty();
             cx.notify();
         }
     }
@@ -6737,11 +6312,18 @@ impl KinoWorkspaceView {
         cx.notify();
     }
 
-    /// Paste (Cmd+V or Edit > Paste) at the caret of the focused field, replacing any active
-    /// selection; a one-line field turns line breaks into spaces.
+    /// Paste (Cmd+V or Edit > Paste): copied media goes into the video (`paste_media`), words
+    /// go at the caret of the focused field, replacing any active selection; a one-line field turns line breaks into spaces.
     fn on_paste_text(&mut self, _: &PasteText, _: &mut Window, cx: &mut Context<Self>) {
         let field = self.active_field;
-        let pasted = cx.read_from_clipboard().and_then(|item| item.text());
+        let copied = cx.read_from_clipboard();
+        if copied
+            .as_ref()
+            .is_some_and(|item| self.paste_media(item, cx))
+        {
+            return;
+        }
+        let pasted = copied.and_then(|item| item.text());
         if !field.is_active() {
             cx.propagate();
             return;
@@ -6759,7 +6341,7 @@ impl KinoWorkspaceView {
     }
 
     fn on_undo_turn(&mut self, _: &UndoTurn, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.video_on_screen() {
+        if !self.video_on_screen() || self.films_here() {
             return;
         }
         self.last_undo_action_at = Some(Instant::now());
@@ -6779,11 +6361,8 @@ impl KinoWorkspaceView {
         if !self.video_on_screen() {
             return;
         }
-        if self.state.voice.active_render.is_some() {
-            self.state.voice.active_render = None;
-            self.state.status_flash = Some("Render canceled.".to_string());
-            self.send_bridge_cmd(UiCommand::CancelRender);
-        } else {
+        // A film being saved is out of sight while kino films, so this key does not end it.
+        if self.films_here() || !self.stop_saving() {
             let label = self.state.settings.export_preset.clone();
             let (format, quality) = parse_export_choice(&label);
             self.begin_render(label, format, quality);
@@ -6819,9 +6398,7 @@ impl KinoWorkspaceView {
     }
 
     fn on_go_your_video(&mut self, _: &GoYourVideo, _: &mut Window, cx: &mut Context<Self>) {
-        self.state.overlay = OverlayState::None;
-        self.state.screen = AppScreen::YourVideo;
-        self.sync_ambient_player(cx);
+        self.go_your_video(cx);
         cx.notify();
     }
 
@@ -6833,9 +6410,7 @@ impl KinoWorkspaceView {
     }
 
     fn on_go_projects(&mut self, _: &GoProjects, _: &mut Window, cx: &mut Context<Self>) {
-        self.state.overlay = OverlayState::None;
-        self.state.screen = AppScreen::Projects;
-        self.sync_ambient_player(cx);
+        self.go_projects(cx);
         cx.notify();
     }
 
@@ -6857,7 +6432,7 @@ impl KinoWorkspaceView {
     }
 
     fn on_redo_turn(&mut self, _: &RedoTurn, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.video_on_screen() {
+        if !self.video_on_screen() || self.films_here() {
             return;
         }
         self.state.voice.inline_confirm_prompt = None;
@@ -6961,13 +6536,17 @@ impl KinoWorkspaceView {
             cx.notify();
             return;
         }
-        if self.timeline_context_menu.take().is_some()
-            || self.timeline_drag.take().is_some()
-            || self.timeline_marquee.take().is_some()
-        {
+        if self.shown.timeline.let_go() {
             cx.notify();
         } else if self.state.tools_open {
             self.close_tools(true);
+            cx.notify();
+        } else if self.close_slash_menu() {
+            // Only the list: the words stay and the agent goes on.
+            cx.notify();
+        } else if film::film_grown(&self.state) && self.state.overlay == OverlayState::None {
+            // The film over the window closes before anything under it is touched or stopped.
+            self.leave_film(cx);
             cx.notify();
         } else if self.active_field.is_active() {
             let field = self.active_field;
@@ -6983,6 +6562,9 @@ impl KinoWorkspaceView {
                 }
             }
             cx.notify();
+        } else if self.state.recorder_popover_open {
+            self.state.recorder_popover_open = false;
+            cx.notify();
         } else if self.state.new_video_popover != NewVideoPopover::None {
             self.set_new_video_popover(NewVideoPopover::None);
             cx.notify();
@@ -6990,14 +6572,19 @@ impl KinoWorkspaceView {
             self.state.redo_popover_open = false;
             self.redo_popover_anim.animate_popover(
                 false,
-                Instant::now(),
+                crate::motion::now(),
                 self.state.settings.reduce_motion,
             );
             cx.notify();
-        } else if self.state.home_vault_open {
-            self.state.home_vault_open = false;
-            self.vault_anim
-                .animate_vault(false, Instant::now(), self.state.settings.reduce_motion);
+        } else if self.on_home()
+            && self.state.home_vault_open
+            && self.state.overlay == OverlayState::None
+        {
+            if self.can_go_back_to_video() {
+                self.go_your_video(cx);
+            } else {
+                self.close_project_row();
+            }
             cx.notify();
         } else if matches!(
             self.state.overlay,
@@ -7026,15 +6613,10 @@ impl KinoWorkspaceView {
             if self.any_agent_working() {
                 self.stop_active_agent();
                 self.last_escape_at = None;
-            } else if !self.state.pointed_items.is_empty() || self.timeline_selection_active {
+            } else if !self.state.pointed_items.is_empty() || self.shown.timeline.selection_active {
                 self.state.pointed_items.clear();
-                self.timeline_selection_active = false;
-                for layer in &mut self.state.layers {
-                    layer.selected = false;
-                }
-                for shot in &mut self.state.storyboard {
-                    shot.selected = false;
-                }
+                self.shown.timeline.selection_active = false;
+                self.state.select_nothing();
                 self.last_escape_at = None;
             } else if self
                 .last_escape_at
@@ -7053,7 +6635,7 @@ impl KinoWorkspaceView {
             self.state.screen = AppScreen::Settings(SettingsSection::General);
             cx.notify();
         } else if !matches!(self.state.screen, AppScreen::YourVideo) {
-            // Nothing is open on top: Escape leaves Settings or the videos screen.
+            // Nothing is open on top: Escape leaves Settings.
             self.state.screen = AppScreen::YourVideo;
             self.sync_ambient_player(cx);
             cx.notify();
@@ -7074,146 +6656,6 @@ impl KinoWorkspaceView {
         })
     }
 
-    /// The side panel in a box whose width glides. The panel is laid out at `full_w`, the width
-    /// it opens to, and the box clips and fades it, so its text does not re-wrap on the way.
-    fn render_gliding_drawer(
-        &self,
-        theme: &KinoTheme,
-        (shown_w, height): (f32, f32),
-        full_w: f32,
-        body_reveal: (f32, f32),
-        window: (f32, f32),
-        cx: &mut Context<Self>,
-    ) -> gpui::Div {
-        let rail = self.state.drawer_idle_rail && !self.state.drawer_pinned;
-        let (layout_w, alpha) = gliding_drawer_layout(shown_w, full_w, rail);
-        let drawer_el = self.render_drawer_interactive(theme, layout_w, body_reveal, window, cx);
-        div()
-            .w(px(shown_w))
-            .h(px(height))
-            .flex()
-            .flex_shrink_0()
-            .overflow_hidden()
-            .child(
-                div()
-                    .w(px(layout_w))
-                    .h_full()
-                    .flex_shrink_0()
-                    .opacity(alpha)
-                    .child(drawer_el),
-            )
-    }
-
-    /// `body_reveal` is the fade and rise of the view under the tabs while it changes.
-    fn render_drawer_interactive(
-        &self,
-        theme: &KinoTheme,
-        width: f32,
-        body_reveal: (f32, f32),
-        window: (f32, f32),
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let entity = cx.entity().clone();
-        let tools = BrowserView {
-            search_focused: self.active_field == ActiveTextField::ToolSearch,
-            cursor: self.tool_cursor,
-            hovered: self.tool_hovered,
-            clip: self.tool_clip.as_ref().map(ToolClip::now),
-            scroll: Some(self.tool_scroll.clone()),
-            window,
-            ..BrowserView::at_rest(&self.state)
-        };
-        render_drawer_with(
-            &self.state,
-            theme,
-            &self.fonts,
-            width,
-            DrawerInputState {
-                tools: Some(&tools),
-                composer_text: &self.chat_draft,
-                composer_focused: self.active_field == ActiveTextField::ChatComposer,
-                comment_on_frame: self.comment_on_frame,
-                body_reveal: Some(body_reveal),
-                activity_filter_focused: self.active_field == ActiveTextField::ActivityFilter,
-            },
-            move |event, window, cx| {
-                entity.update(cx, |view, cx| {
-                    view.handle_drawer_event(event, window, cx);
-                    cx.notify();
-                });
-            },
-        )
-    }
-
-    /// How much of the timeline to show (0 to 1). A new video with nothing built yet has none;
-    /// it glides in with the agent's first edit. Opening another video snaps.
-    fn timeline_shown(&mut self, window: &mut Window, reduce_motion: bool) -> f32 {
-        let target = if self.state.timeline_ready() {
-            1.0
-        } else {
-            0.0
-        };
-        if self.timeline_shown_for != self.state.project.id {
-            self.timeline_shown_for = self.state.project.id.clone();
-            self.timeline_shown_anim.snap(target);
-        } else {
-            self.timeline_shown_anim
-                .animate_to(target, Instant::now(), reduce_motion);
-        }
-        self.timeline_shown_anim.sample(window, reduce_motion)
-    }
-
-    fn render_timeline_interactive(
-        &self,
-        theme: &KinoTheme,
-        available_w: f32,
-        viewport_w: f32,
-        panel_h: f32,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let entity = cx.entity().clone();
-        let resizing_label = self
-            .active_resize
-            .is_some_and(|r| r.kind == PanelResizeKind::TimelineLabelWidth);
-        let preview = self.timeline_drag.as_ref().map(|d| TimelineDragPreview {
-            kind: d.kind.clone(),
-            delta_secs: d.delta_secs,
-            snap_time: d.snap_time,
-            target_shot_index: d.target_shot_index,
-        });
-        let marquee = self.timeline_marquee.as_ref().map(|m| TimelineMarqueeRect {
-            left: m.start_x.min(m.cur_x),
-            top: m.start_y.min(m.cur_y),
-            right: m.start_x.max(m.cur_x),
-            bottom: m.start_y.max(m.cur_y),
-        });
-        render_timeline_interactive_edit(
-            &self.state,
-            theme,
-            &self.fonts,
-            available_w,
-            viewport_w,
-            panel_h,
-            self.timeline_zoom_anim
-                .value_at(Instant::now(), self.state.settings.reduce_motion)
-                .0,
-            self.state.panel_sizes.timeline_label_width,
-            resizing_label,
-            TimelineEditUi {
-                preview: preview.as_ref(),
-                marquee,
-                context_menu: self.timeline_context_menu.as_ref(),
-                show_selection_bar: self.timeline_selection_active,
-            },
-            move |event, _window, cx| {
-                entity.update(cx, |view, cx| {
-                    view.handle_timeline_event(event, cx);
-                    cx.notify();
-                });
-            },
-        )
-    }
-
     fn render_body(
         &mut self,
         theme: &KinoTheme,
@@ -7224,23 +6666,6 @@ impl KinoWorkspaceView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match self.state.screen {
-            AppScreen::Projects => {
-                let entity = cx.entity().clone();
-                render_projects_with_focus(
-                    &self.state,
-                    theme,
-                    &self.fonts,
-                    viewport_w,
-                    self.active_field == ActiveTextField::ProjectsSearch,
-                    move |event, _window, cx| {
-                        entity.update(cx, |view, cx| {
-                            view.handle_projects_event(event, cx);
-                            cx.notify();
-                        });
-                    },
-                )
-                .into_any_element()
-            }
             AppScreen::Settings(_) => {
                 if !self.settings_asked_connections && self.state.connections.is_none() {
                     self.settings_asked_connections = true;
@@ -7265,1029 +6690,21 @@ impl KinoWorkspaceView {
             }
             AppScreen::YourVideo => {
                 if self.state.stage_mode == StageMode::NewVideo {
-                    let focus_handler = self.prompt_focus_handler();
-                    let stage_handler = self.stage_event_handler();
-                    let reduce_motion = self.state.settings.reduce_motion;
-                    if self.state.new_video_popover != NewVideoPopover::None {
-                        self.last_new_video_popover = self.state.new_video_popover;
-                    }
-                    let pop_open = self.state.new_video_popover != NewVideoPopover::None;
-                    self.new_video_popover_anim.animate_popover(
-                        pop_open,
-                        Instant::now(),
-                        reduce_motion,
-                    );
-                    let popover_t = self.new_video_popover_anim.sample(window, reduce_motion);
-                    let home_el = if !pop_open
-                        && popover_t > 0.02
-                        && self.last_new_video_popover != NewVideoPopover::None
-                    {
-                        let mut closing_state = self.state.clone();
-                        closing_state.new_video_popover = self.last_new_video_popover;
-                        render_new_video_with_motion(
-                            &closing_state,
-                            theme,
-                            &self.fonts,
-                            viewport_w,
-                            viewport_h,
-                            self.current_ambient_surface(),
-                            self.active_field == ActiveTextField::NewVideoPrompt,
-                            popover_t,
-                            Some(&focus_handler),
-                            Some(&stage_handler),
-                        )
-                    } else {
-                        if !pop_open && popover_t <= 0.02 {
-                            self.last_new_video_popover = NewVideoPopover::None;
-                        }
-                        render_new_video_with_motion(
-                            &self.state,
-                            theme,
-                            &self.fonts,
-                            viewport_w,
-                            viewport_h,
-                            self.current_ambient_surface(),
-                            self.active_field == ActiveTextField::NewVideoPrompt,
-                            popover_t,
-                            Some(&focus_handler),
-                            Some(&stage_handler),
-                        )
-                    };
-                    self.vault_anim.animate_vault(
-                        self.state.home_vault_open,
-                        Instant::now(),
-                        reduce_motion,
-                    );
-                    let vault_t = self.vault_anim.sample(window, reduce_motion);
-                    if self.state.home_vault_open || vault_t > 0.01 {
-                        let entity = cx.entity().clone();
-                        let sheet = render_home_vault_sheet_with_focus(
-                            &self.state,
-                            theme,
-                            &self.fonts,
-                            viewport_w,
-                            viewport_h,
-                            vault_t.max(if self.state.home_vault_open {
-                                0.05
-                            } else {
-                                0.0
-                            }),
-                            self.active_field == ActiveTextField::ProjectsSearch,
-                            move |event, _window, cx| {
-                                entity.update(cx, |view, cx| {
-                                    view.handle_projects_event(event, cx);
-                                    cx.notify();
-                                });
-                            },
-                        );
-                        return div()
-                            .size_full()
-                            .relative()
-                            .child(home_el)
-                            .child(sheet)
-                            .into_any_element();
-                    }
-                    return home_el;
+                    return self.render_home(theme, viewport_w, viewport_h, window, cx);
                 }
 
                 match Geometry::breakpoint_for_width(viewport_w) {
-                    Breakpoint::Wide => {
-                        self.render_wide_stage(theme, viewport_w, viewport_h, body_h, window, cx)
-                    }
-                    Breakpoint::Medium => {
-                        self.render_medium_stage(theme, viewport_w, viewport_h, body_h, window, cx)
-                    }
                     Breakpoint::Narrow => {
-                        self.render_narrow_stage(theme, viewport_w, viewport_h, body_h, window, cx)
+                        self.render_narrow_stage(theme, viewport_w, viewport_h, window, cx)
+                    }
+                    Breakpoint::Medium | Breakpoint::Wide => {
+                        self.render_wide_stage(theme, viewport_w, viewport_h, window, cx)
                     }
                 }
             }
         }
-    }
-
-    /// Wide breakpoint (`w >= 1160px`): left column (`Stage + Voice + Transport + Timeline`)
-    /// paired with right-docked 3-View Drawer (`400..520px`, `32px` gap, or `36px` idle rail),
-    /// sharing the exact top edge of the video frame and bottom edge of the timeline.
-    fn render_wide_stage(
-        &mut self,
-        theme: &KinoTheme,
-        viewport_w: f32,
-        viewport_h: f32,
-        body_h: f32,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let reduce_motion = self.state.settings.reduce_motion;
-        let margin = Geometry::page_margin_for_width(viewport_w);
-        let gap = Geometry::panel_gap_for_width(viewport_w);
-        let pad_top = Geometry::BODY_TOP_PAD;
-        let inner_w = (viewport_w - 2.0 * margin).max(400.0);
-        let inner_h = (body_h - pad_top - margin).max(260.0);
-        let open_timeline_default = Geometry::timeline_height_for_window(viewport_h);
-        let open_timeline_h = Geometry::clamp_timeline_height(
-            self.state.panel_sizes.timeline_height,
-            viewport_h,
-            inner_h,
-            gap,
-            Geometry::STAGE_MIN_H_WIDE,
-            open_timeline_default,
-        );
-        let max_timeline_h =
-            Geometry::max_timeline_height(inner_h, gap, Geometry::STAGE_MIN_H_WIDE);
-        let target_timeline_h = if self.state.timeline_open {
-            open_timeline_h
-        } else {
-            SHOT_STRIP_TOTAL_H
-        };
-        let resizing_timeline = self
-            .active_resize
-            .is_some_and(|r| r.kind == PanelResizeKind::TimelineHeight);
-        if resizing_timeline {
-            self.last_timeline_open = self.state.timeline_open;
-            self.timeline_height_anim.snap(target_timeline_h);
-        } else if self.state.timeline_open != self.last_timeline_open {
-            self.last_timeline_open = self.state.timeline_open;
-            self.timeline_height_anim
-                .animate_to(target_timeline_h, Instant::now(), reduce_motion);
-        } else if !self
-            .timeline_height_anim
-            .value_at(Instant::now(), reduce_motion)
-            .1
-        {
-            self.timeline_height_anim.snap(target_timeline_h);
-        }
-        let timeline_h = self
-            .timeline_height_anim
-            .sample(window, reduce_motion)
-            .clamp(
-                SHOT_STRIP_TOTAL_H,
-                max_timeline_h.max(open_timeline_h).max(SHOT_STRIP_TOTAL_H),
-            );
-
-        let show_drawer = self.state.drawer_open;
-        let idle_rail = self.state.drawer_idle_rail && !self.state.drawer_pinned;
-
-        // `+` grows the stage over the timeline and drawer; `keep` is how much of them is left.
-        let keep = 1.0
-            - self
-                .stage_max_anim
-                .sample(window, reduce_motion)
-                .clamp(0.0, 1.0);
-        let shown = self.timeline_shown(window, reduce_motion);
-        let timeline_h = timeline_h * keep * shown;
-        let timeline_gap = gap * keep * shown;
-
-        // The stage takes every pixel the timeline leaves: panels fill the page frame.
-        let stage_h = (inner_h - timeline_h - timeline_gap).max(200.0);
-
-        let full_drawer_w =
-            Geometry::clamp_drawer_width_wide(self.state.panel_sizes.drawer_width, inner_w, gap);
-        let target_drawer_w = if !show_drawer {
-            0.0
-        } else if idle_rail {
-            Geometry::DRAWER_RAIL_W
-        } else {
-            full_drawer_w
-        };
-
-        let drawer_state = (show_drawer, idle_rail);
-        let resizing_drawer = self
-            .active_resize
-            .is_some_and(|r| r.kind == PanelResizeKind::DrawerWidth);
-        if resizing_drawer {
-            self.last_drawer_state = drawer_state;
-            self.drawer_width_anim.snap(target_drawer_w);
-        } else if drawer_state != self.last_drawer_state {
-            self.last_drawer_state = drawer_state;
-            self.drawer_width_anim
-                .animate_to(target_drawer_w, Instant::now(), reduce_motion);
-        } else if !self
-            .drawer_width_anim
-            .value_at(Instant::now(), reduce_motion)
-            .1
-        {
-            self.drawer_width_anim.snap(target_drawer_w);
-        }
-        let drawer_w = self
-            .drawer_width_anim
-            .sample(window, reduce_motion)
-            .max(0.0)
-            * keep;
-
-        let side_gap = if drawer_w > 1.0 {
-            gap * (drawer_w / Geometry::DRAWER_RAIL_W).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let left_col_w = (inner_w - side_gap - drawer_w).max(320.0);
-        self.last_timeline_w = left_col_w;
-        let toast_right = (viewport_w - (margin + left_col_w)).max(margin);
-        let toast_bottom = margin + timeline_h + timeline_gap + TRANSPORT_BELOW_H + 14.0;
-        self.toast_stage_box = Some((margin, toast_right, toast_bottom));
-
-        self.redo_popover_anim.animate_popover(
-            self.state.redo_popover_open,
-            Instant::now(),
-            reduce_motion,
-        );
-        let redo_popover_t = self.redo_popover_anim.sample(window, reduce_motion);
-        let aligned_row_h = (stage_h + timeline_gap + timeline_h).min(inner_h);
-        let stage_el = render_stage_with_options(
-            &self.state,
-            theme,
-            &self.fonts,
-            left_col_w,
-            stage_h,
-            self.stage_picture(),
-            StageOptions {
-                window_w: viewport_w,
-                compact_under_stage: false,
-                transport_below_video: false,
-                show_voice_caption: drawer_w <= Geometry::DRAWER_RAIL_W + 4.0,
-                show_safe_area: self.show_safe_area,
-                show_grid: self.show_grid,
-                show_bounds: self.show_bounds,
-                pin_armed: self.comment_on_frame,
-                shot_note_draft: Some(self.shot_note_draft.clone()),
-                shot_note_focused: self.active_field == ActiveTextField::ShotNote,
-                decision_note_focused: self.active_field == ActiveTextField::DecisionNote,
-                redo_popover_t,
-                new_video_popover_t: 0.0,
-                ambient_surface: None,
-                frame_size: self.stage_frame_size.clone(),
-                on_event: Some(self.stage_event_handler()),
-            },
-        );
-        let mut left_column = div()
-            .relative()
-            .w(px(left_col_w))
-            .h(px(aligned_row_h))
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .justify_between()
-            .gap(px(timeline_gap))
-            .overflow_hidden()
-            .child(stage_el);
-        if timeline_h >= 1.0 {
-            let timeline_el = self.render_timeline_interactive(
-                theme,
-                left_col_w,
-                viewport_w,
-                open_timeline_h,
-                cx,
-            );
-            let settle = self.panel_settle(1);
-            left_column = left_column.child(
-                div()
-                    .w(px(left_col_w))
-                    .h(px(timeline_h))
-                    .flex_shrink_0()
-                    .overflow_hidden()
-                    .when(settle > 0.0, |el| {
-                        el.relative()
-                            .top(px(settle * PANEL_SETTLE_PX))
-                            .opacity(1.0 - settle)
-                    })
-                    .child(timeline_el),
-            );
-            if self.state.timeline_open && self.state.timeline_ready() && keep >= 0.99 {
-                let splitter = self
-                    .render_panel_splitter(
-                        "wide-timeline-splitter",
-                        PanelResizeKind::TimelineHeight,
-                        open_timeline_h,
-                        false,
-                        theme,
-                        cx,
-                    )
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .top(px(stage_h + timeline_gap - Geometry::SPLITTER_HIT_PX * 0.5))
-                    .h(px(Geometry::SPLITTER_HIT_PX));
-                left_column = left_column.child(splitter);
-            }
-        }
-        self.page_grow_note_to =
-            (self.page_grow_note.is_some() && drawer_w > 1.0).then(|| gpui::Bounds {
-                origin: gpui::point(
-                    px(margin + left_col_w + side_gap + 16.0),
-                    px(Geometry::TOPBAR_H + pad_top + 56.0),
-                ),
-                size: gpui::size(px((drawer_w - 32.0).max(120.0)), px(48.0)),
-            });
-
-        let mut row = div()
-            .relative()
-            .h(px(aligned_row_h))
-            .flex()
-            .flex_row()
-            .items_start()
-            .justify_start()
-            .gap(px(side_gap))
-            .child(left_column);
-
-        if drawer_w > 1.0 {
-            let drawer_reveal = self.drawer_reveal.sample(window, reduce_motion);
-            let drawer = self.render_gliding_drawer(
-                theme,
-                (drawer_w, aligned_row_h),
-                full_drawer_w,
-                drawer_reveal,
-                (viewport_w, viewport_h),
-                cx,
-            );
-            // While an opened video grows in, the side panel slides in from the right edge
-            // just after the timeline.
-            let settle = self.panel_settle(2);
-            row = if settle > 0.0 {
-                row.child(
-                    div()
-                        .flex_shrink_0()
-                        .flex()
-                        .relative()
-                        .left(px(settle * PANEL_SETTLE_PX * 1.4))
-                        .opacity(1.0 - settle)
-                        .child(drawer),
-                )
-            } else {
-                row.child(drawer)
-            };
-            if show_drawer && !idle_rail && keep >= 0.99 {
-                let hit_w =
-                    (side_gap + Geometry::SPLITTER_HIT_PX * 0.5).max(Geometry::SPLITTER_HIT_PX);
-                let splitter = self
-                    .render_panel_splitter(
-                        "wide-drawer-splitter",
-                        PanelResizeKind::DrawerWidth,
-                        full_drawer_w,
-                        true,
-                        theme,
-                        cx,
-                    )
-                    .absolute()
-                    .left(px(left_col_w))
-                    .top_0()
-                    .w(px(hit_w))
-                    .h(px(aligned_row_h));
-                row = row.child(splitter);
-            }
-        }
-
-        div()
-            .flex_1()
-            .min_h(px(0.0))
-            .w_full()
-            .px(px(margin))
-            .pt(px(pad_top))
-            .pb(px(margin))
-            .flex()
-            .items_start()
-            .justify_start()
-            .overflow_hidden()
-            .child(row)
-            .into_any_element()
-    }
-
-    /// Medium breakpoint (`720px <= w < 1160px`):
-    /// - At `w >= 820px` (e.g. `900x700`), pairs the edge-locked Stage + ShotStrip/Timeline column
-    ///   beside the 3-View Drawer so the video frame, under-stage controls (`Lock`/`Redo`), shot
-    ///   strip, and full unclipped chat conversation all breathe without mismatched stacked widths.
-    /// - At `720..819px`, stacks Stage -> ShotStrip/Timeline -> Drawer in one unified width with
-    ///   consistent order and animated glides across all channels.
-    fn render_medium_stage(
-        &mut self,
-        theme: &KinoTheme,
-        viewport_w: f32,
-        viewport_h: f32,
-        body_h: f32,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let reduce_motion = self.state.settings.reduce_motion;
-        let gutter = Geometry::page_margin_for_width(viewport_w);
-        let pad_top = Geometry::BODY_TOP_PAD.min(gutter);
-        let inner_w = (viewport_w - 2.0 * gutter).max(360.0);
-        let inner_h = (body_h - pad_top - gutter).max(260.0);
-        let stack_gap = Geometry::panel_gap_for_width(viewport_w);
-
-        let show_drawer = self.state.drawer_open;
-        let idle_rail = self.state.drawer_idle_rail && !self.state.drawer_pinned;
-
-        // The open timeline is drawn at exactly this height, so its bottom edge is never cut.
-        let open_timeline_default =
-            Geometry::timeline_height_for_window(viewport_h).min(inner_h * 0.34);
-        let med_min_stage_h = if viewport_w < 820.0 && show_drawer && !idle_rail {
-            180.0 + Geometry::STACKED_DRAWER_MIN_H + stack_gap
-        } else {
-            Geometry::STAGE_MIN_H_MED
-        };
-        let open_timeline_h = Geometry::clamp_timeline_height(
-            self.state.panel_sizes.timeline_height,
-            viewport_h,
-            inner_h,
-            stack_gap,
-            med_min_stage_h,
-            open_timeline_default,
-        );
-        let max_timeline_h = Geometry::max_timeline_height(inner_h, stack_gap, med_min_stage_h);
-        let target_timeline_h = if self.state.timeline_open {
-            open_timeline_h
-        } else {
-            SHOT_STRIP_TOTAL_H
-        };
-        let resizing_timeline = self
-            .active_resize
-            .is_some_and(|r| r.kind == PanelResizeKind::TimelineHeight);
-        if resizing_timeline {
-            self.last_timeline_open = self.state.timeline_open;
-            self.timeline_height_anim.snap(target_timeline_h);
-        } else if self.state.timeline_open != self.last_timeline_open {
-            self.last_timeline_open = self.state.timeline_open;
-            self.timeline_height_anim
-                .animate_to(target_timeline_h, Instant::now(), reduce_motion);
-        } else if !self
-            .timeline_height_anim
-            .value_at(Instant::now(), reduce_motion)
-            .1
-        {
-            self.timeline_height_anim.snap(target_timeline_h);
-        }
-        let timeline_h = self
-            .timeline_height_anim
-            .sample(window, reduce_motion)
-            .clamp(
-                SHOT_STRIP_TOTAL_H,
-                max_timeline_h.max(open_timeline_h).max(SHOT_STRIP_TOTAL_H),
-            );
-
-        // `+` grows the stage over the timeline and drawer; `keep` is how much of them is left.
-        let keep = 1.0
-            - self
-                .stage_max_anim
-                .sample(window, reduce_motion)
-                .clamp(0.0, 1.0);
-        let shown = self.timeline_shown(window, reduce_motion);
-        let timeline_h = timeline_h * keep * shown;
-        let timeline_gap = stack_gap * keep * shown;
-
-        self.redo_popover_anim.animate_popover(
-            self.state.redo_popover_open,
-            Instant::now(),
-            reduce_motion,
-        );
-        let redo_popover_t = self.redo_popover_anim.sample(window, reduce_motion);
-
-        // Two-column balanced Medium layout for `w >= 820px` (fixes 900x700 clipped chat and
-        // mismatched stacked widths cleanly while locking every control to video frame edges).
-        if viewport_w >= 820.0 {
-            let side_gap = stack_gap;
-            let full_drawer_w = Geometry::clamp_drawer_width_medium(
-                self.state.panel_sizes.drawer_width,
-                inner_w,
-                side_gap,
-            );
-            let target_drawer_w = if !show_drawer {
-                0.0
-            } else if idle_rail {
-                Geometry::DRAWER_RAIL_W
-            } else {
-                full_drawer_w
-            };
-
-            let drawer_state = (show_drawer, idle_rail);
-            let resizing_drawer = self
-                .active_resize
-                .is_some_and(|r| r.kind == PanelResizeKind::DrawerWidth);
-            if resizing_drawer {
-                self.last_drawer_state = drawer_state;
-                self.drawer_width_anim.snap(target_drawer_w);
-            } else if drawer_state != self.last_drawer_state {
-                self.last_drawer_state = drawer_state;
-                self.drawer_width_anim
-                    .animate_to(target_drawer_w, Instant::now(), reduce_motion);
-            } else if !self
-                .drawer_width_anim
-                .value_at(Instant::now(), reduce_motion)
-                .1
-            {
-                self.drawer_width_anim.snap(target_drawer_w);
-            }
-            let animated_drawer_w = self
-                .drawer_width_anim
-                .sample(window, reduce_motion)
-                .max(0.0)
-                * keep;
-
-            let max_stage_h = (inner_h - timeline_h - timeline_gap).max(200.0);
-            let drawer_reserve = if animated_drawer_w > 1.0 {
-                side_gap * (animated_drawer_w / Geometry::DRAWER_RAIL_W).clamp(0.0, 1.0)
-                    + animated_drawer_w
-            } else {
-                0.0
-            };
-            let max_left_w = (inner_w - drawer_reserve).max(360.0);
-
-            let (left_col_w, stage_h) = (max_left_w, max_stage_h);
-            self.last_timeline_w = left_col_w;
-            let toast_right = (viewport_w - (gutter + left_col_w)).max(gutter);
-            let toast_bottom = gutter + timeline_h + timeline_gap + TRANSPORT_BELOW_H + 12.0;
-            self.toast_stage_box = Some((gutter, toast_right, toast_bottom));
-            let aligned_row_h = (stage_h + timeline_gap + timeline_h).min(inner_h);
-
-            let stage_el = render_stage_with_options(
-                &self.state,
-                theme,
-                &self.fonts,
-                left_col_w,
-                stage_h,
-                self.stage_picture(),
-                StageOptions {
-                    window_w: viewport_w,
-                    compact_under_stage: true,
-                    transport_below_video: false,
-                    show_voice_caption: animated_drawer_w <= Geometry::DRAWER_RAIL_W + 4.0,
-                    show_safe_area: self.show_safe_area,
-                    show_grid: self.show_grid,
-                    show_bounds: self.show_bounds,
-                    pin_armed: self.comment_on_frame,
-                    shot_note_draft: Some(self.shot_note_draft.clone()),
-                    shot_note_focused: self.active_field == ActiveTextField::ShotNote,
-                    decision_note_focused: self.active_field == ActiveTextField::DecisionNote,
-                    redo_popover_t,
-                    new_video_popover_t: 0.0,
-                    ambient_surface: None,
-                    frame_size: self.stage_frame_size.clone(),
-                    on_event: Some(self.stage_event_handler()),
-                },
-            );
-            let mut left_column = div()
-                .relative()
-                .w(px(left_col_w))
-                .h(px(aligned_row_h))
-                .flex_shrink_0()
-                .flex()
-                .flex_col()
-                .justify_between()
-                .gap(px(timeline_gap))
-                .overflow_hidden()
-                .child(stage_el);
-            if timeline_h >= 1.0 {
-                let timeline_el = self.render_timeline_interactive(
-                    theme,
-                    left_col_w,
-                    viewport_w,
-                    open_timeline_h,
-                    cx,
-                );
-                left_column = left_column.child(
-                    div()
-                        .w(px(left_col_w))
-                        .h(px(timeline_h))
-                        .flex_shrink_0()
-                        .overflow_hidden()
-                        .child(timeline_el),
-                );
-                if self.state.timeline_open && self.state.timeline_ready() && keep >= 0.99 {
-                    let splitter = self
-                        .render_panel_splitter(
-                            "medium-timeline-splitter",
-                            PanelResizeKind::TimelineHeight,
-                            open_timeline_h,
-                            false,
-                            theme,
-                            cx,
-                        )
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .top(px(stage_h + timeline_gap - Geometry::SPLITTER_HIT_PX * 0.5))
-                        .h(px(Geometry::SPLITTER_HIT_PX));
-                    left_column = left_column.child(splitter);
-                }
-            }
-
-            let active_gap = if animated_drawer_w > 1.0 {
-                side_gap * (animated_drawer_w / Geometry::DRAWER_RAIL_W).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let mut row = div()
-                .relative()
-                .h(px(aligned_row_h))
-                .flex()
-                .flex_row()
-                .items_start()
-                .justify_start()
-                .gap(px(active_gap))
-                .child(left_column);
-
-            if animated_drawer_w > 1.0 {
-                let drawer_reveal = self.drawer_reveal.sample(window, reduce_motion);
-                row = row.child(self.render_gliding_drawer(
-                    theme,
-                    (animated_drawer_w, aligned_row_h),
-                    full_drawer_w,
-                    drawer_reveal,
-                    (viewport_w, viewport_h),
-                    cx,
-                ));
-                if show_drawer && !idle_rail && keep >= 0.99 {
-                    let hit_w = (active_gap + Geometry::SPLITTER_HIT_PX * 0.5)
-                        .max(Geometry::SPLITTER_HIT_PX);
-                    let splitter = self
-                        .render_panel_splitter(
-                            "medium-drawer-splitter",
-                            PanelResizeKind::DrawerWidth,
-                            full_drawer_w,
-                            true,
-                            theme,
-                            cx,
-                        )
-                        .absolute()
-                        .left(px(left_col_w))
-                        .top_0()
-                        .w(px(hit_w))
-                        .h(px(aligned_row_h));
-                    row = row.child(splitter);
-                }
-            }
-
-            return div()
-                .flex_1()
-                .min_h(px(0.0))
-                .w_full()
-                .px(px(gutter))
-                .pt(px(pad_top))
-                .pb(px(gutter))
-                .flex()
-                .items_start()
-                .justify_start()
-                .overflow_hidden()
-                .child(row)
-                .into_any_element();
-        }
-
-        // Compact Medium (`720..819px`): single centered column, consistent order:
-        // Stage -> ShotStrip/Timeline -> Drawer, all locked to one exact column width.
-        let show_stacked_drawer = show_drawer && !idle_rail;
-        // The panel under the stage opens and closes by height, at its full layout.
-        let stacked_target = if show_stacked_drawer { 1.0 } else { 0.0 };
-        let stacked_anim = self
-            .stacked_drawer_anim
-            .get_or_insert_with(|| AnimatedFloat::settled(stacked_target, MotionSpec::PANEL_GLIDE));
-        let resizing_stacked = self
-            .active_resize
-            .is_some_and(|r| r.kind == PanelResizeKind::StackedDrawerHeight);
-        if resizing_stacked {
-            stacked_anim.snap(stacked_target);
-        } else {
-            stacked_anim.animate_to(stacked_target, Instant::now(), reduce_motion);
-        }
-        let stacked_open = stacked_anim.sample(window, reduce_motion) * keep;
-        let default_drawer_h = (inner_h * 0.42).clamp(240.0, 290.0);
-        let gaps_total = timeline_gap + stack_gap * stacked_open;
-        let full_drawer_h = Geometry::clamp_stacked_drawer_height(
-            self.state.panel_sizes.stacked_drawer_height,
-            inner_h,
-            timeline_h,
-            timeline_gap + stack_gap,
-            default_drawer_h,
-            false,
-        );
-        let drawer_h = full_drawer_h * stacked_open;
-        let (col_w, stage_h) = (
-            inner_w,
-            (inner_h - timeline_h - drawer_h - gaps_total).max(180.0),
-        );
-        self.last_timeline_w = col_w;
-
-        self.toast_stage_box = Some((0.0, 0.0, 84.0));
-        let stage_el = render_stage_with_options(
-            &self.state,
-            theme,
-            &self.fonts,
-            col_w,
-            stage_h,
-            self.stage_picture(),
-            StageOptions {
-                window_w: viewport_w,
-                compact_under_stage: true,
-                transport_below_video: false,
-                show_voice_caption: stacked_open <= 0.001,
-                show_safe_area: self.show_safe_area,
-                show_grid: self.show_grid,
-                show_bounds: self.show_bounds,
-                pin_armed: self.comment_on_frame,
-                shot_note_draft: Some(self.shot_note_draft.clone()),
-                shot_note_focused: self.active_field == ActiveTextField::ShotNote,
-                decision_note_focused: self.active_field == ActiveTextField::DecisionNote,
-                redo_popover_t,
-                new_video_popover_t: 0.0,
-                ambient_surface: None,
-                frame_size: self.stage_frame_size.clone(),
-                on_event: Some(self.stage_event_handler()),
-            },
-        );
-        let mut col = div()
-            .relative()
-            .w(px(col_w))
-            .h(px(inner_h))
-            .flex()
-            .flex_col()
-            .justify_between()
-            .gap(px(timeline_gap))
-            .overflow_hidden()
-            .child(stage_el);
-        if timeline_h >= 1.0 {
-            let timeline_el =
-                self.render_timeline_interactive(theme, col_w, viewport_w, open_timeline_h, cx);
-            col = col.child(
-                div()
-                    .w(px(col_w))
-                    .h(px(timeline_h))
-                    .flex_shrink_0()
-                    .overflow_hidden()
-                    .child(timeline_el),
-            );
-            if self.state.timeline_open && self.state.timeline_ready() && keep >= 0.99 {
-                let splitter = self
-                    .render_panel_splitter(
-                        "compact-timeline-splitter",
-                        PanelResizeKind::TimelineHeight,
-                        open_timeline_h,
-                        false,
-                        theme,
-                        cx,
-                    )
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .top(px(stage_h + timeline_gap - Geometry::SPLITTER_HIT_PX * 0.5))
-                    .h(px(Geometry::SPLITTER_HIT_PX));
-                col = col.child(splitter);
-            }
-        }
-
-        if stacked_open > 0.001 {
-            let drawer_reveal = self.drawer_reveal.sample(window, reduce_motion);
-            let drawer_el = self.render_drawer_interactive(
-                theme,
-                col_w,
-                drawer_reveal,
-                (viewport_w, viewport_h),
-                cx,
-            );
-            col = col.child(
-                div()
-                    .w(px(col_w))
-                    .h(px(drawer_h))
-                    .flex_shrink_0()
-                    .overflow_hidden()
-                    .opacity(stacked_open)
-                    .child(
-                        div()
-                            .w(px(col_w))
-                            .h(px(full_drawer_h))
-                            .flex_shrink_0()
-                            .child(drawer_el),
-                    ),
-            );
-            if show_stacked_drawer && stacked_open >= 0.99 && keep >= 0.99 {
-                let splitter = self
-                    .render_panel_splitter(
-                        "compact-drawer-splitter",
-                        PanelResizeKind::StackedDrawerHeight,
-                        full_drawer_h,
-                        false,
-                        theme,
-                        cx,
-                    )
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .top(px(stage_h + timeline_gap + timeline_h + stack_gap
-                        - Geometry::SPLITTER_HIT_PX * 0.5))
-                    .h(px(Geometry::SPLITTER_HIT_PX));
-                col = col.child(splitter);
-            }
-        }
-
-        div()
-            .flex_1()
-            .min_h(px(0.0))
-            .w_full()
-            .px(px(gutter))
-            .pt(px(pad_top))
-            .pb(px(gutter))
-            .flex()
-            .items_start()
-            .justify_center()
-            .overflow_hidden()
-            .child(col)
-            .into_any_element()
-    }
-
-    /// Narrow breakpoint (`w < 720px`): single vertical scrolling inner body while Topbar,
-    /// StatusBar, and the root window container remain completely fixed (window never scrolls).
-    fn render_narrow_stage(
-        &mut self,
-        theme: &KinoTheme,
-        viewport_w: f32,
-        viewport_h: f32,
-        body_h: f32,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let reduce_motion = self.state.settings.reduce_motion;
-        let gutter = Geometry::page_margin_for_width(viewport_w);
-        let col_w = (viewport_w - 2.0 * gutter).max(280.0);
-        let under_stage_h = TRANSPORT_BELOW_H;
-        let natural_frame_h = col_w * (self.state.project.height.max(1) as f32)
-            / (self.state.project.width.max(1) as f32);
-        let frame_h = natural_frame_h.clamp(160.0, (body_h * 0.44).max(200.0));
-        // `+` grows the stage over the timeline and drawer; `keep` is how much of them is left.
-        let keep = 1.0
-            - self
-                .stage_max_anim
-                .sample(window, reduce_motion)
-                .clamp(0.0, 1.0);
-        let max_frame_h = natural_frame_h
-            .min(body_h - 20.0 - under_stage_h)
-            .max(frame_h);
-        let frame_h = frame_h + (max_frame_h - frame_h) * (1.0 - keep);
-        let stage_h = frame_h + under_stage_h;
-
-        let open_timeline_default = Geometry::timeline_height_for_window(viewport_h).min(240.0);
-        let open_timeline_h = Geometry::clamp_timeline_height(
-            self.state.panel_sizes.timeline_height,
-            viewport_h,
-            body_h,
-            10.0,
-            160.0,
-            open_timeline_default,
-        );
-        let max_timeline_h = Geometry::max_timeline_height(body_h, 10.0, 160.0);
-        let target_timeline_h = if self.state.timeline_open {
-            open_timeline_h
-        } else {
-            SHOT_STRIP_TOTAL_H
-        };
-        let resizing_timeline = self
-            .active_resize
-            .is_some_and(|r| r.kind == PanelResizeKind::TimelineHeight);
-        if resizing_timeline {
-            self.last_timeline_open = self.state.timeline_open;
-            self.timeline_height_anim.snap(target_timeline_h);
-        } else if self.state.timeline_open != self.last_timeline_open {
-            self.last_timeline_open = self.state.timeline_open;
-            self.timeline_height_anim
-                .animate_to(target_timeline_h, Instant::now(), reduce_motion);
-        } else if !self
-            .timeline_height_anim
-            .value_at(Instant::now(), reduce_motion)
-            .1
-        {
-            self.timeline_height_anim.snap(target_timeline_h);
-        }
-        let timeline_h = self
-            .timeline_height_anim
-            .sample(window, reduce_motion)
-            .clamp(
-                SHOT_STRIP_TOTAL_H,
-                max_timeline_h.max(open_timeline_h).max(SHOT_STRIP_TOTAL_H),
-            );
-        self.last_timeline_w = col_w;
-
-        self.redo_popover_anim.animate_popover(
-            self.state.redo_popover_open,
-            Instant::now(),
-            reduce_motion,
-        );
-        let redo_popover_t = self.redo_popover_anim.sample(window, reduce_motion);
-
-        self.toast_stage_box = Some((0.0, 0.0, 84.0));
-        let stage_el = render_stage_with_options(
-            &self.state,
-            theme,
-            &self.fonts,
-            col_w,
-            stage_h,
-            self.stage_picture(),
-            StageOptions {
-                window_w: viewport_w,
-                compact_under_stage: true,
-                transport_below_video: true,
-                show_voice_caption: !self.state.drawer_open,
-                show_safe_area: self.show_safe_area,
-                show_grid: self.show_grid,
-                show_bounds: self.show_bounds,
-                pin_armed: self.comment_on_frame,
-                shot_note_draft: Some(self.shot_note_draft.clone()),
-                shot_note_focused: self.active_field == ActiveTextField::ShotNote,
-                decision_note_focused: self.active_field == ActiveTextField::DecisionNote,
-                redo_popover_t,
-                new_video_popover_t: 0.0,
-                ambient_surface: None,
-                frame_size: self.stage_frame_size.clone(),
-                on_event: Some(self.stage_event_handler()),
-            },
-        );
-        let timeline_h = timeline_h * keep * self.timeline_shown(window, reduce_motion);
-
-        let mut scroll_body = div()
-            .id("narrow-workspace-scroll")
-            .flex_1()
-            .min_h(px(0.0))
-            .w_full()
-            .overflow_y_scroll()
-            .px(px(gutter))
-            .py(px(10.0))
-            .flex()
-            .flex_col()
-            .gap(px(10.0 * keep))
-            .child(stage_el);
-        if timeline_h >= 1.0 {
-            let timeline_el =
-                self.render_timeline_interactive(theme, col_w, viewport_w, open_timeline_h, cx);
-            let mut tl_box = div()
-                .relative()
-                .w(px(col_w))
-                .h(px(timeline_h))
-                .flex_shrink_0()
-                .overflow_hidden()
-                .child(timeline_el);
-            if self.state.timeline_open && self.state.timeline_ready() && keep >= 0.99 {
-                let splitter = self
-                    .render_panel_splitter(
-                        "narrow-timeline-splitter",
-                        PanelResizeKind::TimelineHeight,
-                        open_timeline_h,
-                        false,
-                        theme,
-                        cx,
-                    )
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .top_0()
-                    .h(px(Geometry::SPLITTER_HIT_PX));
-                tl_box = tl_box.child(splitter);
-            }
-            scroll_body = scroll_body.child(tl_box);
-        }
-
-        if self.state.drawer_open && keep > 0.001 {
-            let narrow_drawer_h = Geometry::clamp_stacked_drawer_height(
-                self.state.panel_sizes.stacked_drawer_height,
-                body_h,
-                timeline_h,
-                20.0,
-                340.0,
-                true,
-            );
-            let drawer_reveal = self.drawer_reveal.sample(window, reduce_motion);
-            let drawer_el = self.render_drawer_interactive(
-                theme,
-                col_w,
-                drawer_reveal,
-                (viewport_w, viewport_h),
-                cx,
-            );
-            let mut drawer_box = div()
-                .relative()
-                .w(px(col_w))
-                .h(px(narrow_drawer_h * keep))
-                .flex_shrink_0()
-                .overflow_hidden()
-                .opacity(keep)
-                .child(div().w(px(col_w)).h(px(narrow_drawer_h)).child(drawer_el));
-            if keep >= 0.99 {
-                let splitter = self
-                    .render_panel_splitter(
-                        "narrow-drawer-splitter",
-                        PanelResizeKind::StackedDrawerHeight,
-                        narrow_drawer_h,
-                        false,
-                        theme,
-                        cx,
-                    )
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .top_0()
-                    .h(px(Geometry::SPLITTER_HIT_PX));
-                drawer_box = drawer_box.child(splitter);
-            }
-            scroll_body = scroll_body.child(drawer_box);
-        }
-
-        scroll_body.into_any_element()
     }
 }
-
-const SHOT_STRIP_TOTAL_H: f32 = 50.0;
 
 /// How long a status toast stays fully visible, and how long it takes to fade out (seconds).
 const TOAST_HOLD_SECS: f32 = 2.4;
@@ -8340,9 +6757,17 @@ impl KinoWorkspaceView {
         if !self.meter_live || self.meter_task.is_some() {
             return;
         }
-        let step = Duration::from_millis(crate::components::WORKING_ANIM_TICK_MS);
         self.meter_task = Some(cx.spawn(async move |weak, cx| {
             loop {
+                // The side panel shows only the seconds; the stage's caption has the meter.
+                let panel_open = weak
+                    .update(cx, |this, _| this.state.drawer_open)
+                    .unwrap_or(true);
+                let step = Duration::from_millis(if panel_open {
+                    1000
+                } else {
+                    crate::components::WORKING_ANIM_TICK_MS
+                });
                 cx.background_executor().timer(step).await;
                 let keep = weak
                     .update(cx, |this, cx| {
@@ -8361,59 +6786,9 @@ impl KinoWorkspaceView {
         }));
     }
 
-    /// Plays the clip of the one card the pointer or the arrow keys are on. Nothing plays, and no
-    /// clip stays in memory, while the browser is closed or covered, the window is not the active
-    /// one, or Reduce Motion is on.
-    fn sync_tool_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.state.tools_open && self.tool_clip_wanted.is_none() {
-            return;
-        }
-        let chat_box_shows = self.state.screen == AppScreen::YourVideo
-            && self.state.stage_mode != StageMode::NewVideo
-            && self.state.overlay == OverlayState::None
-            && self.state.drawer_open
-            && !(self.state.drawer_idle_rail && !self.state.drawer_pinned);
-        if !chat_box_shows {
-            self.close_tools(false);
-        }
-        let playing = self.state.tools_open
-            && !self.state.settings.reduce_motion
-            && window.is_window_active();
-        let wanted = playing
-            .then(|| {
-                let cursor = self
-                    .tool_cursor
-                    .and_then(|at| matching_tools(&self.state.tool_query).get(at).copied());
-                self.tool_hovered.and_then(find_tool).or(cursor)
-            })
-            .flatten();
-        let wanted_id = wanted.map(|tool| tool.id);
-        if wanted_id == self.tool_clip_wanted {
-            return;
-        }
-        self.tool_clip_wanted = wanted_id;
-        if let Some(clip) = self.tool_clip.take() {
-            cx.drop_image(clip.picture, Some(window));
-        }
-        self.tool_clip_task = wanted.map(|tool| {
-            cx.spawn(async move |weak, cx| {
-                cx.background_executor().timer(CLIP_REST).await;
-                let read = cx
-                    .background_executor()
-                    .spawn(async move { ToolClip::read(tool) });
-                let Some(clip) = read.await else { return };
-                let mut alive = weak.update(cx, |this, _| this.tool_clip = Some(clip.start()));
-                while alive.is_ok() {
-                    alive = weak.update(cx, |_, cx| cx.notify());
-                    cx.background_executor().timer(CLIP_STEP).await;
-                }
-            })
-        });
-    }
-
     /// Asks the engine for the picture of the first video drawn in this pass that has none.
     /// One request at a time, and only for videos on screen: the list of wanted pictures is
-    /// filled while the videos page and Home's dock are drawn, and emptied here.
+    /// filled while Home's pictures are drawn, and emptied here.
     fn request_wanted_poster(&mut self) {
         let wanted = crate::projects::take_wanted_poster();
         if self.poster_job_running {
@@ -8453,16 +6828,16 @@ impl KinoWorkspaceView {
         if !self.state.timeline_open || !self.state.timeline_ready() || !self.video_on_screen() {
             return;
         }
-        let (Some(bridge), Some(doc)) = (&self.live_bridge, &self.active_document) else {
+        let (Some(bridge), Some(doc)) = (&self.live_bridge, &self.shown.document) else {
             return;
         };
         let Some(scene) = doc.scenes.get(self.state.active_scene_index) else {
             return;
         };
-        let view = crate::timeline::visible_time_window(
+        let view = self.timeline_glide.view(
             self.state.project.duration_secs,
-            self.state.playhead_secs,
             self.timeline_zoom,
+            crate::motion::now(),
         );
         // No more files than are kept, so a scene with many never asks for the same ones again.
         let wanted = crate::sound_waves::shown_sources(
@@ -8473,10 +6848,47 @@ impl KinoWorkspaceView {
         )
         .into_iter()
         .take(crate::sound_waves::KEPT_FILES)
-        .find(|src| !self.sound_peaks.has(src));
+        .find(|src| !self.sound_peaks.has(src))
+        // A song's beats may be measured after its wave was read: one more look per revision.
+        .or_else(|| {
+            let music = &self.state.lanes.music_ids;
+            scene
+                .layers
+                .iter()
+                .filter(|layer| music.contains(&layer.id))
+                .map(|layer| &layer.src)
+                .find(|src| self.sound_peaks.lacks_beats(src, self.document_count))
+                .cloned()
+        });
         if let Some(src) = wanted {
             bridge.request_sound_peaks(src);
             self.sound_peaks_job = true;
+        }
+    }
+
+    /// Keeps the small pictures of the open video's shots (`shot_pictures`) up to date. They are
+    /// made in the background only while the window is in front, playback stands still and the
+    /// stage has drawn its own first frame.
+    fn request_shot_pictures(&mut self) {
+        let Some(document) = self.shown.document.clone() else {
+            return;
+        };
+        let may_make = self.window_active
+            && !self.state.playing
+            && self.video_on_screen()
+            && self.shown.picture.is_some();
+        let timeline_shown = self.state.timeline_open && self.state.timeline_ready();
+        let job = crate::shot_pictures::with_pictures(|pictures| {
+            pictures.plan(
+                &document,
+                self.state.active_scene_index,
+                self.state.playhead_secs,
+                may_make && self.live_bridge.is_some(),
+                timeline_shown,
+            )
+        });
+        if let (Some(desk), Some(bridge)) = (job, &self.live_bridge) {
+            bridge.request_shot_pictures(document, desk);
         }
     }
 
@@ -8507,7 +6919,7 @@ impl KinoWorkspaceView {
         if key == self.sound_waves_key && !self.state.lanes.waves.is_empty() {
             return;
         }
-        let Some(doc) = self.active_document.clone() else {
+        let Some(doc) = self.shown.document.clone() else {
             return;
         };
         let Some(scene) = doc.scenes.get(self.state.active_scene_index) else {
@@ -8515,7 +6927,23 @@ impl KinoWorkspaceView {
         };
         self.state.lanes.waves =
             crate::sound_waves::waves_for(scene, &self.state.lanes.voice_ids, &self.sound_peaks);
+        self.state.lanes.beats =
+            crate::sound_waves::beats_for(scene, &self.state.lanes.music_ids, &self.sound_peaks);
         self.sound_waves_key = key;
+    }
+
+    /// The agent's answer, from the moment it is done until its next turn. An old answer in a
+    /// video that was just opened is not news.
+    fn fresh_reply(&mut self) -> Option<gpui::SharedString> {
+        let working = self.any_agent_working();
+        if working {
+            self.last_reply = None;
+        } else if self.was_working.as_ref() == Some(&self.state.project.id) {
+            let last = self.state.chat_messages.last().filter(|m| !m.is_user);
+            self.last_reply = last.map(|m| m.text.clone().into());
+        }
+        self.was_working = working.then(|| self.state.project.id.clone());
+        self.last_reply.clone()
     }
 
     fn sample_status_toast(
@@ -8524,7 +6952,7 @@ impl KinoWorkspaceView {
         cx: &mut Context<Self>,
     ) -> Option<(String, f32)> {
         let text = self.state.status_flash.clone().filter(|t| !t.is_empty())?;
-        let now = Instant::now();
+        let now = crate::motion::now();
         let started = match &self.toast_shown {
             Some((shown, at)) if *shown == text => *at,
             _ => {
@@ -8559,225 +6987,6 @@ impl KinoWorkspaceView {
             1.0
         };
         Some((text, alpha.clamp(0.0, 1.0)))
-    }
-}
-
-impl KinoWorkspaceView {
-    /// While a video's editor grows out of the card or menu row that opened it, the page that
-    /// was left stays under it, still and fading, and the editor shows through a window that
-    /// widens from that card to the whole body (`motion::grow_clip`). Otherwise `body` as is.
-    fn grow_page(
-        &mut self,
-        body: gpui::Div,
-        theme: &KinoTheme,
-        viewport_w: f32,
-        viewport_h: f32,
-        window: &mut Window,
-    ) -> AnyElement {
-        let Some(from) = self.page_grow_from else {
-            return body.into_any_element();
-        };
-        let reduce_motion = self.state.settings.reduce_motion;
-        let t = self.page_grow_anim.sample(window, reduce_motion);
-        let left = self.page_grow_left.as_deref().cloned();
-        let (true, Some(left)) = (t < 1.0 && !reduce_motion, left) else {
-            self.page_grow_from = None;
-            self.page_grow_left = None;
-            self.page_grow_note = None;
-            self.page_grow_note_to = None;
-            return body.into_any_element();
-        };
-        let left_el = crate::motion::settled_entrances(|| {
-            self.render_left_page(&left, theme, viewport_w, viewport_h)
-        });
-        // Home fills the whole window under its floating top bar, while the editor's body
-        // starts below the bar: lift Home by the bar so it stays where it was on screen.
-        let lift = if left.screen == AppScreen::Projects {
-            0.0
-        } else {
-            Geometry::TOPBAR_H
-        };
-        div()
-            .flex_1()
-            .min_h(px(0.0))
-            .w_full()
-            .relative()
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .top(px(-lift))
-                    .h(px(viewport_h - Geometry::TOPBAR_H + lift))
-                    .opacity((1.0 - t * 1.4).max(0.0))
-                    .child(left_el),
-            )
-            .child(
-                crate::motion::grow_clip(from, t, body)
-                    .fill(theme.bg0)
-                    .rim(theme.fg0.opacity(0.24), crate::motion::lerp(9.0, 0.0, t)),
-            )
-            .into_any_element()
-    }
-
-    /// The page a video was opened from (Home, Home with its videos page, or the videos
-    /// page), drawn still: its controls do nothing, as it only shows while it fades away.
-    fn render_left_page(
-        &self,
-        left: &AppState,
-        theme: &KinoTheme,
-        viewport_w: f32,
-        viewport_h: f32,
-    ) -> AnyElement {
-        let ignore = |_: ProjectsEvent, _: &mut Window, _: &mut App| {};
-        if left.screen == AppScreen::Projects {
-            return render_projects_with_focus(left, theme, &self.fonts, viewport_w, false, ignore)
-                .into_any_element();
-        }
-        let home = render_new_video_with_motion(
-            left,
-            theme,
-            &self.fonts,
-            viewport_w,
-            viewport_h,
-            None,
-            false,
-            0.0,
-            None,
-            None,
-        );
-        if !left.home_vault_open {
-            return home;
-        }
-        div()
-            .size_full()
-            .relative()
-            .child(home)
-            .child(render_home_vault_sheet_with_focus(
-                left,
-                theme,
-                &self.fonts,
-                viewport_w,
-                viewport_h,
-                1.0,
-                false,
-                ignore,
-            ))
-            .into_any_element()
-    }
-
-    /// While an opened video's editor grows, how far panel number `order` (1 = the timeline,
-    /// 2 = the side panel) still has to slide in from its edge: 1 = all the way, 0 = in place.
-    /// Each starts `PANEL_STAGGER` after the one before and all land as the growth ends.
-    fn panel_settle(&self, order: u32) -> f32 {
-        if self.page_grow_from.is_none() {
-            return 0.0;
-        }
-        match self.page_grow_anim.elapsed(Instant::now()) {
-            Some(elapsed) => {
-                crate::motion::panel_settle_left(elapsed, MotionSpec::PANEL_STAGGER * order)
-            }
-            None => 0.0,
-        }
-    }
-
-    /// A new video's prompt rising out of the prompt box into the top of the Notes panel,
-    /// where it lands as the first note, while the editor grows.
-    fn flying_note(&self, theme: &KinoTheme) -> Option<AnyElement> {
-        let from = self.page_grow_from?;
-        let text = self.page_grow_note.clone()?;
-        let (t, running) = self.page_grow_anim.value_at(Instant::now(), false);
-        if !running {
-            return None;
-        }
-        // Without a side panel to land in, it rises a little and fades where it was.
-        let to = self.page_grow_note_to.unwrap_or(gpui::Bounds {
-            origin: gpui::point(from.origin.x, from.origin.y - px(40.0)),
-            size: from.size,
-        });
-        let at = crate::motion::grow_window(from, to, t);
-        let alpha = ((1.0 - t) / 0.3).clamp(0.0, 1.0);
-        Some(
-            div()
-                .absolute()
-                .left(at.origin.x)
-                .top(at.origin.y)
-                .w(at.size.width)
-                .h(at.size.height)
-                .rounded(px(crate::motion::lerp(26.0, 12.0, t)))
-                .bg(theme.bg1)
-                .border_1()
-                .border_color(theme.line_soft)
-                .px(px(14.0))
-                .py(px(10.0))
-                .overflow_hidden()
-                .opacity(alpha)
-                .text_size(px(14.0))
-                .text_color(theme.fg0)
-                .child(text)
-                .into_any_element(),
-        )
-    }
-
-    /// The picture for the stage: the video's latest frame, or, until that is drawn, its
-    /// card picture, so an opened video never shows an empty gray frame first.
-    fn stage_picture(&self) -> Option<Arc<RenderImage>> {
-        self.video_image
-            .clone()
-            .or_else(|| crate::projects::cached_poster(&self.state.project.id))
-    }
-}
-
-/// What a video's editor grows out of when it opens.
-#[derive(Clone, Debug, PartialEq)]
-enum PageGrowFrom {
-    /// A place noted by `motion::remember_place`: a video card's picture
-    /// (`projects::card_picture_key`) or Home's prompt box (`HOME_PROMPT_PLACE`).
-    Place(String),
-    /// What is under the pointer (a menu row).
-    Pointer,
-}
-
-/// The `motion::remember_place` key of Home's prompt box: a new video grows out of it.
-pub const HOME_PROMPT_PLACE: &str = "home-prompt";
-
-/// How far the timeline (and, a little further, the side panel) slides in from its edge as
-/// an opened video's editor grows.
-const PANEL_SETTLE_PX: f32 = 28.0;
-
-/// Size of the rectangle grown out of when the opener's own place is not known (a menu row).
-const POINTER_GROW_W: f32 = 240.0;
-const POINTER_GROW_H: f32 = 135.0;
-
-/// The rectangle, in window coordinates, that an opened video's editor grows out of: the
-/// card picture or prompt box it came from when that was drawn on screen, otherwise a small
-/// 16:9 frame at the pointer.
-fn page_grow_rect(
-    from: &PageGrowFrom,
-    pointer: gpui::Point<gpui::Pixels>,
-    viewport_w: f32,
-    viewport_h: f32,
-) -> gpui::Bounds<gpui::Pixels> {
-    if let PageGrowFrom::Place(key) = from
-        && let Some(place) = crate::motion::remembered_place(key)
-    {
-        let center = place.center();
-        let x = f32::from(center.x);
-        let y = f32::from(center.y);
-        if (0.0..viewport_w).contains(&x) && (0.0..viewport_h).contains(&y) {
-            return place;
-        }
-    }
-    let w = POINTER_GROW_W.min(viewport_w);
-    let h = POINTER_GROW_H.min(viewport_h);
-    let x = (f32::from(pointer.x) - w * 0.5).clamp(0.0, viewport_w - w);
-    let y = (f32::from(pointer.y) - h * 0.5).clamp(0.0, viewport_h - h);
-    gpui::Bounds {
-        origin: gpui::point(px(x), px(y)),
-        size: gpui::size(px(w), px(h)),
     }
 }
 
@@ -8822,15 +7031,6 @@ impl Focusable for KinoWorkspaceView {
     }
 }
 
-/// The screen without its section: moving between Settings sections
-/// animates only the changed pane (`motion::entrance`), not the whole page.
-fn page_of(screen: AppScreen) -> AppScreen {
-    match screen {
-        AppScreen::Settings(_) => AppScreen::Settings(SettingsSection::General),
-        other => other,
-    }
-}
-
 impl Render for KinoWorkspaceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let was_active = self.window_active;
@@ -8842,10 +7042,20 @@ impl Render for KinoWorkspaceView {
                 self.save_panel_sizes_soon(cx);
             }
         }
+        if !was_active && self.window_active {
+            self.follow_mac_accessibility();
+        }
         self.schedule_viewing_send(cx);
+        self.settle_mood(cx);
         self.refresh_desk_sounds();
         self.refresh_sound_waves();
         self.request_sound_peaks();
+        self.request_shot_pictures();
+        self.focus_lost.get_or_insert_with(|| {
+            cx.on_focus_lost(window, |view, window, cx| {
+                window.focus(&view.focus_handle, cx);
+            })
+        });
         if self.pending_focus_window {
             self.pending_focus_window = false;
             window.focus(&self.focus_handle, cx);
@@ -8855,14 +7065,14 @@ impl Render for KinoWorkspaceView {
         let viewport_w = f32::from(viewport.width).max(320.0);
         let viewport_h = f32::from(viewport.height).max(320.0);
 
-        if !self.auto_timeline_applied
+        if !self.shown.auto_timeline_applied
             && self.state.stage_mode != StageMode::NewVideo
             && self.state.timeline_ready()
         {
-            self.auto_timeline_applied = true;
-            if !self.preserve_explicit_layout && !self.timeline_user_toggled {
+            self.shown.auto_timeline_applied = true;
+            if !self.preserve_explicit_layout && !self.shown.timeline_user_toggled {
                 self.state.timeline_open = true;
-                self.last_timeline_open = true;
+                self.timeline_box_glide.was_open = true;
             }
         }
 
@@ -8870,9 +7080,6 @@ impl Render for KinoWorkspaceView {
         self.sync_meter_ticker(window, cx);
         self.sync_tool_browser(window, cx);
 
-        // Trigger smooth page & sub-view transitions automatically whenever screen, stage mode,
-        // section, filter, drawer tab, or stage edition changes.
-        let page_key = (page_of(self.state.screen), self.state.stage_mode);
         let motion_prefs = crate::motion::MotionPrefs {
             reduce: reduce_motion,
         };
@@ -8883,56 +7090,7 @@ impl Render for KinoWorkspaceView {
         {
             cx.set_global(motion_prefs);
         }
-        if page_key != self.last_page_key {
-            self.last_page_key = page_key;
-            let opens_editor =
-                page_key.0 == AppScreen::YourVideo && page_key.1 != StageMode::NewVideo;
-            match self.page_grow_pending.take() {
-                // A video opened from Home or the videos page grows out of what was clicked
-                // instead of fading in.
-                Some(from) if opens_editor && !reduce_motion && self.page_grow_left.is_some() => {
-                    self.page_grow_from = Some(page_grow_rect(
-                        &from,
-                        window.mouse_position(),
-                        viewport_w,
-                        viewport_h,
-                    ));
-                    self.page_grow_anim.snap(0.0);
-                    self.page_grow_anim.animate_to_with_curve(
-                        1.0,
-                        MotionSpec::PAGE_GROW,
-                        crate::motion::EASE_OUT,
-                        Instant::now(),
-                        false,
-                    );
-                }
-                _ => {
-                    self.page_grow_left = None;
-                    self.page_grow_from = None;
-                    self.page_grow_note = None;
-                    self.page_reveal.trigger();
-                }
-            }
-        }
-        let subview_key = (
-            self.state.drawer_tab,
-            self.state.projects_filter,
-            self.state.projects_trash_tab,
-            self.state.settings.stage_theme_id.clone(),
-        );
-        if subview_key != self.last_subview_key {
-            let drawer_changed = subview_key.0 != self.last_subview_key.0;
-            let page_sub_changed = subview_key.1 != self.last_subview_key.1
-                || subview_key.2 != self.last_subview_key.2
-                || subview_key.3 != self.last_subview_key.3;
-            self.last_subview_key = subview_key;
-            if drawer_changed {
-                self.drawer_reveal.trigger();
-            }
-            if page_sub_changed {
-                self.page_reveal.trigger();
-            }
-        }
+        self.sync_page_change((viewport_w, viewport_h), window, cx);
 
         // Track overlay open and smooth exit transitions.
         let overlay_changed = std::mem::discriminant(&self.state.overlay)
@@ -8940,8 +7098,9 @@ impl Render for KinoWorkspaceView {
         if overlay_changed {
             let prev = std::mem::replace(&mut self.last_overlay, self.state.overlay.clone());
             if matches!(self.state.overlay, OverlayState::None) {
-                if !matches!(prev, OverlayState::None) {
-                    self.closing_overlay = Some((prev, Instant::now()));
+                // A page that changes with it takes the menu along in its picture.
+                if !matches!(prev, OverlayState::None) && !self.old_page_just_taken() {
+                    self.closing_overlay = Some((prev, crate::motion::now()));
                 }
                 self.overlay_enter_at = None;
             } else {
@@ -8950,26 +7109,42 @@ impl Render for KinoWorkspaceView {
                     self.save_panel_sizes_soon(cx);
                 }
                 self.closing_overlay =
-                    (!matches!(prev, OverlayState::None)).then(|| (prev, Instant::now()));
-                self.overlay_enter_at = Some(Instant::now());
+                    (!matches!(prev, OverlayState::None)).then(|| (prev, crate::motion::now()));
+                self.overlay_enter_at = Some(crate::motion::now());
                 self.overlay_enter_fresh = true;
             }
         } else {
             self.last_overlay = self.state.overlay.clone();
             if self.overlay_enter_fresh {
                 self.overlay_enter_fresh = false;
-                self.overlay_enter_at = Some(Instant::now());
+                self.overlay_enter_at = Some(crate::motion::now());
             }
         }
 
         self.timeline_zoom_anim
-            .animate_to(self.timeline_zoom, Instant::now(), reduce_motion);
+            .animate_to(self.zoom_aim(), crate::motion::now(), reduce_motion);
         self.timeline_zoom_anim.sample(window, reduce_motion);
-        let stage_max = if self.state.stage_maximized { 1.0 } else { 0.0 };
-        self.stage_max_anim
-            .animate_to(stage_max, Instant::now(), reduce_motion);
+        self.aim_choices(window, reduce_motion, cx);
+        self.aim_shoot(window, reduce_motion, cx);
+        self.aim_film(window, reduce_motion, cx);
 
-        let (page_alpha, page_offset_y) = self.page_reveal.sample(window, reduce_motion);
+        let recorder_page = self.state.recorder_popover_open
+            && !self.state.recorder_snapshot.active
+            && !self.state.recording;
+        if recorder_page == (self.recorder_behind.target() > 0.5) {
+            // The control that had the keyboard goes with its page; Escape must still arrive.
+            window.focus(&self.focus_handle, cx);
+        }
+        self.recorder_behind.animate_to(
+            if recorder_page { 0.0 } else { 1.0 },
+            crate::motion::now(),
+            reduce_motion,
+        );
+        // One page is gone before the other comes, so their words never stand over each other.
+        let gone_by = if recorder_page { 0.5 } else { 0.55 };
+        let behind = ((self.recorder_behind.sample(window, reduce_motion) - gone_by)
+            / (1.0 - gone_by))
+            .max(0.0);
 
         let theme = self.theme();
         let is_new_video = self.state.screen == AppScreen::YourVideo
@@ -8978,50 +7153,52 @@ impl Render for KinoWorkspaceView {
             AppScreen::YourVideo if is_new_video && self.state.home_vault_open => "Home (vault)",
             AppScreen::YourVideo if is_new_video => "Home",
             AppScreen::YourVideo => "YourVideo",
-            AppScreen::Projects => "Projects",
             AppScreen::Settings(_) => "Settings",
         };
         crate::ui_rules::begin_screen_audit(audit_screen);
         // No bottom status band: project facts and checks live in Director notes, and short
         // confirmations show as a toast that leaves on its own.
-        let body_h = (viewport_h - Geometry::TOPBAR_H).max(200.0);
+        // The editor takes the whole window; the other pages have a strip of buttons on top.
+        // Settings takes it too: an open panel stands over the strip.
+        let in_editor = self.state.screen == AppScreen::YourVideo && !is_new_video;
+        let in_settings = matches!(self.state.screen, AppScreen::Settings(_));
+        let body_h = if in_editor || in_settings {
+            viewport_h
+        } else {
+            (viewport_h - Geometry::TOPBAR_H).max(200.0)
+        };
         let toast = self.sample_status_toast(window, cx);
 
-        let hover_state = TopbarHoverState {
-            pause: self
-                .hover_morphs
-                .sample("pause", 0.0, window, reduce_motion),
-            follow: self
-                .hover_morphs
-                .sample("follow", 0.0, window, reduce_motion),
-            timeline: self
-                .hover_morphs
-                .sample("timeline", 0.0, window, reduce_motion),
-            notes: self
-                .hover_morphs
-                .sample("notes", 0.0, window, reduce_motion),
-        };
-        let topbar_entity = cx.entity().clone();
-        let topbar = render_topbar_interactive(
-            &self.state,
-            &theme,
-            &self.fonts,
-            viewport_w,
-            self.fullscreen,
-            hover_state,
-            move |event, window, cx| {
-                topbar_entity.update(cx, |view, cx| {
-                    view.handle_topbar_event(event, window, cx);
-                    cx.notify();
-                });
-            },
-        );
+        let on_photo = is_new_video;
+        let strip = (!in_editor).then(|| {
+            let entity = cx.entity().clone();
+            // Home's photo is dark in both themes.
+            let theme = if on_photo {
+                KinoTheme::for_mode(ThemeMode::Dark, self.state.settings.reduce_transparency)
+                    .with_contrast(self.state.settings.increase_contrast)
+            } else {
+                theme
+            };
+            div().opacity(behind).child(render_page_strip(
+                &self.state,
+                &theme,
+                viewport_w,
+                self.fullscreen,
+                self.can_go_back_to_video(),
+                move |event, window, cx| {
+                    entity.update(cx, |view, cx| {
+                        view.handle_topbar_event(event, window, cx);
+                        cx.notify();
+                    });
+                },
+            ))
+        });
         self.toast_stage_box = None;
         let raw_body = self.render_body(&theme, viewport_w, viewport_h, body_h, window, cx);
         // The body just laid the picture out, so its size is known here.
         self.stage_scale = window.scale_factor();
         self.refresh_preview_frame();
-        let body_offset_y = if is_new_video { 0.0 } else { page_offset_y };
+        let page_opacity = self.page_opacity();
         let body = div()
             .flex_1()
             .min_h(px(0.0))
@@ -9029,10 +7206,12 @@ impl Render for KinoWorkspaceView {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .opacity(page_alpha)
-            .mt(px(body_offset_y))
+            .when(page_opacity * behind < 1.0, |el| {
+                el.opacity(page_opacity * behind)
+            })
             .child(raw_body);
-        let body = self.grow_page(body, &theme, viewport_w, viewport_h, window);
+        let page_move = self.page_move_layer(&theme, (viewport_w, viewport_h), window);
+        let light = self.light_layer(&theme, window, cx);
 
         let overlay_entity = cx.entity().clone();
         let active_overlay_el = if !matches!(self.state.overlay, OverlayState::None) {
@@ -9051,20 +7230,24 @@ impl Render for KinoWorkspaceView {
                 window,
                 reduce_motion,
             );
-            render_overlay_with_fullscreen(
+            render_overlay_moving(
                 &self.state,
                 &theme,
                 &self.fonts,
                 viewport_w,
                 viewport_h,
-                self.fullscreen,
                 &self.share_label_draft,
                 self.active_field == ActiveTextField::ShareLabel,
                 self.palette_selected_index,
                 motion.offset_y,
-                move |event, _window, cx| {
+                move |event, window, cx| {
                     overlay_entity.update(cx, |view, cx| {
-                        view.handle_overlay_event(event, cx);
+                        if let OverlayEvent::Topbar(event) = event {
+                            view.state.overlay = OverlayState::None;
+                            view.handle_topbar_event(event, window, cx);
+                        } else {
+                            view.handle_overlay_event(event, cx);
+                        }
                         cx.notify();
                     });
                 },
@@ -9098,19 +7281,21 @@ impl Render for KinoWorkspaceView {
                 } else {
                     let mut temp_state = self.state.clone();
                     temp_state.overlay = closing_state;
-                    let rendered = render_overlay_with_fullscreen(
-                        &temp_state,
-                        &theme,
-                        &self.fonts,
-                        viewport_w,
-                        viewport_h,
-                        self.fullscreen,
-                        &self.share_label_draft,
-                        false,
-                        self.palette_selected_index,
-                        motion.offset_y,
-                        move |_, _, _| {},
-                    )
+                    // Its controls only fade out, so they are not a second copy of the page's own.
+                    let rendered = crate::ui_rules::without_claims(|| {
+                        render_overlay_moving(
+                            &temp_state,
+                            &theme,
+                            &self.fonts,
+                            viewport_w,
+                            viewport_h,
+                            &self.share_label_draft,
+                            false,
+                            self.palette_selected_index,
+                            motion.offset_y,
+                            move |_, _, _| {},
+                        )
+                    })
                     .map(|el| {
                         div()
                             .absolute()
@@ -9142,6 +7327,8 @@ impl Render for KinoWorkspaceView {
         let drop_entity = cx.entity().clone();
         let mut root = div()
             .id("kino-workspace-root")
+            .role(gpui::Role::Group)
+            .aria_label("kino")
             .key_context(key_ctx)
             .track_focus(&self.focus_handle)
             // Remember which menu was open when the press began (see `overlay_at_press`).
@@ -9162,9 +7349,7 @@ impl Render for KinoWorkspaceView {
                     let vw = f32::from(viewport.width).max(320.0);
                     let vh = f32::from(viewport.height).max(320.0);
                     let pointer = match active.kind {
-                        PanelResizeKind::DrawerWidth | PanelResizeKind::TimelineLabelWidth => {
-                            f32::from(drag.event.position.x)
-                        }
+                        PanelResizeKind::DrawerWidth => f32::from(drag.event.position.x),
                         PanelResizeKind::TimelineHeight | PanelResizeKind::StackedDrawerHeight => {
                             f32::from(drag.event.position.y)
                         }
@@ -9175,9 +7360,6 @@ impl Render for KinoWorkspaceView {
                         | PanelResizeKind::StackedDrawerHeight => {
                             active.start_size - (pointer - active.start_pointer)
                         }
-                        PanelResizeKind::TimelineLabelWidth => {
-                            active.start_size + (pointer - active.start_pointer)
-                        }
                     };
                     view.apply_panel_resize(active.kind, next, vw, vh);
                     cx.notify();
@@ -9185,7 +7367,7 @@ impl Render for KinoWorkspaceView {
             ))
             .on_drag_move::<TimelineClipDrag>(cx.listener(
                 |view, drag: &gpui::DragMoveEvent<TimelineClipDrag>, _, cx| {
-                    let Some(active) = &mut view.timeline_drag else {
+                    let Some(active) = &mut view.shown.timeline.drag else {
                         return;
                     };
                     let px_now = f32::from(drag.event.position.x);
@@ -9195,6 +7377,15 @@ impl Render for KinoWorkspaceView {
                     let disable_snap = drag.event.modifiers.alt;
                     let snap_tol = (6.0 / active.track_w.max(1.0)) as f64 * active.view_dur;
 
+                    // Moving a cut moves every shot after it, so only what stays is snapped to.
+                    let trimmed = match &active.kind {
+                        ClipDragKind::TrimShot { shot_id, .. } => view
+                            .state
+                            .storyboard
+                            .iter()
+                            .position(|shot| shot.id == *shot_id),
+                        _ => None,
+                    };
                     let mut snap_points = vec![0.0, view.state.playhead_secs];
                     snap_points.extend_from_slice(&view.state.locked_beats);
                     for l in &view.state.layers {
@@ -9227,7 +7418,15 @@ impl Render for KinoWorkspaceView {
                                 orig_end,
                                 ..
                             } => orig_end + raw_delta,
-                            _ => f64::NAN,
+                            ClipDragKind::TrimShot { orig_dur, .. } => {
+                                trimmed.map_or(f64::NAN, |index| {
+                                    let before = &view.state.storyboard[..index];
+                                    let start: f64 =
+                                        before.iter().map(|s| s.duration_secs.max(0.2)).sum();
+                                    start + orig_dur + raw_delta
+                                })
+                            }
+                            ClipDragKind::ReorderShot { .. } => f64::NAN,
                         };
                         if edge_time.is_finite()
                             && let Some(&target) = snap_points.iter().min_by(|a, b| {
@@ -9240,6 +7439,9 @@ impl Render for KinoWorkspaceView {
                         }
                     }
                     active.delta_secs = delta;
+                    if snapped.is_some() && snapped != active.snap_time {
+                        crate::cinema::tap(crate::cinema::Tap::Align, cx);
+                    }
                     active.snap_time = snapped;
 
                     if let ClipDragKind::ReorderShot { orig_idx, .. } = &active.kind {
@@ -9274,7 +7476,7 @@ impl Render for KinoWorkspaceView {
             ))
             .on_drag_move::<TimelineMarqueeDrag>(cx.listener(
                 |view, drag: &gpui::DragMoveEvent<TimelineMarqueeDrag>, _, cx| {
-                    let Some(m) = &mut view.timeline_marquee else {
+                    let Some(m) = &mut view.shown.timeline.marquee else {
                         return;
                     };
                     m.cur_x = f32::from(drag.event.position.x);
@@ -9303,14 +7505,13 @@ impl Render for KinoWorkspaceView {
                                 hit
                             };
                         }
-                        view.timeline_selection_active =
-                            view.state.layers.iter().any(|l| l.selected)
-                                || view.state.storyboard.iter().any(|s| s.selected);
+                        view.shown.timeline.selection_active = view.state.anything_selected();
                     }
                     cx.notify();
                 },
             ))
-            .on_mouse_move(cx.listener(|_, ev: &gpui::MouseMoveEvent, window, _| {
+            .on_mouse_move(cx.listener(|view, ev: &gpui::MouseMoveEvent, window, cx| {
+                view.film_pointer_moved(ev.position, cx);
                 if crate::input::drag_to(
                     ev.position,
                     ev.pressed_button == Some(gpui::MouseButton::Left),
@@ -9324,11 +7525,11 @@ impl Render for KinoWorkspaceView {
                     crate::input::stop_drag();
                     view.overlay_at_press = None;
                     view.tools_open_at_press = None;
-                    if let Some(drag) = view.timeline_drag.take() {
+                    if let Some(drag) = view.shown.timeline.drag.take() {
                         view.commit_timeline_drag(drag);
                         cx.notify();
                     }
-                    if view.timeline_marquee.take().is_some() {
+                    if view.shown.timeline.marquee.take().is_some() {
                         cx.notify();
                     }
                     if view.active_resize.take().is_some() {
@@ -9355,7 +7556,7 @@ impl Render for KinoWorkspaceView {
                                 }
                             }
                         } else {
-                            view.add_files(paths.paths().to_vec(), true);
+                            view.add_files(paths.paths().to_vec(), FilesFor::AgentNow);
                         }
                         cx.notify();
                     }
@@ -9407,12 +7608,23 @@ impl Render for KinoWorkspaceView {
             .text_color(theme.fg0)
             .font_family(self.fonts.ui_sans.clone());
 
+        root = root.child(light);
         if is_new_video {
             root = root
                 .child(body)
-                .child(div().absolute().top_0().left_0().right_0().child(topbar));
+                .child(div().absolute().top_0().left_0().right_0().children(strip));
+        } else if in_settings {
+            root = root
+                .child(div().absolute().top_0().left_0().right_0().children(strip))
+                .child(body);
         } else {
-            root = root.child(topbar).child(body);
+            root = root.children(strip).child(body);
+        }
+        root = root.children(page_move);
+        // The Mac's window buttons stand in their pill on every page; full screen hides them.
+        if !self.fullscreen {
+            let over_picture = on_photo || self.picture_under_window_buttons();
+            root = root.child(crate::cinema::traffic_pill(&theme, over_picture));
         }
 
         self.request_wanted_poster();
@@ -9452,6 +7664,25 @@ impl Render for KinoWorkspaceView {
                 },
             ));
         }
+        let said = [
+            (
+                "spoken-news",
+                crate::reach::news(&self.state).map(Into::into),
+            ),
+            ("spoken-reply", self.fresh_reply()),
+            (
+                "spoken-commands",
+                self.slash_view().map(|list| list.spoken().into()),
+            ),
+            (
+                "spoken-toast",
+                toast.as_ref().map(|(text, _)| text.clone().into()),
+            ),
+        ];
+        for (id, words) in said {
+            root = root
+                .children(words.map(|words| kino_platform::LiveRegionElement::unseen(id, words)));
+        }
         if let Some((text, alpha)) = toast {
             let (left, right, floor) = match self.toast_stage_box {
                 Some((l, r, b)) => (l, r, Some(b)),
@@ -9470,18 +7701,14 @@ impl Render for KinoWorkspaceView {
                 },
             ));
         }
-        if let Some(note) = self.flying_note(&theme) {
-            root = root.child(note);
-        }
-
+        root = root.children(self.chip_in_flight(window));
         if on_home {
             let size = window.viewport_size();
             let compact =
                 !crate::whats_new::card_fits(f32::from(size.width), f32::from(size.height));
             root = root.child(crate::whats_new::render_whats_new_card(
-                self.state.whats_new_card,
+                self.news_shows(),
                 compact,
-                &theme,
                 &self.fonts,
                 cx.listener(|view, _, _, cx| {
                     view.close_whats_new();
@@ -9496,7 +7723,7 @@ impl Render for KinoWorkspaceView {
             ));
         }
 
-        if let Some(menu) = self.timeline_context_menu.as_ref() {
+        if let Some(menu) = self.shown.timeline.context_menu.as_ref() {
             let ctx_entity = cx.entity().clone();
             root = root.child(crate::timeline::render_timeline_context_menu(
                 &self.state,
@@ -9517,21 +7744,20 @@ impl Render for KinoWorkspaceView {
             root = root.child(overlay_el);
         }
         let rec_entity = cx.entity().clone();
-        if let Some(rec_pop) = crate::recorder_popover::render_recorder_popover(
+        root = root.child(crate::recorder_popover::render_recorder_popover(
             &self.state,
             &theme,
             &self.fonts,
             viewport_w,
-            self.active_field == ActiveTextField::RecorderMark,
+            viewport_h,
+            on_photo,
             move |event, window, cx| {
                 rec_entity.update(cx, |view, cx| {
                     view.handle_recorder_event(event, window, cx);
                     cx.notify();
                 });
             },
-        ) {
-            root = root.child(rec_pop);
-        }
+        ));
         let wipe = self.theme_wipe_overlay(window, cx);
         self.last_frame_had_theme_wipe = wipe.is_some();
         if let Some(wipe) = wipe {
@@ -9608,15 +7834,28 @@ struct ThemeWipe {
 
 /// Converts tightly-packed RGBA8 pixel bytes into a GPUI BGRA `RenderImage`.
 pub fn rgba_to_render_image(width: u32, height: u32, rgba: &[u8]) -> Option<Arc<RenderImage>> {
-    let expected = (width as usize)
-        .checked_mul(height as usize)?
-        .checked_mul(4)?;
-    if rgba.len() != expected || width == 0 || height == 0 {
-        return None;
-    }
+    bgra_to_render_image(width, height, rgba_to_bgra(rgba))
+}
+
+pub(crate) fn rgba_to_bgra(rgba: &[u8]) -> Vec<u8> {
     let mut bgra = rgba.to_vec();
     for px_chunk in bgra.as_chunks_mut::<4>().0 {
         px_chunk.swap(0, 2);
+    }
+    bgra
+}
+
+/// A picture from its own bytes; `None` when they do not fit the size.
+pub(crate) fn bgra_to_render_image(
+    width: u32,
+    height: u32,
+    bgra: Vec<u8>,
+) -> Option<Arc<RenderImage>> {
+    let expected = (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(4)?;
+    if bgra.len() != expected || expected == 0 {
+        return None;
     }
     let buffer = RgbaImage::from_raw(width, height, bgra)?;
     Some(Arc::new(RenderImage::new(smallvec![Frame::new(buffer)])))
@@ -9638,6 +7877,8 @@ fn licenses_file() -> Option<std::path::PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    use super::pages::{POINTER_GROW_H, POINTER_GROW_W, pointer_rect};
+    use super::side::gliding_drawer_layout;
     use super::*;
 
     #[test]
@@ -9719,7 +7960,7 @@ mod tests {
     #[gpui::test]
     fn one_click_picks_the_home_background(cx: &mut gpui::TestAppContext) {
         let mut state = AppState::demo_populated();
-        state.screen = AppScreen::Settings(SettingsSection::General);
+        state.screen = AppScreen::Settings(SettingsSection::Home);
         state.settings.stage_mode = StageBackgroundMode::Rotate;
         state.settings.reduce_motion = true;
         let (view, cx) = cx.add_window_view(|_, cx| {
@@ -9741,13 +7982,36 @@ mod tests {
             .expect("the Seascape card is on screen");
         cx.simulate_click(card.center(), gpui::Modifiers::default());
         view.read_with(cx, |v, _| assert_eq!(kept(v), keep("seascape")));
+    }
 
-        // Home's own background button changes the kept one, so a sync does not undo it.
-        view.update_in(cx, |v, window, cx| {
-            v.handle_topbar_event(TopbarEvent::CycleStageEdition, window, cx);
-            let shown = v.state.settings.stage_theme_id.clone();
-            assert_ne!(shown, "seascape");
-            assert_eq!(kept(v), keep(&shown));
+    /// Settings only manage connections: the agent for new videos is picked on Home or in a chat.
+    #[gpui::test]
+    fn a_mascot_comes_to_the_front_and_the_picked_agent_stays(cx: &mut gpui::TestAppContext) {
+        let mut state = AppState::demo_populated();
+        state.screen = AppScreen::Settings(SettingsSection::Agents);
+        state.settings.reduce_motion = true;
+        state.settings.selected_agent_app = "Antigravity".into();
+        state.connections = None;
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            KinoWorkspaceView::with_exact_state(state, BundledFonts::default(), None, cx)
+        });
+        cx.simulate_resize(gpui::size(px(1280.0), px(900.0)));
+        // The one at the front is the biggest.
+        let front = |cx: &mut gpui::VisualTestContext| {
+            ["mascot-claude", "mascot-codex", "mascot-agy"]
+                .into_iter()
+                .max_by_key(|name| {
+                    let place = cx.debug_bounds(name).expect("the mascot is on screen");
+                    f32::from(place.size.width) as u32
+                })
+                .expect("three mascots")
+        };
+        assert_eq!(front(cx), "mascot-agy");
+        let codex = cx.debug_bounds("mascot-codex").expect("Codex");
+        cx.simulate_click(codex.center(), gpui::Modifiers::default());
+        assert_eq!(front(cx), "mascot-codex");
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.state.settings.selected_agent_app, "Antigravity");
         });
     }
 
@@ -9842,6 +8106,7 @@ mod tests {
         let mut state = AppState::demo_populated();
         state.settings.reduce_motion = true;
         state.drawer_open = true;
+        state.crew.clear();
         state.drawer_tab = DrawerTab::Activity;
         state.studying.found = vec![crate::state::FoundRef {
             id: "yt:c".into(),
@@ -9861,11 +8126,48 @@ mod tests {
                 keystroke: gpui::Keystroke::parse("enter").expect("enter"),
             });
         };
-        // Tab reaches Use, Return presses it; the next Tab reaches No.
-        press("tab enter", cx);
+        // Tab passes the title and Export, then reaches Use in the panel, and Return presses it;
+        // the next Tab reaches No. The buttons under the film come after the panel.
+        press("tab tab tab enter", cx);
         view.read_with(cx, |v, _| assert_eq!(taste(v), Some(true)));
         press("tab enter", cx);
         view.read_with(cx, |v, _| assert_eq!(taste(v), Some(false)));
+    }
+
+    #[gpui::test]
+    fn enter_in_the_note_box_answers_a_checkpoint_but_never_an_approval(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(register_workspace_keybindings);
+        for (kind, answered) in [(DecisionKind::Stop, true), (DecisionKind::Approval, false)] {
+            let mut state = AppState::demo_populated();
+            state.stage_mode = StageMode::Decision(kind);
+            state.decision = Some(crate::state::DecisionPayload {
+                kind,
+                target: Default::default(),
+                question: "Allow overwriting reel.mp4 with rev 3?".to_string(),
+                context_detail: None,
+                options: Vec::new(),
+                watched_index: 0,
+                span_start_secs: None,
+                span_end_secs: None,
+                note_text: String::new(),
+                primary_label: String::new(),
+                secondary_label: None,
+                reject_label: None,
+            });
+            let (view, cx) = cx.add_window_view(|_, cx| {
+                KinoWorkspaceView::with_exact_state(state, BundledFonts::default(), None, cx)
+            });
+            // The approval case: it took a checkpoint's place while the person wrote the note.
+            view.update_in(cx, |v, window, cx| {
+                v.focus_text_field(ActiveTextField::DecisionNote, window, cx);
+            });
+            cx.simulate_keystrokes("enter");
+            view.read_with(cx, |v, _| {
+                assert_eq!(v.state.decision.is_none(), answered, "{kind:?}");
+            });
+        }
     }
 
     #[test]
@@ -9889,8 +8191,7 @@ mod tests {
 
     #[test]
     fn an_opened_video_grows_from_the_pointer_when_its_card_was_not_drawn() {
-        let from = PageGrowFrom::Place("card-picture:never-drawn".to_string());
-        let rect = page_grow_rect(&from, gpui::point(px(10.0), px(890.0)), 1440.0, 900.0);
+        let rect = pointer_rect(gpui::point(px(10.0), px(890.0)), (1440.0, 900.0));
         assert_eq!(
             rect.origin,
             gpui::point(px(0.0), px(900.0 - POINTER_GROW_H))
@@ -9901,12 +8202,39 @@ mod tests {
         );
     }
 
+    #[gpui::test]
+    fn opening_a_video_from_home_draws_the_page_it_leaves(cx: &mut gpui::TestAppContext) {
+        let clock = crate::motion::hold_clock();
+        let mut state = AppState::demo_populated();
+        state.stage_mode = StageMode::NewVideo;
+        let id = state.projects.first().expect("a video").id.clone();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            KinoWorkspaceView::with_exact_state(state, BundledFonts::default(), None, cx)
+        });
+        view.update(cx, |v, cx| {
+            v.handle_projects_event(ProjectsEvent::OpenProject(id), cx);
+            cx.notify();
+        });
+        // Home still shows under the growing editor. Both have a video picker, and Home's is
+        // only a picture by now, so the one-control-per-job check (R6) must not count it.
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        view.read_with(cx, |v, _| assert!(v.page_move.is_some()));
+        // Once it is over nothing of the move is left, so the window draws no more frames.
+        for _ in 0..12 {
+            clock.advance(std::time::Duration::from_millis(250));
+            cx.update(|window, cx| {
+                view.update(cx, |_, cx| cx.notify());
+                window.draw(cx).clear(cx);
+            });
+        }
+        view.read_with(cx, |v, _| assert!(v.page_move.is_none()));
+    }
+
     #[test]
     fn gliding_side_panel_keeps_its_full_layout_width() {
         // Half open: laid out at the full width, half faded. The rail keeps the box width.
-        assert_eq!(gliding_drawer_layout(180.0, 360.0, false), (360.0, 0.5));
-        assert_eq!(gliding_drawer_layout(360.0, 360.0, false), (360.0, 1.0));
-        assert_eq!(gliding_drawer_layout(120.0, 360.0, true), (120.0, 1.0));
+        assert_eq!(gliding_drawer_layout(180.0, 360.0), (360.0, 0.5));
+        assert_eq!(gliding_drawer_layout(360.0, 360.0), (360.0, 1.0));
     }
 
     #[test]
@@ -10102,7 +8430,6 @@ mod tests {
         state.settings.reduce_motion = true;
         state.stage_mode = StageMode::Live;
         state.drawer_open = true;
-        state.drawer_idle_rail = false;
         state.timeline_open = true;
 
         let (view, cx) = cx.add_window_view(|_, cx| {
@@ -10115,11 +8442,10 @@ mod tests {
             let vp = window.viewport_size();
             (f32::from(vp.width), f32::from(vp.height))
         });
-        let margin = Geometry::page_margin_for_width(vw);
-        let gap = Geometry::panel_gap_for_width(vw);
-        let inner_w = (vw - 2.0 * margin).max(360.0);
+        // The editor has no page margin and no gap: the panel ends at the window's edge.
+        let (margin, gap, inner_w) = (0.0, 0.0, vw);
         let default_drawer_w = match Geometry::breakpoint_for_width(vw) {
-            Breakpoint::Wide => Geometry::clamp_drawer_width_wide(None, inner_w, gap),
+            Breakpoint::Wide => Geometry::drawer_width_beside_film(vw, vh),
             _ => Geometry::clamp_drawer_width_medium(None, inner_w, gap),
         };
         let handle_x = vw - margin - default_drawer_w;
@@ -10239,7 +8565,6 @@ mod tests {
         state.settings.reduce_motion = true;
         state.stage_mode = StageMode::Live;
         state.drawer_open = true;
-        state.drawer_idle_rail = false;
         state.timeline_open = true;
         assert!(state.video_empty());
 
@@ -10249,15 +8574,14 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
-        let (vw, _vh) = cx.update(|window, _| {
+        let (vw, vh) = cx.update(|window, _| {
             let vp = window.viewport_size();
             (f32::from(vp.width), f32::from(vp.height))
         });
-        let margin = Geometry::page_margin_for_width(vw);
-        let gap = Geometry::panel_gap_for_width(vw);
-        let inner_w = (vw - 2.0 * margin).max(360.0);
+        // The editor has no page margin and no gap: the panel ends at the window's edge.
+        let (margin, gap, inner_w) = (0.0, 0.0, vw);
         let default_drawer_w = match Geometry::breakpoint_for_width(vw) {
-            Breakpoint::Wide => Geometry::clamp_drawer_width_wide(None, inner_w, gap),
+            Breakpoint::Wide => Geometry::drawer_width_beside_film(vw, vh),
             _ => Geometry::clamp_drawer_width_medium(None, inner_w, gap),
         };
         // Drag starting from the middle of the gap seam between stage and sidebar.
@@ -10370,7 +8694,7 @@ mod tests {
 
         // Resting state keeps the floating selection bar hidden.
         view.read_with(cx, |v, _| {
-            assert!(!v.timeline_selection_active);
+            assert!(!v.shown.timeline.selection_active);
         });
 
         // Select l1, then Shift-select l3 to select the full range [l1, l2, l3].
@@ -10393,7 +8717,7 @@ mod tests {
             );
         });
         view.read_with(cx, |v, _| {
-            assert!(v.timeline_selection_active);
+            assert!(v.shown.timeline.selection_active);
             let sel: Vec<&str> = v
                 .state
                 .layers
@@ -10429,14 +8753,14 @@ mod tests {
         // Escape clears the active timeline selection.
         cx.simulate_keystrokes("escape");
         view.read_with(cx, |v, _| {
-            assert!(!v.timeline_selection_active);
+            assert!(!v.shown.timeline.selection_active);
             assert!(v.state.layers.iter().all(|l| !l.selected));
         });
 
         // Cmd+A selects all layers again.
         cx.simulate_keystrokes("cmd-a");
         view.read_with(cx, |v, _| {
-            assert!(v.timeline_selection_active);
+            assert!(v.shown.timeline.selection_active);
             assert!(v.state.layers.iter().all(|l| l.selected));
         });
 
@@ -10524,16 +8848,16 @@ mod tests {
             );
         });
         view.read_with(cx, |v, _| {
-            assert!(v.timeline_context_menu.is_some());
-            assert!(v.timeline_selection_active);
+            assert!(v.shown.timeline.context_menu.is_some());
+            assert!(v.shown.timeline.selection_active);
             assert!(v.state.layers[0].selected);
         });
 
         // Escape closes the context menu first without dropping selection.
         cx.simulate_keystrokes("escape");
         view.read_with(cx, |v, _| {
-            assert!(v.timeline_context_menu.is_none());
-            assert!(v.timeline_selection_active);
+            assert!(v.shown.timeline.context_menu.is_none());
+            assert!(v.shown.timeline.selection_active);
             assert!(v.state.layers[0].selected);
         });
 
@@ -10646,14 +8970,14 @@ mod tests {
         view.read_with(cx, |v, _| {
             assert!(!v.state.timeline_ready());
             assert!(!v.state.timeline_open);
-            assert!(!v.auto_timeline_applied);
+            assert!(!v.shown.auto_timeline_applied);
         });
         view.update_in(cx, |v, window, cx| {
             v.handle_topbar_event(TopbarEvent::ToggleTimeline, window, cx);
         });
         view.read_with(cx, |v, _| {
             assert!(!v.state.timeline_open);
-            assert!(!v.timeline_user_toggled);
+            assert!(!v.shown.timeline_user_toggled);
         });
 
         // Once the first layer arrives, the timeline becomes ready and opens automatically.
@@ -10677,7 +9001,7 @@ mod tests {
         view.read_with(cx, |v, _| {
             assert!(v.state.timeline_ready());
             assert!(v.state.timeline_open);
-            assert!(v.auto_timeline_applied);
+            assert!(v.shown.auto_timeline_applied);
         });
 
         // Pressing the hide button hides it and keeps it hidden across re-renders.
@@ -10687,7 +9011,7 @@ mod tests {
         cx.refresh().ok();
         view.read_with(cx, |v, _| {
             assert!(!v.state.timeline_open);
-            assert!(v.timeline_user_toggled);
+            assert!(v.shown.timeline_user_toggled);
         });
 
         // Going Home and opening another video resets the default so it opens automatically again.
@@ -10699,8 +9023,8 @@ mod tests {
         cx.refresh().ok();
         view.read_with(cx, |v, _| {
             assert!(v.state.timeline_open);
-            assert!(v.auto_timeline_applied);
-            assert!(!v.timeline_user_toggled);
+            assert!(v.shown.auto_timeline_applied);
+            assert!(!v.shown.timeline_user_toggled);
         });
     }
 
@@ -10764,6 +9088,238 @@ mod tests {
         view.read_with(cx, |v, _| {
             assert!(v.state.new_video_prompt.is_empty());
         });
+
+        // A click beside the box lets go of it, so its hint comes back.
+        cx.simulate_click(gpui::point(px(6.0), px(400.0)), gpui::Modifiers::default());
+        view.read_with(cx, |v, _| assert_eq!(v.active_field, ActiveTextField::None));
+    }
+
+    /// An engine on an empty folder of its own, gone with this value.
+    struct TestEngine {
+        folder: std::path::PathBuf,
+        rt: tokio::runtime::Runtime,
+        service: Arc<AgentService>,
+    }
+
+    impl TestEngine {
+        /// The engine, the window's bridge to it, and the commands that window sends.
+        fn start(name: &str) -> (Self, LiveDesktopBridge, mpsc::UnboundedReceiver<UiCommand>) {
+            let folder = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+            let _ = std::fs::create_dir_all(&folder);
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("tokio rt");
+            let mut cfg = kino_agent::ServiceConfig::new(&folder);
+            cfg.no_outside = true;
+            let service = Arc::new(AgentService::open(cfg).expect("service"));
+            let (bridge, commands) =
+                LiveDesktopBridge::new_test_capture(Arc::clone(&service), rt.handle().clone());
+            let engine = Self {
+                folder,
+                rt,
+                service,
+            };
+            (engine, bridge, commands)
+        }
+    }
+
+    impl Drop for TestEngine {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.folder);
+        }
+    }
+
+    #[gpui::test]
+    fn a_slash_in_the_note_runs_commands_and_other_words_are_sent(cx: &mut gpui::TestAppContext) {
+        cx.update(register_workspace_keybindings);
+        let (engine, bridge, mut cmd_rx) = TestEngine::start("kino-shell-slash");
+
+        let mut state = AppState::demo_populated();
+        state.screen = AppScreen::YourVideo;
+        state.stage_mode = StageMode::Live;
+        state.drawer_open = true;
+        state.settings.reduce_motion = true;
+        state.held = false;
+        state.decision = None;
+        state.voice.working = true;
+        state.voice.active_render = None;
+        state.chat_tools = vec!["chart".to_string()];
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut v =
+                KinoWorkspaceView::with_exact_state(state, BundledFonts::default(), None, cx);
+            v.live_bridge = Some(bridge);
+            v
+        });
+        view.update_in(cx, |v, window, cx| {
+            v.focus_text_field(ActiveTextField::ChatComposer, window, cx);
+        });
+        let list = |v: &KinoWorkspaceView| {
+            v.slash_view().map_or(Vec::new(), |view| {
+                view.rows.iter().map(|row| row.word).collect::<Vec<_>>()
+            })
+        };
+        let lit = |v: &KinoWorkspaceView| {
+            let view = v.slash_view().expect("the list is open");
+            view.rows[view.lit].word
+        };
+        let mut sent = || std::iter::from_fn(|| cmd_rx.try_recv().ok()).collect::<Vec<_>>();
+
+        // "/" opens the list. The arrows go around its ends.
+        cx.simulate_keystrokes("/");
+        view.read_with(cx, |v, _| assert_eq!(lit(v), "render"));
+        cx.simulate_keystrokes("up");
+        view.read_with(cx, |v, _| assert_eq!(lit(v), "boxes"));
+        cx.simulate_keystrokes("down down");
+        view.read_with(cx, |v, _| assert_eq!(lit(v), "draft"));
+        // More letters start at the best match.
+        cx.simulate_keystrokes("r e n");
+        view.read_with(cx, |v, _| assert_eq!(lit(v), "render"));
+
+        // Escape closes only the list. One more key opens it again.
+        cx.simulate_keystrokes("escape");
+        view.read_with(cx, |v, _| {
+            assert!(list(v).is_empty());
+            assert_eq!(v.chat_draft, "/ren");
+            assert_eq!(v.active_field, ActiveTextField::ChatComposer);
+            assert!(v.state.voice.working, "the agent goes on");
+        });
+        cx.simulate_keystrokes("backspace");
+        view.read_with(cx, |v, _| assert_eq!(lit(v), "render"));
+        // Only one of the note box's menus is open at once.
+        view.update(cx, |v, cx| {
+            v.handle_model_switch_event(crate::model_switch::ModelSwitchEvent::TogglePopover, cx);
+            assert!(v.state.model_switch_open && list(v).is_empty());
+        });
+        cx.simulate_keystrokes("n");
+        view.read_with(cx, |v, _| {
+            assert!(!v.state.model_switch_open && !list(v).is_empty())
+        });
+        assert!(
+            !sent().iter().any(|cmd| matches!(cmd, UiCommand::StopAgent)),
+            "Escape stopped the agent"
+        );
+
+        // Enter runs the lit command. The note empties, and the added tool stays.
+        cx.simulate_keystrokes("enter");
+        view.read_with(cx, |v, _| {
+            assert!(v.state.voice.active_render.is_some());
+            assert_eq!(v.chat_draft, "");
+            assert_eq!(v.state.chat_tools, ["chart"]);
+        });
+        let commands = sent();
+        assert!(!commands.iter().any(|cmd| matches!(
+            cmd,
+            UiCommand::SendChat { .. } | UiCommand::QueueChat { .. } | UiCommand::SteerChat { .. }
+        )));
+
+        // Tab writes the command out, and a hold takes a note.
+        view.update(cx, |v, _| v.state.voice.active_render = None);
+        cx.simulate_keystrokes("/ h o tab k e e p enter");
+        view.read_with(cx, |v, _| assert!(v.state.held));
+        assert!(matches!(
+            &sent()[..],
+            [UiCommand::HoldWithNote { note }] if note == "keep"
+        ));
+
+        // A click on Send runs the lit command too, and one that has nothing to do says why.
+        view.update_in(cx, |v, window, cx| {
+            v.chat_draft = "/canc".to_string();
+            v.handle_drawer_event(DrawerEvent::SteerChat, window, cx);
+            assert_eq!(v.chat_draft, "");
+            assert_eq!(
+                v.state.status_flash.as_deref(),
+                Some("No export is running now.")
+            );
+        });
+        assert!(sent().is_empty());
+
+        // "/auto" and the button switch the same thing, by the same command.
+        cx.simulate_keystrokes("/ a u t o enter");
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.state.approval_mode, ApprovalMode::Auto)
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let button = cx.debug_bounds("chat-mode").expect("the mode button");
+        cx.simulate_click(button.center(), gpui::Modifiers::default());
+        // The keyboard stays with the note: a space is typed there and presses nothing.
+        cx.simulate_keystrokes("space");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("space").expect("space"),
+        });
+        view.update(cx, |v, _| {
+            assert_eq!(v.state.approval_mode, ApprovalMode::Ask);
+            assert_eq!(std::mem::take(&mut v.chat_draft), " ");
+        });
+        // Each switch says which project was on screen.
+        let shown = view.read_with(cx, |v, _| v.state.project.id.clone());
+        let switched: Vec<_> = (sent().into_iter())
+            .map(|cmd| match cmd {
+                UiCommand::SetApprovalMode { mode, project_id } => (mode, project_id),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            switched,
+            [
+                (ApprovalMode::Auto, Some(shown.clone())),
+                (ApprovalMode::Ask, Some(shown)),
+            ]
+        );
+
+        // A permission has no options to compare.
+        view.update_in(cx, |v, _, cx| {
+            let asked = crate::fixtures::fixture("waiting")
+                .expect("fixture")
+                .video
+                .decision;
+            v.state.decision = asked.map(|open| crate::state::DecisionPayload {
+                kind: crate::state::DecisionKind::Approval,
+                ..open
+            });
+            assert!(v.state.decision.is_some());
+            v.run_slash_command("try", cx);
+            let told = v.state.status_flash.as_deref();
+            assert_eq!(told, Some("No options to compare now."));
+            assert_eq!(v.state.stage_mode, StageMode::Live);
+            v.state.decision = None;
+
+            // "/agents" is a page also when a team works; "/seen" and "/transcript" say what is
+            // missing and change nothing.
+            assert!(v.state.show_crew_bar());
+            v.run_slash_command("agents", cx);
+            assert_eq!(v.state.screen, AppScreen::Settings(SettingsSection::Agents));
+            v.state.screen = AppScreen::YourVideo;
+            v.state.activity_raw_calls = false;
+            let turns = std::mem::take(&mut v.state.activity_turns);
+            v.run_slash_command("transcript", cx);
+            assert!(!v.state.activity_raw_calls);
+            v.run_slash_command("seen", cx);
+            let told = v.state.status_flash.as_deref();
+            assert_eq!(told, Some("The agent has not looked at any frames yet."));
+            v.state.activity_turns = turns;
+            v.show_chat(cx);
+        });
+
+        // A path or an unknown word is a note, sent as typed.
+        view.update(cx, |v, _| v.state.chat_tools.clear());
+        for note in ["/Users/x/clip.mp4 use this", "/foo bar"] {
+            view.update(cx, |v, _| v.chat_draft = note.to_string());
+            view.read_with(cx, |v, _| assert!(list(v).is_empty()));
+            cx.simulate_keystrokes("enter");
+            assert!(matches!(
+                &sent()[..],
+                [UiCommand::QueueChat { text, .. }] if text == note
+            ));
+        }
+
+        // A command for another page leaves the note, so its keys do nothing there.
+        cx.simulate_keystrokes("/ s e t t enter");
+        view.read_with(cx, |v, _| {
+            assert!(matches!(v.state.screen, AppScreen::Settings(_)));
+            assert_eq!(v.active_field, ActiveTextField::None);
+        });
+        drop(engine);
     }
 
     #[gpui::test]
@@ -10771,18 +9327,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         cx.update(register_workspace_keybindings);
-        let tmp =
-            std::env::temp_dir().join(format!("kino-shell-queue-steer-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&tmp);
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("tokio rt");
-        let mut cfg = kino_agent::ServiceConfig::new(&tmp);
-        cfg.no_outside = true;
-        let service = std::sync::Arc::new(kino_agent::AgentService::open(cfg).expect("service"));
-        let (bridge, mut cmd_rx) =
-            LiveDesktopBridge::new_test_capture(service, rt.handle().clone());
+        let (engine, bridge, mut cmd_rx) = TestEngine::start("kino-shell-queue-steer");
 
         let mut state = AppState::demo_populated();
         state.screen = AppScreen::YourVideo;
@@ -10822,23 +9367,31 @@ mod tests {
         // Typing a second prompt and pressing Cmd+Enter immediately steers instead of queuing.
         view.update(cx, |v, cx| {
             v.chat_draft = "switch to darker lighting now".to_string();
+            // Files pasted for another video never reach this note; those of this one go with it.
+            let file = |name: &str| crate::state::NoteFile {
+                name: name.to_string(),
+                src: format!("/api/media/{name}"),
+            };
+            v.show_note_files("another-video", vec![file("other.png")]);
+            let here = v.state.project.id.clone();
+            v.show_note_files(&here, vec![file("light.png")]);
             cx.notify();
         });
+        let with_file =
+            "switch to darker lighting now\nAttached files: light.png (/api/media/light.png)";
         cx.simulate_keystrokes("cmd-enter");
         view.read_with(cx, |v, _| {
             assert!(v.chat_draft.is_empty());
             assert_eq!(v.state.chat_messages.len(), initial_msgs + 1);
-            assert_eq!(
-                v.state.chat_messages.last().unwrap().text,
-                "switch to darker lighting now"
-            );
+            assert_eq!(v.state.chat_messages.last().unwrap().text, with_file);
+            assert!(v.state.note_files.is_empty());
             assert_eq!(v.state.voice.work_phase, "Steering agent");
             // The previously queued item remains waiting in the queue.
             assert_eq!(v.state.queued_messages.len(), 1);
         });
         assert!(matches!(
             cmd_rx.try_recv().ok(),
-            Some(UiCommand::SteerChat { ref text, .. }) if text == "switch to darker lighting now"
+            Some(UiCommand::SteerChat { ref text, .. }) if text == with_file
         ));
 
         // Promoting the queued item removes it from queued_messages and sends SendQueuedChatNow.
@@ -10876,6 +9429,169 @@ mod tests {
             cmd_rx.try_recv().ok(),
             Some(UiCommand::RemoveQueuedChat { queued_id: ref id }) if id == &remove_id
         ));
-        let _ = std::fs::remove_dir_all(&tmp);
+
+        // One click asks the agent to fix what the check found, and the draft stays.
+        view.update_in(cx, |v, window, cx| {
+            v.chat_draft = "half a thought".to_string();
+            v.state.checks = Some(vec![crate::state::QualityCheck {
+                id: "loud".to_string(),
+                severity: crate::state::CheckSeverity::Warning,
+                title: "Too loud".to_string(),
+                detail: String::new(),
+                frame_time_secs: 1.0,
+            }]);
+            v.handle_drawer_event(DrawerEvent::FixChecks, window, cx);
+            assert_eq!(v.chat_draft, "half a thought");
+            assert!(v.state.voice.working);
+        });
+        assert!(matches!(
+            cmd_rx.try_recv().ok(),
+            Some(UiCommand::QueueChat { ref text, .. }) if text == "Fix the 1 thing the check found."
+        ));
+
+        // A message that could not be sent comes back above what was typed since.
+        view.update(cx, |v, cx| {
+            let bridge = v.live_bridge.as_ref().expect("bridge");
+            bridge.tell(LiveEvent::MessageBack("one too many".to_string()));
+            v.drain_live_events(cx);
+            assert_eq!(v.chat_draft, "one too many\nhalf a thought");
+        });
+        drop(engine);
+    }
+
+    #[gpui::test]
+    fn a_video_an_agent_opens_gets_nothing_of_the_last_one(cx: &mut gpui::TestAppContext) {
+        let (engine, bridge, _commands) = TestEngine::start("kino-shell-switch");
+        let state = AppState::demo_populated();
+        let other = crate::state::ProjectMeta {
+            id: "another".to_string(),
+            ..state.project.clone()
+        };
+        let layer = state.layers[0].id.clone();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            KinoWorkspaceView::with_exact_state(state, BundledFonts::default(), None, cx)
+        });
+        view.update(cx, |v, cx| {
+            v.live_bridge = Some(bridge);
+            v.state.locked_beats = vec![1.0];
+            v.state.pointed_range = Some((1.0, 2.0));
+            let select = |id: &str, range| TimelineEvent::SelectLayer {
+                id: id.to_string(),
+                toggle: false,
+                range,
+            };
+            v.handle_timeline_event(select(&layer, false), cx);
+            v.handle_timeline_event(
+                TimelineEvent::OpenContextMenu {
+                    pos_x: 10.0,
+                    pos_y: 10.0,
+                    target_layer: Some(layer.clone()),
+                    target_shot: None,
+                },
+                cx,
+            );
+            let (mut state_patch, _) = (engine.rt).block_on(
+                crate::live_bridge::build_workspace_snapshot(&engine.service),
+            );
+            state_patch.active_project = Some(other);
+            let bridge = v.live_bridge.as_ref().expect("bridge");
+            bridge.tell(LiveEvent::WorkspaceSynced {
+                state_patch,
+                active_document: None,
+            });
+            v.drain_live_events(cx);
+            assert_eq!(v.state.project.id, "another");
+            assert!(v.state.locked_beats.is_empty() && v.state.pointed_range.is_none());
+            assert!(!v.shown.timeline.selection_active, "its clips are selected");
+            assert!(v.shown.timeline.context_menu.is_none(), "its menu is open");
+            assert!(v.shown.timeline.anchor_layer.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn a_note_from_any_button_waits_for_the_working_agent(cx: &mut gpui::TestAppContext) {
+        let (_engine, bridge, mut commands) = TestEngine::start("kino-shell-notes");
+        let mut sent = || std::iter::from_fn(|| commands.try_recv().ok()).collect::<Vec<_>>();
+        let mut state = AppState::demo_populated();
+        state.voice.working = true;
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            KinoWorkspaceView::with_exact_state(state, BundledFonts::default(), None, cx)
+        });
+
+        // Without the engine the words stay in their field, and nothing says they were saved.
+        view.update(cx, |v, cx| {
+            v.shot_note_draft = "slower".to_string();
+            v.handle_stage_event(StageEvent::AddStoryboardShotNote(0), cx);
+            assert_eq!(v.shot_note_draft, "slower");
+            assert_eq!(v.state.status_flash.as_deref(), Some(ENGINE_OFF_NOTICE));
+
+            // While the agent works, these notes wait their turn as a typed one does.
+            v.live_bridge = Some(bridge);
+            v.handle_stage_event(StageEvent::AddStoryboardShotNote(0), cx);
+            assert_eq!(v.shot_note_draft, "");
+            assert_eq!(v.state.storyboard[0].note.as_deref(), Some("slower"));
+            v.handle_stage_event(StageEvent::RedoWithReason("too fast".into()), cx);
+            v.shot_note_draft = "warmer".to_string();
+            v.submit_active_field(ActiveTextField::ShotNote, false, cx);
+        });
+        let queued: Vec<String> = (sent().into_iter())
+            .filter_map(|cmd| match cmd {
+                UiCommand::QueueChat { text, .. } => Some(text),
+                UiCommand::SendChat { .. } => panic!("a second turn beside the first: {cmd:?}"),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(queued.len(), 3, "{queued:?}");
+    }
+
+    #[gpui::test]
+    fn a_note_from_any_button_goes_to_the_working_team(cx: &mut gpui::TestAppContext) {
+        let (_engine, bridge, mut commands) = TestEngine::start("kino-shell-team-notes");
+        let state = crate::fixtures::fixture("team").expect("fixture");
+        assert!(crate::swarm_sheet::active_swarm_count(&state) > 0);
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            KinoWorkspaceView::with_exact_state(state, BundledFonts::default(), None, cx)
+        });
+        view.update(cx, |v, cx| {
+            v.live_bridge = Some(bridge);
+            v.state.playhead_secs = 2.0;
+            v.shot_note_draft = "slower".to_string();
+            v.submit_active_field(ActiveTextField::ShotNote, false, cx);
+            v.handle_stage_event(StageEvent::RedoWithReason("too fast".into()), cx);
+            v.chat_draft = "warmer".to_string();
+            v.submit_active_field(ActiveTextField::ChatComposer, false, cx);
+        });
+        let steered: Vec<String> = std::iter::from_fn(|| commands.try_recv().ok())
+            .filter_map(|cmd| match cmd {
+                UiCommand::SteerSwarm { note, .. } => Some(note),
+                UiCommand::QueueChat { .. } | UiCommand::SendChat { .. } => {
+                    panic!("the team does not get it: {cmd:?}")
+                }
+                _ => None,
+            })
+            .collect();
+        // The team is told which moment a note is about.
+        let redo = "[0:02] Redo around 0:02: too fast.";
+        assert_eq!(steered, ["[0:02] slower", redo, "warmer"]);
+    }
+
+    #[gpui::test]
+    fn the_x_key_stops_the_team_too(cx: &mut gpui::TestAppContext) {
+        cx.update(register_workspace_keybindings);
+        let (_engine, bridge, mut commands) = TestEngine::start("kino-shell-stop");
+        let mut state = crate::fixtures::fixture("team").expect("fixture");
+        state.voice.active_render = None;
+        assert!(crate::swarm_sheet::active_swarm_count(&state) > 0);
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut view =
+                KinoWorkspaceView::with_exact_state(state, BundledFonts::default(), None, cx);
+            view.live_bridge = Some(bridge);
+            view
+        });
+        cx.focus(&view);
+        cx.simulate_keystrokes("x");
+        let sent: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
+        assert!((sent.iter()).any(|cmd| matches!(cmd, UiCommand::StopAgent)));
+        assert!((sent.iter()).any(|cmd| matches!(cmd, UiCommand::StopAllSwarm)));
     }
 }

@@ -398,7 +398,7 @@ pub struct Built {
 }
 
 /// The recipe's slot when none is given.
-pub fn default_slot(definition: &Definition, frame: Frame) -> &'static str {
+pub(crate) fn default_slot(definition: &Definition, frame: Frame) -> &'static str {
     let slots = definition.slots;
     if frame.portrait() {
         slots.portrait
@@ -410,7 +410,7 @@ pub fn default_slot(definition: &Definition, frame: Frame) -> &'static str {
 }
 
 /// The box of a slot: a name or cells ("C2:E3"), or {x, y, width, height} in pixels.
-pub fn slot_area(frame: Frame, slot: &Value) -> Result<RectBox, BlocksError> {
+pub(crate) fn slot_area(frame: Frame, slot: &Value) -> Result<RectBox, BlocksError> {
     let Some(given) = slot.as_object() else {
         let text = slot.as_str().unwrap_or_default();
         return slot_box(frame.width, frame.height, text, 0.0);
@@ -431,7 +431,10 @@ fn refuse<T>(message: String) -> Result<T, BlocksError> {
 }
 
 /// Reads `copy` (a text, a list or an object) into the recipe's fields, checking what it needs.
-pub fn read_copy(definition: &Definition, copy: Option<&Value>) -> Result<Object, BlocksError> {
+pub(crate) fn read_copy(
+    definition: &Definition,
+    copy: Option<&Value>,
+) -> Result<Object, BlocksError> {
     let name = definition.name;
     let fields = definition.copy;
     let first = fields.first().map_or("text", |field| field.key);
@@ -522,7 +525,7 @@ pub fn read_copy(definition: &Definition, copy: Option<&Value>) -> Result<Object
 }
 
 /// `copy` (or a beat) without the fields this recipe no longer draws.
-pub fn without_retired(definition: &Definition, copy: &Object) -> Object {
+pub(crate) fn without_retired(definition: &Definition, copy: &Object) -> Object {
     let retired = |key: &str| {
         definition
             .copy
@@ -562,7 +565,7 @@ const CHOICE_KEYS: [&str; 8] = [
 ];
 
 /// Four numbers of a list.
-pub fn four_numbers(value: &Value) -> Option<[f64; 4]> {
+pub(crate) fn four_numbers(value: &Value) -> Option<[f64; 4]> {
     let list = value.as_array()?;
     let numbers: Vec<f64> = list.iter().filter_map(Value::as_f64).collect();
     if list.len() == 4 {

@@ -99,16 +99,6 @@ impl StereoAudio {
         (self.left.len() + self.right.len()) * std::mem::size_of::<f32>()
     }
 
-    /// Converts planar stereo samples to interleaved `[L0, R0, L1, R1, ...]`.
-    pub fn to_interleaved(&self) -> Vec<f32> {
-        let mut out = Vec::with_capacity(self.left.len() * 2);
-        for (&l, &r) in self.left.iter().zip(self.right.iter()) {
-            out.push(l);
-            out.push(r);
-        }
-        out
-    }
-
     /// Downmixes stereo to mono by averaging left and right channels.
     pub fn to_mono(&self) -> Vec<f32> {
         self.left

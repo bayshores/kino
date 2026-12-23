@@ -1485,12 +1485,14 @@ fn is_hex(value: &Value) -> Option<&str> {
 }
 
 fn mix_hex(a: &str, b: &str, t: f64) -> String {
-    let channel =
-        |hex: &str, at: usize| u8::from_str_radix(&hex[at..at + 2], 16).unwrap_or(0) as f64;
-    let mixed: Vec<String> = [1, 3, 5]
-        .iter()
-        .map(|&at| {
-            let value = channel(a, at) + (channel(b, at) - channel(a, at)) * t;
+    let channels = |hex: &str| {
+        kino_schema::color::hex_rgba(hex)
+            .unwrap_or_default()
+            .map(f64::from)
+    };
+    let mixed: Vec<String> = (channels(a).into_iter().zip(channels(b)).take(3))
+        .map(|(from, to)| {
+            let value = from + (to - from) * t;
             format!("{:02x}", value.round() as u8)
         })
         .collect();

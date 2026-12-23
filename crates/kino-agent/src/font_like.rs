@@ -21,6 +21,7 @@ use skrifa::MetadataProvider;
 use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
 
+use crate::numbers::num;
 use crate::{AgentError, AgentService, CallerContext, ToolResponse};
 
 // The height the lettering block is scaled to before measuring, so pixel measures compare across
@@ -116,14 +117,6 @@ fn js_round(value: f64) -> f64 {
 fn round_to(value: f64, places: i32) -> f64 {
     let scale = 10f64.powi(places);
     js_round(value * scale) / scale
-}
-
-/// Formats a finite float cleanly (no "-0", no trailing ".0").
-fn num(value: f64) -> String {
-    if value == 0.0 {
-        return "0".into();
-    }
-    format!("{value}")
 }
 
 fn median(values: &mut [f64]) -> f64 {
@@ -1125,12 +1118,8 @@ fn lettering_source(input: &Value) -> Result<Source, AgentError> {
 }
 
 /// Collects the project's rejected font/style texts.
-async fn rejected_texts(svc: &AgentService, caller: &CallerContext) -> Vec<String> {
-    let Some(id) = caller
-        .project_id
-        .clone()
-        .or_else(|| svc.current_project().read())
-    else {
+async fn rejected_texts(svc: &AgentService, input: &Value, caller: &CallerContext) -> Vec<String> {
+    let Some(id) = crate::call_target::call_project(svc, input, caller) else {
         return Vec::new();
     };
     let Ok(state) = svc.agent_state().read(&id).await else {
@@ -1281,7 +1270,7 @@ pub(crate) async fn fonts_like(
             .cmp(&off_stance(&b.2))
             .then(a.3.total_cmp(&b.3))
     });
-    let rejected = rejected_texts(svc, caller).await;
+    let rejected = rejected_texts(svc, input, caller).await;
     let shown: Vec<_> = ranked
         .iter()
         .take(count)
@@ -1677,6 +1666,9 @@ pub(crate) fn match_foundry_pair_for_type_dna(
         });
     (display, body)
 }
+
+#[cfg(test)]
+mod call_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {

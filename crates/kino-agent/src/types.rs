@@ -160,6 +160,12 @@ impl Default for CallerContext {
 }
 
 impl CallerContext {
+    /// True when a person allowed this very call. A call Auto mode let go on still meets every
+    /// check an agent's own call meets.
+    pub fn person_approved(&self) -> bool {
+        self.approved.as_ref().is_some_and(|call| !call.by_auto)
+    }
+
     /// Create a caller context for a specific channel such as `"cli"`, `"mcp"`, or `"http"`.
     pub fn for_channel(channel: impl Into<String>) -> Self {
         Self {

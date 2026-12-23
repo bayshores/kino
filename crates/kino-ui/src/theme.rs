@@ -9,25 +9,23 @@ use std::collections::HashSet;
 use gpui::{App, Hsla, SharedString, hsla, rgb, rgba};
 use serde::{Deserialize, Serialize};
 
-/// Canonical family names registered from bundled `.ttf` files.
-pub const FONT_DISPLAY: &str = "Plus Jakarta Sans";
-pub const FONT_MONO: &str = "DM Mono";
+/// The app's one interface family. Its digits all share one width, so times line up without a
+/// monospace face; `FONT_CODE_MONO` is for code only.
+pub const FONT_UI_SANS: &str = "IBM Plex Sans Condensed";
+pub const FONT_DISPLAY: &str = FONT_UI_SANS;
+/// Times, sizes and other figures.
+pub const FONT_MONO: &str = FONT_UI_SANS;
 pub const FONT_CODE_MONO: &str = "JetBrains Mono";
-pub const FONT_UI_SANS: &str = "Inter";
 
 // Fixed-weight faces: the text system does not pick a weight out of a variable font.
-const PLUS_JAKARTA_500_TTF: &[u8] = include_bytes!("../fonts/PlusJakartaSans-Medium.ttf");
-const PLUS_JAKARTA_600_TTF: &[u8] = include_bytes!("../fonts/PlusJakartaSans-SemiBold.ttf");
-const PLUS_JAKARTA_700_TTF: &[u8] = include_bytes!("../fonts/PlusJakartaSans-Bold.ttf");
-const PLUS_JAKARTA_800_TTF: &[u8] = include_bytes!("../fonts/PlusJakartaSans-ExtraBold.ttf");
-const INTER_400_TTF: &[u8] = include_bytes!("../../../assets/fonts/Inter-400.ttf");
-const INTER_400_ITALIC_TTF: &[u8] = include_bytes!("../../../assets/fonts/Inter-400-italic.ttf");
-const INTER_500_TTF: &[u8] = include_bytes!("../../../assets/fonts/Inter-500.ttf");
-const INTER_600_TTF: &[u8] = include_bytes!("../../../assets/fonts/Inter-600.ttf");
-const INTER_600_ITALIC_TTF: &[u8] = include_bytes!("../../../assets/fonts/Inter-600-italic.ttf");
-const INTER_700_TTF: &[u8] = include_bytes!("../../../assets/fonts/Inter-700.ttf");
-const DM_MONO_REGULAR_TTF: &[u8] = include_bytes!("../fonts/DMMono-Regular.ttf");
-const DM_MONO_MEDIUM_TTF: &[u8] = include_bytes!("../fonts/DMMono-Medium.ttf");
+const PLEX_CONDENSED_400_TTF: &[u8] = include_bytes!("../fonts/IBMPlexSansCondensed-Regular.ttf");
+const PLEX_CONDENSED_400_ITALIC_TTF: &[u8] =
+    include_bytes!("../fonts/IBMPlexSansCondensed-Italic.ttf");
+const PLEX_CONDENSED_500_TTF: &[u8] = include_bytes!("../fonts/IBMPlexSansCondensed-Medium.ttf");
+const PLEX_CONDENSED_600_TTF: &[u8] = include_bytes!("../fonts/IBMPlexSansCondensed-SemiBold.ttf");
+const PLEX_CONDENSED_600_ITALIC_TTF: &[u8] =
+    include_bytes!("../fonts/IBMPlexSansCondensed-SemiBoldItalic.ttf");
+const PLEX_CONDENSED_700_TTF: &[u8] = include_bytes!("../fonts/IBMPlexSansCondensed-Bold.ttf");
 const JETBRAINS_MONO_REGULAR_TTF: &[u8] = include_bytes!("../fonts/JetBrainsMono-Regular.ttf");
 const JETBRAINS_MONO_BOLD_TTF: &[u8] = include_bytes!("../fonts/JetBrainsMono-Bold.ttf");
 
@@ -53,26 +51,21 @@ impl Default for BundledFonts {
     }
 }
 
-/// Registers the bundled `.ttf` fonts (`Plus Jakarta Sans` for titles and labels, `Inter` for
-/// body text, `DM Mono` and `JetBrains Mono` for code) into GPUI's `TextSystem`.
+/// Registers the bundled `.ttf` fonts (`IBM Plex Sans Condensed` for all interface text,
+/// `JetBrains Mono` for code) into GPUI's `TextSystem`. A glyph neither has (such as the Command
+/// key sign) falls back to a system font.
 ///
 /// Safe to call once on app startup (and in headless snapshot tests).
 pub fn register_bundled_fonts(cx: &App) -> BundledFonts {
     let before: HashSet<String> = cx.text_system().all_font_names().into_iter().collect();
 
     let faces = vec![
-        Cow::Borrowed(PLUS_JAKARTA_500_TTF),
-        Cow::Borrowed(PLUS_JAKARTA_600_TTF),
-        Cow::Borrowed(PLUS_JAKARTA_700_TTF),
-        Cow::Borrowed(PLUS_JAKARTA_800_TTF),
-        Cow::Borrowed(INTER_400_TTF),
-        Cow::Borrowed(INTER_400_ITALIC_TTF),
-        Cow::Borrowed(INTER_500_TTF),
-        Cow::Borrowed(INTER_600_TTF),
-        Cow::Borrowed(INTER_600_ITALIC_TTF),
-        Cow::Borrowed(INTER_700_TTF),
-        Cow::Borrowed(DM_MONO_REGULAR_TTF),
-        Cow::Borrowed(DM_MONO_MEDIUM_TTF),
+        Cow::Borrowed(PLEX_CONDENSED_400_TTF),
+        Cow::Borrowed(PLEX_CONDENSED_400_ITALIC_TTF),
+        Cow::Borrowed(PLEX_CONDENSED_500_TTF),
+        Cow::Borrowed(PLEX_CONDENSED_600_TTF),
+        Cow::Borrowed(PLEX_CONDENSED_600_ITALIC_TTF),
+        Cow::Borrowed(PLEX_CONDENSED_700_TTF),
         Cow::Borrowed(JETBRAINS_MONO_REGULAR_TTF),
         Cow::Borrowed(JETBRAINS_MONO_BOLD_TTF),
     ];
@@ -89,11 +82,12 @@ pub fn register_bundled_fonts(cx: &App) -> BundledFonts {
         .collect();
     registered_families.sort();
 
+    let ui_sans = resolve_font_name(&after, FONT_UI_SANS, "IBM Plex Sans Cond");
     BundledFonts {
-        display: resolve_font_name(&after, FONT_DISPLAY, "Plus Jakarta"),
-        mono: resolve_font_name(&after, FONT_MONO, "DM Mono"),
+        display: ui_sans.clone(),
+        mono: ui_sans.clone(),
         code_mono: resolve_font_name(&after, FONT_CODE_MONO, "JetBrains Mono"),
-        ui_sans: resolve_font_name(&after, FONT_UI_SANS, "Inter"),
+        ui_sans,
         registered_families,
     }
 }
@@ -168,10 +162,6 @@ impl ThemeMode {
         matches!(self, Self::Dark)
     }
 
-    pub fn is_light(self) -> bool {
-        matches!(self, Self::Light)
-    }
-
     pub fn label(self) -> &'static str {
         match self {
             Self::Dark => "Dark",
@@ -197,29 +187,16 @@ pub fn hex(color: u32) -> Hsla {
     rgb(color).into()
 }
 
-/// Matte look: removes the tint from a hand-picked color (a blue-black becomes a plain dark
+/// Removes the tint from a hand-picked color (a blue-black becomes a plain dark
 /// gray). Screens with many fixed sketch colors pass them through this.
 pub fn matte_neutral(color: Hsla) -> Hsla {
-    if matte_look() {
-        Hsla { s: 0.0, ..color }
-    } else {
-        color
-    }
+    Hsla { s: 0.0, ..color }
 }
 
 /// Hex + alpha (`0xRRGGBBAA`) helper returning GPUI `Hsla`.
 #[inline]
 pub fn hexa(color: u32) -> Hsla {
     rgba(color).into()
-}
-
-/// Complete WCAG-AA verified color palette for kino (zero purple).
-///
-/// Fixed ink tokens (`on_yellow`, `on_who`, `on_rec`) never flip with theme mode.
-/// The flat matte look is the default. `KINO_LOOK=glass` draws the earlier glass materials.
-pub fn matte_look() -> bool {
-    static LOOK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *LOOK.get_or_init(|| !std::env::var("KINO_LOOK").is_ok_and(|v| v == "glass"))
 }
 
 /// Corner radius of a matte control: no pills, small soft corners.
@@ -231,31 +208,71 @@ pub fn matte_radius(radius: f32, height: f32) -> f32 {
     }
 }
 
-/// Fill of the big panels (stage, timeline, notes): the window color in the matte look, so
-/// regions are told apart by space and one hairline instead of by boxes.
-pub fn panel_base(theme: &KinoTheme) -> Hsla {
-    if matte_look() {
-        theme.bg0
-    } else if theme.mode == ThemeMode::Dark {
-        hex(0x080a10)
-    } else {
-        theme.bg1
+/// Fills of the boxes that stand on the window's light (`light_field`). They are translucent, so
+/// the light shows through; under macOS "Reduce transparency" they are solid.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BoxFills {
+    /// A resting button, and a page's main button.
+    pub soft: Hsla,
+    /// Composers, groups of buttons and choice rows.
+    pub shade: Hsla,
+    /// Tiles, cards and rows.
+    pub veil: Hsla,
+    /// The marker of the picked option, inside a `shade`.
+    pub marker: Hsla,
+    /// What the person said.
+    pub bubble: Hsla,
+    /// Menus and dialogs: nearly solid, because they cover other words.
+    pub sheet: Hsla,
+}
+
+impl BoxFills {
+    fn of(mode: ThemeMode, reduce_transparency: bool, increase_contrast: bool) -> Self {
+        let [soft, shade, veil, marker, bubble, sheet] =
+            match (mode.is_dark(), reduce_transparency, increase_contrast) {
+                (true, true, false) => [
+                    0x1c2229ff, 0x0c1117ff, 0x0c1117ff, 0x39424cff, 0x1c2229ff, 0x0c1117ff,
+                ],
+                (true, true, true) => [
+                    0x000000ff, 0x000000ff, 0x000000ff, 0x33393cff, 0x000000ff, 0x000000ff,
+                ],
+                (true, false, true) => [
+                    0x00000080, 0x000000a6, 0x00000080, 0xffffff33, 0x00000080, 0x050708fa,
+                ],
+                (true, false, false) => [
+                    0xc9d8e814, 0x0c1117f2, 0x0c1117f2, 0xd6e4f238, 0xc9d8e81c, 0x0c1117fa,
+                ],
+                (false, true, _) => [
+                    0xe2e8eeff, 0xe6ebf0ff, 0xffffffff, 0xffffffff, 0xe2e8eeff, 0xffffffff,
+                ],
+                (false, false, true) => [
+                    0xffffffd9, 0xffffffe6, 0xffffffcc, 0xd3dee8ff, 0xffffffe6, 0xfffffffc,
+                ],
+                (false, false, false) => [
+                    0x2233451a, 0xffffffb3, 0xffffffb3, 0x22334524, 0x22334518, 0xf8fafcfa,
+                ],
+            }
+            .map(hexa);
+        Self {
+            soft,
+            shade,
+            veil,
+            marker,
+            bubble,
+            sheet,
+        }
     }
 }
 
-/// Corner radius of the big panels.
-pub fn panel_radius() -> f32 {
-    if matte_look() {
-        0.0
-    } else {
-        Geometry::RADIUS_PANEL
-    }
-}
-
+/// Every color of the app, checked for contrast by the tests below.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct KinoTheme {
     pub mode: ThemeMode,
     pub reduce_transparency: bool,
+    /// macOS "Increase contrast": full-strength inks and an outline round every box.
+    pub increase_contrast: bool,
+    /// Fills of the boxes that stand on the window's light.
+    pub boxes: BoxFills,
 
     // Surfaces
     pub bg0: Hsla,
@@ -263,7 +280,8 @@ pub struct KinoTheme {
     pub bg1: Hsla,
     pub bg2: Hsla,
 
-    // Hairline borders
+    // Outlines: clear in the matte look, where space and fills tell things apart, and drawn only
+    // under `increase_contrast`.
     pub line: Hsla,
     pub line_soft: Hsla,
 
@@ -273,647 +291,147 @@ pub struct KinoTheme {
     pub fg1: Hsla,
     pub fg2: Hsla,
 
-    // Brand and semantic accents (zero purple)
-    pub yellow: Hsla,
+    // One silver accent; only trouble and a running recording keep a color.
     pub accent: Hsla,
     pub on_accent: Hsla,
     pub voice: Hsla,
-    pub voice_bg: Hsla,
     pub solid: Hsla,
-    pub on_solid: Hsla,
     pub ok: Hsla,
     pub err: Hsla,
     pub rec: Hsla,
-    pub on_rec: Hsla,
     pub bar: Hsla,
-    pub bar_active: Hsla,
 
-    // Fixed inks on fixed-color fills (never flip with theme)
-    pub on_yellow: Hsla,
-    pub on_who: Hsla,
-
-    // Multi-agent identity fills (bright hues paired exclusively with fixed `on_who = #121212`)
+    /// A quiet tone for each of the agents that work at once.
     pub agent_palette: [Hsla; 4],
 
-    // Tahoe liquid-glass surfaces and Reduce Transparency opaque fallbacks
-    pub glass_surface: Hsla,
-    pub glass_surface_strong: Hsla,
+    /// Outline of a floating sheet.
     pub glass_border: Hsla,
-    pub glass_highlight: Hsla,
 
-    // Tahoe topbar & New Video dock tokens (matching dashboard.css & promptBox.css)
-    pub tahoe_glass_bg: Hsla,
-    pub tahoe_glass_hover: Hsla,
-    pub tahoe_glass_border: Hsla,
-    pub dock_pill_bg: Hsla,
+    // The prompt box of a new video
     pub dock_pill_hover: Hsla,
-    pub dock_pill_active: Hsla,
     pub dock_ink: Hsla,
     pub dock_ink_mid: Hsla,
     pub dock_ink_muted: Hsla,
 
-    // Five dimensional optical CTA button palettes (zero yellow, zero flat white on New Video)
-    pub cta_sapphire_bg: Hsla,
-    pub cta_sapphire_bottom: Hsla,
-    pub cta_sapphire_border: Hsla,
-    pub cta_sapphire_fg: Hsla,
-    pub cta_mercury_bg: Hsla,
-    pub cta_mercury_bottom: Hsla,
-    pub cta_mercury_border: Hsla,
-    pub cta_mercury_fg: Hsla,
-    pub cta_cobalt_bg: Hsla,
-    pub cta_cobalt_bottom: Hsla,
-    pub cta_cobalt_border: Hsla,
-    pub cta_cobalt_fg: Hsla,
-    pub cta_obsidian_bg: Hsla,
-    pub cta_obsidian_bottom: Hsla,
-    pub cta_obsidian_border: Hsla,
-    pub cta_obsidian_fg: Hsla,
-    pub cta_slate_bg: Hsla,
-    pub cta_slate_bottom: Hsla,
-    pub cta_slate_border: Hsla,
-    pub cta_slate_fg: Hsla,
-
-    // Plain-mode architectural stage surface & NeedsBar orange
+    /// Ground of the stage where there is no picture.
     pub stage_plain_bg: Hsla,
+    /// What waits for the person.
     pub needs_orange: Hsla,
-    pub on_needs_orange: Hsla,
 
-    // Tahoe Liquid Glass & Brushed Obsidian Metal (v3 material system)
-    pub glass_top: Hsla,
-    pub glass_bottom: Hsla,
-    pub glass_rim: Hsla,
-    pub glass_specular: Hsla,
-    pub glass_shadow: Hsla,
-    // Dark-backdrop-aware smoked frosted crystal (for Home pods over dark stage footage)
-    pub stage_glass_top: Hsla,
-    pub stage_glass_bottom: Hsla,
-    pub stage_glass_rim: Hsla,
-    pub stage_glass_specular: Hsla,
-    pub stage_glass_shadow: Hsla,
-    pub metal_top: Hsla,
-    pub metal_bottom: Hsla,
-    pub metal_rim: Hsla,
-    pub metal_inset: Hsla,
+    // The main action and picked states
     pub sapphire_top: Hsla,
-    pub sapphire_bottom: Hsla,
     pub sapphire_rim: Hsla,
-    pub sapphire_glow: Hsla,
     pub sapphire_ink: Hsla,
-    pub lock_top: Hsla,
-    pub lock_bottom: Hsla,
-    pub lock_rim: Hsla,
-    pub lock_glow: Hsla,
-    pub lock_ink: Hsla,
-    pub redo_top: Hsla,
-    pub redo_bottom: Hsla,
-    pub redo_rim: Hsla,
-    pub redo_glow: Hsla,
-    pub redo_ink: Hsla,
 
-    // AuroFlow backlit luminous optical material tokens (Sapphire, SeaGlass, Tungsten)
-    pub auro_sapphire_top: Hsla,
-    pub auro_sapphire_bottom: Hsla,
-    pub auro_sapphire_pool: Hsla,
-    pub auro_sapphire_sheen: Hsla,
     pub auro_sapphire_rim: Hsla,
-    pub auro_sapphire_shadow: Hsla,
-    pub auro_seaglass_top: Hsla,
-    pub auro_seaglass_bottom: Hsla,
-    pub auro_seaglass_pool: Hsla,
-    pub auro_seaglass_sheen: Hsla,
-    pub auro_seaglass_rim: Hsla,
-    pub auro_seaglass_shadow: Hsla,
-    pub auro_tungsten_top: Hsla,
-    pub auro_tungsten_bottom: Hsla,
-    pub auro_tungsten_pool: Hsla,
-    pub auro_tungsten_sheen: Hsla,
-    pub auro_tungsten_rim: Hsla,
-    pub auro_tungsten_shadow: Hsla,
-
-    // SoftCapLens convex crystal jewel tokens (White and Sapphire)
-    pub lens_white_top: Hsla,
-    pub lens_white_bottom: Hsla,
-    pub lens_white_caustic: Hsla,
-    pub lens_white_rim: Hsla,
-    pub lens_sapphire_top: Hsla,
-    pub lens_sapphire_bottom: Hsla,
-    pub lens_sapphire_caustic: Hsla,
-    pub lens_sapphire_rim: Hsla,
-    pub lens_shadow: Hsla,
 }
 
 impl KinoTheme {
-    /// Fixed hex constant for ink on `#f7d417` yellow fills (`#121212`).
-    pub const ON_YELLOW_HEX: u32 = 0x121212;
-    /// Fixed hex constant for ink on bright agent identity fills (`#121212`).
-    pub const ON_WHO_HEX: u32 = 0x121212;
-    /// Brand yellow hex (`#f7d417`).
-    pub const YELLOW_HEX: u32 = 0xf7d417;
-
-    /// Dark Screening theme with frosted Tahoe glass enabled.
+    /// White ink and silver light on near-black, no outlines.
     pub fn dark() -> Self {
         Self::for_mode(ThemeMode::Dark, false)
     }
 
-    /// Light Screening theme with frosted Tahoe glass enabled.
+    /// Near-black ink on a cold pale ground, no outlines.
     pub fn light() -> Self {
         Self::for_mode(ThemeMode::Light, false)
     }
 
     /// Constructs the theme for `mode` and macOS `reduce_transparency` preference.
+    ///
+    /// One accent, `silver`: what kino does is told by words and by light. Words are one ink, a
+    /// little lighter where something matters less, never a dim gray.
     pub fn for_mode(mode: ThemeMode, reduce_transparency: bool) -> Self {
-        let mut theme = Self::for_mode_glass(mode, reduce_transparency);
-        if matte_look() {
-            if mode == ThemeMode::Dark {
-                theme.apply_matte_dark();
-            } else {
-                theme.apply_matte_light();
-            }
-            theme.apply_matte_inks();
+        let dark = mode.is_dark();
+        let pick = |in_dark: u32, in_light: u32| hex(if dark { in_dark } else { in_light });
+        let agents = if dark {
+            [0xe6eef6, 0xb8c8d8, 0x93a7bb, 0xcfd6dd]
+        } else {
+            [0xb9c9d8, 0xd3dee8, 0x9fb3c6, 0xe4ebf2]
+        };
+        let boxes = BoxFills::of(mode, reduce_transparency, false);
+        let bg0 = pick(0x06080b, 0xf3f5f7);
+        let ink = pick(0xffffff, 0x0a0f14);
+        let silver = pick(0xe8f1fa, 0x22303e);
+        let rim = silver.opacity(0.4);
+        let clear = hsla(0.0, 0.0, 0.0, 0.0);
+        Self {
+            mode,
+            reduce_transparency,
+            increase_contrast: false,
+            boxes,
+            bg0,
+            well: pick(0x080a0c, 0xebeef0),
+            bg1: pick(0x0d0f12, 0xfbfcfd),
+            bg2: pick(0x14171a, 0xffffff),
+            line: clear,
+            line_soft: clear,
+            fg0: ink,
+            fg_mid: ink.opacity(0.92),
+            fg1: ink.opacity(0.84),
+            fg2: ink.opacity(0.76),
+            accent: silver,
+            on_accent: pick(0x0b1015, 0xffffff),
+            voice: pick(0xff9a55, 0x121212),
+            solid: silver,
+            ok: silver,
+            err: pick(0xff6b61, 0xb3261e),
+            rec: hex(0xf0281c),
+            bar: pick(0x3b444d, 0x6d767f),
+            agent_palette: agents.map(hex),
+            glass_border: clear,
+            dock_pill_hover: boxes.bubble,
+            dock_ink: ink,
+            dock_ink_mid: ink.opacity(0.92),
+            dock_ink_muted: ink.opacity(0.84),
+            stage_plain_bg: bg0,
+            needs_orange: silver,
+            sapphire_top: pick(0x1a222b, 0xffffff),
+            sapphire_rim: rim,
+            sapphire_ink: ink,
+            auro_sapphire_rim: rim,
         }
-        theme
     }
 
-    /// Inks for flat controls: tone lives in the text, not in a filled pill.
-    fn apply_matte_inks(&mut self) {
+    /// The same theme under macOS "Increase contrast": full-strength inks, stronger boxes and an
+    /// outline round each of them.
+    pub fn with_contrast(mut self, increase: bool) -> Self {
+        if !increase {
+            return self;
+        }
+        self.increase_contrast = true;
+        self.boxes = BoxFills::of(self.mode, self.reduce_transparency, true);
+        self.fg0 = hex(if self.mode.is_dark() {
+            0xffffff
+        } else {
+            0x000000
+        });
+        (self.fg_mid, self.fg1, self.fg2) = (self.fg0, self.fg0, self.fg0);
+        (self.dock_ink, self.dock_ink_mid, self.dock_ink_muted) = (self.fg0, self.fg0, self.fg0);
+        (self.line, self.line_soft) = (self.fg0.opacity(0.7), self.fg0.opacity(0.45));
+        self.glass_border = self.line;
         self.sapphire_ink = self.fg0;
-        self.lock_ink = self.ok;
-        self.redo_ink = self.needs_orange;
-        self.glass_specular = hsla(0.0, 0.0, 0.0, 0.0);
-        self.stage_glass_specular = hsla(0.0, 0.0, 0.0, 0.0);
-        self.cta_sapphire_bg = self.fg0;
-        self.cta_sapphire_bottom = self.fg0;
-        self.cta_sapphire_border = hsla(0.0, 0.0, 0.0, 0.0);
-        self.cta_sapphire_fg = self.bg0;
+        self.dock_pill_hover = self.boxes.bubble;
+        self
     }
 
-    /// Flat neutral surfaces for the matte look in the light theme: no blue cast.
-    fn apply_matte_light(&mut self) {
-        let black = |a: f32| hsla(0.0, 0.0, 0.0, a);
-        let clear = hsla(0.0, 0.0, 0.0, 0.0);
-        self.bg0 = hex(0xf6f6f7);
-        self.well = hex(0xededee);
-        self.bg1 = hex(0xfcfcfd);
-        self.bg2 = hex(0xffffff);
-        self.line = black(0.11);
-        self.line_soft = black(0.07);
-        self.fg0 = hex(0x111113);
-        self.fg_mid = hex(0x3a3a3f);
-        self.fg1 = hex(0x66666d);
-        self.fg2 = hex(0x8a8a91);
-        self.accent = hex(0x1264d8);
-        self.bar = hex(0x77777d);
-        self.bar_active = hex(0x3c3c42);
-        self.glass_surface = black(0.035);
-        self.glass_surface_strong = black(0.06);
-        self.glass_border = black(0.10);
-        self.glass_highlight = clear;
-        self.tahoe_glass_bg = hex(0xfcfcfd);
-        self.tahoe_glass_hover = hex(0xf0f0f1);
-        self.tahoe_glass_border = black(0.10);
-        self.dock_pill_bg = black(0.04);
-        self.dock_pill_hover = black(0.07);
-        self.dock_pill_active = black(0.10);
-        self.dock_ink = hex(0x111113);
-        self.dock_ink_mid = hex(0x3a3a3f);
-        self.dock_ink_muted = hex(0x66666d);
-        self.stage_plain_bg = hex(0xf6f6f7);
-    }
-
-    /// Flat neutral surfaces for the matte look in the dark theme.
-    fn apply_matte_dark(&mut self) {
-        let white = |a: f32| hsla(0.0, 0.0, 1.0, a);
-        let clear = hsla(0.0, 0.0, 0.0, 0.0);
-        self.bg0 = hex(0x0c0c0d);
-        self.well = hex(0x101011);
-        self.bg1 = hex(0x151516);
-        self.bg2 = hex(0x1b1b1d);
-        self.line = white(0.10);
-        self.line_soft = white(0.06);
-        self.fg0 = hex(0xededee);
-        self.fg_mid = hex(0xc6c6c9);
-        self.fg1 = hex(0x8e8e93);
-        self.fg2 = hex(0x636368);
-        self.accent = hex(0x4c9dff);
-        self.bar = hex(0x4a4a4f);
-        self.bar_active = hex(0xa0a0a6);
-        self.glass_surface = white(0.04);
-        self.glass_surface_strong = white(0.07);
-        self.glass_border = white(0.10);
-        self.glass_highlight = clear;
-        self.tahoe_glass_bg = hex(0x171718);
-        self.tahoe_glass_hover = hex(0x1f1f21);
-        self.tahoe_glass_border = white(0.10);
-        self.dock_pill_bg = white(0.05);
-        self.dock_pill_hover = white(0.09);
-        self.dock_pill_active = white(0.13);
-        self.dock_ink = hex(0xededee);
-        self.dock_ink_mid = hex(0xc6c6c9);
-        self.dock_ink_muted = hex(0x8e8e93);
-        self.stage_plain_bg = hex(0x0c0c0d);
-    }
-
-    fn for_mode_glass(mode: ThemeMode, reduce_transparency: bool) -> Self {
-        let on_yellow = hex(Self::ON_YELLOW_HEX);
-        let on_who = hex(Self::ON_WHO_HEX);
-        let yellow = hex(Self::YELLOW_HEX);
-        let rec = hex(0xf0281c);
-        let on_rec = hex(0xffffff);
-        let agent_palette = [
-            hex(0xf7d417), // Agent 1: kino yellow
-            hex(0x6fd3a0), // Agent 2: mint green
-            hex(0x7ab8f5), // Agent 3: sky blue
-            hex(0xf5a16e), // Agent 4: warm apricot
-        ];
-
-        match mode {
-            ThemeMode::Dark => {
-                let well = hex(0x0f1219);
-                let bg1 = hex(0x141822);
-                let line = if reduce_transparency {
-                    hex(0x2a3140)
-                } else {
-                    hexa(0xffffff1f)
-                };
-                let line_soft = if reduce_transparency {
-                    hex(0x1e2430)
-                } else {
-                    hexa(0xffffff10)
-                };
-                let (glass_surface, glass_surface_strong, glass_border, glass_highlight) =
-                    if reduce_transparency {
-                        (well, bg1, line, hsla(0.0, 0.0, 0.0, 0.0))
-                    } else {
-                        (
-                            hexa(0x10141dc4),
-                            hexa(0x11151ef7),
-                            hexa(0xffffff22),
-                            hexa(0xffffff24),
-                        )
-                    };
-                let (tahoe_glass_bg, tahoe_glass_hover, tahoe_glass_border) = if reduce_transparency
-                {
-                    (bg1, hex(0x1d2332), line)
-                } else {
-                    (hexa(0x121620c4), hexa(0x1c2333db), hexa(0xffffff24))
-                };
-                let (dock_pill_bg, dock_pill_hover, dock_pill_active) = if reduce_transparency {
-                    (hex(0x1c212c), hex(0x262d3d), hex(0x263a57))
-                } else {
-                    (hexa(0xffffff10), hexa(0xffffff1c), hexa(0x5d8ec736))
-                };
-
-                Self {
-                    mode,
-                    reduce_transparency,
-                    bg0: hex(0x06070b),
-                    well,
-                    bg1,
-                    bg2: hex(0x181d29),
-                    line,
-                    line_soft,
-                    fg0: hex(0xf3f5f9),
-                    fg_mid: hex(0xc4cad6),
-                    fg1: hex(0x8891a2),
-                    fg2: hex(0x5e6778),
-                    yellow,
-                    accent: hex(0x58b2ff),
-                    on_accent: hex(0xf7fafe),
-                    voice: yellow,
-                    voice_bg: hsla(0.0, 0.0, 0.0, 0.0),
-                    solid: hex(0x1f4978),
-                    on_solid: hex(0xf7fafe),
-                    ok: hex(0x48dca8),
-                    err: hex(0xff5b4f),
-                    rec,
-                    on_rec,
-                    bar: hex(0x4b5569),
-                    bar_active: hex(0x98a6ba),
-                    on_yellow,
-                    on_who,
-                    agent_palette,
-                    glass_surface,
-                    glass_surface_strong,
-                    glass_border,
-                    glass_highlight,
-                    tahoe_glass_bg,
-                    tahoe_glass_hover,
-                    tahoe_glass_border,
-                    dock_pill_bg,
-                    dock_pill_hover,
-                    dock_pill_active,
-                    dock_ink: hex(0xf3f5f9),
-                    dock_ink_mid: hexa(0xeef2f8cc),
-                    dock_ink_muted: hexa(0xd6deeb8c),
-                    cta_sapphire_bg: hex(0x0c1d38),
-                    cta_sapphire_bottom: hex(0x071120),
-                    cta_sapphire_border: hexa(0x90ceff99),
-                    cta_sapphire_fg: hex(0xf6f9fe),
-                    cta_mercury_bg: hex(0x28303d),
-                    cta_mercury_bottom: hex(0x141822),
-                    cta_mercury_border: hexa(0xd6e1ee66),
-                    cta_mercury_fg: hex(0xf4f6fa),
-                    cta_cobalt_bg: hex(0x16345c),
-                    cta_cobalt_bottom: hex(0x0b1c36),
-                    cta_cobalt_border: hexa(0x8bb6ea78),
-                    cta_cobalt_fg: hex(0xf5f8fd),
-                    cta_obsidian_bg: hex(0x1a1f2a),
-                    cta_obsidian_bottom: hex(0x0d1018),
-                    cta_obsidian_border: hexa(0xffffff3d),
-                    cta_obsidian_fg: hex(0xf2f4f8),
-                    cta_slate_bg: hex(0x212d3f),
-                    cta_slate_bottom: hex(0x111926),
-                    cta_slate_border: hexa(0xa8bdd866),
-                    cta_slate_fg: hex(0xf4f7fb),
-                    stage_plain_bg: hex(0x06070b),
-                    needs_orange: hex(0xf2a149),
-                    on_needs_orange: hex(0x121212),
-                    glass_top: if reduce_transparency {
-                        hex(0x151923)
-                    } else {
-                        hexa(0x0d121dd4)
-                    },
-                    glass_bottom: if reduce_transparency {
-                        hex(0x0f121a)
-                    } else {
-                        hexa(0x070a11eb)
-                    },
-                    glass_rim: if reduce_transparency {
-                        hex(0x2b3344)
-                    } else {
-                        hexa(0xffffff38)
-                    },
-                    glass_specular: if reduce_transparency {
-                        hsla(0.0, 0.0, 0.0, 0.0)
-                    } else {
-                        hexa(0xffffff5e)
-                    },
-                    glass_shadow: hexa(0x000000b0),
-                    stage_glass_top: if reduce_transparency {
-                        hex(0x111520)
-                    } else {
-                        hexa(0x090e18b8)
-                    },
-                    stage_glass_bottom: if reduce_transparency {
-                        hex(0x0b0e16)
-                    } else {
-                        hexa(0x060910d6)
-                    },
-                    stage_glass_rim: if reduce_transparency {
-                        hex(0x2b3344)
-                    } else {
-                        hexa(0xffffff38)
-                    },
-                    stage_glass_specular: if reduce_transparency {
-                        hsla(0.0, 0.0, 0.0, 0.0)
-                    } else {
-                        hexa(0xffffff42)
-                    },
-                    stage_glass_shadow: hexa(0x000000c4),
-                    metal_top: hex(0x121620),
-                    metal_bottom: hex(0x0a0d14),
-                    metal_rim: hexa(0xffffff22),
-                    metal_inset: hexa(0x000000cc),
-                    sapphire_top: hex(0x0c1d38),
-                    sapphire_bottom: hex(0x071120),
-                    sapphire_rim: hexa(0x90ceff99),
-                    sapphire_glow: hexa(0x58b2ff99),
-                    sapphire_ink: hex(0xf7fbff),
-                    lock_top: hex(0x0b261e),
-                    lock_bottom: hex(0x071611),
-                    lock_rim: hexa(0x6eecc294),
-                    lock_glow: hexa(0x48dca88c),
-                    lock_ink: hex(0xd4fcee),
-                    redo_top: hex(0x2b1a0b),
-                    redo_bottom: hex(0x170d05),
-                    redo_rim: hexa(0xf5b87494),
-                    redo_glow: hexa(0xf2a14988),
-                    redo_ink: hex(0xffe6c7),
-                    auro_sapphire_top: hex(0x0c1d38),
-                    auro_sapphire_bottom: hex(0x071120),
-                    auro_sapphire_pool: hexa(0x58b2ff99),
-                    auro_sapphire_sheen: hexa(0xc8e8ff5c),
-                    auro_sapphire_rim: hexa(0x90ceff99),
-                    auro_sapphire_shadow: hexa(0x030d20cc),
-                    auro_seaglass_top: hex(0x0b261e),
-                    auro_seaglass_bottom: hex(0x071611),
-                    auro_seaglass_pool: hexa(0x48dca88c),
-                    auro_seaglass_sheen: hexa(0xa6f7dc5c),
-                    auro_seaglass_rim: hexa(0x6eecc294),
-                    auro_seaglass_shadow: hexa(0x031810b8),
-                    auro_tungsten_top: hex(0x2b1a0b),
-                    auro_tungsten_bottom: hex(0x170d05),
-                    auro_tungsten_pool: hexa(0xf2a14988),
-                    auro_tungsten_sheen: hexa(0xffe0ba5c),
-                    auro_tungsten_rim: hexa(0xf5b87494),
-                    auro_tungsten_shadow: hexa(0x1f1003b8),
-                    lens_white_top: hexa(0xfffffff2),
-                    lens_white_bottom: hexa(0xdce6f5eb),
-                    lens_white_caustic: hexa(0xdceeff88),
-                    lens_white_rim: hexa(0xffffffee),
-                    lens_sapphire_top: hexa(0x347ce8d8),
-                    lens_sapphire_bottom: hexa(0x164bb8e6),
-                    lens_sapphire_caustic: hexa(0x84ceff99),
-                    lens_sapphire_rim: hexa(0xa4d6ffcc),
-                    lens_shadow: hexa(0x000000b0),
-                }
-            }
-            ThemeMode::Light => {
-                let well = hex(0xe9ecf2);
-                let bg1 = hex(0xf8f9fc);
-                let line = if reduce_transparency {
-                    hex(0xc3c8d4)
-                } else {
-                    hexa(0x12161f1f)
-                };
-                let line_soft = if reduce_transparency {
-                    hex(0xdbe0ea)
-                } else {
-                    hexa(0x12161f10)
-                };
-                let (glass_surface, glass_surface_strong, glass_border, glass_highlight) =
-                    if reduce_transparency {
-                        (well, bg1, line, hsla(0.0, 0.0, 0.0, 0.0))
-                    } else {
-                        (
-                            hexa(0xf8f9fce6),
-                            hexa(0xfbfcfffa),
-                            hexa(0x12161f22),
-                            hexa(0xffffffaa),
-                        )
-                    };
-                let (tahoe_glass_bg, tahoe_glass_hover, tahoe_glass_border) = if reduce_transparency
-                {
-                    (bg1, hex(0xe3e7f0), line)
-                } else {
-                    (hexa(0xf6f8fce0), hexa(0xedf0f7f2), hexa(0x14181f22))
-                };
-                let (dock_pill_bg, dock_pill_hover, dock_pill_active) = if reduce_transparency {
-                    (hex(0xe2e6ef), hex(0xd5dbe7), hex(0xc8d9ee))
-                } else {
-                    (hexa(0x14181f0c), hexa(0x14181f18), hexa(0x1f4b8022))
-                };
-
-                Self {
-                    mode,
-                    reduce_transparency,
-                    bg0: hex(0xf1f2f6),
-                    well,
-                    bg1,
-                    bg2: hex(0xe3e5ec),
-                    line,
-                    line_soft,
-                    fg0: hex(0x10141c),
-                    fg_mid: hex(0x373e4c),
-                    fg1: hex(0x565f70),
-                    fg2: hex(0x747d8e),
-                    yellow,
-                    accent: hex(0x1b5698),
-                    on_accent: hex(0xf7fafe),
-                    voice: hex(0x121212),
-                    voice_bg: yellow,
-                    solid: hex(0x1b5698),
-                    on_solid: hex(0xf7fafe),
-                    ok: hex(0x157a52),
-                    err: hex(0xb8140a),
-                    rec,
-                    on_rec,
-                    bar: hex(0x697488),
-                    bar_active: hex(0x28568f),
-                    on_yellow,
-                    on_who,
-                    agent_palette,
-                    glass_surface,
-                    glass_surface_strong,
-                    glass_border,
-                    glass_highlight,
-                    tahoe_glass_bg,
-                    tahoe_glass_hover,
-                    tahoe_glass_border,
-                    dock_pill_bg,
-                    dock_pill_hover,
-                    dock_pill_active,
-                    dock_ink: hex(0x12161f),
-                    dock_ink_mid: hexa(0x12161fcc),
-                    dock_ink_muted: hexa(0x12161f8a),
-                    cta_sapphire_bg: hex(0x1f5ea8),
-                    cta_sapphire_bottom: hex(0x143f78),
-                    cta_sapphire_border: hexa(0x88c8ffaa),
-                    cta_sapphire_fg: hex(0xf7fafe),
-                    cta_mercury_bg: hex(0x313a48),
-                    cta_mercury_bottom: hex(0x1e242e),
-                    cta_mercury_border: hexa(0x14181f5c),
-                    cta_mercury_fg: hex(0xf6f8fb),
-                    cta_cobalt_bg: hex(0x1d477a),
-                    cta_cobalt_bottom: hex(0x122f54),
-                    cta_cobalt_border: hexa(0x112a4a85),
-                    cta_cobalt_fg: hex(0xf6f9fe),
-                    cta_obsidian_bg: hex(0x222731),
-                    cta_obsidian_bottom: hex(0x13161d),
-                    cta_obsidian_border: hexa(0x0c0e1285),
-                    cta_obsidian_fg: hex(0xf6f7fa),
-                    cta_slate_bg: hex(0x2c3d54),
-                    cta_slate_bottom: hex(0x1a2638),
-                    cta_slate_border: hexa(0x17223085),
-                    cta_slate_fg: hex(0xf6f8fc),
-                    stage_plain_bg: hex(0xf1f2f6),
-                    needs_orange: hex(0xc75b16),
-                    on_needs_orange: hex(0xffffff),
-                    glass_top: if reduce_transparency {
-                        hex(0xfafafd)
-                    } else {
-                        hexa(0xffffffeb)
-                    },
-                    glass_bottom: if reduce_transparency {
-                        hex(0xededf2)
-                    } else {
-                        hexa(0xf2f5fbe0)
-                    },
-                    glass_rim: if reduce_transparency {
-                        hex(0xc4c7d0)
-                    } else {
-                        hexa(0x12161f22)
-                    },
-                    glass_specular: if reduce_transparency {
-                        hsla(0.0, 0.0, 0.0, 0.0)
-                    } else {
-                        hexa(0xfffffff2)
-                    },
-                    glass_shadow: hexa(0x12161f2a),
-                    stage_glass_top: if reduce_transparency {
-                        hex(0x181e2c)
-                    } else {
-                        hexa(0x101622b8)
-                    },
-                    stage_glass_bottom: if reduce_transparency {
-                        hex(0x101520)
-                    } else {
-                        hexa(0x090d16d4)
-                    },
-                    stage_glass_rim: if reduce_transparency {
-                        hex(0x3a4354)
-                    } else {
-                        hexa(0xffffff42)
-                    },
-                    stage_glass_specular: if reduce_transparency {
-                        hsla(0.0, 0.0, 0.0, 0.0)
-                    } else {
-                        hexa(0xffffff38)
-                    },
-                    stage_glass_shadow: hexa(0x00000099),
-                    metal_top: hex(0xe6eaf2),
-                    metal_bottom: hex(0xd9dee9),
-                    metal_rim: hexa(0x12161f20),
-                    metal_inset: hexa(0x12161f28),
-                    sapphire_top: hex(0x1f5ea8),
-                    sapphire_bottom: hex(0x143f78),
-                    sapphire_rim: hexa(0x88c8ffaa),
-                    sapphire_glow: hexa(0x58b2ff88),
-                    sapphire_ink: hex(0xffffff),
-                    lock_top: hex(0x167a56),
-                    lock_bottom: hex(0x0e573d),
-                    lock_rim: hexa(0x70f0c6aa),
-                    lock_glow: hexa(0x48dca878),
-                    lock_ink: hex(0xf2fff9),
-                    redo_top: hex(0xbd6418),
-                    redo_bottom: hex(0x8f470c),
-                    redo_rim: hexa(0xf7c082aa),
-                    redo_glow: hexa(0xf2a14978),
-                    redo_ink: hex(0xfff9f2),
-                    auro_sapphire_top: hex(0x1f5ea8),
-                    auro_sapphire_bottom: hex(0x143f78),
-                    auro_sapphire_pool: hexa(0x66beff99),
-                    auro_sapphire_sheen: hexa(0xd4eeff66),
-                    auro_sapphire_rim: hexa(0x88c8ffaa),
-                    auro_sapphire_shadow: hexa(0x0d2b5448),
-                    auro_seaglass_top: hex(0x167a56),
-                    auro_seaglass_bottom: hex(0x0e573d),
-                    auro_seaglass_pool: hexa(0x5be6b694),
-                    auro_seaglass_sheen: hexa(0xc2fce866),
-                    auro_seaglass_rim: hexa(0x70f0c6aa),
-                    auro_seaglass_shadow: hexa(0x0b422d40),
-                    auro_tungsten_top: hex(0xbd6418),
-                    auro_tungsten_bottom: hex(0x8f470c),
-                    auro_tungsten_pool: hexa(0xffb5638c),
-                    auro_tungsten_sheen: hexa(0xffe8cc66),
-                    auro_tungsten_rim: hexa(0xf7c082aa),
-                    auro_tungsten_shadow: hexa(0x66300840),
-                    lens_white_top: hexa(0xfffffff2),
-                    lens_white_bottom: hexa(0xdce6f5eb),
-                    lens_white_caustic: hexa(0xdceeff88),
-                    lens_white_rim: hexa(0xffffffee),
-                    lens_sapphire_top: hexa(0x347ce8d8),
-                    lens_sapphire_bottom: hexa(0x164bb8e6),
-                    lens_sapphire_caustic: hexa(0x84ceff99),
-                    lens_sapphire_rim: hexa(0xa4d6ffcc),
-                    lens_shadow: hexa(0x12161f42),
-                }
-            }
+    /// The same theme for controls that stand on a film or a photo: their boxes hide enough
+    /// of it that words read on any picture.
+    pub fn over_picture(mut self) -> Self {
+        if !self.reduce_transparency {
+            let fill = hexa(if self.mode.is_dark() {
+                0x0b1015d1
+            } else {
+                0xf6f9fccc
+            });
+            let boxes = &mut self.boxes;
+            (boxes.soft, boxes.shade, boxes.veil, boxes.bubble) = (fill, fill, fill, fill);
         }
+        self.dock_pill_hover = self.boxes.bubble;
+        self
     }
 
-    /// Returns the color for the `index`-th active agent (zero-based), paired with `self.on_who`.
+    /// Returns the color for the `index`-th active agent (zero-based).
     pub fn agent_color(&self, index: usize) -> Hsla {
         self.agent_palette[index % self.agent_palette.len()]
     }
@@ -944,47 +462,35 @@ impl KinoTheme {
 pub struct Geometry;
 
 impl Geometry {
-    // Topbar and macOS titlebar
+    // The editor has no top bar: the video starts at the window's top left corner. Every other
+    // page keeps a strip this high for its few buttons.
     pub const TOPBAR_H: f32 = 64.0;
-    /// Space between the topbar and the first panel of a page.
-    pub const BODY_TOP_PAD: f32 = 16.0;
-    pub const MAC_TRAFFIC_LIGHT_POS: (f32, f32) = (28.0, 26.0);
-    /// Left edge of the first topbar pod: page margin + traffic-light capsule + gap.
-    pub const MAC_LEFT_PAD: f32 = Self::PAGE_MARGIN + Self::TRAFFIC_POD_W + 10.0;
-    pub const MAC_LEFT_PAD_COMPACT: f32 = Self::PAGE_MARGIN_COMPACT + Self::TRAFFIC_POD_W + 8.0;
-    /// Three 14 pt window buttons from x 28 to 88, with the same 8 pt on each side.
-    pub const TRAFFIC_POD_W: f32 = 76.0;
+    /// Where macOS puts its first window button, so the three sit in the middle of
+    /// `cinema::traffic_pill` (three 14 pt buttons, 60 pt from the first to the last).
+    pub const MAC_TRAFFIC_LIGHT_POS: (f32, f32) = (
+        crate::cinema::TRAFFIC_PILL.0 + (crate::cinema::TRAFFIC_PILL.2 - 60.0) * 0.5,
+        crate::cinema::TRAFFIC_PILL.1 + (crate::cinema::TRAFFIC_PILL.3 - 14.0) * 0.5,
+    );
+    /// Left edge of the first thing beside the window buttons: past their pill and a gap.
+    pub const MAC_LEFT_PAD: f32 =
+        crate::cinema::TRAFFIC_PILL.0 + crate::cinema::TRAFFIC_PILL.2 + 8.0;
+    /// Space between a menu's top and the top of the window: under the row with the
+    /// title and Export.
+    pub const HEAD_MENU_TOP: f32 = 60.0;
+    /// Space between the side panel's edges and what is inside it.
+    pub const PANEL_PAD: f32 = 12.0;
 
     // Page frame: every screen keeps the same outer margin, and panels sit one gap apart.
     pub const PAGE_MARGIN: f32 = 20.0;
     pub const PAGE_MARGIN_COMPACT: f32 = 14.0;
-    pub const PANEL_GAP: f32 = 16.0;
-    pub const PANEL_GAP_COMPACT: f32 = 10.0;
-    pub const RADIUS_PANEL: f32 = 22.0;
 
     // Controls and buttons (worded buttons strictly 32..36px)
     pub const BTN_H: f32 = 34.0;
     pub const BTN_COMPACT_H: f32 = 32.0;
-    pub const BTN_PRIMARY_H: f32 = 36.0;
-    pub const ICON_BTN_W: f32 = 36.0;
-    pub const ICON_BTN_W_MED: f32 = 34.0;
-    pub const ICON_BTN_W_COMPACT: f32 = 32.0;
 
     // Stage chrome under video (strictly locked to video frame edges)
     pub const VOICE_MIN_H: f32 = 52.0;
     pub const VOICE_MIN_H_COMPACT: f32 = 40.0;
-    pub const TRANSPORT_H: f32 = 40.0;
-    pub const TRANSPORT_H_COMPACT: f32 = 36.0;
-
-    // Timeline and shot strip
-    pub const TIMELINE_HEADER_H: f32 = 26.0;
-    pub const TIMELINE_RULER_H: f32 = 36.0;
-    pub const TIMELINE_ROW_H: f32 = 18.0;
-    pub const TIMELINE_BAR_H: f32 = 7.0;
-    pub const TIMELINE_BAR_TOP: f32 = 5.0;
-    pub const SHOT_STRIP_AUDIO_H: f32 = 12.0;
-    pub const SHOT_STRIP_AUDIO_TOP: f32 = 8.0;
-    pub const SHOT_STRIP_AGENT_LINE_H: f32 = 3.0;
 
     // Resizable panel clamps and splitter hit target
     pub const DRAWER_MIN_W_WIDE: f32 = 280.0;
@@ -993,53 +499,26 @@ impl Geometry {
     pub const STAGE_MIN_W_WIDE: f32 = 440.0;
     pub const STAGE_MIN_W_MED: f32 = 360.0;
     pub const TIMELINE_MIN_H: f32 = 140.0;
+    pub const EDITOR_TIMELINE_MIN_H: f32 = 190.0;
     pub const STAGE_MIN_H_WIDE: f32 = 220.0;
     pub const STAGE_MIN_H_MED: f32 = 200.0;
     pub const STACKED_DRAWER_MIN_H: f32 = 180.0;
     pub const STACKED_DRAWER_MAX_H_NARROW: f32 = 600.0;
-    pub const TIMELINE_LABEL_MIN_W: f32 = 68.0;
-    pub const TIMELINE_LABEL_MAX_W: f32 = 220.0;
     pub const SPLITTER_HIT_PX: f32 = 10.0;
 
-    // Slim 2-view drawer
-    pub const DRAWER_RAIL_W: f32 = 36.0;
-    pub const DRAWER_TAB_BAR_H: f32 = 32.0;
-    pub const DRAWER_TAB_CHIP_H: f32 = 28.0;
-    pub const SIDE_GAP: f32 = 32.0;
+    // The side panel
     pub const ACTIVITY_ROW_MIN_H: f32 = 38.0;
 
-    // Status bar
-    pub const STATUSBAR_H: f32 = 30.0;
-    pub const STATUSBAR_H_QUIET: f32 = 26.0;
-
-    // Settings screen
-    pub const SETTINGS_NAV_W: f32 = 240.0;
-    pub const SETTINGS_CONTENT_MAX_W: f32 = 960.0;
-    pub const SETTINGS_TOP_PAD: f32 = 28.0;
-    pub const SETTINGS_NAV_ITEM_H: f32 = 35.0;
-    pub const SETTINGS_NAV_ITEM_H_COMPACT: f32 = 32.0;
-    pub const SETTINGS_ROW_MIN_H: f32 = 48.0;
-
     // Decision overlay
-    pub const DECISION_MAX_W_TEXT: f32 = 780.0;
     pub const DECISION_MAX_W_MEDIA: f32 = 1080.0;
-    pub const DECISION_CHOICE_MIN_H: f32 = 78.0;
-    pub const DECISION_BADGE_SIZE: f32 = 38.0;
     pub const DECISION_BADGE_SKETCH_SIZE: f32 = 32.0;
 
     // Universal spacing and radii
     pub const GAP: f32 = 6.0;
     pub const INSET: f32 = 14.0;
-    pub const POPOVER_GAP: f32 = 4.0;
-    pub const POPOVER_EDGE: f32 = 8.0;
     pub const RADIUS_CHROME: f32 = 10.0;
-    pub const RADIUS_CARD: f32 = 14.0;
-    pub const RADIUS_PILL: f32 = 999.0;
-    pub const RADIUS_GLASS: f32 = 18.0;
-    pub const RADIUS_CAPSULE: f32 = 22.0;
 
     // Typography sizes (px)
-    pub const TEXT_BRAND: f32 = 20.0;
     pub const TEXT_HEADLINE_MIN: f32 = 26.0;
     pub const TEXT_HEADLINE_MAX: f32 = 36.0;
     pub const TEXT_VOICE_WORKING: f32 = 17.0;
@@ -1050,9 +529,8 @@ impl Geometry {
     pub const TEXT_ROW_TITLE: f32 = 15.0;
     pub const TEXT_BODY: f32 = 14.0;
     pub const TEXT_CONTROL_COMPACT: f32 = 13.0;
-    pub const TEXT_MONO_CLOCK: f32 = 14.0;
     pub const TEXT_MONO_META: f32 = 12.0;
-    pub const TEXT_MONO_CHIP: f32 = 11.0;
+    pub const TEXT_MONO_CHIP: f32 = 12.0;
 
     // Responsive breakpoints
     pub const BREAKPOINT_WIDE: f32 = 1160.0;
@@ -1061,10 +539,7 @@ impl Geometry {
     pub const BREAKPOINT_TIMELINE_OPEN_W: f32 = 1160.0;
     pub const BREAKPOINT_TIMELINE_OPEN_H: f32 = 760.0;
 
-    // Motion durations (ms)
-    pub const T_FAST_MS: u64 = 120;
-    pub const T_UI_MS: u64 = 180;
-    pub const T_PANEL_MS: u64 = 260;
+    /// How long the light and dark themes take to cross over.
     pub const THEME_REVEAL_MS: u64 = 600;
 
     /// Stage horizontal gutter: `clamp(24px, 3vw, 48px)`, tightening to `14px` below `900px`.
@@ -1085,46 +560,42 @@ impl Geometry {
         }
     }
 
-    /// Gap between neighboring panels: `16px`, tightening to `10px` below `900px`.
-    pub fn panel_gap_for_width(w: f32) -> f32 {
-        if w < Self::BREAKPOINT_COMPACT_TOPBAR {
-            Self::PANEL_GAP_COMPACT
-        } else {
-            Self::PANEL_GAP
-        }
-    }
-
     /// Left topbar clearance for macOS traffic lights.
     pub fn mac_left_pad_for_width(w: f32, fullscreen: bool) -> f32 {
         if fullscreen {
             Self::page_margin_for_width(w)
-        } else if w < Self::BREAKPOINT_COMPACT_TOPBAR {
-            Self::MAC_LEFT_PAD_COMPACT
         } else {
             Self::MAC_LEFT_PAD
         }
     }
 
-    /// Topbar icon-only button width responsive to window width.
-    pub fn icon_btn_w_for_width(w: f32) -> f32 {
-        if w < Self::BREAKPOINT_COMPACT_TOPBAR {
-            Self::ICON_BTN_W_COMPACT
-        } else if w < 1100.0 {
-            Self::ICON_BTN_W_MED
-        } else {
-            Self::ICON_BTN_W
-        }
-    }
-
-    /// Timeline sticky layer-name column width (`clamp(116px, 12vw, 192px)`).
-    pub fn timeline_label_w_for_width(w: f32) -> f32 {
-        (w * 0.12).clamp(116.0, 192.0)
-    }
-
-    /// Side-docked Director notes width on wide desktops: about 29% of the page's inner width
-    /// (`408px` at a `1440px` window), kept between `360px` and `460px`.
+    /// The side panel's width on wide desktops: two ninths of the window (`320px` at `1440px`),
+    /// kept between `320px` and `440px`.
     pub fn drawer_width_for_inner(inner_w: f32) -> f32 {
-        (inner_w * 0.2915).round().clamp(360.0, 460.0)
+        (inner_w * 2.0 / 9.0).round().clamp(320.0, 440.0)
+    }
+
+    /// The side panel's width in a window `w` by `h` until the person drags it: what a 16:9
+    /// picture leaves that is as tall as the window allows over the smallest timeline, so the
+    /// picture fills its column from side to side.
+    pub fn drawer_width_beside_film(w: f32, h: f32) -> f32 {
+        let around = crate::stage::FILM_TOP + crate::stage::TRANSPORT_BELOW_H;
+        let picture_h = h - around - Self::EDITOR_TIMELINE_MIN_H;
+        let column = picture_h * 16.0 / 9.0 + 2.0 * crate::stage::FILM_SIDE;
+        (w - column)
+            .ceil()
+            .clamp(Self::drawer_width_for_inner(w), 440.0)
+    }
+
+    /// The open timeline's height in the editor: what a 16:9 picture in a column `left_w` wide,
+    /// the room around it and the transport row under it leave of the window.
+    /// A low, wide window keeps `EDITOR_TIMELINE_MIN_H`; its picture is then narrower.
+    pub fn editor_timeline_height(body_h: f32, left_w: f32) -> f32 {
+        let picture_w = left_w - 2.0 * crate::stage::FILM_SIDE;
+        let around = crate::stage::FILM_TOP + crate::stage::TRANSPORT_BELOW_H;
+        (body_h - around - picture_w * 9.0 / 16.0)
+            .floor()
+            .max(Self::EDITOR_TIMELINE_MIN_H)
     }
 
     /// Expanded timeline height responsive to window height.
@@ -1228,21 +699,6 @@ impl Geometry {
         }
     }
 
-    /// Effective timeline track-label column width (`68..=min(220, 35% of available_w)`).
-    pub fn clamp_timeline_label_width(
-        requested: Option<f32>,
-        available_w: f32,
-        default_w: f32,
-    ) -> f32 {
-        let max_w =
-            (available_w * 0.35).clamp(Self::TIMELINE_LABEL_MIN_W, Self::TIMELINE_LABEL_MAX_W);
-        match requested {
-            None => default_w,
-            Some(w) if !w.is_finite() => default_w,
-            Some(w) => w.clamp(Self::TIMELINE_LABEL_MIN_W, max_w),
-        }
-    }
-
     /// Headline size formula: `clamp(26px, 1.4vw + 14px, 36px)`.
     pub fn headline_size_for_width(w: f32) -> f32 {
         (w * 0.014 + 14.0).clamp(Self::TEXT_HEADLINE_MIN, Self::TEXT_HEADLINE_MAX)
@@ -1305,21 +761,11 @@ mod tests {
     }
 
     #[test]
-    fn fixed_ink_tokens_never_flip_across_themes() {
-        let dark = KinoTheme::dark();
-        let light = KinoTheme::light();
-        let expected_ink = hex(0x121212);
-
-        assert_eq!(dark.on_yellow, expected_ink);
-        assert_eq!(light.on_yellow, expected_ink);
-        assert_eq!(dark.on_who, expected_ink);
-        assert_eq!(light.on_who, expected_ink);
-        assert_eq!(dark.yellow, hex(0xf7d417));
-        assert_eq!(light.yellow, hex(0xf7d417));
-        assert_eq!(light.voice, expected_ink);
-        assert_eq!(light.voice_bg, hex(0xf7d417));
-        assert_eq!(dark.voice, hex(0xf7d417));
-        assert_eq!(dark.voice_bg.a, 0.0);
+    fn words_on_a_filled_accent_read_in_both_themes() {
+        for theme in [KinoTheme::dark(), KinoTheme::light()] {
+            let ratio = contrast_ratio(theme.on_accent, theme.accent);
+            assert!(ratio >= 4.5, "{:?}: {ratio:.2}", theme.mode);
+        }
     }
 
     #[test]
@@ -1331,28 +777,21 @@ mod tests {
                     assert_eq!(surface.a, 1.0);
                     let c = gpui::Rgba::from(surface);
                     let spread = c.r.max(c.g).max(c.b) - c.r.min(c.g).min(c.b);
-                    assert!(spread < 0.02, "surface has a color tint: {c:?}");
+                    // Cool steel at most, never a color.
+                    assert!(spread < 0.04, "surface has a color tint: {c:?}");
                 }
             }
         }
     }
 
     #[test]
-    fn light_timeline_bars_and_stage_glass_have_strong_contrast() {
+    fn light_timeline_bars_have_strong_contrast() {
         let light = KinoTheme::light();
         let bar_ratio = contrast_ratio(light.bar, light.well);
-        let active_ratio = contrast_ratio(light.bar_active, light.well);
         assert!(
             bar_ratio >= 3.5,
             "light bar contrast on well should be >= 3.5, got {bar_ratio:.2}"
         );
-        assert!(
-            active_ratio >= 5.0,
-            "light bar_active contrast on well should be >= 5.0, got {active_ratio:.2}"
-        );
-        // Light mode over dark stage footage stays smoked dark crystal, not opaque white.
-        assert!(light.stage_glass_top.l < 0.25);
-        assert!(light.stage_glass_bottom.l < 0.20);
     }
 
     #[test]
@@ -1370,9 +809,12 @@ mod tests {
         assert!(!Geometry::timeline_starts_open(1159.0, 760.0));
         assert!(!Geometry::timeline_starts_open(1160.0, 759.0));
 
-        assert_eq!(Geometry::drawer_width_for_inner(1400.0), 408.0);
-        assert_eq!(Geometry::drawer_width_for_inner(1120.0), 360.0);
-        assert_eq!(Geometry::drawer_width_for_inner(1960.0), 460.0);
+        assert_eq!(Geometry::drawer_width_for_inner(1440.0), 320.0);
+        assert_eq!(Geometry::drawer_width_for_inner(1120.0), 320.0);
+        assert_eq!(Geometry::drawer_width_for_inner(2400.0), 440.0);
+        assert_eq!(Geometry::drawer_width_beside_film(1280.0, 800.0), 388.0);
+        assert_eq!(Geometry::drawer_width_beside_film(1440.0, 1000.0), 320.0);
+        assert_eq!(Geometry::drawer_width_beside_film(1600.0, 500.0), 440.0);
         assert_eq!(Geometry::page_margin_for_width(1440.0), 20.0);
         assert_eq!(Geometry::page_margin_for_width(800.0), 14.0);
 
@@ -1390,7 +832,7 @@ mod tests {
     #[test]
     fn panel_clamp_helpers_preserve_defaults_clamp_bounds_and_survive_tiny_windows() {
         // Wide drawer: default matches existing formula.
-        assert_eq!(Geometry::clamp_drawer_width_wide(None, 1400.0, 16.0), 408.0);
+        assert_eq!(Geometry::clamp_drawer_width_wide(None, 1440.0, 0.0), 320.0);
         // Min and max clamps on wide drawer.
         assert_eq!(
             Geometry::clamp_drawer_width_wide(Some(100.0), 1400.0, 16.0),
@@ -1407,8 +849,8 @@ mod tests {
         );
         // NaN falls back to default.
         assert_eq!(
-            Geometry::clamp_drawer_width_wide(Some(f32::NAN), 1400.0, 16.0),
-            408.0
+            Geometry::clamp_drawer_width_wide(Some(f32::NAN), 1440.0, 0.0),
+            320.0
         );
         // Shrink then grow with same requested preference restores preferred width.
         let pref = Some(600.0);
@@ -1467,24 +909,6 @@ mod tests {
         assert_eq!(
             Geometry::clamp_stacked_drawer_height(Some(900.0), 700.0, 150.0, 20.0, 340.0, true),
             Geometry::STACKED_DRAWER_MAX_H_NARROW
-        );
-
-        // Timeline label width.
-        assert_eq!(
-            Geometry::clamp_timeline_label_width(None, 900.0, 84.0),
-            84.0
-        );
-        assert_eq!(
-            Geometry::clamp_timeline_label_width(Some(20.0), 900.0, 84.0),
-            Geometry::TIMELINE_LABEL_MIN_W
-        );
-        assert_eq!(
-            Geometry::clamp_timeline_label_width(Some(400.0), 900.0, 84.0),
-            Geometry::TIMELINE_LABEL_MAX_W
-        );
-        assert_eq!(
-            Geometry::clamp_timeline_label_width(Some(200.0), 400.0, 68.0),
-            140.0
         );
     }
 }

@@ -4,9 +4,9 @@
 //! and safely prunes unreferenced snapshots without following symlinks.
 
 use std::collections::HashSet;
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::fs::{self, DirBuilder};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex as StdMutex, OnceLock};
 
@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::atomic::{
-    DIR_MODE, FILE_MODE, open_dir_nofollow, open_file_nofollow_read, remove_tree_nofollow,
+    DIR_MODE, FILE_MODE, open_dir_nofollow, open_file_nofollow_read, remove_tree_nofollow, save,
     sync_dir_handle,
 };
 use crate::error::{StoreError, StoreResult};
@@ -208,43 +208,20 @@ impl ProjectHistory {
                 })?;
 
             let target_path = gen_path.join(format!("{revision}.json"));
-            if file_exists_nofollow(&target_path)? {
-                return Err(io::Error::new(
+            let refuse_replacing = || match file_exists_nofollow(&target_path)? {
+                true => Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
                     "That history revision already exists and cannot be replaced.",
-                ));
-            }
-
-            let temp_path = gen_path.join(format!(".tmp-{revision}-{}", Uuid::new_v4()));
-            let write_temp = (|| -> io::Result<()> {
-                let mut file = OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .mode(FILE_MODE)
-                    .open(&temp_path)?;
+                )),
+                false => Ok(()),
+            };
+            refuse_replacing()?;
+            // The folder is synced below, through the handle that was opened without links.
+            save(&target_path, FILE_MODE, false, |file| {
                 file.write_all(text.as_bytes())?;
                 file.sync_all()?;
-                Ok(())
-            })();
-
-            if let Err(err) = write_temp {
-                let _ = fs::remove_file(&temp_path);
-                return Err(err);
-            }
-
-            if file_exists_nofollow(&target_path)? {
-                let _ = fs::remove_file(&temp_path);
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    "That history revision already exists and cannot be replaced.",
-                ));
-            }
-
-            if let Err(err) = fs::rename(&temp_path, &target_path) {
-                let _ = fs::remove_file(&temp_path);
-                return Err(err);
-            }
-
+                refuse_replacing()
+            })?;
             sync_dir_handle(&gen_handle)?;
             Ok(())
         })();

@@ -1,6 +1,6 @@
 # Lettering
 
-Worn type, a word on a made panel, a word behind a subject, type beside one, fonts like a reference. Fields: `library {topic:"type-material"}` and `library {topic:"moves", name:"word-panel"}`.
+Worn type, a word on a made panel, a word behind a subject, fonts like a reference. Fields of a panel: `library {topic:"moves", name:"word-panel"}`.
 
 ## Material
 
@@ -39,10 +39,6 @@ Worn type, a word on a made panel, a word behind a subject, type beside one, fon
 
 - Add `subject:"<clip>"` (a cut-out, or the plain clip: the cut-out is made or reused) and the panel sits under the subject in one call: `move {name:"word-panel", textLayer:"word", layer:"<clip>", subject:"<clip>", at:1}`.
 - The notes give each letter's worst covered share over the move's span and name the letters over 60% with the second: move or shrink the word there.
-
-## Type beside a subject
-
-`place {layers:["word"], around:"<cut-out>"}` (or a shot, or `"subject"`: the marked subject of the shot under the text) sets type in the free room, shrunk to fit, clear of the subject for the whole time the text shows (up to 24 sampled seconds). `around` is required. `side` is left, right, above, below or split. With no `side` it keeps the type largest, then moves it least: text already clear stays put. `split` sets one line in two parts at a word gap, the second a new layer `<name> 2`. `follow:true` instead moves it with the subject on a pin path (track "around"), the shortest move clear of it at every moment, same size. A face mark, or a face kino found, counts as a person down to the picture's bottom, so no text goes below it. The receipt prints the subject box with the second it was measured at, the letter share inside it at the worst moment before and after, the room on each side, and says when no spot is clear for the whole hold; `type_covered` reads the same box. It prints `size A → B px` for a shrink or a split; when that leaves the type under the type size check's floor (about 3% of the frame's shorter side), it names the side with the most room and one edit that restores the words and size, then places them there.
 
 ## Fonts by class, open foundries
 

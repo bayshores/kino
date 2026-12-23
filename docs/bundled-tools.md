@@ -63,7 +63,7 @@ The pinned source set is recorded in [macos-tools.json](../scripts/macos-tools.j
 
 ## Native macOS Swift helpers
 
-All six first-party Swift helpers live in `crates/kino-platform/swift/` and are compiled by both
+All seven first-party Swift helpers live in `crates/kino-platform/swift/` and are compiled by both
 `scripts/build-macos-tools.sh` and `scripts/package-macos-app.sh` (or on demand in a checkout when
 `swiftc` is installed):
 
@@ -71,12 +71,18 @@ All six first-party Swift helpers live in `crates/kino-platform/swift/` and are 
   `AUSoundIsolation` audio unit (macOS 13+) for the `apple` voice isolation engine.
 - **`kino-cutout`** ([kino-cutout.swift](../crates/kino-platform/swift/kino-cutout.swift)): Apple
   Vision subject/person mask generation and object tracking (`cut_out`, `track`).
+- **`kino-dock-tile`** ([kino-dock-tile.swift](../crates/kino-platform/swift/kino-dock-tile.swift)):
+  Dock plug-in in `Contents/PlugIns` that shows the picked app icon while kino is closed.
 - **`kino-measure`** ([kino-measure.swift](../crates/kino-platform/swift/kino-measure.swift)):
   Apple Vision optical flow, subject outlines, text recognition, feature prints, saliency, and sound classification.
 - **`kino-frames`** ([kino-frames.swift](../crates/kino-platform/swift/kino-frames.swift)):
   VideoToolbox motion blur and frame interpolation (macOS 15.4+ on Apple silicon).
 - **`kino-recorder`** ([kino-recorder.swift](../crates/kino-platform/swift/kino-recorder.swift)):
   ScreenCaptureKit screen recording without the pointer, logging pointer/click/key metadata.
+  `watch` also puts a small live copy of the picture in shared memory (960 px, up to 30 fps).
+- **`kino-browser`** ([kino-browser.swift](../crates/kino-platform/swift/kino-browser.swift)):
+  A web page in a window behind all others, which kino clicks, types and scrolls in while
+  `kino-recorder` films it (macOS 14+). It never uses the real pointer or keyboard.
 - **`kino-script-host`** ([kino-script-host.swift](../crates/kino-platform/swift/kino-script-host.swift)):
   Sandboxed `WKWebView` frame renderer for script, Three.js 3D, and Rive layers (macOS 14+).
 

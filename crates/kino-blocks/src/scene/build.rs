@@ -6,8 +6,8 @@ use super::values::{
 };
 use crate::BlocksError;
 use crate::formats::RectBox;
-use kino_schema::LayerType;
-use kino_text::{FontRegistry, FontSpec, TextCase, TextLayoutInput, TextResize, layout_text};
+use kino_schema::{Layer, LayerType};
+use kino_text::{FontRegistry, TextLayoutInput, TextResize, layout_text};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -106,7 +106,7 @@ impl Context<'_> {
 }
 
 /// A color with an alpha from 0 to 1 ("#FF6B4A" at 0.2 is "#FF6B4A33").
-pub fn with_alpha(hex: &str, alpha: f64) -> String {
+pub(crate) fn with_alpha(hex: &str, alpha: f64) -> String {
     let byte = whole(alpha.clamp(0.0, 1.0) * 255.0) as u8;
     format!("{}{byte:02x}", hex.get(..7).unwrap_or(hex))
 }
@@ -188,7 +188,7 @@ fn fit_band(ctx: &Context, layer: &Object, unit: &str, duration: f64) -> f64 {
 }
 
 /// Seconds an exit takes after an entrance of `length` seconds: about 65% of it.
-pub fn exit_length(ctx: &Context, layer: &Object, length: f64) -> f64 {
+pub(crate) fn exit_length(ctx: &Context, layer: &Object, length: f64) -> f64 {
     let (low, high) = band_for(ctx, layer, "layer");
     let shortest = (length * 0.56).max(low * 0.55 + 0.005);
     let longest = (length * 0.74).min(high * 0.75 - 0.005);
@@ -204,7 +204,7 @@ fn stagger_for(units: usize, spread: f64, most: f64) -> f64 {
 }
 
 /// Seconds a text needs to be read: 20 characters a second, at least 20 frames at 30 fps.
-pub fn read_seconds(text: &str) -> f64 {
+pub(crate) fn read_seconds(text: &str) -> f64 {
     (length_of(text) as f64 / 20.0).max(20.0 / 30.0)
 }
 
@@ -261,34 +261,15 @@ impl<'a> TextSpec<'a> {
     }
 }
 
-fn layout_input(layer: &Object) -> TextLayoutInput {
-    let source = layer.string("fontSource");
-    TextLayoutInput {
-        text: layer.string("text").to_string(),
-        font: FontSpec {
-            family: layer.string("fontFamily").to_string(),
-            source: (!source.is_empty()).then(|| source.to_string()),
-            weight: layer.number("fontWeight") as _,
-            style: if layer.string("fontStyle") == "italic" {
-                kino_text::FontStyle::Italic
-            } else {
-                kino_text::FontStyle::Normal
-            },
-            ..Default::default()
-        },
-        font_size: layer.number("fontSize"),
-        width: layer.number("width"),
-        height: layer.number("height"),
-        letter_spacing: layer.number("letterSpacing"),
-        line_height: Some(layer.number("lineHeight")),
+/// What measuring a text layer needs: the same reading of its fields as drawing it, as tall as
+/// its lines.
+pub(crate) fn layout_input(layer: &Object) -> Result<TextLayoutInput, BlocksError> {
+    let layer: Layer = serde_json::from_value(Value::Object(layer.clone()))
+        .map_err(|error| BlocksError::InvalidInput(error.to_string()))?;
+    Ok(TextLayoutInput {
         text_resize: TextResize::Height,
-        text_case: if layer.string("textCase") == "upper" {
-            TextCase::Upper
-        } else {
-            TextCase::None
-        },
-        ..Default::default()
-    }
+        ..kino_anim::layer_to_text_style(&layer)
+    })
 }
 
 /// How a text came out at one size and width.
@@ -365,7 +346,7 @@ fn measure(
 /// A text layer that fits its area: it starts at the look's size for the step and gets smaller
 /// until it fits, never under the smallest size allowed for its role. A text that cannot fit is
 /// refused with how much to shorten it.
-pub fn text_layer(ctx: &Context, spec: TextSpec) -> Result<Object, BlocksError> {
+pub(crate) fn text_layer(ctx: &Context, spec: TextSpec) -> Result<Object, BlocksError> {
     let style = ctx.style;
     let floor = type_floor(ctx.frame);
     let headline = matches!(spec.role, "headline" | "hero");
@@ -413,7 +394,7 @@ pub fn text_layer(ctx: &Context, spec: TextSpec) -> Result<Object, BlocksError> 
     );
     let area = spec.area;
     let mut fitter = Fitter {
-        input: layout_input(&layer),
+        input: layout_input(&layer)?,
         fonts: ctx.fonts,
         area,
         max_lines: spec.max_lines,
@@ -599,8 +580,8 @@ fn balanced(
 }
 
 /// The widest line of a text layer, in pixels.
-pub fn text_width(ctx: &Context, layer: &Object) -> Result<f64, BlocksError> {
-    Ok(measure(&layout_input(layer), ctx.fonts)?.2.ceil())
+pub(crate) fn text_width(ctx: &Context, layer: &Object) -> Result<f64, BlocksError> {
+    Ok(measure(&layout_input(layer)?, ctx.fonts)?.2.ceil())
 }
 
 /// One layer of a `column`, with the space above it (the column's gap when left out).
@@ -616,7 +597,7 @@ pub fn column(area: RectBox, rows: Vec<Row>) -> RectBox {
 }
 
 /// `column` with `share` of the free height above the stack: 0 at the top, 1 at the bottom.
-pub fn column_at(area: RectBox, rows: Vec<Row>, share: f64) -> RectBox {
+pub(crate) fn column_at(area: RectBox, rows: Vec<Row>, share: f64) -> RectBox {
     let total: f64 = rows
         .iter()
         .enumerate()
@@ -635,7 +616,7 @@ pub fn column_at(area: RectBox, rows: Vec<Row>, share: f64) -> RectBox {
 }
 
 /// Moves a layer sideways in `area`: left, center or right.
-pub fn align_in(layer: &mut Object, area: RectBox, align: &str) {
+pub(crate) fn align_in(layer: &mut Object, area: RectBox, align: &str) {
     let free = area.width - layer.number("width");
     let share = match align {
         "center" => 0.5,
@@ -688,7 +669,7 @@ impl<'a> ShapeSpec<'a> {
 }
 
 /// A rectangle or an ellipse that decorates.
-pub fn shape_layer(ctx: &Context, spec: ShapeSpec) -> Object {
+pub(crate) fn shape_layer(ctx: &Context, spec: ShapeSpec) -> Object {
     let area = spec.area;
     let mut fields = object(json!({
         "name": spec.name, "role": "decor",
@@ -710,7 +691,12 @@ pub fn shape_layer(ctx: &Context, spec: ShapeSpec) -> Object {
 }
 
 /// A picture or clip fitted in `area`, keeping its proportions, in the middle of it.
-pub fn image_layer(media: &Media, area: RectBox, role: Option<&str>, name: Option<&str>) -> Object {
+pub(crate) fn image_layer(
+    media: &Media,
+    area: RectBox,
+    role: Option<&str>,
+    name: Option<&str>,
+) -> Object {
     let width = if media.width > 0.0 {
         media.width
     } else {
@@ -1047,7 +1033,7 @@ fn room_to_grow(frame: Frame, layer: &Object) -> f64 {
 }
 
 /// An exit that ends at `end`, after an entrance of `length` seconds; `fade`: in place.
-pub fn exit_for(ctx: &Context, layer: &Object, length: f64, end: f64, fade: bool) -> Object {
+pub(crate) fn exit_for(ctx: &Context, layer: &Object, length: f64, end: f64, fade: bool) -> Object {
     let duration = exit_length(ctx, layer, length);
     let start = round(end - duration);
     let easing = ctx.move_easing();

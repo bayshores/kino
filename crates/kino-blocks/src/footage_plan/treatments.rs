@@ -139,7 +139,7 @@ fn accents(name: &str) -> [&'static str; 3] {
 /// Expanded open-foundry typography catalog (beyond the 2 legacy pairs per treatment) so
 /// direction and reference grammars can rotate across distinct editorial, humanist, geometric,
 /// neo-grotesk, condensed, and mono pairings.
-pub const EXPANDED_TYPE_PAIRS: [[(&str, u32); 2]; 12] = [
+pub(crate) const EXPANDED_TYPE_PAIRS: [[(&str, u32); 2]; 12] = [
     [("Fraunces", 600), ("DM Sans", 500)],
     [("Instrument Serif", 400), ("Instrument Sans", 500)],
     [("Playfair Display", 700), ("Plus Jakarta Sans", 500)],
@@ -155,7 +155,7 @@ pub const EXPANDED_TYPE_PAIRS: [[(&str, u32); 2]; 12] = [
 ];
 
 /// Expanded chromatic and editorial accent catalog (beyond the 3 legacy accents per treatment).
-pub const EXPANDED_ACCENTS: [&str; 14] = [
+pub(crate) const EXPANDED_ACCENTS: [&str; 14] = [
     "#175CD3", // daylight cobalt
     "#C44D34", // paper terracotta
     "#225546", // botanical sage
@@ -185,10 +185,6 @@ pub struct PaletteSpec {
 }
 
 impl PaletteSpec {
-    pub fn is_light(&self) -> bool {
-        hex_luminance(&self.bg).is_some_and(|l| l > 0.38)
-    }
-
     pub fn to_value(&self) -> Value {
         let mut obj = json!({
             "bg": self.bg,
@@ -210,7 +206,7 @@ impl PaletteSpec {
 
 /// Built-in palette presets for named worlds (`daylight`, `paper`, `editorial`, `chromatic`,
 /// `linen`, `sage`, `cobalt`, `poster`, `terracotta`, `dark`).
-pub fn palette_for_world(world: &str) -> Option<PaletteSpec> {
+pub(crate) fn palette_for_world(world: &str) -> Option<PaletteSpec> {
     let key = world.trim().to_ascii_lowercase();
     let preset = match key.as_str() {
         "daylight" | "light" | "bright" | "white" | "clean-light" => {
@@ -269,7 +265,7 @@ fn hex_str(value: Option<&Value>) -> Option<String> {
 /// Resolve an explicit palette from a plan/input/direction object (`palette`, `colors`,
 /// `brand.colors`, `direction.palette`, `look`, or `world`). Returns `None` when no palette
 /// direction is present (preserving legacy default parity).
-pub fn resolve_palette(spec: Option<&Value>, seed: f64) -> Option<PaletteSpec> {
+pub(crate) fn resolve_palette(spec: Option<&Value>, seed: f64) -> Option<PaletteSpec> {
     let root = spec?.as_object()?;
     let direction = root.get("direction").and_then(Value::as_object);
     let world_name = root
@@ -424,7 +420,7 @@ fn custom_fonts_from(direction: Option<&Value>) -> Option<Vec<Value>> {
 /// Direction-aware brand kit builder: honors arbitrary palette/world/look, expanded open-foundry
 /// typography, expanded accents, and motion feel from direction or references without hardcoding
 /// `#0A0A0C` when a light, paper, editorial, or chromatic palette is supplied.
-pub fn footage_brand_with_direction(
+pub(crate) fn footage_brand_with_direction(
     name: &str,
     seed: f64,
     fonts: bool,
@@ -727,7 +723,7 @@ impl Style {
 }
 
 /// The tags of a deck's cards.
-pub fn deck_tags(deck: Option<&Value>) -> Vec<String> {
+pub(crate) fn deck_tags(deck: Option<&Value>) -> Vec<String> {
     deck.and_then(|d| d.get("cards"))
         .and_then(Value::as_array)
         .into_iter()
@@ -748,7 +744,7 @@ fn push_new(list: &mut Vec<String>, value: &str) {
 }
 
 /// `editStyle(name, deck, seed)`.
-pub fn edit_style(name: &str, deck: Option<&Value>, seed: f64) -> Option<Style> {
+pub(crate) fn edit_style(name: &str, deck: Option<&Value>, seed: f64) -> Option<Style> {
     let base = treatment(name)?;
     let mut rng = Seeded::new(seed * 13.0 + 5.0);
     let cards = deck_tags(deck);
@@ -845,7 +841,7 @@ pub fn edit_style(name: &str, deck: Option<&Value>, seed: f64) -> Option<Style> 
 /// Grammar-aware `editStyle`: honors arbitrary transition, camera, title, and density grammar
 /// passed from a direction or studied reference, while delegating to `edit_style` when none is
 /// given.
-pub fn edit_style_with_grammar(
+pub(crate) fn edit_style_with_grammar(
     name: &str,
     deck: Option<&Value>,
     seed: f64,

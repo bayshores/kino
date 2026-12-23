@@ -6,8 +6,8 @@ use std::f64::consts::PI;
 
 use kino_anim::{MediaPlaybackRange, media_playback_range, volume_at};
 use kino_schema::{
-    Animation, AudioFxRack, Cue, CueKind, Document, EqBand, Layer, LayerType, ParametricEq4,
-    ReverbFx, Rhythm, SaturationFx, Scene, TransientShaperFx, create_layer,
+    AudioFxRack, Cue, CueKind, Document, EqBand, Layer, LayerType, ParametricEq4, ReverbFx, Rhythm,
+    SaturationFx, Scene, TransientShaperFx, create_layer,
 };
 use serde::{Deserialize, Serialize};
 
@@ -691,68 +691,6 @@ pub struct HitCandidate {
     pub centroid: Option<f64>,
 }
 
-/// Rich candidate entry for editorial SFX selection with source/family metadata.
-#[derive(Debug, Clone, PartialEq)]
-pub struct EditorialHitCandidate {
-    pub id: String,
-    pub centroid: Option<f64>,
-    pub source: Option<String>,
-    pub family: Option<String>,
-}
-
-/// Filters `candidates` for automatic editorial selection, excluding Kenney game-UI/sci-fi packs
-/// unless explicitly requested by exact ID or game/sci-fi tag.
-pub fn filter_editorial_candidates<'a>(
-    candidates: &'a [EditorialHitCandidate],
-    explicit_id: Option<&str>,
-    requested_tags: &[&str],
-) -> Vec<&'a EditorialHitCandidate> {
-    candidates
-        .iter()
-        .filter(|c| {
-            is_editorial_sfx_allowed(
-                &c.id,
-                c.source.as_deref(),
-                c.family.as_deref(),
-                explicit_id,
-                requested_tags,
-            )
-        })
-        .collect()
-}
-
-/// Picks the best editorial sound candidate for a hit, excluding Kenney game-UI and sci-fi packs
-/// by default so `flash` never auto-maps to `sfx:laser-small-1`.
-#[allow(clippy::too_many_arguments)]
-pub fn pick_for_editorial_hit<'a>(
-    candidates: &'a [EditorialHitCandidate],
-    _kind: &str,
-    near: f64,
-    uses: &HashMap<String, usize>,
-    previous: Option<&str>,
-    repeats: usize,
-    explicit_id: Option<&str>,
-    requested_tags: &[&str],
-) -> Option<&'a EditorialHitCandidate> {
-    let allowed = filter_editorial_candidates(candidates, explicit_id, requested_tags);
-    let mut best: Option<&'a EditorialHitCandidate> = None;
-    let mut best_score = f64::INFINITY;
-    for (order, sound) in allowed.into_iter().enumerate() {
-        let used = uses.get(&sound.id).copied().unwrap_or(0);
-        if previous == Some(sound.id.as_str()) || used >= repeats {
-            continue;
-        }
-        let score = octaves_apart(sound.centroid.unwrap_or(0.0), near)
-            + USE_OCTAVES * used as f64
-            + order as f64 * 1e-6;
-        if score < best_score {
-            best = Some(sound);
-            best_score = score;
-        }
-    }
-    best
-}
-
 /// Pick the sound from `candidates` whose brightness best matches `near` Hz (`pickForHit`).
 ///
 /// Automatically excludes Kenney game-UI and sci-fi SFX IDs (such as `sfx:laser-small-1`) from
@@ -818,11 +756,6 @@ fn matches_voice_text(text: &str) -> bool {
             "crying", "cries", "choir",
         ],
     )
-}
-
-/// True when a `heard` record represents a human voice (`isVoiceHeard`).
-pub fn is_voice_heard(heard: &HeardRecord) -> bool {
-    heard.family == "voice" || matches_voice_text(&heard.words)
 }
 
 /// Search words for a voice sound (`voiceWords`).
@@ -1183,83 +1116,6 @@ pub fn family_of_sound(id: &str, words: &str, heard: Option<&HeardRecord>) -> St
     sound_family(&combined, &[], None).to_string()
 }
 
-/// Split a model's one-line answer into `{ words, use }` (`nameAndUse`).
-pub fn name_and_use(answer: &str) -> (String, String) {
-    let cleaned: String = answer
-        .chars()
-        .filter(|&c| !matches!(c, '*' | '_' | '`' | '#'))
-        .collect();
-    let normalized = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
-    let clip = |value: &str, max_chars: usize| -> String {
-        let trimmed = value
-            .trim_end_matches(|c: char| c.is_whitespace() || matches!(c, ',' | '.' | ';' | ':'));
-        trimmed
-            .chars()
-            .take(max_chars)
-            .collect::<String>()
-            .trim()
-            .to_string()
-    };
-
-    // Strip optional leading "Sound:" / "Sound effect:" / "Name:"
-    let lower = normalized.to_lowercase();
-    let rest = if let Some(idx) = ["sound effect:", "sound:", "name:"]
-        .iter()
-        .find_map(|p| lower.strip_prefix(p).map(|_| p.len()))
-    {
-        normalized[idx..].trim_start()
-    } else {
-        normalized.as_str()
-    };
-
-    // Check explicit "Use:" / "Used for:" / "Uses:" marker
-    let rest_lower = rest.to_lowercase();
-    for marker in ["used for:", "uses:", "use:"] {
-        if let Some(pos) = find_word_boundary(&rest_lower, marker) {
-            let left = rest[..pos].trim().trim_end_matches('.').trim();
-            let left = left.trim_matches(|c| c == '"' || c == '\'');
-            let right = rest[pos + marker.len()..].trim();
-            return (clip(left, 60), clip(right, 90));
-        }
-    }
-
-    // Otherwise split at punctuation or "usually / often / used in ..."
-    let mut cut: Option<usize> = None;
-    for sep in [". ", "; ", ": ", " - "] {
-        if let Some(pos) = rest.find(sep) {
-            cut = Some(cut.map_or(pos, |c| c.min(pos)));
-        }
-    }
-    for kw in [
-        "often",
-        "usually",
-        "commonly",
-        "typically",
-        "is used",
-        "are used",
-        "used in",
-        "used for",
-        "used as",
-        "used to",
-    ] {
-        if let Some(pos) = find_word_boundary(&rest_lower, kw)
-            && pos > 0
-        {
-            cut = Some(cut.map_or(pos, |c| c.min(pos)));
-        }
-    }
-    match cut {
-        None => (clip(rest, 60), String::new()),
-        Some(pos) => {
-            let left = clip(&rest[..pos], 60);
-            let right_raw = rest[pos..].trim_start_matches(|c: char| {
-                c.is_whitespace() || matches!(c, '.' | ';' | ':' | '-')
-            });
-            (left, clip(right_raw, 90))
-        }
-    }
-}
-
 /// Extract persisted `SoundFacts` from `SoundFeatures` (`factsOf`).
 pub fn facts_of(features: &SoundFeatures, kind: Option<&str>) -> SoundFacts {
     SoundFacts {
@@ -1391,12 +1247,6 @@ pub fn under_for(kind: &str) -> f64 {
         "text-hit" | "click" => 5.0,
         _ => UNDER_BED,
     }
-}
-
-/// True when `anim` is a sidechain pump animation (`isPump`).
-pub fn is_pump(anim: &Animation) -> bool {
-    let name = anim.name();
-    name == PUMP_DOWN_NAME || name == PUMP_UP_NAME
 }
 
 /// Return a clone of `layer` with all kino dip animations (`DIP_NAMES`) stripped (`undipped`).
@@ -2837,7 +2687,7 @@ fn default_choreography_volume() -> f64 {
     0.85
 }
 
-/// Output of `build_layered_sfx_hit` / `apply_layered_sfx_hit`.
+/// Output of `build_layered_sfx_hit`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SfxChoreographyResult {
     /// Ordered layers: optional riser, frame-accurate transient, optional sub-bass body,
@@ -3088,23 +2938,4 @@ pub fn build_layered_sfx_hit(
         land_at,
         summary,
     })
-}
-
-/// Builds and appends a multi-layer SFX choreography hit onto `scene_id` in `document`.
-pub fn apply_layered_sfx_hit(
-    document: &mut Document,
-    scene_id: &str,
-    spec: &SfxChoreographySpec,
-) -> Result<SfxChoreographyResult, AudioPlanError> {
-    let scene_idx = document
-        .scenes
-        .iter()
-        .position(|s| s.id == scene_id)
-        .ok_or_else(|| AudioPlanError::Plan(format!("Scene {scene_id} was not found.")))?;
-    let scene_dur = document.scenes[scene_idx].duration;
-    let result = build_layered_sfx_hit(spec, scene_dur)?;
-    document.scenes[scene_idx]
-        .layers
-        .extend(result.layers.clone());
-    Ok(result)
 }

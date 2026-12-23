@@ -33,6 +33,7 @@ cargo test --locked -p <crate>                                           # tests
 cargo test --locked --workspace                                          # full Rust workspace test suite
 cargo fmt --all -- --check                                               # Rust formatting check
 cargo clippy --locked --no-deps --workspace --all-targets -- -D warnings # zero-warning clippy gate
+python3 scripts/code-health.py                                           # long files, copies, unused code
 cargo test --locked -p kino-mcp default_ten_tools_match_exact_catalog_and_token_budget
 ./scripts/package-macos-app.sh                                           # build and sign target/bundle/kino.app
 cargo run --release -p kino-app -- --snapshot /tmp/kino-snap.png         # offscreen Metal UI check
@@ -74,9 +75,9 @@ cargo run --release -p kino-app -- --snapshot /tmp/kino-snap.png         # offsc
 - A call's cost grows with the project it touches, never with the number of projects, fonts or
   revisions.
 - A call parses a file at most once. A read-only call never writes the project; any call writes
-  its own bookkeeping (agent state) at most twice. `crates/kino-store/tests/perf_budget.rs` counts
-  these against `crates/kino-store/tests/fixtures/perf-budget.json`; raising a budget is an edit
-  to that file, with the reason.
+  its own bookkeeping (agent state) at most twice. `crates/kino-parity/tests/call_budget.rs`
+  counts these in real tool calls against `crates/kino-store/tests/fixtures/perf-budget.json`;
+  raising a budget is an edit to that file, with the reason.
 - Work that gives the same answer for the same revision or the same file is kept, keyed by the
   revision or by the file's size and modified time. Every cache has an entry or byte limit.
 - Nothing grows on disk without a size limit and oldest-first deletion.
@@ -85,8 +86,19 @@ cargo run --release -p kino-app -- --snapshot /tmp/kino-snap.png         # offsc
 - Background work (preview segments, thumbnails, the dashboard's own checks) follows what the
   person can see: near the playhead, the newest revision only, one job at a time, at low OS
   priority, and none while the window is hidden. An idle app uses almost no CPU; a spike is a bug.
-- A change to the store, the call path or the render path should check `perf_budget.rs` and report
+- A change to the store, the call path or the render path should run `call_budget.rs` and report
   before/after timings when render or call latency changes.
+
+## Keep it fixed
+
+- One job lives in one place. Look for the function before you write it, then call or extend it.
+- A refusal (`ok: false`) is an error to the caller: pass it on, never treat it as success.
+- A bug fix starts with a test that fails for that bug.
+- States and kinds are enums, not text.
+- Delete the code you replace in the same change.
+- Run `python3 scripts/code-health.py` before a commit; CI runs it too. It says what is wrong and
+  what to do. After you remove old problems, run it with `--update`
+  ([docs/testing.md](docs/testing.md)).
 
 ## Engineering rules
 
@@ -96,7 +108,9 @@ cargo run --release -p kino-app -- --snapshot /tmp/kino-snap.png         # offsc
   directly before going through the server or UI. Keep tests fast and isolated from any open app
   or real data folder.
 - A change people can see in the app gets one short line in `crates/kino-ui/whats-new.md`
-  (the app's What's new).
+  (the app's What's new). One of the day's three biggest gets a title, a sentence and a real
+  picture of the app instead: `python3 scripts/whats-new-pictures.py` takes it, you look at it, and
+  a `kino-ui` test fails without it.
 - UI stays put: hover and picks never move or resize a box. Content changes cross-fade, sizes
   that must change ease, and picked words keep their width (`components::steady_weight`).
   `kino-ui`'s `ui_rules` test and the steady-menu check in `headless_render` enforce it.
@@ -105,10 +119,12 @@ cargo run --release -p kino-app -- --snapshot /tmp/kino-snap.png         # offsc
   `ui_rules::claim_control`; debug builds and `every_screen_has_no_redundant_controls` fail if
   a screen duplicates a role.
 - No cheap gradients or radar sweeps (Rule R7): never paint repeating slice-sweep shimmers or
-  raw unlayered animated gradients on buttons or tiles. Animated highlight states must route
-  through optical primitives in `components.rs` (such as `paint_luminous_bezel_surface`: thin
-  illuminated bezel, recessed anodized cap, GPU inset glow, calm period >= 5s). Enforced by
-  `kino-ui`'s `no_cheap_gradients_or_radar_sweeps` test.
+  raw unlayered animated gradients on buttons or tiles. Light under a control comes from
+  `cinema::button` (`.lit`, `.glow`) or `cinema::lit_box`; a loop takes 5 s or longer (review
+  checks that). `kino-ui`'s `no_cheap_gradients_or_radar_sweeps` test finds slice sweeps.
+- No small gray labels (Rule R8): never set small dimmed text beside or under a value, such as a
+  gray "of 0:46" next to the time. Give facts people need (such as the video length) full size and
+  full-strength ink; remove the rest.
 - When a tool or op changes, update `skills/kino/SKILL.md` and `skills/kino/references/fields.md`
   in the same change and keep its examples runnable (checked by `.github/workflows/ci.yml` and
   `kino-cli` op-sheet sync tests).

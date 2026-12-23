@@ -131,33 +131,6 @@ pub struct ImportedMedia {
     pub note: Option<String>,
 }
 
-/// The file ending kino keeps a type under, or `None` when it cannot import it.
-pub fn extension_for_mime(mime: &str) -> Option<&'static str> {
-    let mime = match mime {
-        "audio/x-m4a" => "audio/mp4",
-        "audio/x-wav" => "audio/wav",
-        other => other,
-    };
-    MEDIA_TYPES
-        .iter()
-        .find(|(_, kept)| *kept == mime)
-        .map(|(extension, _)| *extension)
-}
-
-/// The type an upload sent without one (or as application/octet-stream) is kept as, from the
-/// ending of its file name (`UPLOAD_EXTENSION_MIMES`), such as a .glb, .riv or .cube the browser
-/// has no type for.
-pub fn mime_for_file_name(name: &str) -> Option<&'static str> {
-    let ending = Path::new(name)
-        .extension()?
-        .to_string_lossy()
-        .to_ascii_lowercase();
-    MEDIA_TYPES
-        .iter()
-        .find(|(e, _)| *e == ending)
-        .map(|(_, mime)| *mime)
-}
-
 /// Whether a file's first bytes are the container its type promises (`mediaSignatureMatches`);
 /// a type without a known signature never matches.
 pub fn media_signature_matches(mime: &str, header: &[u8]) -> bool {
@@ -915,6 +888,9 @@ fn shots_line(record: &MediaRecord) -> String {
 }
 
 #[cfg(test)]
+mod call_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -955,7 +931,7 @@ mod tests {
 
     /// Makes a red clip, see-through on its left half, with FFmpeg; false when it cannot.
     fn half_clip(to: &Path, codec: &[&str]) -> bool {
-        Command::new("ffmpeg")
+        Command::new(kino_schema::tools::media_tool("ffmpeg"))
             .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
             .arg("color=red:s=160x90:d=0.2:r=10,format=rgba,geq=r=255:g=0:b=0:a=255*gt(X\\,80)")
             .args(codec)
@@ -968,7 +944,7 @@ mod tests {
     fn alpha_sides(clip: &Path) -> (u8, u8) {
         let probe = probe_media(&FfmpegPipeConfig::default(), clip).unwrap();
         assert!(probe.has_alpha, "{}", clip.display());
-        let out = Command::new("ffmpeg")
+        let out = Command::new(kino_schema::tools::media_tool("ffmpeg"))
             .args(["-v", "error"])
             .args(probe.alpha_decoder().iter().flat_map(|d| ["-c:v", *d]))
             .arg("-i")
@@ -1228,7 +1204,7 @@ mod tests {
         let library = MediaLibrary::open(root.join("media")).unwrap();
         // 1.5 s of picture and a tone (made by ffmpeg, nothing plays); skipped without ffmpeg.
         let clip = root.join("tone.mp4");
-        let made = Command::new("ffmpeg")
+        let made = Command::new(kino_schema::tools::media_tool("ffmpeg"))
             .args([
                 "-v",
                 "error",
@@ -1284,7 +1260,7 @@ mod tests {
         assert_eq!(fs::metadata(&sidecar).unwrap().modified().unwrap(), written);
         // An .ogv (Theora) comes in as an MP4.
         let ogv = root.join("tone.ogv");
-        let made = Command::new("ffmpeg")
+        let made = Command::new(kino_schema::tools::media_tool("ffmpeg"))
             .args(["-v", "error", "-i"])
             .arg(&clip)
             .args(["-c:v", "libtheora", "-c:a", "libvorbis"])

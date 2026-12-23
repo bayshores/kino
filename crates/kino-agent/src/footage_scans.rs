@@ -124,7 +124,7 @@ pub(crate) fn read_scan(data_dir: &Path, id: &str) -> Option<Arc<Value>> {
     Some(scan)
 }
 
-/// Saves `scan` as `id` (`<id>.json`, written whole then renamed) and keeps the folder within its
+/// Saves `scan` as `id` (`<id>.json`) and keeps the folder within its
 /// limits, leaving `keep` and `id` (scanFootage's save). Answers the ids the cap removed.
 pub(crate) fn keep_scan(
     data_dir: &Path,
@@ -138,10 +138,11 @@ pub(crate) fn keep_scan(
             format!("\"{id}\" is not a scan id."),
         )
     })?;
-    fs::create_dir_all(scans_folder(data_dir))?;
-    let part = file.with_extension("json.part");
-    fs::write(&part, serde_json::to_vec(scan)?)?;
-    fs::rename(&part, &file)?;
+    kino_store::atomic::write_atomic_fast(
+        &file,
+        &serde_json::to_vec(scan)?,
+        kino_store::atomic::FILE_MODE,
+    )?;
     let mut kept: Vec<String> = keep.to_vec();
     kept.push(id.to_string());
     Ok(prune_scans(
@@ -488,3 +489,6 @@ pub(crate) fn cue_media_for(svc: &AgentService, doc: &Document, state: &AgentSta
     }
     media
 }
+
+#[cfg(test)]
+mod call_tests;

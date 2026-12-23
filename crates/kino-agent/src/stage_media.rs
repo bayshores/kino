@@ -1472,7 +1472,7 @@ pub(crate) mod tests {
         let library = MediaLibrary::open(root.join("media")).unwrap();
         let file = root.join("clip.mp4");
         // Every frame is a gray of its own.
-        let made = std::process::Command::new("ffmpeg")
+        let made = std::process::Command::new(kino_schema::tools::media_tool("ffmpeg"))
             .args(["-v", "error", "-f", "lavfi", "-i"])
             .arg("color=black:s=400x400:r=30:d=6,format=gray,geq=lum=16+N,format=yuv420p")
             .arg(&file)

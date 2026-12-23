@@ -19,11 +19,12 @@ use kino_text::FontRegistry;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
-pub const ENTER_DELAY: f64 = 0.2;
+pub(crate) const ENTER_DELAY: f64 = 0.2;
 /// Seconds an agent's own transition program takes when it gives none.
 pub const PROGRAM_CHANGE: f64 = 0.8;
-pub const MAX_BEATS: usize = 12;
-pub const COMPOSITION_TYPES: [&str; 6] = ["promo", "ad", "clip", "explainer", "sting", "other"];
+pub(crate) const MAX_BEATS: usize = 12;
+pub(crate) const COMPOSITION_TYPES: [&str; 6] =
+    ["promo", "ad", "clip", "explainer", "sting", "other"];
 const COMPOSITION_KEYS: [&str; 11] = [
     "format", "fps", "duration", "look", "brand", "feel", "type", "seed", "beats", "rhythm", "cues",
 ];
@@ -487,7 +488,7 @@ fn musical_hits(duration: f64, rhythm: Option<&Rhythm>, cues: &[Cue]) -> (Vec<f6
 ///
 /// Prefers explicit cue timestamps (within 0.45 s), then beat grid hits (within 0.35 s),
 /// keeping every beat above a safe minimum duration so copy remains readable.
-pub fn snap_bounds_to_hits(
+pub(crate) fn snap_bounds_to_hits(
     bounds: &mut [f64],
     duration: f64,
     rhythm: Option<&Rhythm>,
@@ -725,7 +726,7 @@ pub fn compose_scene(input: &Object, options: &ComposeOptions) -> Result<Compose
 }
 
 /// Builds the scene `input` asks for with explicit musical timing (`rhythm` and `cues`).
-pub fn compose_scene_with_timing(
+pub(crate) fn compose_scene_with_timing(
     input: &Object,
     options: &ComposeOptions,
     timing: ComposeTiming<'_>,

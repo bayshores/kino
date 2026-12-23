@@ -19,7 +19,7 @@ use crate::components::{
 };
 use crate::evaluate::{
     SpeedCurve, animates_clip_time, animates_speed, clip_time_at, enabled_animations,
-    flatten_animations, speed_animations, total_unit_delay,
+    flatten_animations, has_text_range, speed_animations, total_unit_delay,
 };
 
 /// Two times this close are the same time.
@@ -1013,7 +1013,9 @@ fn text_unit_count_for(
     kino_text::units_without_fonts(&layer.text, text_case, kino_unit).max(1)
 }
 
-pub(crate) fn layer_to_text_style(layer: &Layer) -> kino_text::TextLayoutInput {
+/// What the text engine needs to lay out a text layer. Drawing, measuring and outlining all use
+/// this one conversion, so a field added to text layers is read in one place.
+pub fn layer_to_text_style(layer: &Layer) -> kino_text::TextLayoutInput {
     let text_style_ranges = layer
         .text_style_ranges
         .as_deref()
@@ -1142,7 +1144,7 @@ fn effect_playback_length(
         }
         _ => units.saturating_sub(1),
     };
-    let delay = if fx.range.is_some() || units <= 1 || fx.stagger <= 0.0 {
+    let delay = if has_text_range(fx.range.as_ref()) || units <= 1 || fx.stagger <= 0.0 {
         0.0
     } else {
         fx.stagger * span as f64

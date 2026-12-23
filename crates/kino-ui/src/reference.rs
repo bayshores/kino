@@ -8,9 +8,10 @@ use gpui::{
     AnyElement, Bounds, Div, FontWeight, PathBuilder, canvas, div, point, prelude::*, px, size,
 };
 
+use crate::cinema::{ButtonSize, button};
 use crate::components::{
-    ChipTone, CrystalTone, OpticalMaterial, badge_chip, compact_button, crystal_button,
-    hairline_divider, machined_well, page_card, paint_optical_surface, play_prism_mark,
+    OpticalMaterial, badge_chip, hairline_divider, machined_well, page_card, paint_optical_surface,
+    play_prism_mark,
 };
 use crate::stage::{StageEvent, StageEventHandler};
 use crate::state::{AppState, GoYourVideo, ReferencePayload, format_short_time};
@@ -26,15 +27,15 @@ pub fn render_reference(
     on_event: Option<&StageEventHandler>,
 ) -> AnyElement {
     let return_cb = on_event.cloned();
-    let return_btn = compact_button("ref-return", "Your video", false, theme).on_click(
-        move |_ev, window, cx| {
+    let return_btn = button("ref-return", "Your video", theme)
+        .size(ButtonSize::Small)
+        .on_click(move |_ev, window, cx| {
             if let Some(handler) = &return_cb {
                 handler(StageEvent::ReturnToYourVideo);
             } else {
                 window.dispatch_action(Box::new(GoYourVideo), cx);
             }
-        },
-    );
+        });
 
     let Some(reference) = &state.reference else {
         return div()
@@ -107,12 +108,7 @@ pub fn render_reference(
                         .child(crate::motion::text_swap("ref-status-phrase", status_phrase)),
                 ),
         )
-        .child(badge_chip(
-            reference.source_label.clone(),
-            ChipTone::Neutral,
-            theme,
-            fonts,
-        ));
+        .child(badge_chip(reference.source_label.clone(), theme, fonts));
 
     let waveform_w = (stage_w - 40.0).max(200.0);
     // The tallest the waveform gets. It shrinks when the card is short, so the reason line and
@@ -125,51 +121,33 @@ pub fn render_reference(
     } else {
         "Play preview"
     };
-    // The words cross-fade and the mark folds between play and pause. The empty label keeps
-    // the button's own children; the gap moves onto the mark.
-    let preview_btn = crystal_button(
-        "ref-play-preview",
-        "",
-        CrystalTone::Sapphire,
-        Geometry::BTN_PRIMARY_H,
-        theme,
-    )
-    .px(px(16.0))
-    .gap(px(0.0))
+    // The marks cross-fade; at rest only the settled mark is drawn.
+    let ink = crate::cinema::ink(theme);
+    let play_mark = crate::motion::tween_on("ref-play-mark", reference.playing, move |t| {
+        let mark = div().w(px(14.0)).h(px(14.0)).relative();
+        if t <= 0.0 || t >= 1.0 {
+            return mark.child(play_prism_mark(ink, t >= 1.0));
+        }
+        let part = |playing, alpha| {
+            div()
+                .absolute()
+                .inset_0()
+                .opacity(alpha)
+                .child(play_prism_mark(ink, playing))
+        };
+        mark.child(part(false, 1.0 - t)).child(part(true, t))
+    });
     // One width for both labels ("Pause preview" is the longer), so the reason line beside the
     // button never reflows when it is pressed.
-    .min_w(px(168.0))
-    .justify_center()
-    .child(crate::motion::text_swap("ref-play-words", play_label))
-    .child({
-        // The marks cross-fade; at rest only the settled mark is drawn.
-        let ink = theme.sapphire_ink;
-        crate::motion::tween_on("ref-play-mark", reference.playing, move |t| {
-            let mark = div().ml(px(7.0)).w(px(14.0)).h(px(14.0)).relative();
-            if t <= 0.0 || t >= 1.0 {
-                return mark.child(play_prism_mark(ink, t >= 1.0));
+    let preview_btn = button("ref-play-preview", play_label, theme)
+        .mark(play_mark)
+        .lit(0.5)
+        .width(168.0)
+        .on_click(move |_ev, _window, _cx| {
+            if let Some(handler) = &play_cb {
+                handler(StageEvent::ToggleReferencePreview);
             }
-            mark.child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .opacity(1.0 - t)
-                    .child(play_prism_mark(ink, false)),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .opacity(t)
-                    .child(play_prism_mark(ink, true)),
-            )
-        })
-    })
-    .on_click(move |_ev, _window, _cx| {
-        if let Some(handler) = &play_cb {
-            handler(StageEvent::ToggleReferencePreview);
-        }
-    });
+        });
 
     // Tempo and mood arrive after the first look: each chip eases in (its own space included)
     // instead of popping in and shoving the others.
@@ -178,7 +156,7 @@ pub fn render_reference(
         crate::motion::presence_w(id, !label.trim().is_empty(), move |_| {
             div()
                 .pl(px(Geometry::GAP))
-                .child(badge_chip(label, ChipTone::Neutral, &theme, &fonts))
+                .child(badge_chip(label, &theme, &fonts))
         })
     };
     let meta_chips = div()
@@ -188,7 +166,6 @@ pub fn render_reference(
         .items_center()
         .child(badge_chip(
             format_short_time(reference.duration_secs),
-            ChipTone::Neutral,
             theme,
             fonts,
         ))
@@ -286,8 +263,8 @@ fn render_waveform_panel(
         ThemeMode::Light => hexa(0x69748866),
     };
     let beat_col = match theme.mode {
-        ThemeMode::Dark => hexa(0x58e4b5ee),
-        ThemeMode::Light => hexa(0x13885cee),
+        ThemeMode::Dark => hexa(0xffffffee),
+        ThemeMode::Light => hexa(0x0a0f14ee),
     };
     let baseline_col = match theme.mode {
         ThemeMode::Dark => hexa(0xffffff18),
@@ -393,7 +370,7 @@ fn render_waveform_panel(
                     paint_optical_surface(
                         cap_bounds,
                         999.0,
-                        OpticalMaterial::SoftCapLens { sapphire: true },
+                        OpticalMaterial::SoftCapLens,
                         true,
                         &theme_copy,
                         window,

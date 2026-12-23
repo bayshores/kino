@@ -10,17 +10,18 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Anchor, App, Bounds, Corners, Div, FontWeight, Hsla, PathBuilder, Pixels, RenderImage, Role,
-    ScrollHandle, SharedString, Toggled, Window, anchored, canvas, deferred, div, point,
-    prelude::*, px,
+    Anchor, App, Bounds, Corners, Div, ElementId, FontWeight, Hsla, PathBuilder, Pixels,
+    RenderImage, Role, ScrollHandle, SharedString, Toggled, Window, anchored, canvas, deferred,
+    div, point, prelude::*, px,
 };
 use image::codecs::webp::WebPDecoder;
 use image::{AnimationDecoder, Frame};
 
-use crate::components::{control_wash, liquid_glass_sheet};
+use crate::components::control_wash;
 use crate::drawer::DrawerEvent;
 use crate::input::render_editable_line;
 use crate::motion::{MotionSpec, entrance, lerp, presence};
+use crate::overlays::overlay_glass_sheet;
 use crate::state::AppState;
 use crate::theme::{BundledFonts, KinoTheme, hexa};
 
@@ -52,12 +53,12 @@ macro_rules! tool {
     };
 }
 
-pub static STUDIO_TOOLS: [StudioTool; 12] = [
+pub static STUDIO_TOOLS: [StudioTool; 10] = [
     tool!(
-        "3d",
-        "3D scene",
-        "3D objects, lighting, and camera moves",
-        18
+        "animation",
+        "Animation",
+        "3D scenes, vector graphics, icons, characters and hand-drawn ink sketches",
+        0
     ),
     tool!(
         "type",
@@ -69,14 +70,14 @@ pub static STUDIO_TOOLS: [StudioTool; 12] = [
         "cutout",
         "Cut-out",
         "Type or graphics behind the subject",
-        34
+        0
     ),
     tool!("captions", "Captions", "Subtitles, word by word", 6),
     tool!(
         "screen",
         "Screen recording",
         "App demo with zooms and clicks",
-        30
+        0
     ),
     tool!(
         "chart",
@@ -84,13 +85,6 @@ pub static STUDIO_TOOLS: [StudioTool; 12] = [
         "Numbers, data and graphs that animate",
         19
     ),
-    tool!(
-        "vector",
-        "Vector animation",
-        "Animated graphics, icons and characters",
-        20
-    ),
-    tool!("hand-drawn", "Hand-drawn", "Ink and sketch animations", 24),
     tool!(
         "transitions",
         "Transitions",
@@ -171,7 +165,7 @@ pub const CLIP_STEP: Duration = Duration::from_millis(83);
 pub const CLIP_REST: Duration = Duration::from_millis(90);
 
 thread_local! {
-    /// The 12 stills (about 330 KB each), read once the first time the browser opens.
+    /// The stills (about 330 KB each), read once the first time the browser opens.
     static STILLS: RefCell<HashMap<&'static str, Arc<RenderImage>>> = RefCell::default();
 }
 
@@ -186,7 +180,7 @@ fn still_picture(tool: &'static StudioTool) -> Option<Arc<RenderImage>> {
     Some(picture)
 }
 
-/// A clip read into memory (about 14 MB). The workspace keeps at most one.
+/// A clip read into memory (about 20 MB). The workspace keeps at most one.
 pub struct ToolClip {
     pub id: &'static str,
     pub picture: Arc<RenderImage>,
@@ -223,14 +217,36 @@ impl ToolClip {
             picture: Arc::new(RenderImage::new(frames)),
             still_frame: tool.still_frame.min(ends_ms.len() - 1),
             ends_ms,
-            started: Instant::now(),
+            started: crate::motion::now(),
         })
     }
 
     /// Starts the clip now, from the picture its card already shows.
     pub fn start(mut self) -> Self {
-        self.started = Instant::now();
+        self.started = crate::motion::now();
         self
+    }
+
+    /// Whether the clip came round to its first picture again since this was last asked.
+    pub fn came_round(&mut self) -> bool {
+        let total = Duration::from_millis(u64::from(self.ends_ms[self.ends_ms.len() - 1]));
+        let ended = crate::motion::since(self.started) >= total;
+        if ended {
+            self.started += total;
+        }
+        ended
+    }
+
+    /// The picture on screen now, alone, so it can fade out once the clip is dropped. `None` when
+    /// it is the card's still.
+    pub fn stopped_at(&self) -> Option<Arc<RenderImage>> {
+        let (frame, _) = self.at(crate::motion::since(self.started));
+        if frame == self.still_frame {
+            return None;
+        }
+        let size = self.picture.size(frame);
+        let pixels = self.picture.as_bytes(frame)?.to_vec();
+        crate::shell::bgra_to_render_image(size.width.0 as u32, size.height.0 as u32, pixels)
     }
 
     /// The frame to draw after `elapsed` of playing, and how far through the clip that is.
@@ -246,7 +262,7 @@ impl ToolClip {
     }
 
     pub fn now(&self) -> ClipFrame {
-        let (frame, progress) = self.at(self.started.elapsed());
+        let (frame, progress) = self.at(crate::motion::since(self.started));
         ClipFrame {
             id: self.id,
             picture: self.picture.clone(),
@@ -265,8 +281,40 @@ pub struct ClipFrame {
     progress: f32,
 }
 
+/// A tool's picture filling its `relative` parent and cut to it: the playing clip when `clip` is
+/// this tool's, else its still.
+pub(crate) fn tool_picture(
+    tool: &'static StudioTool,
+    clip: Option<&ClipFrame>,
+    radius: f32,
+) -> impl IntoElement + use<> {
+    let shown = match clip.filter(|clip| clip.id == tool.id) {
+        Some(clip) => Some((clip.picture.clone(), clip.frame)),
+        None => still_picture(tool).map(|still| (still, 0)),
+    };
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let Some((picture, frame)) = shown else {
+                return;
+            };
+            let size = picture.size(frame);
+            let whole =
+                crate::motion::cover_bounds(bounds, size.width.0 as f32, size.height.0 as f32);
+            let corners = Corners::all(px(radius));
+            let _ = window.paint_image(bounds, whole, corners, picture, frame, false);
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
 /// Draws one frame of a picture over the whole element.
-fn picture_canvas(picture: Arc<RenderImage>, frame: usize, radius: f32) -> impl IntoElement {
+pub(crate) fn frame_picture(
+    picture: Arc<RenderImage>,
+    frame: usize,
+    radius: f32,
+) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds, (), window, _| {
@@ -458,7 +506,7 @@ where
         cards = cards.child(row);
     }
 
-    liquid_glass_sheet(theme, 12.0)
+    overlay_glass_sheet(theme, 18.0, 0.0)
         .id("tool-browser")
         .role(Role::Group)
         .aria_label("Tools")
@@ -471,6 +519,39 @@ where
         .overflow_hidden()
         .child(search)
         .child(cards)
+}
+
+/// A tool as a button: a click adds it or takes it off, the pointer over it plays its clip.
+pub(crate) fn tool_button<F>(
+    id: impl Into<ElementId>,
+    tool: &'static StudioTool,
+    picked: bool,
+    under_cursor: bool,
+    on_event: F,
+) -> gpui::Stateful<Div>
+where
+    F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let on_hover = on_event.clone();
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(tool.title)
+        .aria_description(tool.about)
+        .aria_toggled(if picked {
+            Toggled::True
+        } else {
+            Toggled::False
+        })
+        .when(under_cursor, |el| el.aria_active_descendant())
+        .cursor_pointer()
+        .on_hover(move |over, window, cx| {
+            on_hover(DrawerEvent::HoverTool(tool.id, *over), window, cx);
+        })
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            on_event(DrawerEvent::ToggleTool(tool.id), window, cx);
+        })
 }
 
 struct CardState {
@@ -493,7 +574,11 @@ where
 {
     let picture_w = card.width - 2.0 * (RING + RING_GAP);
     let (ink, paper) = (theme.fg0, theme.bg0);
-    let ring = if card.added { ink } else { theme.accent };
+    let ring = if card.added {
+        ink
+    } else {
+        crate::cinema::rest_glow(theme)
+    };
 
     let mut picture = div()
         .relative()
@@ -502,13 +587,9 @@ where
         .rounded(px(CLIP_RADIUS))
         .bg(theme.well);
     picture = match &card.clip {
-        Some(clip) => picture.child(picture_canvas(
-            clip.picture.clone(),
-            clip.frame,
-            CLIP_RADIUS,
-        )),
+        Some(clip) => picture.child(frame_picture(clip.picture.clone(), clip.frame, CLIP_RADIUS)),
         None => picture.when_some(still_picture(tool), |picture, still| {
-            picture.child(picture_canvas(still, 0, CLIP_RADIUS))
+            picture.child(frame_picture(still, 0, CLIP_RADIUS))
         }),
     };
     if let Some(clip) = &card.clip {
@@ -554,25 +635,11 @@ where
         },
     ));
 
-    let on_hover = on_event.clone();
-    div()
-        .id(tool.id)
-        .role(Role::Button)
-        .aria_label(tool.title)
-        .aria_description(tool.about)
-        .aria_toggled(if added { Toggled::True } else { Toggled::False })
-        .when(card.under_cursor, |el| el.aria_active_descendant())
+    tool_button(tool.id, tool, added, card.under_cursor, on_event)
         .w(px(card.width))
         .flex()
         .flex_col()
         .gap(px(5.0))
-        .cursor_pointer()
-        .on_hover(move |over, window, cx| {
-            on_hover(DrawerEvent::HoverTool(tool.id, *over), window, cx);
-        })
-        .on_click(move |_, window, cx| {
-            on_event(DrawerEvent::ToggleTool(tool.id), window, cx);
-        })
         // The ring is always drawn (so the picture never moves); its color fades in and out.
         .child(crate::motion::tween_on(
             SharedString::from(format!("tool-ring-{}", tool.id)),
@@ -649,7 +716,7 @@ where
                     .rounded(px(4.0))
                     .overflow_hidden()
                     .when_some(still_picture(tool), |el, still| {
-                        el.child(picture_canvas(still, 0, 4.0))
+                        el.child(frame_picture(still, 0, 4.0))
                     }),
             )
             .child(
@@ -789,17 +856,20 @@ mod tests {
         assert_eq!(ids("CUT-out"), ["cutout"]);
         assert_eq!(ids("data"), ["chart"]);
         assert_eq!(ids("zoom app"), ["screen"]);
+        for old_name in ["3d", "vector", "hand-drawn", "ink"] {
+            assert_eq!(ids(old_name), ["animation"]);
+        }
         assert!(ids("spreadsheet").is_empty());
     }
 
     #[test]
     fn the_message_names_the_added_tools_first() {
-        let tools = ["3d".to_string(), "chart".to_string()];
+        let tools = ["animation".to_string(), "chart".to_string()];
         assert_eq!(
             message_with_tools(&tools, "for the opening"),
-            "Use: 3D scene, Chart. for the opening"
+            "Use: Animation, Chart. for the opening"
         );
-        assert_eq!(message_with_tools(&tools, ""), "Use: 3D scene, Chart.");
+        assert_eq!(message_with_tools(&tools, ""), "Use: Animation, Chart.");
         assert_eq!(message_with_tools(&[], "hello"), "hello");
     }
 

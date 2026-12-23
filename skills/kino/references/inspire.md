@@ -56,10 +56,10 @@ Saving or measuring a reference runs a single <=640p 12 fps Vision pass plus an 
 
 Apply studied `RefDna` directly to your imported footage in one `edit` call (all fold into existing ops):
 
-- `compose {from:"dna", ref?, footage:[...], optics?:true}`: compiles `DirectionDna` onto your clips and music (act-to-music projection, phrase contrast `CV >= 0.45`, anti-copy cut offsets, unused-clip casting by scale/motion/face/luma, `colorSpace:"linear-hdr"` + optical finish, cubic-bezier camera curves, optical transitions, J/L-cuts `audioLead`/`audioTrail`, WCAG >= 4.5:1 safe-zone kinetic type, pre-drop dropouts, and `Align::Land` SFX).
+- `compose {from:"dna", ref?, footage:[...], optics?:true}`: compiles `DirectionDna` onto your clips and music (act-to-music projection, phrase contrast `CV >= 0.45`, anti-copy cut offsets, unused-clip casting by scale/motion/face/luma, `colorSpace:"linear-hdr"` + optical finish, cubic-bezier camera curves, optical transitions, J/L-cuts `audioLead`/`audioTrail`, WCAG >= 4.5:1 safe-zone kinetic type, pre-drop dropouts, and `Align::Land` SFX). It takes no `voice`: `compose {footage, voice}` cuts to one.
 - `color_match {to:"dna"|"yt:<id>"|"file:<hash>", optics?:true}` (alias `match_color`): solves Oklab 3-band lift/gamma/gain with <=8 deg skin-hue protection and optional `linear-hdr` grain, halation, and highlight rolloff.
 - `set_font {from:"dna", ref?, layers?}`: picks an ink-matched open-foundry display/body pair from `assets/foundry-fonts.json`, skipping recently used families.
-- `place_sounds {from:"dna", ref?}`: queries local and inspired SFX by 512-d CLAP prototype vectors (excluding game-UI packs), placing layered `Align::Land` hits and pre-drop music dropouts/swells.
+- `place_sounds {from:"dna", ref?}`: queries local and inspired SFX by 512-d CLAP prototype vectors (excluding game-UI packs), imports the picked ones into the media library with their credit, placing layered `Align::Land` hits and pre-drop music dropouts/swells.
 
 ```json
 {"tool":"edit","ops":[{"op":"compose","from":"dna","ref":"yt:tgEWNHVbk3U","footage":["M1","M2","M3"]},{"op":"color_match","to":"dna","optics":true},{"op":"set_font","from":"dna"},{"op":"place_sounds","from":"dna"}]}

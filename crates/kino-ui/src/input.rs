@@ -11,7 +11,7 @@
 use gpui::{
     App, Bounds, CursorStyle, Div, Element, ElementId, GlobalElementId, HighlightStyle, Hsla,
     InspectorElementId, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent, Pixels, Point,
-    Position, StyledText, TextLayout, Window, div, prelude::*, px,
+    Position, Stateful, StyledText, TextLayout, Window, div, prelude::*, px,
 };
 
 use std::cell::RefCell;
@@ -51,8 +51,6 @@ pub enum ActiveTextField {
     SettingsFreesoundKey,
     /// The words the Activity log is narrowed to (`/`).
     ActivityFilter,
-    /// Inline mark label input inside the Screen Recorder popover.
-    RecorderMark,
 }
 
 impl ActiveTextField {
@@ -73,7 +71,6 @@ impl ActiveTextField {
         Self::SettingsExportFolder,
         Self::SettingsFreesoundKey,
         Self::ActivityFilter,
-        Self::RecorderMark,
     ];
 
     /// Exhaustive helper so adding a new `ActiveTextField` variant requires adding it to `ALL`.
@@ -93,8 +90,7 @@ impl ActiveTextField {
             | Self::SettingsPackPath
             | Self::SettingsExportFolder
             | Self::SettingsFreesoundKey
-            | Self::ActivityFilter
-            | Self::RecorderMark => Self::ALL.contains(&self),
+            | Self::ActivityFilter => Self::ALL.contains(&self),
         }
     }
 
@@ -116,7 +112,6 @@ impl ActiveTextField {
                 | Self::SettingsExportFolder
                 | Self::SettingsFreesoundKey
                 | Self::ActivityFilter
-                | Self::RecorderMark
         )
     }
 }
@@ -1172,7 +1167,7 @@ impl PulseCaret {
     /// Updates the caret's clock and returns its opacity now. Asks for frames only during a fade
     /// and keeps one timer for the next fade, so a still caret costs no frames.
     fn pulse(&self, global_id: &GlobalElementId, window: &mut Window, cx: &mut App) -> f32 {
-        let now = Instant::now();
+        let now = crate::motion::now();
         let text_key = self.text_key;
         let (opacity, wake, schedule) =
             window.with_element_state(global_id, |state: Option<CaretState>, _| {
@@ -1385,12 +1380,13 @@ fn fading_placeholder(
         }
         let mut words_box = div()
             .min_w(px(0.0))
-            .text_size(px(Geometry::TEXT_BODY))
             .text_color(color)
             .opacity(t)
             .child(words);
+        // A field of many lines sets the size of its words itself.
         if single_line {
             words_box = words_box
+                .text_size(px(Geometry::TEXT_BODY))
                 .overflow_hidden()
                 .text_ellipsis()
                 .whitespace_nowrap();
@@ -1431,10 +1427,11 @@ pub fn render_editable_line(
     focused: bool,
     placeholder_color: Hsla,
     theme: &KinoTheme,
-) -> Div {
+) -> Stateful<Div> {
     let is_empty = value.is_empty();
     let (field_key, placeholder_id, caret_id) = field_ids(placeholder);
     let (sel_range, caret) = resolve_render_selection(field_key, value, focused);
+    let picked = (sel_range.clone(), caret);
     let key = caret_key(value, caret);
     let mut row = div()
         .relative()
@@ -1540,7 +1537,8 @@ pub fn render_editable_line(
         ));
     }
 
-    row
+    let id = ElementId::from(("field", field_key));
+    crate::reach::text_field(row, id, placeholder, value, focused, picked, false)
 }
 
 /// Renders editable multi-line text (wrapping lines and displaying explicit newlines) with
@@ -1552,10 +1550,25 @@ pub fn render_editable_multiline(
     placeholder_color: Hsla,
     text_color: Hsla,
     theme: &KinoTheme,
-) -> Div {
+) -> Stateful<Div> {
+    let size = Geometry::TEXT_BODY;
+    let colors = (placeholder_color, text_color);
+    render_editable_multiline_sized(value, placeholder, focused, size, colors, theme)
+}
+
+/// `render_editable_multiline` with words `size` points high.
+pub fn render_editable_multiline_sized(
+    value: &str,
+    placeholder: &str,
+    focused: bool,
+    size: f32,
+    (placeholder_color, text_color): (Hsla, Hsla),
+    theme: &KinoTheme,
+) -> Stateful<Div> {
     let mut col = div()
         .relative()
         .w_full()
+        .text_size(px(size))
         .min_w(px(0.0))
         .flex()
         .flex_col()
@@ -1563,6 +1576,11 @@ pub fn render_editable_multiline(
     let (field_key, placeholder_id, caret_id) = field_ids(placeholder);
     let (sel_range, caret) = resolve_render_selection(field_key, value, focused);
     let key = caret_key(value, caret);
+    let field = |col: Div| {
+        let id = ElementId::from(("field", field_key));
+        let picked = (sel_range.clone(), caret);
+        crate::reach::text_field(col, id, placeholder, value, focused, picked, true)
+    };
 
     if value.is_empty() {
         let mut row = div()
@@ -1581,7 +1599,7 @@ pub fn render_editable_multiline(
             placeholder_color,
             false,
         ));
-        return col.child(row);
+        return field(col.child(row));
     }
 
     col = col.child(fading_placeholder(
@@ -1712,10 +1730,10 @@ pub fn render_editable_multiline(
             );
 
         if line.is_empty() {
-            row = row.h(px(EMPTY_LINE_H));
+            row = row.h(px(EMPTY_LINE_H * size / Geometry::TEXT_BODY));
             // Show a narrow highlight strip when an active selection crosses an empty line.
             if !sel_range.is_empty() && sel_range.start <= line_start && sel_range.end > line_end {
-                row = row.child(div().w(px(8.0)).h(px(Geometry::TEXT_BODY + 2.0)).bg(mark));
+                row = row.child(div().w(px(8.0)).h(px(size + 2.0)).bg(mark));
             }
             if let Some(id) = caret_here.then(|| caret_id.take()).flatten() {
                 row = row.child(pulse_caret(id, key, theme));
@@ -1725,7 +1743,7 @@ pub fn render_editable_multiline(
                 div()
                     .w_full()
                     .min_w(px(0.0))
-                    .text_size(px(Geometry::TEXT_BODY))
+                    .text_size(px(size))
                     .text_color(text_color)
                     .child(styled),
             );
@@ -1738,7 +1756,7 @@ pub fn render_editable_multiline(
         lines_col = lines_col.child(row);
     }
 
-    col.child(lines_col)
+    field(col.child(lines_col))
 }
 
 #[cfg(test)]

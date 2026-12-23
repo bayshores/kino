@@ -177,8 +177,6 @@ fn read_kept(file: &Path) -> Vec<Stretch> {
 }
 
 fn keep(file: &Path, stretches: &[Stretch]) -> std::io::Result<()> {
-    let folder = file.parent().unwrap_or(file);
-    std::fs::create_dir_all(folder)?;
     let at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64);
@@ -193,13 +191,9 @@ fn keep(file: &Path, stretches: &[Stretch]) -> std::io::Result<()> {
             out
         })
         .collect();
-    let part = file.with_extension("json.part");
-    std::fs::write(
-        &part,
-        serde_json::to_vec(&json!({ "at": at, "stretches": stretches }))?,
-    )?;
-    std::fs::rename(&part, file)?;
-    crate::footage_words::prune(folder, FILES_MOST, BYTES_MOST);
+    let saved = serde_json::to_vec(&json!({ "at": at, "stretches": stretches }))?;
+    kino_store::atomic::write_atomic_fast(file, &saved, kino_store::atomic::FILE_MODE)?;
+    crate::footage_words::prune(file.parent().unwrap_or(file), FILES_MOST, BYTES_MOST);
     Ok(())
 }
 

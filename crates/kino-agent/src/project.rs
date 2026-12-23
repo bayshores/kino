@@ -14,6 +14,7 @@ use kino_schema::{
 use serde_json::{Value, json};
 
 use crate::AgentService;
+use crate::call_target::{need_project_tool_project, project_tool_project};
 use crate::media_import::{import_for_project_with, imported_text};
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
@@ -32,28 +33,8 @@ const PROJECT_ACTIONS: [&str; 12] = [
     "manage",
 ];
 
-fn resolve_project_id(
-    svc: &AgentService,
-    input: &Value,
-    caller: &CallerContext,
-) -> Result<String, AgentError> {
-    let candidate = input
-        .get("id")
-        .or_else(|| input.get("project"))
-        .or_else(|| input.get("projectId"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-        .or_else(|| caller.project_id.clone())
-        .or_else(|| svc.current_project().read());
-    candidate.ok_or_else(|| {
-        AgentError::InvalidInput(
-            "No project specified and no current project is open. Pass id or run project { action: \"list\" }."
-                .to_string(),
-        )
-    })
-}
+/// The answer to an agent that tries to change the approvals, the stops, Auto mode or a limit.
+const PERSON_ONLY_SETTINGS: &str = "Not saved: approvals, stops, the approval mode and limits are the person's to change, in kino Settings. An agent cannot change them.";
 
 /// Dispatch all 12 `project` verb actions against `kino_store`.
 pub async fn handle_project(
@@ -77,11 +58,11 @@ pub async fn handle_project(
         "delete" | "archive" | "trash" => action_delete(svc, input, caller).await,
         "export" => action_export(svc, input, caller).await,
         "import" => action_import(svc, input, caller).await,
-        "settings" => action_settings(svc, input).await,
+        "settings" => action_settings(svc, input, caller).await,
         "share" => action_share(svc, input, caller).await,
-        "record" => action_record(svc, input).await,
+        "record" => action_record(svc, input, caller).await,
         "manage" => {
-            let project = resolve_project_id(svc, input, caller).ok();
+            let project = project_tool_project(svc, input, caller);
             crate::manage::manage(svc, input, caller, project).await
         }
         other => {
@@ -236,7 +217,7 @@ async fn action_new(svc: &AgentService, input: &Value) -> Result<ToolResponse, A
         }
     }
 
-    // folder: the group this video sits in on the Projects screen, so one job holds several
+    // folder: the group this video is kept in, which Home's search finds, so one job holds several
     // videos. A name or an id; a name no folder has makes the folder.
     let folder = match input.get("folder") {
         Some(value) => Some(folder_for(svc, value).await?),
@@ -318,7 +299,7 @@ async fn action_open(
     input: &Value,
     caller: &CallerContext,
 ) -> Result<ToolResponse, AgentError> {
-    let project_id = resolve_project_id(svc, input, caller)?;
+    let project_id = need_project_tool_project(svc, input, caller)?;
     let entry = svc
         .store()
         .get_project_readonly(&project_id)
@@ -357,7 +338,7 @@ async fn action_rename(
     input: &Value,
     caller: &CallerContext,
 ) -> Result<ToolResponse, AgentError> {
-    let project_id = resolve_project_id(svc, input, caller)?;
+    let project_id = need_project_tool_project(svc, input, caller)?;
     let new_name = input
         .get("name")
         .or_else(|| input.get("newName"))
@@ -394,7 +375,7 @@ async fn action_duplicate(
     input: &Value,
     caller: &CallerContext,
 ) -> Result<ToolResponse, AgentError> {
-    let project_id = resolve_project_id(svc, input, caller)?;
+    let project_id = need_project_tool_project(svc, input, caller)?;
     let custom_name = input
         .get("name")
         .and_then(Value::as_str)
@@ -436,7 +417,7 @@ async fn action_delete(
     input: &Value,
     caller: &CallerContext,
 ) -> Result<ToolResponse, AgentError> {
-    let project_id = resolve_project_id(svc, input, caller)?;
+    let project_id = need_project_tool_project(svc, input, caller)?;
     let permanent = input
         .get("permanent")
         .or_else(|| input.get("forever"))
@@ -454,7 +435,10 @@ async fn action_delete(
     } else {
         format!("archiving {project_id} ('{name}')")
     };
-    let asks = vec![crate::approvals::ask("delete-project", summary, None)];
+    let asks = vec![
+        crate::approvals::ask("delete-project", summary, None)
+            .with_facts(json!({ "videoNames": [name], "forever": permanent })),
+    ];
     if let Some(waiting) = crate::approvals::approval_for(
         svc,
         caller,
@@ -503,30 +487,50 @@ async fn action_delete(
     }
 }
 
-/// record {options:{step}}: a screen recording on this Mac (recorder.rs).
-async fn action_record(svc: &AgentService, input: &Value) -> Result<ToolResponse, AgentError> {
-    let options = input.get("options").cloned().unwrap_or_else(|| json!({}));
-    let project = svc.current_project().read();
+/// record {options:{step}}: a screen recording on this Mac (recorder.rs). The person allows an
+/// agent's start first, once for each app or screen of a video (record_ask.rs); the other steps
+/// are free. Steps that film a web page are a shoot (shoot.rs). The recording belongs to the video the call names, or else the open one.
+async fn action_record(
+    svc: &AgentService,
+    input: &Value,
+    caller: &CallerContext,
+) -> Result<ToolResponse, AgentError> {
+    let mut options = input.get("options").cloned().unwrap_or_else(|| json!({}));
+    let project = project_tool_project(svc, input, caller);
+    if let Some(step) = crate::shoot::step_of(&options) {
+        return crate::shoot::step(svc, caller, input, step, project).await;
+    }
+    let films = options["step"] == "start" || options["step"] == "resume";
+    if films {
+        svc.may_record()?;
+    }
+    if options["step"] == "start" {
+        let asked =
+            crate::record_ask::before_start(svc, caller, input, &options, project.as_deref());
+        match asked.await? {
+            Ok(allowed) => options = allowed,
+            Err(answer) => return Ok(answer),
+        }
+    }
     let (data, text) = svc.recorder().step(svc, &options, project, false).await?;
     Ok(ToolResponse::ok(data, text))
 }
 
-/// share {id, role}: a capability link (view, comment or edit) for the person to send. The person
+/// share {id, role}: a capability link (view or comment) for the person to send. The person
 /// allows it first (approvals.rs); the app keeps the link.
 pub(crate) async fn action_share(
     svc: &AgentService,
     input: &Value,
     caller: &CallerContext,
 ) -> Result<ToolResponse, AgentError> {
-    let project_id = resolve_project_id(svc, input, caller)?;
+    let project_id = need_project_tool_project(svc, input, caller)?;
     let role_name = input.get("role").and_then(Value::as_str).unwrap_or("view");
     let role = match role_name {
         "view" => kino_store::AccessRole::View,
         "comment" => kino_store::AccessRole::Comment,
-        "edit" => kino_store::AccessRole::Edit,
         _ => {
             return Err(AgentError::InvalidInput(
-                "role is view, comment or edit.".into(),
+                "role is view or comment: a share link cannot change the video.".into(),
             ));
         }
     };
@@ -545,11 +549,14 @@ pub(crate) async fn action_share(
             "Share links need the kino app open (its local server makes the link work).".into(),
         ));
     };
-    let asks = vec![crate::approvals::ask(
-        "share-link",
-        format!("a {role_name} link to {project_id}"),
-        None,
-    )];
+    let asks = vec![
+        crate::approvals::ask(
+            "share-link",
+            format!("a {role_name} link to {project_id}"),
+            None,
+        )
+        .with_facts(json!({ "role": role_name })),
+    ];
     if let Some(waiting) = crate::approvals::approval_for(
         svc,
         caller,
@@ -603,7 +610,7 @@ async fn action_export(
     input: &Value,
     caller: &CallerContext,
 ) -> Result<ToolResponse, AgentError> {
-    let project_id = resolve_project_id(svc, input, caller)?;
+    let project_id = need_project_tool_project(svc, input, caller)?;
     let entry = svc
         .store()
         .get_project_readonly(&project_id)
@@ -680,7 +687,10 @@ async fn large_import(
     if let Some(waiting) = crate::approvals::approval_for(
         svc,
         caller,
-        vec![crate::approvals::ask("large-import", summary, None)],
+        vec![
+            crate::approvals::ask("large-import", summary, None)
+                .with_facts(json!({ "importedFile": shown, "megabytes": said })),
+        ],
         Some(id),
         crate::types::ToolVerb::Project,
         input,
@@ -725,7 +735,7 @@ async fn import_once(
         return import_media(svc, input, file, caller).await;
     }
     let changed = facts.as_ref().and_then(|facts| facts.modified().ok());
-    let project = resolve_project_id(svc, input, caller).ok();
+    let project = project_tool_project(svc, input, caller);
     let mut again = vec![("action", json!("import")), ("file", json!(file))];
     for key in ["project", "name", "credit", "options"] {
         if let Some(value) = input.get(key) {
@@ -815,7 +825,7 @@ async fn import_media(
         return imported;
     }
     // A song from library {topic:"soundtrack"}: the whole song with its credit and its beat.
-    let project_id = resolve_project_id(svc, input, caller).ok();
+    let project_id = project_tool_project(svc, input, caller);
     let song = crate::soundtrack_finder::import_song(svc, file, project_id.as_deref()).await;
     if let Some(imported) = song {
         return imported;
@@ -830,18 +840,18 @@ async fn import_media(
     // A 3D model (smithsonian:<id>, polyhaven:<name> or its page), as library footage with
     // kind:"model" lists it.
     if crate::model_finder::is_file(file) {
-        let project_id = resolve_project_id(svc, input, caller).ok();
+        let project_id = project_tool_project(svc, input, caller);
         return crate::model_finder::import(svc, file, project_id).await;
     }
     // A Wikimedia Commons file (commons:<id>, its page or its file link): downloaded at 1080p
     // at most, with its author and license as its credit.
     if crate::commons::is_file(file) {
-        let project_id = resolve_project_id(svc, input, caller).ok();
+        let project_id = project_tool_project(svc, input, caller);
         return crate::commons::import(svc, file, project_id).await;
     }
     // A film of the Internet Archive (archive:<item>), as a footage search lists it.
     if crate::open_films::is_file(file) {
-        let project_id = resolve_project_id(svc, input, caller).ok();
+        let project_id = project_tool_project(svc, input, caller);
         let film = match crate::open_films::find(svc, file).await {
             Ok(film) => film,
             Err(refused) => return Ok(refused),
@@ -869,7 +879,7 @@ async fn import_media(
             "\"{file}\" is not a file on this Mac. Give the file's full path, starting with /."
         )));
     }
-    let project_id = resolve_project_id(svc, input, caller).ok();
+    let project_id = project_tool_project(svc, input, caller);
     // The video's size, for the layer a Rive file's answer adds.
     let mut frame = None;
     if let Some(id) = &project_id {
@@ -924,6 +934,22 @@ fn is_project_file(file: &str) -> bool {
     })
 }
 
+/// The file an import names.
+fn import_file(input: &Value) -> Option<&str> {
+    input
+        .get("path")
+        .or_else(|| input.get("file"))
+        .or_else(|| input.get("source"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+/// Whether an import makes a new project (then `id` is that project's id), not media.
+pub(crate) fn imports_a_project(input: &Value) -> bool {
+    input.get("document").is_some() || import_file(input).is_some_and(is_project_file)
+}
+
 async fn action_import(
     svc: &AgentService,
     input: &Value,
@@ -931,14 +957,7 @@ async fn action_import(
 ) -> Result<ToolResponse, AgentError> {
     let raw_doc: Value = if let Some(doc_val) = input.get("document") {
         doc_val.clone()
-    } else if let Some(path_str) = input
-        .get("path")
-        .or_else(|| input.get("file"))
-        .or_else(|| input.get("source"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+    } else if let Some(path_str) = import_file(input) {
         if !is_project_file(path_str) {
             return import_once(svc, input, path_str, caller).await;
         }
@@ -992,7 +1011,11 @@ async fn action_import(
     .with_events(vec![event]))
 }
 
-async fn action_settings(svc: &AgentService, input: &Value) -> Result<ToolResponse, AgentError> {
+async fn action_settings(
+    svc: &AgentService,
+    input: &Value,
+    caller: &CallerContext,
+) -> Result<ToolResponse, AgentError> {
     let current = svc.dashboard_state().settings();
     let patch_obj = input.get("settings").or_else(|| input.get("patch"));
     let appearance_patch = input.get("appearance");
@@ -1047,10 +1070,24 @@ async fn action_settings(svc: &AgentService, input: &Value) -> Result<ToolRespon
         }
     }
 
-    let (next_settings, warnings) = load_settings(&merged);
+    let (mut next_settings, warnings) = load_settings(&merged);
+    // What an agent may do alone is the person's to change. Compared after loading, so no
+    // spelling or half-made patch gets around it.
+    let by_person =
+        matches!(caller.channel.as_str(), "desktop" | "dashboard") && caller.approved.is_none();
+    if !by_person && !next_settings.same_rules(&current) {
+        return Ok(ToolResponse::error("person_only", PERSON_ONLY_SETTINGS)
+            .with_next("Go on without it; ask the person if a rule is in your way."));
+    }
     let saved = svc
         .dashboard_state()
-        .replace_settings(next_settings)
+        .change_settings(|settings| {
+            if !by_person {
+                // The person may have changed a rule since this call read them.
+                next_settings.take_rules_of(settings);
+            }
+            *settings = next_settings;
+        })
         .await?;
 
     let event = json!({
@@ -1095,8 +1132,48 @@ mod tests {
     use crate::ServiceConfig;
 
     #[tokio::test]
+    async fn an_agent_cannot_change_the_approvals_the_mode_or_the_limits() {
+        let dir = std::env::temp_dir().join(format!("kino-rules-test-{}", uuid::Uuid::new_v4()));
+        let svc = AgentService::open(ServiceConfig::new(dir.clone())).expect("open svc");
+        let mut mine = svc.dashboard_state().settings();
+        (mine.approvals).insert("final-render".into(), kino_schema::ApprovalPolicy::Deny);
+        let mine = svc.dashboard_state().replace_settings(mine).await.unwrap();
+        let send = |channel: &str, patch: Value| {
+            let input = json!({ "action": "settings", "settings": patch });
+            let (svc, caller) = (svc.clone(), CallerContext::for_channel(channel));
+            async move { handle_project(&svc, &input, &caller).await.expect("answer") }
+        };
+        for patch in [
+            json!({ "approvalMode": "auto" }),
+            json!({ "approvals": { "share-link": "allow" } }),
+            json!({ "approvals": { "checkpoint-rough": "allow" }, "channels": true }),
+            json!({ "approvals": null }),
+            json!({ "limits": { "finalRenderFrames": 100_000 } }),
+            json!({ "limits": { "skipBoardUnder": 60 } }),
+            json!("anything"),
+        ] {
+            for channel in ["mcp", "cli", "http", "approved"] {
+                let refused = send(channel, patch.clone()).await;
+                assert_eq!(
+                    refused.error_code.as_deref(),
+                    Some("person_only"),
+                    "{patch}"
+                );
+            }
+        }
+        assert_eq!(svc.dashboard_state().settings(), mine);
+        // The looks stay open to agents, also when the rules are sent back unchanged.
+        let same = json!({ "approvalMode": "ask", "appearance": { "scrimOpacity": 30 } });
+        assert!(send("mcp", same).await.ok);
+        assert!(send("desktop", json!({ "approvalMode": "auto" })).await.ok);
+        let now = svc.dashboard_state().settings();
+        assert_eq!(now.appearance.scrim_opacity, 30);
+        assert_eq!(now.approval_mode, kino_schema::ApprovalMode::Auto);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn project_create_emits_valid_json_next_on_success_and_bad_background() {
-        let _perf = crate::tests::perf_gate().read().await;
         let dir = std::env::temp_dir().join(format!("kino-proj-test-{}", uuid::Uuid::new_v4()));
         let svc = AgentService::open(ServiceConfig::new(dir.clone())).expect("open svc");
         let caller = CallerContext::default();

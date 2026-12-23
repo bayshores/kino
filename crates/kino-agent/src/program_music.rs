@@ -231,7 +231,7 @@ fn sounds_in(op: &Value, out: &mut Vec<[String; 3]>) {
 /// Measures the sounds the `behavior.audio` links of `doc` and `ops` follow, into `levels` by
 /// `src`. A sound an op asks for and kino cannot hear is an error; an older link keeps the levels
 /// it has.
-pub async fn measure_followed_sounds(
+pub(crate) async fn measure_followed_sounds(
     svc: &AgentService,
     doc: &Document,
     ops: &[Value],
@@ -330,7 +330,6 @@ mod tests {
 
     #[tokio::test]
     async fn programs_and_behaviors_follow_the_song_and_a_silent_scene_says_so() {
-        let _perf = crate::tests::perf_gate().read().await;
         let dir = std::env::temp_dir().join(format!("kino-music-{}", uuid::Uuid::new_v4()));
         let mut config = ServiceConfig::new(&dir);
         config.no_outside = true;

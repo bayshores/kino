@@ -171,9 +171,32 @@ fn make_timed_anim(
 
 // ---------------------------------------------------------------- 1. Catalog parity & counts
 
+/// The check measures styled words at the size they are drawn.
 #[test]
-fn catalog_matches_exact_162_rule_counts_and_flags() {
-    assert_eq!(RULES.len(), 162, "must register all 162 quality rules");
+fn a_styled_range_counts_in_the_ink_box() {
+    let fonts = kino_text::FontRegistry::with_bundled();
+    let mut layer = create_layer(LayerType::Text);
+    layer.text = "BIG word".into();
+    layer.font_family = "Inter".into();
+    layer.font_size = 40.0;
+    layer.text_resize = kino_schema::TextResize::WidthHeight;
+    let plain = crate::check_view::ink_box(&layer, Some(&fonts)).unwrap();
+    layer.text_style_ranges = Some(vec![
+        serde_json::from_value(json!({ "start": 0, "end": 3, "style": { "fontSize": 160 } }))
+            .unwrap(),
+    ]);
+    let styled = crate::check_view::ink_box(&layer, Some(&fonts)).unwrap();
+    assert!(
+        styled.height() > plain.height() * 3.0,
+        "{} against {}",
+        styled.height(),
+        plain.height()
+    );
+}
+
+#[test]
+fn catalog_matches_exact_170_rule_counts_and_flags() {
+    assert_eq!(RULES.len(), 170, "must register all 170 quality rules");
 
     let mut seen = HashSet::new();
     let mut errors = 0usize;
@@ -214,10 +237,10 @@ fn catalog_matches_exact_162_rule_counts_and_flags() {
         }
     }
 
-    assert_eq!(errors, 30, "exact error gate count");
-    assert_eq!(warns, 86, "exact warn rule count");
+    assert_eq!(errors, 31, "exact error gate count");
+    assert_eq!(warns, 93, "exact warn rule count");
     assert_eq!(infos, 46, "exact info rule count");
-    assert_eq!(pixels, 16, "exact pixel rule count");
+    assert_eq!(pixels, 20, "exact pixel and deep rule count");
     assert_eq!(finals, 1, "exact final_only gate count");
     assert_eq!(ask_only, 1, "exact ask_only count");
     assert_eq!(unlisted, 1, "exact unlisted count");
@@ -466,6 +489,122 @@ fn taste_notes_and_blocks_final_behave_like_js() {
         &Finding::new("perception_blank_frame", Severity::Error, "msg"),
         true
     ));
+}
+
+/// The sources of this crate without their tests and comments, by path from `src`.
+fn rule_sources(krate: &str) -> Vec<String> {
+    fn read(dir: &std::path::Path, out: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                read(&path, out);
+            } else if path.extension().is_some_and(|ext| ext == "rs") && !path.ends_with("tests.rs")
+            {
+                let text = std::fs::read_to_string(&path).unwrap();
+                let code = text.split("\n#[cfg(test)]\nmod ").next().unwrap();
+                let lines = code.lines().filter(|l| !l.trim_start().starts_with("//"));
+                out.push(lines.collect::<Vec<_>>().join("\n"));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    read(&root.with_file_name(krate).join("src"), &mut out);
+    out
+}
+
+/// A rule kino reports without a catalog row has no filter, no waiver check, no listing.
+#[test]
+fn every_rule_a_finding_can_name_has_a_catalog_row() {
+    let mut sources = rule_sources("kino-quality");
+    sources.extend(rule_sources("kino-agent"));
+    let made = regex::Regex::new(r#"\bFinding::new\(\s*(?:"(\w+)"|([\w:]+))"#).unwrap();
+    let consts = regex::Regex::new(r#"\bconst (\w+): &str = "(\w+)""#).unwrap();
+    let named: std::collections::HashMap<&str, &str> = (sources.iter())
+        .flat_map(|text| consts.captures_iter(text))
+        .map(|c| (c.get(1).unwrap().as_str(), c.get(2).unwrap().as_str()))
+        .collect();
+    let mut codes = HashSet::new();
+    for found in sources.iter().flat_map(|text| made.captures_iter(text)) {
+        codes.insert(match (found.get(1), found.get(2)) {
+            (Some(code), _) => code.as_str(),
+            (_, Some(name)) => {
+                let name = name.as_str().rsplit(':').next().unwrap();
+                (named.get(name)).unwrap_or_else(|| panic!("Finding::new({name}): write the code"))
+            }
+            _ => unreachable!(),
+        });
+    }
+    assert!(codes.len() > 150, "read only {} codes", codes.len());
+    let unknown: Vec<_> = (codes.iter())
+        .filter(|code| rule_of(code).is_none())
+        .collect();
+    assert!(
+        unknown.is_empty(),
+        "no row in catalog.rs RULES: {unknown:?}"
+    );
+}
+
+/// A rule that reads what programs draw (through any helper) says so on its row, so a check of
+/// it alone draws them.
+#[test]
+fn a_rule_that_reads_programs_says_so_on_its_row() {
+    let sources = rule_sources("kino-quality");
+    // Every function's body by name, and the functions whose bodies read the drawn programs.
+    let head = regex::Regex::new(r"(?m)^( *)(?:pub(?:\([^)]*\))? )?fn (\w+)").unwrap();
+    let call = regex::Regex::new(r"\b(\w+)\(").unwrap();
+    let mut bodies: Vec<(&str, &str)> = Vec::new();
+    for text in &sources {
+        for found in head.captures_iter(text) {
+            let from = found.get(0).unwrap().start();
+            let end = format!("\n{}}}", &found[1]);
+            let to = text[from..].find(&end).map_or(text.len(), |at| from + at);
+            bodies.push((found.get(2).unwrap().as_str(), &text[from..to]));
+        }
+    }
+    let mut readers: HashSet<&str> = (bodies.iter())
+        .filter(|(_, body)| body.contains(".programs"))
+        .map(|(name, _)| *name)
+        .collect();
+    // `name` and `new` are too common to follow by name; no rule reads programs through them.
+    let common = ["name", "new"];
+    loop {
+        let more: Vec<&str> = (bodies.iter())
+            .filter(|(name, _)| !readers.contains(name) && !common.contains(name))
+            .filter(|(_, body)| {
+                call.captures_iter(body).any(|c| {
+                    let called = c.get(1).unwrap().as_str();
+                    readers.contains(called) && !common.contains(&called)
+                })
+            })
+            .map(|(name, _)| *name)
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        readers.extend(more);
+    }
+    assert!(readers.contains("cuts") && readers.contains("techniques_used"));
+    let row = regex::Regex::new(r#"_rule\(\s*"(\w+)",\s*Severity::\w+,\s*([\w:]+)"#).unwrap();
+    let rows = (sources.iter().flat_map(|text| row.captures_iter(text))).map(|c| {
+        let evaluator = c.get(2).unwrap().as_str();
+        (
+            c.get(1).unwrap().as_str(),
+            evaluator.rsplit(':').next().unwrap(),
+        )
+    });
+    let (mut seen, mut missing) = (0, Vec::new());
+    for (code, evaluator) in rows {
+        seen += 1;
+        if readers.contains(evaluator) && !rule_of(code).unwrap().reads_programs {
+            missing.push(code);
+        }
+    }
+    assert!(seen > 150, "read only {seen} rows");
+    assert!(
+        missing.is_empty(),
+        "add .reads_programs() to the rows: {missing:?}"
+    );
 }
 
 // ---------------------------------------------------------------- 3. Synthetic pixel rules
@@ -762,6 +901,60 @@ fn a_check_finds_a_blank_picture_and_leaves_a_blink() {
         crate::unseen_without_pixels(only("safe_zone").as_deref()),
         None
     );
+}
+
+/// An app at rest between two clicks, and a zoom that follows them, are no faults of a filmed
+/// screen: the fixes would push it, smear its words or cut it anew.
+#[test]
+fn a_filmed_screen_may_rest_and_follow_its_clicks() {
+    let rules = ["frozen_picture", "judder", "crop_no_subject"];
+    let (mut doc, mut scene) = make_doc_and_scene(3.0);
+    let mut clip = create_layer(LayerType::Video);
+    clip.id = "clip".to_string();
+    clip.src = "/api/media/clip.mp4".to_string();
+    clip.x = -900.0;
+    clip.y = -300.0;
+    clip.width = 3840.0;
+    clip.height = 2160.0;
+    clip.media_duration = 3.0;
+    clip.animations = vec![make_timed_anim(
+        "pan", "x", -900.0, -100.0, 0.2, 1.0, "linear",
+    )];
+    scene.layers = vec![clip];
+    doc.scenes = vec![scene];
+    let flat = FnFrameProvider {
+        func: |_sid, _t, w, h| Ok(solid_frame(w, h, 240, 240, 240, 255)),
+    };
+    let mut ctx = CheckContext::new().with_frame_provider(&flat);
+    ctx.media_sizes.insert(
+        "/api/media/clip.mp4".to_string(),
+        MediaSize {
+            width: 1920.0,
+            height: 1080.0,
+            is_screenshot: false,
+        },
+    );
+    let options = CheckOptions {
+        codes: Some(rules.map(String::from).to_vec()),
+        pixels: true,
+        sample_fps: Some(15.0),
+        reuse_still: true,
+    };
+    let found = |doc: &_, scene: &_| -> Vec<String> {
+        let report = check_scene(doc, scene, &options, &ctx).unwrap();
+        report.findings.iter().map(|f| f.rule.to_string()).collect()
+    };
+    let plain = found(&doc, &doc.scenes[0]);
+    for rule in rules {
+        assert!(plain.iter().any(|r| r == rule), "{rule}: {plain:?}");
+    }
+    doc.scenes[0].layers[0].recording = serde_json::from_value(json!({
+        "version": 1, "frame": [1920.0, 1080.0], "scale": 1.0, "duration": 3.0,
+        "moves": [], "shapes": [], "clicks": [], "drags": [], "keys": [], "marks": [],
+        "carets": [], "scrolls": []
+    }))
+    .unwrap();
+    assert_eq!(found(&doc, &doc.scenes[0]), Vec::<String>::new());
 }
 
 #[test]
@@ -2379,6 +2572,43 @@ fn house_memory_signatures_and_techniques_detector() {
     let _ = line;
 }
 
+/// The check samples what the video shows: a second entrance does not hide the layer before it.
+#[test]
+fn a_layer_with_two_entrances_is_sampled_as_drawn() {
+    let (mut doc, mut scene) = make_doc_and_scene(4.0);
+    let entrance = |id: &str, start: f64| -> Animation {
+        serde_json::from_value(json!({
+            "id": id, "name": "", "kind": "in", "start": start, "duration": 0.5,
+            "easing": "linear", "from": { "opacity": 0, "y": 500 }, "to": { "opacity": 1, "y": 300 }
+        }))
+        .unwrap()
+    };
+    let mut card = create_layer(LayerType::Rectangle);
+    card.id = "card".to_string();
+    card.y = 300.0;
+    card.animations = vec![entrance("first", 0.0), entrance("second", 2.0)];
+    scene.layers = vec![card.clone()];
+    doc.scenes = vec![scene.clone()];
+    let view = create_check_view(&doc, &scene.id, &CheckViewOptions::default()).unwrap();
+    let item = view.item_by_id("card").unwrap();
+    for at in [0.25, 1.0, 1.9, 2.25, 3.0] {
+        let index = view.frame_at(at);
+        let context = kino_anim::EvalContext {
+            unit_count: 1,
+            scene_end: Some(scene.duration),
+            ..Default::default()
+        };
+        let drawn = kino_anim::evaluate_layer(&card, view.times[index], &context).unwrap();
+        let opacity = f64::from(item.samples.opacity[index]);
+        assert!(
+            (opacity - drawn.opacity).abs() < 1e-3,
+            "opacity {opacity} at {at}s"
+        );
+        let top = view.visible_box_at(item, index).y0;
+        assert!((top - drawn.y).abs() < 1e-3, "top {top} at {at}s");
+    }
+}
+
 // ---------------------------------------------------------------- 6. 60-layer performance benchmark
 
 #[test]
@@ -3357,6 +3587,21 @@ fn music_follow_checks_band_onset_curves_and_stays_quiet_when_synced() {
         "{}",
         trails[0].message
     );
+}
+
+/// A rectangle was once compared with the name "rect", which no layer has, so it never counted.
+#[test]
+fn split_card_layout_counts_a_rectangle_as_a_card() {
+    let (mut doc, mut scene) = make_doc_and_scene(6.0);
+    let mut card = create_layer(LayerType::Rectangle);
+    card.id = "card".to_string();
+    (card.x, card.y, card.width, card.height) = (1200.0, 300.0, 600.0, 480.0);
+    let text = make_text_layer("title", "Big", 100.0, 300.0, 200.0, 0.0, 6.0, 6.0);
+    scene.layers = vec![card, text];
+    doc.scenes = vec![scene.clone()];
+    let view = create_check_view(&doc, &scene.id, &CheckViewOptions::default()).unwrap();
+    let found = crate::rules::tells::check_split_card_layout(&view, &CheckContext::new());
+    assert_eq!(found.len(), 1, "{found:?}");
 }
 
 #[test]
@@ -5670,4 +5915,78 @@ fn one_place_after_another_is_no_flash_and_its_wall_no_sliver() {
     let stands = slivers(false);
     assert!(stands.is_empty(), "{stands:?}");
     assert_eq!(slivers(true).len(), 1);
+}
+
+/// A bad song join, a volume cut inside a sung line and a stack of effects with no source: each
+/// is found, waived and fixed like any other rule's findings.
+#[test]
+fn sound_craft_rules_are_found_waived_and_fixed_like_the_others() {
+    let mut key = [[0.0; 12]; 20];
+    for (bar, chroma) in key.iter_mut().enumerate() {
+        let notes = if bar < 10 { [0, 4, 7] } else { [2, 6, 10] };
+        notes.into_iter().for_each(|note| chroma[note] = 0.8);
+    }
+    // 2 s bars, phrases at 0, 8, 16, 24 and 32 s, sung from 5 to 12 s.
+    let song = kino_audio_plan::MusicMap {
+        name: "song".into(),
+        bpm: 120.0,
+        seconds: 40.0,
+        bar: 2.0,
+        phrase: kino_audio_plan::music::PhraseGrid { four: 0, eight: 0 },
+        lines: (0..20).map(|bar| f64::from(bar) * 2.0).collect(),
+        energy: (0..40).map(|at| if at < 20 { 40 } else { 85 }).collect(),
+        key: None,
+        sections: Vec::new(),
+        voice: vec![[5.0, 12.0]],
+        vocals_measured: true,
+        chroma: Some(key.to_vec()),
+    };
+    let (mut doc, mut scene) = make_doc_and_scene(20.0);
+    let sound = |id: &str, src: &str, start: f64, seconds: f64, from: f64| {
+        let mut layer = create_layer(LayerType::Audio);
+        (layer.id, layer.name, layer.src) = (id.into(), id.into(), src.into());
+        (layer.media_start, layer.media_duration, layer.media_offset) = (start, seconds, from);
+        layer.volume = 0.8;
+        layer
+    };
+    let mut first = sound("music-1", "/api/media/song.wav", 0.0, 10.0, 0.0);
+    let dip = json!({ "id": "dip", "name": "dip", "kind": "custom", "start": 6.5, "duration": 0.1,
+        "easing": "linear", "from": { "volume": 0.8 }, "to": { "volume": 0.05 } });
+    first.animations.push(serde_json::from_value(dip).unwrap());
+    scene.layers = vec![
+        first,
+        sound("music-2", "/api/media/song.wav", 10.0, 10.0, 21.0),
+    ];
+    let mut ctx = CheckContext::new();
+    ctx.music_maps.insert("/api/media/song.wav".into(), song);
+    for at in 1..=3 {
+        let src = format!("/api/media/riser-{at}.wav");
+        (scene.layers).push(sound(&format!("sfx-{at}"), &src, f64::from(at), 1.0, 0.0));
+        ctx.sound_files.insert(src, crate::SoundFile::default());
+    }
+    doc.scenes = vec![scene.clone()];
+    let codes = ["song_join_defect", "mid_vocal_chop", "uncredited_synth_sfx"];
+    let options = CheckOptions {
+        codes: Some(codes.map(String::from).to_vec()),
+        ..CheckOptions::data_only()
+    };
+    let report = check_scene(&doc, &scene, &options, &ctx).unwrap();
+    for code in codes {
+        assert!(report.findings.iter().any(|f| f.rule == code), "{code}");
+        assert!(report.auto_fixes.iter().any(|f| f.rule == code), "{code}");
+    }
+    assert!(report.final_render_blocked);
+
+    let waivers = codes.map(|code| json!({ "code": code, "target": "*", "reason": "meant" }));
+    doc.check_waivers = Some(serde_json::from_value(json!(waivers)).unwrap());
+    let waived = check_scene(&doc, &scene, &options, &ctx).unwrap();
+    assert!(waived.findings.is_empty() && waived.stale_waivers.is_empty());
+    assert!(!waived.final_render_blocked);
+
+    ctx.sound_files
+        .values_mut()
+        .for_each(|file| file.credited = true);
+    let credited = check_scene(&doc, &scene, &options, &ctx).unwrap();
+    assert!(!credited.waived.iter().any(|f| f.rule == codes[2]));
+    assert_eq!(credited.stale_waivers.len(), 1);
 }

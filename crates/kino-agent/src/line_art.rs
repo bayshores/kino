@@ -517,7 +517,7 @@ pub async fn apply(media_root: &Path, doc: &Document, op: &Value) -> Result<Reac
         "mtime": modified as u64, "detail": detail, "rate": round_to(rate, 3),
         "range": [round_to(range[0], 3), round_to(range[1], 3)],
     });
-    let hash = crate::track_op::cache_key(&settings);
+    let hash = crate::file_cache::cache_key(&settings);
     let name = format!(
         "{}-{}-{}-{}-{}.lines",
         &hash[0..8],
@@ -556,10 +556,7 @@ pub async fn apply(media_root: &Path, doc: &Document, op: &Value) -> Result<Reac
                 "rate": traced.rate, "times": traced.times, "paths": traced.paths,
                 "strokes": traced.strokes, "points": traced.points, "msPerDrawing": ms_per_drawing,
             });
-            let temporary = media_root.join(format!("{name}.{}.tmp", uuid::Uuid::new_v4()));
-            std::fs::write(&temporary, saved.to_string())
-                .map_err(|e| format!("the line art could not be saved: {e}"))?;
-            std::fs::rename(&temporary, &target)
+            kino_store::write_atomic(&target, saved.to_string().as_bytes())
                 .map_err(|e| format!("the line art could not be saved: {e}"))?;
             trim_side_files(media_root, &name);
             let data = Arc::new(LineArtFile {

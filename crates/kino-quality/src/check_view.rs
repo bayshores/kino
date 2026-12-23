@@ -9,22 +9,18 @@ use kino_anim::{
     PROGRAM_EFFECT, animation_tree_entries, background_layer, definition_of, easing_at, effects_at,
     evaluate_layer, expand_components, is_animation_enabled, is_nested_scene, loops, mask_style,
     media_shown, nested_camera, resolve_playback, runs_on, scene_camera, total_unit_delay,
-    unit_delay, visible_by_operations,
+    unit_delay,
 };
 use kino_geom::camera::{CameraState, camera_blur_at};
 use kino_geom::room::{seen_by, turn_in_room};
 use kino_geom::tilt::{TiltState, has_tilt};
 use kino_geom::{Affine2D, LayerTransform, layer_matrix, parse_hex_color};
 use kino_schema::{
-    Animation, AnimationFillMode, ClipLink, Cue, CueKind, Document, EasingSpec, Layer, LayerRole,
-    LayerType, Paint, Rhythm, Scene, SceneAssertion, SceneRest, SourceEntry, TextAlign, TextCase,
-    TextResize, TextUnit, TimedAnimation, VideoType,
+    Animation, ClipLink, Cue, CueKind, Document, EasingSpec, Layer, LayerRole, LayerType, Paint,
+    Rhythm, Scene, SceneAssertion, SceneRest, SourceEntry, TextAlign, TextCase, TextResize,
+    TextUnit, TimedAnimation, VideoType,
 };
-use kino_text::{
-    FontRegistry, FontSpec, TextAlign as KTextAlign, TextCase as KTextCase, TextLayoutInput,
-    TextResize as KTextResize, TextUnitMode, VerticalAlign as KVerticalAlign, layout_text,
-    resize_text_box, text_units,
-};
+use kino_text::{FontRegistry, FontSpec, TextUnitMode, layout_text, resize_text_box, text_units};
 use rayon::prelude::*;
 use serde_json::Value;
 
@@ -94,7 +90,8 @@ impl<'a> CheckViewOptions<'a> {
 pub struct ViewItem {
     pub id: String,
     pub name: String,
-    pub kind: String,
+    /// What it is; a component counts as a group.
+    pub kind: LayerType,
     pub role: Option<String>,
     pub perpetual: bool,
     pub scene_camera: bool,
@@ -245,9 +242,7 @@ struct LocalEval {
     z: f64,
     /// How it is turned in the room its scene's camera looks at.
     tilt: Option<TiltState>,
-    #[allow(dead_code)]
     width: f64,
-    #[allow(dead_code)]
     height: f64,
 }
 
@@ -548,65 +543,6 @@ fn doodle_from_of(layer: &Layer) -> Option<DoodleFrom> {
     })
 }
 
-fn to_text_layout_input(layer: &Layer) -> TextLayoutInput {
-    TextLayoutInput {
-        text: layer.text.clone(),
-        font: FontSpec {
-            family: if layer.font_family.is_empty() {
-                "Inter".to_string()
-            } else {
-                layer.font_family.clone()
-            },
-            weight: finite(layer.font_weight, 400.0),
-            style: match layer.font_style {
-                kino_schema::FontStyle::Normal => kino_text::FontStyle::Normal,
-                kino_schema::FontStyle::Italic => kino_text::FontStyle::Italic,
-            },
-            source: if layer.font_source.is_empty() {
-                None
-            } else {
-                Some(layer.font_source.clone())
-            },
-            axes: layer.axes.clone().unwrap_or_default(),
-            animated_axes: false,
-        },
-        font_size: finite(layer.font_size, 48.0).max(1.0),
-        width: finite(layer.width, 0.0),
-        height: finite(layer.height, 0.0),
-        letter_spacing: finite(layer.letter_spacing, 0.0),
-        line_height: Some(finite(layer.line_height, 1.2)),
-        text_align: match layer.text_align {
-            TextAlign::Left => KTextAlign::Left,
-            TextAlign::Center => KTextAlign::Center,
-            TextAlign::Right => KTextAlign::Right,
-        },
-        vertical_align: match layer.vertical_align {
-            kino_schema::VerticalAlign::Top => KVerticalAlign::Top,
-            kino_schema::VerticalAlign::Middle => KVerticalAlign::Middle,
-            kino_schema::VerticalAlign::Bottom => KVerticalAlign::Bottom,
-        },
-        text_resize: match layer.text_resize {
-            TextResize::Fixed => KTextResize::Fixed,
-            TextResize::Height => KTextResize::Height,
-            TextResize::WidthHeight => KTextResize::WidthHeight,
-        },
-        text_case: match layer.text_case {
-            TextCase::Normal => KTextCase::None,
-            TextCase::Upper => KTextCase::Upper,
-            TextCase::Lower => KTextCase::Lower,
-        },
-        kerning: layer.kerning,
-        ligatures: layer.ligatures,
-        tabular_numbers: layer.tabular_numbers.unwrap_or(false),
-        fill: match &layer.fill {
-            Paint::Solid(s) => Some(s.clone()),
-            Paint::Gradient(_) => None,
-        },
-        text_style_ranges: Vec::new(),
-        jitter: None,
-    }
-}
-
 /// Computes text ink bounding box in layer-local coordinates using `kino_text::layout_text`
 /// when a `FontRegistry` is provided, or fast typographic metric estimation otherwise.
 pub fn ink_box(layer: &Layer, fonts: Option<&FontRegistry>) -> Option<Rect> {
@@ -614,7 +550,7 @@ pub fn ink_box(layer: &Layer, fonts: Option<&FontRegistry>) -> Option<Rect> {
         return None;
     }
     if let Some(reg) = fonts {
-        let input = to_text_layout_input(layer);
+        let input = kino_anim::layer_to_text_style(layer);
         if let Ok(shaped) = layout_text(&input, reg) {
             if shaped.lines.is_empty() {
                 return None;
@@ -700,7 +636,7 @@ fn resize_text_layer(layer: &mut Layer, fonts: Option<&FontRegistry>) {
         return;
     }
     if let Some(reg) = fonts {
-        let input = to_text_layout_input(layer);
+        let input = kino_anim::layer_to_text_style(layer);
         if let Ok(shaped) = layout_text(&input, reg) {
             let resized = resize_text_box(layer.x, layer.y, &input, &shaped);
             layer.x = resized.x;
@@ -713,7 +649,7 @@ fn resize_text_layer(layer: &mut Layer, fonts: Option<&FontRegistry>) {
 
 fn shaped_text_lines(layer: &Layer, fonts: Option<&FontRegistry>) -> Vec<TextLineInfo> {
     if let Some(reg) = fonts {
-        let input = to_text_layout_input(layer);
+        let input = kino_anim::layer_to_text_style(layer);
         if let Ok(shaped) = layout_text(&input, reg) {
             let utf16: Vec<u16> = shaped.text.encode_utf16().collect();
             let mut out = Vec::with_capacity(shaped.lines.len());
@@ -884,16 +820,12 @@ fn text_effect_total_len(
         TextUnit::Layer => TextUnitMode::Layer,
     };
     let count = if finite(ef.stagger, 0.0) > 0.0 && mode != TextUnitMode::Layer {
-        kino_text::text_unit_count(&to_text_layout_input(layer), text, mode, fonts)
+        kino_text::text_unit_count(&kino_anim::layer_to_text_style(layer), text, mode, fonts)
     } else {
         1
     };
     // Total unit delay: none under a range, the effect's own delays, else the stagger.
-    if ef
-        .range
-        .as_ref()
-        .is_some_and(|range| !matches!(range, Value::Null | Value::Bool(false)))
-    {
+    if kino_anim::has_text_range(ef.range.as_ref()) {
         return dur;
     }
     if let Some(delays) = ef.extra.get("delays").and_then(Value::as_array)
@@ -1337,181 +1269,29 @@ fn still_key(
     Some(key)
 }
 
-/// Fast path check: true when `layer` only uses simple timed `In`/`Out`/`Custom`/`Show`/`Hide`
-/// animations on basic numeric/color properties without behaviors, motion paths, keyframes,
-/// per-unit text staggers, expressions, or pins.
-fn can_fast_eval(layer: &Layer) -> bool {
-    if layer.pin.is_some()
-        || layer.text_loop.is_some()
-        || !layer.playback_windows.is_empty()
-        || !layer.time_bends.is_empty()
-        || layer.layer_type == LayerType::Component
-    {
-        return false;
-    }
-    for anim in &layer.animations {
-        if !is_animation_enabled(anim) {
-            continue;
-        }
-        match anim {
-            Animation::In(t) | Animation::Out(t) | Animation::Custom(t) => {
-                if t.behavior.is_some()
-                    || t.motion_path.is_some()
-                    || t.keys.is_some()
-                    || t.discrete.is_some()
-                    || t.from_current == Some(true)
-                    || t.anchor.is_some()
-                    || t.stagger.unwrap_or(0.0) > 0.0
-                    || t.delays.as_ref().is_some_and(|d| !d.is_empty())
-                    || t.unit.is_some_and(|u| u != TextUnit::Layer)
-                {
-                    return false;
-                }
-                for k in t.from.keys().chain(t.to.keys()) {
-                    if !matches!(
-                        k.as_str(),
-                        "x" | "y"
-                            | "width"
-                            | "height"
-                            | "scaleX"
-                            | "scaleY"
-                            | "rotation"
-                            | "opacity"
-                            | "blur"
-                            | "letterSpacing"
-                            | "fontSize"
-                    ) {
-                        return false;
-                    }
-                }
-            }
-            Animation::Hide(_) | Animation::Show(_) => {}
-            _ => return false,
-        }
-    }
-    true
-}
-
-fn eval_simple_layer(layer: &Layer, time: f64, scene_end: f64) -> Layer {
-    let mut out = layer.clone();
-    let clock = resolve_playback(layer, time);
-    let media_vis = media_shown(layer, clock.time, Some(scene_end));
-    out.visible = layer.visible
-        && clock.visible
-        && media_vis
-        && visible_by_operations(&layer.animations, clock.time);
-
-    let mut timed: Vec<(bool, &TimedAnimation)> = layer
-        .animations
-        .iter()
-        .filter(|a| is_animation_enabled(a))
-        .filter_map(|a| match a {
-            Animation::In(t) => Some((true, t)),
-            Animation::Out(t) | Animation::Custom(t) => Some((false, t)),
-            _ => None,
-        })
-        .collect();
-    timed.sort_by(|a, b| a.1.start.total_cmp(&b.1.start));
-
-    let apply_num = |out: &mut Layer, key: &str, val: f64| match key {
-        "x" => out.x = val,
-        "y" => out.y = val,
-        "width" => out.width = val.max(0.0),
-        "height" => out.height = val.max(0.0),
-        "scaleX" => out.scale_x = val,
-        "scaleY" => out.scale_y = val,
-        "rotation" => out.rotation = val,
-        "opacity" => out.opacity = val.clamp(0.0, 1.0),
-        "blur" => out.blur = val.max(0.0),
-        "letterSpacing" => out.letter_spacing = val,
-        "fontSize" => out.font_size = val.max(1.0),
-        _ => {}
-    };
-    let read_num = |out: &Layer, key: &str| -> f64 {
-        match key {
-            "x" => out.x,
-            "y" => out.y,
-            "width" => out.width,
-            "height" => out.height,
-            "scaleX" => out.scale_x,
-            "scaleY" => out.scale_y,
-            "rotation" => out.rotation,
-            "opacity" => out.opacity,
-            "blur" => out.blur,
-            "letterSpacing" => out.letter_spacing,
-            "fontSize" => out.font_size,
-            _ => 0.0,
-        }
-    };
-
-    for (is_in, t) in timed {
-        let start = t.start;
-        let dur = t.duration.max(0.0);
-        let end = start + dur;
-        let holds_before = is_in && t.fill != Some(AnimationFillMode::Forwards)
-            || t.fill == Some(AnimationFillMode::Both);
-        if clock.time < start {
-            if holds_before {
-                for (k, v) in &t.from {
-                    if let Some(n) = v.as_f64() {
-                        apply_num(&mut out, k, n);
-                    }
-                }
-            }
-            continue;
-        }
-        let progress = if dur <= 0.0 || clock.time >= end {
-            1.0
-        } else {
-            let p = ((clock.time - start) / dur).clamp(0.0, 1.0);
-            easing_at(&t.easing, p, t.intensity.unwrap_or(50)).unwrap_or(p)
-        };
-        let mut keys: HashSet<&str> = HashSet::new();
-        for k in t.from.keys() {
-            keys.insert(k.as_str());
-        }
-        for k in t.to.keys() {
-            keys.insert(k.as_str());
-        }
-        for k in keys {
-            let cur = read_num(&out, k);
-            let from_v = t.from.get(k).and_then(Value::as_f64).unwrap_or(cur);
-            let to_v = t.to.get(k).and_then(Value::as_f64).unwrap_or(cur);
-            let val = from_v + (to_v - from_v) * progress;
-            apply_num(&mut out, k, val);
-        }
-    }
-    out
-}
-
 #[allow(clippy::too_many_arguments)]
 fn eval_local_state(
     layer: &Layer,
     time: f64,
     scene_end: f64,
     fonts: Option<&FontRegistry>,
-    fast: bool,
     has_smear: bool,
     unit_info: Option<(TextUnitMode, usize, &[usize])>,
     texts: &mut Option<Vec<String>>,
     line_sets: &mut Vec<(String, Vec<TextLineInfo>)>,
 ) -> LocalEval {
-    let mut state = if fast {
-        eval_simple_layer(layer, time, scene_end)
-    } else {
-        let eval_ctx = EvalContext {
-            unit_index: 0,
-            unit_count: 1,
-            fonts,
-            scene_end: Some(scene_end),
-            ..EvalContext::default()
-        };
-        evaluate_layer(layer, time, &eval_ctx).unwrap_or_else(|_| {
-            let mut hidden = layer.clone();
-            hidden.visible = false;
-            hidden
-        })
+    let eval_ctx = EvalContext {
+        unit_index: 0,
+        unit_count: 1,
+        fonts,
+        scene_end: Some(scene_end),
+        ..EvalContext::default()
     };
+    let mut state = evaluate_layer(layer, time, &eval_ctx).unwrap_or_else(|_| {
+        let mut hidden = layer.clone();
+        hidden.visible = false;
+        hidden
+    });
 
     let mut text_index: i16 = 0;
     if let Some(list) = texts.as_mut() {
@@ -1858,7 +1638,7 @@ fn unit_spread(layer: &Layer, anim: &TimedAnimation, fonts: Option<&FontRegistry
     let count = if let Some(reg) = fonts {
         let mut base = layer.clone();
         resize_text_layer(&mut base, fonts);
-        let input = to_text_layout_input(&base);
+        let input = kino_anim::layer_to_text_style(&base);
         layout_text(&input, reg)
             .map(|shaped| text_units(&shaped, mode).len())
             .unwrap_or(1)
@@ -2061,7 +1841,6 @@ pub fn create_check_view(
                 } else {
                     None
                 };
-                let fast = can_fast_eval(layer);
                 let has_smear = layer.animations.iter().any(|a| {
                     is_animation_enabled(a)
                         && matches!(a, Animation::Effect(e) if BLUR_EFFECT_KEYS.contains(&e.effect.as_str()))
@@ -2074,7 +1853,7 @@ pub fn create_check_view(
                         let unit_count = if let Some(reg) = fonts_opt {
                             let mut base = (*layer).clone();
                             resize_text_layer(&mut base, fonts_opt);
-                            let input = to_text_layout_input(&base);
+                            let input = kino_anim::layer_to_text_style(&base);
                             layout_text(&input, reg)
                                 .map(|shaped| text_units(&shaped, mode).len())
                                 .unwrap_or(1)
@@ -2109,7 +1888,6 @@ pub fn create_check_view(
                             t,
                             duration,
                             fonts_opt,
-                            fast,
                             has_smear,
                             unit_info,
                             &mut texts,
@@ -2123,7 +1901,6 @@ pub fn create_check_view(
                             t,
                             duration,
                             fonts_opt,
-                            fast,
                             has_smear,
                             unit_info,
                             &mut texts,
@@ -2495,9 +2272,9 @@ pub fn create_check_view(
         };
 
         let kind_str = if layer.layer_type == LayerType::Component {
-            "group".to_string()
+            LayerType::Group
         } else {
-            layer.layer_type.as_str().to_string()
+            layer.layer_type
         };
         let is_scene_bg = layer
             .extra
@@ -3304,7 +3081,7 @@ pub fn fill_colors_at(item: &ViewItem, index: usize) -> Vec<String> {
 }
 
 pub fn is_text(item: &ViewItem) -> bool {
-    item.kind == "text" && item.text.as_deref().is_some_and(|s| !s.trim().is_empty())
+    item.kind == LayerType::Text && item.text.as_deref().is_some_and(|s| !s.trim().is_empty())
 }
 
 pub fn is_decor(item: &ViewItem) -> bool {
@@ -3638,7 +3415,7 @@ impl CheckView {
         let videos: Vec<&ViewItem> = self
             .items
             .iter()
-            .filter(|i| i.kind == "video" && i.samples.opacity[index] > 0.5)
+            .filter(|i| i.kind == LayerType::Video && i.samples.opacity[index] > 0.5)
             .collect();
         if videos.is_empty() {
             return Vec::new();
@@ -3646,8 +3423,10 @@ impl CheckView {
         self.items
             .iter()
             .filter(|item| {
-                if matches!(item.kind.as_str(), "video" | "image" | "text")
-                    || item.is_mask
+                if matches!(
+                    item.kind,
+                    LayerType::Video | LayerType::Image | LayerType::Text
+                ) || item.is_mask
                     || !item.painted
                 {
                     return false;
@@ -3889,7 +3668,7 @@ impl CheckView {
                     && !item.perpetual
                     && (is_text(item)
                         || matches!(item.role.as_deref(), Some("logo" | "hero" | "cta"))
-                        || matches!(item.kind.as_str(), "image" | "video"))
+                        || matches!(item.kind, LayerType::Image | LayerType::Video))
                     && max_opacity(item) >= 0.3
                     && !self.covers_frame(item)
             })
@@ -3910,7 +3689,7 @@ impl CheckView {
             else {
                 continue;
             };
-            if page.kind != "group" {
+            if page.kind != LayerType::Group {
                 continue;
             }
             let Some(root) = page
@@ -3920,7 +3699,7 @@ impl CheckView {
             else {
                 continue;
             };
-            if root.kind != "group" {
+            if root.kind != LayerType::Group {
                 continue;
             }
             roots.insert(root.id.clone());
@@ -3933,7 +3712,7 @@ impl CheckView {
             }
         }
         for item in &self.items {
-            if item.kind == "text"
+            if item.kind == LayerType::Text
                 && item
                     .parent_id
                     .as_ref()
@@ -3966,6 +3745,26 @@ impl CheckView {
             }
         }
         set
+    }
+
+    /// The start and end of a run on the scene clock, and how long it lasts (seconds).
+    pub fn run_times(&self, run: SampleRun) -> (f64, f64, f64) {
+        let start = self.times.get(run.from).copied().unwrap_or(0.0);
+        let end = self.times.get(run.to).copied().unwrap_or(start);
+        (start, end, run.length as f64 / self.fps.max(1.0))
+    }
+
+    /// The first and the last moment an item is seen (over 5% opacity); zeros for one never seen.
+    pub fn item_span(&self, item: &ViewItem) -> (f64, f64) {
+        let seen = |opacity: &f32| *opacity >= 0.05;
+        let samples = &item.samples.opacity;
+        match (
+            samples.iter().position(seen),
+            samples.iter().rposition(seen),
+        ) {
+            (Some(first), Some(last)) => (self.times[first], self.times[last]),
+            _ => (0.0, 0.0),
+        }
     }
 
     pub fn cuts(&self) -> Vec<f64> {
@@ -4044,6 +3843,12 @@ impl CheckView {
 
     pub fn in_mask(&self, item: &ViewItem) -> bool {
         self.chain_of(item).iter().any(|e| e.is_mask)
+    }
+
+    /// A clip kino filmed off a screen: it rests between clicks, and its zooms follow them.
+    pub fn is_filmed_screen(&self, item: &ViewItem) -> bool {
+        self.layer_of(&item.id)
+            .is_some_and(|layer| layer.recording.is_some())
     }
 
     pub fn is_helper_layer(&self, item: &ViewItem) -> bool {

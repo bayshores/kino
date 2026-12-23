@@ -732,9 +732,12 @@ fn write_config_with_backup(target: &Path, bytes: &[u8], existed: bool) -> Resul
         let backup_path = PathBuf::from(backup_name);
         let _ = fs::copy(target, &backup_path);
     }
-    kino_store::write_atomic(target, bytes)
-        .map(|_| ())
-        .map_err(|e| AgentError::Internal(format!("Failed writing {}: {e}", target.display())))
+    // The folder is the person's (it can be their home), so only the file changes.
+    kino_store::atomic::write_atomic_shared(target, kino_store::atomic::FILE_MODE, |file| {
+        std::io::Write::write_all(file, bytes)
+    })
+    .map(|_| ())
+    .map_err(|e| AgentError::Internal(format!("Failed writing {}: {e}", target.display())))
 }
 
 /// Checks whether a directory holds a kino skill (`SKILL.md` contains `name: kino`).
@@ -1014,19 +1017,17 @@ fn handle_skill_step(client: SingleClient, opts: &SetupOptions) -> Result<SetupS
         let _ = fs::remove_dir_all(&staged);
         return Err(err);
     }
-    if target.is_symlink() {
-        fs::remove_file(&target)?;
-    } else if target.exists() {
-        if matches!(copy, SkillCopy::Edited | SkillCopy::Unknown) {
-            let backup = opts.backup_dir.join(client.program());
-            if backup.exists() {
-                fs::remove_dir_all(&backup)?;
-            }
-            copy_dir_recursive(&target, &backup)?;
+    if matches!(copy, SkillCopy::Edited | SkillCopy::Unknown)
+        && !target.is_symlink()
+        && target.exists()
+    {
+        let backup = opts.backup_dir.join(client.program());
+        if backup.exists() {
+            fs::remove_dir_all(&backup)?;
         }
-        fs::remove_dir_all(&target)?;
+        copy_dir_recursive(&target, &backup)?;
     }
-    fs::rename(&staged, &target)?;
+    kino_store::atomic::replace_folder(&staged, &target)?;
 
     Ok(SetupStep {
         client,
@@ -1035,4 +1036,37 @@ fn handle_skill_step(client: SingleClient, opts: &SetupOptions) -> Result<SetupS
         status: StepStatus::Applied,
         message: msg,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    use super::*;
+
+    /// The config sits in a folder of the person's (their home, a dotfiles checkout), not kino's.
+    #[test]
+    fn a_config_save_leaves_the_folder_the_mode_and_a_link_as_they_were() {
+        let root = std::env::temp_dir().join(format!("kino-config-{}", uuid::Uuid::new_v4()));
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        fs::create_dir_all(root.join("dotfiles")).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+        let real = root.join("dotfiles/config.toml");
+        fs::write(&real, "old").unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o644)).unwrap();
+        let link = root.join("config.toml");
+        symlink(&real, &link).unwrap();
+
+        write_config_with_backup(&link, b"new", true).unwrap();
+
+        assert_eq!(mode(&root), 0o755);
+        assert_eq!(mode(&real), 0o644);
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(fs::read_to_string(&real).unwrap(), "new");
+        assert_eq!(
+            fs::read_to_string(root.join("config.toml.bak")).unwrap(),
+            "old"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
 }

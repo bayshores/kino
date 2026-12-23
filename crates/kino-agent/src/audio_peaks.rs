@@ -129,6 +129,28 @@ fn measured_peaks_kept(file: &Path) -> bool {
     kept.len() > 512 && matches!((kept.modified(), media.modified()), (Ok(k), Ok(m)) if k >= m)
 }
 
+/// The beats (seconds into the file) kept beside the library file `src` plays, when it is a song
+/// whose beat was measured (`timeline_ops::music_beats`). Never measures anything. Blocking.
+fn library_beats(media: &MediaLibrary, src: &str) -> Vec<f64> {
+    library_file(media, src)
+        .and_then(|(_, file)| crate::timeline_ops::music_beats(&file))
+        .and_then(|kept| kept["beats"].as_array().cloned())
+        .map(|beats| beats.iter().filter_map(Value::as_f64).collect())
+        .unwrap_or_default()
+}
+
+/// `sound_peaks` with the song's measured beats, for the app's timeline.
+pub async fn sound_peaks_and_beats(
+    svc: &AgentService,
+    src: &str,
+) -> (Option<AudioPeaksSidecar>, Vec<f64>) {
+    let media = Arc::clone(svc.media());
+    let src = src.to_string();
+    tokio::task::spawn_blocking(move || (library_peaks(&media, &src), library_beats(&media, &src)))
+        .await
+        .unwrap_or_default()
+}
+
 /// The waveform peaks of the library file `src` plays, made on a blocking thread when none are
 /// kept yet (one decode at a time, at low priority). The app's timeline asks for the sound layers
 /// it shows. `None` for a source outside the library or a sound that could not be read.
@@ -445,6 +467,9 @@ impl WavPeaks {
         }
     }
 }
+
+#[cfg(test)]
+mod call_tests;
 
 #[cfg(test)]
 mod tests {

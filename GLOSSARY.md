@@ -16,13 +16,13 @@ Use these terms across code, docs, tests, and architecture reviews.
 - **Brief**: The structured creative plan for a Project (`message`, `plays_on`, `made_from`, `look_sound`, `never`, `key_moment`, `idea`), saved in per-project agent state (`crates/kino-agent/src/brief.rs`, `brief_save.rs`).
 - **Storyboard (Board)**: The ordered shot plan saved on the Document (`crates/kino-schema/src/board.rs`), with crops, lengths, subject measurements, and approval freeze state.
 - **Stop**: A checkpoint (`board`, `rough`, `color`, `sound`, or `critique`) where an agent pauses writes and waits for the person to approve, approve with notes, or request a redo.
-- **Approval (`Q...`)**: A permission prompt for a gated action (large final render, deleting a scene, archiving a project, overwriting an export, large import, creating a Share Link, or crew budget) answered in the dashboard or recorded from chat (`crates/kino-agent/src/approvals.rs`).
+- **Approval (`Q...`)**: A permission prompt for a gated action (large final render, deleting a scene, archiving a project, overwriting an export, large import, creating a Share Link, or crew budget) answered in the dashboard or recorded from chat (`crates/kino-agent/src/approvals.rs`). In Auto mode most of them go on by themselves; only the person switches the mode.
 - **Try Round (Tries)**: A side-by-side comparison of 2 to 4 rendered options, sketches, or sound auditions for a moment, letting the person pick one or skip (`crates/kino-agent/src/tries.rs`, `try_clips.rs`).
 - **Look**: Visual inspection pictures rendered for agents (contact sheets, single frames, zooms, strips, source views, and storyboard pages) by `crates/kino-agent/src/look.rs` and `crates/kino-render-gpu/src/look.rs`.
 - **Check Rule**: One automated quality gate, warning, or info finding in `crates/kino-quality/` (155 rules: 25 errors, 84 warnings, 46 info) evaluated over a Scene's data or rendered frames; unwaived errors block a final render.
 - **Render**: A draft or final export job (MP4, WebM, MOV, GIF, PNG, JPEG, or Lottie) queued and cached per Project (`crates/kino-agent/src/render.rs`, `crates/kino-render-gpu/src/export.rs`).
 - **Piece**: A saved group of Layers or a Scene stored in `<data>/pieces` (or exported as `.kinopiece`) for reuse across Projects (`crates/kino-store/src/pieces.rs`, `crates/kino-agent/src/pieces.rs`).
-- **Share Link**: An anonymous capability URL granting view, comment, or edit access to a Project without user accounts (`crates/kino-store/src/shares.rs`, `crates/kino-server/src/viewer.rs`).
+- **Share Link**: An anonymous capability URL granting view or comment access to a Project without user accounts (`crates/kino-store/src/shares.rs`, `crates/kino-server/src/viewer.rs`).
 - **Crew**: Multi-agent coordination on a Project: per-agent turn budgets, lock claims over edited parts, and live step tracking (`crates/kino-agent/src/crew.rs`).
 - **Live Presence**: Ephemeral in-memory state tracking each active agent's current call, stage outline, and unlooked building edits (`crates/kino-agent/src/crew.rs`, `crates/kino-server/src/sse.rs`).
 

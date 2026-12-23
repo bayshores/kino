@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use super::layout::box_entry;
 use super::order;
 
-/// `FACE_PARTS`, in the original's order.
+/// `FACE_PARTS`: what `on` may name.
 pub const FACE_PARTS: [&str; 5] = ["mouth", "eyes", "between-eyes", "face", "above-head"];
 /// `FACE_REACH`: a mark or a measured face counts this many file seconds away.
 pub const FACE_REACH: f64 = 0.5;
@@ -18,7 +18,7 @@ const FACE_AREA: f64 = 0.004;
 const HEAD_SHAPE: f64 = 1.6;
 
 /// `PART_SHARES[kind][part]`: each part's center as shares of a face box (`head` or `detected`).
-pub fn part_share(kind: &str, part: &str) -> Option<[f64; 2]> {
+pub(crate) fn part_share(kind: &str, part: &str) -> Option<[f64; 2]> {
     let shares: &[(&str, [f64; 2])] = match kind {
         "head" => &[
             ("mouth", [0.5, 0.82]),
@@ -41,7 +41,7 @@ pub fn part_share(kind: &str, part: &str) -> Option<[f64; 2]> {
 }
 
 /// `partOf(entry)`: the part a mark names, trimmed and lowercase ("" for none).
-pub fn part_of(entry: &Value) -> String {
+pub(crate) fn part_of(entry: &Value) -> String {
     match entry.get("part") {
         None | Some(Value::Null) => String::new(),
         Some(Value::String(s)) => s.trim().to_lowercase(),

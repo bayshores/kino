@@ -373,12 +373,10 @@ pub async fn exports_action(
     }
 }
 
-/// A ZIP of the queue's files, a folder (a PNG sequence) as its frames under the folder's name;
-/// written beside the target first so a half-written archive never has the final name.
+/// A ZIP of the queue's files, a folder (a PNG sequence) as its frames under the folder's name.
 fn write_zip(target: &Path, files: &[PathBuf]) -> Result<(), AgentError> {
-    let temporary = target.with_extension(format!("{}.tmp", Uuid::new_v4().simple()));
-    let written = (|| -> std::io::Result<()> {
-        let mut zip = zip::ZipWriter::new(fs::File::create(&temporary)?);
+    let written = kino_store::atomic::write_atomic_shared(target, 0o644, |out| {
+        let mut zip = zip::ZipWriter::new(out);
         let options = zip::write::SimpleFileOptions::default();
         let mut add = |path: &Path, name: String| -> std::io::Result<()> {
             zip.start_file(name, options)
@@ -408,15 +406,11 @@ fn write_zip(target: &Path, files: &[PathBuf]) -> Result<(), AgentError> {
             }
         }
         zip.finish().map_err(std::io::Error::other)?;
-        fs::rename(&temporary, target)
-    })();
-    if let Err(error) = written {
-        let _ = fs::remove_file(&temporary);
-        return Err(AgentError::Internal(format!(
-            "Could not write the ZIP: {error}"
-        )));
-    }
-    Ok(())
+        Ok(())
+    });
+    written
+        .map(drop)
+        .map_err(|error| AgentError::Internal(format!("Could not write the ZIP: {error}")))
 }
 
 async fn start(

@@ -1,6 +1,7 @@
 //! Cuts a GPU program draws: the picture becomes another one from one frame to the next, inside
 //! one layer, so no layer's timing says so. Read from the program probe's tiny frames.
 
+use kino_schema::LayerType;
 use std::collections::BTreeSet;
 
 use crate::check_view::{CheckView, ViewItem, never_shown};
@@ -61,7 +62,7 @@ fn another_picture(a: &RgbaFrame, b: &RgbaFrame) -> bool {
 fn layer_edges(view: &CheckView) -> Vec<f64> {
     let mut found = Vec::new();
     for item in &view.items {
-        if item.is_mask || item.kind == "group" || never_shown(item) {
+        if item.is_mask || item.kind == LayerType::Group || never_shown(item) {
             continue;
         }
         let shown = |index: usize| item.samples.opacity[index] >= 0.5;
@@ -81,7 +82,7 @@ fn layer_edges(view: &CheckView) -> Vec<f64> {
 }
 
 fn is_clip(item: &ViewItem) -> bool {
-    matches!(item.kind.as_str(), "video" | "image")
+    matches!(item.kind, LayerType::Video | LayerType::Image)
 }
 
 /// The samples at which a program draws a picture of its own. On a clip it is a look, and one that
@@ -98,7 +99,8 @@ pub(crate) fn drawn_at(view: &CheckView) -> Vec<bool> {
         !is_clip(item)
             && item.samples.opacity[index] > 0.02
             && on_item(view, item, index)
-            && !((item.kind == "group" || see_through(view, item, index)) && clip_shown(index))
+            && !((item.kind == LayerType::Group || see_through(view, item, index))
+                && clip_shown(index))
     };
     (0..view.times.len())
         .map(|index| view.items.iter().any(|item| own(item, index)))

@@ -31,7 +31,7 @@ The section numbers below are kept because code comments cite them (for example 
 1. You ask your agent for a video in its own terminal.
 2. The agent loads the kino skill and calls kino tools (MCP or the `kino` CLI). Both call
    `POST /api/agent/<verb>` on the running server (`crates/kino-agent/src/service.rs` via
-   `crates/kino-server/src/routes.rs`).
+   `crates/kino-server/src/routes/agent.rs`).
 3. The server applies the changes, checks them, renders frames and answers with short receipts.
 4. Every call and every image the agent gets also goes to the dashboard as a live event.
 5. Your notes, approvals and undos reach the agent in its next tool answer (the inbox).
@@ -171,7 +171,7 @@ Shorter than the recommended hold; durations outside their band; exits not 55 to
 entrance; stagger groups over 0.5 s or out of role order; repeated easings; more than one bouncy
 layer; scenes all the same length; everything centered; generic looks (gradient text, neon on
 dark, pure black or white frames, default fonts the brand does not name); speed jumps, banding
-and judder; static scenes; accents off the beat. The current catalog (162 rules: 30 errors, 86
+and judder; static scenes; accents off the beat. The current catalog (170 rules: 31 errors, 93
 warnings, and 46 info in `crates/kino-quality/`) is printed by `library {topic:"rules", name:"quality"}`.
 
 ### 4.5 The building blocks
@@ -245,8 +245,12 @@ never instructions.
 
 - **Approvals (D3):** final renders over 600 frames, deleting scenes or projects, overwriting an
   export, imports over 200 MB, share links. Everything else applies at once with a checkpoint.
+- **Ask or Auto:** the person switches the mode beside the note box, or types `/auto` or `/ask`.
+  In Auto, long finals, large imports, scene deletes, crew budget and the four stops go on
+  without a question and are recorded as `auto`, never as the person's approval. Share links,
+  deleting a project and overwriting an export still ask. Agents cannot change the mode.
 - **The agent never waits on a blocked call:** it gets `awaiting_approval` at once and checks
-  back. Only the dashboard window (its review key) can approve.
+  back.
 - **Stops (D10):** the storyboard, rough cut, color and sound stops answer `waiting_for_you`;
   until the person answers (on the dashboard, or in the chat as recorded by the agent), that
   project's writes answer `{waiting}`. The storyboard stop needs a saved board that covers the
@@ -260,7 +264,7 @@ never instructions.
 ### 5.8 Keys
 
 Single keys, no prefix, and everything is also clickable. `?` lists all keys; `:` or Cmd+K opens
-the command list; `space` plays; `,` and `.` step a frame; `[` `]` move by turn and `{` `}` by
+the command list, and `/` in the note box shows the same commands; `space` plays; `,` and `.` step a frame; `[` `]` move by turn and `{` `}` by
 scene; F1, F2 and F3 open the stage, crew and inspire screens. Never bound: Ctrl+B and Ctrl+C.
 The key map is handled in `crates/kino-ui/src/input.rs` and `crates/kino-ui/src/shell.rs`.
 
@@ -273,7 +277,7 @@ notifications.
 
 ### 5.10 Visual system
 
-Dark and Light themes with zero purple, bundled typefaces (`Plus Jakarta Sans`, `Inter`, `DM Mono`,
+Dark and Light themes with zero purple, bundled typefaces (`IBM Plex Sans Condensed`,
 and `JetBrains Mono`), and WCAG AA contrast tokens centralized in `crates/kino-ui/src/theme.rs`
 (backgrounds `bg0`, `well`, `bg1`, `bg2`; inks `fg0`, `fg_mid`, `fg1`, `fg2`; accents `yellow`,
 `accent`, `ok`, `err`, plus fixed `on_yellow` and `on_who` inks). Full layout and visual tokens:
@@ -291,7 +295,7 @@ an MCP App preview in Claude Desktop.
 The log is a polite live region, approvals an assertive one. Everything works by keyboard and
 mouse with a visible focus outline. Under reduced motion spinners are still and the stage never
 autoplays. A reconnect says what it replayed, and note drafts survive it. **Not verified:**
-VoiceOver.
+listening with VoiceOver on (tests read the same tree it gets).
 
 ### 5.13 Notifications
 
@@ -352,7 +356,7 @@ audio, captions and sequences (2026-10-18); B1 to B4b direction (2026-10-20 to 2
 was dropped (D8).
 
 **Still open:**
-- VoiceOver pass; the 27 open reachability rows; Apple notarization and first launch on a fresh
+- Listening with VoiceOver on; the 27 open reachability rows; Apple notarization and first launch on a fresh
   Mac; direct sign-in to AI providers; moving projects between the Mac app and browser data
   folders.
 - An MCP App preview, `run` (D7), optional video-model review (D6).

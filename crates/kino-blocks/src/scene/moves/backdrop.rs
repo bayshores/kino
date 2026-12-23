@@ -35,13 +35,10 @@ pub const fn hsl(h: f64, s: f64, l: f64) -> Hsl {
     Hsl { h, s, l }
 }
 
-/// #RRGGBB as hue, saturation and lightness.
+/// A hex color as hue, saturation and lightness; black when it is no color.
 pub fn hex_to_hsl(hex: &str) -> Hsl {
-    let [r, g, b] = [0, 1, 2].map(|index| {
-        let channel = hex.get(1 + index * 2..3 + index * 2);
-        let value = channel.and_then(|channel| u8::from_str_radix(channel, 16).ok());
-        f64::from(value.unwrap_or(0)) / 255.0
-    });
+    let rgba = kino_schema::color::hex_rgba(hex).unwrap_or_default();
+    let [r, g, b, _] = rgba.map(|channel| f64::from(channel) / 255.0);
     let (high, low) = (r.max(g).max(b), r.min(g).min(b));
     let (l, spread) = ((high + low) / 2.0, high - low);
     if spread == 0.0 {
@@ -242,7 +239,7 @@ fn backdrop_flash(ctx: &mut Ctx, input: &Object) -> Result<Finish, BlocksError> 
             LINEAR,
             Value::Null,
             json!({ "count": 600.0, "color": mix(&base, "#FFFFFF", 0.35), "color2": mix(&base, "#FFFFFF", 0.8),
-                "opacity": 0.35, "direction": 180.0, "haze": 0.0 }),
+                "opacity": 0.35, "direction": 180.0 }),
         );
         ctx.animate(field, "streaks", streaks);
     }
@@ -254,7 +251,7 @@ fn backdrop_flash(ctx: &mut Ctx, input: &Object) -> Result<Finish, BlocksError> 
                 "shadowColor": hsl_to_hex(hsl(hue + 30.0, 0.44, 0.07)),
                 "midtoneColor": hsl_to_hex(hsl(hue - 26.0, 0.49, 0.52)),
                 "highlightColor": hsl_to_hex(hsl(hue - 44.0, 0.99, 0.86)),
-                "threshold1": 0.18, "threshold2": 0.48, "softness": 0.5, "contrast": 1.1, "normalize": false,
+                "threshold1": 0.18, "threshold2": 0.48, "softness": 0.5, "contrast": 1.1,
             });
             for (index, run) in runs.iter().enumerate() {
                 let toned = effect(
@@ -272,7 +269,7 @@ fn backdrop_flash(ctx: &mut Ctx, input: &Object) -> Result<Finish, BlocksError> 
         }
         if input.flag("rim") != Some(false) && !ctx.reduced {
             let rim = json!({ "color": hsl_to_hex(hsl(hue + RIM_TURN, 1.0, 0.68)), "width": 8.0,
-                "spread": 12.0, "core": 0.0, "edge": "outside", "intensity": 0.6 });
+                "edge": "outside", "intensity": 0.6 });
             for (index, run) in runs.iter().enumerate() {
                 let lit = effect(
                     "Flash rim",

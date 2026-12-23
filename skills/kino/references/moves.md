@@ -83,7 +83,7 @@ Launch-video type (words arrive faint, then darken): **headline-write**, **logo-
 lands, the wordmark types beside it), **count-up** (a number counts to `value` with a label).
 
 - move {name:"type-on", layer, plain:true, cps:100, at:1}: plain letters, no caret/wait/hold/cues, up to 200 a second; text stays to scene end unless until. decode from:"dots" grows dots into letters.
-- mosaic-reveal: a picture or clip builds out of flat-colored cells that merge and resolve to it: {"op":"move","name":"mosaic-reveal","layer":"photo","at":1} (mode "out" exits)
+- mosaic-reveal: a picture or clip builds out of flat-colored cells and resolves to it: {"op":"move","name":"mosaic-reveal","layer":"photo","at":1} (mode "out" exits)
 - An edge that sweeps across one shot: {op:"move", name:"split-fields", layer:"shot-a", at:1, travel:-1, dur:0.2}; shape-wipe grows a shape from one point instead.
 - Fast whip: {op:"move",name:"whip-pan",from:"S1",to:"S2",at:0.6,frames:2} smears 2 frames from at; a clip ending mid-whip holds its edge frame (holdEnds:false shows the gap).
 - Flash frame: {op:"move",name:"flash",from:"S1",to:"S2",at:"cue:<name>",frames:1}. A flat frame on a cut counts as the cut; the receipt counts flash frames within 1 s (check allows 3).

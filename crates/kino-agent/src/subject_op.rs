@@ -6,6 +6,7 @@ use kino_anim::playback::{media_frame_state, media_playback_range};
 use kino_schema::Document;
 use serde_json::{Value, json};
 
+use crate::numbers::round;
 use crate::reach_ops::Reached;
 
 /// The most boxes, part characters and shows marks a layer keeps.
@@ -18,11 +19,6 @@ const EDGE_SLACK: f64 = 0.05;
 
 pub fn help() -> &'static str {
     "mark_subject {layer, t, box?, part?, shows?}: box [x, y, w, h] in % of the video's source frame (look {mode:\"source\"} draws the grid) around the subject at scene second t; crops and framing follow it. part names what the box is (\"face\", \"eyes\"); box:null removes the box at t. shows:\"<word>\" marks what of the person's ask the frame shows (alone it changes no box; with box:null it removes that mark)."
-}
-
-fn round(value: f64, places: i32) -> f64 {
-    let scale = 10f64.powi(places);
-    (value * scale).round() / scale
 }
 
 fn shown(seconds: f64) -> f64 {

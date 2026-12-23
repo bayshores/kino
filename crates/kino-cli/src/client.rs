@@ -58,6 +58,11 @@ pub fn default_data_dir() -> PathBuf {
     {
         return PathBuf::from(explicit);
     }
+    own_data_dir()
+}
+
+/// The person's own data folder, whatever the environment asks for.
+pub fn own_data_dir() -> PathBuf {
     let home = std::env::var("HOME")
         .ok()
         .filter(|s| !s.is_empty())
@@ -296,8 +301,8 @@ pub async fn dispatch_verb(
     by_you: bool,
     data_dir_opt: Option<&Path>,
 ) -> Result<ToolResponse, CliError> {
-    // CLI `look` and `library` save images to disk and print paths instead of inline blobs.
-    if matches!(verb, ToolVerb::Look | ToolVerb::Library)
+    // CLI `look` and `library`, and the pictures of a filmed page, are paths instead of inline blobs.
+    if (matches!(verb, ToolVerb::Look | ToolVerb::Library) || input["action"] == "record")
         && let Value::Object(ref mut map) = input
     {
         map.entry("inline".to_string())

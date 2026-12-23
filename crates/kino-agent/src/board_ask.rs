@@ -26,9 +26,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::AgentService;
-use crate::board_look::{Measures, clip, is_unplanned_shot, num, plural, sec};
-use crate::brief_save::Refusal;
+use crate::board_look::{Measures, clip, is_unplanned_shot, plural, sec};
 use crate::drawn_film::{DrawnFilm, Program};
+use crate::numbers::num;
+use crate::refusal::Refusal;
+use crate::stops::{StopStatus, read_of};
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
 // Shots in one ask, unless the person asks for all of them.
@@ -235,12 +237,6 @@ pub(crate) struct Redone {
     pub music: bool,
 }
 
-fn read_of(round: &Value) -> Option<&str> {
-    round["answer"]["read_as"]
-        .as_str()
-        .or_else(|| round["readAs"].as_str())
-}
-
 /// The video's frame: the main scene's size.
 fn frame_of(doc: &Document) -> (f64, f64) {
     doc.scenes
@@ -254,14 +250,12 @@ fn frame_of(doc: &Document) -> (f64, f64) {
 /// answer.read_as and answer.named), what changed since the board it showed; else None.
 pub(crate) fn redone_since(state: &AgentState, doc: &Document) -> Option<Redone> {
     let board = doc.board.as_ref()?;
-    let previous = state
-        .stops
-        .iter()
-        .rev()
-        .find(|round| round["kind"] == "board" && round["status"] != "lapsed")?;
+    let previous = state.stops.iter().rev().find(|round| {
+        round["kind"] == "board" && StopStatus::of(round) != Some(StopStatus::Lapsed)
+    })?;
     let answered_status = matches!(
-        previous["status"].as_str(),
-        Some("answered" | "rejected" | "approved_with_notes")
+        StopStatus::of(previous),
+        Some(StopStatus::Answered | StopStatus::Rejected | StopStatus::ApprovedWithNotes)
     );
     let id = previous["id"].as_str()?;
     let answered = state.extra.get("boardAnswered")?;
@@ -324,13 +318,16 @@ pub(crate) fn redone_since(state: &AgentState, doc: &Document) -> Option<Redone>
     })
 }
 
-/// After an approval lapsed: why, the changed shots and the stop that approved the board;
-/// else None.
+/// After an approval lapsed: why, the changed shots and the stop that approved the board; else
+/// None. Also None when Auto mode let that board go on: the person never saw it, so the ask shows
+/// them every shot.
 pub(crate) fn lapsed_changes(state: &AgentState, doc: &Document) -> Option<Value> {
     let index = crate::board::active_approval(state)?;
     let frozen: crate::board::FrozenBoard =
         serde_json::from_value(state.boards[index].clone()).ok()?;
-    frozen.lapsed.as_ref()?;
+    if frozen.lapsed.is_none() || frozen.by == crate::stops::BY_AUTO {
+        return None;
+    }
     let changes = crate::board::lapse_now(&frozen, doc);
     let why = if changes.lapse.is_empty() {
         vec![crate::board::BACK.to_string()]
@@ -1838,11 +1835,7 @@ pub(crate) fn checkpoint_step(
         ));
     }
     let facts = Facts::of(doc);
-    if let Some(index) = state
-        .stops
-        .iter()
-        .rposition(|round| round["status"] == "waiting")
-    {
+    if let Some(index) = state.stops.iter().rposition(crate::stops::is_waiting) {
         // A storyboard asked again while it waits carries this revision's style frame.
         if state.stops[index]["kind"] == "board"
             && let Some(frame) = given.style_frame
@@ -2028,13 +2021,20 @@ fn board_checkpoint(
             "rev": rev, "workPrint": work, "client": client, "allowedBy": by, "allowedAt": at,
             "offer": [],
         }));
-        crate::board::freeze_board(state, doc, &id, "settings");
-        let next = "say in one line that the storyboard passed by their settings, then build.";
+        let frozen_by = crate::stops::frozen_by(by);
+        crate::board::freeze_board(state, doc, &id, frozen_by);
+        let (who, passed_by) = if by == crate::stops::BY_AUTO {
+            ("Auto mode", "Auto mode")
+        } else {
+            ("the person's settings", "their settings")
+        };
+        let next =
+            format!("say in one line that the storyboard passed by {passed_by}, then build.");
         return Ok(Stepped {
             text: format!(
-                "{id} board allowed (the person's settings): kino keeps this board as the approved one.\nstep: {next}"
+                "{id} board allowed ({who}): kino keeps this board as the approved one.\nstep: {next}"
             ),
-            data: json!({ "status": "allowed", "id": id, "kind": "board", "rev": rev, "by": "settings", "next": next }),
+            data: json!({ "status": "allowed", "id": id, "kind": "board", "rev": rev, "by": frozen_by, "next": next }),
             next: String::new(),
         });
     }

@@ -67,21 +67,16 @@ impl<'a> PictureFolder<'a> {
 
 /// Writes `file` whole or not at all: `stamp`, then `data` made small.
 fn write(folder: &Path, file: &Path, stamp: u64, data: &[u8], most: u64) -> std::io::Result<()> {
-    fs::create_dir_all(folder)?;
-    let part = file.with_extension(format!("{}.part", std::process::id()));
-    let written = (|| {
-        let mut out = fs::File::create(&part)?;
-        out.write_all(&stamp.to_le_bytes())?;
-        let mut out = flate2::write::ZlibEncoder::new(out, flate2::Compression::fast());
-        out.write_all(data)?;
-        out.finish()?;
-        fs::rename(&part, file)
-    })();
-    if written.is_err() {
-        let _ = fs::remove_file(&part);
-    }
+    let small = stamp.to_le_bytes().to_vec();
+    let mut small = flate2::write::ZlibEncoder::new(small, flate2::Compression::fast());
+    small.write_all(data)?;
+    let written = kino_store::atomic::write_atomic_fast(
+        file,
+        &small.finish()?,
+        kino_store::atomic::FILE_MODE,
+    );
     crate::sound_library::keep_under_limit(folder, file, most);
-    written
+    written.map(drop)
 }
 
 /// What [`write`] put in `file`, when it was written with the same stamp.

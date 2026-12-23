@@ -21,7 +21,7 @@ fn round3(v: f64) -> f64 {
 /// fixes should not auto-move it.
 pub fn is_laid_out_piece(view: &CheckView, item: &ViewItem) -> bool {
     let is_piece = |entry: &ViewItem| {
-        entry.kind == "group"
+        entry.kind == LayerType::Group
             && view.items.iter().any(|c| {
                 c.parent_id.as_deref() == Some(entry.id.as_str())
                     && c.id == format!("{}-px", entry.id)

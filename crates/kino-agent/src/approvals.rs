@@ -24,6 +24,9 @@ pub struct Approved {
     pub kinds: Vec<String>,
     pub targets: BTreeMap<String, Vec<String>>,
     pub rev: Option<u64>,
+    /// Auto mode allowed it, not a person (CallerContext::person_approved).
+    #[serde(default)]
+    pub by_auto: bool,
 }
 
 /// One thing the person is asked to allow.
@@ -43,6 +46,12 @@ pub fn ask(
 /// Calls from an agent ask; the person's own calls (the app, the dashboard) and tests do not.
 fn asks_person(caller: &CallerContext) -> bool {
     matches!(caller.channel.as_str(), "mcp" | "cli" | "http")
+}
+
+/// True when a guarded call from `caller` needs the person: an agent's own call, or one that runs
+/// again after an answer (which covers only what was allowed).
+pub(crate) fn is_gated(caller: &CallerContext) -> bool {
+    caller.approved.is_some() || asks_person(caller)
 }
 
 /// None when the call may go ahead; otherwise the answer to give (waiting for the person).
@@ -72,7 +81,7 @@ pub async fn approval_for(
             .is_none_or(|ids| ids.iter().all(|id| seen.is_some_and(|s| s.contains(id))))
     };
     let needed: Vec<ApprovalKindSpec> = asks.into_iter().filter(|a| !covered(a)).collect();
-    if needed.is_empty() || (approved.is_none() && !asks_person(caller)) {
+    if needed.is_empty() || !is_gated(caller) {
         return Ok(None);
     }
     // A final render or a large import goes on when nobody can answer during this job.
@@ -156,6 +165,46 @@ pub async fn approval_for(
     }
 }
 
+/// Tells the waiting agent the answer in its inbox, with what the allowed call said ("Q1 allowed:
+/// recording ..."). Not for an answer the agent itself brought from the chat: it reads that reply.
+pub async fn tell_agent(svc: &AgentService, answered: &ApprovalRecord) {
+    let Some(project_id) = answered.project_id.as_deref() else {
+        return;
+    };
+    // A deleted video has no inbox any more, and writing to it would make its state file again.
+    if answered.status == "allowed" && answered.all_kinds().iter().any(|k| k == "delete-project") {
+        return;
+    }
+    let id = &answered.id;
+    let by = if answered.via.as_deref() == Some(kino_store::VIA_AUTO) {
+        " by Auto mode"
+    } else {
+        ""
+    };
+    let mut text = match (answered.status.as_str(), &answered.result) {
+        ("allowed", Some(result)) if result.is_error => {
+            format!("{id} allowed{by}, but it did not run: {}", result.text)
+        }
+        ("allowed", Some(result)) => format!("{id} allowed{by}: {}", result.text),
+        // An import is not run here: the agent sends it again itself.
+        ("allowed", None) => format!("{id} allowed{by}: send the same import again."),
+        ("denied", _) => format!(
+            "{id} denied: {}. Do not send it again; ask the person what they want instead.",
+            answered.summary
+        ),
+        _ => return,
+    };
+    if !answered.note.is_empty() {
+        text.push_str(&format!(" They said: {}", answered.note));
+    }
+    let line = crate::notes::inbox_entry("approval", text);
+    let told = svc
+        .agent_state()
+        .update(project_id, |state| state.inbox.push(line));
+    // The answer itself is saved either way, and `render {action:"wait", job:"Q1"}` shows it.
+    let _ = told.await;
+}
+
 /// Runs an allowed approval's stored call again, covered by that approval.
 pub fn run_approved(
     svc: &AgentService,
@@ -169,6 +218,11 @@ pub fn run_approved(
             job: None,
             share_link: None,
         };
+        // The answer and any "Always allow" rule are saved now. The call may take minutes: the app
+        // shows both while it runs.
+        svc.emit_event(json!({
+            "type": "approval_running", "projectId": entry.project_id, "id": entry.id,
+        }));
         let verb = match ToolVerb::from_str(&entry.verb) {
             Ok(verb) => verb,
             Err(err) => return failed(err.to_string()),
@@ -178,13 +232,10 @@ pub fn run_approved(
         caller.client = entry.client.clone();
         caller.approved = Some(Approved {
             id: entry.id.clone(),
-            kinds: if entry.kinds.is_empty() {
-                vec![entry.kind.clone()]
-            } else {
-                entry.kinds.clone()
-            },
+            kinds: entry.all_kinds(),
             targets: entry.targets.clone().unwrap_or_default(),
             rev: entry.rev,
+            by_auto: entry.via.as_deref() == Some(kino_store::VIA_AUTO),
         });
         match svc
             .call(verb, entry.input.unwrap_or_else(|| json!({})), caller)

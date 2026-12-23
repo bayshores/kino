@@ -398,34 +398,6 @@ pub fn parse_cube_lut(text: &str) -> Result<CubeLut, RenderError> {
     })
 }
 
-/// Formats a `CubeLut` back to valid `.cube` text.
-pub fn format_cube_lut(lut: &CubeLut) -> String {
-    let mut lines = Vec::new();
-    if !lut.title.is_empty() {
-        lines.push(format!("TITLE \"{}\"", lut.title));
-    }
-    match lut.kind {
-        CubeLutKind::Lut1D => lines.push(format!("LUT_1D_SIZE {}", lut.size)),
-        CubeLutKind::Lut3D => lines.push(format!("LUT_3D_SIZE {}", lut.size)),
-    }
-    if lut.domain_min != [0.0, 0.0, 0.0] {
-        lines.push(format!(
-            "DOMAIN_MIN {:.6} {:.6} {:.6}",
-            lut.domain_min[0], lut.domain_min[1], lut.domain_min[2]
-        ));
-    }
-    if lut.domain_max != [1.0, 1.0, 1.0] {
-        lines.push(format!(
-            "DOMAIN_MAX {:.6} {:.6} {:.6}",
-            lut.domain_max[0], lut.domain_max[1], lut.domain_max[2]
-        ));
-    }
-    for chunk in lut.table.as_chunks::<3>().0 {
-        lines.push(format!("{:.6} {:.6} {:.6}", chunk[0], chunk[1], chunk[2]));
-    }
-    lines.join("\n") + "\n"
-}
-
 fn parse_finite_f32(word: &str, line_no: usize) -> Result<f32, RenderError> {
     let v: f32 = word.parse().map_err(|_| {
         RenderError::Render(format!(".cube LUT line {line_no}: invalid float '{word}'"))

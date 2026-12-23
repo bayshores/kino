@@ -8,27 +8,38 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use chrono::Utc;
-use kino_schema::{ApprovalPolicy, DashboardSettings, load_settings};
+use kino_schema::{ALWAYS_ASK_KINDS, ApprovalPolicy, DashboardSettings, load_settings};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::approval_match::{filmed_by, question_key, standing_yes};
 use crate::atomic::{
     FILE_MODE, FileStamp, current_uid, ensure_private_dir, file_stamp, write_atomic,
     write_atomic_fast,
 };
 use crate::error::{StoreError, StoreResult};
 use crate::lock::KeyedSerialQueue;
-use crate::shares::{
-    SHARE_LINK_RESULT, ShareLinkPayload, SingleUseShareLinks, hide_share_secrets,
-    random_token_secret_43, same_secret,
-};
+use crate::shares::{SHARE_LINK_RESULT, ShareLinkPayload, SingleUseShareLinks, hide_share_secrets};
+
+mod film_stop;
 
 pub const EVENTS_KEPT: usize = 1_000;
 pub const APPROVALS_KEPT: usize = 200;
-pub const REVIEW_KEYS_KEPT: usize = 16;
 pub const RUNTIME_FILE_MAX_BYTES: u64 = 4_096;
 pub const RUNTIME_VERSION: u32 = 1;
+
+/// `via` of an approval Auto mode allowed: never the person's own answer.
+pub const VIA_AUTO: &str = "auto";
+
+/// The approval kind of recording this Mac's screen. Its targets name the picture first (the app,
+/// display or area), then the microphone and the sound. A yes to it lasts for the video
+/// (`person_allowed`).
+pub const FILM_APP: &str = "film-app";
+/// Filming a web address in kino's own browser: allowed once per video for each address.
+pub const FILM_SITE: &str = "film-site";
+/// Pressing a button that sends, deletes, pays or publishes: one yes is one press.
+pub const FILM_RISKY: &str = "film-risky";
 
 /// Outcome recorded on an approval once executed or closed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,6 +75,7 @@ pub struct ApprovalRecord {
     pub spec: Option<Value>,
     #[serde(default)]
     pub resend: bool,
+    /// A yes that no longer counts: it was used up, or the person set its kind to Never later.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub used: Option<bool>,
     pub created_at: String,
@@ -82,6 +94,15 @@ pub struct ApprovalRecord {
 }
 
 impl ApprovalRecord {
+    /// Every kind this approval asks for (records from before `kinds` hold only `kind`).
+    pub fn all_kinds(&self) -> Vec<String> {
+        if self.kinds.is_empty() {
+            vec![self.kind.clone()]
+        } else {
+            self.kinds.clone()
+        }
+    }
+
     /// Public copy omitting stored `input` and delete `targets` (`publicApproval`).
     pub fn public_copy(&self) -> Self {
         let mut copy = self.clone();
@@ -111,6 +132,10 @@ struct DashboardFile {
     next_approval: u64,
     #[serde(default)]
     hold: HoldState,
+    /// The videos whose person pressed Stop while kino filmed a page. Filming one asks again,
+    /// also under Auto mode or Always allow, until they say yes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    filming_stopped: Vec<String>,
 }
 
 fn default_one() -> u64 {
@@ -124,6 +149,7 @@ impl Default for DashboardFile {
             approvals: Vec::new(),
             next_approval: 1,
             hold: HoldState::default(),
+            filming_stopped: Vec::new(),
         }
     }
 }
@@ -134,7 +160,16 @@ pub struct ApprovalKindSpec {
     pub kind: String,
     pub summary: String,
     pub targets: Option<Vec<String>>,
+    /// The facts the question to the person names (`{ "file": "reel.mp4" }`), one object.
     pub spec: Option<Value>,
+}
+
+impl ApprovalKindSpec {
+    /// The same ask with the facts the question to the person names.
+    pub fn with_facts(mut self, facts: Value) -> Self {
+        self.spec = Some(facts);
+        self
+    }
 }
 
 /// Request payload for [`DashboardStateStore::request_approval`].
@@ -220,11 +255,10 @@ struct DashboardInner {
     seq: u64,
     dropped_through: u64,
     events: VecDeque<DashboardEvent>,
-    review_keys: VecDeque<String>,
     held_projects: Vec<String>,
 }
 
-/// Persisted dashboard settings, approval queue, hold state, review keys, and single-use share
+/// Persisted dashboard settings, approval queue, hold state, and single-use share
 /// link handoff (`<dataRoot>/agent/dashboard.json`).
 #[derive(Clone)]
 pub struct DashboardStateStore {
@@ -242,6 +276,16 @@ fn parse_q_number(id: &str) -> u64 {
 
 fn now_iso() -> String {
     Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+/// "Never" ends every earlier yes of its kind: when the person sets it back to Ask, kino asks.
+fn end_yeses_set_to_never(saved: &mut DashboardFile) {
+    let rules = &saved.settings.approvals;
+    for yes in (saved.approvals.iter_mut()).filter(|a| a.status == "allowed") {
+        if (yes.all_kinds().iter()).any(|kind| rules.get(kind) == Some(&ApprovalPolicy::Deny)) {
+            yes.used = Some(true);
+        }
+    }
 }
 
 /// Read `dashboard.json` with forgiving settings load (`kino_schema::load_settings`): the saved
@@ -292,6 +336,10 @@ fn read_dashboard_file(file: &Path) -> Option<(DashboardFile, Vec<String>)> {
         approvals,
         next_approval: stored_next.max(highest + 1),
         hold,
+        filming_stopped: stored
+            .get("filmingStopped")
+            .and_then(|ids| serde_json::from_value(ids.clone()).ok())
+            .unwrap_or_default(),
     };
     Some((saved, dropped))
 }
@@ -330,7 +378,6 @@ impl DashboardStateStore {
                 seq: 0,
                 dropped_through: 0,
                 events: VecDeque::new(),
-                review_keys: VecDeque::new(),
                 held_projects: Vec::new(),
             })),
             write_queue: Arc::new(KeyedSerialQueue::new()),
@@ -454,23 +501,6 @@ impl DashboardStateStore {
         )
     }
 
-    // ---- Review Keys -----------------------------------------------------------------------
-
-    pub fn mint_review_key(&self) -> String {
-        let key = random_token_secret_43();
-        let mut inner = self.inner.lock().expect("dashboard lock poisoned");
-        inner.review_keys.push_back(key.clone());
-        while inner.review_keys.len() > REVIEW_KEYS_KEPT {
-            inner.review_keys.pop_front();
-        }
-        key
-    }
-
-    pub fn valid_review_key(&self, candidate: &str) -> bool {
-        let inner = self.inner.lock().expect("dashboard lock poisoned");
-        inner.review_keys.iter().any(|k| same_secret(k, candidate))
-    }
-
     // ---- Settings --------------------------------------------------------------------------
 
     pub fn settings(&self) -> DashboardSettings {
@@ -487,12 +517,29 @@ impl DashboardStateStore {
         &self,
         next: DashboardSettings,
     ) -> StoreResult<DashboardSettings> {
+        self.change_settings(|settings| *settings = next).await
+    }
+
+    /// Changes the newest saved settings in one step: nobody else's change is lost in between.
+    /// When the file cannot be written, the settings stay as they were.
+    pub async fn change_settings(
+        &self,
+        change: impl FnOnce(&mut DashboardSettings),
+    ) -> StoreResult<DashboardSettings> {
         let _held = self.begin_change()?;
-        {
+        let (before, next) = {
             let mut inner = self.inner.lock().expect("dashboard lock poisoned");
-            inner.saved.settings = next.clone();
+            let before = inner.saved.settings.clone();
+            change(&mut inner.saved.settings);
+            // Even when the save below fails: then kino only asks once more.
+            end_yeses_set_to_never(&mut inner.saved);
+            (before, inner.saved.settings.clone())
+        };
+        if let Err(error) = self.persist().await {
+            let mut inner = self.inner.lock().expect("dashboard lock poisoned");
+            inner.saved.settings = before;
+            return Err(error);
         }
-        self.persist().await?;
         self.publish(
             serde_json::json!({ "type": "settings", "settings": &next }),
             true,
@@ -557,36 +604,47 @@ impl DashboardStateStore {
     // ---- Approvals -------------------------------------------------------------------------
 
     pub async fn request_approval(&self, req: ApprovalRequest) -> StoreResult<ApprovalDecision> {
-        let match_key = serde_json::to_string(&serde_json::json!([req.verb, req.input]))?;
+        let filmed = filmed_by(&req);
+        let match_key = question_key(&req);
         let resend = req.verb == "project"
             && req.input.get("action").and_then(Value::as_str) == Some("import");
 
         let _held = self.begin_change()?;
         let (decision, needs_persist) = {
             let mut inner = self.inner.lock().expect("dashboard lock poisoned");
-            let policies = &inner.saved.settings.approvals;
+            let saved = &inner.saved;
+            let settings = &saved.settings;
+            let policy = |kind: &str| saved.policy(req.project_id.as_deref(), kind);
             if let Some(denied) = req
                 .kinds
                 .iter()
-                .find(|k| policies.get(&k.kind) == Some(&ApprovalPolicy::Deny))
+                .find(|k| policy(&k.kind) == ApprovalPolicy::Deny)
             {
                 return Ok(ApprovalDecision::Denied {
                     kind: denied.kind.clone(),
                     summary: denied.summary.clone(),
                 });
             }
-            let asking: Vec<&ApprovalKindSpec> = req
+            let mut asking: Vec<&ApprovalKindSpec> = req
                 .kinds
                 .iter()
-                .filter(|k| policies.get(&k.kind) != Some(&ApprovalPolicy::Allow))
+                .filter(|k| policy(&k.kind) != ApprovalPolicy::Allow)
                 .collect();
+            // Nothing to ask, but only because of Auto mode: keep a record that says so.
+            let by_auto = asking.is_empty();
+            if by_auto {
+                asking = (req.kinds.iter())
+                    .filter(|k| settings.allowed_by_auto(&k.kind))
+                    .collect();
+            }
             if asking.is_empty() {
                 return Ok(ApprovalDecision::Allowed { id: None });
             }
             let nobody = req.nobody.clone().filter(|_| {
-                asking
-                    .iter()
-                    .all(|k| UNSEEN_KINDS.contains(&k.kind.as_str()))
+                !by_auto
+                    && asking
+                        .iter()
+                        .all(|k| UNSEEN_KINDS.contains(&k.kind.as_str()))
             });
 
             let primary_kind = asking[0].kind.clone();
@@ -611,8 +669,14 @@ impl DashboardStateStore {
                         && a.project_id == req.project_id
                         && a.r#match == match_key
                         && a.rev == req.rev
+                        // The microphone or the sound added or left out is a new question, which
+                        // takes the place of this one below.
+                        && filmed.is_none_or(|(kind, targets)| {
+                            let asked = a.targets.as_ref().and_then(|t| t.get(kind));
+                            asked == Some(targets)
+                        })
                 })
-                .filter(|_| nobody.is_none())
+                .filter(|_| nobody.is_none() && !by_auto)
             {
                 return Ok(ApprovalDecision::Pending {
                     id: pending.id.clone(),
@@ -632,14 +696,15 @@ impl DashboardStateStore {
                     .take(300)
                     .collect();
 
+                // The same call waits once, also when Auto mode now covers a part of it.
                 let mut replaced_id = None;
                 if let Some(old_pending) = inner.saved.approvals.iter_mut().find(|a| {
                     a.status == "pending"
-                        && a.kind == primary_kind
                         && a.project_id == req.project_id
                         && a.r#match == match_key
                 }) {
                     let why = match req.rev {
+                        _ if by_auto => format!("Auto mode let {id} go on instead"),
                         Some(r) => format!("{id} asks for rev {r} instead"),
                         None => format!("{id} asks again instead"),
                     };
@@ -659,7 +724,12 @@ impl DashboardStateStore {
                         targets_map.insert(k.kind.clone(), t.clone());
                     }
                 }
-                let spec = asking.iter().find_map(|k| k.spec.clone());
+                // The facts of every kind it asks for, side by side.
+                let mut facts = serde_json::Map::new();
+                for spec in asking.iter().filter_map(|k| k.spec.as_ref()) {
+                    facts.extend(spec.as_object().cloned().unwrap_or_default());
+                }
+                let spec = (!facts.is_empty()).then_some(Value::Object(facts));
 
                 let record = ApprovalRecord {
                     id: id.clone(),
@@ -678,30 +748,41 @@ impl DashboardStateStore {
                     },
                     rev: req.rev,
                     summary: summary.clone(),
-                    status: if nobody.is_some() {
-                        NOT_SEEN
-                    } else {
-                        "pending"
+                    status: match (by_auto, nobody.is_some()) {
+                        (true, _) => "allowed",
+                        (_, true) => NOT_SEEN,
+                        _ => "pending",
                     }
                     .to_string(),
                     spec,
                     resend,
-                    used: None,
+                    // Spent at once: the same call asks again when the mode is back to Ask.
+                    used: by_auto.then_some(true),
                     created_at: now_iso(),
-                    answered_at: nobody.is_some().then(now_iso),
+                    answered_at: (by_auto || nobody.is_some()).then(now_iso),
                     note: String::new(),
                     always: None,
-                    via: nobody.is_some().then(|| "nobody".to_string()),
+                    via: match (by_auto, nobody.is_some()) {
+                        (true, _) => Some(VIA_AUTO.to_string()),
+                        (_, true) => Some("nobody".to_string()),
+                        _ => None,
+                    },
                     words: nobody.clone(),
-                    result: None,
+                    result: by_auto.then(|| ApprovalResult {
+                        text: "Auto mode let it go on.".to_string(),
+                        is_error: false,
+                        job: None,
+                    }),
                     extra: BTreeMap::new(),
                 };
                 inner.saved.approvals.push(record);
-                if inner.saved.approvals.len() > APPROVALS_KEPT {
-                    let drop_n = inner.saved.approvals.len() - APPROVALS_KEPT;
-                    inner.saved.approvals.drain(0..drop_n);
+                while inner.saved.approvals.len() > APPROVALS_KEPT {
+                    // The oldest answered one goes first: a question that waits is not lost.
+                    let answered =
+                        (inner.saved.approvals.iter()).position(|a| a.status != "pending");
+                    inner.saved.approvals.remove(answered.unwrap_or(0));
                 }
-                let decision = if nobody.is_some() {
+                let decision = if by_auto || nobody.is_some() {
                     ApprovalDecision::Allowed { id: Some(id) }
                 } else {
                     ApprovalDecision::Pending {
@@ -738,17 +819,18 @@ impl DashboardStateStore {
         }
         let nobody = ans.decision == GO_ON;
         let chat = ans.via == "chat";
+        let auto = ans.via == VIA_AUTO;
         if chat && ans.words.trim().is_empty() {
             return Err(StoreError::dashboard(
                 400,
                 "An answer from the chat keeps the person's words: give words.",
             ));
         }
-        let always = !chat && ans.always;
+        let always = !chat && !auto && ans.always;
         let clean_note: String = ans.note.trim().chars().take(500).collect();
 
         let held = self.begin_change()?;
-        let (snapshot, is_denied, is_resend) = {
+        let (snapshot, is_denied, is_resend, before) = {
             let mut inner = self.inner.lock().expect("dashboard lock poisoned");
             let idx = inner
                 .saved
@@ -771,7 +853,25 @@ impl DashboardStateStore {
                 return Err(StoreError::dashboard(409, format!("{id} {why}.")));
             }
 
+            // Auto mode answers only what the settings let go on right now.
+            if auto {
+                let asked = &inner.saved.approvals[idx];
+                let (kinds, project) = (asked.all_kinds(), asked.project_id.as_deref());
+                let settings = &inner.saved.settings;
+                let covered = ans.decision == "allow"
+                    && (kinds.iter())
+                        .all(|k| inner.saved.policy(project, k) == ApprovalPolicy::Allow)
+                    && kinds.iter().any(|k| settings.allowed_by_auto(k));
+                if !covered {
+                    let why = format!("{id} needs the person: Auto mode does not cover it.");
+                    return Err(StoreError::dashboard(400, why));
+                }
+            }
+
+            let rules = inner.saved.settings.approvals.clone();
+            let stopped = inner.saved.filming_stopped.clone();
             let approval = &mut inner.saved.approvals[idx];
+            let before = (approval.clone(), rules, stopped);
             if nobody && (approval.kinds.iter()).any(|kind| !UNSEEN_KINDS.contains(&kind.as_str()))
             {
                 let why = format!(
@@ -792,6 +892,7 @@ impl DashboardStateStore {
             let via = match (nobody, chat) {
                 (true, _) => "nobody",
                 (false, true) => "chat",
+                (false, false) if auto => VIA_AUTO,
                 (false, false) => "dashboard",
             };
             approval.via = Some(via.to_string());
@@ -799,14 +900,19 @@ impl DashboardStateStore {
                 approval.words = Some(ans.words.trim().chars().take(500).collect());
             }
 
-            let kinds = if approval.kinds.is_empty() {
-                vec![approval.kind.clone()]
-            } else {
-                approval.kinds.clone()
-            };
+            if auto && approval.resend {
+                // The agent sends it again itself, and Auto mode lets that one go on too.
+                approval.used = Some(true);
+            }
+
+            let kinds = approval.all_kinds();
             let snap = approval.clone();
             let denied = snap.status == "denied";
             let resend = snap.resend;
+            if snap.status == "allowed" && kinds.iter().any(|kind| kind == FILM_SITE) {
+                let project = snap.project_id.as_deref();
+                (inner.saved.filming_stopped).retain(|id| project != Some(id.as_str()));
+            }
 
             if always {
                 let policy = if ans.decision == "allow" {
@@ -815,14 +921,29 @@ impl DashboardStateStore {
                     ApprovalPolicy::Deny
                 };
                 for k in kinds {
+                    // Allowed this once: no rule may let a kind that always asks go on alone.
+                    if policy == ApprovalPolicy::Allow && ALWAYS_ASK_KINDS.contains(&k.as_str()) {
+                        continue;
+                    }
                     inner.saved.settings.approvals.insert(k, policy);
                 }
+                end_yeses_set_to_never(&mut inner.saved);
             }
 
-            (snap, denied, resend)
+            (snap, denied, resend, before)
         };
 
-        self.persist().await?;
+        if let Err(error) = self.persist().await {
+            // Not saved: it waits as before, and no "always" rule is in force.
+            let (waiting, rules, stopped) = before;
+            let mut inner = self.inner.lock().expect("dashboard lock poisoned");
+            if let Some(entry) = inner.saved.approvals.iter_mut().find(|a| a.id == id) {
+                *entry = waiting;
+            }
+            inner.saved.settings.approvals = rules;
+            inner.saved.filming_stopped = stopped;
+            return Err(error);
+        }
         // Not held while the approved action runs: it may take long.
         drop(held);
         if is_denied || is_resend {
@@ -904,6 +1025,34 @@ impl DashboardStateStore {
             .iter()
             .find(|a| a.id.to_ascii_lowercase() == lower)
             .cloned()
+    }
+
+    /// True when the person already allowed `kind` for everything in `targets` in this project, so
+    /// it is not asked twice. It is read from the answers kept here, so it ends when they answer
+    /// no to all or a part of it later (or to it and more), when they set the rule to Never, or
+    /// when that answer is no longer among the last [`APPROVALS_KEPT`].
+    /// What Auto mode or a job with nobody there let go on is not the person's yes.
+    pub fn person_allowed(&self, project_id: &str, kind: &str, targets: &[String]) -> bool {
+        self.refresh();
+        let mut inner = self.inner.lock().expect("dashboard lock poisoned");
+        standing_yes(&mut inner.saved.approvals, project_id, kind, targets).is_some()
+    }
+
+    /// Uses up the person's yes to one thing, so the next time asks again. False when there is
+    /// none to use.
+    pub async fn spend_yes(&self, project_id: &str, kind: &str, target: &str) -> StoreResult<bool> {
+        let _held = self.begin_change()?;
+        {
+            let mut inner = self.inner.lock().expect("dashboard lock poisoned");
+            let targets = [target.to_string()];
+            let Some(yes) = standing_yes(&mut inner.saved.approvals, project_id, kind, &targets)
+            else {
+                return Ok(false);
+            };
+            yes.used = Some(true);
+        }
+        self.persist().await?;
+        Ok(true)
     }
 
     pub fn approvals(&self, project_id: Option<&str>) -> Vec<ApprovalRecord> {

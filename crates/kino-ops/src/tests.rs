@@ -867,6 +867,31 @@ fn layer_ops_poses_status_line_style_range_convert_shape_and_outline_text() {
     assert_eq!(letter_paths.len(), 10); // "HelloWorld" = 10 non-space glyphs
 }
 
+/// Outlines are the letters as drawn, so per-letter `jitter` stays.
+#[test]
+fn outline_text_keeps_the_jitter_of_the_letters() {
+    let fonts = test_fonts();
+    let ctx = OperationContext {
+        fonts: Some(&fonts),
+        ..Default::default()
+    };
+    let first_letter = |properties: Value| {
+        let mut all = json!({ "id": "t", "name": "T", "text": "HHH" });
+        (all.as_object_mut().unwrap()).extend(properties.as_object().unwrap().clone());
+        let ops = [
+            json!({ "type": "add_layer", "sceneId": "s1", "layerType": "text", "properties": all }),
+            json!({ "type": "outline_text", "sceneId": "s1", "layerId": "t" }),
+        ];
+        let made = apply_operations(&doc_with_scene("s1"), &ops, &ctx).expect("outline");
+        let layers = &made.document.scenes[0].layers;
+        let letter = layers.iter().find(|l| l.layer_type == LayerType::Path);
+        letter.expect("a letter").width
+    };
+    let straight = first_letter(json!({}));
+    let turned = first_letter(json!({ "jitter": { "rotation": 40.0, "seed": 3 } }));
+    assert!(turned > straight + 1.0, "{turned} against {straight}");
+}
+
 // ---------------------------------------------------------------------------
 // 7. All Animation Ops + Group Composition + Stagger + Scene Length Follow
 // ---------------------------------------------------------------------------

@@ -1,5 +1,6 @@
 //! Pluggable `FrameProvider` trait and all 16 pixel-based quality rule analyzers.
 
+use kino_schema::LayerType;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Mutex;
 
@@ -83,7 +84,7 @@ pub struct RenderFrameRequest {
     pub show_cut: Vec<String>,
 }
 
-/// Pluggable frame renderer trait for the 15 pixel quality rules.
+/// Pluggable frame renderer trait for the pixel quality rules.
 ///
 /// Phase 4's `kino-render-gpu` implements this directly, and tests pass synthetic `RgbaFrame` providers.
 pub trait FrameProvider: Send + Sync {
@@ -507,7 +508,7 @@ fn collides_other_text(view: &CheckView, item: &ViewItem, cand: Rect, idx: usize
     let expanded = Rect::new(cand.x0 - pad, cand.y0 - pad, cand.x1 + pad, cand.y1 + pad);
     view.items.iter().any(|other| {
         other.id != item.id
-            && other.kind == "text"
+            && other.kind == LayerType::Text
             && !other.is_mask
             && other.samples.opacity[idx] >= 0.25
             && {
@@ -1540,7 +1541,7 @@ fn flash_windows<'a>(view: &'a CheckView) -> (Vec<(usize, usize)>, Vec<Flicker<'
     let mut changes: BTreeSet<usize> = BTreeSet::new();
     let mut flickers = Vec::new();
     for item in &view.items {
-        if item.is_mask || item.kind == "group" {
+        if item.is_mask || item.kind == LayerType::Group {
             continue;
         }
         let big = |idx: usize| -> bool {
@@ -1668,7 +1669,9 @@ fn flashing_layers(
             .count()
     };
     let mut here: Vec<(&ViewItem, usize, usize)> = (view.items.iter())
-        .filter(|item| !item.is_mask && item.kind != "group" && item.kind != "audio")
+        .filter(|item| {
+            !item.is_mask && item.kind != LayerType::Group && item.kind != LayerType::Audio
+        })
         .map(|item| (item, changes(item), seen(item)))
         .filter(|(_, _, seen)| *seen > 0)
         .collect();
@@ -1812,7 +1815,7 @@ pub fn check_luma_jump(
         .unwrap_or_default();
 
     for item in &view.items {
-        if item.is_mask || matches!(item.kind.as_str(), "text" | "audio") {
+        if item.is_mask || matches!(item.kind, LayerType::Text | LayerType::Audio) {
             continue;
         }
         let op = &item.samples.opacity;
@@ -1835,7 +1838,7 @@ pub fn check_luma_jump(
                 continue;
             }
             // Skip full-frame video/image cuts
-            if matches!(item.kind.as_str(), "video" | "image")
+            if matches!(item.kind, LayerType::Video | LayerType::Image)
                 && view.frame_share(view.visible_box_at(item, idx)) >= 0.3
             {
                 continue;
@@ -2211,7 +2214,11 @@ pub fn check_frozen_picture(
     let mut findings = Vec::new();
     for item in &view.items {
         // A clip without its subject stands still when its camera does.
-        if item.kind != "video" || item.is_mask || item.background_of.is_some() {
+        if item.kind != LayerType::Video
+            || item.is_mask
+            || item.background_of.is_some()
+            || view.is_filmed_screen(item)
+        {
             continue;
         }
         let watched_runs = runs(view.times.len(), |idx| {
@@ -2364,7 +2371,7 @@ fn script_issues_for(
     for item in view
         .items
         .iter()
-        .filter(|i| i.kind == "script")
+        .filter(|i| i.kind == LayerType::Script)
         .take(MAX_SCRIPT_LAYERS)
     {
         let seen: Vec<usize> = item
@@ -2743,7 +2750,7 @@ pub fn check_source_jump(
     let mut findings = Vec::new();
 
     for item in &view.items {
-        if item.kind != "video" || item.is_mask || item.blur >= 16.0 {
+        if item.kind != LayerType::Video || item.is_mask || item.blur >= 16.0 {
             continue;
         }
         let mut first: Option<usize> = None;
@@ -2882,7 +2889,7 @@ pub fn check_dark_under_title(
     let mut findings = Vec::new();
 
     for title in &view.items {
-        let is_title = title.kind == "text"
+        let is_title = title.kind == LayerType::Text
             && !title.is_mask
             && (matches!(title.role.as_deref(), Some("display" | "headline"))
                 || title.font_size.unwrap_or(0.0) >= TITLE_SIZE * view.height);
@@ -2909,7 +2916,7 @@ pub fn check_dark_under_title(
                 .items
                 .iter()
                 .filter(|it| {
-                    it.kind == "video"
+                    it.kind == LayerType::Video
                         && !it.is_mask
                         && it.z < title.z
                         && it.samples.opacity[idx] >= 0.5
@@ -3061,7 +3068,7 @@ pub fn check_text_on_busy(
         let size = b.area();
         let inset = if size > 0.0 {
             view.items.iter().find(|pic| {
-                matches!(pic.kind.as_str(), "image" | "video")
+                matches!(pic.kind, LayerType::Image | LayerType::Video)
                     && !pic.is_mask
                     && pic.z < item.z
                     && pic.samples.opacity[idx] >= 0.3
@@ -3180,18 +3187,18 @@ pub fn check_small_on_empty(
             .items
             .iter()
             .filter(|it| {
-                matches!(it.kind.as_str(), "video" | "image")
+                matches!(it.kind, LayerType::Video | LayerType::Image)
                     && !it.is_mask
                     && !matches!(it.role.as_deref(), Some("logo" | "background"))
                     && it.samples.opacity[idx] >= 0.3
                     && !covered_at(view, it, idx)
             })
             .collect();
-        let has_video = shown.iter().any(|i| i.kind == "video");
+        let has_video = shown.iter().any(|i| i.kind == LayerType::Video);
         let images: Vec<&ViewItem> = shown
             .iter()
             .copied()
-            .filter(|i| i.kind == "image")
+            .filter(|i| i.kind == LayerType::Image)
             .collect();
         let img_share: f64 = images
             .iter()
@@ -3218,7 +3225,7 @@ pub fn check_small_on_empty(
                     provider.render_with_options(&view.scene_id, view.times[idx], &req)
             {
                 let share = content_share(&frame);
-                let limit = if pics.iter().any(|p| p.kind == "video") {
+                let limit = if pics.iter().any(|p| p.kind == LayerType::Video) {
                     EMPTY_FOOTAGE
                 } else {
                     EMPTY_CONTENT
@@ -3264,7 +3271,7 @@ pub fn check_small_on_empty(
         let empty_fix = holder_id
             .as_deref()
             .and_then(|hid| view.item_by_id(hid))
-            .filter(|it| matches!(it.kind.as_str(), "video" | "image"))
+            .filter(|it| matches!(it.kind, LayerType::Video | LayerType::Image))
             .map(|holder| {
                 let mid = (from + to) / 2;
                 let hb = box_at(holder, mid);

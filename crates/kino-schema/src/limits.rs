@@ -151,6 +151,8 @@ pub const MAX_EASINGS: usize = 500;
 pub const MAX_TEXT_EFFECTS: usize = 1_000;
 pub const MAX_TEXT_EFFECT_RECORD_BYTES: usize = 256 * 1024;
 pub const HISTORY_LIMIT: usize = 50;
+/// Versions from just before a scene was deleted that stay past [`HISTORY_LIMIT`], newest kept.
+pub const DELETED_SCENES_LIMIT: usize = 20;
 pub const REQUEST_LIMIT: usize = 100;
 pub const MAX_COMMENT_TEXT: usize = 2_000;
 pub const MAX_COMMENT_AUTHOR: usize = 100;

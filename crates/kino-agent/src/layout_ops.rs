@@ -14,14 +14,6 @@ use serde_json::{Map, Value};
 
 use crate::refs::{RefKind, RefResolver};
 
-/// The layout op names.
-pub const LAYOUT_OP_TYPES: &[&str] = &["align", "distribute", "stack", "fit"];
-
-/// True for `align`, `distribute`, `stack` and `fit`.
-pub fn is_layout_op(op_type: &str) -> bool {
-    LAYOUT_OP_TYPES.contains(&op_type)
-}
-
 /// `library {topic:"op", name}` for these ops.
 pub fn help(op_type: &str) -> Option<&'static str> {
     Some(match op_type {
@@ -591,3 +583,6 @@ pub fn apply(
     next.scenes[index].layers = layers;
     Ok((next, notes))
 }
+
+#[cfg(test)]
+mod call_tests;

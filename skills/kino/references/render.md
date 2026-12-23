@@ -29,9 +29,9 @@ render wrote, unchanged since, is replaced. Any other file there asks the person
   then `render {action:"wait"}` until it returns the file. Use `quality:"draft"` only
   if you need to see real motion. A final's answer ends with one `publish:` line and a `.credits.txt` beside the file (guide workspace).
 - Past the build, status (and the answer to the last stop) says `to final: 1) … N) render final`,
-  and a refused final names every gate still open. From the first build on, status and check's counts line end with `a final render also needs: <gate by name> (<tool action>), ...` (nothing when none is open). If the bible's fonts differ from the screen, the line names the layers and the refusal gives two calls, your choice: `notes brief` to update the bible to the screen, or `set_font` to set those layers back (every caption line in that face). Text set back to a wide face from a condensed one can wrap: read the edit receipt's `text_wrap`. Plan them all at once, in that order
-  (stops, intents, fixes, check, review, versus): a fix redoes what comes after. The viewer
-  and critic are advice: their lines come on the receipt.
+  and a refused final names every gate still open. From the first build on, check's counts line adds `a final render also needs: <gate by name> (<tool action>), ...` (nothing when none is open), and, for the style bible, `worth doing before a final render, which does not wait on it: ...`. If the bible's fonts differ from the screen, that second line names the layers and a refusal gives two calls, your choice: `notes brief` to update the bible to the screen, or `set_font` to set those layers back (every caption line in that face). Text set back to a wide face from a condensed one can wrap: read the edit receipt's `text_wrap`. Plan them all at once, in that order
+  (stops, intents, fixes, check, review, versus): a fix redoes what comes after. The viewer,
+  the critic and the direction lock are advice: a final render does not wait on them.
 - `quality:"draft"` is half each scene dimension by default (even video sizes) at 30fps; `fps`
   sets another rate up to 30 (the footage's 24 or 25). `width` and `height` (a box the picture
   fits) or `size` (`"720p"`, `"1080p"`, `"4k"`, `"1280x720"` or `"full"`) draw it at that size, up to

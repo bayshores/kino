@@ -24,7 +24,7 @@ Copying between projects, many variants from a CSV, imports, and workspace actio
 - Media: `project {action:"import", file:"/absolute/path.png"}` returns a `src` for an image,
   video or audio layer.
 - Several videos of one job: `project {action:"create", id, folder:"Setup loops"}` puts the video in
-  that folder (made when new); the Projects screen shows a folder's videos together under its name.
+  that folder (made when new); typing the folder's name in Find a project shows them together.
 - `project {action:"duplicate", id, name:"New name"}` names the copy; without `name`, or with a
   blank one, it is `<old> [copy]`.
 - Project files: `project import /absolute/file.motion` (or `.json`) migrates into a new file.

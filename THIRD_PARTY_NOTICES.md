@@ -45,8 +45,8 @@ Mac app under `Contents/Resources/licenses/` and `Contents/Resources/fonts/`.
   GPL-3.0-or-later): high-quality animated GIF encoding, compiled into `kino-render-gpu` and
   optionally bundled as an external `gifski` binary.
 - **macOS Swift Helpers** (`kino-script-host`, `kino-recorder`, `kino-cutout`, `kino-measure`,
-  `kino-frames`, `kino-voice`): first-party kino helpers licensed under AGPL-3.0-only, linked
-  against Apple system frameworks (AppKit, WebKit, AVFoundation, Vision, VideoToolbox,
+  `kino-frames`, `kino-voice`, `kino-browser`): first-party kino helpers licensed under AGPL-3.0-only,
+  linked against Apple system frameworks (AppKit, WebKit, AVFoundation, Vision, VideoToolbox,
   ScreenCaptureKit).
 - **pkgconf** (ISC, BSD-4-Clause, BSD-2-Clause, MIT; build-only): kept in build provenance
   archives when building bundled media tools from source.
@@ -73,11 +73,14 @@ Mac app under `Contents/Resources/licenses/` and `Contents/Resources/fonts/`.
 All bundled and built-in catalog fonts are licensed under the **SIL Open Font License 1.1
 (OFL-1.1)**:
 
-- **Plus Jakarta Sans** (SIL OFL-1.1, Copyright 2020 The Plus Jakarta Sans Project Authors): bundled
-  display typeface of the native app; full license text in `crates/kino-ui/fonts/PlusJakartaSans-OFL.txt`.
-- **DM Mono** (SIL OFL-1.1): bundled UI monospace typeface; full license text in
+- **IBM Plex Sans Condensed** (SIL OFL-1.1, Copyright 2017 IBM Corp. with Reserved Font Name
+  "Plex"): interface typeface of the native app, unchanged files; full license text in
+  `crates/kino-ui/fonts/IBMPlexSansCondensed-OFL.txt`.
+- **Plus Jakarta Sans** (SIL OFL-1.1, Copyright 2020 The Plus Jakarta Sans Project Authors): render
+  test font; full license text in `crates/kino-ui/fonts/PlusJakartaSans-OFL.txt`.
+- **DM Mono** (SIL OFL-1.1): render test font; full license text in
   `crates/kino-ui/fonts/DMMono-OFL.txt`.
-- **JetBrains Mono** (SIL OFL-1.1): bundled UI code and timecode typeface; full license text in
+- **JetBrains Mono** (SIL OFL-1.1): bundled code typeface; full license text in
   `crates/kino-ui/fonts/JetBrainsMono-OFL.txt`.
 - **Inter**, **Montserrat**, and **Noto Serif** (SIL OFL-1.1): bundled project fonts; full license
   texts in [assets/fonts/README.md](assets/fonts/README.md), `assets/fonts/OFL.txt`,
@@ -116,8 +119,12 @@ All bundled and built-in catalog fonts are licensed under the **SIL Open Font Li
   each control connects to. Details: [CREDITS.md](crates/kino-ui/assets/agents/CREDITS.md).
 - **Stage Themes** (`assets/stage-themes/`): original procedural kino artwork licensed under
   AGPL-3.0-only.
-- **App icon reflections** (`scripts/icon-art.py`): uses Blender's `studio.exr` (CC0 HDRI by Greg
-  Zaal, Poly Haven).
+- **App icons** (`assets/app-icons/`, made by `scripts/app-icons.py`): original kino artwork over CC0
+  1.0 photos of mannequins and a marble statue, from rawpixel
+  ([3291757](https://www.rawpixel.com/image/3291757), [431911](https://www.rawpixel.com/image/431911),
+  [6030372](https://www.rawpixel.com/image/6030372), [7976512](https://www.rawpixel.com/image/7976512))
+  and Flickr ([7541224272](https://www.flickr.com/photos/29507259@N02/7541224272),
+  [50671128451](https://www.flickr.com/photos/191273461@N04/50671128451)).
 - **Studio tool clips** (`crates/kino-ui/assets/studio/`): made with kino from "Spring" (Blender
   Studio, CC BY 4.0, https://creativecommons.org/licenses/by/4.0/), "Sintel" (Copyright Blender
   Foundation, CC BY 3.0, https://creativecommons.org/licenses/by/3.0/) and a Rive animation

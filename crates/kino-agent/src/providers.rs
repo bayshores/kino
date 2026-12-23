@@ -1079,6 +1079,8 @@ where
     }
 
     // Helper: send a JSON-RPC request and read messages until the matching response arrives.
+    // Every request of the turn goes through here, so a Stop holds for all of them: nothing is sent
+    // after one, and a setup call (anything but the prompt) ends at once instead of waiting.
     #[allow(clippy::too_many_arguments)]
     async fn rpc_call<W2, R2, F2>(
         writer: &mut W2,
@@ -1101,6 +1103,12 @@ where
         R2: AsyncBufRead + Unpin,
         F2: FnMut(ChatStreamEvent),
     {
+        let stopped = || (None, "stopped".to_string());
+        if *cancelled || *cancel_rx.borrow() {
+            *cancelled = true;
+            return Err(stopped());
+        }
+        let setting_up = method != "session/prompt";
         let id = send_request(writer, next_id, method, params)
             .await
             .map_err(|e| (None, e))?;
@@ -1131,6 +1139,9 @@ where
                     if changed.is_ok() && *cancel_rx.borrow() {
                         cancel_sent = true;
                         *cancelled = true;
+                        if setting_up {
+                            return Err(stopped());
+                        }
                         if let Some(sid) = session_for_cancel {
                             let note = json!({
                                 "jsonrpc": "2.0",
@@ -1336,6 +1347,8 @@ where
                 "{label} is not signed in. Run {} in a terminal, then try again.",
                 ProviderKind::Agy.sign_in_command()
             )
+        } else if was_cancelled {
+            acp_stop_reason_message(label, "cancelled")
         } else {
             let trimmed: String = err.1.chars().take(200).collect();
             format!("{label} stopped: {trimmed}")
@@ -1550,6 +1563,7 @@ where
             None,
         )
         .await
+            && !cancelled
         {
             on_event(ChatStreamEvent::Problem {
                 text: format!("{label} did not take the model {model}: {msg}"),
@@ -1582,6 +1596,7 @@ where
             None,
         )
         .await
+            && !cancelled
         {
             on_event(ChatStreamEvent::Problem {
                 text: format!("{label} did not take the effort {effort}: {msg}"),
@@ -2496,6 +2511,60 @@ mod tests {
             e,
             ChatStreamEvent::PermissionRequest { tool_name, allowed: false, .. } if tool_name == "run_shell"
         )));
+    }
+
+    #[tokio::test]
+    async fn stop_while_agy_starts_never_sends_the_prompt() {
+        for stop_at in ["initialize", "session/new", "session/set_model"] {
+            let (mut to_agent, from_client) = tokio::io::duplex(16 * 1024);
+            let (mut to_client, from_agent) = tokio::io::duplex(16 * 1024);
+            let (stop, rx) = watch::channel(false);
+            let agent = tokio::spawn(async move {
+                let mut lines = BufReader::new(from_client).lines();
+                let mut methods = Vec::new();
+                while let Some(line) = lines.next_line().await.unwrap() {
+                    let req: Value = serde_json::from_str(&line).unwrap();
+                    let method = req["method"].as_str().unwrap().to_string();
+                    if method == stop_at {
+                        // The person presses Stop while this call still waits for its answer.
+                        stop.send(true).unwrap();
+                        tokio::time::sleep(Duration::from_millis(30)).await;
+                    }
+                    methods.push(method);
+                    let answer = json!({"id": req["id"],
+                        "result": {"sessionId": "s", "stopReason": "end_turn"}});
+                    let _ = to_client.write_all(format!("{answer}\n").as_bytes()).await;
+                }
+                methods
+            });
+            let mut cfg = test_config(ProviderKind::Agy, Path::new("/tmp/kino-acp-test"));
+            cfg.model = Some("gemini".to_string());
+            let mut reader = BufReader::new(from_agent);
+            let mut events = Vec::new();
+            let mut none = mpsc::unbounded_channel().1;
+            let turn = run_acp_turn_over_io(
+                &mut to_agent,
+                &mut reader,
+                &cfg,
+                "Build intro",
+                |event| events.push(event),
+                rx,
+                &mut none,
+            );
+            let result = tokio::time::timeout(Duration::from_secs(5), turn).await;
+            let result = result.expect("the turn ended");
+            drop(to_agent);
+            let methods = agent.await.unwrap();
+            assert_eq!(methods.last().map(String::as_str), Some(stop_at));
+            assert_eq!((result.ok, result.cancelled), (false, true), "{stop_at}");
+            assert_eq!(result.error.as_deref(), Some("Antigravity stopped."));
+            assert!(
+                !events
+                    .iter()
+                    .any(|e| matches!(e, ChatStreamEvent::Problem { .. })),
+                "{events:?}"
+            );
+        }
     }
 
     /// One in-memory `agy acp` that works on its first prompt until a note arrives. `refuses`:

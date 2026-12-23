@@ -7,7 +7,7 @@
 //! - Embedded RGBA PNG assets (`data:image/png;base64,...`) with DPI sizing & deduplication
 //! - Visibility hold keyframes and conservative composition bounds
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
@@ -25,9 +25,7 @@ use kino_geom::shapes::{
     EllipseSpec, RectangleSpec, StarSpec, ellipse_contours, rectangle_contours,
     resolved_corner_radii, star_contours,
 };
-use kino_schema::{
-    Document, FillRule, GradientType, LayerType, MaskMode, Paint, Shadow, StrokeAlign,
-};
+use kino_schema::{Document, FillRule, GradientType, LayerType, MaskMode, Paint, Shadow};
 use kino_text::{FontRegistry, OutlineContour};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -105,15 +103,6 @@ pub struct LottieExportResult {
     pub fps: f64,
     pub frame_count: usize,
     pub warnings: Vec<LottieWarning>,
-}
-
-/// Conservative axis-aligned bounds of a Lottie composition across sampled frames.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct CompositionBounds {
-    pub x: f64,
-    pub y: f64,
-    pub width: f64,
-    pub height: f64,
 }
 
 #[inline]
@@ -870,18 +859,6 @@ fn stroke_items(
 // Native Effects: Drop Shadow (`ty: 25`) & Gaussian Blur (`ty: 29`)
 // ============================================================================
 
-/// Extra padding (px) needed around a node for its blur and drop shadow.
-pub fn effect_padding(blur: f64, shadow: Option<&Shadow>) -> f64 {
-    let b = finite(blur, 0.0).max(0.0);
-    let s = match shadow {
-        Some(sh) if shadow_alpha(&sh.color) > 0.0 => {
-            finite(sh.x, 0.0).hypot(finite(sh.y, 0.0)) + 2.0 * finite(sh.blur, 0.0).max(0.0)
-        }
-        _ => 0.0,
-    };
-    b + s
-}
-
 /// Sampled Lottie Drop Shadow effect tracks.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LottieShadowTracks {
@@ -1349,80 +1326,6 @@ fn node_local_bounds(node: &RenderNode) -> BoundingBox {
             path_bounds(d).unwrap_or(BoundingBox::new(0.0, 0.0, w, h))
         }
         _ => BoundingBox::new(0.0, 0.0, w, h),
-    }
-}
-
-/// Measure conservative local-space composition bounds across sampled `RenderTree` frames.
-pub fn composition_bounds(frames: &[Vec<RenderNode>]) -> CompositionBounds {
-    let (mut min_x, mut min_y) = (f64::INFINITY, f64::INFINITY);
-    let (mut max_x, mut max_y) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
-
-    fn visit(
-        nodes: &[RenderNode],
-        around: Affine2D,
-        min_x: &mut f64,
-        min_y: &mut f64,
-        max_x: &mut f64,
-        max_y: &mut f64,
-    ) {
-        for node in nodes {
-            if !node.visible {
-                continue;
-            }
-            let local = node_local_bounds(node);
-            let stroke_factor = match node.stroke_align {
-                StrokeAlign::Inside => 0.0,
-                StrokeAlign::Outside => 10.0,
-                StrokeAlign::Center => 5.0,
-            };
-            let outset = finite(node.stroke_width, 0.0).max(0.0) * stroke_factor
-                + effect_padding(node.blur, node.shadow.as_ref());
-            let left = local.x - outset;
-            let top = local.y - outset;
-            let right = local.x + local.width + outset;
-            let bottom = local.y + local.height + outset;
-            let world = around.multiply(node.transform.world_matrix);
-            let [a, b, c, d, e, f] = world.0;
-            for [x, y] in [[left, top], [right, top], [right, bottom], [left, bottom]] {
-                let tx = a * x + c * y + e;
-                let ty = b * x + d * y + f;
-                if tx.is_finite() && ty.is_finite() {
-                    *min_x = min_x.min(tx);
-                    *min_y = min_y.min(ty);
-                    *max_x = max_x.max(tx);
-                    *max_y = max_y.max(ty);
-                }
-            }
-            // What is in a nested scene with a camera is laid out in that scene.
-            let around = if node.lens.is_some() { world } else { around };
-            visit(&node.children, around, min_x, min_y, max_x, max_y);
-        }
-    }
-
-    for frame_nodes in frames {
-        visit(
-            frame_nodes,
-            Affine2D::IDENTITY,
-            &mut min_x,
-            &mut min_y,
-            &mut max_x,
-            &mut max_y,
-        );
-    }
-    if !min_x.is_finite() {
-        CompositionBounds {
-            x: 0.0,
-            y: 0.0,
-            width: 0.0,
-            height: 0.0,
-        }
-    } else {
-        CompositionBounds {
-            x: round6(min_x),
-            y: round6(min_y),
-            width: round6((max_x - min_x).max(0.0)),
-            height: round6((max_y - min_y).max(0.0)),
-        }
     }
 }
 
@@ -2122,27 +2025,11 @@ fn attach_common_fields(
     }
 }
 
-/// Inspect a serialized Lottie JSON value and extract key stats (`BTreeMap`) for verification.
-pub fn summarize_lottie(animation: &Value) -> BTreeMap<String, usize> {
-    let mut map = BTreeMap::new();
-    let layers = animation
-        .get("layers")
-        .and_then(Value::as_array)
-        .map(Vec::len)
-        .unwrap_or(0);
-    let assets = animation
-        .get("assets")
-        .and_then(Value::as_array)
-        .map(Vec::len)
-        .unwrap_or(0);
-    map.insert("layers".to_string(), layers);
-    map.insert("assets".to_string(), assets);
-    map
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
+
     use kino_schema::{
         Gradient, GradientStop, GradientType, LayerType, Paint, Shadow, create_document,
         create_layer,

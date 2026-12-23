@@ -2,7 +2,7 @@
 //! with and without music, with a song shape, a pace, a voice-over, a deck, short and long
 //! clips, framing/burned marks, burned text, face parts, cue shows, and reference pace.
 
-use kino_blocks::footage_plan::{plan_edit, ref_pace::default_pace};
+use kino_blocks::footage_plan::plan_edit;
 use kino_parity::{assert_json_approx_eq, read_fixture_json_gz};
 use serde_json::{Value, json};
 
@@ -186,20 +186,6 @@ fn cases() -> Vec<Value> {
                "frame": {"width": 1080, "height": 1920}, "treatment": "story", "seed": 6}),
         // No usable moment: the original's error.
         json!({"clips": [], "frame": frame(), "treatment": "story"}),
-    ]
-}
-
-fn paces() -> Vec<Value> {
-    let refs = json!([
-        {"id": "r1", "numbers": {"cuts": [0.9, 1.8, 2.4, 4.0, 4.7, 6.1], "seconds": 8, "longest": {"seconds": 2.1}}, "bpm": 128},
-        {"id": "r2", "numbers": {"median": 1.4, "longest": {"seconds": 9.5}}},
-        {"id": "r3", "numbers": {"median": 0}},
-    ]);
-    vec![
-        json!([refs, 0.5]),
-        json!([refs, null]),
-        json!([[], 0.47]),
-        json!([[], null]),
     ]
 }
 
@@ -1232,7 +1218,6 @@ fn cue_shows_match_the_original() {
 #[test]
 fn footage_plans_match_the_original() {
     let plans = cases();
-    let paces = paces();
     let fixture = read_fixture_json_gz("footage_plan_parity.json.gz");
     let js = &fixture["plans_and_paces"];
     for (index, input) in plans.iter().enumerate() {
@@ -1305,15 +1290,4 @@ fn footage_plans_match_the_original() {
             && !kind_of("plain").is_empty(),
         "{tall:#}"
     );
-    for (index, case) in paces.iter().enumerate() {
-        let beat = case[1].as_f64();
-        let native = default_pace(&case[0], beat).to_value();
-        assert_json_approx_eq(
-            &native,
-            &js["paces"][index],
-            1e-9,
-            &format!("pace[{index}]"),
-        )
-        .unwrap();
-    }
 }

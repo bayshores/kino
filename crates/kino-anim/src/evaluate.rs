@@ -24,11 +24,11 @@ use kino_geom::prng::{Mulberry32, behavior_hash_u32};
 use kino_geom::surface::lay_on_surface;
 use kino_geom::tilt::{DEFAULT_PERSPECTIVE, TiltState};
 use kino_schema::{
-    Animation, AnimationFillMode, AnimationKey, BoxStyleKind, CameraSpec, EasingSpec,
-    EffectAnimation, KeepStill, Layer, LayerType, MAX_TIME, MaskMode, Paint, ResizeAnchor,
-    ScatterSpec, Scene, SceneFinish, ShadowChannel, StandSpec, TextLoop, TextResize,
-    TextStyleRange, TextUnit, TextUnitOrder, TimedAnimation, VARIABLE_FONT_AXIS_CHANNELS,
-    create_layer_with_id, variable_font_axis_bounds, variable_font_axis_tag,
+    Animation, AnimationFillMode, AnimationKey, BoxStyleKind, CameraSpec, EasingSpec, Layer,
+    LayerType, MAX_TIME, MaskMode, Paint, ResizeAnchor, ScatterSpec, Scene, SceneFinish,
+    ShadowChannel, StandSpec, TextLoop, TextResize, TextStyleRange, TextUnit, TextUnitOrder,
+    TimedAnimation, VARIABLE_FONT_AXIS_CHANNELS, create_layer_with_id, variable_font_axis_bounds,
+    variable_font_axis_tag,
 };
 use kino_text::{
     FontRegistry, RangeMode, RangeShape, SweepValue, TextRangeSelector, interpolate_axes,
@@ -53,6 +53,8 @@ pub const MAX_ANIMATION_GROUP_DEPTH: usize = 8;
 pub const VISIBILITY_TIME_TOLERANCE: f64 = 1e-3;
 /// Where an evaluated layer says which step its stepped moves are on.
 pub(crate) const STEPS_AT: &str = "_stepsAt";
+/// The key in `RenderNode::extra` of a root layer that lies over the scene finish and the bars.
+pub const OVER_FINISH: &str = "_overFinish";
 /// Low-pass filter constants.
 pub const LOWPASS_MIN: f64 = 20.0;
 pub const LOWPASS_OPEN: f64 = 20_000.0;
@@ -1137,7 +1139,7 @@ fn order_position(anim: &TimedAnimation, index: usize, units: usize) -> f64 {
 
 /// Delay before one text unit.
 pub fn unit_delay(anim: &TimedAnimation, index: usize, count: usize) -> f64 {
-    if anim.range.is_some() {
+    if has_text_range(anim.range.as_ref()) {
         return 0.0;
     }
     if let Some(delays) = &anim.delays
@@ -1173,7 +1175,7 @@ pub fn unit_delay(anim: &TimedAnimation, index: usize, count: usize) -> f64 {
 
 /// Maximum delay before the last unit.
 pub fn total_unit_delay(anim: &TimedAnimation, count: usize) -> f64 {
-    if anim.range.is_some() {
+    if has_text_range(anim.range.as_ref()) {
         return 0.0;
     }
     let units = count.max(1);
@@ -1251,13 +1253,19 @@ fn parse_sweep(v: Option<&Value>, fallback: f64) -> SweepValue {
     }
 }
 
-fn parse_range_selectors(raw: &Value) -> Vec<TextRangeSelector> {
+/// The names a `range` may be, each a ready-made selector.
+pub const RANGE_PRESETS: [&str; 4] = ["typewriter", "center-out", "random", "wave"];
+
+/// Reads a `range`: a preset name, an object, or a list of them. The only reader, for
+/// animations and text effects alike. An item that is neither an object nor a preset is no
+/// range, and neither is an object that only misspells a preset: the text plays without one.
+pub(crate) fn parse_range_selectors(raw: &Value) -> Vec<TextRangeSelector> {
     let list: Vec<&Value> = match raw {
         Value::Array(a) => a.iter().collect(),
         other => vec![other],
     };
     list.into_iter()
-        .map(|item| {
+        .filter_map(|item| {
             let mut sel = TextRangeSelector::default();
             let obj = item.as_object();
             let preset_name = item
@@ -1291,8 +1299,15 @@ fn parse_range_selectors(raw: &Value) -> Vec<TextRangeSelector> {
                         sel.end = Some(SweepValue::Fixed(0.35));
                         sel.offset = Some(SweepValue::Sweep([-0.35, 1.0]));
                     }
-                    _ => {}
+                    _ if obj.is_some_and(|m| {
+                        ["shape", "start", "end", "offset"]
+                            .iter()
+                            .any(|k| m.contains_key(*k))
+                    }) => {}
+                    _ => return None,
                 }
+            } else if obj.is_none() {
+                return None;
             }
             if let Some(m) = obj {
                 if let Some(s) = m.get("shape").and_then(|v| v.as_str()) {
@@ -1354,9 +1369,14 @@ fn parse_range_selectors(raw: &Value) -> Vec<TextRangeSelector> {
                     sel.correlation = Some(v);
                 }
             }
-            sel
+            Some(sel)
         })
         .collect()
+}
+
+/// Whether a `range` times the text units. A misspelled one does not, so the stagger stays.
+pub fn has_text_range(range: Option<&Value>) -> bool {
+    range.is_some_and(|raw| !parse_range_selectors(raw).is_empty())
 }
 
 /// Evaluates text range selector progress for unit `index` of `count`.
@@ -2701,7 +2721,7 @@ fn apply_operations(
                 .unwrap_or(Value::Null);
             let mut next_val = if let (Some(sp), None, Some(fv), Some(tv)) =
                 (spring_spec, &step, from_val.as_f64(), to_val.as_f64())
-                && anim.range.is_none()
+                && !has_text_range(anim.range.as_ref())
                 && anim.discrete.is_none()
             {
                 let v_in =
@@ -3863,211 +3883,64 @@ pub fn letterbox_bar(width: f64, height: f64, ratio: Option<f64>) -> f64 {
     }
 }
 
-fn finish_fx(id: &str, effect: &str, to: BTreeMap<String, Value>, duration: f64) -> Animation {
-    Animation::Effect(EffectAnimation {
-        id: format!("kino-finish-{id}-fx"),
-        name: format!("Finish {effect}"),
-        effect: effect.to_string(),
-        start: 0.0,
-        duration,
-        easing: EasingSpec::Named("linear".to_string()),
-        intensity: None,
-        from: None,
-        to,
-        code: None,
-        inputs: BTreeMap::new(),
-        data: BTreeMap::new(),
-        models: BTreeMap::new(),
-        keep_still: Some(KeepStill::Both),
-        behavior: None,
-        peak: None,
-        return_duration: None,
-        enabled: None,
-        extra: BTreeMap::new(),
-    })
+/// Whether the scene has a finish or bars that change the picture.
+fn finish_shows(scene: &Scene) -> bool {
+    let finish = scene.finish.as_ref().is_some_and(|finish| {
+        // Every field by name: a new one does not compile until it is counted here.
+        let SceneFinish {
+            grain,
+            black_lift,
+            halation,
+            vignette,
+            soften,
+            haze,
+            extra,
+        } = finish;
+        let bloom = extra.get("bloom").and_then(Value::as_f64);
+        [grain, black_lift, halation, vignette, soften, haze, &bloom]
+            .into_iter()
+            .flatten()
+            .any(|&amount| amount > 0.0)
+    });
+    finish || letterbox_bar(scene.width, scene.height, scene.letterbox) > 0.0
 }
 
-fn finish_plate(part: &str, scene: &Scene) -> Layer {
-    let mut layer = create_layer_with_id(LayerType::Rectangle, format!("kino-finish-{part}"));
-    layer.name = format!("Finish {part}");
-    layer.x = 0.0;
-    layer.y = 0.0;
-    layer.width = scene.width;
-    layer.height = scene.height;
-    layer.radius = 0.0;
-    layer.locked = true;
-    layer
-}
-
-/// Generates synthetic finish and letterbox overlay layers bottom-to-top.
-pub fn scene_finish_layers(scene: &Scene) -> Vec<Layer> {
-    let duration = if scene.duration.is_finite() && scene.duration > 0.0 {
-        scene.duration
-    } else {
-        1.0
-    };
-    let mut layers = Vec::new();
-    if let Some(finish) = &scene.finish {
-        if let Some(soften) = finish.soften.filter(|&v| v > 0.0) {
-            let mut l = finish_plate("soften", scene);
-            l.fill_enabled = false;
-            l.blend_mode = "lighten".to_string();
-            l.opacity = (soften * 1.6).clamp(0.0, 1.0);
-            l.background_blur = Some(kino_schema::BackgroundBlur {
-                enabled: true,
-                radius: (scene.height * 0.006).round().clamp(1.0, 100.0),
-                blend: 100.0,
-            });
-            layers.push(l);
-        }
-        if let Some(haze) = finish.haze.filter(|&v| v > 0.0) {
-            let mut l = finish_plate("haze", scene);
-            l.fill_enabled = false;
-            l.blend_mode = "screen".to_string();
-            l.opacity = haze.clamp(0.0, 1.0);
-            l.background_blur = Some(kino_schema::BackgroundBlur {
-                enabled: true,
-                radius: (scene.height * 0.03).round().clamp(2.0, 100.0),
-                blend: 100.0,
-            });
-            l.animations = vec![
-                finish_fx(
-                    "haze-curve",
-                    "curves",
-                    BTreeMap::from([(
-                        "master".to_string(),
-                        json!([[0.0, 0.05], [0.45, 0.12], [1.0, 0.62]]),
-                    )]),
-                    duration,
-                ),
-                finish_fx(
-                    "haze-tint",
-                    "color-wheels",
-                    BTreeMap::from([
-                        ("gainBlue".to_string(), json!(-0.12)),
-                        ("gainGreen".to_string(), json!(-0.04)),
-                    ]),
-                    duration,
-                ),
-            ];
-            layers.push(l);
-        }
-        if let Some(lift) = finish.black_lift.filter(|&v| v > 0.0) {
-            let byte = (lift.clamp(0.0, 1.0) * 255.0).round() as u8;
-            let mut l = finish_plate("lift", scene);
-            l.fill = Paint::Solid(format!("#{byte:02X}{byte:02X}{byte:02X}"));
-            l.blend_mode = "screen".to_string();
-            layers.push(l);
-        }
-        if let Some(halation) = finish.halation.filter(|&v| v > 0.0) {
-            let radius = (scene.height * 0.012).round().clamp(2.0, 100.0);
-            let mut l = finish_plate("halation", scene);
-            l.fill_enabled = false;
-            l.blend_mode = "screen".to_string();
-            l.opacity = (halation * 2.0).clamp(0.0, 1.0);
-            l.background_blur = Some(kino_schema::BackgroundBlur {
-                enabled: true,
-                radius,
-                blend: 100.0,
-            });
-            l.animations = vec![
-                finish_fx(
-                    "halation-curve",
-                    "curves",
-                    BTreeMap::from([(
-                        "master".to_string(),
-                        json!([[0.0, 0.0], [0.55, 0.0], [1.0, 1.0]]),
-                    )]),
-                    duration,
-                ),
-                finish_fx(
-                    "halation-tint",
-                    "color-wheels",
-                    BTreeMap::from([
-                        ("gainGreen".to_string(), json!(-0.55)),
-                        ("gainBlue".to_string(), json!(-0.85)),
-                    ]),
-                    duration,
-                ),
-            ];
-            layers.push(l);
-        }
-        if let Some(vignette) = finish.vignette.filter(|&v| v > 0.0) {
-            let mut l = finish_plate("vignette", scene);
-            l.fill = Paint::Solid("#FFFFFF".to_string());
-            l.blend_mode = "multiply".to_string();
-            l.animations = vec![finish_fx(
-                "vignette",
-                "vignette",
-                BTreeMap::from([
-                    ("amount".to_string(), json!(vignette)),
-                    ("midpoint".to_string(), json!(0.45)),
-                    ("feather".to_string(), json!(0.7)),
-                    ("color".to_string(), json!("#000000")),
-                ]),
-                duration,
-            )];
-            layers.push(l);
-        }
-        if let Some(grain) = finish.grain.filter(|&v| v > 0.0) {
-            let mut l = finish_plate("grain", scene);
-            l.fill = Paint::Solid("#808080".to_string());
-            l.blend_mode = "hard-light".to_string();
-            l.animations = vec![finish_fx(
-                "grain",
-                "grain",
-                BTreeMap::from([
-                    ("amount".to_string(), json!(grain)),
-                    (
-                        "size".to_string(),
-                        json!((1.5 * scene.height / 1080.0).clamp(0.5, 8.0)),
-                    ),
-                    ("monochrome".to_string(), json!(true)),
-                    ("animated".to_string(), json!(true)),
-                ]),
-                duration,
-            )];
-            layers.push(l);
-        }
-    }
-    let bar = letterbox_bar(scene.width, scene.height, scene.letterbox);
-    if bar > 0.0 {
-        let mut top = finish_plate("bar-top", scene);
-        top.height = bar;
-        top.fill = Paint::Solid("#000000".to_string());
-        layers.push(top);
-
-        let mut bottom = finish_plate("bar-bottom", scene);
-        bottom.y = scene.height - bar;
-        bottom.height = bar;
-        bottom.fill = Paint::Solid("#000000".to_string());
-        layers.push(bottom);
-    }
-    layers
-}
-
-/// Returns `scene` with finish/letterbox plates inserted and `aboveLetterbox` root layers lifted.
+/// Moves `aboveLetterbox` root layers to the top of `scene` and marks them with `OVER_FINISH`.
+///
+/// The finish and the bars are not layers: the renderer alone draws them, from
+/// `RenderTree::finish` and `RenderTree::letterbox_bar_px`, before the first marked layer.
 pub fn with_scene_finish(scene: &Scene) -> Scene {
-    if scene.finish.is_none() && scene.letterbox.is_none() {
-        return scene.clone();
-    }
-    let added = scene_finish_layers(scene);
-    if added.is_empty() {
-        return scene.clone();
-    }
-    let mut rest = Vec::with_capacity(scene.layers.len());
-    let mut lifted = Vec::new();
-    for layer in &scene.layers {
-        if layer.above_letterbox == Some(true) && layer.parent_id.is_none() && !layer.is_mask {
-            lifted.push(layer.clone());
-        } else {
-            rest.push(layer.clone());
-        }
-    }
-    rest.extend(added);
-    rest.extend(lifted);
     let mut out = scene.clone();
-    out.layers = rest;
+    if !finish_shows(scene) {
+        return out;
+    }
+    let mut lifted = Vec::new();
+    out.layers.clear();
+    // A mask goes where the layer it cuts goes, which is the next root layer that shows.
+    let mut masks = Vec::new();
+    for layer in &scene.layers {
+        let root = layer.parent_id.is_none();
+        if root && layer.is_mask && layer.visible {
+            masks.push(layer.clone());
+            continue;
+        }
+        let lift = root && !layer.is_mask && layer.above_letterbox == Some(true);
+        let mut layer = layer.clone();
+        if lift {
+            layer.extra.insert(OVER_FINISH.to_string(), json!(true));
+        }
+        let to = if lift { &mut lifted } else { &mut out.layers };
+        if root && layer.visible {
+            to.append(&mut masks);
+        }
+        to.push(layer);
+    }
+    // One with nothing left to cut stays out of the picture.
+    for mut mask in masks {
+        mask.visible = false;
+        out.layers.push(mask);
+    }
+    out.layers.append(&mut lifted);
     out
 }
 
@@ -4592,10 +4465,4 @@ pub fn stagger_plan(
         places: Some(if delay == 0.0 { 1 } else { last_slot + 1 }),
         item_count: items.len(),
     }
-}
-
-/// Ensures `SceneFinish` import is utilized cleanly.
-pub fn has_scene_finish(scene: &Scene) -> bool {
-    let _: Option<&SceneFinish> = scene.finish.as_ref();
-    scene.finish.is_some() || scene.letterbox.is_some()
 }

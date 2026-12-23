@@ -271,16 +271,11 @@ fn options(op: &Value, scale: f64) -> Result<TraceOptions, String> {
         Some(Some("outline")) => options.outline = true,
         _ => return Err("as is \"fill\" or \"outline\".".into()),
     }
-    let hex = |s: &str| -> Option<[u8; 3]> {
-        let raw = s.strip_prefix('#').filter(|r| r.len() == 6)?;
-        let byte = |i: usize| u8::from_str_radix(&raw[i..i + 2], 16).ok();
-        Some([byte(0)?, byte(2)?, byte(4)?])
-    };
     options.background = match op.get("background").map(|v| v.as_str()) {
         None | Some(Some("auto")) => TraceBackground::Auto,
         Some(Some("none")) => TraceBackground::None,
-        Some(Some(color)) if hex(color).is_some() => {
-            TraceBackground::Color(hex(color).unwrap_or_default())
+        Some(Some(color)) if crate::cutout_op::is_hex(color) => {
+            TraceBackground::Color(crate::cutout_op::hex_color(color))
         }
         _ => {
             return Err("background is \"auto\" (the color on most of the region's border), \"none\" (keep every color) or \"#rrggbb\".".into());
@@ -403,4 +398,23 @@ pub async fn apply(media_root: &Path, doc: &Document, op: &Value) -> Result<Reac
         document: next,
         notes,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_background_may_be_a_three_digit_color() {
+        let background = |color: &str| {
+            let op = serde_json::json!({ "op": "trace_image", "background": color });
+            options(&op, 1.0).map(|options| match options.background {
+                TraceBackground::Color(rgb) => Some(rgb),
+                _ => None,
+            })
+        };
+        assert_eq!(background("#f80"), Ok(Some([255, 136, 0])));
+        assert_eq!(background("#ff8800"), Ok(Some([255, 136, 0])));
+        assert!(background("#ff880").is_err());
+    }
 }

@@ -179,6 +179,9 @@ chmod 755 "${MACOS_DIR}/kino"
 cp "${ICON_SRC}" "${RESOURCES_DIR}/kino-icon.icns"
 # The PNG the Claude Desktop extension carries (Settings, Agents, Claude Desktop, Extension).
 cp "${REPO_ROOT}/assets/kino-icon.png" "${RESOURCES_DIR}/kino-icon.png"
+# The icons to pick from in Settings, App icon.
+mkdir -p "${RESOURCES_DIR}/app-icons"
+cp "${REPO_ROOT}"/assets/app-icons/*.webp "${RESOURCES_DIR}/app-icons/"
 
 if [[ -d "${FONTS_SRC}" ]]; then
   mkdir -p "${RESOURCES_DIR}/fonts"
@@ -292,8 +295,10 @@ if [[ "${SKIP_SCRIPT_HOST}" -eq 0 ]]; then
   fi
 fi
 
-# Bundle the 5 macOS Swift helpers: reuse prebuilt only if newer than Swift source, else compile via swiftc
-for helper in kino-recorder kino-cutout kino-measure kino-frames kino-voice; do
+# Bundle the other macOS Swift helpers: reuse prebuilt only if newer than Swift source, else compile via swiftc
+for helper in kino-recorder kino-cutout kino-measure kino-frames kino-voice kino-browser; do
+  HELPER_MIN_OS="13.0"
+  [[ "${helper}" == "kino-browser" ]] && HELPER_MIN_OS="14.0"
   HELPER_SRC="${REPO_ROOT}/crates/kino-platform/swift/${helper}.swift"
   HELPER_DST="${HELPERS_DIR}/${helper}"
   PREBUILT_HELPER=""
@@ -311,9 +316,9 @@ for helper in kino-recorder kino-cutout kino-measure kino-frames kino-voice; do
     cp "${PREBUILT_HELPER}" "${HELPER_DST}"
     chmod 755 "${HELPER_DST}"
   elif [[ -f "${HELPER_SRC}" ]] && command -v xcrun >/dev/null 2>&1 && xcrun --find swiftc >/dev/null 2>&1; then
-    echo "==> Compiling ${helper} (${HOST_ARCH}-apple-macos13.0, ${SWIFT_OPT})..."
+    echo "==> Compiling ${helper} (${HOST_ARCH}-apple-macos${HELPER_MIN_OS}, ${SWIFT_OPT})..."
     xcrun swiftc "${SWIFT_OPT}" \
-      -target "${HOST_ARCH}-apple-macos13.0" \
+      -target "${HOST_ARCH}-apple-macos${HELPER_MIN_OS}" \
       -o "${HELPER_DST}" \
       "${HELPER_SRC}"
     chmod 755 "${HELPER_DST}"
@@ -325,6 +330,30 @@ for helper in kino-recorder kino-cutout kino-measure kino-frames kino-voice; do
     ln -sf "../../Helpers/${helper}" "${RES_BIN_DIR}/${helper}"
   fi
 done
+
+# The Dock plug-in that keeps the picked app icon in the Dock while kino is closed.
+if command -v xcrun >/dev/null 2>&1 && xcrun --find swiftc >/dev/null 2>&1; then
+  DOCK_PLUGIN="${CONTENTS_DIR}/PlugIns/kino-dock-tile.docktileplugin"
+  DOCK_PLIST="${DOCK_PLUGIN}/Contents/Info.plist"
+  mkdir -p "${DOCK_PLUGIN}/Contents/MacOS"
+  echo "==> Compiling kino-dock-tile (${HOST_ARCH}-apple-macos14.0, ${SWIFT_OPT})..."
+  xcrun swiftc "${SWIFT_OPT}" \
+    -target "${HOST_ARCH}-apple-macos14.0" \
+    -parse-as-library -emit-library -Xlinker -bundle -module-name KinoDockTilePlugIn \
+    -o "${DOCK_PLUGIN}/Contents/MacOS/kino-dock-tile" \
+    "${REPO_ROOT}/crates/kino-platform/swift/kino-dock-tile.swift"
+  APP_ID="$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "${CONTENTS_DIR}/Info.plist")"
+  plutil -create xml1 "${DOCK_PLIST}"
+  plutil -insert CFBundleIdentifier -string "${APP_ID}.dock-tile" "${DOCK_PLIST}"
+  plutil -insert CFBundleExecutable -string "kino-dock-tile" "${DOCK_PLIST}"
+  plutil -insert CFBundleName -string "kino-dock-tile" "${DOCK_PLIST}"
+  plutil -insert CFBundlePackageType -string "BNDL" "${DOCK_PLIST}"
+  plutil -insert CFBundleShortVersionString -string "${BUNDLE_VERSION}" "${DOCK_PLIST}"
+  plutil -insert CFBundleVersion -string "${BUNDLE_VERSION}" "${DOCK_PLIST}"
+  plutil -insert NSPrincipalClass -string "KinoDockTile" "${DOCK_PLIST}"
+else
+  echo "warning: swiftc unavailable; the picked app icon will not show while kino is closed" >&2
+fi
 
 # 5. Optional FFmpeg, FFprobe, and Gifski bundling (--bundle-ffmpeg) + ONNX Runtime dylib
 verify_system_only_dylibs() {
@@ -490,6 +519,9 @@ for helper_file in "${HELPERS_DIR}"/*; do
   if [[ -f "${helper_file}" && ! -L "${helper_file}" ]]; then
     sign_item "${helper_file}"
   fi
+done
+for plugin in "${CONTENTS_DIR}/PlugIns"/*; do
+  sign_item "${plugin}"
 done
 shopt -u nullglob
 sign_item "${OUT_PATH}" --deep

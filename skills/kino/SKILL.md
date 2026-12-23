@@ -52,7 +52,7 @@ Build footage-led videos cleanly on the first pass with zero gate-retry loops. E
 | `library` | `inspire` (`RefDna`, shorts, YouTube SFX), `op` (fields), `fonts`, `moves`, `blocks`, `soundtrack`, `footage`, `guide`. |
 | `history` | Turns and revisions; `{action:"revert", turn:"T3"}` undoes one turn cleanly. |
 | `notes` | `brief`, `try` (`auto:true` sketches / `kind:"sound"` auditions), `set_plan`, `checkpoint`, `reply`, `ask`, `needs`. |
-| `project` | `create`, `open`, `import` (clips, audio, fonts), `share`, `record`, `manage`. |
+| `project` | `create`, `open`, `import` (clips, audio, fonts), `share`, `record` (the screen, or a web page kino films by itself), `manage`. |
 
 ## Rules
 
@@ -70,7 +70,7 @@ Build footage-led videos cleanly on the first pass with zero gate-retry loops. E
 - **Inline motion & beat lock**: `add_layer` takes inline animations (`animations:[{preset:"preset-fade", start, duration}]`; `"mode":"out"` exits); beat-cued moves default to `Align::Land`.
 - **Refused edits save nothing**: Send the receipt's `next:` call or `edit {retry:"E2", fix:{"3":{"easing":"smooth"}, "7":null}}`.
 - **Stops & checkpoints**: Honor the person's `Settings -> Stops` (`board`, `rough`, `color`, `sound`). Pause with `notes {action:"checkpoint", id:"<kind>"}`, tell them in one line, and call `notes {action:"wait", id:"C1"}`. Only when your task says nobody can answer, `notes answer` with that line as `words` and `read_as:"no_person"` goes on: the stop then reads "not seen by a person", never approved, and your last message says so ([stops](references/stops.md)). Never dodge checkpoints with `quality:"draft"` (drafts are capped to half-size previews and must not be delivered as finished).
-- **Approvals & holds**: `{status:"awaiting_approval", id:"Q1"}`: tell the person; chat approval goes in `notes answer`. `{held:true}`: wait for hold release.
+- **Approvals & holds**: `{status:"awaiting_approval", id:"Q1"}`: tell the person; chat approval goes in `notes answer`. `{held:true}`: wait for hold release. In Auto mode (only the person switches it) long finals, large imports, scene deletes and stops go on by themselves: say "allowed by Auto mode", never "approved" ([dashboard](references/dashboard.md)).
 - **In-app questions**: `{status:"waiting_for_you", id:"C1"}`: the person answers in the kino app; tell them in one line, then `notes {action:"wait", id:"C1"}`.
 - **Render queue & timeouts**: `render {action:"queue"}` lists jobs (it never starts a duplicate). If `render {action:"start", wait:true}` returns `stillRunning`, call `render {action:"wait", job:"<id>"}` instead of restarting.
 
@@ -87,7 +87,7 @@ Build footage-led videos cleanly on the first pass with zero gate-retry loops. E
 - [fields](references/fields.md): every `edit` op and field; [edits](references/edits.md): refusals and fonts.
 - [inspire](references/inspire.md): `RefDna` extraction, slop vetting, `look versus`, and 1-call transfer ops.
 - [building-blocks](references/building-blocks.md): `compose`, recipes, formats; [moves](references/moves.md): optical transitions and moves.
-- [media](references/media.md): imports, cuts, speed, B-roll; [match-cuts](references/match-cuts.md): one shot carrying into the next; [framing](references/framing.md): crops; [screens](references/screens.md): UI; [recording](references/recording.md): sync.
+- [media](references/media.md): imports, cuts, speed, B-roll; [match-cuts](references/match-cuts.md): one shot carrying into the next; [framing](references/framing.md): crops; [screens](references/screens.md): UI; [recording](references/recording.md): record the screen, film the person's app from its address, sync.
 - [sound-code](references/sound-code.md): `make_sound`, a sound you write as code that follows the picture. [sound](references/sound.md): DSP rack, ducking, voiceover; [library](references/sound-library.md): SFX, music; [lines](references/lines.md); [lip-sync](references/lip-sync.md): a drawn character's mouth to a voice; [captions-beats-sequences](references/captions-beats-sequences.md).
 - [programs](references/programs.md), [programs-3d](references/programs-3d.md), [programs-more](references/programs-more.md), [programs-examples](references/programs-examples.md), [data-lists](references/data-lists.md) (one table of events for picture and sound, code several programs share), [inside-a-shot](references/inside-a-shot.md) (relight a shot, stand words in it, fly through a photo), [places](references/places.md) (floors and walls you draw, figures standing in them, `fly_to` a screen and on into its scene, `shoot` it from spots kino finds), [bent-time](references/bent-time.md) (freeze, slow or replay a whole scene while its cameras go on), [drawn-places](references/drawn-places.md) (one program makes a solid place the camera flies through), [models](references/models.md) (a .glb as a solid or as dots): write your own effects, simulations, liquids, particles, 3D letters, surfaces and transitions in WGSL; try 2 to 24 on one layer (`look {mode:"variants", layer, programs}`) and pick one.
 - [color](references/color.md): linear-HDR, Oklab grades; [cutout](references/cutout.md): cut-outs, track, pin; [tilt](references/tilt.md): 3D; [behaviors](references/behaviors.md).

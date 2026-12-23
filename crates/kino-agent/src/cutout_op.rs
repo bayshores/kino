@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 
 use kino_ops::{OperationContext, UploadedMediaRecord, apply_operations, duplicate_layers};
 use kino_render_gpu::ffmpeg_pipe::FRAME_RATE_TAG;
+use kino_schema::color::hex_rgba;
 use kino_schema::{Animation, Document, Layer, VisibilityAnimation};
 use rayon::prelude::*;
 use serde_json::{Map, Value, json};
@@ -38,10 +39,12 @@ use crate::cutout_matte::{
 };
 use crate::cutout_mend::{Area, Keyed, Mark, Mender, SLIP, Seen};
 use crate::cutout_outline::{OUTLINE_POINTS, OUTLINE_STEP, outline_path_data, points_box};
+use crate::file_cache::{cache_key, file_stamp, prune};
 use crate::local_models::NotYet;
+use crate::numbers::round;
 use crate::reach_ops::Reached;
 use crate::refs::{RefKind, RefResolver};
-use crate::track_op::{cache_key, cutout_helper, file_stamp, library_file, probe_video, prune};
+use crate::track_op::{cutout_helper, library_file, probe_video};
 
 /// Bumped when the cut-out's look changes, so old kept files are not reused (4: a subject clip's
 /// edge is cleaned against the plate and takes the solid subject's color; 5: a lost subject is held
@@ -527,9 +530,9 @@ fn number_in(obj: &Map<String, Value>, key: &str, low: f64, high: f64) -> Option
         .map(|v| v.as_f64().is_some_and(|n| n >= low && n <= high))
 }
 
+/// `#rgb` or `#rrggbb`: a color with no alpha.
 pub(crate) fn is_hex(value: &str) -> bool {
-    let digits = value.strip_prefix('#').unwrap_or("");
-    (digits.len() == 3 || digits.len() == 6) && digits.chars().all(|c| c.is_ascii_hexdigit())
+    matches!(value.len(), 4 | 7) && hex_rgba(value).is_some()
 }
 
 /// Checks the fields, resolves above and behind, and names
@@ -965,15 +968,10 @@ fn read_frame(from: &mut impl Read, buf: &mut [u8]) -> Result<bool, String> {
     Ok(true)
 }
 
+/// The color's red, green and blue; white when it is no color.
 pub(crate) fn hex_color(value: &str) -> [u8; 3] {
-    let digits = value.trim_start_matches('#');
-    let full: String = if digits.len() == 3 {
-        digits.chars().flat_map(|c| [c, c]).collect()
-    } else {
-        digits.to_string()
-    };
-    let byte = |i: usize| u8::from_str_radix(full.get(i..i + 2).unwrap_or("ff"), 16).unwrap_or(255);
-    [byte(0), byte(2), byte(4)]
+    let [r, g, b, _] = hex_rgba(value).unwrap_or([255; 4]);
+    [r, g, b]
 }
 
 fn ffmpeg() -> Command {
@@ -1159,13 +1157,11 @@ impl KeptMattes {
         }
         let (first, end) = self.range;
         let name = format!("{}-{first}-{end}.mattes", self.key);
-        let temp = self.dir.join(format!(".{name}.tmp"));
-        let written = std::fs::create_dir_all(&self.dir)
-            .and_then(|()| std::fs::write(&temp, bytes))
-            .and_then(|()| std::fs::rename(&temp, self.dir.join(&name)));
-        if written.is_err() {
-            let _ = std::fs::remove_file(&temp);
-        }
+        let _ = kino_store::atomic::write_atomic_fast(
+            &self.dir.join(name),
+            &bytes,
+            kino_store::atomic::FILE_MODE,
+        );
         prune_bytes(&self.dir, MAX_KEPT_MATTES);
     }
 }
@@ -2497,11 +2493,6 @@ pub(crate) fn uploaded(record: &kino_store::MediaRecord) -> Option<UploadedMedia
     serde_json::to_value(record)
         .ok()
         .and_then(|v| serde_json::from_value(v).ok())
-}
-
-pub(crate) fn round(value: f64, places: i32) -> f64 {
-    let k = 10f64.powi(places);
-    (value * k).round() / k
 }
 
 /// The engine to run and the helper, or the plain reason none can run here.
@@ -4059,7 +4050,7 @@ async fn make_kept(plan: Plan) -> Result<Outcome, String> {
         made_name,
         cache_dir,
         saved_path,
-        key,
+        key: _,
     } = plan;
     let (engine, output, step) = (job.engine, job.output, job.step);
     if check_drawn {
@@ -4142,11 +4133,12 @@ async fn make_kept(plan: Plan) -> Result<Outcome, String> {
             "frames": made.outline.iter().map(|(i, p)| json!([i, p.as_ref().map(rounded)])).collect::<Vec<_>>(),
         });
     }
-    std::fs::create_dir_all(&cache_dir).map_err(|e| e.to_string())?;
-    let temp = cache_dir.join(format!(".{key}.tmp"));
-    if std::fs::write(&temp, format!("{facts}\n")).is_ok() {
-        let _ = std::fs::rename(&temp, &saved_path);
-    }
+    // Made again next time when it cannot be kept.
+    let _ = kino_store::atomic::write_atomic_fast(
+        &saved_path,
+        format!("{facts}\n").as_bytes(),
+        kino_store::atomic::FILE_MODE,
+    );
     prune(&cache_dir, MAX_CACHED_CUTOUTS);
     Ok(Outcome::Ready(facts, imported.map(Box::new)))
 }
@@ -4722,6 +4714,9 @@ fn subject_report(
     );
     (share, path, words)
 }
+
+#[cfg(test)]
+pub(crate) mod call_tests;
 
 #[cfg(test)]
 mod tests {

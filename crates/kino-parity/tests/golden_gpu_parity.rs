@@ -3,7 +3,8 @@
 //! Loads all frozen golden fixtures from `fixtures/golden_all.json.gz`, parses every document
 //! into `kino_schema::Document`, renders every sampled frame through a single reused
 //! `kino_render_gpu::GpuCompositor` on Metal, validates buffer integrity and visible contrast,
-//! computes exact pixel diff stats against reference PNGs under `fixtures/golden-frames/`,
+//! compares each with its reference PNG under `fixtures/golden-frames/` and fails when one differs
+//! more than `fixtures/golden-frame-limits.json` allows,
 //! and runs `kino_quality::check_scene` with `GpuFrameProvider` on a representative set of
 //! golden scenes so all 13 pixel rules execute end-to-end on real fixtures.
 
@@ -17,7 +18,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
-use kino_parity::{fixtures_dir, read_fixture_json_gz, repo_root};
+use kino_parity::{fixtures_dir, read_fixture_json, read_fixture_json_gz, repo_root};
 use kino_quality::{CheckContext, CheckOptions, check_scene};
 use kino_render_gpu::raster_cache::decode_image_to_rgba;
 use kino_render_gpu::{
@@ -26,10 +27,17 @@ use kino_render_gpu::{
 };
 use kino_schema::{Document, parse_document_value};
 use kino_text::{FontRegistrationMetadata, FontRegistry, FontStyle};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const GOLDEN_LUT_KEY: &str = "/api/media/00000000-0000-4000-8000-00000000c0be.cube";
 const CHANNEL_TOLERANCE: u8 = 8;
+/// Today's difference per picture, as measured on one graphics chip.
+const LIMITS: &str = "golden-frame-limits.json";
+/// Room for other graphics chips, which round edges a little differently: 5% of the recorded
+/// number, plus 1 point of changed pixels and 0.25 of average color difference.
+const CHIP_SHARE: f64 = 1.05;
+const CHIP_CHANGED_PERCENT: f64 = 1.0;
+const CHIP_MEAN_DELTA: f64 = 0.25;
 
 /// Synthesizes deterministic golden video, GIF, subject cut-out, and inline data-URI
 /// images for GPU parity tests.
@@ -309,7 +317,6 @@ fn inspect_frame(rgba: &[u8], width: u32, height: u32) -> FrameIntegrity {
 }
 
 struct DiffStats {
-    compared: bool,
     width: u32,
     height: u32,
     mismatch_pct: f64,
@@ -335,19 +342,13 @@ fn unpremultiply_rgba(rgba: &[u8]) -> Vec<u8> {
 }
 
 fn compare_with_reference_png(ref_path: &Path, actual_rgba: &[u8], w: u32, h: u32) -> DiffStats {
-    if !ref_path.exists() {
-        return DiffStats {
-            compared: false,
-            width: w,
-            height: h,
-            mismatch_pct: 0.0,
-            max_delta: 0,
-            mean_delta: 0.0,
-        };
-    }
-
-    let png_bytes = fs::read(ref_path)
-        .unwrap_or_else(|e| panic!("read reference PNG {}: {e}", ref_path.display()));
+    let png_bytes = fs::read(ref_path).unwrap_or_else(|e| {
+        panic!(
+            "The reference picture {} is missing or unreadable ({e}). Put it back from git, or \
+             remove its scene from golden_all.json.gz.",
+            ref_path.display()
+        )
+    });
     let decoded = decode_image_to_rgba(&png_bytes)
         .unwrap_or_else(|e| panic!("decode reference PNG {}: {e}", ref_path.display()));
     assert_eq!(
@@ -390,13 +391,70 @@ fn compare_with_reference_png(ref_path: &Path, actual_rgba: &[u8], w: u32, h: u3
     }
 
     DiffStats {
-        compared: true,
         width: w,
         height: h,
         mismatch_pct: (mismatched as f64 / total_pixels.max(1) as f64) * 100.0,
         max_delta,
         mean_delta: delta_sum as f64 / (total_pixels.max(1) as f64 * 4.0),
     }
+}
+
+/// One plain line for each picture that differs from its reference more than its limit allows,
+/// and for each limit without a picture.
+fn golden_problems(rows: &[(String, DiffStats)], limits: &Value) -> Vec<String> {
+    let mut problems = Vec::new();
+    for (name, diff) in rows {
+        let measured = format!(
+            "\"{name}\": {{\"changedPercent\": {:.2}, \"meanDelta\": {:.2}}}",
+            diff.mismatch_pct, diff.mean_delta
+        );
+        let limit = |key: &str| limits[name][key].as_f64();
+        let (Some(changed), Some(mean)) = (limit("changedPercent"), limit("meanDelta")) else {
+            problems.push(format!("{name} has no limit. Add {measured}"));
+            continue;
+        };
+        if diff.mismatch_pct > changed * CHIP_SHARE + CHIP_CHANGED_PERCENT
+            || diff.mean_delta > mean * CHIP_SHARE + CHIP_MEAN_DELTA
+        {
+            problems.push(format!(
+                "{name} changed: {changed}% of its pixels differed (average {mean}), now {measured}"
+            ));
+        }
+    }
+    for name in limits.as_object().expect("limits by picture").keys() {
+        if !rows.iter().any(|(row, _)| row == name) {
+            problems.push(format!("{name} has a limit but was not drawn. Remove it."));
+        }
+    }
+    problems
+}
+
+#[test]
+fn a_changed_picture_is_reported() {
+    let path = fixtures_dir().join("golden-frames/easings@0.5.png");
+    let picture = decode_image_to_rgba(&fs::read(&path).unwrap()).unwrap();
+    let (w, h) = (picture.width, picture.height);
+    let limits = json!({ "easings": { "changedPercent": 0.0, "meanDelta": 0.0 } });
+    let problems = |rgba: &[u8]| {
+        let diff = compare_with_reference_png(&path, rgba, w, h);
+        golden_problems(&[("easings".to_string(), diff)], &limits)
+    };
+
+    let mut rgba = picture.rgba.to_vec();
+    assert_eq!(problems(&rgba), Vec::<String>::new());
+
+    // A 60 by 60 square in inverted colors, on a picture of 480 by 270.
+    for y in 0..60 {
+        for x in 0..60 {
+            let at = (y * w as usize + x) * 4;
+            for channel in &mut rgba[at..at + 3] {
+                *channel = 255 - *channel;
+            }
+        }
+    }
+    let found = problems(&rgba);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].starts_with("easings changed"), "{found:?}");
 }
 
 fn load_all_golden_scenes() -> Value {
@@ -427,7 +485,6 @@ fn golden_scenes_full_metal_gpu_parity() {
     let mut total_entries = 0usize;
     let mut total_docs = 0usize;
     let mut total_frames_rendered = 0usize;
-    let mut total_pngs_compared = 0usize;
     let mut parsed_docs_by_name: BTreeMap<String, (Document, String)> = BTreeMap::new();
     let mut diff_rows: Vec<(String, DiffStats)> = Vec::new();
 
@@ -489,10 +546,7 @@ fn golden_scenes_full_metal_gpu_parity() {
                 let frame_name = format!("{name}@{time_label}");
                 let ref_path = frames_dir.join(format!("{frame_name}.png"));
                 let diff = compare_with_reference_png(&ref_path, &rgba, out_w, out_h);
-                if diff.compared {
-                    total_pngs_compared += 1;
-                    diff_rows.push((frame_name, diff));
-                }
+                diff_rows.push((frame_name, diff));
             }
 
             parsed_docs_by_name.insert(name.to_string(), (doc, scene_id.to_string()));
@@ -568,10 +622,7 @@ fn golden_scenes_full_metal_gpu_parity() {
             let frame_name = format!("{name}@{time_label}");
             let ref_path = frames_dir.join(format!("{frame_name}.png"));
             let diff = compare_with_reference_png(&ref_path, &sheet_rgba, sheet_w, sheet_h);
-            if diff.compared {
-                total_pngs_compared += 1;
-                diff_rows.push((frame_name, diff));
-            }
+            diff_rows.push((frame_name, diff));
         } else {
             panic!("unexpected golden fixture kind: {kind}");
         }
@@ -630,10 +681,12 @@ fn golden_scenes_full_metal_gpu_parity() {
     // Print transparent pixel parity report.
     println!(
         "\n=== Phase 8 Golden-Scene Metal GPU Parity ({adapter_name}) ===\n\
-         Entries: {total_entries} ({total_docs} docs) | Frames rendered: {total_frames_rendered} | Reference PNGs compared: {total_pngs_compared}\n\
+         Entries: {total_entries} ({total_docs} docs) | Frames rendered: {total_frames_rendered} | Reference PNGs compared: {}\n\
          Render time: {render_elapsed_s:.2}s | Quality pixel check ({} scenes, {quality_findings_total} findings): {quality_elapsed_s:.2}s | Total: {total_elapsed_s:.2}s",
+        diff_rows.len(),
         quality_scene_names.len()
     );
+    let problems = golden_problems(&diff_rows, &read_fixture_json(LIMITS));
 
     if !diff_rows.is_empty() {
         let mut under_1pct = 0usize;
@@ -681,12 +734,13 @@ fn golden_scenes_full_metal_gpu_parity() {
         total_frames_rendered >= 80,
         "expected >= 80 rendered golden frames, got {total_frames_rendered}"
     );
+    // No time limit here: the same work takes much longer on a shared CI Mac.
     assert!(
-        total_pngs_compared >= 80,
-        "expected >= 80 reference PNG comparisons in fixtures/golden-frames, got {total_pngs_compared}"
-    );
-    assert!(
-        total_elapsed_s < 15.0,
-        "golden GPU parity suite should finish under 15s (took {total_elapsed_s:.2}s)"
+        problems.is_empty(),
+        "The renderer now draws {} golden pictures differently. If you did not mean to change them, \
+         fix the renderer. If you did, put the new numbers in \
+         crates/kino-parity/fixtures/{LIMITS} and say why in the commit.\n  {}",
+        problems.len(),
+        problems.join("\n  ")
     );
 }

@@ -2339,7 +2339,7 @@ mod tests {
             binary_path: PathBuf::from("/nonexistent/whisper-cli"),
             default_model_path: Some(PathBuf::from("/nonexistent/ggml-small.en.bin")),
             multilingual_model_path: None,
-            ffmpeg_path: PathBuf::from("ffmpeg"),
+            ffmpeg_path: kino_schema::tools::media_tool("ffmpeg"),
             default_threads: 4,
         };
         let transcriber = WhisperCliTranscriber::new(missing_cfg);
@@ -2361,7 +2361,7 @@ mod tests {
             binary_path: PathBuf::from("/usr/bin/true"),
             default_model_path: Some(PathBuf::from("/nonexistent/ggml-small.en.bin")),
             multilingual_model_path: None,
-            ffmpeg_path: PathBuf::from("ffmpeg"),
+            ffmpeg_path: kino_schema::tools::media_tool("ffmpeg"),
             default_threads: 4,
         };
         let transcriber2 = WhisperCliTranscriber::new(model_missing_cfg);

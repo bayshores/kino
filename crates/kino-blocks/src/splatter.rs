@@ -9,9 +9,9 @@
 use serde_json::{Map, Value};
 use std::f64::consts::{PI, TAU};
 
-pub const SPLATTER_STYLES: [&str; 4] = ["splat", "splash", "drip", "spray"];
+pub(crate) const SPLATTER_STYLES: [&str; 4] = ["splat", "splash", "drip", "spray"];
 /// A splat with no size given is this square.
-pub const SPLATTER_SIZE: f64 = 360.0;
+pub(crate) const SPLATTER_SIZE: f64 = 360.0;
 const KEYS: [&str; 7] = [
     "style", "seed", "count", "spread", "angle", "streaks", "drips",
 ];
@@ -29,7 +29,7 @@ pub struct SplatterShape {
 }
 
 /// The checked options of a `splatter` shorthand: true, a style name or an object of [`KEYS`].
-pub fn splatter_options(given: &Value) -> Result<SplatterShape, String> {
+pub(crate) fn splatter_options(given: &Value) -> Result<SplatterShape, String> {
     let empty = Map::new();
     let named;
     let map = match given {
@@ -268,7 +268,7 @@ fn clean(value: f64) -> String {
 }
 
 /// SVG path data for a splatter that fills a `width` x `height` box.
-pub fn splatter_shape_path(shape: &SplatterShape, width: f64, height: f64) -> String {
+pub(crate) fn splatter_shape_path(shape: &SplatterShape, width: f64, height: f64) -> String {
     let mut rand = Rand::new(shape.seed.round() as u32 + 1);
     let style = shape.style.as_str();
     let angle = shape.angle * PI / 180.0;

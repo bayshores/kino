@@ -11,13 +11,13 @@ use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
 use image::RgbaImage;
 use kino_anim::{RenderTreeOptions, build_render_tree};
 use kino_schema::{Document, FrameRate, LayerRole, LayerType, VideoEncoder, VideoQuality};
+use kino_store::atomic::move_into_place;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -136,14 +136,6 @@ impl RgbaFrameBuffer {
         }
         Ok(out)
     }
-
-    /// Decode PNG bytes in memory into an `RgbaFrameBuffer`.
-    pub fn decode_png(bytes: &[u8]) -> Result<Self, RenderError> {
-        let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
-            .map_err(|e| RenderError::Render(format!("PNG decode error: {e}")))?
-            .to_rgba8();
-        Ok(Self::from_rgba_image(img))
-    }
 }
 
 /// Callback trait decoupling export/look/GIF/ZIP pipelines from `GpuCompositor`.
@@ -167,24 +159,6 @@ where
         height: u32,
     ) -> Result<RgbaFrameBuffer, RenderError> {
         (self)(time_secs, width, height)
-    }
-}
-
-/// Adapter wrapping a raw-bytes closure `FnMut(f64, u32, u32) -> Result<Vec<u8>, RenderError>`.
-pub struct RawBytesFrameRenderer<F>(pub F);
-
-impl<F> FrameRenderer for RawBytesFrameRenderer<F>
-where
-    F: FnMut(f64, u32, u32) -> Result<Vec<u8>, RenderError>,
-{
-    fn render_frame(
-        &mut self,
-        time_secs: f64,
-        width: u32,
-        height: u32,
-    ) -> Result<RgbaFrameBuffer, RenderError> {
-        let data = (self.0)(time_secs, width, height)?;
-        RgbaFrameBuffer::new(width, height, data)
     }
 }
 
@@ -382,7 +356,7 @@ pub fn encode_sound_again(
         .stdin(Stdio::null())
         .output();
     let why = match ran {
-        Ok(out) if out.status.success() => match fs::rename(&beside, video) {
+        Ok(out) if out.status.success() => match move_into_place(&beside, video) {
             Ok(()) => return Ok(()),
             Err(e) => e.to_string(),
         },
@@ -526,13 +500,6 @@ impl PreviewFastSpec {
             height: h,
             fps: PREVIEW_FAST_FPS,
         }
-    }
-
-    pub fn into_pipe_spec(self, output_path: impl Into<PathBuf>) -> PipeEncodeSpec {
-        let mut spec = PipeEncodeSpec::mp4(self.width, self.height, self.fps, output_path);
-        spec.quality = PipeQuality::Draft;
-        spec.fast_preset = true;
-        spec
     }
 }
 
@@ -2436,49 +2403,6 @@ pub fn inspect_rendered_output(
     Ok(report)
 }
 
-/// Inspect motion facts of a draft MP4/WebM/MOV without frame references (`inspectMotion`).
-pub fn inspect_motion(
-    config: &FfmpegPipeConfig,
-    file_path: impl AsRef<Path>,
-    format: PipeVideoFormat,
-    fps: f64,
-    frame_count: usize,
-    planned: Option<&[f64]>,
-) -> Option<MotionFacts> {
-    if format == PipeVideoFormat::Apng || !fps.is_finite() || fps <= 0.0 || frame_count == 0 {
-        return None;
-    }
-    let limit = frame_count + 1;
-    let out = Command::new(&config.ffmpeg_path)
-        .args(["-hide_banner", "-nostdin", "-loglevel", "error", "-i"])
-        .arg(file_path.as_ref())
-        .args([
-            "-filter_complex",
-            &strip_filter_graph(AUDIT_COLOUR_FLAGS),
-            "-map",
-            "[strip]",
-            "-fps_mode",
-            "passthrough",
-            "-frames:v",
-            &limit.to_string(),
-            "-pix_fmt",
-            "rgb24",
-            "-c:v",
-            "ppm",
-            "-f",
-            "image2pipe",
-            "pipe:1",
-        ])
-        .stdin(Stdio::null())
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let (thumbs, _) = decode_ppm_strips(out.stdout.as_slice(), limit).ok()?;
-    (!thumbs.is_empty()).then(|| motion_facts(&thumbs, fps, planned))
-}
-
 // ============================================================================
 // 2s Draft MP4 Segment Cache
 // ============================================================================
@@ -2527,36 +2451,6 @@ pub fn export_segment_plan(frame_count: usize, fps: f64) -> Vec<ExportSegmentPla
         index += 1;
     }
     plan
-}
-
-/// Slot status for a planned segment before rendering.
-#[derive(Debug, Clone)]
-pub struct SegmentSlot {
-    pub item: ExportSegmentPlanItem,
-    pub key: String,
-    pub path: PathBuf,
-    pub reused: bool,
-}
-
-/// Group consecutive non-reused segments into contiguous render runs (`missingRuns`).
-pub fn missing_runs(pieces: &[SegmentSlot]) -> Vec<Vec<usize>> {
-    let mut runs: Vec<Vec<usize>> = Vec::new();
-    for (idx, piece) in pieces.iter().enumerate() {
-        if piece.reused {
-            if runs.last().is_some_and(|r| !r.is_empty()) {
-                runs.push(Vec::new());
-            }
-            continue;
-        }
-        if runs.is_empty() {
-            runs.push(Vec::new());
-        }
-        if let Some(last) = runs.last_mut() {
-            last.push(idx);
-        }
-    }
-    runs.retain(|r| !r.is_empty());
-    runs
 }
 
 /// Build an FFmpeg `ffconcat version 1.0` playlist for absolute segment paths.
@@ -2612,7 +2506,7 @@ impl SegmentCache {
     pub fn put_file(&self, key: &str, temp_file: &Path) -> Result<PathBuf, RenderError> {
         fs::create_dir_all(&self.dir)?;
         let target = self.segment_path(key);
-        fs::rename(temp_file, &target)?;
+        move_into_place(temp_file, &target)?;
         let _ = self.trim();
         Ok(target)
     }
@@ -3359,11 +3253,6 @@ fn collect_visible_captions(
     }
 }
 
-/// Helper to create a shared `Arc<RgbaFrameBuffer>` from a raw frame.
-pub fn shared_frame(frame: RgbaFrameBuffer) -> Arc<RgbaFrameBuffer> {
-    Arc::new(frame)
-}
-
 /// Write a single raw RGBA frame to a PNG or JPEG file directly without temp files.
 pub fn write_still_image(
     frame: &RgbaFrameBuffer,
@@ -3439,34 +3328,12 @@ mod tests {
     }
 
     #[test]
-    fn segment_plan_missing_runs_and_concat_list() {
+    fn segment_plan_and_concat_list() {
         let plan = export_segment_plan(150, 30.0);
         assert_eq!(plan.len(), 3);
         assert_eq!((plan[0].first, plan[0].count), (0, 60));
         assert_eq!((plan[1].first, plan[1].count), (60, 60));
         assert_eq!((plan[2].first, plan[2].count), (120, 30));
-
-        let slots = vec![
-            SegmentSlot {
-                item: plan[0],
-                key: "a".into(),
-                path: PathBuf::from("/tmp/a.mp4"),
-                reused: false,
-            },
-            SegmentSlot {
-                item: plan[1],
-                key: "b".into(),
-                path: PathBuf::from("/tmp/b.mp4"),
-                reused: true,
-            },
-            SegmentSlot {
-                item: plan[2],
-                key: "c".into(),
-                path: PathBuf::from("/tmp/c.mp4"),
-                reused: false,
-            },
-        ];
-        assert_eq!(missing_runs(&slots), vec![vec![0], vec![2]]);
 
         let list = concat_list(&[PathBuf::from("/tmp/a'b.mp4"), PathBuf::from("/tmp/c.mp4")]);
         assert!(list.starts_with("ffconcat version 1.0\n"));

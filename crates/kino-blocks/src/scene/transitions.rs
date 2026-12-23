@@ -2,6 +2,7 @@
 //! overlapping optical cinema transitions (whip-pan, whip-zoom, whip-spin, subject-matte-wipe,
 //! clock-wipe, diamond-wipe, barn-wipe, film-burn, light-leak, match-motion).
 use super::build::{Context, animation, exit_length, is_text};
+use super::moves::kit::assert_effect_has;
 use super::style::{duration_of, easing_of};
 use super::values::{Fields, Object, create_layer, round, round_to, whole};
 use crate::BlocksError;
@@ -9,7 +10,7 @@ use kino_schema::LayerType;
 use serde_json::{Value, json};
 
 /// The three original compose transitions, preserved for catalog parity.
-pub const LEGACY_TRANSITIONS: [(&str, &str); 3] = [
+pub(crate) const LEGACY_TRANSITIONS: [(&str, &str); 3] = [
     (
         "cut-on-motion",
         "the outgoing beat moves up and away; the incoming beat carries on upward into place, so the motion hides the cut",
@@ -77,7 +78,7 @@ pub fn transition_names() -> String {
 }
 
 /// True when `name` is one of the Phase 2 overlapping optical cinema transitions.
-pub fn is_optical_transition(name: &str) -> bool {
+pub(crate) fn is_optical_transition(name: &str) -> bool {
     matches!(
         name,
         "whip-pan"
@@ -94,7 +95,7 @@ pub fn is_optical_transition(name: &str) -> bool {
 }
 
 /// Seconds of overlap window across the cut boundary for `name` (0.0 for hard/non-overlapping).
-pub fn optical_overlap_seconds(name: &str) -> f64 {
+pub(crate) fn optical_overlap_seconds(name: &str) -> f64 {
     match name {
         "whip-pan" | "whip-zoom" | "whip-spin" => 0.10,
         "subject-matte-wipe" | "clock-wipe" | "diamond-wipe" | "barn-wipe" => 0.14,
@@ -167,6 +168,7 @@ fn effect_anim(
     to: Value,
     keep_still_off: bool,
 ) -> Object {
+    assert_effect_has(effect_key, [&from, &to]);
     let (start, duration) = window;
     let mut anim = Object::new();
     anim.put("name", name);
@@ -249,8 +251,8 @@ fn add_chromatic_fringe(
         } else {
             OPT_INERTIA
         },
-        json!({ "amount": round(from_amount), "direction": direction, "overflow": false }),
-        json!({ "amount": round(to_amount), "direction": direction, "overflow": false }),
+        json!({ "amount": round(from_amount), "direction": direction }),
+        json!({ "amount": round(to_amount), "direction": direction }),
         true,
     );
     push_animation(layer, &format!("{id}.fringe"), shift);
@@ -786,11 +788,11 @@ fn apply_optical_bloom(name: &str, ctx: &Context, boundary: &mut Boundary) {
                 OPT_ACCEL,
                 json!({
                     "amount": 0.0, "edge": "left", "reach": 0.55, "scale": 1.0,
-                    "speed": 0.65, "deep": warm_deep, "mid": warm_mid, "hot": warm_hot, "blend": "screen"
+                    "speed": 0.65, "deep": warm_deep, "mid": warm_mid, "hot": warm_hot
                 }),
                 json!({
                     "amount": 0.85, "edge": "left", "reach": 0.65, "scale": 1.0,
-                    "speed": 0.65, "deep": warm_deep, "mid": warm_mid, "hot": warm_hot, "blend": "screen"
+                    "speed": 0.65, "deep": warm_deep, "mid": warm_mid, "hot": warm_hot
                 }),
                 true,
             )
@@ -801,11 +803,11 @@ fn apply_optical_bloom(name: &str, ctx: &Context, boundary: &mut Boundary) {
                 (rise_start, out_end - rise_start),
                 OPT_ACCEL,
                 json!({
-                    "count": 4, "size": 1100, "speed": 65, "direction": 90,
+                    "size": 1100, "speed": 65, "direction": 90,
                     "turbulence": 65, "color": warm_mid, "color2": warm_hot, "opacity": 0.0, "flicker": 0.25
                 }),
                 json!({
-                    "count": 4, "size": 1100, "speed": 65, "direction": 90,
+                    "size": 1100, "speed": 65, "direction": 90,
                     "turbulence": 65, "color": warm_mid, "color2": warm_hot, "opacity": 0.85, "flicker": 0.25
                 }),
                 true,
@@ -831,11 +833,11 @@ fn apply_optical_bloom(name: &str, ctx: &Context, boundary: &mut Boundary) {
             OPT_ACCEL,
             json!({
                 "strength": 0.0, "radius": glow_radius, "passes": 2,
-                "threshold": 0.65, "softness": 0.4, "color": warm_mid, "colorMix": 0.55, "mode": "spill"
+                "threshold": 0.65, "softness": 0.4, "color": warm_mid, "colorMix": 0.55
             }),
             json!({
                 "strength": 0.55, "radius": glow_radius, "passes": 2,
-                "threshold": 0.65, "softness": 0.4, "color": warm_mid, "colorMix": 0.55, "mode": "spill"
+                "threshold": 0.65, "softness": 0.4, "color": warm_mid, "colorMix": 0.55
             }),
             true,
         );
@@ -882,11 +884,11 @@ fn apply_optical_bloom(name: &str, ctx: &Context, boundary: &mut Boundary) {
                 OPT_INERTIA,
                 json!({
                     "amount": 0.8, "edge": "right", "reach": 0.6, "scale": 1.0,
-                    "speed": 0.65, "deep": warm_deep, "mid": warm_mid, "hot": warm_hot, "blend": "screen"
+                    "speed": 0.65, "deep": warm_deep, "mid": warm_mid, "hot": warm_hot
                 }),
                 json!({
                     "amount": 0.0, "edge": "right", "reach": 0.4, "scale": 1.0,
-                    "speed": 0.65, "deep": warm_deep, "mid": warm_mid, "hot": warm_hot, "blend": "screen"
+                    "speed": 0.65, "deep": warm_deep, "mid": warm_mid, "hot": warm_hot
                 }),
                 true,
             )
@@ -897,11 +899,11 @@ fn apply_optical_bloom(name: &str, ctx: &Context, boundary: &mut Boundary) {
                 (in_start, fall_dur),
                 OPT_INERTIA,
                 json!({
-                    "count": 4, "size": 1100, "speed": 65, "direction": 270,
+                    "size": 1100, "speed": 65, "direction": 270,
                     "turbulence": 65, "color": warm_mid, "color2": warm_hot, "opacity": 0.8, "flicker": 0.25
                 }),
                 json!({
-                    "count": 4, "size": 1100, "speed": 65, "direction": 270,
+                    "size": 1100, "speed": 65, "direction": 270,
                     "turbulence": 65, "color": warm_mid, "color2": warm_hot, "opacity": 0.0, "flicker": 0.25
                 }),
                 true,
@@ -927,11 +929,11 @@ fn apply_optical_bloom(name: &str, ctx: &Context, boundary: &mut Boundary) {
             OPT_INERTIA,
             json!({
                 "strength": 0.55, "radius": glow_radius, "passes": 2,
-                "threshold": 0.65, "softness": 0.4, "color": warm_mid, "colorMix": 0.55, "mode": "spill"
+                "threshold": 0.65, "softness": 0.4, "color": warm_mid, "colorMix": 0.55
             }),
             json!({
                 "strength": 0.0, "radius": glow_radius, "passes": 2,
-                "threshold": 0.65, "softness": 0.4, "color": warm_mid, "colorMix": 0.55, "mode": "spill"
+                "threshold": 0.65, "softness": 0.4, "color": warm_mid, "colorMix": 0.55
             }),
             true,
         );

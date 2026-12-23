@@ -6,7 +6,7 @@
 
 use serde_json::{Map, Value, json};
 
-use crate::brief_save::Refusal;
+use crate::refusal::Refusal;
 
 /// The stops, and the brief's questions (asked before the brief is settled).
 const CONTROL_STOPS: [&str; 5] = ["questions", "board", "rough", "color", "sound"];
@@ -45,7 +45,7 @@ fn whole(value: &Value) -> Option<f64> {
 
 /// The controls sent, merged over the saved ones (the original's cleanControls), as
 /// {stops, skipUnder, quote}; None for null. Refused when a value is not one kino takes, or when
-/// it asks the person less (a stop set to "go", a longer skip_under) without their quote.
+/// it asks the person less (`asks_less`) without their quote.
 pub(crate) fn clean_controls(sent: &Value, current: &Value) -> Result<Option<Value>, Refusal> {
     if sent.is_null() {
         return Ok(None);
@@ -66,8 +66,7 @@ pub(crate) fn clean_controls(sent: &Value, current: &Value) -> Result<Option<Val
         .as_object()
         .cloned()
         .unwrap_or_default();
-    let mut quote = current["quote"].clone();
-    let mut asks_less = false;
+    let quote = current["quote"].clone();
     for stop in CONTROL_STOPS {
         let Some(value) = obj.get(stop) else { continue };
         if value.is_null() {
@@ -78,9 +77,6 @@ pub(crate) fn clean_controls(sent: &Value, current: &Value) -> Result<Option<Val
             return Err(bad(format!(
                 "controls.{stop} is \"wait\" or \"go\" (it has {value})."
             )));
-        }
-        if value == "go" && stops.get(stop).is_none_or(|v| v != "go") {
-            asks_less = true;
         }
         stops.insert(stop.to_string(), value.clone());
     }
@@ -99,21 +95,10 @@ pub(crate) fn clean_controls(sent: &Value, current: &Value) -> Result<Option<Val
                     skip_under.remove(stop);
                     continue;
                 }
-                let Some(seconds) = whole(value).filter(|s| (0.0..=SKIP_MAX).contains(s)) else {
+                if whole(value).is_none_or(|s| !(0.0..=SKIP_MAX).contains(&s)) {
                     return Err(bad(format!(
                         "controls.skip_under.{stop} is whole seconds, 0 to {SKIP_MAX} (it has {value})."
                     )));
-                };
-                let default = SKIP_DEFAULTS
-                    .iter()
-                    .find(|(name, _)| name == stop)
-                    .map_or(0.0, |(_, s)| *s);
-                let before = skip_under
-                    .get(stop)
-                    .and_then(Value::as_f64)
-                    .unwrap_or(default);
-                if seconds > before {
-                    asks_less = true;
                 }
                 skip_under.insert(stop.clone(), value.clone());
             }
@@ -137,18 +122,36 @@ pub(crate) fn clean_controls(sent: &Value, current: &Value) -> Result<Option<Val
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|q| !q.is_empty());
-    if asks_less {
+    let mut next = json!({ "stops": stops, "skipUnder": skip_under, "quote": quote });
+    if asks_less(&next, current) {
         let Some(words) = words else {
-            let mut example = sent.clone();
-            example["quote"] = json!("<their exact words>");
-            return Err(Refusal::new("quote_needed", "These controls ask the person less (a stop set to \"go\", or a longer skip_under), so they need quote: the person's exact words from the chat. If they did not say it, leave the stop on \"wait\".")
-                .with("example", json!({ "controls": example })));
+            return Err(quote_needed(sent.clone()));
         };
-        quote = json!(words);
+        next["quote"] = json!(words);
     }
-    Ok(Some(
-        json!({ "stops": stops, "skipUnder": skip_under, "quote": quote }),
-    ))
+    Ok(Some(next))
+}
+
+/// Whether `next` stops for the person less often than `saved`: a stop now on "go", a saved
+/// "wait" taken away (Auto mode would then pass it), or a stop skipped in longer videos.
+fn asks_less(next: &Value, saved: &Value) -> bool {
+    let fewer_stops = CONTROL_STOPS.iter().any(|stop| {
+        let (now, before) = (&next["stops"][*stop], &saved["stops"][*stop]);
+        now != before && (now == "go" || (before == "wait" && now.is_null()))
+    });
+    let longer_skip = SKIP_DEFAULTS.iter().any(|(stop, default)| {
+        let under = |controls| skip_seconds(controls, stop).unwrap_or(*default);
+        under(next) > under(saved)
+    });
+    fewer_stops || longer_skip
+}
+
+/// The refusal of a change that asks the person less without their words; `example` is the
+/// change as it was sent.
+fn quote_needed(mut example: Value) -> Refusal {
+    example["quote"] = json!("<their exact words>");
+    Refusal::new("quote_needed", "These controls ask the person less (a stop set to \"go\", their \"wait\" taken away, or a longer skip_under), so they need quote: the person's exact words from the chat. If they did not say it, leave the stop on \"wait\".")
+        .with("example", json!({ "controls": example }))
 }
 
 /// The saved controls with no values left are no controls.
@@ -166,6 +169,20 @@ pub(crate) fn controls_change(
     current: &Value,
 ) -> Result<Option<Option<Value>>, Refusal> {
     let next = clean_controls(sent, current)?;
+    // null takes every control away and has no place for a quote: the refusal shows each "wait"
+    // as its own null, with the quote beside it.
+    if next.is_none() && asks_less(&Value::Null, current) {
+        let mut example = Map::new();
+        for stop in CONTROL_STOPS {
+            if !current["stops"][stop].is_null() {
+                example.insert(stop.to_string(), Value::Null);
+            }
+        }
+        if !current["skipUnder"].is_null() {
+            example.insert("skip_under".to_string(), Value::Null);
+        }
+        return Err(quote_needed(Value::Object(example)));
+    }
     let plain = |value: Option<&Value>| {
         value
             .filter(|v| has_controls(v))
@@ -269,5 +286,18 @@ mod tests {
         // The same controls again change nothing; null removes them.
         assert_eq!(controls_change(&less, &saved).unwrap(), None);
         assert_eq!(controls_change(&Value::Null, &saved).unwrap(), Some(None));
+        // Taking away a "wait" they asked for needs their words too, one stop or all at once.
+        for sent in [json!({ "board": null }), Value::Null] {
+            let refused = controls_change(&sent, &json!({ "stops": { "board": "wait" } }));
+            let refused = refused.unwrap_err();
+            assert_eq!(refused.code, "quote_needed");
+            assert_eq!(
+                refused.details["example"]["controls"],
+                json!({ "board": null, "quote": "<their exact words>" })
+            );
+        }
+        let said = json!({ "board": null, "quote": "no need to wait" });
+        let waits = json!({ "stops": { "board": "wait" } });
+        assert_eq!(controls_change(&said, &waits).unwrap(), Some(None));
     }
 }

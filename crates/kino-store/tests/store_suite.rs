@@ -13,17 +13,17 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kino_schema::{
-    ApprovalPolicy, HISTORY_LIMIT, LayerType, PieceCanvas, PieceKind, PieceMedia, create_document,
-    create_layer_with_id, create_scene_with_id,
+    ApprovalMode, ApprovalPolicy, HISTORY_LIMIT, LayerType, PieceCanvas, PieceKind, PieceMedia,
+    create_document, create_layer_with_id, create_scene_with_id,
 };
 use kino_store::{
-    Access, AccessRole, AgentStateStore, ApplyOperationsInput, ApprovalAnswer, ApprovalKindSpec,
-    ApprovalRequest, ApprovedRunReply, CachePruner, CommentActor, CommentPatch,
+    APPROVALS_KEPT, Access, AccessRole, AgentStateStore, ApprovalAnswer, ApprovalDecision,
+    ApprovalKindSpec, ApprovalRequest, ApprovedRunReply, CachePruner, CommentActor, CommentPatch,
     CurrentProjectStore, DIR_MODE, DashboardStateStore, DraftRenderPruneOptions, FILE_MODE,
     HouseMemory, HouseMemoryRecord, MAX_ACTIVE_SHARES_PER_PROJECT, MEDIA_SIDECAR_SUFFIXES,
     MediaLibrary, MediaRecord, NewCommentInput, PieceFileLimits, PieceStore, ProjectHistory,
     ProjectStore, ReentrantLock, RenderPruneThrottle, RuntimeInfo, SaveEasingInput, SavePieceInput,
-    SaveTextEffectInput, ShareLinkPayload, ShareStore, TasteLog, UpdateProjectOptions,
+    SaveTextEffectInput, ShareLinkPayload, ShareStore, TasteLog, UpdateProjectOptions, VIA_AUTO,
     author_id_for_key_hash, comment_key_hash, create_operation_request, default_merge_documents,
     family_of, hide_share_secrets, read_runtime_file, render_stem, same_secret, write_atomic,
     write_atomic_fast, write_runtime_file,
@@ -260,80 +260,34 @@ async fn store_crud_merge_receipts_history_cap_and_comments() {
         "concurrent edit to same text field must report conflict"
     );
 
-    // Idempotent apply_project_operations with operationReceipts
+    // Saving with a request id: a replay answers with the first result and changes nothing
     let ops = json!([{ "op": "set_name", "name": "Spot Idempotent" }]);
-    let first_apply = store
-        .apply_project_operations(
-            "p1",
-            ApplyOperationsInput {
-                revision: 3,
-                operations: ops.clone(),
-                request_id: Some("req-001".to_string()),
-                scope: "owner".to_string(),
-            },
-            |doc, _ops| {
-                let mut next = doc.clone();
-                next.name = "Spot Idempotent".to_string();
-                Ok(next)
-            },
-        )
-        .await
-        .expect("first apply");
-    assert_eq!(first_apply.entry.revision, 4);
-
-    // Replay with same requestId + same ops returns cached receipt WITHOUT incrementing revision!
-    let replay = store
-        .apply_project_operations(
-            "p1",
-            ApplyOperationsInput {
-                revision: 3,
-                operations: ops.clone(),
-                request_id: Some("req-001".to_string()),
-                scope: "owner".to_string(),
-            },
-            |_doc, _ops| panic!("idempotent replay must never execute operation twice!"),
-        )
-        .await
-        .expect("idempotent replay");
+    let save = |name: &str, ops: &Value| {
+        let mut next = merged.entry.document.clone();
+        next.name = name.to_string();
+        let options = UpdateProjectOptions {
+            request: create_operation_request(Some("req-001"), "owner", 3, ops).unwrap(),
+            ..Default::default()
+        };
+        store.update_project("p1", next, 3, options)
+    };
+    let first = save("Spot Idempotent", &ops).await.expect("first save");
+    assert_eq!(first.entry.revision, 4);
+    let replay = save("Never saved", &ops).await.expect("replay");
     assert_eq!(replay.entry.revision, 4);
     assert_eq!(replay.entry.document.name, "Spot Idempotent");
 
-    // Reusing same requestId with DIFFERENT ops MUST fail with ERR_REQUEST_ID_REUSE
-    let reuse_err = store
-        .apply_project_operations(
-            "p1",
-            ApplyOperationsInput {
-                revision: 3,
-                operations: json!([{ "op": "different" }]),
-                request_id: Some("req-001".to_string()),
-                scope: "owner".to_string(),
-            },
-            |doc, _| Ok(doc.clone()),
-        )
-        .await
-        .expect_err("request id reuse must fail");
+    // The same request id with different ops is refused
+    let other_ops = json!([{ "op": "different" }]);
+    let reuse_err = save("Other", &other_ops).await.expect_err("id reuse");
     assert_eq!(reuse_err.code(), "ERR_REQUEST_ID_REUSE");
 
-    // Rebase from older revision (rev 2 -> applied on rev 4 -> becomes rev 5 with rebased=true)
-    let rebased = store
-        .apply_project_operations(
-            "p1",
-            ApplyOperationsInput {
-                revision: 2,
-                operations: json!([{ "op": "bump" }]),
-                request_id: Some("req-002".to_string()),
-                scope: "owner".to_string(),
-            },
-            |doc, _| {
-                let mut next = doc.clone();
-                next.scenes[0].duration = 6.0;
-                Ok(next)
-            },
-        )
+    let mut longer = first.entry.document.clone();
+    longer.scenes[0].duration = 6.0;
+    store
+        .update_project("p1", longer, 4, UpdateProjectOptions::default())
         .await
-        .expect("rebased apply");
-    assert_eq!(rebased.rebased, Some(true));
-    assert_eq!(rebased.entry.revision, 5);
+        .expect("revision 5");
 
     // Comments CRUD with anonymous author key hash security
     let key_hash = comment_key_hash(Some("0123456789abcdef0123456789abcdef"))
@@ -510,12 +464,28 @@ async fn store_crud_merge_receipts_history_cap_and_comments() {
     for step in 0..(HISTORY_LIMIT + 5) {
         let mut d = p_hist.document.clone();
         d.scenes[0].layers[0].text = format!("Step {step}");
+        if step == 0 {
+            let mut outro = d.scenes[0].clone();
+            outro.id = "outro".to_string();
+            outro.name = "Outro".to_string();
+            for layer in &mut outro.layers {
+                layer.id = format!("outro-{}", layer.id);
+            }
+            d.scenes.push(outro);
+        }
         let res = store
             .update_project("p-hist", d, rev, UpdateProjectOptions::default())
             .await
             .unwrap();
         rev = res.entry.revision;
     }
+    // The version from just before a scene was deleted stays, also after a fresh read from disk.
+    let reopened = ProjectStore::open(&temp.0).unwrap();
+    let kept = reopened.get_project_readonly("p-hist").await.unwrap();
+    let kept = kept.unwrap().deleted_scenes;
+    assert_eq!((kept[0].revision, kept[0].scenes[0].as_str()), (2, "Outro"));
+    let before = reopened.get_project_revision("p-hist", 2).await.unwrap();
+    assert_eq!(before.unwrap().scenes.len(), 2);
     // Rev 1 should have been pruned; newest archived rev (rev - 1) must exist.
     assert!(
         store
@@ -539,10 +509,10 @@ async fn shares_auth_caching_limit_redaction_and_single_use_links() {
     let shares = ShareStore::open(&temp.0).expect("open shares");
 
     let created = shares
-        .create("proj-1", AccessRole::Edit, "Client review")
+        .create("proj-1", AccessRole::Comment, "Client review")
         .await
         .expect("create share");
-    assert_eq!(created.grant.role, AccessRole::Edit);
+    assert_eq!(created.grant.role, AccessRole::Comment);
     assert!(created.token.starts_with(&created.grant.id));
 
     // Verify shares.json has 0o600 permissions and does not contain raw token
@@ -558,20 +528,14 @@ async fn shares_auth_caching_limit_redaction_and_single_use_links() {
         .unwrap()
         .expect("authorized");
     assert_eq!(auth1.id, created.grant.id);
-    let before = kino_store::global_perf_counters().snapshot();
+    let before = shares.counters().snapshot();
     let auth2 = shares
         .authorize(&created.token)
         .await
         .unwrap()
         .expect("cached authorized");
     assert_eq!(auth2.id, created.grant.id);
-    assert_eq!(
-        kino_store::global_perf_counters()
-            .snapshot()
-            .delta(&before)
-            .share_parses,
-        0
-    );
+    assert_eq!(shares.counters().snapshot().delta(&before).share_parses, 0);
 
     // Wrong secret fails constant-time check
     assert!(!same_secret(&created.token, "wrong-secret"));
@@ -611,6 +575,14 @@ async fn shares_auth_caching_limit_redaction_and_single_use_links() {
     );
     assert_eq!(shares.pending_links().take("Q1").unwrap().url, sample_url);
     assert!(shares.pending_links().take("Q1").is_none());
+
+    // An edit link an older kino saved still opens, as a comment link
+    let old = raw_file.replace(r#""role":"comment""#, r#""role":"edit""#);
+    assert_ne!(old, raw_file);
+    fs::write(shares.path(), old).unwrap();
+    let reopened = ShareStore::open(&temp.0).expect("reopen shares");
+    let opened = reopened.authorize(&created.token).await.unwrap();
+    assert_eq!(opened.expect("still opens").role, AccessRole::Comment);
 
     // Revoking disables authorization
     shares
@@ -730,7 +702,7 @@ async fn media_retention_sidecars_and_piece_zip_security() {
     let mut doc_with_media = sample_doc("other-proj", "Other");
     doc_with_media.scenes[0].layers[0].src = format!("/api/media/{media_unused}");
     let other_access = Access::for_role(
-        AccessRole::Edit,
+        AccessRole::Comment,
         Some("other-proj".to_string()),
         Some(Uuid::new_v4().to_string()),
     );
@@ -903,15 +875,9 @@ async fn agent_state_lru_rotation_current_house_and_taste() {
     let agent = AgentStateStore::with_max_event_lines(&temp.0, 10);
 
     // Dirty check: no-op update writes 0 times
-    let before = kino_store::global_perf_counters().snapshot();
+    let before = agent.counters().snapshot();
     agent.update("p1", |_| {}).await.unwrap();
-    assert_eq!(
-        kino_store::global_perf_counters()
-            .snapshot()
-            .delta(&before)
-            .state_writes,
-        0
-    );
+    assert_eq!(agent.counters().snapshot().delta(&before).state_writes, 0);
 
     // Mutating update writes once; subsequent no-op writes 0 times
     agent
@@ -925,15 +891,9 @@ async fn agent_state_lru_rotation_current_house_and_taste() {
         })
         .await
         .unwrap();
-    let before2 = kino_store::global_perf_counters().snapshot();
+    let before2 = agent.counters().snapshot();
     agent.update("p1", |_| {}).await.unwrap();
-    assert_eq!(
-        kino_store::global_perf_counters()
-            .snapshot()
-            .delta(&before2)
-            .state_writes,
-        0
-    );
+    assert_eq!(agent.counters().snapshot().delta(&before2).state_writes, 0);
 
     // Recent decks index returns p1 for another project
     let decks = agent.recent_decks("p2", 5).await.unwrap();
@@ -1163,10 +1123,7 @@ async fn dashboard_forgiving_load_crash_recovery_share_redaction_and_runtime_fil
     let on_disk = DashboardStateStore::open(&agent_dir).expect("reopen");
     assert!(!on_disk.hold().on && !on_disk.settings().channels);
 
-    // Review key & event replay
-    let rk = dash.mint_review_key();
-    assert!(dash.valid_review_key(&rk));
-    assert!(!dash.valid_review_key("bad-key"));
+    // Event replay
     let ev = dash.publish(json!({ "type": "ping" }), true);
     let replayed = dash.replay(0, &dash.boot_id()).unwrap();
     assert_eq!(replayed.last().unwrap().seq, ev.seq);
@@ -1320,6 +1277,295 @@ fn pruners_cover_all_five_bounded_disk_caches() {
     assert_eq!(poster_rep.count, 1);
     assert!(!pruner.posters_dir().join("old.jpg").exists());
     assert!(pruner.posters_dir().join("new.jpg").exists());
+}
+
+#[tokio::test]
+async fn auto_mode_allows_covered_kinds_on_record_and_asks_for_the_rest() {
+    let temp = TempDir::new("kino-store-auto");
+    let dash = DashboardStateStore::open(temp.0.join("agent")).expect("open");
+    let request = |kinds: &[&str], verb: &str, input: Value| ApprovalRequest {
+        nobody: None,
+        kinds: (kinds.iter())
+            .map(|kind| ApprovalKindSpec {
+                kind: kind.to_string(),
+                summary: format!("do {kind}"),
+                targets: None,
+                spec: None,
+            })
+            .collect(),
+        project_id: Some("p1".to_string()),
+        verb: verb.to_string(),
+        input,
+        client: None,
+        agent: None,
+        rev: None,
+    };
+    let render = |kinds: &[&str]| request(kinds, "render", json!({ "quality": "final" }));
+    let import = || request(&["large-import"], "project", json!({ "action": "import" }));
+    let pending = |decision: ApprovalDecision| match decision {
+        ApprovalDecision::Pending { id, .. } => id,
+        other => panic!("expected pending, got {other:?}"),
+    };
+    let set_mode = async |mode: ApprovalMode| {
+        let mut settings = dash.settings();
+        settings.approval_mode = mode;
+        dash.replace_settings(settings).await.expect("mode");
+    };
+    let by_auto = |answer: &str| ApprovalAnswer {
+        decision: answer.to_string(),
+        always: true,
+        note: String::new(),
+        via: VIA_AUTO.to_string(),
+        words: String::new(),
+    };
+    let not_run = |_| async { panic!("nothing runs") };
+
+    // Ask mode asks, and an answer that claims to come from Auto mode is refused.
+    let asked = pending(
+        dash.request_approval(render(&["final-render"]))
+            .await
+            .unwrap(),
+    );
+    let refused = dash
+        .answer_approval(&asked, by_auto("allow"), not_run)
+        .await;
+    assert!(refused.is_err());
+
+    // Auto mode lets the same call go on, on a record that is not the person's answer.
+    set_mode(ApprovalMode::Auto).await;
+    let allowed = dash.request_approval(render(&["final-render"])).await;
+    let Ok(ApprovalDecision::Allowed { id: Some(id) }) = allowed else {
+        panic!("expected allowed on record, got {allowed:?}");
+    };
+    let record = dash.get_approval(&id).expect("record");
+    assert_eq!(record.status, "allowed");
+    assert_eq!(record.via.as_deref(), Some(VIA_AUTO));
+    assert!(record.result.is_some() && record.always.is_none());
+    assert_eq!(dash.get_approval(&asked).unwrap().status, "replaced");
+
+    // A share link always asks.
+    let share = request(&["share-link"], "project", json!({ "action": "share" }));
+    pending(dash.request_approval(share).await.unwrap());
+
+    // One covered and one uncovered kind: it asks, for the uncovered one only.
+    let mixed = render(&["final-render", "overwrite-export"]);
+    let mixed = pending(dash.request_approval(mixed).await.unwrap());
+    assert_eq!(
+        dash.get_approval(&mixed).unwrap().kinds,
+        ["overwrite-export"]
+    );
+    let refused = dash
+        .answer_approval(&mixed, by_auto("allow"), not_run)
+        .await;
+    assert!(refused.is_err());
+
+    // "Never" still refuses.
+    let mut never = dash.settings();
+    (never.approvals).insert("final-render".to_string(), ApprovalPolicy::Deny);
+    dash.replace_settings(never).await.unwrap();
+    assert!(matches!(
+        dash.request_approval(render(&["final-render"])).await,
+        Ok(ApprovalDecision::Denied { .. })
+    ));
+
+    // An import Auto mode allowed is spent: back in Ask mode the same import asks again.
+    let allowed = dash.request_approval(import()).await;
+    assert!(matches!(allowed, Ok(ApprovalDecision::Allowed { .. })));
+    set_mode(ApprovalMode::Ask).await;
+    pending(dash.request_approval(import()).await.unwrap());
+
+    // Many records never push out a question that waits.
+    set_mode(ApprovalMode::Auto).await;
+    for n in 0..=APPROVALS_KEPT {
+        let scene = request(&["delete-scene"], "edit", json!({ "n": n }));
+        dash.request_approval(scene).await.unwrap();
+    }
+    assert_eq!(dash.approvals(None).len(), APPROVALS_KEPT);
+    assert_eq!(dash.get_approval(&mixed).unwrap().status, "pending");
+
+    // An answer that cannot be saved (a folder in the place of the file) changes nothing: the
+    // question still waits, and "always" made no rule.
+    let file = temp.0.join("agent").join("dashboard.json");
+    fs::remove_file(&file).unwrap();
+    fs::create_dir_all(file.join("full")).unwrap();
+    let always = ApprovalAnswer {
+        via: "dashboard".to_string(),
+        ..by_auto("allow")
+    };
+    let failed = dash.answer_approval(&mixed, always, not_run).await;
+    assert_eq!(failed.unwrap_err().status(), 500);
+    assert_eq!(dash.get_approval(&mixed).unwrap().status, "pending");
+    let rule = dash.settings().policy_for("overwrite-export");
+    assert_eq!(rule, ApprovalPolicy::Ask);
+}
+
+/// A yes to filming holds for the same things in the same project until a later no or a Never, and
+/// "always" never makes a rule for a kind that always asks.
+#[tokio::test]
+async fn a_yes_is_remembered_for_the_same_targets_and_a_risky_button_always_asks() {
+    let temp = TempDir::new("kino-store-film");
+    let dash = DashboardStateStore::open(temp.0.join("agent")).expect("open");
+    let list = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+    let answer = async |kind: &str, targets: &[&str], decision: &str| {
+        let asked = dash
+            .request_approval(ApprovalRequest {
+                nobody: None,
+                kinds: vec![ApprovalKindSpec {
+                    kind: kind.to_string(),
+                    summary: "recording".to_string(),
+                    targets: Some(list(targets)),
+                    spec: None,
+                }],
+                project_id: Some("p1".to_string()),
+                verb: "project".to_string(),
+                input: json!({ "action": "record", "targets": targets }),
+                client: None,
+                agent: None,
+                rev: None,
+            })
+            .await;
+        let Ok(ApprovalDecision::Pending { id, .. }) = asked else {
+            panic!("expected a question, got {asked:?}");
+        };
+        let said = ApprovalAnswer {
+            decision: decision.to_string(),
+            always: kind == "film-risky",
+            note: String::new(),
+            via: "dashboard".to_string(),
+            words: String::new(),
+        };
+        let ran = |_| async {
+            ApprovedRunReply {
+                text: "recording".to_string(),
+                is_error: false,
+                job: None,
+                share_link: None,
+            }
+        };
+        dash.answer_approval(&id, said, ran).await.expect("answer");
+        // Answers are ordered by their time, kept in milliseconds.
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+    };
+    let allowed =
+        |project: &str, targets: &[&str]| dash.person_allowed(project, "film-app", &list(targets));
+    assert!(!allowed("p1", &["app:notes"]));
+    answer("film-app", &["app:notes"], "allow").await;
+    assert!(allowed("p1", &["app:notes"]));
+    assert!(!allowed("p1", &["app:notes", "mic"]) && !allowed("p1", &["app:mail"]));
+    assert!(!allowed("p2", &["app:notes"]), "each video asks once");
+    // A no to another app leaves it; a later no to the window ends it, also with more in it.
+    answer("film-app", &["app:mail", "mic"], "deny").await;
+    assert!(allowed("p1", &["app:notes"]));
+    for no in [&["app:notes"][..], &["app:notes", "mic"]] {
+        answer("film-app", no, "deny").await;
+        assert!(!allowed("p1", &["app:notes"]));
+        answer("film-app", &["app:notes"], "allow").await;
+        assert!(allowed("p1", &["app:notes"]));
+    }
+
+    // Never ends the yes: back at Ask, it asks again, also after a restart.
+    for rule in [ApprovalPolicy::Deny, ApprovalPolicy::Ask] {
+        dash.change_settings(|s| {
+            s.approvals.insert("film-app".to_string(), rule);
+        })
+        .await
+        .expect("rule");
+    }
+    assert!(!allowed("p1", &["app:notes"]));
+    let reopened = DashboardStateStore::open(temp.0.join("agent")).expect("reopen");
+    assert!(!reopened.person_allowed("p1", "film-app", &list(&["app:notes"])));
+
+    // One question at a time for a picture: the microphone added takes the place of the first.
+    let ask = async |targets: &[&str], seconds: u32| {
+        let kinds = vec![ApprovalKindSpec {
+            kind: "film-app".to_string(),
+            summary: "recording".to_string(),
+            targets: Some(list(targets)),
+            spec: None,
+        }];
+        let asked = dash.request_approval(ApprovalRequest {
+            nobody: None,
+            kinds,
+            project_id: Some("p1".to_string()),
+            verb: "project".to_string(),
+            input: json!({ "action": "record", "seconds": seconds }),
+            client: None,
+            agent: None,
+            rev: None,
+        });
+        match asked.await {
+            Ok(ApprovalDecision::Pending { id, .. }) => id,
+            other => panic!("expected a question, got {other:?}"),
+        }
+    };
+    let first = ask(&["app:notes"], 60).await;
+    assert_eq!(ask(&["app:notes"], 30).await, first);
+    let with_mic = ask(&["app:notes", "mic"], 30).await;
+    assert_ne!(with_mic, first);
+    assert_eq!(dash.get_approval(&first).unwrap().status, "replaced");
+    assert_ne!(ask(&["app:mail"], 30).await, with_mic);
+    assert_eq!(dash.pending_count(), 2);
+
+    // One yes to a risky button is one press, also with "always" and after a restart.
+    let button = list(&["button:pay"]);
+    for _ in 0..2 {
+        assert!(!dash.person_allowed("p1", "film-risky", &button));
+        assert!(
+            !dash
+                .spend_yes("p1", "film-risky", "button:pay")
+                .await
+                .unwrap()
+        );
+        answer("film-risky", &["button:pay"], "allow").await;
+        assert!(dash.person_allowed("p1", "film-risky", &button));
+        let reopened = DashboardStateStore::open(temp.0.join("agent")).expect("reopen");
+        assert!(
+            reopened
+                .spend_yes("p1", "film-risky", "button:pay")
+                .await
+                .unwrap()
+        );
+    }
+    // Stop while a page was filmed: that video asks again, whatever the rule. A yes ends that.
+    let site = async |project: &str| {
+        let kinds = vec![ApprovalKindSpec {
+            kind: "film-site".to_string(),
+            summary: "filming".to_string(),
+            targets: Some(list(&["site:a"])),
+            spec: None,
+        }];
+        let asked = dash.request_approval(ApprovalRequest {
+            nobody: None,
+            kinds,
+            project_id: Some(project.to_string()),
+            verb: "project".to_string(),
+            input: json!({ "action": "record" }),
+            client: None,
+            agent: None,
+            rev: None,
+        });
+        match asked.await.expect("asked") {
+            ApprovalDecision::Pending { .. } => "asks",
+            _ => "goes on",
+        }
+    };
+    answer("film-site", &["site:b"], "allow").await;
+    dash.change_settings(|s| {
+        (s.approvals).insert("film-site".to_string(), ApprovalPolicy::Allow);
+    })
+    .await
+    .expect("rule");
+    assert_eq!(site("p1").await, "goes on");
+    dash.stop_filming("p1").await.expect("stop");
+    assert!(!dash.person_allowed("p1", "film-site", &list(&["site:b"])));
+    let reopened = DashboardStateStore::open(temp.0.join("agent")).expect("reopen");
+    assert!(reopened.filming_stopped("p1") && !reopened.filming_stopped("p2"));
+    assert_eq!((site("p1").await, site("p2").await), ("asks", "goes on"));
+    answer("film-site", &["site:a"], "allow").await;
+    assert!(!dash.filming_stopped("p1"));
+
+    let rule = dash.settings().approvals.get("film-risky").copied();
+    assert_ne!(rule, Some(ApprovalPolicy::Allow));
 }
 
 #[tokio::test]

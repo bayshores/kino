@@ -2221,14 +2221,7 @@ pub(crate) fn taste_entry(candidate: &Value) -> Value {
 }
 
 fn write_json_atomic(file: &Path, value: &Value) -> std::io::Result<()> {
-    if let Some(dir) = file.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    let tmp = file.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-    fs::write(&tmp, serde_json::to_vec_pretty(value).unwrap_or_default())?;
-    fs::rename(&tmp, file).inspect_err(|_| {
-        let _ = fs::remove_file(&tmp);
-    })
+    kino_store::write_atomic(file, &serde_json::to_vec_pretty(value)?).map(drop)
 }
 
 fn mark_song_taste(data_dir: &Path, liked: bool, candidate: &Value) -> SongTaste {
@@ -3842,10 +3835,7 @@ fn keep_preview(
         let _ = fs::remove_file(&part);
         return None;
     }
-    if fs::rename(&part, &target).is_err() {
-        let _ = fs::remove_file(&part);
-        return None;
-    }
+    kino_store::atomic::move_into_place(&part, &target).ok()?;
     prune_previews(&dir);
     Some(json!({ "from": from, "seconds": len }))
 }
@@ -4108,26 +4098,6 @@ impl SoundtrackBrief {
     }
 }
 
-fn scene_for<'a>(doc: &'a Document, state: &AgentState, input: &Value) -> Option<&'a Scene> {
-    let wanted = input
-        .get("scene")
-        .or_else(|| input.get("sceneId"))
-        .and_then(Value::as_str)
-        .or_else(|| state.extra.get("focus").and_then(Value::as_str));
-    if let Some(w) = wanted
-        && let Some(found) = doc
-            .scenes
-            .iter()
-            .find(|s| s.id == w || s.name.eq_ignore_ascii_case(w))
-    {
-        return Some(found);
-    }
-    doc.scenes
-        .iter()
-        .find(|s| !s.is_component)
-        .or_else(|| doc.scenes.first())
-}
-
 fn story_for(scene: Option<&Scene>, state: &AgentState) -> StorySpec {
     let Some(scene) = scene else {
         return StorySpec {
@@ -4365,7 +4335,7 @@ pub(crate) async fn handle(
     name: Option<&str>,
     search: &str,
 ) -> Result<ToolResponse, AgentError> {
-    let project_id = crate::look::resolve_project_id(svc, input, caller)?;
+    let project_id = crate::call_target::need_project(svc, input, caller)?;
     let entry = svc
         .store()
         .get_project_readonly(&project_id)
@@ -4396,7 +4366,11 @@ pub(crate) async fn handle(
     }
 
     let state = svc.agent_state().read(&project_id).await?;
-    let scene = scene_for(&doc, &state, input);
+    let codes = crate::refs::assign_codes(&state.codes, &doc, &Default::default());
+    let worked_on = crate::call_target::worked_on_scene(&doc, &state);
+    let scene = Some(crate::call_target::call_scene(
+        &doc, &codes, input, worked_on,
+    )?);
     let story = story_for(scene, &state);
     let spoken = spoken_spans_for(svc, &doc, &state, scene);
     let by_you = caller.channel == "desktop" && caller.approved.is_none();
@@ -5692,7 +5666,6 @@ mod tests {
     use super::*;
     use crate::types::{ServiceConfig, ToolVerb};
     use kino_schema::create_document;
-    use kino_store::global_perf_counters;
     use std::os::unix::fs::PermissionsExt;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::sync::Mutex as AsyncMutex;
@@ -6082,7 +6055,6 @@ mod tests {
 
     #[tokio::test]
     async fn soundtrack_agent_path_search_measure_note_choice_and_song_drop_drafting() {
-        let _exclusive = crate::tests::perf_gate().write().await;
         let _gate = stub_gate().lock().await;
         let _reset = StubReset;
         let ws = TempDir::new("agent-path");
@@ -6338,7 +6310,7 @@ mod tests {
         .expect("intents");
 
         // 1. Save soundtrack brief and verify state write budget (<= 2).
-        let before = global_perf_counters().snapshot();
+        let before = svc.agent_state().counters().snapshot();
         let brief_res = svc
             .call(
                 ToolVerb::Library,
@@ -6354,7 +6326,7 @@ mod tests {
             )
             .await
             .expect("brief");
-        let delta = global_perf_counters().snapshot().delta(&before);
+        let delta = svc.agent_state().counters().snapshot().delta(&before);
         assert!(brief_res.ok, "{}", brief_res.text);
         assert!(
             delta.state_writes <= 2,
@@ -6364,7 +6336,7 @@ mod tests {
         assert!(brief_res.text.contains("brief saved: want \"upbeat, playful, modern electronic\", not \"cinematic\", \"vocals\""));
 
         // 2. Search Openverse + Archive (default CC sources, never YouTube), then verify cache hit.
-        let before = global_perf_counters().snapshot();
+        let before = svc.agent_state().counters().snapshot();
         let found = svc
             .call(
                 ToolVerb::Library,
@@ -6373,7 +6345,7 @@ mod tests {
             )
             .await
             .expect("search");
-        let delta = global_perf_counters().snapshot().delta(&before);
+        let delta = svc.agent_state().counters().snapshot().delta(&before);
         assert!(found.ok, "{}", found.text);
         assert!(delta.state_writes <= 2);
         assert!(found.text.contains(&format!(
@@ -6476,7 +6448,7 @@ mod tests {
             .await;
         assert!(agent_use.is_err(), "agent must not mark use");
 
-        let before = global_perf_counters().snapshot();
+        let before = svc.agent_state().counters().snapshot();
         let person_use = svc
             .call(
                 ToolVerb::Library,
@@ -6485,7 +6457,7 @@ mod tests {
             )
             .await
             .expect("person use");
-        let delta = global_perf_counters().snapshot().delta(&before);
+        let delta = svc.agent_state().counters().snapshot().delta(&before);
         assert!(person_use.ok, "{}", person_use.text);
         assert!(
             delta.state_writes <= 2,
@@ -6495,7 +6467,7 @@ mod tests {
         assert!(person_use.text.contains("Marked Rain on a roof to use"));
 
         // 5. Plain list drains inbox, shows brief, taste, and ranked fit with <= 1 state write!
-        let before = global_perf_counters().snapshot();
+        let before = svc.agent_state().counters().snapshot();
         let listed = svc
             .call(
                 ToolVerb::Library,
@@ -6504,7 +6476,7 @@ mod tests {
             )
             .await
             .expect("list");
-        let delta = global_perf_counters().snapshot().delta(&before);
+        let delta = svc.agent_state().counters().snapshot().delta(&before);
         assert!(listed.ok, "{}", listed.text);
         assert!(
             delta.state_writes <= 1,
@@ -6789,7 +6761,6 @@ mod tests {
 
     #[tokio::test]
     async fn stub_http_handles_openverse_failure_falling_back_to_archive() {
-        let _perf = crate::tests::perf_gate().read().await;
         let _gate = stub_gate().lock().await;
         let _reset = StubReset;
         let ws = TempDir::new("archive-fallback");
@@ -6878,7 +6849,6 @@ mod tests {
 
     #[tokio::test]
     async fn download_refuses_disallowed_302_redirect_before_connecting_and_caps_chunked_stream() {
-        let _perf = crate::tests::perf_gate().read().await;
         let _gate = stub_gate().lock().await;
         let _reset = StubReset;
         let ws = TempDir::new("redirect-and-chunked");

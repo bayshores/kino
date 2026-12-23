@@ -25,6 +25,7 @@ use regex::Regex;
 use serde_json::{Value, json};
 
 use crate::local_models::NotYet;
+use crate::numbers::clock;
 use crate::ref_fetch::{BOT_CHECK, NO_JS_RUNTIME, NO_YTDLP};
 use crate::{AgentError, AgentService, CallerContext, ToolResponse};
 
@@ -164,17 +165,6 @@ fn round1(value: f64) -> f64 {
 
 fn round3(value: f64) -> f64 {
     round_to(value, 3)
-}
-
-/// "0:39", "3:12", "1:02:05" (`clock`).
-fn clock(seconds: f64) -> String {
-    let whole = seconds.max(0.0).round() as u64;
-    let (hours, minutes, rest) = (whole / 3600, (whole % 3600) / 60, whole % 60);
-    if hours > 0 {
-        format!("{hours}:{minutes:02}:{rest:02}")
-    } else {
-        format!("{minutes}:{rest:02}")
-    }
 }
 
 /// "3:17.2": a time in a video to a tenth of a second (`stamp`).
@@ -1116,7 +1106,7 @@ pub(crate) async fn handle(
     input: &Value,
     caller: &CallerContext,
 ) -> Result<ToolResponse, AgentError> {
-    let project_id = crate::look::resolve_project_id(svc, input, caller)?;
+    let project_id = crate::call_target::need_project(svc, input, caller)?;
     let has = |key: &str| input.get(key).is_some_and(|v| !v.is_null());
     if has("note") {
         return note(svc, &project_id, input).await;
@@ -1396,25 +1386,17 @@ fn read_search(file: &Path) -> Option<Found> {
     })
 }
 
-/// Keeps a search answer: written under its own temporary name, then renamed, so two searches at
-/// once never read a half-written file; the folder stays within its limits.
+/// Keeps a search answer; the folder stays within its limits.
 pub(crate) fn keep_answer(file: &Path, results: &Value) {
     let Some(folder) = file.parent() else {
         return;
     };
-    if std::fs::create_dir_all(folder).is_err() {
-        return;
-    }
     let saved = json!({ "at": now_ms() as u64, "results": results });
-    let part = file.with_extension(format!("{}.tmp", std::process::id()));
-    if serde_json::to_vec(&saved)
-        .ok()
-        .is_some_and(|bytes| std::fs::write(&part, bytes).is_ok())
-        && std::fs::rename(&part, file).is_ok()
+    if let Ok(bytes) = serde_json::to_vec(&saved)
+        && kino_store::atomic::write_atomic_fast(file, &bytes, kino_store::atomic::FILE_MODE)
+            .is_ok()
     {
         crate::footage_words::prune(folder, SEARCH_FILES_MOST, SEARCH_BYTES_MOST);
-    } else {
-        let _ = std::fs::remove_file(&part);
     }
 }
 
@@ -3913,6 +3895,9 @@ async fn scan_failed(
         }
     }
 }
+
+#[cfg(test)]
+mod call_tests;
 
 #[cfg(test)]
 mod tests {

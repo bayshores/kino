@@ -6,15 +6,13 @@
 
 use gpui::{AnyElement, Div, ElementId, FontWeight, SharedString, div, prelude::*, px};
 
-use crate::components::{
-    ChipTone, CrystalTone, OpticalMaterial, badge_chip, compact_button, crystal_button,
-    hairline_divider, machined_well, optical_drop_shadows, optical_surface_backdrop, page_card,
-};
+use crate::components::{OpticalMaterial, badge_chip, optical_surface_backdrop, page_card};
 use crate::input::{input_border_color, render_editable_line};
+use crate::reach::Reach;
 use crate::stage::{StageEvent, StageEventHandler};
 use crate::state::{AppState, GoYourVideo, StoryboardShot, format_short_time};
 use crate::theme::{BundledFonts, Geometry, KinoTheme};
-/// Matte look: the fixed sketch colors on this screen lose their blue tint.
+/// The fixed sketch colors on this screen lose their blue tint.
 fn hex(color: u32) -> gpui::Hsla {
     crate::theme::matte_neutral(crate::theme::hex(color))
 }
@@ -40,18 +38,6 @@ fn format_shot_duration(secs: f64) -> String {
     }
 }
 
-/// Renders the in-stage Storyboard filmstrip and inline shot note area inside `(stage_w, stage_h)`.
-pub fn render_storyboard(
-    state: &AppState,
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
-    stage_w: f32,
-    stage_h: f32,
-    on_event: Option<&StageEventHandler>,
-) -> AnyElement {
-    render_storyboard_with_draft(state, theme, fonts, stage_w, stage_h, None, false, on_event)
-}
-
 /// Renders the in-stage Storyboard with an optional active note draft and focus indicator.
 #[allow(clippy::too_many_arguments)]
 pub fn render_storyboard_with_draft(
@@ -65,15 +51,15 @@ pub fn render_storyboard_with_draft(
     on_event: Option<&StageEventHandler>,
 ) -> AnyElement {
     let return_cb = on_event.cloned();
-    let return_btn = compact_button("board-return", "Your video", false, theme).on_click(
-        move |_ev, window, cx| {
+    let return_btn = crate::cinema::button("board-return", "Your video", theme)
+        .size(crate::cinema::ButtonSize::Small)
+        .on_click(move |_ev, window, cx| {
             if let Some(handler) = &return_cb {
                 handler(StageEvent::ReturnToYourVideo);
             } else {
                 window.dispatch_action(Box::new(GoYourVideo), cx);
             }
-        },
-    );
+        });
 
     if state.storyboard.is_empty() {
         return div()
@@ -155,17 +141,11 @@ pub fn render_storyboard_with_draft(
                 .child(
                     div()
                         .font_family(fonts.display.clone())
-                        .text_size(px(Geometry::TEXT_MONO_META))
-                        .text_color(theme.fg_mid)
+                        .text_size(px(15.0))
+                        .text_color(theme.fg0)
                         .child(summary_text),
                 ),
-        )
-        .child(badge_chip(
-            format!("Shot {} of {shot_count}", selected_shot.index),
-            ChipTone::Ok,
-            theme,
-            fonts,
-        ));
+        );
 
     let strip_gap = 10.0;
     let total_gaps = strip_gap * (shot_count.saturating_sub(1) as f32);
@@ -176,7 +156,7 @@ pub fn render_storyboard_with_draft(
     let widths = compute_proportional_widths(&state.storyboard, total_secs, inner_w);
     let preview_h = (stage_h - 216.0).clamp(92.0, 210.0);
 
-    let filmstrip = machined_well(theme, 20.0)
+    let filmstrip = page_card(theme, 16.0)
         .id("storyboard-filmstrip")
         .flex_1()
         .min_h(px(0.0))
@@ -204,7 +184,6 @@ pub fn render_storyboard_with_draft(
                         render_shot_card(
                             idx,
                             &shot,
-                            width,
                             preview_h,
                             sel,
                             &theme,
@@ -221,7 +200,6 @@ pub fn render_storyboard_with_draft(
         shot_note_draft,
         note_focused,
         theme,
-        fonts,
         on_event,
     );
 
@@ -257,25 +235,26 @@ fn compute_proportional_widths(
 fn render_shot_card(
     idx: usize,
     shot: &StoryboardShot,
-    width: f32,
     preview_h: f32,
     sel: f32,
     theme: &KinoTheme,
     fonts: &BundledFonts,
     on_event: Option<&StageEventHandler>,
 ) -> gpui::Stateful<Div> {
-    use crate::motion::{mix, mix_shadows};
+    use crate::motion::mix;
     let select_cb = on_event.cloned();
     let card_id = ElementId::Name(SharedString::from(format!("board-shot-{idx}")));
-    let card_mat = OpticalMaterial::LiquidGlass {
-        sheet: false,
-        over_stage: false,
-    };
+    let card_name = format!(
+        "Shot {}, {}, {}",
+        shot.index,
+        shot.title,
+        format_shot_duration(shot.duration_secs)
+    );
 
     let preview_bg = match idx % 3 {
-        0 => hex(0x0b0f17),
-        1 => hex(0x0f141f),
-        _ => hex(0x0c111a),
+        0 => crate::theme::hex(0x151b22),
+        1 => crate::theme::hex(0x1a2129),
+        _ => crate::theme::hex(0x171d25),
     };
 
     // Uniform 24px meta_row height on every shot card so all timestamps share one baseline
@@ -292,22 +271,21 @@ fn render_shot_card(
         .child(
             div()
                 .font_family(fonts.display.clone())
-                .text_size(px(Geometry::TEXT_MONO_META))
-                .text_color(theme.fg1)
+                .text_size(px(15.0))
+                .text_color(theme.fg0)
                 .child(format_shot_duration(shot.duration_secs)),
         );
 
     if shot.note.is_some() {
-        meta_row = meta_row.child(badge_chip("Note", ChipTone::Neutral, theme, fonts));
+        meta_row = meta_row.child(badge_chip("Note", theme, fonts));
     }
 
-    let lit_badge = OpticalMaterial::AuroFlow(CrystalTone::Sapphire);
+    let lit_badge = OpticalMaterial::AuroFlow;
     let quiet_badge = OpticalMaterial::LiquidGlass {
         sheet: false,
         over_stage: true,
     };
     let clear = hexa(0x00000000);
-    let matte = crate::theme::matte_look();
     // The number's backdrop: one material at rest, both cross-fading while the pick moves.
     let badge_backdrop = |el: Div| {
         if sel <= 0.0 {
@@ -326,55 +304,28 @@ fn render_shot_card(
                 .child(layer(lit_badge, sel))
         }
     };
-    let number_ink = if matte {
-        hex(0xf4f7fc)
-    } else {
-        mix(hex(0xf4f7fc), theme.sapphire_ink, sel)
-    };
 
     {
         div()
             .id(card_id)
+            .control(gpui::Role::RadioButton, card_name, theme)
+            .aria_selected(sel >= 0.5)
             .size_full()
             .rounded(px(14.0))
             .relative()
-            // The border is always there and its color fades in, so picking a card never
-            // moves what is inside it.
-            .when(!matte, |el| {
-                el.border_1()
-                    .border_color(mix(clear, theme.sapphire_rim, sel))
-            })
-            .when(sel > 0.0 && matte, |el| {
+            .when(sel > 0.0, |el| {
                 el.bg(mix(clear, theme.fg0.opacity(0.09), sel))
-            })
-            .when(!matte, |el| {
-                el.shadow(mix_shadows(
-                    &optical_drop_shadows(card_mat, false, theme),
-                    &optical_drop_shadows(card_mat, true, theme),
-                    sel,
-                ))
             })
             .flex()
             .flex_col()
             .overflow_hidden()
             .cursor_pointer()
             .child(crate::components::surface_wash(14.0, theme))
-            .hover({
-                let hover_border = if crate::theme::matte_look() {
-                    gpui::transparent_black()
-                } else {
-                    theme.sapphire_rim
-                };
-                move |s| s.border_color(hover_border)
-            })
             .on_click(move |_ev, _window, _cx| {
                 if let Some(handler) = &select_cb {
                     handler(StageEvent::SelectStoryboardShot(idx));
                 }
             })
-            .child(optical_surface_backdrop(card_mat, 14.0, theme))
-            // Subtle sapphire active top accent bar
-            .child(div().w_full().h(px(2.5)).bg(mix(clear, theme.accent, sel)))
             // Visual frame tile
             .child(
                 div()
@@ -382,8 +333,6 @@ fn render_shot_card(
                     .h(px(preview_h))
                     .relative()
                     .bg(preview_bg)
-                    .border_b_1()
-                    .border_color(theme.line_soft)
                     .overflow_hidden()
                     .flex()
                     .items_end()
@@ -397,11 +346,6 @@ fn render_shot_card(
                                 .w(px(26.0))
                                 .h(px(26.0))
                                 .rounded(px(8.0))
-                                .shadow(mix_shadows(
-                                    &optical_drop_shadows(quiet_badge, false, theme),
-                                    &optical_drop_shadows(lit_badge, false, theme),
-                                    sel,
-                                ))
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -409,16 +353,9 @@ fn render_shot_card(
                                 .text_size(px(Geometry::TEXT_MONO_META))
                                 .font_weight(FontWeight::BOLD)
                                 // The number sits on the dark shot picture in both themes.
-                                .text_color(number_ink),
+                                .text_color(hex(0xf4f7fc)),
                         )
                         .child(shot.index.to_string()),
-                    )
-                    .child(
-                        div()
-                            .w(px((width * 0.35).clamp(24.0, 80.0)))
-                            .h(px(3.0))
-                            .rounded(px(999.0))
-                            .bg(mix(hexa(0xe8eef844), theme.accent, sel)),
                     ),
             )
             // Shot title and uniform-baseline duration row
@@ -446,67 +383,11 @@ fn render_shot_card(
     }
 }
 
-/// The note button: quiet until the field is in use, then lit. It travels between the two
-/// looks with a wipe, and its words cross-fade when they change.
-fn note_button(label: &'static str, lit: bool, theme: &KinoTheme) -> gpui::Stateful<Div> {
-    let theme = *theme;
-    let shadow_of = move |tone: CrystalTone| {
-        let mat = match tone {
-            CrystalTone::Neutral => OpticalMaterial::LiquidGlass {
-                sheet: false,
-                over_stage: false,
-            },
-            _ => OpticalMaterial::AuroFlow(tone),
-        };
-        optical_drop_shadows(mat, false, &theme)
-    };
-    let (quiet_shadow, lit_shadow) = (
-        shadow_of(CrystalTone::Neutral),
-        shadow_of(CrystalTone::Sapphire),
-    );
-    // One look of the button, filling it, with its own copy of the words.
-    let look = move |tone: CrystalTone, id: &'static str| {
-        crystal_button(id, "", tone, Geometry::BTN_H, &theme)
-            .absolute()
-            .inset_0()
-            .gap(px(0.0))
-            .shadow(Vec::new())
-            .child(crate::motion::text_swap(id, label))
-    };
-    div()
-        .id("board-shot-note")
-        .relative()
-        .h(px(Geometry::BTN_H))
-        .px(px(14.0))
-        .rounded(px(999.0))
-        .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-        .font_weight(FontWeight::SEMIBOLD)
-        .whitespace_nowrap()
-        .flex()
-        .items_center()
-        .cursor_pointer()
-        .child(
-            crate::motion::tween_on("board-shot-note-shadow", lit, move |t| {
-                div()
-                    .absolute()
-                    .inset_0()
-                    .rounded(px(999.0))
-                    .shadow(crate::motion::mix_shadows(&quiet_shadow, &lit_shadow, t))
-            })
-            .durations(
-                crate::motion::MotionSpec::ARM_FILL,
-                crate::motion::MotionSpec::ARM_EMPTY,
-            ),
-        )
-        // Holds the button's width for the wider word ("Save note" over "Add note"), so the
-        // button keeps one size when its label changes; the looks are drawn over it.
-        .child(div().opacity(0.0).child("Save note"))
-        .child(crate::motion::wipe("board-shot-note-arm", lit, move |_| {
-            (
-                look(CrystalTone::Neutral, "board-shot-note-quiet"),
-                look(CrystalTone::Sapphire, "board-shot-note-lit"),
-            )
-        }))
+/// The note button: quiet until the field is in use, then lit.
+fn note_button(label: &'static str, lit: bool, theme: &KinoTheme) -> crate::cinema::Button {
+    crate::cinema::button("board-shot-note", label, theme)
+        .lit(if lit { 1.0 } else { 0.0 })
+        .width(108.0)
 }
 
 fn render_inline_shot_note(
@@ -515,7 +396,6 @@ fn render_inline_shot_note(
     draft: Option<&str>,
     note_focused: bool,
     theme: &KinoTheme,
-    fonts: &BundledFonts,
     on_event: Option<&StageEventHandler>,
 ) -> Div {
     let note_cb = on_event.cloned();
@@ -538,54 +418,42 @@ fn render_inline_shot_note(
         },
     );
 
-    div()
-        .w_full()
-        .flex_shrink_0()
-        .flex()
-        .flex_col()
-        .child(hairline_divider(false, true, theme))
-        .child(
-            div()
-                .w_full()
-                .min_h(px(46.0))
-                .py(px(6.0))
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(12.0))
-                .child(badge_chip(
-                    format!("Shot {}", shot.index),
-                    ChipTone::Neutral,
-                    theme,
-                    fonts,
-                ))
-                .child(
-                    machined_well(theme, 12.0)
-                        .id("board-shot-note-input")
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .h(px(Geometry::BTN_H))
-                        .px(px(12.0))
-                        .border_1()
-                        .border_color(input_border_color(note_focused, theme))
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .cursor_text()
-                        .on_click(move |_ev, _window, _cx| {
-                            if let Some(handler) = &focus_cb {
-                                handler(StageEvent::FocusStoryboardNote);
-                            }
-                        })
-                        .child(render_editable_line(
-                            active_value,
-                            &placeholder,
-                            note_focused,
-                            theme.fg1,
-                            theme,
-                        )),
-                )
-                .child(note_btn),
-        )
+    div().w_full().flex_shrink_0().flex().flex_col().child(
+        div()
+            .w_full()
+            .min_h(px(46.0))
+            .py(px(6.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(12.0))
+            .child(
+                page_card(theme, 16.0)
+                    .id("board-shot-note-input")
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .h(px(Geometry::BTN_H))
+                    .px(px(12.0))
+                    .border_1()
+                    .border_color(input_border_color(note_focused, theme))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .cursor_text()
+                    .on_click(move |_ev, _window, _cx| {
+                        if let Some(handler) = &focus_cb {
+                            handler(StageEvent::FocusStoryboardNote);
+                        }
+                    })
+                    .child(render_editable_line(
+                        active_value,
+                        &placeholder,
+                        note_focused,
+                        theme.fg1,
+                        theme,
+                    )),
+            )
+            .child(note_btn),
+    )
 }

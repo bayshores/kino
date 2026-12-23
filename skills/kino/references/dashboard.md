@@ -21,11 +21,16 @@ change nothing in the project:
 
 In a shell: `kino check why="see what blocks a final render" next="fix the title's contrast"`.
 
+The person can ask you for another app icon: `project {action:"settings",
+appearance:{appIcon:"splice"}}` (`countdown`, `splice`, `film-frame`, `jump-cut`, `keyframe`,
+`slate`). It shows in the Dock while kino is open.
+
 ## History and notes
 
 - Your edits are grouped into turns. `history` lists them; `history {action:"revert", turn}`
   undoes one turn and keeps everything after it; `{action:"restore", rev}` brings back a
-  saved revision. It also prints the steps table: minutes and kino calls for each step of this
+  saved revision (the last 50). `{action:"restore", scene:"Outro"}` brings back one deleted scene
+  and keeps later work; the last 20 deletions stay. It also prints the steps table: minutes and kino calls for each step of this
   video (brief, references, treatments, build, each stop, viewer, critic, review, final). A call
   counts toward the step `status` named when it arrived, with the thinking time before it; a gap
   of over 10 minutes before a call is the person's time ("waited"). A final render's answer ends
@@ -60,10 +65,17 @@ In a shell: `kino check why="see what blocks a final render" next="fix the title
 
 - Some calls need the person's approval: a final render over 600 frames (counted with
   `options.duration`, fps and boomerang), overwriting a file kino did not write (or that changed since), deleting a scene,
-  archiving a project, an import over the person's import limit and share links
+  archiving a project, an import over the person's import limit, recording the screen (once per
+  video and app: [recording](recording.md)) and share links
   (`project {action:"share", id, role:"view"}`). Large video (over 500 MB, or over 100 MB and
   1920 px) and sound over 100 MB import as kino's smaller copy, other files are refused. The
   import limit is 200 MB. The person can change these limits.
+- In Auto mode (the person's switch; Ask is the default) a long final render, a large import,
+  deleting a scene and more crew budget go on without a question. Share links, archiving a
+  project, overwriting a file and recording the screen still ask, and a kind the person set to Never is refused.
+  The record says `via:"auto"`: allowed by Auto mode, not approved by the person. Say it that way.
+- You cannot change approvals, stops, the mode or limits: `project {action:"settings"}` answers
+  `person_only` and saves nothing. Ask the person if a rule is in your way.
 - They answer at once with `{status:"awaiting_approval", id:"Q1"}`. Ask the person in the chat in
   one line; do not resend it. Their yes or no there counts: `notes {action:"answer", id:"Q1", words, read_as}`.
   An allowed render starts and the answer returns at once with the job: `render {action:"wait", job:"R1"}`. Starting the same film again while it runs joins that job.
@@ -73,7 +85,7 @@ In a shell: `kino check why="see what blocks a final render" next="fix the title
 - A render request names the revision it draws (`rev`): allowing it renders that revision,
   and an edit before the answer makes it ask again. The same render started after an edit
   replaces the waiting request (`replaced:"Q1"`). So render final once your edits are done.
-- An allowed import says "send the same import again": do that once. An allowed share link's
+- An allowed import says "send the same import again": do that once. An allowed recording waits for your start too ([recording](recording.md)). An allowed share link's
   URL is never in the inbox: the first `render {action:"wait", job:"Q1"}` gives it, once, and
   it is not kept after a restart. If it is lost, list that project's links with
   `project {action:"manage", id, options:{resource:"shares", action:"list"}}`, revoke it,
@@ -92,10 +104,7 @@ kino can start Claude Code or Codex agents itself, within the person's start rul
 screen, F2). Each one gets its own name, a task, what it may do (`all`, or
 `look`: look and search only) and a budget of calls and minutes.
 
-- A lead (an agent the person started) asks for a helper with `notes {action:"helper", text,
-  may?}`. kino starts one of your kind on this project; keep working. Its final message comes
-  in your inbox as `◆ Juno (k3) handed back: …`. The person's rules cap the helpers per lead
-  and the agents at once; past them it is refused (`not_allowed`, `at_limit`). A helper cannot start helpers.
+- You cannot start a helper: the person starts agents.
 - When you edit a layer or group, you hold that top-level part (sound layers are `music`, a
   render is `render`) until you make no call for 90 s. Another agent's edit of it answers
   `{crew:"waiting", waiting:"<part>", holder}` and saves nothing: work on another part or try
@@ -106,7 +115,6 @@ screen, F2). Each one gets its own name, a task, what it may do (`all`, or
   wait for the answer. `{crew:"stopped"}`: end your turn now.
 
 ```json
-{"tool":"notes","action":"helper","text":"look at the title and say what to change","may":"look"}
 {"tool":"notes","action":"release"}
 ```
 

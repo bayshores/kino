@@ -1,10 +1,10 @@
 # The direction lock: story spine and style bible
 
 A rough first pass may be anything. Past 30 layers, `step:` and each receipt's `next` say
-`lock direction`, and a final render is refused (`direction_needed`) until the brief's style
-spec holds a story spine and a style bible that the person approved. Once a treatment is
+`lock direction` until the brief's style spec holds a story spine and a style bible that the
+person approved. It is advice: a final render does not wait on it. Once a treatment is
 picked (or the spec names an idea), it also needs the `idea` and a signature. One `notes brief`
-call does it; its draft is in that `next`. The refusal lists the parts still needed with a count (idea, signature, spine, fonts, approval or waiver).
+call does it; its draft is in that `next`. `check`'s counts line names the parts still missing (idea, signature, spine, fonts, approval or waiver).
 
 ```json
 {"tool":"notes","action":"brief","fields":{"style":{"spine":[{"role":"hook","from":0,"to":3,"uses":["verdict"],"purpose":"the judge's verdict comes first"},{"role":"problem","from":3,"to":9,"uses":["walk"],"purpose":"eyes covered, the app must guide him"},{"role":"payoff","from":9,"to":13,"uses":["arrival"],"purpose":"he arrives"},{"role":"end","from":13,"to":15,"purpose":"name and link"}],"fonts":{"caption":{"family":"JetBrains Mono","size":48},"display":{"family":"JetBrains Mono","size":140}},"accent":{"color":"#ff4f9a","share":0.1},"moves":[{"tag":"dissolve","where":"between walk shots"},{"tag":"slow-push","where":"on each phone close-up"}],"logo":{"asset":"logo","max":2},"rejected":["Seven open-weight models. One RTX 4090."],"by":"guessed","waived":"no one is watching this run"}}}
@@ -79,7 +79,7 @@ Beats in story order, each `{role, from, to, uses?, purpose}`:
 | `spine_drift` | over 2 s in no beat; the problem beat after 15% of the runtime (3 s at least); a beat other than the end or coda after the payoff (a second payoff warns); beats out of order or past the end; a beat's `uses` first on screen (or heard) outside it (a name in several beats: first in the earliest, then on screen in each) |
 | `rejected_text` | a text, or two shown together, nearly says a rejected line (case, punctuation, "seven" or "7" alike) |
 | `style_avoided` | an avoided technique is used, when the person's words ban it |
-| `signature_missing` | (warns while editing, gates the final render) an `idea` with no signature range (a `signature` beat or `signatures[].at`), a range with no designed technique, set piece or full-frame picture, or one shorter than the longest text-only beat |
+| `signature_missing` | (advice: an info line, never blocks a final render) an `idea` with no signature range (a `signature` beat or `signatures[].at`), a range with no designed technique, set piece or full-frame picture, or one shorter than the longest text-only beat |
 | `overlay_covers_subject` | an opaque card, picture, shape, caption or label covers over 30% of the middle of a subject marked with `mark_subject` for 0.5 s (any video); the auto fix moves it to the nearest free place (a caption: a suggestion). Tints under 60% opacity warn, and so does big type on purpose: the hook, the end line, or a style that asks for type over the footage (`type-giant`, or its words). With no mark, a face or raised hands Apple Vision found (full check, Mac) warn |
 
 Big numbers ("40%", a counter) are the `stat` role: set `fonts.stat` to hold them to a face;

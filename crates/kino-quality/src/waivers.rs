@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use kino_anim::BACKGROUND_OWNER_ID;
 use kino_schema::{CheckWaiver, Scene};
 
-use crate::catalog::{RuleSpec, blocks_final, rule_of};
+use crate::catalog::{RuleEvaluator, RuleSpec, blocks_final, rule_of};
 use crate::check_view::CheckView;
 use crate::seen::SEEN_RULES;
 use crate::types::{CheckReport, Finding, Severity, SeverityCounts};
@@ -249,7 +249,9 @@ pub fn stale_waivers(
                 return false;
             };
             let drawn = rule.needs_pixels || SEEN_RULES.contains(&rule.code);
-            !rule.ask_only && (pixels_ran || !drawn)
+            // The deep check adds its findings later, so nothing here says they are gone.
+            let deep = matches!(rule.evaluator, RuleEvaluator::Deep);
+            !rule.ask_only && !deep && (pixels_ran || !drawn)
         })
         .map(|(_, w)| w.clone())
         .collect()

@@ -366,20 +366,48 @@ pub(crate) fn needs_checked(state: &AgentState) -> bool {
         .is_some_and(|needs| !needs["checked"].is_null())
 }
 
-/// The final render still waits for this check: a briefed video of 15 s or more with footage or
-/// speech whose material was never recorded as checked.
+/// What a final render of one scene still waits for about its material.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum NeedsWait {
+    /// These needs are not answered, sent or made yet.
+    Open(Vec<Value>),
+    /// A briefed video of 15 s or more with footage or speech, never recorded as checked.
+    Unchecked,
+}
+
+/// The one answer to what `scene` waits for: the render refuses by it (`needs_gate`), and what is
+/// said to be missing is read from it (`final_gates`, `unchecked`). A `needs` waiver on the scene
+/// or on everything lets it go. `has_speech` is asked only when the scene has no footage.
+pub(crate) fn needs_wait(
+    state: &AgentState,
+    doc: &kino_schema::Document,
+    scene: &kino_schema::Scene,
+    has_speech: impl FnOnce() -> bool,
+) -> Option<NeedsWait> {
+    if crate::final_gates::waived(doc, NEEDS_WAIVER, scene) {
+        return None;
+    }
+    let open = open_needs(state);
+    if !open.is_empty() {
+        return Some(NeedsWait::Open(open));
+    }
+    let unchecked = !needs_checked(state)
+        && crate::viewer::has_brief(state)
+        && scene.duration >= NEEDS_UNCHECKED_UNDER
+        && (has_footage(scene) || has_speech());
+    unchecked.then_some(NeedsWait::Unchecked)
+}
+
+/// A scene of this video still waits for its material to be checked.
 pub(crate) fn unchecked(
     svc: &crate::AgentService,
     doc: &kino_schema::Document,
     state: &AgentState,
 ) -> bool {
-    !needs_checked(state)
-        && crate::viewer::has_brief(state)
-        && doc.scenes.iter().any(|scene| {
-            !scene.is_component
-                && scene.duration >= NEEDS_UNCHECKED_UNDER
-                && has_footage_or_speech(svc, doc, state.brief.as_ref(), scene)
-        })
+    doc.scenes.iter().any(|scene| {
+        let speech = || has_speech(svc, doc, state.brief.as_ref(), scene);
+        !scene.is_component && needs_wait(state, doc, scene, speech) == Some(NeedsWait::Unchecked)
+    })
 }
 
 /// A scene shows footage: a visible, enabled video layer with a file.
@@ -425,17 +453,6 @@ pub(crate) fn has_speech(
     false
 }
 
-/// True when `scene` has footage or a spoken audio track (`hasFootageOrSpeech`). Short-circuits on
-/// footage so no sidecars are read when footage is already present.
-pub(crate) fn has_footage_or_speech(
-    svc: &crate::AgentService,
-    doc: &kino_schema::Document,
-    brief: Option<&Value>,
-    scene: &kino_schema::Scene,
-) -> bool {
-    has_footage(scene) || has_speech(svc, doc, brief, scene)
-}
-
 /// Final-render needs gate: an unanswered need, a
 /// "have" not sent or a picked option not made refuses `needs_open`; a brief-led video of 15 s
 /// or more with footage or speech whose material was never checked refuses `needs_unchecked`. The
@@ -450,21 +467,14 @@ pub(crate) fn needs_gate(
     duration: Option<f64>,
     has_speech: impl FnOnce() -> bool,
 ) -> Option<crate::ToolResponse> {
-    if caller.channel == "desktop" || caller.approved.is_some() || still {
+    if caller.channel == "desktop" || caller.person_approved() || still {
         return None;
     }
     if duration.is_some_and(|d| d < scene.duration - 0.01) {
         return None;
     }
-    let waived = doc.check_waivers.iter().flatten().any(|waiver| {
-        waiver.code == NEEDS_WAIVER && (waiver.target == "*" || waiver.target == scene.id)
-    });
-    if waived {
-        return None;
-    }
     let skip = "A draft render is allowed now.";
-    let open = open_needs(state);
-    if !open.is_empty() {
+    if let NeedsWait::Open(open) = needs_wait(state, doc, scene, has_speech)? {
         let listed: Vec<String> = open
             .iter()
             .map(|need| {
@@ -482,13 +492,6 @@ pub(crate) fn needs_gate(
                     "Unanswered: ask the person its question and options, then save their answer (answer, by:\"you\", quote). Waiting: status \"sent\" with media once they give it. Planned: make the option, then status \"made\" with layers. {skip}"
                 )),
         );
-    }
-    if needs_checked(state)
-        || !crate::viewer::has_brief(state)
-        || scene.duration < NEEDS_UNCHECKED_UNDER
-        || !(has_footage(scene) || has_speech())
-    {
-        return None;
     }
     Some(
         crate::ToolResponse::error(
@@ -592,26 +595,24 @@ pub(crate) fn needs_call(treatments: Option<&Value>, subject: bool) -> Value {
 }
 
 /// The check-material step of a briefed video (the original's "check material: notes needs"): the
-/// video has footage or speech in a shown scene, its material was never checked and no `needs`
-/// waiver skips it. The step that asks for a software video's real screen is not ported.
+/// video has footage or speech in a shown scene no `needs` waiver skips, and its material was
+/// never checked. The step that asks for a software video's real screen is not ported.
 pub(crate) fn material_step(
     state: &AgentState,
     doc: &kino_schema::Document,
     has_speech: impl Fn(&kino_schema::Scene) -> bool,
 ) -> Option<(String, Value)> {
-    let waived = doc
-        .check_waivers
-        .iter()
-        .flatten()
-        .any(|waiver| waiver.code == NEEDS_WAIVER);
     let checked = state
         .extra
         .get("needs")
         .is_some_and(|needs| crate::brief_save::truthy(&needs["checked"]));
-    if waived || checked {
+    if checked {
         return None;
     }
-    let storied = doc.scenes.iter().filter(|s| !s.is_component).any(|scene| {
+    let asked = |scene: &&kino_schema::Scene| {
+        !scene.is_component && !crate::final_gates::waived(doc, NEEDS_WAIVER, scene)
+    };
+    let storied = doc.scenes.iter().filter(asked).any(|scene| {
         scene
             .layers
             .iter()
@@ -630,8 +631,29 @@ pub(crate) fn material_step(
 }
 
 #[cfg(test)]
+mod call_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_waiver_on_one_scene_leaves_the_material_of_the_others_to_check() {
+        let mut doc = kino_schema::create_document();
+        let clip = kino_schema::create_layer(kino_schema::LayerType::Video);
+        doc.scenes[0].layers.push(clip);
+        let mut other = doc.scenes[0].clone();
+        other.id = "s-other".to_string();
+        doc.scenes.push(other);
+        let first = doc.scenes[0].id.clone();
+        let mut asked = |target: &str| {
+            let waiver = json!([{ "code": NEEDS_WAIVER, "target": target, "reason": "fine" }]);
+            doc.check_waivers = serde_json::from_value(waiver).expect("waiver");
+            material_step(&AgentState::default(), &doc, |_| false).is_some()
+        };
+        assert!(asked(&first), "the other scene's material is still open");
+        assert!(!asked("*"));
+    }
 
     #[test]
     fn the_material_call_asks_for_the_picks_who_or_which_clip_shows_its_turn() {

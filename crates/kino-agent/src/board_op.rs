@@ -11,12 +11,14 @@
 use std::cell::{Cell, OnceCell};
 use std::collections::HashSet;
 
+use kino_geom::paint::{hex_luminance, is_solid_paint, long_hex};
 use kino_ops::{OperationContext, apply_operations};
 use kino_schema::{Board, BoardInPoint, Document, LayerType};
 use kino_store::MediaRecord;
 use kino_text::FontRegistry;
 use serde_json::{Map, Value, json};
 
+use crate::numbers::round;
 use crate::reach_ops::Reached;
 use crate::refs::{RefKind, RefResolver, assign_codes, closest};
 
@@ -72,11 +74,6 @@ pub fn help() -> &'static str {
     "board {music, shots:[{cue, dur, pacing, media, in, crop, subject, follow, text, sound, move, why, speed?, lift?, drop?, alts?, id?}], calls?, open?}: the storyboard (undo and rev as any edit); each call replaces it. Shots in time order, no gaps: over the music layer, or the whole video when music is \"none\"; music may be an imported sound's src or id (kino adds its audio layer with a clean tail fade). Every layer given, \"none\" when empty: media (an imported video or picture, or a video layer), in (file seconds; auto-slid off detected source cuts to avoid flash cuts), speed (default 1: a shot uses dur x speed seconds of the file), lift (true, false, or a mean luma 1 to 255; auto-applied when clip luma is very dark), drop:true (the song's drop lands on this shot's cut), crop [x, y, w, h] (% of the source, the video's shape) or \"whole\", subject {what, box, eyes?} (% of the source), follow steady|track|sweep, text {text, family?, weight?, size?, y?, fill?, until?, more?} (size (px, or % of height when <= 15); y: center, % from the top; omitted fields derive from the locked direction / font catalog, subject placement, and background contrast inside safe margins; more:[{text, size, y, family?, weight?, fill?}]: up to 2 more texts), sound {media, what} and/or {keep:\"all\" | [from, to]}. move: {kind type|transition|camera|ui, name (a move, transition, recipe or preset; planned:true for a craft-plan move not built yet), ref \"<reference key>@<seconds>\"} (slow-push, push-in and zoom-in are read as push), {kind drawn|type|transition|camera|ui, own:\"<what happens, made of what>\"}: a move of your own (3 words to 200 characters), built as a GPU program (drawn: something that happens in the picture), or {none:\"<reason>\"}. pacing beat_cut|phrase_flow|free (may also be set once at top level as default for shots omitting it); why: one line; calls (up to 6), open: questions for the person (up to 3). A shot sent without id keeps the id of the shot it continues. look {mode:\"board\"} shows it. board {end: seconds} moves only the last shot's end; board {snap:\"beats\"} moves the cuts after the song's drop onto its measured beats (fit_music and detect_beats measure them); board {snap:\"rhythm\"} moves the cuts onto the rhythm-N marker cues. compose {from:\"board\"} builds it: one layer per shot named board-<id>, a camera push as a frame move, other moves as move ops."
 }
 
-fn round(value: f64, places: i32) -> f64 {
-    let scale = 10f64.powi(places);
-    (value * scale).round() / scale
-}
-
 fn r3(value: f64) -> f64 {
     round(value, 3)
 }
@@ -108,13 +105,6 @@ fn good_id(id: &str) -> bool {
         && id
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-}
-
-fn is_hex(fill: &str) -> bool {
-    let digits = fill.strip_prefix('#').unwrap_or("");
-    fill.starts_with('#')
-        && (digits.len() == 6 || digits.len() == 8)
-        && digits.chars().all(|c| c.is_ascii_hexdigit())
 }
 
 /// [x, y, w, h] in % of the source, or None.
@@ -276,24 +266,6 @@ fn clip_luma_255(record: &MediaRecord, in_s: f64, out_s: f64) -> Option<f64> {
         .and_then(Value::as_f64)
         .filter(|v| v.is_finite() && *v >= 0.0)
         .map(to_255)
-}
-
-fn hex_luminance(hex: &str) -> Option<f64> {
-    let raw = hex.strip_prefix('#')?;
-    if raw.len() != 6 && raw.len() != 8 {
-        return None;
-    }
-    let r = u8::from_str_radix(&raw[0..2], 16).ok()? as f64 / 255.0;
-    let g = u8::from_str_radix(&raw[2..4], 16).ok()? as f64 / 255.0;
-    let b = u8::from_str_radix(&raw[4..6], 16).ok()? as f64 / 255.0;
-    let lin = |c: f64| {
-        if c <= 0.03928 {
-            c / 12.92
-        } else {
-            ((c + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    Some(0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b))
 }
 
 fn scene_bg_hex(doc: &Document, scene_index: usize) -> Option<&str> {
@@ -500,12 +472,12 @@ fn derive_text_defaults(
     let fill = style_display
         .and_then(|d| d.get("fill"))
         .and_then(Value::as_str)
-        .filter(|h| is_hex(h))
+        .and_then(long_hex)
         .or_else(|| {
             brief
                 .and_then(|b| b.pointer("/style/colors/text"))
                 .and_then(Value::as_str)
-                .filter(|h| is_hex(h))
+                .and_then(long_hex)
         })
         .or_else(|| {
             doc.brands
@@ -513,9 +485,8 @@ fn derive_text_defaults(
                 .and_then(|b| b.first())
                 .and_then(|b| b.colors.as_ref())
                 .and_then(|c| c.text.as_deref())
-                .filter(|h| is_hex(h))
+                .and_then(long_hex)
         })
-        .map(String::from)
         .unwrap_or_else(|| {
             if has_media {
                 if clip_luma.is_some_and(|l| l > 184.0) {
@@ -1801,7 +1772,7 @@ fn board_more(
             })
             && line
                 .get("fill")
-                .is_none_or(|f| f.as_str().is_some_and(is_hex))
+                .is_none_or(|f| f.as_str().is_some_and(is_solid_paint))
             && line
                 .get("family")
                 .is_none_or(|f| f.as_str().is_some_and(|f| !f.trim().is_empty()))
@@ -1860,7 +1831,10 @@ fn board_more(
             "weight": line.get("weight").cloned().unwrap_or_else(|| first.get("weight").cloned().unwrap_or(Value::Null)),
             "size": round(resolve_text_size(line["size"].as_f64().unwrap_or(0.0), frame_height), 1),
             "y": round(line["y"].as_f64().unwrap_or(0.0), 1),
-            "fill": line.get("fill").cloned().unwrap_or_else(|| first.get("fill").cloned().unwrap_or(Value::Null)),
+            "fill": line.get("fill").and_then(Value::as_str).and_then(long_hex).map_or_else(
+                || first.get("fill").cloned().unwrap_or(Value::Null),
+                Value::String,
+            ),
         }));
     }
     Some(Value::Array(out))
@@ -1950,10 +1924,13 @@ fn board_text(
             "{place} text y is the text's center in % from the top (0 to 100)."
         ));
     }
-    if !text["fill"].as_str().is_some_and(is_hex) {
-        p.add(format!(
+    match text["fill"].as_str().and_then(long_hex) {
+        Some(fill) => {
+            text.insert("fill".into(), json!(fill));
+        }
+        None => p.add(format!(
             "{place} text fill is a hex color such as \"#ffffff\"."
-        ));
+        )),
     }
     match ctx.family(&asked_family) {
         Ok(found) => {
@@ -3616,7 +3593,7 @@ fn build_ops(
                 let weight = t["weight"].as_u64().unwrap_or(fallback_text.weight);
                 let fill = t["fill"]
                     .as_str()
-                    .filter(|s| is_hex(s))
+                    .filter(|s| is_solid_paint(s))
                     .unwrap_or(fallback_text.fill.as_str());
                 json!({
                     "text": t["text"], "fontFamily": family, "fontWeight": weight,
@@ -4424,6 +4401,9 @@ async fn build(
 }
 
 #[cfg(test)]
+mod call_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use kino_schema::Rhythm;
@@ -4436,6 +4416,36 @@ mod tests {
             let want = format!("{field} is 400 characters, limit {limit}");
             assert!(said.contains(&want), "{said}");
         }
+    }
+
+    #[test]
+    fn a_board_reads_three_digit_colors() {
+        let fonts = FontRegistry::with_bundled();
+        let codes = kino_store::AgentCodes::default();
+        let mut doc = kino_schema::create_document();
+        doc.scenes[0].duration = 4.0;
+        doc.scenes[0].background = kino_schema::Paint::Solid("#fff".into());
+        doc.scenes[0].layers.clear();
+        let resolver = RefResolver::new(&doc, &codes);
+        let ctx = Ctx {
+            records: &[],
+            resolver: &resolver,
+            fonts: &fonts,
+            brief: None,
+            repo_root: None,
+        };
+        let op = json!({ "op": "board", "shots": [
+            { "dur": 2.0, "text": "On white", "move": "push" },
+            { "dur": 2.0, "move": "push", "text": { "text": "Red", "fill": "#f00",
+                "more": [{ "text": "Green", "size": 60, "y": 80, "fill": "#0f0" }] } }
+        ] });
+        save_board(&mut doc, &op, &ctx, &mut Vec::new()).expect("board");
+        let board = saved_board(&doc).expect("board value");
+        let shots = shots_of(&board);
+        // Dark words on a white scene, and the short colors written out in full.
+        assert_eq!(shots[0]["text"]["fill"], json!("#141418"));
+        assert_eq!(shots[1]["text"]["fill"], json!("#ff0000"));
+        assert_eq!(shots[1]["text"]["more"][0]["fill"], json!("#00ff00"));
     }
 
     #[test]

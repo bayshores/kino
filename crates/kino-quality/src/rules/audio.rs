@@ -13,8 +13,7 @@ use serde_json::json;
 
 use crate::check_view::{CheckView, box_at, longest_run, runs, sec};
 use crate::types::{
-    CheckContext, FadeChange, Finding, FixSpec, SampleRun, SavedLineSpec, Severity, SongBandHits,
-    SpeechEntry,
+    CheckContext, FadeChange, Finding, FixSpec, SavedLineSpec, Severity, SongBandHits, SpeechEntry,
 };
 
 fn layer_by_id<'a>(view: &'a CheckView, id: &str) -> Option<&'a Layer> {
@@ -37,13 +36,6 @@ fn layer_span(layer: &Layer, duration: f64) -> (f64, f64) {
         duration
     };
     (start, end)
-}
-
-fn run_times(view: &CheckView, r: SampleRun) -> (f64, f64, f64) {
-    let start = view.times.get(r.from).copied().unwrap_or(0.0);
-    let end = view.times.get(r.to).copied().unwrap_or(start);
-    let dur = (r.length as f64) / view.fps.max(1.0);
-    (start, end, dur)
 }
 
 fn is_layer_muted(layer: &Layer) -> bool {
@@ -314,7 +306,7 @@ pub fn check_speech_captions(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fi
         .items
         .iter()
         .filter(|i| {
-            i.kind == "text"
+            i.kind == LayerType::Text
                 && (i.role.as_deref() == Some("caption")
                     || i.id.starts_with("cap-")
                     || i.id.starts_with("caption"))
@@ -507,7 +499,7 @@ pub fn check_speech_quotes(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Find
     let caps: Vec<_> = view
         .items
         .iter()
-        .filter(|i| i.kind == "text" && i.role.as_deref() == Some("caption"))
+        .filter(|i| i.kind == LayerType::Text && i.role.as_deref() == Some("caption"))
         .collect();
     if caps.len() < 2 {
         return Vec::new();
@@ -711,7 +703,7 @@ pub fn check_music_stall(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findin
         }
         let near_cut = cut_times.iter().any(|&c| (c - t).abs() <= 0.1);
         let full_clip = view.items.iter().any(|it| {
-            it.kind == "video"
+            it.kind == LayerType::Video
                 && it.samples.opacity[i] >= 0.9
                 && view.frame_share(box_at(it, i)) >= 0.40
         });
@@ -721,7 +713,7 @@ pub fn check_music_stall(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findin
             && !crate::programs::plays_at(view, i, 0.40)
     });
     if let Some(r) = longest_run(&run_list) {
-        let (start, end, dur) = run_times(view, r);
+        let (start, end, dur) = view.run_times(r);
         if dur >= 2.5 {
             return vec![
                 Finding::new(
@@ -751,7 +743,7 @@ fn model_motion(view: &CheckView) -> Vec<f64> {
     let frame_area = (view.width * view.height).max(1.0);
     let mut motion = vec![0.0_f64; view.times.len()];
     for item in &view.items {
-        if item.is_mask || item.kind == "group" || item.kind == "component" {
+        if item.is_mask || item.kind == LayerType::Group || item.kind == LayerType::Component {
             continue;
         }
         let s = &item.samples;

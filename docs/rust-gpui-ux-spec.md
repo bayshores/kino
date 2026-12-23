@@ -12,7 +12,7 @@ Every GPUI view, component, and PR in `crates/kino-ui` must enforce these rules:
 1. **Reuse exact sizes, never invent ad-hoc pixels**: Before creating a row, button, switch, or panel, reuse the shared token/component in `crates/kino-ui/src/theme.rs` and `crates/kino-ui/src/components.rs`.
 2. **Visual screenshot verification before "done"**: Every UI change is verified against offscreen Metal PNG captures (`cargo test --locked -p kino-ui --test headless_render` / `kino --snapshot`) in **both Dark and Light themes** across all 3 breakpoints (`>= 1160px`, `720..1159px`, `< 720px`) on both an empty project and a populated project. Check: equal row heights, shared left edge and baseline, equal gaps, zero clipping or overflow, zero duplicate labels, zero window-level scrollbars.
 3. **Desktop app first**: Check every screen and interaction in the native GPUI desktop app, never in a web browser.
-4. **Minimal foreground, avant-garde character**: Centered stage frame; agent's current tool call as one plain sentence under it (yellow text in dark mode, `#121212` black text on `#f7d417` yellow fill in light mode); Plus Jakarta Sans + Inter + DM Mono (plus JetBrains Mono for box/braille glyphs); dark/light theme toggle with smooth 600ms circular reveal (0ms under Reduce Motion); **zero purple**.
+4. **Minimal foreground, avant-garde character**: Centered stage frame; agent's current tool call as one plain sentence under it (yellow text in dark mode, `#121212` black text on `#f7d417` yellow fill in light mode); IBM Plex Sans Condensed (plus JetBrains Mono for code); dark/light theme toggle with smooth 600ms circular reveal (0ms under Reduce Motion); **zero purple**.
 5. **Strict edge alignment & zero margin clutter**: Everything under the stage (Voice line, transport row, timeline/strip) locks strictly to the video frame's left and right edges. Nothing floats in the side margins. The window itself never scrolls; only designated inner containers scroll.
 6. **Clean typography & zero AI-slop tells**: No handwriting or script fonts. Never stack a small colored uppercase eyebrow/kicker label over a big headline. No small uppercase letterspaced metadata labels. No `"A · B · C"` dot-separated label strings.
 7. **Plain, low-text copy**: Show `"Agent"` (or `"Agent 1"`, `"Agent 2"` for multiple), never invented agent names like `"Nova"`. Remove any control that duplicates an always-visible control. Buttons carry a clear word and are 32 to 36px tall (except topbar icon-only slots). No `"connected"` / `"reconnect"` / `"MCP"` jargon in normal foreground UI. Omit empty sections completely (never draw headings over `"None yet."`).
@@ -24,13 +24,13 @@ Every GPUI view, component, and PR in `crates/kino-ui` must enforce these rules:
 
 ## 1. Native GPUI Surface Architecture (`crates/kino-ui/src/`)
 
-### Architecture Summary: 1 Morphing Stage + 1 Slim 3-View Drawer + 2 Secondary Screens
+### Architecture Summary: 1 Morphing Stage + 1 Slim 3-View Drawer + 1 Secondary Screen
 
 The native GPUI workspace (`crates/kino-ui/src/shell.rs`) organizes all workflows into a small, predictable set of surfaces:
 
 - **1 Morphing Stage ("Your video")** with automatic states: `New Video`, `Live Stage`, `Decision Overlay`, `Reference`, and `Storyboard`.
 - **1 Slim 3-View Drawer** (`Chat`, `Activity`, `Project`) docked right of the video on `>= 1160px` or below on `720..1159px`.
-- **2 Secondary Screens** (`Projects`, `Settings`) reached from the topbar or keyboard, each with a `"Your video"` return button in the topbar (`F1`).
+- **1 Secondary Screen** (`Settings`) reached from the topbar or keyboard, with a `"Your video"` return button in the topbar (`F1`).
 - **Lightweight Utility Overlays** (`Cmd+K` / `:` Command Palette, `?` Shortcuts Overlay, Share Popover, Anchored Popovers, Confirm Dialog, Drop Overlay, and the `F4` Tool Browser).
 
 ### 1A. Core Screens & Stage Modes (`crates/kino-ui/src/`)
@@ -38,12 +38,12 @@ The native GPUI workspace (`crates/kino-ui/src/shell.rs`) organizes all workflow
 | Surface | Module(s) in `crates/kino-ui/src/` | Responsibility & Behavior |
 |---|---|---|
 | **Workspace Shell & Topbar** | `shell.rs`, `topbar.rs`, `statusbar.rs` | Instant native boot (`< 350ms`) into `New Video` or last project; topbar holds `kino`, `ProjectSwitcher`, live render progress chip, `"Your video"` (`F1`), `Timeline`, `Chat`, `Follow agent`, `Hold`, `Share`, `Settings`, `Theme`, and `Render`. |
-| **Stage: New Video** | `new_video.rs`, `desk.rs`, `desk_cards.rs`, `desk_view.rs`, `desk_wordmark.rs` | First-open canvas with ambient Stage Theme (`loop.mp4` or `poster.webp` under Reduce Motion), drawn hero lettering, Tahoe liquid-glass dock, format/starter pickers, and drag-and-drop media attachment. |
+| **Stage: New Video** | `new_video.rs`, `desk.rs`, `desk_cards.rs`, `desk_view.rs` | First-open canvas with ambient Stage Theme (`loop.mp4` or `poster.webp` under Reduce Motion), drawn hero lettering, Tahoe liquid-glass dock, format/starter pickers, and drag-and-drop media attachment. |
 | **Stage: Live** | `stage.rs`, `stage_frames.rs`, `stage_sound.rs`, `timeline.rs`, `lanes.rs`, `sound_waves.rs` | Centered video frame rendered off-thread at project aspect, synced `cpal` audio playback, under-stage Voice line and transport bar, pinned notes, viewing-log reaction ticks, and collapsible timeline with Film, Layers, Voice, Captions, Music, Sound, and Agent lanes. |
 | **Stage: Decision Overlay** | `decision.rs` | Unified in-stage decision frame for action approvals, checkpoint stops (storyboard, rough cut, color, sound), visual variant/sketch grids, sound auditions, and blind comparisons (`A`/`B`/`C` letter badges, individual `"Pick"` buttons, `Approve` / `Approve with note` / `Redo`, yellow span bar over timeline). |
 | **Stage: Reference** | `reference.rs`, `sound_waves.rs` | Live full-width reference view while `Follow agent` is on (waveform, beat markers, and plain-language notes rather than stock thumbnails), with a quiet `"Your video"` return pill (`F1`). Saved references also inspect inline in `Activity`. |
 | **Stage: Storyboard** | `storyboard.rs` | In-stage proportional filmstrip, shot selector (`j`/`k`), and `c` shot note sharing the stage frame and topbar. |
-| **Secondary Screen: Projects** | `projects.rs` | Active / Trash segmented toggle, folder grouping, 320px poster cards, `j`/`k`/`Enter`/`y`/`Delete` with undo toast, and `"New video"` action. |
+| **Home: projects** | `home_shelf.rs`, `home_shelf_view.rs`, `home_tilt.rs`, `projects.rs` | The newest videos float at the bottom of `New Video`; a click, `Find a project` or `All projects` lines all of them up in one row with name, day, length and folder, a search by name or folder, `Yours` / `Trash`, and Copy, Trash, Restore and Delete forever. Opened from a video, it starts with that video; `Escape`, `F1` and `Back to video` return to it as it was left. |
 | **Secondary Screen: Settings** | `settings.rs`, `settings_panels.rs`, `settings_tiles.rs`, `settings_icons.rs` | Left-nav sections (`Appearance`, `Agents`, `Stops & Approvals`, `Export & Render`, `Storage`, `Updates`) plus quiet footer links (`Shortcuts ?`, `Licenses`). Houses agent connect/update rows, helper limits, and model/effort defaults. |
 | **Tool Browser (`+` / `F4`)** | `tool_browser.rs` | Floating card grid over the chat box (12 cards with search and live clip previews); clicking a card adds it to the composer as a removable chip. |
 
@@ -55,8 +55,6 @@ The native GPUI workspace (`crates/kino-ui/src/shell.rs`) organizes all workflow
 | **`Activity`** (View 2) | Live tool calls, grouped turns with inline before/after turn diff (`turn_review.rs`), `u` Undo (`rewind_inline.rs`), inline inspected-frame filmstrips (`See`), `Details` raw call toggle (`t`), `/` filter, saved/studied references, and automatic multi-agent `Crew` controls when 2+ agents run. |
 | **`Project`** (View 3) | Brief, Plan, Stops, Quality Checks (click jumps straight to frame), Media (`Add files`), and Renders (with Finder reveal), strictly omitting every empty section. |
 
-**Idle Rail Behavior**: When no agent has worked for 2 minutes and nothing waits for the user, the side drawer quietly folds to a slim `36px` edge rail (when not explicitly pinned open by the topbar `Chat` button), maximizing stage breathing room.
-
 ### 1C. Consolidated GPUI Overlays (`crates/kino-ui/src/overlays.rs`, `notices.rs`, `whats_new.rs`)
 
 | Overlay | Behavior |
@@ -66,12 +64,13 @@ The native GPUI workspace (`crates/kino-ui/src/shell.rs`) organizes all workflow
 | **Confirm Dialog & Inline Voice Confirm** | Turn undo and quick actions confirm inline inside the under-stage Voice bar; destructive actions (archive project, revoke share link, stop agent) use one compact centered dialog (`y`/`n`/`Esc`). |
 | **Anchored Share Popover** | Anchored under the topbar Share icon (`Watch` / `Comment` role, label input, copy-on-create capability URL, revoke list). |
 | **Anchored Popovers, Tooltips & Drop Overlay** | Shared viewport-clamped popover primitive (`gap: 4px`, `edge: 8px`, auto-flip above/below) for `ProjectSwitcher`, `RenderMenu`, prompt pickers, tooltips, and full-window file drop target. |
+| **What's new card** | Bottom right corner of Home after an update: up to three big changes, one at a time, each with a picture of the app. It never covers a button, and is two buttons in a small window. |
 
 ### 1D. Keyboard & Command Map (`crates/kino-ui/src/input.rs`, `shell.rs`, `overlays.rs`)
 
 | Input | Behavior |
 |---|---|
-| `F1` | Returns to **Morphing Stage ("Your video")** from any secondary screen or overlay. |
+| `F1` | Returns to **Morphing Stage ("Your video")** from any secondary screen or overlay, and from the row of all projects when it was opened from a video. |
 | `F2` | If 2+ agents are active: opens `Your video` with Drawer on **`Activity` (Crew mode)**. If 0 or 1 agent: opens **`Settings > Agents`**. |
 | `F3` | Opens saved references in **`Activity`** (or `Reference` mode while an agent is reading one). |
 | `F4` | Opens or closes the tool browser over the chat box. |
@@ -84,7 +83,7 @@ The native GPUI workspace (`crates/kino-ui/src/shell.rs`) organizes all workflow
 | `:turn T3`, `[`, `]` | Opens Drawer -> **`Activity`** expanded on a turn with before/after diff + `u` undo. |
 | `:variants`, `:picks`, `:try` | Opens Morphing Stage -> **`Decision Overlay`** in the matching mode. |
 | `:board`, `:storyboard` | Switches Morphing Stage -> **`Storyboard`** mode. |
-| `:projects` (`:p`), `:settings` (`:s`), `:tools`, `:crew` | Opens `Projects`, `Settings`, the tool browser, or `F2` destination respectively. |
+| `:projects` (`:p`), `:settings` (`:s`), `:tools`, `:crew` | Opens the row of projects on Home, `Settings`, the tool browser, or `F2` destination respectively. |
 | `:theme [dark\|light]`, `:dark`, `:light` | Switches theme with 600ms circular reveal (0ms under Reduce Motion). |
 | `:render`, `:export [draft\|final] [mp4\|webm\|mov\|gif]`, `:cancel`, `:hold [note]`, `:release`, `:follow`, `:shares`, `:safe`, `:grid`, `:boxes`, `:mark seen`, `:note <text>`, `:open <id>` | Dispatches the corresponding GPUI command through `live_bridge.rs`. |
 
@@ -108,12 +107,10 @@ All dimensions below are centralized in `crates/kino-ui/src/theme.rs` and `crate
 | `TIMELINE_OPEN_H` | `clamp(250px, 28vh, 350px)` (`clamp(220px, 31vh, 250px)` at `h<=740`; `clamp(180px, 30vh, 210px)` at `h<=620`) | Expanded full timeline inside crisp `1px solid line` hairline border. |
 | `TIMELINE_HEADER_H` | `26.0 px` | Timeline zoom bar (`-`, `+`, Fit) inside timeline border. |
 | `TIMELINE_RULER_H` | `36.0 px` (`30.0 px` lane background start) | Sticky time ruler + playhead triangle (`9x7 px`) + `2px` playhead line. |
-| `TIMELINE_ROW_H` | `18.0 px` | Every layer row and story/agent sub-lane (exact whole-row scroll clipping). |
 | `TIMELINE_LABEL_W` | `clamp(116px, 12vw, 192px)` (`14.5ch..24ch`) | Sticky left layer-name column with `1px solid line` right hairline divider. |
 | `TIMELINE_BAR_H` | `7.0 px` (top offset `5.0 px`) | Layer duration bar inside 18px track lane. |
 | `SHOT_STRIP_AUDIO_H` | `12.0 px` (`8.0 px` top margin; `3.0 px` yellow agent-work underline) | Compact shot strip mode when full timeline is folded. |
 | `DRAWER_SIDE_W` | `clamp(400px, calc(100vw - 2*GUTTER - 32px - stage_w), 520px)` | Right-docked 3-view drawer on `>= 1160px`, gap `SIDE_GAP = 32.0 px`. |
-| `DRAWER_RAIL_W` | `36.0 px` | Idle-folded slim edge rail after 2 minutes of inactivity. |
 | `DRAWER_TAB_BAR_H` | `32.0 px` (tab chips `28.0 px` height, `0 10px` pad, `2px` gap) | 3-tab switcher (`Chat`, `Activity`, `Project`). |
 | `ACTIVITY_ROW_MIN_H` | `38.0 px` (`16px` icon, `10px` column gap, `24x24px` chevron) | Single agent tool-call row in `Activity`. |
 | `STATUSBAR_H` | `30.0 px` (`26.0 px` quiet Screening mode) | Bottom statusline: playback clock, checks link, live dot, hold chip. |
@@ -129,14 +126,14 @@ All dimensions below are centralized in `crates/kino-ui/src/theme.rs` and `crate
 
 | Role | Font Family | Size / Line-Height | Weight | Notes |
 |---|---|---|---|---|
-| **Brand wordmark** | `Plus Jakarta Sans` | `20px / 20px` | `800` | Tracking `-0.02em`. |
-| **Decision Question / Stage Headline** | `Plus Jakarta Sans` | `clamp(26px, 1.4vw + 14px, 36px) / 1.18` | `650` | Tracking `-0.024em`. Never has an eyebrow label above it. |
-| **Voice Line (working)** | `Plus Jakarta Sans` | `22px / 30px` (`18px / 26px` at `<=1339px`) | `500` | Tracking `-0.01em`; yellow text in dark, `#121212` on `#f7d417` in light. |
-| **Voice Line (idle/quiet)** | `Plus Jakarta Sans` | `16px / 24px` | `400` | Quiet `fg_mid`, no yellow highlight box. |
-| **Section Heading (`Settings`, `Project`)** | `Plus Jakarta Sans` | `22px / 28px` | `700` | Plain sentence case. |
-| **Choice / Row Title** | `Plus Jakarta Sans` | `18px / 24px` (decision) / `15px / 22px` (settings) | `600` / `500` | No dot-separated metadata strings. |
-| **Body / UI Control** | `Inter` | `14px / 20px` (`13px` compact tabs/settings controls) | `400` / `500` | Ligatures disabled for crisp labels. |
-| **Timecode / Mono Badges / Keys** | `DM Mono` | `14px / 18px` (stage clock), `12px` (timestamps/meta), `11px` (ruler/version/chips) | `400` / `500` | Tabular numerals (`tnum`) everywhere. |
+| **Brand wordmark** | `IBM Plex Sans Condensed` | `20px / 20px` | `800` | Tracking `-0.02em`. |
+| **Decision Question / Stage Headline** | `IBM Plex Sans Condensed` | `clamp(26px, 1.4vw + 14px, 36px) / 1.18` | `650` | Tracking `-0.024em`. Never has an eyebrow label above it. |
+| **Voice Line (working)** | `IBM Plex Sans Condensed` | `22px / 30px` (`18px / 26px` at `<=1339px`) | `500` | Tracking `-0.01em`; yellow text in dark, `#121212` on `#f7d417` in light. |
+| **Voice Line (idle/quiet)** | `IBM Plex Sans Condensed` | `16px / 24px` | `400` | Quiet `fg_mid`, no yellow highlight box. |
+| **Section Heading (`Settings`, `Project`)** | `IBM Plex Sans Condensed` | `22px / 28px` | `700` | Plain sentence case. |
+| **Choice / Row Title** | `IBM Plex Sans Condensed` | `18px / 24px` (decision) / `15px / 22px` (settings) | `600` / `500` | No dot-separated metadata strings. |
+| **Body / UI Control** | `IBM Plex Sans Condensed` | `14px / 20px` (`13px` compact tabs/settings controls) | `400` / `500` | Ligatures disabled for crisp labels. |
+| **Timecode / Mono Badges / Keys** | `IBM Plex Sans Condensed` | `14px / 18px` (stage clock), `12px` (timestamps/meta), `11px` (ruler/version/chips) | `400` / `500` | Tabular numerals (`tnum`) everywhere. |
 | **Box/Braille Micro-Glyphs** | `JetBrains Mono` | `11px..12px` | `400` / `700` | Only for ASCII resolve / braille spinners when needed. |
 
 ### 2C. Color Tokens (`KinoTheme`, Zero Purple, WCAG AA Verified)

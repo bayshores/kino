@@ -12,13 +12,15 @@ use kino_store::{UpdateProjectOptions, create_operation_request, current_turn};
 use serde_json::{Value, json};
 
 use crate::AgentService;
-use crate::blocks_bridge::{expand_block_op, is_block_op};
+use crate::blocks_bridge::expand_block_op;
 use crate::board::settle_board;
 use crate::brief::load_brief;
+use crate::call_target::{need_project, worked_on_scene};
 use crate::crew::{ClaimResult, LockMode, changed_parts_documents};
-use crate::doc_ops::{expand_doc_op, is_doc_op};
+use crate::doc_ops::expand_doc_op;
+use crate::op_list::{Runner, runner};
 use crate::refs::{RefKind, RefResolver, assign_codes, code_of};
-use crate::scene_ops::{SceneBuilder, is_scene_op, picked_families};
+use crate::scene_ops::{SceneBuilder, picked_families};
 use crate::stage_media::StageMedia;
 use crate::translate::{WHEN_WORDS, translate_operations_all};
 use crate::types::{AgentError, CallerContext, ToolResponse};
@@ -26,26 +28,6 @@ use crate::types::{AgentError, CallerContext, ToolResponse};
 /// How many refused edits are kept, and how large their file may grow: the oldest go first.
 const MAX_REFUSED_KEPT: usize = 32;
 const MAX_REFUSED_BYTES: usize = 2_000_000;
-
-fn resolve_project_id(
-    svc: &AgentService,
-    input: &Value,
-    caller: &CallerContext,
-) -> Result<String, AgentError> {
-    input
-        .get("project")
-        .or_else(|| input.get("projectId"))
-        .and_then(Value::as_str)
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .or_else(|| caller.project_id.clone())
-        .or_else(|| svc.current_project().read())
-        .ok_or_else(|| {
-            AgentError::NotFound(
-                "No open project. Pass project=\"<id>\" or open one first.".to_string(),
-            )
-        })
-}
 
 /// How long a refused edit can be sent again.
 const REFUSED_KEPT_MINUTES: i64 = 30;
@@ -256,7 +238,7 @@ fn check_retry_entry(
     caller: &CallerContext,
 ) -> Result<(), AgentError> {
     let saved_project = entry.get("projectId").and_then(Value::as_str).unwrap_or("");
-    if let Ok(now_project) = resolve_project_id(svc, input, caller)
+    if let Ok(now_project) = need_project(svc, input, caller)
         && !saved_project.is_empty()
         && now_project != saved_project
     {
@@ -914,7 +896,8 @@ pub(crate) async fn apply_agent_ops_all(
                 }
             }
         };
-        if is_doc_op(op_type) || is_scene_op(op_type) {
+        let runs = runner(op_type);
+        if matches!(runs, Some(Runner::Doc | Runner::Scene)) {
             if op_type != "pick_variant" && font_registry.is_none() {
                 let mut fonts = svc.base_fonts();
                 let media = StageMedia::new(svc.media());
@@ -1088,7 +1071,10 @@ pub(crate) async fn apply_agent_ops_all(
             } else {
                 op
             };
-            let expanded = match font_registry.as_ref().filter(|_| is_scene_op(op_type)) {
+            let expanded = match font_registry
+                .as_ref()
+                .filter(|_| runs == Some(Runner::Scene))
+            {
                 Some(fonts) => SceneBuilder {
                     doc: &working_doc,
                     fonts,
@@ -1147,7 +1133,7 @@ pub(crate) async fn apply_agent_ops_all(
                     op,
                 ),
             }
-        } else if op_type == crate::footage_compose::OP {
+        } else if runs == Some(Runner::Footage) {
             match Box::pin(crate::footage_compose::apply(svc, &working_doc, op)).await {
                 Ok((reached, work)) => {
                     block_notes.extend(reached.notes);
@@ -1195,7 +1181,9 @@ pub(crate) async fn apply_agent_ops_all(
                     op,
                 ),
             }
-        } else if crate::reach_ops::is_reach_op(op_type) {
+        } else if runs.is_some_and(Runner::reaches)
+            || op.as_object().is_some_and(crate::face_place::is_on_face)
+        {
             if font_registry.is_none() {
                 let mut fonts = svc.base_fonts();
                 StageMedia::new(svc.media()).register_fonts(&mut fonts, &working_doc);
@@ -1239,7 +1227,7 @@ pub(crate) async fn apply_agent_ops_all(
                     op,
                 ),
             }
-        } else if crate::layout_ops::is_layout_op(op_type) {
+        } else if runs == Some(Runner::Layout) {
             // Layout ops measure text by its font, so the fonts load the first time one runs.
             if font_registry.is_none() {
                 let mut fonts = svc.base_fonts();
@@ -1259,7 +1247,7 @@ pub(crate) async fn apply_agent_ops_all(
                     op,
                 ),
             }
-        } else if is_block_op(op_type) {
+        } else if runs == Some(Runner::Block) {
             let scene_id = op
                 .get("sceneId")
                 .and_then(Value::as_str)
@@ -1683,7 +1671,7 @@ pub async fn handle_edit(
         input.clone()
     };
 
-    let project_id = resolve_project_id(svc, &effective_input, caller)?;
+    let project_id = need_project(svc, &effective_input, caller)?;
     let effective_input =
         crate::idea_sheet::with_picked_ops(&svc.config().data_dir, &project_id, effective_input);
     let entry = svc
@@ -1697,6 +1685,8 @@ pub async fn handle_edit(
         .or_else(|| effective_input.get("dry_run"))
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let dry_svc = dry_run.then(|| svc.for_dry_run());
+    let svc = dry_svc.as_ref().unwrap_or(svc);
     let receipt_id = effective_input
         .get("receiptId")
         .or_else(|| effective_input.get("requestId"))
@@ -1715,8 +1705,7 @@ pub async fn handle_edit(
     let base_codes = assign_codes(&state.codes, &entry.document, &Default::default());
     let mut resolver = RefResolver::new(&entry.document, &base_codes);
 
-    // Route DNA transfer forms (`compose {from:"dna"}` and `color_match {to:"dna"|"yt:..."}`)
-    // onto existing op names before translation so zero new top-level op names are added.
+    // `compose {from:"dna"}` becomes `compose_footage` before the ops are translated.
     let mut normalized_raw_ops: Vec<Value> = Vec::with_capacity(raw_ops.len());
     for raw in &raw_ops {
         let Some(mut obj) = raw.as_object().cloned() else {
@@ -1741,10 +1730,6 @@ pub async fn handle_edit(
                 return Ok(refusal(&retry_code, "bad_op", 0, "compose", &message));
             }
             normalized_raw_ops.push(Value::Object(obj));
-        } else if op_name == "color_match" {
-            obj.remove("op");
-            obj.insert("type".to_string(), json!("match_color"));
-            normalized_raw_ops.push(Value::Object(obj));
         } else {
             normalized_raw_ops.push(raw.clone());
         }
@@ -1755,15 +1740,7 @@ pub async fn handle_edit(
         .or_else(|| effective_input.get("sceneId"))
         .and_then(Value::as_str)
         .and_then(|s| resolver.resolve(s, RefKind::Scene).ok())
-        .or_else(|| {
-            state
-                .extra
-                .get("focus")
-                .and_then(Value::as_str)
-                .filter(|fid| entry.document.scenes.iter().any(|s| s.id == *fid))
-                .map(String::from)
-        })
-        .or_else(|| crate::scene_ops::default_scene(&entry.document).map(|s| s.id.clone()))
+        .or_else(|| worked_on_scene(&entry.document, &state).map(|s| s.id.clone()))
         .unwrap_or_default();
 
     crate::reach_ops::read_sources(svc, &entry.document, &mut normalized_raw_ops).await;
@@ -1870,7 +1847,7 @@ pub async fn handle_edit(
             continue;
         };
         let kept = kino_ops::components::media_id_from_source(src)
-            .and_then(|id| crate::recorder::recording_for(svc, &id));
+            .and_then(|id| crate::recording_data::recording_for(svc, &id));
         match kept {
             Some(recording) => {
                 props.insert("recording".into(), recording);
@@ -2051,6 +2028,7 @@ pub async fn handle_edit(
                 )
             })
             .collect();
+        let scene_names: Vec<&str> = removed.iter().map(|scene| scene.name.as_str()).collect();
         let more = names.len().saturating_sub(8);
         let summary = format!(
             "deleting {} scene{} in {project_id}: {}{}",
@@ -2067,11 +2045,10 @@ pub async fn handle_edit(
         if let Some(waiting) = crate::approvals::approval_for(
             svc,
             caller,
-            vec![crate::approvals::ask(
-                "delete-scene",
-                summary,
-                Some(targets),
-            )],
+            vec![
+                crate::approvals::ask("delete-scene", summary, Some(targets))
+                    .with_facts(json!({ "sceneNames": scene_names })),
+            ],
             Some(&project_id),
             crate::types::ToolVerb::Edit,
             &effective_input,
@@ -2101,6 +2078,7 @@ pub async fn handle_edit(
 
     // 3. Dry-run returns preview diff without writing store.json or agent_state.
     if dry_run {
+        block_notes.extend(svc.would_import.iter().filter_map(|sounds| sounds.note()));
         let preview_codes = assign_codes(&base_codes, &working_doc, &translated.reserved_codes);
         let diff = summarize_diff(&entry.document, &working_doc, &preview_codes);
         let mut text = format!(
@@ -2582,6 +2560,9 @@ fn compute_check_delta(
 }
 
 #[cfg(test)]
+mod call_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -2622,7 +2603,6 @@ mod tests {
 
     #[tokio::test]
     async fn edit_collects_batch_errors_emits_prefilled_retry_and_self_sufficient_receipt() {
-        let _perf = crate::tests::perf_gate().read().await;
         let dir = std::env::temp_dir().join(format!("kino-edit-ux-{}", uuid::Uuid::new_v4()));
         let store = std::sync::Arc::new(kino_store::Store::open(&dir).expect("store"));
         let mut doc = kino_schema::create_document();
@@ -2805,7 +2785,6 @@ mod tests {
 
     #[tokio::test]
     async fn compute_check_delta_dedups_by_rule_and_target_and_detects_real_edit_transition() {
-        let _perf = crate::tests::perf_gate().read().await;
         let dir = std::env::temp_dir().join(format!("kino-delta-test-{}", uuid::Uuid::new_v4()));
         let store = std::sync::Arc::new(kino_store::Store::open(&dir).expect("open store"));
         let mut before_doc = kino_schema::create_document();
