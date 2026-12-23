@@ -3124,7 +3124,7 @@ async fn build_workspace_snapshot_inner(
             status: presence
                 .active_tool
                 .as_deref()
-                .map(|v| format!("Running {v}"))
+                .map(tool_words)
                 .unwrap_or_else(|| "Idle".to_string()),
             working: busy,
             watched: idx == 0,
@@ -3575,6 +3575,7 @@ fn known_tool_words(name: &str) -> Option<&'static str> {
         "look" => "Looking at frames",
         "render" => "Rendering",
         "project" => "Setting up the project",
+        "record" => "Filming",
         "library" => "Searching library",
         "inspect" => "Inspecting layers",
         "history" => "Checking history",
@@ -5777,6 +5778,7 @@ mod tests {
         bridge.note_agent_start("p1", &AgentStart::Started("Claude Code".into()));
         assert!(bridge.agent_missing.is_empty());
         assert_eq!(tool_words("mcp__kino__look"), "Looking at frames");
+        assert_eq!(tool_words("record"), "Filming");
         // Agent apps that name every kino call alike say nothing; kino.<verb> names still read.
         assert_eq!(known_tool_words("call_mcp_tool"), None);
         assert_eq!(tool_words("kino.edit"), "Editing");

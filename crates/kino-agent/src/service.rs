@@ -321,6 +321,16 @@ async fn settle_before_gate(svc: &AgentService, pid: &str) -> Option<kino_store:
         .ok()
 }
 
+/// The name the app shows for a call: filming is no work on the project's setup.
+fn shown_name(verb: ToolVerb, input: &Value) -> &'static str {
+    match verb {
+        ToolVerb::Project if input.get("action").and_then(Value::as_str) == Some("record") => {
+            "record"
+        }
+        _ => verb.as_str(),
+    }
+}
+
 /// Execute the complete agent dispatch pipeline for `AgentService::call`.
 pub async fn dispatch(
     svc: &AgentService,
@@ -333,6 +343,8 @@ pub async fn dispatch(
         ToolVerb::Project => crate::call_target::project_tool_project(svc, &input, &caller),
         _ => crate::call_target::call_project(svc, &input, &caller),
     };
+
+    let shown_name = shown_name(verb, &input);
 
     // 1. Register/touch crew presence for this caller.
     let member = svc.crew().register_or_touch(
@@ -356,7 +368,7 @@ pub async fn dispatch(
         svc,
         &member,
         project_id.as_deref(),
-        verb.as_str(),
+        shown_name,
         scene_hint,
         layer_hint,
         time_hint,
@@ -385,7 +397,7 @@ pub async fn dispatch(
                 svc,
                 &member,
                 project_id.as_deref(),
-                verb.as_str(),
+                shown_name,
                 scene_hint,
                 layer_hint,
                 time_hint,
@@ -413,7 +425,7 @@ pub async fn dispatch(
         svc,
         &member,
         project_id.as_deref(),
-        verb.as_str(),
+        shown_name,
         scene_hint,
         layer_hint,
         time_hint,
@@ -422,7 +434,7 @@ pub async fn dispatch(
         svc.crew().record_call(
             &member,
             project_id.as_deref(),
-            verb.as_str(),
+            shown_name,
             why_hint,
             result.as_ref().is_ok_and(|r| r.ok),
             result

@@ -903,6 +903,60 @@ fn a_check_finds_a_blank_picture_and_leaves_a_blink() {
     );
 }
 
+/// An app at rest between two clicks, and a zoom that follows them, are no faults of a filmed
+/// screen: the fixes would push it, smear its words or cut it anew.
+#[test]
+fn a_filmed_screen_may_rest_and_follow_its_clicks() {
+    let rules = ["frozen_picture", "judder", "crop_no_subject"];
+    let (mut doc, mut scene) = make_doc_and_scene(3.0);
+    let mut clip = create_layer(LayerType::Video);
+    clip.id = "clip".to_string();
+    clip.src = "/api/media/clip.mp4".to_string();
+    clip.x = -900.0;
+    clip.y = -300.0;
+    clip.width = 3840.0;
+    clip.height = 2160.0;
+    clip.media_duration = 3.0;
+    clip.animations = vec![make_timed_anim(
+        "pan", "x", -900.0, -100.0, 0.2, 1.0, "linear",
+    )];
+    scene.layers = vec![clip];
+    doc.scenes = vec![scene];
+    let flat = FnFrameProvider {
+        func: |_sid, _t, w, h| Ok(solid_frame(w, h, 240, 240, 240, 255)),
+    };
+    let mut ctx = CheckContext::new().with_frame_provider(&flat);
+    ctx.media_sizes.insert(
+        "/api/media/clip.mp4".to_string(),
+        MediaSize {
+            width: 1920.0,
+            height: 1080.0,
+            is_screenshot: false,
+        },
+    );
+    let options = CheckOptions {
+        codes: Some(rules.map(String::from).to_vec()),
+        pixels: true,
+        sample_fps: Some(15.0),
+        reuse_still: true,
+    };
+    let found = |doc: &_, scene: &_| -> Vec<String> {
+        let report = check_scene(doc, scene, &options, &ctx).unwrap();
+        report.findings.iter().map(|f| f.rule.to_string()).collect()
+    };
+    let plain = found(&doc, &doc.scenes[0]);
+    for rule in rules {
+        assert!(plain.iter().any(|r| r == rule), "{rule}: {plain:?}");
+    }
+    doc.scenes[0].layers[0].recording = serde_json::from_value(json!({
+        "version": 1, "frame": [1920.0, 1080.0], "scale": 1.0, "duration": 3.0,
+        "moves": [], "shapes": [], "clicks": [], "drags": [], "keys": [], "marks": [],
+        "carets": [], "scrolls": []
+    }))
+    .unwrap();
+    assert_eq!(found(&doc, &doc.scenes[0]), Vec::<String>::new());
+}
+
 #[test]
 fn pixel_luma_jump_and_frozen_picture_and_dark_under_title_and_busy() {
     let (mut doc, mut scene) = make_doc_and_scene(2.5);

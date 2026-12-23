@@ -416,6 +416,9 @@ async fn a_take_films_one_clip_and_wrap_deletes_unused_older_ones() {
     );
     assert_eq!(first.data["clicks"], 1, "{}", first.text);
     assert_eq!(first.data["marks"][0]["label"], "Export");
+    // The app says "Filming" for it, not "Setting up the project".
+    let calls = set.svc.crew().snapshot().calls;
+    assert!(calls.iter().any(|call| call.verb == "record"), "{calls:?}");
     let starts = std::fs::read_to_string(set.ws.dir.join("starts.log")).unwrap();
     assert!(
         starts.contains(r#""pointer":"given""#) && starts.contains(r#""window":41"#),

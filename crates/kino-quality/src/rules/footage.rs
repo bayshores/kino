@@ -429,7 +429,7 @@ fn marks_cut_off(
 pub fn check_crop_no_subject(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut out = Vec::new();
     for item in &view.items {
-        if !is_media(item) || view.is_helper_layer(item) {
+        if !is_media(item) || view.is_helper_layer(item) || view.is_filmed_screen(item) {
             continue;
         }
         let Some(src) = item.src.as_deref() else {

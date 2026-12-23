@@ -1183,7 +1183,12 @@ pub fn judder(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     }
     let mut findings = Vec::new();
     for item in &view.items {
-        if item.is_mask || item.kind == LayerType::Group || never_shown(item) {
+        // Blur would smear the words of a filmed screen.
+        if item.is_mask
+            || item.kind == LayerType::Group
+            || never_shown(item)
+            || view.is_filmed_screen(item)
+        {
             continue;
         }
         let has_blur = view.effects.iter().any(|ef| {
