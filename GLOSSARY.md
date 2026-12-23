@@ -19,17 +19,17 @@ Use these terms across code, docs, tests, and architecture reviews.
 - **Approval (`Q...`)**: A permission prompt for a gated action (large final render, deleting a scene, archiving a project, overwriting an export, large import, creating a Share Link, or crew budget) answered in the dashboard or recorded from chat (`crates/kino-agent/src/approvals.rs`). In Auto mode most of them go on by themselves; only the person switches the mode.
 - **Try Round (Tries)**: A side-by-side comparison of 2 to 4 rendered options, sketches, or sound auditions for a moment, letting the person pick one or skip (`crates/kino-agent/src/tries.rs`, `try_clips.rs`).
 - **Look**: Visual inspection pictures rendered for agents (contact sheets, single frames, zooms, strips, source views, and storyboard pages) by `crates/kino-agent/src/look.rs` and `crates/kino-render-gpu/src/look.rs`.
-- **Check Rule**: One automated quality gate, warning, or info finding in `crates/kino-quality/` (155 rules: 25 errors, 84 warnings, 46 info) evaluated over a Scene's data or rendered frames; unwaived errors block a final render.
-- **Render**: A draft or final export job (MP4, WebM, MOV, GIF, PNG, JPEG, or Lottie) queued and cached per Project (`crates/kino-agent/src/render.rs`, `crates/kino-render-gpu/src/export.rs`).
+- **Check Rule**: One automated quality gate, warning, or info finding in `crates/kino-quality/` (170 rules: 31 errors, 93 warnings, 46 info) evaluated over a Scene's data or rendered frames; unwaived errors block a final render.
+- **Render**: A draft or final export job (MP4, WebM, MOV, GIF, APNG, PNG, JPEG, or Lottie) queued and cached per Project (`crates/kino-agent/src/render.rs`, `crates/kino-render-gpu/src/export.rs`).
 - **Piece**: A saved group of Layers or a Scene stored in `<data>/pieces` (or exported as `.kinopiece`) for reuse across Projects (`crates/kino-store/src/pieces.rs`, `crates/kino-agent/src/pieces.rs`).
-- **Share Link**: An anonymous capability URL granting view or comment access to a Project without user accounts (`crates/kino-store/src/shares.rs`, `crates/kino-server/src/viewer.rs`).
+- **Share Link**: An anonymous capability URL for watching or commenting on a Project without user accounts (`crates/kino-store/src/shares.rs`, `crates/kino-server/src/viewer.rs`).
 - **Crew**: Multi-agent coordination on a Project: per-agent turn budgets, lock claims over edited parts, and live step tracking (`crates/kino-agent/src/crew.rs`).
 - **Live Presence**: Ephemeral in-memory state tracking each active agent's current call, stage outline, and unlooked building edits (`crates/kino-agent/src/crew.rs`, `crates/kino-server/src/sse.rs`).
 
 ## Deepened modules across the 5-layer workspace
 
-- **Document & Edit Engine (Layer 1)**: `crates/kino-schema` and `crates/kino-ops` own the plain-data project format, validation, legacy migrations, and transactional edit application, alongside `kino-geom`, `kino-text`, `kino-anim`, `kino-audio-plan`, `kino-blocks`, and `kino-quality`.
-- **Check View (Layer 1)**: `crates/kino-quality/src/check_view.rs` presents one kino-native view of a Scene (sampled items, animations, playback, media timing, sound facts) so all 155 Check Rules share one vocabulary.
+- **Document & Edit Engine (Layer 1)**: `crates/kino-schema` and `crates/kino-ops` own the plain-data project format, validation, legacy migrations, and transactional edit application, alongside `kino-program`, `kino-geom`, `kino-text`, `kino-anim`, `kino-audio-plan`, `kino-blocks`, and `kino-quality`.
+- **Check View (Layer 1)**: `crates/kino-quality/src/check_view.rs` presents one kino-native view of a Scene (sampled items, animations, playback, media timing, sound facts) so all 170 Check Rules share one vocabulary.
 - **Settings Schema (Layer 1)**: `crates/kino-schema/src/settings.rs` owns dashboard setting defaults, allowed choices, numeric bounds, strict merge validation, forgiving disk load, and stop-rule derivation across `kino-agent`, `kino-server`, and `kino-ui`.
 - **Project Writes (Layer 2 & 4)**: `crates/kino-store` (`store.rs`, `atomic.rs`, `lock.rs`) and `crates/kino-agent` (`edit.rs`, `project.rs`) own the file lock, atomic `store.json` write, revision checks, media-use tracking, and live broadcast via `crates/kino-server`.
 - **Lottie Export (Layer 3)**: `crates/kino-render-gpu/src/lottie.rs` turns a Scene into a Lottie composition behind one narrow interface alongside the WGPU/Metal compositor (`compositor.rs`) and FFmpeg streaming pipe (`ffmpeg_pipe.rs`).

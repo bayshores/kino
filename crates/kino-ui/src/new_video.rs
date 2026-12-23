@@ -326,12 +326,32 @@ fn trimmed(image: &RenderImage) -> Option<Arc<RenderImage>> {
     let bottom = (0..h).rfind(|y| (0..w).any(|x| seen(x, *y)))?;
     let left = (0..w).find(|x| (top..=bottom).any(|y| seen(*x, y)))?;
     let right = (0..w).rfind(|x| (top..=bottom).any(|y| seen(*x, y)))?;
-    let cut: Vec<u8> = (top..=bottom)
-        .flat_map(|y| &bgra[(y * w + left) * 4..(y * w + right + 1) * 4])
+    cut_out(image, left..right + 1, top..bottom + 1)
+}
+
+/// The picture of a window without its title bar, which is this share of its height.
+pub(crate) fn below_top(image: Arc<RenderImage>, share: f64) -> Option<Arc<RenderImage>> {
+    let size = image.size(0);
+    let (w, h) = (size.width.0 as usize, size.height.0 as usize);
+    let top = (h as f64 * share).round() as usize;
+    if top == 0 {
+        return Some(image);
+    }
+    cut_out(&image, 0..w, top.min(h - 1)..h)
+}
+
+fn cut_out(
+    image: &RenderImage,
+    across: std::ops::Range<usize>,
+    down: std::ops::Range<usize>,
+) -> Option<Arc<RenderImage>> {
+    let (w, bgra) = (image.size(0).width.0 as usize, image.as_bytes(0)?);
+    let (width, height) = (across.len() as u32, down.len() as u32);
+    let cut: Vec<u8> = down
+        .flat_map(|y| &bgra[(y * w + across.start) * 4..(y * w + across.end) * 4])
         .copied()
         .collect();
-    let (w, h) = (right + 1 - left, bottom + 1 - top);
-    crate::shell::bgra_to_render_image(w as u32, h as u32, cut)
+    crate::shell::bgra_to_render_image(width, height, cut)
 }
 
 /// Loads (and caches) `manifest.json`, `poster.webp`, and `hero.svg` for `theme_id`.
@@ -2225,6 +2245,15 @@ fn render_active_popover(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_is_shown_without_its_title_bar() {
+        let rows: Vec<u8> = (0..4).flat_map(|row| [row; 8]).collect();
+        let window = crate::shell::bgra_to_render_image(2, 4, rows).unwrap();
+        let film = below_top(window, 0.25).unwrap();
+        assert_eq!(film.size(0).height.0, 3);
+        assert_eq!(film.as_bytes(0).unwrap()[0], 1);
+    }
 
     #[test]
     fn prompt_card_grows_a_line_at_a_time_up_to_its_cap() {

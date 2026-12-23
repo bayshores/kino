@@ -1,10 +1,10 @@
 //! The step that films the person's app: their message is about an app or a site, and the video
-//! has no footage of it. kino opens the page and films it (shoot.rs), so an agent never has to
-//! draw a pretend screen or know beforehand that kino can film.
+//! has no footage of it. kino opens the page or the Mac app and films it (shoot.rs), so an agent
+//! never has to draw a pretend screen or know beforehand that kino can film.
 
 use std::sync::LazyLock;
 
-use kino_store::{AgentState, FILM_SITE, MediaRecord};
+use kino_store::{AgentState, FILM_APP, FILM_SITE, MediaRecord};
 use regex_lite::Regex;
 use serde_json::{Value, json};
 
@@ -89,8 +89,8 @@ pub(crate) fn film_step(
             url,
         ),
         Shown::App => (
-            "there is no footage of the app yet: if it runs in a browser, film it, kino opens the page itself (no address? ask the person)",
-            "<its address, such as http://localhost:3000>".to_string(),
+            "there is no footage of the app yet: film it, kino opens it itself (url for one that runs in a browser, app for a Mac app; ask the person when you cannot tell)",
+            "<its address, such as http://localhost:3000. For a Mac app send app with its name, and no url>".to_string(),
         ),
     };
     let clips = json!(["<what the first clip shows>", "<the next>"]);
@@ -99,14 +99,16 @@ pub(crate) fn film_step(
     Some((step.into(), json!({ "tool": "project", "input": input })))
 }
 
-/// Whether filming can help this project now: no clip in it (with `stills_do`, no picture
-/// either), and the person neither said no nor still has the question.
+/// Whether filming can help this project now: no clip in it (with `stills_do`, which also means
+/// that the app can be a Mac app, no picture either), and the person neither said no nor still has the question.
 pub(crate) fn can_film(svc: &crate::AgentService, project_id: &str, stills_do: bool) -> bool {
     if !cfg!(target_os = "macos") {
         return false;
     }
     let dashboard = svc.dashboard_state();
-    if dashboard.settings().policy_for(FILM_SITE) == kino_schema::ApprovalPolicy::Deny {
+    let settings = dashboard.settings();
+    let never = |kind| settings.policy_for(kind) == kino_schema::ApprovalPolicy::Deny;
+    if never(FILM_SITE) && (!stills_do || never(FILM_APP)) {
         return false;
     }
     if dashboard.filming_stopped(project_id) {
@@ -115,7 +117,7 @@ pub(crate) fn can_film(svc: &crate::AgentService, project_id: &str, stills_do: b
     let questions = dashboard.approvals(Some(project_id));
     let last = questions
         .iter()
-        .filter(|asked| asked.kind == FILM_SITE)
+        .filter(|asked| asked.films_by_itself())
         .max_by(|a, b| a.created_at.cmp(&b.created_at));
     if last.is_some_and(|asked| asked.status != "allowed") {
         return false;

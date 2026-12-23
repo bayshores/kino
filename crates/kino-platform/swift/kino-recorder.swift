@@ -344,6 +344,16 @@ struct GivenEvent {
   }
 }
 
+/// Every pixel is black. It stops at the first one that is not, so a normal picture costs nothing.
+func isBlack(_ picture: CVPixelBuffer) -> Bool {
+  CVPixelBufferLockBaseAddress(picture, .readOnly)
+  defer { CVPixelBufferUnlockBaseAddress(picture, .readOnly) }
+  guard let light = CVPixelBufferGetBaseAddressOfPlane(picture, 0) else { return false }
+  let row = CVPixelBufferGetBytesPerRowOfPlane(picture, 0), width = CVPixelBufferGetWidthOfPlane(picture, 0)
+  let black = [UInt8](repeating: 16, count: width)
+  return (0..<CVPixelBufferGetHeightOfPlane(picture, 0)).allSatisfy { memcmp(light + $0 * row, black, width) == 0 }
+}
+
 // MARK: - Live picture
 
 // The C function shm_open takes a changing number of arguments, which Swift cannot call. This is
@@ -508,6 +518,7 @@ struct Options {
   var displayID: CGDirectDisplayID? = nil
   var windowID: CGWindowID? = nil
   var app: String? = nil
+  var top = 0.0
   var area: CGRect? = nil
   var fps = 60.0
   var maxSide = 1920.0
@@ -534,6 +545,10 @@ struct Options {
       let number = { (key: String) in (area[key] as? NSNumber)?.doubleValue ?? 0 }
       self.area = CGRect(x: number("x"), y: number("y"), width: number("width"), height: number("height"))
       guard self.area!.width >= 16, self.area!.height >= 16 else { throw RecorderError(code: "options", message: "area needs width and height of at least 16 points.") }
+    }
+    if let value = target["top"] {
+      guard kind == "window", let top = (value as? NSNumber)?.doubleValue, (0...1000).contains(top) else { throw RecorderError(code: "options", message: "top must be a number of points from 0 to 1000, and goes with window or app.") }
+      self.top = top
     }
     if let id = target["display"] as? Int { displayID = CGDirectDisplayID(id) }
     if let fps = (params["fps"] as? NSNumber)?.doubleValue { self.fps = min(120, max(1, fps)) }
@@ -587,6 +602,7 @@ final class Recording: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Se
   var onStopped: (([String: Any]) -> Void)?
 
   var stream: SCStream?
+  let config = SCStreamConfiguration()
   var writer: AVAssetWriter?
   var videoInput: AVAssetWriterInput?
   var systemInput: AVAssetWriterInput?
@@ -608,6 +624,7 @@ final class Recording: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Se
   var firstMove: [String: Any]? = nil
   var lastSample: CMSampleBuffer? = nil
   var lastSampleTime = CMTime.zero
+  var blackSince: CMTime? = nil
   var holder: DispatchSourceTimer? = nil
   // The newest captured picture (also while paused) and who wants a small copy; only on mediaQueue.
   var newest: CVPixelBuffer? = nil
@@ -665,6 +682,7 @@ final class Recording: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Se
       guard event.kind == .move || spot?.filmed == true else { dropped += 1; continue }
       var fields = event.fields
       fields["type"] = event.kind.rawValue
+      if options.top > 0, let y = fields["y"] as? Double { fields["y"] = round1(y - options.top) }
       guard let spot else { firstMove = fields; continue }
       fields["t"] = round3(spot.t)
       counts[event.kind.rawValue, default: 0] += 1
@@ -691,6 +709,11 @@ final class Recording: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Se
     return (round1(point.x - origin.x), round1(point.y - origin.y))
   }
 
+  // What is recorded of a window: all of it below the points left out at its top.
+  func belowTop(_ window: CGRect) -> CGRect {
+    CGRect(x: window.minX, y: window.minY + options.top, width: window.width, height: max(1, window.height - options.top))
+  }
+
   // MARK: start
 
   func start() async throws -> [String: Any] {
@@ -699,7 +722,6 @@ final class Recording: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Se
     if fm.fileExists(atPath: options.folder.path) { throw RecorderError(code: "options", message: "\(options.folder.path) already exists; give a new folder.") }
     let content = try await shareableContent()
     let filter: SCContentFilter
-    let config = SCStreamConfiguration()
     var displayID = options.displayID ?? CGMainDisplayID()
     var regionPoints: CGRect
 
@@ -713,7 +735,12 @@ final class Recording: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Se
       }
       guard let window else { throw RecorderError(code: "target", message: "No such window; windows lists the ones kino can record.") }
       filter = SCContentFilter(desktopIndependentWindow: window)
-      regionPoints = window.frame
+      regionPoints = belowTop(window.frame)
+      if options.top > 0 {
+        guard regionPoints.height >= 16 else { throw RecorderError(code: "target", message: "top leaves less than 16 points of the window (\(Int(window.frame.height)) points high).") }
+        config.sourceRect = belowTop(CGRect(origin: .zero, size: window.frame.size))
+        if #available(macOS 14.2, *) { config.includeChildWindows = false }
+      }
       if let display = content.displays.first(where: { $0.frame.intersects(window.frame) }) { displayID = display.displayID }
       let app = window.owningApplication
       target = ["kind": "window", "windowId": Int(window.windowID), "app": app?.applicationName ?? "", "bundleId": app?.bundleIdentifier ?? "", "displayId": Int(displayID)]
@@ -841,6 +868,15 @@ final class Recording: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Se
     if let copy = retimed(last, minus: .zero, at: next), input.append(copy) { lastSampleTime = next }
   }
 
+  /// A menu that opens from a dialog can still turn the picture black (`followDialogs`): the picture
+  /// before it stays. After two seconds of black it is what the app shows.
+  func isMenuGap(_ sample: CMSampleBuffer) -> Bool {
+    guard let picture = CMSampleBufferGetImageBuffer(sample), isBlack(picture) else { blackSince = nil; return false }
+    let now = CMSampleBufferGetPresentationTimeStamp(sample), since = blackSince ?? now
+    blackSince = since
+    return CMTimeSubtract(now, since).seconds < 2
+  }
+
   /// Starts or stops the live picture. A still screen sends nothing new, so the newest picture goes first.
   func watch(_ live: LivePicture?) {
     mediaQueue.async { [self] in
@@ -854,6 +890,7 @@ final class Recording: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Se
     if type == .screen {
       guard let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
             let raw = attachments.first?[.status] as? Int, SCFrameStatus(rawValue: raw) == .complete else { return }
+      if options.top > 0, isMenuGap(sample) { return }
       // Before the pause check: a paused recording still shows its picture.
       if let picture = CMSampleBufferGetImageBuffer(sample) { newest = picture; live?.offer(picture) }
     }
@@ -1008,12 +1045,38 @@ final class Recording: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Se
     guard let id = target["windowId"] as? Int,
           let info = CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(id)) as? [[String: Any]],
           let bounds = info.first?[kCGWindowBounds as String] as? NSDictionary,
-          let rect = CGRect(dictionaryRepresentation: bounds) else { return }
+          let window = CGRect(dictionaryRepresentation: bounds) else { return }
+    let rect = belowTop(window)
     lock.lock()
     let resized = abs(rect.width - region.width) > 0.5 || abs(rect.height - region.height) > 0.5
     region = rect
     lock.unlock()
-    if resized { record("window", ["width": round1(rect.width), "height": round1(rect.height)]) }
+    if options.top > 0 { followDialogs(of: window, id: id, owner: info.first?[kCGWindowOwnerPID as String] as? Int) }
+    guard resized else { return }
+    record("window", ["width": round1(rect.width), "height": round1(rect.height)])
+    guard options.top > 0 else { return }
+    config.sourceRect = belowTop(CGRect(origin: .zero, size: window.size))
+    stream?.updateConfiguration(config) { [weak self] error in
+      guard let self, let error else { return }
+      Task { _ = await self.stop(reason: "error", error: "The window changed its size, and its top could not be left out any more: \(error.localizedDescription)") }
+    }
+  }
+
+  /// With the title bar left out, a menu that opens beside the window would move or blacken the
+  /// picture: macOS captures the area of both. So only what lies inside the window, a dialog, is in it.
+  func followDialogs(of window: CGRect, id: Int, owner: Int?) {
+    guard #available(macOS 14.2, *), let owner, let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else { return }
+    let dialog = all.contains { one in
+      guard one[kCGWindowOwnerPID as String] as? Int == owner, one[kCGWindowNumber as String] as? Int != id,
+            let bounds = one[kCGWindowBounds as String] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: bounds) else { return false }
+      return frame.width >= 100 && frame.height >= 60 && window.insetBy(dx: -1, dy: -1).contains(frame)
+    }
+    guard dialog != config.includeChildWindows else { return }
+    config.includeChildWindows = dialog
+    // Not taken: it is asked again at the next look.
+    stream?.updateConfiguration(config) { [weak self] error in
+      if error != nil { DispatchQueue.main.async { self?.config.includeChildWindows = !dialog } }
+    }
   }
 
   // MARK: control
@@ -1137,7 +1200,7 @@ let METHODS: [[String: Any]] = [
   ["name": "windows", "about": "Windows kino can record: id, app, bundleId, title, place and size in points.", "params": ["app": "app name or bundle id (optional)", "window": "the window with this id, whatever it is and also when it is not on screen (optional)", "all": "true to include windows not on screen"]],
   ["name": "start", "about": "Starts a recording into a new folder. One at a time.", "params": [
     "folder": "absolute path of the new folder (must not exist)",
-    "target": "{display:id} (default the main display) | {window:id} | {app:\"name or bundle id\"} (its largest window) | {area:{x,y,width,height}, display?:id} in display points",
+    "target": "{display:id} (default the main display) | {window:id} | {app:\"name or bundle id\"} (its largest window) | {area:{x,y,width,height}, display?:id} in display points. With window or app, top: that many points at the top of the window (its title bar) are left out of the video, the live picture and frame",
     "fps": "frames a second, at most the display's (default 60)", "size": "longest side in pixels (default 1920) or \"full\"",
     "codec": "h264 (default) | hevc", "audio": "true records the computer's sound", "mic": "true records the microphone (macOS 15+)",
     "keys": "off (default) | kinds (key kinds and shortcuts, no text) | characters", "caret": "follow the text caret while typing (default true)",
@@ -1146,7 +1209,7 @@ let METHODS: [[String: Any]] = [
     "pointer": "real (default) | given: the real pointer, clicks, keys and caret are not looked at; the pointer method tells them, idleSeconds counts only what it tells, and keys and caret do nothing",
   ]],
   ["name": "pointer", "about": "Only with start's pointer: given. Keeps what the driving program's own pointer did; answers how many events were recorded and dropped. A move from before the first frame or from a pause is put at the nearest filmed moment; other events from then are dropped. One wrong event refuses the whole list.", "params": [
-    "events": "[{type: move | down | up | scroll | key, t: host clock seconds (CMClockGetHostTimeClock), x, y: points from the top left of what is recorded (not for key), button?: left | right | other, clicks?, dx?, dy?, key?: a kind such as letter or enter, never the text typed, mods?: [cmd | ctrl | alt | shift]}], at most 10000",
+    "events": "[{type: move | down | up | scroll | key, t: host clock seconds (CMClockGetHostTimeClock), x, y: points from the top left of what is recorded, or of the whole window when start's target has top (not for key), button?: left | right | other, clicks?, dx?, dy?, key?: a kind such as letter or enter, never the text typed, mods?: [cmd | ctrl | alt | shift]}], at most 10000",
   ]],
   ["name": "status", "about": "The recording's state, seconds, clicks, keys and marks.", "params": [:]],
   ["name": "mark", "about": "Labels this moment (\"open Export\"); kino turns marks into cues and zoom targets.", "params": ["label": "a few words"]],

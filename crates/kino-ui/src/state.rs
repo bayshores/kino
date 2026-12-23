@@ -5,8 +5,13 @@
 //! - `.riv` files are described as `"Animated vector"` / `"Vector rig"` / `"Animated vector (.riv)"`.
 //! - No `"A · B"` dot-separated label strings and no connection jargon.
 
+mod film_stage;
 mod on_stage;
 
+pub use film_stage::{
+    AddressChange, FilmAsk, FilmDesk, FilmMoment, FilmScene, ShootOver, film_place, plain_address,
+    still_to_film,
+};
 use gpui::actions;
 pub use on_stage::FilmedVideo;
 use serde::{Deserialize, Serialize};
@@ -1327,6 +1332,9 @@ pub struct DecisionPayload {
     pub primary_label: String,
     pub secondary_label: Option<String>,
     pub reject_label: Option<String>,
+    /// The agent wants to film a page or an app.
+    #[serde(default)]
+    pub film: Option<FilmAsk>,
 }
 
 /// Payload rendered by Morphing Stage -> `Reference` mode (waveform + plain words, never a big thumbnail).
@@ -1833,9 +1841,12 @@ pub struct AppState {
     /// Session id dismissed from the live Swarm strip once all workers finish.
     #[serde(default)]
     pub swarm_strip_dismissed_id: Option<String>,
-    /// The video kino films a web page for, whichever one is open.
+    /// The video kino films a page or an app for, whichever one is open.
     #[serde(default)]
     pub filmed_video: Option<FilmedVideo>,
+    /// The last shoot, whichever video it was for.
+    #[serde(default)]
+    pub shoot_over: Option<ShootOver>,
     /// Screen Recorder popover open state (anchored below `topbar-record`).
     #[serde(default)]
     pub recorder_popover_open: bool,
@@ -2134,6 +2145,7 @@ impl AppState {
             swarm_slots: Vec::new(),
             swarm_strip_dismissed_id: None,
             filmed_video: None,
+            shoot_over: None,
             recorder_popover_open: false,
             recorder_snapshot: kino_agent::recorder::RecordingSnapshot::default(),
             recorder_permission_screen: None,
@@ -2717,6 +2729,7 @@ impl AppState {
             primary_label: "Pick A".to_string(),
             secondary_label: None,
             reject_label: Some("Try another".to_string()),
+            film: None,
         });
         state
     }

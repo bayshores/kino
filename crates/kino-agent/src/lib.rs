@@ -180,7 +180,10 @@ pub mod service;
 pub mod setup;
 mod shoot;
 mod shoot_actions;
+mod shoot_app;
+mod shoot_end;
 mod shoot_op;
+mod shoot_place;
 mod shoot_press;
 pub mod shoot_screen;
 mod shoot_store;
@@ -448,7 +451,7 @@ impl AgentService {
         &self.recorder
     }
 
-    /// Filming web pages (`project {action:"record"}`, step shoot): one shoot at a time.
+    /// Filming web pages and Mac apps (`project {action:"record"}`, step shoot): one shoot at a time.
     pub(crate) fn shoots(&self) -> &shoot::Shoots {
         &self.shoots
     }
