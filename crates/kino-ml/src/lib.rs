@@ -81,12 +81,7 @@ pub use onnx::{
     DEFAULT_INTRA_THREADS, OnnxRuntimeManager, OnnxSessionConfig, discover_onnx_dylib,
     onnx_dylib_candidates,
 };
-pub use stems::{
-    STEM_SAMPLE_RATE, SeparatedStems, StemBackend, StemCachePaths, StemSeparationResult,
-    StemSeparator, StereoStem, discover_stems_model, load_stems_cache, read_stereo_wav,
-    save_stems_cache, separate_stems_pure_rust, stem_cache_paths, stems_cache_dir,
-    stems_models_dir, write_stereo_wav_pcm16,
-};
+pub use stems::{SONG_RATE, SongParts, Stereo, split_song, split_song_roughly};
 pub use transcribe::{
     COARSE_CHUNKS, ChunkConfig, FINE_CHUNKS, RawWhisperWord, SPEECH_SAMPLE_RATE, SnappedWord,
     SoundEnvelope, TimeSpan, TranscribeFuture, TranscribeRequest, Transcriber, TranscriptResult,

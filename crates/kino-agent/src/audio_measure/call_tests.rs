@@ -70,6 +70,32 @@ async fn hear_media_measures_a_real_waveform_tempo_and_beats() {
         std::fs::metadata(&kept).unwrap().modified().unwrap(),
         written
     );
+    // One part of the song: its own hits, on the whole song's beats. The model is not here in a
+    // test, so the receipt says the split is rough.
+    let part = |part: &str| json!({ "project": pid, "ops": [{ "op": "detect_beats", "layer": "Clicks", "part": part }] });
+    let drums = Box::pin(edit_call(&svc, part("drums"))).await;
+    assert!(drums.ok, "{}", drums.text);
+    let heard = &drums.data["reports"][0]["report"];
+    assert_eq!(
+        (&heard["part"], &heard["bpm"], &heard["beats"]),
+        (&json!("drums"), &saved["bpm"], &receipt["beats"]),
+        "{heard}"
+    );
+    assert!(heard["onsets"].as_u64().is_some_and(|n| n >= 8), "{heard}");
+    assert!(
+        heard["note"]
+            .as_str()
+            .is_some_and(|n| n.contains("the rough way")),
+        "{heard}"
+    );
+    let bass = Box::pin(edit_call(&svc, part("bass"))).await;
+    assert!(
+        !bass.ok && bass.text.contains("has no bass to hear"),
+        "{}",
+        bass.text
+    );
+    let wrong = Box::pin(edit_call(&svc, part("guitar"))).await;
+    assert!(!wrong.ok && wrong.text.contains("vocals"), "{}", wrong.text);
     // fit_music gets the beats and the song's shape (kept as `.song`); 8 s is too short to
     // have sections, so the engine says the song has no drop instead of a missing field.
     let fit = Box::pin(edit_call(

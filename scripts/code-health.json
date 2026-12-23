@@ -105,10 +105,6 @@
    "crates/kino-ops/src/transform.rs::fixed_point"
   ],
   [
-   "crates/kino-ml/src/depth.rs::with_model_path",
-   "crates/kino-ml/src/stems.rs::with_model_path"
-  ],
-  [
    "crates/kino-ops/src/animations.rs::set_animation_start",
    "crates/kino-ops/src/components.rs::set_animation_start"
   ],
@@ -201,7 +197,7 @@
   "crates/kino-agent/src/sound_code.rs": 1200,
   "crates/kino-agent/src/sound_map.rs": 1200,
   "crates/kino-agent/src/soundtrack_finder.rs": 5700,
-  "crates/kino-agent/src/stage_media.rs": 1500,
+  "crates/kino-agent/src/stage_media.rs": 1400,
   "crates/kino-agent/src/status.rs": 1500,
   "crates/kino-agent/src/stop_answer.rs": 1200,
   "crates/kino-agent/src/timeline_ops.rs": 1400,
@@ -310,7 +306,7 @@
   "crates/kino-ui/src/new_video.rs": 2300,
   "crates/kino-ui/src/overlays.rs": 1800,
   "crates/kino-ui/src/settings_panels.rs": 1800,
-  "crates/kino-ui/src/shell.rs": 8000,
+  "crates/kino-ui/src/shell.rs": 7900,
   "crates/kino-ui/src/stage.rs": 1400,
   "crates/kino-ui/src/state.rs": 2800,
   "crates/kino-ui/src/timeline.rs": 2400
@@ -802,11 +798,6 @@
    "with_coreml_cache_dir",
    "with_default_config",
    "with_dylib_path"
-  ],
-  "crates/kino-ml/src/stems.rs": [
-   "has_local_model",
-   "with_model_path",
-   "with_session_config"
   ],
   "crates/kino-ml/src/voice.rs": [
    "with_chunk_config",

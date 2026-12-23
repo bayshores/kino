@@ -2393,8 +2393,14 @@ async fn slow_gates(
         ..
     } = plan;
     let (rev, format, gate_fps, duration) = (*rev, *format, *gate_fps, *duration);
+    let mut rough_song = String::new();
+    if format.is_video()
+        && let Some(note) = crate::song_parts::prepare(svc, std::slice::from_ref(scene)).await
+    {
+        rough_song = format!("\n{note}");
+    }
     if !plan.is_film() {
-        return Ok(Ok(plan.draft_note.clone()));
+        return Ok(Ok(plan.draft_note.clone() + &rough_song));
     }
     let still = format.is_still();
     if let Some(words) = final_render_blockers(
@@ -2465,6 +2471,7 @@ async fn slow_gates(
     let mut open_notes =
         final_open_notes(svc, caller, project_id, rev, doc, scene, still, duration).await?;
     open_notes.push_str(&perception_notes);
+    open_notes.push_str(&rough_song);
     // A final render's receipt says how many findings the agent called fine (waivedNote).
     let state = svc.agent_state().read(project_id).await?;
     let waived = crate::final_gates::waived_note_for(svc, project_id, rev, doc, &state);

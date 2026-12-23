@@ -3,14 +3,20 @@
 
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::thread::JoinHandle;
+use std::time::Duration;
 
-use kino_agent::stage_media::scene_sound;
+use kino_agent::song_parts::{not_split_yet, split_later};
+use kino_agent::stage_media::scene_sound_now;
 use kino_audio::{AudioMixer, DecodedClipCache, LiveAudioEngine, TransportState};
 use kino_schema::{Document, LayerType};
 use kino_store::MediaLibrary;
 
 /// Decoded sound kept between edits, oldest use dropped first.
 const KEPT_SOUND_BYTES: usize = 256 * 1024 * 1024;
+
+/// How often the thread looks whether a song is split. Only while one is being split.
+const LOOK_AGAIN: Duration = Duration::from_millis(500);
 
 const SILENT: u8 = 0;
 const READY: u8 = 1;
@@ -169,20 +175,52 @@ fn run(
     };
     let mut has_sound = false;
     let mut pending_non_seek: Option<Order> = None;
+    // Songs that play in parts (stemMix) are split on a thread of their own. They play whole
+    // until then, and the scene is mixed again when it is done.
+    let mut splitting: Option<JoinHandle<Vec<String>>> = None;
+    let mut playing: Option<(Arc<Document>, usize)> = None;
     loop {
-        let order = match pending_non_seek.take() {
-            Some(next) => next,
-            None => match inbox.recv() {
+        let mut may_split = true;
+        let order = if let Some(next) = pending_non_seek.take() {
+            next
+        } else if splitting.is_none() {
+            match inbox.recv() {
                 Ok(next) => next,
                 Err(_) => break,
-            },
+            }
+        } else {
+            match inbox.recv_timeout(LOOK_AGAIN) {
+                Ok(next) => next,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    let Some(done) = splitting.take_if(|thread| thread.is_finished()) else {
+                        continue;
+                    };
+                    let failed = done.join().unwrap_or_default();
+                    // What just failed is only tried again after the next change of the sound.
+                    may_split = failed.is_empty();
+                    failed.into_iter().for_each(problem);
+                    match playing.clone() {
+                        Some((document, scene_index)) => Order::Scene(document, scene_index),
+                        None => continue,
+                    }
+                }
+            }
         };
         match order {
             Order::Scene(document, scene_index) => {
+                playing = Some((Arc::clone(&document), scene_index));
                 let Some(scene) = document.scenes.get(scene_index) else {
                     continue;
                 };
-                let mix = scene_sound(library, scene, &cache);
+                let songs = not_split_yet(library, scene);
+                if may_split && splitting.is_none() && !songs.is_empty() {
+                    match split_later(library, songs) {
+                        Ok(thread) => splitting = Some(thread),
+                        Err(error) => problem(format!("A song could not be split: {error}")),
+                    }
+                }
+                let mix = scene_sound_now(library, scene, &cache);
                 mix.problems.into_iter().for_each(problem);
                 has_sound = !mix.mixer.tracks().is_empty();
                 if !has_sound {
@@ -305,6 +343,51 @@ mod tests {
         );
         assert!((transport.current_time_seconds() - 4.0).abs() < 1e-6);
         assert_eq!(shared.state.load(Ordering::Acquire), SILENT);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_song_that_cannot_be_split_plays_whole_and_is_told_once() {
+        let root = std::env::temp_dir().join(format!("kino-stage-split-{}", std::process::id()));
+        let library = MediaLibrary::open(root.join("media")).unwrap();
+        let id = "0123abcd-0000-4000-8000-000000005917.wav";
+        let song =
+            kino_audio::StereoAudio::new(vec![0.2; 9_600], vec![0.2; 9_600], 48_000, 48_000, 2);
+        let format = kino_audio::WavSampleFormat::Pcm16;
+        kino_audio::write_wav_file(&library.media_path(id), &song, format).unwrap();
+        // A file where the folder of split songs goes.
+        std::fs::create_dir_all(root.join("cache")).unwrap();
+        std::fs::write(root.join("cache/stems"), "in the way").unwrap();
+        let mut layer = kino_schema::create_layer(LayerType::Audio);
+        layer.src = format!("/api/media/{id}");
+        layer.stem_mix = Some(kino_schema::StemMixSpec::default());
+        let mut document = kino_schema::create_document();
+        document.scenes[0].layers = vec![layer];
+
+        let (tx, rx) = mpsc::channel();
+        let shared = Shared {
+            state: AtomicU8::new(SILENT),
+            given: AtomicU64::new(0),
+            done: AtomicU64::new(0),
+            problems: Mutex::new(Vec::new()),
+        };
+        std::thread::scope(|threads| {
+            let (library, shared) = (&library, &shared);
+            threads.spawn(move || {
+                let engine = LiveAudioEngine::new_headless(AudioMixer::default_48k());
+                run(engine, library, &rx, shared);
+            });
+            tx.send(Order::Scene(Arc::new(document), 0)).unwrap();
+            // Long enough for a second try, if there were one.
+            std::thread::sleep(LOOK_AGAIN * 4);
+            drop(tx);
+        });
+        assert_eq!(shared.state.load(Ordering::Acquire), READY);
+        let problems = shared.problems.lock().unwrap();
+        assert!(
+            problems.len() == 1 && problems[0].contains("could not be split"),
+            "{problems:?}"
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 

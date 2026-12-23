@@ -353,11 +353,7 @@ async fn kept_or(
     let started = std::thread::Builder::new()
         .name("kino-sound-heard".into())
         .spawn(move || {
-            #[cfg(target_os = "macos")]
-            // SAFETY: changes the scheduling class of this new thread only.
-            unsafe {
-                libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
-            }
+            crate::background::lower_thread_priority();
             let _ = tx.send(work(&folder, &path));
         });
     if started.is_err() {

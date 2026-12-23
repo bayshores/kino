@@ -24,7 +24,7 @@ kino cannot tell the two apart; you look at the clip and say it.
 ```
 
 - `voice`: the layer that is heard (audio, or a video with sound). For a song kino
-  uses the vocal stem, and the receipt says so.
+  uses the song's vocals alone, and the receipt says so.
 - `words`: the line as spoken, when the transcript is wrong or there is none. Without word times
   they are spread over the line by loudness, which is less exact.
 - `from`, `to`: scene seconds, for one line of a longer voice. A call takes up to 40 s.

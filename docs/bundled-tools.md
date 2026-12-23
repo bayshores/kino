@@ -113,3 +113,8 @@ Intel Mac build of this version. `KINO_NO_OUTSIDE=1` stops every download here.
 - **LaMa** (`advimman/lama`, weights Apache-2.0) from `Carve/LaMa-ONNX` (208 MB), downloaded once on
   first use into `<data>/models/hf` to paint what no frame shows behind a subject
   (`cut_out {output:"background"}`). Set `KINO_PAINT_DOWNLOAD=0` to skip downloading.
+- **SCNet** small (starrytong/SCNet; its author confirmed MIT for the weights and for ONNX copies in
+  issue 35) from `audiojs/scnet` (13 MB), downloaded once on first use into `<data>/models/stems` to
+  split a song into drums, bass, vocals and the rest (`stemMix`, `detect_beats {part}`, lip sync to
+  a song). It was trained on MUSDB18-HQ, a set of songs for research; whether that limits commercial
+  use is an open question there. Set `KINO_STEMS_DOWNLOAD=0` to skip downloading.

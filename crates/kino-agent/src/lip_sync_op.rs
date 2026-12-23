@@ -11,10 +11,11 @@
 //! The request is kept on the layer (`lipSync`), so `look {mode:"motion", ref:"lips", layer}`
 //! can measure the finished layer again and draw it.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use kino_anim::playback::{media_frame_state, media_playback_range, media_scene_time};
 use kino_anim::{animates_clip_time, animates_speed, media_sound_time};
+use kino_audio_plan::SongPart;
 use kino_audio_plan::lip_sync::{
     ClipFrames, LOUD_STEP, LipScore, SpokenWord, VoiceStep, best_path, best_stretch, loud_shares,
     open_shares, path_keys, place_words, retime_facts, score, voice_steps,
@@ -25,7 +26,6 @@ use kino_schema::{Document, Layer, LayerType, Scene};
 use serde_json::{Value, json};
 
 use crate::AgentService;
-use crate::file_cache::{cache_key, file_stamp};
 use crate::mouth_curve::{MouthCurve, MouthPlace, Stretch, measure};
 use crate::numbers::round;
 use crate::reach_ops::Reached;
@@ -92,49 +92,6 @@ impl Line {
     }
 }
 
-/// The voice alone when the layer plays a song: the vocal stem of the stretch, as 16 kHz mono,
-/// kept in the stem cache.
-fn song_voice(data_dir: &Path, file: &Path, from: f64, to: f64) -> Result<Vec<f32>, String> {
-    let cache = kino_audio::DecodedClipCache::default();
-    let audio = cache.get_or_decode(file).map_err(|e| e.to_string())?;
-    let rate = f64::from(audio.sample_rate);
-    let end = ((to * rate) as usize).min(audio.left.len());
-    let begin = ((from * rate) as usize).min(end);
-    let (bytes, modified) = file_stamp(file);
-    let key = cache_key(&json!({
-        "lips": 1, "file": [bytes, modified.to_string()], "from": begin, "to": end,
-    }));
-    let mut separator = kino_ml::stems::StemSeparator::new(data_dir);
-    let right = if audio.right.len() == audio.left.len() {
-        &audio.right
-    } else {
-        &audio.left
-    };
-    let made = separator
-        .separate_or_load(
-            data_dir,
-            &key,
-            &audio.left[begin..end],
-            &right[begin..end],
-            audio.sample_rate,
-        )
-        .map_err(|e| e.to_string())?;
-    if made.backend != kino_ml::stems::StemBackend::DiskCache {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as u64);
-        let _ = kino_store::CachePruner::new(data_dir).prune_stems(None, None, now);
-    }
-    let vocals = &made.stems.vocals;
-    let each = (vocals.sample_rate / 16_000).max(1) as usize;
-    Ok(vocals
-        .left
-        .chunks_exact(each)
-        .zip(vocals.right.chunks_exact(each))
-        .map(|(l, r)| (l.iter().sum::<f32>() + r.iter().sum::<f32>()) / (2 * each) as f32)
-        .collect())
-}
-
 /// Reads the line: its words (given, or from the transcript) and how loud the voice is.
 pub(crate) async fn read_line(
     svc: &AgentService,
@@ -149,15 +106,19 @@ pub(crate) async fn read_line(
     let ends = [media_sound_time(voice, from), media_sound_time(voice, to)];
     let first = (ends[0].min(ends[1]) - 0.5).max(0.0);
     let last = ends[0].max(ends[1]) + 0.5;
-    let data_dir = svc.config().data_dir.clone();
-    let owned = file.clone();
+    // A song's voice alone is its vocals part.
+    let (heard_in, loudness) = if song {
+        let (parts, rough) = crate::song_parts::get(svc, &file).await?;
+        let loudness = "loudness from the song's vocals alone".to_string();
+        let loudness = rough.map_or(loudness.clone(), |why| format!("{loudness} ({why})"));
+        (parts.of(SongPart::Vocals), loudness)
+    } else {
+        (file.clone(), "loudness from the voice".to_string())
+    };
     let samples = tokio::task::spawn_blocking(move || {
-        if song {
-            return song_voice(&data_dir, &owned, first, last);
-        }
-        let all = crate::audio_measure::decode_mono_at(&owned, 16_000)?;
+        let all = crate::audio_measure::decode_mono_at(&heard_in, 16_000)?;
         let end = ((last * 16_000.0) as usize).min(all.len());
-        Ok(all[((first * 16_000.0) as usize).min(end)..end].to_vec())
+        Ok::<_, String>(all[((first * 16_000.0) as usize).min(end)..end].to_vec())
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -202,11 +163,6 @@ pub(crate) async fn read_line(
             })
         })
         .collect();
-    let loudness = if song {
-        "loudness from the song's vocal stem"
-    } else {
-        "loudness from the voice"
-    };
     let (words, said) = match given {
         Some(text) if text.split_whitespace().count() == heard.len() => {
             let words = text

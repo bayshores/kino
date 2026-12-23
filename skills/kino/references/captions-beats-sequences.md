@@ -66,6 +66,13 @@ Contents: Captions · Type by job · Beats and cues · Sequences
   is a guess. Running it again (after `replace_media`) can move beats; animations keep their times
   and `beats.cuesMoved` lists those that started on a moved cue
   (`{"animation":"A1","cue":"beat-16","at":8.6,"moved":-0.53}`).
+- One part of the song: `detect_beats {layer, part:"drums"}` (or `bass`, `vocals`, `other`) takes the
+  onsets and accents from that part alone, so a move lands on a drum or a sung word. Beats and tempo
+  stay the whole song's. The same split turns parts up or down in the mix: `update_layer {layer,
+  properties:{stemMix:{drumsDb, bassDb, vocalsDb, otherDb, duckVocalsUnderVoiceDb,
+  drumDropoutWindows:[[from,to]]}}}` in dB (-60 is off); `duckVocalsUnderVoiceDb` lowers only the
+  singer while someone speaks. Kino splits each song once, on this computer, with a model it fetches
+  once (13 MB); a note says when a rough split was used instead.
 - Cues: `set_cues` names moments (`{"name":"drop","time":4.2}`). `inspect {targets:["cues"]}` (or
   `"cues[kind=beat]"`, `"cues[from=60,to=90]"`) lists cues with their times; start animations on
   those times. A long song's answer lists the earliest cues; its last line names the target for the
@@ -100,6 +107,8 @@ Contents: Captions · Type by job · Beats and cues · Sequences
 {"op":"add_animation","layer":"quote","animation":{"kind":"custom","name":"Wave","start":2,"duration":1.5,"from":{"y":400},"to":{"y":376},"unit":"letters","range":"wave"}}
 {"op":"add_layer","layerType":"audio","name":"music","properties":{"src":"/api/media/<id>.m4a"}}
 {"op":"detect_beats","layer":"music"}
+{"op":"detect_beats","layer":"music","part":"drums"}
+{"op":"update_layer","layer":"music","properties":{"stemMix":{"duckVocalsUnderVoiceDb":9}}}
 {"op":"set_cues","cues":[{"name":"drop","time":4.2}]}
 {"op":"add_sequence","properties":{"name":"Film"},"scenes":["intro","demo","cta"],"transition":{"type":"crossfade","duration":0.4}}
 ```

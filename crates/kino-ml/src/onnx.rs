@@ -129,6 +129,8 @@ pub struct OnnxSessionConfig {
     pub use_coreml: bool,
     /// Optional cache directory for compiled CoreML graphs.
     pub coreml_cache_dir: Option<PathBuf>,
+    /// Keep the memory of one run for the next. Off, a large model needs less of it.
+    pub keep_memory: bool,
 }
 
 impl Default for OnnxSessionConfig {
@@ -161,6 +163,7 @@ impl OnnxSessionConfig {
             inter_op_spinning: false,
             use_coreml: cfg!(all(target_os = "macos", target_arch = "aarch64")),
             coreml_cache_dir: None,
+            keep_memory: true,
         }
     }
 
@@ -393,6 +396,15 @@ impl OnnxRuntimeManager {
             .with_inter_op_spinning(cfg.inter_op_spinning)
             .unwrap_or_else(|e| e.recover());
 
+        if !cfg.keep_memory {
+            builder = builder
+                .with_memory_pattern(false)
+                .unwrap_or_else(|e| e.recover())
+                .with_execution_providers([ort::ep::CPU::default()
+                    .with_arena_allocator(false)
+                    .build()])
+                .unwrap_or_else(|e| e.recover());
+        }
         if !cfg.use_coreml {
             // Without this the library adds Core ML by itself.
             builder = builder

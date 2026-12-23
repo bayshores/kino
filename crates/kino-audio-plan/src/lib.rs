@@ -103,7 +103,7 @@ pub use speech::{
 };
 pub use stems::{
     DEFAULT_DRUM_DROPOUT_BEATS, DEFAULT_STEM_PLAN_BPM, DEFAULT_VOCAL_DUCK_UNDER_VOICE_DB,
-    MIN_DRUM_DROPOUT_SECONDS, StemMixPlan, StemMixPlanInput, apply_stem_mix_plan,
+    MIN_DRUM_DROPOUT_SECONDS, SongPart, StemMixPlan, StemMixPlanInput, apply_stem_mix_plan,
     merge_dropout_windows, plan_drum_dropout_before_drop, plan_stem_mix,
 };
 pub use sync::{

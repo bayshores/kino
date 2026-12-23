@@ -278,15 +278,6 @@ fn current(record: &MediaRecord) -> bool {
     held && version >= u64::from(kino_render_gpu::shot_detect::SHOTS_VERSION)
 }
 
-/// Background work must not compete with the preview or an export for the fast cores.
-fn lower_thread_priority() {
-    #[cfg(target_os = "macos")]
-    // SAFETY: changes the scheduling class of the calling thread only.
-    unsafe {
-        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
-    }
-}
-
 /// `fileShots` for a video of the library: the shots kept with its
 /// record, or, for a video imported before kino found shots (or by an older finder), the shots
 /// found now and kept in its record, so this runs once a file. A failure is kept too
@@ -320,7 +311,7 @@ pub(crate) async fn file_shots(svc: &AgentService, record: &MediaRecord) -> Resu
     std::thread::Builder::new()
         .name("kino-shots".into())
         .spawn(move || {
-            lower_thread_priority();
+            crate::background::lower_thread_priority();
             let options = kino_render_gpu::shot_detect::ShotDetectionOptions {
                 duration,
                 ..Default::default()

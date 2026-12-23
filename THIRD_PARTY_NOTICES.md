@@ -106,6 +106,8 @@ All bundled and built-in catalog fonts are licensed under the **SIL Open Font Li
 - **LAION-CLAP** (`clap-htsat-unfused`, weights Apache-2.0, original code CC0) and **SigLIP**
   (`google/siglip-base-patch16-224`, weights Apache-2.0): optional local embeddings (see
   [docs/bundled-tools.md](docs/bundled-tools.md)).
+- **SCNet** small by starrytong (MIT, code and weights): splits a song into its parts (see
+  [docs/bundled-tools.md](docs/bundled-tools.md)).
 
 ## Sound Library, Artwork, and Test Fixtures
 

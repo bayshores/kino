@@ -358,7 +358,11 @@ mod tests {
     #[tokio::test]
     async fn a_model_that_is_not_here_says_what_turns_it_on() {
         let config = ServiceConfig::new(std::env::temp_dir().join("kino-no-models"));
-        for model in [&crate::sound_heard::EAR, &PICTURES] {
+        for model in [
+            &crate::sound_heard::EAR,
+            &PICTURES,
+            &crate::song_parts::SONG_PARTS,
+        ] {
             let Err(NotYet::Off(why)) = ready(model, &config).await else {
                 panic!("a test never fetches");
             };

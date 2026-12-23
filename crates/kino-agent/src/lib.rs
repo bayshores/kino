@@ -187,6 +187,7 @@ mod shoot_store;
 mod shoot_take;
 mod shot_fix_ops;
 mod skeleton;
+pub mod song_parts;
 mod sound_code;
 mod sound_heard;
 mod sound_library;

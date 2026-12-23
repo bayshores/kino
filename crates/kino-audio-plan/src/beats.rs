@@ -16,6 +16,7 @@ use crate::common::{
     MUSIC_CUE_KINDS, RemoveCuesFilter, layer_enabled, make_cue, median_f64, round2, round3, round4,
     with_cues,
 };
+use crate::stems::SongPart;
 
 // ---------------------------------------------------------------- Beat detection constants
 
@@ -159,6 +160,13 @@ pub struct DetectBeatsOp {
     pub scene_id: String,
     pub layer_id: String,
     pub analysis: BeatAnalysis,
+    /// Take the hits from this part of the song. The beats stay the whole song's: it has one
+    /// tempo, and a voice alone does not keep it.
+    #[serde(default)]
+    pub part: Option<SongPart>,
+    /// The hits of `part` by itself, measured by kino.
+    #[serde(default)]
+    pub part_onsets: Vec<Onset>,
     #[serde(default)]
     pub onsets: Option<bool>,
     #[serde(default)]
@@ -185,6 +193,8 @@ pub struct MovedCueInfo {
 #[serde(rename_all = "camelCase")]
 pub struct DetectBeatsReceipt {
     pub layer: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<SongPart>,
     pub bpm: Option<f64>,
     pub confidence: f64,
     pub beats: usize,
@@ -1642,7 +1652,21 @@ pub fn apply_detect_beats(
     }
 
     let analysis = &op.analysis;
-    let weighted = analysis.onsets.iter().any(|o| o.weight.is_some());
+    let hits = match op.part {
+        None => &analysis.onsets,
+        Some(part) if op.part_onsets.is_empty() => {
+            return Err(AudioPlanError::Plan(format!(
+                "detect_beats: \"{}\" has no {} to hear; leave part out for the whole song's hits.",
+                layer.name,
+                match part {
+                    SongPart::Other => "other instruments",
+                    part => part.name(),
+                }
+            )));
+        }
+        Some(_) => &op.part_onsets,
+    };
+    let weighted = hits.iter().any(|o| o.weight.is_some());
     let grid = if weighted {
         bar_grid(analysis, &[])
     } else {
@@ -1684,8 +1708,7 @@ pub fn apply_detect_beats(
     let mut accents: Vec<PlacedOnset> = Vec::new();
 
     if op.onsets != Some(false) {
-        let mut placed: Vec<PlacedOnset> = analysis
-            .onsets
+        let mut placed: Vec<PlacedOnset> = hits
             .iter()
             .flat_map(|onset| {
                 through(onset.time)
@@ -1805,6 +1828,7 @@ pub fn apply_detect_beats(
 
     Ok(DetectBeatsReceipt {
         layer: layer.name,
+        part: op.part,
         bpm: if ramps_tempo { analysis.bpm } else { bpm },
         confidence: analysis.confidence,
         beats: beats.len(),

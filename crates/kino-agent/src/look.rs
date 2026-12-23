@@ -303,7 +303,7 @@ pub async fn list_poster(
     std::thread::Builder::new()
         .name("kino-list-poster".to_string())
         .spawn(move || {
-            lower_thread_priority();
+            crate::background::lower_thread_priority();
             let times = middle_times(scene.duration.max(0.1), POSTER_SAMPLES);
             let made = render_times(&media, &doc, &scene, &times, POSTER_WIDTH, false)
                 .and_then(|(frames, ..)| {
@@ -561,7 +561,7 @@ impl ShotPicturePainter {
 }
 
 fn paint_shot_pictures(library: &MediaLibrary, asked: &mpsc::Receiver<ShotPictureJob>) {
-    lower_thread_priority();
+    crate::background::lower_thread_priority();
     // Making a renderer compiles every shader, most of the cost of a short job: it starts with
     // the first picture that needs it and stays for the next jobs.
     let mut compositor: Option<GpuCompositor> = None;
@@ -648,15 +648,6 @@ fn draw_shot_picture(
         SHOT_PICTURE_EDGE,
     )
     .ok()
-}
-
-/// Background pictures must not compete with the preview or an export for the fast cores.
-fn lower_thread_priority() {
-    #[cfg(target_os = "macos")]
-    // SAFETY: changes the scheduling class of the calling thread only.
-    unsafe {
-        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
-    }
 }
 
 /// High enough that small text stays readable; keeps sheets of footage from growing like PNG.

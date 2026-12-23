@@ -2700,13 +2700,16 @@ fn high_band_hit_rms(samples: &[f32], hit_indices: &[usize], win_lo: usize, win_
         if center < win_lo || center >= win_hi {
             continue;
         }
-        let lo = center.saturating_sub(16).max(2);
+        let lo = center.saturating_sub(16).max(4);
         let hi = (center + 200).min(samples.len().saturating_sub(1));
         for i in lo..hi {
-            // 2nd-order finite difference isolates sharp broadband drum transients (>3 kHz)
-            // cleanly away from 80 Hz bass, 650 Hz pad, and 2000 Hz vocal sines.
-            let hp =
-                f64::from(samples[i]) - 2.0 * f64::from(samples[i - 1]) + f64::from(samples[i - 2]);
+            // 4th-order finite difference isolates sharp broadband drum transients cleanly away
+            // from 80 Hz bass, 650 Hz pad, and 2000 Hz vocal sines (the vocal is 47 dB down).
+            let hp: f64 = [1.0, -4.0, 6.0, -4.0, 1.0]
+                .iter()
+                .zip(&samples[i - 4..=i])
+                .map(|(weight, sample)| weight * f64::from(*sample))
+                .sum();
             sum_sq += hp * hp;
             count += 1;
         }
@@ -3493,7 +3496,7 @@ async fn hypothesis_d_phase5_camera_depth_materials_flow_stems() {
 
     // -------------------------------------------------------------------------
     // 6. Stem-Aware 48 kHz Audio Mix Proof (StageMedia::scene_sound_with_config
-    //    -> kino-ml::stems::StemSeparator -> cache/stems -> AudioMixer::from_scene_with_stems)
+    //    -> song_parts::split, the rough way -> cache/stems -> AudioMixer::from_scene_with_stems)
     // -------------------------------------------------------------------------
     let stem_scene = doc_v2
         .scenes

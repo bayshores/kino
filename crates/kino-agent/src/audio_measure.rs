@@ -11,14 +11,15 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use kino_audio::music::{MUSIC_VERSION, MusicCurves};
+use kino_audio_plan::SongPart;
 use kino_audio_plan::beats::{
     BEAT_ANALYSIS_VERSION, BarGrid, BeatAnalysis, SongSection, analyze_beats, bar_grid,
 };
 use kino_audio_plan::song_shape::{SONG_SHAPE_VERSION, song_shape};
 use kino_schema::Document;
 use kino_store::{is_valid_media_id, parse_media_source};
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::AgentService;
@@ -34,7 +35,7 @@ pub(crate) fn needs_measuring(op_type: &str) -> bool {
 }
 
 /// The op with its measured fields put in (replacing any the caller sent): `analysis` for
-/// detect_beats; `analysis` and `shape` for fit_music, with its payoff from a board shot with
+/// detect_beats, and `partOnsets` when it names a `part`; `analysis` and `shape` for fit_music, with its payoff from a board shot with
 /// drop:true or the brief's spine (and its turn from the spine) when the op gives none. Without a
 /// layer or a sound the op goes on as sent, so the engine names the problem.
 pub(crate) async fn prepare(
@@ -46,6 +47,7 @@ pub(crate) async fn prepare(
     let mut op: Map<String, Value> = op.as_object().cloned().unwrap_or_default();
     let fit = op.get("type").and_then(Value::as_str) == Some("fit_music");
     op.remove("analysis");
+    op.remove("partOnsets");
     if fit {
         op.remove("shape");
         op.remove("pinned");
@@ -69,9 +71,24 @@ pub(crate) async fn prepare(
         if !file.is_file() {
             return Err(NOT_IN_LIBRARY.to_string());
         }
-        let (analysis, shape) = tokio::task::spawn_blocking(move || measure(&file, fit))
-            .await
-            .map_err(|error| format!("measuring the sound stopped: {error}"))??;
+        // A part kino does not know goes on as sent, so the engine names the ones there are.
+        let part = op.get("part").filter(|_| !fit);
+        let part = part.and_then(|part| SongPart::deserialize(part).ok());
+        let mut rough = None;
+        if let Some(part) = part {
+            let (parts, note) = crate::song_parts::get(svc, &file).await?;
+            let (hits, _) = measured(parts.of(part), false).await?;
+            let onsets = serde_json::to_value(hits.onsets).map_err(|e| e.to_string())?;
+            op.insert("partOnsets".into(), onsets);
+            rough = note;
+        }
+        let (mut analysis, shape) = measured(file, fit).await?;
+        if let Some(rough) = rough {
+            analysis.note = Some(match analysis.note {
+                Some(note) => format!("{note}; {rough}"),
+                None => rough,
+            });
+        }
         op.insert(
             "analysis".into(),
             serde_json::to_value(&analysis).map_err(|e| e.to_string())?,
@@ -147,6 +164,13 @@ fn cue_from_board_and_spine(
     {
         op.insert("turn".into(), turn.into());
     }
+}
+
+/// [`measure`] away from the call's own thread.
+async fn measured(file: PathBuf, shape: bool) -> Result<(BeatAnalysis, Option<Value>), String> {
+    tokio::task::spawn_blocking(move || measure(&file, shape))
+        .await
+        .map_err(|error| format!("measuring the sound stopped: {error}"))?
 }
 
 /// The file's beats, and with `shape` its song shape: from the kept files when they count, else
@@ -261,11 +285,7 @@ pub(crate) fn measure_later(file: PathBuf) {
     let _ = std::thread::Builder::new()
         .name("kino-song-measure".to_string())
         .spawn(move || {
-            #[cfg(target_os = "macos")]
-            // SAFETY: changes the scheduling class of this new thread only.
-            unsafe {
-                libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
-            }
+            crate::background::lower_thread_priority();
             let _ = measure_with(&file, |beats| beats.bpm.is_some_and(|bpm| bpm > 0.0));
             // What programs hear, last: the ops above never wait for it.
             let _ = music_of(&file);

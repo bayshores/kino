@@ -633,12 +633,7 @@ fn measure_later(data_dir: PathBuf, ids: Vec<String>, command: PathBuf) {
     let _ = std::thread::Builder::new()
         .name("kino-sound-measure".to_string())
         .spawn(move || {
-            #[cfg(target_os = "macos")]
-            // SAFETY: changes the scheduling class of this new thread only (its CLAP vector runs
-            // here too).
-            unsafe {
-                libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
-            }
+            crate::background::lower_thread_priority();
             for id in ids {
                 let _ = measure_once(&data_dir, &id, &command, false);
             }
