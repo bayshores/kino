@@ -1,7 +1,7 @@
 // kino-dock-tile: draws the app icon picked in Settings on kino's place in the Dock while kino is
 // closed. macOS loads this plug-in (NSDockTilePlugIn in packaging/Info.plist) into its own Dock
 // helper for as long as kino is kept in the Dock; while kino runs, the app draws its own icon.
-// Changing the app file's icon instead would break the app's signature.
+// The app file has the icon too, but the Dock can keep showing an old one until it restarts.
 //
 // The pick is the text "AppIcon" in the app's own preferences: the name of a picture in
 // Contents/Resources/app-icons. crates/kino-platform/src/dock_icon.rs writes it.

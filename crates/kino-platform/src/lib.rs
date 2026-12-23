@@ -60,7 +60,7 @@ pub use a11y::{
     post_voiceover_announcement, read_display_accessibility, sync_gpui_reduce_motion,
 };
 pub use browser::BrowserHelper;
-pub use dock_icon::{app_icon_file, keep_dock_icon_when_closed, set_dock_icon};
+pub use dock_icon::{app_icon_file, keep_app_icon_when_closed, set_dock_icon};
 pub use fonts::{DashboardFonts, LoadedFontsReport, register_bundled_fonts, register_font_bytes};
 pub use haptics::{Tap, disable_taps, set_taps_wanted, tap};
 pub use helpers::{
