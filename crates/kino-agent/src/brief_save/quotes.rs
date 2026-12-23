@@ -107,7 +107,10 @@ pub(crate) fn said_elsewhere(state: &AgentState) -> Vec<String> {
     let notes = state
         .notes
         .iter()
-        .filter(|note| note["typed"] == true || note["from"] == "you")
+        .filter(|note| {
+            note["typed"] == true
+                || crate::note::Note::read(note).is_some_and(|note| note.is_from_person())
+        })
         .filter_map(|note| note["text"].as_str().map(String::from));
     stops
         .chain(notes)

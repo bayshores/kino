@@ -26,10 +26,7 @@ struct Style {
     copies: usize,
     fps: f64,
     width: f64,
-    spread: f64,
-    haze: f64,
     lobe: f64,
-    core: f64,
     warp: f64,
     warp_scale: f64,
     warp_speed: f64,
@@ -43,10 +40,7 @@ const FLAME: Style = Style {
     copies: 3,
     fps: 12.0,
     width: 36.0,
-    spread: 60.0,
-    haze: 0.5,
     lobe: 90.0,
-    core: 0.25,
     warp: 40.0,
     warp_scale: 3.0,
     warp_speed: 2.0,
@@ -60,10 +54,7 @@ const SMOKE: Style = Style {
     copies: 3,
     fps: 8.0,
     width: 26.0,
-    spread: 70.0,
-    haze: 1.1,
     lobe: 220.0,
-    core: 0.0,
     warp: 52.0,
     warp_scale: 1.5,
     warp_speed: 0.6,
@@ -77,10 +68,7 @@ const ELECTRIC: Style = Style {
     copies: 2,
     fps: 12.0,
     width: 4.0,
-    spread: 18.0,
-    haze: 0.5,
     lobe: 60.0,
-    core: 0.6,
     warp: 6.0,
     warp_scale: 4.0,
     warp_speed: 3.0,
@@ -299,8 +287,8 @@ fn around_subject(
         aura.span(),
         LINEAR,
         Value::Null,
-        json!({ "color": aura.color, "edge": "inside", "width": aura.px(10.0), "spread": aura.px(16.0),
-            "haze": 0.0, "core": 0.0, "intensity": round((0.55 * aura.strength).min(4.0)) }),
+        json!({ "color": aura.color, "edge": "inside", "width": aura.px(10.0),
+            "intensity": round((0.55 * aura.strength).min(4.0)) }),
     );
     ctx.animate_layer(subject, "subject", "spill", spill);
     if subject.string("cutoutFor") == ctx.name() {
@@ -327,12 +315,11 @@ fn glow(ctx: &mut Ctx, aura: &Aura, tongue: Part, index: usize, rising: bool) {
         Value::Null,
         json!({
             "color": aura.color, "lightOnly": true, "edge": "outside", "style": "lobes",
-            "openEdges": "box", "width": aura.px(look.width * if rising { 1.3 } else { 1.0 }),
-            "spread": aura.px(look.spread), "haze": look.haze, "hazeSpread": aura.px(140.0),
+            "width": aura.px(look.width * if rising { 1.3 } else { 1.0 }),
             "lobeSize": aura.px(look.lobe), "crawl": aura.px(-60.0),
             "lobeRate": if electric { aura.fps } else { 0.0 },
             "flicker": if electric { 1.2 } else { 0.0 },
-            "seed": aura.seed + step * 17.0, "core": look.core,
+            "seed": aura.seed + step * 17.0,
             "intensity": round(intensity.min(4.0)),
         }),
     );
@@ -345,7 +332,7 @@ fn glow(ctx: &mut Ctx, aura: &Aura, tongue: Part, index: usize, rising: bool) {
         Value::Null,
         json!({
             "amount": aura.px(look.warp * if rising { 1.4 } else { 1.0 }).min(128.0),
-            "noiseScale": look.warp_scale, "speed": look.warp_speed, "contain": false,
+            "noiseScale": look.warp_scale, "speed": look.warp_speed,
             "seed": aura.seed + step * 31.0,
         }),
     );
@@ -424,13 +411,13 @@ fn particles(ctx: &mut Ctx, aura: &Aura, kind: &str, above: &Object) -> Part {
         None,
     );
     let (color, strength) = (&aura.color, aura.strength);
-    // Embers: short streaks drifting up and sideways. Sparks: a burst from the bottom, fewer.
+    // Embers: dots drifting up and sideways. Sparks: a burst from the bottom, fewer.
     let (name, to) = if kind == "embers" {
         (
             "Embers",
             json!({ "count": whole(70.0 * strength).max(1.0), "size": aura.px(5.0),
-                "speed": aura.px(260.0), "wind": aura.px(40.0), "turbulence": 40.0, "lifetime": 2.5,
-                "trail": 0.06, "color": mix(color, "#FFFFFF", 0.5), "color2": color,
+                "speed": aura.px(260.0), "wind": aura.px(40.0), "turbulence": 40.0,
+                "color": mix(color, "#FFFFFF", 0.5), "color2": color,
                 "opacity": (0.8 * strength).min(1.0), "seed": aura.seed % 1000.0 }),
         )
     } else {

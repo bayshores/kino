@@ -274,22 +274,9 @@ pub(crate) fn is_name(text: &str) -> bool {
         && !text.starts_with("k_")
 }
 
-/// Reads `#rgb`, `#rrggbb` or `#rrggbbaa`.
+/// Red, green, blue and alpha (0 to 1) of a hex color.
 pub fn read_color(text: &str) -> Option<[f32; 4]> {
-    let hex = text.strip_prefix('#')?;
-    if !hex.is_ascii() {
-        return None;
-    }
-    let full: String = match hex.len() {
-        3 => hex.chars().flat_map(|c| [c, c]).collect(),
-        6 | 8 => hex.to_string(),
-        _ => return None,
-    };
-    let mut out = [1.0; 4];
-    for (i, slot) in out.iter_mut().enumerate().take(full.len() / 2) {
-        *slot = f32::from(u8::from_str_radix(&full[i * 2..i * 2 + 2], 16).ok()?) / 255.0;
-    }
-    Some(out)
+    Some(kino_schema::color::hex_rgba(text)?.map(|channel| f32::from(channel) / 255.0))
 }
 
 pub(crate) fn whole(

@@ -396,13 +396,6 @@ impl DecisionKind {
     pub fn compares_options(self) -> bool {
         !matches!(self, Self::Stop | Self::Approval)
     }
-
-    pub fn uses_media_width(self) -> bool {
-        matches!(
-            self,
-            Self::Stop | Self::TrySketch | Self::Variants | Self::Judge | Self::Pick
-        )
-    }
 }
 
 /// The drawer's two views: Notes (`Chat`) and `Activity`.
@@ -783,7 +776,7 @@ pub enum LayerKind {
     Effect,
 }
 
-/// Single row in the expanded timeline (`TIMELINE_ROW_H = 18px`).
+/// Single row in the expanded timeline.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TimelineLayer {
     pub id: String,
@@ -842,6 +835,9 @@ pub struct ActiveRender {
     /// the timeline's place. An agent's own draft leaves the timeline alone.
     #[serde(default)]
     pub takes_stage: bool,
+    /// The engine's id of it; empty until the engine took it.
+    #[serde(default)]
+    pub job_id: String,
 }
 
 impl ActiveRender {
@@ -1692,8 +1688,6 @@ pub struct AppState {
     pub stage_mode: StageMode,
     pub drawer_tab: DrawerTab,
     pub drawer_open: bool,
-    pub drawer_pinned: bool,
-    pub drawer_idle_rail: bool,
     pub timeline_open: bool,
     #[serde(default)]
     pub panel_sizes: PanelSizes,
@@ -2242,8 +2236,6 @@ impl AppState {
             stage_mode: StageMode::Live,
             drawer_tab: DrawerTab::Chat,
             drawer_open: true,
-            drawer_pinned: false,
-            drawer_idle_rail: false,
             timeline_open: true,
             panel_sizes: PanelSizes::default(),
             follow_agent: true,

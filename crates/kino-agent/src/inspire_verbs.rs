@@ -86,7 +86,7 @@ async fn copy(
     input: &Value,
     from: &str,
 ) -> Result<ToolResponse, AgentError> {
-    let project_id = crate::look::resolve_project_id(svc, input, caller)?;
+    let project_id = crate::call_target::need_project(svc, input, caller)?;
     let projects = svc.store().list_projects().await?;
     let source = projects
         .iter()
@@ -290,7 +290,7 @@ async fn seen(
     input: &Value,
     rest: &str,
 ) -> Result<ToolResponse, AgentError> {
-    let project_id = crate::look::resolve_project_id(svc, input, caller)?;
+    let project_id = crate::call_target::need_project(svc, input, caller)?;
     Box::pin(label_seen(svc, caller, &project_id, rest)).await
 }
 
@@ -525,7 +525,7 @@ async fn measure(
     input: &Value,
     rest: &str,
 ) -> Result<ToolResponse, AgentError> {
-    let project_id = crate::look::resolve_project_id(svc, input, caller)?;
+    let project_id = crate::call_target::need_project(svc, input, caller)?;
     let state = svc.agent_state().read(&project_id).await?;
     let saved = saved_refs(&state);
     let data_dir = svc.config().data_dir.clone();
@@ -652,7 +652,7 @@ async fn forget(
             "forget names a search by its number: library {topic:\"inspire\", name:\"forget 2\"} (library {topic:\"inspire\"} lists them).".to_string(),
         ));
     };
-    let project_id = crate::look::resolve_project_id(svc, input, caller)?;
+    let project_id = crate::call_target::need_project(svc, input, caller)?;
     let state = svc.agent_state().read(&project_id).await?;
     let all = project_searches(&state);
     let Some(found) = all.iter().find(|one| one["n"].as_u64() == Some(n)).cloned() else {
@@ -697,7 +697,7 @@ async fn sound_taste(
     verb: &str,
     rest: &str,
 ) -> Result<ToolResponse, AgentError> {
-    let project_id = crate::look::resolve_project_id(svc, input, caller)?;
+    let project_id = crate::call_target::need_project(svc, input, caller)?;
     let data_dir = &svc.config().data_dir;
     let id = extract_ref_id(rest);
     let record = id

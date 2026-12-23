@@ -1,9 +1,7 @@
-//! Owner, share-link, and review-key authentication, origin/same-origin checks,
+//! Owner and share-link authentication, origin checks,
 //! and share-secret redaction for `kino-server`.
 
-use std::collections::VecDeque;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex as StdMutex};
 
 use axum::Json;
 use axum::http::{HeaderMap, StatusCode};
@@ -14,17 +12,13 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use url::Url;
-use uuid::Uuid;
 
 pub const HEADER_OWNER: &str = "x-kino-owner";
 pub const HEADER_SHARE: &str = "x-kino-share";
-pub const HEADER_REVIEW: &str = "x-kino-review";
 pub const HEADER_COMMENT_KEY: &str = "x-kino-comment-key";
 pub const HEADER_SESSION: &str = "x-kino-session";
 pub const HEADER_CLIENT: &str = "x-kino-client";
 pub const HEADER_AGENT: &str = "x-kino-agent";
-pub const OWNER_COOKIE_NAME: &str = "kino_owner";
-pub const OWNER_SESSIONS_KEPT: usize = 64;
 
 /// Structured JSON HTTP error returned by server routes and auth guards.
 #[derive(Debug, Clone)]
@@ -60,10 +54,6 @@ impl ApiError {
 
     pub fn not_found(message: impl Into<String>) -> Self {
         Self::new(StatusCode::NOT_FOUND, "not_found", message)
-    }
-
-    pub fn conflict(message: impl Into<String>) -> Self {
-        Self::new(StatusCode::CONFLICT, "conflict", message)
     }
 
     pub fn gone(message: impl Into<String>) -> Self {
@@ -149,59 +139,6 @@ pub fn constant_time_eq(left: &str, right: &str) -> bool {
     bool::from(left_digest.as_slice().ct_eq(right_digest.as_slice()))
 }
 
-/// Bounded in-memory registry of active `kino_owner` browser session cookies.
-#[derive(Debug, Clone, Default)]
-pub struct OwnerSessions {
-    inner: Arc<StdMutex<VecDeque<String>>>,
-}
-
-impl OwnerSessions {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Mint a new session cookie UUID, evicting the oldest if over `OWNER_SESSIONS_KEPT`.
-    pub fn mint(&self) -> String {
-        let id = Uuid::new_v4().to_string();
-        let mut guard = self.inner.lock().expect("owner sessions lock poisoned");
-        guard.push_back(id.clone());
-        while guard.len() > OWNER_SESSIONS_KEPT {
-            guard.pop_front();
-        }
-        id
-    }
-
-    /// Validate a cookie session ID in constant time and refresh its recency on hit.
-    pub fn validate_and_touch(&self, candidate: &str) -> bool {
-        if !is_lower_uuid(candidate) {
-            return false;
-        }
-        let mut guard = self.inner.lock().expect("owner sessions lock poisoned");
-        let mut found_idx = None;
-        for (idx, existing) in guard.iter().enumerate() {
-            if constant_time_eq(existing, candidate) {
-                found_idx = Some(idx);
-            }
-        }
-        if let Some(idx) = found_idx {
-            if let Some(entry) = guard.remove(idx) {
-                guard.push_back(entry);
-            }
-            true
-        } else {
-            false
-        }
-    }
-}
-
-fn is_lower_uuid(value: &str) -> bool {
-    value.len() == 36
-        && value
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f' | b'-'))
-        && Uuid::parse_str(value).is_ok()
-}
-
 /// Return true when a `Host` header or hostname refers to the local loopback interface.
 pub fn is_loopback_host(host_header: &str) -> bool {
     let trimmed = host_header.trim();
@@ -282,32 +219,9 @@ pub fn check_origin(
     Ok(())
 }
 
-/// Extract a named cookie value from the `Cookie` header.
-pub fn extract_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
-    let raw = headers.get("cookie")?.to_str().ok()?;
-    for part in raw.split(';') {
-        let trimmed = part.trim();
-        if let Some((k, v)) = trimmed.split_once('=')
-            && k.trim() == name
-        {
-            return Some(v.trim().to_string());
-        }
-    }
-    None
-}
-
 /// True for a same-origin browser request from the app window (`Sec-Fetch-Site: same-origin`).
 pub fn from_app_window(headers: &HeaderMap) -> bool {
     headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) == Some("same-origin")
-}
-
-/// True when the request is a same-origin browser request that also sends an `Origin` header.
-pub fn is_same_origin_browser(headers: &HeaderMap) -> bool {
-    from_app_window(headers)
-        && headers
-            .get("origin")
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| !v.is_empty())
 }
 
 /// Recursively scrub share secrets (`#share=...` and bare `<uuid>.<43-base64url>` tokens)
@@ -325,8 +239,7 @@ pub fn sanitize_json_secrets(value: Value) -> Value {
     }
 }
 
-/// Authenticate a request using `x-kino-share` / `?share=`, `kino_owner` cookie,
-/// `x-kino-owner` token, or local loopback mode (when no owner token is configured).
+/// Authenticate a request using `x-kino-share` / `?share=`, the `x-kino-owner` token, or local loopback mode (when no owner token is configured).
 pub async fn authorize_request(
     headers: &HeaderMap,
     query_share: Option<&str>,
@@ -343,16 +256,8 @@ pub async fn authorize_request(
         return authorize_share_token(token, state).await;
     }
 
-    // 2. Owner session cookie (`kino_owner`).
+    // 2. Owner header (`x-kino-owner`) verified in constant time.
     let owner_token = state.owner_token();
-    if let Some(cookie) = extract_cookie(headers, OWNER_COOKIE_NAME)
-        && owner_token.is_some()
-        && state.owner_sessions.validate_and_touch(&cookie)
-    {
-        return Ok(Access::owner());
-    }
-
-    // 3. Explicit owner header (`x-kino-owner`) verified in constant time.
     if let Some(expected) = owner_token
         && let Some(provided) = headers.get(HEADER_OWNER).and_then(|v| v.to_str().ok())
         && constant_time_eq(provided, expected)
@@ -360,7 +265,7 @@ pub async fn authorize_request(
         return Ok(Access::owner());
     }
 
-    // 4. Local loopback fallback when no owner token is configured and no proxy headers exist.
+    // 3. Local loopback fallback when no owner token is configured and no proxy headers exist.
     if owner_token.is_none()
         && is_local_mode(state.config.bind_addr, state.config.cors_origin.as_deref())
     {
@@ -439,20 +344,6 @@ pub fn require_comment(access: &Access) -> Result<(), ApiError> {
     if !access.can_comment {
         return Err(ApiError::forbidden(
             "This link permits viewing. A comment or edit link is needed to comment.",
-        ));
-    }
-    Ok(())
-}
-
-/// Verify the `x-kino-review` header held by an open dashboard window.
-pub fn require_review_key(headers: &HeaderMap, state: &crate::ServerState) -> Result<(), ApiError> {
-    let provided = headers
-        .get(HEADER_REVIEW)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    if provided.is_empty() || !state.service.dashboard_state().valid_review_key(provided) {
-        return Err(ApiError::forbidden(
-            "Only an open dashboard window can do this (it needs the window's review key).",
         ));
     }
     Ok(())

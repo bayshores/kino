@@ -1,11 +1,11 @@
-//! mosaic-reveal: a picture or clip builds out of flat-colored cells (each the picture's mean color
-//! there) that arrive in an order, merge into coarser blocks and resolve to the clean picture by
-//! the end; mode out runs it backwards as an exit. One call drives the mosaic effect's progress.
+//! mosaic-reveal: a picture or clip builds out of flat-colored cells (each the picture's color at
+//! its middle) that arrive one by one, in an order the seed picks, and resolve to the clean picture
+//! by the end; mode out runs it backwards as an exit. One call drives the mosaic effect's progress.
 //!
 //! Defaults from the reference: 4 s (its reveal ran from the cut to the clean photo in 100 frames at
-//! 25 fps), cells 30 px with gaps of 9 and corners of 2 on a frame 1080 px on its short side (other
-//! frames scale them, so a 720p or 4K edit gets the same number of cells across), clustered order,
-//! 2 dots and 2 merges, and a linear ease (cells arrived at an even rate).
+//! 25 fps), cells 30 px with gaps of 9 on a frame 1080 px on its short side (other frames scale
+//! them, so a 720p or 4K edit gets the same number of cells across), and a linear ease (cells
+//! arrived at an even rate).
 use super::fields::Input;
 use super::kit::{LINEAR, effect, span, with};
 use super::runner::{Behavior, Ctx, Finish};
@@ -24,21 +24,13 @@ fn mosaic_reveal(ctx: &mut Ctx, input: &Object) -> Result<Finish, BlocksError> {
     } else {
         1.0
     };
-    let sized = |value: f64| whole(value * k * 2.0) / 2.0;
     let cell = input
         .amount("cell")
         .unwrap_or_else(|| whole(30.0 * k).max(4.0));
-    let gap = input.amount("gap").unwrap_or_else(|| sized(9.0));
-    let order = input.text("order").unwrap_or("clusters");
-    let mut to = json!({
-        "cell": cell,
-        "gap": gap,
-        "radius": input.amount("radius").unwrap_or_else(|| sized(2.0)),
-        "order": order,
-        "angle": input.amount("angle").unwrap_or(0.0),
-        "merges": input.amount("merges").unwrap_or(2.0),
-        "dots": input.amount("dots").unwrap_or(2.0),
-    });
+    let gap = input
+        .amount("gap")
+        .unwrap_or_else(|| whole(9.0 * k * 2.0) / 2.0);
+    let mut to = json!({ "cell": cell, "gap": gap });
     let seed = match input.amount("seed") {
         Some(seed) => seed,
         None => (ctx.rng.roll() * 1000.0).floor(),
@@ -58,7 +50,7 @@ fn mosaic_reveal(ctx: &mut Ctx, input: &Object) -> Result<Finish, BlocksError> {
     };
     let at = span(ctx.start, ctx.duration);
     let note = format!(
-        "mosaic-reveal {}: {cell} px cells, gap {gap}, {order}, {part} over {} s",
+        "mosaic-reveal {}: {cell} px cells, gap {gap}, {part} over {} s",
         layer.string("id"),
         round(ctx.duration)
     );

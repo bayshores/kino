@@ -337,10 +337,6 @@ impl ChatThread {
             let drop_n = self.messages.len() - MAX_MESSAGES_KEPT;
             self.messages.drain(..drop_n);
         }
-        if self.queued.len() > MAX_QUEUED_MESSAGES {
-            let drop_n = self.queued.len() - MAX_QUEUED_MESSAGES;
-            self.queued.drain(..drop_n);
-        }
         let mut total_bytes: usize = self.messages.iter().map(|m| m.text.len()).sum();
         while total_bytes > MAX_CHAT_TEXT_BYTES && self.messages.len() > 1 {
             let removed = self.messages.remove(0);
@@ -775,6 +771,11 @@ impl ChatManager {
             ));
         }
         let mut thread = self.require_thread(chat_id)?;
+        if thread.queued.len() >= MAX_QUEUED_MESSAGES {
+            return Err(AgentError::InvalidInput(format!(
+                "{MAX_QUEUED_MESSAGES} messages are already waiting. Send or remove one first."
+            )));
+        }
         let item = QueuedMessage {
             id: format!("q{}", thread.next_queued),
             text: truncate_utf8(trimmed, MAX_MESSAGE_BYTES),
@@ -794,25 +795,8 @@ impl ChatManager {
         Ok(item)
     }
 
-    /// Pop the next queued prompt (FIFO) to run once the active turn finishes.
-    pub fn take_next_queued(
-        &self,
-        svc: &AgentService,
-        chat_id: &str,
-    ) -> Result<Option<QueuedMessage>, AgentError> {
-        let mut thread = self.require_thread(chat_id)?;
-        if thread.queued.is_empty() {
-            return Ok(None);
-        }
-        let item = thread.queued.remove(0);
-        thread.updated_at = Utc::now().to_rfc3339();
-        self.save_thread(&thread)?;
-        self.cache_thread(thread.clone());
-        self.emit_chat_event(svc, &thread, None);
-        Ok(Some(item))
-    }
-
-    /// Remove and return a specific queued prompt by id (used by Remove and Steer/Send now).
+    /// Remove and return a specific queued prompt by id: the person took it out, or it was sent.
+    /// A sender saves the message in the chat first, so that a failure never loses it.
     pub fn remove_queued(
         &self,
         svc: &AgentService,
@@ -1528,7 +1512,6 @@ mod tests {
 
     #[tokio::test]
     async fn chat_thread_persistence_streaming_permissions_and_cancel() {
-        let _perf = crate::tests::perf_gate().read().await;
         let dir = std::env::temp_dir().join(format!("kino-chat-test-{}", Uuid::new_v4()));
         let svc = AgentService::open(ServiceConfig::new(&dir)).expect("open service");
         let mgr = ChatManager::new(&dir);
@@ -1630,7 +1613,6 @@ mod tests {
 
     #[tokio::test]
     async fn append_with_project_rev_and_rewind_to_message() {
-        let _perf = crate::tests::perf_gate().read().await;
         let dir = std::env::temp_dir().join(format!("kino-chat-rewind-{}", Uuid::new_v4()));
         let svc = AgentService::open(ServiceConfig::new(&dir)).expect("open service");
         let mgr = ChatManager::new(&dir);
@@ -1702,7 +1684,6 @@ mod tests {
 
     #[tokio::test]
     async fn queue_fifo_and_generation_guarded_steer_never_clobbers_newer_run() {
-        let _perf = crate::tests::perf_gate().read().await;
         let dir = std::env::temp_dir().join(format!("kino-chat-queue-{}", Uuid::new_v4()));
         let svc = AgentService::open(ServiceConfig::new(&dir)).expect("open service");
         let mgr = ChatManager::new(&dir);
@@ -1712,7 +1693,7 @@ mod tests {
             .await
             .expect("create thread");
 
-        // Enqueue two prompts in order and verify FIFO pop + explicit removal.
+        // Enqueue two prompts in order and take one out by its id.
         let q1 = mgr
             .enqueue_message(&svc, &thread.id, "After turn 1", Some(2.5), None, None)
             .expect("q1");
@@ -1735,16 +1716,17 @@ mod tests {
             .expect("q2 existed");
         assert_eq!(removed.text, "After turn 2");
 
-        let popped = mgr
-            .take_next_queued(&svc, &thread.id)
-            .expect("pop q1")
-            .expect("q1 existed");
-        assert_eq!(popped.id, q1.id);
-        assert!(
-            mgr.take_next_queued(&svc, &thread.id)
-                .expect("empty")
-                .is_none()
-        );
+        let left = mgr.load_thread(&thread.id).expect("read").expect("there");
+        assert_eq!(left.queued.as_slice(), std::slice::from_ref(&q1));
+
+        // A full queue refuses the next message. It never drops the oldest one.
+        let add = |text: &str| mgr.enqueue_message(&svc, &thread.id, text, None, None, None);
+        for n in 1..MAX_QUEUED_MESSAGES {
+            add(&format!("More {n}")).expect("there is room");
+        }
+        assert!(add("One too many").is_err());
+        let full = mgr.load_thread(&thread.id).expect("read").expect("there");
+        assert_eq!(full.queued.first(), Some(&q1));
 
         // Start run 1, then immediately steer with run 2: run 1 is cancelled, and stale events
         // or finish_run_for_run(run_1) must not clobber run 2's active state.
@@ -1787,7 +1769,6 @@ mod tests {
 
     #[tokio::test]
     async fn switch_thread_provider_or_session_resets_safely() {
-        let _perf = crate::tests::perf_gate().read().await;
         let dir = std::env::temp_dir().join(format!("kino-chat-switch-{}", Uuid::new_v4()));
         let svc = AgentService::open(ServiceConfig::new(&dir)).expect("open service");
         let mgr = ChatManager::new(&dir);

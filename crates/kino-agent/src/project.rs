@@ -14,6 +14,7 @@ use kino_schema::{
 use serde_json::{Value, json};
 
 use crate::AgentService;
+use crate::call_target::{need_project_tool_project, project_tool_project};
 use crate::media_import::{import_for_project_with, imported_text};
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
@@ -34,29 +35,6 @@ const PROJECT_ACTIONS: [&str; 12] = [
 
 /// The answer to an agent that tries to change the approvals, the stops, Auto mode or a limit.
 const PERSON_ONLY_SETTINGS: &str = "Not saved: approvals, stops, the approval mode and limits are the person's to change, in kino Settings. An agent cannot change them.";
-
-fn resolve_project_id(
-    svc: &AgentService,
-    input: &Value,
-    caller: &CallerContext,
-) -> Result<String, AgentError> {
-    let candidate = input
-        .get("id")
-        .or_else(|| input.get("project"))
-        .or_else(|| input.get("projectId"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-        .or_else(|| caller.project_id.clone())
-        .or_else(|| svc.current_project().read());
-    candidate.ok_or_else(|| {
-        AgentError::InvalidInput(
-            "No project specified and no current project is open. Pass id or run project { action: \"list\" }."
-                .to_string(),
-        )
-    })
-}
 
 /// Dispatch all 12 `project` verb actions against `kino_store`.
 pub async fn handle_project(
@@ -84,7 +62,7 @@ pub async fn handle_project(
         "share" => action_share(svc, input, caller).await,
         "record" => action_record(svc, input, caller).await,
         "manage" => {
-            let project = resolve_project_id(svc, input, caller).ok();
+            let project = project_tool_project(svc, input, caller);
             crate::manage::manage(svc, input, caller, project).await
         }
         other => {
@@ -321,7 +299,7 @@ async fn action_open(
     input: &Value,
     caller: &CallerContext,
 ) -> Result<ToolResponse, AgentError> {
-    let project_id = resolve_project_id(svc, input, caller)?;
+    let project_id = need_project_tool_project(svc, input, caller)?;
     let entry = svc
         .store()
         .get_project_readonly(&project_id)
@@ -360,7 +338,7 @@ async fn action_rename(
     input: &Value,
     caller: &CallerContext,
 ) -> Result<ToolResponse, AgentError> {
-    let project_id = resolve_project_id(svc, input, caller)?;
+    let project_id = need_project_tool_project(svc, input, caller)?;
     let new_name = input
         .get("name")
         .or_else(|| input.get("newName"))
@@ -397,7 +375,7 @@ async fn action_duplicate(
     input: &Value,
     caller: &CallerContext,
 ) -> Result<ToolResponse, AgentError> {
-    let project_id = resolve_project_id(svc, input, caller)?;
+    let project_id = need_project_tool_project(svc, input, caller)?;
     let custom_name = input
         .get("name")
         .and_then(Value::as_str)
@@ -439,7 +417,7 @@ async fn action_delete(
     input: &Value,
     caller: &CallerContext,
 ) -> Result<ToolResponse, AgentError> {
-    let project_id = resolve_project_id(svc, input, caller)?;
+    let project_id = need_project_tool_project(svc, input, caller)?;
     let permanent = input
         .get("permanent")
         .or_else(|| input.get("forever"))
@@ -518,7 +496,7 @@ async fn action_record(
     caller: &CallerContext,
 ) -> Result<ToolResponse, AgentError> {
     let mut options = input.get("options").cloned().unwrap_or_else(|| json!({}));
-    let project = resolve_project_id(svc, input, caller).ok();
+    let project = project_tool_project(svc, input, caller);
     if let Some(step) = crate::shoot::step_of(&options) {
         return crate::shoot::step(svc, caller, input, step, project).await;
     }
@@ -541,7 +519,7 @@ pub(crate) async fn action_share(
     input: &Value,
     caller: &CallerContext,
 ) -> Result<ToolResponse, AgentError> {
-    let project_id = resolve_project_id(svc, input, caller)?;
+    let project_id = need_project_tool_project(svc, input, caller)?;
     let role_name = input.get("role").and_then(Value::as_str).unwrap_or("view");
     let role = match role_name {
         "view" => kino_store::AccessRole::View,
@@ -629,7 +607,7 @@ async fn action_export(
     input: &Value,
     caller: &CallerContext,
 ) -> Result<ToolResponse, AgentError> {
-    let project_id = resolve_project_id(svc, input, caller)?;
+    let project_id = need_project_tool_project(svc, input, caller)?;
     let entry = svc
         .store()
         .get_project_readonly(&project_id)
@@ -754,7 +732,7 @@ async fn import_once(
         return import_media(svc, input, file, caller).await;
     }
     let changed = facts.as_ref().and_then(|facts| facts.modified().ok());
-    let project = resolve_project_id(svc, input, caller).ok();
+    let project = project_tool_project(svc, input, caller);
     let mut again = vec![("action", json!("import")), ("file", json!(file))];
     for key in ["project", "name", "credit", "options"] {
         if let Some(value) = input.get(key) {
@@ -844,7 +822,7 @@ async fn import_media(
         return imported;
     }
     // A song from library {topic:"soundtrack"}: the whole song with its credit and its beat.
-    let project_id = resolve_project_id(svc, input, caller).ok();
+    let project_id = project_tool_project(svc, input, caller);
     let song = crate::soundtrack_finder::import_song(svc, file, project_id.as_deref()).await;
     if let Some(imported) = song {
         return imported;
@@ -859,18 +837,18 @@ async fn import_media(
     // A 3D model (smithsonian:<id>, polyhaven:<name> or its page), as library footage with
     // kind:"model" lists it.
     if crate::model_finder::is_file(file) {
-        let project_id = resolve_project_id(svc, input, caller).ok();
+        let project_id = project_tool_project(svc, input, caller);
         return crate::model_finder::import(svc, file, project_id).await;
     }
     // A Wikimedia Commons file (commons:<id>, its page or its file link): downloaded at 1080p
     // at most, with its author and license as its credit.
     if crate::commons::is_file(file) {
-        let project_id = resolve_project_id(svc, input, caller).ok();
+        let project_id = project_tool_project(svc, input, caller);
         return crate::commons::import(svc, file, project_id).await;
     }
     // A film of the Internet Archive (archive:<item>), as a footage search lists it.
     if crate::open_films::is_file(file) {
-        let project_id = resolve_project_id(svc, input, caller).ok();
+        let project_id = project_tool_project(svc, input, caller);
         let film = match crate::open_films::find(svc, file).await {
             Ok(film) => film,
             Err(refused) => return Ok(refused),
@@ -898,7 +876,7 @@ async fn import_media(
             "\"{file}\" is not a file on this Mac. Give the file's full path, starting with /."
         )));
     }
-    let project_id = resolve_project_id(svc, input, caller).ok();
+    let project_id = project_tool_project(svc, input, caller);
     // The video's size, for the layer a Rive file's answer adds.
     let mut frame = None;
     if let Some(id) = &project_id {
@@ -953,6 +931,22 @@ fn is_project_file(file: &str) -> bool {
     })
 }
 
+/// The file an import names.
+fn import_file(input: &Value) -> Option<&str> {
+    input
+        .get("path")
+        .or_else(|| input.get("file"))
+        .or_else(|| input.get("source"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+/// Whether an import makes a new project (then `id` is that project's id), not media.
+pub(crate) fn imports_a_project(input: &Value) -> bool {
+    input.get("document").is_some() || import_file(input).is_some_and(is_project_file)
+}
+
 async fn action_import(
     svc: &AgentService,
     input: &Value,
@@ -960,14 +954,7 @@ async fn action_import(
 ) -> Result<ToolResponse, AgentError> {
     let raw_doc: Value = if let Some(doc_val) = input.get("document") {
         doc_val.clone()
-    } else if let Some(path_str) = input
-        .get("path")
-        .or_else(|| input.get("file"))
-        .or_else(|| input.get("source"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+    } else if let Some(path_str) = import_file(input) {
         if !is_project_file(path_str) {
             return import_once(svc, input, path_str, caller).await;
         }
@@ -1143,7 +1130,6 @@ mod tests {
 
     #[tokio::test]
     async fn an_agent_cannot_change_the_approvals_the_mode_or_the_limits() {
-        let _perf = crate::tests::perf_gate().read().await;
         let dir = std::env::temp_dir().join(format!("kino-rules-test-{}", uuid::Uuid::new_v4()));
         let svc = AgentService::open(ServiceConfig::new(dir.clone())).expect("open svc");
         let mut mine = svc.dashboard_state().settings();
@@ -1185,7 +1171,6 @@ mod tests {
 
     #[tokio::test]
     async fn project_create_emits_valid_json_next_on_success_and_bad_background() {
-        let _perf = crate::tests::perf_gate().read().await;
         let dir = std::env::temp_dir().join(format!("kino-proj-test-{}", uuid::Uuid::new_v4()));
         let svc = AgentService::open(ServiceConfig::new(dir.clone())).expect("open svc");
         let caller = CallerContext::default();

@@ -43,8 +43,8 @@ pub use dashboard_state::{
     APPROVALS_KEPT, ApprovalAnswer, ApprovalDecision, ApprovalKindSpec, ApprovalRecord,
     ApprovalRequest, ApprovalResult, ApprovedRunReply, DashboardEvent, DashboardStateStore,
     EVENTS_KEPT, FILM_APP, FILM_RISKY, FILM_SITE, FINAL_RENDER, GO_ON, HoldState, LARGE_IMPORT,
-    NOT_SEEN, REVIEW_KEYS_KEPT, RUNTIME_FILE_MAX_BYTES, RUNTIME_VERSION, RuntimeInfo, VIA_AUTO,
-    read_runtime_file, write_runtime_file,
+    NOT_SEEN, RUNTIME_FILE_MAX_BYTES, RUNTIME_VERSION, RuntimeInfo, VIA_AUTO, read_runtime_file,
+    write_runtime_file,
 };
 pub use dna_cache::{load_ref_dna, ref_dna_path, save_ref_dna};
 pub use error::{StoreError, StoreResult};
@@ -59,7 +59,7 @@ pub use media::{
     is_sidecar_of, is_valid_media_id, media_allowed_in, parse_media_source, record_project_use,
     released_media_record,
 };
-pub use perf::{PerfCounters, PerfSnapshot, global_perf_counters};
+pub use perf::{OwnCounters, PerfCounters, PerfSnapshot, global_perf_counters};
 pub use pieces::{
     ExportPieceResult, ImportPieceResult, PieceFileLimits, PieceMediaCheck, PieceStore,
     SavePieceInput, StoredPiece, piece_line,

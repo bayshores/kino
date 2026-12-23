@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
+use kino_agent::note::{new_from_person, waits_for_the_agent};
 use kino_store::{AgentStateStore, CurrentProjectStore, percent_encode_component};
 use serde_json::Value;
 use tokio::sync::watch;
@@ -108,9 +109,7 @@ pub fn format_activity_line(event: &Value, json_mode: bool) -> String {
             }
         });
 
-    if kind == "note"
-        && let Some(note) = event.get("note")
-    {
+    if let Some(note) = new_from_person(event) {
         let proj = project.unwrap_or("project");
         return batch_line(proj, std::slice::from_ref(note));
     }
@@ -400,7 +399,7 @@ pub async fn check_pending_notes(
     let unread: Vec<Value> = state
         .notes
         .into_iter()
-        .filter(|n| n.get("status").and_then(Value::as_str) == Some("new"))
+        .filter(waits_for_the_agent)
         .collect();
     if unread.is_empty() {
         Ok(None)
@@ -444,7 +443,7 @@ async fn fetch_pending_from_server(
         .and_then(Value::as_array)
         .map(|arr| {
             arr.iter()
-                .filter(|n| n.get("status").and_then(Value::as_str) == Some("new"))
+                .filter(|note| waits_for_the_agent(note))
                 .cloned()
                 .collect()
         })
@@ -542,14 +541,9 @@ async fn stream_from_sse(
                                 {
                                     continue;
                                 }
-                                let is_user_note = event.get("type").and_then(Value::as_str) == Some("note")
-                                    && event.pointer("/note/status").and_then(Value::as_str) == Some("new")
-                                    && event.pointer("/note/from").and_then(Value::as_str).is_none_or(|f| f == "you");
-                                if is_user_note && !opts.json {
+                                if !opts.json && let Some(note) = new_from_person(&event) {
                                     let proj = event.get("projectId").and_then(Value::as_str).unwrap_or("project");
-                                    if let Some(note) = event.get("note").cloned() {
-                                        batcher.add(proj, note, Instant::now());
-                                    }
+                                    batcher.add(proj, note.clone(), Instant::now());
                                 } else {
                                     println!("{}", format_activity_line(&event, opts.json));
                                 }

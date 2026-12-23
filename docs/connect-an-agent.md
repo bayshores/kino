@@ -106,7 +106,7 @@ path.
 
 ## Quality checks
 
-`check` runs all 169 rules in `crates/kino-quality/` on each scene, with component copies drawn in
+`check` runs all 170 rules in `crates/kino-quality/` on each scene, with component copies drawn in
 place. `library {topic:"rules", name:"quality"}` lists them for agents. Pixel rules (`contrast`,
 `flashing`, and visual checks) render real frames via `crates/kino-render-gpu`; the rest inspect
 the timeline, saved transcripts, song-band sidecars, burned-in text, and clip damage directly.

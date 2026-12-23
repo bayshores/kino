@@ -775,7 +775,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_group_raises_its_arm_in_the_picture() {
-        let _perf = crate::tests::perf_gate().read().await;
         if kino_render_gpu::GpuCompositor::new().is_err() {
             eprintln!("skipped: no GPU adapter here");
             return;

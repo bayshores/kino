@@ -674,6 +674,7 @@ fn saving() -> AppState {
         project_id: s.project.id.clone(),
         path: "/Users/you/Movies/godspeed Trailer.mp4".into(),
         takes_stage: true,
+        ..ActiveRender::default()
     });
     s
 }

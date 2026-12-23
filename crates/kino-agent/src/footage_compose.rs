@@ -28,6 +28,10 @@ use serde_json::{Map, Value, json};
 use crate::reach_ops::Reached;
 use crate::refs::{RefKind, RefResolver, assign_codes, closest};
 
+mod made;
+pub(crate) use made::clear_earlier_cut;
+use made::{Before, clear_cues, clear_made, from_dna, numbered_cue, record_made, with_cues};
+
 /// The op compose {footage} becomes once its fields are checked.
 pub(crate) const OP: &str = "compose_footage";
 /// What compose {footage} takes besides the scene's own fields (`FOOTAGE_FIELDS`).
@@ -238,7 +242,9 @@ pub(crate) fn prepare(
     let footage = read_footage_list(op.get("footage").unwrap_or(&Value::Null)).map_err(plain)?;
     op.insert("footage".into(), footage);
     for key in ["music", "voice"] {
+        // voice:null is an answer: build it again without the voice it had.
         if let Some(value) = op.get(key)
+            && !(key == "voice" && value.is_null())
             && value.as_str().is_none_or(|v| v.trim().is_empty())
         {
             return Err(plain(format!("{key} is an imported sound's name or id.")));
@@ -575,10 +581,11 @@ async fn footage_facts(
             "words": null, "samples": null, "sound": null,
         });
         if !picture {
-            let measured = Box::pin(crate::footage_measure::footage(
+            let measured = Box::pin(crate::footage_measure::clip_footage(
+                svc,
+                record,
                 &file,
                 (width, height, duration),
-                svc.config().repo_root.clone(),
             ))
             .await;
             match measured {
@@ -819,192 +826,6 @@ fn project_title(name: &str) -> Option<String> {
     let text = words.join(" ");
     let text = text.trim();
     (!text.is_empty()).then(|| text.chars().take(40).collect())
-}
-
-/// `withCues`: the cues with `add` in (a cue of the same name replaced) and those of `kinds`
-/// whose name starts with `prefix` taken out, in time order.
-fn with_cues(existing: &[Value], add: &[Value], kinds: &[&str], prefix: &str) -> Vec<Value> {
-    let adding: HashSet<&str> = add
-        .iter()
-        .filter_map(|c| c.get("name").and_then(Value::as_str))
-        .collect();
-    let mut all: Vec<Value> = existing
-        .iter()
-        .filter(|cue| {
-            let name = cue.get("name").and_then(Value::as_str).unwrap_or("");
-            let kind = cue.get("kind").and_then(Value::as_str).unwrap_or("");
-            !adding.contains(name) && !(kinds.contains(&kind) && name.starts_with(prefix))
-        })
-        .cloned()
-        .chain(add.iter().cloned())
-        .collect();
-    all.sort_by(|a, b| {
-        let t = |c: &Value| c.get("time").and_then(Value::as_f64).unwrap_or(0.0);
-        t(a).total_cmp(&t(b))
-    });
-    all
-}
-
-/// Takes out of a scene what compose {footage} made in it before: its layers, its moves (with the
-/// clip timing they changed put back) and what check fixes added for them (`<layer>-...`).
-/// `saved` is the scene's `footage` record; both composers write it with `record_made`.
-fn clear_made(scene: &mut Value, saved: &Value) {
-    let list = |key: &str| -> Vec<String> {
-        saved
-            .get(key)
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(str::to_string)
-            .collect()
-    };
-    let moves = list("moves");
-    let layers = scene["layers"].as_array().cloned().unwrap_or_default();
-    let move_of = |layer: &Value| {
-        layer
-            .get("move")
-            .and_then(|m| m.get("instance"))
-            .and_then(Value::as_str)
-            .map(str::to_string)
-    };
-    let mut gone: HashSet<String> = list("made").into_iter().collect();
-    for layer in &layers {
-        let id = layer["id"].as_str().unwrap_or("");
-        // Projects saved before compose {from:"dna"} kept `made`, and the sounds place_sounds
-        // {from:"dna"} added later, are known by their fixed names.
-        let fixed_name = from_dna(saved) && (id.starts_with("dna-") || id.starts_with("sfx-dna-"));
-        if fixed_name || move_of(layer).is_some_and(|m| moves.contains(&m)) {
-            gone.insert(id.to_string());
-        }
-    }
-    // removeMove: each move's restore puts its layers' timing back, its animations go.
-    let mut kept_layers = layers;
-    for id in &moves {
-        let restore = scene["moves"]
-            .as_array()
-            .and_then(|all| all.iter().find(|m| m["id"].as_str() == Some(id)))
-            .and_then(|m| m.get("restore"))
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
-        for (layer_id, before) in restore {
-            if let Some(layer) = kept_layers
-                .iter_mut()
-                .find(|l| l["id"].as_str() == Some(&layer_id))
-                && let (Some(layer), Some(before)) = (layer.as_object_mut(), before.as_object())
-            {
-                for (key, value) in before {
-                    if value.is_null() {
-                        layer.remove(key);
-                    } else {
-                        layer.insert(key.clone(), value.clone());
-                    }
-                }
-            }
-        }
-        let prefix = format!("{id}.");
-        for layer in &mut kept_layers {
-            if let Some(animations) = layer.get_mut("animations").and_then(Value::as_array_mut) {
-                animations.retain(|a| {
-                    !a.get("id")
-                        .and_then(Value::as_str)
-                        .is_some_and(|aid| aid.starts_with(&prefix))
-                });
-            }
-        }
-        if let Some(all) = scene.get_mut("moves").and_then(Value::as_array_mut) {
-            all.retain(|m| m["id"].as_str() != Some(id));
-        }
-    }
-    let made: Vec<String> = gone.iter().cloned().collect();
-    for layer in &kept_layers {
-        let id = layer["id"].as_str().unwrap_or("");
-        if made.iter().any(|m| id.starts_with(&format!("{m}-"))) {
-            gone.insert(id.to_string());
-        }
-    }
-    loop {
-        let mut grew = false;
-        for layer in &kept_layers {
-            let id = layer["id"].as_str().unwrap_or("");
-            let parent = layer.get("parentId").and_then(Value::as_str);
-            if parent.is_some_and(|p| gone.contains(p)) && !gone.contains(id) {
-                gone.insert(id.to_string());
-                grew = true;
-            }
-        }
-        if !grew {
-            break;
-        }
-    }
-    kept_layers.retain(|layer| !gone.contains(layer["id"].as_str().unwrap_or("")));
-    scene["layers"] = Value::Array(kept_layers);
-}
-
-/// Whether a scene's `footage` record was written by compose {from:"dna"}.
-fn from_dna(saved: &Value) -> bool {
-    saved["from"] == "dna"
-}
-
-/// Takes out the cues of the cut `saved` describes. Song and dna cue names carry no scene, so
-/// they stay while another scene was built the same way.
-fn clear_cues(doc: &mut Document, scene_id: &str, saved: &Value) {
-    let dna = from_dna(saved);
-    let alone = !doc.scenes.iter().any(|s| {
-        s.id != scene_id
-            && s.footage
-                .as_ref()
-                .is_some_and(|other| from_dna(other) == dna)
-    });
-    let made = |name: &str| {
-        (saved["made"].as_array())
-            .is_some_and(|list| list.iter().any(|id| id.as_str() == Some(name)))
-    };
-    let prefix = if dna { "dna-" } else { "song-" };
-    if let Some(cues) = doc.cues.as_mut() {
-        cues.retain(|cue| {
-            let ours = made(&cue.name) || (alone && cue.name.starts_with(prefix));
-            !(ours && cue.kind == CueKind::Marker)
-        });
-    }
-}
-
-/// The ids a scene holds before compose builds in it.
-#[derive(Default)]
-struct Before {
-    layers: HashSet<String>,
-    moves: HashSet<String>,
-}
-
-impl Before {
-    fn of(scene: &Scene) -> Self {
-        Self {
-            layers: scene.layers.iter().map(|l| l.id.clone()).collect(),
-            moves: scene.moves.iter().flatten().map(|m| m.id.clone()).collect(),
-        }
-    }
-}
-
-/// Writes into the scene's `footage` record what compose just made in it, for `clear_made`.
-fn record_made(scene: &mut Scene, before: &Before) {
-    let made: Vec<&String> = scene
-        .layers
-        .iter()
-        .filter(|l| !before.layers.contains(&l.id) && l.parent_id.is_none())
-        .map(|l| &l.id)
-        .collect();
-    let moves: Vec<&String> = scene
-        .moves
-        .iter()
-        .flatten()
-        .map(|m| &m.id)
-        .filter(|id| !before.moves.contains(*id))
-        .collect();
-    if let Some(record) = scene.footage.as_mut() {
-        record["made"] = json!(made);
-        record["moves"] = json!(moves);
-    }
 }
 
 /// The scene compose {footage} builds in: the one named, or the only scene when it is empty or was
@@ -2173,6 +1994,16 @@ fn named_music(
         .map(Some)
 }
 
+/// Whether a media record is a sound effect kino imported: one of its library, or one it found
+/// online. Compose brings these in itself, and a long one must not become the song.
+fn is_imported_effect(svc: &crate::AgentService, record: &MediaRecord) -> bool {
+    let credit = record.extra.get("credit").and_then(|c| c["id"].as_str());
+    credit.is_some_and(|id| {
+        id.starts_with("sfx:")
+            || crate::inspire_sounds::read_sound(&svc.config().data_dir, id).is_some()
+    })
+}
+
 /// Build a [`kino_blocks::MusicPlan`] from the sound `named_music` found, or from the first long
 /// imported audio track in `all_media`.
 pub(crate) fn build_project_music_plan(
@@ -2191,6 +2022,7 @@ pub(crate) fn build_project_music_plan(
                     >= 5.0
                 && !kino_audio_plan::sfx::is_game_pack_sfx_id(&record_name(r))
                 && !kino_audio_plan::sfx::is_game_pack_sfx_source(&record_src(r))
+                && !is_imported_effect(svc, r)
         })
     });
     let mut music = kino_blocks::MusicPlan {
@@ -2473,7 +2305,7 @@ fn compile_clip_free_editorial_sketch(
 /// Synthesize 3 genuinely contrasting 6-second executable sketches (A, B, C) using the project's
 /// real imported clips + audio across 3 maximally distant grammars, compiled into real executable
 /// `ops` via [`kino_blocks::compile_direction_dna`].
-pub(crate) fn synthesize_executable_sketches(
+pub(crate) async fn synthesize_executable_sketches(
     svc: &crate::AgentService,
     doc: Option<&Document>,
     state: &kino_store::AgentState,
@@ -2491,7 +2323,7 @@ pub(crate) fn synthesize_executable_sketches(
         .map(ToString::to_string)
         .unwrap_or_else(|| brief_ask_summary(state, doc));
     let project_id = doc.map(|d| d.id.as_str()).unwrap_or("");
-    let all_media = svc.media().read_all_records().unwrap_or_default();
+    let mut all_media = svc.media().read_all_records().unwrap_or_default();
     let clips = collect_project_dna_clips(&all_media, None).unwrap_or_default();
     let media_names: Vec<String> = if !clips.is_empty() {
         clips.iter().map(|c| c.name.clone()).collect()
@@ -2639,8 +2471,6 @@ pub(crate) fn synthesize_executable_sketches(
         used_display_fonts.insert(display.family.to_ascii_lowercase());
 
         let music = build_project_music_plan(svc, &all_media, None, grammar.dna.sound.bpm);
-        let sfx_targets =
-            crate::place_sounds::resolve_dna_sfx_targets(svc, &grammar.dna.sound, &all_media);
         let sketch_seed = base_seed.wrapping_add((idx as u64 + 1) * 97);
         let sketch_end = explicit_end_text.clone().or_else(|| {
             crate::treatments::derive_closing_copy(
@@ -2652,6 +2482,9 @@ pub(crate) fn synthesize_executable_sketches(
         });
 
         let (ops, world_bg, pacing_cv) = if !clips.is_empty() {
+            let sound = &grammar.dna.sound;
+            let (sfx, _) =
+                crate::place_sounds::import_dna_sfx_targets(svc, sound, &mut all_media).await;
             let compile_input = kino_blocks::DnaCompileInput {
                 scene_id: scene_id.clone(),
                 scene_name: scene_name.clone(),
@@ -2674,7 +2507,7 @@ pub(crate) fn synthesize_executable_sketches(
                     end_text: sketch_end.clone(),
                     beat_headlines: Vec::new(),
                 },
-                sfx: sfx_targets,
+                sfx,
                 optics: true,
             };
             let compiled = kino_blocks::compile_direction_dna(&compile_input)
@@ -2753,7 +2586,7 @@ pub(crate) fn synthesize_executable_sketches(
 /// Synthesize 3 contrasting sound-first direction auditions (music energy arc, song moves like
 /// dropout/tape-stop/muffle, and non-game editorial CLAP/foley SFX palette) for
 /// `notes {action:"try", kind:"sound"}`.
-pub(crate) fn synthesize_sound_auditions(
+pub(crate) async fn synthesize_sound_auditions(
     svc: &crate::AgentService,
     doc: Option<&Document>,
     state: &kino_store::AgentState,
@@ -2788,7 +2621,7 @@ pub(crate) fn synthesize_sound_auditions(
 
     let presets =
         crate::treatments::select_sound_auditions(project_id, &ask, &rejected_tags, count);
-    let all_media = svc.media().read_all_records().unwrap_or_default();
+    let mut all_media = svc.media().read_all_records().unwrap_or_default();
     let scene = doc.and_then(|d| d.scenes.first());
     let scene_id = scene
         .map(|s| s.id.clone())
@@ -2800,16 +2633,15 @@ pub(crate) fn synthesize_sound_auditions(
 
     for preset in presets {
         let music = build_project_music_plan(svc, &all_media, None, preset.sound_dna.bpm);
-        let resolved_sfx: Vec<kino_blocks::ResolvedSfxTarget> =
-            crate::place_sounds::resolve_dna_sfx_targets(svc, &preset.sound_dna, &all_media)
-                .into_iter()
-                .filter(|t| {
-                    !kino_audio_plan::sfx::is_game_pack_sfx_id(&t.name)
-                        && !kino_audio_plan::sfx::is_game_pack_sfx_source(&t.src)
-                        && !t.name.to_ascii_lowercase().contains("kenney")
-                        && !t.src.to_ascii_lowercase().contains("kenney")
-                })
-                .collect();
+        let sound = &preset.sound_dna;
+        let (mut resolved_sfx, _) =
+            crate::place_sounds::import_dna_sfx_targets(svc, sound, &mut all_media).await;
+        resolved_sfx.retain(|t| {
+            !kino_audio_plan::sfx::is_game_pack_sfx_id(&t.name)
+                && !kino_audio_plan::sfx::is_game_pack_sfx_source(&t.src)
+                && !t.name.to_ascii_lowercase().contains("kenney")
+                && !t.src.to_ascii_lowercase().contains("kenney")
+        });
 
         let mut ops: Vec<Value> = Vec::new();
         if music.src.is_some() || !resolved_sfx.is_empty() {
@@ -3132,7 +2964,7 @@ async fn apply_dna(
         dna.sound = full_ref.sound;
     }
 
-    let all_media = svc.media().read_all_records().unwrap_or_default();
+    let mut all_media = svc.media().read_all_records().unwrap_or_default();
     let clips = collect_project_dna_clips(
         &all_media,
         op.get("footage")
@@ -3162,8 +2994,9 @@ async fn apply_dna(
             .map(|g| (g.caption_font, g.caption_weight)),
     );
 
-    // Resolve CLAP-matched non-game editorial SFX targets.
-    let sfx_targets = crate::place_sounds::resolve_dna_sfx_targets(svc, &dna.sound, &all_media);
+    // CLAP-matched non-game editorial sounds; one not in the media library yet is imported.
+    let (sfx_targets, not_placed) =
+        crate::place_sounds::import_dna_sfx_targets(svc, &dna.sound, &mut all_media).await;
 
     // Scene sizing & target scene allocation.
     let existing = target_scene(doc, op);
@@ -3252,20 +3085,13 @@ async fn apply_dna(
 
     // Building again into a scene takes out what either composer made in it before.
     let mut working = doc.clone();
-    let mut before = Before::default();
-    let mut lost_voice = false;
-    if let Some(scene) = working.scenes.iter_mut().find(|s| s.id == scene_id) {
-        let saved = scene
-            .footage
-            .clone()
-            .unwrap_or_else(|| json!({ "from": "dna" }));
-        lost_voice = saved.as_object().is_some_and(names_voice);
-        let mut value = serde_json::to_value(&*scene).map_err(|e| e.to_string())?;
-        clear_made(&mut value, &saved);
-        *scene = serde_json::from_value(value).map_err(|e| e.to_string())?;
-        before = Before::of(scene);
-        clear_cues(&mut working, &scene_id, &saved);
-    }
+    clear_earlier_cut(&mut working, &scene_id)?;
+    let built_in = working.scenes.iter().find(|s| s.id == scene_id);
+    let before = built_in.map(Before::of).unwrap_or_default();
+    let lost_voice = !op.contains_key("voice")
+        && built_in
+            .and_then(|s| s.footage.as_ref()?.as_object())
+            .is_some_and(names_voice);
 
     let applied = kino_ops::apply_operations(
         &working,
@@ -3277,7 +3103,7 @@ async fn apply_dna(
 
     if !compiled.cues.is_empty() {
         let mut cues: Vec<Cue> = next.cues.clone().unwrap_or_default();
-        cues.retain(|c| !c.name.starts_with("dna-"));
+        cues.retain(|c| !(c.kind == CueKind::Marker && numbered_cue(&c.name, "dna-")));
         for raw_cue in &compiled.cues {
             if let Ok(cue) = serde_json::from_value::<Cue>(raw_cue.clone()) {
                 cues.push(cue);
@@ -3326,6 +3152,7 @@ async fn apply_dna(
         display_font.weight as i64
     )];
     notes.extend(compiled.summary.clone());
+    notes.extend((not_placed.iter()).map(|problem| format!("not placed: {problem}")));
     if lost_voice {
         notes.push(format!("the scene's voice is not in this cut: {NO_VOICE}"));
     }
@@ -3370,12 +3197,16 @@ pub(crate) async fn apply(
     let legacy_flags = ["treatment", "cards", "pace", "accents", "cardGap", "lines"]
         .iter()
         .any(|k| op.get(*k).is_some_and(|v| !v.is_null()));
-    // Only the composer below cuts to a voice: one named here, or kept from the scene's last cut.
+    // Only the composer below cuts to a voice: one named here, or kept from the scene's last cut
+    // (voice:null drops that one).
     let existing = target_scene(doc, op);
-    let voice = names_voice(op)
-        || existing
+    let voice = if op.contains_key("voice") {
+        names_voice(op)
+    } else {
+        existing
             .and_then(|s| s.footage.as_ref()?.as_object())
-            .is_some_and(names_voice);
+            .is_some_and(names_voice)
+    };
     if !legacy_flags && !voice {
         let state_check = svc
             .agent_state()
@@ -3838,12 +3669,7 @@ pub(crate) async fn apply(
             .filter_map(|c| serde_json::to_value(c).ok())
             .collect();
         let song = !plan["song"].is_null() && suffix.is_empty();
-        let (kinds, prefix): (&[&str], &str) = if song {
-            (&["marker"], "song-")
-        } else {
-            (&[], "")
-        };
-        let cues = with_cues(&existing_cues, &planned, kinds, prefix);
+        let cues = with_cues(&existing_cues, &planned, song);
         next.cues = Some(
             cues.into_iter()
                 .map(serde_json::from_value::<Cue>)
@@ -4910,7 +4736,6 @@ mod tests {
 
     #[tokio::test]
     async fn compose_footage_finish_runs_pixel_checks_and_grouped_auto_fixes() {
-        let _perf = crate::tests::perf_gate().read().await;
         let dir = TempDir::new("finish-pass");
         let svc =
             crate::AgentService::open(crate::types::ServiceConfig::new(dir.path().to_path_buf()))
@@ -5006,7 +4831,6 @@ mod tests {
 
     #[tokio::test]
     async fn run_grouped_auto_fixes_honors_skip_ops_and_preserves_blocking_invariant() {
-        let _perf = crate::tests::perf_gate().read().await;
         let root = std::env::temp_dir().join(format!("kino-grouped-skip-{}", uuid::Uuid::new_v4()));
         let svc =
             crate::AgentService::open(crate::ServiceConfig::new(root.clone())).expect("service");
@@ -5156,7 +4980,6 @@ mod tests {
 
     #[tokio::test]
     async fn delete_all_and_compose_footage_in_one_batch_keeps_single_scene_and_focus() {
-        let _perf = crate::tests::perf_gate().read().await;
         let root =
             std::env::temp_dir().join(format!("kino-compose-single-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).expect("mkdir");
@@ -5268,7 +5091,6 @@ mod tests {
 
     #[tokio::test]
     async fn compose_footage_punch_in_never_refuses_its_own_plan_across_seeds() {
-        let _perf = crate::tests::perf_gate().read().await;
         let root =
             std::env::temp_dir().join(format!("kino-compose-punch-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).expect("mkdir");
@@ -5445,7 +5267,6 @@ mod tests {
 
     #[tokio::test]
     async fn hypothesis_b_end_to_end_dna_transfer_diverges_with_zero_hard_defects() {
-        let _perf = crate::tests::perf_gate().read().await;
         use kino_quality::{CheckContext, CheckOptions, Severity, check_scene};
         use kino_schema::{
             AccentDna, ActDna, ActRole, CameraCurveDna, CameraMoveKind, ColorSpace, GradeDna,
@@ -6262,7 +6083,6 @@ mod tests {
     #[tokio::test]
     async fn notes_try_auto_synthesizes_three_executable_contrasting_sketches_with_zero_hard_defects()
      {
-        let _perf = crate::tests::perf_gate().read().await;
         use kino_quality::{CheckContext, CheckOptions, Severity, check_scene};
         use kino_schema::{ColorSpace, LayerType};
 
@@ -6450,7 +6270,6 @@ mod tests {
 
     #[tokio::test]
     async fn notes_try_kind_sound_returns_three_contrasting_non_game_auditions() {
-        let _perf = crate::tests::perf_gate().read().await;
         let dir = TempDir::new("p4-sound-audition");
         let store = Arc::new(kino_store::Store::open(dir.path()).expect("store"));
         let mut cfg = crate::ServiceConfig::new(dir.path());
@@ -6557,7 +6376,6 @@ mod tests {
 
     #[tokio::test]
     async fn ten_consecutive_saas_briefs_diverge_across_house_memory_with_zero_hard_defects() {
-        let _perf = crate::tests::perf_gate().read().await;
         use kino_quality::{CheckContext, CheckOptions, Severity, check_scene};
         use kino_schema::{ColorSpace, LayerType};
 
@@ -6862,7 +6680,10 @@ mod tests {
         scene.footage = Some(json!({ "made": ["shot-1", "music"], "moves": [] }));
         doc.cues = serde_json::from_value(json!([
             { "name": "song-drop-1", "time": 2.0, "kind": "marker" },
-            { "name": "mine", "time": 3.0, "kind": "marker" }
+            { "name": "mine", "time": 3.0, "kind": "marker" },
+            { "name": "music", "time": 4.0, "kind": "marker" },
+            { "name": "song-ideas", "time": 5.0, "kind": "marker" },
+            { "name": "dna-notes", "time": 6.0, "kind": "marker" }
         ]))
         .expect("cues");
         svc.store()
@@ -6882,7 +6703,6 @@ mod tests {
 
     #[tokio::test]
     async fn dna_compose_replaces_what_the_older_composer_made_and_records_its_own() {
-        let _perf = crate::tests::perf_gate().read().await;
         let (_dir, svc, doc) = composed_before("compose-replaces").await;
         let op = json!({ "sceneId": "s1", "footage": [{ "media": "workspace.mp4" }],
             "music": "bed", "duration": 8.0, "seed": 7 });
@@ -6904,10 +6724,12 @@ mod tests {
             .flatten()
             .map(|c| c.name.as_str())
             .collect();
-        assert!(
-            cues.contains(&"mine") && !cues.contains(&"song-drop-1"),
-            "{cues:?}"
-        );
+        // A marker the person named stays, whatever its name; kino's own goes.
+        for name in ["mine", "music", "song-ideas", "dna-notes"] {
+            assert!(cues.contains(&name), "{name} is gone: {cues:?}");
+        }
+        assert!(!cues.contains(&"song-drop-1"), "{cues:?}");
+        assert!(cues.contains(&"dna-intro-1"), "{cues:?}");
         // Its own record clears it again, also from inside the older composer.
         let record = scene.footage.clone().expect("record");
         let made = record["made"].as_array().expect("made");
@@ -6933,7 +6755,6 @@ mod tests {
 
     #[tokio::test]
     async fn dna_compose_refuses_a_music_name_it_does_not_know() {
-        let _perf = crate::tests::perf_gate().read().await;
         let (_dir, svc, doc) = composed_before("compose-music").await;
         let op = json!({ "sceneId": "s1", "footage": [{ "media": "workspace.mp4" }],
             "music": "bedd.wav", "duration": 8.0 });
@@ -6948,7 +6769,6 @@ mod tests {
 
     #[tokio::test]
     async fn compose_never_drops_a_voice_without_saying_so() {
-        let _perf = crate::tests::perf_gate().read().await;
         let (dir, svc, doc) = composed_before("compose-voice").await;
         // Asked for by name, the reference composer refuses and names both ways to go on.
         for (key, value) in [("from", "dna"), ("grammar", "daylight-editorial")] {
@@ -7030,6 +6850,110 @@ mod tests {
             "the voice is kept: {:?}",
             layer_ids(scene)
         );
+        // voice:null builds it without the voice, and says nothing about a lost one.
+        let mut ops = json!({ "type": "compose", "sceneId": "s1", "voice": null,
+            "footage": [{ "media": "moving" }], "duration": 8.0 });
+        let codes = assign_codes(&Default::default(), &reached.document, &Default::default());
+        let mut resolver = RefResolver::new(&reached.document, &codes);
+        prepare(
+            ops.as_object_mut().unwrap(),
+            &reached.document,
+            &mut resolver,
+        )
+        .expect("voice:null is an answer");
+        let (without, _) = Box::pin(apply(&svc, &reached.document, &ops))
+            .await
+            .expect("compose without the voice");
+        let scene = &without.document.scenes[0];
+        assert!(
+            !scene.layers.iter().any(|l| l.src.contains("777777777702"))
+                && !names_voice(scene.footage.as_ref().unwrap().as_object().unwrap())
+                && !without
+                    .notes
+                    .iter()
+                    .any(|n| n.contains("voice is not in this cut")),
+            "{:?} {:?}",
+            layer_ids(scene),
+            without.notes
+        );
+    }
+
+    /// Whether `src` is a sound kept by `keep_found_sound`, now in the media library.
+    fn is_found_sound(svc: &crate::AgentService, src: &str) -> bool {
+        (svc.media().read_all_records().unwrap_or_default().iter()).any(|r| {
+            record_src(r) == src
+                && (r.extra.get("credit").and_then(|c| c["id"].as_str()))
+                    .is_some_and(|id| id.starts_with("yt:zorble"))
+        })
+    }
+
+    #[tokio::test]
+    async fn compose_sketches_and_auditions_place_sounds_that_are_not_imported_yet() {
+        let dir = TempDir::new("found-sounds");
+        let mut cfg = crate::ServiceConfig::new(dir.path());
+        cfg.no_outside = true;
+        let svc = crate::AgentService::open(cfg).expect("svc");
+        let clip: MediaRecord = serde_json::from_value(json!({ "id": "a.mp4", "name": "a.mp4",
+            "mime": "video/mp4", "src": "/api/media/a.mp4", "duration": 14.0, "width": 1920.0,
+            "height": 1080.0 }))
+        .expect("record");
+        svc.media()
+            .write_record("a.mp4", &clip)
+            .await
+            .expect("record");
+        // One found sound with the words of every grammar's and preset's accents fits them all.
+        let title = "paper click foley crisp shutter snap deep sub impact boom dark cinematic riser \
+            swell tight percussive hit dry wooden rim natural room soft cloth brush mechanical key \
+            tactile warm analog whoosh fast optical whip punchy drop build tear camera dramatic \
+            flash tail quiet desk air sweep";
+        crate::place_sounds::tests::keep_found_sound(dir.path(), "zorble00001", title, 0.06);
+        let mut doc = kino_schema::create_document();
+        doc.scenes[0].layers.clear();
+        let state = kino_store::AgentState::default();
+        let refused = kino_store::agent_state::TasteRejections::default();
+        let added_sounds = |options: &[Value]| -> Vec<usize> {
+            let found = |op: &&Value| {
+                let src = op["properties"]["src"].as_str().unwrap_or("");
+                is_found_sound(&svc, src)
+            };
+            let count = |option: &Value| {
+                let ops = option["ops"].as_array().cloned().unwrap_or_default();
+                ops.iter().filter(found).count()
+            };
+            options.iter().map(count).collect()
+        };
+
+        let op = json!({ "_dna": true, "grammar": "daylight-editorial", "sceneId": doc.scenes[0].id,
+            "footage": [{ "media": "a.mp4" }], "duration": 8.0 });
+        let (reached, _) = apply(&svc, &doc, &op).await.expect("compose");
+        let layers = &reached.document.scenes[0].layers;
+        assert!(
+            layers.iter().any(|l| is_found_sound(&svc, &l.src)),
+            "compose placed no sound: {:?}",
+            layer_ids(&reached.document.scenes[0])
+        );
+        let input = json!({});
+        let (options, _) =
+            synthesize_executable_sketches(&svc, Some(&doc), &state, &[], &[], &refused, &input)
+                .await
+                .expect("sketches");
+        let sounds = added_sounds(&options);
+        assert!(sounds.iter().all(|n| *n > 0), "sketches: {sounds:?}");
+        let (options, ..) =
+            (synthesize_sound_auditions(&svc, Some(&doc), &state, &refused, &input).await)
+                .expect("rounds");
+        let sounds = added_sounds(&options);
+        assert!(sounds.iter().all(|n| *n > 0), "auditions: {sounds:?}");
+
+        // A long sound effect in the library is never taken for the song.
+        let mut long: Vec<MediaRecord> = Vec::new();
+        for (id, credit) in [("b.wav", "yt:zorble00001"), ("c.wav", "sfx:rain-1")] {
+            let record = json!({ "id": id, "name": id, "mime": "audio/wav", "duration": 20.0,
+                "credit": { "id": credit } });
+            long.push(serde_json::from_value(record).expect("record"));
+        }
+        let plan = build_project_music_plan(&svc, &long, None, 100.0);
+        assert_eq!(plan.src, None);
     }
 
     #[test]

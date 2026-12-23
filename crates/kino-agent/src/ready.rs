@@ -113,7 +113,7 @@ pub struct FontsProbe {
     pub fix_hint: Option<String>,
 }
 
-/// Complete environment readiness report returned by `/api/ready` and `kino doctor`.
+/// Complete environment readiness report returned by `kino doctor`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReadyReport {

@@ -4,12 +4,14 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::OnceLock;
 
 use regex_lite::Regex;
+use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use crate::SchemaError;
 use crate::animation::EasingSpec;
 use crate::board::normalize_board_value;
 use crate::document::Document;
+use crate::effects_catalog::EFFECT_CATALOG_JSON;
 use crate::fps::{FPS_HELP, FrameRate};
 use crate::layer::{LayerType, create_layer_with_id};
 use crate::limits::{
@@ -3353,6 +3355,25 @@ fn normalize_text_effect(
     Ok(Value::Object(out))
 }
 
+/// The parts of a catalog entry that filling in defaults needs.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EffectCatalogEntry {
+    key: String,
+    kind: String,
+    easing: String,
+    keep_still: Option<String>,
+    parameters: Vec<EffectCatalogSetting>,
+}
+
+#[derive(Deserialize)]
+struct EffectCatalogSetting {
+    name: String,
+    default: Value,
+    #[serde(default)]
+    optional: bool,
+}
+
 struct EffectCatalogSpec {
     kind: String,
     easing: String,
@@ -3360,100 +3381,27 @@ struct EffectCatalogSpec {
     defaults: Map<String, Value>,
 }
 
-/// Complete effect catalog defaults so omitted `easing`, `keepStill`, and `to` parameter
-/// values normalize consistently.
+/// The defaults of every effect, read from the one catalog, so omitted `easing`, `keepStill`
+/// and `to` values are filled in the same way. An optional setting stays absent.
 fn effect_catalog() -> &'static HashMap<String, EffectCatalogSpec> {
     static CATALOG: OnceLock<HashMap<String, EffectCatalogSpec>> = OnceLock::new();
     CATALOG.get_or_init(|| {
-        const RAW: &str = r##"[
-{"key":"bulge","kind":"value","easing":"linear","keepStill":null,"defaults":{"amount":1}},
-{"key":"displacement","kind":"value","easing":"linear","keepStill":null,"defaults":{"amplitude":10,"offset":1,"repeat":1,"direction":"horizontal"}},
-{"key":"fluid-warp","kind":"ranged","easing":"linear","keepStill":null,"defaults":{"amount":10,"noiseScale":1,"octaves":2,"speed":1,"contain":false}},
-{"key":"fluted-glass","kind":"ranged","easing":"linear","keepStill":null,"defaults":{"columns":12,"strength":0.45,"glowStrength":0.01,"glowWidth":0.4}},
-{"key":"noise-warp","kind":"ranged","easing":"linear","keepStill":null,"defaults":{"amount":26,"noiseScale":1,"speed":1,"contain":true}},
-{"key":"ripple","kind":"ranged","easing":"linear","keepStill":null,"defaults":{"speed":0.6,"strength":0.03,"frequency":6,"centerX":0.5,"centerY":0.5,"falloff":1.2,"sharpness":1}},
-{"key":"twirl","kind":"value","easing":"linear","keepStill":null,"defaults":{"angle":180,"radius":0.5,"centerX":0.5,"centerY":0.5}},
-{"key":"dithering","kind":"ranged","easing":"linear","keepStill":null,"defaults":{"darkColor":"#000000","lightColor":"#FFFFFF","subdivisions":200,"contrast":1.2}},
-{"key":"dot-grid","kind":"ranged","easing":"linear","keepStill":null,"defaults":{"gridRepetition":40,"dotScale":7,"contrast":1.1,"shadowColor":"#2A2A30","highlightColor":"#F5EFE4","invertDetection":false}},
-{"key":"duotone","kind":"ranged","easing":"linear","keepStill":null,"defaults":{"midpoint":0.5,"contrast":0.9,"shadowColor":"#1400FF","highlightColor":"#FFE4E4","keep":"none","keepColor":"#E0A080","keepRange":0,"keepAmount":0.6}},
-{"key":"luma-highlight","kind":"ranged","easing":"smooth","keepStill":null,"defaults":{"lumaThreshold":0.25,"fuzzWidth":0.2,"fuzzIntensity":0.5,"color":"#FFFFFF"}},
-{"key":"noise-mask","kind":"ranged","easing":"smooth","keepStill":null,"defaults":{"threshold":0,"scale":0.55,"seed":0,"octaves":4,"edgeSoftness":0.06,"cellSize":0}},
-{"key":"pixelate","kind":"ranged","easing":"smooth","keepStill":null,"defaults":{"pixelSize":25,"pixelSizeStep":1,"noiseScale":1,"noiseThreshold":0.5,"noiseEnabled":false}},
-{"key":"threshold-color","kind":"ranged","easing":"linear","keepStill":null,"defaults":{"contrast":1.25,"defaultColor":"#6F6645","colorThreshold":0.5,"softness":0,"invertLuma":true}},
-{"key":"tritone","kind":"ranged","easing":"linear","keepStill":null,"defaults":{"threshold1":0.33,"threshold2":0.66,"softness":0.35,"contrast":1,"shadowColor":"#1A1033","midtoneColor":"#E94F64","highlightColor":"#FFE9B0","keep":"none","keepColor":"#E0A080","keepRange":0,"keepAmount":0.6}},
-{"key":"rgb-shift","kind":"ranged","easing":"linear","keepStill":null,"defaults":{"amount":0.25,"direction":0,"overflow":false}},
-{"key":"edge-lines","kind":"ranged","easing":"linear","keepStill":null,"defaults":{"color":"#FFFFFF","width":"auto","threshold":"auto","background":"keep","smooth":1,"dim":0.7}},
-{"key":"grain","kind":"ranged","easing":"linear","keepStill":null,"defaults":{"amount":0.35,"size":1.5,"seed":0,"monochrome":true,"animated":true,"rate":30}},
-{"key":"vignette","kind":"ranged","easing":"linear","keepStill":null,"defaults":{"amount":0.5,"midpoint":0.6,"roundness":0,"feather":0.6,"color":"#000000"}},
-{"key":"speed-lines","kind":"ranged","easing":"linear","keepStill":"off","defaults":{"count":60,"thickness":4,"taper":1,"variation":0.6,"color":"#FFFFFF","opacity":0.85,"rate":0,"seed":0,"blend":"normal","angle":180,"length":0.35,"speed":2.5}},
-{"key":"impact-lines","kind":"ranged","easing":"linear","keepStill":"off","defaults":{"count":90,"thickness":14,"taper":1,"variation":0.6,"color":"#FFFFFF","opacity":0.85,"rate":12,"seed":0,"blend":"normal","centerX":0.5,"centerY":0.5,"inner":0.45}},
-{"key":"film-burn","kind":"ranged","easing":"linear","keepStill":"off","defaults":{"amount":0.9,"edge":"left","reach":0.5,"scale":1,"speed":0.6,"rate":24,"deep":"#8C1406","mid":"#FF6A13","hot":"#FFE08A","seed":0,"blend":"screen"}},
-{"key":"invert","kind":"ranged","easing":"linear","keepStill":"off","defaults":{"amount":1,"keepHue":false}},
-{"key":"lightning","kind":"ranged","easing":"linear","keepStill":"off","defaults":{"bolts":3,"branches":3,"jag":0.3,"thickness":10,"taper":0.4,"color":"#EAF0FF","core":"#FFFFFF","glow":0.6,"opacity":1,"rate":12,"life":1,"flash":0,"breaks":0,"seed":0,"blend":"screen"}},
-{"key":"3d-orbit","kind":"ranged","easing":"smooth","keepStill":null,"defaults":{"rotateY":0,"rotateX":0,"rotateZ":0,"pivotZ":5,"perspective":0.45,"cameraDistance":4.5,"showFront":true,"showBack":true}},
-{"key":"card-flip","kind":"ranged","easing":"smooth","keepStill":null,"defaults":{"rotationY":360,"rotationX":0,"rotationZ":0,"pivotX":0,"pivotY":0,"perspective":0.45,"frontFace":true,"backFace":true}},
-{"key":"color-grade","kind":"ranged","easing":"linear","keepStill":null,"defaults":{"stops":0,"brightness":1,"contrast":1,"saturation":1}},
-{"key":"color-remover","kind":"ranged","easing":"linear","keepStill":null,"defaults":{"targetColor":"#00FF00","range":0.18,"softness":0.18}},
-{"key":"grid-scroll-x","kind":"ranged","easing":"linear","keepStill":null,"defaults":{"repeatX":5,"repeatY":5,"gapX":60,"gapY":60,"baseSpeed":0.25,"speedVariation":0.5,"lineOffset":0.5,"scaleFactor":0.7}},
-{"key":"grid-scroll-y","kind":"ranged","easing":"linear","keepStill":null,"defaults":{"repeatX":5,"repeatY":5,"gapX":60,"gapY":60,"baseSpeed":0.25,"speedVariation":0.5,"lineOffset":0.5,"scaleFactor":0.7}},
-{"key":"inward-echoes","kind":"ranged","easing":"smooth","keepStill":null,"defaults":{"scaleDown":0.3,"repeatCount":5,"centerX":0.5,"centerY":0.5}},
-{"key":"noise-tile","kind":"ranged","easing":"linear","keepStill":null,"defaults":{"repetitionsX":5,"repetitionsY":5,"gapX":12,"gapY":12,"scale":1,"noiseScale":1.5,"noiseMoveX":0.6,"noiseMoveY":0.4,"fps":12,"threshold":0.45,"seedOffset":0}},
-{"key":"radial-repeat-blur","kind":"ranged","easing":"smooth","keepStill":null,"defaults":{"angle":300,"centerX":1,"blurAmount":0.18,"repeats":40,"edgeFalloff":0.5,"centerY":0}},
-{"key":"wiggle","kind":"ranged","easing":"linear","keepStill":null,"defaults":{"wiggleX":3,"wiggleY":3,"speed":3,"angle":0,"seed":1}},
-{"key":"deblock","kind":"ranged","easing":"linear","keepStill":null,"defaults":{"radius":4,"threshold":0.016}},
-{"key":"sharpen","kind":"ranged","easing":"linear","keepStill":null,"defaults":{"amount":0.8,"radius":1.2}},
-{"key":"deband","kind":"ranged","easing":"linear","keepStill":null,"defaults":{"radius":10,"threshold":0.02,"grain":1.5}},
-{"key":"echo","kind":"ranged","easing":"linear","keepStill":"off","defaults":{"count":4,"every":0.0667,"decay":0.6,"mode":"screen"}},
-{"key":"embers","kind":"ranged","easing":"linear","keepStill":null,"defaults":{"count":150,"size":8,"speed":150,"direction":0,"spread":30,"gravity":0,"wind":10,"turbulence":20,"lifetime":7,"color":"#FFD36B","color2":"#FF4A12","opacity":1,"softness":0.5,"glow":0.8,"flicker":0.4,"trail":0,"emitter":"bottom","originX":0.5,"originY":0.5,"prewarm":true,"seed":1,"loop":0}},
-{"key":"sparks","kind":"ranged","easing":"linear","keepStill":null,"defaults":{"count":220,"size":3,"speed":520,"direction":0,"spread":70,"gravity":900,"wind":0,"turbulence":0,"lifetime":1.1,"color":"#FFF6D0","color2":"#FF7A1A","opacity":1,"softness":0.2,"glow":0.5,"flicker":0.6,"trail":0.06,"emitter":"point","originX":0.5,"originY":0.85,"prewarm":true,"seed":1,"loop":0}},
-{"key":"snow","kind":"ranged","easing":"linear","keepStill":null,"defaults":{"count":300,"size":9,"speed":70,"direction":180,"spread":20,"gravity":0,"wind":25,"turbulence":22,"lifetime":10,"color":"#FFFFFF","color2":"#DCE8FF","opacity":0.9,"softness":0.7,"glow":0,"flicker":0,"trail":0,"emitter":"area","originX":0.5,"originY":0.5,"prewarm":true,"seed":1,"loop":0}},
-{"key":"dust","kind":"ranged","easing":"linear","keepStill":null,"defaults":{"count":160,"size":5,"speed":12,"direction":0,"spread":360,"gravity":0,"wind":6,"turbulence":30,"lifetime":6,"color":"#FFF4DC","color2":"#FFD9A0","opacity":0.85,"softness":0.5,"glow":0.5,"flicker":0.3,"trail":0,"emitter":"area","originX":0.5,"originY":0.5,"prewarm":true,"seed":1,"loop":0}},
-{"key":"rain","kind":"ranged","easing":"linear","keepStill":null,"defaults":{"count":400,"size":1.5,"speed":1400,"direction":185,"spread":3,"gravity":0,"wind":0,"turbulence":0,"lifetime":1.2,"color":"#CFE3FF","color2":"#FFFFFF","opacity":0.5,"softness":0,"glow":0,"flicker":0,"trail":0.035,"emitter":"area","originX":0.5,"originY":0.5,"prewarm":true,"seed":1,"loop":0}},
-{"key":"streaks","kind":"ranged","easing":"linear","keepStill":null,"defaults":{"count":1400,"size":2.5,"speed":420,"direction":180,"spread":0,"gravity":0,"wind":0,"turbulence":0,"lifetime":4,"color":"#1C9E70","color2":"#D4FFE9","opacity":0.9,"softness":0.3,"glow":0.6,"flicker":0.15,"trail":0.45,"variation":0.8,"haze":0.12,"emitter":"area","originX":0.5,"originY":0.5,"prewarm":true,"seed":1,"loop":0}},
-{"key":"bokeh","kind":"ranged","easing":"linear","keepStill":null,"defaults":{"count":30,"size":90,"speed":14,"direction":0,"spread":360,"gravity":0,"wind":0,"turbulence":25,"lifetime":8,"color":"#FFC27A","color2":"#7FD0FF","opacity":0.45,"softness":0.25,"glow":0,"flicker":0.2,"trail":0,"emitter":"area","originX":0.5,"originY":0.5,"prewarm":true,"seed":1,"loop":0}},
-{"key":"fog","kind":"ranged","easing":"linear","keepStill":null,"defaults":{"count":14,"size":700,"speed":20,"direction":90,"spread":30,"wind":0,"turbulence":40,"lifetime":14,"color":"#D9DFE6","color2":"#B4BECA","opacity":0.18,"flicker":0,"prewarm":true,"seed":1,"loop":0}},
-{"key":"light-leaks","kind":"ranged","easing":"linear","keepStill":null,"defaults":{"count":4,"size":1100,"speed":60,"direction":90,"spread":40,"wind":0,"turbulence":60,"lifetime":5,"color":"#FF5A1F","color2":"#FFC94D","opacity":0.75,"flicker":0.2,"prewarm":true,"seed":1,"loop":0}},
-{"key":"curves","kind":"ranged","easing":"linear","keepStill":null,"defaults":{"master":[[0,0],[1,1]],"red":[[0,0],[1,1]],"green":[[0,0],[1,1]],"blue":[[0,0],[1,1]],"strength":1}},
-{"key":"lut","kind":"ranged","easing":"linear","keepStill":null,"defaults":{"lut":null,"strength":1}},
-{"key":"hue-saturation","kind":"ranged","easing":"linear","keepStill":null,"defaults":{"hue":0,"saturation":1,"lightness":0,"colorize":false,"tint":"#C8935A"}},
-{"key":"white-balance","kind":"ranged","easing":"linear","keepStill":null,"defaults":{"temperature":0,"tint":0}},
-{"key":"color-wheels","kind":"ranged","easing":"linear","keepStill":null,"defaults":{"lift":0,"liftRed":0,"liftGreen":0,"liftBlue":0,"gamma":1,"gammaRed":0,"gammaGreen":0,"gammaBlue":0,"gain":1,"gainRed":0,"gainGreen":0,"gainBlue":0}},
-{"key":"keep-color","kind":"ranged","easing":"linear","keepStill":null,"defaults":{"targetColor":"#FF0000","hueRange":25,"softness":15,"amount":1}},
-{"key":"color-ranges","kind":"ranged","easing":"linear","keepStill":null,"defaults":{"redHue":0,"redSaturation":0,"redLightness":0,"orangeHue":0,"orangeSaturation":0,"orangeLightness":0,"yellowHue":0,"yellowSaturation":0,"yellowLightness":0,"greenHue":0,"greenSaturation":0,"greenLightness":0,"aquaHue":0,"aquaSaturation":0,"aquaLightness":0,"blueHue":0,"blueSaturation":0,"blueLightness":0,"purpleHue":0,"purpleSaturation":0,"purpleLightness":0,"magentaHue":0,"magentaSaturation":0,"magentaLightness":0,"highlights":0,"shadows":0}},
-{"key":"color-look","kind":"ranged","easing":"linear","keepStill":null,"defaults":{"look":"matte","amount":1}},
-{"key":"directional-blur","kind":"value","easing":"linear","keepStill":null,"defaults":{"length":80,"angle":0}},
-{"key":"zoom-blur","kind":"value","easing":"linear","keepStill":null,"defaults":{"amount":0.3,"centerX":0.5,"centerY":0.5}},
-{"key":"spin-blur","kind":"value","easing":"linear","keepStill":null,"defaults":{"angle":20,"centerX":0.5,"centerY":0.5}},
-{"key":"focus-band","kind":"value","easing":"linear","keepStill":null,"defaults":{"shape":"line","centerX":0.5,"centerY":0.5,"angle":0,"width":0.12,"height":0.25,"maxBlur":12,"falloff":0.25}},
-{"key":"edge-fill","kind":"ranged","easing":"linear","keepStill":null,"defaults":{"mode":"mirror","extend":0.5}},
-{"key":"mirror","kind":"ranged","easing":"linear","keepStill":null,"defaults":{"angle":0,"centerX":0.5,"centerY":0.5}},
-{"key":"kaleidoscope","kind":"ranged","easing":"linear","keepStill":null,"defaults":{"segments":6,"angle":0,"centerX":0.5,"centerY":0.5}},
-{"key":"field","kind":"ranged","easing":"linear","keepStill":null,"defaults":{"use":"alpha","expression":"noise(u*10, v*10)*0.7 + noise(u*40, v*40)*0.3","expressionY":"","amount":20,"threshold":0.5,"softness":0.05,"color":"#000000","a":0,"b":0,"c":0,"seed":0,"grid":128}},
-{"key":"glow","kind":"ranged","easing":"linear","keepStill":null,"defaults":{"strength":1,"radius":24,"passes":1,"threshold":"auto","softness":0.2,"color":"#FFFFFF","colorMix":0}},
-{"key":"light-rays","kind":"ranged","easing":"linear","keepStill":null,"defaults":{"strength":1,"length":0.4,"decay":0.6,"centerX":0.5,"centerY":0.5,"source":"bright","lightSize":0.4,"threshold":0.7,"softness":0.2,"color":"#FFFFFF","colorMix":0}},
-{"key":"lens-flare","kind":"ranged","easing":"linear","keepStill":null,"defaults":{"style":"glint","x":0.3,"y":0.3,"strength":1,"size":1,"angle":0,"color":"#FFC890"}},
-{"key":"rim-light","kind":"ranged","easing":"linear","keepStill":null,"defaults":{"color":"auto","width":"auto","angle":"auto","spread":20,"intensity":1,"edge":"inside","style":"even","lobeSize":100,"crawl":40,"smooth":"auto","core":0.3,"lightOnly":false,"openEdges":"frame"}},
-{"key":"mosaic","kind":"ranged","easing":"smooth","keepStill":null,"defaults":{"progress":1,"cell":30,"gap":9,"radius":2,"order":"clusters","angle":0,"merges":2,"dots":2,"outline":0,"outlineColor":"#000000","seed":1}}
-]"##;
-        let entries: Vec<Value> = serde_json::from_str(RAW).expect("valid effect catalog JSON");
-        let mut map = HashMap::with_capacity(entries.len());
-        for entry in entries {
-            let key = entry["key"].as_str().unwrap().to_string();
-            let kind = entry["kind"].as_str().unwrap().to_string();
-            let easing = entry["easing"].as_str().unwrap().to_string();
-            let keep_still = entry["keepStill"].as_str().map(String::from);
-            let defaults = entry["defaults"].as_object().cloned().unwrap_or_default();
-            map.insert(
-                key,
-                EffectCatalogSpec {
-                    kind,
-                    easing,
-                    keep_still,
-                    defaults,
-                },
-            );
-        }
-        map
+        let entries: Vec<EffectCatalogEntry> =
+            serde_json::from_str(EFFECT_CATALOG_JSON).expect("valid effect catalog JSON");
+        (entries.into_iter())
+            .map(|entry| {
+                let spec = EffectCatalogSpec {
+                    kind: entry.kind,
+                    easing: entry.easing,
+                    keep_still: entry.keep_still,
+                    defaults: (entry.parameters.into_iter())
+                        .filter(|setting| !setting.optional)
+                        .map(|setting| (setting.name, setting.default))
+                        .collect(),
+                };
+                (entry.key, spec)
+            })
+            .collect()
     })
 }
 

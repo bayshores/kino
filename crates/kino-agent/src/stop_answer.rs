@@ -19,12 +19,13 @@
 //! in one edit) and reframes a saved board's crops while keeping an approved board's approval
 //! (`follow_shape` and `reframe_board_to`).
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{SecondsFormat, Utc};
 use kino_store::{AgentState, ApprovalAnswer, ApprovalRecord, ReadonlyProjectEntry, StoreError};
 use serde_json::{Value, json};
 
 use crate::AgentService;
 use crate::brief_save::{Changes, Refusal, apply_changes, call_text, reply_count};
+use crate::stop_record::{Recorded, Reply, Via, record_answer, tell_answered, waited_ms};
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
 /// The longest reply kept, in characters (WORDS_LIMIT).
@@ -117,12 +118,6 @@ pub(crate) async fn notes_answer(
             };
             // A stop that passed: the state as saved, for the final gates after it.
             let passed = matches!(&answered, Ok(answered) if answered.data["passed"] == true);
-            let nobody = answered
-                .as_ref()
-                .is_ok_and(|answered| answered.data["read_as"] == NO_PERSON);
-            if passed && !nobody && state.plan.approved_at.is_none() {
-                state.plan.approved_at = Some(chrono::Utc::now().to_rfc3339());
-            }
             (answered, passed.then(|| state.clone()))
         })
         .await?;
@@ -153,21 +148,7 @@ pub(crate) async fn finish_answer(
     // revision (after the answer is saved, since the edit saves through it), then says what is left.
     let mut reshaped = false;
     if let Some(named) = answered.shape_follow.take() {
-        let line = match Box::pin(follow_shape(svc, project_id, named, caller)).await {
-            Ok(line) => line,
-            Err(error) => {
-                let first: String = error
-                    .lines()
-                    .next()
-                    .unwrap_or("")
-                    .chars()
-                    .take(160)
-                    .collect();
-                format!(
-                    "shape: kino could not change the scene ({first}); next: the check's shape_guess fix."
-                )
-            }
-        };
+        let line = shape_line(svc, project_id, named, caller).await;
         if !line.is_empty() {
             answered.text = format!("{}\n{line}", answered.text);
             reshaped = true;
@@ -195,14 +176,8 @@ pub(crate) async fn finish_answer(
     }
     let mut events = Vec::new();
     if let Some(stop) = &answered.stop {
-        let event = json!({
-            "type": "stop_answered",
-            "projectId": project_id,
-            "id": stop,
-            "approved": answered.data["passed"] == true && answered.data["read_as"] != NO_PERSON,
-        });
-        svc.emit_event(event.clone());
-        events.push(event);
+        let approved = answered.data["passed"] == true && answered.data["read_as"] != NO_PERSON;
+        events.push(tell_answered(svc, project_id, stop, approved));
     }
     let mut data = answered.data;
     let next = match &answered.next_call {
@@ -215,6 +190,25 @@ pub(crate) async fn finish_answer(
     Ok(ToolResponse::ok(data, answered.text)
         .with_next(next)
         .with_events(events))
+}
+
+/// The scene takes the shape an answer settled (`follow_shape`): the line that says what changed,
+/// or why it could not.
+pub(crate) async fn shape_line(
+    svc: &AgentService,
+    project_id: &str,
+    named: Option<&str>,
+    caller: &CallerContext,
+) -> String {
+    Box::pin(follow_shape(svc, project_id, named, caller))
+        .await
+        .unwrap_or_else(|error| {
+            let first = error.lines().next().unwrap_or("");
+            let first: String = first.chars().take(160).collect();
+            format!(
+                "shape: kino could not change the scene ({first}); next: the check's shape_guess fix."
+            )
+        })
 }
 
 /// What one recorded reply answers.
@@ -595,7 +589,7 @@ fn sentences(words: &str) -> Vec<&str> {
 /// nothing, and a brief they confirmed stays confirmed. Returns the answer's shape line and the
 /// shape the service then gives the scene (follow_shape): the named one, `Some(None)` for the
 /// footage's, or None when the scene already follows the footage.
-fn save_shape(
+pub(crate) fn save_shape(
     state: &mut AgentState,
     shape: &Value,
     words: &str,
@@ -666,7 +660,7 @@ fn save_shape(
 }
 
 /// The shape the scene takes after a shape answer: the named one, `Some(None)` for the footage's.
-type Follow = Option<Option<&'static str>>;
+pub(crate) type Follow = Option<Option<&'static str>>;
 
 /// The scene takes `named` (a shape the person named) or, with None, the shape most of its
 /// footage has, plus `frame_shot` on every footage layer, in one edit.
@@ -1054,13 +1048,7 @@ pub(crate) fn answer_step(
             }));
         }
     }
-    let now = Utc::now();
-    let asked_at = round["askedAt"]
-        .as_str()
-        .or_else(|| round["createdAt"].as_str())
-        .and_then(|at| DateTime::parse_from_rfc3339(at).ok());
-    let waited = asked_at.map(|at| (now - at.with_timezone(&Utc)).num_milliseconds());
-    if let Some(waited) = waited
+    if let Some(waited) = waited_ms(&round, Utc::now())
         && !nobody
         && waited < ANSWER_GAP_MS
     {
@@ -1085,102 +1073,21 @@ pub(crate) fn answer_step(
         ));
     }
 
-    let at = now.to_rfc3339_opts(SecondsFormat::Millis, true);
-    let after_seconds = waited.unwrap_or(0).max(0) / 1000;
-    // A plain approval of a sound stop with no music keeps the video silent: whose call that was.
-    let no_music = &round["noMusic"];
-    let silent = !(no_music.is_null() || no_music == false || no_music == "")
-        && matches!(read_as.as_str(), "approve" | "stop asking");
-    let client_value = client.map_or(Value::Null, |c| json!(c));
-    // The shots a storyboard redo or approve with notes names: the step says which to change.
-    let shown = if kind == "board" {
-        crate::board::shown_ids(&round, doc)
-    } else {
-        Vec::new()
-    };
-    let named = if kind == "board" && matches!(read_as.as_str(), "redo" | "approve with notes") {
-        crate::board::named_shots(words, &shown)
-    } else {
-        Vec::new()
-    };
-    let which = if named.is_empty() {
-        String::new()
-    } else {
-        format!(" ({})", crate::board::named_words(&named, &shown))
-    };
-    let ours = serde_json::from_value::<crate::stops::StopRecord>(round.clone()).is_ok();
-    let stored = &mut state.stops[index];
-    if ours {
-        // This app's shape: the gate, the dashboard and the board gate read status and answer.
-        stored["status"] = json!(match read_as.as_str() {
-            "approve with notes" => "approved_with_notes",
-            "redo" => "rejected",
-            NO_PERSON => crate::stops::NO_PERSON_STATUS,
-            _ => "approved",
-        });
-        stored["answer"] = json!(words);
-        stored["readAs"] = json!(read_as);
-        stored["via"] = json!("chat");
-        stored["answeredAt"] = json!(at);
-        stored["client"] = client_value.clone();
-        stored["afterSeconds"] = json!(after_seconds);
-        if silent {
-            stored["silent"] = json!(true);
-        }
-        if !named.is_empty() {
-            stored["named"] = json!(named);
-        }
-    } else {
-        stored["status"] = json!("answered");
-        let mut answer = json!({
-            "via": "chat",
-            "words": words,
-            "read_as": read_as,
-            "at": at,
-            "client": client_value,
-            "afterSeconds": after_seconds,
-        });
-        if silent {
-            answer["silent"] = json!(true);
-        }
-        if !named.is_empty() {
-            answer["named"] = json!(named);
-        }
-        stored["answer"] = answer;
-    }
-    // A board answer freezes the board it showed (approve), or keeps it for the next round (redo).
-    if kind == "board"
-        && let Some(doc) = doc
-    {
-        crate::board::record_board_answer(state, doc, &id, &read_as, "chat");
-    }
-    if read_as == "stop asking" {
-        state.stop_asking = Some(json!({
-            "stop": id,
-            "words": words,
-            "at": at,
-            "client": client_value,
-            "undoneAt": null,
-        }));
-    }
     let by_itself = nobody && crate::nobody::words(state).is_some();
-    if nobody {
-        crate::nobody::remember(state, words, &id);
-    } else {
-        crate::nobody::person_is_here(state);
-    }
-    // The ask also put the footage's shape to the person: their answer is the plays_on line. With
-    // nobody there the scene follows the footage, and no line says a person chose that.
-    let (shape_said, shape_follow) = if round["shape"].is_object() && nobody {
-        (
-            String::new(),
-            (round["shape"]["followed"] != true).then_some(None),
-        )
-    } else if round["shape"].is_object() {
-        save_shape(state, &round["shape"], words.trim(), client)?
-    } else {
-        (String::new(), None)
+    let reply = Reply {
+        words,
+        read_as: &read_as,
+        via: Via::Chat,
+        client,
     };
+    let Recorded {
+        after_seconds,
+        silent,
+        which,
+        shape_said,
+        follow: shape_follow,
+        ..
+    } = record_answer(state, index, doc, &reply)?;
     let (count, _, _, _) = reply_count(state);
     let limit = crate::brief::REPLY_LIMIT;
     let check_first = if kind == "board" { "" } else { "check, " };
@@ -1226,7 +1133,7 @@ pub(crate) fn answer_step(
         lines.push("rough, color and sound are set to allow for this video (set in chat, recorded by the agent; the person can undo it in kino).".to_string());
     }
     if silent {
-        let why = if no_music == "search" {
+        let why = if round["noMusic"] == "search" {
             "they picked none of the measured songs"
         } else {
             "they sent no track and sound search is off"
@@ -1268,6 +1175,52 @@ pub(crate) fn answer_step(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The app's answer changes only the answer's fields of a round, and settles the shape the
+    /// round asked about, as an answer in the chat does.
+    #[test]
+    fn an_answer_in_the_app_keeps_the_round_and_saves_the_shape_like_the_chat() {
+        let round = json!({ "id": "C1", "kind": "rough", "status": "waiting", "question": "",
+            "askedAt": "2026-01-01T00:00:00Z", "rev": 1, "shown": ["S1"], "offer": ["stop asking"],
+            "shape": { "scene": "9:16", "footage": "landscape", "size": [1920, 1080] } });
+        let asked = AgentState {
+            brief: Some(json!({ "rev": 1, "fields": {}, "log": [] })),
+            stops: vec![round.clone()],
+            ..AgentState::default()
+        };
+        let words = "Make it for my phone";
+        let mut chat = asked.clone();
+        let said = json!({ "id": "C1", "rev": 1, "words": words, "read_as": "redo" });
+        answer_step(&mut chat, &said, (1, None), None, None).expect("chat");
+        let mut app = asked;
+        let on = crate::stops::AnsweredOn {
+            doc: None,
+            rev: 1,
+            work: None,
+        };
+        crate::stops::dashboard_answer(
+            &mut app,
+            &kino_schema::DashboardSettings::default(),
+            &on,
+            "C1",
+            crate::stops::StopDecision::Reject,
+            Some(words),
+        )
+        .expect("app");
+        for state in [&chat, &app] {
+            let stored = &state.stops[0];
+            for kept in ["shape", "shown", "offer", "askedAt"] {
+                assert_eq!(stored[kept], round[kept], "{kept}");
+            }
+            assert_eq!(
+                (&stored["status"], &stored["answer"], &stored["readAs"]),
+                (&json!("rejected"), &json!(words), &json!("redo"))
+            );
+            let plays = &state.brief.as_ref().unwrap()["fields"]["plays_on"];
+            assert_eq!(plays["named"], "portrait");
+        }
+        assert_eq!(app.stops[0]["via"], "desktop");
+    }
 
     #[test]
     fn a_shape_answer_is_saved_as_plays_on_in_their_words() {

@@ -1139,7 +1139,7 @@ fn order_position(anim: &TimedAnimation, index: usize, units: usize) -> f64 {
 
 /// Delay before one text unit.
 pub fn unit_delay(anim: &TimedAnimation, index: usize, count: usize) -> f64 {
-    if anim.range.is_some() {
+    if has_text_range(anim.range.as_ref()) {
         return 0.0;
     }
     if let Some(delays) = &anim.delays
@@ -1175,7 +1175,7 @@ pub fn unit_delay(anim: &TimedAnimation, index: usize, count: usize) -> f64 {
 
 /// Maximum delay before the last unit.
 pub fn total_unit_delay(anim: &TimedAnimation, count: usize) -> f64 {
-    if anim.range.is_some() {
+    if has_text_range(anim.range.as_ref()) {
         return 0.0;
     }
     let units = count.max(1);
@@ -1255,7 +1255,7 @@ fn parse_sweep(v: Option<&Value>, fallback: f64) -> SweepValue {
 
 /// Reads a `range`: a preset name, an object, or a list of them. The only reader, for
 /// animations and text effects alike. An item that is neither an object nor a preset is no
-/// range, so the text plays without one.
+/// range, and neither is an object that only misspells a preset: the text plays without one.
 pub(crate) fn parse_range_selectors(raw: &Value) -> Vec<TextRangeSelector> {
     let list: Vec<&Value> = match raw {
         Value::Array(a) => a.iter().collect(),
@@ -1296,8 +1296,12 @@ pub(crate) fn parse_range_selectors(raw: &Value) -> Vec<TextRangeSelector> {
                         sel.end = Some(SweepValue::Fixed(0.35));
                         sel.offset = Some(SweepValue::Sweep([-0.35, 1.0]));
                     }
-                    _ if obj.is_none() => return None,
-                    _ => {}
+                    _ if obj.is_some_and(|m| {
+                        ["shape", "start", "end", "offset"]
+                            .iter()
+                            .any(|k| m.contains_key(*k))
+                    }) => {}
+                    _ => return None,
                 }
             } else if obj.is_none() {
                 return None;
@@ -1365,6 +1369,11 @@ pub(crate) fn parse_range_selectors(raw: &Value) -> Vec<TextRangeSelector> {
             Some(sel)
         })
         .collect()
+}
+
+/// Whether a `range` times the text units. A misspelled one does not, so the stagger stays.
+pub fn has_text_range(range: Option<&Value>) -> bool {
+    range.is_some_and(|raw| !parse_range_selectors(raw).is_empty())
 }
 
 /// Evaluates text range selector progress for unit `index` of `count`.
@@ -2709,7 +2718,7 @@ fn apply_operations(
                 .unwrap_or(Value::Null);
             let mut next_val = if let (Some(sp), None, Some(fv), Some(tv)) =
                 (spring_spec, &step, from_val.as_f64(), to_val.as_f64())
-                && anim.range.is_none()
+                && !has_text_range(anim.range.as_ref())
                 && anim.discrete.is_none()
             {
                 let v_in =

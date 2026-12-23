@@ -25,16 +25,19 @@ leaks. No stock overlay file is needed. Hand-drawn pen strokes, doodles and hatc
 - Its splatter sits beside, above or below (side with most room, never over) the first box found: the marked subject (`mark_subject`), the saved footage scan's figure, the people scan's body or face, the busiest part of the shot's own small frame, else a corner guess by shot order; the receipt names which. A video over 1920 px on its long side is never decoded for color or place (no 4K decode): it falls back to the reference frame or a starting guess.
 - Its cut-out one (cut_out, energy-aura, rim-light) comes back as a ready edit call; a composite label's call adds `match-made-bg`, a frame-size rectangle in the label's color between clip and subject (right under an existing cut-out). Left out, the receipt only names them; `made:["embers", "glow"]` your own list. Each is `match-made-<n>`: `update_animation` or `update_layer` changes it, `remove:true` takes it off. The receipt ends 'made share X of N moments before, Y of N after'; in 9:16 the card over its blurred copy takes the made element; an op the scene cannot take is listed under 'not placed'; the rest land.
 - The picture at a time depends only on the settings, the seed and that time, so the look,
-  the dashboard and every export show the same frame. `from` animates settings: count is read
-  when each particle is born (lowering it lets living ones finish), speed, direction, wind and
-  gravity bend paths smoothly, and colours, size and opacity change at once. lifetime, seed,
-  loop, emitter and prewarm stay fixed.
-- `loop` (seconds) repeats the picture exactly: use it for GIF, APNG and Lottie. Lottie keeps a
+  the dashboard and every export show the same frame. `from` animates settings, and
+  each frame is drawn whole from the settings at its time: a falling count takes particles away at
+  once (fade opacity too for a soft end), and a changed speed, direction, wind or gravity moves
+  every particle's whole path, so a big change makes them jump. lifetime, seed, loop, emitter and
+  prewarm stay fixed.
+- `loop` (seconds; sparks, snow, dust, rain and streaks) repeats the picture exactly: use it for
+  GIF, APNG and Lottie. Lottie keeps a
   generator as embedded frames (each distinct frame once), refuses one on the add blend, and
   refuses frames over 64 million pixels in all. A full-frame 1080p generator fits with render
   `options:{imageDPIRatio:"original"}`, 30 fps or less and a loop of 1 s or less.
-- Counts are capped per look (embers 1,500, sparks 800, snow, dust and rain 2,000, bokeh 300,
-  fog 64, light-leaks 16). Fewer, bigger particles cost less. The dashboard plays them at 30 fps;
+- Counts are capped per look (embers 1,500, sparks 800, snow, dust, rain and streaks 2,000,
+  bokeh 300). Fog and light-leaks have no count: each is one soft wash over the whole box, set by
+  size and opacity. The dashboard plays them at 30 fps;
   a 1080p video of fog or light-leaks takes about 0.1 s a frame (APNG about 0.5 s), a PNG sequence
   or GIF about 0.3 s.
 - Embers and sparks twinkle fast; `check` reports flashing when big, bright twinkling particles

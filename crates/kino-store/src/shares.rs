@@ -15,7 +15,7 @@ use uuid::Uuid;
 use crate::atomic::{FileStamp, ensure_private_dir, file_stamp, write_atomic};
 use crate::error::{StoreError, StoreResult};
 use crate::lock::KeyedSerialQueue;
-use crate::perf::global_perf_counters;
+use crate::perf::{OwnCounters, PerfCounters};
 
 pub const MAX_ACTIVE_SHARES_PER_PROJECT: usize = 100;
 pub const SHARE_STORE_VERSION: u32 = 1;
@@ -372,6 +372,7 @@ pub struct ShareStore {
     loaded: Arc<StdMutex<Option<LoadedShares>>>,
     queue: Arc<KeyedSerialQueue>,
     links: Arc<SingleUseShareLinks>,
+    counters: OwnCounters,
 }
 
 impl ShareStore {
@@ -383,11 +384,17 @@ impl ShareStore {
             loaded: Arc::new(StdMutex::new(None)),
             queue: Arc::new(KeyedSerialQueue::new()),
             links: Arc::new(SingleUseShareLinks::new(200)),
+            counters: OwnCounters::default(),
         })
     }
 
     pub fn path(&self) -> &Path {
         &self.filename
+    }
+
+    /// What this store alone has read.
+    pub fn counters(&self) -> &OwnCounters {
+        &self.counters
     }
 
     /// Access the single-consumption in-memory share link handoff map.
@@ -414,7 +421,7 @@ impl ShareStore {
             }
         }
 
-        global_perf_counters().inc_share_parses();
+        self.counters.count(PerfCounters::inc_share_parses);
         let text = match fs::read_to_string(&self.filename) {
             Ok(t) => t,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {

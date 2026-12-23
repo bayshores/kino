@@ -366,20 +366,48 @@ pub(crate) fn needs_checked(state: &AgentState) -> bool {
         .is_some_and(|needs| !needs["checked"].is_null())
 }
 
-/// The final render still waits for this check: a briefed video of 15 s or more with footage or
-/// speech whose material was never recorded as checked.
+/// What a final render of one scene still waits for about its material.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum NeedsWait {
+    /// These needs are not answered, sent or made yet.
+    Open(Vec<Value>),
+    /// A briefed video of 15 s or more with footage or speech, never recorded as checked.
+    Unchecked,
+}
+
+/// The one answer to what `scene` waits for: the render refuses by it (`needs_gate`), and what is
+/// said to be missing is read from it (`final_gates`, `unchecked`). A `needs` waiver on the scene
+/// or on everything lets it go. `has_speech` is asked only when the scene has no footage.
+pub(crate) fn needs_wait(
+    state: &AgentState,
+    doc: &kino_schema::Document,
+    scene: &kino_schema::Scene,
+    has_speech: impl FnOnce() -> bool,
+) -> Option<NeedsWait> {
+    if crate::final_gates::waived(doc, NEEDS_WAIVER, scene) {
+        return None;
+    }
+    let open = open_needs(state);
+    if !open.is_empty() {
+        return Some(NeedsWait::Open(open));
+    }
+    let unchecked = !needs_checked(state)
+        && crate::viewer::has_brief(state)
+        && scene.duration >= NEEDS_UNCHECKED_UNDER
+        && (has_footage(scene) || has_speech());
+    unchecked.then_some(NeedsWait::Unchecked)
+}
+
+/// A scene of this video still waits for its material to be checked.
 pub(crate) fn unchecked(
     svc: &crate::AgentService,
     doc: &kino_schema::Document,
     state: &AgentState,
 ) -> bool {
-    !needs_checked(state)
-        && crate::viewer::has_brief(state)
-        && doc.scenes.iter().any(|scene| {
-            !scene.is_component
-                && scene.duration >= NEEDS_UNCHECKED_UNDER
-                && has_footage_or_speech(svc, doc, state.brief.as_ref(), scene)
-        })
+    doc.scenes.iter().any(|scene| {
+        let speech = || has_speech(svc, doc, state.brief.as_ref(), scene);
+        !scene.is_component && needs_wait(state, doc, scene, speech) == Some(NeedsWait::Unchecked)
+    })
 }
 
 /// A scene shows footage: a visible, enabled video layer with a file.
@@ -425,17 +453,6 @@ pub(crate) fn has_speech(
     false
 }
 
-/// True when `scene` has footage or a spoken audio track (`hasFootageOrSpeech`). Short-circuits on
-/// footage so no sidecars are read when footage is already present.
-pub(crate) fn has_footage_or_speech(
-    svc: &crate::AgentService,
-    doc: &kino_schema::Document,
-    brief: Option<&Value>,
-    scene: &kino_schema::Scene,
-) -> bool {
-    has_footage(scene) || has_speech(svc, doc, brief, scene)
-}
-
 /// Final-render needs gate: an unanswered need, a
 /// "have" not sent or a picked option not made refuses `needs_open`; a brief-led video of 15 s
 /// or more with footage or speech whose material was never checked refuses `needs_unchecked`. The
@@ -456,15 +473,8 @@ pub(crate) fn needs_gate(
     if duration.is_some_and(|d| d < scene.duration - 0.01) {
         return None;
     }
-    let waived = doc.check_waivers.iter().flatten().any(|waiver| {
-        waiver.code == NEEDS_WAIVER && (waiver.target == "*" || waiver.target == scene.id)
-    });
-    if waived {
-        return None;
-    }
     let skip = "A draft render is allowed now.";
-    let open = open_needs(state);
-    if !open.is_empty() {
+    if let NeedsWait::Open(open) = needs_wait(state, doc, scene, has_speech)? {
         let listed: Vec<String> = open
             .iter()
             .map(|need| {
@@ -482,13 +492,6 @@ pub(crate) fn needs_gate(
                     "Unanswered: ask the person its question and options, then save their answer (answer, by:\"you\", quote). Waiting: status \"sent\" with media once they give it. Planned: make the option, then status \"made\" with layers. {skip}"
                 )),
         );
-    }
-    if needs_checked(state)
-        || !crate::viewer::has_brief(state)
-        || scene.duration < NEEDS_UNCHECKED_UNDER
-        || !(has_footage(scene) || has_speech())
-    {
-        return None;
     }
     Some(
         crate::ToolResponse::error(

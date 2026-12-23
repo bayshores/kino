@@ -351,7 +351,7 @@ pub struct KinoWorkspaceView {
     last_subview_key: (DrawerTab, crate::state::ProjectsFilter, bool),
     /// What the window showed last, compared while motion is reduced (see `shell_pages.rs`).
     last_look: Option<pages::Look>,
-    last_drawer_state: (bool, bool),
+    last_drawer_open: bool,
     /// Text and first-shown time of the status toast on screen, if any.
     toast_shown: Option<(String, Instant)>,
     /// Stage bounds `(left, right, bottom)` for the status toast so it floats above the timeline
@@ -495,10 +495,7 @@ impl KinoWorkspaceView {
             state.projects_filter,
             state.projects_trash_tab,
         );
-        let initial_drawer_state = (
-            state.drawer_open,
-            state.drawer_idle_rail && !state.drawer_pinned,
-        );
+        let initial_drawer_open = state.drawer_open;
         let initial_timeline_open = state.timeline_open;
         let initial_timeline_shown = if state.timeline_ready() { 1.0 } else { 0.0 };
         let initial_timeline_shown_for = state.project.id.clone();
@@ -602,7 +599,7 @@ impl KinoWorkspaceView {
             last_page_key: initial_page_key,
             last_subview_key: initial_subview_key,
             last_look: None,
-            last_drawer_state: initial_drawer_state,
+            last_drawer_open: initial_drawer_open,
             toast_shown: None,
             toast_stage_box: None,
             last_timeline_open: initial_timeline_open,
@@ -1427,6 +1424,15 @@ impl KinoWorkspaceView {
         .detach();
     }
 
+    /// Opens the chat with `text` in its box, ready to edit.
+    fn show_draft(&mut self, text: String) {
+        self.chat_draft = text;
+        self.state.drawer_open = true;
+        self.state.drawer_tab = DrawerTab::Chat;
+        self.active_field = ActiveTextField::ChatComposer;
+        self.pending_focus_window = true;
+    }
+
     fn drain_live_events(&mut self, cx: &mut Context<Self>) {
         let events = match &self.live_bridge {
             Some(bridge) => bridge.drain_events(),
@@ -1486,13 +1492,15 @@ impl KinoWorkspaceView {
                 LiveEvent::NoteFiles { project_id, files } => {
                     self.show_note_files(&project_id, files);
                 }
-                LiveEvent::RestoreDraft(text) => {
-                    self.chat_draft = text;
-                    self.state.drawer_open = true;
-                    self.state.drawer_idle_rail = false;
-                    self.state.drawer_tab = DrawerTab::Chat;
-                    self.active_field = ActiveTextField::ChatComposer;
-                    self.pending_focus_window = true;
+                LiveEvent::RestoreDraft(text) => self.show_draft(text),
+                LiveEvent::MessageBack(text) => {
+                    // What was typed since stays, below it.
+                    let typed = self.chat_draft.trim();
+                    self.show_draft(if typed.is_empty() {
+                        text
+                    } else {
+                        format!("{text}\n{typed}")
+                    });
                 }
                 LiveEvent::SoundPeaks { src, peaks, beats } => {
                     self.sound_peaks_job = false;
@@ -1518,14 +1526,10 @@ impl KinoWorkspaceView {
                     total,
                     secs_left,
                 } => self.take_render_frames(&project_id, done, total, secs_left),
-                LiveEvent::RenderFinished { path: _, message } => {
-                    self.film.watched = self.saving_render().is_some();
-                    self.state.voice.active_render = None;
-                    self.state.render_failed = None;
-                    self.state.status_flash = Some(message);
-                }
-                LiveEvent::RenderDone(card) => self.show_render_done(card, cx),
-                LiveEvent::RenderFailed(card) => self.state.render_failed = Some(card),
+                LiveEvent::RenderEnded {
+                    project_id,
+                    outcome,
+                } => self.take_render_end(&project_id, outcome, cx),
                 LiveEvent::ErrorFlash(msg) => {
                     self.state.status_flash = Some(msg);
                 }
@@ -2750,7 +2754,6 @@ impl KinoWorkspaceView {
         self.state.screen = AppScreen::YourVideo;
         self.state.stage_mode = StageMode::Live;
         self.state.drawer_open = true;
-        self.state.drawer_idle_rail = false;
         self.state.drawer_tab = DrawerTab::Chat;
         // Clear any leftover state from the previously open video immediately so the new project
         // opens clean and responsive before the bridge sync arrives.
@@ -3036,7 +3039,6 @@ impl KinoWorkspaceView {
             self.set_new_video_popover(NewVideoPopover::None);
         } else {
             self.state.drawer_open = true;
-            self.state.drawer_idle_rail = false;
             self.state.drawer_tab = DrawerTab::Chat;
         }
         self.state.tools_open = true;
@@ -3211,14 +3213,7 @@ impl KinoWorkspaceView {
             }
             TopbarEvent::ToggleDrawer => {
                 self.state.stage_maximized = false;
-                if self.state.drawer_idle_rail {
-                    self.state.drawer_idle_rail = false;
-                    self.state.drawer_open = true;
-                    self.state.drawer_pinned = true;
-                } else {
-                    self.state.drawer_open = !self.state.drawer_open;
-                    self.state.drawer_pinned = self.state.drawer_open;
-                }
+                self.state.drawer_open = !self.state.drawer_open;
             }
             TopbarEvent::ToggleFollowAgent => {
                 self.set_follow(!self.state.follow_agent);
@@ -3261,7 +3256,6 @@ impl KinoWorkspaceView {
                 self.state.overlay = OverlayState::None;
                 self.state.screen = AppScreen::YourVideo;
                 self.state.drawer_open = true;
-                self.state.drawer_idle_rail = false;
                 self.state.drawer_tab = DrawerTab::Activity;
                 self.sync_ambient_player(cx);
             }
@@ -3302,7 +3296,6 @@ impl KinoWorkspaceView {
                 self.state.overlay = OverlayState::None;
                 self.state.screen = AppScreen::YourVideo;
                 self.state.drawer_open = true;
-                self.state.drawer_idle_rail = false;
                 if let Some(dec) = &self.state.decision {
                     self.state.stage_mode = StageMode::Decision(dec.kind);
                 } else {
@@ -3320,11 +3313,6 @@ impl KinoWorkspaceView {
         cx: &mut Context<Self>,
     ) {
         match event {
-            DrawerEvent::ExpandRail => {
-                self.state.drawer_idle_rail = false;
-                self.state.drawer_open = true;
-                self.state.drawer_pinned = true;
-            }
             DrawerEvent::SelectTab(tab) => {
                 self.state.drawer_tab = tab;
                 if tab != DrawerTab::Chat && self.active_field == ActiveTextField::ChatComposer {
@@ -4027,7 +4015,6 @@ impl KinoWorkspaceView {
             (prompt, ActiveTextField::NewVideoPrompt)
         } else {
             self.state.drawer_open = true;
-            self.state.drawer_idle_rail = false;
             (&mut self.chat_draft, ActiveTextField::ChatComposer)
         };
         if !draft.trim().is_empty() {
@@ -4459,7 +4446,6 @@ impl KinoWorkspaceView {
                 }
                 self.state.pointed_items = items;
                 self.state.drawer_open = true;
-                self.state.drawer_idle_rail = false;
                 self.state.drawer_tab = DrawerTab::Chat;
                 self.active_field = ActiveTextField::ChatComposer;
                 self.pending_focus_window = true;
@@ -4474,7 +4460,6 @@ impl KinoWorkspaceView {
             TimelineEvent::NoteRange => {
                 // The note box opens on the pointed range, as a note on a frame does.
                 self.state.drawer_open = true;
-                self.state.drawer_idle_rail = false;
                 self.state.drawer_tab = DrawerTab::Chat;
                 self.state.chat_notes_only = true;
                 self.comment_on_frame = true;
@@ -4674,9 +4659,7 @@ impl KinoWorkspaceView {
                 self.state.voice.inline_confirm_prompt = None;
             }
             StageEvent::CancelRender => {
-                self.state.voice.active_render = None;
-                self.state.status_flash = Some("Stopped saving.".to_string());
-                self.send_bridge_cmd(UiCommand::CancelRender);
+                self.stop_saving();
             }
             StageEvent::PlayFromStart => self.play_from_start(cx),
             StageEvent::FullScreen => self.state.stage_maximized = true,
@@ -4693,7 +4676,6 @@ impl KinoWorkspaceView {
             }
             StageEvent::AddFrameNote => {
                 self.state.drawer_open = true;
-                self.state.drawer_idle_rail = false;
                 self.state.drawer_tab = DrawerTab::Chat;
                 self.state.chat_notes_only = true;
                 self.comment_on_frame = true;
@@ -4771,7 +4753,6 @@ impl KinoWorkspaceView {
                     self.state.settings.reduce_motion,
                 );
                 self.state.drawer_open = true;
-                self.state.drawer_idle_rail = false;
                 self.state.drawer_tab = DrawerTab::Chat;
                 self.comment_on_frame = true;
                 if self.chat_draft.trim().is_empty() {
@@ -5093,14 +5074,6 @@ impl KinoWorkspaceView {
 
     fn handle_projects_event(&mut self, event: ProjectsEvent, cx: &mut Context<Self>) {
         match event {
-            ProjectsEvent::SetTrashTab(trashed) => {
-                self.state.projects_trash_tab = trashed;
-                self.state.projects_filter = if trashed {
-                    crate::state::ProjectsFilter::Trash
-                } else {
-                    crate::state::ProjectsFilter::Mine
-                };
-            }
             ProjectsEvent::SetFilter(filter) => {
                 self.state.projects_filter = filter;
                 self.state.projects_trash_tab = filter == crate::state::ProjectsFilter::Trash;
@@ -5114,12 +5087,6 @@ impl KinoWorkspaceView {
             }
             ProjectsEvent::NewVideo => {
                 self.enter_new_video(cx);
-            }
-            ProjectsEvent::CloseVault => {
-                self.state.home_vault_open = false;
-                if self.state.screen == AppScreen::Projects {
-                    self.state.screen = AppScreen::YourVideo;
-                }
             }
             ProjectsEvent::OpenProject(id) => {
                 self.timeline_selection_active = false;
@@ -5150,7 +5117,6 @@ impl KinoWorkspaceView {
                 // Home closes the side panel; a video opened from there shows its chat again.
                 if self.state.stage_mode == StageMode::NewVideo {
                     self.state.drawer_open = true;
-                    self.state.drawer_idle_rail = false;
                 }
                 self.state.screen = AppScreen::YourVideo;
                 self.state.stage_mode = StageMode::Live;
@@ -5785,7 +5751,6 @@ impl KinoWorkspaceView {
         self.set_new_video_popover(NewVideoPopover::None);
         self.active_field = ActiveTextField::None;
         // The rewind steps sit in the chat, in place of the note box.
-        self.state.drawer_idle_rail = false;
         self.state.drawer_open = true;
         self.state.drawer_tab = DrawerTab::Chat;
         let direct = direct_message_id.is_some();
@@ -5975,7 +5940,6 @@ impl KinoWorkspaceView {
             "notes" => {
                 self.state.screen = AppScreen::YourVideo;
                 self.state.drawer_open = true;
-                self.state.drawer_idle_rail = false;
                 self.state.drawer_tab = DrawerTab::Chat;
                 crate::drawer::set_chat_notes_only(&mut self.state, true);
                 self.sync_ambient_player(cx);
@@ -6031,10 +5995,7 @@ impl KinoWorkspaceView {
                 );
             }
             "cancel" => {
-                if self.state.voice.active_render.take().is_some() {
-                    self.state.status_flash = Some("Stopped saving.".to_string());
-                    self.send_bridge_cmd(UiCommand::CancelRender);
-                } else {
+                if !self.stop_saving() {
                     self.state.status_flash = Some("No export is running now.".to_string());
                 }
             }
@@ -6338,14 +6299,7 @@ impl KinoWorkspaceView {
             return;
         }
         self.state.stage_maximized = false;
-        if self.state.drawer_idle_rail {
-            self.state.drawer_idle_rail = false;
-            self.state.drawer_open = true;
-            self.state.drawer_pinned = true;
-        } else {
-            self.state.drawer_open = !self.state.drawer_open;
-            self.state.drawer_pinned = self.state.drawer_open;
-        }
+        self.state.drawer_open = !self.state.drawer_open;
         cx.notify();
     }
 
@@ -6576,11 +6530,7 @@ impl KinoWorkspaceView {
         if !self.video_on_screen() {
             return;
         }
-        if self.state.voice.active_render.is_some() {
-            self.state.voice.active_render = None;
-            self.state.status_flash = Some("Render canceled.".to_string());
-            self.send_bridge_cmd(UiCommand::CancelRender);
-        } else {
+        if !self.stop_saving() {
             let label = self.state.settings.export_preset.clone();
             let (format, quality) = parse_export_choice(&label);
             self.begin_render(label, format, quality);
@@ -7035,9 +6985,7 @@ impl KinoWorkspaceView {
         }
         let chat_box_shows = self.state.screen == AppScreen::YourVideo
             && self.state.overlay == OverlayState::None
-            && (self.state.stage_mode == StageMode::NewVideo
-                || self.state.drawer_open
-                    && !(self.state.drawer_idle_rail && !self.state.drawer_pinned));
+            && (self.state.stage_mode == StageMode::NewVideo || self.state.drawer_open);
         if !chat_box_shows {
             self.close_tools(false);
         }
@@ -8499,9 +8447,8 @@ mod tests {
     #[test]
     fn gliding_side_panel_keeps_its_full_layout_width() {
         // Half open: laid out at the full width, half faded. The rail keeps the box width.
-        assert_eq!(gliding_drawer_layout(180.0, 360.0, false), (360.0, 0.5));
-        assert_eq!(gliding_drawer_layout(360.0, 360.0, false), (360.0, 1.0));
-        assert_eq!(gliding_drawer_layout(120.0, 360.0, true), (120.0, 1.0));
+        assert_eq!(gliding_drawer_layout(180.0, 360.0), (360.0, 0.5));
+        assert_eq!(gliding_drawer_layout(360.0, 360.0), (360.0, 1.0));
     }
 
     #[test]
@@ -8697,7 +8644,6 @@ mod tests {
         state.settings.reduce_motion = true;
         state.stage_mode = StageMode::Live;
         state.drawer_open = true;
-        state.drawer_idle_rail = false;
         state.timeline_open = true;
 
         let (view, cx) = cx.add_window_view(|_, cx| {
@@ -8833,7 +8779,6 @@ mod tests {
         state.settings.reduce_motion = true;
         state.stage_mode = StageMode::Live;
         state.drawer_open = true;
-        state.drawer_idle_rail = false;
         state.timeline_open = true;
         assert!(state.video_empty());
 
@@ -9697,6 +9642,14 @@ mod tests {
             cmd_rx.try_recv().ok(),
             Some(UiCommand::SendChat { ref text, .. }) if text == "Fix the 1 thing the check found."
         ));
+
+        // A message that could not be sent comes back above what was typed since.
+        view.update(cx, |v, cx| {
+            let bridge = v.live_bridge.as_ref().expect("bridge");
+            bridge.tell(LiveEvent::MessageBack("one too many".to_string()));
+            v.drain_live_events(cx);
+            assert_eq!(v.chat_draft, "one too many\nhalf a thought");
+        });
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

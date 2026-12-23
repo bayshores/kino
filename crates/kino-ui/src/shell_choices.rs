@@ -214,8 +214,7 @@ impl KinoWorkspaceView {
         (w, h): (f32, f32),
     ) -> impl IntoElement + use<> {
         let picking = self.choices.round.is_some();
-        let panel_shut =
-            !self.state.drawer_open || (self.state.drawer_idle_rail && !self.state.drawer_pinned);
+        let panel_shut = !self.state.drawer_open;
         let parts = self
             .state
             .decision

@@ -30,17 +30,6 @@ use crate::AgentService;
 use crate::reach_ops::Reached;
 use crate::surface_track::{self, Followed, Pick};
 
-/// The footage ops that run on the kino-cutout helper (and pin, which follows a track).
-pub const FOOTAGE_OP_TYPES: &[&str] = &[
-    "track",
-    "pin",
-    "stabilize",
-    "cut_out",
-    "depth",
-    "lip_sync",
-    "pose",
-];
-
 /// Frames under this confidence hold the last good place.
 pub const LOW_CONFIDENCE: f64 = 0.5;
 pub const MAX_PIN_SAMPLES: usize = 3600;
@@ -315,7 +304,7 @@ pub(crate) fn file_box_at(frames: &[[f64; 6]], time: f64) -> [f64; 6] {
 /// Where a box ([x, y, w, h] in % of the source frame) is drawn on the scene at time `t`:
 /// [x0, y0, x1, y1] in scene pixels, or None when the layer has no size (`subjectOnScene`). The
 /// picture sits inside the layer's box at its own shape ("contain") when the file's size is known.
-fn subject_on_scene(
+pub(crate) fn subject_on_scene(
     scene: &Scene,
     layer: &Layer,
     t: f64,

@@ -1031,7 +1031,6 @@ fn main() {
                 s.voice.working = true;
                 s.voice.headline = "Tightening the opening cut...".to_string();
                 s.drawer_open = true;
-                s.drawer_idle_rail = false;
                 s.drawer_tab = DrawerTab::Chat;
                 s
             },
@@ -1045,7 +1044,6 @@ fn main() {
                 let mut s = AppState::demo_populated();
                 s.project.rev = 5;
                 s.drawer_open = true;
-                s.drawer_idle_rail = false;
                 s.drawer_tab = DrawerTab::Chat;
                 s.overlay = OverlayState::Rewind {
                     target_message_id: None,
@@ -1064,7 +1062,6 @@ fn main() {
                 let mut s = AppState::demo_populated();
                 s.project.rev = 5;
                 s.drawer_open = true;
-                s.drawer_idle_rail = false;
                 s.drawer_tab = DrawerTab::Chat;
                 s.overlay = OverlayState::Rewind {
                     target_message_id: Some("m-1".to_string()),
@@ -1083,7 +1080,6 @@ fn main() {
                 let mut s = AppState::demo_populated();
                 s.project.rev = 5;
                 s.drawer_open = true;
-                s.drawer_idle_rail = false;
                 s.drawer_tab = DrawerTab::Chat;
                 s.overlay = OverlayState::Rewind {
                     target_message_id: Some("m-1".to_string()),
@@ -1554,7 +1550,6 @@ fn every_screen_has_no_redundant_controls() {
             s.screen = AppScreen::YourVideo;
             s.stage_mode = StageMode::Live;
             s.drawer_open = true;
-            s.drawer_idle_rail = false;
             s.drawer_tab = DrawerTab::Chat;
             s.voice.working = true;
             s.voice.work_phase = "Thinking".to_string();
@@ -1592,8 +1587,6 @@ fn every_screen_has_no_redundant_controls() {
             s.screen = AppScreen::YourVideo;
             s.stage_mode = StageMode::Live;
             s.drawer_open = false;
-            s.drawer_idle_rail = true;
-            s.drawer_pinned = false;
             s.voice.working = true;
             s.voice.work_phase = "Thinking".to_string();
             s.voice.headline = "Thinking".to_string();
@@ -1604,7 +1597,6 @@ fn every_screen_has_no_redundant_controls() {
             s.screen = AppScreen::YourVideo;
             s.stage_mode = StageMode::Live;
             s.drawer_open = true;
-            s.drawer_idle_rail = false;
             s.drawer_tab = DrawerTab::Chat;
             s.open_steps.insert("edits".to_string());
             s
@@ -1697,7 +1689,6 @@ fn run_pen_parity_qa() {
             empty: true,
         }];
         s.drawer_open = true;
-        s.drawer_idle_rail = false;
         s.drawer_tab = DrawerTab::Chat;
         s.layers.clear();
         s.desk = vec![

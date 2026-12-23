@@ -1125,12 +1125,8 @@ fn lettering_source(input: &Value) -> Result<Source, AgentError> {
 }
 
 /// Collects the project's rejected font/style texts.
-async fn rejected_texts(svc: &AgentService, caller: &CallerContext) -> Vec<String> {
-    let Some(id) = caller
-        .project_id
-        .clone()
-        .or_else(|| svc.current_project().read())
-    else {
+async fn rejected_texts(svc: &AgentService, input: &Value, caller: &CallerContext) -> Vec<String> {
+    let Some(id) = crate::call_target::call_project(svc, input, caller) else {
         return Vec::new();
     };
     let Ok(state) = svc.agent_state().read(&id).await else {
@@ -1281,7 +1277,7 @@ pub(crate) async fn fonts_like(
             .cmp(&off_stance(&b.2))
             .then(a.3.total_cmp(&b.3))
     });
-    let rejected = rejected_texts(svc, caller).await;
+    let rejected = rejected_texts(svc, input, caller).await;
     let shown: Vec<_> = ranked
         .iter()
         .take(count)

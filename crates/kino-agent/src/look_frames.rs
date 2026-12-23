@@ -87,6 +87,18 @@ pub(crate) struct Seen {
     pub value: Value,
 }
 
+/// The data key that carries what a look drew to the call's bookkeeping write, which takes it out
+/// of the answer and saves it.
+pub(crate) const SEEN_KEY: &str = "lookSeen";
+
+/// Keeps what a look drew, in the agent state's `looks`.
+pub(crate) fn keep_seen(state: &mut AgentState, record: &Value) {
+    if let Some(key) = record["key"].as_str() {
+        state.extra.insert("lastLook".to_string(), json!(key));
+        state.looks.insert(key.to_string(), record["value"].clone());
+    }
+}
+
 pub(crate) struct Looked {
     pub answer: ToolResponse,
     pub seen: Option<Seen>,
@@ -2212,7 +2224,6 @@ mod tests {
 
     #[tokio::test]
     async fn look_sheet_follows_cut_boundaries_and_board_and_motion_track_key_moments() {
-        let _perf = crate::tests::perf_gate().read().await;
         let dir = TempDir::new("cut-look");
         let svc = AgentService::open(ServiceConfig::new(dir.path().to_path_buf())).expect("svc");
         let caller = CallerContext::default();
@@ -2426,7 +2437,6 @@ mod tests {
 
     #[tokio::test]
     async fn look_source_shows_footage_and_inspire_search_results_directly() {
-        let _perf = crate::tests::perf_gate().read().await;
         let dir = TempDir::new("source-refs");
         let svc = AgentService::open(ServiceConfig::new(dir.path().to_path_buf())).expect("svc");
         let caller = CallerContext::default();

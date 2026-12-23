@@ -21,7 +21,8 @@ use regex_lite::Regex;
 use serde_json::{Value, json};
 
 use crate::AgentService;
-use crate::look::{render_times, select_scene};
+use crate::call_target::{call_scene, worked_on_scene};
+use crate::look::render_times;
 use crate::look_plan::sec;
 use crate::refs::{assign_codes, code_of};
 use crate::stage_media::StageMedia;
@@ -1642,7 +1643,7 @@ async fn notes_scene(
     let doc = Arc::clone(&entry.document);
     let state = svc.agent_state().read(project_id).await?;
     let codes = assign_codes(&state.codes, &doc, &Default::default());
-    let scene = select_scene(&doc, &codes, &state, input)?.clone();
+    let scene = call_scene(&doc, &codes, input, worked_on_scene(&doc, &state))?.clone();
     let name = scene_name(&scene, &codes);
     Ok(NotesScene {
         doc,

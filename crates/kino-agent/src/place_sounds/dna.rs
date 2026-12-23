@@ -276,20 +276,6 @@ pub(super) fn playable_targets(
         .collect()
 }
 
-/// CLAP-matched non-game editorial SFX targets for `sound_dna.accents`. The choice is among every
-/// sound kino knows, and a pick that is not in the media library yet is left out: choosing among
-/// the media library alone would put its least bad clip, a voice line, on every cut.
-/// `import_dna_sfx_targets` imports such a pick instead.
-pub(crate) fn resolve_dna_sfx_targets(
-    svc: &AgentService,
-    sound_dna: &kino_schema::SoundDna,
-    media: &[MediaRecord],
-) -> Vec<kino_blocks::ResolvedSfxTarget> {
-    let candidates = collect_editorial_dna_candidates(svc, media);
-    let playable = candidates.iter().filter_map(held).collect();
-    playable_targets(pick_dna_sounds(svc, sound_dna, &candidates), &playable)
-}
-
 pub(super) fn held(sound: &DnaSfxCandidate) -> Option<(String, Playable)> {
     let SoundAt::Media(src) = &sound.at else {
         return None;
@@ -298,8 +284,10 @@ pub(super) fn held(sound: &DnaSfxCandidate) -> Option<(String, Playable)> {
     Some((sound.id.clone(), Playable { src, name }))
 }
 
-/// The same targets, with each pick that is found online or built in imported into the media
-/// library first. Also returns why a pick could not come in.
+/// CLAP-matched non-game editorial SFX targets for `sound_dna.accents`. The choice is among every
+/// sound kino knows: choosing among the media library alone would put its least bad clip, a voice
+/// line, on every cut. A pick that is found online or built in is imported into the media library
+/// first. Also returns why a pick could not come in.
 pub(crate) async fn import_dna_sfx_targets(
     svc: &AgentService,
     sound_dna: &kino_schema::SoundDna,

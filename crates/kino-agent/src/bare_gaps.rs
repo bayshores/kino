@@ -973,16 +973,10 @@ fn close_gap<'a>(gap: &Gap<'a>) -> Closes<'a> {
     closes
 }
 
-/// Brightness (0 to 255, Rec. 709) of a `#rrggbb` color.
+/// Brightness (0 to 255, Rec. 709) of a hex color.
 fn brightness(hex: &str) -> Option<i64> {
-    let digits = hex.strip_prefix('#')?.get(..6)?;
-    let value = i64::from_str_radix(digits, 16).ok()?;
-    Some(
-        (0.2126 * (value >> 16) as f64
-            + 0.7152 * ((value >> 8) & 255) as f64
-            + 0.0722 * (value & 255) as f64)
-            .round() as i64,
-    )
+    let [red, green, blue, _] = kino_schema::color::hex_rgba(hex)?.map(f64::from);
+    Some((0.2126 * red + 0.7152 * green + 0.0722 * blue).round() as i64)
 }
 
 /// A shot's brightness beside a gap: a rectangle's fill, a video's or image's picture at `time`

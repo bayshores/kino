@@ -5,6 +5,8 @@ use crate::BlocksError;
 use crate::formats::RectBox;
 use crate::scene::style::Frame;
 use crate::scene::values::{Fields, Object, object, round, round_to, whole};
+use kino_anim::{EffectParamType, effect_definition};
+use kino_schema::color::hex_rgba;
 use serde_json::{Value, json};
 
 /// How an animation moves through its time.
@@ -153,9 +155,32 @@ pub fn leaving(name: &str, span: Span, easing: Curve, from: Value, to: Value) ->
     moving(name, "out", span, easing, from, to)
 }
 
+/// Stops a test or debug build that gives an effect a setting, or a choice, its catalog entry does
+/// not have. The renderer would leave it out without a word, so the look would not be what the
+/// code says.
+pub(crate) fn assert_effect_has(key: &str, sides: [&Value; 2]) {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let known = effect_definition(key).expect("the effect is in the catalog");
+    for (name, value) in sides.into_iter().filter_map(Value::as_object).flatten() {
+        let Some(setting) = known.param(name) else {
+            panic!("{key} has no setting {name}");
+        };
+        if setting.param_type == EffectParamType::Enum {
+            let listed = |choice: &str| setting.options.iter().any(|(option, _)| option == choice);
+            assert!(
+                value.as_str().is_some_and(listed),
+                "{key} {name} cannot be {value}"
+            );
+        }
+    }
+}
+
 /// An effect (zoom-blur, rgb-shift, sparks, ...); `to` holds its settings, `from` (or null)
 /// the ones it starts at.
 pub fn effect(name: &str, key: &str, span: Span, easing: Curve, from: Value, to: Value) -> Object {
+    assert_effect_has(key, [&from, &to]);
     let mut made = record(name, "effect", span, easing);
     made.put("effect", key);
     if !from.is_null() {
@@ -274,11 +299,10 @@ pub fn frame_share(area: RectBox, frame: Frame) -> f64 {
     (width * height) / (frame.width * frame.height)
 }
 
+/// Red, green and blue from 0 to 255; black when it is no color.
 fn channels(color: &str) -> [f64; 3] {
-    std::array::from_fn(|index| {
-        let part = color.get(1 + index * 2..3 + index * 2).unwrap_or("00");
-        f64::from(u8::from_str_radix(part, 16).unwrap_or(0))
-    })
+    let [r, g, b, _] = hex_rgba(color).unwrap_or_default().map(f64::from);
+    [r, g, b]
 }
 
 /// A color mixed toward another by `amount` (0 keeps the first).
@@ -290,15 +314,7 @@ pub fn mix(color: &str, other: &str, amount: f64) -> String {
 
 /// Relative luminance of a color (0 black to 1 white).
 pub fn luminance(color: &str) -> f64 {
-    let [r, g, b] = channels(color).map(|value| {
-        let share = value / 255.0;
-        if share <= 0.03928 {
-            share / 12.92
-        } else {
-            ((share + 0.055) / 1.055).powf(2.4)
-        }
-    });
-    0.2126 * r + 0.7152 * g + 0.0722 * b
+    kino_geom::paint::hex_luminance(color).unwrap_or(0.0)
 }
 
 /// The contrast ratio of two colors (1 to 21).

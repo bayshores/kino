@@ -426,14 +426,10 @@ pub(crate) fn read_record(data_dir: &Path, id: &str) -> Option<RefRecord> {
 }
 
 pub(crate) fn write_record(data_dir: &Path, record: &RefRecord) -> Result<(), AgentError> {
-    let dir = records_dir(data_dir);
-    fs::create_dir_all(&dir)?;
-    let path = dir.join(format!("{}.json", safe_name(&record.id)));
-    let partial = path.with_extension("json.partial");
+    let path = records_dir(data_dir).join(format!("{}.json", safe_name(&record.id)));
     let bytes = serde_json::to_vec_pretty(record)
         .map_err(|e| AgentError::Internal(format!("reference record: {e}")))?;
-    fs::write(&partial, bytes)?;
-    fs::rename(&partial, &path)?;
+    kino_store::atomic::write_atomic_fast(&path, &bytes, kino_store::atomic::FILE_MODE)?;
     prune_records(data_dir, KEPT_RECORDS);
     Ok(())
 }
@@ -1376,14 +1372,6 @@ pub(crate) async fn study_reference(
     Ok(record)
 }
 
-fn project_of(
-    svc: &AgentService,
-    input: &Value,
-    caller: &CallerContext,
-) -> Result<String, AgentError> {
-    crate::look::resolve_project_id(svc, input, caller)
-}
-
 /// The JSON call text the original prints in its refusals (`library {...}`).
 fn call_text(tool: &str, input: Value) -> String {
     format!("{tool} {input}")
@@ -1517,7 +1505,7 @@ async fn save_one(
             "\"{key}\" is not a reference key: {KEY_HINT}."
         )));
     }
-    let project_id = project_of(svc, input, caller)?;
+    let project_id = crate::call_target::need_project(svc, input, caller)?;
     let entry = svc
         .store()
         .get_project_readonly(&project_id)

@@ -15,6 +15,15 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 - Titles above the black bars show again.
 - Typewriter and wave text presets move again.
 - Effect settings that did nothing now work.
+- Cancel stops only this video's export.
+- A refused export says why.
+- Messages you send while it works are never lost.
+- Notes you write reach your agent right away.
+- Buttons look the same on every screen.
+- Turning off a share link closes open viewers.
+- Put a word on a face: mouth, eyes, above the head.
+- Markers you named stay when you change the song.
+- Short colors like #f80 work everywhere.
 - Your agent asks before it records your screen.
 - Your agent can film a web page by itself.
 

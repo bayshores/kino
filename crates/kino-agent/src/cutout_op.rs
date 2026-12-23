@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 
 use kino_ops::{OperationContext, UploadedMediaRecord, apply_operations, duplicate_layers};
 use kino_render_gpu::ffmpeg_pipe::FRAME_RATE_TAG;
+use kino_schema::color::hex_rgba;
 use kino_schema::{Animation, Document, Layer, VisibilityAnimation};
 use rayon::prelude::*;
 use serde_json::{Map, Value, json};
@@ -527,9 +528,9 @@ fn number_in(obj: &Map<String, Value>, key: &str, low: f64, high: f64) -> Option
         .map(|v| v.as_f64().is_some_and(|n| n >= low && n <= high))
 }
 
+/// `#rgb` or `#rrggbb`: a color with no alpha.
 pub(crate) fn is_hex(value: &str) -> bool {
-    let digits = value.strip_prefix('#').unwrap_or("");
-    (digits.len() == 3 || digits.len() == 6) && digits.chars().all(|c| c.is_ascii_hexdigit())
+    matches!(value.len(), 4 | 7) && hex_rgba(value).is_some()
 }
 
 /// Checks the fields, resolves above and behind, and names
@@ -965,15 +966,10 @@ fn read_frame(from: &mut impl Read, buf: &mut [u8]) -> Result<bool, String> {
     Ok(true)
 }
 
+/// The color's red, green and blue; white when it is no color.
 pub(crate) fn hex_color(value: &str) -> [u8; 3] {
-    let digits = value.trim_start_matches('#');
-    let full: String = if digits.len() == 3 {
-        digits.chars().flat_map(|c| [c, c]).collect()
-    } else {
-        digits.to_string()
-    };
-    let byte = |i: usize| u8::from_str_radix(full.get(i..i + 2).unwrap_or("ff"), 16).unwrap_or(255);
-    [byte(0), byte(2), byte(4)]
+    let [r, g, b, _] = hex_rgba(value).unwrap_or([255; 4]);
+    [r, g, b]
 }
 
 fn ffmpeg() -> Command {

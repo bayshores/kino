@@ -559,7 +559,6 @@ mod tests {
 
     #[tokio::test]
     async fn an_agent_joins_two_layers_with_its_own_program() {
-        let _perf = crate::tests::perf_gate().read().await;
         let dir = std::env::temp_dir().join(format!("kino-cut-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         let svc = AgentService::open(ServiceConfig::new(dir.clone())).expect("svc");

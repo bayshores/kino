@@ -179,30 +179,16 @@ const ENDING_DEVICES: [&str; 6] = [
 
 const REVEAL_GRAMMARS: [&str; 5] = ["words", "letters", "slides", "clip", "whole"];
 
-/// Compute sRGB WCAG 2.1 contrast ratio between two `#RRGGBB` hex colors (`1.0..=21.0`).
+/// Compute sRGB WCAG 2.1 contrast ratio between two hex colors (`1.0..=21.0`). The `#` may be
+/// missing; what is no color counts as middle gray.
 pub(crate) fn wcag_contrast_ratio(hex_a: &str, hex_b: &str) -> f64 {
-    let parse = |hex: &str| -> (u8, u8, u8) {
-        let c = hex.trim().trim_start_matches('#');
-        if c.len() < 6 {
-            return (128, 128, 128);
-        }
-        (
-            u8::from_str_radix(&c[0..2], 16).unwrap_or(128),
-            u8::from_str_radix(&c[2..4], 16).unwrap_or(128),
-            u8::from_str_radix(&c[4..6], 16).unwrap_or(128),
-        )
+    let lum = |hex: &str| {
+        let color = format!("#{}", hex.trim().trim_start_matches('#'));
+        kino_geom::paint::hex_luminance(&color)
+            .or_else(|| kino_geom::paint::hex_luminance("#808080"))
+            .unwrap_or_default()
     };
-    let lin = |ch: u8| -> f64 {
-        let s = f64::from(ch) / 255.0;
-        if s <= 0.04045 {
-            s / 12.92
-        } else {
-            ((s + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    let lum = |(r, g, b): (u8, u8, u8)| 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
-    let la = lum(parse(hex_a));
-    let lb = lum(parse(hex_b));
+    let (la, lb) = (lum(hex_a), lum(hex_b));
     let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
     (hi + 0.05) / (lo + 0.05)
 }
@@ -2169,6 +2155,13 @@ pub(crate) fn deck_finish(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn contrast_reads_three_digit_colors() {
+        assert!((wcag_contrast_ratio("#fff", "#000") - 21.0).abs() < 1e-9);
+        assert_eq!(guaranteed_contrast_fg("#fff"), "#141418");
+        assert_eq!(guaranteed_contrast_fg("#111"), "#F7F6F2");
+    }
 
     #[test]
     fn a_deal_is_the_same_for_the_same_project_and_reroll_and_differs_by_reroll() {

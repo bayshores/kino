@@ -510,8 +510,7 @@ pub enum TextUnitOrder {
 }
 
 /// Shape profile of a range selector.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum RangeShape {
     #[default]
     Square,
@@ -524,8 +523,7 @@ pub enum RangeShape {
 }
 
 /// Combination mode for stacked range selectors.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum RangeMode {
     #[default]
     Add,
@@ -537,8 +535,7 @@ pub enum RangeMode {
 }
 
 /// Static value or `[from, to]` sweep for range selector `start`/`end`/`offset`.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum SweepValue {
     Fixed(f64),
     Sweep([f64; 2]),
@@ -553,34 +550,22 @@ impl SweepValue {
     }
 }
 
-/// Range selector specification for staggered text timing.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Range selector for staggered text timing. It is never read from a file: `kino_anim` reads the
+/// saved `range` value and knows its presets and field names.
+#[derive(Debug, Clone, PartialEq)]
 pub struct TextRangeSelector {
-    #[serde(default)]
     pub shape: RangeShape,
-    #[serde(default)]
     pub start: Option<SweepValue>,
-    #[serde(default)]
     pub end: Option<SweepValue>,
-    #[serde(default)]
     pub offset: Option<SweepValue>,
-    #[serde(default)]
     pub smoothness: Option<f64>,
-    #[serde(default)]
     pub ease_high: Option<f64>,
-    #[serde(default)]
     pub ease_low: Option<f64>,
-    #[serde(default)]
     pub amount: Option<f64>,
-    #[serde(default)]
     pub order: TextUnitOrder,
-    #[serde(default)]
     pub seed: Option<u64>,
-    #[serde(default)]
     pub mode: RangeMode,
-    #[serde(default)]
     pub wiggles: Option<f64>,
-    #[serde(default)]
     pub correlation: Option<f64>,
 }
 

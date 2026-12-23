@@ -54,7 +54,6 @@ const STREAM_LANES: [f32; 5] = [0.16, 0.33, 0.50, 0.67, 0.84];
 #[derive(Clone, Copy)]
 struct TablePalette {
     dark: bool,
-    surface: Hsla,
     slip_bg: Hsla,
     ink: Hsla,
     dim: Hsla,
@@ -68,7 +67,6 @@ impl TablePalette {
         if theme.mode == ThemeMode::Dark {
             Self {
                 dark: true,
-                surface: hex(0x06080b),
                 slip_bg: hex(0x0c1117).opacity(0.86),
                 ink: hex(0xf3f4f6),
                 dim: hex(0x98a4b8),
@@ -79,7 +77,6 @@ impl TablePalette {
         } else {
             Self {
                 dark: false,
-                surface: hex(0xebeef0),
                 slip_bg: hex(0xf8fafc).opacity(0.88),
                 ink: hex(0x12161f),
                 dim: hex(0x525b68),
@@ -1182,7 +1179,6 @@ fn render_crafting_stage(
     div()
         .size_full()
         .relative()
-        .when(!crate::theme::matte_look(), |d| d.bg(pal.surface))
         .overflow_hidden()
         .child(div().absolute().inset_0().child(breathing_fill(
             "desk-focal-breath".into(),
@@ -1314,7 +1310,6 @@ fn render_focal_canvas(
     div()
         .size_full()
         .relative()
-        .when(!crate::theme::matte_look(), |d| d.bg(pal.surface))
         .overflow_hidden()
         .child(div().absolute().inset_0().child(breathing_fill(
             "desk-focal-breath".into(),

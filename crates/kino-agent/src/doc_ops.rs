@@ -5,13 +5,6 @@ use kino_schema::{Document, Layer, LayerType, Scene};
 use kino_text::{FontRegistry, FontStyle};
 use serde_json::{Value, json};
 
-/// The ops this module expands.
-pub const DOC_OP_TYPES: &[&str] = &["set_font", "pick_variant"];
-
-pub fn is_doc_op(op_type: &str) -> bool {
-    DOC_OP_TYPES.contains(&op_type)
-}
-
 /// Engine ops and the notes for the receipt.
 #[derive(Debug, Clone, Default)]
 pub struct DocExpansion {
