@@ -361,12 +361,10 @@ pub struct KinoWorkspaceView {
     /// Draws the stage's frames (see `stage_frames`); `None` without an engine behind the window.
     painter: Option<StagePainter>,
     frame_task: Option<Task<()>>,
-    /// Pictures no longer shown, given back to the graphics chip with the next frame.
-    retired_images: Vec<Arc<RenderImage>>,
     /// The soft light behind everything (see `shell_light.rs`).
     light: crate::light_field::LightField,
     /// Keeps the mood and the agent's controls steady between two steps of an agent.
-    mood_hold: crate::light_field::MoodHold,
+    mood_hold: crate::situation::MoodHold,
     mood_task: Option<Task<()>>,
     last_worked: Option<std::time::Instant>,
     /// The word playing over the stage, and the ones that played.
@@ -630,7 +628,6 @@ impl KinoWorkspaceView {
             document_count: 0,
             painter: None,
             frame_task: None,
-            retired_images: Vec::new(),
             light: crate::light_field::LightField::new(),
             mood_hold: Default::default(),
             mood_task: None,
@@ -789,7 +786,6 @@ impl KinoWorkspaceView {
 
     /// Snapshot runs only: the stage's picture (`None` takes it away).
     pub(crate) fn show_stage_image(&mut self, image: Option<Arc<RenderImage>>) {
-        self.retired_images.extend(self.shown.picture.take());
         self.shown.picture = image;
     }
 
@@ -1667,7 +1663,7 @@ impl KinoWorkspaceView {
         self.frame_task = Some(cx.spawn(async move |weak, cx| {
             while let Some(frame) = frames.recv().await {
                 let alive = weak.update(cx, |this, cx| {
-                    this.take_stage_frame(frame, cx);
+                    this.take_stage_frame(frame);
                     cx.notify();
                 });
                 if alive.is_err() {
@@ -1677,18 +1673,13 @@ impl KinoWorkspaceView {
         }));
     }
 
-    fn take_stage_frame(&mut self, frame: StageFrame, cx: &mut Context<Self>) {
+    fn take_stage_frame(&mut self, frame: StageFrame) {
         match frame {
             StageFrame::Drawn { image, project_id } => {
                 let shown = self.shown.document.as_ref().map(|doc| doc.id.as_str());
                 if shown == Some(project_id.as_str()) && !self.choice_on_stage() {
                     self.film_is_back();
-                    self.retired_images
-                        .extend(self.shown.picture.replace(image));
-                }
-                // Each picture takes graphics memory until it is given back.
-                for old in self.retired_images.drain(..) {
-                    cx.drop_image(old, None);
+                    self.shown.picture = Some(image);
                 }
             }
             StageFrame::ShotPictureKept => {}
@@ -1717,8 +1708,6 @@ impl KinoWorkspaceView {
                 last_ask: old.last_ask,
                 ..ShownVideo::default()
             };
-        } else {
-            self.retired_images.extend(old.picture);
         }
     }
 
@@ -1733,7 +1722,7 @@ impl KinoWorkspaceView {
             .as_ref()
             .is_none_or(|old| old.id != doc.id)
         {
-            self.retired_images.extend(self.shown.picture.take());
+            self.shown.picture = None;
         }
         self.shown.document = Some(Arc::new(doc));
         self.document_count += 1;
@@ -7060,7 +7049,7 @@ impl KinoWorkspaceView {
     /// Keeps the small pictures of the open video's shots (`shot_pictures`) up to date. They are
     /// made in the background only while the window is in front, playback stands still and the
     /// stage has drawn its own first frame.
-    fn request_shot_pictures(&mut self, cx: &mut Context<Self>) {
+    fn request_shot_pictures(&mut self) {
         let Some(document) = self.shown.document.clone() else {
             return;
         };
@@ -7069,19 +7058,15 @@ impl KinoWorkspaceView {
             && self.video_on_screen()
             && self.shown.picture.is_some();
         let timeline_shown = self.state.timeline_open && self.state.timeline_ready();
-        let (job, released) = crate::shot_pictures::with_pictures(|pictures| {
-            let job = pictures.plan(
+        let job = crate::shot_pictures::with_pictures(|pictures| {
+            pictures.plan(
                 &document,
                 self.state.active_scene_index,
                 self.state.playhead_secs,
                 may_make && self.live_bridge.is_some(),
                 timeline_shown,
-            );
-            (job, pictures.take_released())
+            )
         });
-        for image in released {
-            cx.drop_image(image, None);
-        }
         if let (Some(desk), Some(bridge)) = (job, &self.live_bridge) {
             bridge.request_shot_pictures(document, desk);
         }
@@ -7245,7 +7230,7 @@ impl Render for KinoWorkspaceView {
         self.refresh_desk_sounds();
         self.refresh_sound_waves();
         self.request_sound_peaks();
-        self.request_shot_pictures(cx);
+        self.request_shot_pictures();
         self.focus_lost.get_or_insert_with(|| {
             cx.on_focus_lost(window, |view, window, cx| {
                 window.focus(&view.focus_handle, cx);

@@ -66,8 +66,7 @@ impl KinoWorkspaceView {
             let letters: Vec<char> = decision
                 .map(|decision| decision.options.iter().map(|o| o.letter).collect())
                 .unwrap_or_default();
-            self.retired_images
-                .extend(self.choices.pictures.drain(..).flatten().flatten());
+            self.choices.pictures.clear();
             if let (Some(round), Some(bridge)) = (&round, &self.live_bridge) {
                 let folder = kino_agent::try_clips::clips_dir(
                     &bridge.service().config().data_dir,
@@ -120,9 +119,8 @@ impl KinoWorkspaceView {
         self.choices.shown.sample(window, reduce_motion);
         if let Some((_, share)) = &mut self.choices.leaving
             && share.sample(window, reduce_motion) <= 0.004
-            && let Some((old, _)) = self.choices.leaving.take()
         {
-            self.retired_images.push(old);
+            self.choices.leaving = None;
         }
     }
 
@@ -159,7 +157,6 @@ impl KinoWorkspaceView {
             } => {
                 let watched = self.state.decision.as_ref().map(|d| d.watched_index);
                 if watched != Some(index) || !self.state.picks_on_film() {
-                    // Never shown, so it holds no graphics memory.
                     return;
                 }
                 if first {
@@ -178,9 +175,7 @@ impl KinoWorkspaceView {
         };
         let mut share = SoftValue::fade(1.0, DISSOLVE);
         share.set(0.0, now());
-        if let Some((older, _)) = self.choices.leaving.replace((old, share)) {
-            self.retired_images.push(older);
-        }
+        self.choices.leaving = Some((old, share));
     }
 
     /// The film's own frame was drawn; it takes the big picture back from a choice.
@@ -231,5 +226,42 @@ impl KinoWorkspaceView {
             crate::stage_choices::choices(&parts, &theme, (w, h), t, &handler)
         })
         .durations(MotionSpec::REVEAL, MotionSpec::LEAVE)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::AppScreen;
+    use crate::theme::BundledFonts;
+
+    /// A choice plays many large pictures while the film's own frame is not drawn: only the ones
+    /// on screen may stay in memory.
+    #[gpui::test]
+    fn a_choice_that_plays_holds_only_the_pictures_on_screen(cx: &mut gpui::TestAppContext) {
+        cx.update(super::super::register_workspace_keybindings);
+        let mut state = crate::fixtures::fixture("pick").expect("fixture");
+        state.settings.reduce_motion = true;
+        assert!(state.screen == AppScreen::YourVideo && state.picks_on_film());
+        let index = state.decision.as_ref().expect("a choice").watched_index;
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            KinoWorkspaceView::with_exact_state(state, BundledFonts::default(), None, cx)
+        });
+        let mut made = Vec::new();
+        for frame in 0..30 {
+            let image = crate::shell::rgba_to_render_image(2, 2, &[frame; 16]).expect("a picture");
+            made.push(Arc::downgrade(&image));
+            view.update(cx, |view, cx| {
+                view.take_choice_frame(ChoiceFrame::Large {
+                    index,
+                    first: frame == 0,
+                    image,
+                });
+                cx.notify();
+            });
+            cx.run_until_parked();
+        }
+        let held = made.iter().filter(|image| image.strong_count() > 0).count();
+        assert!(held <= 2, "{held} of 30 pictures are still in memory");
     }
 }

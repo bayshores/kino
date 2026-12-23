@@ -129,9 +129,9 @@ fn light_pixels(key: u32) -> Vec<u8> {
 }
 
 /// The light picture for `color`, built the first time and kept.
-fn light_picture(color: Hsla, window: &mut Window, cx: &mut App) -> Option<Arc<RenderImage>> {
+fn light_picture(color: Hsla) -> Option<Arc<RenderImage>> {
     let key = light_key(color);
-    let (picture, dropped) = LIGHTS.with(|lights| {
+    LIGHTS.with(|lights| {
         let mut lights = lights.borrow_mut();
         let entry = match lights.iter().position(|(k, _)| *k == key) {
             Some(at) => lights.remove(at),
@@ -143,15 +143,13 @@ fn light_picture(color: Hsla, window: &mut Window, cx: &mut App) -> Option<Arc<R
                 )
             }
         };
-        let dropped = (lights.len() >= LIGHTS_MAX).then(|| lights.remove(0).1);
+        if lights.len() >= LIGHTS_MAX {
+            lights.remove(0);
+        }
         let picture = entry.1.clone();
         lights.push(entry);
-        Some((picture, dropped))
-    })?;
-    if let Some(old) = dropped {
-        cx.drop_image(old, Some(window));
-    }
-    Some(picture)
+        Some(picture)
+    })
 }
 
 /// A soft round tone that is solid in the middle and gone at the edges of the box it fills. It
@@ -159,8 +157,8 @@ fn light_picture(color: Hsla, window: &mut Window, cx: &mut App) -> Option<Arc<R
 pub(crate) fn soft_shade(color: Hsla, strength: f32) -> impl IntoElement + use<> {
     canvas(
         |_, _, _| (),
-        move |bounds, (), window, cx| {
-            if let Some(shade) = light_picture(color, window, cx) {
+        move |bounds, (), window, _| {
+            if let Some(shade) = light_picture(color) {
                 // Its outermost pixels mix with whatever picture lies next to it in memory, which
                 // shows as a thin line: they are left out.
                 let texel = bounds.size.width.max(bounds.size.height) / LIGHT_SIDE as f32;
@@ -381,10 +379,10 @@ fn glass(
         .child(
             canvas(
                 |_, _, _| (),
-                move |bounds, (), window, cx| {
+                move |bounds, (), window, _| {
                     place.set(bounds);
                     let mut passing = passing.borrow_mut();
-                    crate::lens::paint(&look, bounds, radius, moving, &mut passing, window, cx);
+                    crate::lens::paint(&look, bounds, radius, moving, &mut passing, window);
                 },
             )
             .absolute()
@@ -411,7 +409,7 @@ fn lit(
     let (state, frame) = step_light(rest, glow, LIGHT_HOME, window, cx);
     let place = state.read(cx).bounds.clone();
     let picture = (frame.strength > 0.004)
-        .then(|| light_picture(frame.color, window, cx))
+        .then(|| light_picture(frame.color))
         .flatten();
     let middle = frame.middle;
     let fill = div().absolute().inset(px(-RING));

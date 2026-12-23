@@ -13,15 +13,15 @@ use crate::cinema::{ButtonSize, button};
 use crate::components::{OpticalMaterial, badge_chip, optical_surface_backdrop};
 use crate::input::render_editable_multiline;
 use crate::lettering::{Ink, Word};
-use crate::light_field::{Mood, shown_mood};
 use crate::live_bridge::{NoteActionKind, without_addresses};
 use crate::motion::presence_keep_h;
 use crate::reach::Reach;
+use crate::situation::{Mood, Situation, Work, just_saved, shown_mood, situation_of};
 use crate::slash_menu::{NOTE_BOX_PLACE, SlashView, render_slash_menu};
 use crate::state::{
     ActivityTurn, AppState, ChatMessage, DrawerTab, FoundRef, InspectedFrame, MaterialNeed,
-    NeedsItem, NoteRow, NoteStatus, OverlayState, StageMode, StoppedEdit, StudyingView,
-    ToolCallItem, WorkStep, approval_mode_name, format_moment, format_short_time,
+    NeedsItem, NoteRow, NoteStatus, OverlayState, StoppedEdit, StudyingView, ToolCallItem,
+    WorkStep, approval_mode_name, format_moment, format_short_time,
 };
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hex, hexa};
 use crate::tool_browser::{BrowserView, render_tool_browser, render_tool_chips};
@@ -480,10 +480,8 @@ fn panel_state(state: &AppState) -> Option<PanelState> {
     if let Some(line) = status_line(state) {
         return Some(PanelState::Words(line));
     }
-    let busy = matches!(state.stage_mode, StageMode::Decision(_))
-        || state.asks_in_panel()
-        || film_has_stage(state)
-        || crate::panel_problem::problem_of(state).is_some();
+    // A question or a problem says it already.
+    let busy = situation_of(state) != Situation::Ready;
     let left = state.open_check_count().filter(|left| *left > 0 && !busy);
     left.map(PanelState::Fixes)
 }
@@ -494,12 +492,6 @@ fn saves_on_stage(state: &AppState) -> bool {
     render.is_some_and(|render| render.takes_stage) && state.stage_shows_video()
 }
 
-/// Whether the film was just saved and shows over the whole window: the panel on its way out
-/// keeps the words it had.
-fn just_saved(state: &AppState) -> bool {
-    state.render_done.is_some() && state.voice.active_render.is_none() && state.stage_shows_video()
-}
-
 /// The film that is being saved, or was just saved, has the stage and its words.
 pub(crate) fn film_has_stage(state: &AppState) -> bool {
     saves_on_stage(state) || just_saved(state)
@@ -507,12 +499,6 @@ pub(crate) fn film_has_stage(state: &AppState) -> bool {
 
 /// The state in words, or `None` at rest and while a question or a problem says it.
 fn status_line(state: &AppState) -> Option<StatusLine> {
-    if matches!(state.stage_mode, StageMode::Decision(_)) || state.asks_in_panel() {
-        return None;
-    }
-    if crate::panel_problem::problem_of(state).is_some() {
-        return None;
-    }
     let place = plan_place(state);
     let plain = |words: &str| StatusLine {
         words: words.to_string(),
@@ -520,60 +506,47 @@ fn status_line(state: &AppState) -> Option<StatusLine> {
         opens_plan: place.is_some(),
         ..StatusLine::default()
     };
-    if state.held {
-        return Some(plain("Paused"));
-    }
-    if saves_on_stage(state) || just_saved(state) {
-        // The words under the film say how far it is.
-        return Some(StatusLine {
-            words: "You can keep editing while it saves.".to_string(),
-            wraps: true,
-            ..StatusLine::default()
-        });
-    }
-    if let Some(render) = &state.voice.active_render {
-        return Some(StatusLine {
-            words: format!("Saving {}", render.format_label),
-            far: Some(format!("{}%", render.progress_pct.min(100))),
-            facts: Some("You can keep editing while it saves.".to_string()),
-            ..StatusLine::default()
-        });
-    }
-    let team = crate::panel_team::team_size(state);
-    if team > 1 {
-        return Some(StatusLine {
-            words: format!("{team} agents working"),
-            ..StatusLine::default()
-        });
-    }
-    if agent_can_pause(state) {
+    let works = || {
         let mut line = plain(&live_header_phase(state));
         if line.far.is_none() {
             line.far = format_live_elapsed(state.voice.work_started_at_ms);
         }
-        return Some(line);
-    }
-    if state
-        .plan_progress
-        .as_ref()
-        .is_some_and(|plan| plan.total > 0 && plan.awaiting_approval)
-    {
-        return Some(plain("The plan is ready to read"));
-    }
-    if state.needs_items.iter().any(|n| !n.elsewhere)
-        || state.notes_view.needs.iter().any(|n| n.answered.is_none())
-    {
-        return Some(plain("The agent needs something"));
-    }
-    match crate::panel_problem::failed_agents(state) {
-        0 => {}
-        1 => return Some(plain("1 agent did not finish")),
-        n => return Some(plain(&format!("{n} agents did not finish"))),
-    }
-    if state.video_empty() {
-        return Some(plain("Nothing in this video yet"));
-    }
-    None
+        line
+    };
+    let while_it_saves = "You can keep editing while it saves.".to_string();
+    Some(match situation_of(state) {
+        Situation::Asks(_) | Situation::Problem => return None,
+        Situation::Paused => plain("Paused"),
+        // The words under the film say how far it is, and the panel on its way out keeps the
+        // words it had.
+        Situation::Saving | Situation::Saved if film_has_stage(state) => StatusLine {
+            words: while_it_saves,
+            wraps: true,
+            ..StatusLine::default()
+        },
+        Situation::Saving | Situation::Saved => {
+            let render = state.voice.active_render.as_ref()?;
+            StatusLine {
+                words: format!("Saving {}", render.format_label),
+                far: Some(format!("{}%", render.progress_pct.min(100))),
+                facts: Some(while_it_saves),
+                ..StatusLine::default()
+            }
+        }
+        Situation::PlanReady => plain("The plan is ready to read"),
+        Situation::NeedsSomething => plain("The agent needs something"),
+        Situation::Working(Work::Team(team)) => StatusLine {
+            words: format!("{team} agents working"),
+            ..StatusLine::default()
+        },
+        Situation::Working(_) => works(),
+        // Between two steps of an agent the line stays.
+        _ if state.just_worked => works(),
+        Situation::TeamFailed(1) => plain("1 agent did not finish"),
+        Situation::TeamFailed(failed) => plain(&format!("{failed} agents did not finish")),
+        Situation::Empty => plain("Nothing in this video yet"),
+        Situation::Ready => return None,
+    })
 }
 
 thread_local! {
@@ -4250,6 +4223,94 @@ pub(crate) fn set_chat_notes_only(state: &mut AppState, notes_only: bool) {
 #[cfg(test)]
 mod status_and_edits_tests {
     use super::*;
+
+    /// The light, the big word and the state line say the same thing when two things are true at
+    /// once.
+    #[test]
+    fn the_light_and_the_state_line_agree_on_what_goes_on() {
+        use crate::situation::mood_of;
+        use crate::state::{ActiveRender, CrewMember, PlanProgress, RenderFailedCard};
+        type Case = (&'static str, Mood, Option<&'static str>, fn(&mut AppState));
+        fn failed(s: &mut AppState, project: &str) {
+            s.status_flash = Some("Render failed: disk full".into());
+            s.render_failed = Some(RenderFailedCard::new(project, "disk full"));
+        }
+        fn two_agents(s: &mut AppState) {
+            let agent = |id: &str| CrewMember {
+                id: id.into(),
+                working: true,
+                ..CrewMember::default()
+            };
+            s.crew = vec![agent("a"), agent("b")];
+        }
+        let cases: [Case; 6] = [
+            (
+                "one of two resting agents is paused",
+                Mood::Done,
+                None,
+                |s| {
+                    two_agents(s);
+                    s.crew.iter_mut().for_each(|agent| agent.working = false);
+                    s.crew[0].held = true;
+                },
+            ),
+            (
+                "two agents that joined the video",
+                Mood::Team,
+                Some("2 agents working"),
+                two_agents,
+            ),
+            (
+                "a plan to read while they wait for it",
+                Mood::Wait,
+                Some("The plan is ready to read"),
+                |s| {
+                    two_agents(s);
+                    s.plan_progress = Some(PlanProgress {
+                        total: 3,
+                        awaiting_approval: true,
+                        ..PlanProgress::default()
+                    });
+                },
+            ),
+            ("this film did not save", Mood::Stop, None, |s| {
+                let id = s.project.id.clone();
+                failed(s, &id);
+            }),
+            ("another film did not save", Mood::Done, None, |s| {
+                failed(s, "another");
+            }),
+            (
+                "saved again after that",
+                Mood::Save,
+                Some("Saving MP4"),
+                |s| {
+                    let id = s.project.id.clone();
+                    failed(s, &id);
+                    s.voice.active_render = Some(ActiveRender {
+                        format_label: "MP4".into(),
+                        ..ActiveRender::default()
+                    });
+                },
+            ),
+        ];
+        for (name, mood, words, change) in cases {
+            let mut state = AppState::demo_populated();
+            state.needs_items.clear();
+            state.crew.clear();
+            state.video = crate::state::OpenVideo {
+                playing: false,
+                voice: Default::default(),
+                live_steps: Vec::new(),
+                notes_view: Default::default(),
+                plan_progress: None,
+                ..state.video
+            };
+            change(&mut state);
+            let line = status_line(&state).map(|line| line.words);
+            assert_eq!((mood_of(&state), line.as_deref()), (mood, words), "{name}");
+        }
+    }
 
     #[test]
     fn live_header_phase_prefers_work_phase_over_working_fallback() {

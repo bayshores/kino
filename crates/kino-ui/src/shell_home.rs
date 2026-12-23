@@ -160,7 +160,7 @@ impl KinoWorkspaceView {
 
         let ambient = self.current_ambient_surface();
         let veil = (ambient.is_some() && theme.mode.is_dark())
-            .then(|| self.light.veil(line, reduce_motion, window, cx));
+            .then(|| self.light.veil(line, reduce_motion));
         let parts = HomeParts {
             ambient,
             veil,

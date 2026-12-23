@@ -1714,10 +1714,10 @@ pub struct AppState {
     pub approval_mode: kino_schema::ApprovalMode,
     pub recording: bool,
     pub chat_notes_only: bool,
-    /// The mood on screen, which waits out short changes (`light_field::MoodHold`). `None` = the
+    /// The mood on screen, which waits out short changes (`situation::MoodHold`). `None` = the
     /// one the rest of the state says.
     #[serde(skip)]
-    pub shown_mood: Option<crate::light_field::Mood>,
+    pub shown_mood: Option<crate::situation::Mood>,
     /// An agent worked a moment ago: Pause and Stop stay through the gaps between its steps.
     #[serde(skip)]
     pub just_worked: bool,

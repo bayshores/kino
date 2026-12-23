@@ -47,6 +47,7 @@ mod settings_panels;
 mod settings_tiles;
 pub mod shell;
 pub mod shot_pictures;
+pub mod situation;
 pub mod slash_menu;
 pub mod sound_waves;
 mod stage;
