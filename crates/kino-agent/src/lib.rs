@@ -11961,20 +11961,26 @@ done
             again.text
         );
 
-        // The faces of the footage measure count too, as they do for place {on}.
+        // The faces of the footage measure count too, as they do for place {on}; a measure made
+        // without the face finder has samples and no faces.
         std::fs::write(ws.dir.join("media/ab12cd34.mp4"), b"not-a-real-mp4").expect("clip");
-        let measured = json!({ "version": 2, "duration": 1, "samples": [{ "t": 0.5, "faces": [[0.1, 0.2, 0.2, 0.4]] }] });
         let file = svc.media().media_path("ab12cd34.mp4");
-        crate::audio_measure::keep(&file, ".footage-v2", &measured);
-        let moved = json!({ "op": "update_layer", "layer": "Clip", "properties": { "x": 7 } });
-        let again = json!({ "op": "frame_shot", "layer": "Clip" });
-        let ops = json!({ "project": pid, "ops": [moved, again] });
-        let on_faces = Box::pin(edit_call(&svc, ops)).await;
-        assert!(
-            on_faces.ok && !on_faces.text.contains("no faces measured"),
-            "{}",
-            on_faces.text
-        );
+        for (sample, none_measured) in [
+            (json!({ "t": 0.5, "luma": 0.4, "change": 0 }), true),
+            (json!({ "t": 0.5, "faces": [[0.1, 0.2, 0.2, 0.4]] }), false),
+        ] {
+            let measured = json!({ "version": 2, "duration": 1, "samples": [sample] });
+            crate::audio_measure::keep(&file, ".footage-v2", &measured);
+            let moved = json!({ "op": "update_layer", "layer": "Clip", "properties": { "x": 7 } });
+            let again = json!({ "op": "frame_shot", "layer": "Clip" });
+            let ops = json!({ "project": pid, "ops": [moved, again] });
+            let framed = Box::pin(edit_call(&svc, ops)).await;
+            assert!(
+                framed.ok && framed.text.contains("no faces measured") == none_measured,
+                "{measured}: {}",
+                framed.text
+            );
+        }
     }
 
     #[tokio::test]

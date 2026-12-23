@@ -115,7 +115,6 @@ screen, F2). Each one gets its own name, a task, what it may do (`all`, or
   wait for the answer. `{crew:"stopped"}`: end your turn now.
 
 ```json
-{"tool":"notes","action":"helper","text":"look at the title and say what to change","may":"look"}
 {"tool":"notes","action":"release"}
 ```
 

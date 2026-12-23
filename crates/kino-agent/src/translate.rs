@@ -1101,10 +1101,11 @@ fn kind_as_effect(effect: &str, obj: &Map<String, Value>) -> Option<(&'static st
 }
 
 /// The ops that carry animations or text effects, whose `range` times the letters.
+/// `apply_text_effect` is not one: it names a saved effect and takes no `range`.
 const ANIMATING_OPS: [&str; 6] = [
     "add_animation",
     "update_animation",
-    "apply_text_effect",
+    "update_animations",
     "add_layer",
     "update_layer",
     "update_layers",
@@ -1150,6 +1151,8 @@ fn unknown_range_error(
     let word = own.or_else(|| sent.find_map(unknown_range_inside))?;
     let names = kino_anim::RANGE_PRESETS.map(String::from);
     let near = closest(word, &names, 1);
+    // A fix takes the place of the whole `range`: of a list or an object it would drop the rest.
+    let one_word = own.is_some() && obj.get("range").is_some_and(Value::is_string);
     Some(TranslationError {
         index,
         op_type: Some(op_type.to_string()),
@@ -1159,7 +1162,7 @@ fn unknown_range_error(
         ),
         fix_hint: None,
         suggested_fix: (near.first())
-            .filter(|_| own.is_some())
+            .filter(|_| one_word)
             .map(|name| json!({ "range": name })),
         suggestions: near,
         example: None,
@@ -3088,6 +3091,10 @@ mod tests {
             kino_schema::LayerType::Text,
             "l1",
         ));
+        let fade = json!({ "kind": "in", "id": "a1", "name": "Fade", "start": 0, "duration": 1,
+            "easing": "linear", "from": { "opacity": 0 }, "to": { "opacity": 1 } });
+        let fade = serde_json::from_value(fade).expect("animation");
+        scene.layers[0].animations.push(fade);
         doc.scenes.push(scene);
         let codes = crate::refs::assign_codes(&Default::default(), &doc, &Default::default());
         let sent = |op: Value| {
@@ -3102,13 +3109,21 @@ mod tests {
             errors[0].suggested_fix,
             Some(json!({ "range": "typewriter" }))
         );
+        // A fix would take the place of the whole range, so only a range of one word gets one.
         for op in [
             with(json!([{ "preset": "centre-out" }, "wave"])),
+            with(json!({ "preset": "centre-out", "smoothness": 0.2 })),
+            json!({ "op": "update_animation", "animation": "a1", "range": "centre-out" }),
+            json!({ "op": "update_animations", "animationIds": ["a1"],
+                "properties": { "range": "centre-out" } }),
+            json!({ "op": "update_animations", "animationIds": ["a1"],
+                "patch": { "range": "centre-out" } }),
             json!({ "op": "add_layer", "layerType": "text", "text": "Hi",
                 "animations": [{ "preset": "preset-fade", "range": "center_out" }] }),
         ] {
             let errors = sent(op).expect_err("no such preset");
             assert_eq!(errors[0].suggestions[0], "center-out", "{errors:?}");
+            assert_eq!(errors[0].suggested_fix, None, "{errors:?}");
         }
         for name in kino_anim::RANGE_PRESETS {
             assert!(kino_anim::has_text_range(Some(&json!(name))), "{name}");

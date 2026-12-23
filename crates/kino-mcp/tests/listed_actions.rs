@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use kino_mcp::{JsonNode, default_agent_tools, validate_tool_input};
-use serde_json::json;
+use serde_json::{Value, json};
 
 /// Where the code reads a listed field: the tool, the field, the file in kino-agent, and the text
 /// the reading starts and ends at. A field may be read in two places.
@@ -24,6 +24,7 @@ const READS: &[(&str, &str, &str, &str, &str)] = &[
     ("library", "kind", "inspire_sounds.rs", "const KINDS", "];"),
     ("library", "kind", "model_finder.rs", "input[\"kind\"].as_str()", "\n}\n"),
     ("history", "action", "history.rs", "match action.as_str()", "other =>"),
+    ("notes", "action", "notes.rs", "// Global dashboard hold actions", "// Blind comparison"),
     ("notes", "action", "notes.rs", "match raw_action.as_str()", "other =>"),
     ("project", "action", "project.rs", "match raw_action.as_str()", "other =>"),
     ("project", "role", "project.rs", "let role = match role_name", "_ =>"),
@@ -34,8 +35,9 @@ const READS: &[(&str, &str, &str, &str, &str)] = &[
 const LEFT_OUT: &[(&str, &str, &str, &[&str])] = &[
     ("notes", "action", "the person's side: the app and the kino command send these", &[
         "approve_plan", "reopen", "always", "stopped", "dismiss", "delete", "pin", "unpin",
-        "approve", "clear_stop", "board", "pick", "inbox", "ack", "summary", "reactions",
+        "hold", "unhold", "approve", "reject", "clear_stop", "board", "pick", "inbox", "ack", "summary", "reactions",
     ]),
+    ("notes", "action", "refused: this kino starts no helper agents", &["helper"]),
     ("history", "action", "the kino command's; an agent restores a revision", &["redo", "diff"]),
     ("project", "action", "an edit (rename_project) and render do these", &["rename", "export"]),
     ("look", "mode", "the kino command's pictures", &[
@@ -45,6 +47,62 @@ const LEFT_OUT: &[(&str, &str, &str, &[&str])] = &[
     ("library", "topic", "the kino command's lists; search finds what is in them", &[
         "looks", "recipes", "transitions", "pieces", "templates", "stage_themes", "stickers", "luts",
     ]),
+];
+
+/// Other words for a word above: the code takes both in one line. An agent sends the listed one.
+#[rustfmt::skip]
+const SAME_AS: &[(&str, &str, &str, &[&str])] = &[
+    ("look", "mode", "sheet", &["contact"]),
+    ("look", "mode", "frame", &["still"]),
+    ("look", "mode", "zoom", &["crop"]),
+    ("look", "mode", "compare", &["diff"]),
+    ("look", "mode", "board", &["storyboard"]),
+    ("look", "mode", "safe", &["safe_area"]),
+    ("look", "mode", "alpha", &["matte"]),
+    ("look", "mode", "bounds", &["boxes"]),
+    ("look", "mode", "palette", &["colors"]),
+    ("look", "mode", "audio", &["waveform"]),
+    ("look", "mode", "shots", &["cuts"]),
+    ("look", "mode", "poster", &["thumb"]),
+    ("look", "mode", "video", &["watch"]),
+    ("render", "action", "start", &["render"]),
+    ("render", "action", "queue", &["list"]),
+    ("render", "action", "cancel", &["stop"]),
+    ("render", "quality", "final", &["high"]),
+    ("render", "format", "mov", &["prores"]),
+    ("render", "format", "png_zip", &["zip"]),
+    ("render", "format", "lottie", &["json"]),
+    ("render", "format", "jpeg", &["jpg"]),
+    ("library", "topic", "topics", &["index", "summary"]),
+    ("library", "topic", "op", &["ops", "operation", "operations"]),
+    ("library", "topic", "rules", &["rule", "quality"]),
+    ("library", "topic", "guide", &["guides", "help"]),
+    ("library", "topic", "easings", &["easing"]),
+    ("library", "topic", "presets", &["preset"]),
+    ("library", "topic", "fonts", &["font"]),
+    ("library", "topic", "sounds", &["sound", "sound_effects", "sfx"]),
+    ("library", "topic", "soundtrack", &["soundtracks"]),
+    ("library", "topic", "effects", &["effect"]),
+    ("library", "topic", "text_effects", &["text_effect"]),
+    ("library", "topic", "blocks", &["block"]),
+    ("library", "topic", "moves", &["move"]),
+    ("library", "topic", "techniques", &["technique", "deck"]),
+    ("library", "topic", "formats", &["format"]),
+    ("library", "topic", "looks", &["look"]),
+    ("library", "topic", "recipes", &["recipe"]),
+    ("library", "topic", "transitions", &["transition"]),
+    ("library", "topic", "pieces", &["piece"]),
+    ("library", "topic", "templates", &["template"]),
+    ("library", "topic", "stage_themes", &["stage_theme", "stages", "themes"]),
+    ("library", "topic", "stickers", &["sticker", "doodles"]),
+    ("library", "topic", "luts", &["lut"]),
+    ("library", "kind", "model", &["models", "3d"]),
+    ("history", "action", "revert", &["undo"]),
+    ("notes", "action", "list", &["get"]),
+    ("notes", "action", "set_plan", &["plan", "plan_done"]),
+    ("notes", "action", "checkpoint", &["stop"]),
+    ("project", "action", "create", &["new"]),
+    ("project", "action", "archive", &["delete", "trash"]),
 ];
 
 fn agent_source() -> PathBuf {
@@ -76,9 +134,9 @@ fn listed_fields() -> Vec<(String, String, Vec<String>)> {
     found
 }
 
-/// The words the code takes for a field, in groups that mean the same (one match arm).
+/// The words the code takes for a field, by the line that has them (one match arm).
 fn taken(tool: &str, field: &str) -> Vec<BTreeSet<String>> {
-    let mut groups: Vec<BTreeSet<String>> = Vec::new();
+    let mut lines = Vec::new();
     for (_, _, file, from, to) in (READS.iter()).filter(|read| (read.0, read.1) == (tool, field)) {
         let text = std::fs::read_to_string(agent_source().join(file)).expect("source");
         let (_, code) = text
@@ -92,47 +150,47 @@ fn taken(tool: &str, field: &str) -> Vec<BTreeSet<String>> {
         let is_match = code.contains("=>");
         for line in code.lines().filter(|line| !is_match || is_arm(line)) {
             let words = line.split('"').skip(1).step_by(2).filter(|w| !w.is_empty());
-            let mut group: BTreeSet<String> = words.map(|w| w.replace('-', "_")).collect();
-            for at in (0..groups.len()).rev() {
-                if !groups[at].is_disjoint(&group) {
-                    group.append(&mut groups.remove(at));
-                }
-            }
-            if !group.is_empty() {
-                groups.push(group);
-            }
+            lines.push(words.map(|w| w.replace('-', "_")).collect());
         }
     }
-    groups
+    lines
 }
 
 #[test]
 fn every_listed_word_is_taken_and_every_word_taken_is_listed_or_left_out_on_purpose() {
     let mut wrong = Vec::new();
     for (tool, field, listed) in listed_fields() {
-        let groups = taken(&tool, &field);
+        let lines = taken(&tool, &field);
+        let taken: BTreeSet<&str> = lines.iter().flatten().map(String::as_str).collect();
         assert!(
-            !groups.is_empty(),
+            !taken.is_empty(),
             "say in READS where {tool} {field} is read"
         );
-        let listed: BTreeSet<String> = listed.iter().map(|w| w.replace('-', "_")).collect();
-        let left: BTreeSet<String> = (LEFT_OUT.iter())
-            .filter(|out| (out.0, out.1) == (tool.as_str(), field.as_str()))
-            .flat_map(|out| out.3.iter().map(|w| w.to_string()))
-            .collect();
-        for word in listed.union(&left) {
-            if !groups.iter().any(|group| group.contains(word)) {
-                wrong.push(format!("{tool} {field} \"{word}\": no code takes it"));
+        // Each word has one place: the tool's list, LEFT_OUT or SAME_AS.
+        let mut placed: Vec<String> = listed.iter().map(|w| w.replace('-', "_")).collect();
+        let of_field = |t: &str, f: &str| (t, f) == (tool.as_str(), field.as_str());
+        for (_, _, _, words) in LEFT_OUT.iter().filter(|out| of_field(out.0, out.1)) {
+            placed.extend(words.iter().map(|w| w.to_string()));
+        }
+        for (_, _, word, others) in SAME_AS.iter().filter(|same| of_field(same.0, same.1)) {
+            for other in *others {
+                let one_line =
+                    |line: &BTreeSet<String>| line.contains(*word) && line.contains(*other);
+                if !placed.iter().any(|w| w == word) || !lines.iter().any(one_line) {
+                    wrong.push(format!("{tool} {field} \"{other}\" is not \"{word}\""));
+                }
+            }
+            placed.extend(others.iter().map(|w| w.to_string()));
+        }
+        for word in &taken {
+            match placed.iter().filter(|w| w == word).count() {
+                0 => wrong.push(format!("{tool} does not list {field} \"{word}\"")),
+                1 => {}
+                _ => wrong.push(format!("{tool} {field} \"{word}\" has two places")),
             }
         }
-        for group in &groups {
-            match (group.is_disjoint(&listed), group.is_disjoint(&left)) {
-                (true, true) => wrong.push(format!("{tool} does not list {field} {group:?}")),
-                (false, false) => {
-                    wrong.push(format!("{tool} lists {field} {group:?}: not left out"))
-                }
-                _ => {}
-            }
+        for word in placed.iter().filter(|w| !taken.contains(w.as_str())) {
+            wrong.push(format!("{tool} {field} \"{word}\": no code takes it"));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
@@ -146,13 +204,28 @@ fn every_call_the_guides_name_passes_the_tool_list() {
     read_texts(&crate_folder.join("src"), &mut texts);
     read_texts(&crate_folder.join("../../skills/kino"), &mut texts);
     let tools = default_agent_tools();
-    let mut wrong = BTreeSet::new();
-    for (tool, field, _) in listed_fields() {
-        let schema = tools
-            .iter()
-            .find(|t| t.get("name").and_then(JsonNode::as_str) == Some(tool.as_str()))
+    let schema = |tool: &str| {
+        (tools.iter())
+            .find(|t| t.get("name").and_then(JsonNode::as_str) == Some(tool))
             .and_then(|t| t.get("inputSchema"))
-            .expect("schema");
+            .unwrap_or_else(|| panic!("no tool {tool}"))
+    };
+    let mut wrong = BTreeSet::new();
+    // A whole call, `{"tool":"notes","action":"release"}`.
+    for (file, text) in texts.iter().filter(|(file, _)| file.ends_with(".md")) {
+        for (at, _) in text.match_indices("{\"tool\":") {
+            let mut call = serde_json::Deserializer::from_str(&text[at..]).into_iter::<Value>();
+            let call = call.next().expect("a call");
+            let call = call.unwrap_or_else(|error| panic!("{file}: {error}"));
+            let tool = call["tool"].as_str().expect("tool");
+            if let Err(why) = validate_tool_input(tool, schema(tool), &call) {
+                wrong.insert(format!("{file}: {call}: {why:?}"));
+            }
+        }
+    }
+    // A call in words, `notes {action:"release"`.
+    for (tool, field, _) in listed_fields() {
+        let schema = schema(&tool);
         for (file, text) in &texts {
             for call in text.split(&format!("{tool} {{")).skip(1) {
                 let call = call.trim_start_matches('"');

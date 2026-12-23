@@ -33,16 +33,20 @@ fn strings(value: Option<&Value>) -> Vec<String> {
 }
 
 /// The faces kept beside a video file, for every op that aims at one: the people scan's, else the
-/// footage measure's, else none.
+/// footage measure's, else none. A measure made without the face finder has samples (light,
+/// change) but no `faces` in any of them: no faces were measured.
 pub(crate) fn saved_samples(file: &Path) -> Value {
     let scanned = scanned_samples(file);
     if scanned.as_array().is_some_and(|list| !list.is_empty()) {
         return scanned;
     }
-    match crate::footage_measure::kept_footage(file) {
-        Some(mut kept) if kept["samples"].is_array() => kept["samples"].take(),
-        _ => scanned,
-    }
+    let looked_for_faces = |samples: &Value| {
+        (samples.as_array()).is_some_and(|list| list.iter().any(|s| s["faces"].is_array()))
+    };
+    crate::footage_measure::kept_footage(file)
+        .map(|mut kept| kept["samples"].take())
+        .filter(looked_for_faces)
+        .unwrap_or(scanned)
 }
 
 /// The samples of the people scan saved beside the file: `.subjects-v1` when saliency ran on it,
