@@ -450,7 +450,7 @@ pub(crate) fn needs_gate(
     duration: Option<f64>,
     has_speech: impl FnOnce() -> bool,
 ) -> Option<crate::ToolResponse> {
-    if caller.channel == "desktop" || caller.approved.is_some() || still {
+    if caller.channel == "desktop" || caller.person_approved() || still {
         return None;
     }
     if duration.is_some_and(|d| d < scene.duration - 0.01) {

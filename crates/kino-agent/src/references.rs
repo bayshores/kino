@@ -1565,7 +1565,7 @@ async fn save_one(
         .map(clean_take)
         .filter(|take| !take.is_empty())
         .map(|take| sorted_take(&take));
-    if !saved.saved.contains(&id) && caller.channel != "desktop" && caller.approved.is_none() {
+    if !saved.saved.contains(&id) && caller.channel != "desktop" && !caller.person_approved() {
         // An agent's new save comes after comparing (the original's saveGate), then its take.
         if others.is_empty()
             && let Some((message, call)) =

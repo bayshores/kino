@@ -5,7 +5,7 @@ use gpui::{
     div, img, prelude::*, px,
 };
 use kino_agent::connections::{AgentLink, CommandLink};
-use kino_schema::{AppIcon, CURATED_STAGE_PACKS};
+use kino_schema::{AUTO_KINDS, AppIcon, ApprovalMode, CURATED_STAGE_PACKS};
 
 use crate::cinema::{self, ButtonSize, SlabTone, choice_row, ink, slab};
 use crate::components::{control_wash, optical_glass_slider_interactive};
@@ -199,6 +199,24 @@ fn choices<F>(
 where
     F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
 {
+    noted_choices(id, title, None, options, is_on, event, theme, on_event)
+}
+
+/// `choices` with a note under the name.
+#[allow(clippy::too_many_arguments)]
+fn noted_choices<F>(
+    id: &str,
+    title: &'static str,
+    note: Option<&'static str>,
+    options: &[(&'static str, &'static str)],
+    is_on: impl Fn(&str) -> bool,
+    event: impl Fn(&'static str) -> SettingsEvent,
+    theme: &KinoTheme,
+    on_event: &F,
+) -> Div
+where
+    F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
+{
     // A value from an older kino may match none of them: then no marker shows.
     let picked = options
         .iter()
@@ -215,7 +233,11 @@ where
         theme,
     )
     .on_pick(move |i, window, cx| on_pick(events[i].clone(), window, cx));
-    setting_row(title, None, div().w(px(CONTROL_W)).max_w_full().child(row))
+    setting_row(
+        title,
+        note.map(SharedString::from),
+        div().w(px(CONTROL_W)).max_w_full().child(row),
+    )
 }
 
 /// `-` value `+`: a number nudged by two small buttons, ids `{key}-dec` and `{key}-inc`.
@@ -1336,11 +1358,34 @@ where
 // Stop to check
 // ============================================================================
 
+/// The mode kino is in now, in words.
+fn mode_line(mode: ApprovalMode) -> &'static str {
+    match mode {
+        ApprovalMode::Ask => "Ask is on: kino asks you before the steps set to Ask me.",
+        ApprovalMode::Auto => "Auto is on: kino goes on by itself where a row says so.",
+    }
+}
+
+/// What Auto mode does with a row, as it is set now. `None` in Ask mode. Every row has its note
+/// while Auto is on, so a pick changes the words and never the height.
+pub(crate) fn auto_note(mode: ApprovalMode, kind: &str, saved: &str) -> Option<&'static str> {
+    if mode == ApprovalMode::Ask {
+        return None;
+    }
+    Some(match saved.to_ascii_lowercase().as_str() {
+        "allow" => "Goes on in both modes.",
+        "deny" => "Never goes on, also in Auto.",
+        _ if AUTO_KINDS.contains(&kind) => "Auto goes on without asking.",
+        _ => "Auto still asks you.",
+    })
+}
+
 fn stops_panel<F>(state: &AppState, theme: &KinoTheme, fonts: &BundledFonts, on_event: &F) -> Div
 where
     F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
 {
     let s = &state.settings;
+    let auto = state.approval_mode == ApprovalMode::Auto;
     let mut body = rows();
     for (key, title, enabled, event, secs) in [
         (
@@ -1388,10 +1433,12 @@ where
         );
         body = body.child(setting_row(
             title,
-            Some(if enabled {
-                "Stops so you can check, except in short videos.".into()
-            } else {
+            Some(if !enabled {
                 "Never stops here.".into()
+            } else if auto {
+                "Auto goes on here, unless your brief asks for this stop.".into()
+            } else {
+                "Stops so you can check, except in short videos.".into()
             }),
             side_by_side()
                 .child(div().opacity(if enabled { 1.0 } else { 0.4 }).child(skip))
@@ -1406,7 +1453,10 @@ where
         ));
     }
 
-    body = body.child(group_title("Ask before", fonts));
+    // The switch itself is beside the note box; here the mode is only said.
+    body = body
+        .child(word(mode_line(state.approval_mode)))
+        .child(group_title("Ask before", fonts));
     for (key, title, current) in [
         (
             "final-render",
@@ -1444,9 +1494,10 @@ where
             s.approval_crew_budget.as_str(),
         ),
     ] {
-        body = body.child(choices(
+        body = body.child(noted_choices(
             &format!("appr-{key}"),
             title,
+            auto_note(state.approval_mode, key, current),
             &[("ask", "Ask me"), ("allow", "Allow"), ("deny", "Never")],
             |policy| current.eq_ignore_ascii_case(policy),
             |policy| SettingsEvent::SetApprovalPolicy {

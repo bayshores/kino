@@ -971,16 +971,21 @@ pub(crate) fn status_move(
         // Reopened by the person (this app stores it as cleared).
         "reopened" | "cleared" => ("reopened".to_string(), check_then_ask()),
         _ if board_approval_lapsed(state, round) => {
-            ("changed since approved".to_string(), check_then_ask())
+            let words = if round["allowedBy"] == crate::stops::BY_AUTO {
+                "changed since Auto mode allowed it"
+            } else {
+                "changed since approved"
+            };
+            (words.to_string(), check_then_ask())
         }
         _ => {
             let words = if status == crate::stops::NO_PERSON_STATUS {
                 crate::stops::UNSEEN
             } else if status == "allowed" {
-                if round["allowedBy"] == "chat" {
-                    "allowed in chat"
-                } else {
-                    "allowed"
+                match round["allowedBy"].as_str() {
+                    Some("chat") => "allowed in chat",
+                    Some(crate::stops::BY_AUTO) => "allowed by Auto mode",
+                    _ => "allowed",
                 }
             } else {
                 match read {
@@ -1863,6 +1868,15 @@ mod tests {
             .push(json!({ "stop": "C1", "lapsed": { "rev": 5 } }));
         let (dir, step, call) = status_move(&state, &built, Some("board"));
         assert!(dir.contains("C1 board changed since approved"), "{dir}");
+        // A board Auto mode let go on was never approved, so it is not called that.
+        let mut by_auto = state.clone();
+        by_auto.stops[0]["status"] = json!("allowed");
+        by_auto.stops[0]["allowedBy"] = json!("auto");
+        let (dir, ..) = status_move(&by_auto, &built, Some("board"));
+        assert!(
+            dir.contains("C1 board changed since Auto mode allowed it"),
+            "{dir}"
+        );
         assert!(step.contains("ask board again"), "{step}");
         assert_eq!(
             call.expect("board re-ask")["input"],

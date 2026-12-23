@@ -112,7 +112,7 @@ pub(crate) async fn notes_answer(
                 your_call_answer(state, input, &open, client.as_deref())
             } else {
                 // A waiting round that no longer stands closes first (lapsed or allowed).
-                crate::stops::settle_waiting(state, &settings, doc, rev, work.as_deref());
+                crate::stops::settle_before_answer(state, &settings, doc, rev, work.as_deref());
                 answer_step(state, input, (rev, doc), work.as_deref(), client.as_deref())
             };
             // A stop that passed: the state as saved, for the final gates after it.
@@ -511,6 +511,7 @@ pub(crate) fn how_passed(round: &Value) -> String {
         let by = match round["allowedBy"].as_str() {
             Some("chat") => "allowed in chat",
             Some("controls") => "allowed by the person's controls",
+            Some(crate::stops::BY_AUTO) => "allowed by Auto mode",
             _ => "allowed",
         };
         return format!("{by}, {}", clock(at));

@@ -111,6 +111,19 @@ pub const STOP_APPROVAL_KINDS: [&str; 4] = [
     "checkpoint-sound",
 ];
 
+/// What Auto mode allows without asking: work inside the project that can be undone or made again.
+/// Never a share link, deleting a project or writing over an export.
+pub const AUTO_KINDS: [&str; 8] = [
+    "final-render",
+    "large-import",
+    "delete-scene",
+    "crew-budget",
+    "checkpoint-board",
+    "checkpoint-rough",
+    "checkpoint-color",
+    "checkpoint-sound",
+];
+
 pub const EXPORT_ASPECTS: [&str; 4] = ["16:9", "9:16", "1:1", "4:5"];
 pub const EXPORT_RESOLUTIONS: [&str; 3] = ["720p", "1080p", "4k"];
 pub const DRAFT_WIDTHS: [u32; 3] = [480, 640, 960];
@@ -134,6 +147,16 @@ pub enum ApprovalPolicy {
     Ask,
     Allow,
     Deny,
+}
+
+/// Whether kino asks the person at each stop (Ask), or lets the kinds in [`AUTO_KINDS`] go on by
+/// themselves (Auto). A rule the person saved for one kind always wins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ApprovalMode {
+    #[default]
+    Ask,
+    Auto,
 }
 
 /// Supported export container formats.
@@ -434,6 +457,8 @@ impl Default for AppearanceSettings {
 #[serde(rename_all = "camelCase")]
 pub struct DashboardSettings {
     pub approvals: BTreeMap<String, ApprovalPolicy>,
+    #[serde(default)]
+    pub approval_mode: ApprovalMode,
     pub limits: LimitsSettings,
     pub exports: ExportSettings,
     pub compute: ComputeSettings,
@@ -458,6 +483,7 @@ impl Default for DashboardSettings {
         }
         Self {
             approvals,
+            approval_mode: ApprovalMode::Ask,
             limits: LimitsSettings::default(),
             exports: ExportSettings::default(),
             compute: ComputeSettings::default(),
@@ -468,6 +494,45 @@ impl Default for DashboardSettings {
             appearance: AppearanceSettings::default(),
             extra: BTreeMap::new(),
         }
+    }
+}
+
+impl DashboardSettings {
+    /// The rule for one kind of approval or stop: a saved Allow or Deny wins, and Ask becomes
+    /// Allow when Auto mode covers the kind.
+    pub fn policy_for(&self, kind: &str) -> ApprovalPolicy {
+        if self.allowed_by_auto(kind) {
+            ApprovalPolicy::Allow
+        } else {
+            self.saved_policy(kind)
+        }
+    }
+
+    /// True when only Auto mode lets this kind go on: the person saved no Allow or Deny for it.
+    pub fn allowed_by_auto(&self, kind: &str) -> bool {
+        self.approval_mode == ApprovalMode::Auto
+            && AUTO_KINDS.contains(&kind)
+            && self.saved_policy(kind) == ApprovalPolicy::Ask
+    }
+
+    fn saved_policy(&self, kind: &str) -> ApprovalPolicy {
+        self.approvals.get(kind).copied().unwrap_or_default()
+    }
+
+    /// True when `other` has the same rules on what an agent may do alone: the approvals and
+    /// stops, the mode, and the limits that decide when kino asks. Only the person changes these.
+    pub fn same_rules(&self, other: &Self) -> bool {
+        self.approval_mode == other.approval_mode
+            && self.limits == other.limits
+            && (APPROVAL_KINDS.iter().chain(&STOP_APPROVAL_KINDS))
+                .all(|kind| self.saved_policy(kind) == other.saved_policy(kind))
+    }
+
+    /// Takes the rules of `other` (see [`Self::same_rules`]) and keeps the rest.
+    pub fn take_rules_of(&mut self, other: &Self) {
+        self.approvals = other.approvals.clone();
+        self.approval_mode = other.approval_mode;
+        self.limits = other.limits.clone();
     }
 }
 
@@ -528,6 +593,11 @@ pub fn load_settings(stored: &Value) -> (DashboardSettings, Vec<String>) {
             "channels" => match val.as_bool() {
                 Some(b) => settings.channels = b,
                 None => dropped.push("channels: channels is true or false".to_string()),
+            },
+            "approvalMode" => match val.as_str() {
+                Some("ask") => settings.approval_mode = ApprovalMode::Ask,
+                Some("auto") => settings.approval_mode = ApprovalMode::Auto,
+                _ => dropped.push("approvalMode: approvalMode is ask or auto".to_string()),
             },
             "approvals" => {
                 let Some(map) = val.as_object() else {

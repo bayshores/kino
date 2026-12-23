@@ -314,7 +314,9 @@ async fn patch_settings_handler(
 ) -> Result<Json<Value>, ApiError> {
     let access = authorize_request(&headers, None, &state).await?;
     require_owner(&access)?;
-    apply_settings_update(&state, patch).await
+    // Agents hold the owner's token too: only a dashboard window (review key) changes the rules.
+    let may_change_rules = require_review_key(&headers, &state).is_ok();
+    apply_settings_update(&state, patch, may_change_rules).await
 }
 
 async fn dashboard_put_settings_handler(
@@ -325,10 +327,16 @@ async fn dashboard_put_settings_handler(
     let access = authorize_request(&headers, None, &state).await?;
     require_owner(&access)?;
     require_review_key(&headers, &state)?;
-    apply_settings_update(&state, patch).await
+    apply_settings_update(&state, patch, true).await
 }
 
-async fn apply_settings_update(state: &ServerState, patch: Value) -> Result<Json<Value>, ApiError> {
+/// Saves a settings patch. Without `may_change_rules` it changes no approval, stop, mode or
+/// limit (`DashboardSettings::same_rules`): those take the window's review key.
+async fn apply_settings_update(
+    state: &ServerState,
+    patch: Value,
+    may_change_rules: bool,
+) -> Result<Json<Value>, ApiError> {
     if !patch.is_object() {
         return Err(ApiError::bad_request(
             "Settings patch must be a JSON object.",
@@ -338,17 +346,27 @@ async fn apply_settings_update(state: &ServerState, patch: Value) -> Result<Json
     let mut merged =
         serde_json::to_value(&current).map_err(|e| ApiError::internal(e.to_string()))?;
     deep_merge_json(&mut merged, &patch);
-    let (next_settings, dropped) = load_settings(&merged);
+    let (mut next_settings, dropped) = load_settings(&merged);
     if !dropped.is_empty() {
         return Err(ApiError::bad_request(format!(
             "Invalid settings update: {}",
             dropped.join("; ")
         )));
     }
+    if !may_change_rules && !next_settings.same_rules(&current) {
+        return Err(ApiError::forbidden(
+            "Approvals, stops, the approval mode and limits are changed by the person in kino Settings (this needs the dashboard window's review key).",
+        ));
+    }
     let saved = state
         .service
         .dashboard_state()
-        .replace_settings(next_settings)
+        .change_settings(|settings| {
+            if !may_change_rules {
+                next_settings.take_rules_of(settings);
+            }
+            *settings = next_settings;
+        })
         .await?;
     state
         .sse
@@ -1036,7 +1054,8 @@ async fn agent_verb_handler(
         .get("x-kino-channel")
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
-        .filter(|s| !s.is_empty())
+        // This door is for agents: a header cannot make a call the person's own ("desktop").
+        .filter(|channel| matches!(*channel, "mcp" | "cli" | "http"))
         .unwrap_or("http");
     let mut caller = CallerContext::for_channel(channel);
     caller.session_id = headers
@@ -1938,7 +1957,7 @@ async fn dashboard_action_handler(
                 .get("settings")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            apply_settings_update(&state, patch).await
+            apply_settings_update(&state, patch, true).await
         }
         other => Err(ApiError::bad_request(format!(
             "Unknown dashboard action \"{other}\"."

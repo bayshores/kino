@@ -7,6 +7,7 @@ use gpui::{
     img, linear_color_stop, linear_gradient, point, prelude::*, px,
 };
 use kino_agent::connections::AgentLink;
+use kino_schema::ApprovalMode;
 
 use crate::cinema::ink;
 use crate::motion::tween;
@@ -344,12 +345,14 @@ fn video_face(rect: Rect, state: &AppState, theme: &KinoTheme) -> TileFace {
 fn stops_face(rect: Rect, state: &AppState, theme: &KinoTheme) -> TileFace {
     let s = &state.settings;
     let c = inks(theme);
+    let auto = state.approval_mode == ApprovalMode::Auto;
     let stops = [
         s.stop_on_storyboard,
         s.stop_on_rough_cut,
         s.stop_on_color,
         s.stop_on_sound,
-    ];
+    ]
+    .map(|on| on && !auto);
     let (w, h) = room(rect);
     let (w, h) = (((w - 24.0) / 4.0).min(96.0), h.min(84.0));
     let blocks = stops.map(|on| {
@@ -360,6 +363,7 @@ fn stops_face(rect: Rect, state: &AppState, theme: &KinoTheme) -> TileFace {
         }
     });
     let fact = match stops.iter().filter(|on| **on).count() {
+        0 if auto => "Auto goes on by itself".to_string(),
         0 => "Never stops to ask".to_string(),
         1 => "Asks you at 1 point".to_string(),
         n => format!("Asks you at {n} points"),

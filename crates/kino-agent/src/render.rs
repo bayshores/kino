@@ -1432,7 +1432,12 @@ fn approval_response(svc: &AgentService, asked: &kino_store::ApprovalRecord) -> 
         return ToolResponse::ok(data, text)
             .with_next("Go on with other work, or ask the person again in one line.");
     }
-    let mut text = format!("{id} {status}: {}", asked.summary);
+    let by = if asked.via.as_deref() == Some(kino_store::VIA_AUTO) {
+        " by Auto mode"
+    } else {
+        ""
+    };
+    let mut text = format!("{id} {status}{by}: {}", asked.summary);
     if let Some(result) = &asked.result {
         text.push_str(&format!("\n{}", result.text));
     }
@@ -2360,7 +2365,7 @@ async fn ask_the_person(
         };
         let limit = svc.dashboard_state().settings().limits.final_render_frames;
         if frames > limit {
-            let mut final_ask = crate::approvals::ask(
+            let final_ask = crate::approvals::ask(
                 "final-render",
                 format!(
                     "a final {format_label} of {} at rev {rev} ({frames} frames, over {limit})",
@@ -2368,19 +2373,21 @@ async fn ask_the_person(
                 ),
                 None,
             );
-            final_ask.spec = Some(json!({
+            asks.push(final_ask.with_facts(json!({
                 "seconds": (frames as f64 / fps * 100.0).round() / 100.0, "frames": frames, "fps": fps,
                 "format": format_label, "width": scene.width, "height": scene.height, "scenes": 1,
-            }));
-            asks.push(final_ask);
+                "part": options.from_secs.is_some() || options.to_secs.is_some(),
+            })));
         }
     }
     if taken {
-        asks.push(crate::approvals::ask(
+        let over = crate::approvals::ask(
             "overwrite-export",
             format!("overwriting {} with rev {rev}", output_path.display()),
             None,
-        ));
+        );
+        let file = output_path.file_name().unwrap_or_default();
+        asks.push(over.with_facts(json!({ "replacedFile": file.to_string_lossy() })));
     }
     if !asks.is_empty()
         && let Some(mut waiting) = crate::approvals::approval_for(

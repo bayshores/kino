@@ -227,6 +227,8 @@ pub(crate) fn checkpoint_step(
     if passes {
         let who = if asking_off {
             "they said \"stop asking\""
+        } else if by == crate::stops::BY_AUTO {
+            "Auto mode"
         } else {
             "the person's settings"
         };

@@ -107,9 +107,9 @@ pub fn render_decision_with_focus(
         // These stand under the film (`stage_choices`).
         DecisionKind::TrySketch | DecisionKind::Variants => div(),
         DecisionKind::TryQuestion => render_question_round(decision, theme, fonts, on_event),
-        DecisionKind::Stop | DecisionKind::Approval => {
-            render_stop_or_approval(state, decision, note_focused, theme, fonts, on_event)
-        }
+        DecisionKind::Stop => render_stop(state, decision, note_focused, theme, fonts, on_event),
+        // As wide as in the side panel, so the two answers of a line stay close together.
+        DecisionKind::Approval => approval_answers(theme, on_event).max_w(px(420.0)),
         DecisionKind::Judge | DecisionKind::Pick => render_blind_compare(
             decision,
             content_w,
@@ -297,24 +297,17 @@ pub fn render_panel_question(
         );
     }
 
-    let approval = decision.kind == DecisionKind::Approval;
-    let primary = Some(decision.primary_label.clone());
-    let primary = worded(&primary, if approval { "Allow once" } else { "Approve" });
-    let second = worded(
-        &decision.secondary_label,
-        if approval {
-            "Always allow"
-        } else {
-            "Approve with note"
-        },
-    );
-    let reject = worded(
-        &decision.reject_label,
-        if approval { "Not yet" } else { "Redo" },
-    );
+    if decision.kind == DecisionKind::Approval {
+        return column.child(approval_answers(theme, Some(on_event)));
+    }
+
+    let primary = worded(&Some(decision.primary_label.clone()), "Approve");
+    let second = worded(&decision.secondary_label, "Approve with note");
+    let reject = worded(&decision.reject_label, "Redo");
     let on_note = on_event.clone();
     let note = crate::cinema::slab(crate::cinema::SlabTone::Shade, theme)
         .id("decision-note-input")
+        .debug_selector(|| "decision-note-input".to_string())
         .w_full()
         .min_h(px(44.0))
         .rounded(px(12.0))
@@ -332,7 +325,7 @@ pub fn render_panel_question(
             ink,
             theme,
         ));
-    column = column
+    column
         .child(note)
         .child(answer(
             "decision-approve".into(),
@@ -342,25 +335,60 @@ pub fn render_panel_question(
         .child(answer(
             "decision-secondary".into(),
             second,
-            if approval {
-                StageEvent::AlwaysAllowDecision
-            } else {
-                StageEvent::ApproveDecision { with_note: true }
-            },
+            StageEvent::ApproveDecision { with_note: true },
         ))
         .child(answer(
             "decision-stop-reject".into(),
             reject,
             StageEvent::RejectDecision,
-        ));
-    if approval {
-        column = column.child(answer(
-            "decision-never".into(),
-            "Never".to_string(),
-            StageEvent::NeverAllowDecision,
-        ));
-    }
-    column
+        ))
+}
+
+/// The answers to a permission question, in the order Tab reaches them: Allow, then Always allow
+/// and Deny on one line. There is no note box: the chat explains a no. "Never" is in Settings.
+fn approval_answers(theme: &KinoTheme, on_event: Option<&StageEventHandler>) -> Div {
+    let press = |event: StageEvent| {
+        let on_event = on_event.cloned();
+        move |_: &gpui::ClickEvent, _: &mut gpui::Window, _: &mut gpui::App| {
+            if let Some(on_event) = &on_event {
+                on_event(event.clone());
+            }
+        }
+    };
+    let half = |id: &'static str, label: &'static str, event: StageEvent| {
+        let button = crate::cinema::button(id, label, theme).wide();
+        div()
+            .flex_1()
+            .min_w(px(0.0))
+            .child(button.on_click(press(event)))
+    };
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(
+            crate::cinema::button("decision-approve", "Allow", theme)
+                .answer()
+                .on_click(press(StageEvent::ApproveDecision { with_note: false })),
+        )
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .gap(px(8.0))
+                .child(half(
+                    "decision-secondary",
+                    "Always allow",
+                    StageEvent::AlwaysAllowDecision,
+                ))
+                .child(half(
+                    "decision-stop-reject",
+                    "Deny",
+                    StageEvent::RejectDecision,
+                )),
+        )
 }
 
 /// "I'd pick A. The quiet makes the first hit louder." `None` in a blind compare, or when the
@@ -758,9 +786,9 @@ fn render_question_round(
     list
 }
 
-/// Checkpoint `Stop` or action `Approval`: context card, optional storyboard strip,
-/// note well, and clear worded action buttons.
-fn render_stop_or_approval(
+/// Checkpoint `Stop`: context card, optional storyboard strip, note well, and clear worded
+/// action buttons.
+fn render_stop(
     state: &AppState,
     decision: &DecisionPayload,
     note_focused: bool,
@@ -768,39 +796,15 @@ fn render_stop_or_approval(
     fonts: &BundledFonts,
     on_event: Option<&StageEventHandler>,
 ) -> Div {
-    let is_approval = decision.kind == DecisionKind::Approval;
-
-    let primary_label = if !decision.primary_label.trim().is_empty() {
-        decision.primary_label.clone()
-    } else if is_approval {
-        "Allow once".to_string()
-    } else {
-        "Approve".to_string()
+    let worded = |label: Option<&String>, or: &str| {
+        label
+            .cloned()
+            .filter(|words| !words.trim().is_empty())
+            .unwrap_or_else(|| or.to_string())
     };
-
-    let secondary_label = decision
-        .secondary_label
-        .clone()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| {
-            if is_approval {
-                "Always allow".to_string()
-            } else {
-                "Approve with note".to_string()
-            }
-        });
-
-    let reject_label = decision
-        .reject_label
-        .clone()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| {
-            if is_approval {
-                "Not yet".to_string()
-            } else {
-                "Redo".to_string()
-            }
-        });
+    let primary_label = worded(Some(&decision.primary_label), "Approve");
+    let secondary_label = worded(decision.secondary_label.as_ref(), "Approve with note");
+    let reject_label = worded(decision.reject_label.as_ref(), "Redo");
 
     let mut context = page_card(theme, 18.0)
         .w_full()
@@ -809,7 +813,7 @@ fn render_stop_or_approval(
         .flex_col()
         .gap(px(12.0));
 
-    if !is_approval && !state.storyboard.is_empty() {
+    if !state.storyboard.is_empty() {
         context = context.child(div().w_full().flex().flex_row().gap(px(8.0)).children(
             state.storyboard.iter().map(|shot| {
                 let mat = OpticalMaterial::LiquidGlass {
@@ -872,6 +876,7 @@ fn render_stop_or_approval(
     context = context.child(
         machined_well(theme, 12.0)
             .id("decision-note-input")
+            .debug_selector(|| "decision-note-input".to_string())
             .w_full()
             .min_h(px(44.0))
             .px(px(12.0))
@@ -921,11 +926,7 @@ fn render_stop_or_approval(
     )
     .on_click(move |_ev, _window, _cx| {
         if let Some(handler) = &secondary_cb {
-            if is_approval {
-                handler(StageEvent::AlwaysAllowDecision);
-            } else {
-                handler(StageEvent::ApproveDecision { with_note: true });
-            }
+            handler(StageEvent::ApproveDecision { with_note: true });
         }
     });
 
@@ -942,31 +943,6 @@ fn render_stop_or_approval(
             handler(StageEvent::RejectDecision);
         }
     });
-
-    let mut right_actions = div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(8.0))
-        .child(reject_btn);
-
-    if is_approval {
-        let never_cb = on_event.cloned();
-        right_actions = right_actions.child(
-            crystal_button(
-                "decision-never",
-                "Never",
-                CrystalTone::Neutral,
-                Geometry::BTN_H,
-                theme,
-            )
-            .on_click(move |_ev, _window, _cx| {
-                if let Some(handler) = &never_cb {
-                    handler(StageEvent::NeverAllowDecision);
-                }
-            }),
-        );
-    }
 
     div()
         .w_full()
@@ -991,7 +967,7 @@ fn render_stop_or_approval(
                         .child(approve_btn)
                         .child(secondary_btn),
                 )
-                .child(right_actions),
+                .child(reject_btn),
         )
 }
 
@@ -1289,4 +1265,111 @@ fn render_blind_compare(
         )
         .child(hairline_divider(false, true, theme))
         .child(action_row)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    /// One question, drawn in the side panel or on the stage; Tab goes from button to button.
+    struct Asked {
+        state: AppState,
+        on_stage: bool,
+        on_event: StageEventHandler,
+        focus: gpui::FocusHandle,
+    }
+
+    impl gpui::Render for Asked {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            let theme = KinoTheme::for_mode(ThemeMode::Dark, false);
+            let on_event = Some(&self.on_event);
+            let question = if self.on_stage {
+                let fonts = BundledFonts::default();
+                render_decision(&self.state, &theme, &fonts, 900.0, 600.0, None, on_event)
+            } else {
+                let decision = self.state.decision.as_ref().expect("a question");
+                render_panel_question(decision, &theme, false, &self.on_event).into_any_element()
+            };
+            div()
+                .size_full()
+                .track_focus(&self.focus)
+                .on_key_down(|event, window, cx| {
+                    if event.keystroke.key == "tab" {
+                        window.focus_next(cx);
+                    }
+                })
+                .child(question)
+        }
+    }
+
+    #[gpui::test]
+    fn an_approval_has_three_answers_and_no_note_box(cx: &mut gpui::TestAppContext) {
+        for (kind, on_stage) in [
+            (DecisionKind::Approval, false),
+            (DecisionKind::Approval, true),
+            (DecisionKind::Stop, false),
+            (DecisionKind::Stop, true),
+        ] {
+            let mut state = AppState::demo_populated();
+            state.drawer_open = false;
+            state.decision = Some(DecisionPayload {
+                kind,
+                target: Default::default(),
+                question: "Allow overwriting reel.mp4 with rev 3?".to_string(),
+                context_detail: None,
+                options: Vec::new(),
+                watched_index: 0,
+                span_start_secs: None,
+                span_end_secs: None,
+                note_text: String::new(),
+                primary_label: String::new(),
+                secondary_label: None,
+                reject_label: None,
+            });
+            let sent = Arc::new(Mutex::new(Vec::new()));
+            let keep = Arc::clone(&sent);
+            let on_event: StageEventHandler = Arc::new(move |event| {
+                keep.lock().expect("sent").push(event);
+            });
+            let (view, cx) = cx.add_window_view(|_, cx| Asked {
+                state,
+                on_stage,
+                on_event,
+                focus: cx.focus_handle(),
+            });
+            view.update_in(cx, |view, window, cx| window.focus(&view.focus, cx));
+            cx.run_until_parked();
+
+            let note_box = cx.debug_bounds("decision-note-input").is_some();
+            assert_eq!(note_box, kind == DecisionKind::Stop, "{kind:?} {on_stage}");
+            if kind == DecisionKind::Stop {
+                continue;
+            }
+            // Tab reaches each answer, and the fourth press is back at Allow: there is no Never.
+            for _ in 0..4 {
+                cx.simulate_keystrokes("tab enter");
+                cx.simulate_event(gpui::KeyUpEvent {
+                    keystroke: gpui::Keystroke::parse("enter").expect("enter"),
+                });
+            }
+            let sent = sent.lock().expect("sent");
+            assert!(
+                matches!(
+                    sent.as_slice(),
+                    [
+                        StageEvent::ApproveDecision { with_note: false },
+                        StageEvent::AlwaysAllowDecision,
+                        StageEvent::RejectDecision,
+                        StageEvent::ApproveDecision { with_note: false },
+                    ]
+                ),
+                "{sent:?}"
+            );
+        }
+    }
 }

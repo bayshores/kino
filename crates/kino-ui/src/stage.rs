@@ -102,7 +102,6 @@ pub enum StageEvent {
         with_note: bool,
     },
     AlwaysAllowDecision,
-    NeverAllowDecision,
     RejectDecision,
     JudgeBothBad,
     SkipDecision,

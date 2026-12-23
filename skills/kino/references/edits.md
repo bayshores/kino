@@ -122,4 +122,4 @@ what is left.
   and on while it offers `status {full:true, page:N}` (`inspect` shows at most 10).
   Delete only those; layers indented under a group go with it; one name not found refuses the whole edit.
 - A name that is taken gets an ID ending in `-2` (receipt `renamed`).
-- Do not delete and add scenes to rebuild: deleting a scene waits for the person's approval.
+- Do not delete and add scenes to rebuild: deleting a scene waits for the person's approval (not in Auto mode).

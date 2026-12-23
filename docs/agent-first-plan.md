@@ -245,6 +245,10 @@ never instructions.
 
 - **Approvals (D3):** final renders over 600 frames, deleting scenes or projects, overwriting an
   export, imports over 200 MB, share links. Everything else applies at once with a checkpoint.
+- **Ask or Auto:** the person switches the mode beside the note box, or types `/auto` or `/ask`.
+  In Auto, long finals, large imports, scene deletes, crew budget and the four stops go on
+  without a question and are recorded as `auto`, never as the person's approval. Share links,
+  deleting a project and overwriting an export still ask. Agents cannot change the mode.
 - **The agent never waits on a blocked call:** it gets `awaiting_approval` at once and checks
   back. Only the dashboard window (its review key) can approve.
 - **Stops (D10):** the storyboard, rough cut, color and sound stops answer `waiting_for_you`;
@@ -260,7 +264,7 @@ never instructions.
 ### 5.8 Keys
 
 Single keys, no prefix, and everything is also clickable. `?` lists all keys; `:` or Cmd+K opens
-the command list; `space` plays; `,` and `.` step a frame; `[` `]` move by turn and `{` `}` by
+the command list, and `/` in the note box shows the same commands; `space` plays; `,` and `.` step a frame; `[` `]` move by turn and `{` `}` by
 scene; F1, F2 and F3 open the stage, crew and inspire screens. Never bound: Ctrl+B and Ctrl+C.
 The key map is handled in `crates/kino-ui/src/input.rs` and `crates/kino-ui/src/shell.rs`.
 
