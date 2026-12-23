@@ -133,9 +133,17 @@ impl KinoWorkspaceView {
                 cx.notify();
             });
         };
+        // A question about pictures or takes is answered on the stage; the panel asks it.
+        let on_stage = matches!(self.state.stage_mode, StageMode::Decision(_));
+        let asks = self.state.decision.is_some() && (on_stage || self.state.asks_in_panel());
         let status = (!rail).then(|| {
-            // However many agents there are, the conversation keeps its room.
-            let team_h = (room.height * 0.34).clamp(110.0, 330.0);
+            // However many agents there are, the conversation keeps its room. In a low panel an
+            // open question comes before the agents' rows.
+            let team_h = if asks && room.height < 760.0 {
+                0.0
+            } else {
+                (room.height * 0.34).clamp(110.0, 330.0)
+            };
             let on_event = on_event.clone();
             render_panel_status(&self.state, theme, team_h, room.controls, on_event)
                 .into_any_element()
@@ -157,18 +165,16 @@ impl KinoWorkspaceView {
             .mb(px(-GLOW_ROOM))
             .when(room.head, |top| {
                 top.pt(px(Geometry::PANEL_PAD))
-                    .child(self.panel_head(theme, false, cx).mb(px(14.0)))
+                    .child(self.panel_head(theme, false, cx).mb(px(12.0)))
             })
             .flex()
             .flex_col()
             .child(render_panel_problem(&self.state, theme, on_event));
-        // A question about pictures or takes is answered on the stage; the panel asks it.
-        let on_stage = matches!(self.state.stage_mode, StageMode::Decision(_));
         let question = self
             .state
             .decision
             .as_ref()
-            .filter(|_| on_stage || self.state.asks_in_panel())
+            .filter(|_| asks)
             .map(|decision| {
                 let id = gpui::SharedString::from(format!("question-in-{}", decision.question));
                 let question = div()
@@ -180,6 +186,9 @@ impl KinoWorkspaceView {
                     .overflow_y_scroll()
                     .px(px(Geometry::PANEL_PAD))
                     .pb(px(Geometry::PANEL_PAD))
+                    // In a column the box is as tall as its words are once they wrap.
+                    .flex()
+                    .flex_col()
                     .child(render_panel_question(
                         decision,
                         theme,
@@ -188,6 +197,9 @@ impl KinoWorkspaceView {
                     ));
                 entrance(id, question).duration(MotionSpec::REVEAL)
             });
+        // While the panel asks, its answers come first: the note box and Pause and Stop stay.
+        let part = if asks { 0.34 } else { 0.5 };
+        let chat_h = (room.height * part).clamp(212.0, 330.0);
         div()
             .w_full()
             .h_full()
@@ -201,7 +213,7 @@ impl KinoWorkspaceView {
                     .w_full()
                     .flex_1()
                     .flex_basis(px(0.0))
-                    .min_h(px((room.height * 0.5).min(330.0)))
+                    .min_h(px(chat_h))
                     .flex()
                     .flex_col()
                     .child(chat),

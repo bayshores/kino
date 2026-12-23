@@ -414,6 +414,7 @@ where
     let dark = theme.mode.is_dark();
     let color = ink(theme);
     let shapes = inks(theme);
+    let glow = cinema::rest_glow(theme);
 
     let cards = page.targets.iter().map(|target| {
         let picked = page.picked == Some((target.is_display, target.id));
@@ -440,12 +441,12 @@ where
             ElementId::Name(format!("{key}-ring").into()),
             picked,
             move |t| {
-                let light = if dark { 0.42 } else { 0.3 };
+                let light = if dark { 0.2 } else { 0.28 };
                 div()
                     .absolute()
                     .inset_0()
                     .rounded(px(RADIUS))
-                    .bg(hex(0x5688ee).opacity(light * t))
+                    .bg(glow.opacity(light * t))
                     .border(px(3.0))
                     .border_color(color.opacity(t))
             },
@@ -507,7 +508,7 @@ where
             ElementId::Name(format!("{key}-light").into()),
             el,
             RADIUS,
-            hex(0x5688ee),
+            glow,
             0.0,
             theme,
             inner,

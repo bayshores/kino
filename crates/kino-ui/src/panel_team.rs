@@ -250,10 +250,11 @@ where
     F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
 {
     let ink = ink(theme);
+    let silver = crate::cinema::rest_glow(theme);
     let (color, strength): (Hsla, f32) = match row.doing {
-        Doing::Waiting => (Ink::cut().accent, 0.0),
-        Doing::Working => (Ink::cut().accent, 0.26),
-        Doing::Done => (Ink::cut().accent, 0.5),
+        Doing::Waiting => (silver, 0.0),
+        Doing::Working => (silver, 0.26),
+        Doing::Done => (silver, 0.5),
         Doing::Failed => (Ink::stop().accent, 0.6),
     };
     let toggle = row.toggle.clone();

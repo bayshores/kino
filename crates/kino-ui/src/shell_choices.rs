@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use gpui::{Context, IntoElement, RenderImage, Task, Window};
 
-use super::{KinoWorkspaceView, light};
+use super::KinoWorkspaceView;
 use crate::choice_clips::{ChoiceClips, ChoiceFrame};
 use crate::motion::{MotionSpec, SoftValue, now};
 use crate::stage_choices::ChoiceParts;
@@ -111,7 +111,7 @@ impl KinoWorkspaceView {
             if !self.window_active {
                 clips.stop();
             } else if let Some(index) = self.choices.wants.take() {
-                clips.play(index, self.stage_fade(), reduce_motion);
+                clips.play(index, reduce_motion);
             }
         }
         self.choices
@@ -155,8 +155,7 @@ impl KinoWorkspaceView {
             ChoiceFrame::Large {
                 index,
                 first,
-                lit,
-                fade,
+                image,
             } => {
                 let watched = self.state.decision.as_ref().map(|d| d.watched_index);
                 if watched != Some(index) || !self.state.picks_on_film() {
@@ -167,8 +166,6 @@ impl KinoWorkspaceView {
                     self.dissolve_stage();
                 }
                 self.choices.on_stage = true;
-                let image = lit.image.clone();
-                self.keep_lit(Some(light::Lit::new(image.id, lit, fade)));
                 self.show_stage_image(Some(image));
             }
         }

@@ -9,8 +9,7 @@ use gpui::{
     prelude::*, px, size,
 };
 
-use crate::cinema::{self, ButtonSize, SlabTone};
-use crate::lettering::{Ink, Word, render_word, word_height};
+use crate::cinema::{self, ButtonSize};
 use crate::motion::lerp;
 use crate::stage::{FILM_SIDE, StageEvent, StageEventHandler, play_button};
 use crate::state::{
@@ -152,6 +151,9 @@ pub fn film_strip(
         )
 }
 
+/// How high the whole film is under the timeline.
+const THIN_BAR: f32 = 5.0;
+
 fn paint_blocks(
     blocks: &FilmBlocks,
     bounds: Bounds<Pixels>,
@@ -172,22 +174,33 @@ fn paint_blocks(
         2.0
     };
     let at = blocks.at * w;
+    // Under the timeline the whole film is a thin bar in the middle of what can be clicked.
+    let (top, high) = match blocks.window {
+        Some(_) => (((h - THIN_BAR) * 0.5).round(), THIN_BAR),
+        None => (0.0, h),
+    };
     for &(from, to) in blocks.shots.iter() {
         let (x0, x1) = (from * w, (to * w - gap).max(from * w + 1.0));
         let here = blocks.at >= from && blocks.at < to;
-        let rest = match (here, blocks.window.is_some()) {
-            (true, true) => 0.62,
-            (true, false) => 0.26,
-            _ => 0.18,
+        let rest = if here && blocks.window.is_none() {
+            0.26
+        } else {
+            0.18
         };
-        let block = part(x0, 0.0, x1 - x0, h);
-        window.paint_quad(
-            gpui::fill(block, white.opacity(rest)).corner_radii(Corners::all(px(radius))),
-        );
-        if at > x0 && blocks.window.is_none() {
+        let corners = Corners::all(px(radius));
+        let block = part(x0, top, x1 - x0, high);
+        window.paint_quad(gpui::fill(block, white.opacity(rest)).corner_radii(corners));
+        if let Some((from, to)) = blocks.window {
+            // The part the timeline shows is brighter.
+            let (x0, x1) = (x0.max(from * w), x1.min(to * w));
+            if x1 > x0 {
+                let shown = part(x0, top, x1 - x0, high);
+                window.paint_quad(gpui::fill(shown, white.opacity(0.42)).corner_radii(corners));
+            }
+        } else if at > x0 {
             // The played part of the shot at the playhead ends at the needle.
             let played = part(x0, 0.0, x1.min(at) - x0, h);
-            let mut corners = Corners::all(px(radius));
+            let mut corners = corners;
             if at < x1 {
                 corners.top_right = px(0.0);
                 corners.bottom_right = px(0.0);
@@ -198,17 +211,6 @@ fn paint_blocks(
     for &(share, color) in blocks.marks.iter() {
         let x = (share * w - 1.5).clamp(0.0, (w - 3.0).max(0.0));
         window.paint_quad(gpui::fill(part(x, h * 0.25, 3.0, h * 0.5), color));
-    }
-    if let Some((from, to)) = blocks.window.filter(|(from, to)| to - from < 0.999) {
-        let shown = part(from * w, -2.0, (to - from) * w, h + 4.0);
-        window.paint_quad(gpui::quad(
-            shown,
-            Corners::all(px(5.0)),
-            white.opacity(0.07),
-            px(1.5),
-            white,
-            gpui::BorderStyle::Solid,
-        ));
     }
     let needle = part((at - 1.0).clamp(0.0, w - 2.0), -6.0, 2.0, h + 12.0);
     if blocks.window.is_none() {
@@ -454,132 +456,104 @@ pub fn saving_screen(
 
 // ---- Saved --------------------------------------------------------------------------------------
 
+/// From this width on the saved film's words and buttons share a row.
+const SAVED_ONE_ROW_W: f32 = 1040.0;
+
+/// What a saved film leaves free under it for its words and buttons.
+pub(crate) fn saved_foot(w: f32) -> f32 {
+    if w < SAVED_ONE_ROW_W { 156.0 } else { 153.0 }
+}
+
 /// The words and buttons under a film that was just saved and plays.
+#[allow(clippy::too_many_arguments)]
 pub fn saved_screen(
     card: &RenderDoneCard,
     title: &str,
     playing: bool,
     theme: &KinoTheme,
+    shape: (u32, u32),
     (w, h): (f32, f32),
     t: f32,
     on_event: &StageEventHandler,
 ) -> impl IntoElement + use<> {
-    let ink = cinema::ink(theme);
-    let small = w < 1000.0 || h < 800.0;
-    let side = if small { 20.0 } else { 60.0 };
-    let word_w = if small { 240.0 } else { 394.0 };
-    // The buttons get the whole width where they would wrap beside the lettering.
-    let stacked = w < 1240.0;
-    let letters = if theme.mode.is_dark() {
-        Ink::done()
-    } else {
-        Ink::done().on_light()
-    };
+    let stacked = w < SAVED_ONE_ROW_W;
+    let (_, film_y, film_w, film_h) = crate::stage::film_place((w, h), 1.0, 1.0, shape);
+    // As wide as the film, and wider under a tall one, whose sides leave no room for the row.
+    let row_w =
+        film_w.max((w - 2.0 * crate::stage::FILM_SIDE).min(if stacked { 520.0 } else { 960.0 }));
     let event = |event: StageEvent| {
         let on_event = on_event.clone();
         move |_: &gpui::ClickEvent, _: &mut gpui::Window, _: &mut App| on_event(event.clone())
     };
-    let buttons = div()
-        .flex()
-        .flex_wrap()
-        .gap(px(10.0))
-        .child(
-            cinema::button("film-play-again", "Play it", theme)
-                .size(ButtonSize::Large)
-                .glow(theme.ok)
-                // The film plays by itself first; the button lights up once it has ended.
-                .lit(if playing { 0.35 } else { 0.9 })
-                .on_click(event(StageEvent::PlayFromStart)),
-        )
-        .child(
-            cinema::button("film-show-in-finder", "Show in Finder", theme)
-                .size(ButtonSize::Large)
-                .on_click(event(StageEvent::RevealDoneRender)),
-        )
-        .child(
-            cinema::button("film-share", "Make a share link", theme)
-                .size(ButtonSize::Large)
-                .on_click(event(StageEvent::OpenShare)),
-        )
-        .child(div().flex_1())
-        .child(
-            cinema::button("film-keep-editing", "Keep editing", theme)
-                .size(ButtonSize::Large)
-                .on_click(event(StageEvent::LeaveFilm)),
-        );
-    let (beside, under) = if stacked {
-        (None, Some(buttons.pt(px(20.0))))
+    let size = if stacked {
+        ButtonSize::Medium
     } else {
-        (Some(buttons), None)
+        ButtonSize::Large
     };
-    let words = div()
-        .flex()
-        .map(|row| {
-            if stacked {
-                row.items_center()
-            } else {
-                row.items_end()
-            }
-        })
-        .gap(px(if small { 24.0 } else { 53.0 }))
-        .child(
-            div()
-                .w(px(word_w))
-                .h(px(word_height(Word::WatchThis, word_w)))
-                .flex_shrink_0()
-                .child(render_word(
-                    "film-watch-this",
-                    Word::WatchThis,
-                    word_w,
-                    letters,
-                    1.0,
-                )),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .when(!stacked, |words| words.pb(px(14.0)))
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .text_size(px(34.0))
-                        .line_height(px(42.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .whitespace_nowrap()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .child(title.to_string()),
-                )
-                .child(
-                    div()
-                        .when(!stacked, |facts| facts.pb(px(22.0)))
-                        .text_size(px(19.0))
-                        .line_height(px(30.0))
-                        .child(card.facts()),
-                )
-                .children(beside),
-        );
-    div()
-        .absolute()
-        .left_0()
-        .bottom(px((h * 0.075).min(70.0)))
-        .w(px(w))
-        .px(px(side))
-        .opacity(t)
-        .text_color(ink)
-        .child(words)
-        .children(under)
-}
-
-/// A slab for a group of quiet buttons.
-pub fn button_group(theme: &KinoTheme) -> Div {
-    cinema::slab(SlabTone::Shade, theme)
-        .rounded(px(22.0))
+    let buttons = div()
         .flex()
         .flex_shrink_0()
         .items_center()
+        .gap(px(8.0))
+        .child(
+            cinema::button("film-keep-editing", "Keep editing", theme)
+                .size(size)
+                .on_click(event(StageEvent::LeaveFilm)),
+        )
+        .child(
+            cinema::button("film-share", "Make a share link", theme)
+                .size(size)
+                .on_click(event(StageEvent::OpenShare)),
+        )
+        .child(
+            cinema::button("film-show-in-finder", "Show in Finder", theme)
+                .size(size)
+                .on_click(event(StageEvent::RevealDoneRender)),
+        )
+        .child(
+            cinema::button("film-play-again", "Play it", theme)
+                .size(size)
+                // The film plays by itself first; the button lights up once it has ended.
+                .lit(if playing { 0.35 } else { 0.9 })
+                .on_click(event(StageEvent::PlayFromStart)),
+        );
+    let words = div()
+        .min_w(px(0.0))
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .text_size(px(if stacked { 26.0 } else { 34.0 }))
+                .line_height(gpui::relative(1.2))
+                .font_weight(FontWeight::SEMIBOLD)
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .text_ellipsis()
+                .child(title.to_string()),
+        )
+        .child(
+            div()
+                .text_size(px(if stacked { 15.0 } else { 17.0 }))
+                .line_height(px(26.0))
+                .child(card.facts()),
+        );
+    div()
+        .absolute()
+        .left(px((w - row_w) * 0.5))
+        .top(px(film_y + film_h + if stacked { 16.0 } else { 26.0 }))
+        .w(px(row_w))
+        .opacity(t)
+        .text_color(cinema::ink(theme))
+        .flex()
+        .map(|row| {
+            if stacked {
+                row.flex_col().gap(px(14.0))
+            } else {
+                row.items_center().justify_between().gap(px(24.0))
+            }
+        })
+        .child(words)
+        .child(buttons)
 }
 
 #[cfg(test)]

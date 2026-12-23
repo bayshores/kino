@@ -33,7 +33,6 @@ use tokio::sync::mpsc;
 
 use crate::drawer::DrawerEvent;
 use crate::input::{ActiveTextField, TextKeyOutcome, apply_key_down};
-use crate::light_field::StageFade;
 use crate::live_bridge::{LiveDesktopBridge, LiveEvent, UiCommand};
 use crate::motion::{AnimatedFloat, MotionSpec, SoftValue, SurfaceReveal, sample_overlay_motion};
 use crate::new_video::{PromptFocusHandler, locate_stage_theme_loop_path};
@@ -247,7 +246,7 @@ pub struct KinoWorkspaceView {
     painter: Option<StagePainter>,
     frame_task: Option<Task<()>>,
     /// The frame asked for last: document count, frame number, drawn size and fade.
-    last_ask: Option<(u64, u64, (u32, u32), StageFade)>,
+    last_ask: Option<(u64, u64, (u32, u32))>,
     /// Pictures no longer shown, given back to the graphics chip with the next frame.
     retired_images: Vec<Arc<RenderImage>>,
     /// The soft light behind everything (see `shell_light.rs`).
@@ -260,8 +259,6 @@ pub struct KinoWorkspaceView {
     stage_word: Option<(crate::lettering::Word, crate::lettering::Ink)>,
     words_said: crate::stage_word::WordsSaid,
     word_task: Option<Task<()>>,
-    /// The stage's picture and the light around it.
-    lit: Option<light::Lit>,
     /// How far the page of a narrow window is scrolled.
     narrow_scroll: ScrollHandle,
     /// Where the layout puts the stage's top left corner in the window, and where the picture
@@ -542,7 +539,6 @@ impl KinoWorkspaceView {
             stage_word: None,
             words_said: Default::default(),
             word_task: None,
-            lit: None,
             narrow_scroll: ScrollHandle::new(),
             stage_origin: (0.0, 0.0),
             stage_frame_place: Rc::default(),
@@ -1583,16 +1579,10 @@ impl KinoWorkspaceView {
 
     fn take_stage_frame(&mut self, frame: StageFrame, cx: &mut Context<Self>) {
         match frame {
-            StageFrame::Drawn {
-                lit,
-                fade,
-                project_id,
-            } => {
+            StageFrame::Drawn { image, project_id } => {
                 let shown = self.active_document.as_ref().map(|doc| doc.id.as_str());
                 if shown == Some(project_id.as_str()) && !self.choice_on_stage() {
                     self.film_is_back();
-                    let image = lit.image.clone();
-                    self.keep_lit(Some(light::Lit::new(image.id, lit, fade)));
                     self.retired_images.extend(self.video_image.replace(image));
                 }
                 // Each picture takes graphics memory until it is given back.
@@ -1670,8 +1660,7 @@ impl KinoWorkspaceView {
             shown_height,
             full_quality,
         );
-        let fade = self.stage_fade();
-        let ask = (self.document_count, frame as u64, size, fade);
+        let ask = (self.document_count, frame as u64, size);
         if self.last_ask == Some(ask) {
             return;
         }
@@ -1686,7 +1675,6 @@ impl KinoWorkspaceView {
             shown_height,
             scene_index,
             full_quality,
-            fade,
             shot_picture,
         });
     }
@@ -8295,9 +8283,9 @@ mod tests {
                 keystroke: gpui::Keystroke::parse("enter").expect("enter"),
             });
         };
-        // Tab passes the five buttons under the film, then the title and Export, then reaches Use,
-        // and Return presses it; the next Tab reaches No.
-        press("tab tab tab tab tab tab tab tab enter", cx);
+        // Tab passes the title and Export, then reaches Use in the panel, and Return presses it;
+        // the next Tab reaches No. The buttons under the film come after the panel.
+        press("tab tab tab enter", cx);
         view.read_with(cx, |v, _| assert_eq!(taste(v), Some(true)));
         press("tab enter", cx);
         view.read_with(cx, |v, _| assert_eq!(taste(v), Some(false)));

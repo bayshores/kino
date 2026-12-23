@@ -15,9 +15,7 @@ use kino_render_gpu::FfmpegPipeConfig;
 use kino_render_gpu::ffmpeg_pipe::{FfmpegPipeDecoder, PipeDecodeOptions, probe_media};
 use tokio::sync::mpsc;
 
-use crate::light_field::StageFade;
-use crate::shell::{rgba_to_bgra, rgba_to_render_image};
-use crate::stage_frames::{LitPicture, lit_picture};
+use crate::shell::rgba_to_render_image;
 
 /// Width of a choice's small picture.
 const SMALL_W: u32 = 480;
@@ -30,7 +28,6 @@ enum Ask {
     /// Play this choice on the big picture, or only show it while motion is reduced.
     Play {
         index: usize,
-        fade: StageFade,
         still: bool,
     },
     Stop,
@@ -44,8 +41,7 @@ pub enum ChoiceFrame {
     Large {
         index: usize,
         first: bool,
-        lit: LitPicture,
-        fade: StageFade,
+        image: Arc<RenderImage>,
     },
 }
 
@@ -69,8 +65,8 @@ impl ChoiceClips {
         (Self { asks }, rx)
     }
 
-    pub fn play(&self, index: usize, fade: StageFade, still: bool) {
-        let _ = self.asks.send(Ask::Play { index, fade, still });
+    pub fn play(&self, index: usize, still: bool) {
+        let _ = self.asks.send(Ask::Play { index, still });
     }
 
     pub fn stop(&self) {
@@ -90,19 +86,18 @@ fn read(clips: &[PathBuf], inbox: &Receiver<Ask>, tx: &mpsc::UnboundedSender<Cho
     }
     let mut next = inbox.recv().ok();
     while let Some(ask) = next.take() {
-        let Ask::Play { index, fade, still } = ask else {
+        let Ask::Play { index, still } = ask else {
             next = inbox.recv().ok();
             continue;
         };
         let send = |first: bool, (width, height, rgba): Pixels| {
-            let Some(lit) = lit_picture(width, height, rgba_to_bgra(&rgba), fade) else {
+            let Some(image) = rgba_to_render_image(width, height, &rgba) else {
                 return true;
             };
             let large = ChoiceFrame::Large {
                 index,
                 first,
-                lit,
-                fade,
+                image,
             };
             tx.send(large).is_ok()
         };

@@ -6,7 +6,6 @@ use std::sync::Arc;
 use gpui::{Div, FontWeight, RenderImage, SharedString, div, prelude::*, px};
 
 use crate::cinema::{self, ButtonSize};
-use crate::lettering::Ink;
 use crate::stage::{FILM_SIDE, StageEvent, StageEventHandler};
 use crate::state::DecisionPayload;
 use crate::theme::{KinoTheme, hexa};
@@ -134,7 +133,6 @@ pub fn choices(
                     )
                     .size(ButtonSize::Large)
                     .wide()
-                    .glow(Ink::wait().accent)
                     .lit(0.6)
                     .spoken(format!("Pick {}, {}", option.letter, option.title))
                     .on_click(move |_, _, _| pick(StageEvent::PickDecisionOption(index))),

@@ -24,7 +24,7 @@ const ROW_GONE_AT: f32 = 0.5;
 
 /// What the film over the window keeps between frames.
 pub(super) struct FilmView {
-    /// 1 = the saved film: its lower part fades and the words stand under it.
+    /// 1 = the saved film: it stands whole over its words and buttons.
     pub saved: SoftValue,
     /// The last sign of the pointer or the keyboard while the film is grown.
     woken_at: Option<Instant>,
@@ -262,6 +262,7 @@ impl KinoWorkspaceView {
             .clone()
             .filter(|_| self.film.grown_since.is_some() && grow > ROW_GONE_AT);
         let title = self.state.project.title.clone();
+        let shape = (self.state.project.width, self.state.project.height);
         let (saved_theme, playing) = (*theme, self.state.playing);
         Some(
             div()
@@ -280,6 +281,7 @@ impl KinoWorkspaceView {
                             &title,
                             playing,
                             &saved_theme,
+                            shape,
                             (w, h),
                             t,
                             &handler,
