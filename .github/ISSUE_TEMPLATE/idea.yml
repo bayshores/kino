@@ -1,0 +1,21 @@
+name: Idea
+description: Something you wish it could do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: want
+    attributes:
+      label: What are you trying to make or do?
+      description: The video or the task you have in mind, more than the feature.
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: What happens today?
+      description: What you tried, and where it stopped.
+  - type: textarea
+    id: example
+    attributes:
+      label: An example, if you have one
+      description: A link to a video, a picture or another program that does it.

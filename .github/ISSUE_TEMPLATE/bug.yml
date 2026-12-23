@@ -1,0 +1,40 @@
+name: Something is broken
+description: A crash, a wrong picture or sound, or something that does not do what it says
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: This page is public. Please leave out private names, emails, keys and file paths.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: A screenshot or a short recording helps.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can someone else make it happen?
+      description: If a coding agent was working, paste the prompt you gave it.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      placeholder: "0.2.2"
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Computer and system
+      placeholder: "MacBook Air M2, macOS 15.5"
+    validations:
+      required: true
+  - type: input
+    id: agent
+    attributes:
+      label: Coding agent, if you used one
+      placeholder: "Claude Code, Codex, Cursor"
