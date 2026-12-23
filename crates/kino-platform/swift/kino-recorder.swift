@@ -13,6 +13,8 @@
 // every display frame and each pointer image is saved once. Clicks and keys come from a
 // listen-only event tap, which also tells a program's posted events (an agent) from hardware
 // ones (a person). Without that permission clicks are seen by polling (source "unknown").
+// With pointer "given" none of that runs: the program that drives the window tells what its own
+// pointer did (kino's browser, which never touches the real one).
 // While watch is on, a small copy of the picture also goes to shared memory, so kino can show it.
 import AppKit
 import ApplicationServices
@@ -118,11 +120,10 @@ func listDisplays() async throws -> [String: Any] {
   return ["displays": content.displays.map(describe(display:))]
 }
 
-func usableWindows(_ content: SCShareableContent) -> [SCWindow] {
-  content.windows.filter { window in
-    window.windowLayer == 0 && window.frame.width >= 50 && window.frame.height >= 50 && window.owningApplication != nil
-      && window.owningApplication?.bundleIdentifier != Bundle.main.bundleIdentifier
-  }
+// The windows a person would pick from, or the one window asked for by id, whatever it is.
+func usableWindows(_ content: SCShareableContent, id: Int? = nil) -> [SCWindow] {
+  if let id { return content.windows.filter { Int($0.windowID) == id } }
+  return content.windows.filter { $0.windowLayer == 0 && $0.frame.width >= 50 && $0.frame.height >= 50 && $0.owningApplication != nil }
 }
 
 func describe(window: SCWindow) -> [String: Any] {
@@ -135,13 +136,13 @@ func describe(window: SCWindow) -> [String: Any] {
 
 func listWindows(_ params: [String: Any]) async throws -> [String: Any] {
   let content = try await shareableContent()
-  var windows = usableWindows(content)
+  let id = params["window"] as? Int
+  var windows = usableWindows(content, id: id)
   if let app = params["app"] as? String, !app.isEmpty {
     let wanted = app.lowercased()
     windows = windows.filter { ($0.owningApplication?.bundleIdentifier.lowercased() == wanted) || ($0.owningApplication?.applicationName.lowercased() == wanted) }
   }
-  if let id = params["window"] as? Int { windows = windows.filter { Int($0.windowID) == id } }
-  if params["all"] as? Bool != true { windows = windows.filter { $0.isOnScreen } }
+  if id == nil, params["all"] as? Bool != true { windows = windows.filter { $0.isOnScreen } }
   return ["windows": windows.prefix(60).map(describe(window:))]
 }
 
@@ -262,6 +263,78 @@ func keyKind(_ event: CGEvent) -> (kind: String, mods: [String], shortcut: Bool)
   if CharacterSet.decimalDigits.contains(scalar) { return ("digit", mods, shortcut) }
   if CharacterSet.punctuationCharacters.contains(scalar) || CharacterSet.symbols.contains(scalar) { return ("punctuation", mods, shortcut) }
   return ("other", mods, shortcut)
+}
+
+// MARK: - Given pointer
+
+enum PointerSource: String { case real, given }
+
+/// One thing the driving program says its pointer or keyboard did, checked: its time on the host
+/// clock and the fields events.jsonl keeps.
+struct GivenEvent {
+  enum Kind: String { case move, down, up, scroll, key }
+  // The names keyKind gives. A key's text is taken only for a shortcut, never for typing.
+  static let keyKinds: Set<String> = ["letter", "digit", "punctuation", "enter", "tab", "space", "delete", "escape", "arrow", "other"]
+  static let most = 10_000
+
+  let kind: Kind
+  let at: CMTime
+  let fields: [String: Any]
+
+  static func list(_ value: Any?, now: CMTime = hostNow()) throws -> [GivenEvent] {
+    guard let raw = value as? [Any], raw.count <= most else {
+      throw RecorderError(code: "events", message: "pointer needs events: a list of at most \(most).")
+    }
+    return try raw.enumerated().map { try GivenEvent($1, number: $0 + 1, now: now) }
+  }
+
+  init(_ value: Any, number: Int, now: CMTime) throws {
+    func refuse(_ why: String) -> RecorderError { RecorderError(code: "events", message: "Pointer event \(number): \(why). None of these events was kept.") }
+    guard let event = value as? [String: Any] else { throw refuse("it must be an object") }
+    func amount(_ key: String, _ missing: Double? = nil, _ range: ClosedRange<Double> = -100_000...100_000) throws -> Double {
+      if event[key] == nil, let missing { return missing }
+      guard let found = event[key] as? NSNumber, CFGetTypeID(found) != CFBooleanGetTypeID(), range.contains(found.doubleValue) else {
+        throw refuse("\(key) must be a number from \(Int(range.lowerBound)) to \(Int(range.upperBound))")
+      }
+      return found.doubleValue
+    }
+    func button() throws -> String {
+      let name = event["button"] ?? "left"
+      guard let name = name as? String, ["left", "right", "other"].contains(name) else { throw refuse("button must be left, right or other") }
+      return name
+    }
+    guard let kind = (event["type"] as? String).flatMap(Kind.init(rawValue:)) else { throw refuse("type must be move, down, up, scroll or key") }
+    // A time that has not come yet is from another clock.
+    let seconds = try amount("t", nil, 0...(now.seconds + 0.1))
+    var fields: [String: Any] = kind == .move ? [:] : ["source": "agent"]
+    if kind != .key {
+      fields["x"] = round1(try amount("x"))
+      fields["y"] = round1(try amount("y"))
+    }
+    switch kind {
+    case .move: break
+    case .down:
+      fields["button"] = try button()
+      fields["clicks"] = Int(try amount("clicks", 1, 1...10))
+    case .up: fields["button"] = try button()
+    case .scroll:
+      fields["dx"] = try amount("dx", 0).rounded()
+      fields["dy"] = try amount("dy", 0).rounded()
+    case .key:
+      let given = event["mods"] ?? [String]()
+      guard let mods = given as? [String], Set(mods).isSubset(of: ["cmd", "ctrl", "alt", "shift"]) else { throw refuse("mods must be a list of cmd, ctrl, alt and shift") }
+      let shortcut = mods.contains("cmd") || mods.contains("ctrl")
+      guard let key = event["key"] as? String, GivenEvent.keyKinds.contains(key) || (shortcut && key.count == 1) else {
+        throw refuse("key must be a kind (\(GivenEvent.keyKinds.sorted().joined(separator: ", "))), or one character with cmd or ctrl")
+      }
+      fields["key"] = key.lowercased()
+      fields["shortcut"] = shortcut
+      if !mods.isEmpty { fields["mods"] = mods }
+    }
+    self.kind = kind
+    at = CMTime(seconds: seconds, preferredTimescale: 1_000_000_000)
+    self.fields = fields
+  }
 }
 
 // MARK: - Live picture
@@ -439,6 +512,7 @@ struct Options {
   var maxSeconds = 600.0
   var idleSeconds = 0.0
   var excludeApps: [String] = []
+  var pointer = PointerSource.real
 
   init(_ params: [String: Any]) throws {
     guard let folder = params["folder"] as? String, folder.hasPrefix("/") else {
@@ -472,6 +546,11 @@ struct Options {
     if let seconds = (params["maxSeconds"] as? NSNumber)?.doubleValue { maxSeconds = min(4 * 3600, max(1, seconds)) }
     if let seconds = (params["idleSeconds"] as? NSNumber)?.doubleValue { idleSeconds = max(0, seconds) }
     excludeApps = params["excludeApps"] as? [String] ?? []
+    if let value = params["pointer"] {
+      guard let pointer = (value as? String).flatMap(PointerSource.init(rawValue:)) else { throw RecorderError(code: "options", message: "pointer must be real or given.") }
+      self.pointer = pointer
+      if pointer == .given { keys = "kinds"; caret = false }
+    }
   }
 }
 
@@ -517,6 +596,9 @@ final class Recording: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Se
   var pausedTotal = CMTime.zero
   var pausedSince: CMTime? = nil
   var pauses: [[String: Any]] = []
+  // The finished pauses on the host clock, and the last given move before the first frame.
+  var gaps: [(start: CMTime, end: CMTime)] = []
+  var firstMove: [String: Any]? = nil
   var lastSample: CMSampleBuffer? = nil
   var lastSampleTime = CMTime.zero
   var holder: DispatchSourceTimer? = nil
@@ -551,6 +633,39 @@ final class Recording: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Se
     return CMTimeSubtract(CMTimeSubtract(now, first), pausedTotal).seconds
   }
 
+  // Under lock, for an event that is told later than it happened: the video second of a host clock
+  // time. Time that was not filmed (before the first frame, in a pause) gives the nearest second.
+  func place(_ host: CMTime, after first: CMTime) -> (t: Double, filmed: Bool) {
+    if host < first { return (0, false) }
+    var cut = CMTime.zero
+    for gap in gaps + (pausedSince.map { [($0, CMTime.positiveInfinity)] } ?? []) where host >= gap.start {
+      if host < gap.end { return (CMTimeSubtract(CMTimeSubtract(gap.start, first), cut).seconds, false) }
+      cut = CMTimeAdd(cut, CMTimeSubtract(gap.end, gap.start))
+    }
+    return (CMTimeSubtract(CMTimeSubtract(host, first), cut).seconds, true)
+  }
+
+  /// Keeps what the driving program says its pointer did. A move in time that was not filmed still
+  /// says where the pointer is; anything else then is not in the video and is left out.
+  func given(_ events: [GivenEvent]) throws -> [String: Any] {
+    guard options.pointer == .given else { throw RecorderError(code: "state", message: "This recording follows the real pointer; start it with pointer: given.") }
+    lock.lock(); defer { lock.unlock() }
+    guard ["recording", "paused"].contains(state) else { throw RecorderError(code: "state", message: "Nothing is recording.") }
+    var dropped = 0
+    for event in events {
+      lastActivity = max(lastActivity, event.at)
+      let spot = firstFrame.map { place(event.at, after: $0) }
+      guard event.kind == .move || spot?.filmed == true else { dropped += 1; continue }
+      var fields = event.fields
+      fields["type"] = event.kind.rawValue
+      guard let spot else { firstMove = fields; continue }
+      fields["t"] = round3(spot.t)
+      counts[event.kind.rawValue, default: 0] += 1
+      log(fields)
+    }
+    return ["recorded": events.count - dropped, "dropped": dropped]
+  }
+
   func log(_ event: [String: Any]) {
     eventQueue.async { [self] in events?.write(Data((jsonText(event) + "\n").utf8)) }
   }
@@ -581,9 +696,9 @@ final class Recording: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Se
     var regionPoints: CGRect
 
     if options.kind == "window" {
-      let windows = usableWindows(content)
+      let windows = usableWindows(content, id: options.windowID.map(Int.init))
       var window: SCWindow?
-      if let id = options.windowID { window = windows.first { $0.windowID == id } }
+      if options.windowID != nil { window = windows.first }
       else if let app = options.app?.lowercased() {
         window = windows.filter { $0.isOnScreen && (($0.owningApplication?.bundleIdentifier.lowercased() == app) || ($0.owningApplication?.applicationName.lowercased() == app)) }
           .max { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }
@@ -743,14 +858,18 @@ final class Recording: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Se
     guard recording else { return }
     if type == .screen {
       if first == nil {
-        lock.lock(); firstFrame = pts; lock.unlock()
-        DispatchQueue.main.async { [self] in sampleInput() }
+        lock.lock()
+        firstFrame = pts
+        if options.pointer == .given { lastActivity = hostNow() }
+        if var move = firstMove { move["t"] = 0; counts["move", default: 0] += 1; log(move) }
+        lock.unlock()
+        if options.pointer == .real { DispatchQueue.main.async { [self] in sampleInput() } }
       }
       let shift = offset ?? pts
       guard let input = videoInput, input.isReadyForMoreMediaData, let copy = retimed(sample, minus: shift) else { return }
       let time = CMSampleBufferGetPresentationTimeStamp(copy)
       if time <= lastSampleTime && lastSample != nil { return }
-      if input.append(copy) { lastSample = sample; lastSampleTime = time; lock.lock(); lastActivity = hostNow(); lock.unlock() }
+      if input.append(copy) { lastSample = sample; lastSampleTime = time; if options.pointer == .real { lock.lock(); lastActivity = hostNow(); lock.unlock() } }
     } else {
       guard let offset else { return }
       let input = type == .audio ? systemInput : micInput
@@ -780,7 +899,7 @@ final class Recording: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Se
         else if self.options.idleSeconds > 0, state == "recording", quiet >= self.options.idleSeconds { timer.invalidate(); Task { _ = await self.stop(reason: "idle") } }
       }
     }
-    guard CGPreflightListenEventAccess() || AXIsProcessTrusted() else { return }
+    guard options.pointer == .real, CGPreflightListenEventAccess() || AXIsProcessTrusted() else { return }
     var mask: CGEventMask = 0
     for type: CGEventType in [.leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp, .scrollWheel] { mask |= 1 << type.rawValue }
     if options.keys != "off" { mask |= 1 << CGEventType.keyDown.rawValue }
@@ -912,7 +1031,8 @@ final class Recording: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Se
   func resume() throws -> [String: Any] {
     lock.lock(); defer { lock.unlock() }
     guard state == "paused", let since = pausedSince else { throw RecorderError(code: "state", message: "The recording is not paused.") }
-    let gap = CMTimeSubtract(hostNow(), since)
+    let now = hostNow(), gap = CMTimeSubtract(now, since)
+    gaps.append((since, now))
     pausedTotal = CMTimeAdd(pausedTotal, gap)
     if var last = pauses.popLast() { last["seconds"] = round3(gap.seconds); pauses.append(last) }
     pausedSince = nil
@@ -932,7 +1052,7 @@ final class Recording: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Se
     lock.lock(); let state = self.state; let counts = self.counts; let reason = stoppedReason; lock.unlock()
     var result: [String: Any] = ["state": state, "folder": options.folder.path, "seconds": round2(duration()), "target": target,
                                  "clicks": counts["down"] ?? 0, "keys": counts["key"] ?? 0, "marks": counts["mark"] ?? 0,
-                                 "events": tap != nil ? "tap" : "polling"]
+                                 "events": options.pointer == .given ? "given" : tap != nil ? "tap" : "polling"]
     if let reason { result["stopped"] = reason }
     if let errorText { result["error"] = errorText }
     return result
@@ -1006,9 +1126,8 @@ let METHODS: [[String: Any]] = [
   ["name": "version", "about": "The helper's version.", "params": [:]],
   ["name": "permissions", "about": "Whether kino may record the screen (screen), see clicks and keys (inputMonitoring) and read the text caret (accessibility).", "params": [:]],
   ["name": "requestPermissions", "about": "Asks macOS for the permissions named (default screen); macOS shows its own prompt once.", "params": ["permissions": "[screen | inputMonitoring | accessibility]"]],
-  ["name": "pointer", "about": "The pointer showing now: its shape and how closely it matches each standard one.", "params": [:]],
   ["name": "displays", "about": "Displays: id, place and size in points, pixels per point, refresh rate.", "params": [:]],
-  ["name": "windows", "about": "Windows kino can record: id, app, bundleId, title, place and size in points.", "params": ["app": "app name or bundle id (optional)", "window": "only the window with this id (optional)", "all": "true to include windows not on screen"]],
+  ["name": "windows", "about": "Windows kino can record: id, app, bundleId, title, place and size in points.", "params": ["app": "app name or bundle id (optional)", "window": "the window with this id, whatever it is and also when it is not on screen (optional)", "all": "true to include windows not on screen"]],
   ["name": "start", "about": "Starts a recording into a new folder. One at a time.", "params": [
     "folder": "absolute path of the new folder (must not exist)",
     "target": "{display:id} (default the main display) | {window:id} | {app:\"name or bundle id\"} (its largest window) | {area:{x,y,width,height}, display?:id} in display points",
@@ -1017,6 +1136,10 @@ let METHODS: [[String: Any]] = [
     "keys": "off (default) | kinds (key kinds and shortcuts, no text) | characters", "caret": "follow the text caret while typing (default true)",
     "maxSeconds": "stop after this long (default 600)", "idleSeconds": "stop after this long with no input and no screen change (default off)",
     "excludeApps": "bundle ids left out of a display recording",
+    "pointer": "real (default) | given: the real pointer, clicks, keys and caret are not looked at; the pointer method tells them, idleSeconds counts only what it tells, and keys and caret do nothing",
+  ]],
+  ["name": "pointer", "about": "Only with start's pointer: given. Keeps what the driving program's own pointer did; answers how many events were recorded and dropped. A move from before the first frame or from a pause is put at the nearest filmed moment; other events from then are dropped. One wrong event refuses the whole list.", "params": [
+    "events": "[{type: move | down | up | scroll | key, t: host clock seconds (CMClockGetHostTimeClock), x, y: points from the top left of what is recorded (not for key), button?: left | right | other, clicks?, dx?, dy?, key?: a kind such as letter or enter, never the text typed, mods?: [cmd | ctrl | alt | shift]}], at most 10000",
   ]],
   ["name": "status", "about": "The recording's state, seconds, clicks, keys and marks.", "params": [:]],
   ["name": "mark", "about": "Labels this moment (\"open Export\"); kino turns marks into cues and zoom targets.", "params": ["label": "a few words"]],
@@ -1056,12 +1179,6 @@ final class Service: @unchecked Sendable {
     case "version": return ["version": VERSION]
     case "permissions": return permissions()
     case "requestPermissions": return await MainActor.run { requestPermissions(params) }
-    case "pointer":
-      return await MainActor.run {
-        guard let cursor = NSCursor.currentSystem else { return ["shape": "none"] }
-        let book = CursorBook(folder: URL(fileURLWithPath: NSTemporaryDirectory()))
-        return ["shape": book.shape(of: cursor), "scores": book.scores(cursor).prefix(4).map { ["shape": $0.1, "score": round3($0.0)] }]
-      }
     case "displays": return try await listDisplays()
     case "windows": return try await listWindows(params)
     case "start":
@@ -1081,6 +1198,7 @@ final class Service: @unchecked Sendable {
       return try await next.start()
     case "status": return try current().status()
     case "mark": return try current().mark((params["label"] as? String) ?? "")
+    case "pointer": return try current().given(GivenEvent.list(params["events"]))
     case "pause": return try current().pause()
     case "resume": return try current().resume()
     case "watch":
