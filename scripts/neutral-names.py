@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Keeps outside names out of the repository and commit titles short.
+"""Keeps outside names out of the repository and commits tidy.
 
 Files: no link or id of a real video (sample ids are lowercase, such as yt:sample00001), and none of
 the names in neutral-names.json (other products, shows, video makers). The names are kept as hashes,
@@ -7,10 +7,10 @@ so the list does not mention them either. "allowed" there names the files that m
 word in a person's request or a video's title, with the reason.
 
 Titles: a pull request becomes one commit on main, so its title is at most 72 characters, plain, and
-free of those names.
+free of those names. No commit message credits an AI.
 
   python3 scripts/neutral-names.py               check the files
-  python3 scripts/neutral-names.py --event       check the titles of a GitHub Actions run
+  python3 scripts/neutral-names.py --event       check the titles and commits of a GitHub Actions run
   python3 scripts/neutral-names.py --add "Name"  put a name on the list
 """
 import functools
@@ -32,13 +32,13 @@ WORD = re.compile(r"[a-z0-9]+")
 LONGEST_NAME = 3  # words
 TITLE_LIMIT = 72
 PULL_NUMBER = re.compile(r" \(#\d+\)$")
+AI = r"(?:claude|anthropic|codex|openai|copilot|gemini)"
+AI_CREDIT = re.compile(rf"(?im)^.*(?:co-authored-by:.*\b{AI}\b|generated with .*{AI}).*$")
 
 
 @functools.lru_cache(maxsize=1_000_000)
 def hashed(name):
     return hashlib.sha256(name.encode()).hexdigest()[:16]
-
-
 def names_in(line, names):
     words = WORD.findall(line.lower())
     runs = (
@@ -88,14 +88,31 @@ def title_problems(title, names):
     return [f'"{title[:90]}": {problem}' for problem in problems]
 
 
-def event_titles():
-    """The pull request's title as it is now, or the titles of the commits pushed to main."""
+def github(path, pick):
+    asked = ["gh", "api", "--paginate", path, "--jq", pick]
+    return subprocess.run(asked, capture_output=True, text=True, check=True).stdout
+
+
+def ai_credits(message):
+    """Lines that name an AI as an author: a squash copies them from the commits onto main."""
+    lines = AI_CREDIT.findall(message)
+    return [f'"{line.strip()}": remove this line from the commit message' for line in lines]
+
+
+def event_problems(names):
+    """The pull request's title as it is now and its commits, or the commits pushed to main."""
     event = json.loads(pathlib.Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
     if pull := event.get("pull_request"):
         where = f"repos/{os.environ['GITHUB_REPOSITORY']}/pulls/{pull['number']}"
-        now = subprocess.run(["gh", "api", where, "--jq", ".title"], capture_output=True, text=True)
-        return [now.stdout.strip() or pull["title"]]
-    return [commit["message"].splitlines()[0] for commit in event.get("commits", [])]
+        title = github(where, ".title").strip()
+        messages = github(f"{where}/commits", ".[].commit.message")
+        return title_problems(title, names) + ai_credits(messages)
+    messages = [commit["message"] for commit in event.get("commits", [])]
+    return [
+        problem
+        for message in messages
+        for problem in title_problems(message.splitlines()[0], names) + ai_credits(message)
+    ]
 
 
 def self_test():
@@ -108,6 +125,8 @@ def self_test():
     assert not title_problems("Songs split into parts (#12)", names)
     assert title_problems("x" * 73, names) and title_problems("Merge branch 'main'", names)
     assert title_problems("Copy Blue Heron's menu", names)
+    assert ai_credits("Fix\n\nCo-authored-by: Claude Opus <a@b.c>")
+    assert not ai_credits("Fix the codex login\n\nCo-authored-by: Ada <a@b.c>")
 
 
 def main():
@@ -122,7 +141,7 @@ def main():
     self_test()
     names = set(data["names"])
     if sys.argv[1:] == ["--event"]:
-        problems = [line for title in event_titles() for line in title_problems(title, names)]
+        problems = event_problems(names)
     else:
         problems = file_problems(names, data["allowed"])
     if problems:

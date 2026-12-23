@@ -116,7 +116,7 @@ cargo run --release -p kino-app -- --snapshot /tmp/kino-snap.png         # offsc
   such a word is listed, with the reason, in `scripts/neutral-names.json`.
 - `python3 scripts/neutral-names.py` checks it, and CI runs it. Add a name: `--add "Name"`.
 - One pull request is one commit on main: squash it. Its title says what changed in 72 characters
-  or fewer. No "Merge ..." commits on main.
+  or fewer. No "Merge ..." commits on main, and no line in a commit message that credits an AI.
 
 ## Engineering rules
 
