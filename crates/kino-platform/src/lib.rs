@@ -9,6 +9,7 @@ use thiserror::Error;
 #[cfg(target_os = "macos")]
 pub mod a11y;
 pub mod browser;
+mod dock_icon;
 pub mod fonts;
 pub mod haptics;
 pub mod helpers;
@@ -66,6 +67,7 @@ pub use a11y::{
     post_voiceover_announcement, read_display_accessibility, sync_gpui_reduce_motion,
 };
 pub use browser::BrowserHelper;
+pub use dock_icon::{app_icon_file, keep_app_icon_when_closed, set_dock_icon};
 #[cfg(target_os = "macos")]
 pub use fonts::{DashboardFonts, LoadedFontsReport, register_bundled_fonts, register_font_bytes};
 pub use haptics::{Tap, disable_taps, set_taps_wanted, tap};
@@ -97,11 +99,11 @@ pub use script_host::{
 pub use shell::resolve_window_material;
 pub use shell::{
     AgentAppKind, CLAUDE_DESKTOP_DEFAULT_APP, DesktopLink, InstanceLock, ProjectLink,
-    WindowSurfaceMaterial, app_icon_file, claude_desktop_bundle, claude_desktop_manifest,
-    cursor_install_link, desktop_link_url, format_dock_badge, is_allowed_external_url,
-    is_outside_blocked, kino_mcp_config, launch_agent_sign_in, open_external_url, open_file,
-    own_program, parse_desktop_link, reveal_in_finder, save_claude_desktop_bundle, set_dock_badge,
-    set_dock_icon, supports_liquid_glass, vscode_install_link, write_agent_sign_in_script,
+    WindowSurfaceMaterial, claude_desktop_bundle, claude_desktop_manifest, cursor_install_link,
+    desktop_link_url, format_dock_badge, is_allowed_external_url, is_outside_blocked,
+    kino_mcp_config, launch_agent_sign_in, open_external_url, open_file, own_program,
+    parse_desktop_link, reveal_in_finder, save_claude_desktop_bundle, set_dock_badge,
+    supports_liquid_glass, vscode_install_link, write_agent_sign_in_script,
 };
 pub use updater::{
     AppUpdater, AppUpdaterState, DEFAULT_STARTUP_DELAY_MS, UpdateStatus, UpdaterConfig,
