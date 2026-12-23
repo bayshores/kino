@@ -940,11 +940,14 @@ fn render_tree_covers_components_masks_tilt_wipes_finish_and_bounds() {
     assert!(hero_node.world_bounds.is_some());
 
     // Ghost is hidden by Hide op at t = 0.5.
-    let ghost_node = tree.nodes.iter().find(|n| n.id == "ghost1").unwrap();
-    assert!(!ghost_node.visible);
+    let node = |id: &str| tree.nodes.iter().find(|n| n.id == id).unwrap();
+    assert!(!node("ghost1").visible);
 
-    // Badge was lifted above the finish & letterbox plates (last in root paint order).
-    assert_eq!(tree.nodes.last().unwrap().id, "badge1");
+    // Badge is lifted to the top and marked. The finish and the bars are not in the tree as layers.
+    let ids: Vec<_> = tree.nodes.iter().map(|n| n.id.as_str()).collect();
+    assert_eq!(ids, ["hero1", "ghost1", "badge1"]);
+    let marked = |id: &str| node(id).extra.get(OVER_FINISH).is_some();
+    assert!(marked("badge1") && !marked("hero1"));
 }
 
 #[test]

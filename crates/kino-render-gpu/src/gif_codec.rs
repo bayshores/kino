@@ -87,10 +87,6 @@ impl GifFrameRing {
         self.cache.is_empty()
     }
 
-    pub fn bytes_used(&self) -> usize {
-        self.current_bytes
-    }
-
     pub fn clear(&mut self) {
         self.cache.clear();
         self.current_bytes = 0;
@@ -129,14 +125,6 @@ impl GifDecoder {
 
     pub fn info(&self) -> &GifInfo {
         &self.info
-    }
-
-    pub fn cache_len(&self) -> usize {
-        self.ring.len()
-    }
-
-    pub fn cache_bytes(&self) -> usize {
-        self.ring.bytes_used()
     }
 
     /// Resolve a timestamp in seconds to a frame index (wrapping when `infinite_loop` is true).
@@ -216,47 +204,6 @@ impl GifDecoder {
         Err(RenderError::Render(format!(
             "GIF frame index {target_index} out of bounds"
         )))
-    }
-
-    /// Decode and composite the RGBA frame active at `time_secs`.
-    pub fn decode_frame_at_time(
-        &mut self,
-        time_secs: f64,
-    ) -> Result<Arc<RgbaFrameBuffer>, RenderError> {
-        let idx = self.frame_index_at_time(time_secs);
-        self.decode_frame(idx)
-    }
-
-    /// Decode every composited RGBA frame of the GIF in order.
-    pub fn decode_all_frames(&self) -> Result<Vec<RgbaFrameBuffer>, RenderError> {
-        let mut opts = DecodeOptions::new();
-        opts.set_color_output(ColorOutput::RGBA);
-        let mut decoder = opts
-            .read_info(Cursor::new(self.bytes.as_ref()))
-            .map_err(|e| RenderError::Render(format!("GIF decode header error: {e}")))?;
-
-        let canvas_w = decoder.width() as usize;
-        let canvas_h = decoder.height() as usize;
-        let mut canvas = vec![0u8; canvas_w * canvas_h * 4];
-        let mut previous = Vec::new();
-        let mut out = Vec::with_capacity(self.info.frame_count);
-
-        while let Some(frame) = decoder
-            .read_next_frame()
-            .map_err(|e| RenderError::Render(format!("GIF decode frame error: {e}")))?
-        {
-            if frame.dispose == DisposalMethod::Previous {
-                previous.clone_from(&canvas);
-            }
-            composite_gif_frame(&mut canvas, canvas_w, canvas_h, frame);
-            out.push(RgbaFrameBuffer {
-                width: canvas_w as u32,
-                height: canvas_h as u32,
-                data: canvas.clone(),
-            });
-            apply_gif_disposal(&mut canvas, &previous, canvas_w, canvas_h, frame);
-        }
-        Ok(out)
     }
 }
 
@@ -433,89 +380,6 @@ fn rgba_buffer_to_imgvec(frame: &RgbaFrameBuffer) -> ImgVec<RGBA8> {
         .map(|c| RGBA8::new(c[0], c[1], c[2], c[3]))
         .collect();
     ImgVec::new(pixels, frame.width as usize, frame.height as usize)
-}
-
-/// Encode pre-rendered RGBA frames directly into any `Write` sink using linked `gifski 1.34`.
-/// Writes zero temporary PNGs and spawns zero external processes.
-pub fn encode_gif_to_writer<W: Write + Send>(
-    width: u32,
-    height: u32,
-    fps: f64,
-    frames: &[RgbaFrameBuffer],
-    options: GifEncodeOptions,
-    writer_sink: W,
-    cancel: Option<&AtomicBool>,
-) -> Result<GifEncodeStats, RenderError> {
-    if frames.is_empty() {
-        return Err(RenderError::Render(
-            "cannot encode GIF with zero frames".to_string(),
-        ));
-    }
-    if width == 0 || height == 0 || !(fps.is_finite() && fps > 0.0) {
-        return Err(RenderError::Render(
-            "GIF encode requires positive width, height, and fps".to_string(),
-        ));
-    }
-
-    let settings = gifski::Settings {
-        width: Some(width),
-        height: Some(height),
-        quality: options.quality.clamp(1, 100),
-        fast: options.fast,
-        repeat: if options.loop_playback {
-            gifski::Repeat::Infinite
-        } else {
-            gifski::Repeat::Finite(0)
-        },
-    };
-    let (collector, gif_writer) = gifski::new(settings)
-        .map_err(|e| RenderError::Render(format!("gifski init error: {e}")))?;
-
-    let mut counting = CountingWriter::new(writer_sink);
-    let mut reporter = AtomicProgressReporter {
-        done_frames: 0,
-        cancel,
-        on_frame: None,
-    };
-
-    let result: Result<(), RenderError> = thread::scope(|scope| {
-        let feeder = scope.spawn(move || -> Result<(), RenderError> {
-            for (idx, frame) in frames.iter().enumerate() {
-                if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-                    return Err(RenderError::Render("GIF encode cancelled".to_string()));
-                }
-                if frame.width != width || frame.height != height {
-                    return Err(RenderError::Render(format!(
-                        "GIF frame {idx} dimension mismatch: expected {width}x{height}, got {}x{}",
-                        frame.width, frame.height
-                    )));
-                }
-                let pts = idx as f64 / fps;
-                let img = rgba_buffer_to_imgvec(frame);
-                collector
-                    .add_frame_rgba(idx, img, pts)
-                    .map_err(|e| RenderError::Render(format!("gifski add_frame error: {e}")))?;
-            }
-            drop(collector);
-            Ok(())
-        });
-
-        let write_res = gif_writer
-            .write(&mut counting, &mut reporter)
-            .map_err(|e| RenderError::Render(format!("gifski write error: {e}")));
-        let feed_res = feeder
-            .join()
-            .map_err(|_| RenderError::Render("gifski feeder thread panicked".to_string()))?;
-        feed_res?;
-        write_res
-    });
-
-    result?;
-    Ok(GifEncodeStats {
-        output_path: None,
-        frames_encoded: frames.len(),
-        size_bytes: counting.bytes_written,
-    })
 }
 
 /// Stream frames directly from a `FrameRenderer` into linked `gifski 1.34` and write to `output_path`.
@@ -697,27 +561,30 @@ mod tests {
             [240, 220, 40, 255],
             [220, 40, 220, 255],
         ];
-        let frames: Vec<RgbaFrameBuffer> = colors
-            .iter()
-            .map(|&c| RgbaFrameBuffer::solid(w, h, c).unwrap())
-            .collect();
-
-        let mut gif_bytes = Vec::new();
-        let stats = encode_gif_to_writer(
+        let guard = TempDirGuard::new("round-trip");
+        let out_gif = guard.0.join("colors.gif");
+        let times: Vec<f64> = (0..colors.len()).map(|i| i as f64 / fps).collect();
+        let mut renderer = |t: f64, w: u32, h: u32| {
+            RgbaFrameBuffer::solid(w, h, colors[(t * fps).round() as usize])
+        };
+        let stats = encode_gif_streaming(
             w,
             h,
             fps,
-            &frames,
+            &times,
             GifEncodeOptions {
                 quality: 90,
                 fast: true,
                 loop_playback: true,
             },
-            &mut gif_bytes,
+            &out_gif,
             None,
+            &mut renderer,
+            |_, _| {},
         )
         .unwrap();
         assert_eq!(stats.frames_encoded, colors.len());
+        let gif_bytes = fs::read(&out_gif).unwrap();
         assert!(gif_bytes.starts_with(b"GIF89a"));
 
         // Bound LRU ring to 2 frames so eviction is exercised.
@@ -732,10 +599,12 @@ mod tests {
 
         let f2 = decoder.decode_frame(2).unwrap();
         assert!(f2.data[2] > 180 && f2.data[0] < 100);
-        assert!(decoder.cache_len() <= 2);
+        assert!(decoder.ring.len() <= 2);
 
         // Seeking by time resolves cleanly.
-        let ft = decoder.decode_frame_at_time(0.21).unwrap();
+        let ft = decoder
+            .decode_frame(decoder.frame_index_at_time(0.21))
+            .unwrap();
         assert_eq!((ft.width, ft.height), (w, h));
     }
 

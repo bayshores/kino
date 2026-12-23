@@ -25,8 +25,8 @@ use lru::LruCache;
 use serde_json::Value;
 use tiny_skia::{
     Color, FillRule as SkFillRule, GradientStop as SkStop, LineCap, LineJoin, LinearGradient, Mask,
-    MaskType, Paint as SkPaint, PathBuilder, Pixmap, Point as SkPoint, RadialGradient, SpreadMode,
-    Stroke, StrokeDash, Transform,
+    Paint as SkPaint, PathBuilder, Pixmap, Point as SkPoint, RadialGradient, SpreadMode, Stroke,
+    StrokeDash, Transform,
 };
 
 use crate::RenderError;
@@ -191,11 +191,10 @@ pub struct ScriptFrameAsk<'a> {
     pub values: &'a serde_json::Value,
 }
 
-/// Simple in-memory `ExternalLayerSource` for images, decoded SVGs, and test media frames.
+/// Simple in-memory `ExternalLayerSource` for images and test media frames.
 #[derive(Default)]
 pub struct MemoryLayerSource {
     images: HashMap<String, ExternalRgbaFrame>,
-    svgs: HashMap<String, String>,
     video_frames: HashMap<String, Vec<ExternalRgbaFrame>>,
     depth_frames: HashMap<Option<String>, ExternalDepthFrame>,
     music: Option<fn(f64) -> MusicFrame>,
@@ -204,11 +203,6 @@ pub struct MemoryLayerSource {
 impl MemoryLayerSource {
     pub fn new() -> Self {
         Self::default()
-    }
-
-    /// Registers a raw RGBA image under `src` (e.g. `"/api/media/photo.png"`).
-    pub fn insert_rgba(&mut self, src: impl Into<String>, frame: ExternalRgbaFrame) {
-        self.images.insert(src.into(), frame);
     }
 
     /// Decodes an encoded PNG/JPEG/WebP buffer (with ICC-to-sRGB normalization) and registers it.
@@ -220,11 +214,6 @@ impl MemoryLayerSource {
         let frame = decode_image_to_rgba(bytes)?;
         self.images.insert(src.into(), frame);
         Ok(())
-    }
-
-    /// Registers static SVG markup under `src`.
-    pub fn insert_svg(&mut self, src: impl Into<String>, svg_markup: impl Into<String>) {
-        self.svgs.insert(src.into(), svg_markup.into());
     }
 
     /// Registers a sequence of video frames (30fps indexed) under `src`.
@@ -278,16 +267,10 @@ impl ExternalLayerSource for MemoryLayerSource {
         _layer_id: &str,
         src: &str,
         _source_time: f64,
-        width: u32,
-        height: u32,
+        _width: u32,
+        _height: u32,
     ) -> Option<ExternalRgbaFrame> {
-        if let Some(frame) = self.images.get(src) {
-            return Some(frame.clone());
-        }
-        if let Some(svg) = self.svgs.get(src) {
-            return rasterize_svg_markup(svg, width.max(1), height.max(1)).ok();
-        }
-        None
+        self.images.get(src).cloned()
     }
 
     fn depth_frame(&self, media_layer_id: Option<&str>, _time: f64) -> Option<ExternalDepthFrame> {
@@ -2172,12 +2155,4 @@ fn box_blur_pixmap_rgba(pixmap: &mut Pixmap, radius: usize) {
             }
         }
     }
-}
-
-/// Ensures `MaskType` stays referenced when callers create alpha masks.
-pub fn create_alpha_mask(width: u32, height: u32) -> Option<Mask> {
-    let mut m = Mask::new(width, height)?;
-    let _ = MaskType::Alpha;
-    m.clear();
-    Some(m)
 }

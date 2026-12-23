@@ -56,18 +56,6 @@ impl GpuFrameProvider {
     pub fn document(&self) -> &Document {
         &self.document
     }
-
-    /// Runs a closure with exclusive access to the inner `GpuCompositor` (e.g. to register LUTs/fonts).
-    pub fn with_compositor_mut<R>(
-        &self,
-        f: impl FnOnce(&mut GpuCompositor) -> R,
-    ) -> Result<R, QualityError> {
-        let mut guard = self
-            .compositor
-            .lock()
-            .map_err(|_| QualityError::Render("compositor mutex poisoned".to_string()))?;
-        Ok(f(&mut guard))
-    }
 }
 
 impl FrameProvider for GpuFrameProvider {

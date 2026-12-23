@@ -113,7 +113,7 @@ struct BgUniforms {
     color2: vec4<f32>,
     /// x = kind (0=solid, 1=linear, 2=radial), y = angle_rad, z = stop_count (2 or 3), w = mid_offset
     grad: vec4<f32>,
-    /// x = width, y = height, z = letterbox_bar_px, w = unused
+    /// x = width, y = height, z = unused, w = is_linear_hdr (0 or 1)
     viewport: vec4<f32>,
 };
 
@@ -2257,7 +2257,8 @@ fn fs_finish(in: FsTriOut) -> @location(0) vec4<f32> {
 // ============================================================================
 
 struct AccumUniforms {
-    /// x = weight (1 / sample_count), y = clear_first (1 or 0), z = 0, w = 0
+    /// x = weight (1 / sample_count), y = 1 to change the light on the way: into linear light in
+    /// `fs_accum`, out of it in `fs_accum_resolve`; z = 0, w = 0
     params: vec4<f32>,
 };
 
@@ -2267,13 +2268,19 @@ struct AccumUniforms {
 
 @fragment
 fn fs_accum(in: FsTriOut) -> @location(0) vec4<f32> {
-    let s = textureSampleLevel(accum_src, accum_sampler, in.uv, 0.0);
+    var s = textureSampleLevel(accum_src, accum_sampler, in.uv, 0.0);
+    if (accum_u.params.y > 0.5) {
+        s = vec4<f32>(srgb_to_linear(s.rgb), s.a);
+    }
     return s * accum_u.params.x;
 }
 
 @fragment
 fn fs_accum_resolve(in: FsTriOut) -> @location(0) vec4<f32> {
-    let s = textureSampleLevel(accum_src, accum_sampler, in.uv, 0.0);
+    var s = textureSampleLevel(accum_src, accum_sampler, in.uv, 0.0);
+    if (accum_u.params.y > 0.5) {
+        s = vec4<f32>(linear_to_srgb(s.rgb), s.a);
+    }
     return clamp(s, vec4<f32>(0.0), vec4<f32>(1.0));
 }
 
