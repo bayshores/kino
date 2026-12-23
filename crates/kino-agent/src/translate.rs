@@ -2909,8 +2909,11 @@ fn translate_one_op(
         obj.insert("sceneId".to_string(), Value::String(fallback));
     }
 
-    // align, distribute, stack and fit: their fields, and within/into as a slot or a layer.
-    if crate::layout_ops::is_layout_op(&op_type) {
+    // place {on, of} names its video; the layout ops (align, distribute, stack, fit) their fields,
+    // and within/into as a slot or a layer.
+    if crate::face_place::is_on_face(&obj) {
+        resolve_known(obj.get_mut("of"), RefKind::Layer, resolver);
+    } else if crate::layout_ops::is_layout_op(&op_type) {
         crate::layout_ops::prepare(&mut obj, resolver).map_err(|message| TranslationError {
             index: raw_idx,
             op_type: Some(op_type.clone()),

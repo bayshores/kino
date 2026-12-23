@@ -20,9 +20,12 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use kino_blocks::footage_plan::burned_text::burned_text_facts;
 use kino_platform::helpers::{HelperDiscovery, HelperKind, MeasureHelper, MeasureJobs};
+use kino_store::MediaRecord;
 use serde_json::{Value, json};
 
+use crate::AgentService;
 use crate::audio_measure::{decode_mono_at, keep, sidecar};
 use crate::footage_events::{
     Event, Window, event_windows, footage_events, js_round, r3, reduce_gray,
@@ -32,6 +35,8 @@ pub(crate) const FOOTAGE_VERSION: u64 = 2;
 pub(crate) const LOUDNESS_VERSION: u64 = 1;
 const FPS: f64 = 4.0;
 const SIDE: f64 = 480.0;
+/// Faces and text are read on every second sample.
+const TEXT_EVERY: usize = 2;
 /// Frames sent to the helper in one run (about 12 MB at 480x270), the last one sent again first in
 /// the next run so its flow has the frame before.
 const HELPER_RUN: usize = 24;
@@ -73,22 +78,73 @@ fn read_kept(file: &Path, suffix: &str, version: u64) -> Option<Value> {
     (saved["version"].as_u64() == Some(version)).then_some(saved)
 }
 
-/// The measures of a video file (kept beside it); `size` is {width, height, duration} from its
-/// media record.
-pub(crate) async fn footage(
+/// The measures kept beside a video file, or None when it was not measured yet.
+pub(crate) fn kept_footage(file: &Path) -> Option<Value> {
+    read_kept(
+        file,
+        &format!(".footage-v{FOOTAGE_VERSION}"),
+        FOOTAGE_VERSION,
+    )
+}
+
+/// The version of a record's `burnedText`.
+const BURNED_TEXT_VERSION: u64 = 5;
+
+/// The burned-in text of a measured clip (marks, subtitles and words by file second), or None when
+/// this computer read no text in it.
+fn burned_text(measured: &Value) -> Option<Value> {
+    if measured["vision"]["text"] != true {
+        return None;
+    }
+    let frames: Vec<Value> = (measured["samples"].as_array()?.iter())
+        .filter(|sample| sample["text"].is_array())
+        .map(|sample| json!({ "t": sample["t"], "lines": sample["text"] }))
+        .collect();
+    let mut facts = burned_text_facts(&json!(frames));
+    facts["version"] = json!(BURNED_TEXT_VERSION);
+    facts["step"] = json!(TEXT_EVERY as f64 / FPS);
+    Some(facts)
+}
+
+/// The measures of a library clip (`size` is {width, height, duration} from its media record). The
+/// text read in it goes on the record as `burnedText`, once, for the burned-in text rules.
+pub(crate) async fn clip_footage(
+    svc: &AgentService,
+    record: &MediaRecord,
+    file: &Path,
+    size: (f64, f64, f64),
+) -> Result<Value, String> {
+    let measured = footage(file, size, svc.config().repo_root.clone()).await?;
+    if !record.extra.contains_key("burnedText")
+        && let Some(burned) = burned_text(&measured)
+    {
+        // A write that fails is tried again the next time the clip's measures are asked for.
+        let _ = svc
+            .media()
+            .update_record(&record.id, |current| {
+                let mut next = current.clone();
+                next.extra.entry("burnedText".into()).or_insert(burned);
+                Some(next)
+            })
+            .await;
+    }
+    Ok(measured)
+}
+
+/// The measures of a video file (kept beside it).
+async fn footage(
     file: &Path,
     size: (f64, f64, f64),
     repo_root: Option<PathBuf>,
 ) -> Result<Value, String> {
-    let suffix = format!(".footage-v{FOOTAGE_VERSION}");
-    if let Some(saved) = read_kept(file, &suffix, FOOTAGE_VERSION) {
+    if let Some(saved) = kept_footage(file) {
         return Ok(saved);
     }
     if let Some(refused) = too_big(file, (size.0, size.1)) {
         return Err(refused);
     }
     let _one = ONE_AT_A_TIME.lock().await;
-    if let Some(saved) = read_kept(file, &suffix, FOOTAGE_VERSION) {
+    if let Some(saved) = kept_footage(file) {
         return Ok(saved);
     }
     let (helper, _) = measure_helper(repo_root).await.unzip();
@@ -98,7 +154,7 @@ pub(crate) async fn footage(
         tokio::task::spawn_blocking(move || measure_video(&owned, size, helper, 0, None, &handle))
             .await
             .map_err(|e| format!("the footage measure stopped: {e}"))??;
-    keep(file, &suffix, &measured);
+    keep(file, &format!(".footage-v{FOOTAGE_VERSION}"), &measured);
     Ok(measured)
 }
 
@@ -380,7 +436,7 @@ fn measure_video(
         );
         if let Some(runs) = runs.as_mut() {
             let mut jobs = if index > 0 { MeasureJobs::FLOW } else { 0 };
-            if index.is_multiple_of(2) {
+            if index.is_multiple_of(TEXT_EVERY) {
                 jobs |= MeasureJobs::TEXT | MeasureJobs::FACES | subjects;
             }
             runs.send(jobs, std::mem::replace(&mut frame, vec![0u8; w * h * 4]));

@@ -315,7 +315,7 @@ pub(crate) fn file_box_at(frames: &[[f64; 6]], time: f64) -> [f64; 6] {
 /// Where a box ([x, y, w, h] in % of the source frame) is drawn on the scene at time `t`:
 /// [x0, y0, x1, y1] in scene pixels, or None when the layer has no size (`subjectOnScene`). The
 /// picture sits inside the layer's box at its own shape ("contain") when the file's size is known.
-fn subject_on_scene(
+pub(crate) fn subject_on_scene(
     scene: &Scene,
     layer: &Layer,
     t: f64,

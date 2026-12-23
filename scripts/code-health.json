@@ -766,13 +766,7 @@
   ],
   "crates/kino-blocks/src/footage_plan/burned_text.rs": [
    "SHIFT_MOST",
-   "burned_text_facts",
    "clean_shift"
-  ],
-  "crates/kino-blocks/src/footage_plan/face_parts.rs": [
-   "FACE_REACH",
-   "face_part_point",
-   "pick_face"
   ],
   "crates/kino-blocks/src/footage_plan/plan.rs": [
    "plan_edit"
@@ -1267,9 +1261,5 @@
    "revertable_review"
   ]
  },
- "why": {
-  "unused crates/kino-blocks/src/footage_plan/burned_text.rs::burned_text_facts": "Three quality rules read the burnedText facts it makes, but nothing saves them yet: connect it to the media record (#238), then delete this line.",
-  "unused crates/kino-blocks/src/footage_plan/face_parts.rs::face_part_point": "The skill page promises place on:\"mouth\" or \"eyes\", but the op never calls these: connect them (#238), then delete this line.",
-  "unused crates/kino-blocks/src/footage_plan/face_parts.rs::pick_face": "The skill page promises place on:\"mouth\" or \"eyes\", but the op never calls these: connect them (#238), then delete this line."
- }
+ "why": {}
 }

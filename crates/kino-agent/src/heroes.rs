@@ -815,10 +815,8 @@ async fn make_moments(
     if size.0 <= 0.0 || size.1 <= 0.0 {
         return Err("the clip's size is unknown".into());
     }
-    let measured = Box::pin(crate::footage_measure::footage(
-        file,
-        size,
-        svc.config().repo_root.clone(),
+    let measured = Box::pin(crate::footage_measure::clip_footage(
+        svc, record, file, size,
     ))
     .await?;
     let sound = if record.extra.get("hasAudio") == Some(&Value::Bool(false)) {

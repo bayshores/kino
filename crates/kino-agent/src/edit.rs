@@ -1195,7 +1195,9 @@ pub(crate) async fn apply_agent_ops_all(
                     op,
                 ),
             }
-        } else if crate::reach_ops::is_reach_op(op_type) {
+        } else if crate::reach_ops::is_reach_op(op_type)
+            || op.as_object().is_some_and(crate::face_place::is_on_face)
+        {
             if font_registry.is_none() {
                 let mut fonts = svc.base_fonts();
                 StageMedia::new(svc.media()).register_fonts(&mut fonts, &working_doc);
