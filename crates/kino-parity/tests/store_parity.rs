@@ -12,8 +12,8 @@ use kino_ops::{OperationContext, apply_operations};
 use kino_parity::{assert_json_approx_eq, read_fixture_json, repo_root};
 use kino_store::tokio::runtime::Runtime;
 use kino_store::{
-    ApplyOperationsInput, CommentActor, NewCommentInput, ProjectStore, SaveEasingInput, StoreError,
-    UpdateProjectOptions,
+    CommentActor, NewCommentInput, ProjectStore, SaveEasingInput, UpdateProjectOptions,
+    create_operation_request,
 };
 use serde_json::{Value, json};
 
@@ -139,48 +139,29 @@ fn store_legacy_rust_roundtrip_with_ops_and_receipts() {
             }
         ]);
 
-        let apply_closure = |doc: &kino_schema::Document,
-                             ops: &Value|
-         -> Result<kino_schema::Document, StoreError> {
-            let slice = ops
-                .as_array()
-                .ok_or_else(|| StoreError::invalid_request("operations must be array"))?;
-            let res = apply_operations(doc, slice, &OperationContext::default())
-                .map_err(|err| StoreError::invalid_request(err.to_string()))?;
-            Ok(res.document)
-        };
-
-        let first_apply = store
-            .apply_project_operations(
-                "node-proj-1",
-                ApplyOperationsInput {
-                    revision: 2,
-                    operations: ops_payload.clone(),
-                    request_id: Some("req-parity-001".to_string()),
-                    scope: "owner".to_string(),
-                },
-                apply_closure,
-            )
-            .await
-            .expect("first apply_project_operations");
-        assert_eq!(first_apply.entry.revision, 3);
-        assert_eq!(first_apply.entry.document.scenes[0].layers.len(), 4);
-
-        // Replaying the same requestId + payload must be idempotent (stays at rev 3).
-        let replay_apply = store
-            .apply_project_operations(
-                "node-proj-1",
-                ApplyOperationsInput {
-                    revision: 2,
-                    operations: ops_payload,
-                    request_id: Some("req-parity-001".to_string()),
-                    scope: "owner".to_string(),
-                },
-                apply_closure,
-            )
-            .await
-            .expect("idempotent replay");
-        assert_eq!(replay_apply.entry.revision, 3);
+        let applied = apply_operations(
+            &proj.document,
+            ops_payload.as_array().expect("ops"),
+            &OperationContext::default(),
+        )
+        .expect("ops apply")
+        .document;
+        // The same request sent twice is saved once (stays at rev 3).
+        for _ in 0..2 {
+            let request =
+                create_operation_request(Some("req-parity-001"), "owner", 2, &ops_payload)
+                    .expect("request");
+            let options = UpdateProjectOptions {
+                request,
+                ..Default::default()
+            };
+            let saved = store
+                .update_project("node-proj-1", applied.clone(), 2, options)
+                .await
+                .expect("save");
+            assert_eq!(saved.entry.revision, 3);
+            assert_eq!(saved.entry.document.scenes[0].layers.len(), 4);
+        }
 
         let rust_comment = store
             .add_comment(
@@ -214,7 +195,7 @@ fn store_legacy_rust_roundtrip_with_ops_and_receipts() {
             .expect("rust duplicate_project");
 
         (
-            serde_json::to_value(&first_apply.entry.document).expect("serialize rust doc"),
+            serde_json::to_value(&applied).expect("serialize rust doc"),
             rust_comment.id,
             dup.document.id,
             rust_easing.id,

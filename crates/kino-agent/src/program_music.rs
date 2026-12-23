@@ -231,7 +231,7 @@ fn sounds_in(op: &Value, out: &mut Vec<[String; 3]>) {
 /// Measures the sounds the `behavior.audio` links of `doc` and `ops` follow, into `levels` by
 /// `src`. A sound an op asks for and kino cannot hear is an error; an older link keeps the levels
 /// it has.
-pub async fn measure_followed_sounds(
+pub(crate) async fn measure_followed_sounds(
     svc: &AgentService,
     doc: &Document,
     ops: &[Value],

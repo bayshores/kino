@@ -22,7 +22,7 @@ Use these terms across code, docs, tests, and architecture reviews.
 - **Check Rule**: One automated quality gate, warning, or info finding in `crates/kino-quality/` (155 rules: 25 errors, 84 warnings, 46 info) evaluated over a Scene's data or rendered frames; unwaived errors block a final render.
 - **Render**: A draft or final export job (MP4, WebM, MOV, GIF, PNG, JPEG, or Lottie) queued and cached per Project (`crates/kino-agent/src/render.rs`, `crates/kino-render-gpu/src/export.rs`).
 - **Piece**: A saved group of Layers or a Scene stored in `<data>/pieces` (or exported as `.kinopiece`) for reuse across Projects (`crates/kino-store/src/pieces.rs`, `crates/kino-agent/src/pieces.rs`).
-- **Share Link**: An anonymous capability URL granting view, comment, or edit access to a Project without user accounts (`crates/kino-store/src/shares.rs`, `crates/kino-server/src/viewer.rs`).
+- **Share Link**: An anonymous capability URL granting view or comment access to a Project without user accounts (`crates/kino-store/src/shares.rs`, `crates/kino-server/src/viewer.rs`).
 - **Crew**: Multi-agent coordination on a Project: per-agent turn budgets, lock claims over edited parts, and live step tracking (`crates/kino-agent/src/crew.rs`).
 - **Live Presence**: Ephemeral in-memory state tracking each active agent's current call, stage outline, and unlooked building edits (`crates/kino-agent/src/crew.rs`, `crates/kino-server/src/sse.rs`).
 

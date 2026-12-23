@@ -33,17 +33,10 @@ pub fn build_api_router(state: ServerState) -> Router {
         .route("/api/health", get(health_handler))
         .route("/api/access", get(access_handler))
         // One project, for its owner or a share link
-        .route(
-            "/api/projects/{id}",
-            get(projects::get_project_handler).put(projects::put_project_handler),
-        )
+        .route("/api/projects/{id}", get(projects::get_project_handler))
         .route(
             "/api/projects/{id}/history",
             get(projects::project_history_handler),
-        )
-        .route(
-            "/api/projects/{id}/ops",
-            post(projects::project_ops_handler),
         )
         .route(
             "/api/projects/{id}/comments",
@@ -66,10 +59,7 @@ pub fn build_api_router(state: ServerState) -> Router {
         // Agent verb bridge
         .route("/api/agent/{verb}", post(agent::agent_verb_handler))
         // Media
-        .route(
-            "/api/media",
-            get(media::list_media_handler).post(media::upload_media_handler),
-        )
+        .route("/api/media", get(media::list_media_handler))
         .route(
             "/api/media/{id}",
             get(media::media_file_handler).head(media::media_file_handler),

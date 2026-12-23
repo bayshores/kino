@@ -9,7 +9,6 @@ pub(super) async fn create(ctx: &mut CommandCtx<'_>, role: String, label: String
         return;
     };
     let access_role = match role.trim().to_ascii_lowercase().as_str() {
-        "edit" => AccessRole::Edit,
         "comment" => AccessRole::Comment,
         _ => AccessRole::View,
     };
