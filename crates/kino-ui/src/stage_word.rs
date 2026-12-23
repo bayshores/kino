@@ -7,7 +7,7 @@ use gpui::{Div, div, prelude::*, px};
 
 use crate::drawer::{film_has_stage, status_word};
 use crate::lettering::{Ink, Word, render_word, word_height};
-use crate::light_field::{Mood, shown_mood};
+use crate::situation::{Mood, shown_mood};
 use crate::state::{AppScreen, AppState, OverlayState, StageMode};
 
 /// How long a word is on the stage before it fades: 1.2 s to draw itself in, then a breath.

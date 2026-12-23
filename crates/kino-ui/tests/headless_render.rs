@@ -8,10 +8,10 @@ use std::sync::{Arc, Mutex};
 
 use kino_ui::{
     AppScreen, AppState, BundledFonts, DecisionKind, DecisionOption, DecisionPayload, DockLayout,
-    DrawerTab, FONT_CODE_MONO, FONT_DISPLAY, FONT_MONO, KinoWorkspaceView, MaterialNeed,
-    NeedOption, NoteRow, NoteStatus, NotesView, OverlayState, SettingsSection, StageMode,
-    StoppedEdit, ThemeMode, ThemePreference, capture_headless_png, capture_workspace_png,
-    register_workspace_keybindings,
+    DrawerTab, FONT_CODE_MONO, FONT_DISPLAY, FONT_MONO, FixturePictures, KinoWorkspaceView,
+    MaterialNeed, NeedOption, NoteRow, NoteStatus, NotesView, OverlayState, SettingsSection,
+    StageMode, StoppedEdit, ThemeMode, ThemePreference, capture_headless_png,
+    capture_workspace_png, capture_workspace_png_with, register_workspace_keybindings,
 };
 
 /// A picture this run may delete: several worktrees run this suite at the same time.
@@ -388,16 +388,6 @@ fn main() {
                     done: false,
                     ..Default::default()
                 }];
-                s
-            },
-            1280,
-            800,
-        ),
-        (
-            "stage-zoomed",
-            {
-                let mut s = AppState::demo_populated();
-                s.stage_maximized = true;
                 s
             },
             1280,
@@ -1397,6 +1387,43 @@ ffmpeg -i out.mp4 -af ebur128 -f null -
     steady_menus();
     every_screen_has_no_redundant_controls();
     multi_prompt_queue_and_steer_renders_cleanly_dark_and_light(keep_dir.as_deref());
+    // Last: its film picture stays for every video drawn after it.
+    a_film_that_plays_large_is_drawn(keep_dir.as_deref());
+}
+
+/// The large stage shows the film itself in both themes, not only the dark room around it.
+fn a_film_that_plays_large_is_drawn(keep_dir: Option<&std::path::Path>) {
+    let film_path = temp_picture("kino-p7-film.png");
+    image::RgbImage::from_pixel(320, 180, image::Rgb([200, 60, 40]))
+        .save(&film_path)
+        .expect("write the film picture");
+    let film = FixturePictures::load(std::slice::from_ref(&film_path)).expect("film picture");
+    for (mode, preference) in [
+        (ThemeMode::Dark, ThemePreference::Dark),
+        (ThemeMode::Light, ThemePreference::Light),
+    ] {
+        let mut state = AppState::demo_populated();
+        state.stage_maximized = true;
+        state.settings.theme_mode = mode;
+        state.settings.theme_preference = preference;
+        let name = format!(
+            "kino-p7-stage-zoomed-{}.png",
+            mode.label().to_ascii_lowercase()
+        );
+        let path = keep_dir.map_or_else(|| temp_picture(&name), |dir| dir.join(&name));
+        capture_workspace_png_with(state, 1280, 800, &path, film.clone()).expect("capture");
+        let drawn = image::open(&path).expect("open capture").to_rgb8();
+        let middle = drawn.get_pixel(drawn.width() / 2, drawn.height() / 2).0;
+        let far = middle
+            .iter()
+            .zip([200u8, 60, 40])
+            .any(|(a, b)| a.abs_diff(b) > 12);
+        assert!(!far, "{name}: the middle shows {middle:?}, not the film");
+        if keep_dir.is_none() {
+            let _ = fs::remove_file(&path);
+        }
+    }
+    let _ = fs::remove_file(film_path);
 }
 
 /// The Home menus keep one place and size whatever the pointer rests on or picks (AGENTS.md,

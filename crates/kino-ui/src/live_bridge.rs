@@ -18,6 +18,7 @@ use kino_agent::approval_mode::{release_waiting, set_approval_mode};
 use kino_agent::chat::{ChatRole, ChatRunState, QueuedMessage};
 use kino_agent::check::handle_check;
 use kino_agent::connections::{ConnectOutcome, ConnectionManager, Connections};
+use kino_agent::look::ShotPicturePainter;
 use kino_agent::media_import::import_for_project;
 use kino_agent::provider_models::{BinaryKey, ModelCache, ask_models, now_secs};
 use kino_agent::providers::{
@@ -818,6 +819,7 @@ pub struct LiveDesktopBridge {
     cmd_tx: mpsc::UnboundedSender<UiCommand>,
     event_rx: Arc<Mutex<VecDeque<LiveEvent>>>,
     notify_tx: broadcast::Sender<()>,
+    shot_painter: ShotPicturePainter,
 }
 
 #[cfg(test)]
@@ -831,6 +833,7 @@ impl LiveDesktopBridge {
         let (notify_tx, _) = broadcast::channel(8);
         (
             Self {
+                shot_painter: ShotPicturePainter::start(service.media()),
                 service,
                 rt,
                 cmd_tx,
@@ -1759,6 +1762,7 @@ impl LiveDesktopBridge {
         });
 
         Self {
+            shot_painter: ShotPicturePainter::start(service.media()),
             service,
             rt,
             cmd_tx,
@@ -1887,8 +1891,7 @@ impl LiveDesktopBridge {
         };
         let shown = Arc::clone(&document);
         let mut told = Instant::now();
-        let started = kino_agent::look::shot_pictures(
-            self.service.media(),
+        self.shot_painter.paint(
             document,
             move || asks.next(&asked),
             move |ask, answer| {
@@ -1899,9 +1902,6 @@ impl LiveDesktopBridge {
                 }
             },
         );
-        if let Err(error) = started {
-            eprintln!("kino: the shot pictures cannot be made: {error}");
-        }
     }
 
     /// Brings files into the open video's media, beside the command queue: a long clip that has
