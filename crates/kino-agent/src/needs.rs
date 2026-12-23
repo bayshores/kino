@@ -33,7 +33,9 @@ fn words(value: Option<&Value>, name: &str, least: usize, most: usize) -> Result
 
 /// The items of a needs call, checked: `[{what, why, ask, options:[{do, cost, recommended?}]}]`.
 pub fn parse_need_items(items: &Value) -> Result<Vec<Value>, String> {
-    let Some(list) = items.as_array() else {
+    // A small model may send the list as text; it reads the same.
+    let read: Option<Value> = items.as_str().and_then(|t| serde_json::from_str(t).ok());
+    let Some(list) = read.as_ref().unwrap_or(items).as_array() else {
         return Err("items lists what is missing: [{what, why, ask:\"Do you have ...?\", options:[{do, cost, recommended:true}]}], or [] when the material is enough.".to_string());
     };
     let mut out = Vec::with_capacity(list.len());
@@ -661,6 +663,9 @@ mod tests {
             "picked": { "index": 0 },
             "list": [{ "who": "Mia", "tension": "she never finishes a race", "turn": "she crosses the line" }],
         });
+        // A list sent as text reads the same.
+        assert_eq!(parse_need_items(&json!("[]")), Ok(Vec::new()));
+        assert!(parse_need_items(&json!("none")).is_err());
         let call = needs_call(Some(&treatments), false);
         let item = &call["input"]["items"][0];
         assert_eq!(item["what"], "footage of Mia");

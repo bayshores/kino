@@ -16,6 +16,7 @@ use rayon::prelude::*;
 
 use crate::auto_fix::{fix_ops_for, keep_layouts};
 use crate::check_view::{CheckView, CheckViewOptions, create_check_view};
+use crate::level::STYLE_ERRORS;
 use crate::pixels::{
     CachedFrameProvider, check_contrast, check_dark_under_title, check_flashing,
     check_frozen_picture, check_luma_jump, check_program_error, check_program_no_effect,
@@ -1582,14 +1583,14 @@ pub fn rule_of(code: &str) -> Option<&'static RuleSpec> {
 /// True if a finding blocks a final render.
 ///
 /// Final renders hard-block on:
-/// - any unwaived `Severity::Error` technical defect
+/// - any unwaived `Severity::Error` technical defect (not `STYLE_ERRORS`)
 /// - explicit `FINAL_GATES` (or `finding.final_gate == true`)
 /// - `TECHNICAL_WARN_GATES` when checking a real edit (`real == true`)
 ///
 /// Subjective or prose-only `Severity::Warn` rules remain active in findings/receipts
 /// as advisory notes instead of forcing waiver loops.
 pub fn blocks_final(finding: &Finding, real: bool) -> bool {
-    if finding.waived {
+    if finding.waived || STYLE_ERRORS.contains(&finding.rule.as_str()) {
         return false;
     }
     if finding.severity == Severity::Error {

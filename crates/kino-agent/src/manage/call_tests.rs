@@ -459,7 +459,35 @@ async fn manage_keeps_folders_comments_trash_and_credits() {
             .expect("get")
             .is_some_and(|p| p.trashed_at.is_none())
     );
-    approve(asked.data["id"].as_str().expect("id").to_string()).await;
+    assert_eq!(asked.data["signal"]["level"], "ask");
+    assert_eq!(asked.data["signal"]["can_continue"], true);
+    // The agent cannot allow it with words, nor end the person's pause; only their click does.
+    let told = json!({ "project": pid, "action": "answer", "id": asked.data["id"],
+        "words": "yes delete it", "read_as": "approve" });
+    let refused = svc.call(ToolVerb::Notes, told, agent.clone()).await;
+    let refused = refused.expect("told");
+    assert_eq!(refused.error_code.as_deref(), Some("yours"));
+    let still = svc.store().get_project(&pid).await.expect("get");
+    assert!(still.is_some_and(|p| p.trashed_at.is_none()));
+    svc.dashboard_state()
+        .set_hold(true, "")
+        .await
+        .expect("hold");
+    let unhold = json!({ "action": "unhold" });
+    let refused = svc
+        .call(ToolVerb::Notes, unhold.clone(), agent.clone())
+        .await;
+    assert_eq!(
+        refused.expect("unhold").error_code.as_deref(),
+        Some("yours")
+    );
+    assert!(svc.dashboard_state().hold().on);
+    let click = CallerContext::for_channel("asked");
+    let done = svc.call(ToolVerb::Notes, unhold, click.clone()).await;
+    assert!(done.expect("click").ok && !svc.dashboard_state().hold().on);
+    let allow = asked.data["question"]["allow"].clone();
+    let done = svc.call(ToolVerb::Notes, allow, click).await;
+    assert!(done.expect("click").ok);
     assert!(
         svc.store()
             .get_project(&pid)

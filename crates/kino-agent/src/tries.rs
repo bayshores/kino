@@ -256,15 +256,19 @@ pub fn create_try_round(state: &mut AgentState, input: &Value) -> Result<Value, 
         ));
     }
 
-    let raw_options = input
-        .get("options")
-        .or_else(|| input.get("variants"))
-        .and_then(Value::as_array)
-        .ok_or_else(|| {
-            AgentError::InvalidInput(
-                "tries requires options with 2 to 4 choices (A through D).".to_string(),
-            )
-        })?;
+    // A small model may send the list as text; it reads the same.
+    let sent = input.get("options").or_else(|| input.get("variants"));
+    let read: Option<Vec<Value>> = match sent {
+        Some(Value::String(text)) => serde_json::from_str(text).ok(),
+        Some(Value::Array(list)) => Some(list.clone()),
+        _ => None,
+    };
+    let raw_options = read.ok_or_else(|| {
+        AgentError::InvalidInput(
+            "options is a list of 2 to 4 choices: options:[{\"name\":\"Export it as it is\"}, {\"name\":\"Wait for the real words\"}]."
+                .to_string(),
+        )
+    })?;
     if raw_options.len() < 2 || raw_options.len() > TRY_LETTERS.len() {
         return Err(AgentError::InvalidInput(format!(
             "options must contain 2 to {} choices, got {}.",
@@ -882,5 +886,17 @@ mod tests {
         let minimal = create_try_round(&mut state2, &json!({ "kind": "sketch", "auto": true }))
             .expect("minimal sketch round");
         assert_eq!(minimal["options"].as_array().expect("opts").len(), 3);
+    }
+
+    #[test]
+    fn choices_sent_as_text_read_as_a_list_and_a_wrong_one_shows_how() {
+        let mut state = AgentState::default();
+        let mut ask =
+            json!({ "kind": "question", "question": "Export it?", "options": "[\"Yes\", \"No\"]" });
+        let round = create_try_round(&mut state, &ask).expect("round");
+        assert_eq!(round["options"][1]["name"], "No");
+        ask["options"] = json!("yes or no");
+        let wrong = create_try_round(&mut state, &ask).expect_err("wrong");
+        assert!(wrong.to_string().contains("options:[{"), "{wrong}");
     }
 }

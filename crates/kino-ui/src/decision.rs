@@ -310,6 +310,9 @@ pub fn render_panel_question(
         ))
 }
 
+/// What the yes says when a final goes out with problems kino could not clear.
+pub(crate) const EXPORT_ANYWAY: &str = "Export anyway";
+
 /// The answers to a permission question, in the order Tab reaches them: Allow, then Always allow
 /// and Deny on one line. There is no note box: the chat explains a no. "Never" is in Settings.
 /// A question kino always asks has no Always allow (its `secondary_label` is `None`).
@@ -318,6 +321,11 @@ fn approval_answers(
     theme: &KinoTheme,
     on_event: &StageEventHandler,
 ) -> Div {
+    let (yes, no) = if decision.primary_label == EXPORT_ANYWAY {
+        (EXPORT_ANYWAY, "Don't export")
+    } else {
+        ("Allow", "Deny")
+    };
     let press = |event: StageEvent| {
         let on_event = on_event.clone();
         move |_: &gpui::ClickEvent, _: &mut gpui::Window, _: &mut gpui::App| {
@@ -337,7 +345,7 @@ fn approval_answers(
         .flex_col()
         .gap(px(8.0))
         .child(
-            crate::cinema::button("decision-approve", "Allow", theme)
+            crate::cinema::button("decision-approve", yes, theme)
                 .answer()
                 .on_click(press(StageEvent::ApproveDecision { with_note: false })),
         )
@@ -354,11 +362,7 @@ fn approval_answers(
                         StageEvent::AlwaysAllowDecision,
                     )
                 }))
-                .child(half(
-                    "decision-stop-reject",
-                    "Deny",
-                    StageEvent::RejectDecision,
-                )),
+                .child(half("decision-stop-reject", no, StageEvent::RejectDecision)),
         )
 }
 

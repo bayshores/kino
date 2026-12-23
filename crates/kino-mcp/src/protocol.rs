@@ -5,7 +5,7 @@
 //! on `x-kino-tools` hot reload, and `notifications/claude/channel` push notifications for
 //! dashboard notes, comments, stops, and holds.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -40,6 +40,9 @@ pub const SERVER_NAME: &str = "kino";
 /// Server version reported in `initialize`.
 pub const SERVER_VERSION: &str = "0.2.0";
 
+/// How often an open question is looked up in the kino app; nothing runs while none is open.
+const LOOK_ELSEWHERE: std::time::Duration = std::time::Duration::from_secs(1);
+
 const MAX_SENT_CHANNEL_KEYS: usize = 2_000;
 
 /// Backend abstraction connecting the MCP protocol loop to [`AgentService`] or a test double.
@@ -68,6 +71,12 @@ pub trait ToolBackend: Send + Sync {
             ))
         })
     }
+
+    /// How a question that waits (`question.waits`) was answered elsewhere, in words; `None` while
+    /// it still waits. Read from the saved state, so asking costs a file stamp.
+    fn answered(&self, _waits: &Value) -> Option<String> {
+        None
+    }
 }
 
 impl ToolBackend for AgentService {
@@ -83,6 +92,47 @@ impl ToolBackend for AgentService {
     fn subscribe_events(&self) -> broadcast::Receiver<Value> {
         AgentService::subscribe_events(self)
     }
+
+    fn answered(&self, waits: &Value) -> Option<String> {
+        if waits["hold"] == true {
+            let held = self.dashboard_state().hold().on;
+            return (!held).then(|| "kino goes on.".to_string());
+        }
+        let asked = self
+            .dashboard_state()
+            .get_approval(waits["approval"].as_str()?)?;
+        let ran = asked.result.as_ref().map(|ran| ran.text.as_str());
+        match asked.status.as_str() {
+            "pending" => None,
+            // Allowed, and its call is still running.
+            "allowed" if ran.is_none() && !asked.resend => None,
+            status => Some(format!(
+                "{} {status}. {}",
+                asked.id,
+                ran.unwrap_or(&asked.summary)
+            )),
+        }
+    }
+}
+
+/// A question shown in the agent's app (`elicitation/create`) while the tool call that raised it
+/// waits for its answer.
+struct OpenQuestion {
+    call_id: Value,
+    tool: String,
+    args: Value,
+    started: Instant,
+    /// The answer the call gets when nobody answers here.
+    unanswered: Value,
+    question: Value,
+}
+
+/// Whether the client can show a question with buttons: it declares `elicitation`, and not only
+/// for opening links.
+fn client_asks(capabilities: Option<&Value>) -> bool {
+    capabilities
+        .and_then(|c| c["elicitation"].as_object())
+        .is_some_and(|kinds| kinds.is_empty() || kinds.contains_key("form"))
 }
 
 /// Runtime options for one MCP server session.
@@ -179,6 +229,10 @@ struct ProtocolState {
     preview_tool_registered: bool,
     previews: PreviewRegistry,
     sent_channel_keys: HashSet<String>,
+    client_asks: bool,
+    /// Questions open in the agent's app, by the id kino gave each.
+    questions: BTreeMap<String, OpenQuestion>,
+    next_question: u64,
 }
 
 impl ProtocolState {
@@ -201,6 +255,9 @@ impl ProtocolState {
             preview_tool_registered: false,
             previews: PreviewRegistry::new(),
             sent_channel_keys: HashSet::new(),
+            client_asks: false,
+            questions: BTreeMap::new(),
+            next_question: 1,
         }
     }
 
@@ -243,6 +300,15 @@ impl ProtocolState {
         };
 
         let id = obj.get("id").cloned();
+        if !obj.contains_key("method")
+            && let Some(question) = id
+                .as_ref()
+                .and_then(Value::as_str)
+                .and_then(|id| self.questions.remove(id))
+        {
+            let action = obj.get("result").and_then(|r| r["action"].as_str());
+            return vec![self.finish_question(question, action).await];
+        }
         let Some(method) = obj.get("method").and_then(Value::as_str) else {
             return match id {
                 Some(req_id) => vec![serialize_error(
@@ -263,6 +329,15 @@ impl ProtocolState {
                 vec![self.handle_initialize(req_id, &params)]
             }
             "notifications/initialized" => self.handle_initialized(),
+            // The agent gave up the call: its question goes too, and still waits in the kino app.
+            "notifications/cancelled" => {
+                let gone = |open: &OpenQuestion| open.call_id == params["requestId"];
+                let ids: Vec<String> = (self.questions.iter())
+                    .filter(|(_, open)| gone(open))
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                ids.iter().map(|id| self.close_question(id).1).collect()
+            }
             "ping" => {
                 let Some(req_id) = id else {
                     return Vec::new();
@@ -314,6 +389,7 @@ impl ProtocolState {
             self.client_name = Some(name.to_string());
         }
         self.client_shows_apps = client_shows_apps(params.get("capabilities"));
+        self.client_asks = client_asks(params.get("capabilities"));
 
         let protocol_version = params
             .get("protocolVersion")
@@ -495,8 +571,10 @@ impl ProtocolState {
             with_home_folders(name, validated_input, self.options.home_override.as_deref());
         let caller = self.build_caller_context(&prepared_input);
 
+        let mut question = Value::Null;
         let mut result = match self.backend.call(verb, prepared_input, caller).await {
             Ok(response) => {
+                question = response.data["question"].clone();
                 let mut mcp_result = tool_result_from_response(&response);
                 if verb == ToolVerb::Render
                     && response.ok
@@ -533,11 +611,119 @@ impl ProtocolState {
             result = append_result_line(result, RECONNECT_LINE);
         }
 
+        // The person can answer where the agent runs: the call waits for them there.
+        if self.client_asks && question.is_object() {
+            let ask_id = format!("kino-ask-{}", self.next_question);
+            self.next_question += 1;
+            notifications.push(
+                json!({
+                    "jsonrpc": "2.0", "id": ask_id, "method": "elicitation/create",
+                    "params": {
+                        "message": question["words"],
+                        "requestedSchema": { "type": "object", "properties": {} },
+                    },
+                })
+                .to_string(),
+            );
+            self.questions.insert(
+                ask_id,
+                OpenQuestion {
+                    call_id: id,
+                    tool: name.to_string(),
+                    args: raw_args,
+                    started,
+                    unanswered: result,
+                    question,
+                },
+            );
+            return notifications;
+        }
+
         let ms = started.elapsed().as_millis() as u64;
         self.options.meter.record(name, ms, &raw_args, &result);
 
         notifications.push(serialize_ok_value(id, &result));
         notifications
+    }
+
+    /// The call's own answer once its question ended: what kino did after Accept or Decline, or
+    /// the first answer (it waits in the kino app) when the question was closed or not shown.
+    async fn finish_question(&mut self, open: OpenQuestion, action: Option<&str>) -> String {
+        let (call, said) = match action {
+            Some("accept") => (&open.question["allow"], "allowed"),
+            Some("decline") => (&open.question["refuse"], "did not allow"),
+            _ => (&Value::Null, ""),
+        };
+        let result = if call.is_object() {
+            // The person's own click, carried by kino: the agent has no way to send this channel.
+            let mut caller = self.build_caller_context(call);
+            caller.channel = "asked".to_string();
+            match self
+                .backend
+                .call(ToolVerb::Notes, call.clone(), caller)
+                .await
+            {
+                Ok(done) => {
+                    let mut done = tool_result_from_response(&done);
+                    if let Some(text) = done["content"][0]["text"].as_str() {
+                        let text = format!("The person {said} it, here in this app. {text}");
+                        done["content"][0]["text"] = json!(text);
+                    }
+                    done
+                }
+                Err(err) => tool_result_from_response(&err.into_response()),
+            }
+        } else {
+            let mut waits = open.unanswered.clone();
+            if action == Some("cancel")
+                && let Some(text) = waits["content"][0]["text"].as_str()
+            {
+                let text = format!(
+                    "The person closed the question here without an answer, so it was not done. {text}"
+                );
+                waits["content"][0]["text"] = json!(text);
+            }
+            waits
+        };
+        self.end_question(open, &result)
+    }
+
+    fn end_question(&self, open: OpenQuestion, result: &Value) -> String {
+        let ms = open.started.elapsed().as_millis() as u64;
+        self.options
+            .meter
+            .record(&open.tool, ms, &open.args, result);
+        serialize_ok_value(open.call_id, result)
+    }
+
+    /// Takes a question off the agent's app.
+    fn close_question(&mut self, id: &str) -> (Option<OpenQuestion>, String) {
+        let gone = serialize_notification(
+            "notifications/cancelled",
+            Some(json!({ "requestId": id, "reason": "answered in the kino app" })),
+        );
+        (self.questions.remove(id), gone)
+    }
+
+    /// Questions the person answered in the kino app instead: closed here, and the call goes on.
+    fn answered_elsewhere(&mut self) -> Vec<String> {
+        let done: Vec<(String, String)> = (self.questions.iter())
+            .filter_map(|(id, open)| {
+                let words = self.backend.answered(&open.question["waits"])?;
+                Some((id.clone(), words))
+            })
+            .collect();
+        let mut lines = Vec::new();
+        for (id, words) in done {
+            let (open, gone) = self.close_question(&id);
+            lines.push(gone);
+            if let Some(open) = open {
+                let text = format!("The person answered in the kino app: {words}");
+                let result = json!({ "content": [{ "type": "text", "text": text }] });
+                lines.push(self.end_question(open, &result));
+            }
+        }
+        lines
     }
 
     fn call_render_preview(&mut self, args: &Value) -> Value {
@@ -758,6 +944,8 @@ where
     let mut lines = BufReader::new(reader).lines();
     let mut event_rx = options.channels.then(|| backend.subscribe_events());
     let mut state = ProtocolState::new(backend, options);
+    let mut elsewhere = tokio::time::interval(LOOK_ELSEWHERE);
+    elsewhere.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     loop {
         tokio::select! {
@@ -775,6 +963,11 @@ where
                         }
                     }
                     None => break,
+                }
+            }
+            _ = elsewhere.tick(), if !state.questions.is_empty() => {
+                for msg in state.answered_elsewhere() {
+                    write_json_line(&mut writer, &msg).await?;
                 }
             }
             event_res = recv_optional_event(&mut event_rx), if event_rx.is_some() => {

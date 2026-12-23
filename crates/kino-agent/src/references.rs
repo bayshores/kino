@@ -503,7 +503,7 @@ pub(crate) fn local_path(raw: &str) -> Option<PathBuf> {
     (expanded.is_absolute() && expanded.is_file()).then_some(expanded)
 }
 
-fn dirs_home() -> Option<PathBuf> {
+pub(crate) fn dirs_home() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from)
 }
 
@@ -3153,7 +3153,7 @@ pub(crate) fn reference_refusal(
     }
 }
 
-const SKIP_REFERENCES: &str = "A deliberate skip: edit waive_check {code:\"reference\", target:\"*\", reason}. A draft render is allowed now.";
+const SKIP_REFERENCES: &str = "Nothing fits, or a small job: skip it yourself, no need to ask the person: edit waive_check {code:\"reference\", target:\"*\", reason}. A draft render is allowed now.";
 
 /// The person's own renders, stills, cut-short renders and a waiver skip the reference gate.
 fn references_skipped(

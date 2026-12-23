@@ -49,6 +49,7 @@ pub use dashboard_state::{
 pub use dna_cache::{load_ref_dna, ref_dna_path, save_ref_dna};
 pub use error::{StoreError, StoreResult};
 pub use history::{ProjectHistory, validate_history_id};
+pub use kino_schema::approval_rules::EXPORT_ANYWAY;
 pub use lock::{
     AdvisoryFileLock, KeyedMutexPool, KeyedSerialQueue, ReentrantLock, global_root_pool,
     run_root_serialized,

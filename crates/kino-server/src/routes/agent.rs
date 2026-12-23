@@ -14,6 +14,14 @@ use crate::auth::{
     ApiError, HEADER_AGENT, HEADER_CLIENT, HEADER_SESSION, authorize_request, require_owner,
 };
 
+/// Whether this call answers a question kino put to the person. `asked` is the person's click in
+/// the app their agent runs in, carried by kino's MCP server, so it may answer and nothing else:
+/// any other call under that name counts as an agent's and asks first.
+fn answers_a_question(verb: ToolVerb, input: &Value) -> bool {
+    let action = input["action"].as_str().unwrap_or_default();
+    verb == ToolVerb::Notes && matches!(action, "approve" | "reject" | "unhold")
+}
+
 pub(super) async fn agent_verb_handler(
     State(state): State<ServerState>,
     headers: HeaderMap,
@@ -30,8 +38,11 @@ pub(super) async fn agent_verb_handler(
         .get("x-kino-channel")
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
-        // This door is for agents: a header cannot make a call the person's own ("desktop").
-        .filter(|channel| matches!(*channel, "mcp" | "cli" | "http"))
+        // This door is for agents: a header cannot make a call the app's own ("desktop").
+        .filter(|channel| {
+            matches!(*channel, "mcp" | "cli" | "http")
+                || (*channel == "asked" && answers_a_question(verb, &input))
+        })
         .unwrap_or("http");
     let mut caller = CallerContext::for_channel(channel);
     caller.session_id = headers

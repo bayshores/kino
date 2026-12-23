@@ -31,6 +31,7 @@ use uuid::Uuid;
 use crate::AgentService;
 use crate::call_target::{call_scene, need_project};
 use crate::check::final_render_blockers;
+use crate::final_judge::{Judging, judge_final, left_out};
 use crate::publish::{
     Sources, credits_text, no_credit_line, plays_on_words, publish_line, sources_of,
 };
@@ -1799,6 +1800,8 @@ async fn make_handed_over(
 
 /// Everything one render needs, worked out from its call before anything slow runs.
 struct Plan {
+    /// The call as sent: what the person allows runs it again.
+    sent: Value,
     job_id: String,
     /// The same film with the same settings has the same key (`same_film_key`).
     key: String,
@@ -2015,7 +2018,8 @@ async fn plan_render(
             format.is_still(),
             input.get("duration").and_then(Value::as_f64),
             || crate::needs::has_speech(svc, &doc, state.brief.as_ref(), &scene),
-        ) {
+        ) && !svc.dashboard_state().settings().is_auto()
+        {
             let still = format.is_still();
             return open_gates(svc, &project_id, rev, &doc, caller, still, refusal)
                 .await
@@ -2027,10 +2031,12 @@ async fn plan_render(
         let state = svc.agent_state().read(&project_id).await?;
         let still = format.is_still();
         let duration = input.get("duration").and_then(Value::as_f64);
+        // In auto mode the order of work is advice: the receipt says what was left out.
         let mut refusal =
-            crate::references::reference_refusal(&state, caller, &doc, &scene, still, duration);
-        if refusal.is_none() {
-            refusal = final_render_blockers(
+            crate::references::reference_refusal(&state, caller, &doc, &scene, still, duration)
+                .filter(|_| !svc.dashboard_state().settings().is_auto());
+        if refusal.is_none()
+            && let Some(blocked) = final_render_blockers(
                 svc,
                 &project_id,
                 rev,
@@ -2043,7 +2049,18 @@ async fn plan_render(
                 },
             )
             .await?
-            .map(|words| check_failed(words, gate_fps));
+        {
+            let on = Judging {
+                svc,
+                project_id: &project_id,
+                rev,
+                doc: &doc,
+                scene: &scene,
+                caller,
+                sent: input,
+                gate_fps,
+            };
+            refusal = judge_final(&on, blocked).await?.err();
         }
         if let Some(refusal) = refusal {
             return open_gates(svc, &project_id, rev, &doc, caller, still, refusal)
@@ -2249,6 +2266,7 @@ async fn plan_render(
 
     let unseen_approval = crate::nobody::unseen_approval(svc, &project_id, rev, caller).await?;
     Ok(Ok(Plan {
+        sent: input.clone(),
         key: same_film_key(input, &project_id, rev, &scene.id, format_label, is_final),
         job_id,
         project_id,
@@ -2306,7 +2324,11 @@ async fn ask_the_person(
             (seconds * fps).ceil() as u64
         };
         let limit = svc.dashboard_state().settings().limits.final_render_frames;
-        if frames > limit {
+        // A yes to "export anyway" at this revision is a yes to this final.
+        let agreed = (caller.approved.as_ref()).is_some_and(|a| {
+            a.rev == Some(rev) && a.targets.contains_key(crate::final_tries::EXPORT_ANYWAY)
+        });
+        if frames > limit && !agreed {
             let final_ask = crate::approvals::ask(
                 "final-render",
                 format!(
@@ -2325,7 +2347,7 @@ async fn ask_the_person(
     if taken {
         let over = crate::approvals::ask(
             "overwrite-export",
-            format!("overwriting {} with rev {rev}", output_path.display()),
+            crate::signal::replace_words(output_path, crate::references::dirs_home().as_deref()),
             None,
         );
         let file = output_path.file_name().unwrap_or_default();
@@ -2362,19 +2384,6 @@ async fn ask_the_person(
     Ok(None)
 }
 
-/// `gate_fps`: the render's own rate when it is not the project's, which a check then has to name
-/// to read the same frames.
-fn check_failed(mut words: String, gate_fps: Option<f64>) -> ToolResponse {
-    if let Some(fps) = gate_fps {
-        words.push_str(&format!(
-            "\nRead at this render's {fps} fps: check {{\"fps\":{fps}}} reads the same frames."
-        ));
-    }
-    ToolResponse::error("check_failed", words).with_next(
-        "check {fix:\"auto\"} applies the safe fixes; fix the rest with edit. A draft render is allowed now.",
-    )
-}
-
 /// What a final render waits for that takes time: the check, the drawn frames and the look beside
 /// the references. `Err` holds the refusal, `Ok` the notes its answer ends with.
 async fn slow_gates(
@@ -2397,7 +2406,18 @@ async fn slow_gates(
         return Ok(Ok(plan.draft_note.clone()));
     }
     let still = format.is_still();
-    if let Some(words) = final_render_blockers(
+    let on = Judging {
+        svc,
+        project_id,
+        rev,
+        doc,
+        scene,
+        caller,
+        sent: &plan.sent,
+        gate_fps,
+    };
+    let mut goes_out = String::new();
+    if let Some(blocked) = final_render_blockers(
         svc,
         project_id,
         rev,
@@ -2411,10 +2431,14 @@ async fn slow_gates(
     )
     .await?
     {
-        let refused = check_failed(words, gate_fps);
-        return open_gates(svc, project_id, rev, doc, caller, still, refused)
-            .await
-            .map(Err);
+        match judge_final(&on, blocked).await? {
+            Ok(left) => goes_out = left,
+            Err(refused) => {
+                return open_gates(svc, project_id, rev, doc, caller, still, refused)
+                    .await
+                    .map(Err);
+            }
+        }
     }
 
     // Notes read from the drawn frames (cached per (project, rev, scene)). They refuse nothing: the
@@ -2465,6 +2489,7 @@ async fn slow_gates(
     let mut open_notes =
         final_open_notes(svc, caller, project_id, rev, doc, scene, still, duration).await?;
     open_notes.push_str(&perception_notes);
+    open_notes.push_str(&goes_out);
     // A final render's receipt says how many findings the agent called fine (waivedNote).
     let state = svc.agent_state().read(project_id).await?;
     let waived = crate::final_gates::waived_note_for(svc, project_id, rev, doc, &state);
@@ -2477,6 +2502,12 @@ async fn slow_gates(
             unseen.join(", ")
         ));
     }
+    let auto = svc.dashboard_state().settings().is_auto();
+    let has_speech = || crate::needs::has_speech(svc, doc, state.brief.as_ref(), scene);
+    let needed = crate::needs::needs_gate;
+    if auto && let Some(left) = needed(&state, caller, doc, scene, still, duration, has_speech) {
+        open_notes.push_str(&left_out(&left));
+    }
     // The reference gate runs last: emits a refusal or the lines
     // of the look versus it ran for this revision.
     let gate = Box::pin(crate::references::reference_gate(
@@ -2484,14 +2515,14 @@ async fn slow_gates(
     ))
     .await?;
     match gate {
-        Ok(versus) => {
-            open_notes.push_str(&versus);
-            Ok(Ok(open_notes))
+        Ok(versus) => open_notes.push_str(&versus),
+        Err(left) if auto => open_notes.push_str(&left_out(&left)),
+        Err(refusal) => {
+            let gates = open_gates(svc, project_id, rev, doc, caller, still, refusal).await;
+            return gates.map(Err);
         }
-        Err(refusal) => open_gates(svc, project_id, rev, doc, caller, still, refusal)
-            .await
-            .map(Err),
     }
+    Ok(Ok(open_notes))
 }
 
 /// Draws the video and writes its files. The job's record says how it goes and how it ended.

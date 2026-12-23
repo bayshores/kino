@@ -70,7 +70,8 @@ Auto mode", never "approved". Only the person switches the mode.
   Deleting, sharing and overwriting files still wait for a person.
 - "stop asking" counts only on the stop whose ask offers it (the first of rough, color and
   sound): those three then pass for this video, never the storyboard or an approval.
-- `Q…` ids are approvals: record a chat yes/no with `notes answer`. Each answer counts toward
+- `Q…` ids are approvals: record a chat yes/no with `notes answer`, except those only the person's
+  click allows (dashboard reference). Each answer counts toward
   the 10 replies (direction reference). Refused: an answer under 5 s after the ask
   (`too_fast`), one for an unseen revision (`stale_rev`: ask again).
 

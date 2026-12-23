@@ -40,8 +40,8 @@ use kino_schema::{
     StageMode as SchemaStageMode, StageMotion as SchemaStageMotion, VideoEncoder, VideoQuality,
 };
 use kino_store::{
-    AccessRole, AgentState, CachePruner, DraftRenderPruneOptions, FILE_MODE, read_runtime_file,
-    write_atomic_fast,
+    AccessRole, AgentState, CachePruner, DraftRenderPruneOptions, EXPORT_ANYWAY, FILE_MODE,
+    read_runtime_file, write_atomic_fast,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -3443,7 +3443,12 @@ fn project_open_decision(
             span_start_secs: None,
             span_end_secs: None,
             note_text: String::new(),
-            primary_label: "Allow".to_string(),
+            primary_label: if approval.all_kinds().iter().any(|k| k == EXPORT_ANYWAY) {
+                crate::decision::EXPORT_ANYWAY
+            } else {
+                "Allow"
+            }
+            .to_string(),
             secondary_label: may_always_allow(&approval).then(|| "Always allow".to_string()),
             reject_label: Some("Deny".to_string()),
             film: film_ask(&approval),

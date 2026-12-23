@@ -280,6 +280,16 @@ async fn speech_only_video_without_footage_triggers_viewer_and_needs_unchecked()
     })
     .expect("speech-only video should hit needs_unchecked");
     assert_eq!(gate.error_code.as_deref(), Some("needs_unchecked"));
+    // It is a step left in ask mode; in auto mode the order of work is advice.
+    let mut settings = svc.dashboard_state().settings();
+    let steps = |settings: &kino_schema::DashboardSettings| {
+        let gates = crate::final_gates::final_gates(&svc, &pid, 1, &doc, &state, settings, None);
+        let gates = gates.expect("gates").into_iter();
+        gates.map(|gate| gate.code).collect::<Vec<_>>()
+    };
+    assert!(steps(&settings).contains(&"needs_unchecked"));
+    settings.approval_mode = kino_schema::ApprovalMode::Auto;
+    assert!(!steps(&settings).contains(&"needs_unchecked"));
 
     // material_step offers check material: notes needs.
     let step = crate::needs::material_step(&state, &doc, |s| {

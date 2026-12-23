@@ -1,6 +1,6 @@
 //! The server's router: the agent door, media, what a share link opens (project, comments,
-//! frames, live room, viewer page), `kino watch`'s snapshot and stream, and the background pack
-//! download. Settings, approvals, notes, shares and renders are not served here: the app and the
+//! frames, live room, viewer page), `kino watch`'s snapshot and stream, what waits for the
+//! person (`attention`), and the background pack download. Settings, approvals, notes, shares and renders are not served here: the app and the
 //! tools reach them through `AgentService`.
 
 mod agent;
@@ -80,6 +80,15 @@ pub fn build_api_router(state: ServerState) -> Router {
         .route(
             "/api/dashboard/stream",
             get(dashboard::dashboard_stream_handler),
+        )
+        // What waits for the person and what is wrong, for the app
+        .route(
+            "/api/dashboard/attention",
+            get(dashboard::attention_handler),
+        )
+        .route(
+            "/api/dashboard/attention/picture",
+            get(dashboard::attention_picture_handler),
         )
         // The app's Settings download a background pack
         .route(

@@ -76,7 +76,7 @@ pub(crate) async fn notes_answer(
     input: &Value,
     caller: &CallerContext,
 ) -> Result<ToolResponse, AgentError> {
-    if caller.channel == "desktop" {
+    if crate::notes::by_person(caller) {
         return Err(AgentError::InvalidInput(
             "The person answers a stop on the dashboard (B2b) or in the chat, where you record it."
                 .to_string(),
@@ -92,7 +92,7 @@ pub(crate) async fn notes_answer(
     let approval_id =
         id.len() > 1 && id.starts_with(['Q', 'q']) && id[1..].chars().all(|c| c.is_ascii_digit());
     if approval_id && let Some(approval) = svc.dashboard_state().get_approval(id) {
-        return answer_approval(svc, project_id, approval, input).await;
+        return answer_approval(svc, project_id, approval, input, caller).await;
     }
 
     // The project as it is now: one read-only parse for its revision, workPrint and board.
@@ -237,6 +237,7 @@ async fn answer_approval(
     project_id: &str,
     approval: ApprovalRecord,
     input: &Value,
+    caller: &CallerContext,
 ) -> Result<ToolResponse, AgentError> {
     let id = approval.id.clone();
     let words = input["words"].as_str().map(str::trim).unwrap_or("");
@@ -276,6 +277,22 @@ async fn answer_approval(
             )));
         }
     };
+    let kinds = approval.kinds.iter().chain([&approval.kind]);
+    if decision == "allow"
+        && crate::approvals::asks_person(caller)
+        && kinds
+            .into_iter()
+            .any(|kind| crate::approvals::only_person(kind))
+    {
+        return Ok(ToolResponse::error(
+            "yours",
+            format!(
+                "{id} is allowed only by the person's own click ({}). Nothing was done.",
+                approval.summary
+            ),
+        )
+        .with_next("Tell them: Allow it in the kino app. Go on with the rest."));
+    }
     if nobody && !may_go_on {
         let free = if approval.kinds.iter().any(|kind| kind == "overwrite-export") {
             " Render to a name no file has (out) instead."
