@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use chrono::Utc;
-use kino_schema::{ApprovalPolicy, DashboardSettings, load_settings};
+use kino_schema::{ALWAYS_ASK_KINDS, ApprovalPolicy, DashboardSettings, load_settings};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -894,6 +894,10 @@ impl DashboardStateStore {
                     ApprovalPolicy::Deny
                 };
                 for k in kinds {
+                    // Allowed this once: no rule may let a kind that always asks go on alone.
+                    if policy == ApprovalPolicy::Allow && ALWAYS_ASK_KINDS.contains(&k.as_str()) {
+                        continue;
+                    }
                     inner.saved.settings.approvals.insert(k, policy);
                 }
             }
@@ -992,6 +996,36 @@ impl DashboardStateStore {
             .iter()
             .find(|a| a.id.to_ascii_lowercase() == lower)
             .cloned()
+    }
+
+    /// True when the person already allowed `kind` for everything in `targets` in this project, so
+    /// it is not asked twice. It is read from the answers kept here, so it ends when they answer
+    /// no to any of it later, or when that answer is no longer among the last [`APPROVALS_KEPT`].
+    /// What Auto mode or a job with nobody there let go on is not the person's yes.
+    pub fn person_allowed(&self, project_id: &str, kind: &str, targets: &[String]) -> bool {
+        self.refresh();
+        let inner = self.inner.lock().expect("dashboard lock poisoned");
+        let about = |a: &ApprovalRecord| -> Option<(String, bool)> {
+            let answered: &Vec<String> = a.targets.as_ref()?.get(kind)?;
+            let by_person = matches!(a.via.as_deref(), Some("dashboard" | "chat"));
+            let says = match a.status.as_str() {
+                "allowed" if by_person => {
+                    targets.iter().all(|t| answered.contains(t)).then_some(true)
+                }
+                "denied" => answered
+                    .iter()
+                    .all(|t| targets.contains(t))
+                    .then_some(false),
+                _ => None,
+            }?;
+            Some((a.answered_at.clone()?, says))
+        };
+        (inner.saved.approvals.iter())
+            .filter(|a| a.project_id.as_deref() == Some(project_id))
+            .filter_map(about)
+            // The latest answer; a no wins a tie.
+            .max_by_key(|(at, allowed)| (at.clone(), !allowed))
+            .is_some_and(|(_, allowed)| allowed)
     }
 
     pub fn approvals(&self, project_id: Option<&str>) -> Vec<ApprovalRecord> {

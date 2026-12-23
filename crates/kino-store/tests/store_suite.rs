@@ -1459,6 +1459,73 @@ async fn auto_mode_allows_covered_kinds_on_record_and_asks_for_the_rest() {
     assert_eq!(rule, ApprovalPolicy::Ask);
 }
 
+/// A yes to filming holds for the same things in the same project until a later no, and "always"
+/// never makes a rule for a kind that always asks.
+#[tokio::test]
+async fn a_yes_is_remembered_for_the_same_targets_and_a_risky_button_always_asks() {
+    let temp = TempDir::new("kino-store-film");
+    let dash = DashboardStateStore::open(temp.0.join("agent")).expect("open");
+    let list = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+    let answer = async |kind: &str, targets: &[&str], decision: &str| {
+        let asked = dash
+            .request_approval(ApprovalRequest {
+                nobody: None,
+                kinds: vec![ApprovalKindSpec {
+                    kind: kind.to_string(),
+                    summary: "recording".to_string(),
+                    targets: Some(list(targets)),
+                    spec: None,
+                }],
+                project_id: Some("p1".to_string()),
+                verb: "project".to_string(),
+                input: json!({ "action": "record", "targets": targets }),
+                client: None,
+                agent: None,
+                rev: None,
+            })
+            .await;
+        let Ok(ApprovalDecision::Pending { id, .. }) = asked else {
+            panic!("expected a question, got {asked:?}");
+        };
+        let said = ApprovalAnswer {
+            decision: decision.to_string(),
+            always: kind == "film-risky",
+            note: String::new(),
+            via: "dashboard".to_string(),
+            words: String::new(),
+        };
+        let ran = |_| async {
+            ApprovedRunReply {
+                text: "recording".to_string(),
+                is_error: false,
+                job: None,
+                share_link: None,
+            }
+        };
+        dash.answer_approval(&id, said, ran).await.expect("answer");
+        // Answers are ordered by their time, kept in milliseconds.
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+    };
+    let allowed =
+        |project: &str, targets: &[&str]| dash.person_allowed(project, "film-app", &list(targets));
+    assert!(!allowed("p1", &["app:notes"]));
+    answer("film-app", &["app:notes"], "allow").await;
+    assert!(allowed("p1", &["app:notes"]));
+    assert!(!allowed("p1", &["app:notes", "mic"]) && !allowed("p1", &["app:mail"]));
+    assert!(!allowed("p2", &["app:notes"]), "each video asks once");
+    // A no to the microphone leaves the window allowed; a later no to the window ends it.
+    answer("film-app", &["app:notes", "mic"], "deny").await;
+    assert!(allowed("p1", &["app:notes"]));
+    answer("film-app", &["app:notes"], "deny").await;
+    assert!(!allowed("p1", &["app:notes"]));
+
+    // Allowed with "always": the button asks again all the same.
+    answer("film-risky", &["button:pay"], "allow").await;
+    answer("film-risky", &["button:pay"], "allow").await;
+    let rule = dash.settings().approvals.get("film-risky").copied();
+    assert_ne!(rule, Some(ApprovalPolicy::Allow));
+}
+
 #[tokio::test]
 async fn concurrent_store_mutations_serialize_with_sibling_lock() {
     let temp = TempDir::new("kino-store-concurrent");

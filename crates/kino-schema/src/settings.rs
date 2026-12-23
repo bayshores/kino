@@ -93,7 +93,7 @@ impl SettingsBounds {
 
 pub const MAX_STAGE_LIST: usize = 100;
 
-pub const APPROVAL_KINDS: [&str; 7] = [
+pub const APPROVAL_KINDS: [&str; 10] = [
     "final-render",
     "delete-scene",
     "delete-project",
@@ -101,7 +101,16 @@ pub const APPROVAL_KINDS: [&str; 7] = [
     "large-import",
     "share-link",
     "crew-budget",
+    // Filming: a web page kino opens itself, something on this Mac's screen, and a button that
+    // sends, deletes, pays, publishes or invites while filming.
+    "film-site",
+    "film-app",
+    "film-risky",
 ];
+
+/// Kinds the person answers every single time. Ask and Never are the only rules for them: a saved
+/// Allow is dropped when the settings are read, and counts as Ask until then.
+pub const ALWAYS_ASK_KINDS: [&str; 1] = ["film-risky"];
 
 pub const STOP_KINDS: [&str; 4] = ["board", "rough", "color", "sound"];
 pub const STOP_APPROVAL_KINDS: [&str; 4] = [
@@ -112,12 +121,13 @@ pub const STOP_APPROVAL_KINDS: [&str; 4] = [
 ];
 
 /// What Auto mode allows without asking: work inside the project that can be undone or made again.
-/// Never a share link, deleting a project or writing over an export.
-pub const AUTO_KINDS: [&str; 8] = [
+/// Never a share link, deleting a project, writing over an export or filming this Mac's screen.
+pub const AUTO_KINDS: [&str; 9] = [
     "final-render",
     "large-import",
     "delete-scene",
     "crew-budget",
+    "film-site",
     "checkpoint-board",
     "checkpoint-rough",
     "checkpoint-color",
@@ -516,7 +526,10 @@ impl DashboardSettings {
     }
 
     fn saved_policy(&self, kind: &str) -> ApprovalPolicy {
-        self.approvals.get(kind).copied().unwrap_or_default()
+        match self.approvals.get(kind).copied().unwrap_or_default() {
+            ApprovalPolicy::Allow if ALWAYS_ASK_KINDS.contains(&kind) => ApprovalPolicy::Ask,
+            saved => saved,
+        }
     }
 
     /// True when `other` has the same rules on what an agent may do alone: the approvals and
@@ -626,6 +639,9 @@ pub fn load_settings(stored: &Value) -> (DashboardSettings, Vec<String>) {
                             "ask" => {
                                 settings.approvals.insert(kind.clone(), ApprovalPolicy::Ask);
                             }
+                            "allow" if ALWAYS_ASK_KINDS.contains(&kind.as_str()) => dropped.push(
+                                format!("approvals.{kind}: kino always asks for this, so it is ask or deny"),
+                            ),
                             "allow" => {
                                 settings
                                     .approvals
