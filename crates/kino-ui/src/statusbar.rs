@@ -181,7 +181,7 @@ pub fn render_crash_notice(
                 .text_size(px(12.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(ink)
-                .child(CRASH_NOTICE_TEXT),
+                .child(crate::reach::says(CRASH_NOTICE_TEXT)),
         )
         .child(
             action(

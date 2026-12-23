@@ -2735,6 +2735,7 @@ impl Element for EaseSize {
 pub struct TextSwap {
     id: ElementId,
     text: gpui::SharedString,
+    spoken: bool,
 }
 
 /// A label whose words change with state (a count, a status, a name).
@@ -2742,6 +2743,15 @@ pub fn text_swap(id: impl Into<ElementId>, text: impl Into<gpui::SharedString>) 
     TextSwap {
         id: id.into(),
         text: text.into(),
+        spoken: false,
+    }
+}
+
+impl TextSwap {
+    /// A screen reader reads the words too. Not for words inside a button that has a name.
+    pub fn spoken(mut self) -> Self {
+        self.spoken = true;
+        self
     }
 }
 
@@ -2800,6 +2810,14 @@ pub fn text_swap_phases(progress: f32) -> (f32, f32, f32, f32) {
 impl Element for TextSwap {
     type RequestLayoutState = AnyElement;
     type PrepaintState = ();
+
+    fn a11y_role(&self) -> Option<gpui::Role> {
+        self.spoken.then_some(gpui::Role::Label)
+    }
+
+    fn write_a11y_info(&self, node: &mut gpui::accesskit::Node) {
+        node.set_value(self.text.to_string());
+    }
 
     fn id(&self) -> Option<ElementId> {
         Some(self.id.clone())

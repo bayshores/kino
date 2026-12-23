@@ -61,6 +61,7 @@ impl KinoWorkspaceView {
         }
         let mac = kino_platform::read_display_accessibility();
         self.state.settings.increase_contrast = mac.increase_contrast;
+        self.film.voice_over = mac.voiceover_enabled;
         let before = self
             .mac_reduce_transparency
             .replace(mac.reduce_transparency);

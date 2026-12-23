@@ -239,6 +239,12 @@ pub struct KinoWorkspaceView {
     pub loop_playback: bool,
     pub compare_solo_audio: Option<u8>,
     pending_focus_window: bool,
+    /// Gives the keyboard back to the window when the control that had it goes away.
+    focus_lost: Option<gpui::Subscription>,
+    /// The video whose agent was at work in the last frame, and what it said when it was done: a screen
+    /// reader says that once.
+    was_working: Option<String>,
+    last_reply: Option<gpui::SharedString>,
     edition_click_streak: Vec<Instant>,
     konami_keys: Vec<String>,
     active_document: Option<Arc<Document>>,
@@ -526,6 +532,9 @@ impl KinoWorkspaceView {
             compare_solo_audio: None,
             // Shortcuts work from the first frame, before any click.
             pending_focus_window: true,
+            focus_lost: None,
+            was_working: None,
+            last_reply: None,
             edition_click_streak: Vec::new(),
             konami_keys: Vec::new(),
             active_document: None,
@@ -7207,6 +7216,20 @@ impl KinoWorkspaceView {
         self.sound_waves_key = key;
     }
 
+    /// The agent's answer, from the moment it is done until its next turn. An old answer in a
+    /// video that was just opened is not news.
+    fn fresh_reply(&mut self) -> Option<gpui::SharedString> {
+        let working = self.any_agent_working();
+        if working {
+            self.last_reply = None;
+        } else if self.was_working.as_ref() == Some(&self.state.project.id) {
+            let last = self.state.chat_messages.last().filter(|m| !m.is_user);
+            self.last_reply = last.map(|m| m.text.clone().into());
+        }
+        self.was_working = working.then(|| self.state.project.id.clone());
+        self.last_reply.clone()
+    }
+
     fn sample_status_toast(
         &mut self,
         window: &mut Window,
@@ -7312,6 +7335,11 @@ impl Render for KinoWorkspaceView {
         self.refresh_sound_waves();
         self.request_sound_peaks();
         self.request_shot_pictures(cx);
+        self.focus_lost.get_or_insert_with(|| {
+            cx.on_focus_lost(window, |view, window, cx| {
+                window.focus(&view.focus_handle, cx);
+            })
+        });
         if self.pending_focus_window {
             self.pending_focus_window = false;
             window.focus(&self.focus_handle, cx);
@@ -7582,6 +7610,8 @@ impl Render for KinoWorkspaceView {
         let drop_entity = cx.entity().clone();
         let mut root = div()
             .id("kino-workspace-root")
+            .role(gpui::Role::Group)
+            .aria_label("kino")
             .key_context(key_ctx)
             .track_focus(&self.focus_handle)
             // Remember which menu was open when the press began (see `overlay_at_press`).
@@ -7918,6 +7948,21 @@ impl Render for KinoWorkspaceView {
                         ))
                 },
             ));
+        }
+        let said = [
+            (
+                "spoken-news",
+                crate::reach::news(&self.state).map(Into::into),
+            ),
+            ("spoken-reply", self.fresh_reply()),
+            (
+                "spoken-toast",
+                toast.as_ref().map(|(text, _)| text.clone().into()),
+            ),
+        ];
+        for (id, words) in said {
+            root = root
+                .children(words.map(|words| kino_platform::LiveRegionElement::unseen(id, words)));
         }
         if let Some((text, alpha)) = toast {
             let (left, right, floor) = match self.toast_stage_box {

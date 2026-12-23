@@ -21,6 +21,7 @@ use crate::components::{
 };
 use crate::input::{FOCUS_RING, render_editable_line};
 use crate::motion::MotionSpec;
+use crate::reach::Reach;
 use crate::state::{AppState, GoYourVideo, ProjectMeta, ProjectsFilter, format_short_time};
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hex, hexa};
 
@@ -767,11 +768,11 @@ where
                 .text_size(px(20.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.fg0)
-                .child(if showing_trash {
+                .child(crate::reach::says(if showing_trash {
                     "Trash is empty."
                 } else {
                     "No videos yet."
-                }),
+                })),
         )
         .child(
             div()
@@ -944,6 +945,7 @@ where
     let open_poster_id = project.id.clone();
     let on_poster_open = on_event.clone();
     let can_click_open = !project.trashed;
+    let open_name = format!("Open {}, {duration_text}", project.title);
 
     let poster = if matte {
         // Only cards on screen ask for a picture to be made.
@@ -953,7 +955,8 @@ where
             cached_poster(&project.id)
         };
         matte_poster(project, picture, poster_h, poster_r, theme).when(can_click_open, |el| {
-            el.cursor_pointer()
+            el.control(gpui::Role::Button, open_name.clone(), theme)
+                .cursor_pointer()
                 .child(crate::components::surface_wash(poster_r, theme))
                 .on_click(move |_, window, cx| {
                     on_poster_open(
@@ -981,7 +984,8 @@ where
             .items_center()
             .justify_center()
             .when(can_click_open, |el| {
-                el.cursor_pointer()
+                el.control(gpui::Role::Button, open_name.clone(), theme)
+                    .cursor_pointer()
                     .child(if matte {
                         crate::components::surface_wash(poster_r, theme)
                     } else {
@@ -1108,6 +1112,7 @@ where
                     Geometry::BTN_COMPACT_H,
                     theme,
                 )
+                .aria_label(format!("Restore {}", project.title))
                 .px(px(12.0))
                 .on_click(move |_, window, cx| {
                     on_restore(
@@ -1125,6 +1130,7 @@ where
                     Geometry::BTN_COMPACT_H,
                     theme,
                 )
+                .aria_label(format!("Delete {} for good", project.title))
                 .px(px(12.0))
                 .on_click(move |_, window, cx| {
                     on_delete(
@@ -1142,9 +1148,16 @@ where
         let on_open = on_event.clone();
         let on_dup = on_event.clone();
         let on_trash = on_event;
+        let behind = theme.bg0;
         let quiet_link = |link_id: String, label: &'static str| {
+            let edge = crate::reach::ring(theme);
             div()
                 .id(SharedString::from(link_id))
+                .control(
+                    gpui::Role::Button,
+                    format!("{label} {}", project.title),
+                    theme,
+                )
                 .h(px(Geometry::BTN_COMPACT_H))
                 .px(px(10.0))
                 .rounded(px(if matte { 6.0 } else { 999.0 }))
@@ -1155,6 +1168,8 @@ where
                 .text_color(theme.fg1)
                 .cursor_pointer()
                 .hover(move |s| s.text_color(hover_fg).bg(hover_bg))
+                // Faded out until the pointer is over the card, but in sight for the keyboard.
+                .focus_visible(move |s| s.opacity(1.0).bg(behind).shadow(edge.clone()))
                 .child(label)
         };
         if matte {
@@ -1167,18 +1182,21 @@ where
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(2.0))
-                .child(quiet_link(format!("proj-dup-{id}"), "Copy").on_click(
-                    move |_, window, cx| {
-                        on_dup(ProjectsEvent::DuplicateProject(dup_id.clone()), window, cx);
-                    },
-                ))
-                .child(quiet_link(format!("proj-trash-{id}"), "Trash").on_click(
-                    move |_, window, cx| {
-                        on_trash(ProjectsEvent::TrashProject(trash_id.clone()), window, cx);
-                    },
-                ));
-            Box::new(move |t| links.opacity(t).into_any_element())
+                .gap(px(2.0));
+            let copy =
+                quiet_link(format!("proj-dup-{id}"), "Copy").on_click(move |_, window, cx| {
+                    on_dup(ProjectsEvent::DuplicateProject(dup_id.clone()), window, cx);
+                });
+            let trash =
+                quiet_link(format!("proj-trash-{id}"), "Trash").on_click(move |_, window, cx| {
+                    on_trash(ProjectsEvent::TrashProject(trash_id.clone()), window, cx);
+                });
+            Box::new(move |t| {
+                links
+                    .child(copy.opacity(t))
+                    .child(trash.opacity(t))
+                    .into_any_element()
+            })
         } else {
             // The actions sit on the footer's own color, and the title fades out under their
             // left edge, so a long title is never cut mid-letter or drawn under a label.

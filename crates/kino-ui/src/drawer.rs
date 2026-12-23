@@ -19,6 +19,7 @@ use crate::lettering::{Ink, Word};
 use crate::light_field::{Mood, shown_mood};
 use crate::live_bridge::{NoteActionKind, without_addresses};
 use crate::motion::presence_keep_h;
+use crate::reach::Reach;
 use crate::state::{
     ActivityTurn, AppState, ChatMessage, DrawerTab, FoundRef, InspectedFrame, MaterialNeed,
     NeedsItem, NoteRow, NoteStatus, OverlayState, StageMode, StoppedEdit, StudyingView,
@@ -425,6 +426,7 @@ where
 
     let mut rail = liquid_glass_sheet(theme, 20.0)
         .id("drawer-idle-rail")
+        .control(gpui::Role::Button, "Open the chat", theme)
         .w(px(Geometry::DRAWER_RAIL_W))
         .h_full()
         .flex_shrink_0()
@@ -843,11 +845,11 @@ where
     let (at_right, under) = if beside { (None, far) } else { (far, None) };
     let facts = line.facts.filter(|_| !beside);
     let words = if line.wraps {
-        div().child(line.words)
+        div().child(crate::reach::words("chat-status-words", line.words))
     } else {
         div()
             .truncate()
-            .child(crate::motion::text_swap("chat-status-words", line.words))
+            .child(crate::motion::text_swap("chat-status-words", line.words).spoken())
     };
     div()
         .w_full()
@@ -874,7 +876,7 @@ where
         .children(facts.map(|facts| {
             div()
                 .w_full()
-                .child(crate::motion::text_swap("chat-status-facts", facts))
+                .child(crate::motion::text_swap("chat-status-facts", facts).spoken())
         }))
 }
 
@@ -1399,13 +1401,16 @@ where
         .justify_between()
         .gap(px(8.0))
         .when(has_steps && !draft, |d| {
-            d.cursor_pointer().on_click(move |_, window, cx| {
-                on_toggle(
-                    DrawerEvent::ToggleWorkSteps(crate::state::PLAN_STEPS_ID.to_string()),
-                    window,
-                    cx,
-                );
-            })
+            d.control(gpui::Role::Button, "Plan, all steps", theme)
+                .aria_expanded(expanded)
+                .cursor_pointer()
+                .on_click(move |_, window, cx| {
+                    on_toggle(
+                        DrawerEvent::ToggleWorkSteps(crate::state::PLAN_STEPS_ID.to_string()),
+                        window,
+                        cx,
+                    );
+                })
         })
         .child(
             div()
@@ -2193,6 +2198,8 @@ where
         let toggle = on_event;
         let key = step_key.clone();
         row = row
+            .control(gpui::Role::Button, step.summary.clone(), theme)
+            .aria_expanded(expanded)
             .cursor_pointer()
             .hover(move |s| s.bg(hover_bg))
             .on_click(move |_, window, cx| {
@@ -2279,6 +2286,7 @@ where
         };
         let chip = note_chip(0, theme, fonts)
             .id(SharedString::from(format!("steps-more-{list_id}")))
+            .control(gpui::Role::Button, words.clone(), theme)
             .cursor_pointer()
             .child(crate::components::control_wash(6.0, false, theme))
             .on_click(move |_, window, cx| {
@@ -2345,6 +2353,7 @@ where
                 } else {
                     step_group_label(&summary, items.len())
                 };
+                let spoken = label.clone();
                 let running_detail = if any_running {
                     items
                         .iter()
@@ -2454,6 +2463,8 @@ where
                 };
                 let mut header = div()
                     .id(SharedString::from(format!("step-group-{group_key}")))
+                    .control(gpui::Role::Button, spoken, theme)
+                    .aria_expanded(expanded)
                     .w_full()
                     .min_h(px(34.0))
                     .rounded(px(10.0))
@@ -2573,7 +2584,7 @@ fn render_chat_message<F>(
     theme: &KinoTheme,
     fonts: &BundledFonts,
     on_event: F,
-) -> Div
+) -> gpui::Stateful<Div>
 where
     F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
 {
@@ -2585,8 +2596,11 @@ where
         let tone = if msg.is_frame_note { 1 } else { 0 };
         note_chip(tone, theme, fonts)
             .id(SharedString::from(format!("chat-time-{}", msg.id)))
-            .role(gpui::Role::Button)
-            .aria_label(format!("Go to {}", format_moment(secs)))
+            .control(
+                gpui::Role::Button,
+                format!("Go to {}", format_moment(secs)),
+                theme,
+            )
             .cursor_pointer()
             .child(crate::components::control_wash(10.0, false, theme))
             .on_click(move |_, window, cx| on_seek(DrawerEvent::SeekToTime(secs), window, cx))
@@ -2600,11 +2614,13 @@ where
     let selected_here = crate::select_text::selected_in(&msg.id).is_some();
     let quiet_action = |id: &str, label: &'static str, event: DrawerEvent| {
         let on_click = on_event.clone();
-        let group = group.clone();
+        let (on_key, key_event) = (on_event.clone(), event.clone());
+        let (group, edge) = (group.clone(), crate::reach::ring(theme));
         div()
             .id(SharedString::from(format!("chat-{id}-{}", msg.id)))
-            .role(gpui::Role::Button)
-            .aria_label(label)
+            .control(gpui::Role::Button, label, theme)
+            .focus_visible(move |s| s.opacity(1.0).shadow(edge))
+            .also_by_key(move |window, cx| on_key(key_event.clone(), window, cx))
             .px(px(5.0))
             .rounded(px(6.0))
             .font_family(fonts.ui_sans.clone())
@@ -2643,11 +2659,12 @@ where
         let on_rewind = on_event.clone();
         let rewind_id = msg.id.clone();
         let group_rewind = group.clone();
+        let edge = crate::reach::ring(theme);
         right_meta = right_meta.child(
             div()
                 .id(SharedString::from(format!("chat-rewind-{}", msg.id)))
-                .role(gpui::Role::Button)
-                .aria_label("Rewind to this note")
+                .control(gpui::Role::Button, "Rewind to this note", theme)
+                .focus_visible(move |s| s.opacity(1.0).shadow(edge))
                 .px(px(5.0))
                 .rounded(px(6.0))
                 .font_family(fonts.ui_sans.clone())
@@ -2720,6 +2737,8 @@ where
         let on_toggle = on_event.clone();
         let chip = note_chip(if open { 1 } else { 0 }, theme, fonts)
             .id(SharedString::from(format!("steps-chip-{}", msg.id)))
+            .control(gpui::Role::Button, words.clone(), theme)
+            .aria_expanded(open)
             .cursor_pointer()
             .child(crate::components::control_wash(6.0, false, theme))
             .on_click(move |_, window, cx| {
@@ -2774,6 +2793,9 @@ where
         .children(note_line);
 
     let column = div()
+        .id(SharedString::from(format!("chat-said-{}", msg.id)))
+        .role(gpui::Role::Group)
+        .aria_label(if msg.is_user { "You" } else { "Agent" })
         .group(group.clone())
         .w_full()
         .flex()
@@ -2907,7 +2929,7 @@ fn card_label(text: impl Into<SharedString>, theme: &KinoTheme, fonts: &BundledF
         .text_size(px(15.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(quiet_ink(theme))
-        .child(text.into())
+        .child(crate::reach::says(text))
 }
 
 /// The frame shared by the cards of the conversation.
@@ -2960,14 +2982,14 @@ where
             div()
                 .text_size(px(13.5))
                 .text_color(theme.fg0)
-                .child(item.summary.clone()),
+                .child(crate::reach::says(item.summary.clone())),
         )
         .when_some(item.note_text.clone(), |d, text| {
             d.child(
                 div()
                     .text_size(px(12.5))
                     .text_color(theme.fg_mid)
-                    .child(format!("\u{201c}{text}\u{201d}")),
+                    .child(crate::reach::says(format!("\u{201c}{text}\u{201d}"))),
             )
         })
         .child(
@@ -2998,7 +3020,7 @@ where
             div()
                 .text_size(px(13.5))
                 .text_color(theme.fg0)
-                .child(need.ask.clone()),
+                .child(crate::reach::says(need.ask.clone())),
         );
     if let Some(answer) = &need.answered {
         return card.child(

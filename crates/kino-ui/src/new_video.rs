@@ -25,6 +25,7 @@ use crate::components::{
 };
 use crate::input::render_editable_multiline_sized;
 use crate::motion::{MotionSpec, entrance, key_fade, lerp, mix, presence_keep, tween, tween_on};
+use crate::reach::Reach;
 use crate::stage::{StageEvent, StageEventHandler};
 use crate::state::{
     AgentModelChoice, AppState, NewVideoPopover, StageBackgroundMode, StageMotionMode,
@@ -1435,6 +1436,9 @@ fn agent_effort_row(
                 .id(ElementId::Name(SharedString::from(format!(
                     "nv-age-{index}"
                 ))))
+                .role(gpui::Role::RadioButton)
+                .aria_label(format!("Effort: {label}"))
+                .aria_selected(active)
                 .flex_1()
                 .h_full()
                 .rounded(px(9.0))
@@ -1595,6 +1599,9 @@ fn agent_model_column(
             .id(ElementId::Name(SharedString::from(format!(
                 "nv-agm-{index}"
             ))))
+            .role(gpui::Role::RadioButton)
+            .aria_label(name.clone())
+            .aria_selected(active)
             .relative()
             .flex_shrink_0()
             .h(px(30.0))
@@ -2050,6 +2057,8 @@ fn render_active_popover(
 
                 let mut item = div()
                     .id(ElementId::Name(SharedString::from(format!("nv-asp-{asp}"))))
+                    .control(gpui::Role::RadioButton, format!("Shape {asp}"), theme)
+                    .aria_selected(active)
                     .relative()
                     .h(px(32.0))
                     .px(px(11.0))
@@ -2097,6 +2106,8 @@ fn render_active_popover(
 
                 let mut item = div()
                     .id(ElementId::Name(SharedString::from(format!("nv-res-{res}"))))
+                    .control(gpui::Role::RadioButton, res, theme)
+                    .aria_selected(active)
                     .relative()
                     .h(px(32.0))
                     .px(px(13.0))
@@ -2136,6 +2147,12 @@ fn render_active_popover(
 
                 let mut item = div()
                     .id(ElementId::Name(SharedString::from(format!("nv-fps-{fps}"))))
+                    .control(
+                        gpui::Role::RadioButton,
+                        format!("{fps} frames per second"),
+                        theme,
+                    )
+                    .aria_selected(active)
                     .relative()
                     .h(px(32.0))
                     .px(px(13.0))
@@ -2189,6 +2206,9 @@ fn render_active_popover(
 
                 let mut row = div()
                     .id(ElementId::Name(SharedString::from(format!("nv-ag-{app}"))))
+                    .role(gpui::Role::RadioButton)
+                    .aria_label(app)
+                    .aria_selected(active)
                     .relative()
                     .h(px(34.0))
                     .px(px(11.0))
@@ -2256,6 +2276,7 @@ fn render_active_popover(
             list = list.child(
                 div()
                     .id("nv-ag-mcp")
+                    .control(gpui::Role::Button, "Set up another agent", theme)
                     .mt(px(4.0))
                     .h(px(32.0))
                     .px(px(11.0))

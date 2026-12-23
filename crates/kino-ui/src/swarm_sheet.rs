@@ -13,6 +13,7 @@ use crate::components::{agent_app_mark, chevron_down_mark, chevron_up_mark, cont
 use crate::model_switch::{
     MODEL_ROW_H, PROVIDER_KEYS, normalize_provider_key, provider_installed, provider_label,
 };
+use crate::reach::Reach;
 use crate::state::{AppState, SwarmPickerField, SwarmPreset, SwarmSlotDraft};
 use crate::theme::{BundledFonts, KinoTheme, hexa};
 
@@ -345,8 +346,8 @@ where
         let on_pick = on_event.clone();
         div()
             .id(SharedString::from(format!("{id_prefix}-{suffix}")))
-            .role(gpui::Role::Tab)
-            .aria_label(label)
+            .control(gpui::Role::Tab, label, theme)
+            .aria_selected(selected)
             .relative()
             .flex_1()
             .min_w(px(0.0))
@@ -427,7 +428,8 @@ where
                     "{id_prefix}-preset-{}",
                     preset.label().to_ascii_lowercase()
                 )))
-                .role(gpui::Role::Button)
+                .control(gpui::Role::Button, preset.label(), theme)
+                .aria_selected(is_picked)
                 .relative()
                 .h(px(26.0))
                 .px(px(10.0))
@@ -462,7 +464,7 @@ where
             d.child(
                 div()
                     .id(SharedString::from(format!("{id_prefix}-add-agent")))
-                    .role(gpui::Role::Button)
+                    .control(gpui::Role::Button, "Add agent", theme)
                     .relative()
                     .h(px(30.0))
                     .px(px(10.0))
@@ -553,8 +555,7 @@ where
                             .id(SharedString::from(format!(
                                 "{id_prefix}-role-btn-{slot_id}"
                             )))
-                            .role(gpui::Role::Button)
-                            .aria_label(format!("Role: {role_label}"))
+                            .control(gpui::Role::Button, format!("Role: {role_label}"), theme)
                             .aria_expanded(role_open)
                             .relative()
                             .h(px(28.0))
@@ -581,14 +582,14 @@ where
                                     cx,
                                 );
                             })
-                            .child(role_label)
+                            .child(role_label.clone())
                             .child(picker_chevron(role_open, chevron_ink)),
                     )
                     .when(can_remove, |d| {
                         d.child(
                             div()
                                 .id(SharedString::from(format!("{id_prefix}-rm-{slot_id}")))
-                                .role(gpui::Role::Button)
+                                .control(gpui::Role::Button, format!("Remove {role_label}"), theme)
                                 .relative()
                                 .h(px(24.0))
                                 .px(px(7.0))
@@ -619,8 +620,11 @@ where
                             .id(SharedString::from(format!(
                                 "{id_prefix}-prov-btn-{slot_id}"
                             )))
-                            .role(gpui::Role::Button)
-                            .aria_label(format!("Provider: {provider_name}"))
+                            .control(
+                                gpui::Role::Button,
+                                format!("Provider: {provider_name}"),
+                                theme,
+                            )
                             .aria_expanded(prov_open)
                             .relative()
                             .h(px(30.0))
@@ -661,8 +665,7 @@ where
                             .id(SharedString::from(format!(
                                 "{id_prefix}-model-btn-{slot_id}"
                             )))
-                            .role(gpui::Role::Button)
-                            .aria_label(format!("Model: {model_name}"))
+                            .control(gpui::Role::Button, format!("Model: {model_name}"), theme)
                             .aria_expanded(model_open)
                             .relative()
                             .flex_1()
@@ -738,6 +741,8 @@ where
                                     "{id_prefix}-opt-role-{slot_id}-{}",
                                     preset.as_str()
                                 )))
+                                .control(gpui::Role::RadioButton, preset.label(), theme)
+                                .aria_selected(is_picked)
                                 .relative()
                                 .w_full()
                                 .h(px(MODEL_ROW_H))
@@ -790,6 +795,8 @@ where
                                 .id(SharedString::from(format!(
                                     "{id_prefix}-opt-prov-{slot_id}-{key}"
                                 )))
+                                .control(gpui::Role::RadioButton, label, theme)
+                                .aria_selected(is_picked)
                                 .relative()
                                 .w_full()
                                 .h(px(MODEL_ROW_H))
@@ -869,6 +876,8 @@ where
                                 .id(SharedString::from(format!(
                                     "{id_prefix}-opt-model-{slot_id}-{row_key}"
                                 )))
+                                .control(gpui::Role::RadioButton, name.clone(), theme)
+                                .aria_selected(is_picked)
                                 .relative()
                                 .w_full()
                                 .h(px(MODEL_ROW_H))

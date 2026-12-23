@@ -145,6 +145,8 @@ where
             });
         })
         .id(ElementId::Name(SharedString::from(format!("select-{key}"))))
+        .role(gpui::Role::Label)
+        .aria_value(text.clone())
         .cursor(if hovering_link {
             CursorStyle::PointingHand
         } else {

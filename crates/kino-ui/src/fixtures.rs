@@ -48,7 +48,7 @@ pub const DESIGN_FIXTURES: &[&str] = &[
 ];
 
 /// The older general states.
-const BASE_FIXTURES: &[&str] = &[
+pub(crate) const BASE_FIXTURES: &[&str] = &[
     "populated",
     "empty",
     "agent-working",

@@ -430,6 +430,31 @@ mod tests {
         );
     }
 
+    /// A box with the pointing hand that does not say to a screen reader what it is.
+    fn silent_control(lines: &[String], i: usize) -> bool {
+        let depth = |line: &str| line.len() - line.trim_start().len();
+        let here = depth(&lines[i]);
+        // The calls on the same box: what is deeper is inside one of them.
+        let same = |line: &String| line.trim().is_empty() || depth(line) >= here;
+        // The line the calls hang from counts too (`el.control(..)`).
+        let from = (0..i).rev().find(|&j| !same(&lines[j])).unwrap_or(0);
+        let below = lines[i..].iter().take_while(|line| same(line));
+        lines[i].trim_start().starts_with(".cursor_pointer()")
+            && !lines[i - 1].contains("reach: allow")
+            && !lines[from..i].iter().chain(below).any(|line| {
+                depth(line) <= here && (line.contains("role(") || line.contains(".control("))
+            })
+    }
+
+    #[test]
+    fn every_clickable_box_has_a_role() {
+        assert_none(
+            "clickable boxes a screen reader cannot find: add .control(role, name, theme) \
+             (reach.rs), or .role() and .aria_label():",
+            hits(&sources(), silent_control),
+        );
+    }
+
     #[test]
     fn each_rule_catches_its_pattern() {
         let lines = |s: &str| s.lines().map(str::to_owned).collect::<Vec<_>>();
@@ -451,6 +476,10 @@ mod tests {
         assert!(id_by_position(&slot, 0));
         let item = lines("tween_on((\"chip-tone\", shot.id), active, move |t| {");
         assert!(!id_by_position(&item, 0));
+        let silent = lines("div()\n    .id(1)\n    .cursor_pointer()\n    .on_click(go)");
+        assert!(silent_control(&silent, 2));
+        let named = lines("div()\n    .control(role, name, theme)\n    .cursor_pointer()");
+        assert!(!silent_control(&named, 2));
         let mut allowed_line = bold.clone();
         allowed_line[0].push_str(" // steady-layout: allow fixed-width cell");
         assert!(allowed(&allowed_line, 0));

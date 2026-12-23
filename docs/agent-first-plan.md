@@ -291,7 +291,7 @@ an MCP App preview in Claude Desktop.
 The log is a polite live region, approvals an assertive one. Everything works by keyboard and
 mouse with a visible focus outline. Under reduced motion spinners are still and the stage never
 autoplays. A reconnect says what it replayed, and note drafts survive it. **Not verified:**
-VoiceOver.
+listening with VoiceOver on (tests read the same tree it gets).
 
 ### 5.13 Notifications
 
@@ -352,7 +352,7 @@ audio, captions and sequences (2026-10-18); B1 to B4b direction (2026-10-20 to 2
 was dropped (D8).
 
 **Still open:**
-- VoiceOver pass; the 27 open reachability rows; Apple notarization and first launch on a fresh
+- Listening with VoiceOver on; the 27 open reachability rows; Apple notarization and first launch on a fresh
   Mac; direct sign-in to AI providers; moving projects between the Mac app and browser data
   folders.
 - An MCP App preview, `run` (D7), optional video-model review (D6).
