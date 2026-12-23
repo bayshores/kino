@@ -1512,8 +1512,38 @@ async fn sound_pass(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// Keeps a sound as `inspire kind:"sounds"` does: measured, its preview on disk, not imported.
+    pub(crate) fn keep_found_sound(data_dir: &Path, video: &str, title: &str, pitch: f64) {
+        let kept = data_dir.join("inspire").join("sounds");
+        std::fs::create_dir_all(&kept).expect("folder");
+        let record = json!({ "id": format!("yt:{video}"), "title": title, "channel": "Foley Pro",
+            "duration": 2.0, "url": "", "state": "measured", "sound": { "peaks": [], "peakAt": 0.2,
+            "start": 0.3, "end": 0.8, "length": 0.5, "onsets": 1 } });
+        std::fs::write(kept.join(format!("{video}.json")), record.to_string()).expect("record");
+        let tone: Vec<u8> = (0..22_050)
+            .flat_map(|n| (((f64::from(n) * pitch).sin() * 8000.0) as i16).to_le_bytes())
+            .collect();
+        let mut wav = b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0".to_vec();
+        wav.extend([44_100u32.to_le_bytes(), 88_200u32.to_le_bytes()].concat());
+        wav.extend(b"\x02\0\x10\0data");
+        wav.extend((tone.len() as u32).to_le_bytes());
+        wav.extend(&tone);
+        std::fs::write(kept.join(format!("{video}.m4a")), wav).expect("preview");
+    }
+
+    /// The targets of `sound_dna` that are in `media` already; nothing is imported.
+    fn held_targets(
+        svc: &AgentService,
+        sound_dna: &kino_schema::SoundDna,
+        media: &[MediaRecord],
+    ) -> Vec<kino_blocks::ResolvedSfxTarget> {
+        let candidates = collect_editorial_dna_candidates(svc, media);
+        let playable = candidates.iter().filter_map(held).collect();
+        playable_targets(pick_dna_sounds(svc, sound_dna, &candidates), &playable)
+    }
 
     #[test]
     fn library_words_stem_and_hash_as_the_original() {
@@ -1622,26 +1652,12 @@ mod tests {
         let mut config = crate::ServiceConfig::new(&dir);
         config.no_outside = true;
         let svc = AgentService::new(store, config).expect("service");
-        let kept = dir.join("inspire").join("sounds");
-        std::fs::create_dir_all(&kept).expect("folder");
         for (video, title, pitch) in [
             ("zorble00001", "Zorble knock", 0.06),
             ("zorble00002", "Zorble riser swell", 0.09),
             ("zorble00003", "Zorble sub bass low boom", 0.02),
         ] {
-            let record = json!({ "id": format!("yt:{video}"), "title": title, "channel": "Foley Pro",
-                "duration": 2.0, "url": "", "state": "measured", "sound": { "peaks": [], "peakAt": 0.2,
-                "start": 0.3, "end": 0.8, "length": 0.5, "onsets": 1 } });
-            std::fs::write(kept.join(format!("{video}.json")), record.to_string()).expect("record");
-            let tone: Vec<u8> = (0..22_050)
-                .flat_map(|n| (((f64::from(n) * pitch).sin() * 8000.0) as i16).to_le_bytes())
-                .collect();
-            let mut wav = b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0".to_vec();
-            wav.extend([44_100u32.to_le_bytes(), 88_200u32.to_le_bytes()].concat());
-            wav.extend(b"\x02\0\x10\0data");
-            wav.extend((tone.len() as u32).to_le_bytes());
-            wav.extend(&tone);
-            std::fs::write(kept.join(format!("{video}.m4a")), wav).expect("preview");
+            keep_found_sound(&dir, video, title, pitch);
         }
         let mut doc = kino_schema::create_document();
         doc.scenes[0].layers.clear();
@@ -1672,10 +1688,10 @@ mod tests {
             accents: vec![accent],
             ..Default::default()
         };
-        let targets = resolve_dna_sfx_targets(&svc, &dna, &media);
+        let targets = held_targets(&svc, &dna, &media);
         assert_eq!(targets[0].peak_offset_s, 0.2);
         // What is not in the media library yet has no address a layer could hold.
-        assert!(resolve_dna_sfx_targets(&svc, &dna, &[]).is_empty());
+        assert!(held_targets(&svc, &dna, &[]).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1698,7 +1714,7 @@ mod tests {
                 accents: vec![accent],
                 ..Default::default()
             };
-            let targets = resolve_dna_sfx_targets(&svc, &dna, media);
+            let targets = held_targets(&svc, &dna, media);
             targets.into_iter().map(|target| target.name).collect()
         };
         let shutter = "analog camera shutter click";
