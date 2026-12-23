@@ -1522,14 +1522,16 @@ impl KinoWorkspaceView {
                 LiveEvent::RenderProgress(render) => self.take_render(render),
                 LiveEvent::RenderFrames {
                     project_id,
+                    job_id,
                     done,
                     total,
                     secs_left,
-                } => self.take_render_frames(&project_id, done, total, secs_left),
+                } => self.take_render_frames(&project_id, &job_id, done, total, secs_left),
                 LiveEvent::RenderEnded {
                     project_id,
+                    job_id,
                     outcome,
-                } => self.take_render_end(&project_id, outcome, cx),
+                } => self.take_render_end(&project_id, &job_id, outcome, cx),
                 LiveEvent::ErrorFlash(msg) => {
                     self.state.status_flash = Some(msg);
                 }

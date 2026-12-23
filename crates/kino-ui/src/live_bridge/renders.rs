@@ -155,6 +155,7 @@ pub(super) async fn forward_render_event(
     };
     let ended = LiveEvent::RenderEnded {
         project_id,
+        job_id: event_words(event, "jobId"),
         outcome,
     };
     push_event(queue, notify, ended);
@@ -197,6 +198,7 @@ fn follow_render(
                 &notify,
                 LiveEvent::RenderFrames {
                     project_id: project_id.clone(),
+                    job_id: job_id.clone(),
                     done: count.0,
                     total: count.1,
                     secs_left: count.2,
@@ -222,6 +224,7 @@ mod tests {
                 Some(LiveEvent::RenderEnded {
                     project_id,
                     outcome: RenderOutcome::Failed(card),
+                    ..
                 }) if project_id == "p1" && card.project_id == "p1" => card.reason,
                 other => panic!("no failed card: {other:?}"),
             }

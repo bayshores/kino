@@ -1,5 +1,8 @@
 //! The person's answers to what waits for them.
 
+use kino_store::ApprovalResult;
+use serde::Deserialize;
+
 use super::shares::keep_share_links;
 use super::*;
 
@@ -219,9 +222,19 @@ pub(super) async fn answer_decision_live(
             let always = yes && always;
             let mut answer = decide(&target.item_id, yes);
             answer["always"] = json!(always);
-            ask_engine(service, ToolVerb::Notes, answer, Some(pid.to_string()))
+            let answered = ask_engine(service, ToolVerb::Notes, answer, Some(pid.to_string()))
                 .await
                 .map_err(|e| failed("Answer approval", &e))?;
+            // The answer is saved, and the call it let go has run: it can still have failed.
+            let ran = ApprovalResult::deserialize(&answered.data["approval"]["result"]).ok();
+            if let Some(ran) = ran.filter(|ran| yes && ran.is_error) {
+                let allowed = if always {
+                    "Always allowed from now on, but this call failed"
+                } else {
+                    "Allowed, but the call failed"
+                };
+                return Err(AnswerError::Failed(format!("{allowed}: {}", ran.text)));
+            }
             let done = match (yes, always) {
                 (_, true) => "Always allowed.",
                 (true, false) => "Approved.",
@@ -607,8 +620,12 @@ mod tests {
         // "Always allow" saves the rule and answers, in one call.
         let rule = || service.dashboard_state().settings().policy_for("test-kind");
         assert_eq!(rule(), ApprovalPolicy::Ask);
-        let done = answer("p1", "Q1", true).await;
-        assert_eq!(done.as_deref(), Ok("Always allowed."));
+        // The allowed call fails (there is no video "p1"), so the answer says that.
+        let Err(AnswerError::Failed(why)) = answer("p1", "Q1", true).await else {
+            panic!("a failed call never says it was done");
+        };
+        let start = "Always allowed from now on, but this call failed: ";
+        assert!(why.starts_with(start) && why.len() > start.len(), "{why}");
         assert_eq!(rule(), ApprovalPolicy::Allow);
         assert!(pending_approvals(&service, None).is_empty());
     }

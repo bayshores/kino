@@ -44,28 +44,30 @@ pub(super) async fn uninstall(ctx: &mut CommandCtx<'_>, id: String) {
     }
 }
 
-/// Downloads a background pack.
-pub(super) async fn install_curated(
-    ctx: &mut CommandCtx<'_>,
-    id: String,
-    repo: String,
-    path: String,
-) {
+/// Downloads a background pack beside the bridge: it can take minutes, and the next command must
+/// not wait for it.
+pub(super) fn install_curated(ctx: &CommandCtx<'_>, id: String, repo: String, path: String) {
     if ctx.service.config().no_outside || kino_platform::is_outside_blocked() {
         ctx.fail("Offline mode is active; install a local folder instead.".to_string());
         return;
     }
-    match install_curated_stage_pack(&ctx.service.config().data_dir, &id, &repo, &path).await {
-        Ok(name) => {
-            crate::new_video::clear_stage_theme_asset_cache();
-            ctx.state.mark_storage_dirty();
-            ctx.sync().await;
-            ctx.say(format!("Installed background pack \"{name}\"."));
-        }
-        Err(err) => {
-            ctx.fail(err);
-        }
-    }
+    let data_dir = ctx.service.config().data_dir.clone();
+    let (queue, notify) = (Arc::clone(ctx.queue), ctx.notify.clone());
+    let back = ctx.state.cmd_tx.clone();
+    ctx.rt.spawn(async move {
+        let flash = match install_curated_stage_pack(&data_dir, &id, &repo, &path).await {
+            Ok(name) => {
+                crate::new_video::clear_stage_theme_asset_cache();
+                // The bridge reads the packs again and sends them to the window.
+                if let Some(back) = back.and_then(|back| back.upgrade()) {
+                    let _ = back.send(UiCommand::RefreshAll);
+                }
+                LiveEvent::StatusFlash(format!("Installed background pack \"{name}\"."))
+            }
+            Err(why) => LiveEvent::ErrorFlash(why),
+        };
+        push_event(&queue, &notify, flash);
+    });
 }
 
 fn install_stage_theme_from_folder(data_dir: &Path, src: &Path) -> Result<String, String> {

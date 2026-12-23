@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use kino_agent::approval_mode::{release_waiting, set_approval_mode};
-use kino_agent::chat::{ChatRole, ChatRunState, QueuedMessage};
+use kino_agent::chat::{ChatRole, ChatRunState, QueuedClaim};
 use kino_agent::check::handle_check;
 use kino_agent::connections::{ConnectOutcome, ConnectionManager, Connections};
 use kino_agent::media_import::import_for_project;
@@ -746,6 +746,8 @@ pub enum LiveEvent {
     /// The engine's own count of the render that runs now.
     RenderFrames {
         project_id: String,
+        /// The engine's id of the render, as in `RenderEnded`.
+        job_id: String,
         done: u64,
         total: u64,
         secs_left: Option<u64>,
@@ -753,6 +755,8 @@ pub enum LiveEvent {
     /// A render ended, of the open video or of another one (`project_id`).
     RenderEnded {
         project_id: String,
+        /// The engine's id of the render: two of one video can run at once.
+        job_id: String,
         outcome: RenderOutcome,
     },
     ErrorFlash(String),
@@ -2937,7 +2941,7 @@ async fn handle_ui_command(
         }
         UiCommand::UninstallStageTheme { id } => stage_packs::uninstall(&mut ctx, id).await,
         UiCommand::InstallCuratedStageTheme { id, repo, path } => {
-            stage_packs::install_curated(&mut ctx, id, repo, path).await
+            stage_packs::install_curated(&ctx, id, repo, path)
         }
 
         UiCommand::ClearCacheTarget { target } => storage::clear_one(&mut ctx, target).await,

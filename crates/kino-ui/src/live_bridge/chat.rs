@@ -21,16 +21,23 @@ pub(super) async fn send_queued_now(ctx: &mut CommandCtx<'_>, queued_id: String)
             return;
         }
     };
-    let Some(item) = thread.queued.iter().find(|item| item.id == queued_id) else {
-        // It was sent or taken out already, or the window's own row had no engine id yet.
-        ctx.sync().await;
-        let text = "The waiting messages had changed, so nothing was sent.".to_string();
-        ctx.fail(text);
-        return;
+    let claim = match ctx.service.chat().claim_queued(&thread.id, &queued_id) {
+        Ok(Some(claim)) => claim,
+        // It was sent or taken out already, the queue sends it now, or the window's own row had
+        // no engine id yet.
+        Ok(None) => {
+            ctx.sync().await;
+            ctx.fail("The waiting messages had changed, so nothing was sent.".to_string());
+            return;
+        }
+        Err(err) => {
+            ctx.fail(format!("Could not send queued message: {err}"));
+            return;
+        }
     };
     let message = Outgoing {
         steer: thread.state.is_alive() || ctx.service.chat().is_running(&thread.id),
-        ..Outgoing::queued(item)
+        ..Outgoing::queued(&claim)
     };
     let sent =
         send_chat_message_live(ctx.service, ctx.rt, &pid, message, ctx.queue, ctx.notify).await;
@@ -51,18 +58,20 @@ pub(super) async fn remove_queued(ctx: &mut CommandCtx<'_>, queued_id: String) {
     let Some(pid) = ctx.service.current_project().read() else {
         return;
     };
-    if let Ok(Some(thread)) = ctx
-        .service
-        .chat()
-        .thread_for_project(ctx.service, &pid)
-        .await
-    {
-        let _ = ctx
-            .service
-            .chat()
-            .remove_queued(ctx.service, &thread.id, &queued_id);
-    }
+    let chat = ctx.service.chat();
+    let taken = match chat.thread_for_project(ctx.service, &pid).await {
+        Ok(Some(thread)) => chat.remove_queued(ctx.service, &thread.id, &queued_id),
+        Ok(None) => Ok(None),
+        Err(err) => Err(err),
+    };
+    // After a failure too: the window already took the row away, and a message that still waits
+    // comes back.
     ctx.sync().await;
+    match taken {
+        Ok(Some(_)) => {}
+        Ok(None) => ctx.fail("That message no longer waits.".to_string()),
+        Err(err) => ctx.fail(format!("Could not take the message out: {err}")),
+    }
 }
 
 /// Stops the agent's turn on the open video.
@@ -275,20 +284,21 @@ pub(super) struct Outgoing<'a> {
     pub(super) spot: Option<(i64, i64)>,
     /// For the turn that runs now, not after it.
     pub(super) steer: bool,
-    /// Its id when it waited in the chat's queue. It leaves the queue only once it is saved in
-    /// the chat, so a message that could not be sent still waits there.
-    pub(super) queued_id: Option<&'a str>,
+    /// The right to send it, when it waited in the chat's queue. It leaves the queue only once it
+    /// is saved in the chat, so a message that could not be sent still waits there.
+    pub(super) claim: Option<&'a QueuedClaim>,
 }
 
 impl<'a> Outgoing<'a> {
-    fn queued(item: &'a QueuedMessage) -> Self {
+    fn queued(claim: &'a QueuedClaim) -> Self {
+        let item = claim.item();
         Self {
             text: &item.text,
             frame_time: item.frame_time_secs(),
             range: item.range_secs(),
             spot: item.spot,
             steer: false,
-            queued_id: Some(&item.id),
+            claim: Some(claim),
         }
     }
 }
@@ -330,7 +340,7 @@ pub(super) async fn send_chat_message_live(
         range,
         spot,
         steer,
-        queued_id,
+        claim,
     } = message;
     // A pointed range starts where the note's time is.
     let frame_time = range.map(|(start, _)| start).or(frame_time);
@@ -378,10 +388,6 @@ pub(super) async fn send_chat_message_live(
         Err(err) => return Err(format!("Could not load chat thread: {err}").into()),
     };
 
-    if queued_id.is_some_and(|id| !thread.queued.iter().any(|item| item.id == id)) {
-        return Err("That message was already sent.".to_string().into());
-    }
-
     let display_text = match (range, frame_time) {
         (Some((start, end)), _) => format!("[from {start:.1} to {end:.1} s] {text}"),
         (None, Some(t)) => format!("[{}] {}", format_moment(t), text),
@@ -406,14 +412,12 @@ pub(super) async fn send_chat_message_live(
         .ok()
         .flatten()
         .map(|entry| entry.revision);
-    service
-        .chat()
-        .append_user_message_at_rev(service, &thread.id, &display_text, project_rev)
-        .map_err(|e| format!("Could not save chat message: {e}"))?;
-    if let Some(queued_id) = queued_id {
-        let taken = service.chat().remove_queued(service, &thread.id, queued_id);
-        taken.map_err(|e| format!("Could not take the message out of the queue: {e}"))?;
+    let chat = service.chat();
+    match claim {
+        Some(claim) => chat.send_queued(service, claim, &display_text, project_rev),
+        None => chat.append_user_message_at_rev(service, &thread.id, &display_text, project_rev),
     }
+    .map_err(|e| format!("Could not save chat message: {e}"))?;
 
     // 3. Enqueue an inbox message so any connected external MCP/CLI agent sees it immediately.
     let inbox_text = match spot {
@@ -687,9 +691,9 @@ fn start_agent_run<'a>(
                 && !svc_bg.chat().is_running(&thread_id)
                 && let Ok(Some(thread)) = svc_bg.chat().load_thread(&thread_id)
                 && thread.state == ChatRunState::Ended
-                && let Some(next) = thread.queued.first()
+                && let Ok(Some(claim)) = svc_bg.chat().claim_next_queued(&thread_id)
             {
-                let next = Outgoing::queued(next);
+                let next = Outgoing::queued(&claim);
                 let sent =
                     send_chat_message_live(&svc_bg, &rt_bg, &pid, next, &queue_bg, &notify_bg)
                         .await;
